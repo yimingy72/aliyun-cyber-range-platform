@@ -83,10 +83,14 @@ describe('native fallback readback', () => {
 describe('host network staging safety', () => {
   const resource = (type:string,actions:string[]=['create']) => ({address:`module.range.${type}.range`,type,mode:'managed',change:{actions}});
   it('targets only newly created network resources, never hosts, mappings or attachment operations', () => {
-    const changes=[resource('alicloud_vpc'),resource('alicloud_security_group'),resource('alicloud_instance'),resource('alicloud_forward_entry'),resource('alicloud_network_interface_attachment'),resource('alicloud_vswitch',['update'])];
-    expect(networkPreparationTargets({resource_changes:changes})).toEqual([changes[0].address,changes[1].address]);
+    const early = [resource('alicloud_vpc'), resource('alicloud_security_group'), resource('alicloud_network_interface'),
+      resource('alicloud_eip_address'), resource('tencentcloud_nat_gateway')];
+    const later = [resource('alicloud_nat_gateway'), resource('alicloud_instance'), resource('alicloud_forward_entry'),
+      resource('alicloud_network_interface_attachment'), resource('alicloud_vswitch', ['update'])];
+    expect(networkPreparationTargets({ resource_changes: [...early, ...later] })).toEqual(early.map(change => change.address));
   });
-  it.each([resource('alicloud_instance'),resource('alicloud_vswitch',['delete']),resource('alicloud_security_group',['delete','create'])])('rejects a targeted plan containing unsafe resource $type', unsafe => {
+  it.each([resource('alicloud_instance'), resource('alicloud_nat_gateway'), resource('alicloud_vswitch',['delete']),
+    resource('alicloud_security_group',['delete','create'])])('rejects a targeted plan containing unsafe resource $type', unsafe => {
     const original={resource_changes:[unsafe]}; expect(() => assertNetworkPreparationPlan(original,original)).toThrow('unapproved');
   });
   it('rejects a foreign resource or an unapproved dependency update', () => {

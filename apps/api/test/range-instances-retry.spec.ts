@@ -26,19 +26,20 @@ describe('RangeInstancesService retry flow', () => {
       repository.createRangeInstance({ name: 'destroyed-range', status: 'destroyed' }),
     ]);
 
-    await expect(service.list({ id: 'admin', role: 'admin' }, 'active')).resolves.toEqual(
+    const administrator = { id: 'admin', role: 'admin' } as const;
+    await expect(service.list(administrator, 'active', 'all')).resolves.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: running.id }),
         expect.objectContaining({ id: failedDestroy.id }),
       ]),
     );
-    await expect(service.list({ id: 'admin', role: 'admin' }, 'active')).resolves.not.toEqual(
+    await expect(service.list(administrator, 'active', 'all')).resolves.not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: failedCreate.id }),
         expect.objectContaining({ id: destroyed.id }),
       ]),
     );
-    await expect(service.list({ id: 'admin', role: 'admin' }, 'history')).resolves.toEqual(
+    await expect(service.list(administrator, 'history', 'all')).resolves.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: failedCreate.id, status: 'create_failed' }),
         expect.objectContaining({ id: destroyed.id, status: 'destroyed' }),
