@@ -211,6 +211,7 @@ docker run --rm --network "$CI_NETWORK" --env-file "$CONTEXT_DIR/teaching-postgr
     pnpm --filter @aliyun-cyber-range/api build
     pnpm test
     NODE_ENV=production pnpm build
+    pnpm --filter @aliyun-cyber-range/web typecheck
     ALICLOUD_PROVIDER_ZIP_PATH=/app/.local/provider-mirror/registry.opentofu.org/aliyun/alicloud/terraform-provider-alicloud_1.282.0-range.1_linux_amd64.zip pnpm iac:validate
     pnpm --filter @aliyun-cyber-range/database smoke:workspace-migration
   '

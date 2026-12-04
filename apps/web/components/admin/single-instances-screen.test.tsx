@@ -174,7 +174,7 @@ describe('SingleInstancesScreen', () => {
     fetchProvisionJobsMock.mockResolvedValue([]);
     render(<SingleInstancesScreen />);
     await waitFor(() => expect(fetchSingleInstancesMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
-      view: 'history', instanceId: 'home-exception', ...(role === 'admin' ? { owner: 'all' } : {}),
+      view: 'history', historyJobs: true, instanceId: 'home-exception', ...(role === 'admin' ? { owner: 'all' } : {}),
     }));
     if (role === 'user') expect(screen.queryByRole('combobox', { name: '实例归属' })).toBeNull();
   });
@@ -1795,7 +1795,7 @@ describe('SingleInstancesScreen', () => {
   });
 
   it('blocks duplicate row action clicks while a request is in flight', async () => {
-    let resolveAction: ((value: { jobId: string }) => void) | null = null;
+    let resolveAction!: (value: { jobId: string }) => void;
 
     fetchSingleInstancesMock.mockResolvedValue([
       {
@@ -1817,12 +1817,9 @@ describe('SingleInstancesScreen', () => {
     fetchPlatformImagesMock.mockResolvedValue({
       items: [{ id: 'platform-image-1', imageId: 'm-123', displayName: 'Ubuntu 24.04 LTS', enabled: true }],
     });
-    triggerSingleInstanceActionMock.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveAction = resolve;
-        }),
-    );
+    triggerSingleInstanceActionMock.mockReturnValueOnce(new Promise<{ jobId: string }>(resolve => {
+      resolveAction = resolve;
+    }));
 
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
 
@@ -1836,7 +1833,7 @@ describe('SingleInstancesScreen', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: '确认销毁' }) as HTMLButtonElement).disabled).toBe(true));
     expect((screen.getByRole('button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(true);
 
-    resolveAction?.({ jobId: 'job-destroy-reloaded' });
+    await act(async () => resolveAction({ jobId: 'job-destroy-reloaded' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认销毁' })).toBeNull());
     await waitFor(() => expect(fetchSingleInstancesMock.mock.calls.length).toBeGreaterThan(1));
   });

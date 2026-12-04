@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TopologyFlowCanvas } from './topology-flow-canvas';
 import { AdminPageCache } from '../admin-page-cache';
 import type { TemplateEdge } from './template-editor-screen';
-import type { TemplateNode } from '../../../lib/scenario-graph';
+import type { EcsTemplateNode, SwitchTemplateNode, TemplateNode } from '../../../lib/scenario-graph';
 
 function getRuleBlock(styles: string, selector: string) {
   const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -129,7 +129,7 @@ vi.mock('@xyflow/react', async () => {
   };
 });
 
-const nodes: TemplateNode[] = [
+const nodes: [SwitchTemplateNode, EcsTemplateNode] = [
   {
     id: 'switch-1',
     kind: 'switch',

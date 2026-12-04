@@ -156,7 +156,7 @@ describe('RangeInstancesScreen list states', () => {
     expect(fetchRangeInstancesMock).toHaveBeenCalledWith(
       'http://localhost:3001',
       'dev-admin-token',
-      { view: 'history' },
+      { view: 'history', historyJobs: true },
     );
   });
 

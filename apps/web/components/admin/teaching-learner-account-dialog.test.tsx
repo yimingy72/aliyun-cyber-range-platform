@@ -65,10 +65,10 @@ describe('R0.4 scoped learner account actions', () => {
   });
   it('renders the server supplied action set and protected-target reason', () => {
     const view = render(<TeachingLearnerAccountButtons learner={learner} onAction={vi.fn()} />);
-    expect(screen.getByRole('button', { name: '禁用', exact: true })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '重置密码', exact: true })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '删除', exact: true })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '启用', exact: true })).toBeNull();
+    expect(screen.getByRole('button', { name: '禁用' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重置密码' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '删除' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '启用' })).toBeNull();
     view.rerender(<TeachingLearnerAccountButtons learner={{ ...learner, accountActions: { ...actions, allowedActions: { disable: false, enable: false, resetPassword: false, delete: false }, blockedReason: '受保护身份，请联系管理员。' } }} onAction={vi.fn()} />);
     expect(screen.queryByRole('button')).toBeNull(); expect(screen.getByText('受保护身份，请联系管理员。')).toBeTruthy();
   });

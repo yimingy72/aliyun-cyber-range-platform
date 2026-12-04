@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const { dynamicMock } = vi.hoisted(() => ({
-  dynamicMock: vi.fn(() => () => null),
+  dynamicMock: vi.fn((_loader: () => Promise<unknown>) => () => null),
 }));
 
 vi.mock('next/dynamic', () => ({

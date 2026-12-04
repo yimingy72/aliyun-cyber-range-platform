@@ -72,7 +72,7 @@ describe('creator-filtered partial batch action requests', () => {
     const row = (await screen.findByText(member.name)).closest('tr')!;
     expect(screen.queryByRole('button', { name: '更多批次操作' })).toBeNull();
     fireEvent.keyDown(within(row).getByRole('button', { name: '更多操作' }), { key: 'Enter' });
-    expect(await screen.findByRole('menuitem', { name: '销毁实例', exact: true })).toBeTruthy();
+    expect(await screen.findByRole('menuitem', { name: '销毁实例' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: /销毁整批|打包镜像/ })).toBeNull();
     expect(requests.every(request => !request.path.includes('batch') && request.method === 'GET')).toBe(true);
   });
@@ -82,7 +82,7 @@ describe('creator-filtered partial batch action requests', () => {
     const row = (await screen.findByText(member.name)).closest('tr')!;
     expect(screen.queryByRole('button', { name: '更多批次操作' })).toBeNull();
     fireEvent.keyDown(within(row).getByRole('button', { name: '更多操作' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: '节省停机', exact: true }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '节省停机' }));
     const dialog = await screen.findByRole('dialog', { name: `立即节省停机 · ${member.name}` });
     fireEvent.click(within(dialog).getByRole('button', { name: '核对目标与影响' }));
     await within(dialog).findByText('将处理 1 个实例 / 1 台 ECS');
@@ -99,7 +99,7 @@ describe('creator-filtered partial batch action requests', () => {
     const row = (await screen.findByText(member.name)).closest('tr')!;
     expect(screen.queryByRole('button', { name: '更多批次操作' })).toBeNull();
     fireEvent.keyDown(within(row).getByRole('button', { name: '更多操作' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: '销毁实例', exact: true }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '销毁实例' }));
     expect(requests.filter(request => request.method === 'POST')).toEqual([]);
     fireEvent.click(await screen.findByRole('button', { name: '确认销毁' }));
     await waitFor(() => expect(requests.filter(request => request.method === 'POST')).toEqual([

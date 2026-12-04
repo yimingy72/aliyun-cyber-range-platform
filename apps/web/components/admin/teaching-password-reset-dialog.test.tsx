@@ -158,7 +158,7 @@ it.each(['forbidden', 'unavailable'] as const)('explains completed records witho
   mocks.fetch.mockResolvedValue({ ...batch, items: [{ ...row, credentialState, allowedActions: { ...row.allowedActions, viewPassword: false, claimCredential: false } }] });
   show({ initialBatchId: 'batch-a', returnTo: '/admin/teaching/learners?classId=class-a&page=2' });
   await screen.findByText('成功');
-  expect(screen.queryByRole('button', { name: '查看密码', exact: true })).toBeNull();
+  expect(screen.queryByRole('button', { name: '查看密码' })).toBeNull();
   if (credentialState === 'forbidden') {
     expect(screen.getByText('无密码查看权限')).toBeTruthy();
     expect(screen.queryByRole('link', { name: '学员详情' })).toBeNull();

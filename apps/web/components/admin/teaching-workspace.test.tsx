@@ -6,10 +6,18 @@ import type { ManagedLearner, TeachingClass } from '@/lib/teaching-api';
 
 const mocks = vi.hoisted(() => ({ classes: vi.fn(), learners: vi.fn(), create: vi.fn(), createLearner: vi.fn(),
   lookup: vi.fn(), add: vi.fn(), push: vi.fn(), preview: vi.fn(), confirm: vi.fn(),
+  routeListeners: new Set<() => void>(),
   state: { workspace: null as CloudWorkspaceView | null, profile: null as AdminProfile | null, switching: false, sessionIdentity: null as string | null } }));
 vi.mock('next/navigation', async () => {
   const { useSyncExternalStore } = await import('react');
-  const subscribe = (listener: () => void) => { window.addEventListener('popstate', listener); return () => window.removeEventListener('popstate', listener); };
+  const subscribe = (listener: () => void) => {
+    mocks.routeListeners.add(listener);
+    window.addEventListener('popstate', listener);
+    return () => {
+      mocks.routeListeners.delete(listener);
+      window.removeEventListener('popstate', listener);
+    };
+  };
   const snapshot = () => `${window.location.pathname}${window.location.search}`;
   return {
     usePathname: () => useSyncExternalStore(subscribe, snapshot).split('?')[0],
@@ -104,6 +112,12 @@ async function previewFile() {
 
 beforeEach(() => {
   vi.clearAllMocks(); sessionStorage.clear(); ControlledReader.readers = []; window.history.replaceState(null, '', '/admin/teaching/learners');
+  // Next's App Router publishes native history writes to useSearchParams subscribers.
+  const replaceState = window.history.replaceState.bind(window.history);
+  vi.spyOn(window.history, 'replaceState').mockImplementation((state, title, url) => {
+    replaceState(state, title, url);
+    for (const listener of mocks.routeListeners) listener();
+  });
   mocks.state.workspace = spaceA; mocks.state.profile = admin; mocks.state.switching = false; mocks.state.sessionIdentity = null;
   mocks.classes.mockImplementation(async (_base, _token, options) => options.scope === 'all' ? [classFor(spaceA), classFor(spaceB), pendingClass]
     : [classFor(options.workspaceId === spaceB.id ? spaceB : spaceA)]);
@@ -117,7 +131,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined });
   Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', { configurable: true, value: () => false });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete document.documentElement.dataset.platformTheme; });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.platformTheme; });
 
 describe('teaching workspace isolation in real React screens', () => {
   it('returns a cancelled class form to the authorized workbench date and view', async () => {
@@ -172,11 +186,11 @@ describe('teaching workspace isolation in real React screens', () => {
     const oldUrl = window.location.href;
     window.history.replaceState(null, '', `/admin/teaching/learners?classId=${target.id}`);
     try {
-      render(await TeachingLearnersPage({ searchParams: Promise.resolve({ classId: target.id }) }));
+      render(<TeachingLearnersPage />);
       await waitFor(() => expect((screen.getByRole('button', { name: '创建学员' }) as HTMLButtonElement).disabled).toBe(false));
       expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe(target.name);
       fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
-      const dialog = within(screen.getByRole('dialog'));
+      const dialog = within(await screen.findByRole('dialog'));
       expect(dialog.getByRole('combobox', { name: '新学员所属班级' }).textContent).toContain(target.name);
       fireEvent.change(dialog.getByLabelText('新学员用户名'), { target: { value: 'route-student' } });
       fireEvent.click(dialog.getByRole('button', { name: '创建学员' }));
@@ -193,19 +207,20 @@ describe('teaching workspace isolation in real React screens', () => {
     const classB = { ...classA, id: 'class-b', name: '目标二班', code: 'CLASS-B' };
     mocks.classes.mockResolvedValue([classA, classB]);
     window.history.replaceState(null, '', `/admin/teaching/learners?classId=${classA.id}`);
-    const view = render(await TeachingLearnersPage({ searchParams: Promise.resolve({ classId: classA.id }) }));
+    const view = render(<TeachingLearnersPage />);
     await waitFor(() => expect((screen.getByRole('button', { name: '创建学员' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.keyDown(screen.getByRole('combobox', { name: '按班级筛选' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: '所有班级' }));
-    view.rerender(await TeachingLearnersPage({ searchParams: Promise.resolve({ classId: classA.id }) }));
+    view.rerender(<TeachingLearnersPage />);
     expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe('所有班级');
     fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
+    await screen.findByRole('dialog');
     act(() => { window.history.replaceState(null, '', `/admin/teaching/learners?classId=${classB.id}`); window.dispatchEvent(new PopStateEvent('popstate')); });
-    view.rerender(await TeachingLearnersPage({ searchParams: Promise.resolve({ classId: classB.id }) }));
+    view.rerender(<TeachingLearnersPage />);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe(classB.name);
     fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
-    const dialog = within(screen.getByRole('dialog'));
+    const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByRole('combobox', { name: '新学员所属班级' }).textContent).toContain(classB.name);
     fireEvent.change(dialog.getByLabelText('新学员用户名'), { target: { value: 'class-b-student' } });
     fireEvent.click(dialog.getByRole('button', { name: '创建学员' }));
@@ -213,7 +228,7 @@ describe('teaching workspace isolation in real React screens', () => {
     await dialog.findByText('学员已创建');
     fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
     act(() => { window.history.replaceState(null, '', '/admin/teaching/learners'); window.dispatchEvent(new PopStateEvent('popstate')); });
-    view.rerender(await TeachingLearnersPage({ searchParams: Promise.resolve({}) }));
+    view.rerender(<TeachingLearnersPage />);
     expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe('所有班级');
   });
 
@@ -221,13 +236,13 @@ describe('teaching workspace isolation in real React screens', () => {
     const classA = classFor(spaceA);
     const classB = { ...classA, id: 'class-b', name: '目标二班', code: 'CLASS-B' };
     mocks.classes.mockResolvedValue([classA, classB]);
-    render(await TeachingLearnersPage({ searchParams: Promise.resolve({}) }));
+    render(<TeachingLearnersPage />);
     await waitFor(() => expect((screen.getByRole('button', { name: '创建学员' }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe('所有班级');
     fireEvent.keyDown(screen.getByRole('combobox', { name: '按班级筛选' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: classB.name }));
     fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
-    expect(screen.getByRole('combobox', { name: '新学员所属班级' }).textContent).toContain(classB.name);
+    expect((await screen.findByRole('combobox', { name: '新学员所属班级' })).textContent).toContain(classB.name);
   });
 
   it('sends account status, current class and username filters to the paged service', async () => {
@@ -393,6 +408,10 @@ describe('teaching workspace isolation in real React screens', () => {
   it('aborts both learner loaders and ignores a late private learner list from A', async () => {
     const old = deferred<ManagedLearner[]>(); mocks.learners.mockReturnValueOnce(old.promise);
     const view = render(<TeachingLearnersScreen />);
+    await waitFor(() => {
+      expect(mocks.classes).toHaveBeenCalledTimes(1);
+      expect(mocks.learners).toHaveBeenCalledTimes(1);
+    });
     const classSignal = mocks.classes.mock.calls[0][2].signal as AbortSignal;
     const learnerSignal = mocks.learners.mock.calls[0][2].signal as AbortSignal;
     mocks.state.workspace = spaceB; view.rerender(<TeachingLearnersScreen />);

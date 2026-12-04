@@ -26,6 +26,7 @@ const switchB: TemplateNode = {
   label: '交换机 B',
   zoneKey: 'zone-b',
   cidr: '10.70.20.0/24',
+  purpose: 'business',
   aclRules: [],
   nat: { snatEnabled: false, dnatMappings: [] },
 };
@@ -269,7 +270,7 @@ describe('topology flow adapter', () => {
       interactionWidth: 24,
       data: { topologyEdge: edges[0] },
     }]);
-    expect(toFlowEdges(nodes, edges)[0]?.data.topologyEdge.label).toBe('router -> dmz');
+    expect(toFlowEdges(nodes, edges)[0]?.data?.topologyEdge.label).toBe('router -> dmz');
   });
 
   it('只接受有限数值视口，并兼容无视口旧图', () => {
