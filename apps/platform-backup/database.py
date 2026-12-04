@@ -60,8 +60,8 @@ def lock_catalogue(conn, tables):
 
 def no_cloud_writes(conn):
     busy = conn.execute("""SELECT EXISTS(SELECT FROM "ProvisionJob" WHERE status='running') OR
-        EXISTS(SELECT FROM "ImageImportJob" WHERE status IN ('awaiting_upload','importing')) OR
-        EXISTS(SELECT FROM "PackedImageArtifact" WHERE status::text IN ('pending','creating','deleting'))""").fetchone()[
+        EXISTS(SELECT FROM "ImageImportJob" WHERE "leaseToken" IS NOT NULL AND "leaseExpiresAt" > now()) OR
+        EXISTS(SELECT FROM "PackedImageArtifact" WHERE "leaseToken" IS NOT NULL AND "leaseExpiresAt" > now())""").fetchone()[
         0
     ]
     if busy:
