@@ -28,7 +28,15 @@ def setup(install):
         seed = db.execute(
             'SELECT id, "oidcSubject","oidcIssuer","isPlatformManager",status FROM "PlatformUser"'
         ).fetchall()
-        if seed != [("admin", None, None, True, "active")]:
+        if len(seed) != 1 or seed[0][0] != "admin" or seed[0][3:] != (True, "active"):
+            return
+        subject, issuer = seed[0][1:3]
+        grant = db.execute("""SELECT status FROM "UserRoleAssignment"
+            WHERE id='legacy-admin-admin' AND "userId"='admin' AND "roleId"='role-platform-admin'
+            AND "scopeType"='platform' AND "scopeId"='' AND "grantedByUserId" IS NULL AND "revokedAt" IS NULL FOR UPDATE""").fetchone()
+        if grant not in (("pending",), ("active",)):
+            return
+        if subject and (grant != ("pending",) or issuer != api["OIDC_ISSUER"]):
             return
         require_seed_data(db, None)
         humans = kc.execute(
@@ -90,6 +98,7 @@ def setup(install):
                 json={
                     "username": username,
                     "enabled": True,
+                    "email": f"platform-{install.id}@bootstrap.invalid",
                     "emailVerified": True,
                     "firstName": "Platform",
                     "lastName": "Admin",
@@ -108,6 +117,8 @@ def setup(install):
         ]
         if humans and user["id"] != humans[0][0]:
             raise ValueError("初始登录身份已变化")
+        if subject and subject != user["id"]:
+            raise ValueError("迁移种子已绑定其他登录身份")
         path = admin + "/users/" + user["id"] + "/role-mappings/clients/" + client_id
         if role["id"] not in {r["id"] for r in call("GET", path + "/composite").json()}:
             if user["id"] != created and user.get("attributes", {}).get(
@@ -120,6 +131,8 @@ def setup(install):
             WHERE id='admin' AND "oidcSubject" IS NULL AND "oidcIssuer" IS NULL""",
             (username, username, api["OIDC_ISSUER"], user["id"]),
         )
+        db.execute("""UPDATE "UserRoleAssignment" SET status='active'
+            WHERE id='legacy-admin-admin' AND status='pending'""")
 
 
 if __name__ == "__main__":

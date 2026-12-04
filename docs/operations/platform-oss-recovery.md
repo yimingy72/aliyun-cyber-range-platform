@@ -15,6 +15,8 @@
 
 RAM 身份需要查询账号桶清单、桶信息与策略，列举本平台的恢复点，在两个专用前缀读写对象，读取恢复密钥的对象 ACL，以及读写恢复点的对象标签。大文件上传使用分片上传。权限按指定桶及两个前缀限制。图片导入的预签名链接和教学下载地址保持各自的对象范围。
 
+若镜像导入能列出文件，但教学上传或备份报权限错误，请先核对实际桶的所有者、地域，以及绑定凭据的 `oss:GetBucketInfo` 和 `oss:GetBucketPolicy`。新机只填 AK/SK 并跨桶发现时还需要 `oss:ListBuckets`。明确指定原桶后可在该桶内检测。教学文件的对象读写范围是 `training/production/`。无法核实桶归属和私有访问策略时，上传会在写入文件前终止。
+
 ## 新服务器
 
 1. 使用与来源相同的数据库迁移版本、Keycloak realm、登录模式和权限模式安装空白平台。Linux 主机需有 Docker Compose、Python 3.10 或更高版本和 `venv`。39 服务器使用统一登录和教学权限。从 `deploy/current-system` 为新机填写 `.env`、公网地址和新部署凭据后执行 `sudo ./start-with-backup.sh --teaching`。统一登录使用 `OIDC_UNIFIED_WEB_ORIGIN`、`OIDC_MCP_PUBLIC_ORIGIN`、`OIDC_UNIFIED_CLIENT_SECRET`、`OIDC_MCP_BROKER_KEY` 和 `OIDC_MCP_DELEGATION_KEY`。新机可以使用自己的数据库密码和登录客户端密钥。首次安装会以部署管理员的身份初始化空白平台。原靶场登录模式使用 `sudo ./start-with-backup.sh`。
