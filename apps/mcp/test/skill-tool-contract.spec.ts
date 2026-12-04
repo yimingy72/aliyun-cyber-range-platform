@@ -4,33 +4,8 @@ import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
 
+import { ADMIN_SCOPES } from '../src/auth';
 import { createToolRegistry } from '../src/server';
-
-const allScopes = [
-  'templates:read',
-  'templates:write',
-  'templates:publish',
-  'templates:delete',
-  'images:read',
-  'images:write',
-  'ranges:read',
-  'ranges:create',
-  'ranges:write',
-  'ranges:control',
-  'ranges:destroy',
-  'instances:read',
-  'instances:create',
-  'instances:destroy',
-  'instances:control',
-  'instances:credentials:read',
-  'jobs:read',
-  'users:read',
-  'users:write',
-  'billing:read',
-  'billing:sync',
-  'settings:read',
-  'settings:write',
-];
 
 const skillRoot = resolve(process.cwd(), '../../skills');
 
@@ -60,17 +35,21 @@ type DocumentedParameters = {
 };
 
 describe('Skill MCP parameter contract', () => {
-  it('documents every runtime tool parameter in its correct category', () => {
+  it('matches every registered tool to its documented parameters and rejects unknown arguments', () => {
     const documented = new Map<string, DocumentedParameters>();
 
     for (const filePath of parameterTableFiles) {
       collectDocumentedTools(readFileSync(filePath, 'utf8'), documented);
     }
 
-    const tools = createToolRegistry({} as never).listTools(allScopes, 'admin');
+    const tools = createToolRegistry({} as never).listTools(ADMIN_SCOPES, 'admin');
     expect([...documented.keys()].sort()).toEqual(tools.map((tool) => tool.name).sort());
 
     for (const tool of tools) {
+      const parsed = tool.inputSchema.safeParse({ __unknownCallerField: true });
+      expect(parsed.success, tool.name).toBe(false);
+      if (!parsed.success) expect(parsed.error.issues.map(issue => issue.code), tool.name).toContain('unrecognized_keys');
+
       const parameters = documented.get(tool.name);
       expect(parameters, `${tool.name} is missing from the Skill tables`).toBeDefined();
 
@@ -107,7 +86,7 @@ describe('Skill MCP parameter contract', () => {
   });
 
   it('mentions only registered MCP tools throughout the Skill documentation', () => {
-    const tools = createToolRegistry({} as never).listTools(allScopes, 'admin');
+    const tools = createToolRegistry({} as never).listTools(ADMIN_SCOPES, 'admin');
     const registeredToolNames = new Set(tools.map((tool) => tool.name));
 
     for (const filePath of skillFiles) {
