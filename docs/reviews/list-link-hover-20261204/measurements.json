@@ -159,5 +159,29 @@
         }
       }
     ]
+  },
+  "production": {
+    "date": "2026-12-04",
+    "page": "/admin/ranges",
+    "list": "实例历史",
+    "sample": "实例名称",
+    "states": {
+      "cel": {
+        "before": "none",
+        "hover": "underline",
+        "after": "none"
+      },
+      "data-dense": {
+        "before": "none",
+        "hover": "underline",
+        "after": "none"
+      }
+    },
+    "screenshotsLocal": [
+      "production-cel-rest.png",
+      "production-cel-hover.png",
+      "production-data-dense-rest.png",
+      "production-data-dense-hover.png"
+    ]
   }
 }

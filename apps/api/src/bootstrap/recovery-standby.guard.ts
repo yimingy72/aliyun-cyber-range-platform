@@ -12,7 +12,7 @@ const resourceLists = new Set(['admin/instances', 'admin/ranges', 'admin/platfor
 export class RecoveryStandbyGuard implements CanActivate {
   canActivate(context: ExecutionContext) {
     if (!cloudExecutionHeld()) return true;
-    const method = context.switchToHttp().getRequest<{ method: string }>().method;
+    const { method, params } = context.switchToHttp().getRequest<{ method: string; params?: { action?: string } }>();
     const controller = Reflect.getMetadata(PATH_METADATA, context.getClass()) as string;
     const route = Reflect.getMetadata(PATH_METADATA, context.getHandler()) as string;
     if (method === 'GET' || method === 'HEAD') {
@@ -22,7 +22,8 @@ export class RecoveryStandbyGuard implements CanActivate {
         || (controller === 'admin/learning/theory' && route === 'attempts/:attemptId/questions/:questionId/attachments/:attachmentId')) return true;
     }
     if (method === 'POST' && (controller === 'auth/learners'
-      || (controller === 'admin/cloud-workspaces' && route === ':id/switch'))) return true;
+      || (controller === 'admin/cloud-workspaces' && route === ':id/switch')
+      || (controller === 'admin/cloud-contexts' && route === ':workspaceId/backup/:action' && params?.action === 'discover'))) return true;
     throw new ServiceUnavailableException('此服务器已恢复备份，正在等待接管。请在旧服务器停止运行后启用本机业务。');
   }
 }

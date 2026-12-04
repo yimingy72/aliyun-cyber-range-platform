@@ -51,7 +51,12 @@ class Cloud:
         )
 
     def verify_private(self, bucket):
-        info = bucket.get_bucket_info()
+        try:
+            info = bucket.get_bucket_info()
+        except oss2.exceptions.AccessDenied:
+            raise ValueError(
+                "阿里云拒绝读取存储桶信息，请确认桶属于当前主账号且绑定凭据有读桶信息权限"
+            ) from None
         if (
             info.owner.id != self.uid
             or info.name != bucket.bucket_name
@@ -86,6 +91,10 @@ class Cloud:
         except oss2.exceptions.ServerError as err:
             if err.status == 404 and err.code in ("NoSuchBucketPolicy", "NoSuchPolicy"):
                 return
+            if err.status == 403:
+                raise ValueError(
+                    "阿里云拒绝读取存储桶策略，请为绑定凭据开放读桶策略权限"
+                ) from None
             raise
         statements = policy.get("Statement", [])
         if isinstance(statements, dict):
