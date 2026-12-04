@@ -613,7 +613,7 @@ describe('BillingScreen', () => {
     fetchBillingUsersMock.mockResolvedValue([]);
     fetchBillingUserGroupsMock.mockResolvedValue([]);
     render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('当前账期没有费用明细');
+    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
     expect(screen.getByText('平台已归属费用').parentElement?.textContent).toContain('0.1325781504');
     expect(screen.getByText('平台公共费用').parentElement?.textContent).toMatch(/-.*0\.1325781504/);
   });
@@ -629,7 +629,7 @@ describe('BillingScreen', () => {
       ? new AdminApiError(502, message, { code: 'BILLING_AMOUNT_PRECISION' })
       : new AdminApiError(500, 'private upstream diagnostics'));
     render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('当前账期没有费用明细');
+    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
     fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
     await screen.findByText(knownError ? message : '账单同步失败，请稍后重试。');
     expect(screen.getByText('¥ 8.40')).toBeTruthy();
@@ -644,7 +644,7 @@ describe('BillingScreen', () => {
     fetchBillingUserGroupsMock.mockResolvedValue([]);
     triggerBillingSyncMock.mockResolvedValue({ syncedDays: 30, importedLineItems: 3, anomalyCount: 0, deferredCount: 0 });
     render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('当前账期没有费用明细');
+    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
     fireEvent.change(screen.getByLabelText('开始账期'), { target: { value: '2026-09-01' } });
     fireEvent.change(screen.getByLabelText('结束账期'), { target: { value: '2026-09-30' } });
     fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
@@ -665,7 +665,7 @@ describe('BillingScreen', () => {
     let finishSync: (result: unknown) => void = () => {};
     triggerBillingSyncMock.mockImplementation(() => new Promise(resolve => { finishSync = resolve; }));
     render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('当前账期没有费用明细');
+    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
     fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
     fireEvent.change(screen.getByLabelText('开始账期'), { target: { value: '2026-09-01' } });
     fireEvent.change(screen.getByLabelText('结束账期'), { target: { value: '2026-09-30' } });
@@ -686,7 +686,7 @@ describe('BillingScreen', () => {
     fetchBillingUserGroupsMock.mockResolvedValue([]);
     exportPlatformBillingCsvMock.mockRejectedValue(new AdminApiError(status, 'fixture export error'));
     render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('当前账期没有费用明细');
+    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
     fireEvent.keyDown(screen.getByRole('button', { name: '导出账单' }), { key: 'ArrowDown' });
     fireEvent.click(screen.getByRole('menuitem', { name: '导出平台账单' }));
     if (status === 401) {

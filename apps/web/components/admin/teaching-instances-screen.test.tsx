@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { canAccessAdminPath, moduleFromPath, navigationForModule } from '@/lib/admin-modules';
 import { TeachingInstanceBulk } from './teaching-instance-bulk';
@@ -74,7 +74,11 @@ it('sends the three drill-down filters and shows a read-only class with no relea
 });
 
 it('confirms release with the exact version and checks its pending job through a read', async () => {
+  const listPath = '/admin/teaching/instances/single';
+  const activityPath = `${listPath}/inst1/activity`;
   let released = false;
+  let completeRead!: () => void;
+  const pendingRead = new Promise<void>(resolve => { completeRead = resolve; });
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
     const url = new URL(input);
     if (init.method === 'POST') {
@@ -83,7 +87,13 @@ it('confirms release with the exact version and checks its pending job through a
       released = true;
       return Response.json({ status: 'pending_destroy', jobId: 'original' });
     }
-    expect(url.pathname).toBe('/admin/teaching/instances/single');
+    if (url.pathname === activityPath) {
+      expect(url.searchParams.get('page')).toBe('1');
+      return Response.json({ nodes: [], jobs: { items: [{ id: 'original', jobType: 'destroy', status: 'pending',
+        createdAt: row.job.updatedAt, finishedAt: null }], total: 1, page: 1, pageSize: 20 } });
+    }
+    expect(url.pathname).toBe(listPath);
+    if (released) await pendingRead;
     return list([released ? { ...row, status: 'pending_destroy', job: { ...row.job, type: 'destroy', status: 'pending' } } : row]);
   });
   vi.stubGlobal('fetch', fetch);
@@ -94,10 +104,21 @@ it('confirms release with the exact version and checks its pending job through a
   const panel = within(screen.getByRole('dialog'));
   expect(panel.getByText(/林同学 将失去/)).toBeTruthy();
   fireEvent.click(panel.getByRole('button', { name: '确认回收' }));
+  expect(await panel.findByText('正在核对实例状态…')).toBeTruthy();
+  expect(panel.queryByRole('button', { name: /确认回收|回收实例/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: '回收' })).toBeNull();
+  await act(async () => completeRead());
   expect(await panel.findByText('等待销毁')).toBeTruthy();
   expect(panel.queryByRole('button', { name: '回收实例' })).toBeNull();
+  const jobs = within(await panel.findByRole('table', { name: '作业记录' }));
+  expect(await jobs.findByText('回收')).toBeTruthy();
+  expect(jobs.getByText('处理中')).toBeTruthy();
   fireEvent.click(panel.getByRole('button', { name: '核对实例状态' }));
-  await waitFor(() => expect(fetch.mock.calls.filter(([, init]) => init.method === 'GET')).toHaveLength(3));
+  const gets = (path: string) => fetch.mock.calls.filter(([input, init]) => (init.method ?? 'GET') === 'GET' && new URL(input).pathname === path);
+  await waitFor(() => {
+    expect(gets(listPath)).toHaveLength(3);
+    expect(gets(activityPath)).toHaveLength(2);
+  });
   expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
 });
 

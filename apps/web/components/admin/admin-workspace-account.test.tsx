@@ -5,7 +5,7 @@ import { clearAdminSession, writeAdminSession } from '@/lib/admin-auth-storage';
 
 const mocks = vi.hoisted(() => ({ pathname: '/admin/account', replace: vi.fn(), fetch: vi.fn() }));
 const router = { replace: mocks.replace };
-vi.mock('next/navigation', () => ({ usePathname: () => mocks.pathname, useRouter: () => router }));
+vi.mock('next/navigation', () => ({ usePathname: () => mocks.pathname, useRouter: () => router, useSearchParams: () => new URLSearchParams() }));
 import { AdminWorkspaceShell } from './admin-workspace-shell';
 import { PersonalAccountScreen } from './personal-account-screen';
 

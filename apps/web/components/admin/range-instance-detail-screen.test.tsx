@@ -1989,9 +1989,11 @@ describe('RangeInstanceDetailScreen', () => {
   it('keeps a previous route response from replacing the new detail scope', async () => {
     let resolveOld!: (value: unknown) => void;
     fetchRangeInstanceDetailMock.mockReset();
-    fetchRangeInstanceDetailMock.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }))
-      .mockResolvedValue({ id: 'range-2', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('新范围节点') });
+    const pendingOldDetail = new Promise(resolve => { resolveOld = resolve; });
+    fetchRangeInstanceDetailMock.mockImplementation(async (_base, _token, rangeId) => rangeId === 'range-1'
+      ? pendingOldDetail : { id: rangeId, status: 'running', runtimeTopologyGraph: createValidTopologyGraph('新范围节点') });
     const { rerender } = render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await waitFor(() => expect(fetchRangeInstanceDetailMock).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'range-1'));
     rerender(<RangeInstanceDetailScreen rangeId="range-2" />);
     await screen.findByText('新范围节点');
     await act(async () => { resolveOld({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('过时节点') }); });

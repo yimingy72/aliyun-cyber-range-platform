@@ -2106,7 +2106,7 @@ describe('ImageCenterScreen', () => {
     await selectCloudSource('阿里云公共镜像');
     expect(screen.queryByText('Alibaba Cloud Linux 3')).toBeNull();
     expect(await screen.findByText('没有匹配的镜像')).toBeTruthy();
-    expect(screen.getByText('请调整名称或镜像 ID 筛选条件。')).toBeTruthy();
+    expect(screen.getByText('请调整搜索词或筛选条件。')).toBeTruthy();
   });
 
   it('hides platform collection and platform management actions from ordinary users', async () => {

@@ -15,7 +15,7 @@ describe('Tencent execution form policy', () => {
   });
   it('rejects foreign/ARM/unknown-size images instead of guessing compatibility', () => {
     expect(tencentImageError(image)).toBeNull();
-    expect(tencentImageError({ ...image, provider: 'alibaba_cloud' })).toContain('不一致');
+    expect(tencentImageError({ ...image, provider: 'alibaba_cloud' })).toBe('请选择当前可用的腾讯云镜像。');
     expect(tencentImageError({ ...image, architecture: 'arm_64' })).toContain('x86_64');
     expect(tencentImageError({ ...image, minimumSystemDiskSize: null })).toContain('尚未核验');
   });

@@ -409,7 +409,7 @@ describe('lifecycle billing interactions', () => {
       return json({ items: [], page: 1, pageSize: 20, total: 0 });
     });
     render(<BillingScreen />);
-    await screen.findByText('当前账期没有费用明细');
+    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
     expect(calls('/admin/billing/user-groups').length).toBeGreaterThan(0);
     expect(screen.queryByRole('table', { name: '实例与平台资产账目' })).toBeNull();
   });

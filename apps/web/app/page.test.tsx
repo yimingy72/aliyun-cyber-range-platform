@@ -6,6 +6,11 @@ const { redirect, replace, sessionState } = vi.hoisted(() => ({
   replace: vi.fn(),
   sessionState: {
     isReady: true,
+    profile: {
+      id: 'admin', username: 'admin', role: 'admin', rbacMode: 'enforce',
+      modules: ['workbench'], permissions: ['module.workbench.access'],
+      permissionGrants: [{ scopeType: 'platform', scopeId: '', permissions: ['module.workbench.access'] }],
+    },
     token: null as string | null,
   },
 }));
@@ -37,7 +42,7 @@ describe('HomePage', () => {
     render(<HomePage />);
 
     await waitFor(() => {
-      expect(replace).toHaveBeenCalledWith('/admin/scenarios');
+      expect(replace).toHaveBeenCalledWith('/admin/workbench');
     });
     expect(redirect).not.toHaveBeenCalled();
   });

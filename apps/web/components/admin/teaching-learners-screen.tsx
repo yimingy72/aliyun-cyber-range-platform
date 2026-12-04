@@ -7,7 +7,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { teachingLearnerHref, teachingReturnPath } from '@/lib/platform-management-navigation';
 import { useAdminData } from './use-admin-data';
 import { useTeachingClassCatalog } from './use-teaching-class-catalog';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 
@@ -161,7 +161,6 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
     setSelected([]);
     setSelectionOpen(false);
     setExportError(null);
-    return () => exportRequest.current?.abort();
   }, [classFilter, statusFilter, search]);
   useEffect(() => {
     if (!data) return;
@@ -173,7 +172,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeTone, setNoticeTone] = useState<AdminNoticeTone>('success');
   const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; exportRequest.current?.abort(); }; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const active = () => alive.current && isCurrent();
   const writableClasses = classes.filter(classRow => classRow.cloudWorkspaceId === workspaceId
     && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, classRow.id)
@@ -186,7 +185,17 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
     if (active()) onChanged?.();
   }
 
-  const canExport = embedded && canLoad && hasTeachingPermission(profile, 'teaching.learner.password.read', workspaceId, routeClassId);
+  const canExport = embedded && canLoad && !awaitingClass && Boolean(session.token)
+    && hasTeachingPermission(profile, 'teaching.learner.password.read', workspaceId, routeClassId);
+  const exportAllowed = canExport && !listError;
+  useLayoutEffect(() => {
+    setExporting(false);
+    return () => {
+      const controller = exportRequest.current;
+      exportRequest.current = null;
+      controller?.abort();
+    };
+  }, [exportAllowed, classFilter, statusFilter, search, session.sessionGeneration]);
   const canReset = writableWorkspace && (embedded
     ? hasTeachingPermission(profile, 'teaching.learner.reset_password', workspaceId, routeClassId)
     : hasTeachingPermission(profile, 'teaching.learner.reset_password', workspaceId)
@@ -217,7 +226,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   }
 
   async function exportAccounts() {
-    if (!session.token || !workspaceId || !exportTargets.length || listError || exportRequest.current || !active()) return;
+    if (!session.token || !workspaceId || !exportAllowed || !exportTargets.length || exportRequest.current || !active()) return;
     const controller = new AbortController();
     exportRequest.current = controller;
     setExporting(true);
@@ -246,8 +255,10 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
         items: details?.code === 'CLASS_ACCOUNT_EXPORT_UNAVAILABLE' && Array.isArray(details.items) ? details.items : undefined,
       });
     } finally {
-      if (exportRequest.current === controller) exportRequest.current = null;
-      if (active()) setExporting(false);
+      if (exportRequest.current === controller) {
+        exportRequest.current = null;
+        if (active()) setExporting(false);
+      }
     }
   }
   const importQuery = new URLSearchParams({ returnTo: teachingReturnPath(returnTo, 'learners') });

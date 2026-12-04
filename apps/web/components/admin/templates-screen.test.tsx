@@ -406,7 +406,7 @@ describe('TemplatesScreen', () => {
 
     const stateCell = screen.getByText('暂无我的拓扑').closest('td');
     expect(stateCell?.getAttribute('colspan')).toBe('6');
-    expect(stateCell?.className).toContain('h-56');
+    expect(stateCell?.querySelector('[data-slot="async-content-state"][data-variant="empty"]')).toBeTruthy();
     expect(within(stateCell as HTMLElement).queryByRole('button', { name: '新建拓扑' })).toBeNull();
   });
 

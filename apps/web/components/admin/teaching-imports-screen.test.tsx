@@ -367,7 +367,7 @@ describe('UI04 retained import read states', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('已建学员')).toBeNull();
-    expect(screen.getByLabelText('正在加载批次')).toBeTruthy();
+    expect(within(table).getByRole('status', { name: '正在加载批次' })).toBeTruthy();
     expect(table.querySelector('thead')).toBe(header);
     expect(screen.getByLabelText('导入进度摘要')).toBe(summary);
     await act(async () => complete(batch));
@@ -490,7 +490,7 @@ describe('UI04 retained import read states', () => {
       expect(screen.queryByText('中文班')).toBeNull();
       expect(screen.queryByText('原名单.csv')).toBeNull();
       expect((screen.getByRole('button', { name: '选择文件' }) as HTMLButtonElement).disabled).toBe(true);
-      expect(screen.getByLabelText('正在加载班级')).toBeTruthy();
+      expect(within(screen.getByRole('table', { name: '学员导入预检' })).getByRole('status', { name: '正在加载班级' })).toBeTruthy();
       await act(async () => complete([target]));
       await screen.findByText('中文班');
       expect(screen.getByText('等待预检')).toBeTruthy();
@@ -512,7 +512,7 @@ describe('UI04 retained import read states', () => {
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.queryByText('中文班')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-    expect(screen.getByLabelText('正在加载班级')).toBeTruthy();
+    expect(within(screen.getByRole('table', { name: '学员导入预检' })).getByRole('status', { name: '正在加载班级' })).toBeTruthy();
     expect(screen.queryByText('中文班')).toBeNull();
     await act(async () => complete([target]));
     await screen.findByText('中文班');

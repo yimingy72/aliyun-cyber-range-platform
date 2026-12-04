@@ -40,9 +40,15 @@ DO $$ DECLARE ali text; tencent text; BEGIN
   UPDATE "CloudWorkspace" SET "isReadOnly"=false WHERE "id"='legacy-unbound';
   RAISE EXCEPTION 'Unbound history cannot become writable';
  EXCEPTION WHEN check_violation THEN NULL; END;
+ INSERT INTO "PlatformUser" ("id","username","loginUsername","passwordHash","updatedAt")
+ VALUES ('fixture-unassigned','unassigned','unassigned','synthetic-fixture',CURRENT_TIMESTAMP);
+ ASSERT (SELECT "cloudWorkspaceId" IS NULL AND NOT "isPlatformManager" FROM "PlatformUser" WHERE "id"='fixture-unassigned');
+ ASSERT NOT EXISTS (SELECT 1 FROM "WorkspaceMembership" WHERE "userId"='fixture-unassigned');
+ ASSERT NOT EXISTS (SELECT 1 FROM "UserRoleAssignment" WHERE "userId"='fixture-unassigned' AND "status"='active');
  BEGIN
-  INSERT INTO "PlatformUser" ("id","username","loginUsername","passwordHash","updatedAt") VALUES ('fixture-invalid-user','invalid','invalid','synthetic-fixture',CURRENT_TIMESTAMP);
-  RAISE EXCEPTION 'A business user cannot become global through a null workspace';
+  INSERT INTO "PlatformUser" ("id","username","loginUsername","passwordHash","role","isPlatformManager","cloudWorkspaceId","updatedAt")
+  VALUES ('fixture-invalid-manager','invalid-manager','invalid-manager','synthetic-fixture','admin',true,ali,CURRENT_TIMESTAMP);
+  RAISE EXCEPTION 'A platform manager cannot also have a fixed cloud workspace';
  EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN
   UPDATE "PlatformUser" SET "cloudWorkspaceId"=tencent WHERE "id"='fixture-alice';
