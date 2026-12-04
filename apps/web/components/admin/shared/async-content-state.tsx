@@ -1,19 +1,21 @@
 'use client';
 
 import { type ReactNode } from 'react';
+import { Inbox, type LucideIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { AdminNotice } from './admin-notice';
 
 interface AsyncContentStateProps {
   title: string;
-  description: string;
+  description?: string;
   variant: 'empty' | 'error';
   action?: ReactNode;
+  icon?: LucideIcon;
   onRetry?: () => void;
 }
 
-export function AsyncContentState({ title, description, variant, action, onRetry }: AsyncContentStateProps) {
+export function AsyncContentState({ title, description, variant, action, icon: Icon = Inbox, onRetry }: AsyncContentStateProps) {
   if (variant === 'error') {
     return <AdminNotice
       className="w-full"
@@ -25,14 +27,10 @@ export function AsyncContentState({ title, description, variant, action, onRetry
     </AdminNotice>;
   }
   return (
-    <section className="flex flex-col items-start gap-3 py-8" data-slot="async-content-state" data-variant={variant}>
-      <div>
-        <h2 className="font-heading text-base font-medium text-foreground">{title}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">{description}</p>
-      </div>
-      <div className="flex items-center gap-2">
-        {action}
-      </div>
+    <section className="admin-list-empty" data-slot="async-content-state" data-variant="empty">
+      <h2><Icon aria-hidden="true" />{title}</h2>
+      {description && <p>{description}</p>}
+      {action && <div className="flex flex-wrap items-center justify-center gap-2">{action}</div>}
     </section>
   );
 }

@@ -15,6 +15,8 @@ export type SessionUserProfile = {
   cloudWorkspaceId?: string | null;
   isPlatformManager?: boolean;
   selectedCloudWorkspaceId?: string | null;
+  rbacMode?: 'enforce';
+  permissions?: readonly string[];
 };
 
 type SessionTokenPayload = {

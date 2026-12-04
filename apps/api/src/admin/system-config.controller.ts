@@ -23,7 +23,7 @@ export class SystemConfigController {
   }
 
   @Get('instance-type-availability')
-  async getInstanceTypeAvailability(@Query('cpu') cpuText?: string, @Query('memory') memoryText?: string) {
+  async getInstanceTypeAvailability(@Query('cpu') cpuText?: string, @Query('memory') memoryText?: string, @Query('platformImageAssetId') platformImageAssetId?: string) {
     const cpu = Number.parseInt(cpuText ?? '', 10);
     const memory = Number.parseInt(memoryText ?? '', 10);
 
@@ -34,6 +34,7 @@ export class SystemConfigController {
     return this.systemConfigService.getInstanceTypeAvailability({
       cpu,
       memory,
+      ...(platformImageAssetId ? { platformImageAssetId } : {}),
     });
   }
 

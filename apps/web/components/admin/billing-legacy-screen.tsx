@@ -1,10 +1,12 @@
 'use client';
 
+import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
+import { AsyncContentState } from './shared/async-content-state';
+import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { DateTimePicker } from '@/components/ui/date-time-picker';
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
 import { ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react';
 
 import {
@@ -30,7 +32,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import { Skeleton } from '../ui/skeleton';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 import { AdminSelectField } from './shared/admin-select-field';
 import { AdminPageHeader } from './shared/admin-page-header';
@@ -77,7 +78,7 @@ function formatBillingGroupTitle(group: Pick<BillingLaunchGroup, 'kind' | 'title
 }
 
 export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visible = true, resourceAction }: BillingScreenProps) {
-  const router = useRouter();
+  const router = useAdminRouter();
   const { isAdmin, isReady, logout, token } = useAdminSession();
   const workspace = useCloudWorkspace()?.workspace;
   const routeActive = useAdminRouteIsActive('/admin/billing');
@@ -412,21 +413,13 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
   }
 
   if (!token) {
-    return (
-      <main className="admin-shell">
-        <section className="admin-panel admin-login-panel">
-          <h2>正在跳转到管理员登录页...</h2>
-          <p className="admin-empty">检测到当前没有有效的管理员会话。</p>
-        </section>
-      </main>
-    );
+    return <AdminRoutePlaceholder />;
   }
 
   if (!isAdmin) {
     return (
       <main className="admin-shell">
         <section className="admin-panel admin-login-panel">
-          <h2>正在返回主工作台...</h2>
           <p className="admin-empty">当前账号无权访问账单费用。</p>
         </section>
       </main>
@@ -550,8 +543,8 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
 
   return (
     <div className="admin-screen admin-workbench-screen admin-pagination-screen billing-screen gap-3 max-lg:h-auto! max-lg:min-h-full!">
-      <section className="admin-workbench-surface admin-pagination-surface max-lg:flex-none! max-lg:overflow-visible!">
-        <AdminPageHeader artwork="billing"
+      <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface max-lg:flex-none! max-lg:overflow-visible!">
+        <AdminPageHeader
           action={
             <>
               {resourceAction}
@@ -571,7 +564,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button disabled={isSyncing || Boolean(workspace && !workspace.capabilities.billingSync)} title={workspace && !workspace.capabilities.billingSync ? '当前云账号尚未开放账单同步。' : undefined} onClick={() => void handleSync()} type="button">
+              <Button disabled={isSyncing || Boolean(workspace && !workspace.capabilities.billingSync)} title={workspace && !workspace.capabilities.billingSync ? '当前尚未开放账单同步。' : undefined} onClick={() => void handleSync()} type="button">
                 <RefreshCw aria-hidden="true" className={isSyncing ? 'animate-spin' : undefined} />
                 {isSyncing ? '正在同步...' : '立即同步'}
               </Button>
@@ -594,13 +587,13 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
           <div className="grid min-w-36 gap-1 border-r border-border px-4">
             <dt className="text-xs font-medium text-muted-foreground">平台已归属费用</dt>
             <dd className="text-base font-semibold tabular-nums text-foreground">
-              {hasPlatformBillingScope ? summary.currencyTotals?.length ? summary.currencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.totalPretaxAmount, item.currency)}</span>) : formatMoney(summary.totalPretaxAmount, summary.currency ?? 'CNY') : summary ? '范围待确认' : isLoading ? <Skeleton className="h-5 w-20" /> : '未知'}
+              {hasPlatformBillingScope ? summary.currencyTotals?.length ? summary.currencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.totalPretaxAmountExact ?? item.totalPretaxAmount, item.currency)}</span>) : formatMoney(summary.totalPretaxAmountExact ?? summary.totalPretaxAmount, summary.currency ?? 'CNY') : summary ? '范围待确认' : isLoading ? null : '未知'}
             </dd>
           </div>
           <div className="grid min-w-36 gap-1 border-r border-border px-4">
             <dt className="text-xs font-medium text-muted-foreground">平台公共费用</dt>
             <dd className="text-base font-semibold tabular-nums text-foreground">
-              {hasPlatformBillingScope ? summary.currencyTotals?.length ? summary.currencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.platformPretaxAmount, item.currency)}</span>) : formatMoney(summary.platformPretaxAmount, summary.currency ?? 'CNY') : summary ? '范围待确认' : isLoading ? <Skeleton className="h-5 w-20" /> : '未知'}
+              {hasPlatformBillingScope ? summary.currencyTotals?.length ? summary.currencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.platformPretaxAmountExact ?? item.platformPretaxAmount, item.currency)}</span>) : formatMoney(summary.platformPretaxAmountExact ?? summary.platformPretaxAmount, summary.currency ?? 'CNY') : summary ? '范围待确认' : isLoading ? null : '未知'}
             </dd>
           </div>
           <div className="grid min-w-36 gap-1 border-r border-border px-4">
@@ -608,9 +601,9 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
             <dd className="text-base font-semibold tabular-nums text-foreground">
               {hasPlatformBillingScope && summary.unallocatedCurrencyTotals
                 ? summary.unallocatedCurrencyTotals.length
-                  ? summary.unallocatedCurrencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.pretaxAmount, item.currency)}</span>)
+                  ? summary.unallocatedCurrencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.pretaxAmountExact ?? item.pretaxAmount, item.currency)}</span>)
                   : '无未分配记录'
-                : summary && !hasPlatformBillingScope ? '范围待确认' : isLoading && !summary ? <Skeleton className="h-5 w-20" /> : '未知'}
+                : summary && !hasPlatformBillingScope ? '范围待确认' : isLoading && !summary ? null : '未知'}
             </dd>
           </div>
           <div className="grid min-w-36 gap-1 px-4">
@@ -621,7 +614,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                   className="rounded-sm text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary focus-visible:outline-2 focus-visible:outline-primary"
                   onClick={() => setPendingDetailsOpen(open => !open)} type="button">{summary.resourcesWithoutBillCount} 项</button>
               ) : `${summary.resourcesWithoutBillCount} 项`
-                : summary && !hasPlatformBillingScope ? '范围待确认' : isLoading && !summary ? <Skeleton className="h-5 w-20" /> : '未知'}
+                : summary && !hasPlatformBillingScope ? '范围待确认' : isLoading && !summary ? null : '未知'}
             </dd>
           </div>
         </dl>
@@ -786,7 +779,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
               ) : null
             }
           >
-          <div aria-live="polite" className="overflow-hidden rounded border border-border bg-card">
+          <div aria-live="polite" className="bg-card">
             {groupsErrorMessage ? (
               <AdminNotice tone="warning" role="alert" className="m-2"
                 actions={<Button onClick={retryGroups} size="sm" type="button" variant="outline">
@@ -797,30 +790,10 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
               </AdminNotice>
             ) : null}
 
-            {isLoadingGroups && !hasGroupsSnapshot ? (
-              <div className="space-y-3 px-3 py-5" role="status" aria-label="正在加载费用明细">
-                <Skeleton className="h-4 w-48" />
-                <Skeleton className="h-12 w-full" />
-                <Skeleton className="h-12 w-full" />
-                <Skeleton className="h-12 w-full" />
-                <Skeleton className="h-12 w-full" />
-                <Skeleton className="h-12 w-full" />
-              </div>
-            ) : null}
-
-            {isLoadingGroups && hasGroupsSnapshot ? (
-              <p className="border-b border-border px-3 py-2 text-sm text-muted-foreground" role="status">
-                正在更新费用明细...
-              </p>
-            ) : null}
+            {isLoadingGroups && <AdminRoutePlaceholder label={hasGroupsSnapshot ? '正在更新费用明细' : '正在加载费用明细'} />}
 
             {!groups.length && !isLoadingGroups && !groupsErrorMessage ? (
-              <div className="px-3 py-12 text-sm">
-                <h3 className="font-medium text-foreground">当前账期没有费用明细</h3>
-                <p className="mt-1 text-muted-foreground">
-                  {detailView === 'users' ? '当前账期内暂无用户费用明细。' : '当前账期内暂无平台费用明细。'}
-                </p>
-              </div>
+              <AsyncContentState variant="empty" title={detailView === 'users' ? '当前账期内暂无用户费用明细。' : '当前账期内暂无平台费用明细。'} />
             ) : null}
 
             {groups.map((group) => {
@@ -851,7 +824,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                       </span>
                     </span>
                     <span className="inline-flex items-baseline justify-end gap-1 text-right text-sm font-semibold tabular-nums text-foreground">
-                      {formatMoney(group.pretaxAmount, group.currency)}
+                      {formatMoney(group.pretaxAmountExact ?? group.pretaxAmount, group.currency)}
                       <span className="font-medium text-muted-foreground">{group.currency}</span>
                     </span>
                   </Button>
@@ -874,7 +847,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                             {item.billItem} · {formatBillingLineSecondary(item)}
                           </span>
                           <span className="col-start-2 inline-flex items-baseline justify-end gap-1 text-right font-semibold tabular-nums text-foreground sm:col-start-4">
-                            {formatMoney(item.pretaxAmount, item.currency)}
+                            {formatMoney(item.pretaxAmountExact ?? item.pretaxAmount, item.currency)}
                             <span className="font-medium text-muted-foreground">{item.currency}</span>
                           </span>
                         </div>
@@ -896,21 +869,8 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto max-lg:flex-none">
-          {isLoading && !hasOverviewSnapshot ? (
-            <div className="space-y-3 px-3 py-4" role="status" aria-label="正在加载用户账单">
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-9 w-full" />
-              <Skeleton className="h-9 w-full" />
-            </div>
-          ) : null}
-          {isLoading && hasOverviewSnapshot ? (
-            <p className="border-b border-border px-3 py-2 text-sm text-muted-foreground" role="status">
-              正在更新用户账单...
-            </p>
-          ) : null}
+        <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto not-last:border-b border-border max-lg:flex-none">
+          {isLoading && <AdminRoutePlaceholder label={hasOverviewSnapshot ? '正在更新用户账单' : '正在加载用户账单'} />}
           {users.map((user) => (
             <Button variant="ghost"
               aria-pressed={user.userId === selectedUserId && detailView === 'users'}
@@ -929,13 +889,13 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                   {user.launchCount} 个已出账开通任务 · {user.itemCount} 项费用
                 </span>
               </span>
-              <strong className="shrink-0 text-sm font-semibold tabular-nums text-foreground">{user.amounts?.length ? user.amounts.map(item => <span className="block" key={item.currency}>{formatMoney(item.pretaxAmount, item.currency)}</span>) : formatMoney(user.pretaxAmount, user.currency ?? 'CNY')}</strong>
+              <strong className="shrink-0 text-sm font-semibold tabular-nums text-foreground">{user.amounts?.length ? user.amounts.map(item => <span className="block" key={item.currency}>{formatMoney(item.pretaxAmountExact ?? item.pretaxAmount, item.currency)}</span>) : formatMoney(user.pretaxAmountExact ?? user.pretaxAmount, user.currency ?? 'CNY')}</strong>
             </Button>
           ))}
-          {!users.length && !isLoading ? <p className="px-3 py-8 text-sm text-muted-foreground">当前账期内暂无用户账单。</p> : null}
+          {!users.length && !isLoading ? <AsyncContentState variant="empty" title="当前账期内暂无用户账单。" /> : null}
         </div>
         {usersResult.total > usersResult.pageSize ? (
-          <div className="shrink-0 border-t border-border px-2 py-2">
+          <div className="shrink-0 px-2 py-2">
             <AdminPaginationControls
               label="用户账单分页" pagination={usersPagination}
               pageSize={pageSize} isPending={isRefreshingOverview || isLoading}

@@ -8,6 +8,10 @@ import type { CloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { CloudWorkspacesService } from './cloud-workspaces.service';
 import { assertDelegatedApiScopes, hasDelegatedScopes, resolveDelegatedScopes } from '../auth/delegated-api-scopes';
 import { usesKeycloakRoles } from '../auth/keycloak-identity.service';
+import { PlatformAccessService } from '../authorization/platform-access.service';
+import { ALL_PERMISSIONS, platformRbacMode } from '../authorization/permission-catalog';
+import { hasPermission, permissionsForTarget, type AccessTarget } from '../authorization/platform-access';
+import { apiPermissionRule, internallyAuthorizedRoute, isWorkbenchResourceRoute } from '../authorization/api-permissions';
 import { verifyMcpDelegation } from '../auth/mcp-delegation';
 
 type GuardRequest = {
@@ -19,6 +23,7 @@ type GuardRequest = {
   authContext?: RequestAuthContext;
   cloudWorkspaceScope?: CloudWorkspaceScope;
   rawHeaders?: string[];
+  body?: Record<string, unknown>;
 };
 
 @Injectable()
@@ -37,6 +42,7 @@ export class AdminAuthGuard implements CanActivate {
     private readonly oidcJwtVerifier?: OidcJwtVerifier,
     private readonly oidcPrincipalResolver?: OidcPrincipalResolver,
     @Optional() private readonly cloudWorkspaces?: CloudWorkspacesService,
+    @Optional() private readonly access?: PlatformAccessService,
   ) {}
 
   async canActivate(context: ExecutionContext) {
@@ -86,7 +92,8 @@ export class AdminAuthGuard implements CanActivate {
     const user = unified && !delegated
       ? await this.oidcPrincipalResolver.resolve(identity, token) : await this.oidcPrincipalResolver.resolve(identity);
 
-    const profile = {
+    const mode = platformRbacMode();
+    const profile: SessionUserProfile = {
       id: user.id,
       username: user.username,
       role: user.role,
@@ -95,13 +102,27 @@ export class AdminAuthGuard implements CanActivate {
       selectedCloudWorkspaceId: user.selectedCloudWorkspaceId ?? null,
     };
     request.adminUser = profile;
+    if (mode === 'enforce' && !profile.isPlatformManager) {
+      const requestedWorkspace = request.headers['x-cloud-workspace-id'];
+      if (requestedWorkspace !== undefined && requestedWorkspace !== profile.cloudWorkspaceId) throw new ForbiddenException('当前账号不能访问其它云空间。');
+      if (profile.cloudWorkspaceId) request.headers['x-cloud-workspace-id'] = profile.cloudWorkspaceId;
+    }
     request.authContext = {
       user: profile,
       source: (unified ? delegated : claims.authorizedParty === (process.env.MCP_GATEWAY_CLIENT_ID?.trim() || 'mcp-gateway')) ? 'mcp' : 'web',
       oauthClientId: claims.authorizedParty,
+      oidcIdentity: identity,
     };
 
-    if (this.requiresAdmin(request) && user.role !== 'admin') {
+    const method = (request.method ?? 'GET').toUpperCase();
+    if (mode !== 'enforce' && /^\/admin\/(?:learning|teaching)\/theory(?:\/|$)/.test(path)) throw new ForbiddenException('考核需要启用平台授权。');
+    if (mode !== 'enforce' && /^\/admin\/(?:authorization|identity|teaching)(?:\/|$)/.test(path)
+      && !['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+      throw new ForbiddenException('平台授权尚未启用，暂不开放账号、授权和教学写入。');
+    }
+    const legacyAllowed = !this.requiresAdmin(request) || user.role === 'admin';
+    if (mode !== 'enforce' && !legacyAllowed) {
+      if (mode === 'shadow') await this.evaluatePlatformAccess(request, path, profile, false);
       throw new ForbiddenException('Admin access required');
     }
 
@@ -111,7 +132,7 @@ export class AdminAuthGuard implements CanActivate {
       assertDelegatedApiScopes(request.method ?? 'GET', path, scopes);
       request.authContext.delegatedScopes = [...scopes];
     }
-    if (this.cloudWorkspaces && path !== '/admin/session' && (process.env.NODE_ENV !== 'test' || process.env.CLOUD_WORKSPACE_ENFORCE_TEST_SCOPE === '1')) {
+    if (this.cloudWorkspaces && !this.skipsCloudWorkspace(path) && (mode === 'enforce' || process.env.NODE_ENV !== 'test' || process.env.CLOUD_WORKSPACE_ENFORCE_TEST_SCOPE === '1')) {
       const metadataRoute = path === '/admin/cloud-workspaces' || /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(path);
       request.cloudWorkspaceScope = await this.cloudWorkspaces.resolve(profile, metadataRoute ? undefined : request.headers['x-cloud-workspace-id']);
       request.authContext.cloudWorkspaceId = request.cloudWorkspaceScope.cloudWorkspaceId;
@@ -124,7 +145,49 @@ export class AdminAuthGuard implements CanActivate {
       }
     }
 
+    if (mode !== 'off') await this.evaluatePlatformAccess(request, path, profile, legacyAllowed);
     return true;
+  }
+
+  private async evaluatePlatformAccess(request: GuardRequest, path: string, profile: SessionUserProfile, legacyAllowed: boolean) {
+    const mode = platformRbacMode();
+    try {
+      if (!this.access) throw new ForbiddenException('Platform authorization is unavailable');
+      const grants = await this.access.grants(profile.id);
+      const workspaceId = request.cloudWorkspaceScope?.cloudWorkspaceId ?? request.headers['x-cloud-workspace-id'] ?? profile.cloudWorkspaceId;
+      const target: AccessTarget = workspaceId ? { type: 'workspace', id: workspaceId } : { type: 'platform' };
+      const method = (request.method ?? 'GET').toUpperCase();
+      const rule = apiPermissionRule(method, path, request.body);
+      const internal = internallyAuthorizedRoute(method, path);
+      const permissions = permissionsForTarget(grants, profile.id, target);
+      const granted = internal || Boolean(rule
+        && (rule.platform || target.type === 'workspace' && permissions.has('module.range.access'))
+        && rule.all.every(permission => rule.platform && target.type !== 'platform'
+          ? hasPermission(grants, profile.id, permission, { type: 'platform' }) : permissions.has(permission)));
+      this.access.recordComparison(profile.id, `${method} ${path}`, target, legacyAllowed, granted);
+      if (mode === 'enforce') {
+        if (!internal && !rule?.platform && !request.cloudWorkspaceScope) throw new ForbiddenException('工作空间尚未验证。');
+        if (!granted) throw new ForbiddenException('当前账号没有此操作权限。');
+        profile.rbacMode = mode;
+        profile.permissions = ALL_PERMISSIONS.filter(permission => permissions.has(permission));
+      }
+    } catch (error) {
+      if (mode === 'enforce') throw error;
+      this.access?.recordUnavailable(profile.id);
+    }
+  }
+
+  private skipsCloudWorkspace(pathname: string) {
+    return isWorkbenchResourceRoute(pathname)
+      || pathname === '/admin/session'
+      || pathname === '/admin/session/password'
+      || pathname === '/admin/cloud-workspaces'
+      || pathname === '/admin/cloud-workspaces/current'
+      || /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(pathname)
+      || pathname.startsWith('/admin/teaching')
+      || /^\/admin\/learning\/theory(?:\/|$)/.test(pathname)
+      || pathname.startsWith('/admin/identity')
+      || pathname.startsWith('/admin/authorization');
   }
 
   private requiresAdmin(request: { originalUrl?: string; url?: string; method?: string }) {
@@ -139,7 +202,9 @@ export class AdminAuthGuard implements CanActivate {
   }
 
   private isAuthenticatedUserRoute(pathname: string, method: string) {
-    if (pathname === '/admin/session' || pathname === '/admin/cloud-workspaces' || pathname.startsWith('/admin/cloud-workspaces/')) return true;
+    if (isWorkbenchResourceRoute(pathname) || pathname === '/admin/session' || pathname === '/admin/session/password'
+      || pathname === '/admin/cloud-workspaces' || pathname.startsWith('/admin/cloud-workspaces/')) return true;
+    if (pathname.startsWith('/admin/teaching') || pathname.startsWith('/admin/identity') || pathname.startsWith('/admin/authorization')) return true;
     if (AdminAuthGuard.AUTHENTICATED_USER_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
       return true;
     }

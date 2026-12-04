@@ -73,7 +73,7 @@ export function createHttpApp(config: McpConfig, dependencies: HttpAppDependenci
         sendError(res, 400, -32600, 'Invalid cloud workspace header');
         return;
       }
-      if (process.env.PLATFORM_AUTH_MODE === 'keycloak' && workspace && auth.extra?.isPlatformManager !== true &&
+      if (workspace && auth.extra?.isPlatformManager !== true &&
         workspace !== auth.extra?.cloudWorkspaceId) {
         res.setHeader('WWW-Authenticate', bearerChallenge(config, 'insufficient_scope'));
         sendError(res, 403, -32001, 'Insufficient platform permissions');

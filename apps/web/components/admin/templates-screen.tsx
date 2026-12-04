@@ -1,9 +1,10 @@
 'use client';
 
+import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminActionNotice } from './shared/admin-action-notice';
-import { type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { type MouseEvent, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AdminRouteLink, useAdminRouter } from './shared/admin-route-link';
 import { MoreHorizontal, Plus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { RangeInstanceCreateDialog } from './shared/range-instance-create-dialog';
+import { AdminDialog } from './shared/admin-dialog';
 import { Label } from '@/components/ui/label';
 import { TableRow } from '@/components/ui/table';
 
@@ -45,8 +47,7 @@ import {
   getPagination,
   useAdminPageSize,
 } from './admin-pagination';
-import { useAdminRouteIsActive } from './admin-page-cache';
-import { usePlatformTheme } from './platform-theme-menu';
+import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import { AdminPageHeader } from './shared/admin-page-header';
 import {
   AdminDataTable,
@@ -58,12 +59,16 @@ import {
 } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
 import { AdminSelectField } from './shared/admin-select-field';
-import { AdminDialog } from './shared/admin-dialog';
+import { RangeConfigSheet } from './range-config-sheet';
+import { TemplateMetadataDialog } from './resource-metadata-dialogs';
+import { RangeActionHint } from './range-action-hint';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
+import { WorkbenchResourceContext, workbenchReturnHref } from './shared/workbench-resource-context';
 import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
 import { useAdminSession } from './use-admin-session';
+import { canUseRangePermission } from '@/lib/admin-modules';
 
 type TemplatesScreenProps = {
   apiBaseUrl?: string;
@@ -113,9 +118,14 @@ const EMPTY_LAUNCH_INSTANCE_DRAFT: LaunchInstanceDraft = {
   quantity: '1',
 };
 
+function matchesLaunchTarget(request: RangeLaunchBatchRequest, target: Pick<LaunchInstanceDraft, 'templateId' | 'usePublishedVersion'>) {
+  return request.payload.templateId === target.templateId
+    && Boolean(request.payload.usePublishedVersion) === Boolean(target.usePublishedVersion);
+}
+
 const TEMPLATE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'template', label: '靶场', priority: 'primary', width: '20rem' },
-  { id: 'description', label: '靶场描述', priority: 'detail', minWidth: '18rem' },
+  { id: 'template', label: '靶场', priority: 'primary', minWidth: '16rem' },
+  { id: 'description', label: '靶场描述', priority: 'detail', width: 'clamp(18rem, 25vw, 28rem)' },
   { id: 'topology', label: '拓扑概览', priority: 'tertiary', width: '11rem' },
   { id: 'status', label: '状态', priority: 'primary', width: ADMIN_TABLE_WIDTHS.status },
   { id: 'creator', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
@@ -197,22 +207,45 @@ function templateCreator(template: Scenario) {
   return template.createdBy?.trim() || 'admin';
 }
 
-export function TemplatesScreen({
-  apiBaseUrl = 'http://localhost:3001',
-}: TemplatesScreenProps) {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const session = useAdminSession();
+export function TemplatesScreen(props: TemplatesScreenProps) {
+  return <ReadAdminRouteQuery>{query => <TemplatesScreenRoute {...props} query={query} />}</ReadAdminRouteQuery>;
+}
+
+function TemplatesScreenRoute({ query, ...props }: TemplatesScreenProps & { query: AdminRouteQuery }) {
+  const creatorScope = query.get('creator') === 'me' ? 'me' : '';
   const workspace = useCloudWorkspace()?.workspace;
+  const session = useAdminSession();
+  const templateId = query.get('templateId');
+  const scope = JSON.stringify([workspace?.id, creatorScope, templateId, templateId ? query.get('view') : null, session.profile?.id, session.profile?.role, session.profile?.cloudWorkspaceId, session.profile?.isPlatformManager, workspace?.isReadOnly, session.profile?.rbacMode, session.profile?.modules, session.profile?.permissionGrants]);
+  return <TemplatesScreenList {...props} key={scope} searchParams={query} />;
+}
+
+const TemplatesScreenList = memo(function TemplatesScreenList({
+  apiBaseUrl = 'http://localhost:3001',
+  searchParams,
+}: TemplatesScreenProps & { searchParams: AdminRouteQuery }) {
+  const router = useAdminRouter();
+  const requestedAction = searchParams.get('action');
+  const creator = searchParams.get('creator') === 'me' ? 'me' as const : undefined;
+  const templateId = searchParams.get('templateId')?.slice(0, 192) || undefined;
+  const session = useAdminSession();
+  const creatorSuffix = (creator ? ':created' : '') + (templateId ? `:id:${templateId}` : '') + (session.profile?.rbacMode === 'enforce' ? `:access:${JSON.stringify(session.profile.permissionGrants)}` : '');
+  const workspace = useCloudWorkspace()?.workspace;
+  const permissionContext = { workspaceId: workspace?.id ?? session.profile?.cloudWorkspaceId };
+  const canReadMine = canUseRangePermission(session.profile, 'range.template.private.read', permissionContext);
+  const canWrite = canUseRangePermission(session.profile, 'range.template.write', permissionContext);
+  const canPublish = canUseRangePermission(session.profile, 'range.template.publish', permissionContext);
+  const canDelete = canUseRangePermission(session.profile, 'range.template.delete', permissionContext);
   const canProvision = !workspace || (!workspace.isReadOnly && workspace.capabilities.provisioning);
-  const canLaunchRange = canProvision && (!workspace || (workspace.capabilities.rangeProvisioning ?? workspace.provider === 'alibaba_cloud'));
+  const canReadImages = canUseRangePermission(session.profile, 'range.image.read', permissionContext);
+  const canCreateTemplate = canWrite && canReadMine && canReadImages && canProvision;
+  const canCreateRange = canUseRangePermission(session.profile, 'range.orchestration.create', permissionContext);
+  const canLaunchRange = canCreateRange && canProvision && (!workspace || (workspace.capabilities.rangeProvisioning ?? workspace.provider === 'alibaba_cloud'));
   const isPageActive = useAdminRouteIsActive('/admin/scenarios');
-  const theme = usePlatformTheme();
-  const compactWorkbench = theme !== 'classic';
-  const [activeView, setActiveView] = useState<RangeTemplateView>(() => readTemplateView(searchParams.get('view')));
+  const [activeView, setActiveView] = useState<RangeTemplateView>(() => canReadMine ? readTemplateView(searchParams.get('view')) : 'platform');
   const screenCache = useAdminScreenCache();
-  const cachedPlatformTemplates = screenCache?.read<Scenario[]>(apiBaseUrl, session.token, 'templates:platform');
-  const cachedMyTemplates = screenCache?.read<Scenario[]>(apiBaseUrl, session.token, 'templates:mine');
+  const cachedPlatformTemplates = screenCache?.read<Scenario[]>(apiBaseUrl, session.token, `templates:platform${creatorSuffix}`);
+  const cachedMyTemplates = canReadMine ? screenCache?.read<Scenario[]>(apiBaseUrl, session.token, `templates:mine${creatorSuffix}`) : null;
   const cachedActiveTemplates = activeView === 'platform' ? cachedPlatformTemplates : cachedMyTemplates;
   const [platformTemplates, setPlatformTemplates] = useState<Scenario[]>(() => cachedPlatformTemplates?.data ?? []);
   const [myTemplates, setMyTemplates] = useState<Scenario[]>(() => cachedMyTemplates?.data ?? []);
@@ -243,19 +276,32 @@ export function TemplatesScreen({
   const launchPendingRef = useRef(false);
   const launchRequestRef = useRef<RangeLaunchBatchRequest | null>(null);
   const [launchAcceptedCount, setLaunchAcceptedCount] = useState(0);
+  const [launchConflict, setLaunchConflict] = useState<RangeLaunchBatchRequest | null>(null);
   const [pendingEditorTemplateId, setPendingEditorTemplateId] = useState<string | null>(null);
-  const [searchName, setSearchName] = useState('');
-  const [creatorFilter, setCreatorFilter] = useState('');
+  const [searchName, setSearchName] = useState(searchParams.get('search') ?? '');
+  const [creatorFilter, setCreatorFilter] = useState(searchParams.get('author') ?? '');
   const [createDraft, setCreateDraft] = useState<CreateTemplateDraft>(EMPTY_CREATE_TEMPLATE_DRAFT);
   const [editDraft, setEditDraft] = useState<TemplateDraft>(EMPTY_TEMPLATE_DRAFT);
   const [launchDraft, setLaunchDraft] = useState<LaunchInstanceDraft>(EMPTY_LAUNCH_INSTANCE_DRAFT);
   const launchFingerprint = JSON.stringify([launchScope, launchDraft.templateId, launchDraft.name.trim(), launchDraft.expiresAt.trim(), launchDraft.quantity, ...(launchDraft.usePublishedVersion ? ['platform'] : [])]);
-  const canReplayLaunch = launchRequestRef.current?.fingerprint === launchFingerprint;
+  const canReplayLaunch = !!launchRequestRef.current && matchesLaunchTarget(launchRequestRef.current, launchDraft)
+    && launchRequestRef.current.fingerprint === launchFingerprint;
   const createNameRef = useRef<HTMLInputElement>(null);
-  const editNameRef = useRef<HTMLInputElement>(null);
   const launchNameRef = useRef<HTMLInputElement>(null);
-  const [viewPages, setViewPages] = useState<Record<RangeTemplateView, number>>({ platform: 1, mine: 1 });
+  const [viewPages, setViewPages] = useState<Record<RangeTemplateView, number>>({ platform: Math.max(1, Number(searchParams.get('page')) || 1), mine: Math.max(1, Number(searchParams.get('page')) || 1) });
   const { pageSize, setPageSize } = useAdminPageSize();
+
+  useEffect(() => {
+    if (requestedAction !== 'create' || !isPageActive || !session.isReady || !session.token) return;
+
+    const url = new URL(window.location.href);
+    if (url.pathname !== '/admin/scenarios' || url.searchParams.get('action') !== 'create') return;
+    url.searchParams.delete('action');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+
+    if (canReadMine && url.searchParams.get('view') === 'mine') setActiveView('mine');
+    if (canCreateTemplate) setIsCreateDialogOpen(true);
+  }, [requestedAction, isPageActive, session.isReady, session.token, canReadMine, canCreateTemplate]);
 
   function markTableContentUpdated(view: RangeTemplateView) {
     setTableContentVersions((current) => ({
@@ -294,7 +340,7 @@ export function TemplatesScreen({
       return;
     }
 
-    const cachedTemplates = screenCache?.read<Scenario[]>(apiBaseUrl, session.token, `templates:${activeView}`);
+    const cachedTemplates = screenCache?.read<Scenario[]>(apiBaseUrl, session.token, `templates:${activeView}${creatorSuffix}`);
 
     if (
       loadedViews[activeView] &&
@@ -318,9 +364,9 @@ export function TemplatesScreen({
     setActionSuccessMessage(null);
     setIsLoading(true);
 
-    const loadTemplates = () => fetchRangeTemplates(apiBaseUrl, token, activeView);
+    const loadTemplates = () => creator || templateId ? fetchRangeTemplates(apiBaseUrl, token, activeView, { creator, templateId }) : fetchRangeTemplates(apiBaseUrl, token, activeView);
     const request = screenCache
-      ? screenCache.load(apiBaseUrl, token, `templates:${activeView}`, loadTemplates, {
+      ? screenCache.load(apiBaseUrl, token, `templates:${activeView}${creatorSuffix}`, loadTemplates, {
           force: loadAttempt > 0,
         })
       : loadTemplates();
@@ -387,9 +433,21 @@ export function TemplatesScreen({
     screenCache,
     session.isReady,
     session.token,
+    creator,
+    creatorSuffix,
+    templateId,
   ]);
 
   const scenarios = activeView === 'platform' ? platformTemplates : myTemplates;
+  useEffect(() => {
+    if (requestedAction !== 'launch' || !templateId || !isPageActive || !session.token || isLoading || !loadedViews[activeView]) return;
+    const url = new URL(window.location.href);
+    if (url.pathname !== '/admin/scenarios' || url.searchParams.get('action') !== 'launch' || url.searchParams.get('templateId') !== templateId) return;
+    url.searchParams.delete('action');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    const target = scenarios.find(template => template.id === templateId);
+    if (target && canLaunchRange && (activeView === 'mine' || isPublishedScenario(target))) openLaunchDialog(target);
+  }, [activeView, canLaunchRange, isLoading, isPageActive, loadedViews, requestedAction, scenarios, session.token, templateId]);
 
   const creatorOptions = useMemo(() =>
     [...new Set(scenarios.map(templateCreator))]
@@ -405,7 +463,10 @@ export function TemplatesScreen({
     );
   }, [creatorFilter, searchName, scenarios]);
 
+  const previousFilters = useRef([activeView, creatorFilter, searchName]);
   useEffect(() => {
+    if (JSON.stringify(previousFilters.current) === JSON.stringify([activeView, creatorFilter, searchName])) return;
+    previousFilters.current = [activeView, creatorFilter, searchName];
     setViewPages((current) => ({
       ...current,
       [activeView]: 1,
@@ -416,13 +477,13 @@ export function TemplatesScreen({
   const pagedTemplates = filteredTemplates.slice(activePagination.startIndex, activePagination.endIndex);
 
   useEffect(() => {
-    if (viewPages[activeView] !== activePagination.page) {
+    if (loadedViews[activeView] && viewPages[activeView] !== activePagination.page) {
       setViewPages((current) => ({
         ...current,
         [activeView]: activePagination.page,
       }));
     }
-  }, [activePagination.page, activeView, viewPages]);
+  }, [activePagination.page, activeView, viewPages, loadedViews]);
 
   function handlePageSizeChange(nextValue: 20 | 50 | 100) {
     setPageSize(nextValue);
@@ -430,6 +491,7 @@ export function TemplatesScreen({
   }
 
   function setActiveViewWithUrl(nextView: RangeTemplateView) {
+    if (nextView === 'mine' && !canReadMine) return;
     setErrorMessage(null);
     setRevalidationErrorMessage(null);
     setActiveView(nextView);
@@ -466,11 +528,13 @@ export function TemplatesScreen({
 
   function syncOwnedTemplate(savedScenario: Scenario, options: { addToMyTemplates?: boolean } = {}) {
     screenCache?.invalidate(apiBaseUrl, session.token, 'templates:');
-    setMyTemplates((previous) =>
-      previous.some((scenario) => scenario.id === savedScenario.id) || options.addToMyTemplates
-        ? upsertScenario(previous, savedScenario)
-        : previous,
-    );
+    setMyTemplates((previous) => {
+      if (creator && savedScenario.ownerUserId !== session.profile?.id && !isPublishedScenario(savedScenario)) {
+        return removeScenario(previous, savedScenario.id);
+      }
+      return previous.some(scenario => scenario.id === savedScenario.id) || options.addToMyTemplates
+        ? upsertScenario(previous, savedScenario) : previous;
+    });
     setPlatformTemplates((previous) =>
       savedScenario.visibility === 'platform' ? upsertScenario(previous, savedScenario) : removeScenario(previous, savedScenario.id),
     );
@@ -518,10 +582,13 @@ export function TemplatesScreen({
 
   function closeCreateDialog() {
     setIsCreateDialogOpen(false);
+    setActionErrorMessage(null);
     setCreateDraft(EMPTY_CREATE_TEMPLATE_DRAFT);
   }
 
   function openEditDialog(scenario: Scenario) {
+    if (!canManageTemplate(scenario)) return;
+    setActionErrorMessage(null);
     setEditingTemplateId(scenario.id);
     setEditDraft({
       name: scenario.name?.trim() || scenario.slug,
@@ -531,22 +598,54 @@ export function TemplatesScreen({
 
   function closeEditDialog() {
     setEditingTemplateId(null);
+    setActionErrorMessage(null);
     setEditDraft(EMPTY_TEMPLATE_DRAFT);
   }
 
+  function templateSourceView(template: Scenario): RangeTemplateView {
+    if (!creator) return activeView;
+    return template.ownerUserId === session.profile?.id ? 'mine' : 'platform';
+  }
+
   function openLaunchDialog(template: Scenario) {
+    if (!canLaunchRange) return;
+    const target = {
+      templateId: template.id,
+      usePublishedVersion: templateSourceView(template) === 'platform',
+      templateName: getScenarioDisplayName(template),
+    };
     const original = readRangeLaunchBatch(launchScope);
+    if (original && !matchesLaunchTarget(original, target)) {
+      showLaunchConflict(original);
+      return;
+    }
+    setLaunchConflict(null);
     launchRequestRef.current = original;
     setLaunchAcceptedCount(original?.accepted.length ?? 0);
     setActionErrorMessage(original ? '创建结果尚未确认，请继续查询原请求；已受理的实例不会重复提交。' : null);
-    setLaunchDraft(original ? { templateId: original.payload.templateId, usePublishedVersion: original.payload.usePublishedVersion, templateName: getScenarioDisplayName(template), name: original.payload.name, expiresAt: original.expiresAtInput, quantity: String(original.quantity) } : {
-      templateId: template.id,
-      usePublishedVersion: activeView === 'platform',
-      templateName: getScenarioDisplayName(template),
-      name: buildRangeInstanceName(template),
-      expiresAt: '',
-      quantity: '1',
+    setLaunchDraft({
+      ...target,
+      name: original?.payload.name ?? buildRangeInstanceName(template),
+      expiresAt: original?.expiresAtInput ?? '',
+      quantity: String(original?.quantity ?? 1),
     });
+  }
+
+  function showLaunchConflict(original: RangeLaunchBatchRequest) {
+    setLaunchDraft(EMPTY_LAUNCH_INSTANCE_DRAFT);
+    setActionErrorMessage(null);
+    setLaunchConflict(original);
+  }
+
+  function originalLaunchHref(original: RangeLaunchBatchRequest) {
+    const query = new URLSearchParams({
+      view: original.payload.usePublishedVersion ? 'platform' : 'mine',
+      templateId: original.payload.templateId,
+      action: 'launch',
+    });
+    const returnTo = workbenchReturnHref(searchParams.get('returnTo'));
+    if (returnTo) query.set('returnTo', returnTo);
+    return `/admin/scenarios?${query}`;
   }
 
   function closeLaunchDialog() {
@@ -558,10 +657,12 @@ export function TemplatesScreen({
   }
 
   function openConfirmDialog(type: 'delete', template: Scenario) {
+    if (!canDelete || !(canMaintainOwnedTemplate(template) || canModerateTemplate(template))) return;
     setConfirmState({ type, template });
   }
 
   async function handleCreateTemplate() {
+    if (!canCreateTemplate) return;
     const payload = {
       draftId: createNewTemplateDraftId(),
       name: createDraft.name.trim(),
@@ -579,6 +680,7 @@ export function TemplatesScreen({
   }
 
   async function handleUpdateTemplate(id: string) {
+    if (!editingTemplate || !canManageTemplate(editingTemplate)) return;
     if (!session.token) {
       throw new Error('admin session missing');
     }
@@ -599,13 +701,19 @@ export function TemplatesScreen({
       closeEditDialog();
       setActionSuccessMessage('靶场信息已保存。');
     } catch (error: unknown) {
-      handleProtectedActionError(error, '编排中心保存失败，请检查输入后重试。');
+      if (isUnauthorizedAdminError(error)) {
+        session.logout();
+        router.replace('/admin/login');
+      } else {
+        setActionErrorMessage(error instanceof Error && error.message ? error.message : '编排中心保存失败，请检查输入后重试。');
+      }
     } finally {
       setIsSubmitting(false);
     }
   }
 
   async function handleShareTemplate(template: Scenario): Promise<Scenario> {
+    if (!canPublish || !(canMaintainOwnedTemplate(template) || canModerateTemplate(template))) return template;
     if (!session.token) {
       throw new Error('admin session missing');
     }
@@ -626,6 +734,7 @@ export function TemplatesScreen({
   }
 
   async function handleUnshareTemplate(template: Scenario): Promise<Scenario> {
+    if (!canPublish || !(canMaintainOwnedTemplate(template) || canModerateTemplate(template))) return template;
     if (!session.token) {
       throw new Error('admin session missing');
     }
@@ -646,6 +755,8 @@ export function TemplatesScreen({
   }
 
   async function handleDeleteTemplate(id: string): Promise<void> {
+    const target = scenarios.find((item) => item.id === id);
+    if (!canDelete || !target || !(canMaintainOwnedTemplate(target) || canModerateTemplate(target))) return;
     if (!session.token) {
       throw new Error('admin session missing');
     }
@@ -683,7 +794,7 @@ export function TemplatesScreen({
     setIsSubmitting(true);
 
     try {
-      const savedTemplate = await cloneRangeTemplate(apiBaseUrl, session.token, scenario.id, ...(activeView === 'platform' ? ['platform'] as const : []));
+      const savedTemplate = await cloneRangeTemplate(apiBaseUrl, session.token, scenario.id, ...(templateSourceView(scenario) === 'platform' ? ['platform'] as const : []));
       syncOwnedTemplate(savedTemplate, { addToMyTemplates: true });
       return savedTemplate;
     } catch (error: unknown) {
@@ -694,14 +805,23 @@ export function TemplatesScreen({
   }
 
   async function handleCloneTemplate(scenario: Scenario) {
+    if (!canWrite || !canProvision) return;
     await cloneTemplateToOwnedScenario(scenario);
     setActionSuccessMessage('靶场模板副本已创建。');
   }
 
   function handleOpenTemplateEditor(template: Scenario) {
-    if (activeView !== 'mine' || pendingEditorTemplateId) return;
+    if (pendingEditorTemplateId) return;
     setPendingEditorTemplateId(template.id);
-    router.push(`/admin/scenarios/${template.id}`);
+    const listQuery = new URLSearchParams(searchParams.toString());
+    listQuery.set('view', activeView);
+    if (searchName) listQuery.set('search', searchName); else listQuery.delete('search');
+    if (creatorFilter) listQuery.set('author', creatorFilter); else listQuery.delete('author');
+    listQuery.set('page', String(activePagination.page));
+    const detailQuery = new URLSearchParams({ listReturnTo: `/admin/scenarios?${listQuery}` });
+    const returnTo = workbenchReturnHref(searchParams.get('returnTo'));
+    if (returnTo) detailQuery.set('returnTo', returnTo);
+    router.push(`/admin/scenarios/${template.id}?${detailQuery}`);
   }
 
   async function handleOpenGenerateInstance(template: Scenario) {
@@ -718,7 +838,7 @@ export function TemplatesScreen({
   }
 
   async function handleLaunchInstance() {
-    if (!canLaunchRange || launchPendingRef.current) return;
+    if (!canLaunchRange || !launchDraft.templateId || launchPendingRef.current) return;
     if (!session.token) {
       throw new Error('admin session missing');
     }
@@ -736,17 +856,26 @@ export function TemplatesScreen({
       return;
     }
 
-    if (!canReplayLaunch) {
+    const original = readRangeLaunchBatch(launchScope) ?? launchRequestRef.current;
+    if (original && !matchesLaunchTarget(original, launchDraft)) {
+      showLaunchConflict(original);
+      return;
+    }
+    let request = original;
+    if (original?.fingerprint !== launchFingerprint) {
       const quantity = Number(launchDraft.quantity);
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) { setActionErrorMessage('创建数量必须是 1–99 的整数。'); return; }
       if (!Number.isFinite(Date.parse(expiresAt))) { setActionErrorMessage('请选择有效的到期时间。'); return; }
       const expiryError = workspace?.provider === 'tencent_cloud' ? cloudExpiryError(expiresAt, workspace.provider) : null;
       if (expiryError) { setActionErrorMessage(expiryError); return; }
+      if (original) { setActionErrorMessage('当前拓扑有创建请求待核验，请关闭并重新打开此拓扑的创建窗口，继续查询原请求。'); return; }
       const payload = { templateId: launchDraft.templateId, name, expiresAt: new Date(expiresAt).toISOString(),
         ...(launchDraft.usePublishedVersion ? { usePublishedVersion: true } : {}) };
-      launchRequestRef.current = { fingerprint: launchFingerprint, key: crypto.randomUUID(), payload, quantity, expiresAtInput: launchDraft.expiresAt, accepted: [] };
+      request = { fingerprint: launchFingerprint, key: crypto.randomUUID(), payload, templateName: launchDraft.templateName,
+        quantity, expiresAtInput: launchDraft.expiresAt, accepted: [] };
     }
-    const request = launchRequestRef.current!;
+    if (!request) return;
+    launchRequestRef.current = request;
     launchPendingRef.current = true;
     setActionErrorMessage(null);
     setActionSuccessMessage(null);
@@ -783,37 +912,40 @@ export function TemplatesScreen({
   }
 
   if (!session.token) {
-    return (
-      <main className="admin-shell">
-        <section className="admin-panel admin-login-panel">
-          <h2>正在跳转到管理员登录页...</h2>
-          <p className="admin-empty">检测到当前没有有效的管理员会话。</p>
-        </section>
-      </main>
-    );
+    return <AdminRoutePlaceholder />;
   }
 
   const isActiveViewLoading = !loadedViews[activeView] && !errorMessage;
-  const createTemplateAction = <Button disabled={!canProvision} onClick={() => setIsCreateDialogOpen(true)} type="button"><Plus aria-hidden="true" />新建拓扑</Button>;
+  const createReason = canCreateTemplate ? undefined : workspace?.isReadOnly ? '当前仅可查看拓扑。' : '当前未启用拓扑创建。';
+  const createTemplateAction = canWrite ? <RangeActionHint reason={createReason}>
+    <Button id="range-create-template" aria-description={createReason} disabled={!canCreateTemplate} onClick={() => { setActionErrorMessage(null); setIsCreateDialogOpen(true); }} type="button"><Plus aria-hidden="true" />新建拓扑</Button>
+  </RangeActionHint> : undefined;
+
+  function canModerateTemplate(template: Scenario) {
+    return session.isAdmin && !workspace?.isReadOnly && isPublishedScenario(template);
+  }
+
+  function canMaintainOwnedTemplate(template: Scenario) {
+    return !workspace?.isReadOnly && Boolean(template.canManage === true || session.profile?.id && template.ownerUserId === session.profile.id);
+  }
 
   function canManageTemplate(template: Scenario) {
-    return !workspace?.isReadOnly && (template.canManage ?? Boolean(session.profile?.id && template.ownerUserId === session.profile.id));
+    return canWrite && !workspace?.isReadOnly && (template.canManage ?? Boolean(session.profile?.id && template.ownerUserId === session.profile.id));
   }
 
   return (
     <div className="admin-screen template-workbench-screen admin-pagination-screen" onClickCapture={handleScreenClickCapture}>
-      {actionErrorMessage && !launchDraft.templateId ? <AdminNotice tone="error" className="mb-3">{actionErrorMessage}</AdminNotice> : null}
+      {actionErrorMessage && !launchDraft.templateId && !isCreateDialogOpen && !editingTemplate ? <AdminNotice tone="error" className="mb-3">{actionErrorMessage}</AdminNotice> : null}
       {isPageActive ? <AdminActionNotice message={actionSuccessMessage} onDismiss={() => setActionSuccessMessage(null)} /> : null}
 
-      <section className="admin-workbench-surface admin-pagination-surface">
-        <AdminPageHeader artwork="scenarios" description="管理可复用的演练蓝图" title="编排中心" action={compactWorkbench ? createTemplateAction : undefined}
+      <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
+        <AdminPageHeader title="编排中心" description="管理可复用的演练蓝图。" action={createTemplateAction}
           overview={{ metrics: [
             { label: '已发布', tone: 'green', value: loadedViews[activeView] ? scenarios.filter(item => item.status === 'published').length : null },
             { label: '当前视图', tone: 'blue', value: loadedViews[activeView] ? scenarios.length : null },
             { label: '未发布', tone: 'red', value: loadedViews[activeView] ? scenarios.filter(item => item.status === 'private').length : null },
           ] }} />
-        {!canProvision ? <p className="mt-4 text-sm text-muted-foreground">{workspace?.isReadOnly ? "当前账号工作空间为只读历史。" : "当前云厂商的拓扑编排与实例创建仍在开发。"}</p> : null}
-        {canProvision && !canLaunchRange ? <p className="mt-4 text-sm text-muted-foreground">腾讯云编排开启待受控回收验证；可继续编辑模板和创建单实例。</p> : null}
+        <WorkbenchResourceContext />
         <div className="admin-workbench-list mt-4 flex min-h-0 flex-1 flex-col">
           <AdminListToolbar
             listTitle="拓扑清单"
@@ -828,7 +960,7 @@ export function TemplatesScreen({
             searchLabel="筛选靶场名"
             searchPlaceholder="筛选靶场名"
             searchValue={searchName}
-            searchControls={
+            searchControls={creator ? undefined :
               <AdminSelectField
                 ariaLabel="按创建人筛选"
                 className="w-full sm:w-40"
@@ -838,12 +970,11 @@ export function TemplatesScreen({
                 value={creatorFilter}
               />
             }
-            views={[
+            views={creator ? [{ label: '我创建的拓扑', value: activeView }] : [
               { label: '平台拓扑', value: 'platform' },
-              { label: '我的拓扑', value: 'mine' },
+              ...(canReadMine ? [{ label: '我的拓扑', value: 'mine' }] : []),
             ]}
             compactViewAction
-            action={!compactWorkbench ? <div className="flex flex-wrap gap-2">{createTemplateAction}</div> : undefined}
           >
             <AdminPaginatedList
               className="mt-4"
@@ -864,7 +995,7 @@ export function TemplatesScreen({
                 ) : null
               }
             >
-              <AdminDataTable
+              <AdminDataTable rangeDirectory
                 columns={TEMPLATE_COLUMNS}
                 contentVersion={tableContentVersions[activeView]}
                 isRefreshing={isLoading || isActiveViewLoading}
@@ -911,7 +1042,7 @@ export function TemplatesScreen({
                               ? '你可以新建一个靶场并开始编排。'
                               : '平台暂时没有可用的已发布拓扑。'
                           }
-                          title="当前筛选条件下没有靶场"
+                          title={searchName.trim() || creatorFilter ? '当前筛选条件下没有靶场' : activeView === 'mine' ? '暂无我的拓扑' : '暂无平台拓扑'}
                           variant="empty"
                         />
                       </>
@@ -921,15 +1052,17 @@ export function TemplatesScreen({
                   const rows = pagedTemplates.map((template) => {
                     const isPublished = isPublishedScenario(template);
                     const isShared = template.visibility === 'platform';
-                    const mine = activeView === 'mine';
+                    const mine = templateSourceView(template) === 'mine';
                     const canManageCurrentTemplate = mine && canManageTemplate(template);
-                    const canModerate = !mine && session.isAdmin && isPublished && !workspace?.isReadOnly;
-                    const canConsumeTemplate = canManageCurrentTemplate || isPublished;
+                    const canModerate = !mine && canModerateTemplate(template);
+                    const canConsumeTemplate = canMaintainOwnedTemplate(template) || isPublished;
+                    const canPublishCurrentTemplate = canPublish && (canMaintainOwnedTemplate(template) || canModerate);
+                    const canDeleteCurrentTemplate = canDelete && (canMaintainOwnedTemplate(template) || canModerate);
 
                     return (
-                      <TableRow key={template.id}>
+                      <TableRow key={template.id} data-state={templateId === template.id ? 'selected' : undefined}>
                         <AdminDataTableCell className="font-medium" column={templateColumn!}>
-                          {getScenarioDisplayName(template)}
+                          <button id={`template-name-${template.id}`} data-detail-opener="" className="text-left underline underline-offset-2" type="button" onClick={() => handleOpenTemplateEditor(template)}>{getScenarioDisplayName(template)}</button>
                         </AdminDataTableCell>
                         <AdminDataTableCell
                           className="max-w-72 whitespace-normal text-muted-foreground"
@@ -952,23 +1085,25 @@ export function TemplatesScreen({
                         </AdminDataTableCell>
                         <AdminDataTableCell column={actionsColumn!}>
                           <div className="flex justify-start gap-1">
-                            {mine ? (
+                            {mine || !canLaunchRange ? (
                               <Button
-                                disabled={isSubmitting || pendingEditorTemplateId !== null || (!canManageCurrentTemplate && !workspace?.isReadOnly)}
+                                disabled={isSubmitting || pendingEditorTemplateId !== null}
+                                id={`template-open-${template.id}`} data-detail-opener=""
                                 size="sm"
                                 type="button"
                                 onClick={() => handleOpenTemplateEditor(template)}
                               >
-                                {pendingEditorTemplateId === template.id ? '正在进入编排...' : '进入编排'}
+                                {pendingEditorTemplateId === template.id ? '正在进入编排...' : canManageCurrentTemplate && canReadImages ? '进入编排' : '查看拓扑'}
                               </Button>
                             ) : (
                               <Button disabled={isSubmitting || !canLaunchRange || !isPublished} size="sm" type="button" variant="outline"
                                 onClick={() => void handleOpenGenerateInstance(template)}>创建实例</Button>
                             )}
-                            {canConsumeTemplate ? (
+                            {canConsumeTemplate && (canWrite || canPublishCurrentTemplate || canDeleteCurrentTemplate || mine && canLaunchRange) ? (
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
                                   <Button
+                                    id={`range-edit-template-menu-${template.id}`}
                                     aria-label="更多操作"
                                     disabled={isSubmitting}
                                     size="icon-sm"
@@ -979,32 +1114,27 @@ export function TemplatesScreen({
                                   </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end">
-                                  <DropdownMenuItem disabled={workspace?.isReadOnly} onSelect={() => void handleCloneTemplate(template)}>
+                                  {canWrite ? <DropdownMenuItem disabled={workspace?.isReadOnly} onSelect={() => void handleCloneTemplate(template)}>
                                     复制模板
-                                  </DropdownMenuItem>
+                                  </DropdownMenuItem> : null}
                                   {canManageCurrentTemplate ? (
-                                    <>
-                                      <DropdownMenuItem onSelect={() => openEditDialog(template)}>
-                                        编辑信息
-                                      </DropdownMenuItem>
-                                      {isShared ? (
-                                        <DropdownMenuItem onSelect={() => void handleUnshareTemplate(template)}>
-                                          回退为私有
-                                        </DropdownMenuItem>
-                                      ) : (
-                                        <DropdownMenuItem onSelect={() => void handleShareTemplate(template)}>
-                                          发布到平台
-                                        </DropdownMenuItem>
-                                      )}
-                                    </>
+                                    <DropdownMenuItem onSelect={() => openEditDialog(template)}>
+                                      编辑信息
+                                    </DropdownMenuItem>
                                   ) : null}
-                                  {mine && <DropdownMenuItem disabled={!canLaunchRange} onSelect={() => void handleOpenGenerateInstance(template)}>
+                                  {canPublishCurrentTemplate ? isShared ? (
+                                    <DropdownMenuItem onSelect={() => void handleUnshareTemplate(template)}>
+                                      回退为私有
+                                    </DropdownMenuItem>
+                                  ) : (
+                                    <DropdownMenuItem onSelect={() => void handleShareTemplate(template)}>
+                                      发布到平台
+                                    </DropdownMenuItem>
+                                  ) : null}
+                                  {mine && canLaunchRange && <DropdownMenuItem onSelect={() => void handleOpenGenerateInstance(template)}>
                                     创建实例
                                   </DropdownMenuItem>}
-                                  {canModerate ? (
-                                    <DropdownMenuItem onSelect={() => void handleUnshareTemplate(template)}>回退为私有</DropdownMenuItem>
-                                  ) : null}
-                                  {canManageCurrentTemplate || canModerate ? (
+                                  {canDeleteCurrentTemplate ? (
                                     <DropdownMenuItem
                                       variant="destructive"
                                       onSelect={() => openConfirmDialog('delete', template)}
@@ -1029,7 +1159,8 @@ export function TemplatesScreen({
         </div>
       </section>
 
-      <AdminDialog
+      <RangeConfigSheet
+        returnFocusId="range-create-template"
         footer={
           <>
             <Button disabled={isSubmitting} type="button" variant="outline" onClick={closeCreateDialog}>
@@ -1051,6 +1182,7 @@ export function TemplatesScreen({
         }}
       >
           <div className="grid gap-3">
+            {actionErrorMessage ? <AdminNotice tone="error">{actionErrorMessage}</AdminNotice> : null}
             <div className="grid gap-1.5">
               <Label htmlFor="create-template-name">靶场名</Label>
               <Input
@@ -1069,53 +1201,21 @@ export function TemplatesScreen({
               />
             </div>
           </div>
-      </AdminDialog>
+      </RangeConfigSheet>
 
-      <AdminDialog
-        footer={
-          <>
-            <Button disabled={isSubmitting} type="button" variant="outline" onClick={closeEditDialog}>
-              取消编辑
-            </Button>
-            <Button
-              disabled={isSubmitting || !editingTemplate}
-              type="button"
-              onClick={() => editingTemplate && void handleUpdateTemplate(editingTemplate.id)}
-            >
-              保存信息
-            </Button>
-          </>
-        }
-        initialFocusRef={editNameRef}
-        open={Boolean(editingTemplate)}
-        pending={isSubmitting}
-        title="编辑靶场"
-        onOpenChange={(open) => {
-          if (!open) {
-            closeEditDialog();
-          }
-        }}
-      >
-          <div className="grid gap-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor="edit-template-name">靶场名</Label>
-              <Input
-                id="edit-template-name"
-                ref={editNameRef}
-                value={editDraft.name}
-                onChange={(event) => setEditDraft((previous) => ({ ...previous, name: event.target.value }))}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="edit-template-description">靶场描述</Label>
-              <Input
-                id="edit-template-description"
-                value={editDraft.description}
-                onChange={(event) => setEditDraft((previous) => ({ ...previous, description: event.target.value }))}
-              />
-            </div>
-          </div>
-      </AdminDialog>
+      {editingTemplate ? <TemplateMetadataDialog draft={editDraft} onChange={setEditDraft} error={actionErrorMessage}
+        returnFocusId={`range-edit-template-menu-${editingTemplateId}`} pending={isSubmitting}
+        onClose={closeEditDialog} onSave={() => void handleUpdateTemplate(editingTemplate.id)} /> : null}
+
+      {launchConflict && isPageActive ? <AdminDialog open size="compact" title="原创建请求待核验"
+        onOpenChange={open => { if (!open) setLaunchConflict(null); }}
+        footer={<>
+          <Button type="button" variant="outline" onClick={() => setLaunchConflict(null)}>取消</Button>
+          <Button asChild><AdminRouteLink href={originalLaunchHref(launchConflict)}>返回原拓扑核验</AdminRouteLink></Button>
+        </>}>
+        <p className="text-sm">「{launchConflict.templateName || launchConflict.payload.templateId}」的创建结果尚未确认。
+          请从{launchConflict.payload.usePublishedVersion ? '平台发布版' : '我的拓扑'}查询原请求。</p>
+      </AdminDialog> : null}
 
       <RangeInstanceCreateDialog
         title="创建实例"
@@ -1157,4 +1257,4 @@ export function TemplatesScreen({
       />
     </div>
   );
-}
+});

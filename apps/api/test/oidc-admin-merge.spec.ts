@@ -24,7 +24,8 @@ async function fixture() {
     oidcIssuer: issuer, oidcSubject: input.subject,
   });
   const identity = { resolve: jest.fn().mockResolvedValue({ username: 'owner', role: 'admin', workspaceIds: [] }) };
-  const prisma = { cloudWorkspace: { findUnique: jest.fn().mockResolvedValue({ id: 'space-a', archivedAt: null }) } };
+  const prisma = {
+    platformUser: { findUnique: jest.fn().mockResolvedValue({ lifecycleType: 'staff', status: 'active', accessBlockReasons: [], classEnrollments: [] }) }, cloudWorkspace: { findUnique: jest.fn().mockResolvedValue({ id: 'space-a', archivedAt: null }) } };
   const resolver = new OidcPrincipalResolver(repository, identity as never, prisma as never);
   return { repository, owner, identity, prisma, resolver };
 }

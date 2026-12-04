@@ -1,8 +1,8 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { AdminListToolbar } from './admin-list-toolbar';
+import { AdminListSearch, AdminListToolbar } from './admin-list-toolbar';
 
 afterEach(cleanup);
 
@@ -37,6 +37,29 @@ function ControlledAdminListToolbar({
 }
 
 describe('AdminListToolbar', () => {
+  it('commits Chinese input after composition and applies Enter immediately', () => {
+    vi.useFakeTimers();
+    try {
+      const commit = vi.fn();
+      render(<AdminListSearch debounceSearch searchLabel="搜索班级" searchPlaceholder="班级名称" searchValue="" onSearchChange={commit} />);
+      const search = screen.getByRole('searchbox');
+      fireEvent.compositionStart(search);
+      fireEvent.change(search, { target: { value: 'zhong' } });
+      fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
+      act(() => vi.advanceTimersByTime(300));
+      expect(commit).not.toHaveBeenCalled();
+
+      fireEvent.change(search, { target: { value: '中' } });
+      fireEvent.compositionEnd(search);
+      fireEvent.change(search, { target: { value: '中文' } });
+      fireEvent.keyDown(search, { key: 'Enter' });
+      act(() => vi.advanceTimersByTime(300));
+      expect(commit.mock.calls).toEqual([['中文']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('forwards arbitrary search and keeps the selected keyboard view associated with its panel', async () => {
     const onSearchChange = vi.fn();
     const onViewChange = vi.fn();
@@ -84,12 +107,15 @@ describe('AdminListToolbar', () => {
 
     expect(searchControls.contains(screen.getByRole('searchbox', { name: '筛选镜像名' }))).toBe(true);
     expect(searchControls.contains(screen.getByRole('button', { name: '全部标签' }))).toBe(true);
-    expect(screen.getByRole('searchbox', { name: '筛选镜像名' }).parentElement?.className).toContain('sm:w-60');
-    expect(searchControls.className).toContain('sm:shrink-0');
-    expect(searchControls.parentElement?.className).toContain('sm:flex-wrap');
+    const searchField = screen.getByRole('searchbox', { name: '筛选镜像名' }).parentElement;
+    expect(searchField?.classList.contains('w-60')).toBe(true);
+    expect(searchField?.classList.contains('max-w-full')).toBe(true);
+    expect(searchControls.classList.contains('flex-wrap')).toBe(true);
+    expect(searchControls.parentElement?.className).toContain('flex-wrap');
+    expect(searchControls.parentElement?.contains(screen.getByRole('button', { name: '创建实例' }))).toBe(true);
   });
 
-  it('reserves a fixed view-action slot for tabbed toolbars', () => {
+  it('omits the action slot when a tabbed toolbar has no action', () => {
     render(
       <AdminListToolbar
         activeView="platform"
@@ -107,10 +133,7 @@ describe('AdminListToolbar', () => {
       </AdminListToolbar>,
     );
 
-    const actionSlot = screen.getByTestId('admin-list-toolbar-view-action');
-
-    expect(actionSlot.className).toContain('w-36');
-    expect(actionSlot.textContent).toBe('');
+    expect(screen.queryByTestId('admin-list-toolbar-view-action')).toBeNull();
   });
 
   it('can keep a tabbed action adjacent to the view labels', () => {

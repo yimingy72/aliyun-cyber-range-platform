@@ -132,7 +132,7 @@ function createRepository(template: ReturnType<typeof createTemplate>) {
         currentPublishedVersionId: 'published-1',
       }),
     ),
-    getPlatformUserById: jest.fn().mockResolvedValue(null),
+    listCreatorUsernames: jest.fn().mockResolvedValue([]),
   } as unknown as AdminRepository & {
     createRangeTemplate: jest.Mock;
     saveRangeTemplateTopology: jest.Mock;

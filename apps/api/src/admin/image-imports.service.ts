@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 import { SystemConfigService } from './system-config.service';
 
@@ -12,6 +12,7 @@ import { CreateImageImportDto } from './dto/image-import.dto';
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
 import { encryptPlatformImageDefaultPassword } from './platform-image-password';
 import { imageRpc, cloudItems, cloudPage, cloudTags, AliyunImageRpcError } from './aliyun-image-rpc';
+import { isImageDeletionRejection } from './image-deletion-rejection';
 import { PrismaService } from '../database/prisma.service';
 import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
 import { describeTencentImages, describeTencentSnapshot, tagTencentImageResources, deleteTencentImage, deleteTencentSnapshot, tencentImageRequest, type TencentSnapshot } from './tencent-image-rpc';
@@ -31,6 +32,7 @@ const DEFAULT_IMAGE_IMPORT_MAX_BYTES = 4 * 1024 * 1024 * 1024;
 const DEFAULT_IMAGE_IMPORT_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 
 type ImageImportJobRow = {
+  creatorUserId?: string | null;
   cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
   managedBucketId?: string | null;
   sourceObjectProof?: unknown;
@@ -99,7 +101,15 @@ export class ImageImportsService {
       throw new BadRequestException(`镜像文件超出单次上传上限（${this.readMaxUploadBytes()} 字节）。`);
     }
 
-    const initial = await this.cloudAccountContextsService.getCredentials(input.cloudContextId, { requireReady: true, requireActive: true });
+    let cloudContextId = input.cloudContextId;
+    if (!cloudContextId) {
+      const scope = getCurrentCloudWorkspaceScope();
+      if (!scope || 'system' in scope) throw new BadRequestException('无法确认当前账号的导入配置，请重新登录或联系管理员。');
+      const workspace = await this.prisma.cloudWorkspace.findUnique({ where: { id: scope.cloudWorkspaceId }, select: { activeCloudAccountContextId: true } });
+      cloudContextId = workspace?.activeCloudAccountContextId ?? undefined;
+      if (!cloudContextId) throw new BadRequestException('当前镜像导入配置不可用，请联系管理员。');
+    }
+    const initial = await this.cloudAccountContextsService.getCredentials(cloudContextId, { requireReady: true, requireActive: true });
     const now = new Date(), uploadExpiresAt = new Date(now.getTime() + IMAGE_IMPORT_UPLOAD_TTL_MS);
     const sourceFileName = this.normalizeSourceFileName(input.sourceFileName);
     this.assertSourceFileMatchesFormat(sourceFileName, input.imageFormat);
@@ -111,7 +121,7 @@ export class ImageImportsService {
       const job = await this.prisma.imageImportJob.create({ data: {
         cloudProvider: cloudContext.provider, managedBucketId: bucket?.id, osVersion: input.osVersion?.trim() || null,
         cloudAccountContextId: cloudContext.id, cloudAccountUid: cloudContext.accountUid, regionId: cloudContext.regionId,
-        imageImportBucket: bucket?.bucketName ?? cloudContext.imageImportBucket, ownerUserId: currentUser.id,
+        imageImportBucket: bucket?.bucketName ?? cloudContext.imageImportBucket, ownerUserId: currentUser.id, creatorUserId: currentUser.id,
         displayName: input.displayName.trim(), defaultHostName: input.defaultHostName?.trim() || null, defaultPassword: password,
         description: input.description?.trim() || null, osType: input.osType, platform: input.platform?.trim() || null,
         architecture: input.architecture, bootMode: input.bootMode, imageFormat: input.imageFormat, systemDiskSize: input.systemDiskSize,
@@ -127,7 +137,7 @@ export class ImageImportsService {
       await this.validateTencentImportOs(initial, input);
       return this.requireCos().withImportBucket({ cloudAccountContextId: initial.id, creatorUserId: currentUser.id }, bucket => create(initial, bucket));
     }
-    return create(await this.cloudAccountContextsService.getCredentials(input.cloudContextId, { requireReady: true, requireActive: true, requireImageImportBucket: true }));
+    return create(await this.cloudAccountContextsService.getCredentials(cloudContextId, { requireReady: true, requireActive: true, requireImageImportBucket: true }));
   }
 
   async completeUpload(id: string, currentUser: SessionUserProfile) {
@@ -425,6 +435,7 @@ export class ImageImportsService {
       defaultPassword: job.defaultPassword,
       description: job.description,
       ownerUserId: job.ownerUserId,
+      creatorUserId: job.creatorUserId ?? null,
       visibility: 'private',
     });
     await this.adminRepository.setPlatformImageAssetEnabled(platformImageAsset.id, false);
@@ -825,13 +836,22 @@ export class ImageImportsService {
       if (image) {
         this.assertImageOwnership(job, image);
         if (context.provider === 'tencent_cloud' && image.Status !== 'Available' && !/Failed|UnAvailable/i.test(image.Status ?? '')) throw new ConflictException('腾讯云导入镜像操作尚未进入可清理终态。');
+        if (/^deleting\b/i.test(image.Status ?? '')) throw new ConflictException('云镜像删除尚未确认。');
         const ids = extractImageSnapshotIds(image);
         if (!ids.length) throw new Error('导入镜像快照清单尚未完整，保留云镜像等待核验。');
         if (job.backingSnapshotIds.some(id => !ids.includes(id))) throw new Error('导入镜像快照绑定发生变化。');
         job = await this.updateJob(job, { backingSnapshotIds: ids });
         // Recover billing/ownership before deleting the only cloud-side mapping to snapshots.
         await this.tagImportedImageAndSnapshots(context, job, job.platformImageAssetId ?? '');
-        await this.performAliyunEcsRequest({ ...context, action: 'DeleteImage', parameters: { ImageId: job.imageId!, Force: 'false' } });
+        const reservation = await this.adminRepository.guardCloudImageRemoval({ cloudWorkspaceId: job.cloudWorkspaceId, provider: context.provider,
+          accountUid: context.accountUid, regionId: context.regionId, imageId: job.imageId! }, true);
+        if (!reservation) throw new ConflictException('云镜像删除尚未确认。');
+        try {
+          await this.performAliyunEcsRequest({ ...context, action: 'DeleteImage', parameters: { ImageId: job.imageId!, Force: 'false' } });
+        } catch (error) {
+          if (isImageDeletionRejection(error)) await this.adminRepository.restoreRejectedCloudImageRemoval(reservation);
+          throw error;
+        }
       }
       if (await this.describeImage(context, job.imageId!)) throw new Error('云镜像删除尚未确认。');
       if (!image && job.backingSnapshotIds.length === 0) throw new Error('云镜像不可见且缺少快照清单，保留清理材料等待核验。');

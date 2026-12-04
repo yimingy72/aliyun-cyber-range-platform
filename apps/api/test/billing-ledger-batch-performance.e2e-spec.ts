@@ -48,13 +48,14 @@ describeDb('billing ledger batch workload in isolated PostgreSQL', () => {
     const createStart = performance.now();
     for (const [index, instance] of instances.entries()) await syncRangeInstanceBillingLedger(input(instance, index));
     const createMs = performance.now() - createStart;
-    expect(list).toHaveBeenCalledTimes(50);
+    expect(list).not.toHaveBeenCalled();
     expect(keyedLookup).toHaveBeenCalledTimes(150);
     expect(rowsRead).toBe(0);
     for (const [index, instance] of instances.entries()) await syncRangeInstanceBillingLedger(input(instance, index));
+    expect(rowsRead).toBe(0);
+    for (const instance of instances) await releaseRangeInstanceBillingLedger(repository, instance, new Date('2026-10-09T01:00:00Z'));
+    expect(list).toHaveBeenCalledTimes(50);
     expect(rowsRead).toBe(100);
-    for (const instance of instances) await releaseRangeInstanceBillingLedger(repository, instance.id, new Date('2026-10-09T01:00:00Z'));
-    expect(rowsRead).toBe(200);
     list.mockRestore(); keyedLookup.mockRestore();
     const actual = await originalList();
     expect(actual.filter(row => row.cloudAccountUid === 'other-account')).toHaveLength(10_000);

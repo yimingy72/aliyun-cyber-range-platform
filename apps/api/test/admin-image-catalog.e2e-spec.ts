@@ -8,6 +8,8 @@ import { OidcAdminBootstrapService } from '../src/oidc-admin-bootstrap.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { OperationControlService } from '../src/operations/operation-control.service';
 import { AppModule } from '../src/app.module';
+import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
+import type { PrismaService } from '../src/database/prisma.service';
 import { configureApp } from '../src/bootstrap/configure-app';
 import { toAccountScopeKey } from '../src/admin/image-account-scope';
 import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
@@ -49,6 +51,16 @@ async function createApp(repository: AdminRepository) {
   }))
     .overrideProvider(ADMIN_REPOSITORY)
     .useValue(repository)
+    .overrideProvider(OidcPrincipalResolver)
+    .useValue(new OidcPrincipalResolver(repository, undefined, {
+      platformUser: {
+        // The legacy fixture stores identities and lifecycle status in the same memory repository.
+        findUnique: async ({ where }: { where: { id: string } }) => {
+          const user = await repository.getPlatformUserById(where.id);
+          return user ? { ...user, lifecycleType: 'staff', accessBlockReasons: [], classEnrollments: [], accountDeletedAt: null } : null;
+        },
+      },
+    } as unknown as PrismaService))
     .overrideProvider(SystemConfigService)
     .useValue(createSystemConfigServiceStub())
     .overrideProvider(OidcAdminBootstrapService)
@@ -312,7 +324,7 @@ describe('Admin image catalog APIs', () => {
           sourceSnapshotId: platformSnapshot!.id,
           imageId: 'm-platform-image',
           displayName: 'Ubuntu Platform',
-          createdBy: 'admin',
+          createdBy: '未记录',
           visibility: 'platform',
           ownerUserId: null,
           enabled: true,
@@ -336,7 +348,7 @@ describe('Admin image catalog APIs', () => {
           sourceSnapshotId: privateSnapshot!.id,
           imageId: 'm-private-image',
           displayName: 'Ubuntu Private',
-          createdBy: 'admin',
+          createdBy: '未记录',
           visibility: 'private',
           ownerUserId: 'admin',
           enabled: true,

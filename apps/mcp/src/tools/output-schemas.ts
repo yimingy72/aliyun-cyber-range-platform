@@ -96,6 +96,7 @@ const imageCatalogItemSchema = resourceSchema
 export const imageCatalogOutputSchema = resultOutputSchema(
   z.object({
     snapshots: z.array(imageSnapshotSchema).describe('当前目录中的云镜像快照。'),
+    sync: z.object({ syncedRegions: z.array(z.string()), failedRegions: z.array(z.string()) }).optional(),
     catalogItems: z.array(imageCatalogItemSchema).describe('当前目录已收录的镜像条目。'),
   }),
 );

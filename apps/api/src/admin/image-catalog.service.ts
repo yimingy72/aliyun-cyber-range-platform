@@ -1,3 +1,4 @@
+import { resourceListFilter, type ResourceListFilterInput } from './resource-list-filter';
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 
@@ -12,12 +13,14 @@ import {
   type UpsertImageSnapshotInput,
 } from './admin.repository';
 import type { SessionUserProfile } from './admin-user-auth';
-import { attachOwnerUsernamesAsCreatedBy } from './creator-display';
+import { attachCreatedByUsernames } from './creator-display';
 import type { PlatformImageView, UpdatePlatformImageDto } from './dto/platform-image.dto';
 import type { DeleteCustomImageDto } from './dto/image-catalog.dto';
 import type { CreatePlatformImageTagDto, SetPlatformImageTagsDto } from './dto/platform-image-tag.dto';
+import { listCloudRegions } from './cloud-region-discovery';
 import { imageRpc, cloudItems, cloudPage } from './aliyun-image-rpc';
 import { aliyunImageMinimumSystemDiskSize, readAliyunImageSystemDisk } from './aliyun-image-capacity';
+import { isImageDeletionRejection } from './image-deletion-rejection';
 import { PackedImagesService } from './packed-images.service';
 import { SystemConfigService } from './system-config.service';
 import { deleteTencentImage, describeTencentImages } from './tencent-image-rpc';
@@ -26,11 +29,12 @@ type ImageCatalogScopePayload = {
   snapshots: Array<
     Pick<
       CloudImageSnapshotRecord,
-      'id' | 'provider' | 'scope' | 'imageId' | 'sourceImageName' | 'platform' | 'architecture' | 'minimumSystemDiskSize' | 'status' | 'isAvailable'
+      'id' | 'provider' | 'accountUid' | 'regionId' | 'scope' | 'imageId' | 'sourceImageName' | 'platform' | 'architecture' | 'minimumSystemDiskSize' | 'status' | 'isAvailable'
     > & { ownedSnapshotCleanup?: { snapshotCount: number; status: 'ready' | 'deleting' } }
   >;
+  sync?: { syncedRegions: string[]; failedRegions: string[] };
   catalogItems: Array<
-    Pick<ImageCatalogItemRecord, 'id' | 'displayName' | 'imageId' | 'scope' | 'enabled' | 'sourceSnapshotId'>
+    Pick<ImageCatalogItemRecord, 'id' | 'provider' | 'accountUid' | 'regionId' | 'displayName' | 'imageId' | 'scope' | 'enabled' | 'sourceSnapshotId'>
   >;
 };
 
@@ -81,6 +85,11 @@ type AliyunImage = {
 
 const ALICLOUD_PAGE_SIZE = 100;
 
+function topologyRegion(spec?: Record<string, unknown> | null) {
+  const topology = spec?.topology as { defaultRegion?: unknown } | undefined;
+  return typeof topology?.defaultRegion === 'string' ? topology.defaultRegion : undefined;
+}
+
 function containsImageReference(
   value: unknown,
   platformImageAssetIds: ReadonlySet<string>,
@@ -114,6 +123,8 @@ function containsImageReference(
 
 @Injectable()
 export class ImageCatalogService {
+  private readonly pendingSyncs = new Map<string, Promise<ImageCatalogScopePayload>>();
+
   constructor(
     @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
     private readonly systemConfigService: SystemConfigService,
@@ -144,47 +155,60 @@ export class ImageCatalogService {
   async listPlatformAssets(
     currentUser: SessionUserProfile,
     view: PlatformImageView = 'platform',
+    filterInput: ResourceListFilterInput = {},
   ): Promise<PlatformImageAssetsPayload> {
+    const filter = resourceListFilter(filterInput, currentUser.id);
+    const canReadOwn = currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.image.private.read');
+    if (!filter.creatorUserId && view === 'mine' && !canReadOwn) {
+      throw new ForbiddenException('当前账号没有查看私有镜像的权限。');
+    }
     const accountContext = await this.selectedContext();
     const workspace = getCurrentCloudWorkspaceScope();
     const historical = workspace && !('system' in workspace) && workspace.isReadOnly;
     const baseFilter = {
       ...(historical ? {} : { provider: accountContext.provider,
-        ...(workspace && !('system' in workspace) ? {} : { accountUid: accountContext.accountUid }), regionId: accountContext.defaultRegion }),
-      ...(view === 'platform' ? { visibility: 'platform' as const } : { ownerUserId: currentUser.id }),
+        ...(workspace && !('system' in workspace) ? {} : { accountUid: accountContext.accountUid }),
+        ...(!accountContext.accountUid ? { regionId: accountContext.defaultRegion } : {}) }),
+      ...filter,
+      ...(view === 'selectable' ? { enabled: true } : {}),
     };
-
-    const items = await this.adminRepository.listPlatformImageAssets({
-      ...baseFilter,
-      ...(view === 'platform' && currentUser.role !== 'admin' ? { onlyAvailableSourceSnapshots: true } : {}),
-    });
-
-    const itemsWithCreatedBy = await attachOwnerUsernamesAsCreatedBy(this.adminRepository, items);
-    const sourceSnapshots = await Promise.all(
-      [...new Set(items.map((item) => item.sourceSnapshotId).filter((value): value is string => Boolean(value)))].map(
-        async (snapshotId) => [snapshotId, await this.adminRepository.getImageSnapshotById(snapshotId)] as const,
-      ),
-    );
-    const sourceSnapshotsById = new Map(sourceSnapshots);
+    const combined = Boolean(filter.creatorUserId) || view === 'selectable';
+    const [published, owned] = await Promise.all([
+      combined || view === 'platform' ? this.adminRepository.listPlatformImageAssets({ ...baseFilter, visibility: 'platform', onlyAvailableSourceSnapshots: currentUser.role !== 'admin' }) : [],
+      canReadOwn && (combined || view === 'mine') ? this.adminRepository.listPlatformImageAssets({ ...baseFilter, ownerUserId: currentUser.id }) : [],
+    ]);
+    const items = [...new Map([...published, ...owned].map(item => [item.id, item])).values()];
+    const ids = [...new Set(items.flatMap(item => item.sourceSnapshotId ? [item.sourceSnapshotId] : []))];
+    const [itemsWithCreatedBy, sourceSnapshots] = await Promise.all([
+      attachCreatedByUsernames(this.adminRepository, items), ids.length ? this.adminRepository.listImageSnapshots({ ids }) : [],
+    ]);
+    const sourceSnapshotsById = new Map(sourceSnapshots.map(snapshot => [snapshot.id, snapshot]));
     const liveCapacities = new Map<string, number>();
     if (!historical && accountContext.provider === 'alibaba_cloud' && accountContext.accountUidResolved) {
+      const missing = new Map<string, PlatformImageAssetRecord>();
       for (const item of items) {
         const snapshot = item.sourceSnapshotId ? sourceSnapshotsById.get(item.sourceSnapshotId) : null;
-        if (!item.enabled || !snapshot?.isAvailable || snapshot.minimumSystemDiskSize != null
-          || item.accountUid !== accountContext.accountUid || item.regionId !== accountContext.defaultRegion) continue;
-        try { liveCapacities.set(item.imageId, (await readAliyunImageSystemDisk(accountContext, item.imageId)).minimumSystemDiskSize); }
-        catch { /* Keep the catalog readable; launch still requires fresh capacity verification. */ }
+        if (item.enabled && snapshot?.isAvailable && snapshot.minimumSystemDiskSize == null && item.accountUid === accountContext.accountUid) {
+          missing.set(item.id, item);
+        }
       }
+      const pending = missing.values();
+      await Promise.all(Array.from({ length: Math.min(4, missing.size) }, async () => {
+        for (const item of pending) {
+          try { liveCapacities.set(item.id, (await readAliyunImageSystemDisk({ ...accountContext, defaultRegion: item.regionId }, item.imageId)).minimumSystemDiskSize); }
+          catch { /* Launch verifies capacity again. */ }
+        }
+      }));
     }
 
     return {
       items: itemsWithCreatedBy.map((item) => {
         const snapshot = item.sourceSnapshotId ? sourceSnapshotsById.get(item.sourceSnapshotId) ?? null : null;
-        const assetView = this.toPlatformImageAssetView(item, currentUser, view);
+        const assetView = this.toPlatformImageAssetView(item, currentUser, combined ? item.ownerUserId === currentUser.id ? 'mine' : 'platform' : view);
 
         return {
           ...assetView,
-          createdBy: assetView.createdBy ?? 'admin',
+          createdBy: item.createdBy,
           canManage: assetView.canManage ?? false,
           canChangeVisibility: assetView.canChangeVisibility ?? false,
           osType: snapshot?.osType ?? null,
@@ -192,7 +216,7 @@ export class ImageCatalogService {
           sourceSnapshotStatus: snapshot?.status ?? null,
           sourceSnapshotAvailable: snapshot?.isAvailable ?? null,
           architecture: snapshot?.architecture ?? null,
-          minimumSystemDiskSize: liveCapacities.get(item.imageId) ?? snapshot?.minimumSystemDiskSize ?? null,
+          minimumSystemDiskSize: liveCapacities.get(item.id) ?? snapshot?.minimumSystemDiskSize ?? null,
         };
       }),
     };
@@ -306,7 +330,10 @@ export class ImageCatalogService {
       throw new NotFoundException('Image snapshot not found');
     }
 
-    if (!snapshot.isAvailable || snapshot.status === 'Missing' || await this.adminRepository.hasActiveImageImportForArtifact({ sourceSnapshotId: snapshot.id, imageId: snapshot.imageId }) || await this.packedImages?.hasPending({ imageId: snapshot.imageId, sourceSnapshotId: snapshot.id })) throw new ConflictException('来源镜像尚不可用或正在处理，不能收录。');
+    if (!snapshot.isAvailable || snapshot.status === 'Missing' || await this.adminRepository.hasActiveImageImportForArtifact({ regionId: snapshot.regionId, sourceSnapshotId: snapshot.id, imageId: snapshot.imageId }) || await this.packedImages?.hasPending({ regionId: snapshot.regionId, imageId: snapshot.imageId, sourceSnapshotId: snapshot.id })) throw new ConflictException('来源镜像尚不可用或正在处理，不能收录。');
+    if (accountContext.cloudAccountContextId && snapshot.regionId !== accountContext.defaultRegion) {
+      await this.systemConfigService.prepareImageRegion(accountContext, snapshot.regionId);
+    }
     const [existing] = await this.adminRepository.listPlatformImageAssets({ provider: snapshot.provider, accountUid: snapshot.accountUid, regionId: snapshot.regionId, imageId: snapshot.imageId });
     if (existing) {
       if (existing.visibility === 'private' && existing.ownerUserId !== currentUser.id) throw new NotFoundException('Image snapshot not found');
@@ -324,6 +351,7 @@ export class ImageCatalogService {
       preserveExisting: true,
       snapshotId,
       displayName,
+      creatorUserId: currentUser.id,
       ownerUserId: visibility === 'private' ? currentUser.id : null,
       visibility,
     });
@@ -465,7 +493,7 @@ export class ImageCatalogService {
 
     if (
       snapshot.provider !== accountContext.provider ||
-      snapshot.regionId !== accountContext.defaultRegion ||
+      (!accountContext.accountUid && snapshot.regionId !== accountContext.defaultRegion) ||
       snapshot.accountUid !== accountContext.accountUid
     ) {
       throw new NotFoundException('Image snapshot not found');
@@ -477,33 +505,32 @@ export class ImageCatalogService {
   }
 
   private async deleteCloudImage(snapshot: CloudImageSnapshotRecord, accountContext: Awaited<ReturnType<ImageCatalogService['selectedContext']>>) {
-    if (await this.describeImageById(snapshot.imageId, accountContext)) {
-      if (accountContext.provider === 'tencent_cloud') {
-        await deleteTencentImage(this.tencentCredentials(accountContext), snapshot.imageId);
-      } else {
-      await this.performAliyunRpcRequest({
-        accessKeyId: accountContext.accessKeyId,
-        accessKeySecret: accountContext.accessKeySecret,
-        regionId: accountContext.defaultRegion,
-        action: 'DeleteImage',
-        parameters: {
-          ImageId: snapshot.imageId,
-          Force: 'false',
-        },
-      });
+    accountContext = { ...accountContext, defaultRegion: snapshot.regionId };
+    let currentImage = await this.describeImageById(snapshot.imageId, accountContext);
+    const reservation = await this.adminRepository.guardCloudImageRemoval(snapshot, true);
+    if (currentImage && reservation && !/^deleting\b/i.test(currentImage.Status ?? '')) {
+      try {
+        if (accountContext.provider === 'tencent_cloud') {
+          await deleteTencentImage(this.tencentCredentials(accountContext), snapshot.imageId);
+        } else {
+          await this.performAliyunRpcRequest({
+            accessKeyId: accountContext.accessKeyId,
+            accessKeySecret: accountContext.accessKeySecret,
+            regionId: accountContext.defaultRegion,
+            action: 'DeleteImage',
+            parameters: { ImageId: snapshot.imageId, Force: 'false' },
+          });
+        }
+      } catch (error) {
+        if (isImageDeletionRejection(error)) {
+          await this.adminRepository.restoreRejectedCloudImageRemoval(reservation);
+        }
+        throw error;
       }
-      await this.adminRepository.upsertImageSnapshots({
-        provider: snapshot.provider, accountUid: snapshot.accountUid, regionId: snapshot.regionId, scope: 'custom',
-        snapshots: [{ imageId: snapshot.imageId, sourceImageName: snapshot.sourceImageName,
-          osType: snapshot.osType, platform: snapshot.platform, architecture: snapshot.architecture,
-          status: 'Deleting', isAvailable: false, lastSyncedAt: new Date() }],
-      });
-      const assets = await this.adminRepository.listPlatformImageAssets({
-        provider: snapshot.provider, accountUid: snapshot.accountUid, regionId: snapshot.regionId, imageId: snapshot.imageId,
-      });
-      await Promise.all(assets.map(asset => this.adminRepository.setPlatformImageAssetEnabled(asset.id, false)));
+      await this.adminRepository.disableCloudImageAssets(snapshot);
+      currentImage = await this.describeImageById(snapshot.imageId, accountContext);
     }
-    if (await this.describeImageById(snapshot.imageId, accountContext)) throw new ConflictException('云镜像删除尚未确认，请用相同目标重试。');
+    if (currentImage) throw new ConflictException('云镜像删除尚未确认，请用相同目标重试。');
 
     // ponytail: O(n) ledger scan is fine for now; add a dedicated repository query once image billing volume grows.
     const ledgerResources = await this.adminRepository.listBillingLedgerResources();
@@ -512,7 +539,9 @@ export class ImageCatalogService {
         .filter(
           (item) =>
             item.cloudResourceId === snapshot.imageId &&
+            item.cloudProvider === snapshot.provider &&
             item.cloudAccountUid === snapshot.accountUid && item.regionId === snapshot.regionId &&
+            (!snapshot.cloudWorkspaceId || item.cloudWorkspaceId === snapshot.cloudWorkspaceId) &&
             item.cloudResourceType === 'image' &&
             item.releasedAt === null,
         )
@@ -525,13 +554,7 @@ export class ImageCatalogService {
 
     await this.adminRepository.deletePlatformImageAssetsBySnapshotId(snapshot.id);
 
-    await this.adminRepository.upsertImageSnapshots({
-      provider: snapshot.provider,
-      accountUid: snapshot.accountUid,
-      regionId: snapshot.regionId,
-      scope: 'custom',
-      snapshots: [{ imageId: snapshot.imageId, sourceImageName: snapshot.sourceImageName, status: 'Deleted', isAvailable: false, lastSyncedAt: new Date() }],
-    });
+    await this.adminRepository.completeCloudImageRemoval(snapshot);
     return { removed: true, snapshotId: snapshot.id };
   }
 
@@ -539,7 +562,8 @@ export class ImageCatalogService {
     const accountContext = await this.selectedContext();
     const workspace = getCurrentCloudWorkspaceScope();
     const placement = workspace && !('system' in workspace) && workspace.isReadOnly ? {}
-      : { provider: accountContext.provider, ...(workspace && !('system' in workspace) ? {} : { accountUid: accountContext.accountUid }), regionId: accountContext.defaultRegion };
+      : { provider: accountContext.provider, ...(workspace && !('system' in workspace) ? {} : { accountUid: accountContext.accountUid }),
+        ...(!accountContext.accountUid ? { regionId: accountContext.defaultRegion } : {}) };
 
     const [snapshots, catalogItems, packedArtifacts] = await Promise.all([
       this.adminRepository.listImageSnapshots({
@@ -553,15 +577,21 @@ export class ImageCatalogService {
       scope === 'custom' ? this.adminRepository.listPackedImageArtifacts() : Promise.resolve([]),
     ]);
     const cleanupBySnapshot = new Map(packedArtifacts.filter(artifact =>
-      artifact.cloudAccountUid === accountContext.accountUid && artifact.regionId === accountContext.defaultRegion
+      artifact.cloudAccountUid === accountContext.accountUid && (artifact.cloudProvider ?? 'alibaba_cloud') === accountContext.provider
       && artifact.sourceSnapshotId && ['available', 'failed', 'deleting'].includes(artifact.status)
       && artifact.backingSnapshotIds.length > 0 && artifact.backingSnapshotIds.length === artifact.sourceDiskIds.length,
     ).map(artifact => [artifact.sourceSnapshotId, artifact]));
 
+    const cleanupFor = (snapshot: CloudImageSnapshotRecord) => {
+      const artifact = cleanupBySnapshot.get(snapshot.id);
+      return artifact && artifact.imageId === snapshot.imageId && artifact.regionId === snapshot.regionId ? artifact : undefined;
+    };
     return {
-      snapshots: snapshots.filter(snapshot => snapshot.status !== 'Deleted' || cleanupBySnapshot.get(snapshot.id)?.imageId === snapshot.imageId).map((snapshot) => ({
+      snapshots: snapshots.filter(snapshot => snapshot.status !== 'Deleted' || cleanupFor(snapshot)).map((snapshot) => ({
         id: snapshot.id,
         provider: snapshot.provider,
+        accountUid: snapshot.accountUid,
+        regionId: snapshot.regionId,
         scope: snapshot.scope,
         imageId: snapshot.imageId,
         sourceImageName: snapshot.sourceImageName,
@@ -570,7 +600,7 @@ export class ImageCatalogService {
         minimumSystemDiskSize: snapshot.minimumSystemDiskSize,
         status: snapshot.status,
         isAvailable: snapshot.isAvailable,
-        ...(cleanupBySnapshot.get(snapshot.id)?.imageId === snapshot.imageId ? {
+        ...(cleanupFor(snapshot) ? {
           ownedSnapshotCleanup: {
             snapshotCount: cleanupBySnapshot.get(snapshot.id)!.backingSnapshotIds.length - cleanupBySnapshot.get(snapshot.id)!.deletedSnapshotIds.length,
             status: cleanupBySnapshot.get(snapshot.id)!.status === 'deleting' ? 'deleting' as const : 'ready' as const,
@@ -578,7 +608,7 @@ export class ImageCatalogService {
         } : {}),
       })),
       catalogItems: catalogItems.map((item) => ({
-        id: item.id,
+        id: item.id, provider: item.provider, accountUid: item.accountUid, regionId: item.regionId,
         displayName: item.displayName,
         imageId: item.imageId,
         scope: item.scope,
@@ -608,23 +638,25 @@ export class ImageCatalogService {
 
   private async assertPlatformAssetNotImporting(asset: PlatformImageAssetRecord) {
     const importing = await this.adminRepository.hasActiveImageImportForArtifact({
+      regionId: asset.regionId,
       platformImageAssetId: asset.id,
       sourceSnapshotId: asset.sourceSnapshotId,
       imageId: asset.imageId,
     });
 
-    if (importing || await this.packedImages?.hasPending({ platformImageAssetId: asset.id, sourceSnapshotId: asset.sourceSnapshotId, imageId: asset.imageId })) {
+    if (importing || await this.packedImages?.hasPending({ regionId: asset.regionId, platformImageAssetId: asset.id, sourceSnapshotId: asset.sourceSnapshotId, imageId: asset.imageId })) {
       throw new ConflictException('镜像正在导入、打包或清理，完成前不能修改启用状态或删除。');
     }
   }
 
   private async assertImageSnapshotNotImporting(snapshot: CloudImageSnapshotRecord) {
     const importing = await this.adminRepository.hasActiveImageImportForArtifact({
+      regionId: snapshot.regionId,
       sourceSnapshotId: snapshot.id,
       imageId: snapshot.imageId,
     });
 
-    if (importing || await this.packedImages?.hasPending({ sourceSnapshotId: snapshot.id, imageId: snapshot.imageId })) {
+    if (importing || await this.packedImages?.hasPending({ regionId: snapshot.regionId, sourceSnapshotId: snapshot.id, imageId: snapshot.imageId })) {
       throw new ConflictException('镜像正在导入、打包或清理，完成前不能删除。');
     }
   }
@@ -647,7 +679,10 @@ export class ImageCatalogService {
     const assetIds = new Set([asset.id]);
     const imageIds = new Set([asset.imageId]);
     const referencingTemplates = publishedSnapshots
-      .filter(({ snapshot }) => containsImageReference(snapshot, assetIds, imageIds))
+      .filter(({ snapshot }) => {
+        const region = topologyRegion(snapshot?.scenarioTemplateSpec) ?? topologyRegion(snapshot?.compiledProvisionSpec);
+        return containsImageReference(snapshot, assetIds, region && region !== asset.regionId ? new Set() : imageIds);
+      })
       .map(({ template }) => template);
 
     if (referencingTemplates.length === 0) {
@@ -667,7 +702,7 @@ export class ImageCatalogService {
   }
 
   private async withCreatorUsername(asset: PlatformImageAssetRecord, currentUser?: SessionUserProfile) {
-    const [normalizedAsset] = await attachOwnerUsernamesAsCreatedBy(this.adminRepository, [asset]);
+    const [normalizedAsset] = await attachCreatedByUsernames(this.adminRepository, [asset]);
     return this.toPlatformImageAssetView(normalizedAsset, currentUser);
   }
 
@@ -734,6 +769,7 @@ export class ImageCatalogService {
   }
 
   private async assertCustomSnapshotNotInUse(snapshot: CloudImageSnapshotRecord, currentUser?: SessionUserProfile) {
+    await this.adminRepository.guardCloudImageRemoval(snapshot, false);
     const assets = await this.adminRepository.listPlatformImageAssets({
       provider: snapshot.provider,
       accountUid: snapshot.accountUid,
@@ -756,15 +792,18 @@ export class ImageCatalogService {
       }
 
       const singleInstanceConfig = instance.singleInstanceConfig;
+      const region = singleInstanceConfig?.regionId ?? instance.resourceSummary?.executionContext?.regionId ?? topologyRegion(instance.runtimeScenarioTemplateSpec)
+        ?? topologyRegion(instance.runtimeCompiledProvisionSpec) ?? topologyRegion(sourceVersions[index]?.scenarioTemplateSpec);
+      const scopedIds = region && region !== snapshot.regionId ? new Set<string>() : imageIds;
       const basis = [
         ...((singleInstanceConfig?.platformImageAssetId && assetIds.has(singleInstanceConfig.platformImageAssetId)) ||
-          (singleInstanceConfig?.imageId && imageIds.has(singleInstanceConfig.imageId)) ? ['single-instance'] : []),
-        ...(containsImageReference(instance.runtimeScenarioTemplateSpec, assetIds, imageIds) ||
-          containsImageReference(instance.runtimeCompiledProvisionSpec, assetIds, imageIds) ? ['runtime'] : []),
-        ...(containsImageReference(instance.draftScenarioTemplateSpec, assetIds, imageIds) ||
-          containsImageReference(instance.draftCompiledProvisionSpec, assetIds, imageIds) ? ['draft'] : []),
-        ...(containsImageReference(instance.resourceSummary, assetIds, imageIds) ? ['resource-summary'] : []),
-        ...(containsImageReference(sourceVersions[index], assetIds, imageIds) ? ['unfrozen-source-version'] : []),
+          (singleInstanceConfig?.imageId && scopedIds.has(singleInstanceConfig.imageId)) ? ['single-instance'] : []),
+        ...(containsImageReference(instance.runtimeScenarioTemplateSpec, assetIds, scopedIds) ||
+          containsImageReference(instance.runtimeCompiledProvisionSpec, assetIds, scopedIds) ? ['runtime'] : []),
+        ...(containsImageReference(instance.draftScenarioTemplateSpec, assetIds, scopedIds) ||
+          containsImageReference(instance.draftCompiledProvisionSpec, assetIds, scopedIds) ? ['draft'] : []),
+        ...(containsImageReference(instance.resourceSummary, assetIds, scopedIds) ? ['resource-summary'] : []),
+        ...(containsImageReference(sourceVersions[index], assetIds, scopedIds) ? ['unfrozen-source-version'] : []),
       ];
       if (basis.length > 0) instanceBasis.set(instance.id, basis);
       return basis.length > 0;
@@ -783,13 +822,17 @@ export class ImageCatalogService {
         basis: draft ? 'current-draft' : published
           ? template.visibility === 'platform' ? 'current-publication' : 'published-fallback' : 'legacy-current' }];
       if (template.visibility === 'platform' && published && draft) consumedVersions.push({ version: published, basis: 'current-publication' });
-      const basis = consumedVersions.filter(({ version }) => [
+      const basis = consumedVersions.filter(({ version }) => {
+        const region = topologyRegion(version?.scenarioTemplateSpec ?? template.scenarioTemplateSpec) ?? topologyRegion(version?.compiledProvisionSpec ?? template.compiledProvisionSpec);
+        const scopedIds = region && region !== snapshot.regionId ? new Set<string>() : imageIds;
+        return [
         version?.topologySpec ?? template.topologySpec,
         version?.topologyGraph ?? template.topologyGraph,
         version?.scenarioTemplateSpec ?? template.scenarioTemplateSpec,
         version?.compiledProvisionSpec ?? template.compiledProvisionSpec,
         version?.compiledSpec ?? template.compiledSpec,
-      ].some((value) => containsImageReference(value, assetIds, imageIds))).map(({ basis }) => basis);
+      ].some(value => containsImageReference(value, assetIds, scopedIds));
+      }).map(({ basis }) => basis);
       if (basis.length > 0) {
         referencingTemplates.push(template);
         templateBasis.set(template.id, basis);
@@ -837,7 +880,7 @@ export class ImageCatalogService {
     return (
       snapshot.provider === accountContext.provider &&
       snapshot.accountUid === accountContext.accountUid &&
-      snapshot.regionId === accountContext.defaultRegion
+      Boolean(accountContext.accountUid || snapshot.regionId === accountContext.defaultRegion)
     );
   }
 
@@ -852,7 +895,7 @@ export class ImageCatalogService {
     return (
       asset.provider === accountContext.provider &&
       asset.accountUid === accountContext.accountUid &&
-      asset.regionId === accountContext.defaultRegion
+      Boolean(accountContext.accountUid || asset.regionId === accountContext.defaultRegion)
     );
   }
 
@@ -861,15 +904,49 @@ export class ImageCatalogService {
     imageOwnerAlias: 'system' | 'self',
   ): Promise<ImageCatalogScopePayload> {
     const accountContext = await this.selectedContext();
+    const workspace = getCurrentCloudWorkspaceScope();
+    if (workspace && !('system' in workspace) && (workspace.isReadOnly || workspace.provider !== accountContext.provider || workspace.accountUid !== accountContext.accountUid)) {
+      throw new ForbiddenException('该工作空间不能同步云镜像。');
+    }
+    if (!accountContext.accountUid) throw new BadRequestException('请先验证云账号，再同步区域镜像。');
+    const key = JSON.stringify([workspace && !('system' in workspace) ? workspace.cloudWorkspaceId : null, accountContext.provider, accountContext.accountUid, accountContext.accessKeyId, scope]);
+    const pending = this.pendingSyncs.get(key);
+    if (pending) return pending;
+    const work = this.syncRegions(accountContext, scope, imageOwnerAlias);
+    this.pendingSyncs.set(key, work);
+    try { return await work; } finally { this.pendingSyncs.delete(key); }
+  }
+
+  private async syncRegions(account: Awaited<ReturnType<ImageCatalogService['selectedContext']>>, scope: CloudImageScope, imageOwnerAlias: 'system' | 'self') {
+    const regions = await listCloudRegions(account.provider, account, account.defaultRegion).catch(() => {
+      throw new BadGatewayException('无法取得云厂商区域目录，请检查 DescribeRegions 查询权限与网络后重试。');
+    });
+    const failures = new Map<string, unknown>();
+    const queue = regions.values();
+    await Promise.all(Array.from({ length: Math.min(4, regions.length) }, async () => {
+      for (const regionId of queue) {
+        try {
+          const observedAt = new Date();
+          const snapshots = await this.readRegionImages({ ...account, defaultRegion: regionId }, scope, imageOwnerAlias, observedAt);
+          await this.adminRepository.reconcileImageSnapshots({ provider: account.provider, accountUid: account.accountUid, regionId, scope, snapshots, observedAt });
+        } catch (error) { failures.set(regionId, error); }
+      }
+    }));
+    const syncedRegions = regions.filter(id => !failures.has(id));
+    if (!syncedRegions.length) {
+      if (regions.length === 1) throw failures.get(regions[0]);
+      throw new BadGatewayException('所有区域的镜像同步均失败，已保留原目录。请核对镜像查询权限后重试。');
+    }
+    return { ...await this.listScope(scope), sync: { syncedRegions, failedRegions: regions.filter(id => failures.has(id)) } };
+  }
+
+  private async readRegionImages(accountContext: Awaited<ReturnType<ImageCatalogService['selectedContext']>>, scope: CloudImageScope,
+    imageOwnerAlias: 'system' | 'self', lastSyncedAt: Date): Promise<UpsertImageSnapshotInput[]> {
     if (accountContext.provider === 'tencent_cloud') {
       const images = await describeTencentImages(this.tencentCredentials(accountContext), { scope });
-      await this.adminRepository.reconcileImageSnapshots({ provider: accountContext.provider, accountUid: accountContext.accountUid,
-        regionId: accountContext.defaultRegion, scope, snapshots: images.map(image => ({ imageId: image.ImageId,
-          sourceImageName: image.ImageName, osType: image.OSType, platform: image.Platform, architecture: image.Architecture,
-          minimumSystemDiskSize: image.ImageSize, status: image.Status, isAvailable: image.Status === 'Available', lastSyncedAt: new Date() })) });
-      return this.listScope(scope);
+      return images.map(image => ({ imageId: image.ImageId, sourceImageName: image.ImageName, osType: image.OSType, platform: image.Platform,
+        architecture: image.Architecture, minimumSystemDiskSize: image.ImageSize, status: image.Status, isAvailable: image.Status === 'Available', lastSyncedAt }));
     }
-    const lastSyncedAt = new Date();
     const snapshots: UpsertImageSnapshotInput[] = [];
 
     let pageNumber = 1;
@@ -909,15 +986,7 @@ export class ImageCatalogService {
     } while ((pageNumber - 1) * ALICLOUD_PAGE_SIZE < totalCount);
 
     if (snapshots.length !== totalCount || new Set(snapshots.map(item => item.imageId)).size !== snapshots.length || snapshots.some(item => !item.imageId || !item.status)) throw new Error('Incomplete image catalog result; cached sources were retained');
-    await this.adminRepository.reconcileImageSnapshots({
-      provider: accountContext.provider,
-      accountUid: accountContext.accountUid,
-      regionId: accountContext.defaultRegion,
-      scope,
-      snapshots: snapshots.filter((snapshot) => snapshot.imageId),
-    });
-
-    return this.listScope(scope);
+    return snapshots;
   }
 
   private async describeImagesPage(input: {

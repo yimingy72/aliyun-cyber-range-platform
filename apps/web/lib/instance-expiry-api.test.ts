@@ -25,7 +25,7 @@ describe('expiry request confirmation', () => {
   });
   it('does not confirm after switching workspace', async () => {
     const fetcher = vi.fn(async () => { selected.id = 'other'; return challenge(); }); vi.stubGlobal('fetch', fetcher);
-    await expect(submitInstanceExpiry('', 'token', preview, { idempotencyKey: 'original-key' })).rejects.toThrow('空间已切换');
+    await expect(submitInstanceExpiry('', 'token', preview, { idempotencyKey: 'original-key' })).rejects.toThrow('管理范围已切换');
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it('does not replay confirmation after the initiating dialog/session is gone', async () => {

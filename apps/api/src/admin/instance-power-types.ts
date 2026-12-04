@@ -3,7 +3,9 @@ import { ConflictException } from '@nestjs/common';
 import type { RangeInstanceRecord, ProvisionJobRecord } from './admin.repository';
 
 export type PowerAction = 'economical_stop' | 'resume';
-export type PowerTarget = { kind: 'single' | 'single_batch' | 'range' | 'range_batch'; id: string };
+export type WorkspaceTiming = 'schedule' | 'expiry';
+export type TeachingPowerBinding = { actor?: 'learner'; attemptId: string; paperItemId: string; classId: string; deadline: string };
+export type PowerTarget = { kind: 'single' | 'single_batch' | 'range' | 'range_batch'; id: string; classTiming?: true };
 export type PowerHost = {
   nodeId: string; name: string; instanceId: string; sourceJobId: string; tagJobId: string;
   networkDigest: string; diskIds: string[]; originalStatus: string; originalStoppedMode: string | null;
@@ -13,10 +15,15 @@ export type PowerPlan = {
   version: 1; target: PowerTarget; instanceId: string; instanceName: string; instanceMode: 'single' | 'range';
   cloudWorkspaceId: string; ownerUserId: string; cloudAccountContextId: string; accountUid: string; regionId: string;
   sourceDigest: string; expiresAt: string | null; hosts: PowerHost[]; previousJobId: string | null;
+  teaching?: TeachingPowerBinding;
+  workspaceDelegated?: true;
+  workspaceTiming?: WorkspaceTiming;
 };
 export type PowerHostFact = { instanceId: string; status: string; stoppedMode: string | null; publicIp: string | null; checkedAt: string };
 export type PowerSchedule = {
   id: string; revision: number; at: string; triggeredBy: string; createdAt: string; updatedAt: string;
+  /** Older appointments always requested economical_stop. */
+  action?: PowerAction;
   status: 'scheduled' | 'queued' | 'succeeded' | 'failed' | 'cancelled'; plan: PowerPlan;
   jobId?: string; message?: string;
 };
@@ -39,8 +46,30 @@ export const POWER_WARNINGS = [
   '再次开机可能因库存不足而失败，平台不会换规格、重建或创建替代实例。',
   '原平台到期销毁时间不变；预约为一次性任务，执行前仍会核对原账号、来源和权限。',
 ];
+export const RESUME_WARNINGS = [
+  '开机后恢复原实例的计算费用，云盘和网络资源按各自账单结算。',
+  '库存不足时会记录失败，可在启停任务中核对原主机状态。',
+];
+
+export function publicTimingPreview<Plan extends PowerPlan, T extends { plans: Plan[] }>(preview: T) {
+  if (!preview.plans.some(plan => plan.workspaceTiming)) return preview;
+  return { ...preview, plans: preview.plans.map(plan => ({
+    instanceId: plan.instanceId, instanceName: plan.instanceName, expiresAt: plan.expiresAt,
+    hosts: plan.hosts.map(host => ({ nodeId: host.nodeId, name: host.name,
+      originalStatus: host.originalStatus, originalStoppedMode: host.originalStoppedMode })),
+  })) };
+}
 export const powerHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const isPowerJob = (job: Pick<ProvisionJobRecord, 'jobType'> | null | undefined) => job?.jobType === 'economical_stop' || job?.jobType === 'resume';
+export function powerSourceVersion(row: RangeInstanceRecord) {
+  const schedule = row.powerControl?.schedule;
+  return { id: row.id, updatedAt: row.updatedAt.toISOString(), schedule: schedule ? { id: schedule.id, revision: schedule.revision } : null };
+}
+export function matchesPowerPreview(row: RangeInstanceRecord, plan: PowerPlan, version?: ReturnType<typeof powerSourceVersion>) {
+  const schedule = row.powerControl?.schedule;
+  return version?.id === row.id && row.updatedAt.toISOString() === version.updatedAt && row.lastJobId === plan.previousJobId
+    && schedule?.id === version.schedule?.id && schedule?.revision === version.schedule?.revision && powerSourceDigest(row) === plan.sourceDigest;
+}
 export function powerSourceDigest(instance: RangeInstanceRecord) {
   const summary = instance.resourceSummary;
   return powerHash({ id: instance.id, workspace: instance.cloudWorkspaceId, owner: instance.ownerUserId, provider: instance.cloudProvider,

@@ -1,0 +1,240 @@
+@media (min-width: 1024px) {
+  html[data-platform-theme='cel'] .admin-workspace[data-module-shell] {
+    --module-sidebar-width: 212px;
+    --module-topbar-height: 66px;
+    --module-nav-border: var(--cel-outline);
+    --module-nav-shadow: 2px 2px 0 var(--cel-ink);
+  }
+
+  html[data-platform-theme='data-dense'] .admin-workspace[data-module-shell] {
+    --module-sidebar-width: 196px;
+    --module-topbar-height: 58px;
+    --module-nav-border: 1px solid var(--dense-line);
+    --module-nav-shadow: none;
+  }
+
+  html[data-platform-theme] .admin-workspace[data-module-shell] {
+    grid-template-columns: var(--module-sidebar-width) minmax(0, 1fr);
+
+    & .admin-sidebar {
+      grid-template-rows: var(--module-topbar-height) minmax(0, 1fr);
+      overflow: hidden;
+    }
+
+    & .admin-main-shell {
+      grid-template-rows: var(--module-topbar-height) minmax(0, 1fr);
+    }
+
+    & [data-testid='admin-sidebar-brand'] {
+      border-bottom-color: var(--border);
+      padding: 0 19px;
+    }
+
+    & .workbench-brand-link {
+      display: inline-flex;
+      min-width: 0;
+    }
+
+    & [data-slot='platform-brand'] {
+      font-size: 15px;
+      line-height: 1.2;
+    }
+
+    & [data-slot='platform-brand'] img {
+      width: 35px;
+      height: 35px;
+    }
+
+    & .cel-brand-wordmark {
+      display: block;
+      margin-top: 2px;
+      font-size: 9px;
+      letter-spacing: .08em;
+    }
+
+    & .admin-topbar {
+      min-height: 0;
+      padding: 0 22px 0 23px;
+    }
+
+    & .admin-module-nav {
+      flex: 0 1 auto;
+      gap: 5px;
+      padding: 3px;
+      margin-inline-start: -3px;
+    }
+
+    & .admin-module-nav a {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 37px;
+      padding: 0 14px;
+      border: var(--module-nav-border);
+      border-color: transparent;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+
+    & .admin-module-nav a[aria-current='page'] {
+      border: var(--module-nav-border);
+      box-shadow: var(--module-nav-shadow);
+    }
+
+    & .admin-module-icon {
+      display: block;
+      width: 16px;
+      height: 16px;
+    }
+
+    & .admin-current-workspace {
+      display: none;
+    }
+
+    & .admin-topbar-workspace {
+      max-width: min(23vw, 18rem);
+    }
+
+    & :is(.admin-topbar-workspace [data-slot='select-trigger'], .admin-topbar-badge-group, .admin-topbar-badge) {
+      min-width: 0;
+    }
+
+    & .admin-topbar-badge {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      font-size: 12px;
+    }
+
+    & .admin-topbar-badge a {
+      max-width: min(12vw, 14rem);
+    }
+
+
+  }
+
+  html[data-platform-theme] .admin-workspace[data-workbench-shell] {
+    & .admin-sidebar {
+      gap: 0;
+    }
+
+    & .admin-sidebar nav {
+      gap: 16px;
+      padding: 23px 13px 15px;
+    }
+
+    & .workbench-nav-group {
+      display: grid;
+      min-width: 0;
+      gap: 5px;
+    }
+
+    & .workbench-nav-caption {
+      margin: 0 0 5px;
+      padding-inline: 12px;
+      color: var(--muted-foreground);
+      font-size: 11px;
+      font-weight: 550;
+    }
+
+    & [data-slot='admin-navigation-item'] {
+      min-height: 40px;
+      gap: 12px;
+      padding-inline: 12px;
+      font-size: 12px;
+    }
+
+    & [data-slot='admin-navigation-item'] > svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    & [data-slot='admin-navigation-item'] > svg:last-child {
+      width: 14px;
+    }
+  }
+
+}
+
+html[data-platform-theme] [data-slot='admin-navigation-item']:not([aria-current='page']) {
+  background-color: color-mix(in srgb, var(--accent) 20%, var(--card));
+}
+
+html[data-platform-theme] :is(.admin-module-nav a, [data-slot='admin-navigation-item']):not([aria-current='page']):is(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, var(--accent) 50%, var(--card));
+  color: var(--accent-foreground);
+}
+
+html[data-platform-theme] :is(.admin-module-nav a, [data-slot='admin-navigation-item']):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+
+@media (1024px <= width <= 1220px) {
+  html[data-platform-theme='cel'] .admin-workspace[data-module-shell] {
+    --module-sidebar-width: 188px;
+  }
+
+  html[data-platform-theme] .admin-workspace[data-module-shell] {
+    & [data-testid='admin-sidebar-brand'] { padding-inline: 14px; }
+    & [data-slot='platform-brand'] { font-size: 13px; }
+    & .cel-brand-wordmark { font-size: 8px; }
+    & .admin-topbar { padding-inline: 16px; }
+    & .admin-module-nav { gap: 2px; }
+    & .admin-module-nav a { padding-inline: 10px; font-size: 12px; }
+  }
+}
+
+.admin-topbar-clock {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.admin-topbar-clock span { font-family: var(--font-mono, monospace); }
+
+.admin-main-content[data-route-pending] > .admin-content-transition { display: none; }
+
+:where(button, [role='dialog'], [role='alertdialog'], [role='listbox'], [role='menu']) .admin-content-activity {
+  display: inline-block;
+  vertical-align: middle;
+  width: 2.75rem;
+  height: 3px;
+  position: relative;
+  overflow: hidden;
+  background: var(--muted);
+  border-radius: var(--radius-sm);
+  &::after {
+    content: '';
+    display: block;
+    height: 100%;
+    width: 42%;
+    background: var(--area-solid, var(--primary));
+    animation: admin-content-progress 850ms ease-in-out infinite alternate;
+  }
+}
+@keyframes admin-content-progress { to { transform: translateX(138%); } }
+@media (prefers-reduced-motion: reduce) {
+  .admin-content-activity::after { animation: none; transform: translateX(65%); }
+  .admin-workspace [data-slot='skeleton'], .admin-workspace .animate-pulse { animation: none; }
+}
+
+.admin-workspace:is([data-route-in-flight], :has(.admin-main-content [data-load-pending]:not([hidden] *))) .admin-topbar::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  pointer-events: none;
+  background: var(--area-solid, var(--primary));
+  transform-origin: left;
+  animation: admin-navigation-progress 1.25s ease-out infinite;
+}
+@keyframes admin-navigation-progress {
+  0% { transform: scaleX(.02); opacity: 1; }
+  90% { transform: scaleX(.9); opacity: 1; }
+  100% { transform: scaleX(.98); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-workspace .admin-topbar::after { animation: none !important; transform: scaleX(.35); }
+}

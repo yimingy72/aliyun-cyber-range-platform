@@ -18,7 +18,7 @@ export class SingleInstanceNetworkService {
     @Optional() private readonly patrol?: ResourcePatrolCloudClient,
   ) {}
 
-  async ensureDefaultProfile(account?: SystemCloudAccountContext,creatorUserId?:string) {
+  async ensureDefaultProfile(account?: SystemCloudAccountContext,creatorUserId?:string, requireMatchingContext = false) {
     return this.cidrPoolService.serialize(async () => {
       const snapshot = account ?? await this.systemConfigService.getExecutionAccountContext();
       if (!['alibaba_cloud', 'tencent_cloud'].includes(snapshot.provider)) throw new ConflictException('该云厂商的实例创建与网络回收尚未开放。');
@@ -28,7 +28,9 @@ export class SingleInstanceNetworkService {
       const existing = await this.adminRepository.getSingleInstanceNetworkProfile(identity);
       if (existing) {
         if(existing.cleanupRunId && !existing.cleanupOwnerUserIds?.includes(creatorUserId??'')) throw new ConflictException('Default network is reserved for an explicitly registered validation run');
-        if (existing.status === 'destroying' || !existing.vpcId || !existing.securityGroupId || existing.vswitchIds.length !== (snapshot.provider === 'tencent_cloud' ? 1 : 3))
+        if (existing.status === 'destroying' || !existing.vpcId || !existing.securityGroupId || existing.vswitchIds.length !== (snapshot.provider === 'tencent_cloud' ? 1 : 3)
+          || requireMatchingContext && (existing.status !== 'ready' || existing.cloudAccountContextId !== snapshot.cloudAccountContextId
+            || existing.vswitchCidrs.length !== existing.vswitchIds.length))
           throw new ConflictException(`Default network cleanup is required for profile ${existing.id}`);
         return existing;
       }

@@ -1,0 +1,23 @@
+:global(:root[data-platform-theme]) .screen > :global(section.admin-workbench-surface) {
+  flex: 1 1 auto;
+}
+
+:global(:root[data-platform-theme]) .screen :global(.admin-paginated-list) {
+  flex: 1 1 auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.screen :global([aria-label='筛选账号状态']) { width: 7.5rem; }
+.screen :global([aria-label='筛选角色']) { width: 12.5rem; }
+.screen :global([aria-label='筛选班级']) { width: 16rem; max-width: 100%; }
+.screen :global([aria-label='筛选班级'] [data-slot='select-value']) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Keep the account columns at their declared widths in the compact theme. */
+:global(:root[data-platform-theme]) .screen :global(col[data-dense-column]) {
+  width: var(--admin-column-width) !important;
+}
+
+:global(:root[data-platform-theme]) .screen :global(.admin-paginated-list-body [data-slot='admin-data-table-frame']),
+:global(:root[data-platform-theme]) .screen :global([data-slot='admin-data-table-frame'] [data-slot='table']) {
+  min-width: var(--admin-table-min-width);
+}

@@ -1,4 +1,5 @@
 import type { ToolDefinition } from './tool-context';
+import { singleInstanceTimingTools } from './single-instance-timing';
 import * as z from 'zod/v4';
 import {
   singleInstanceBatchDestroyInputSchema,
@@ -89,6 +90,7 @@ function readSingleInstanceCredential(instance: Record<string, unknown>) {
 }
 
 export const singleInstanceTools: ToolDefinition[] = [
+  ...singleInstanceTimingTools,
   { name:'single_instance_network_list',title:'查询独立实例共享网络',description:'仅管理员可查询账号绑定的共享网络 profile，供明确回收已空闲测试网络使用。',requiredScopes:['settings:read'],adminOnly:true,readOnlyHint:true,inputSchema:z.strictObject({}),outputSchema:resultOutputSchema(z.array(resourceSchema)),
     call(context) {if(!context.client.listSingleInstanceNetworks) throw new Error('Network lifecycle API unavailable');return context.client.listSingleInstanceNetworks();}},
   {name:'single_instance_network_create',title:'创建独立实例共享网络',description:'仅管理员显式创建或复用当前云账号、地域和可用区的共享网络；只创建 VPC、交换机和安全组，不创建 ECS。',requiredScopes:['settings:write','instances:create'],adminOnly:true,inputSchema:operationSchema,outputSchema:actionOutputSchema,
@@ -99,14 +101,14 @@ export const singleInstanceTools: ToolDefinition[] = [
   {
     name: 'single_instance_list',
     title: '查询独立实例',
-    description: '对应实例管理页的实例列表和历史。返回本人的独立实例及其批次（管理员可用 owner=all 查询当前空间全部）；view=active 查询当前实例，view=history 查询历史记录。',
+    description: '查询独立实例及批次。管理员可用 owner=all 查询当前空间全部实例；view 区分当前与历史，source 独立筛选全部、私人或班级来源。',
     requiredScopes: ['instances:read'],
     readOnlyHint: true,
     inputSchema: singleInstanceListInputSchema,
     outputSchema: singleInstanceListOutputSchema,
     call(context, args) {
-      const { view = 'active', owner } = singleInstanceListInputSchema.parse(args);
-      return context.client.listSingleInstances(view, ...(owner ? [owner] as const : [])).then(redactSingleInstanceCredentials);
+      const { view = 'active', owner, source } = singleInstanceListInputSchema.parse(args);
+      return context.client.listSingleInstances(view, owner, source).then(redactSingleInstanceCredentials);
     },
   },
   {

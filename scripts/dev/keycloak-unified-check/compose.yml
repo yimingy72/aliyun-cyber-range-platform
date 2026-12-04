@@ -67,6 +67,7 @@ services:
     environment:
       <<: *auth
       NODE_ENV: production
+      PLATFORM_API_BASE_URL: http://api:3001
       OIDC_UNIFIED_WEB_REDIRECT_URI: http://127.0.0.1:13463/admin/callback
   mcp:
     image: range-keycloak-unified:mcp

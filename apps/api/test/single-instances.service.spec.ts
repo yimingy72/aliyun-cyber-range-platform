@@ -18,7 +18,8 @@ function createLaunchFixture() {
     defaultRegion: 'cn-test', defaultZoneId: 'cn-test-a', accessKeyId: 'synthetic-key', accessKeySecret: 'synthetic-secret', imageImportBucket: 'synthetic-bucket' };
   const image = { id: 'asset-1', enabled: true, visibility: 'platform', provider: account.provider,
     accountUid: account.accountUid, regionId: account.defaultRegion, sourceSnapshotId: 'source-1', imageId: 'm-fixture', displayName: 'Ubuntu', defaultHostName: null };
-  const source = { id: 'source-1', isAvailable: true, osType: 'linux' };
+  const source = { id: 'source-1', isAvailable: true, osType: 'linux', imageId: image.imageId,
+    provider: image.provider, accountUid: image.accountUid, regionId: image.regionId };
   jest.spyOn(repository, 'getPlatformImageAssetById').mockImplementation(async () => ({ ...image }) as never);
   jest.spyOn(repository, 'getImageSnapshotById').mockImplementation(async () => ({ ...source }) as never);
   const availability = { exactAvailable: true, matches: [{ instanceTypeId: 'ecs.fixture' }], warning: null };
@@ -54,6 +55,7 @@ describe('SingleInstancesService', () => {
     const f = createLaunchFixture();
     jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockResolvedValue({ imageId: f.image.imageId, minimumSystemDiskSize: 64, requestId: 'image-request' });
     await expect(f.service.launch({ ...f.input, systemDiskSize: 40 }, f.actor.id)).rejects.toThrow('64 GiB');
+    expect(f.repository.withSingleInstanceControlLock).not.toHaveBeenCalled();
     expect(f.network.ensureDefaultProfile).not.toHaveBeenCalled();
     expect(await f.repository.listProvisionJobs()).toEqual([]);
     const launched = await f.service.launch(f.input, f.actor.id);
@@ -79,7 +81,7 @@ describe('SingleInstancesService', () => {
 
   it('rejects a Windows password starting with a slash when the image is Windows', async () => {
     const f = createLaunchFixture();
-    (f.repository.getImageSnapshotById as jest.Mock).mockResolvedValue({ id: 'source-1', isAvailable: true, osType: 'windows', platform: 'Windows Server 2022' });
+    (f.repository.getImageSnapshotById as jest.Mock).mockResolvedValue({ ...f.source, osType: 'windows', platform: 'Windows Server 2022' });
     await expect(f.service.launch({ ...f.input, password: '/Abcd1234' }, f.actor.id)).rejects.toThrow('Windows 实例密码不能以“/”开头');
     expect(f.network.ensureDefaultProfile).not.toHaveBeenCalled();
   });
@@ -87,7 +89,7 @@ describe('SingleInstancesService', () => {
   it('accepts a Linux slash password when platform is null and the display name contains Windows', async () => {
     const f = createLaunchFixture();
     f.image.displayName = 'Windows training Ubuntu';
-    (f.repository.getImageSnapshotById as jest.Mock).mockResolvedValue({ id: 'source-1', isAvailable: true, osType: 'linux', platform: null });
+    (f.repository.getImageSnapshotById as jest.Mock).mockResolvedValue({ ...f.source, osType: 'linux', platform: null });
 
     await expect(f.service.launch({ ...f.input, password: '/Abcd1234' }, f.actor.id)).resolves.toMatchObject({ batch: { quantity: 2 } });
     expect(f.config.getInstanceTypeAvailabilityInContext).toHaveBeenCalled();

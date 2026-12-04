@@ -1,19 +1,18 @@
 'use client';
 
-import { type ReactNode } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
-import { usePlatformTheme } from '../platform-theme-menu';
 import { AdminWorkbenchControls } from './admin-workbench-controls';
 import { AdminWorkbenchIcon, type WorkbenchIconProps } from './admin-workbench-icon';
 
 export type AdminListToolbarView = {
   value: string;
   label: string;
-  celIcon?: WorkbenchIconProps;
+  icon?: WorkbenchIconProps;
 };
 
 interface AdminListToolbarBaseProps {
@@ -21,13 +20,14 @@ interface AdminListToolbarBaseProps {
   onSearchChange: (value: string) => void;
   searchLabel: string;
   searchPlaceholder: string;
+  debounceSearch?: boolean;
+  searchResetKey?: number;
   children: ReactNode;
   action?: ReactNode;
   searchControls?: ReactNode;
+  filtersAtStart?: boolean;
   compactViewAction?: boolean;
   listTitle?: string;
-  celViewsInBand?: boolean;
-  celHeadingControls?: ReactNode;
 }
 
 type AdminListToolbarProps =
@@ -42,71 +42,107 @@ type AdminListToolbarProps =
       onViewChange?: undefined;
     });
 
-function SearchField({
+export function AdminListSearch({
   searchLabel,
   searchPlaceholder,
   searchValue,
   onSearchChange,
-  compact,
-}: Pick<AdminListToolbarBaseProps, 'searchLabel' | 'searchPlaceholder' | 'searchValue' | 'onSearchChange'> & {
-  compact?: boolean;
-}) {
+  debounceSearch = false,
+}: Pick<AdminListToolbarBaseProps, 'searchLabel' | 'searchPlaceholder' | 'searchValue' | 'onSearchChange' | 'debounceSearch'>) {
+  const [draft, setDraft] = useState(searchValue);
+  const timer = useRef<number | undefined>(undefined);
+  const composing = useRef(false);
+  const submitted = useRef<string | undefined>(undefined);
+  const commit = useRef(onSearchChange);
+  commit.current = onSearchChange;
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (!debounceSearch) return;
+    const ownUpdate = submitted.current === searchValue;
+    submitted.current = undefined;
+    if (ownUpdate) return;
+    window.clearTimeout(timer.current);
+    setDraft(searchValue);
+  }, [debounceSearch, searchValue]);
+
+  function sendSearch(value: string) {
+    submitted.current = value;
+    commit.current(value);
+  }
+
+  function queueSearch(value: string) {
+    window.clearTimeout(timer.current);
+    if (!composing.current && value !== searchValue) {
+      timer.current = window.setTimeout(() => sendSearch(value), 180);
+    }
+  }
+
   return (
-    <div className={compact ? 'relative w-full sm:w-60' : 'relative w-full sm:max-w-xs'}>
+    <div className="admin-list-search relative w-60 max-w-full">
       <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
       <Input
         aria-label={searchLabel}
         className="pl-8"
-        onChange={(event) => onSearchChange(event.currentTarget.value)}
+        onChange={event => {
+          const value = event.currentTarget.value;
+          if (!debounceSearch) { onSearchChange(value); return; }
+          setDraft(value);
+          queueSearch(value);
+        }}
+        onCompositionStart={debounceSearch ? () => {
+          composing.current = true;
+          window.clearTimeout(timer.current);
+        } : undefined}
+        onCompositionEnd={debounceSearch ? event => {
+          composing.current = false;
+          const value = event.currentTarget.value;
+          setDraft(value);
+          queueSearch(value);
+        } : undefined}
+        onKeyDown={debounceSearch ? event => {
+          if (event.key !== 'Enter' || composing.current || event.nativeEvent.isComposing) return;
+          window.clearTimeout(timer.current);
+          if (draft !== searchValue && draft !== submitted.current) sendSearch(draft);
+        } : undefined}
         placeholder={searchPlaceholder}
         type="search"
-        value={searchValue}
+        value={debounceSearch ? draft : searchValue}
       />
     </div>
   );
 }
 
-function ToolbarLayout({ search, controls }: { search: ReactNode; controls?: ReactNode }) {
-  const actions = controls ? <div className="flex flex-wrap items-center gap-2">{controls}</div> : null;
+export function AdminListViewTabs({ label, views }: { label: string; views: readonly AdminListToolbarView[] }) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-      {search}
-      {actions}
-    </div>
+    <TabsList aria-label={label} variant="line">
+      {views.map(({ value, label, icon }) => (
+        <TabsTrigger key={value} value={value}>
+          {icon && <AdminWorkbenchIcon {...icon} />}
+          {label}
+        </TabsTrigger>
+      ))}
+    </TabsList>
   );
 }
 
 export function AdminListToolbar(props: AdminListToolbarProps) {
-  const compactWorkbench = usePlatformTheme() !== 'classic';
   const search = (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0" data-testid="admin-list-toolbar-search-controls">
-      <SearchField {...props} compact={Boolean(props.searchControls)} />
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="admin-list-toolbar-search-controls">
+      <AdminListSearch key={props.debounceSearch ? `${props.activeView ?? ''}:${props.searchResetKey ?? 0}` : undefined} {...props} />
       {props.searchControls}
     </div>
   );
+  const actions = props.action && (
+    <div className={cn('flex max-w-full shrink-0', props.compactViewAction ? 'justify-start' : 'w-36 justify-end')}
+      data-testid="admin-list-toolbar-view-action">{props.action}</div>
+  );
 
   if (props.views) {
-    const views = (
-      <TabsList aria-label={props.searchLabel + '视图'} variant="line">
-        {props.views.map(({ value, label, celIcon }) => (
-          <TabsTrigger key={value} value={value}>
-            {compactWorkbench && props.celViewsInBand && celIcon && <AdminWorkbenchIcon {...celIcon} />}
-            {label}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-    );
-    const actions = props.action ? (
-      <div className={cn('flex shrink-0', props.compactViewAction ? 'justify-start' : 'w-36 justify-end')}
-        data-testid="admin-list-toolbar-view-action">{props.action}</div>
-    ) : null;
     return (
       <Tabs className="min-h-0 flex-1 gap-3" onValueChange={props.onViewChange} value={props.activeView}>
-        {compactWorkbench ? <>
-          {props.celViewsInBand && <div className="cel-source-tabs">{views}</div>}
-          <AdminWorkbenchControls title={props.listTitle}
-            views={props.celViewsInBand ? props.celHeadingControls : views} actions={actions} filters={search} />
-        </> : <ToolbarLayout controls={<>{views}{actions}</>} search={search} />}
+        <AdminWorkbenchControls title={props.listTitle} views={<AdminListViewTabs label={props.searchLabel + '视图'} views={props.views} />}
+          actions={actions} filters={search} filtersAtStart={props.filtersAtStart} />
         <TabsContent className="admin-list-toolbar-panel flex min-h-0 flex-1 flex-col" value={props.activeView}>
           {props.children}
         </TabsContent>
@@ -116,7 +152,7 @@ export function AdminListToolbar(props: AdminListToolbarProps) {
 
   return (
     <>
-      {compactWorkbench ? <AdminWorkbenchControls title={props.listTitle} actions={props.action} filters={search} /> : <ToolbarLayout controls={props.action} search={search} />}
+      <AdminWorkbenchControls title={props.listTitle} actions={props.compactViewAction ? actions : props.action} filters={search} filtersAtStart={props.filtersAtStart} />
       {props.children}
     </>
   );

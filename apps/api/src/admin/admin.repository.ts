@@ -1,3 +1,4 @@
+import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import type { RangeDnsVerification } from './range-dns-types';
 import type { HostDnsConfig } from '@aliyun-cyber-range/scenario-runtime/compiled';
 
@@ -213,6 +214,7 @@ export type RangeRuntimeCredential = {
 export type RangeRuntimeCredentials = Record<string, RangeRuntimeCredential>;
 
 export type SingleInstanceConfig = {
+  teachingLaunchRequestId?: string;
   executionBackend?: 'opentofu' | 'ecs-native';
   cloudAccountContextId?: string | null;
   cloudAccountUid?: string | null;
@@ -250,6 +252,7 @@ export type SingleInstanceBatchRecord = {
   systemDiskSize: number;
   quantity: number;
   remark: string | null;
+  creatorUserId?: string | null;
   createdBy: string | null;
   ownerUserId: string | null;
   expiresAt: Date | null;
@@ -264,6 +267,7 @@ export type SingleInstanceBatchWithInstancesRecord = {
 };
 
 export type RangeTemplateRecord = {
+  creatorUserId?: string | null;
   cloudWorkspaceId?: string;
   id: string;
   name: string;
@@ -294,13 +298,24 @@ export type RangeTemplateRecord = {
   updatedAt: Date;
 };
 
+export type RangeTemplateDirectoryFilter = { id?: string; creatorUserId?: string; ownerUserId?: string; published?: boolean };
+export type RangeTemplateDirectoryRecord = Pick<RangeTemplateRecord, 'id' | 'name' | 'createdBy' | 'creatorUserId' | 'ownerUserId' |
+  'description' | 'slug' | 'cloudProvider' | 'iacType' | 'visibility' | 'revision' | 'currentPublishedVersionId' |
+  'createdAt' | 'updatedAt' | 'topologyGraph' | 'topologySpec'> & {
+    currentDraftVersion?: Pick<RangeTemplateVersionRecord, 'topologyGraph' | 'topologySpec'> | null;
+    currentPublishedVersion?: Pick<RangeTemplateVersionRecord, 'topologyGraph' | 'topologySpec'> | null;
+  };
+
 export type RangeInstanceRecord = {
+  creatorUserId?: string | null;
   cloudWorkspaceId?: string;
   id: string;
   name: string;
   createdBy: string | null;
   ownerUserId: string | null;
   instanceMode: RangeInstanceMode;
+  teachingAttemptId?: string | null;
+  teachingPaperItemId?: string | null;
   singleInstanceBatchId?: string | null;
   singleInstanceConfig: SingleInstanceConfig | null;
   templateId: string | null;
@@ -334,6 +349,20 @@ export type RangeInstanceRecord = {
   updatedAt: Date;
 };
 
+export type RangeDirectoryRecord = Pick<RangeInstanceRecord, 'id' | 'name' | 'createdBy' | 'creatorUserId' | 'ownerUserId' | 'cloudWorkspaceId'
+  | 'instanceMode' | 'status' | 'templateId' | 'templateNameSnapshot' | 'teachingAttemptId' | 'teachingPaperItemId' | 'createdAt'
+  | 'expiresAt' | 'lastJobId' | 'powerControl' | 'errorSummary' | 'accessEntry'>;
+export type HistoryJobTimeline = Pick<ProvisionJobRecord, 'id' | 'rangeInstanceId' | 'jobType' | 'status' | 'startedAt' | 'finishedAt' | 'createdAt' | 'updatedAt' | 'triggeredBy'>;
+export type JobTimelineOwner = { id: string; legacy: boolean };
+
+export type RangeInstanceTeachingContext = {
+  id: string;
+  className: string;
+  taskName: string;
+  username: string;
+  questionName: string;
+};
+
 export type ProvisionJobTopologySnapshot = {
   draftRevision: number;
   topologyGraph: Record<string, unknown>;
@@ -344,6 +373,9 @@ export type ProvisionJobTopologySnapshot = {
   templateModulePath: string;
   runtimeCredentials?: RangeRuntimeCredentials | null;
   operation?: 'create' | 'update' | 'destroy' | 'reset';
+  teachingMaintenance?: import('../teaching/teaching-maintenance-access').TeachingMaintenanceTarget;
+  teachingRangeLaunchRequestId?: string;
+  teachingRangeRetryOfJobId?: string;
   nodeReset?: import('./range-node-reset.service').RangeNodeResetTarget;
   powerPlan?: import('./instance-power-types').PowerPlan;
   powerObserveOnly?: boolean;
@@ -390,6 +422,11 @@ export type ProvisionJobStepLogRecord = {
   createdAt: Date;
   updatedAt: Date;
 };
+
+export type InstancePowerHistoryRow = Pick<ProvisionJobRecord, 'id' | 'rangeInstanceId' | 'jobType' | 'status' | 'errorSummary' | 'createdAt' | 'startedAt' | 'finishedAt'> & {
+  stepLogs: Pick<ProvisionJobStepLogRecord, 'stepName' | 'status' | 'message' | 'createdAt'>[];
+};
+export type ExpiryJobFilter = { status?: ProvisionJobStatus; delegatedActorId?: string; take?: number };
 
 export type PlatformUserRecord = {
   cloudWorkspaceId?: string | null;
@@ -494,6 +531,7 @@ export type CloudImageSnapshotRecord = {
 };
 
 export type PackedImageArtifactRecord = {
+  creatorUserId?: string | null;
   cloudProvider?: CloudProvider;
   cloudWorkspaceId?: string;
   id: string;
@@ -522,7 +560,7 @@ export type PackedImageArtifactRecord = {
 };
 export type CreatePackedImageArtifactInput = Pick<PackedImageArtifactRecord,
   'cloudAccountContextId' | 'cloudAccountUid' | 'regionId' | 'ownerUserId' | 'sourceRangeInstanceId' | 'sourceHostKey' | 'sourceInstanceId' | 'sourceDiskIds'> & {
-    cloudProvider?: CloudProvider; id?: string; sourceSnapshotBaseline?: Record<string, unknown>;
+    cloudProvider?: CloudProvider; creatorUserId?: string | null; id?: string; sourceSnapshotBaseline?: Record<string, unknown>;
     leaseToken?: string; leaseExpiresAt?: Date; assetConfigCiphertext?: string;
   };
 export type UpdatePackedImageArtifactInput = Partial<Pick<PackedImageArtifactRecord,
@@ -544,6 +582,7 @@ export type ImageCatalogItemRecord = {
 };
 
 export type PlatformImageAssetRecord = {
+  creatorUserId?: string | null;
   cloudWorkspaceId?: string;
   id: string;
   provider: CloudProvider;
@@ -662,6 +701,7 @@ export type BillingLineItemRecord = {
   cloudResourceId: string;
   cloudResourceType: BillingLedgerResourceType;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   billingScope: BillingScope;
   ownerUserId: string | null;
@@ -683,6 +723,7 @@ export type BillingAnomalyRecord = {
   cloudResourceId: string;
   cloudResourceType: BillingLedgerResourceType;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   reason: string;
   rawPayload: Record<string, unknown>;
@@ -801,6 +842,7 @@ export type CreateBillingLineItemInput = {
   cloudResourceId: string;
   cloudResourceType: BillingLedgerResourceType;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   billingScope: BillingScope;
   ownerUserId?: string | null;
@@ -830,6 +872,7 @@ export type CreateBillingAnomalyInput = {
   cloudResourceId: string;
   cloudResourceType: BillingLedgerResourceType;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   reason: string;
   rawPayload?: Record<string, unknown>;
@@ -843,6 +886,7 @@ export type ListBillingAnomaliesFilter = Partial<{
 }>;
 
 export type ListImageSnapshotsFilter = Partial<{
+  ids: string[];
   provider: CloudProvider;
   accountUid: string | null;
   regionId: string;
@@ -872,7 +916,7 @@ export type UpsertImageSnapshotsInput = {
   snapshots: UpsertImageSnapshotInput[];
 };
 
-export type ReconcileImageSnapshotsInput = UpsertImageSnapshotsInput;
+export type ReconcileImageSnapshotsInput = UpsertImageSnapshotsInput & { observedAt?: Date };
 
 export type ListImageCatalogItemsFilter = Partial<{
   provider: CloudProvider;
@@ -895,6 +939,8 @@ export type CollectImageCatalogItemInput = {
 };
 
 export type ListPlatformImageAssetsFilter = Partial<{
+  id: string;
+  creatorUserId: string;
   provider: CloudProvider;
   accountUid: string | null;
   accountScopeKey: string;
@@ -908,6 +954,7 @@ export type ListPlatformImageAssetsFilter = Partial<{
 }>;
 
 export type CollectPlatformImageAssetInput = {
+  creatorUserId?: string | null;
   cloudWorkspaceId?: string;
   preserveExisting?: boolean;
   snapshotId: string;
@@ -958,6 +1005,7 @@ export type CreateIdempotentOperationInput = Omit<IdempotentOperationRecord, 'id
 export type UpdateIdempotentOperationInput = Partial<Pick<IdempotentOperationRecord, 'status' | 'result' | 'errorCode'>>;
 
 export type CreateRangeTemplateInput = {
+  creatorUserId?: string | null;
   cloudWorkspaceId?: string;
   name: string;
   createdBy?: string;
@@ -1014,12 +1062,17 @@ export type CreateSingleInstanceBatchInput = {
   systemDiskSize: number;
   quantity: number;
   remark?: string | null;
+  creatorUserId?: string | null;
   createdBy?: string | null;
   ownerUserId?: string | null;
   expiresAt?: Date | null;
 };
 
 export type CreateRangeInstanceInput = {
+  id?: string;
+  teachingAttemptId?: string;
+  teachingPaperItemId?: string;
+  creatorUserId?: string | null;
   cloudWorkspaceId?: string;
   cloudProvider?: CloudProvider;
   name: string;
@@ -1092,6 +1145,7 @@ export type SaveRangeInstanceDraftInput = Pick<
   | 'draftUpdatedBy'
   | 'draftUpdatedAt'
 > & {
+  verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>;
   draftTopologyGraph: Record<string, unknown>;
   draftTopologySpec: Record<string, unknown>;
   draftScenarioTemplateSpec: Record<string, unknown>;
@@ -1110,6 +1164,7 @@ export type CreateProvisionJobInput = {
 };
 
 export type ApplyRangeInstanceDraftInput = {
+  verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>;
   cloudWorkspaceId?: string;
   rangeInstanceId: string;
   expectedDraftRevision: number;
@@ -1120,6 +1175,7 @@ export type ApplyRangeInstanceDraftInput = {
 };
 
 export type QueueRangeInstanceJobInput = CreateProvisionJobInput & {
+  verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>;
   expectedStatus: RangeInstanceStatus;
   expectedOwnerUserId: string | null;
   nextStatus: 'pending_create' | 'pending_destroy' | 'running';
@@ -1129,6 +1185,7 @@ export type QueueRangeInstanceJobInput = CreateProvisionJobInput & {
 };
 
 export type SyncRangeInstanceDraftToTemplateInput = {
+  verifyTeachingAuthor?: (tx: Prisma.TransactionClient) => Promise<void>;
   cloudWorkspaceId?: string;
   rangeInstanceId: string;
   expectedDraftRevision: number;
@@ -1155,6 +1212,7 @@ export type CompleteRangeInstanceDraftApplyInput = Pick<
 };
 
 export type CreateRangeTemplateFromInstanceInput = {
+  teaching?: { learnerId: string; verifyAuthor: (tx: Prisma.TransactionClient) => Promise<void> };
   rangeInstanceId: string;
   expectedDraftRevision: number;
   actorUserId: string;
@@ -1216,6 +1274,7 @@ export type ProvisionJobSchedulingRecord = Pick<ProvisionJobRecord, 'cloudWorksp
 export type RangeInstanceSchedulingRecord = Pick<RangeInstanceRecord, 'cloudWorkspaceId' | 'id' | 'instanceMode' | 'singleInstanceBatchId' | 'status' | 'lastJobId' | 'ownerUserId' | 'expiresAt'>;
 export type ListPendingProvisionJobsInput = {
   cloudWorkspaceId?: string;
+  instanceMode?: RangeInstanceMode;
   limit?: number;
   now?: Date;
   after?: { createdAt: Date; id: string };
@@ -1225,9 +1284,22 @@ export type SingleInstanceBatchProvisionLease = {
   assertHeld(): Promise<void>;
 };
 
+export type CloudImageRemovalSource = Pick<CloudImageSnapshotRecord, 'provider' | 'accountUid' | 'regionId' | 'imageId' | 'cloudWorkspaceId'>;
+export type CloudImageRemovalReservation = {
+  cloudWorkspaceId: string;
+  reservedAt: Date;
+  snapshots: Pick<CloudImageSnapshotRecord, 'id' | 'status' | 'isAvailable'>[];
+};
+
 export interface AdminRepository {
+  guardCloudImageRemoval(source: CloudImageRemovalSource, reserve: boolean): Promise<CloudImageRemovalReservation | null>;
+  restoreRejectedCloudImageRemoval(reservation: CloudImageRemovalReservation): Promise<void>;
+  disableCloudImageAssets(source: CloudImageRemovalSource): Promise<void>;
+  completeCloudImageRemoval(source: CloudImageRemovalSource): Promise<void>;
+  guardRangeTemplateRemoval(id: string): Promise<void>;
   createPlatformUser(input: CreatePlatformUserInput): Promise<PlatformUserRecord>;
   listPlatformUsers(): Promise<PlatformUserRecord[]>;
+  listCreatorUsernames(ids: string[]): Promise<Pick<PlatformUserRecord, 'id' | 'username'>[]>;
   getPlatformUserById(id: string): Promise<PlatformUserRecord | null>;
   getPlatformUserByUsername(username: string): Promise<PlatformUserRecord | null>;
   getPlatformUserByOidcIdentity(issuer: string, subject: string): Promise<PlatformUserRecord | null>;
@@ -1242,10 +1314,12 @@ export interface AdminRepository {
   updateIdempotentOperation(id: string, input: UpdateIdempotentOperationInput): Promise<IdempotentOperationRecord>;
   appendOperationAuditEvent(input: OperationAuditEventInput): Promise<OperationAuditEventRecord>;
   getDispatchedOperationByJobId(jobId: string): Promise<OperationAuditEventRecord | null>;
+  listRangeTemplateNames(ids: string[]): Promise<Pick<RangeTemplateRecord, 'id' | 'name' | 'slug'>[]>;
   listRangeTemplates(): Promise<RangeTemplateRecord[]>;
+  listRangeTemplateDirectory(filter: RangeTemplateDirectoryFilter): Promise<RangeTemplateDirectoryRecord[]>;
   createRangeTemplate(input: CreateRangeTemplateInput): Promise<RangeTemplateRecord>;
   createRangeTemplateFromInstance(input: CreateRangeTemplateFromInstanceInput): Promise<SaveRangeInstanceAsTemplateResult | null>;
-  getRangeTemplateById(id: string): Promise<RangeTemplateRecord | null>;
+  getRangeTemplateById(id: string, includeHistory?: boolean): Promise<RangeTemplateRecord | null>;
   getRangeTemplateVersionById(id: string): Promise<RangeTemplateVersionRecord | null>;
   updateRangeTemplateMetadata(id: string, input: UpdateRangeTemplateMetadataInput): Promise<RangeTemplateRecord>;
   saveRangeTemplateTopology(id: string, input: SaveRangeTemplateTopologyInput): Promise<RangeTemplateRecord>;
@@ -1257,7 +1331,11 @@ export interface AdminRepository {
   getSingleInstanceBatchWithInstancesById(id: string): Promise<SingleInstanceBatchWithInstancesRecord | null>;
   listSingleInstanceBatchNames(ids: string[]): Promise<Pick<SingleInstanceBatchRecord, 'id' | 'name'>[]>;
   listSingleInstanceBatchesWithInstances(): Promise<SingleInstanceBatchWithInstancesRecord[]>;
-  listRangeInstances(): Promise<RangeInstanceRecord[]>;
+  listStandaloneSingleInstances(): Promise<RangeInstanceRecord[]>;
+  countCurrentSingleInstances(): Promise<number>;
+  listRangeDirectory(ownerId?: string): Promise<RangeDirectoryRecord[]>;
+  listRangeInstances(mode?: RangeInstanceMode): Promise<RangeInstanceRecord[]>;
+  listRangeInstanceTeachingContexts(ids: string[]): Promise<RangeInstanceTeachingContext[]>;
   listBillingSourceInstances?(): Promise<BillingSourceInstance[]>;
   listBillingSourceJobs?(): Promise<BillingSourceJob[]>;
   listRangeLaunchReceipts(instanceIds: string[]): Promise<RangeLaunchReceipt[]>;
@@ -1280,19 +1358,25 @@ export interface AdminRepository {
     expectedDraftRevision: number,
     input: SaveRangeInstanceDraftInput,
   ): Promise<RangeInstanceRecord | null>;
-  discardRangeInstanceDraft(id: string, expectedDraftRevision: number): Promise<RangeInstanceRecord | null>;
+  discardRangeInstanceDraft(id: string, expectedDraftRevision: number, verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>): Promise<RangeInstanceRecord | null>;
   applyRangeInstanceDraft(input: ApplyRangeInstanceDraftInput): Promise<ProvisionJobRecord | null>;
   syncRangeInstanceDraftToTemplate(input: SyncRangeInstanceDraftToTemplateInput): Promise<RangeTemplateRecord | null>;
   completeRangeInstanceDraftApply(
     id: string,
     input: CompleteRangeInstanceDraftApplyInput,
   ): Promise<RangeInstanceRecord>;
-  listProvisionJobs(): Promise<ProvisionJobRecord[]>;
+  listInstancePowerHistory(instanceIds: string[]): Promise<InstancePowerHistoryRow[]>;
+  listInstanceExpiryJobs(instanceIds: string[], filter?: ExpiryJobFilter): Promise<ProvisionJobRecord[]>;
+  hasActiveProvisionJob(instanceId: string): Promise<boolean>;
+  hasActiveImagePacking(instanceId: string): Promise<boolean>;
+  listHistoryJobTimeline(mode: RangeInstanceMode, ids: string[], owner?: JobTimelineOwner): Promise<HistoryJobTimeline[]>;
+  listProvisionJobs(rangeInstanceId?: string): Promise<ProvisionJobRecord[]>;
   listPendingProvisionJobs(input?: ListPendingProvisionJobsInput): Promise<ProvisionJobSchedulingRecord[]>;
   createProvisionJob(input: CreateProvisionJobInput): Promise<ProvisionJobRecord>;
   queueRangeInstanceJob(input: QueueRangeInstanceJobInput): Promise<ProvisionJobRecord | null>;
   rejectRangeInstanceIntake(operation: CreateIdempotentOperationInput, errorCode: string): Promise<IdempotentOperationRecord>;
   queueExpiredSingleInstanceDestroy(input: { rangeInstanceId: string; now: Date }): Promise<ProvisionJobRecord | null>;
+  claimNodeResetIntent(job: ProvisionJobRecord, target: NonNullable<ProvisionJobTopologySnapshot['nodeReset']>, verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>): Promise<boolean>;
   claimRangeProvisionJob(id: string, startedAt: Date): Promise<ProvisionJobRecord | null>;
   heartbeatRangeProvisionJob(id: string, startedAt: Date, heartbeatAt: Date): Promise<boolean>;
   updateRangeInstanceForProvisionJob(id: string, startedAt: Date, input: UpdateRangeInstanceInput): Promise<RangeInstanceRecord | null>;
@@ -1332,6 +1416,7 @@ export interface AdminRepository {
   deletePlatformImageTag(id: string): Promise<boolean>;
   replacePlatformImageAssetTags(id: string, tagIds: string[]): Promise<PlatformImageAssetRecord>;
   hasActiveImageImportForArtifact(input: {
+    regionId?: string;
     platformImageAssetId?: string | null;
     sourceSnapshotId?: string | null;
     imageId?: string | null;
@@ -1339,9 +1424,10 @@ export interface AdminRepository {
   deletePlatformImageAsset(id: string): Promise<void>;
   deletePlatformImageAssetsBySnapshotId(snapshotId: string): Promise<void>;
   withSingleInstanceControlLock<T>(work: () => Promise<T>): Promise<T>;
-  withSingleInstanceTransaction<T>(work: (repository: AdminRepository) => Promise<T>): Promise<T>;
+  withSingleInstanceControlTransaction<T>(work: (repository: AdminRepository) => Promise<T>): Promise<T>;
+  withSingleInstanceTransaction<T>(work: (repository: AdminRepository, tx?: Prisma.TransactionClient) => Promise<T>): Promise<T>;
   tryWithSingleInstanceBatchProvisionLock<T>(batchId: string, work: (lease: SingleInstanceBatchProvisionLease) => Promise<T>): Promise<{ acquired: boolean; result?: T }>;
-  commitSingleInstanceClaim(job: ProvisionJobRecord, instancePatch: UpdateRangeInstanceInput, jobPatch?: UpdateProvisionJobInput): Promise<boolean>;
+  commitSingleInstanceClaim(job: ProvisionJobRecord, instancePatch: UpdateRangeInstanceInput, jobPatch?: UpdateProvisionJobInput, verifiedRelease?: boolean): Promise<boolean>;
   listSingleInstanceNetworkProfiles(): Promise<SingleInstanceNetworkProfileRecord[]>;
   getSingleInstanceNetworkProfileById(id: string): Promise<SingleInstanceNetworkProfileRecord | null>;
   deleteSingleInstanceNetworkProfile(id: string): Promise<void>;
@@ -1349,7 +1435,7 @@ export interface AdminRepository {
   registerSingleInstanceNetworkCleanup(id:string,runId:string,adminId:string,ownerIds:string[]):Promise<void>;
   createPackedImageArtifact(input: CreatePackedImageArtifactInput): Promise<PackedImageArtifactRecord>;
   getPackedImageArtifact(id: string): Promise<PackedImageArtifactRecord | null>;
-  listPackedImageArtifacts(filter?: Partial<Pick<PackedImageArtifactRecord, 'imageId' | 'sourceSnapshotId' | 'platformImageAssetId' | 'cloudAccountUid' | 'regionId'>>): Promise<PackedImageArtifactRecord[]>;
+  listPackedImageArtifacts(filter?: Partial<Pick<PackedImageArtifactRecord, 'imageId' | 'sourceSnapshotId' | 'platformImageAssetId' | 'cloudAccountUid' | 'regionId' | 'sourceRangeInstanceId' | 'sourceInstanceId'>>): Promise<PackedImageArtifactRecord[]>;
   updatePackedImageArtifact(id: string, input: UpdatePackedImageArtifactInput): Promise<PackedImageArtifactRecord>;
   claimPackedImageArtifact(id: string, token: string, expiresAt: Date): Promise<boolean>;
   renewPackedImageArtifactClaim(id: string, token: string, expiresAt: Date): Promise<boolean>;

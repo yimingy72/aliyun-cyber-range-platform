@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compileTemplateTopology } from '@aliyun-cyber-range/scenario-runtime';
 import { buildRangeChangeApproval } from '../../../api/src/admin/range-draft-change-policy';
 
+const detailQueryState = vi.hoisted(() => ({ value: '' }));
+
 type TopologyFlowCanvasMockProps = {
   mode?: 'edit' | 'readonly';
   edges: Array<{ id: string }>;
@@ -193,12 +195,13 @@ const {
       push: pushMock,
       replace: replaceMock,
     },
-    sessionState: { token: 'dev-admin-token', profile: { id: 'admin', username: 'admin', role: 'admin' as 'admin' | 'user' } },
+    sessionState: { token: 'dev-admin-token', profile: { id: 'admin', username: 'admin', role: 'admin' } as import('../../lib/admin-types').AdminProfile },
     workspaceState: { workspace: undefined as undefined | { id: string; provider: string; isReadOnly: boolean; capabilities: { provisioning: boolean; rangeProvisioning: boolean } } },
   };
 });
 
 vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(detailQueryState.value),
   useRouter: () => routerMock,
 }));
 
@@ -246,6 +249,280 @@ import { beginRangeRecoveryIntent, readRangeRecoveryIntent } from '../../lib/ran
 import { AdminApiError } from '../../lib/admin-api';
 
 describe('RangeInstanceDetailScreen', () => {
+  it.each([
+    ['/admin/workbench?instancePage=2', '/admin/ranges?owner=all&instanceId=range-1&returnTo=%2Fadmin%2Fworkbench%3FinstancePage%3D2'],
+    ['https://external.example/admin/workbench?instancePage=2', '/admin/ranges?owner=all&instanceId=range-1'],
+  ])('returns to the exact instance list with only a validated workbench return (%s)', async (returnTo, expected) => {
+    detailQueryState.value = new URLSearchParams({
+      listReturnTo: '/admin/ranges?owner=all&instanceId=range-1',
+      returnTo,
+    }).toString();
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running' });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '返回编排实例' }));
+    expect(pushMock).toHaveBeenCalledWith(expected);
+  });
+
+  it.each([
+    ['/admin/ranges', '/admin/ranges?returnTo=%2Fadmin%2Fworkbench'],
+    ['/admin/ranges?owner=mine&view=history&search=original&status=destroyed&page=2&unexpected=ignored',
+      '/admin/ranges?owner=mine&view=history&search=original&status=destroyed&page=2&returnTo=%2Fadmin%2Fworkbench'],
+  ])('preserves the authorized list context from %s', async (listReturnTo, expected) => {
+    detailQueryState.value = new URLSearchParams({ listReturnTo, returnTo: '/admin/workbench' }).toString();
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running' });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '返回编排实例' }));
+    expect(pushMock).toHaveBeenCalledWith(expected);
+  });
+
+  it('protects an edited instance topology before returning to the workbench', async () => {
+    detailQueryState.value = 'returnTo=%2Fadmin%2Fworkbench%3FinstanceView%3Dcurrent';
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph() });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '拓扑结构' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'flow add ecs' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    expect(await screen.findByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    expect(pushMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改并离开' }));
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/workbench?instanceView=current'));
+    expect(saveRangeInstanceDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('returns directly when only the instance canvas viewport changed', async () => {
+    detailQueryState.value = 'returnTo=%2Fadmin%2Fworkbench';
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph() });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '拓扑结构' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'flow commit viewport' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    expect(pushMock).toHaveBeenCalledWith('/admin/workbench');
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+  });
+
+
+  function useEnforcedPermissions(extra: string[] = []) {
+    sessionState.profile = { id: 'reader', username: 'reader', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'workspace-a',
+      permissionGrants: [{ scopeType: 'workspace', scopeId: 'workspace-a', permissions: ['module.range.access', 'range.orchestration.read', ...extra] }] };
+    workspaceState.workspace = { id: 'workspace-a', provider: 'alibaba_cloud', isReadOnly: false, capabilities: { provisioning: true, rangeProvisioning: true } };
+  }
+
+  it('waits for the authorized detail before displaying any node columns', () => {
+    useEnforcedPermissions();
+    fetchRangeInstanceDetailMock.mockReturnValue(new Promise(() => {}));
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    expect(screen.getByRole('status', { name: '正在加载实例详情' })).toBeTruthy();
+    expect(screen.queryByRole('table', { name: '实例节点目录' })).toBeNull();
+  });
+
+  it('reads its original directory and topology without job, image, write or credential requests', async () => {
+    useEnforcedPermissions();
+    fetchPlatformImagesMock.mockClear(); fetchInstanceTypeAvailabilityMock.mockClear(); runRangeInstanceNodeActionMock.mockClear();
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', lastJobId: 'private-job',
+      runtimeTopologyGraph: createValidTopologyGraph('只读节点'), runtimeCredentials: { 'host-1': { username: 'root', password: 'hidden-password' } } });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await screen.findByText('只读节点');
+    expect(screen.queryByRole('button', { name: '实例操作' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '打开VNC' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '镜像导出' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '复制密码' })).toBeNull();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: '拓扑结构' }));
+    expect((await screen.findByTestId('topology-flow-workbench')).getAttribute('data-mode')).toBe('readonly');
+    fireEvent.click(screen.getByRole('button', { name: 'flow add ecs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'flow delete selection' }));
+    expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '预览变更' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '另存为新拓扑' })).toBeNull();
+    expect(fetchProvisionJobDetailMock).not.toHaveBeenCalled();
+    expect(fetchPlatformImagesMock).not.toHaveBeenCalled();
+    expect(fetchInstanceTypeAvailabilityMock).not.toHaveBeenCalled();
+    expect(saveRangeInstanceDraftMock).not.toHaveBeenCalled();
+    expect(runRangeInstanceNodeActionMock).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('hidden-password');
+  });
+
+  it('keeps control and VNC independent from topology writing and image packing', async () => {
+    useEnforcedPermissions(['range.orchestration.control']);
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', cloudProvider: 'alibaba_cloud', runtimeTopologyGraph: createValidTopologyGraph() });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await screen.findByText('checker');
+    expect(screen.getByRole('button', { name: '实例操作' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '打开VNC' })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('button', { name: '更多操作' }), { key: 'Enter', code: 'Enter' });
+    await screen.findByRole('menuitem', { name: '重置系统盘' });
+    expect(screen.queryByRole('menuitem', { name: '二次打包镜像' })).toBeNull();
+  });
+
+  it('requires both writing and control for apply while keeping a write-only draft editable', async () => {
+    useEnforcedPermissions(['range.orchestration.write']);
+    fetchPlatformImagesMock.mockClear(); fetchInstanceTypeAvailabilityMock.mockClear();
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph() });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '拓扑结构' }));
+    expect((await screen.findByTestId('topology-flow-workbench')).getAttribute('data-mode')).toBe('edit');
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '预览变更' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '另存为新拓扑' })).toBeNull();
+    expect(fetchPlatformImagesMock).not.toHaveBeenCalled();
+  });
+
+  it('removes the old topology, dialogs and late responses on a permission or workspace change', async () => {
+    useEnforcedPermissions(['range.orchestration.write', 'range.template.write']);
+    fetchRangeInstanceDetailMock.mockReset();
+    let resolveOld!: (value: unknown) => void;
+    fetchRangeInstanceDetailMock.mockResolvedValueOnce({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('原权限节点') })
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('新权限节点') });
+    const view = render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '拓扑结构' }));
+    fireEvent.click(await screen.findByRole('button', { name: '另存为新拓扑' }));
+    expect(screen.getByRole('dialog', { name: '另存为新拓扑' })).toBeTruthy();
+    useEnforcedPermissions();
+    view.rerender(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await waitFor(() => expect(fetchRangeInstanceDetailMock).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('dialog', { name: '另存为新拓扑' })).toBeNull();
+    expect(screen.queryByText('原权限节点')).toBeNull();
+    workspaceState.workspace = { ...workspaceState.workspace!, id: 'workspace-b' };
+    view.rerender(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await act(async () => resolveOld({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('迟到节点') }));
+    expect(screen.queryByText('迟到节点')).toBeNull();
+    expect(fetchRangeInstanceDetailMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels an open unsaved-leave confirmation when permission or workspace changes', async () => {
+    detailQueryState.value = 'returnTo=%2Fadmin%2Fworkbench';
+    useEnforcedPermissions(['range.orchestration.write']);
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph() });
+    const view = render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '拓扑结构' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'flow add ecs' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    expect(screen.getByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    useEnforcedPermissions();
+    view.rerender(<RangeInstanceDetailScreen rangeId="range-1" />);
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).not.toHaveBeenCalled();
+    useEnforcedPermissions(['range.orchestration.write']);
+    view.rerender(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'flow add ecs' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    expect(screen.getByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    workspaceState.workspace = { ...workspaceState.workspace!, id: 'workspace-b' };
+    view.rerender(<RangeInstanceDetailScreen rangeId="range-1" />);
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).not.toHaveBeenCalled();
+  });
+
+  it('continues lifecycle metadata refresh without reading a provision job', async () => {
+    useEnforcedPermissions();
+    fetchRangeInstanceDetailMock.mockReset();
+    fetchRangeInstanceDetailMock.mockResolvedValueOnce({ id: 'range-1', status: 'creating', lastJobId: 'create-job', runtimeTopologyGraph: createValidTopologyGraph('创建中节点') })
+      .mockResolvedValue({ id: 'range-1', status: 'running', lastJobId: 'create-job', runtimeTopologyGraph: createValidTopologyGraph('已运行节点') });
+    const interval = vi.spyOn(window, 'setInterval');
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await screen.findByText('创建中节点');
+    const tick = interval.mock.calls.find(([, delay]) => delay === 5000)?.[0];
+    expect(typeof tick).toBe('function');
+    await act(async () => { await (tick as () => Promise<void>)(); });
+    await screen.findByText('已运行节点');
+    expect(fetchProvisionJobDetailMock).not.toHaveBeenCalled();
+    expect(fetchRangeInstanceDetailMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads job progress only when job reading is explicitly granted', async () => {
+    useEnforcedPermissions(['range.job.read']);
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', lastJobId: 'granted-job', runtimeTopologyGraph: createValidTopologyGraph() });
+    fetchProvisionJobDetailMock.mockResolvedValue({ job: { id: 'granted-job', jobType: 'update', status: 'running' }, steps: [] });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await waitFor(() => expect(fetchProvisionJobDetailMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'granted-job'));
+    expect(screen.queryByRole('button', { name: '实例操作' })).toBeNull();
+  });
+
+  it('keeps VNC and saved credentials readable without granting lifecycle control', async () => {
+    useEnforcedPermissions(['range.credentials.read']);
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph(),
+      runtimeCredentials: { 'host-1': { username: 'root', password: 'credential-only' } } });
+    const view = render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await screen.findByRole('button', { name: '打开VNC' });
+    expect(screen.getByRole('button', { name: '复制密码' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '实例操作' })).toBeNull();
+    useEnforcedPermissions();
+    fetchRangeInstanceDetailMock.mockReturnValue(new Promise(() => {}));
+    view.rerender(<RangeInstanceDetailScreen rangeId="range-1" />);
+    expect(screen.queryByRole('button', { name: '打开VNC' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '复制密码' })).toBeNull();
+    expect(document.body.textContent).not.toContain('credential-only');
+  });
+
+  it('keeps foreign class detail read-only even when the reader has controls and credentials for their own instances', async () => {
+    useEnforcedPermissions(['range.orchestration.read_all', 'range.orchestration.control', 'range.orchestration.write',
+      'range.credentials.read', 'range.template.write', 'range.image.write', 'range.image.private.read']);
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', ownerUserId: 'another-owner', status: 'running', source: 'class', readOnly: true,
+      teachingContext: { className: '应用一班', username: '学员甲', taskName: '练习', questionName: '操作题' },
+      runtimeTopologyGraph: createValidTopologyGraph(), runtimeCredentials: { 'host-1': { username: 'root', password: 'private-value' } } });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await screen.findByText('应用一班 · 学员甲 · 练习 · 操作题');
+    expect(screen.queryByRole('button', { name: /打开VNC|复制密码|实例操作|镜像导出/ })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '拓扑结构' })).toBeNull();
+    expect(document.body.textContent).not.toContain('private-value');
+  });
+
+  it('keeps failed resource information readable while recovery actions require separate permissions', async () => {
+    useEnforcedPermissions(['range.orchestration.destroy']);
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'create_failed', errorSummary: '云容量不足', runtimeTopologyGraph: createValidTopologyGraph() });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    await screen.findByText('云容量不足');
+    expect(screen.getByRole('button', { name: '回收资源' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试创建' })).toBeNull();
+    expect(fetchProvisionJobDetailMock).not.toHaveBeenCalled();
+  });
+
+  it('saves an existing draft as a template without requesting orchestration writing', async () => {
+    useEnforcedPermissions(['range.template.write']);
+    const graph = createValidTopologyGraph();
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', name: '原实例', status: 'running', draftRevision: 1,
+      runtimeTopologyGraph: graph, draftTopologyGraph: graph, draftTopologySpec: {}, draftScenarioTemplateSpec: {}, draftCompiledProvisionSpec: {} });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '拓扑结构' }));
+    fireEvent.click(await screen.findByRole('button', { name: '另存为新拓扑' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存新拓扑' }));
+    await waitFor(() => expect(saveRangeInstanceAsTemplateMock).toHaveBeenCalledTimes(1));
+    expect(saveRangeInstanceDraftMock).not.toHaveBeenCalled();
+    expect(applyRangeInstanceDraftMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes an accepted recovery through instance metadata when job reading is absent', async () => {
+    useEnforcedPermissions(['range.orchestration.control']);
+    fetchRangeInstanceDetailMock.mockReset();
+    fetchRangeInstanceDetailMock.mockResolvedValueOnce({ id: 'range-1', status: 'create_failed', runtimeTopologyGraph: createValidTopologyGraph() })
+      .mockResolvedValue({ id: 'range-1', status: 'creating', lastJobId: 'accepted-no-job-read', runtimeTopologyGraph: createValidTopologyGraph() });
+    triggerRangeActionMock.mockResolvedValue({ id: 'accepted-no-job-read' });
+    render(<RangeInstanceDetailScreen rangeId="range-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '重试创建' }));
+    await waitFor(() => expect(document.querySelector('[data-status="creating"]')).not.toBeNull());
+    expect(fetchProvisionJobDetailMock).not.toHaveBeenCalled();
+    expect(readRangeRecoveryIntent({ apiBaseUrl: 'http://localhost:3001', userId: 'reader', workspaceId: 'workspace-a', rangeId: 'range-1' })).toBeNull();
+    expect(fetchRangeInstanceDetailMock.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('holds enforced credential detail outside the shared cache and rereads on reentry', async () => {
+    useEnforcedPermissions(['range.credentials.read']);
+    fetchRangeInstanceDetailMock.mockReset();
+    fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('受控节点'),
+      runtimeCredentials: { 'host-1': { username: 'root', password: 'controlled-password' } } });
+    const view = (visible: boolean) => <AdminScreenCacheProvider>{visible ? <RangeInstanceDetailScreen rangeId="range-1" /> : <p>其它页面</p>}</AdminScreenCacheProvider>;
+    const { rerender } = render(view(true));
+    await screen.findByText('受控节点');
+    expect(screen.getByRole('button', { name: '复制密码' })).toBeTruthy();
+    rerender(view(false)); rerender(view(true));
+    expect(screen.getByRole('status', { name: '正在加载实例详情' })).toBeTruthy();
+    await screen.findByText('受控节点');
+    expect(fetchRangeInstanceDetailMock).toHaveBeenCalledTimes(2);
+  });
 
   const recoveryScopeFixture = { apiBaseUrl: 'http://localhost:3001', userId: 'admin', workspaceId: '', rangeId: 'range-1' };
 
@@ -449,6 +726,8 @@ describe('RangeInstanceDetailScreen', () => {
     expect(screen.getAllByText('运行中').length).toBeGreaterThan(0);
   });
   beforeEach(() => {
+    detailQueryState.value = '';
+    pushMock.mockReset();
     window.sessionStorage.clear();
     previewRangeInstanceNodeResetMock.mockReset();resetRangeInstanceNodeMock.mockReset();
     fetchRangeRecoveryStatusMock.mockReset();
@@ -1648,7 +1927,8 @@ describe('RangeInstanceDetailScreen', () => {
     const outer = scroller.closest('.range-instance-directory-table')!;
     expect(outer.getAttribute('role')).toBeNull();
     expect(outer.getAttribute('tabindex')).toBeNull();
-    expect(screen.getByRole('table', { name: '实例节点目录' }).querySelectorAll('th')).toHaveLength(8);
+    expect(within(screen.getByRole('table', { name: '实例节点目录' })).getAllByRole('columnheader').map(header => header.textContent))
+      .toEqual(['实例名', '镜像信息', 'IP 地址', '账号信息', '状态', '创建时间', '有效期']);
   });
 
   it('closes and reopens node properties from the same node in historical details', async () => {
@@ -1683,14 +1963,14 @@ describe('RangeInstanceDetailScreen', () => {
     expect(row.textContent).not.toContain('2222');
   });
 
-  it('uses a stable overview and table skeleton without visible detail-loading text', () => {
+  it('leaves the body blank while the initial detail request is pending', () => {
     fetchRangeInstanceDetailMock.mockReset();
     fetchRangeInstanceDetailMock.mockReturnValue(new Promise(() => {}));
     render(<RangeInstanceDetailScreen rangeId="range-1" />);
-    expect(screen.getByTestId('range-detail-skeleton').getAttribute('aria-busy')).toBe('true');
-    expect(screen.queryByText('正在加载实例详情...')).toBeNull();
-    expect(screen.getByRole('table', { name: '实例节点目录' })).toBeTruthy();
-    expect(screen.getAllByTestId('table-loading-row')).toHaveLength(2);
+    const status = screen.getByRole('status', { name: '正在加载实例详情' });
+    expect(status.getAttribute('aria-busy')).toBe('true');
+    expect(status.classList.contains('sr-only')).toBe(true);
+    expect(screen.queryByTestId('table-loading-row')).toBeNull();
   });
 
   it('restores a fresh scoped detail cache immediately without another API request', async () => {
@@ -1702,7 +1982,7 @@ describe('RangeInstanceDetailScreen', () => {
     rerender(view(false));
     rerender(view(true));
     expect(screen.getByText('缓存节点')).toBeTruthy();
-    expect(screen.queryByTestId('range-detail-skeleton')).toBeNull();
+    expect(screen.queryByRole('status', { name: '正在加载实例详情' })).toBeNull();
     await waitFor(() => expect(fetchRangeInstanceDetailMock).toHaveBeenCalledTimes(1));
   });
 
@@ -1729,7 +2009,7 @@ describe('RangeInstanceDetailScreen', () => {
     sessionState.profile = { id: 'other-account', username: 'other-account', role: 'admin' };
     rerender(<AdminScreenCacheProvider><RangeInstanceDetailScreen rangeId="range-1" /></AdminScreenCacheProvider>);
     expect(screen.queryByText('原账号节点')).toBeNull();
-    expect(screen.getByTestId('range-detail-skeleton')).toBeTruthy();
+    expect(screen.getByRole('status', { name: '正在加载实例详情' })).toBeTruthy();
   });
 
   it('does not reuse a previous administrator cache when the same account loses its role', async () => {
@@ -1741,7 +2021,7 @@ describe('RangeInstanceDetailScreen', () => {
     sessionState.profile = { ...sessionState.profile, role: 'user' };
     rerender(<AdminScreenCacheProvider><RangeInstanceDetailScreen rangeId="range-1" /></AdminScreenCacheProvider>);
     expect(screen.queryByText('管理员节点')).toBeNull();
-    expect(screen.getByTestId('range-detail-skeleton')).toBeTruthy();
+    expect(screen.getByRole('status', { name: '正在加载实例详情' })).toBeTruthy();
     await waitFor(() => expect(fetchRangeInstanceDetailMock).toHaveBeenCalledTimes(2));
   });
 
@@ -1751,7 +2031,7 @@ describe('RangeInstanceDetailScreen', () => {
       .mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('恢复节点') });
     render(<AdminScreenCacheProvider><RangeInstanceDetailScreen rangeId="range-1" /></AdminScreenCacheProvider>);
     const retry = await screen.findByRole('button', { name: '重试加载' });
-    expect(screen.queryByTestId('range-detail-skeleton')).toBeNull();
+    expect(screen.queryByRole('status', { name: '正在加载实例详情' })).toBeNull();
     fireEvent.click(retry);
     await screen.findByText('恢复节点');
     expect(fetchRangeInstanceDetailMock).toHaveBeenCalledTimes(2);

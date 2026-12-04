@@ -1,3 +1,4 @@
+import { SingleInstancesController } from '../src/admin/single-instances.controller';
 import { ConflictException } from '@nestjs/common';
 
 import type { AuthenticatedPlatformRequest } from '../src/auth/request-auth-context';
@@ -30,6 +31,22 @@ describe('MCP controller confirmation cycles', () => {
     expect(confirmationId).toEqual(expect.any(String));
     return action({ ...actingRequest, headers: { 'x-confirmation-id': confirmationId } });
   }
+
+  it('binds delegated immediate power to the confirmed instance version and denies a replay after revocation', async () => runInCloudWorkspace(workspace, async () => {
+    const delegated = jest.fn().mockResolvedValue(true);
+    const submit = jest.fn().mockResolvedValue({ status: 'pending', jobId: 'original-job' });
+    const controller = new SingleInstancesController({ mcpUsesDelegation: delegated, workspacePower: submit,
+      prepareWorkspacePowerConfirmation: async () => ({ targetId: 'one', targetSnapshot: { mode: 'workspace', targetId: 'one', action: 'resume', expectedVersion: 'v1', requestId: 'one-request' }, summary: {} }),
+    } as never, new OperationControlService(createMemoryAdminRepository()), {} as never, { validateTarget: () => ({ kind: 'single', id: 'one' }) } as never);
+    const req = { ...request, headers: { 'x-idempotency-key': 'stable' } };
+    const send = (current: AuthenticatedPlatformRequest) => controller.immediatePower(current, 'one', { action: 'resume' });
+    await expect(confirm(send, req)).resolves.toMatchObject({ jobId: 'original-job' });
+    await send(req);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][2]).toEqual({ action: 'resume', expectedVersion: 'v1', requestId: 'one-request' });
+    delegated.mockRejectedValueOnce(new Error('撤权'));
+    await expect(send(req)).rejects.toThrow('撤权');
+  }));
 
   it('submits two separate reboots of the same node through separate confirmations', async () => runInCloudWorkspace(workspace, async () => {
     const run = jest.fn().mockResolvedValue({ status: 'submitted' });

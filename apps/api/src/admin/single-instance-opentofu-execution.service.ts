@@ -37,6 +37,7 @@ type Definition = { instance_name: string; host_name: string; instance_type: str
 type CatalogMember = { definition: Definition; password: string; hostKey: string; sourceJobId: string; cloudReleaseDeadline?: HostCloudReleaseDeadline };
 type PendingOperation = { submittedAt?: string; kind: 'create' | 'destroy'; ids: string[]; jobIds: string[]; recoveryIds?: string[]; createIds?: string[]; knownIds?: Record<string, string[]> };
 type Manifest = { schemaVersion: 1; identity: Identity; members: Record<string, CatalogMember>; pending?: PendingOperation };
+type BeforeSingleCreate = (item: SingleInstanceExecutionItem) => Promise<boolean>;
 type StateMember = { id: string; diskId: string; privateIp: string | null; publicIp: string | null; status: string; tainted: boolean; tags: Record<string, string> };
 type Plan = { format_version: string; resource_changes?: Array<{ address: string; type: string; mode?: string; change: { actions: string[] } }> };
 type Context = { lease: SingleInstanceOpenTofuBatchLease; items: SingleInstanceExecutionItem[]; batch: SingleInstanceBatchWithInstancesRecord;
@@ -70,12 +71,16 @@ export class SingleInstanceOpenTofuExecutionService {
       parallelism: Number(this.env.OPENTOFU_SINGLE_INSTANCE_PARALLELISM?.trim() || 20) }) as BatchRunner;
   }
 
-  async executeCreateBatch(items: SingleInstanceExecutionItem[], lease: SingleInstanceOpenTofuBatchLease) {
+  async executeCreateBatch(items: SingleInstanceExecutionItem[], lease: SingleInstanceOpenTofuBatchLease, beforeCreate?: BeforeSingleCreate) {
     if (!items.length) return;
     let context: Context | undefined;
     try {
       context = await this.prepare(items, lease);
-      if (this.env.RANGE_PROVISIONER_MODE === 'dry-run') { await this.assertSimulationSafe(context); await this.simulate(context, false); return; }
+      if (this.env.RANGE_PROVISIONER_MODE === 'dry-run') {
+        await this.assertSimulationSafe(context);
+        if (beforeCreate) for (const item of items) if (!await beforeCreate(item)) return;
+        await this.simulate(context, false); return;
+      }
       const valid = [] as SingleInstanceExecutionItem[];
       for (const item of items) if (await this.itemCurrent(item)) valid.push(item);
       if (!valid.length) return;
@@ -116,7 +121,7 @@ export class SingleInstanceOpenTofuExecutionService {
       await this.freezeHostDeadlines(context, valid);
       await this.writeInputs(context);
       const ids = valid.map(item => item.instance.id);
-      await this.applyPlan(context, ids, false);
+      if (!await this.applyPlan(context, ids, false, beforeCreate)) return;
       context.state = await this.readState(context);
       await this.completeCreated(context, valid, false);
       await this.finishOperation(context);
@@ -158,7 +163,7 @@ export class SingleInstanceOpenTofuExecutionService {
         if (!await this.itemCurrent(item)) continue;
         if (context.state.has(item.instance.id)) throw new Error('OpenTofu state still contains the requested member');
         await this.assertAbsent(context, item);
-        await this.finishDestroyed(item);
+        await this.finishDestroyed(item, true);
       }
       await this.cleanupUntracked(context, valid.filter(item => !tracked.includes(item)), 'OpenTofu state is unavailable for requested member destruction', true);
       await this.finishOperation(context);
@@ -419,7 +424,7 @@ export class SingleInstanceOpenTofuExecutionService {
       members: Object.fromEntries(Object.entries(members).map(([id, member]) => [id, member.definition])), member_passwords: Object.fromEntries(Object.entries(members).map(([id, member]) => [id, member.password])) });
   }
 
-  private async applyPlan(context: Context, ids: string[], destroy: boolean) {
+  private async applyPlan(context: Context, ids: string[], destroy: boolean, beforeCreate?: BeforeSingleCreate) {
     await this.assertLease(context.lease);
     if (!this.runner.showPlan) throw new Error('OpenTofu plan JSON inspection runtime is required');
     const planFilePath = path.join(context.workspace, 'single-batch.tfplan');
@@ -446,6 +451,9 @@ export class SingleInstanceOpenTofuExecutionService {
     if (!destroy && context.items.some(item => ids.includes(item.instance.id) && isExpired(item.instance))) {
       throw new Error('Single-instance launch expired while OpenTofu prepared the creation plan');
     }
+    if (!destroy && beforeCreate) for (const item of context.items.filter(item => ids.includes(item.instance.id) && !context.state.has(item.instance.id))) {
+      if (!await beforeCreate(item)) return false;
+    }
     context.manifest.pending = { submittedAt: context.manifest.pending?.submittedAt ?? new Date().toISOString(), kind: destroy ? 'destroy' : 'create', ids, jobIds: context.items.map(item => item.job.id),
       createIds: [...new Set([...pendingCreateIds(context.manifest.pending), ...(destroy ? [] : ids)])],
       knownIds: Object.fromEntries(context.knownIds),
@@ -469,6 +477,7 @@ export class SingleInstanceOpenTofuExecutionService {
       await this.command(context, () => this.runner.apply({ ...this.commandOptions(context), planFilePath,
         ...(progress ? { onResourceApplied: progress.onResourceApplied } : {}) }));
     } finally { await progress?.stop(); }
+    return true;
   }
 
   private observeCreateProgress(context: Context, ids: string[]) {
@@ -680,7 +689,7 @@ export class SingleInstanceOpenTofuExecutionService {
         message = `${message}; emergency-api cleanup of exact bound, untracked member`;
       }
       await this.assertAbsent(context, item);
-      if (destroy) await this.finishDestroyed(item);
+      if (destroy) await this.finishDestroyed(item, true);
       else await this.markFailures([item], message, false, true);
     }
   }
@@ -739,17 +748,17 @@ export class SingleInstanceOpenTofuExecutionService {
       cloudAccountUid: context.account.accountUid, resourceSummary: summary, sourceProvisionJobId: context.manifest.members[item.instance.id].sourceJobId,
       billingStartAt: item.instance.createdAt });
   }
-  private async finishDestroyed(item: SingleInstanceExecutionItem) {
+  private async finishDestroyed(item: SingleInstanceExecutionItem, verifiedRelease: boolean) {
     if (!await this.itemCurrent(item)) return;
-    await releaseRangeInstanceBillingLedger(this.repository, item.instance.id, new Date());
+    await releaseRangeInstanceBillingLedger(this.repository, item.instance, new Date());
     await this.repository.commitSingleInstanceClaim(item.job, { status: 'destroyed', accessEntry: null, resourceSummary: null, errorSummary: null,
       singleInstanceConfig: { ...item.instance.singleInstanceConfig!, opentofuCreateJobId: null } },
-      { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
+      { status: 'succeeded', finishedAt: new Date(), errorSummary: null }, verifiedRelease);
   }
   private async markFailures(items: SingleInstanceExecutionItem[], message: string, destroy: boolean, cleared = false) {
     for (const item of items) {
       if (!await this.itemCurrent(item)) continue;
-      if (cleared) await releaseRangeInstanceBillingLedger(this.repository, item.instance.id, new Date());
+      if (cleared) await releaseRangeInstanceBillingLedger(this.repository, item.instance, new Date());
       await this.repository.commitSingleInstanceClaim(item.job, { status: destroy ? 'destroy_failed' : 'create_failed', errorSummary: message,
         ...(cleared ? { resourceSummary: null, accessEntry: null, singleInstanceConfig: { ...item.instance.singleInstanceConfig!, opentofuCreateJobId: null } } : {}) }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
     }
@@ -758,7 +767,7 @@ export class SingleInstanceOpenTofuExecutionService {
     for (const item of context.items) {
       await this.assertLease(context.lease);
       if (!await this.itemCurrent(item)) continue;
-      if (destroy) await this.finishDestroyed(item);
+      if (destroy) await this.finishDestroyed(item, false);
       else await this.repository.commitSingleInstanceClaim(item.job, { status: 'running', resourceSummary: { mode: 'dry-run', hostIds: { [item.instance.singleInstanceConfig!.hostKey]: `dry-run-${item.instance.id}` } }, accessEntry: null, errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
     }
   }

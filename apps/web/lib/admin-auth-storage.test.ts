@@ -4,9 +4,12 @@ import type { AdminSessionPayload } from './admin-types';
 import {
   ADMIN_SESSION_GENERATION_STORAGE_KEY,
   ADMIN_SESSION_STORAGE_KEY,
+  adminSessionSnapshot,
   clearAdminSession,
   invalidateAdminSessionForLogout,
   readAdminSession,
+  parseAdminSessionPayload,
+  subscribeAdminSession,
   writeAdminSession,
 } from './admin-auth-storage';
 
@@ -54,6 +57,61 @@ describe('admin auth storage', () => {
     expect(storage.get(ADMIN_SESSION_GENERATION_STORAGE_KEY)).toBe('0');
   });
 
+  it('preserves verified preset and custom role names without combining namesakes', () => {
+    const profile = { ...createSession().profile, rbacMode: 'enforce' as const, modules: [], workspaceOptional: true,
+      permissions: [], permissionGrants: [], roles: [
+        { id: 'teacher', name: '老师' }, { id: 'author', name: '靶场制作者' },
+        { id: 'custom-a', name: '值班老师' }, { id: 'custom-b', name: '值班老师' },
+      ] };
+    writeAdminSession({ ...createSession(), profile });
+    expect(readAdminSession()?.profile).toEqual(profile);
+    expect(JSON.parse(storage.get(ADMIN_SESSION_STORAGE_KEY) ?? '{}').profile.roles).toEqual(profile.roles);
+  });
+
+  it('accepts older enforced sessions without inventing role names', () => {
+    const profile = { ...createSession().profile, rbacMode: 'enforce' as const, modules: [], workspaceOptional: true,
+      permissions: [], permissionGrants: [] };
+    expect(writeAdminSession({ ...createSession(), profile })?.profile).toEqual(profile);
+    expect(readAdminSession()?.profile.roles).toBeUndefined();
+  });
+
+  it.each([null, {}, [null], [{ id: '', name: '老师' }], [{ id: 'teacher', name: '  ' }],
+    [{ id: 1, name: '老师' }], [{ id: 'teacher', name: false }]])('rejects malformed enforced role metadata %j', roles => {
+    const profile = { ...createSession().profile, rbacMode: 'enforce', modules: [], workspaceOptional: true,
+      permissions: [], permissionGrants: [], roles };
+    expect(parseAdminSessionPayload({ ...createSession(), profile })).toBeNull();
+  });
+
+  it.each(['off', 'shadow'])('omits role metadata from a %s session', rbacMode => {
+    const profile = { ...createSession().profile, rbacMode, roles: [{ id: 'teacher', name: '老师' }] };
+    const result = parseAdminSessionPayload({ ...createSession(), profile });
+    expect(result?.profile.roles).toBeUndefined();
+    expect(result?.profile.rbacMode).toBe(rbacMode);
+  });
+
+  it('preserves the verified learner alias and current class for a fresh password-change context', () => {
+    const profile = { id: 'learner-a', username: 'student01', role: 'user' as const, accountLifecycle: 'class_managed' as const,
+      learnerLogin: { username: 'student01', classId: 'class-a', classCode: 'SEC-A' } };
+    writeAdminSession({ ...createSession(), profile });
+    expect(readAdminSession()?.profile).toEqual(profile);
+  });
+
+  it('rejects inconsistent learner metadata rather than silently treating it as staff', () => {
+    const profile = { id: 'learner-a', username: 'student01', role: 'user' as const, accountLifecycle: 'staff' as const,
+      learnerLogin: { username: 'student01', classId: 'class-a', classCode: 'SEC-A' } };
+    expect(writeAdminSession({ ...createSession(), profile })).toBeNull();
+    expect(readAdminSession()).toBeNull();
+  });
+
+  it('preserves only the current class display fields and accepts older profiles without them', () => {
+    const profile = { id: 'learner-a', username: '同名学员', role: 'user' as const, accountLifecycle: 'class_managed' as const,
+      currentClass: { name: '安全班', expiresAt: '2099-01-01T00:00:00.000Z', otherLearners: ['private'] } };
+    expect(writeAdminSession({ ...createSession(), profile })?.profile.currentClass).toEqual({ name: '安全班', expiresAt: '2099-01-01T00:00:00.000Z' });
+    expect(writeAdminSession({ ...createSession(), profile: { ...profile, currentClass: undefined } })?.profile.currentClass).toBeUndefined();
+    expect(parseAdminSessionPayload({ ...createSession(), profile: { ...profile, currentClass: { name: '安全班', expiresAt: 'invalid' } } })).toBeNull();
+    expect(parseAdminSessionPayload({ ...createSession(), profile: { ...profile, accountLifecycle: 'staff' } })).toBeNull();
+  });
+
   it('increments the generation and clears the session for explicit logout', () => {
     writeAdminSession(createSession());
 
@@ -95,6 +153,22 @@ describe('admin auth storage', () => {
     expect(readAdminSession()).toBeNull();
     expect(storage.get(ADMIN_SESSION_STORAGE_KEY)).toBeUndefined();
     expect(storage.get(ADMIN_SESSION_GENERATION_STORAGE_KEY)).toBe('1');
+  });
+  it('observes a different tab replacing its login without writing back an intermediate record', () => {
+    const login = writeAdminSession(createSession())!;
+    const previous = storage.get(ADMIN_SESSION_STORAGE_KEY);
+    const unsubscribe = subscribeAdminSession(() => {});
+    try {
+      storage.set(ADMIN_SESSION_GENERATION_STORAGE_KEY, '1');
+      window.dispatchEvent(new StorageEvent('storage', { key: ADMIN_SESSION_GENERATION_STORAGE_KEY }));
+      expect(adminSessionSnapshot()).toBeNull();
+      expect(storage.get(ADMIN_SESSION_STORAGE_KEY)).toBe(previous);
+      storage.set(ADMIN_SESSION_STORAGE_KEY, JSON.stringify({ ...login, sessionGeneration: 1 }));
+      window.dispatchEvent(new StorageEvent('storage', { key: ADMIN_SESSION_STORAGE_KEY }));
+      expect(adminSessionSnapshot()).toMatchObject({ token: login.token, sessionGeneration: 1 });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('migrates an untagged legacy record only at generation zero', () => {

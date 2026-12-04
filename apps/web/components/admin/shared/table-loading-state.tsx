@@ -1,4 +1,3 @@
-import { Skeleton } from '@/components/ui/skeleton';
 import { TableCell, TableRow } from '@/components/ui/table';
 
 interface TableLoadingStateProps {
@@ -8,16 +7,11 @@ interface TableLoadingStateProps {
 }
 
 export function TableLoadingState({ columnCount, rowCount, label }: TableLoadingStateProps) {
-  return Array.from({ length: rowCount }, (_, index) => (
-    <TableRow data-testid="table-loading-row" key={index}>
-      <TableCell colSpan={columnCount}>
-        {index === 0 ? (
-          <span aria-label={label} className="sr-only" role="status">
-            {label}
-          </span>
-        ) : null}
-        <Skeleton aria-hidden="true" className="h-4 w-full" />
+  return (
+    <TableRow data-load-pending="" data-testid="table-loading-row" className="hover:bg-transparent">
+      <TableCell colSpan={columnCount} style={{ height: `${rowCount * 2}rem` }}>
+        <span aria-label={label} aria-busy="true" className="sr-only" role="status">{label}</span>
       </TableCell>
     </TableRow>
-  ));
+  );
 }

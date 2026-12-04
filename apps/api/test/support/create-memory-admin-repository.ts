@@ -1,5 +1,6 @@
 import { expiredSingleDestroyDecision } from '../../src/provisioning/automatic-destroy-policy';
 import { rangeDraftSourceDigest } from '../../src/admin/range-draft-change-policy';
+import { isProvisionLaunchJob } from '../../src/admin/provision-job-intent';
 import type { RangeDnsVerification } from '../../src/admin/range-dns-types';
 import {
   AdminRepository,
@@ -213,6 +214,7 @@ export function createMemoryAdminRepository(): AdminRepository {
     record: CloudImageSnapshotRecord,
     filter: ListImageSnapshotsFilter,
   ) =>
+    (!filter.ids || filter.ids.includes(record.id)) &&
     (filter.provider === undefined || record.provider === filter.provider) &&
     (filter.accountUid === undefined || record.accountUid === filter.accountUid) &&
     (filter.regionId === undefined || record.regionId === filter.regionId) &&
@@ -233,6 +235,8 @@ export function createMemoryAdminRepository(): AdminRepository {
     record: PlatformImageAssetRecord,
     filter: ListPlatformImageAssetsFilter,
   ) =>
+    (filter.id === undefined || record.id === filter.id) &&
+    (filter.creatorUserId === undefined || record.creatorUserId === filter.creatorUserId) &&
     (filter.provider === undefined || record.provider === filter.provider) &&
     (filter.accountUid === undefined || record.accountUid === filter.accountUid) &&
     (filter.accountScopeKey === undefined || record.accountScopeKey === filter.accountScopeKey) &&
@@ -300,6 +304,54 @@ export function createMemoryAdminRepository(): AdminRepository {
   };
 
   const repository: AdminRepository = {
+    async guardRangeTemplateRemoval() {}, // This test repository contains no teaching tasks.
+    async guardCloudImageRemoval(source, reserve) {
+      if (!reserve) return null;
+      const cloudWorkspaceId = source.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
+      const rows = imageSnapshots.filter(row => (row.cloudWorkspaceId ?? 'legacy-unbound') === cloudWorkspaceId
+        && row.provider === source.provider && row.accountUid === source.accountUid && row.regionId === source.regionId && row.imageId === source.imageId);
+      if (!rows.some(row => row.scope === 'custom')) {
+        const sourceRow = {
+          ...source, cloudWorkspaceId, id: nextId(), scope: 'custom' as const, sourceImageName: source.imageId,
+          status: 'Missing', isAvailable: false, osType: null, platform: null, architecture: null,
+          lastSyncedAt: now(), createdAt: now(), updatedAt: now(),
+        };
+        imageSnapshots.unshift(sourceRow);
+        rows.push(sourceRow);
+      }
+      if (rows.some(({ status }) => status === 'Deleting' || status === 'Deleted')) return null;
+      const reservedAt = now();
+      const snapshots = rows.map(({ id, status, isAvailable }) => ({ id, status, isAvailable }));
+      for (const snapshot of rows) {
+        Object.assign(snapshot, { status: 'Deleting', isAvailable: false, updatedAt: reservedAt });
+      }
+      return { cloudWorkspaceId, reservedAt, snapshots };
+    },
+    async restoreRejectedCloudImageRemoval(reservation) {
+      for (const { id, status, isAvailable } of reservation.snapshots) {
+        const row = imageSnapshots.find(snapshot => snapshot.id === id && (snapshot.cloudWorkspaceId ?? 'legacy-unbound') === reservation.cloudWorkspaceId);
+        if (row?.status === 'Deleting' && row.updatedAt.getTime() === reservation.reservedAt.getTime()) {
+          Object.assign(row, { status, isAvailable, updatedAt: now() });
+        }
+      }
+    },
+    async disableCloudImageAssets(source) {
+      const cloudWorkspaceId = source.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
+      for (const asset of platformImageAssets.filter(row => (row.cloudWorkspaceId ?? 'legacy-unbound') === cloudWorkspaceId
+        && row.provider === source.provider && row.accountUid === source.accountUid && row.regionId === source.regionId
+        && row.imageId === source.imageId && row.enabled)) {
+        Object.assign(asset, { enabled: false, updatedAt: now() });
+      }
+    },
+    async completeCloudImageRemoval(source) {
+      const cloudWorkspaceId = source.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
+      for (const row of imageSnapshots.filter(snapshot => (snapshot.cloudWorkspaceId ?? 'legacy-unbound') === cloudWorkspaceId
+        && snapshot.provider === source.provider && snapshot.accountUid === source.accountUid
+        && snapshot.regionId === source.regionId && snapshot.imageId === source.imageId)) {
+        Object.assign(row, { status: 'Deleted', isAvailable: false, lastSyncedAt: now(), updatedAt: now() });
+      }
+      await this.disableCloudImageAssets(source);
+    },
     async createPlatformUser(input: CreatePlatformUserInput) {
       assertPlatformUserUnique({
         id: input.id,
@@ -331,6 +383,9 @@ export function createMemoryAdminRepository(): AdminRepository {
     },
     async listPlatformUsers() {
       return cloneList(platformUsers.filter(user => !user.isPlatformManager));
+    },
+    async listCreatorUsernames(ids) {
+      return platformUsers.filter(user => ids.includes(user.id)).map(({ id, username }) => ({ id, username }));
     },
     async getPlatformUserById(id: string) {
       const record = platformUsers.find((user) => user.id === id);
@@ -461,8 +516,17 @@ export function createMemoryAdminRepository(): AdminRepository {
       const record = operationAuditEvents.find((item) => item.jobId === jobId && item.phase === 'dispatched');
       return record ? clone(record) : null;
     },
+    async listRangeTemplateNames(ids) {
+      return rangeTemplates.filter(row => ids.includes(row.id)).map(({ id, name, slug }) => ({ id, name, slug }));
+    },
     async listRangeTemplates() {
       return cloneList(rangeTemplates);
+    },
+    async listRangeTemplateDirectory(filter) {
+      return cloneList(rangeTemplates.filter(row => (!filter.id || row.id === filter.id)
+        && (!filter.creatorUserId || row.creatorUserId === filter.creatorUserId)
+        && (!filter.published && filter.ownerUserId === undefined || filter.published && row.visibility === 'platform' && row.currentPublishedVersionId
+          || filter.ownerUserId !== undefined && row.ownerUserId === filter.ownerUserId)));
     },
     async createRangeTemplate(input: CreateRangeTemplateInput) {
       const draftVersion: RangeTemplateVersionRecord = {
@@ -487,6 +551,7 @@ export function createMemoryAdminRepository(): AdminRepository {
         id: nextId(),
         name: input.name,
         createdBy: input.createdBy ?? 'admin',
+        creatorUserId: input.creatorUserId ?? null,
         ownerUserId: input.ownerUserId ?? null,
         description: input.description ?? null,
         slug: input.slug,
@@ -531,7 +596,7 @@ export function createMemoryAdminRepository(): AdminRepository {
         return clone(previous.result) as SaveRangeInstanceAsTemplateResult;
       }
       const source = rangeInstances.find(value => value.id === input.rangeInstanceId);
-      if (!source || source.status !== 'running' || source.instanceMode !== 'range' || source.draftRevision !== input.expectedDraftRevision || (!input.isAdmin && source.ownerUserId !== input.actorUserId)
+      if (!source || source.status !== 'running' || source.instanceMode !== 'range' || source.draftRevision !== input.expectedDraftRevision || (!input.isAdmin && source.ownerUserId !== (input.teaching?.learnerId ?? input.actorUserId))
         || !source.draftTopologyGraph || !source.draftTopologySpec || !source.draftScenarioTemplateSpec || !source.draftCompiledProvisionSpec || source.cloudProvider !== input.template.cloudProvider) return null;
       const template = await this.createRangeTemplate(input.template);
       const result: SaveRangeInstanceAsTemplateResult = { id: template.id, templateId: template.id, name: template.name, visibility: 'private', rangeInstanceId: source.id, sourceDraftRevision: input.expectedDraftRevision };
@@ -777,6 +842,7 @@ export function createMemoryAdminRepository(): AdminRepository {
         systemDiskSize: input.systemDiskSize,
         quantity: input.quantity,
         remark: input.remark ?? null,
+        creatorUserId: input.creatorUserId ?? null,
         createdBy: input.createdBy ?? null,
         ownerUserId: input.ownerUserId ?? null,
         expiresAt: input.expiresAt ?? null,
@@ -809,8 +875,19 @@ export function createMemoryAdminRepository(): AdminRepository {
       return batch ? clone({ batch, instances: rangeInstances.filter(value => value.singleInstanceBatchId === id)
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)) }) : null;
     },
-    async listRangeInstances() {
-      return cloneList(rangeInstances);
+    async listStandaloneSingleInstances() {
+      const batchIds = new Set(singleInstanceBatches.map(batch => batch.id));
+      return cloneList(rangeInstances.filter(row => row.instanceMode === 'single' && (!row.singleInstanceBatchId || !batchIds.has(row.singleInstanceBatchId))));
+    },
+    async countCurrentSingleInstances() { return rangeInstances.filter(row => row.instanceMode === 'single' && !['destroyed', 'create_failed'].includes(row.status)).length; },
+    async listRangeDirectory(ownerId) {
+      return cloneList(rangeInstances.filter(row => row.instanceMode === 'range' && (!ownerId || row.ownerUserId === ownerId)));
+    },
+    async listRangeInstances(mode) {
+      return cloneList(mode ? rangeInstances.filter(row => row.instanceMode === mode) : rangeInstances);
+    },
+    async listRangeInstanceTeachingContexts() {
+      return [];
     },
     async listRangeLaunchReceipts(instanceIds: string[]) {
       const selected = new Set(instanceIds);
@@ -851,9 +928,11 @@ export function createMemoryAdminRepository(): AdminRepository {
         throw new TemplateRevisionConflictError();
       }
       const record: RangeInstanceRecord = {
-        id: nextId(),
+        id: input.id ?? nextId(),
+        ...(input.teachingAttemptId ? { teachingAttemptId: input.teachingAttemptId, teachingPaperItemId: input.teachingPaperItemId } : {}),
         name: input.name,
         createdBy: input.createdBy ?? 'admin',
+        creatorUserId: input.creatorUserId ?? null,
         ownerUserId: input.ownerUserId ?? null,
         instanceMode: input.instanceMode ?? 'range',
         singleInstanceBatchId: input.singleInstanceBatchId ?? null,
@@ -1147,14 +1226,43 @@ export function createMemoryAdminRepository(): AdminRepository {
 
       return clone(instance);
     },
-    async listProvisionJobs() {
-      return cloneList(provisionJobs);
+    async listInstancePowerHistory(instanceIds) {
+      return cloneList(provisionJobs.filter(job => instanceIds.includes(job.rangeInstanceId) && ['economical_stop', 'resume'].includes(job.jobType))
+        .sort((a, b) => +b.createdAt - +a.createdAt || b.id.localeCompare(a.id)).slice(0, 100).map(job => ({ ...job,
+          stepLogs: provisionJobStepLogs.filter(step => step.jobId === job.id && step.stepName.startsWith('power_'))
+            .sort((a, b) => +a.createdAt - +b.createdAt || a.id.localeCompare(b.id)),
+        })));
+    },
+    async listInstanceExpiryJobs(instanceIds, filter = {}) {
+      const jobs = provisionJobs.filter(job => instanceIds.includes(job.rangeInstanceId) && job.jobType === 'change_expiry'
+        && (!filter.status || job.status === filter.status) && (filter.delegatedActorId === undefined
+          || job.triggeredBy === filter.delegatedActorId && job.topologySnapshot?.expiryPlan?.workspaceTiming === 'expiry'));
+      return cloneList(jobs.sort((a, b) => +b.createdAt - +a.createdAt || b.id.localeCompare(a.id)).slice(0, filter.take));
+    },
+    async hasActiveProvisionJob(instanceId) {
+      return provisionJobs.some(job => job.rangeInstanceId === instanceId && ['pending', 'running'].includes(job.status));
+    },
+    async hasActiveImagePacking(instanceId) {
+      return packedImageArtifacts.some(pack => pack.sourceRangeInstanceId === instanceId && ['pending', 'creating', 'deleting'].includes(pack.status));
+    },
+    async listHistoryJobTimeline(mode, selectedIds, owner) {
+      const selected = new Set(selectedIds);
+      const ids = new Set(rangeInstances.filter(row => selected.has(row.id) && row.instanceMode === mode && ['destroyed', 'create_failed'].includes(row.status)
+        && (!owner || ((row.ownerUserId === owner.id || (owner.legacy || !row.ownerUserId) && row.createdBy === owner.id)
+          && (mode === 'single' || !row.teachingAttemptId && !row.teachingPaperItemId)))).map(row => row.id));
+      return cloneList(provisionJobs.filter(job => ids.has(job.rangeInstanceId)).map(({ id, rangeInstanceId, jobType, status,
+        startedAt, finishedAt, createdAt, updatedAt, triggeredBy }) => ({ id, rangeInstanceId, jobType, status, startedAt, finishedAt, createdAt, updatedAt, triggeredBy })));
+    },
+    async listProvisionJobs(rangeInstanceId?: string) {
+      return cloneList(rangeInstanceId ? provisionJobs.filter(job => job.rangeInstanceId === rangeInstanceId) : provisionJobs);
     },
     async listPendingProvisionJobs(input: ListPendingProvisionJobsInput = {}) {
       const limit = input.limit ?? 100;
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('Pending job page size must be between 1 and 1000');
       const timestamp = input.now ?? now();
-      return cloneList(provisionJobs.filter(value => value.status === 'pending' && (value.availableAt ?? value.createdAt) <= timestamp && (!input.after
+      const instanceIds = input.instanceMode && new Set(rangeInstances.filter(instance => instance.instanceMode === input.instanceMode).map(instance => instance.id));
+      return cloneList(provisionJobs.filter(value => value.status === 'pending' && (value.availableAt ?? value.createdAt) <= timestamp
+        && (!instanceIds || instanceIds.has(value.rangeInstanceId)) && (!input.after
         || value.createdAt > input.after.createdAt || value.createdAt.getTime() === input.after.createdAt.getTime() && value.id > input.after.id))
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)).slice(0, limit)
         .map(({ cloudWorkspaceId, id, rangeInstanceId, jobType, status, createdAt }) => ({ cloudWorkspaceId, id, rangeInstanceId, jobType, status, createdAt })));
@@ -1214,6 +1322,13 @@ export function createMemoryAdminRepository(): AdminRepository {
         Object.assign(instance, { status: 'pending_destroy', lastJobId: job.id, updatedAt: now() });
         return clone(job);
       });
+    },
+    async claimNodeResetIntent(job, target) {
+      const current = await this.getProvisionJobById(job.id), instance = await this.getRangeInstanceById(job.rangeInstanceId);
+      if (!job.startedAt || current?.status !== 'running' || current.startedAt?.getTime() !== job.startedAt.getTime() || instance?.lastJobId !== job.id
+        || instance.resourceSummary?.hostIds?.[target.nodeId] !== target.instanceId || (await this.listProvisionJobStepLogs(job.id)).some(s => s.stepName === 'node_reset_reinit_intent')) return false;
+      await this.createProvisionJobStepLog({ jobId: job.id, stepName: 'node_reset_reinit_intent', status: 'succeeded', message: '已记录请求', startedAt: now(), finishedAt: now() });
+      return true;
     },
     async claimRangeProvisionJob(id: string, startedAt: Date) {
       const job = provisionJobs.find(record => record.id === id && record.status === 'pending');
@@ -1644,6 +1759,7 @@ export function createMemoryAdminRepository(): AdminRepository {
         defaultPassword: input.defaultPassword ?? null,
         description: input.description ?? null,
         ownerUserId: input.ownerUserId ?? null,
+        creatorUserId: input.creatorUserId ?? null,
         visibility: input.visibility ?? 'private',
         enabled: true,
         tags: [],
@@ -1711,6 +1827,9 @@ export function createMemoryAdminRepository(): AdminRepository {
       singleControlQueue = run.then(() => { singleControlPending -= 1; }, () => { singleControlPending -= 1; });
       return run;
     },
+    withSingleInstanceControlTransaction(work) {
+      return this.withSingleInstanceControlLock(() => this.withSingleInstanceTransaction(work));
+    },
     async withSingleInstanceTransaction(work) {
       const stores = [singleInstanceBatches, rangeInstances, provisionJobs] as Array<Array<{ id: string; cloudWorkspaceId?: string }>>;
       const snapshots = stores.map(records => cloneList(records));
@@ -1754,7 +1873,7 @@ export function createMemoryAdminRepository(): AdminRepository {
     async markSingleInstanceNetworkDestroying(id) {const profile=singleInstanceNetworkProfiles.find(value=>value.id===id);if(profile)profile.status='destroying';},
     async deleteSingleInstanceNetworkProfile(id) { const index = singleInstanceNetworkProfiles.findIndex((value) => value.id === id); if (index >= 0) singleInstanceNetworkProfiles.splice(index, 1); },
     async createPackedImageArtifact(input) {
-      const record: PackedImageArtifactRecord = { cloudProvider: input.cloudProvider ?? 'alibaba_cloud', sourceSnapshotBaseline: null, ...input, id: input.id ?? nextId(), imageId: null, sourceSnapshotId: null, platformImageAssetId: null, status: 'pending', backingSnapshotIds: [], deletedSnapshotIds: [], cloudImageDeletedAt: null, completedAt: null, lastPolledAt: null, errorMessage: null, createdAt: now(), updatedAt: now() };
+      const record: PackedImageArtifactRecord = { cloudProvider: input.cloudProvider ?? 'alibaba_cloud', creatorUserId: input.creatorUserId ?? null, sourceSnapshotBaseline: null, ...input, id: input.id ?? nextId(), imageId: null, sourceSnapshotId: null, platformImageAssetId: null, status: 'pending', backingSnapshotIds: [], deletedSnapshotIds: [], cloudImageDeletedAt: null, completedAt: null, lastPolledAt: null, errorMessage: null, createdAt: now(), updatedAt: now() };
       packedImageArtifacts.push(record);
       if (input.leaseToken && input.leaseExpiresAt) {
         packedImageClaims.set(record.id, { token: input.leaseToken, expiresAt: input.leaseExpiresAt });
@@ -1935,8 +2054,8 @@ export function createMemoryAdminRepository(): AdminRepository {
       if (input.cloudAccountUid && (!scope || 'system' in scope || scope.provider !== expected.cloudProvider || scope.accountUid !== input.cloudAccountUid
         || expected.cloudAccountUid && expected.cloudAccountUid !== input.cloudAccountUid)) return false;
       const source = provisionJobs.find(job => job.id === input.sourceProvisionJobId && (job.cloudWorkspaceId ?? 'legacy-unbound') === namespace
-        && job.rangeInstanceId === expected.rangeInstanceId && ['create', 'retry', ...(input.cloudAccountUid ? ['update'] : [])].includes(job.jobType)
-        && job.topologySnapshot?.operation !== 'destroy' && (job.jobType !== 'update' || job.topologySnapshot?.operation === 'update'));
+        && job.rangeInstanceId === expected.rangeInstanceId
+        && (isProvisionLaunchJob(job) || input.cloudAccountUid && job.jobType === 'update' && job.topologySnapshot?.operation === 'update'));
       const record = billingLedgerResources.find(row => row.id === expected.id && row.sourceProvisionJobId === expected.sourceProvisionJobId && row.updatedAt.getTime() === expected.updatedAt.getTime()
         && ['cloudProvider', 'cloudAccountUid', 'regionId', 'cloudResourceId', 'cloudResourceType', 'rangeInstanceId', 'ownerUserId', 'singleInstanceBatchId', 'billingScope'].every(key => row[key as keyof BillingLedgerResourceRecord] === expected[key as keyof BillingLedgerResourceRecord])
         && (row.cloudWorkspaceId ?? 'legacy-unbound') === namespace && row.billingStartAt.getTime() === expected.billingStartAt.getTime()
@@ -2007,6 +2126,7 @@ export function createMemoryAdminRepository(): AdminRepository {
           existing.cloudResourceId = item.cloudResourceId;
           existing.cloudResourceType = item.cloudResourceType;
           existing.pretaxAmount = item.pretaxAmount;
+          existing.pretaxAmountExact = item.pretaxAmountExact;
           existing.currency = item.currency;
           existing.billingScope = item.billingScope;
           existing.ownerUserId = item.ownerUserId ?? null;
@@ -2030,7 +2150,7 @@ export function createMemoryAdminRepository(): AdminRepository {
           billItem: item.billItem,
           cloudResourceId: item.cloudResourceId,
           cloudResourceType: item.cloudResourceType,
-          pretaxAmount: item.pretaxAmount,
+          pretaxAmount: item.pretaxAmount, ...(item.pretaxAmountExact ? { pretaxAmountExact: item.pretaxAmountExact } : {}),
           currency: item.currency,
           billingScope: item.billingScope,
           ownerUserId: item.ownerUserId ?? null,
@@ -2069,6 +2189,7 @@ export function createMemoryAdminRepository(): AdminRepository {
         existing.cloudResourceId = input.cloudResourceId;
         existing.cloudResourceType = input.cloudResourceType;
         existing.pretaxAmount = input.pretaxAmount;
+          existing.pretaxAmountExact = input.pretaxAmountExact;
         existing.currency = input.currency;
         existing.reason = input.reason;
         existing.rawPayload = clone(input.rawPayload ?? {});
@@ -2088,7 +2209,7 @@ export function createMemoryAdminRepository(): AdminRepository {
         billingDate: parseDateValue(input.billingDate),
         cloudResourceId: input.cloudResourceId,
         cloudResourceType: input.cloudResourceType,
-        pretaxAmount: input.pretaxAmount,
+        pretaxAmount: input.pretaxAmount, ...(input.pretaxAmountExact ? { pretaxAmountExact: input.pretaxAmountExact } : {}),
         currency: input.currency,
         reason: input.reason,
         rawPayload: clone(input.rawPayload ?? {}),

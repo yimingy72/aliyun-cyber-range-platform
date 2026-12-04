@@ -3,7 +3,7 @@
 <#macro username>
 </#macro>
 
-<#macro registrationLayout bodyClass="" displayInfo=false displayMessage=true displayRequiredFields=false>
+<#macro registrationLayout bodyClass="" displayInfo=false displayMessage=true displayRequiredFields=false subtitle="">
 <!DOCTYPE html>
 <html class="${properties.kcHtmlClass!}" lang="${lang}" data-platform-theme="cel"<#if realm.internationalizationEnabled> dir="${(locale.rtl)?then('rtl','ltr')}"</#if>>
 <head>
@@ -13,7 +13,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${msg("loginTitle",(realm.displayName!''))}</title>
     <link rel="icon" type="image/svg+xml" href="${url.resourcesPath}/img/platform-favicon.svg" />
-    <script src="${url.resourcesPath}/js/platform-theme.js?v=1"></script>
+    <script src="${url.resourcesPath}/js/platform-theme.js?v=2"></script>
     <#if properties.stylesCommon?has_content>
         <#list properties.stylesCommon?split(' ') as style>
             <link href="${url.resourcesCommonPath}/${style}" rel="stylesheet" />
@@ -40,7 +40,6 @@
   <div class="cr-login-wrap">
     <main class="cr-login-card">
       <header id="kc-header" class="cr-login-copy">
-        <span class="cr-login-eyebrow">平台账号认证</span>
         <div class="cr-login-title-row">
           <img
             alt=""
@@ -52,7 +51,7 @@
           />
           <h1 id="kc-page-title" class="cr-login-title"><#nested "header"></h1>
         </div>
-        <p class="cr-login-subtitle">使用平台账号继续进入综合靶场管理工作台。</p>
+        <#if subtitle?has_content><p class="cr-login-subtitle">${subtitle}</p></#if>
       </header>
 
       <div class="cr-login-body">
@@ -63,6 +62,12 @@
         </#if>
 
         <#nested "form">
+        <#if (pageId!'') == 'error'>
+          <div class="cr-login-info" id="platform-login-recovery" hidden>
+            <a id="platform-restart-login">${msg("platformRestartLogin")}</a>
+          </div>
+          <script src="${url.resourcesPath}/js/platform-login.js?v=5" defer></script>
+        </#if>
 
         <#if displayInfo>
           <div id="kc-info" class="cr-login-info">

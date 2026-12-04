@@ -1,14 +1,18 @@
 'use client';
 
 import { type ComponentProps, useEffect, useId, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { CalendarDays } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { Calendar } from '@/components/ui/calendar';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
+
+const Calendar = dynamic(() => import('@/components/ui/calendar').then(module => module.Calendar), {
+  loading: () => <div aria-label="正在加载日历" aria-busy="true" className="h-72 w-64 max-w-full" />,
+});
 
 type DateTimePickerProps = Omit<ComponentProps<typeof Input>, 'value' | 'onChange' | 'type'> & {
   value: string;

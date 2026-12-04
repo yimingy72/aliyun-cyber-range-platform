@@ -2,6 +2,8 @@ import {
   releaseRangeInstanceBillingLedger,
   syncRangeInstanceBillingLedger,
 } from '../src/admin/billing-ledger-sync';
+import type { ProvisionJobTopologySnapshot } from '../src/admin/admin.repository';
+import { loadPlatformBillingProof } from '../src/admin/billing-platform-scope';
 import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
 
 describe('billing-ledger-sync', () => {
@@ -95,7 +97,7 @@ describe('billing-ledger-sync', () => {
     });
 
     const releasedAt = new Date('2026-07-16T12:00:00.000Z');
-    await releaseRangeInstanceBillingLedger(repository, instance.id, releasedAt);
+    await releaseRangeInstanceBillingLedger(repository, instance, releasedAt);
 
     await expect(repository.listBillingLedgerResources()).resolves.toEqual([
       expect.objectContaining({
@@ -143,10 +145,12 @@ describe('billing-ledger-sync', () => {
     });
 
     await repository.updateProvisionJob(updateJob.id, { status: 'running', startedAt: updateStartAt });
+    await repository.createProvisionJobStepLog({ jobId: updateJob.id, stepName: 'tofu_apply', status: 'running', startedAt: updateStartAt });
     await syncRangeInstanceBillingLedger({
       repository,
       instance,
       regionId: 'cn-hangzhou',
+      previousResourceSummary: { mode: 'opentofu', hostIds: { dmz: 'i-existing' }, systemDiskIds: { dmz: 'd-existing' } },
       resourceSummary: {
         mode: 'opentofu',
         hostIds: { dmz: 'i-existing' },
@@ -348,8 +352,8 @@ describe('billing ledger ownership and scoped reads', () => {
     const image = await repository.createBillingLedgerResource({ regionId: 'cn-hangzhou', cloudAccountUid: 'account-a', cloudResourceId: 'm-packed', cloudResourceType: 'image', billingScope: 'user', ownerUserId: 'alice', rangeInstanceId: instance.id, billingStartAt: start });
     await syncRangeInstanceBillingLedger(input);
     const ended = new Date('2026-10-09T01:00:00Z');
-    await releaseRangeInstanceBillingLedger(repository, instance.id, ended);
-    expect(list.mock.calls).toEqual([[{ rangeInstanceId: instance.id }], [{ rangeInstanceId: instance.id }]]);
+    await releaseRangeInstanceBillingLedger(repository, instance, ended);
+    expect(list.mock.calls).toEqual([[{ rangeInstanceId: instance.id }]]);
     const rows = await repository.listBillingLedgerResources();
     expect(rows.filter(row => ['i-a', 'd-a'].includes(row.cloudResourceId)).every(row => row.releasedAt?.getTime() === ended.getTime())).toBe(true);
     expect(rows.find(row => row.id === unrelated.id)).toEqual(unrelated);
@@ -358,6 +362,8 @@ describe('billing ledger ownership and scoped reads', () => {
 
   it.each([
     { cloudAccountUid: 'account-b' }, { ownerUserId: 'bob' }, { rangeInstanceId: 'other' }, { singleInstanceBatchId: 'other-batch' },
+    { ownerUserId: null, billingScope: 'platform' as const }, { rangeInstanceId: null },
+    { tagsSnapshot: { PlatformNetworkProfileKey: 'shared-network' } },
   ])('refuses to transfer existing resource billing history with %j', async conflict => {
     const { repository, instance, input } = await fixture();
     const original = await repository.createBillingLedgerResource({ regionId: input.regionId, cloudAccountUid: 'account-a', cloudResourceId: 'i-a', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: 'alice', rangeInstanceId: instance.id, billingStartAt: start, ...conflict });
@@ -397,6 +403,22 @@ describe('billing ledger ownership and scoped reads', () => {
     const { repository, input } = await fixture();
     jest.spyOn(repository, 'createBillingLedgerResource').mockRejectedValue(new Error('write unavailable'));
     await expect(syncRangeInstanceBillingLedger(input)).rejects.toThrow('write unavailable');
+  });
+
+  it('reports a billing conflict during verified cleanup and releases only the matching rows', async () => {
+    const { repository, instance, input } = await fixture();
+    const conflict = await repository.createBillingLedgerResource({
+      regionId: input.regionId, cloudAccountUid: input.cloudAccountUid, cloudResourceId: 'i-a',
+      cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: 'bob', rangeInstanceId: instance.id, billingStartAt: start,
+    });
+    const report = jest.fn().mockResolvedValue(undefined);
+    await syncRangeInstanceBillingLedger({ ...input, onOwnershipConflict: report });
+    expect(report).toHaveBeenCalledWith({ cloudResourceType: 'ecs', cloudResourceId: 'i-a' });
+    const endedAt = new Date('2026-10-10T00:00:00Z');
+    await releaseRangeInstanceBillingLedger(repository, { ...instance, resourceSummary: input.resourceSummary }, endedAt);
+    await expect(repository.listBillingLedgerResources()).resolves.toEqual(expect.arrayContaining([
+      conflict, expect.objectContaining({ cloudResourceId: 'd-a', ownerUserId: 'alice', releasedAt: endedAt }),
+    ]));
   });
 });
 
@@ -472,11 +494,42 @@ it.each(['alibaba_cloud', 'tencent_cloud'] as const)('keeps %s update-created re
  await repository.createProvisionJobStepLog({ jobId: update.id, stepName: 'tofu_apply', status: 'running', startedAt: applyTime });
  const newSummary = { ...oldSummary, hostIds: { old: 'i-old', added: 'i-added' }, systemDiskIds: { old: 'disk-old', added: 'disk-added' }, eipAllocationIds: { entry: 'eip-added' } };
  // Worker historically supplies the original instance time: the helper must choose this apply's bound time.
- await syncRangeInstanceBillingLedger({ ...base, sourceProvisionJobId: update.id, resourceSummary: newSummary });
+ await syncRangeInstanceBillingLedger({ ...base, sourceProvisionJobId: update.id, previousResourceSummary: oldSummary, resourceSummary: newSummary });
  await repository.updateProvisionJob(update.id, { status: 'failed', finishedAt: new Date('2026-10-10T02:03:00Z') });
  const destroy = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'destroy', triggeredBy: 'owner' });
  await syncRangeInstanceBillingLedger({ ...base, sourceProvisionJobId: destroy.id, resourceSummary: newSummary });
  const rows = await repository.listBillingLedgerResources();
  for (const id of ['i-old', 'disk-old']) expect(rows.find(row => row.cloudResourceId === id)).toMatchObject({ sourceProvisionJobId: original.id, billingStartAt: initialTime });
  for (const id of ['i-added', 'disk-added', 'eip-added']) expect(rows.find(row => row.cloudResourceId === id)).toMatchObject({ sourceProvisionJobId: update.id, billingStartAt: applyTime, ownerUserId: 'owner', rangeInstanceId: instance.id, cloudAccountUid: 'account', releasedAt: null });
+});
+
+it.each(['alibaba_cloud', 'tencent_cloud'] as const)('keeps releases and rejects a destroy retry as %s billing provenance', async cloudProvider => {
+  const repository = createMemoryAdminRepository();
+  const context = { provider: cloudProvider, cloudAccountContextId: 'frozen-context', cloudAccountUid: 'account', regionId: 'cn-hangzhou', zoneId: 'zone' };
+  const originalInventory = { mode: 'opentofu' as const, executionContext: context, hostIds: { original: 'i-original' }, systemDiskIds: { original: 'd-original' } };
+  const instance = await repository.createRangeInstance({
+    name: 'released range', cloudProvider, ownerUserId: 'owner', status: 'running', resourceSummary: originalInventory,
+  });
+  const create = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'create', triggeredBy: 'owner' });
+  const base = { repository, instance, regionId: context.regionId, cloudAccountUid: context.cloudAccountUid, billingStartAt: instance.createdAt };
+  await syncRangeInstanceBillingLedger({ ...base, sourceProvisionJobId: create.id, resourceSummary: originalInventory });
+  const releasedAt = new Date('2026-10-10T00:00:00Z');
+  await releaseRangeInstanceBillingLedger(repository, instance, releasedAt);
+  const retry = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'retry',
+    triggeredBy: 'operator', topologySnapshot: { operation: 'destroy' } as ProvisionJobTopologySnapshot });
+  await repository.updateProvisionJob(retry.id, { status: 'succeeded' });
+  const observation = { ...base, sourceProvisionJobId: retry.id, resourceSummary: {
+    mode: 'opentofu' as const, executionContext: context, retiredResources: originalInventory, eipAllocationIds: { unknown: 'eip-unverified' },
+  } };
+  await syncRangeInstanceBillingLedger(observation);
+  await syncRangeInstanceBillingLedger(observation);
+  const rows = await repository.listBillingLedgerResources();
+  expect(rows).toHaveLength(3);
+  expect(rows.filter(row => row.sourceProvisionJobId === create.id)).toHaveLength(2);
+  expect(rows.filter(row => row.sourceProvisionJobId === create.id).every(row => row.releasedAt?.getTime() === releasedAt.getTime())).toBe(true);
+  const unverified = rows.find(row => row.cloudResourceId === 'eip-unverified')!;
+  expect(unverified).toMatchObject({ ownerUserId: 'owner', sourceProvisionJobId: null });
+  expect(await repository.listProvisionJobStepLogs(retry.id)).toEqual([]);
+  await repository.updateBillingLedgerResource(unverified.id, { sourceProvisionJobId: retry.id });
+  expect((await loadPlatformBillingProof(repository)).createdLedgerIds.has(unverified.id)).toBe(false);
 });

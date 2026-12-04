@@ -1,11 +1,29 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { type ReactNode, useEffect, useState } from 'react';
 
-import { AdminPageCache, useAdminRouteIsActive } from './admin-page-cache';
+import { AdminPageCache, ReadAdminRouteQuery, useAdminRouteIsActive } from './admin-page-cache';
+
+const navigation = vi.hoisted(() => ({ query: new URLSearchParams(), loadClasses: vi.fn() }));
+vi.mock('next/navigation', async importOriginal => ({
+  ...await importOriginal<typeof import('next/navigation')>(),
+  useSearchParams: () => navigation.query,
+}));
+vi.mock('./teaching-classes-screen', () => ({
+  TeachingClassesScreen: ({ initialQuery }: { initialQuery?: string }) => {
+    useEffect(() => { navigation.loadClasses(); }, []);
+    return <div data-testid="actual-classes" data-query={initialQuery}>班级列表</div>;
+  },
+}));
+vi.mock('./workbench-home-screen', () => ({
+  WorkbenchHomeScreen: () => <h1>平台工作台</h1>,
+}));
 
 vi.mock('./range-instance-detail-screen', () => ({
   RangeInstanceDetailScreen: ({ rangeId }: { rangeId: string }) => <RetainedPage label={rangeId} />,
+}));
+vi.mock('./template-editor/template-editor-screen', () => ({
+  TemplateEditorScreen: ({ templateId }: { templateId: string }) => <RetainedPage label={templateId} />,
 }));
 
 function RetainedPage({ label }: { label: string }) {
@@ -39,6 +57,81 @@ function RouteActivityProbe({ pathname, onActive }: { pathname: string; onActive
 }
 
 describe('AdminPageCache', () => {
+  it('mounts the destination before commit and keeps the same page through a second navigation', async () => {
+    const source = '/admin/teaching/tasks';
+    const classes = '/admin/teaching/classes';
+    const home = '/admin/workbench';
+    const renderRoute = (path: string, preview?: string) => (
+      <AdminPageCache pathname={path} previewPath={preview}><p>路由原有内容</p></AdminPageCache>
+    );
+    navigation.query = new URLSearchParams('search=source');
+    const view = render(renderRoute(source));
+    view.rerender(renderRoute(source, classes));
+    const table = await screen.findByTestId('actual-classes');
+    expect(table.dataset.query).toBe('');
+    expect(table.closest('[inert]')).toBeTruthy();
+    navigation.query = new URLSearchParams();
+    view.rerender(renderRoute(classes));
+    expect(screen.getByTestId('actual-classes')).toBe(table);
+    expect(table.closest('[inert]')).toBeNull();
+    view.rerender(renderRoute(classes, home));
+    await screen.findByText('平台工作台');
+    expect(table.closest('[hidden]')).toBeTruthy();
+    expect(screen.queryByText('路由原有内容')).toBeNull();
+    view.rerender(renderRoute(classes));
+    expect(table.closest('[hidden]')).toBeNull();
+    expect(screen.queryByText('平台工作台')).toBeNull();
+    expect(navigation.loadClasses).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the retained instance query when other routes change filters', () => {
+    const readQuery = vi.fn((query: Pick<URLSearchParams, 'get'>) => <p>{query.get('view')}</p>);
+    const pages = { '/admin/instances': <ReadAdminRouteQuery>{readQuery}</ReadAdminRouteQuery> };
+    navigation.query = new URLSearchParams('view=history');
+    const view = render(<TestAdminPageCache pathname="/admin/instances" pages={pages} />);
+    expect(screen.getByText('history')).toBeTruthy();
+    navigation.query = new URLSearchParams('view=mine');
+    view.rerender(<TestAdminPageCache pathname="/admin/teaching/classes" pages={pages} />);
+    const hiddenCalls = readQuery.mock.calls.length;
+    navigation.query = new URLSearchParams('view=platform');
+    view.rerender(<TestAdminPageCache pathname="/admin/teaching/classes" pages={pages} />);
+    expect(readQuery).toHaveBeenCalledTimes(hiddenCalls);
+    expect(readQuery.mock.calls.every(([query]) => query.get('view') === 'history')).toBe(true);
+    navigation.query = new URLSearchParams('view=active');
+    view.rerender(<TestAdminPageCache pathname="/admin/instances" pages={pages} />);
+    expect(screen.getByText('active')).toBeTruthy();
+  });
+
+  it('uses destination filters before route commit and keeps the mounted list on arrival', async () => {
+    const classes = '/admin/teaching/classes';
+    navigation.query = new URLSearchParams('search=previous');
+    const view = render(<AdminPageCache pathname="/admin/workbench" previewPath={classes} previewSearch="?search=target&page=2">{null}</AdminPageCache>);
+    const current = within(view.container);
+    const list = await current.findByTestId('actual-classes');
+    expect(list.dataset.query).toBe('search=target&page=2');
+    navigation.query = new URLSearchParams('search=target&page=2');
+    view.rerender(<AdminPageCache pathname={classes}>{null}</AdminPageCache>);
+    expect(current.getByTestId('actual-classes')).toBe(list);
+    expect(list.closest('[inert]')).toBeNull();
+    view.unmount();
+  });
+
+  it('renders the live Next.js route slot only once after visiting a topology editor', async () => {
+    const activeRoute = vi.fn();
+    function RouteSlot() {
+      useEffect(activeRoute, []);
+      return <p>当前路由</p>;
+    }
+    const slot = <RouteSlot />;
+    const view = render(<AdminPageCache pathname="/admin/scenarios/scenario%201">{slot}</AdminPageCache>);
+    await screen.findByRole('button', { name: 'scenario 1:0' });
+    expect(activeRoute).not.toHaveBeenCalled();
+
+    view.rerender(<AdminPageCache pathname="/admin/teaching/classes">{slot}</AdminPageCache>);
+    expect(activeRoute).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText('当前路由')).toHaveLength(1);
+  });
+
   it('retains the instance detail controller even when the router replaces its child slot', async () => {
     const pathname = '/admin/ranges/range-1';
     const { rerender } = render(<AdminPageCache pathname={pathname}><p>原路由内容</p></AdminPageCache>);

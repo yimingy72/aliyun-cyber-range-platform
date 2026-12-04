@@ -1,14 +1,11 @@
-import { randomUUID } from 'node:crypto';
-
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { getCurrentCloudWorkspaceScope, runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
 import { resolvePreferredInstanceTypes } from '../provisioning/instance-type-catalog';
 import { PrismaService } from '../database/prisma.service';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { readAliyunCapacity } from '../provisioning/aliyun-capacity-read';
 import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
-import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from './aliyun-error-code';
 
 export type SystemCloudConfig = {
   provider: 'alibaba_cloud';
@@ -48,9 +45,6 @@ export type InstanceTypeAvailabilitySnapshot = {
 export const MASKED_SYSTEM_CLOUD_SECRET = '********';
 
 const SYSTEM_CLOUD_CONFIG_ROW_ID = 'default';
-const ALICLOUD_ECS_API_VERSION = '2014-05-26';
-const ALICLOUD_SIGNATURE_METHOD = 'HMAC-SHA1';
-const ALICLOUD_SIGNATURE_VERSION = '1.0';
 const ALICLOUD_PAGE_SIZE = 100;
 const DEFAULT_SYSTEM_DISK_CATEGORY = 'cloud_essd';
 
@@ -79,9 +73,7 @@ type AliyunSupportedResource = {
 };
 
 type AliyunDescribeInstanceTypesResponse = {
-  TotalCount?: number | string;
-  PageNumber?: number | string;
-  PageSize?: number | string;
+  NextToken?: unknown;
   InstanceTypes?: {
     InstanceType?: AliyunInstanceType[] | AliyunInstanceType;
   };
@@ -181,7 +173,8 @@ export class SystemConfigService {
         accessKeySecret: this.resolveSecretValue(payload.accessKeySecret, current.accessKeySecret),
         imageImportBucket: payload.imageImportBucket !== undefined ? normalizeValue(payload.imageImportBucket) : current.imageImportBucket,
         cloudWorkspaceId: scope.cloudWorkspaceId };
-      const saved = await this.cloudAccountContextsService.saveAccountBinding(next);
+      const saved = await this.cloudAccountContextsService.saveAccountBinding(!next.zoneId && !payload.defaultRegion && !payload.defaultZoneId
+        ? { ...next, regionId: undefined, zoneId: undefined } : next);
       return { provider: 'alibaba_cloud', defaultRegion: saved.regionId, defaultZoneId: saved.zoneId,
         accessKeyId: next.accessKeyId, accessKeySecret: next.accessKeySecret, imageImportBucket: saved.imageImportBucket };
     }
@@ -247,8 +240,18 @@ export class SystemConfigService {
   async getInstanceTypeAvailability(input: {
     cpu: number;
     memory: number;
+    platformImageAssetId?: string;
   }): Promise<InstanceTypeAvailabilitySnapshot> {
-    const accountContext = await this.getSelectedAccountContext();
+    let accountContext = await this.getSelectedAccountContext();
+    if (input.platformImageAssetId) {
+      const scope = getCurrentCloudWorkspaceScope();
+      const image = await this.prisma.platformImageAsset.findFirst({ where: { id: input.platformImageAssetId, enabled: true,
+        provider: accountContext.provider, accountUid: accountContext.accountUid,
+        OR: [{ visibility: 'platform' }, ...(scope && !('system' in scope) && scope.actorUserId ? [{ ownerUserId: scope.actorUserId }] : [])] },
+        select: { regionId: true } });
+      if (!image) throw new BadRequestException('所选镜像不可用。');
+      accountContext = await this.getExecutionAccountContext({ regionId: image.regionId });
+    }
     return this.getInstanceTypeAvailabilityInContext(input, accountContext);
   }
 
@@ -270,9 +273,9 @@ export class SystemConfigService {
       };
     }
 
-    const availableInstanceTypeIds = await this.describeAvailableInstanceTypeIds(accountContext);
+    const availableInstanceTypeIds = new Set(await this.describeAvailableInstanceTypeIds(accountContext));
 
-    if (availableInstanceTypeIds.length === 0) {
+    if (availableInstanceTypeIds.size === 0) {
       return {
         cpu: input.cpu,
         memory: input.memory,
@@ -286,7 +289,7 @@ export class SystemConfigService {
 
     const instanceTypes = await this.describeInstanceTypes(accountContext);
     const matches = instanceTypes.filter((item) => {
-      if (!availableInstanceTypeIds.includes(item.instanceTypeId)) {
+      if (!availableInstanceTypeIds.has(item.instanceTypeId)) {
         return false;
       }
 
@@ -328,7 +331,7 @@ export class SystemConfigService {
     return await this.readSelectedContext() ?? this.getAccountContext();
   }
 
-  async getExecutionAccountContext(options: { cloudAccountContextId?: string | null } = {}): Promise<SystemCloudAccountContext> {
+  async getExecutionAccountContext(options: { cloudAccountContextId?: string | null; regionId?: string } = {}): Promise<SystemCloudAccountContext> {
     const scope = getCurrentCloudWorkspaceScope();
     if (scope && !('system' in scope) && scope.isReadOnly) {
       throw new BadRequestException('历史待核验空间不能执行云资源操作。');
@@ -338,9 +341,14 @@ export class SystemConfigService {
       || !options.cloudAccountContextId.trim() || options.cloudAccountContextId.length > 192)) {
       throw new BadRequestException('执行任务缺少有效的冻结账号配置。');
     }
-    const context = hasFrozenContext
+    let context = hasFrozenContext
       ? await this.getAccountContextById(options.cloudAccountContextId!.trim())
       : await this.getSelectedAccountContext();
+    if (!hasFrozenContext && options.regionId && context.cloudAccountContextId && (context.defaultRegion !== options.regionId || !context.defaultZoneId)) {
+      const id = await this.cloudAccountContextsService.regionalContextId(context.cloudAccountContextId, options.regionId);
+      context = await this.getAccountContextById(id);
+    }
+    if (options.regionId && context.defaultRegion !== options.regionId) throw new BadRequestException('部署区域与镜像来源不一致。');
     if (!context.cloudAccountContextId || !context.accountUidResolved || !context.accountUid
       || !context.defaultRegion || !context.defaultZoneId
       || !context.accessKeyId || !context.accessKeySecret) {
@@ -351,6 +359,12 @@ export class SystemConfigService {
       throw new BadRequestException('执行账号与原云厂商工作空间不一致。');
     }
     return { ...context };
+  }
+
+  async prepareImageRegion(context: SystemCloudAccountContext, regionId: string) {
+    if (context.cloudAccountContextId && (regionId !== context.defaultRegion || !context.defaultZoneId)) {
+      await this.cloudAccountContextsService.regionalContextId(context.cloudAccountContextId, regionId, false);
+    }
   }
 
   async getDisplaySnapshot() {
@@ -528,7 +542,7 @@ export class SystemConfigService {
   private async describeAvailableInstanceTypeIds(
     accountContext: SystemCloudAccountContext,
   ): Promise<string[]> {
-    const payload = await this.performAliyunRpcRequest<AliyunDescribeAvailableResourceResponse>({
+    const payload = await readAliyunCapacity<AliyunDescribeAvailableResourceResponse>({
       accessKeyId: accountContext.accessKeyId,
       accessKeySecret: accountContext.accessKeySecret,
       regionId: accountContext.defaultRegion,
@@ -564,18 +578,18 @@ export class SystemConfigService {
     accountContext: SystemCloudAccountContext,
   ): Promise<InstanceTypeAvailabilityMatch[]> {
     const items: InstanceTypeAvailabilityMatch[] = [];
-    let pageNumber = 1;
-    let totalCount = 0;
+    let nextToken: string | undefined;
+    const seenTokens = new Set<string>();
 
     do {
-      const payload = await this.performAliyunRpcRequest<AliyunDescribeInstanceTypesResponse>({
+      const payload = await readAliyunCapacity<AliyunDescribeInstanceTypesResponse>({
         accessKeyId: accountContext.accessKeyId,
         accessKeySecret: accountContext.accessKeySecret,
         regionId: accountContext.defaultRegion,
         action: 'DescribeInstanceTypes',
         parameters: {
-          PageNumber: String(pageNumber),
-          PageSize: String(ALICLOUD_PAGE_SIZE),
+          MaxResults: String(ALICLOUD_PAGE_SIZE),
+          ...(nextToken ? { NextToken: nextToken } : {}),
         },
       });
       const instanceTypes = normalizeArray(payload.InstanceTypes?.InstanceType);
@@ -603,72 +617,20 @@ export class SystemConfigService {
           .filter((item): item is InstanceTypeAvailabilityMatch => item !== null),
       );
 
-      totalCount = toNumber(payload.TotalCount);
-      pageNumber += 1;
-    } while ((pageNumber - 1) * ALICLOUD_PAGE_SIZE < totalCount);
+      if (payload.NextToken != null && typeof payload.NextToken !== 'string') {
+        throw new BadRequestException('阿里云实例规格目录分页异常，无法确认可用规格。');
+      }
+      nextToken = normalizeValue(payload.NextToken);
+      if (nextToken && seenTokens.has(nextToken)) {
+        throw new BadRequestException('阿里云实例规格目录分页异常，无法确认可用规格。');
+      }
+      if (nextToken) seenTokens.add(nextToken);
+    } while (nextToken);
 
     return items;
   }
 
-  private async performAliyunRpcRequest<ResponsePayload>(input: {
-    accessKeyId: string;
-    accessKeySecret: string;
-    regionId: string;
-    action: string;
-    parameters?: Record<string, string>;
-  }): Promise<ResponsePayload> {
-    const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-    const query = signAliyunRpcQuery(
-      {
-        Action: input.action,
-        AccessKeyId: input.accessKeyId,
-        Format: 'JSON',
-        RegionId: input.regionId,
-        SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-        SignatureNonce: randomUUID(),
-        SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-        Timestamp: formatAliyunTimestamp(new Date()),
-        Version: ALICLOUD_ECS_API_VERSION,
-        ...(input.parameters ?? {}),
-      },
-      input.accessKeySecret,
-    );
-    let response: Response;
-    try {
-      response = await fetch(`${endpoint}?${query}`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(30_000),
-        redirect: 'error',
-        headers: {
-          Accept: 'application/json',
-        },
-      });
-    } catch (error) {
-      throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
-    }
 
-    let payload: unknown = null;
-
-    try {
-      payload = await response.json();
-    } catch (error) {
-      if (isAliyunRequestTimeout(error)) throw new Error(`Aliyun ${input.action} request timed out`);
-      payload = null;
-    }
-
-    if (!response.ok) {
-      const code = sanitizeAliyunErrorCode((payload as { Code?: unknown } | null)?.Code, [input.accessKeyId, input.accessKeySecret]);
-      throw new Error(`${input.action} failed: ${code ?? `HTTP_${response.status}`} (status ${response.status})`);
-    }
-
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(`Aliyun ${input.action} returned an invalid response`);
-    if ('Code' in payload && (payload as { Code?: unknown }).Code !== 'Success') {
-      const code = sanitizeAliyunErrorCode((payload as { Code?: unknown }).Code, [input.accessKeyId, input.accessKeySecret]);
-      throw new Error(`${input.action} failed: ${code ?? 'UNCLASSIFIED'}`);
-    }
-
-    return payload as ResponsePayload;
-  }
 }
 
 function normalizeArray<T>(value: T | T[] | null | undefined) {
@@ -692,9 +654,6 @@ function toNumber(value: number | string | undefined) {
   return 0;
 }
 
-function formatAliyunTimestamp(value: Date) {
-  return value.toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
 
 function isX86Architecture(value: string) {
   return value.toUpperCase().includes('X86');

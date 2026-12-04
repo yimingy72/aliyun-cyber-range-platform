@@ -1,5 +1,7 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { formatAdminDateTime } from '@/lib/admin-screen';
+import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,6 +29,7 @@ const { adminSession, replaceMock, router, searchParamsState } = vi.hoisted(() =
   return {
     adminSession: {
       token: 'dev-admin-token',
+      profile: { id: 'admin', username: 'admin', role: 'admin' },
       isReady: true,
       login: vi.fn(),
       logout: vi.fn(),
@@ -38,7 +41,10 @@ const { adminSession, replaceMock, router, searchParamsState } = vi.hoisted(() =
 });
 
 const routeState = vi.hoisted(() => ({ active: true }));
-vi.mock('./admin-page-cache', () => ({ useAdminRouteIsActive: () => routeState.active }));
+vi.mock('./admin-page-cache', () => ({
+  useAdminRouteIsActive: () => routeState.active,
+  ReadAdminRouteQuery: ({ children }: { children: (query: URLSearchParams) => import('react').ReactNode }) => children(new URLSearchParams(searchParamsState.value)),
+}));
 
 vi.mock('next/navigation', () => ({
   useRouter: () => router,
@@ -149,10 +155,12 @@ describe('SingleInstancesScreen list states', () => {
 
   afterEach(() => {
     cleanup();
+    delete document.documentElement.dataset.platformTheme;
     vi.restoreAllMocks();
   });
 
-  it('keeps the history URL view and its table frame during first load', async () => {
+  it.each(['cel', 'data-dense'])('keeps the history URL view and its table frame during first load in %s', async theme => {
+    document.documentElement.dataset.platformTheme = theme;
     const pendingHistory = createDeferred<unknown>();
     const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
     searchParamsState.value = 'view=history';
@@ -165,8 +173,8 @@ describe('SingleInstancesScreen list states', () => {
     expect(heading.closest('[data-slot="admin-page-header"]')).toBeTruthy();
     expect(heading.closest('.admin-workbench-surface')).toBeTruthy();
     const createButton = screen.getByRole('button', { name: '创建实例' });
-    expect(createButton.closest('[data-testid="admin-list-toolbar-view-action"]')).toBeTruthy();
-    expect(createButton.closest('[data-slot="admin-page-header-actions"]')).toBeNull();
+    expect(createButton.closest('[data-testid="admin-list-toolbar-view-action"]')).toBeNull();
+    expect(createButton.closest('[data-slot="admin-page-header-actions"]')).toBeTruthy();
     expect(await screen.findByRole('tab', { name: '实例历史', selected: true })).toBeTruthy();
     expect(screen.getByRole('table', { name: '实例历史' })).toBeTruthy();
     expect(screen.getByText('结束时间')).toBeTruthy();
@@ -201,8 +209,8 @@ describe('SingleInstancesScreen list states', () => {
     expect(cellFor('数量 / 规格')).toBe('1 台');
     expect(cellFor('公网 IP')).toBe('47.1.2.3');
     expect(cellFor('状态')).toBe('1 已销毁');
-    expect(cellFor('开启时间')).toContain('2026-07-28');
-    expect(cellFor('结束时间')).toContain('2026-07-28');
+    expect(cellFor('开启时间')).toBe(formatAdminDateTime(historyBatch.batch.createdAt));
+    expect(cellFor('结束时间')).toBe(formatAdminDateTime(historyBatch.batch.expiresAt));
     expect(cellFor('运行时长')).toContain('3 小时');
     expect(cellFor('创建人')).toBe('admin');
   });
@@ -218,7 +226,7 @@ describe('SingleInstancesScreen list states', () => {
     const table = screen.getByRole('table', { name: '实例列表' });
 
     expect(table).toBeTruthy();
-    expect(Array.from(table.querySelectorAll('col')).at(-1)?.getAttribute('style') ?? '').toContain('width: 11rem');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
 
     expect(await screen.findByText('web-lab-01')).toBeTruthy();
@@ -324,7 +332,7 @@ describe('SingleInstancesScreen list states', () => {
     expect(interval).toHaveBeenLastCalledWith(expect.any(Function), 100);
     await act(async () => { callbacks.at(-1)?.(); });
     expect(interval).toHaveBeenLastCalledWith(expect.any(Function), 60_000);
-    expect(await screen.findByText('运行中')).toBeTruthy();
+    expect(await within(screen.getByRole('table', { name: '实例列表' })).findByText('运行中')).toBeTruthy();
 
     hidden = true;
     fireEvent(document, new Event('visibilitychange'));
@@ -372,6 +380,7 @@ describe('SingleInstancesScreen list states', () => {
 
     const table = screen.getByRole('table', { name: '实例列表' });
     const errorNotice = await screen.findByRole('alert');
+    expect(errorNotice.textContent).toContain('正在显示上次成功加载的数据。');
     const errorRow = errorNotice.closest('tr');
 
     expect(errorRow).toBeTruthy();

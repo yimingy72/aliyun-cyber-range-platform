@@ -5,7 +5,8 @@
   "types": "generated/client/index.d.ts",
   "exports": {
     ".": "./generated/client/index.js",
-    "./generated/client": "./generated/client/index.js"
+    "./generated/client": "./generated/client/index.js",
+    "./account-lifecycle": "./account-lifecycle.js"
   },
   "scripts": {
     "prisma:generate": "prisma generate",

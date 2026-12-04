@@ -248,7 +248,7 @@ export class BillingReconciliationRepository {
                 const currencies = [...new Set([...old.map(row => row.currency), ...group.items.map(row => row.currency)])];
                 comparisons.push({ groupKey: group.groupKey, amounts: currencies.map(currency => {
                         const before = old.filter(row => row.currency === currency).reduce((sum, row) => sum.plus(row.pretaxAmount), new BillingDecimal(0));
-                        const after = group.items.filter(row => row.currency === currency).reduce((sum, row) => sum.plus(row.pretaxAmount), new BillingDecimal(0));
+                        const after = group.items.filter(row => row.currency === currency).reduce((sum, row) => sum.plus(row.pretaxAmountExact ?? row.pretaxAmount), new BillingDecimal(0));
                         return { currency, before: before.toString(), after: after.toString(), equal: before.equals(after) };
                     }) });
             }
@@ -274,8 +274,8 @@ export class BillingReconciliationRepository {
                     await tx.billingAnomaly.deleteMany({ where: { ...anomalyScope, OR: [{ financialGroupKey: group.groupKey },
                                 { financialGroupKey: null, AND: [{ rawPayload: { path: ['InstanceID'], equals: group.instanceId } }, { rawPayload: { path: ['ProductCode'], equals: group.productCode } }] }] } });
                     if (group.items.length)
-                        await tx.billingLineItem.createMany({ data: group.items.map(item => ({ ...item, cloudWorkspaceId: space, cloudProvider: task.cloudProvider,
-                                billingDate: task.billingDate, financialGroupKey: group.groupKey, revisionId: attempt.id, pretaxAmount: new Prisma.Decimal(item.pretaxAmount),
+                        await tx.billingLineItem.createMany({ data: group.items.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId: space, cloudProvider: task.cloudProvider,
+                                billingDate: task.billingDate, financialGroupKey: group.groupKey, revisionId: attempt.id, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount),
                                 rawPayload: item.rawPayload as Prisma.InputJsonValue })) });
                     if (owner)
                         await tx.billingReconcileTask.update({ where: { id: owner.id }, data: { currentRevisionId: attempt.id, lastVerifiedAt: now } });
@@ -319,7 +319,7 @@ export class BillingReconciliationRepository {
                     datasetDigest: billingKey({ fingerprints: result.groups.flatMap(group => group.items.map(row => row.sourceFingerprint)).sort(), officialDatasets: evidence.datasets ?? [] }), evidence: JSON.parse(JSON.stringify({
                         ...result.evidence, officialDatasets: evidence.datasets ?? [], applied: apply, coveredLedgerIds: result.coveredLedgerIds, financialGroups: result.groups.map(group => group.groupKey), replacedRows: replaced,
                         comparisons,
-                        amounts: result.groups.flatMap(group => group.items.map(item => ({ ledgerId: item.matchedLedgerId, currency: item.currency, amount: item.pretaxAmount }))),
+                        amounts: result.groups.flatMap(group => group.items.map(item => ({ ledgerId: item.matchedLedgerId, currency: item.currency, amount: item.pretaxAmountExact ?? item.pretaxAmount }))),
                     })) as Prisma.InputJsonValue } });
             return { applied: apply, outcome };
         }, { timeout: 30000 });

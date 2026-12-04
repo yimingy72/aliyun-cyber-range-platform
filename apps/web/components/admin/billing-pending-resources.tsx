@@ -9,7 +9,7 @@ import { AdminDataTable, AdminDataTableCell, type AdminDataColumn } from './shar
 import { TableRow } from '@/components/ui/table';
 
 const COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'resource', label: '资源 / 云账号', priority: 'primary', width: '15rem' },
+  { id: 'resource', label: '资源', priority: 'primary', width: '15rem' },
   { id: 'owner', label: '所属用户 / 实例', priority: 'primary', width: '15rem' },
   { id: 'period', label: '资源计费起止', priority: 'primary', width: '13rem' },
   { id: 'reason', label: '待补齐原因', priority: 'primary' },
@@ -28,13 +28,13 @@ const reasonLabels: Record<BillingReconciliationResource['proofFailureReason'], 
   BILL_DETAILS_PENDING: '尚未匹配到完整的官方资源费用明细，金额待补齐。',
   BILL_SYNC_DEFERRED: '本次官方分账未核实，保留上次已核验金额，等待完整明细。',
   SYSTEM_DISK_MAPPING_UNVERIFIED: '主机已有系统盘收费组件，但盘与主机的准确映射待核验，不重复计算费用。',
-  ACCOUNT_UID_MISSING: '历史记录缺少云账号 UID，费用归属待核验。',
+  ACCOUNT_UID_MISSING: '历史记录的费用归属待核验。',
   IMAGE_OR_STORAGE_SOURCE_PROOF_INCOMPLETE: '镜像或存储资源的创建来源证明不完整。',
   SOURCE_RANGE_MISSING: '缺少原始实例关联。',
   SOURCE_JOB_MISSING: '缺少原始创建作业关联。',
   SOURCE_PROOF_UNVERIFIED: '原始创建来源证明尚未核验。',
   SOURCE_JOB_NOT_FOUND: '未找到原始创建作业记录。',
-  SOURCE_JOB_WORKSPACE_MISMATCH: '原始作业与资源所属工作空间不一致。',
+  SOURCE_JOB_WORKSPACE_MISMATCH: '原始作业与资源的归属不一致。',
   SOURCE_JOB_RANGE_MISMATCH: '原始作业与资源所属实例不一致。',
   SOURCE_JOB_NOT_CREATION: '关联作业不能证明资源由平台创建。',
   SOURCE_JOB_CREATION_INVENTORY_MISSING: '原始创建作业缺少资源库存证明。',
@@ -79,7 +79,6 @@ export function BillingPendingResources({ resources, resourceCount, userNameById
                     <span className="block font-medium">{formatBillingResourceType(resource.cloudResourceType)}</span>
                     <code className="block break-all">{resource.cloudResourceId || '云资源 ID 待核实'}</code>
                     <span className="block text-muted-foreground">{resource.cloudProvider === 'tencent_cloud' ? '腾讯云' : '阿里云'} · {resource.regionId || '地域待核实'}</span>
-                    <span className="block break-all text-muted-foreground">账号 {resource.cloudAccountUid || '待核实'}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={columns[1]} className="align-top whitespace-normal break-words text-xs leading-5">
                     <span className="block font-medium">{resource.ownerUserId ? userNameById.get(resource.ownerUserId) || resource.ownerUserId : '未记录用户'}</span>

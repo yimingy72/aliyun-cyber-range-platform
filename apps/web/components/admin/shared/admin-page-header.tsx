@@ -1,67 +1,61 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { Activity, AlertTriangle, Layers } from 'lucide-react';
-
-import { usePlatformTheme } from '../platform-theme-menu';
-import { AdminWorkbenchIcon } from './admin-workbench-icon';
-
-const overviewIcons = { green: Activity, blue: Layers, red: AlertTriangle };
 
 type OverviewMetric = {
   label: string;
   value?: number | null;
-  tone: keyof typeof overviewIcons;
+  tone?: 'green' | 'blue' | 'red';
   onClick?: () => void;
   pressed?: boolean;
 };
 
 interface AdminPageHeaderProps {
   title: string;
-  description?: string;
+  titleId?: string;
+  description: string;
+  filters?: ReactNode;
   action?: ReactNode;
-  artwork?: 'images' | 'instances' | 'scenarios' | 'ranges' | 'users' | 'billing' | 'settings';
   overview?: {
     label?: string;
     listTitle?: string;
+    minimumDigits?: 1 | 2;
     metrics: readonly OverviewMetric[];
   };
 }
 
-export function AdminPageHeader({ title, description, action, artwork, overview }: AdminPageHeaderProps) {
-  const theme = usePlatformTheme();
-  const isCel = theme === 'cel';
-  const workbench = theme !== 'classic' ? overview : undefined;
-
+export function AdminPageHeader({ title, titleId, description, filters, action, overview }: AdminPageHeaderProps) {
+  const metrics = overview?.metrics;
+  const hasMetrics = Boolean(metrics?.length);
   return (
     <>
-      <header
-        className="flex flex-col gap-4 border-b border-border pb-4 sm:flex-row sm:items-end sm:justify-between"
-        data-cel-workbench={isCel && (artwork || overview) ? '' : undefined}
-        data-cel-artwork={isCel ? artwork : undefined}
-        data-slot="admin-page-header"
-      >
-        <div className="min-w-0">
-          <h1 className="font-heading text-xl font-semibold text-foreground">{title}</h1>
-          {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
+      <header data-slot="admin-page-header">
+        <div className="admin-page-header-copy">
+          <h1 id={titleId} className="font-heading">{title}</h1>
+          <p>{description}</p>
         </div>
-        {action ? (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end" data-slot="admin-page-header-actions">
+        {(hasMetrics || filters) && (
+          <div className="admin-page-header-tools" role="group" aria-label={overview?.label ?? `${title}${hasMetrics ? '概览' : '筛选'}`}>
+            {metrics?.map(({ label, value, tone, onClick, pressed }) => {
+              const count = value == null ? '—' : String(value).padStart(overview?.minimumDigits ?? 2, '0');
+              const content = <>{label}<strong>{count}</strong></>;
+              return onClick ? (
+                <button className="admin-page-header-metric" data-tone={tone} key={label} type="button"
+                  aria-pressed={pressed} onClick={onClick}>{content}</button>
+              ) : (
+                <span className="admin-page-header-metric" data-tone={tone} key={label}>{content}</span>
+              );
+            })}
+            {filters}
+          </div>
+        )}
+        {action && (
+          <div className="flex flex-wrap items-center gap-2 sm:justify-end" data-slot="admin-page-header-actions">
             {action}
           </div>
-        ) : null}
+        )}
       </header>
-      {workbench && <>
-        <div className="cel-workbench-overview" role="group" aria-label={workbench.label ?? title + '概览'}>
-          {workbench.metrics.map(({ label, value, tone, onClick, pressed }) => {
-            const content = <><AdminWorkbenchIcon icon={overviewIcons[tone]} tone={tone} />{label}<strong>{value == null ? '—' : String(value).padStart(2, '0')}</strong></>;
-            return onClick
-              ? <button aria-pressed={pressed} data-tone={tone} key={label} onClick={onClick} type="button">{content}</button>
-              : <div data-tone={tone} key={label}>{content}</div>;
-          })}
-        </div>
-        {workbench.listTitle && <h2 className="cel-workbench-list-title">{workbench.listTitle}</h2>}
-      </>}
+      {overview?.listTitle && <h2 className="cel-workbench-list-title">{overview.listTitle}</h2>}
     </>
   );
 }

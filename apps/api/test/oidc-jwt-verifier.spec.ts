@@ -180,6 +180,19 @@ describe('OIDC JWKS rotation', () => {
     await s.verifier.verifyAccessToken(s.token(s.a, 'key-a'));
     await expect(s.verifier.verifyAccessToken(s.token(s.a, 'key-b'))).rejects.toThrow('OIDC token signature is invalid');
   });
+  it('uses the new public key when a refreshed key set reuses a kid', async () => {
+    const s = setup();
+    s.fetchMock.mockResolvedValueOnce(s.response()).mockResolvedValueOnce(Response.json({
+      keys: [{ ...s.b.publicKey.export({ format: 'jwk' }), kid: 'key-a', alg: 'RS256', use: 'sig' }],
+    }));
+    const oldToken = s.token(s.a, 'key-a');
+    const nextToken = s.token(s.b, 'key-a');
+    await s.verifier.verifyAccessToken(oldToken);
+    const afterExpiry = Date.now() + 301_000;
+    jest.spyOn(Date, 'now').mockReturnValue(afterExpiry);
+    await s.verifier.verifyAccessToken(nextToken);
+    await expect(s.verifier.verifyAccessToken(oldToken)).rejects.toThrow('signature');
+  });
 });
 
 describe('OIDC JWT trust boundary', () => {

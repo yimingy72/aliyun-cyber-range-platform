@@ -15,7 +15,7 @@ type BuildSingleInstanceBlueprintInput = {
   password: string;
   cpu: number;
   memory: number;
-  image: PlatformImageAssetRecord;
+  image: Pick<PlatformImageAssetRecord, 'provider' | 'imageId'>;
   regionId: string;
   zoneId: string;
   vpcCidr: string;

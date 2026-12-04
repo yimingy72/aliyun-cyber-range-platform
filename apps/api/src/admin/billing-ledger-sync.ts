@@ -3,11 +3,11 @@ import type {
   BillingLedgerResourceType,
   BillingLedgerResourceRecord,
   BillingScope,
-  ProvisionJobRecord,
   RangeInstanceRecord,
   RangeResourceSummary,
 } from './admin.repository';
 import { inventoryDiskIds } from './instance-disk-inventory';
+import { isProvisionLaunchJob, isProvisionResourceCreationJob } from './provision-job-intent';
 
 type SyncRangeInstanceBillingLedgerInput = {
   repository: AdminRepository;
@@ -15,8 +15,10 @@ type SyncRangeInstanceBillingLedgerInput = {
   regionId: string;
   cloudAccountUid?: string | null;
   resourceSummary: RangeResourceSummary | null;
+  previousResourceSummary?: RangeResourceSummary | null;
   sourceProvisionJobId?: string | null;
   billingStartAt: Date;
+  onOwnershipConflict?: (spec: LedgerSpec) => Promise<void>;
 };
 
 type LedgerSpec = {
@@ -37,14 +39,6 @@ function resolveBillingScope(instance: RangeInstanceRecord): BillingScope {
   return instance.ownerUserId ? 'user' : 'platform';
 }
 
-function isSuccessfulLaunchJob(job: ProvisionJobRecord | null): job is ProvisionJobRecord {
-  return job?.status === 'succeeded' && (job.jobType === 'create' || job.jobType === 'retry');
-}
-
-function isLaunchJob(job: ProvisionJobRecord | null): job is ProvisionJobRecord {
-  return Boolean(job && (job.jobType === 'create' || job.jobType === 'retry'));
-}
-
 function diskInventory(summary: RangeResourceSummary): Record<string, unknown> {
   return { hostIds: summary.hostIds ?? {}, systemDiskIds: summary.systemDiskIds ?? {}, dataDiskIds: summary.dataDiskIds ?? {},
     diskOwnershipProofs: summary.diskOwnershipProofs ?? {}, ...(summary.retiredResources ? { retiredResources: diskInventory(summary.retiredResources) } : {}) };
@@ -55,7 +49,7 @@ function buildLedgerSpecs(resourceSummary: RangeResourceSummary | null): LedgerS
     return [];
   }
 
-  const specs: LedgerSpec[] = resourceSummary.retiredResources ? buildLedgerSpecs({ ...resourceSummary.retiredResources, retiredResources: null }) : [];
+  const specs: LedgerSpec[] = [];
   const hostIds = collectResourceIds(resourceSummary.hostIds);
 
   for (const hostId of hostIds) {
@@ -87,53 +81,61 @@ function buildLedgerSpecs(resourceSummary: RangeResourceSummary | null): LedgerS
     specs.push({ cloudResourceId: dnatEntryId, cloudResourceType: 'dnat_entry' });
   }
 
-  return [...new Map(specs.map(spec => [`${spec.cloudResourceType}:${spec.cloudResourceId}`, spec])).values()];
+  return [...new Map(specs.map(spec => [ledgerKey(spec), spec])).values()];
 }
 
-function assertLedgerOwnership(ledger: BillingLedgerResourceRecord, input: SyncRangeInstanceBillingLedgerInput) {
-  // The legacy unique key excludes account UID; never transfer a colliding resource's billing history.
-  if ((ledger.cloudAccountUid && input.cloudAccountUid && ledger.cloudAccountUid !== input.cloudAccountUid)
-    || (ledger.ownerUserId && ledger.ownerUserId !== (input.instance.ownerUserId ?? null))
-    || (ledger.rangeInstanceId && ledger.rangeInstanceId !== input.instance.id)
-    || (ledger.singleInstanceBatchId && ledger.singleInstanceBatchId !== (input.instance.singleInstanceBatchId ?? null))) {
-    throw new Error('Billing ledger resource ownership conflicts with the provisioning instance');
-  }
+function ledgerKey(spec: LedgerSpec) {
+  return `${spec.cloudResourceType}:${spec.cloudResourceId}`;
+}
+
+function ledgerBelongsToInstance(ledger: BillingLedgerResourceRecord, instance: RangeInstanceRecord, accountUid?: string | null) {
+  // A matching physical ID is insufficient to claim a shared or historically unassigned resource.
+  return (ledger.cloudWorkspaceId ?? 'legacy-unbound') === (instance.cloudWorkspaceId ?? 'legacy-unbound')
+    && ledger.cloudProvider === instance.cloudProvider
+    && (!ledger.cloudAccountUid || !accountUid || ledger.cloudAccountUid === accountUid)
+    && ledger.ownerUserId === (instance.ownerUserId ?? null)
+    && ledger.billingScope === resolveBillingScope(instance)
+    && ledger.rangeInstanceId === instance.id
+    && ledger.singleInstanceBatchId === (instance.singleInstanceBatchId ?? null)
+    && !ledger.platformImageAssetId && !ledger.tagsSnapshot?.PlatformNetworkProfileKey;
+}
+
+async function checkLedgerOwnership(ledger: BillingLedgerResourceRecord, input: SyncRangeInstanceBillingLedgerInput) {
+  if (ledgerBelongsToInstance(ledger, input.instance, input.cloudAccountUid)) return true;
+  if (!input.onOwnershipConflict) throw new Error('Billing ledger resource ownership conflicts with the provisioning instance');
+  await input.onOwnershipConflict({ cloudResourceId: ledger.cloudResourceId, cloudResourceType: ledger.cloudResourceType });
+  return false;
 }
 
 export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBillingLedgerInput) {
   const billingScope = resolveBillingScope(input.instance);
-  const ledgerSpecs = buildLedgerSpecs(input.resourceSummary);
+  const activeSpecs = buildLedgerSpecs(input.resourceSummary);
+  const retiredSpecs = buildLedgerSpecs(input.resourceSummary?.retiredResources ?? null);
+  const allSpecs = new Map([...retiredSpecs, ...activeSpecs].map(spec => [ledgerKey(spec), spec]));
+  if (!allSpecs.size) return;
   const hostIds = collectResourceIds(input.resourceSummary?.hostIds);
   const systemDiskIds = new Set(collectResourceIds(input.resourceSummary?.systemDiskIds));
-  const existingLedgers = await input.repository.listBillingLedgerResources({ rangeInstanceId: input.instance.id });
-  const instanceSourceJobIds = [
-    ...new Set(
-      existingLedgers
-        .filter((ledger) => ledger.rangeInstanceId === input.instance.id
-          && ledger.cloudProvider === input.instance.cloudProvider && ledger.regionId === input.regionId
-          && (!input.cloudAccountUid || !ledger.cloudAccountUid || ledger.cloudAccountUid === input.cloudAccountUid)
-          && ledger.ownerUserId === (input.instance.ownerUserId ?? null))
-        .flatMap((ledger) => (ledger.sourceProvisionJobId ? [ledger.sourceProvisionJobId] : [])),
-    ),
-  ];
-  const sourceJobs = await Promise.all(
-    instanceSourceJobIds.map(async (jobId) => [jobId, await input.repository.getProvisionJobById(jobId)] as const),
-  );
   const incomingJob = input.sourceProvisionJobId ? await input.repository.getProvisionJobById(input.sourceProvisionJobId) : null;
   if (incomingJob && (incomingJob.rangeInstanceId !== input.instance.id
     || (incomingJob.cloudWorkspaceId ?? 'legacy-unbound') !== (input.instance.cloudWorkspaceId ?? 'legacy-unbound'))) {
     throw new Error('Billing inventory requires its original range and workspace job');
   }
-  const incomingUpdate = incomingJob?.jobType === 'update' && incomingJob.startedAt ? incomingJob : null;
+  const incomingLaunch = incomingJob && isProvisionLaunchJob(incomingJob) ? incomingJob : null;
+  const incomingUpdate = incomingJob?.jobType === 'update' && incomingJob.startedAt && input.previousResourceSummary !== undefined
+    && isProvisionResourceCreationJob(incomingJob) ? incomingJob : null;
   const applyStartedAt = incomingUpdate ? (await input.repository.listProvisionJobStepLogs(incomingUpdate.id))
-    .find(log => log.stepName === 'tofu_apply' && log.startedAt)?.startedAt ?? incomingUpdate.startedAt : null;
-  const sourceProvisionJobId =
-    (isLaunchJob(incomingJob) ? incomingJob.id : null) ?? sourceJobs.find(([, job]) => isSuccessfulLaunchJob(job))?.[0] ?? input.sourceProvisionJobId ?? null;
+    .find(log => log.jobId === incomingUpdate.id
+      && (log.cloudWorkspaceId ?? 'legacy-unbound') === (incomingUpdate.cloudWorkspaceId ?? 'legacy-unbound')
+      && log.stepName === 'tofu_apply' && log.startedAt && !log.message?.startsWith('Dry-run'))?.startedAt ?? null : null;
+  const previousKeys = new Set([...buildLedgerSpecs(input.previousResourceSummary ?? null),
+    ...buildLedgerSpecs(input.previousResourceSummary?.retiredResources ?? null)].map(ledgerKey));
+  const birthSpecs = incomingLaunch ? activeSpecs
+    : applyStartedAt ? activeSpecs.filter(spec => !previousKeys.has(ledgerKey(spec))) : [];
+  const birthKeys = new Set(birthSpecs.map(ledgerKey));
   const context = input.resourceSummary?.executionContext;
   const config = input.instance.singleInstanceConfig;
   if (input.instance.cloudProvider === 'alibaba_cloud' && input.instance.instanceMode === 'single' && config?.executionBackend === 'opentofu'
-    && input.resourceSummary && ledgerSpecs.length && incomingJob
-    && ['create', 'retry', 'update'].includes(incomingJob.jobType) && context?.provider === 'alibaba_cloud'
+    && input.resourceSummary && birthSpecs.length && incomingJob && context?.provider === 'alibaba_cloud'
     && context.cloudAccountContextId && context.cloudAccountUid === input.cloudAccountUid && context.regionId === input.regionId && context.zoneId
     && config.cloudAccountContextId === context.cloudAccountContextId && config.cloudAccountUid === context.cloudAccountUid
     && config.regionId === context.regionId && config.zoneId === context.zoneId) {
@@ -149,24 +151,21 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
         startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
     }
   }
-  if (input.instance.cloudProvider === 'tencent_cloud' && input.sourceProvisionJobId && ledgerSpecs.length) {
-    const context = input.resourceSummary?.executionContext;
-    const job = await input.repository.getProvisionJobById(input.sourceProvisionJobId);
+  if (input.instance.cloudProvider === 'tencent_cloud' && (birthSpecs.length || input.sourceProvisionJobId)) {
     if (!context || context.provider !== 'tencent_cloud' || !context.cloudAccountContextId || context.cloudAccountUid !== input.cloudAccountUid
-      || context.regionId !== input.regionId || !job || job.rangeInstanceId !== input.instance.id
-      || (job.cloudWorkspaceId ?? 'legacy-unbound') !== (input.instance.cloudWorkspaceId ?? 'legacy-unbound')) throw new Error('Tencent billing inventory requires its frozen source job identity');
-    if (['create', 'retry', 'update'].includes(job.jobType)) {
-      const diskIds = new Set(ledgerSpecs.filter(resource => resource.cloudResourceType === 'disk').map(resource => resource.cloudResourceId));
+      || context.regionId !== input.regionId || !incomingJob) throw new Error('Tencent billing inventory requires its frozen source job identity');
+    if (birthSpecs.length) {
+      const diskIds = new Set(birthSpecs.filter(resource => resource.cloudResourceType === 'disk').map(resource => resource.cloudResourceId));
       const diskAttachments = Object.fromEntries(Object.entries(input.resourceSummary?.diskOwnershipProofs ?? {}).filter(([id, proof]) => diskIds.has(id)
         && ['persisted', 'tags'].includes(proof.method) && (proof.instanceId === null || typeof proof.instanceId === 'string'))
         .map(([id, proof]) => [id, { instanceId: proof.instanceId, method: proof.method }]));
       const message = JSON.stringify({ version: 1, cloudProvider: 'tencent_cloud', cloudWorkspaceId: input.instance.cloudWorkspaceId ?? 'legacy-unbound',
-        rangeInstanceId: input.instance.id, sourceJobId: job.id, ownerUserId: input.instance.ownerUserId ?? null,
+        rangeInstanceId: input.instance.id, sourceJobId: incomingJob.id, ownerUserId: input.instance.ownerUserId ?? null,
         executionContext: { provider: context.provider, cloudAccountContextId: context.cloudAccountContextId, cloudAccountUid: context.cloudAccountUid, regionId: context.regionId, zoneId: context.zoneId },
-        resources: ledgerSpecs, diskAttachments });
-      if (!(await input.repository.listProvisionJobStepLogs(job.id)).some(log => log.stepName === 'platform_billing_creation_inventory' && log.status === 'succeeded' && log.message === message)) {
+        resources: birthSpecs, diskAttachments });
+      if (!(await input.repository.listProvisionJobStepLogs(incomingJob.id)).some(log => log.stepName === 'platform_billing_creation_inventory' && log.status === 'succeeded' && log.message === message)) {
         const now = new Date();
-        await input.repository.createProvisionJobStepLog({ jobId: job.id, stepName: 'platform_billing_creation_inventory', status: 'succeeded', message,
+        await input.repository.createProvisionJobStepLog({ jobId: incomingJob.id, stepName: 'platform_billing_creation_inventory', status: 'succeeded', message,
           startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
       }
     }
@@ -184,15 +183,15 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
       cloudResourceType: 'disk',
     });
 
-    if (legacyDiskLedger && legacyDiskLedger.rangeInstanceId === input.instance.id && !legacyDiskLedger.releasedAt) {
-      assertLedgerOwnership(legacyDiskLedger, input);
+    if (legacyDiskLedger && legacyDiskLedger.rangeInstanceId === input.instance.id && !legacyDiskLedger.releasedAt
+      && await checkLedgerOwnership(legacyDiskLedger, input)) {
       await input.repository.updateBillingLedgerResource(legacyDiskLedger.id, {
         releasedAt: input.billingStartAt,
       });
     }
   }
 
-  for (const spec of ledgerSpecs) {
+  for (const spec of allSpecs.values()) {
     const key = {
       cloudProvider: input.instance.cloudProvider,
       regionId: input.regionId,
@@ -210,9 +209,9 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
           ownerUserId: input.instance.ownerUserId ?? null,
           rangeInstanceId: input.instance.id,
           singleInstanceBatchId: input.instance.singleInstanceBatchId ?? null,
-          sourceProvisionJobId: incomingUpdate?.id ?? (input.instance.cloudProvider === 'tencent_cloud' ? input.sourceProvisionJobId ?? sourceProvisionJobId : sourceProvisionJobId),
+          sourceProvisionJobId: birthKeys.has(ledgerKey(spec)) ? incomingJob?.id : null,
           // Newly observed update resources cannot predate the submitted cloud apply.
-          billingStartAt: applyStartedAt ?? input.billingStartAt,
+          billingStartAt: birthKeys.has(ledgerKey(spec)) && applyStartedAt ? applyStartedAt : input.billingStartAt,
           tagsSnapshot: {},
         });
         continue;
@@ -223,46 +222,37 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
       }
     }
 
-    assertLedgerOwnership(existing, input);
+    if (!await checkLedgerOwnership(existing, input)) continue;
     const backfillUid = !existing.cloudAccountUid && input.cloudAccountUid;
-    if (backfillUid && (existing.rangeInstanceId !== input.instance.id
-      || existing.ownerUserId !== (input.instance.ownerUserId ?? null)
-      || existing.singleInstanceBatchId !== (input.instance.singleInstanceBatchId ?? null)
-      || existing.billingScope !== billingScope)) {
-      throw new Error('Billing ledger account backfill requires the same proven instance ownership');
-    }
-
-    if (input.instance.cloudProvider === 'alibaba_cloud' && existing.sourceProvisionJobId === null && isLaunchJob(incomingJob)) {
-      await input.repository.repairBillingLedgerOrigin({ expected: existing, sourceProvisionJobId: incomingJob.id,
+    if (input.instance.cloudProvider === 'alibaba_cloud' && existing.sourceProvisionJobId === null
+      && incomingLaunch && birthKeys.has(ledgerKey(spec))) {
+      await input.repository.repairBillingLedgerOrigin({ expected: existing, sourceProvisionJobId: incomingLaunch.id,
         auditMessage: JSON.stringify({ version: 1, evidence: 'observed_instance_creation_inventory', cloudProvider: input.instance.cloudProvider,
           cloudWorkspaceId: input.instance.cloudWorkspaceId ?? 'legacy-unbound', rangeInstanceId: input.instance.id,
           cloudAccountUid: input.cloudAccountUid ?? null, regionId: input.regionId, cloudResourceId: spec.cloudResourceId,
-          cloudResourceType: spec.cloudResourceType, sourceProvisionJobId: incomingJob.id }) });
+          cloudResourceType: spec.cloudResourceType, sourceProvisionJobId: incomingLaunch.id }) });
     }
 
-    await input.repository.updateBillingLedgerResource(existing.id, {
-      ...(backfillUid ? { cloudAccountUid: backfillUid } : {}),
-      billingScope,
-      ownerUserId: input.instance.ownerUserId ?? null,
-      rangeInstanceId: input.instance.id,
-      singleInstanceBatchId: input.instance.singleInstanceBatchId ?? null,
-      // Observation never overwrites a birth source, including one filled concurrently.
-      releasedAt: null,
-    });
+    if (backfillUid) await input.repository.updateBillingLedgerResource(existing.id, { cloudAccountUid: backfillUid });
   }
 }
 
 export async function releaseRangeInstanceBillingLedger(
   repository: AdminRepository,
-  rangeInstanceId: string,
+  instance: RangeInstanceRecord,
   releasedAt: Date,
 ) {
-  const resources = await repository.listBillingLedgerResources({ rangeInstanceId });
+  const resources = await repository.listBillingLedgerResources({ rangeInstanceId: instance.id });
+  const source = instance.singleInstanceConfig ?? instance.resourceSummary?.executionContext;
+  const inventory = instance.cloudProvider === 'alibaba_cloud' && instance.instanceMode === 'range' && instance.resourceSummary?.mode === 'opentofu'
+    ? new Set([...buildLedgerSpecs(instance.resourceSummary), ...buildLedgerSpecs(instance.resourceSummary.retiredResources ?? null)].map(ledgerKey))
+    : null;
 
   await Promise.all(
     resources
-      .filter((item) => item.rangeInstanceId === rangeInstanceId && item.releasedAt === null
-        && item.cloudResourceType !== 'image' && item.cloudResourceType !== 'snapshot')
+      .filter(item => item.releasedAt === null && item.cloudResourceType !== 'image' && item.cloudResourceType !== 'snapshot'
+        && (!inventory || inventory.has(ledgerKey(item)))
+        && (!source?.regionId || item.regionId === source.regionId) && ledgerBelongsToInstance(item, instance, source?.cloudAccountUid))
       .map((item) =>
         repository.updateBillingLedgerResource(item.id, {
           releasedAt,

@@ -1,3 +1,4 @@
+import { compiledInstanceTopology } from './compiled-instance-topology';
 import { assertExistingHostBootstrapUnchanged } from '../admin/range-host-bootstrap-policy';
 import { buildRangeChangeApproval, rangeChangeDigest, type RangeChangeApproval } from '../admin/range-draft-change-policy';
 import { RangeDnsVerificationService } from '../admin/range-dns-verification.service';
@@ -27,6 +28,7 @@ import {
 import { buildBillingTags } from '../admin/billing-tagging';
 import { RangeTemplatesService } from '../admin/range-templates.service';
 import { releaseRangeInstanceBillingLedger, syncRangeInstanceBillingLedger } from '../admin/billing-ledger-sync';
+import { isProvisionResourceCreationJob } from '../admin/provision-job-intent';
 import { retiredResourceInventory, retiredBillableIds } from './retired-resource-inventory';
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, inventoryDiskIds, verifyCloudReleaseSystemDiskPolicies } from '../admin/instance-disk-inventory';
 import { describeTencentResourceInventory, readTencentAttachedDiskInventory } from '../admin/tencent-cloud-resources';
@@ -36,7 +38,9 @@ import { SingleInstanceBatchExecutionService } from '../admin/single-instance-ba
 import { SystemConfigService, type SystemCloudAccountContext } from '../admin/system-config.service';
 import { SingleInstanceOpenTofuExecutionService, type SingleInstanceOpenTofuBatchLease } from '../admin/single-instance-opentofu-execution.service';
 import { FAILED_CREATE_CLEANUP_PROOF_STEP, readFailedCreateCleanupProof, type FailedCreateCleanupProof } from '../admin/failed-create-cleanup-evidence';
-import { validRangeResourceCreatedEvent } from './range-resource-creation-receipts';
+import { aliyunRangeHostAddress, hasAliyunRangeStockRejection, validRangeResourceCreatedEvent } from './range-resource-creation-receipts';
+import { TeachingEnvironmentClosureService } from './teaching-environment-closure.service';
+import { ProvisionQueueWakeup } from './provision-queue-wakeup';
 import type { RangeResourceCreatedEvent } from './provisioning.types';
 import {
   AliyunEcsResourceClient,
@@ -53,6 +57,7 @@ import {
 } from './provisioning.types';
 
 const DEFAULT_WORKER_POLL_INTERVAL_MS = 1_000;
+const DEFAULT_WORKER_RANGE_CONCURRENCY = 10;
 const SINGLE_INSTANCE_REFRESH_DELAY_MS = 2_000;
 const DEFAULT_INTERRUPTED_JOB_STALE_AFTER_MS = 5 * 60 * 1_000;
 const DEFAULT_PLATFORM_RESOURCE_RECONCILIATION_INTERVAL_MS = 60 * 60 * 1_000;
@@ -78,6 +83,7 @@ type SingleInstanceJobInput = {
   batchLease?: SingleInstanceOpenTofuBatchLease;
 };
 type SingleInstanceExecutionItem = { instance: RangeInstanceRecord; job: ProvisionJobRecord };
+type RangeBillingOptions = Pick<Parameters<typeof syncRangeInstanceBillingLedger>[0], 'previousResourceSummary' | 'onOwnershipConflict'>;
 type ReconciliationAccountContextRunner = {
   listWorkspaceAccountContextIds(): Promise<string[]>;
   runInAccountContext<T>(contextId: string, work: () => Promise<T>): Promise<T>;
@@ -90,13 +96,15 @@ export class ProvisioningWorkerService {
   private readonly activeRangeInstanceIds = new Set<string>();
   private readonly activeTasks = new Set<Promise<void>>();
   private readonly failedTaskRetryAfter = new Map<string, number>();
-  private readonly rangeConcurrency = readWorkerConcurrency('PROVISIONING_WORKER_RANGE_CONCURRENCY', 2);
+  private readonly rangeConcurrency = readWorkerConcurrency('PROVISIONING_WORKER_RANGE_CONCURRENCY', DEFAULT_WORKER_RANGE_CONCURRENCY);
   private readonly singleBatchConcurrency = readWorkerConcurrency('PROVISIONING_WORKER_SINGLE_BATCH_CONCURRENCY', 3);
   private readonly singleInstanceBatchExecutionService: SingleInstanceBatchExecutionService;
   private readonly singleInstanceOpenTofuExecutionService: SingleInstanceOpenTofuExecutionService;
   private readonly platformResourceReconciliationService: PlatformResourceReconciliationService;
   private nextResourceReconciliationAt = 0;
   private resourceReconciliationTask: Promise<void> | null = null;
+  private teachingCloseCursor?: string;
+  private queueWakeup?: ProvisionQueueWakeup;
 
   constructor(
     @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
@@ -111,6 +119,7 @@ export class ProvisioningWorkerService {
     @Optional() private readonly nodeReset?: RangeNodeResetService,
     @Optional() private readonly instancePower?: InstancePowerService,
     @Optional() private readonly instanceExpiry?: InstanceExpiryService,
+    @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
   ) {
     this.singleInstanceBatchExecutionService =
       singleInstanceBatchExecutionService ??
@@ -132,27 +141,33 @@ export class ProvisioningWorkerService {
   }
 
   async runLoop(): Promise<void> {
-    await this.recoverInterruptedJobs(new Date());
-
-    while (true) {
-      const now = new Date();
-      await this.recoverInterruptedJobs(now);
-      await this.processExpiredInstances(now);
-      await this.instancePower?.processSchedules(now).catch(() => this.logger.error('预约停机检查未完成，原预约记录保留。'));
-      const started = await this.startEligiblePendingJobs();
-      this.reconcilePlatformResourcesIfDue(now);
-
-      if (started > 0) {
-        continue;
+    const wakeup = this.queueWakeup = new ProvisionQueueWakeup();
+    const interval = readWorkerPollIntervalMs();
+    let nextMaintenance = 0;
+    wakeup.listen(process.env.DATABASE_URL, () => this.logger.warn('作业通知连接不可用，继续定时扫描待执行作业。'));
+    try {
+      while (this.queueWakeup === wakeup) {
+        const now = new Date();
+        if (now.getTime() >= nextMaintenance) {
+          await this.recoverInterruptedJobs(now);
+          await this.processTeachingEnvironmentClosures(now).catch(() => this.logger.error('教学环境回收检查暂未完成，原结束意图保留。'));
+          await this.processExpiredInstances(now);
+          await this.instancePower?.processSchedules(now).catch(() => this.logger.error('预约停机检查未完成，原预约记录保留。'));
+          this.reconcilePlatformResourcesIfDue(now);
+          nextMaintenance = Date.now() + interval;
+        }
+        const started = await this.startEligiblePendingJobs();
+        if (!started && this.queueWakeup === wakeup) await wakeup.wait(Math.max(0, nextMaintenance - Date.now()));
       }
-
-      if (this.activeTasks.size > 0) {
-        await Promise.race([...this.activeTasks, sleep(readWorkerPollIntervalMs())]);
-        continue;
-      }
-
-      await sleep(readWorkerPollIntervalMs());
+    } finally {
+      this.queueWakeup = undefined;
+      await wakeup.close();
     }
+  }
+
+  onModuleDestroy() {
+    this.queueWakeup?.signal();
+    this.queueWakeup = undefined;
   }
 
   async recoverInterruptedJobs(now: Date): Promise<number> {
@@ -235,6 +250,7 @@ export class ProvisioningWorkerService {
 
   async processExpiredInstances(now: Date) {
     const instances = await runInSystemCloudWorkspaceScope(() => this.adminRepository.listExpiredRangeInstances(now));
+    if (!instances.length) return;
     const spaces = await runInSystemCloudWorkspaceScope(() => listExecutionCloudWorkspaces(this.systemConfigService));
     const allowed = spaces ? new Set(spaces.map(space => space.id)) : null;
 
@@ -247,6 +263,19 @@ export class ProvisioningWorkerService {
           () => this.processExpiredInstance(instance, now), this.executionSource(instance));
       } catch {
         this.logger.error(`Expired instance ${listed.id} cleanup scheduling failed; its source record remains available for retry.`);
+      }
+    }
+  }
+
+  async processTeachingEnvironmentClosures(now: Date) {
+    if (!this.teachingClosures) return;
+    const rows = await this.teachingClosures.list(now, this.teachingCloseCursor);
+    this.teachingCloseCursor = rows.length === 100 ? rows.at(-1)!.id : undefined;
+    for (const row of rows) {
+      try {
+        await this.teachingClosures.queue(row.id, now);
+      } catch {
+        this.logger.error(`Teaching instance ${row.id} cleanup scheduling failed; its close intent was retained.`);
       }
     }
   }
@@ -359,7 +388,7 @@ export class ProvisioningWorkerService {
     if (!job) return;
     if (instance && job.cloudWorkspaceId !== instance.cloudWorkspaceId) throw new Error('Claimed job changed its source cloud workspace');
     const controller = new AbortController();
-    const heartbeat = this.startProvisionJobHeartbeat([job], controller);
+    const heartbeat = this.startProvisionJobHeartbeat([job], instance?.instanceMode ?? 'single', controller);
     try {
       await this.processClaimedJob(job, batchLease, controller.signal);
     } finally {
@@ -367,24 +396,28 @@ export class ProvisioningWorkerService {
     }
   }
 
-  private startProvisionJobHeartbeat(jobs: ProvisionJobRecord[], controller?: AbortController) {
+  private startProvisionJobHeartbeat(jobs: ProvisionJobRecord[], mode: RangeInstanceRecord['instanceMode'], controller?: AbortController) {
+    const inFlight = new Set<string>();
     const heartbeat = setInterval(() => {
       for (const job of jobs) {
-        void this.ownsProvisionJobClaim(job).then(owned => { if (!owned) controller?.abort(new Error('Provision job claim was lost')); });
+        if (inFlight.has(job.id)) continue;
+        inFlight.add(job.id);
+        void this.ownsProvisionJobClaim(job, mode).then(owned => {
+          if (!owned) controller?.abort(new Error('Provision job claim was lost'));
+        }).finally(() => inFlight.delete(job.id));
       }
     }, Math.max(1, Math.min(30_000, readInterruptedJobStaleAfterMs() / 3)));
     heartbeat.unref();
     return heartbeat;
   }
 
-  private async ownsProvisionJobClaim(job: ProvisionJobRecord) {
+  private async ownsProvisionJobClaim(job: ProvisionJobRecord, mode: RangeInstanceRecord['instanceMode'] = 'range') {
     if (!job.startedAt) {
       return false;
     }
 
     try {
-      const instance = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
-      return instance?.instanceMode === 'range'
+      return mode === 'range'
         ? await this.adminRepository.heartbeatRangeProvisionJob(job.id, job.startedAt, new Date())
         : await this.adminRepository.heartbeatProvisionJob(job.id, job.startedAt, new Date());
     } catch (error) {
@@ -406,14 +439,14 @@ export class ProvisioningWorkerService {
     }
 
     if (instance.instanceMode === 'range') {
-      if (!(await this.ownsProvisionJobClaim(job))) return;
+      if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) return;
       await this.updateRangeForClaim(job, { errorSummary: null });
     }
     const reportStep = this.createStepReporter(job.id);
     if (job.jobType === 'change_expiry') {
       const assertClaim = async () => {
         signal?.throwIfAborted();
-        if (!await this.ownsProvisionJobClaim(job)) throw new Error('EXPIRY_CLAIM_LOST');
+        if (!await this.ownsProvisionJobClaim(job, instance.instanceMode)) throw new Error('EXPIRY_CLAIM_LOST');
       };
       try {
         if (!this.instanceExpiry) throw new Error('EXPIRY_EXECUTOR_UNAVAILABLE');
@@ -423,12 +456,13 @@ export class ProvisioningWorkerService {
         if (this.instanceExpiry) await this.instanceExpiry.fail(job, error);
         else await this.adminRepository.updateProvisionJob(job.id, { status: 'failed', finishedAt: new Date(), errorSummary: '回收时间执行器不可用，未修改云端时间。' });
       }
+      await this.finalizeDispatchedOperation(job);
       return;
     }
     if (isPowerJob(job)) {
       const assertPowerClaim = async () => {
         signal?.throwIfAborted();
-        if (!await this.ownsProvisionJobClaim(job)) throw new Error('POWER_CLAIM_LOST');
+        if (!await this.ownsProvisionJobClaim(job, instance.instanceMode)) throw new Error('POWER_CLAIM_LOST');
         const current = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
         if (!current || current.lastJobId !== job.id || current.status !== 'running' || current.powerControl?.jobId !== job.id) throw new Error('POWER_SOURCE_CHANGED');
       };
@@ -436,21 +470,22 @@ export class ProvisioningWorkerService {
         if (!this.instancePower) throw new Error('POWER_EXECUTOR_UNAVAILABLE');
         await this.instancePower.execute(job, assertPowerClaim, job.topologySnapshot?.powerObserveOnly === true);
       } catch (error) {
-        if (this.instancePower) await this.instancePower.fail(job, error, () => this.ownsProvisionJobClaim(job).then(owned => { if (!owned) throw new Error('POWER_CLAIM_LOST'); }));
+        if (this.instancePower) await this.instancePower.fail(job, error, () => this.ownsProvisionJobClaim(job, instance.instanceMode).then(owned => { if (!owned) throw new Error('POWER_CLAIM_LOST'); }));
         else await this.adminRepository.updateProvisionJob(job.id, { status: 'failed', finishedAt: new Date(), errorSummary: '节省停机执行器不可用，未执行任何云端电源操作。' });
       }
+      await this.finalizeDispatchedOperation(job);
       return;
     }
     if(job.jobType==='reset') {
       try {
         if(!this.nodeReset||instance.instanceMode!=='range') throw new Error('Node reset executor is unavailable');
-        await this.nodeReset.execute(job,async()=>{signal?.throwIfAborted();if(!await this.ownsProvisionJobClaim(job)) throw new Error('Node reset claim was lost');});
-        if(!await this.ownsProvisionJobClaim(job)) return;
+        await this.nodeReset.execute(job,async()=>{signal?.throwIfAborted();if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) throw new Error('Node reset claim was lost');});
+        if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) return;
         await this.updateRangeForClaim(job,{errorSummary:null});
         if(await this.adminRepository.updateRangeProvisionJob(job.id,job.startedAt!,{status:'succeeded',finishedAt:new Date(),errorSummary:null}))
           await this.finalizeDispatchedOperation(job,'succeeded');
       } catch(error) {
-        if(!await this.ownsProvisionJobClaim(job)) return;
+        if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) return;
         const message=error instanceof ConflictException?error.message:'节点重置未完成或结果待核验；不会重建实例或自动再次恢复系统盘。';
         await this.updateRangeForClaim(job,{errorSummary:message});
         if(await this.adminRepository.updateRangeProvisionJob(job.id,job.startedAt!,{status:'failed',finishedAt:new Date(),errorSummary:message}))
@@ -464,9 +499,14 @@ export class ProvisioningWorkerService {
 
     try {
       const effectiveJobType = this.resolveEffectiveJobType(job, instance);
+      if (effectiveJobType === 'create' && instance.teachingAttemptId
+        && await this.teachingClosures?.stopUnneededCreate(job)) {
+        await this.finalizeDispatchedOperation(job, 'failed', 'TEACHING_ATTEMPT_CLOSED');
+        return;
+      }
       if(ResourceAlertReclaimer.handles(job)) {
         if(effectiveJobType!=='destroy'||!this.resourceAlertReclaimer) throw new Error('Confirmed inventory cleanup executor is unavailable');
-        const assertCurrent=async()=>{signal?.throwIfAborted();await batchLease?.assertCurrent();if(!await this.ownsProvisionJobClaim(job)) throw new Error('Confirmed cleanup claim was lost');};
+        const assertCurrent=async()=>{signal?.throwIfAborted();await batchLease?.assertCurrent();if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) throw new Error('Confirmed cleanup claim was lost');};
         if(instance.instanceMode==='range') await this.updateRangeForClaim(job,{status:'destroying'});
         else if(!await this.adminRepository.commitSingleInstanceClaim(job,{status:'destroying'})) return;
         await this.runWorkerStep(reportStep,'verify_destroy',async()=>{await this.resourceAlertReclaimer!.execute(job,instance,assertCurrent);});
@@ -488,14 +528,14 @@ export class ProvisioningWorkerService {
         const current = await this.adminRepository.withSingleInstanceControlLock(async () => {
           let latest = await this.adminRepository.getRangeInstanceById(instance.id);
           if (latest && !latest.lastJobId) {
-            const active = (await this.adminRepository.listProvisionJobs()).filter(value => value.rangeInstanceId === instance.id && ['pending','running'].includes(value.status));
+            const active = (await this.adminRepository.listProvisionJobs(instance.id)).filter(value => ['pending', 'running'].includes(value.status));
             if (active.length === 1 && active[0].id === job.id) latest = await this.adminRepository.updateRangeInstance(instance.id,{lastJobId:job.id});
           }
           return latest;
         });
-        if (!current || current.lastJobId !== job.id || !(await this.ownsProvisionJobClaim(job))
+        if (!current || current.lastJobId !== job.id || !(await this.ownsProvisionJobClaim(job, instance.instanceMode))
           || ['destroyed','create_failed'].includes(current.status) && job.jobType !== 'retry') {
-          if (await this.ownsProvisionJobClaim(job)) await this.adminRepository.updateProvisionJob(job.id,{status:'failed',finishedAt:new Date(),errorSummary:'Superseded single-instance job'});
+          if (await this.ownsProvisionJobClaim(job, instance.instanceMode)) await this.adminRepository.updateProvisionJob(job.id,{status:'failed',finishedAt:new Date(),errorSummary:'Superseded single-instance job'});
           return;
         }
         await this.processSingleInstanceJob({
@@ -525,7 +565,7 @@ export class ProvisioningWorkerService {
           signal,
           reportStep,
         });
-        if (!(await this.ownsProvisionJobClaim(job))) {
+        if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
           return;
         }
         if (!(await this.adminRepository.updateRangeProvisionJob(job.id, job.startedAt!, {
@@ -582,8 +622,7 @@ export class ProvisioningWorkerService {
         null;
       const baseTopologySpec =
         (frozen ? frozen.topologySpec as RangeTemplateTopologySpec : null) ??
-        this.getTopologySpecFromCompiledProvisionSpec(baseCompiledProvisionSpec) ??
-        this.getCompiledTopologySpec(baseCompiledSpec) ??
+        compiledInstanceTopology(baseCompiledProvisionSpec, baseCompiledSpec) ??
         sourceVersion?.topologySpec ??
         (allowTemplateFallback ? template?.topologySpec : null);
 
@@ -634,10 +673,12 @@ export class ProvisioningWorkerService {
           requirePersistedState: await this.rangeHasApplyEvidence(instance, job),
           signal,
         };
-        if (!(await this.ownsProvisionJobClaim(job))) {
+        if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
           return;
         }
-        if (frozen) await this.assertRangeSnapshotImages(instance, frozen);
+        if (instance.teachingAttemptId || frozen?.teachingRangeLaunchRequestId) {
+          if (!instance.teachingAttemptId || !frozen?.teachingRangeLaunchRequestId || !this.teachingClosures) throw new Error('Teaching range launch requires its published-task source verifier');
+        } else if (frozen) await this.assertRangeSnapshotImages(instance, frozen);
         const replayApproval = (job.jobType === 'retry' || job.retryCount > 0) && topologyGraph && compiledProvisionSpec
           ? resolveReplayCreateApproval(instance, { topologyGraph: topologyGraph as Record<string, unknown>,
               compiledProvisionSpec: compiledProvisionSpec as Record<string, unknown> } as ProvisionJobTopologySnapshot)
@@ -651,6 +692,10 @@ export class ProvisioningWorkerService {
           onHostCreationPhase: deadlines => this.persistHostCloudReleaseDeadlines(job, deadlines, signal),
           onResourceCreated: event => this.persistRangeCreationReceipt(job, instance, accountContext, event, signal),
           onApplyStart: async () => {
+            if (instance.teachingAttemptId && await this.teachingClosures?.stopUnneededCreate(job, true)) {
+              await this.finalizeDispatchedOperation(job, 'failed', 'TEACHING_ATTEMPT_CLOSED');
+              throw new Error('Teaching attempt closed before range apply');
+            }
             // Only a persisted apply intent proves this run reached the cloud
             // phase; a failed write must not disable applied-workspace retention.
             await this.recordRangeApplyStart(instance, job, accountContext, signal);
@@ -660,7 +705,7 @@ export class ProvisioningWorkerService {
           reportStep,
         });
 
-        if (!(await this.ownsProvisionJobClaim(job))) {
+        if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
           return;
         }
 
@@ -703,7 +748,7 @@ export class ProvisioningWorkerService {
         });
       }
 
-      if (!(await this.ownsProvisionJobClaim(job))) {
+      if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
         return;
       }
       if (!(await this.adminRepository.updateRangeProvisionJob(job.id, job.startedAt!, {
@@ -712,7 +757,7 @@ export class ProvisioningWorkerService {
       await this.finalizeDispatchedOperation(job, 'succeeded');
       this.scheduleGuestDnsVerification(instance, job);
     } catch (error) {
-      if (!(await this.ownsProvisionJobClaim(job))) {
+      if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
         return;
       }
       const current = await this.adminRepository.getRangeInstanceById(instance.id);
@@ -793,7 +838,7 @@ export class ProvisioningWorkerService {
     await this.rangeProvisioner.destroy(cleanupInput);
     await this.runWorkerStep(reportStep, 'verify_destroy', async () => { await this.verifyDestroyCompletion(evidence, accountContext); });
     if (!(await this.ownsProvisionJobClaim(job))) return;
-    await releaseRangeInstanceBillingLedger(this.adminRepository, instance.id, new Date());
+    await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
     await this.updateRangeForClaim(job, { status: 'destroyed', accessEntry: null,
       resourceSummary: evidence.resourceSummary?.executionContext ? { mode: 'opentofu', creationAttempted: false,
         cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines,
@@ -814,6 +859,13 @@ export class ProvisioningWorkerService {
     signal?: AbortSignal;
   }) {
     const topologySnapshot = this.readUpdateTopologySnapshot(input.job.topologySnapshot);
+    const checkTeaching = async () => {
+      if (input.job.topologySnapshot?.teachingMaintenance || input.instance.teachingAttemptId) {
+        if (!this.teachingClosures) throw new Error('Teaching update authorization unavailable');
+        await this.teachingClosures.checkTopologyDispatch(input.job);
+      }
+    };
+    await checkTeaching();
 
     if (!topologySnapshot) {
       throw new Error('Update job topology snapshot is missing or invalid');
@@ -851,6 +903,7 @@ export class ProvisioningWorkerService {
       requirePersistedState: true,
       signal: input.signal,
       onApplyStart: async () => {
+        await checkTeaching();
         const current = await this.adminRepository.getRangeInstanceById(input.instance.id);
         if (!current || current.expiresAt && current.expiresAt <= new Date() || approval && rangeChangeDigest(approval) !== rangeChangeDigest(buildRangeChangeApproval(current, topologySnapshot))) throw new Error('Runtime topology identity or expiry changed before cloud apply');
         await this.recordRangeApplyStart(input.instance, input.job, input.accountContext, input.signal); input.onApplyStart();
@@ -880,11 +933,14 @@ export class ProvisioningWorkerService {
       let resourceSummary = await this.captureRangeDisks(input.job, input.instance, { ...result.resourceSummary,
         retiredResources: retiredResourceInventory(beforeResources, result.resourceSummary),
         diskInventoryHostIds: beforeResources?.diskInventoryHostIds,
-        creationAttempted: current?.resourceSummary?.creationAttempted, executionContext: current?.resourceSummary?.executionContext }, input.accountContext, false);
+        creationAttempted: current?.resourceSummary?.creationAttempted, executionContext: current?.resourceSummary?.executionContext },
+        input.accountContext, false, { previousResourceSummary: beforeResources });
       resourceSummary = { ...resourceSummary, retiredResources: retiredResourceInventory(beforeResources, resourceSummary) };
       await this.updateRangeForClaim(input.job, { resourceSummary });
       await this.recordRangeResourceInventory(input.job, resourceSummary);
-      await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: input.instance, regionId: input.accountContext.defaultRegion, cloudAccountUid: input.accountContext.accountUid, resourceSummary, sourceProvisionJobId: input.job.id, billingStartAt: input.instance.createdAt });
+      await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: input.instance,
+        regionId: input.accountContext.defaultRegion, cloudAccountUid: input.accountContext.accountUid,
+        resourceSummary, previousResourceSummary: beforeResources, sourceProvisionJobId: input.job.id, billingStartAt: input.instance.createdAt });
       if (resourceSummary.retiredResources) {
         const remaining = await this.findResidualCloudResources(resourceSummary.retiredResources, input.runtimeConfig);
         if (remaining.length) throw new Error(`Replaced range resources remain after update: ${remaining.join(', ')}`);
@@ -978,17 +1034,25 @@ export class ProvisioningWorkerService {
 
   private async pollEligiblePendingJobs() {
     this.clearExpiredTaskFailures();
-    const spaces = await listExecutionCloudWorkspaces(this.systemConfigService);
-    const allowed = spaces ? new Set(spaces.map(space => space.id)) : null;
+    let allowed: Set<string> | null | undefined;
     let started = 0;
     let after: { createdAt: Date; id: string } | undefined;
     const now = new Date();
-    while (this.activeRangeInstanceIds.size < this.rangeConcurrency || this.activeSingleBatchIds.size < this.singleBatchConcurrency) {
-      const pendingJobs = await this.adminRepository.listPendingProvisionJobs({ limit: 100, now, after });
+    while (true) {
+      const rangeSlotAvailable = this.activeRangeInstanceIds.size < this.rangeConcurrency;
+      const singleSlotAvailable = this.activeSingleBatchIds.size < this.singleBatchConcurrency;
+      if (!rangeSlotAvailable && !singleSlotAvailable) break;
+      const instanceMode = rangeSlotAvailable && singleSlotAvailable ? undefined : rangeSlotAvailable ? 'range' : 'single';
+      const pendingJobs = await this.adminRepository.listPendingProvisionJobs({ limit: 100, now, after, instanceMode });
       if (!pendingJobs.length) break;
+      if (allowed === undefined) {
+        const spaces = await listExecutionCloudWorkspaces(this.systemConfigService);
+        allowed = spaces ? new Set(spaces.map(space => space.id)) : null;
+      }
       const instances = await this.adminRepository.listProvisioningInstancesByIds([...new Set(pendingJobs.map(job => job.rangeInstanceId))]);
       const instancesById = new Map(instances.map(instance => [instance.id, instance]));
       for (const job of pendingJobs) {
+        if (this.activeRangeInstanceIds.size >= this.rangeConcurrency && this.activeSingleBatchIds.size >= this.singleBatchConcurrency) break;
         if (allowed && (!job.cloudWorkspaceId || !allowed.has(job.cloudWorkspaceId))) continue;
         if (this.failedTaskRetryAfter.has(job.id)) continue;
         const instance = instancesById.get(job.rangeInstanceId);
@@ -1012,7 +1076,7 @@ export class ProvisioningWorkerService {
   private async rangeHasApplyEvidence(instance: RangeInstanceRecord, job: ProvisionJobRecord) {
     if (instance.resourceSummary?.mode === 'dry-run') return false;
     if (instance.resourceSummary?.creationAttempted || this.rangeSummaryHasIds(instance.resourceSummary)) return true;
-    const jobs = (await this.adminRepository.listProvisionJobs()).filter(value => value.rangeInstanceId === instance.id);
+    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
     const logsByJob = new Map(await Promise.all(jobs.map(async previous =>
       [previous.id, await this.adminRepository.listProvisionJobStepLogs(previous.id)] as const)));
     const destroyedThrough = Math.max(0, ...jobs.filter(previous => previous.status === 'succeeded'
@@ -1093,6 +1157,8 @@ export class ProvisioningWorkerService {
       || current.cloudProvider !== context.provider || bound.provider && bound.provider !== context.provider)
       throw new Error('Range execution zone differs from its frozen cloud identity');
     if (bound.zoneId !== zoneId) {
+      if (job.topologySnapshot?.teachingRangeLaunchRequestId && !recoveringProvenState)
+        throw new Error('Published teaching ranges require their frozen execution zone');
       if (!recoveringProvenState && await this.rangeHasApplyEvidence(current, job))
         throw new Error('Range execution zone cannot change after cloud apply');
       await this.updateRangeForClaim(job, { resourceSummary: { ...current.resourceSummary!,
@@ -1105,8 +1171,7 @@ export class ProvisioningWorkerService {
   private async persistRangeCreationReceipt(job: ProvisionJobRecord, instance: RangeInstanceRecord, context: SystemCloudAccountContext,
     event: RangeResourceCreatedEvent, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    if (this.rangeProvisioner.mode !== 'opentofu' || !['create','retry','update'].includes(job.jobType)
-      || job.jobType === 'retry' && job.topologySnapshot?.operation === 'destroy'
+    if (this.rangeProvisioner.mode !== 'opentofu' || !isProvisionResourceCreationJob(job)
       || !validRangeResourceCreatedEvent(event, context.provider) || !context.accountUid || !context.cloudAccountContextId
       || !context.defaultRegion || !context.defaultZoneId || !await this.ownsProvisionJobClaim(job))
       throw new Error('Range creation receipt requires its original active creation claim');
@@ -1168,6 +1233,7 @@ export class ProvisioningWorkerService {
     const observed = await this.rangeProvisioner.inspectResources(inspectedInput);
     current = await this.adminRepository.getRangeInstanceById(instance.id) ?? current;
     if (!observed && input.requirePersistedState) throw new Error('Range persisted state is missing; cleanup cannot be proven');
+    const previousResourceSummary = current.resourceSummary;
     let summary: RangeResourceSummary = { ...current.resourceSummary, mode: 'opentofu' };
     if (observed) for (const [field, value] of Object.entries(observed)) {
       if (field.endsWith('Ids') && value && typeof value === 'object') {
@@ -1188,20 +1254,35 @@ export class ProvisioningWorkerService {
       await this.rangeProvisioner.recoverUntrackedResources({ ...inspectedInput, knownResourceSummary: await this.tencentCleanupLedgerInventory({ ...current, resourceSummary: summary },context as SystemCloudAccountContext),
         ...assertions },assertions.assertRecoveryClaim!,async (recovered,sourceJobId) => {
         const sourceJob = await this.adminRepository.getProvisionJobById(sourceJobId);
-        if (!sourceJob || sourceJob.rangeInstanceId !== instance.id || !['create','retry','update'].includes(sourceJob.jobType) || !sourceJob.startedAt) throw new Error('Tencent recovery has no original submitted platform job');
+        if (!sourceJob || sourceJob.rangeInstanceId !== instance.id || !isProvisionResourceCreationJob(sourceJob) || !sourceJob.startedAt) throw new Error('Tencent recovery has no original submitted platform job');
         recoverySourceJobId = sourceJobId;
-        for (const field of ['natGatewayIds','eipAllocationIds'] as const) summary[field] = { ...summary[field], ...recovered[field] };
+        const beforeRecovery = summary;
+        summary = { ...summary, natGatewayIds: { ...summary.natGatewayIds, ...recovered.natGatewayIds },
+          eipAllocationIds: { ...summary.eipAllocationIds, ...recovered.eipAllocationIds } };
         const saved = await this.updateRangeForClaim(job,{ resourceSummary: summary });
         await this.recordRangeResourceInventory(job,summary);
-        await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: saved, resourceSummary: summary, regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: sourceJobId, billingStartAt: instance.createdAt });
+        await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: saved, resourceSummary: summary,
+          previousResourceSummary: beforeRecovery, regionId: context.defaultRegion, cloudAccountUid: context.accountUid,
+          sourceProvisionJobId: sourceJobId, billingStartAt: instance.createdAt });
       });
     }
-    summary = await this.captureRangeDisks(job, instance, summary, context, true);
+    const billingOptions: RangeBillingOptions = { previousResourceSummary };
+    if (input.requirePersistedState && observed && this.isFrozenAliyunInventory(summary, context)) {
+      const reported = new Set<string>();
+      billingOptions.onOwnershipConflict = async spec => {
+        const key = `${spec.cloudResourceType}:${spec.cloudResourceId}`;
+        if (reported.has(key)) return;
+        reported.add(key);
+        await this.adminRepository.createProvisionJobStepLog({ jobId: job.id, stepName: 'billing_ownership_conflict',
+          status: 'failed', message: `Billing ownership requires review for ${key}.` });
+      };
+    }
+    summary = await this.captureRangeDisks(job, instance, summary, context, true, billingOptions);
     const persisted = await this.updateRangeForClaim(job, { resourceSummary: summary });
     await this.recordRangeResourceInventory(job, summary);
     await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: persisted,
       resourceSummary: summary, regionId: context.defaultRegion, cloudAccountUid: context.accountUid,
-      sourceProvisionJobId: recoverySourceJobId ?? job.id, billingStartAt: instance.createdAt });
+      sourceProvisionJobId: recoverySourceJobId ?? job.id, billingStartAt: instance.createdAt, ...billingOptions });
     return persisted;
   }
 
@@ -1219,7 +1300,7 @@ export class ProvisioningWorkerService {
         const sourceJob = await this.adminRepository.getProvisionJobById(sourceJobId);
         if (!sourceJob || sourceJob.rangeInstanceId !== instance.id
           || (sourceJob.cloudWorkspaceId ?? 'legacy-unbound') !== (instance.cloudWorkspaceId ?? 'legacy-unbound')
-          || !['create','retry','update'].includes(sourceJob.jobType) || !sourceJob.startedAt
+          || !isProvisionResourceCreationJob(sourceJob) || !sourceJob.startedAt
           || sourceJob.jobType === 'update' && sourceJob.topologySnapshot?.operation !== 'update')
           throw new Error('Tencent recovery has no original submitted platform job in its frozen workspace');
       },
@@ -1227,14 +1308,15 @@ export class ProvisioningWorkerService {
   }
 
   private async captureRangeDisks(job: ProvisionJobRecord, instance: RangeInstanceRecord, summary: RangeResourceSummary,
-    context: ResolvedProvisioningRuntimeConfig & { accountUid: string | null }, destroying: boolean) {
+    context: ResolvedProvisioningRuntimeConfig & { accountUid: string | null }, destroying: boolean,
+    billingOptions: RangeBillingOptions = {}) {
     if (summary.mode === 'dry-run' || !Object.keys(summary.hostIds ?? {}).length) return summary;
     const bound = summary.executionContext;
     if (!bound || !context.accountUid || bound.cloudAccountUid !== context.accountUid || bound.regionId !== context.defaultRegion)
       throw new Error('Disk inventory requires the range frozen account identity');
     const initial = await this.updateRangeForClaim(job, { resourceSummary: summary });
     await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: initial, resourceSummary: summary,
-      regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: job.id, billingStartAt: instance.createdAt });
+      regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: job.id, billingStartAt: instance.createdAt, ...billingOptions });
     const expectedTags: Record<string, string> = { CreatedBy: 'cyber-range-platform', RangeInstanceId: instance.id,
       PlatformScope: instance.ownerUserId ? 'user' : 'platform', CloudAccountUid: bound.cloudAccountUid,
       CloudAccountContextId: bound.cloudAccountContextId,
@@ -1258,7 +1340,7 @@ export class ProvisioningWorkerService {
     const persisted = await this.updateRangeForClaim(job, { resourceSummary: summary });
     await this.recordRangeResourceInventory(job, summary);
     await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: persisted, resourceSummary: summary,
-      regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: job.id, billingStartAt: instance.createdAt });
+      regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: job.id, billingStartAt: instance.createdAt, ...billingOptions });
     for (const disks of inventories) assertDiskInventorySafe(disks, destroying);
     return summary;
   }
@@ -1296,6 +1378,7 @@ export class ProvisioningWorkerService {
     this.activeTasks.add(tracked);
     void tracked.then(() => {
       this.activeTasks.delete(tracked);
+      this.queueWakeup?.signal();
     });
   }
 
@@ -1360,7 +1443,7 @@ export class ProvisioningWorkerService {
     }
 
     const items = await this.collectSingleInstanceExecutionItems(input);
-    const heartbeat = this.startProvisionJobHeartbeat(items.filter((item) => item.job.id !== input.job.id).map((item) => item.job));
+    const heartbeat = this.startProvisionJobHeartbeat(items.filter((item) => item.job.id !== input.job.id).map((item) => item.job), 'single');
 
     try {
       await this.executeClaimedSingleInstanceJob(input, items);
@@ -1394,20 +1477,38 @@ export class ProvisioningWorkerService {
     }
 
     if (input.effectiveJobType === 'create') {
+      const hasLearnerLaunch = items.some(item => item.instance.singleInstanceConfig?.teachingLaunchRequestId);
+      const closures = this.teachingClosures;
+      if (hasLearnerLaunch && (!closures || input.instance.singleInstanceConfig?.executionBackend !== 'opentofu')) {
+        throw new Error('Teaching environment provisioning requires expiry and source verification');
+      }
+      const allowed: SingleInstanceExecutionItem[] = [];
+      for (const item of items) {
+        if (item.instance.teachingAttemptId && await closures?.stopUnneededCreate(item.job)) {
+          await this.finalizeDispatchedOperation(item.job, 'failed', 'TEACHING_ATTEMPT_CLOSED');
+        } else allowed.push(item);
+      }
+      if (!allowed.length) return;
       await this.runWorkerStep(input.reportStep, 'prepare', async () => {
-        for (const item of items) {
+        for (const item of allowed) {
           await this.adminRepository.commitSingleInstanceClaim(item.job, {status:'creating',errorSummary:null});
         }
       });
 
       if (input.instance.singleInstanceConfig?.executionBackend === 'opentofu') {
         if (!input.batchLease) throw new Error('OpenTofu single-instance execution requires its batch lease');
-        await this.singleInstanceOpenTofuExecutionService.executeCreateBatch(items, input.batchLease);
+        if (hasLearnerLaunch && closures) {
+          await this.singleInstanceOpenTofuExecutionService.executeCreateBatch(allowed, input.batchLease, async item => {
+            if (!item.instance.singleInstanceConfig?.teachingLaunchRequestId || !await closures.stopUnneededCreate(item.job, false, true)) return true;
+            await this.finalizeDispatchedOperation(item.job, 'failed', 'TEACHING_LAUNCH_NOT_ALLOWED');
+            return false;
+          });
+        } else await this.singleInstanceOpenTofuExecutionService.executeCreateBatch(allowed, input.batchLease);
       } else {
-        await this.singleInstanceBatchExecutionService.executeCreateBatch(items);
+        await this.singleInstanceBatchExecutionService.executeCreateBatch(allowed);
       }
 
-      for (const item of items) {
+      for (const item of allowed) {
         const refreshedInstance = await this.adminRepository.getRangeInstanceById(item.instance.id);
 
         if (!needsSingleInstancePublicIpRefresh(refreshedInstance)) {
@@ -1438,7 +1539,8 @@ export class ProvisioningWorkerService {
     await this.adminRepository.withSingleInstanceControlLock(async () => {
       const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
       if (!needsSingleInstancePublicIpRefresh(current) || current?.lastJobId !== item.job.id
-        || current.expiresAt && current.expiresAt <= new Date()) return;
+        || current.expiresAt && current.expiresAt <= new Date()
+        || current.teachingAttemptId && await this.teachingClosures?.isRequested(current.teachingAttemptId)) return;
       const previous = await this.adminRepository.getProvisionJobById(item.job.id);
       if (!previous || !['succeeded','failed'].includes(previous.status)) return;
       const job=await this.adminRepository.createProvisionJob({rangeInstanceId:item.instance.id,jobType:'refresh_status',triggeredBy:item.job.triggeredBy,availableAt:new Date(Date.now()+SINGLE_INSTANCE_REFRESH_DELAY_MS)});
@@ -1549,86 +1651,6 @@ export class ProvisioningWorkerService {
       accountUid: instance.singleInstanceConfig?.cloudAccountUid ?? instance.resourceSummary?.executionContext?.cloudAccountUid };
   }
 
-  private getCompiledTopologySpec(
-    compiledSpec: RangeTemplateCompiledSpec | null | undefined,
-  ): RangeTemplateTopologySpec | null {
-    if (!compiledSpec) {
-      return null;
-    }
-
-    if (compiledSpec.topologySpec) {
-      return compiledSpec.topologySpec;
-    }
-
-    const switchResources = compiledSpec.resources.filter((resource) => resource.type === 'switch');
-    const hostResources = compiledSpec.resources.filter((resource) => resource.type === 'host');
-    const vpcCidr = compiledSpec.topology?.vpcCidr;
-
-    if (!vpcCidr || switchResources.length === 0 || hostResources.length === 0) {
-      return null;
-    }
-
-    const publicEntryHostKey =
-      compiledSpec.topology?.publicEntryHostKey ??
-      hostResources.find((resource) => resource.config.exposePublic === true)?.id ??
-      hostResources.find((resource) => resource.config.role === 'entry')?.id;
-
-    if (!publicEntryHostKey) {
-      return null;
-    }
-
-    const publicEntryHost = hostResources.find((resource) => resource.id === publicEntryHostKey);
-
-    if (!publicEntryHost?.config.zoneKey) {
-      return null;
-    }
-
-    return {
-      vpcCidr,
-      networkZones: switchResources.flatMap((resource) => {
-        const zoneKey = typeof resource.config.zoneKey === 'string' ? resource.config.zoneKey : null;
-        const name = typeof resource.config.label === 'string' ? resource.config.label : null;
-        const cidr = typeof resource.config.cidr === 'string' ? resource.config.cidr : null;
-
-        if (!zoneKey || !name || !cidr) {
-          return [];
-        }
-
-        return [{
-          key: zoneKey,
-          name,
-          purpose: typeof resource.config.purpose === 'string' ? resource.config.purpose : zoneKey,
-          cidr,
-          ...(zoneKey === publicEntryHost.config.zoneKey ? { isPublicEntry: true } : {}),
-        }];
-      }),
-      hosts: hostResources.flatMap((resource) => {
-        const zoneKey = typeof resource.config.zoneKey === 'string' ? resource.config.zoneKey : null;
-        const role = typeof resource.config.role === 'string' ? resource.config.role : null;
-        const privateIp = typeof resource.config.privateIp === 'string' ? resource.config.privateIp : null;
-
-        if (!zoneKey || !role || !privateIp) {
-          return [];
-        }
-
-        return [{
-          key: resource.id,
-          name: typeof resource.config.label === 'string' ? resource.config.label : resource.id,
-          zoneKey,
-          role,
-          privateIp,
-          ...(typeof resource.config.exposePublic === 'boolean'
-            ? { exposePublic: resource.config.exposePublic }
-            : {}),
-        }];
-      }),
-      publicEntry: {
-        hostKey: publicEntryHostKey,
-        protocols: [{ protocol: 'ssh', port: 22 }],
-      },
-    };
-  }
-
   private getCompiledSpec(
     compiledSpec: Record<string, unknown> | null | undefined,
   ): RangeTemplateCompiledSpec | null {
@@ -1667,73 +1689,6 @@ export class ProvisioningWorkerService {
     };
   }
 
-  private getTopologySpecFromCompiledProvisionSpec(
-    compiledProvisionSpec: Record<string, unknown> | null | undefined,
-  ): RangeTemplateTopologySpec | null {
-    if (!compiledProvisionSpec) {
-      return null;
-    }
-
-    const topology = this.readJsonObject(compiledProvisionSpec.topology);
-    const networkZones = this.readJsonArray(compiledProvisionSpec.networkZones);
-    const hosts = this.readJsonArray(compiledProvisionSpec.hosts);
-    const entryHostKey = typeof topology?.entryHostKey === 'string' ? topology.entryHostKey : null;
-    const vpcCidr = typeof topology?.vpcCidr === 'string' ? topology.vpcCidr : null;
-
-    if (!entryHostKey || !vpcCidr || networkZones.length === 0 || hosts.length === 0) {
-      return null;
-    }
-
-    return {
-      vpcCidr,
-      networkZones: networkZones.flatMap((zoneValue) => {
-        const zone = this.readJsonObject(zoneValue);
-        if (!zone || typeof zone.key !== 'string' || typeof zone.name !== 'string' || typeof zone.cidr !== 'string') {
-          return [];
-        }
-
-        return [{
-          key: zone.key,
-          name: zone.name,
-          purpose: typeof zone.purpose === 'string' ? zone.purpose : zone.key,
-          cidr: zone.cidr,
-          ...(zone.isPublicEntry === true ? { isPublicEntry: true } : {}),
-        }];
-      }),
-      hosts: hosts.flatMap((hostValue) => {
-        const host = this.readJsonObject(hostValue);
-        if (
-          !host ||
-          typeof host.key !== 'string' ||
-          typeof host.name !== 'string' ||
-          typeof host.zoneKey !== 'string' ||
-          typeof host.role !== 'string'
-        ) {
-          return [];
-        }
-
-        const privateIp = this.readCompiledProvisionHostPrivateIp(host);
-
-        if (!privateIp) {
-          return [];
-        }
-
-        return [{
-          key: host.key,
-          name: host.name,
-          zoneKey: host.zoneKey,
-          role: host.role,
-          privateIp,
-          ...(host.exposePublic === true ? { exposePublic: true } : {}),
-        }];
-      }),
-      publicEntry: {
-        hostKey: entryHostKey,
-        protocols: [{ protocol: 'ssh', port: 22 }],
-      },
-    };
-  }
-
   private readJsonObject(value: unknown): Record<string, unknown> | null {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
       return null;
@@ -1742,23 +1697,6 @@ export class ProvisioningWorkerService {
     return value as Record<string, unknown>;
   }
 
-  private readJsonArray(value: unknown): unknown[] {
-      return Array.isArray(value) ? value : [];
-  }
-
-  private readCompiledProvisionHostPrivateIp(host: Record<string, unknown>) {
-    if (typeof host.primaryPrivateIp === 'string') {
-      return host.primaryPrivateIp;
-    }
-
-    const primaryInterface = this.readJsonObject(this.readJsonArray(host.networkInterfaces)[0]);
-
-    if (typeof primaryInterface?.privateIp === 'string') {
-      return primaryInterface.privateIp;
-    }
-
-    return null;
-  }
 
   private async verifyDestroyCompletion(
     instance: RangeInstanceRecord,
@@ -1906,7 +1844,7 @@ export class ProvisioningWorkerService {
 
   private async verifyAlibabaUnknownApplyAbsent(instance: RangeInstanceRecord, job: ProvisionJobRecord,
     account: ResolvedProvisioningRuntimeConfig,
-    intent: { sourceProvisionJobId: string; submittedAt: string; hostKeys: string[]; eipNames: string[] }, signal?: AbortSignal) {
+    intent: Parameters<NonNullable<RangeProvisionDestroyInput['verifyUnresolvedApplyAbsence']>>[0], signal?: AbortSignal) {
     const summary = instance.resourceSummary;
     const source = await this.adminRepository.getProvisionJobById(intent.sourceProvisionJobId);
     const submittedAt = Date.parse(intent.submittedAt);
@@ -1916,20 +1854,33 @@ export class ProvisioningWorkerService {
         && !log.message?.startsWith('Dry-run')));
     if (!summary || !this.isFrozenAliyunInventory(summary, account) || !summary.vpcId
       || !instance.cloudWorkspaceId || !source || source.rangeInstanceId !== instance.id || source.cloudWorkspaceId !== instance.cloudWorkspaceId
-      || !['create','retry','update'].includes(source.jobType) || !source.startedAt
+      || !isProvisionResourceCreationJob(source) || !source.startedAt
       || !Number.isFinite(submittedAt) || !originalApply
       || source.jobType === 'update' && source.topologySnapshot?.operation !== 'update'
       || !intent.hostKeys.length || new Set(intent.hostKeys).size !== intent.hostKeys.length)
       throw new Error('Alibaba unknown apply absence requires the original job, frozen account and complete host/disk inventory');
     const missing = intent.hostKeys.filter(key => !summary.hostIds?.[key] || summary.diskInventoryHostIds?.[key] !== summary.hostIds[key] || !summary.systemDiskIds?.[key]);
     if (missing.length) {
-      const logs = await this.adminRepository.listProvisionJobStepLogs(source.id);
-      const rejectedCloudInit = source.jobType === 'create' && source.status === 'failed' && (source.retryCount ?? 0) === 0
-        && logs.some(log => log.jobId === source.id && log.cloudWorkspaceId === source.cloudWorkspaceId && log.stepName === 'tofu_apply' && log.status === 'failed'
-          && /\bCode:\s*ImageNotSupportCloudInit(?:\\n|\s|$)/.test(log.stdoutExcerpt ?? ''));
-      const hosts = source.topologySnapshot?.compiledProvisionSpec?.hosts;
-      if (!rejectedCloudInit || !Array.isArray(hosts)) throw new Error('Alibaba missing hosts have no definitive creation rejection evidence');
+      const logs = (await this.adminRepository.listProvisionJobStepLogs(source.id))
+        .filter(log => log.jobId === source.id && log.cloudWorkspaceId === source.cloudWorkspaceId);
+      const firstCreate = source.jobType === 'create' && (source.retryCount ?? 0) === 0;
+      const failedApplies = logs.filter(log => log.stepName === 'tofu_apply' && log.status === 'failed');
+      const rejectedCloudInit = firstCreate && source.status === 'failed'
+        && failedApplies.some(log => /\bCode:\s*ImageNotSupportCloudInit(?:\\n|\s|$)/.test(log.stdoutExcerpt ?? ''));
+      const nativeReceipts = logs.filter(log => log.stepName === 'range_resource_creation_receipt' && log.status === 'succeeded')
+        .map(log => this.readRangeCreationReceipt(log.message));
       for (const key of missing) {
+        const address = aliyunRangeHostAddress(key);
+        const noPhysicalReceipt = !summary.hostIds?.[key] && !summary.systemDiskIds?.[key] && !summary.diskInventoryHostIds?.[key]
+          && nativeReceipts.every(receipts => receipts && !receipts.some(receipt => receipt.address === address));
+        if (firstCreate && (source.status === 'failed' || source.id === job.id && source.status === 'running')
+          && noPhysicalReceipt && intent.newHostKeys?.includes(key)
+          && failedApplies.some(log => log.startedAt && log.startedAt.getTime() <= submittedAt
+            && log.finishedAt && log.finishedAt.getTime() >= submittedAt
+            && hasAliyunRangeStockRejection(log.stdoutExcerpt ?? '', address, account.defaultRegion, submittedAt))) continue;
+
+        const hosts = source.topologySnapshot?.compiledProvisionSpec?.hosts;
+        if (!rejectedCloudInit || !Array.isArray(hosts)) throw new Error('Alibaba missing hosts have no definitive creation rejection evidence');
         const frozen = hosts.filter((host: any) => host?.key === key);
         if (summary.hostIds?.[key] || summary.systemDiskIds?.[key] || frozen.length !== 1 || !frozen[0].dns || typeof frozen[0].imageId !== 'string')
           throw new Error('Alibaba missing host has incomplete physical inventory or frozen DNS image identity');
@@ -2015,6 +1966,16 @@ export class ProvisioningWorkerService {
     await current();
   }
 
+  private readRangeCreationReceipt(message: string | null) {
+    try {
+      const resources: unknown = JSON.parse(message ?? '').resources;
+      return Array.isArray(resources) && resources.every(receipt => validRangeResourceCreatedEvent(receipt, 'alibaba_cloud'))
+        ? resources as RangeResourceCreatedEvent[] : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async isEipRecordedForAnotherRange(id: string, tags: Record<string, string>, current: RangeInstanceRecord,
     account: ResolvedProvisioningRuntimeConfig) {
     const rangeId = tags.RangeInstanceId;
@@ -2038,7 +1999,7 @@ export class ProvisioningWorkerService {
     for (const jobId of new Set([ledger.sourceProvisionJobId, tags.PlatformCreateJobId])) {
       const source = await this.adminRepository.getProvisionJobById(jobId);
       if (!source || source.rangeInstanceId !== other.id || source.cloudWorkspaceId !== current.cloudWorkspaceId
-        || !source.startedAt || !['create', 'retry', 'update'].includes(source.jobType)
+        || !source.startedAt || !isProvisionResourceCreationJob(source)
         || source.jobType === 'update' && source.topologySnapshot?.operation !== 'update') return false;
     }
     return true;
@@ -2073,7 +2034,6 @@ export class ProvisioningWorkerService {
     }
     return existing;
   }
-
 
   private async checkVpcExists(
     vpcId: string,
@@ -2453,7 +2413,7 @@ export class ProvisioningWorkerService {
     reportStep: RangeProvisionStepReporter;
   }) {
     const controller = new AbortController();
-    const heartbeat = this.startProvisionJobHeartbeat([input.job], controller);
+    const heartbeat = this.startProvisionJobHeartbeat([input.job], 'range', controller);
     try {
       // Cancellation of the settled apply is not cancellation of an owned compensation.
       if (!await this.ownsProvisionJobClaim(input.job)) throw new Error('Range cleanup claim is no longer active');
@@ -2470,7 +2430,7 @@ export class ProvisioningWorkerService {
         await this.verifyDestroyCompletion(evidence, cleanupInput.runtimeConfig!);
       });
       if (!(await this.ownsProvisionJobClaim(input.job))) throw new Error('Range operation claim is no longer active');
-      await releaseRangeInstanceBillingLedger(this.adminRepository, input.instance.id, new Date());
+      await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
       if (input.cloudContext && input.job.startedAt) {
         const verifiedAt = new Date();
         const proof: FailedCreateCleanupProof = {
@@ -2499,7 +2459,7 @@ export class ProvisioningWorkerService {
 
   private async finalizeDispatchedOperation(
     job: ProvisionJobRecord,
-    status: 'succeeded' | 'failed',
+    status?: 'succeeded' | 'failed',
     errorCode: string | null = null,
   ) {
     const event = await this.adminRepository.getDispatchedOperationByJobId(job.id);
@@ -2507,6 +2467,16 @@ export class ProvisioningWorkerService {
       return;
     }
 
+    // Power and expiry executors can leave a job pending observation or cancel a superseded target.
+    if (!status) {
+      const settled = await this.adminRepository.getProvisionJobById(job.id);
+      if (!settled || settled.cloudWorkspaceId !== job.cloudWorkspaceId || settled.rangeInstanceId !== job.rangeInstanceId) return;
+      if (settled.status === 'succeeded') status = 'succeeded';
+      else if (settled.status === 'failed' || settled.status === 'cancelled') {
+        status = 'failed';
+        errorCode = settled.status === 'cancelled' ? 'PROVISIONING_CANCELLED' : 'PROVISIONING_FAILED';
+      } else return;
+    }
     const operation = await this.adminRepository.getIdempotentOperationByOperationId(event.operationId);
     const recoveryIntake = operation && ['web_range_instance_retry', 'web_range_instance_destroy'].includes(operation.toolName);
     if (!recoveryIntake && operation && operation.status === status) return;

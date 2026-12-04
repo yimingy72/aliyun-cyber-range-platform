@@ -14,12 +14,12 @@ const context={provider:'alibaba_cloud' as const,cloudAccountContextId:'ctx-rese
 const account={provider:'alibaba_cloud' as const,cloudAccountContextId:context.cloudAccountContextId,accountUid:scope.accountUid,accountUidResolved:true,
   defaultRegion:context.regionId,defaultZoneId:context.zoneId,accessKeyId:'fixture-key',accessKeySecret:'fixture-secret',imageImportBucket:''};
 const inSpace=<T>(work:()=>Promise<T>)=>runInCloudWorkspace(scope,work);
-async function fixture(power:'Running'|'Stopped'='Running') {
+async function fixture(power:'Running'|'Stopped'='Running', teaching = false) {
   const repository=createMemoryAdminRepository();
   const summary={mode:'opentofu' as const,executionContext:context,hostIds:{host:'i-original'},systemDiskIds:{host:'d-system'},
     diskInventoryHostIds:{host:'i-original'},diskOwnershipProofs:{'d-system':{instanceId:'i-original',method:'persisted' as const,deleteWithInstance:true}},
     vpcId:'vpc-original',subnetIds:{lan:'vsw-original'},securityGroupIds:{host:'sg-original'}};
-  let instance=await repository.createRangeInstance({name:'reset-test',status:'running',cloudProvider:'alibaba_cloud',instanceMode:'range',ownerUserId:actor.id,
+  let instance=await repository.createRangeInstance({name:'reset-test',status:'running',cloudProvider:'alibaba_cloud',instanceMode:'range',ownerUserId:actor.id, ...(teaching ? { teachingAttemptId: 'round', teachingPaperItemId: 'item' } : {}),
     expiresAt:new Date(Date.now()+3600_000).toISOString(),runtimeTopologyGraph:{nodes:[{id:'host',kind:'ecs',label:'Test Node',imageId:'m-original'},
       {id:'peer',kind:'ecs',label:'Untouched Node',imageId:'m-original'}]},resourceSummary:summary,
     runtimeCredentials:{host:{username:'root',password:'SyntheticPassword9!'}}});
@@ -72,6 +72,24 @@ describe('range node system disk reset',()=>{
     expect((await f.repository.listProvisionJobStepLogs(job.id)).find(step=>step.stepName==='node_reset_verified')).toMatchObject({status:'succeeded'});
     expect((await f.repository.listProvisionJobStepLogs(job.id)).some(step=>step.message?.includes('SyntheticPassword9!'))).toBe(false);
     expect(f.cloud.host.mock.calls.every(call=>call[1]==='i-original')).toBe(true);
+  }));
+  it('binds a teacher reset to its original node and blocks dispatch after the teacher loses access', async () => inSpace(async () => {
+    const f = await fixture('Running', true);
+    const access = { check: jest.fn().mockResolvedValue({ scope: { workspaceId: scope.cloudWorkspaceId, learnerId: actor.id, classId: 'class', attemptId: 'round', paperItemId: 'item', deadline: f.instance.expiresAt!.toISOString() },
+      source: { provider: scope.provider, cloudAccountUid: scope.accountUid, cloudAccountContextId: context.cloudAccountContextId } }), guard: () => async () => {} };
+    const service = new RangeNodeResetService(f.repository, f.config as never, f.cloud as never, f.dns as never, access as never);
+    const preview = await service.teachingNode('teacher', scope.cloudWorkspaceId, f.instance.id, 'host');
+    if (!('planDigest' in preview)) throw new Error('Missing reset preview');
+    expect(preview).not.toHaveProperty('systemDiskId');
+    const confirmation = { planDigest: preview.planDigest, confirmedNodeName: preview.nodeName };
+    const accepted = await service.teachingNode('teacher', scope.cloudWorkspaceId, f.instance.id, 'host', confirmation);
+    expect(await service.teachingNode('teacher', scope.cloudWorkspaceId, f.instance.id, 'host', confirmation)).toEqual(accepted);
+    if (!('jobId' in accepted)) throw new Error('Missing reset job');
+    const job = await f.repository.claimRangeProvisionJob(accepted.jobId, new Date());
+    access.check.mockRejectedValue(new ForbiddenException());
+    await expect(service.execute(job!, async () => {})).rejects.toThrow();
+    expect(f.cloud.stop).not.toHaveBeenCalled();
+    expect(f.cloud.reinitialize).not.toHaveBeenCalled();
   }));
   it('requires two-phase confirmation for browser requests and replays the same reset job',async()=>inSpace(async()=>{
     const f=await fixture(),controller=new RangesController({} as any,{} as any,new OperationControlService(f.repository),f.service);
@@ -142,7 +160,7 @@ describe('range node system disk reset',()=>{
     const f=await fixture();
     await f.repository.updateRangeInstance(f.instance.id,{runtimeTopologyGraph:{nodes:[{id:'host',kind:'ecs',label:'Test Node',imageId:'m-original',dns:{servers:['10.0.10.10'],nicIds:['nic-1']}}]}});
     const job=await f.accepted();await f.service.execute(job,async()=>undefined);
-    expect(f.dns.verify).toHaveBeenCalledWith(f.instance.id,'host',expect.any(Object),job.id,true);
+    expect(f.dns.verify).toHaveBeenCalledWith(f.instance.id,'host',{ id: actor.id, role: 'user' },job.id,true,expect.any(Function));
   }));
   it('restores a stopped node after temporary DNS startup even when DNS verification fails',async()=>inSpace(async()=>{
     const f=await fixture('Stopped');

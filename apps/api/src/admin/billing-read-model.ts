@@ -1,5 +1,5 @@
 import type { BillingLineItemRecord } from './admin.repository';
-import { BillingDecimal } from './billing-amount';
+import { billingAmountFields, BillingDecimal } from './billing-amount';
 import { billingKey } from './billing-reconciliation-types';
 
 export type BillingDocumentStatus = 'issued' | 'partial' | 'unissued' | 'not_applicable' | 'pending';
@@ -57,7 +57,7 @@ export function billingEcsSpecs(items: BillingLineItemRecord[]) {
 }
 
 export function billingChargeItems(items: BillingLineItemRecord[], resources: Resource[], directPublicHost = false): BillingCharge[] {
-  const groups = new Map<string, BillingCharge & { amount: InstanceType<typeof BillingDecimal>; quantity: InstanceType<typeof BillingDecimal>; knownUsage: boolean }>();
+  const groups = new Map<string, BillingCharge & { currency: string; amount: InstanceType<typeof BillingDecimal>; quantity: InstanceType<typeof BillingDecimal>; knownUsage: boolean }>();
   const seen = new Set<string>();
   for (const item of items) {
     if (seen.has(item.sourceFingerprint)) continue;
@@ -71,34 +71,49 @@ export function billingChargeItems(items: BillingLineItemRecord[], resources: Re
     const transaction = text(raw.Item) || text(raw.ActionType);
     const key = billingKey([item.matchedLedgerId, item.productCode, item.currency, text(raw.CommodityCode), text(raw.BillingItemCode) || name, transaction, unit]);
     const date = item.billingDate.toISOString().slice(0,10);
-    const row = groups.get(key) ?? { id: key, resourceId: item.cloudResourceId, resourceType: item.productCode === 'snapshot' ? 'snapshot' : item.cloudResourceType,
-      name, category: billingNetworkCategory(item) === 'network_usage' ? 'network_usage' : item.productCode === 'snapshot' ? 'snapshot' : item.cloudResourceType === 'eip' ? billingNetworkCategory(item) ?? 'eip' : item.cloudResourceType,
-      status: 'issued' as const, amounts: [], usage: null, usageUnit: unit || null,
-      billingFrom: date, billingTo: date, transactionType: transaction || null, message: null, rowCount: 0,
-      amount: new BillingDecimal(0), quantity: new BillingDecimal(0), knownUsage: Boolean(unit) };
-    row.amount = row.amount.plus(item.pretaxAmount); row.rowCount++;
+    let row = groups.get(key);
+    if (!row) {
+      const networkCategory = billingNetworkCategory(item);
+      row = { id: key, resourceId: item.cloudResourceId, resourceType: item.productCode === 'snapshot' ? 'snapshot' : item.cloudResourceType,
+        name, category: networkCategory === 'network_usage' ? 'network_usage' : item.productCode === 'snapshot' ? 'snapshot' : item.cloudResourceType === 'eip' ? networkCategory ?? 'eip' : item.cloudResourceType,
+        status: 'issued' as const, amounts: [], usage: null, usageUnit: unit || null,
+        billingFrom: date, billingTo: date, transactionType: transaction || null, message: null, rowCount: 0,
+        currency: item.currency, amount: new BillingDecimal(0), quantity: new BillingDecimal(0), knownUsage: Boolean(unit) };
+      groups.set(key, row);
+    }
+    row.amount = row.amount.plus(item.pretaxAmountExact ?? item.pretaxAmount); row.rowCount++;
     if (unit && /^-?\d+(?:\.\d+)?$/.test(quantity) && quantity.length <= 128) row.quantity = row.quantity.plus(quantity);
     else row.knownUsage = false;
-    row.billingFrom = [row.billingFrom!, date].sort()[0]; row.billingTo = [row.billingTo!, date].sort().at(-1)!;
-    row.amounts = [{ currency: item.currency, pretaxAmount: row.amount.toNumber(),
-      ...(!new BillingDecimal(row.amount.toNumber()).equals(row.amount) ? { pretaxAmountExact: row.amount.toFixed() } : {}) }];
-    groups.set(key, row);
+    if (date < row.billingFrom!) row.billingFrom = date;
+    if (date > row.billingTo!) row.billingTo = date;
   }
-  const charges: BillingCharge[] = [...groups.values()].map(({amount,quantity,knownUsage,...row}) => ({...row,usage:knownUsage?quantity.toFixed():null}));
+  const categoriesByResource = new Map<string, Set<string>>();
+  function categoriesFor(id: string) {
+    let set = categoriesByResource.get(id);
+    if (!set) categoriesByResource.set(id, set = new Set());
+    return set;
+  }
+  const charges: BillingCharge[] = Array.from(groups.values(), ({ currency, amount, quantity, knownUsage, ...row }) => {
+    categoriesFor(row.resourceId).add(row.category);
+    return { ...row, amounts: [{ currency, ...billingAmountFields(amount) }], usage: knownUsage ? quantity.toFixed() : null };
+  });
   for (const resource of resources) {
-    const existing = charges.filter(row => row.resourceId === resource.cloudResourceId);
-    const categories = resource.cloudResourceType === 'eip' ? ['eip_configuration','network_usage'] : existing.length || resource.state === 'covered_by_parent' ? [] : [resource.cloudResourceType];
+    const existing = categoriesFor(resource.cloudResourceId);
+    const categories = resource.cloudResourceType === 'eip' ? ['eip_configuration','network_usage'] : existing.size || resource.state === 'covered_by_parent' ? [] : [resource.cloudResourceType];
     for (const category of categories) {
-      if (existing.some(row => row.category === category)) continue;
+      if (existing.has(category)) continue;
+      existing.add(category);
       charges.push({ id: billingKey([resource.ledgerId, category]), resourceId: resource.cloudResourceId, resourceType: resource.cloudResourceType,
         name: category === 'network_usage' ? '公网流量 / 带宽' : category === 'eip_configuration' ? '公网 IP 配置费' : typeNames[category] || '资源费用', category,
         status: ['source_pending','query_error'].includes(resource.state) ? 'unknown' : 'unissued', amounts: [], usage: null, usageUnit: null,
         billingFrom: null, billingTo: null, transactionType: null, message: resource.reasonMessage ?? null, rowCount: 0 });
     }
-    if (directPublicHost && resource.cloudResourceType === 'ecs' && !existing.some(row => row.category === 'network_usage'))
+    if (directPublicHost && resource.cloudResourceType === 'ecs' && !existing.has('network_usage')) {
+      existing.add('network_usage');
       charges.push({ id: billingKey([resource.ledgerId,'network_usage']), resourceId: resource.cloudResourceId, resourceType: 'ecs', name: '公网流量 / 带宽', category: 'network_usage',
         status: 'not_returned', amounts: [], usage: null, usageUnit: null, billingFrom: null, billingTo: null, transactionType: null,
         message: '尚未取得该实例的官方网络费用明细。', rowCount: 0 });
+    }
   }
   return charges;
 }

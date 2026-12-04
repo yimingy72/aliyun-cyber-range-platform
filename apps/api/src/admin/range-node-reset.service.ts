@@ -1,19 +1,22 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 import { ADMIN_REPOSITORY, type AdminRepository, type ProvisionJobRecord, type RangeInstanceRecord } from './admin.repository';
 import type { SessionUserProfile } from './admin-user-auth';
-import { requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
+import { requireCurrentCloudWorkspaceId, runInCloudWorkspace } from '../auth/cloud-workspace-scope';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { readPatrolInventories } from './resource-patrol-inventory';
 import { RangeNodeResetCloudClient, NodeResetCloudError, type ResetCloudRow } from './range-node-reset-cloud.client';
 import { RangeDnsVerificationService } from './range-dns-verification.service';
 import { assertPowerAllowsMutation } from './instance-power-types';
+import { canAccessAllInstanceOwners } from './instance-list-owner';
+import { TeachingMaintenanceAccess, type TeachingMaintenanceTarget } from '../teaching/teaching-maintenance-access';
+import { isTeachingRange } from './instance-list-source';
 
-type Actor = Pick<SessionUserProfile,'id'|'role'>;
+type Actor = Pick<SessionUserProfile,'id'|'role'|'rbacMode'|'isPlatformManager'>;
 export type RangeNodeResetTarget = {
   version:1; cloudWorkspaceId:string; ownerUserId:string|null; nodeId:string; nodeName:string; instanceId:string; systemDiskId:string; imageId:string;
   sourceJobId:string; tagJobId:string; cloudAccountContextId:string; accountUid:string; regionId:string; originalPowerState:'Running'|'Stopped';
-  dataDiskIds:string[]; networkDigest:string; autoReleaseTime:string|null; expiresAt:string|null; hasDns:boolean;
+  teaching?: TeachingMaintenanceTarget; dataDiskIds:string[]; networkDigest:string; autoReleaseTime:string|null; expiresAt:string|null; hasDns:boolean;
 };
 export type RangeNodeResetPreview = RangeNodeResetTarget & {rangeInstanceId:string;planDigest:string;destructive:true};
 export type RangeNodeResetInput = {planDigest:string;confirmedNodeName:string};
@@ -27,38 +30,79 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 export class RangeNodeResetService {
   constructor(@Inject(ADMIN_REPOSITORY) private readonly repository:AdminRepository,
     private readonly config:SystemConfigService,private readonly cloud:RangeNodeResetCloudClient,
-    private readonly dns:RangeDnsVerificationService) {}
+    private readonly dns:RangeDnsVerificationService, @Optional() private readonly maintenance?: TeachingMaintenanceAccess) {}
 
   async assertAccess(rangeId:string,nodeId:string,user:Actor) {
     const instance=await this.repository.getRangeInstanceById(rangeId);
     if(!instance) throw new NotFoundException('编排实例不存在。');
-    if(user.role!=='admin'&&instance.ownerUserId!==user.id) throw new ForbiddenException('无权重置该实例。');
-    if(instance.instanceMode!=='range'||instance.cloudProvider!=='alibaba_cloud'||instance.resourceSummary?.mode!=='opentofu')
-      throw new ConflictException('系统盘重置目前仅支持阿里云编排实例。');
-    const node=this.node(instance,nodeId);
-    if(!node) throw new NotFoundException('已部署的 ECS 节点不存在。');
-    return {instance,node};
+    if(!canAccessAllInstanceOwners(user)&&(instance.ownerUserId!==user.id||isTeachingRange(instance))) throw new ForbiddenException('无权重置该实例。');
+    const teaching = isTeachingRange(instance) ? (await this.teachingScope(user.id, requireCurrentCloudWorkspaceId(), rangeId, nodeId)).scope : undefined;
+    return { ...this.resettable(instance, nodeId), teaching };
   }
+
+  private resettable(instance: RangeInstanceRecord, nodeId: string) {
+    if (instance.instanceMode !== 'range' || instance.cloudProvider !== 'alibaba_cloud' || instance.resourceSummary?.mode !== 'opentofu')
+      throw new ConflictException('系统盘重置目前仅支持阿里云编排实例。');
+    const node = this.node(instance, nodeId);
+    if (!node) throw new NotFoundException('已部署的 ECS 节点不存在。');
+    return { instance, node };
+  }
+
+  private teachingScope(actorId: string, workspaceId: string | undefined, id: string, nodeId: string) {
+    if (!this.maintenance) throw new ForbiddenException('教学运维权限暂不可核验。');
+    return this.maintenance.check(actorId, workspaceId, id, 'range', 'teaching.instance.node_reset', nodeId);
+  }
+
+  async teachingNode(actorId: string, workspaceId: string | undefined, rangeId: string, nodeId: string, input?: RangeNodeResetInput) {
+    if (input !== undefined) this.validateInput(input);
+    const { scope, source } = await this.teachingScope(actorId, workspaceId, rangeId, nodeId);
+    return runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, provider: source.provider, accountUid: source.cloudAccountUid,
+      cloudAccountContextId: source.cloudAccountContextId, actorUserId: actorId }, async () => {
+      const instance = await this.repository.getRangeInstanceById(rangeId);
+      if (!instance || instance.ownerUserId !== scope.learnerId || instance.teachingAttemptId !== scope.attemptId || instance.teachingPaperItemId !== scope.paperItemId)
+        throw new ConflictException('原实例归属已变化。');
+      this.resettable(instance, nodeId);
+      if (input !== undefined) return this.queue(instance, nodeId, input, actorId, scope);
+      const { preview } = await this.checkedPrepare(instance, nodeId, scope);
+      return { nodeName: preview.nodeName, originalPowerState: preview.originalPowerState, dataDiskCount: preview.dataDiskIds.length,
+        hasDns: preview.hasDns, planDigest: preview.planDigest, deadline: scope.deadline };
+    });
+  }
+
   async preview(rangeId:string,nodeId:string,user:Actor):Promise<RangeNodeResetPreview> {
-    const {instance}=await this.assertAccess(rangeId,nodeId,user);
-    return (await this.checkedPrepare(instance,nodeId)).preview;
+    const {instance, teaching}=await this.assertAccess(rangeId,nodeId,user);
+    return (await this.checkedPrepare(instance,nodeId,teaching)).preview;
   }
   async enqueue(rangeId:string,nodeId:string,input:RangeNodeResetInput,user:Actor) {
     this.validateInput(input);
-    const {instance}=await this.assertAccess(rangeId,nodeId,user);
-    const {preview}=await this.checkedPrepare(instance,nodeId);
+    const {instance, teaching}=await this.assertAccess(rangeId,nodeId,user);
+    return this.queue(instance, nodeId, input, user.id, teaching);
+  }
+
+  private async queue(instance: RangeInstanceRecord, nodeId: string, input: RangeNodeResetInput, actorId: string, teaching?: TeachingMaintenanceTarget) {
+    const intake = teaching ? { actorUserId: actorId, cloudWorkspaceId: teaching.workspaceId, toolName: 'teaching_node_reset',
+      idempotencyKey: input.planDigest, argumentsHash: hash([instance.id, nodeId, input.confirmedNodeName, teaching.attemptId]), operationId: randomUUID() } : undefined;
+    if (intake) {
+      const previous = await this.repository.getIdempotentOperation(actorId, intake.toolName, intake.idempotencyKey);
+      if (previous) {
+        if (previous.argumentsHash !== intake.argumentsHash || typeof previous.result?.id !== 'string') throw new ConflictException('请核对原重置请求。');
+        return { status: 'accepted' as const, action: 'reset' as const, jobId: previous.result.id, nodeId };
+      }
+    }
+    const {preview}=await this.checkedPrepare(instance,nodeId,teaching);
     if(input.planDigest!==preview.planDigest||input.confirmedNodeName!==preview.nodeName)
-      throw new ConflictException('节点、磁盘或电源状态已变化，或确认名称不符；请重新核验并确认。');
+      throw new ConflictException('节点、磁盘或电源状态已变化，或确认名称不符，请重新核验。');
     const {rangeInstanceId,planDigest,destructive,...target}=preview;
-    const job=await this.repository.queueRangeInstanceJob({rangeInstanceId:instance.id,jobType:'reset',triggeredBy:user.id,
-      expectedStatus:'running',expectedOwnerUserId:instance.ownerUserId,expectedUpdatedAt:instance.updatedAt,nextStatus:'running',
+    const job=await this.repository.queueRangeInstanceJob({rangeInstanceId:instance.id,jobType:'reset',triggeredBy:actorId,
+      ...(teaching ? { verifyTeaching: this.maintenance!.guard(actorId, instance.id, 'teaching.instance.node_reset', teaching, nodeId) } : {}),
+      intakeOperation: intake, expectedStatus:'running',expectedOwnerUserId:instance.ownerUserId,expectedUpdatedAt:instance.updatedAt,nextStatus:'running',
       topologySnapshot:{draftRevision:0,topologyGraph:{},topologySpec:{},scenarioTemplateSpec:{},compiledProvisionSpec:{},compiledSpec:{},
         templateModulePath:'',operation:'reset',nodeReset:target}});
     if(!job) throw new ConflictException('实例已有活动任务或来源已变化，未执行重置。');
     return {status:'accepted' as const,action:'reset' as const,jobId:job.id,nodeId};
   }
-  private async checkedPrepare(instance:RangeInstanceRecord,nodeId:string) {
-    try { return await this.prepare(instance,nodeId); }
+  private async checkedPrepare(instance:RangeInstanceRecord,nodeId:string,teaching?:TeachingMaintenanceTarget) {
+    try { return await this.prepare(instance,nodeId,teaching); }
     catch(error) {
       if(error instanceof ConflictException) throw error;
       throw new ConflictException(`重置前核验未通过，未执行磁盘恢复。${this.failure(error,false)}`);
@@ -100,8 +144,11 @@ export class RangeNodeResetService {
         await this.current(job,target,assertClaim);
         await this.checkCloud(instance,target,account,false);
         if((await this.cloud.host(account,target.instanceId)).Status!=='Stopped') throw new Error('RESET_HOST_NOT_STOPPED');
-        await this.step(job,'node_reset_reinit_intent','succeeded','已持久记录唯一系统盘恢复意图；未知结果不得自动重发。');
+        await this.current(job,target,assertClaim);
+        // A lost commit response is also an unknown intent. Never resume the host or resubmit based on it.
         reinitIntent=true;
+        const guard = target.teaching ? this.maintenance!.guard(job.triggeredBy, instance.id, 'teaching.instance.node_reset', target.teaching, target.nodeId) : undefined;
+        if (!await this.repository.claimNodeResetIntent(job, target, guard)) throw new ConflictException('重置请求已记录或作业领取权已变化。');
         let receipt:{requestId:string};
         try { receipt=await this.cloud.reinitialize(account,target.systemDiskId,this.password(instance,target.nodeId)); }
         catch(error) {
@@ -132,7 +179,8 @@ export class RangeNodeResetService {
       if(target.hasDns) {
         await this.current(job,target,assertClaim);
         await this.step(job,'node_reset_dns','started','恢复已部署 DNS 并独立核验。');
-        const result=await this.dns.verify(instance.id,target.nodeId,{id:job.triggeredBy,role:'admin'},job.id,true);
+        const result=await this.dns.verify(instance.id,target.nodeId,{id:job.triggeredBy,role:'user'},job.id,true,
+          async () => { await this.current(job,target,assertClaim); });
         if(result.status!=='verified') throw new Error('RESET_DNS_UNVERIFIED');
         await this.step(job,'node_reset_dns','succeeded','已部署 DNS 核验通过。');
       }
@@ -176,11 +224,12 @@ export class RangeNodeResetService {
     }
   }
 
-  private async prepare(instance:RangeInstanceRecord,nodeId:string) {
+  private async prepare(instance:RangeInstanceRecord,nodeId:string,teaching?:TeachingMaintenanceTarget) {
     assertPowerAllowsMutation(instance);
     if(instance.status!=='running') throw new ConflictException('仅已创建且无活动任务的编排实例可重置节点。');
     this.assertLifetime(instance);
-    const jobs=await this.repository.listProvisionJobs();
+    if (teaching && Date.parse(teaching.deadline) <= Date.now() + 10 * 60_000) throw new ConflictException('本轮剩余时间不足十分钟，无法重置系统盘。');
+    const jobs=await this.repository.listProvisionJobs(instance.id);
     if(jobs.some(job=>job.rangeInstanceId===instance.id&&['pending','running'].includes(job.status))) throw new ConflictException('实例存在活动任务，请等待完成。');
     for(const job of jobs.filter(job=>job.rangeInstanceId===instance.id&&job.jobType==='reset'&&job.topologySnapshot?.nodeReset?.nodeId===nodeId)) {
       const steps=await this.repository.listProvisionJobStepLogs(job.id);
@@ -200,7 +249,7 @@ export class RangeNodeResetService {
       ||summary.diskInventoryHostIds?.[nodeId]!==instanceId||summary.diskOwnershipProofs?.[systemDiskId]?.instanceId!==instanceId
       ||summary.diskOwnershipProofs?.[systemDiskId]?.method!=='persisted') throw new ConflictException('主机与系统盘缺少同来源创建及挂载证明，不能重置。');
     this.password(instance,nodeId);
-    const targetBase={version:1 as const,cloudWorkspaceId:requireCurrentCloudWorkspaceId(),ownerUserId:instance.ownerUserId,nodeId,
+    const targetBase={version:1 as const,...(teaching ? { teaching } : {}),cloudWorkspaceId:requireCurrentCloudWorkspaceId(),ownerUserId:instance.ownerUserId,nodeId,
       nodeName:String(host.label??host.name??nodeId),instanceId,systemDiskId,imageId,sourceJobId:source.birthSources.get(`ecs:${instanceId}`)!,
       cloudAccountContextId:context.cloudAccountContextId,accountUid:context.cloudAccountUid,regionId:context.regionId};
     const account=await this.account(instance,targetBase);
@@ -265,6 +314,14 @@ export class RangeNodeResetService {
       ||instance.instanceMode!=='range'||instance.cloudProvider!=='alibaba_cloud'||instance.lastJobId!==job.id||instance.status!=='running'
       ||instance.resourceSummary?.hostIds?.[target.nodeId]!==target.instanceId||instance.resourceSummary?.systemDiskIds?.[target.nodeId]!==target.systemDiskId
       ||instance.expiresAt?.toISOString()!== (target.expiresAt??undefined)) throw new Error('RESET_SOURCE_CHANGED');
+    if (isTeachingRange(instance) || target.teaching) {
+      const bound = target.teaching;
+      if (!bound || bound.learnerId !== instance.ownerUserId || bound.attemptId !== instance.teachingAttemptId || bound.paperItemId !== instance.teachingPaperItemId
+        || Date.parse(bound.deadline) <= Date.now()) throw new ConflictException('本轮重置授权已失效。');
+      const { scope } = await this.teachingScope(job.triggeredBy, bound.workspaceId, instance.id, target.nodeId);
+      if (scope.classId !== bound.classId || scope.learnerId !== bound.learnerId || scope.attemptId !== bound.attemptId || scope.paperItemId !== bound.paperItemId)
+        throw new ConflictException('原教学作答或班级已变化。');
+    }
     this.assertLifetime(instance,0);
     if(target.autoReleaseTime&&Date.parse(target.autoReleaseTime)<=Date.now()) throw new Error('RESET_CLOUD_DEADLINE_EXPIRED');
     await this.account(instance,target);

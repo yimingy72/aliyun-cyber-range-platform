@@ -36,7 +36,7 @@ describe('Tencent durable creation inventory and delayed bill attribution', () =
 
   it.each([false, true])('attributes later official components after %s-mode cleanup cleared the active summary', async single => {
     const { repository, instance, ledgers } = await fixture(single);
-    await releaseRangeInstanceBillingLedger(repository, instance.id, new Date('2026-09-10'));
+    await releaseRangeInstanceBillingLedger(repository, instance, new Date('2026-09-10'));
     await repository.updateRangeInstance(instance.id, { resourceSummary: null, status: 'destroyed' });
     expect((await loadPlatformBillingProof(repository)).createdLedgerIds.has(ledgers[0].id)).toBe(true);
     jest.spyOn(global, 'fetch').mockResolvedValue(signedTencentBillingResponse([tencentBill()]));
@@ -68,7 +68,7 @@ describe('Tencent durable creation inventory and delayed bill attribution', () =
     await repository.updatePackedImageArtifact(artifact.id, { imageId: 'img-packed', backingSnapshotIds: ['snap-packed'] });
     const snapshot = await repository.createBillingLedgerResource({ cloudProvider: 'tencent_cloud', cloudAccountUid: '100001', regionId: 'ap-shanghai', cloudResourceId: 'snap-packed', cloudResourceType: 'snapshot',
       billingScope: 'user', ownerUserId: 'owner-1', rangeInstanceId: instance.id, billingStartAt: new Date('2026-09-01'), tagsSnapshot: { PlatformPackedImageArtifactId: artifact.id } });
-    await releaseRangeInstanceBillingLedger(repository, instance.id, new Date('2026-09-10'));
+    await releaseRangeInstanceBillingLedger(repository, instance, new Date('2026-09-10'));
     await repository.updateRangeInstance(instance.id, { resourceSummary: null, status: 'destroyed' });
     const proof = await loadPlatformBillingProof(repository);
     expect(proof.createdLedgerIds.has(ledgers[0].id)).toBe(true); expect(proof.createdLedgerIds.has(snapshot.id)).toBe(true);

@@ -1,9 +1,10 @@
 'use client';
 
+import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
+import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { MoreHorizontal, Plus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -35,7 +36,6 @@ import {
   useAdminPageSize,
 } from './admin-pagination';
 import { useAdminRouteIsActive } from './admin-page-cache';
-import { usePlatformTheme } from './platform-theme-menu';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminSelectField } from './shared/admin-select-field';
 import {
@@ -104,7 +104,7 @@ function replaceUser(users: AdminUser[], updatedUser: AdminUser) {
 export function UsersScreen({
   apiBaseUrl = 'http://localhost:3001',
 }: UsersScreenProps) {
-  const router = useRouter();
+  const router = useAdminRouter();
   const session = useAdminSession();
   const workspace = useCloudWorkspace()?.workspace;
   const isPageActive = useAdminRouteIsActive('/admin/users');
@@ -112,7 +112,6 @@ export function UsersScreen({
   const usersResource = 'users:list';
   const usersSource = `${apiBaseUrl}\u0000${session.token ?? ''}`;
   const cachedUsers = screenCache?.read<AdminUser[]>(apiBaseUrl, session.token, usersResource);
-  const compactWorkbench = usePlatformTheme() !== 'classic';
   const [users, setUsers] = useState<AdminUser[]>(() => cachedUsers?.data ?? []);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(null);
@@ -470,14 +469,7 @@ export function UsersScreen({
   }
 
   if (!session.token) {
-    return (
-      <main className="admin-shell">
-        <section className="admin-panel admin-login-panel">
-          <h2>正在跳转到管理员登录页...</h2>
-          <p className="admin-empty">检测到当前没有有效的管理员会话。</p>
-        </section>
-      </main>
-    );
+    return <AdminRoutePlaceholder />;
   }
 
   if (!session.isAdmin) {
@@ -508,9 +500,9 @@ export function UsersScreen({
       ) : null}
       {isPageActive ? <AdminActionNotice message={actionSuccessMessage} onDismiss={() => setActionSuccessMessage(null)} /> : null}
 
-      <section className="admin-workbench-surface users-workbench-panel admin-pagination-surface">
-        <AdminPageHeader artwork="users" description="创建后台账号，并管理角色、启用状态和密码重置。" title="用户管理"
-          action={compactWorkbench ? createUserAction : undefined} overview={{ metrics: [
+      <section data-workbench-directory="" className="admin-workbench-surface users-workbench-panel admin-pagination-surface">
+        <AdminPageHeader description="创建后台账号，并管理角色、启用状态和密码重置。" title="用户管理"
+          action={createUserAction} overview={{ metrics: [
             { label: '管理员', tone: 'green', value: hasLoadedUsers ? counts.adminCount : null },
             { label: '总用户', tone: 'blue', value: hasLoadedUsers ? users.length : null },
             { label: '已禁用', tone: 'red', value: hasLoadedUsers ? counts.disabledCount : null },
@@ -519,16 +511,6 @@ export function UsersScreen({
         <div className="admin-workbench-list mt-4 flex min-h-0 flex-1 flex-col">
           <AdminListToolbar
             listTitle="用户清单"
-            action={!compactWorkbench ? (
-              <>
-                <div aria-label="用户统计" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-                  <span>总用户 {users.length}</span>
-                  <span>管理员 {counts.adminCount}</span>
-                  <span>已禁用 {counts.disabledCount}</span>
-                </div>
-                {createUserAction}
-              </>
-            ) : undefined}
             onSearchChange={setSearchName}
             searchLabel="筛选用户名"
             searchPlaceholder="搜索用户名"

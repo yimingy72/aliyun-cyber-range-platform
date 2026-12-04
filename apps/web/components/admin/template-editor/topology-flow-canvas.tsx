@@ -71,7 +71,7 @@ type NodePositionCommit = {
   position: XYPosition;
 };
 
-export type TopologyFlowCanvasMode = 'edit' | 'readonly';
+export type TopologyFlowCanvasMode = 'edit' | 'layout' | 'readonly';
 
 export type TopologyFlowCanvasProps = {
   nodes: TemplateNode[];
@@ -212,8 +212,11 @@ function TopologyFlowCanvasInner({
   viewport,
 }: TopologyFlowCanvasProps) {
   const isReadonly = mode === 'readonly';
+  const canChangeConnections = mode === 'edit';
   const [connectMode, setConnectMode] = React.useState(false);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const fullscreenLabel = isReadonly ? (isFullscreen ? '退出全屏查看' : '全屏查看')
+    : (isFullscreen ? '退出全屏编辑模式' : '进入全屏编辑模式');
   const [isMiniMapVisible, setIsMiniMapVisible] = React.useState(false);
   const [drawingRegion, setDrawingRegion] = React.useState(false);
   const selectedRegionKey = selection.regionKey ?? null;
@@ -657,7 +660,7 @@ function TopologyFlowCanvasInner({
             >
               <MousePointer2 aria-hidden="true" />
             </Button>
-            <Button variant="ghost"
+            {canChangeConnections && <Button variant="ghost"
               aria-label="连线模式"
               aria-pressed={isConnectMode}
               className="topology-flow-tool-button"
@@ -667,7 +670,7 @@ function TopologyFlowCanvasInner({
               type="button"
             >
               <GitBranch aria-hidden="true" />
-            </Button>
+            </Button>}
             {canEditRegions && <Button variant="ghost"
               aria-label="绘制区域" aria-pressed={isDrawingRegion}
               data-active={isDrawingRegion ? 'true' : 'false'}
@@ -716,22 +719,22 @@ function TopologyFlowCanvasInner({
           <Maximize aria-hidden="true" />
         </Button>
         <Button variant="ghost"
-          aria-label={isFullscreen ? '退出全屏编辑模式' : '进入全屏编辑模式'}
+          aria-label={fullscreenLabel}
           aria-pressed={isFullscreen}
           className="topology-flow-tool-button"
           data-active={isFullscreen ? 'true' : 'false'}
           onClick={() => void handleFullscreenToggle()}
-          title={isFullscreen ? '退出全屏编辑模式' : '进入全屏编辑模式'}
+          title={fullscreenLabel}
           type="button"
         >
           {isFullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
         </Button>
       </div>
-      <TopologyFlowResourceRail
+      {mode !== 'layout' && <TopologyFlowResourceRail
         disabled={isReadonly}
         initialExpanded={nodes.length === 0}
         onAddNode={handleResourceAddNode}
-      />
+      />}
       <div className="topology-flow-canvas" data-testid="topology-flow-canvas" ref={canvasRef}>
         <ReactFlow
           defaultViewport={viewport ?? undefined}
@@ -742,7 +745,7 @@ function TopologyFlowCanvasInner({
           fitViewOptions={topologyFitViewOptions}
           minZoom={0.1}
           nodes={flowNodes}
-          nodesConnectable={!isReadonly}
+          nodesConnectable={canChangeConnections}
           nodesDraggable={!isReadonly}
           nodeTypes={topologyNodeTypes}
           onlyRenderVisibleElements

@@ -16,12 +16,32 @@ const tencent: CloudWorkspaceView = { ...ali, id: 'tencent', provider: 'tencent_
 const legacy: CloudWorkspaceView = { id: 'legacy-unbound', provider: 'alibaba_cloud', accountUid: null, displayName: '历史未绑定来源', isReadOnly: true, activeCloudAccountContextId: null, contexts: [], capabilities: { provisioning: false, imageImport: false, billingSync: false } };
 function openTencent() { fireEvent.mouseDown(screen.getByRole('tab', { name: '腾讯云' }), { button: 0, ctrlKey: false }); }
 async function openMore(name: string) {
-  fireEvent.keyDown(screen.getByRole('button', { name: `账号“${name}”的更多操作` }), { key: 'ArrowDown' });
+  fireEvent.keyDown(await screen.findByRole('button', { name: `账号“${name}”的更多操作` }), { key: 'ArrowDown' });
   await screen.findByRole('menu');
 }
 function fillTencent() {
   fireEvent.click(screen.getByRole('button', { name: '绑定腾讯云账号' }));
-  for (const [label, value] of [['默认地域', 'ap-nanjing'], ['默认可用区', 'ap-nanjing-1'], ['SecretId', 'fixture-secret-id'], ['SecretKey', 'fixture-secret-key']]) fireEvent.change(screen.getByLabelText(label!), { target: { value } });
+  fireEvent.change(screen.getByLabelText('SecretId'), { target: { value: 'fixture-secret-id' } });
+  fireEvent.change(screen.getByLabelText('SecretKey'), { target: { value: 'fixture-secret-key' } });
+}
+const accountForms = [
+  { providerName: '阿里云', workspace: ali, idLabel: 'AccessKey ID', secretLabel: 'AccessKey Secret' },
+  { providerName: '腾讯云', workspace: tencent, idLabel: 'SecretId', secretLabel: 'SecretKey' },
+];
+function expectCredentialsOnly(dialog: HTMLElement, idLabel: string, secretLabel: string) {
+  const form = within(dialog).getByRole('form', { name: '云账号绑定表单' });
+  const fields = Array.from(form.querySelectorAll('input'));
+  expect(fields.map(field => field.name).sort()).toEqual(['accessKeyId', 'accessKeySecret']);
+  expect(form.querySelectorAll('select, textarea, [role="combobox"]')).toHaveLength(0);
+  const id = within(form).getByLabelText(idLabel) as HTMLInputElement;
+  const secret = within(form).getByLabelText(secretLabel) as HTMLInputElement;
+  expect(id.required).toBe(true);
+  expect(secret.required).toBe(true);
+  expect(secret.type).toBe('password');
+  expect(secret.autocomplete).toBe('new-password');
+  expect(id.value).toBe('');
+  expect(secret.value).toBe('');
+  expect(document.activeElement).toBe(id);
 }
 describe('settings cloud workspaces', () => {
   beforeEach(() => { vi.clearAllMocks(); state.manager = true; state.sessionManager = true; state.active = true; state.workspaceId = 'ali'; list.mockResolvedValue([ali, tencent]); save.mockResolvedValue(tencent.contexts[0]); select.mockResolvedValue(undefined); remove.mockResolvedValue({ id: tencent.id, provider: tencent.provider, accountUid: tencent.accountUid, displayName: tencent.displayName, deletedAt: '2026-10-10T00:00:00Z', retainedData: true }); });
@@ -38,21 +58,31 @@ describe('settings cloud workspaces', () => {
     fireEvent.click(screen.getByRole('button', { name: /切换到此账号/ }));
     await waitFor(() => expect(select).toHaveBeenCalledWith('tencent'));
   });
-  it('saves account binding without switching, exposing or retaining credentials', async () => {
-    render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111'); openTencent(); fillTencent();
-    fireEvent.click(within(screen.getByRole('dialog', { name: '绑定腾讯云账号' })).getByRole('button', { name: '验证并保存' }));
+  it.each(accountForms)('binds $providerName using only fresh credentials without switching or retaining them', async ({ providerName, workspace, idLabel, secretLabel }) => {
+    save.mockResolvedValue(workspace.contexts[0]);
+    render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111');
+    if (workspace.provider === 'tencent_cloud') openTencent();
+    fireEvent.click(screen.getByRole('button', { name: `绑定${providerName}账号` }));
+    const dialog = await screen.findByRole('dialog', { name: `绑定${providerName}账号` });
+    expectCredentialsOnly(dialog, idLabel, secretLabel);
+    fireEvent.change(within(dialog).getByLabelText(idLabel), { target: { value: 'fixture-secret-id' } });
+    fireEvent.change(within(dialog).getByLabelText(secretLabel), { target: { value: 'fixture-secret-key' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '验证并保存' }));
     await screen.findByText('账号已保存。');
-    expect(save).toHaveBeenCalledWith('https://fixture.invalid', 'fixture-token', expect.objectContaining({ provider: 'tencent_cloud', accessKeyId: 'fixture-secret-id', accessKeySecret: 'fixture-secret-key' }));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith('https://fixture.invalid', 'fixture-token', { provider: workspace.provider, accessKeyId: 'fixture-secret-id', accessKeySecret: 'fixture-secret-key' });
     expect(select).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '绑定腾讯云账号' }));
-    expect((screen.getByLabelText('SecretKey') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('SecretId') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByDisplayValue('fixture-secret-id')).toBeNull();
+    expect(screen.queryByDisplayValue('fixture-secret-key')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: `绑定${providerName}账号` }));
+    expectCredentialsOnly(screen.getByRole('dialog', { name: `绑定${providerName}账号` }), idLabel, secretLabel);
   });
   it('opens a focused dialog and clears credentials when cancelled', async () => {
     render(<SettingsScreen />); await screen.findByText('111'); openTencent(); fillTencent();
     const dialog = await screen.findByRole('dialog', { name: '绑定腾讯云账号' });
     expect(within(dialog).getByRole('form', { name: '云账号绑定表单' })).toBeTruthy();
-    expect(document.activeElement).toBe(within(dialog).getByLabelText('账号名称'));
+    expect(document.activeElement).toBe(within(dialog).getByLabelText('SecretId'));
     expect((within(dialog).getByLabelText('SecretKey') as HTMLInputElement).type).toBe('password');
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -87,39 +117,45 @@ describe('settings cloud workspaces', () => {
     state.active = true; page.rerender(<SettingsScreen />);
     await screen.findByText('222');
     fireEvent.click(screen.getByRole('button', { name: '绑定腾讯云账号' }));
+    expect((screen.getByLabelText('SecretId') as HTMLInputElement).value).toBe('');
     expect((screen.getByLabelText('SecretKey') as HTMLInputElement).value).toBe('');
   });
-  it('separates the system history partition while preserving known read-only accounts and history access', async () => {
+  it('lists only identified cloud accounts and lets an old history session select a real account', async () => {
     const knownHistory = { ...ali, id: 'known-history', accountUid: '333', displayName: '已停用账号', isReadOnly: true };
     list.mockResolvedValue([ali, tencent, legacy, knownHistory]);
-    const page = render(<SettingsScreen />); await screen.findByText('111');
+    state.workspaceId = legacy.id;
+    render(<SettingsScreen />); await screen.findByText('111');
     const table = screen.getByRole('table', { name: '已绑定云账号' });
     expect(within(table).queryByText('历史未绑定来源')).toBeNull();
     expect(within(table).queryByText('历史来源未确认')).toBeNull();
     expect(within(table).getByText('333')).toBeTruthy();
-    const history = screen.getByRole('region', { name: '历史数据' });
-    expect(within(history).getByText('只读')).toBeTruthy();
-    expect(within(history).getByText(/保留用于账单核对和审计/)).toBeTruthy();
-    expect(within(history).queryByRole('button', { name: /删除/ })).toBeNull();
+    expect(screen.queryByText('历史工作空间')).toBeNull();
+    expect(screen.queryByRole('region', { name: '历史数据' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '教学数据归属' })).toBeNull();
     openTencent();
-    fireEvent.click(within(history).getByRole('button', { name: '查看历史' }));
-    await waitFor(() => expect(select).toHaveBeenCalledWith('legacy-unbound'));
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.click(within(table).getByRole('button', { name: /切换到此账号/ }));
+    await waitFor(() => expect(select).toHaveBeenCalledWith(tencent.id));
     expect(remove).not.toHaveBeenCalled();
-    state.workspaceId = 'legacy-unbound'; page.rerender(<SettingsScreen />);
-    expect(within(history).getByText('当前视图')).toBeTruthy();
-    expect(within(history).queryByRole('button', { name: '查看历史' })).toBeNull();
   });
-  it('edits a named account with an explicit workspace and fresh credentials', async () => {
-    save.mockResolvedValue(ali.contexts[0]);
+  it.each(accountForms)('edits $providerName with an explicit workspace and only fresh credentials', async ({ providerName, workspace, idLabel, secretLabel }) => {
+    save.mockResolvedValue(workspace.contexts[0]);
     render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111');
-    await openMore(ali.displayName);
+    if (workspace.provider === 'tencent_cloud') openTencent();
+    await openMore(workspace.displayName);
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
-    expect((screen.getByLabelText('AccessKey Secret') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('AccessKey ID') as HTMLInputElement).value).toBe('');
-    fireEvent.change(screen.getByLabelText('AccessKey ID'), { target: { value: 'fixture-id' } });
-    fireEvent.change(screen.getByLabelText('AccessKey Secret'), { target: { value: 'fixture-key' } });
+    const dialog = await screen.findByRole('dialog', { name: `编辑${providerName}账号` });
+    expectCredentialsOnly(dialog, idLabel, secretLabel);
+    fireEvent.change(within(dialog).getByLabelText(idLabel), { target: { value: 'fixture-id' } });
+    fireEvent.change(within(dialog).getByLabelText(secretLabel), { target: { value: 'fixture-key' } });
     fireEvent.submit(screen.getByRole('form', { name: '云账号绑定表单' }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith('https://fixture.invalid', 'fixture-token', expect.objectContaining({ cloudWorkspaceId: 'ali', provider: 'alibaba_cloud' })));
+    await screen.findByText('账号已保存。');
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith('https://fixture.invalid', 'fixture-token', { cloudWorkspaceId: workspace.id, provider: workspace.provider, accessKeyId: 'fixture-id', accessKeySecret: 'fixture-key' });
+    expect(select).not.toHaveBeenCalled();
+    await openMore(workspace.displayName);
+    fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
+    expectCredentialsOnly(await screen.findByRole('dialog', { name: `编辑${providerName}账号` }), idLabel, secretLabel);
   });
   it('preserves current workspace on failed switch and reports its error', async () => {
     select.mockRejectedValue(new Error('账号不可切换'));
@@ -129,10 +165,14 @@ describe('settings cloud workspaces', () => {
     expect(screen.queryByText('当前工作空间')).toBeNull();
     expect(select).toHaveBeenCalledWith(tencent.id);
   });
-  it('keeps workspace administrators from binding unrelated cloud accounts', async () => {
-    state.manager = false; render(<SettingsScreen />); await screen.findByText('111');
+  it('hides cloud account configuration and discovery from non-platform administrators', async () => {
+    state.manager = false; render(<SettingsScreen />);
+    expect(screen.getByText('当前账号无权访问基础配置。')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '绑定阿里云账号' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '教学数据归属' })).toBeNull();
     expect(screen.queryByRole('button', { name: /更多操作/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /切换/ })).toBeNull();
+    expect(list).not.toHaveBeenCalled();
   });
   it('keeps binding controls based on the verified profile when same-user stored metadata loses its manager flag', async () => {
     const page = render(<SettingsScreen />); await screen.findByText('111');

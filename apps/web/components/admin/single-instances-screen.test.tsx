@@ -144,11 +144,54 @@ async function openCreateDialog({ waitForImages = true } = {}) {
   });
   fireEvent.click(button);
   const dialog = await screen.findByRole('dialog', { name: '创建实例' });
-  if (waitForImages) await waitFor(() => expect(screen.getByRole('button', { name: '确认创建' })).toHaveProperty('disabled', false));
+  if (waitForImages) await waitFor(() => expect(within(dialog).getByRole('combobox', { name: '镜像' })).toHaveProperty('disabled', false));
   return dialog;
 }
 
 describe('SingleInstancesScreen', () => {
+  it('replaces an earlier owner selection when returning through an explicit homepage exception link', async () => {
+    singleSessionState.profile.role = 'admin';
+    fetchSingleInstancesMock.mockResolvedValue([]);
+    fetchProvisionJobsMock.mockResolvedValue([]);
+    const view = render(<SingleInstancesScreen />);
+    await waitFor(() => expect(fetchSingleInstancesMock).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('combobox', { name: '实例归属' }));
+    fireEvent.click(screen.getByRole('option', { name: '全部用户' }));
+    await waitFor(() => expect(fetchSingleInstancesMock.mock.calls.at(-1)?.[2]).toEqual({ view: 'active', owner: 'all' }));
+    fireEvent.click(screen.getByRole('combobox', { name: '实例归属' }));
+    fireEvent.click(screen.getByRole('option', { name: '仅本人' }));
+    await waitFor(() => expect(fetchSingleInstancesMock.mock.calls.at(-1)?.[2]).toEqual({ view: 'active' }));
+    searchParamsState.value = 'owner=all&instanceId=home-exception&returnTo=%2Fadmin%2Fworkbench';
+    view.rerender(<SingleInstancesScreen />);
+    await waitFor(() => expect(fetchSingleInstancesMock.mock.calls.at(-1)?.[2]).toEqual({ view: 'active', owner: 'all', instanceId: 'home-exception' }));
+    expect(screen.getByRole('combobox', { name: '实例归属' }).textContent).toContain('全部用户');
+  });
+
+  it.each(['admin', 'user'] as const)('honors an all-owner homepage link only for the effective %s session', async role => {
+    singleSessionState.profile.role = role;
+    searchParamsState.value = 'owner=all&instanceId=home-exception&view=history&returnTo=%2Fadmin%2Fworkbench';
+    fetchSingleInstancesMock.mockResolvedValue([]);
+    fetchProvisionJobsMock.mockResolvedValue([]);
+    render(<SingleInstancesScreen />);
+    await waitFor(() => expect(fetchSingleInstancesMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      view: 'history', instanceId: 'home-exception', ...(role === 'admin' ? { owner: 'all' } : {}),
+    }));
+    if (role === 'user') expect(screen.queryByRole('combobox', { name: '实例归属' })).toBeNull();
+  });
+
+  it('loads an exact creator-filtered homepage instance and retains its original operations', async () => {
+    searchParamsState.value = 'creator=me&instanceId=homepage-single&returnTo=%2Fadmin%2Fworkbench';
+    fetchSingleInstancesMock.mockResolvedValue([{ id: 'homepage-single', name: '首页单实例', instanceMode: 'single', status: 'running', createdBy: 'fixture',
+      createdAt: '2026-11-15T01:00:00Z', expiresAt: '2100-01-01T00:00:00Z', runtimeOutputs: {}, runtimeCredentials: {}, singleInstanceConfig: { hostKey: 'host', imageDisplayName: 'Ubuntu', cpu: 2, memory: 2 } }]);
+    fetchProvisionJobsMock.mockResolvedValue([]);
+    render(<SingleInstancesScreen />);
+    const name = await screen.findByText('首页单实例');
+    await waitFor(() => expect(fetchSingleInstancesMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), { view: 'active', creator: 'me', instanceId: 'homepage-single' }));
+    expect(name.closest('tr')?.getAttribute('data-state')).toBe('selected');
+    expect(screen.getByRole('link', { name: '返回工作台' }).getAttribute('href')).toBe('/admin/workbench');
+    expect(within(name.closest('tr')!).getByRole('button', { name: '打开 VNC' })).toBeTruthy();
+  });
+
   it('loads images only when opening the dialog and preserves fields entered while waiting', async () => {
     fetchSingleInstancesMock.mockResolvedValue([]);
     fetchProvisionJobsMock.mockResolvedValue([]);
@@ -161,7 +204,7 @@ describe('SingleInstancesScreen', () => {
     await screen.findByRole('heading', { name: '实例管理' });
     expect(fetchPlatformImagesMock).not.toHaveBeenCalled();
     await openCreateDialog({ waitForImages: false });
-    expect(screen.getByText('正在加载可用镜像…')).toBeTruthy();
+    expect(screen.getByRole('status', { name: '正在加载可用镜像' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '确认创建' })).toHaveProperty('disabled', true);
     fireEvent.change(screen.getByLabelText('实例名'), { target: { value: '训练环境' } });
 
@@ -275,7 +318,7 @@ describe('SingleInstancesScreen', () => {
     fetchPlatformImagesMock.mockResolvedValue({ items: [{ id: 'workspace-image', imageId: 'img-fixture', displayName: '可用腾讯镜像', enabled: true, sourceSnapshotAvailable: true }] });
     render(<SingleInstancesScreen />);
     await screen.findByRole('heading', { name: '实例管理' });
-    expect(screen.getByText('腾讯云实例创建仍在开发。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '创建实例' }).getAttribute('aria-description')).toBe('当前未启用单机实例创建。');
     expect((screen.getByRole('button', { name: '创建实例' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
     expect(fetchPlatformImagesMock).not.toHaveBeenCalled();
@@ -448,6 +491,7 @@ describe('SingleInstancesScreen', () => {
         'dev-admin-token',
         2,
         2,
+        'platform-image-1',
       ),
     );
     fireEvent.click(screen.getByRole('button', { name: '确认创建' }));
@@ -622,17 +666,18 @@ describe('SingleInstancesScreen', () => {
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
 
     const batchRow = (await screen.findByText('history-batch-summary')).closest('tr')!;
-    const cells = within(batchRow).getAllByRole('cell');
-    expect(cells[2].textContent).toBe(`${quantity} 台`);
-    expect(cells[3].textContent).toBe(expectedIp);
-    expect(cells[4].textContent).toContain(`${quantity} 已销毁`);
+    const headers = Array.from(batchRow.closest('table')!.tHead!.rows[0].cells, cell => cell.textContent);
+    const value = (row: HTMLTableRowElement, label: string) => row.cells[headers.indexOf(label)]?.textContent;
+    expect(value(batchRow, '数量 / 规格')).toBe(`${quantity} 台`);
+    expect(value(batchRow, '公网 IP')).toBe(expectedIp);
+    expect(value(batchRow, '状态')).toContain(`${quantity} 已销毁`);
     expect(within(batchRow).queryByText('批次实例')).toBeNull();
 
     fireEvent.click(within(batchRow).getByRole('button', { name: '展开批次 history-batch-summary' }));
     const firstMemberRow = (await screen.findByText('summary-member-1')).closest('tr')!;
     expect(within(firstMemberRow).getByText('2 核 / 4 G')).toBeTruthy();
-    expect(within(firstMemberRow).getAllByRole('cell')[3].textContent).toBe(expectedIp);
-    expect(cells[2].textContent).toBe(`${quantity} 台`);
+    expect(value(firstMemberRow, '公网 IP')).toBe(expectedIp);
+    expect(value(batchRow, '数量 / 规格')).toBe(`${quantity} 台`);
   });
 
   it('portals batch child actions outside the clipped table', async () => {
@@ -714,13 +759,13 @@ describe('SingleInstancesScreen', () => {
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
 
     await openCreateDialog();
-    expect(await screen.findByText('默认可用区暂无 2 核 / 2 G 的精确可售规格')).toBeTruthy();
+    expect(await screen.findByText('当前暂无 2 核 / 2 G 的可用规格，请调整 CPU 或内存。')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('实例名'), { target: { value: 'blocked-lab' } });
     fireEvent.change(screen.getByLabelText('镜像'), { target: { value: 'Ubuntu 24.04 LTS (m-123)' } });
     fireEvent.change(screen.getByLabelText('到期时间'), { target: { value: '2026-07-10T12:00' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认创建' }));
-
-    expect(await screen.findByText('当前规格未通过可售校验，请调整 CPU / 内存或稍后重试。')).toBeTruthy();
+    const submit = screen.getByRole('button', { name: '确认创建' });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(submit);
     expect(launchSingleInstancesMock).not.toHaveBeenCalled();
   });
 
@@ -860,7 +905,7 @@ describe('SingleInstancesScreen', () => {
 
     expect(await screen.findByText('history-lab')).toBeTruthy();
     expect(screen.getByText('failed-lab')).toBeTruthy();
-    expect(screen.getByText('创建失败')).toBeTruthy();
+    expect(within(screen.getByRole('table', { name: '实例历史' })).getByText('创建失败')).toBeTruthy();
     expect(screen.getByText('创建人')).toBeTruthy();
     expect(screen.getAllByText('admin').length).toBeGreaterThan(0);
     expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
@@ -1101,6 +1146,7 @@ describe('SingleInstancesScreen', () => {
         'dev-admin-token',
         2,
         2,
+        'platform-image-1',
       ),
     );
     fireEvent.click(screen.getByRole('button', { name: '确认创建' }));
@@ -1108,7 +1154,7 @@ describe('SingleInstancesScreen', () => {
     await waitFor(() => expect(launchSingleInstancesMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(fetchSingleInstancesMock.mock.calls.length).toBeGreaterThan(1));
     expect(fetchProvisionJobsMock.mock.calls.length).toBe(0);
-    expect(await screen.findByText('创建中')).toBeTruthy();
+    expect(await within(screen.getByRole('table', { name: '实例列表' })).findByText('创建中')).toBeTruthy();
     expect(screen.getByText('web-lab')).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: '创建实例' })).toBeNull();
   });
@@ -1220,6 +1266,30 @@ describe('SingleInstancesScreen', () => {
       expect(table.querySelector('tbody')).not.toBe(initialTableBody);
       expect(table.querySelector('tbody')?.className).toContain('admin-data-table-body-enter');
     });
+  });
+
+  it('submits only the visible single instance when the class filter splits a batch', async () => {
+    singleSessionState.profile.role = 'admin';
+    searchParamsState.value = 'owner=all&source=class';
+    const members = [
+      { id: 'class-entry', name: '学员训练机', source: 'class', status: 'running', instanceMode: 'single' },
+      { id: 'private-entry', name: '私人测试机', source: 'private', status: 'running', instanceMode: 'single' },
+    ];
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [{ batch: { id: 'original-mixed-batch', name: '混合批次', quantity: 2 }, instances: members }],
+      standaloneInstances: [],
+    });
+    fetchProvisionJobsMock.mockResolvedValue([]);
+    triggerSingleInstanceActionMock.mockResolvedValue({ jobId: 'selected-only' });
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    await screen.findByText('学员训练机');
+    expect(screen.queryByText('私人测试机')).toBeNull();
+    expect(screen.queryByRole('button', { name: '更多批次操作' })).toBeNull();
+    fireEvent.click(await actionItem('销毁实例'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认销毁' }));
+    await waitFor(() => expect(triggerSingleInstanceActionMock).toHaveBeenCalledTimes(1));
+    expect(triggerSingleInstanceActionMock.mock.calls[0].slice(2)).toEqual(['class-entry', 'destroy', {}]);
+    expect(destroySingleInstanceBatchMock).not.toHaveBeenCalled();
   });
 
   it('submits batch destroy without client actor fields', async () => {
@@ -1624,6 +1694,7 @@ describe('SingleInstancesScreen', () => {
 
   it('shows masked credentials and copies only the password', async () => {
     fetchSingleInstancesMock.mockResolvedValue([
+      { id: 'missing-password', name: '无密码实例', instanceMode: 'single', status: 'running', runtimeCredentials: {} },
       {
         id: 'single-running',
         name: 'running-lab',
@@ -1656,6 +1727,8 @@ describe('SingleInstancesScreen', () => {
 
     const table = await screen.findByRole('table', { name: '实例列表' });
     const credentialCell = within(table).getByRole('cell', { name: 'root / ******' });
+    const missingPasswordRow = within(table).getByText('无密码实例').closest('tr')!;
+    expect(within(missingPasswordRow).queryByRole('button', { name: '复制密码' })).toBeNull();
     const credentialValue = within(credentialCell).getByText('root / ******');
     expect(credentialValue.className).toContain('truncate');
     expect(screen.queryByText('root / super-secret-password')).toBeNull();
@@ -1858,7 +1931,7 @@ describe('SingleInstancesScreen', () => {
 
     expect(await screen.findByRole('heading', { name: '实例管理' })).toBeTruthy();
     expect(screen.getByRole('status', { name: '正在加载实例列表' })).toBeTruthy();
-    expect(screen.getAllByTestId('table-loading-row')).toHaveLength(5);
+    expect(screen.getByTestId('table-loading-row')).toBeTruthy();
     expect(screen.queryByText('暂无实例')).toBeNull();
 
     resolveInstances([]);

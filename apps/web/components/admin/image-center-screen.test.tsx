@@ -9,6 +9,7 @@ import { AdminApiError } from '../../lib/admin-api';
 import { ADMIN_PAGE_SIZE_STORAGE_KEY } from './admin-pagination';
 import { AdminScreenCacheProvider } from '../../lib/admin-screen-cache';
 import { AdminPageCache } from './admin-page-cache';
+import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 import type {
   ImageCatalogItem,
   ImageCatalogScopePayload,
@@ -131,6 +132,7 @@ vi.mock('../../lib/admin-api', async () => {
 });
 
 vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useRouter: () => ({
     push: pushMock,
   }),
@@ -149,8 +151,8 @@ vi.mock('./use-admin-session', () => ({
 import { ImageCenterScreen } from './image-center-screen';
 
 async function selectCloudSource(name: string) {
-  fireEvent.click(screen.getByRole('combobox', { name: '云上镜像来源切换' }));
-  fireEvent.click(await screen.findByRole('option', { name }));
+  const sources = screen.getByRole('group', { name: '云上镜像来源切换' });
+  fireEvent.click(within(sources).getByRole('button', { name }));
 }
 
 function createSnapshot(
@@ -288,6 +290,7 @@ const exportingMyImagesPayload: PlatformImageAssetListPayload = {
 };
 
 beforeEach(() => {
+  window.history.replaceState(null, '', '/admin/image-center');
   workspaceState.value = null;
   window.localStorage.removeItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
   fetchPublicImageCatalogScopeMock.mockReset();
@@ -419,9 +422,64 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.platformTheme;
 });
 
 describe('ImageCenterScreen', () => {
+  it('keeps platform moderation for a created image owned by another user', async () => {
+    window.history.replaceState(null, '', '/admin/image-center?view=mine&creator=me');
+    const asset = createPlatformImageAsset({ id: 'created-for-other', imageId: 'm-created-for-other', displayName: '代建公开镜像',
+      ownerUserId: 'other-owner', visibility: 'platform', canManage: true, canChangeVisibility: true });
+    fetchPlatformImagesMock.mockResolvedValue({ items: [asset] });
+    unpublishPlatformImageMock.mockResolvedValue({ ...asset, visibility: 'private' });
+    render(<ImageCenterScreen />);
+    const row = (await screen.findByText('代建公开镜像')).closest('tr')!;
+    fireEvent.keyDown(within(row).getByRole('button', { name: '更多操作' }), { key: 'ArrowDown' });
+    expect(screen.queryByRole('menuitem', { name: '删除', exact: true })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除(回退为私有)' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认回退为私有' }));
+    await waitFor(() => expect(unpublishPlatformImageMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', asset.id));
+    await waitFor(() => expect(screen.queryByText('代建公开镜像')).toBeNull());
+    expect(removePlatformImageMock).not.toHaveBeenCalled();
+    expect(deleteOwnedPlatformImageMock).not.toHaveBeenCalled();
+  });
+
+  it('opens a creator-filtered exact image in the original full management row', async () => {
+    window.history.replaceState(null, '', '/admin/image-center?view=mine&creator=me&assetId=my-image-1&returnTo=%2Fadmin%2Fworkbench%3FinstanceView%3Dcurrent');
+    render(<ImageCenterScreen />);
+    const name = await screen.findByText('My Ubuntu 22.04');
+    await waitFor(() => expect(fetchPlatformImagesMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'mine', { creator: 'me', assetId: 'my-image-1' }));
+    expect(name.closest('tr')?.getAttribute('data-state')).toBe('selected');
+    expect(screen.getByRole('link', { name: '返回工作台' }).getAttribute('href')).toBe('/admin/workbench?instanceView=current');
+    expect(screen.getByRole('tab', { name: '我创建的镜像' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '创建实例 My Ubuntu 22.04' })).toBeTruthy();
+  });
+
+  it('shows available virtual machines and tag choices while containers and import status are pending', async () => {
+    let finishContainers!: () => void;
+    let finishImports!: () => void;
+    fetchPlatformContainerImagesMock.mockImplementationOnce(() => new Promise(resolve => {
+      finishContainers = () => resolve({ items: [] });
+    }));
+    fetchImageImportJobsMock.mockImplementationOnce(() => new Promise(resolve => {
+      finishImports = () => resolve({ items: [] });
+    }));
+    render(<AdminScreenCacheProvider><ImageCenterScreen /></AdminScreenCacheProvider>);
+    const row = (await screen.findByText(platformImagesPayload.items[0]!.displayName)).closest('tr')!;
+    const actions = within(row).getByRole('button', { name: '更多操作' }) as HTMLButtonElement;
+    expect(actions.disabled).toBe(true);
+    expect(screen.getByRole('status', { name: '正在加载容器镜像' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: '平台镜像 分页' })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '按标签筛选' }), { key: 'ArrowDown' });
+    expect(await screen.findByRole('option', { name: '关键资产' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+    await act(async () => finishContainers());
+    expect(screen.queryByRole('status', { name: '正在加载容器镜像' })).toBeNull();
+    expect(actions.disabled).toBe(true);
+    await act(async () => finishImports());
+    expect(actions.disabled).toBe(false);
+  });
+
   it('shows collected containers separately and does not offer virtual-machine creation', async () => {
     fetchPlatformContainerImagesMock.mockResolvedValue({ items: [{ id: 'container-1', sourceId: 7, displayName: '容器靶机', creator: '张三', referenceStatus: 'recorded', createdAt: '2026-10-28T00:00:00Z' }] });
     render(<ImageCenterScreen />);
@@ -520,9 +578,12 @@ describe('ImageCenterScreen', () => {
     fetchPublicImageCatalogScopeMock.mockResolvedValue({ snapshots: [], catalogItems: [] });
     render(<ImageCenterScreen />);
     expect(await screen.findByText('腾讯平台镜像')).toBeTruthy();
+    const header = screen.getByRole('heading', { level: 1, name: '镜像中心' }).closest('header')!;
+    const sources = within(header).getByRole('tablist', { name: '镜像来源' });
+    expect(within(sources).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['平台镜像', '我的镜像', '云上镜像来源']);
     expect(screen.queryByRole('button', { name: '创建实例 腾讯平台镜像' })).toBeNull();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: '云上镜像来源' }));
-    expect((await screen.findByRole('combobox', { name: '云上镜像来源切换' })).textContent).toContain('腾讯云自定义镜像');
+    fireEvent.mouseDown(within(sources).getByRole('tab', { name: '云上镜像来源' }));
+    expect(within(await screen.findByRole('group', { name: '云上镜像来源切换' })).getByRole('button', { name: '腾讯云自定义镜像' }).getAttribute('aria-pressed')).toBe('true');
     await selectCloudSource('腾讯云公共镜像');
     expect(screen.queryByText('只读预览')).toBeNull();
     fireEvent.mouseDown(screen.getByRole('tab', { name: '我的镜像' }));
@@ -537,7 +598,7 @@ describe('ImageCenterScreen', () => {
 
     render(<ImageCenterScreen apiBaseUrl="http://localhost:3001" />);
 
-    expect(await screen.findByText('当前没有平台镜像。')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '当前没有平台镜像' })).toBeTruthy();
 
     const table = screen.getByRole('table', { name: '平台镜像' });
     expect(within(table).getByRole('columnheader', { name: '镜像名' })).toBeTruthy();
@@ -546,10 +607,11 @@ describe('ImageCenterScreen', () => {
     expect(within(table).getByRole('columnheader', { name: '标签' })).toBeTruthy();
     expect(within(table).queryByRole('columnheader', { name: '状态' })).toBeNull();
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
-    expect(within(table).getByText('当前没有平台镜像。')).toBeTruthy();
+    expect(within(table).getByRole('heading', { name: '当前没有平台镜像' })).toBeTruthy();
   });
 
-  it('keeps cloud source selection in the search toolbar without a second tab row', async () => {
+  it.each(['cel', 'data-dense'])('keeps cloud source buttons and search in one toolbar without nested tabs in %s', async theme => {
+    document.documentElement.dataset.platformTheme = theme;
     render(<ImageCenterScreen apiBaseUrl="http://localhost:3001" />);
 
     const platformPanel = await screen.findByRole('tabpanel', { name: '平台镜像' });
@@ -569,7 +631,10 @@ describe('ImageCenterScreen', () => {
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     const controls = screen.getByTestId('admin-list-toolbar-search-controls');
     expect(within(controls).getByRole('searchbox', { name: '筛选镜像名' })).toBeTruthy();
-    expect(within(controls).getByRole('combobox', { name: '云上镜像来源切换' })).toBeTruthy();
+    const sources = screen.getByRole('group', { name: '云上镜像来源切换' });
+    expect(sources.closest('.cel-workbench-controls')?.contains(controls)).toBe(true);
+    expect(within(sources).getByRole('button', { name: '阿里云自定义镜像' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(sources).getByRole('button', { name: '阿里云公共镜像' })).toBeTruthy();
     expect(screen.queryByRole('tab', { name: '阿里云自定义镜像' })).toBeNull();
     expect(screen.queryByRole('tab', { name: '阿里云公共镜像' })).toBeNull();
   });
@@ -586,27 +651,31 @@ describe('ImageCenterScreen', () => {
     expect(screen.getByText('创建人')).toBeTruthy();
     expect(screen.getByText('admin')).toBeTruthy();
 
-    const platformWidths = Array.from(screen.getByRole('table', { name: '平台镜像' }).querySelectorAll('col')).map((column) =>
-      column.getAttribute('style'),
+    const widthsByField = (table: HTMLElement) => Object.fromEntries(
+      Array.from(table.querySelectorAll('col'), col => [col.dataset.denseColumn, col.style.getPropertyValue('--admin-column-width')]),
     );
+    const platformWidths = widthsByField(screen.getByRole('table', { name: '平台镜像' }));
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '我的镜像' }));
     expect(await screen.findByText('My Ubuntu 22.04')).toBeTruthy();
     expect(within(screen.getByRole('table', { name: '我的镜像' })).queryByText(/来源：/)).toBeNull();
     expect(screen.getByText('test')).toBeTruthy();
 
-    const mineWidths = Array.from(screen.getByRole('table', { name: '我的镜像' }).querySelectorAll('col')).map((column) =>
-      column.getAttribute('style'),
-    );
-
-    expect(mineWidths.filter((_width, index) => index !== 4)).toEqual(platformWidths);
-    expect(platformWidths.at(-1) ?? '').toContain('width: 11rem');
+    const mineWidths = widthsByField(screen.getByRole('table', { name: '我的镜像' }));
+    for (const field of ['name', 'type', 'imageId', 'createdBy', 'actions']) {
+      expect(mineWidths[field]).toBe(platformWidths[field]);
+    }
+    expect(platformWidths.imageId).toBe('auto');
+    expect(platformWidths.actions).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    expect(platformWidths).not.toHaveProperty('status');
+    expect(mineWidths).toHaveProperty('status');
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '云上镜像来源' }));
-    expect((await screen.findByRole('combobox', { name: '云上镜像来源切换' })).textContent).toContain('阿里云自定义镜像');
+    expect(within(await screen.findByRole('group', { name: '云上镜像来源切换' })).getByRole('button', { name: '阿里云自定义镜像' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: '同步镜像' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '同步自定义镜像' })).toBeNull();
     const cloudTable = screen.getByRole('table', { name: '阿里云自定义镜像' });
+    expect(widthsByField(cloudTable)).toMatchObject({ imageId: platformWidths.imageId, actions: platformWidths.actions });
     expect(within(cloudTable).getByRole('columnheader', { name: '操作系统' })).toBeTruthy();
     expect(await within(cloudTable).findByRole('cell', { name: 'Ubuntu 22.04', exact: true })).toBeTruthy();
     expect(within(cloudTable).queryByText(/平台：/)).toBeNull();
@@ -929,7 +998,7 @@ describe('ImageCenterScreen', () => {
     expect(within(dialog).getByRole('combobox', { name: '上传镜像架构' })).toBeTruthy();
     expect(within(dialog).getByRole('combobox', { name: '上传镜像启动模式' })).toBeTruthy();
     expect(within(dialog).getByRole('combobox', { name: '上传镜像格式' })).toBeTruthy();
-    expect(screen.getByText('文件会直接上传到当前云账号的私有 OSS Bucket，再由阿里云导入为自定义镜像。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。')).toBeTruthy();
+    expect(screen.getByText('文件会直接上传到已配置的私有 OSS Bucket，再由阿里云导入为自定义镜像。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。')).toBeTruthy();
   });
 
   it('opens the same local image upload form from 平台镜像', async () => {
@@ -962,7 +1031,7 @@ describe('ImageCenterScreen', () => {
 
     const uploadButton = await screen.findByRole('button', { name: '上传镜像' });
     expect((uploadButton as HTMLButtonElement).disabled).toBe(true);
-    expect(uploadButton.getAttribute('title')).toBe('当前阿里云账号未配置镜像导入 Bucket，请先在云配置中填写自定义 OSS 存储桶名。');
+    expect(uploadButton.getAttribute('title')).toBe('镜像导入缺少 OSS 存储桶，请由平台管理员在工作台的「基础配置」填写桶名。');
   });
 
   it('disables image upload when the configured import Bucket is unavailable', async () => {
@@ -1169,7 +1238,7 @@ describe('ImageCenterScreen', () => {
 
     fireEvent.mouseDown(await screen.findByRole('tab', { name: '我的镜像' }));
 
-    expect(await screen.findByText('当前没有我的镜像。')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '当前没有我的镜像' })).toBeTruthy();
     expect(screen.queryByText('CentOS6.10-阿里云基础镜像')).toBeNull();
     expect(screen.queryByText('上传地址已过期，临时镜像文件已进入清理流程。')).toBeNull();
   });
@@ -1860,11 +1929,9 @@ describe('ImageCenterScreen', () => {
       view === 'mine'
         ? myImagesPayload
         : ({
-            items: [
-              createPlatformImageAsset({ id: 'platform-1', imageId: 'img-1', displayName: 'Platform Asset 1' }),
-              createPlatformImageAsset({ id: 'platform-2', imageId: 'img-2', displayName: 'Platform Asset 2' }),
-              createPlatformImageAsset({ id: 'platform-3', imageId: 'img-3', displayName: 'Platform Asset 3' }),
-            ],
+            items: Array.from({ length: 21 }, (_, index) => createPlatformImageAsset({
+              id: `platform-${index + 1}`, imageId: `img-${index + 1}`, displayName: `Platform Asset ${index + 1}`,
+            })),
           } satisfies PlatformImageAssetListPayload),
     );
     fetchCustomImageCatalogScopeMock.mockResolvedValue({
@@ -1887,12 +1954,13 @@ describe('ImageCenterScreen', () => {
     render(<ImageCenterScreen apiBaseUrl="http://localhost:3001" />);
 
     expect(await screen.findByText('Platform Asset 1')).toBeTruthy();
+    expect(screen.queryByText('Platform Asset 21')).toBeNull();
 
     const pageSizeSelector = screen.getByRole('combobox', { name: '每页条数' });
     fireEvent.keyDown(pageSizeSelector, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: '50 条' }));
 
-    expect(await screen.findByText('Platform Asset 3')).toBeTruthy();
+    expect(await screen.findByText('Platform Asset 21')).toBeTruthy();
   });
 
   it('uses page number controls to switch pages on the active tab', async () => {
@@ -2162,26 +2230,34 @@ describe('ImageCenterScreen', () => {
       reads += 1;
       return reads === 2 ? new Promise(resolve => { resolveList = resolve; }) : customScopePayload;
     });
-    function Page({ pathname }: { pathname: string }) {
-      return <AdminScreenCacheProvider><AdminPageCache pathname={pathname} createPage={() => null}>
-        {pathname === '/admin/image-center' ? <ImageCenterScreen /> : <p>list</p>}
-      </AdminPageCache></AdminScreenCacheProvider>;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      function Page({ pathname }: { pathname: string }) {
+        return <AdminScreenCacheProvider><AdminPageCache pathname={pathname}
+          createPage={route => route === '/admin/image-center' ? <ImageCenterScreen /> : null}>
+          <p>list</p>
+        </AdminPageCache></AdminScreenCacheProvider>;
+      }
+      const view = render(<Page pathname="/admin/image-center" />);
+      fireEvent.mouseDown(await screen.findByRole('tab', { name: '云上镜像来源' }));
+      const table = await screen.findByRole('table', { name: '阿里云自定义镜像' });
+      await within(table).findByText(customSnapshot.sourceImageName);
+      fireEvent.keyDown(within(table).getByRole('button', { name: `更多操作 ${customSnapshot.sourceImageName}` }), { key: 'Enter' });
+      fireEvent.click(screen.getByRole('menuitem', { name: `删除 ${customSnapshot.sourceImageName}` }));
+      fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+      await waitFor(() => expect(deleteCustomImageSnapshotMock).toHaveBeenCalledTimes(1));
+      clock.mockReturnValue(now + 21_000);
+      view.rerender(<Page pathname="/admin/scenarios" />);
+      view.rerender(<Page pathname="/admin/image-center" />);
+      await waitFor(() => expect(reads).toBe(2));
+      await act(async () => resolveDelete());
+      await act(async () => resolveList(customScopePayload));
+      expect(within(screen.getByRole('table', { name: '阿里云自定义镜像' })).queryByText(customSnapshot.sourceImageName)).toBeNull();
+      expect(screen.getByRole('table', { name: '阿里云自定义镜像' }).getAttribute('aria-busy')).toBeNull();
+    } finally {
+      clock.mockRestore();
     }
-    const view = render(<Page pathname="/admin/image-center" />);
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: '云上镜像来源' }));
-    const table = await screen.findByRole('table', { name: '阿里云自定义镜像' });
-    await within(table).findByText(customSnapshot.sourceImageName);
-    fireEvent.keyDown(within(table).getByRole('button', { name: `更多操作 ${customSnapshot.sourceImageName}` }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: `删除 ${customSnapshot.sourceImageName}` }));
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
-    await waitFor(() => expect(deleteCustomImageSnapshotMock).toHaveBeenCalledTimes(1));
-    view.rerender(<Page pathname="/admin/scenarios" />);
-    view.rerender(<Page pathname="/admin/image-center" />);
-    await waitFor(() => expect(reads).toBe(2));
-    await act(async () => resolveList(customScopePayload));
-    await act(async () => resolveDelete());
-    expect(within(screen.getByRole('table', { name: '阿里云自定义镜像' })).queryByText(customSnapshot.sourceImageName)).toBeNull();
-    expect(screen.getByRole('table', { name: '阿里云自定义镜像' }).getAttribute('aria-busy')).toBeNull();
   });
   it.each([['rename', false], ['retract', false], ['retract', true]] as const)('audit-ui: discards an old platform list after %s (failed read: %s) and finishes refreshing', async (action, failedRead) => {
     const asset = createPlatformImageAsset({ id: 'platform-image-1', imageId: 'm-custom-001', displayName: 'Original asset', visibility: 'platform', ownerUserId: 'admin-user' });
@@ -2262,11 +2338,164 @@ describe('ImageCenterScreen', () => {
       hidden.mockReturnValue(false);
       fireEvent(document, new Event('visibilitychange'));
       await waitFor(() => expect(reads).toBe(3));
-      if (terminalStatus === 'Available') expect(screen.getByRole('button', { name: '创建实例 Packed image' })).toBeTruthy();
+      if (terminalStatus === 'Available') expect(await screen.findByRole('button', { name: '创建实例 Packed image' })).toBeTruthy();
       else expect(screen.queryByRole('button', { name: '创建实例 Packed image' })).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
       expect(reads).toBe(3);
       expect(screen.getByRole('table', { name: '我的镜像' }).getAttribute('aria-busy')).toBeNull();
     } finally { hidden.mockRestore(); vi.useRealTimers(); }
+  });
+});
+
+describe('scoped public image browsing', () => {
+  function useRangeProfile(permissions: string[] = [], extra: Record<string, unknown> = {}) {
+    sessionState.profile = {
+      id: 'owner', username: 'owner', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'workspace-a',
+      permissionGrants: [{ scopeType: 'workspace', scopeId: 'workspace-a', permissions: ['module.range.access', 'range.image.read', ...permissions] }],
+      ...extra,
+    } as any;
+  }
+
+  it('loads public images, containers and tags without private, import or cloud-management reads', async () => {
+    useRangeProfile();
+    render(<ImageCenterScreen />);
+    expect(await screen.findByText(platformImagesPayload.items[0]!.displayName)).toBeTruthy();
+    expect(fetchPlatformContainerImagesMock).toHaveBeenCalled();
+    expect(fetchPlatformImageTagsMock).toHaveBeenCalled();
+    expect(screen.queryByRole('columnheader', { name: '操作', exact: true })).toBeNull();
+    expect(screen.getByRole('heading', { name: '镜像中心' })).toBeTruthy();
+    for (const label of ['镜像名', '镜像类型', '镜像 ID', '标签', '创建人']) expect(screen.getByRole('columnheader', { name: label, exact: true })).toBeTruthy();
+    expect(fetchPlatformImagesMock.mock.calls.every(call => call[2] === 'platform')).toBe(true);
+    expect(fetchImageImportJobsMock).not.toHaveBeenCalled();
+    expect(fetchCloudAccountContextsMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('tab', { name: '我的镜像' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '云上镜像来源' })).toBeNull();
+    for (const name of ['镜像导出', '上传镜像', '管理标签', '更多操作']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^创建实例/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^编辑标签/ })).toBeNull();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: '墨攻镜像中心' }));
+    await waitFor(() => expect(fetchMogongImageCatalogMock).toHaveBeenCalled());
+    expect(fetchPlatformImagesMock.mock.calls.every(call => call[2] === 'platform')).toBe(true);
+    expect(screen.queryByRole('button', { name: /收录到平台|同步墨攻/ })).toBeNull();
+  });
+
+  it('uses the public view for a stale mine link when private read has been removed', async () => {
+    useRangeProfile();
+    window.history.replaceState(null, '', '/admin/image-center?view=mine');
+    render(<ImageCenterScreen />);
+    expect(await screen.findByText(platformImagesPayload.items[0]!.displayName)).toBeTruthy();
+    expect(fetchPlatformImagesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'platform');
+    expect(fetchImageImportJobsMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('tab', { name: '我的镜像' })).toBeNull();
+  });
+
+  it('opens the original instance creation entry with create and read permissions without job read', async () => {
+    useRangeProfile(['range.instance.create', 'range.instance.read']);
+    render(<ImageCenterScreen />);
+    const image = platformImagesPayload.items[0]!;
+    fireEvent.click(await screen.findByRole('button', { name: `创建实例 ${image.displayName}`, exact: true }));
+    expect(pushMock).toHaveBeenCalledWith(`/admin/instances?create=1&platformImageAssetId=${image.id}`);
+    expect(fetchImageImportJobsMock).not.toHaveBeenCalled();
+    expect(fetchCloudAccountContextsMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps old admin identity from supplying missing feature permissions', async () => {
+    useRangeProfile([], { role: 'admin' });
+    render(<ImageCenterScreen />);
+    expect(await screen.findByText(platformImagesPayload.items[0]!.displayName)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^创建实例|^编辑标签|^上传镜像/ })).toBeNull();
+    expect(fetchCloudAccountContextsMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a server canManage false response read-only for the same owner with write grants', async () => {
+    useRangeProfile(['range.image.private.read', 'range.image.write', 'range.image.publish', 'range.image.delete']);
+    const denied = createPlatformImageAsset({ id: 'denied-owner', displayName: 'Protected owned image', ownerUserId: 'owner', canManage: false, canChangeVisibility: true, visibility: 'private' });
+    fetchPlatformImagesMock.mockResolvedValue({ items: [denied] });
+    render(<ImageCenterScreen />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '我的镜像' }));
+    const row = (await screen.findByText('Protected owned image')).closest('tr')!;
+    expect(within(row).queryByRole('button', { name: '更多操作' })).toBeNull();
+    expect(within(row).queryByRole('button', { name: /^编辑标签/ })).toBeNull();
+  });
+
+  it('separates publish permission from metadata write and delete on a managed owned image', async () => {
+    useRangeProfile(['range.image.private.read', 'range.image.publish']);
+    const asset = createPlatformImageAsset({ id: 'publish-only', displayName: 'Publishable owned image', ownerUserId: 'owner', canManage: true, canChangeVisibility: true, visibility: 'private' });
+    fetchPlatformImagesMock.mockResolvedValue({ items: [asset] });
+    render(<ImageCenterScreen />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '我的镜像' }));
+    const row = (await screen.findByText('Publishable owned image')).closest('tr')!;
+    expect(within(row).queryByRole('button', { name: /^编辑标签/ })).toBeNull();
+    fireEvent.keyDown(within(row).getByRole('button', { name: '更多操作' }), { key: 'ArrowDown' });
+    expect(await screen.findByRole('menuitem', { name: '发布到平台' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: '重命名' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull();
+  });
+
+  it('clears private dialogs and rejects old cached metadata and delayed list results after a permission change', async () => {
+    useRangeProfile(['range.image.private.read', 'range.image.write']);
+    let resolveOld!: (value: PlatformImageAssetListPayload) => void;
+    const oldRequest = new Promise<PlatformImageAssetListPayload>(resolve => { resolveOld = resolve; });
+    fetchPlatformImagesMock.mockImplementationOnce(() => oldRequest);
+    const view = render(<AdminScreenCacheProvider><ImageCenterScreen /></AdminScreenCacheProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: '镜像导出' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    useRangeProfile();
+    view.rerender(<AdminScreenCacheProvider><ImageCenterScreen /></AdminScreenCacheProvider>);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await screen.findByText(platformImagesPayload.items[0]!.displayName)).toBeTruthy();
+    await act(async () => resolveOld({ items: [createPlatformImageAsset({ id: 'old', displayName: 'Stale wide-permission image' })] }));
+    expect(screen.queryByText('Stale wide-permission image')).toBeNull();
+    expect(screen.queryByRole('tab', { name: '我的镜像' })).toBeNull();
+    expect(fetchPlatformImagesMock.mock.calls.filter(call => call[2] === 'platform')).toHaveLength(2);
+    expect(fetchPlatformImageTagsMock).toHaveBeenCalledTimes(2);
+    expect(fetchImageImportJobsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens workspace image import without disclosing cloud context and lets the server resolve its identifier', async () => {
+    useRangeProfile(['range.image.private.read', 'range.image.write']);
+    workspaceState.value = { workspace: { id: 'workspace-a', provider: 'alibaba_cloud', activeCloudAccountContextId: null,
+      contexts: [], isReadOnly: false, capabilities: { provisioning: true, imageImport: true } } };
+    createImageImportMock.mockRejectedValue(new Error('UI test stopped before cloud upload'));
+    render(<ImageCenterScreen />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '我的镜像' }));
+    const upload = await screen.findByRole('button', { name: '上传镜像' });
+    expect((upload as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(upload);
+    const dialog = screen.getByRole('dialog', { name: '上传本地镜像' });
+    expect(dialog.textContent).not.toMatch(/云账号|Bucket|OSS/);
+    fireEvent.change(within(dialog).getByLabelText('系统盘镜像文件'), { target: { files: [new File(['image'], 'workspace.qcow2', { type: 'application/octet-stream' })] } });
+    fireEvent.submit((within(dialog).getByRole('button', { name: '上传并导入' }) as HTMLButtonElement).form!);
+    await waitFor(() => expect(createImageImportMock).toHaveBeenCalledTimes(1));
+    expect(createImageImportMock.mock.calls[0]![2]).toMatchObject({ displayName: 'workspace', sourceFileName: 'workspace.qcow2' });
+    expect(createImageImportMock.mock.calls[0]![2]).not.toHaveProperty('cloudContextId');
+    expect(fetchCloudAccountContextsMock).not.toHaveBeenCalled();
+    expect(await screen.findByText('UI test stopped before cloud upload')).toBeTruthy();
+  });
+
+  it.each([{ imageImport: false, isReadOnly: false }, { imageImport: true, isReadOnly: true }])('keeps workspace import disabled for $imageImport import capability and $isReadOnly historical access', async ({ imageImport, isReadOnly }) => {
+    useRangeProfile(['range.image.private.read', 'range.image.write']);
+    workspaceState.value = { workspace: { id: 'workspace-a', provider: 'alibaba_cloud', activeCloudAccountContextId: null,
+      contexts: [], isReadOnly, capabilities: { provisioning: true, imageImport } } };
+    render(<ImageCenterScreen />);
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: '我的镜像' }));
+    const upload = await screen.findByRole('button', { name: '上传镜像' });
+    expect((upload as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(upload);
+    expect(screen.queryByRole('dialog', { name: '上传本地镜像' })).toBeNull();
+    expect(createImageImportMock).not.toHaveBeenCalled();
+    expect(fetchCloudAccountContextsMock).not.toHaveBeenCalled();
+  });
+
+  it('does not read a fixed member catalog using another selected workspace', async () => {
+    useRangeProfile();
+    workspaceState.value = { workspace: { id: 'workspace-b', provider: 'alibaba_cloud', contexts: [], capabilities: { provisioning: false, imageImport: false } } };
+    render(<ImageCenterScreen />);
+    await act(async () => {});
+    expect(fetchPlatformImagesMock).not.toHaveBeenCalled();
+    expect(fetchPlatformContainerImagesMock).not.toHaveBeenCalled();
+    expect(fetchPlatformImageTagsMock).not.toHaveBeenCalled();
+    expect(fetchImageImportJobsMock).not.toHaveBeenCalled();
   });
 });

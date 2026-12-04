@@ -1,10 +1,18 @@
 'use client';
 
+import { AsyncContentState } from './shared/async-content-state';
+import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
+import { ContentActivity } from '@/components/admin/shared/content-activity';
+import { cloudRegionLabel } from '@/lib/cloud-region-label';
+
+import { ImageRenameDialog } from './resource-metadata-dialogs';
+
+import { WorkbenchResourceContext } from './shared/workbench-resource-context';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import React from 'react';
+import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { ChevronDown, MoreHorizontal, RefreshCw, Upload } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
@@ -20,9 +28,11 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { canUseRangePermission } from '@/lib/admin-modules';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
 import { TableCell, TableRow } from '@/components/ui/table';
+import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Checkbox } from '@/components/ui/checkbox';
 
 import {
@@ -68,8 +78,7 @@ import {
   getPagination,
   useAdminPageSize,
 } from './admin-pagination';
-import { useAdminRouteIsActive } from './admin-page-cache';
-import { usePlatformTheme } from './platform-theme-menu';
+import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { imageSourceIcons } from './shared/admin-workbench-icon';
 import { AdminSelectField } from './shared/admin-select-field';
@@ -82,7 +91,7 @@ import {
   ADMIN_TABLE_WIDTHS,
   type AdminDataColumn,
 } from './shared/admin-data-table';
-import { AdminListToolbar } from './shared/admin-list-toolbar';
+import { AdminListToolbar, AdminListViewTabs } from './shared/admin-list-toolbar';
 import { AdminDialog, AdminConfirmationDialog, type AdminDialogSize } from './shared/admin-dialog';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { TableLoadingState } from './shared/table-loading-state';
@@ -90,9 +99,10 @@ import { AcrImageCatalogView } from './acr-image-catalog';
 import { MogongImageCatalogView } from './mogong-image-catalog';
 import { useAdminSession } from './use-admin-session';
 import { useCloudWorkspace } from './cloud-workspace-provider';
-import { PackedImageTasksDialog } from './packed-image-tasks-dialog';
 import { cloudProviderLabel } from './cloud-workspace-provider';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
+
+const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
 
 type ImageCenterScreenProps = {
   apiBaseUrl?: string;
@@ -104,11 +114,6 @@ type TabErrorMap = Partial<Record<ActiveTab, string>>;
 type ImageCenterMineSnapshot = {
   assets: PlatformImageAsset[];
   jobs: ImageImportJob[];
-};
-type ImageCenterMetadata = {
-  cloudContexts: CloudAccountContext[];
-  imageImportJobs: ImageImportJob[];
-  platformImageTags: PlatformImageTag[];
 };
 type ImageCenterConfirmState =
   | { type: 'remove-platform' | 'unpublish-platform'; asset: PlatformImageAsset }
@@ -134,11 +139,14 @@ const acrMatchLabels = {
   matched: 'ACR 已匹配', candidate: 'ACR 候选待确认', ambiguous: 'ACR 有多个候选', unmatched: 'ACR 未匹配', not_checked: 'ACR 待同步',
 };
 
+const imageTagsWidth = '10rem';
+const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'primary', width: '7rem' };
 const ASSET_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '镜像名', priority: 'primary', minWidth: '18rem' },
+  { id: 'name', label: '镜像名', priority: 'primary', width: ADMIN_TABLE_WIDTHS.imageName },
   { id: 'type', label: '镜像类型', priority: 'primary', width: '6rem' },
-  { id: 'imageId', label: '镜像 ID', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.identifier },
-  { id: 'tags', label: '标签', priority: 'tertiary', width: '10rem' },
+  { id: 'imageId', label: '镜像 ID', priority: 'secondary', minWidth: ADMIN_TABLE_WIDTHS.identifier },
+  regionColumn,
+  { id: 'tags', label: '标签', priority: 'tertiary', width: imageTagsWidth },
   { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
   { id: 'createdBy', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
   { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
@@ -147,10 +155,11 @@ const ASSET_COLUMNS: readonly AdminDataColumn[] = [
 const PLATFORM_COLUMNS = ASSET_COLUMNS.filter(column => column.id !== 'status');
 
 const CLOUD_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '镜像名', priority: 'primary' },
-  { id: 'imageId', label: '镜像 ID', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.identifier },
-  { id: 'os', label: '操作系统', priority: 'secondary', width: '9rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
+  { id: 'name', label: '镜像名', priority: 'primary', width: ADMIN_TABLE_WIDTHS.imageNameWithoutType },
+  { id: 'imageId', label: '镜像 ID', priority: 'secondary', minWidth: ADMIN_TABLE_WIDTHS.identifier },
+  regionColumn,
+  { id: 'os', label: '操作系统', priority: 'secondary', width: imageTagsWidth },
+  { id: 'status', label: '状态', priority: 'secondary', width: `calc(${ADMIN_TABLE_WIDTHS.status} + ${ADMIN_TABLE_WIDTHS.creator})` },
   { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
 ];
 
@@ -282,8 +291,12 @@ function matchesSnapshotSearch(snapshot: ImageSnapshot, normalizedKeyword: strin
 
   return (
     snapshot.sourceImageName.toLowerCase().includes(normalizedKeyword) ||
-    snapshot.imageId.toLowerCase().includes(normalizedKeyword)
+    snapshot.imageId.toLowerCase().includes(normalizedKeyword) || matchesImageRegion(snapshot.regionId, normalizedKeyword)
   );
+}
+
+function matchesImageRegion(region: string, keyword: string) {
+  return region?.toLowerCase().includes(keyword) || cloudRegionLabel(region).toLowerCase().includes(keyword);
 }
 
 function matchesPlatformAssetSearch(asset: PlatformImageAsset, normalizedKeyword: string) {
@@ -291,7 +304,7 @@ function matchesPlatformAssetSearch(asset: PlatformImageAsset, normalizedKeyword
     return true;
   }
 
-  return asset.displayName.toLowerCase().includes(normalizedKeyword) || asset.imageId.toLowerCase().includes(normalizedKeyword);
+  return asset.displayName.toLowerCase().includes(normalizedKeyword) || asset.imageId.toLowerCase().includes(normalizedKeyword) || matchesImageRegion(asset.regionId, normalizedKeyword);
 }
 
 function getPlatformAssetCreator(asset: PlatformImageAsset) {
@@ -299,7 +312,7 @@ function getPlatformAssetCreator(asset: PlatformImageAsset) {
 }
 
 function buildCollectedImageIdSet(items: PlatformImageAsset[]) {
-  return new Set(items.map((item) => item.imageId));
+  return new Set(items.map(item => `${item.regionId}:${item.imageId}`));
 }
 
 function replacePlatformAsset(items: PlatformImageAsset[], nextAsset: PlatformImageAsset) {
@@ -516,31 +529,54 @@ function ImageCenterDialog({
   );
 }
 
-export function ImageCenterScreen({
-  apiBaseUrl = 'http://localhost:3001',
-}: ImageCenterScreenProps) {
-  const current = useCloudWorkspace();
-  return <CloudImageCenterScreen key={current?.workspace?.id ?? 'legacy'} apiBaseUrl={apiBaseUrl} />;
+export function ImageCenterScreen(props: ImageCenterScreenProps) {
+  return <ReadAdminRouteQuery>{query => <ImageCenterScreenRoute {...props} query={query} />}</ReadAdminRouteQuery>;
 }
 
-function CloudImageCenterScreen({
-  apiBaseUrl = 'http://localhost:3001',
-}: ImageCenterScreenProps) {
-  const router = useRouter();
+function ImageCenterScreenRoute({ apiBaseUrl = 'http://localhost:3001', query }: ImageCenterScreenProps & { query: AdminRouteQuery }) {
+  const current = useCloudWorkspace();
   const session = useAdminSession();
-  const compactWorkbench = usePlatformTheme() !== 'classic';
+  const permissionScope = JSON.stringify([session.token, session.profile]);
+  const resourceScope = `${query.get('creator') === 'me' ? 'me' : ''}:${query.get('assetId') ?? ''}`;
+  return <CloudImageCenterScreen key={`${current?.workspace?.id ?? 'legacy'}:${permissionScope}:${resourceScope}`} apiBaseUrl={apiBaseUrl} query={query} />;
+}
+
+const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
+  apiBaseUrl = 'http://localhost:3001',
+  query,
+}: ImageCenterScreenProps & { query: AdminRouteQuery }) {
+  const router = useAdminRouter();
+  const creator = query.get('creator') === 'me' ? 'me' as const : undefined;
+  const assetId = query.get('assetId')?.slice(0, 200) || undefined;
+  const session = useAdminSession();
   const workspace = useCloudWorkspace()?.workspace;
+  const permissionScope = JSON.stringify([session.profile, workspace?.id]);
+  const resourceSuffix = `${creator ? ':created' : ''}${assetId ? `:id:${assetId}` : ''}:access:${permissionScope}`;
+  const permissionContext = { workspaceId: workspace?.id };
+  const canReadImages = canUseRangePermission(session.profile, 'range.image.read', permissionContext);
+  const canReadPrivateImages = canReadImages && canUseRangePermission(session.profile, 'range.image.private.read', permissionContext);
+  const canWriteImages = canReadImages && canUseRangePermission(session.profile, 'range.image.write', permissionContext);
+  const canPublishImages = canReadImages && canUseRangePermission(session.profile, 'range.image.publish', permissionContext);
+  const canDeleteImages = canReadImages && canUseRangePermission(session.profile, 'range.image.delete', permissionContext);
+  const canManageCloud = session.isAdmin && canReadImages && canUseRangePermission(session.profile, 'platform.settings.manage', permissionContext);
+  const canCreateInstances = canReadImages && canUseRangePermission(session.profile, 'range.instance.create', permissionContext)
+    && canUseRangePermission(session.profile, 'range.instance.read', permissionContext);
+  const canUploadImages = canWriteImages && canReadPrivateImages;
+  const hasImageActions = !workspace?.isReadOnly && (canWriteImages || canPublishImages || canDeleteImages || canManageCloud
+    || canCreateInstances && (!workspace || workspace.capabilities.provisioning));
+  const metadataKey = `image-center:metadata:access:${permissionScope}`;
+  const needsLegacyCloudContexts = !workspace && (canManageCloud || session.profile?.rbacMode !== 'enforce');
   const provider = workspace?.provider ?? 'alibaba_cloud';
   const providerName = cloudProviderLabel(provider);
   const objectStorageName = provider === 'tencent_cloud' ? 'COS' : 'OSS';
   const isPageActive = useAdminRouteIsActive('/admin/image-center');
   function verifyImageSpace(items: Array<{ provider: string; accountUid?: string | null }>) {
-    if (workspace?.provider === 'tencent_cloud' && (!workspace.accountUid || items.some(item => item.provider !== workspace.provider || item.accountUid !== workspace.accountUid))) {
+    if (workspace?.provider === 'tencent_cloud' && items.some(item => item.provider !== workspace.provider || workspace.accountUid && item.accountUid !== workspace.accountUid)) {
       throw new Error('镜像返回的账号或查询范围不一致，请刷新核对。');
     }
   }
   async function checkedPlatformImages(url: string, token: string, view: 'platform' | 'mine') {
-    const payload = await fetchPlatformImages(url, token, view);
+    const payload = await (creator || assetId ? fetchPlatformImages(url, token, view, { creator, assetId }) : fetchPlatformImages(url, token, view));
     verifyImageSpace(payload.items);
     return payload;
   }
@@ -555,11 +591,11 @@ function CloudImageCenterScreen({
     return payload;
   }
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('platform');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(canReadPrivateImages && (creator || query.get('view') === 'mine') ? 'mine' : 'platform');
   const [showMogong, setShowMogong] = useState(false);
   const [acrSelected, setAcrSelected] = useState(false);
   const [acrActionHost, setAcrActionHost] = useState<HTMLDivElement | null>(null);
-  const showAcr = acrSelected && !showMogong && activeTab !== 'platform' && activeTab !== 'mine' && provider === 'alibaba_cloud' && session.isAdmin;
+  const showAcr = acrSelected && !showMogong && activeTab !== 'platform' && activeTab !== 'mine' && provider === 'alibaba_cloud' && canManageCloud;
   const [mogongActionHost, setMogongActionHost] = useState<HTMLDivElement | null>(null);
   const [mogongFilterHost, setMogongFilterHost] = useState<HTMLDivElement | null>(null);
   const [mogongRefreshRevision, setMogongRefreshRevision] = useState(0);
@@ -570,12 +606,11 @@ function CloudImageCenterScreen({
   const cachedPlatformAssets = screenCache?.read<PlatformImageAssetListPayload>(
     apiBaseUrl,
     session.token,
-    'platform-images:platform',
+    `platform-images:platform${resourceSuffix}`,
   );
-  const cachedMineAssets = screenCache?.read<ImageCenterMineSnapshot>(apiBaseUrl, session.token, 'image-center:mine');
-  const cachedCustomScope = screenCache?.read<ImageCatalogScopePayload>(apiBaseUrl, session.token, 'image-center:custom');
-  const cachedPublicScope = screenCache?.read<ImageCatalogScopePayload>(apiBaseUrl, session.token, 'image-center:public');
-  const cachedMetadata = screenCache?.read<ImageCenterMetadata>(apiBaseUrl, session.token, 'image-center:metadata');
+  const cachedMineAssets = screenCache?.read<ImageCenterMineSnapshot>(apiBaseUrl, session.token, `image-center:mine${resourceSuffix}`);
+  const cachedCustomScope = screenCache?.read<ImageCatalogScopePayload>(apiBaseUrl, session.token, `image-center:custom${resourceSuffix}`);
+  const cachedPublicScope = screenCache?.read<ImageCatalogScopePayload>(apiBaseUrl, session.token, `image-center:public${resourceSuffix}`);
   const cachedActiveTab =
     activeTab === 'platform'
       ? cachedPlatformAssets
@@ -589,9 +624,11 @@ function CloudImageCenterScreen({
   const [platformAssets, setPlatformAssets] = useState<PlatformImageAsset[]>(() => cachedPlatformAssets?.data.items ?? []);
   const [platformContainers, setPlatformContainers] = useState<PlatformContainerImage[]>([]);
   const [containersLoaded, setContainersLoaded] = useState(false);
+  const [containerError, setContainerError] = useState('');
+  const [containerAttempt, setContainerAttempt] = useState(0);
   const [myAssets, setMyAssets] = useState<PlatformImageAsset[]>(() => cachedMineAssets?.data.assets ?? []);
   const [platformImageTags, setAvailablePlatformImageTags] = useState<PlatformImageTag[]>(
-    () => cachedMetadata?.data.platformImageTags ?? [],
+    () => screenCache?.read<PlatformImageTag[]>(apiBaseUrl, session.token, `${metadataKey}:tags`)?.data ?? [],
   );
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [deletingTag, setDeletingTag] = useState<PlatformImageTag | null>(null);
@@ -602,6 +639,7 @@ function CloudImageCenterScreen({
   const [platformCreatedByFilter, setPlatformCreatedByFilter] = useState('');
   const [platformTagFilter, setPlatformTagFilter] = useState('');
   const [myTagFilter, setMyTagFilter] = useState('');
+  const [regionFilters, setRegionFilters] = useState<Partial<Record<ActiveTab, string>>>({});
   const [publicScope, setPublicScope] = useState<ImageCatalogScopePayload | null>(() => cachedPublicScope?.data ?? null);
   const [customScope, setCustomScope] = useState<ImageCatalogScopePayload | null>(() => cachedCustomScope?.data ?? null);
   const [loadedTabs, setLoadedTabs] = useState<Record<ActiveTab, boolean>>(() => ({
@@ -614,6 +652,7 @@ function CloudImageCenterScreen({
   const [revalidationErrors, setRevalidationErrors] = useState<TabErrorMap>({});
   const [actionErrorMessage, setActionErrorMessage] = useState('');
   const [metadataErrorMessage, setMetadataErrorMessage] = useState('');
+  const [metadataAttempt, setMetadataAttempt] = useState(0);
   useEffect(() => {
     // Retained pages must not present a previous write failure as a new load failure.
     if (isPageActive) setActionErrorMessage('');
@@ -640,10 +679,13 @@ function CloudImageCenterScreen({
   const [collectDraft, setCollectDraft] = useState<{ snapshot: ImageSnapshot; displayName: string; tagIds: string[];
     asset?: PlatformImageAsset; error: string } | null>(null);
   const collectSubmittingRef = useRef(false);
-  const [cloudContexts, setCloudContexts] = useState<CloudAccountContext[]>(() => cachedMetadata?.data.cloudContexts ?? []);
+  const [cloudContexts, setCloudContexts] = useState<CloudAccountContext[]>(() =>
+    screenCache?.read<CloudAccountContext[]>(apiBaseUrl, session.token, `${metadataKey}:contexts`)?.data ?? []);
   const [imageImportJobs, setImageImportJobs] = useState<ImageImportJob[]>(
-    () => cachedMetadata?.data.imageImportJobs ?? cachedMineAssets?.data.jobs ?? [],
+    () => screenCache?.read<ImageImportJob[]>(apiBaseUrl, session.token, `${metadataKey}:jobs`)?.data ?? cachedMineAssets?.data.jobs ?? [],
   );
+  const [importJobsReady, setImportJobsReady] = useState(false);
+  const canCheckImportStatus = !canReadPrivateImages || importJobsReady;
   const [imageImportDraft, setImageImportDraft] = useState<ImageImportDialogDraft | null>(null);
   const [imageImportErrorMessage, setImageImportErrorMessage] = useState('');
   const [imageImportSuccessMessage, setImageImportSuccessMessage] = useState('');
@@ -747,11 +789,12 @@ function CloudImageCenterScreen({
         ? replacePlatformAsset(previous, nextAsset)
         : upsertPlatformAsset(previous, nextAsset);
     });
-    setMyAssets((previous) =>
-      previous.some((item) => item.id === nextAsset.id)
-        ? replacePlatformAsset(previous, nextAsset)
-        : previous,
-    );
+    setMyAssets((previous) => {
+      if (creator && nextAsset.ownerUserId !== session.profile?.id && nextAsset.visibility === 'private') {
+        return previous.filter(item => item.id !== nextAsset.id);
+      }
+      return previous.some(item => item.id === nextAsset.id) ? replacePlatformAsset(previous, nextAsset) : previous;
+    });
   }
 
   function removeAssetFromViews(assetId: string) {
@@ -768,7 +811,13 @@ function CloudImageCenterScreen({
     screenCache?.invalidate(apiBaseUrl, session.token, 'image-center:mine');
   }
 
+  function canManageAsset(asset: PlatformImageAsset) {
+    return !workspace?.isReadOnly && asset.canManage !== false
+      && (session.isAdmin || (creator ? asset.ownerUserId === session.profile?.id : activeTab === 'mine'));
+  }
+
   function handleCreateInstance(asset: PlatformImageAsset) {
+    if (!canCreateInstances || workspace?.isReadOnly || workspace && !workspace.capabilities.provisioning || !canCreateInstanceFromAsset(asset)) return;
     const nextSearchParams = new URLSearchParams({
       create: '1',
       platformImageAssetId: asset.id,
@@ -777,7 +826,7 @@ function CloudImageCenterScreen({
   }
 
   function setActiveMainView(nextView: 'platform' | 'mine' | 'cloud') {
-    if (nextView === 'cloud' && !session.isAdmin) {
+    if (nextView === 'cloud' && !canManageCloud) {
       setActiveTab('platform');
       return;
     }
@@ -787,20 +836,24 @@ function CloudImageCenterScreen({
       return;
     }
 
+    if (nextView === 'mine' && !canReadPrivateImages) return;
     setActiveTab(nextView);
   }
 
   const activeCloudContext = (workspace ? workspace.contexts : cloudContexts).find((context) => context.provider === provider && context.status === 'ready' && (workspace ? context.id === workspace.activeCloudAccountContextId && context.cloudWorkspaceId === workspace.id : context.isActive)) ?? null;
-  const imageImportUnavailableMessage = !activeCloudContext
-    ? `请先由管理员保存云配置并完成${providerName}账号验证。`
+  const imageImportUnavailableMessage = workspace
+    ? workspace.capabilities.imageImport ? null : '当前镜像导入暂不可用，请联系管理员核对配置。'
+    : !activeCloudContext
+    ? '请联系平台管理员在工作台的「基础配置」完成镜像导入配置。'
     : !activeCloudContext.imageImportBucket.trim() || activeCloudContext.bucketStatus === 'unconfigured'
-      ? `当前${providerName}账号未配置镜像导入 Bucket，请先在云配置中填写自定义 ${objectStorageName} 存储桶名。`
+      ? `镜像导入缺少 ${objectStorageName} 存储桶，请由平台管理员在工作台的「基础配置」填写桶名。`
       : activeCloudContext.bucketStatus !== 'ready'
         ? activeCloudContext.lastError?.trim() || '配置的镜像导入 Bucket 不可用，请检查名称、地域和权限。'
         : null;
-  const canImportImages = !workspace?.isReadOnly && (!workspace || workspace.capabilities.imageImport) && imageImportUnavailableMessage === null;
+  const canImportImages = canUploadImages && !workspace?.isReadOnly && (!workspace || workspace.capabilities.imageImport) && imageImportUnavailableMessage === null;
 
   function openImageImportDialog() {
+    if (!canImportImages) return;
     setImageImportDraft(createImageImportDraft(provider));
     setImageImportErrorMessage('');
     setImageImportSuccessMessage('');
@@ -821,6 +874,11 @@ function CloudImageCenterScreen({
     setImageImportErrorMessage('');
   }
 
+  function readImportJobs(token: string, force = false) {
+    const load = async () => (await fetchImageImportJobs(apiBaseUrl, token)).items;
+    return screenCache ? screenCache.load(apiBaseUrl, token, `${metadataKey}:jobs`, load, { force }) : load();
+  }
+
   async function refreshMyAssets(
     token: string,
     isActive = () => true,
@@ -829,6 +887,7 @@ function CloudImageCenterScreen({
       force?: boolean;
     } = {},
   ) {
+    if (!canReadPrivateImages || !mountedRef.current) return false;
     const requestVersion = mineRequestVersionRef.current + 1;
     mineRequestVersionRef.current = requestVersion;
     const imageImportJobsRequestVersion = imageImportJobsRequestVersionRef.current + 1;
@@ -840,37 +899,13 @@ function CloudImageCenterScreen({
     }
 
     try {
-      const cachedMineSnapshot = screenCache?.read<ImageCenterMineSnapshot>(apiBaseUrl, token, 'image-center:mine');
-      const snapshot =
-        cachedMineSnapshot?.isFresh && !options.force
-          ? cachedMineSnapshot.data
-          : await (
-              screenCache
-                ? screenCache.load(
-                    apiBaseUrl,
-                    token,
-                    'image-center:mine',
-                    async (): Promise<ImageCenterMineSnapshot> => {
-                      const [jobsPayload, myAssetsPayload] = await Promise.all([
-                        fetchImageImportJobs(apiBaseUrl, token),
-                        checkedPlatformImages(apiBaseUrl, token, 'mine'),
-                      ]);
-
-                      return {
-                        assets: myAssetsPayload.items,
-                        jobs: jobsPayload.items,
-                      };
-                    },
-                    { force: options.force },
-                  )
-                : Promise.all([
-                    fetchImageImportJobs(apiBaseUrl, token),
-                    checkedPlatformImages(apiBaseUrl, token, 'mine'),
-                  ]).then(([jobsPayload, myAssetsPayload]) => ({
-                    assets: myAssetsPayload.items,
-                    jobs: jobsPayload.items,
-                  }))
-            );
+      const key = `image-center:mine${resourceSuffix}`;
+      const cachedMineSnapshot = screenCache?.read<ImageCenterMineSnapshot>(apiBaseUrl, token, key);
+      const load = async (): Promise<ImageCenterMineSnapshot> => {
+        const [jobs, images] = await Promise.all([readImportJobs(token, options.force), checkedPlatformImages(apiBaseUrl, token, 'mine')]);
+        return { jobs, assets: images.items };
+      };
+      const snapshot = await (screenCache ? screenCache.load(apiBaseUrl, token, key, load, { force: options.force }) : load());
 
       if (
         !isActive() ||
@@ -881,6 +916,7 @@ function CloudImageCenterScreen({
       }
 
       setImageImportJobs(snapshot.jobs);
+      setImportJobsReady(true);
       setMyAssets(snapshot.assets);
       if (!cachedMineSnapshot?.isFresh || options.force) {
         markTableContentUpdated('mine');
@@ -913,9 +949,10 @@ function CloudImageCenterScreen({
       return;
     }
 
-    if (!session.isReady || !session.token) {
+    if (!session.isReady || !session.token || !canReadImages) {
       setCloudContexts([]);
       setImageImportJobs([]);
+      setImportJobsReady(false);
       setAvailablePlatformImageTags([]);
       return;
     }
@@ -926,86 +963,60 @@ function CloudImageCenterScreen({
     imageImportJobsRequestVersionRef.current = imageImportJobsRequestVersion;
     const platformImageTagsRequestVersion = platformImageTagsRequestVersionRef.current + 1;
     platformImageTagsRequestVersionRef.current = platformImageTagsRequestVersion;
-    const cachedMetadata = screenCache?.read<ImageCenterMetadata>(apiBaseUrl, token, 'image-center:metadata');
-
-    if (cachedMetadata?.isFresh) {
-      setMetadataErrorMessage('');
-      setCloudContexts(cachedMetadata.data.cloudContexts);
-      setImageImportJobs(cachedMetadata.data.imageImportJobs);
-      setAvailablePlatformImageTags(cachedMetadata.data.platformImageTags);
-
-      return () => {
-        isActive = false;
-      };
+    setMetadataErrorMessage('');
+    function showError(error: unknown) {
+      if (!isActive) return;
+      if (isUnauthorizedAdminError(error)) session.logout();
+      else setMetadataErrorMessage(error instanceof Error ? error.message : '镜像配置加载失败');
     }
-
-    const loadMetadata = async (): Promise<ImageCenterMetadata> => {
-      const [cloudContexts, imageImportJobs, platformImageTags] = await Promise.all([
-        fetchCloudAccountContexts(apiBaseUrl, token),
-        fetchImageImportJobs(apiBaseUrl, token),
-        fetchPlatformImageTags(apiBaseUrl, token),
-      ]);
-
-      return {
-        cloudContexts,
-        imageImportJobs: imageImportJobs.items,
-        platformImageTags: platformImageTags.items,
-      };
-    };
-    const request = screenCache
-      ? screenCache.load(apiBaseUrl, token, 'image-center:metadata', loadMetadata)
-      : loadMetadata();
-
-    request
-      .then((metadata) => {
-        if (!isActive) {
-          return;
+    const loadTags = async () => (await fetchPlatformImageTags(apiBaseUrl, token)).items;
+    const tags = screenCache ? screenCache.load(apiBaseUrl, token, `${metadataKey}:tags`, loadTags) : loadTags();
+    void tags.then(items => {
+      if (isActive && platformImageTagsRequestVersionRef.current === platformImageTagsRequestVersion) setAvailablePlatformImageTags(items);
+    }).catch(showError);
+    if (canReadPrivateImages) {
+      void readImportJobs(token).then(jobs => {
+        if (isActive && imageImportJobsRequestVersionRef.current === imageImportJobsRequestVersion) {
+          setImageImportJobs(jobs);
+          setImportJobsReady(true);
         }
-        setMetadataErrorMessage('');
-        setCloudContexts(metadata.cloudContexts);
-        if (imageImportJobsRequestVersionRef.current === imageImportJobsRequestVersion) {
-          setImageImportJobs(metadata.imageImportJobs);
-        }
-        if (platformImageTagsRequestVersionRef.current === platformImageTagsRequestVersion) {
-          setAvailablePlatformImageTags(metadata.platformImageTags);
-        }
-      })
-      .catch((error) => {
-        if (!isActive) {
-          return;
-        }
-        if (isUnauthorizedAdminError(error)) {
-          session.logout();
-          return;
-        }
-        setMetadataErrorMessage(error instanceof Error ? error.message : '云账号上下文加载失败');
+      }).catch(error => {
+        if (isActive && imageImportJobsRequestVersionRef.current === imageImportJobsRequestVersion) setImportJobsReady(false);
+        showError(error);
       });
+    }
+    if (needsLegacyCloudContexts) {
+      const loadContexts = () => fetchCloudAccountContexts(apiBaseUrl, token);
+      const contexts = screenCache ? screenCache.load(apiBaseUrl, token, `${metadataKey}:contexts`, loadContexts) : loadContexts();
+      void contexts.then(items => { if (isActive) setCloudContexts(items); }).catch(showError);
+    }
 
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, isPageActive, screenCache, session.isReady, session.token]);
+  }, [apiBaseUrl, isPageActive, screenCache, session.isReady, session.token, canReadImages, canReadPrivateImages, metadataKey, needsLegacyCloudContexts, metadataAttempt]);
 
   const hasImportingJobs = imageImportJobs.some((job) => job.status === 'importing');
   const hasCreatingImages = myAssets.some((asset) => /^Creating\b/i.test(asset.sourceSnapshotStatus?.trim() ?? ''));
 
   useEffect(() => {
-    if (!isPageActive || !session.token || activeTab !== 'platform' || showMogong) return;
+    if (!isPageActive || !session.token || !canReadImages || activeTab !== 'platform' || showMogong) return;
     let active = true;
+    setContainerError('');
     const load = () => fetchPlatformContainerImages(apiBaseUrl, session.token!);
-    const request = screenCache ? screenCache.load(apiBaseUrl, session.token, 'platform-container-images:platform', load) : load();
+    const request = screenCache ? screenCache.load(apiBaseUrl, session.token, `platform-container-images:platform${resourceSuffix}`, load) : load();
     request.then((payload) => {
       if (active) { setPlatformContainers(payload.items); setContainersLoaded(true); }
     }).catch((error) => {
       if (!active) return;
       if (isUnauthorizedAdminError(error)) session.logout();
-      else { setContainersLoaded(true); setActionErrorMessage(error instanceof Error ? error.message : '容器镜像加载失败'); }
+      else setContainerError(error instanceof Error ? error.message : '容器镜像加载失败');
     });
     return () => { active = false; };
-  }, [activeTab, apiBaseUrl, isPageActive, screenCache, session.token, showMogong]);
+  }, [activeTab, apiBaseUrl, isPageActive, screenCache, session.token, showMogong, canReadImages, resourceSuffix, containerAttempt]);
 
   useEffect(() => {
-    if (!isPageActive || !session.token || (!hasImportingJobs && !hasCreatingImages)) {
+    if (!isPageActive || !session.token || !canReadPrivateImages || (!hasImportingJobs && !hasCreatingImages)) {
       return;
     }
 
@@ -1035,7 +1046,7 @@ function CloudImageCenterScreen({
   }, [apiBaseUrl, hasCreatingImages, hasImportingJobs, isPageActive, session.token]);
 
   useEffect(() => {
-    if (!isPageActive || !session.isReady || showAcr) {
+    if (!isPageActive || !session.isReady || showAcr || !canReadImages || activeTab === 'mine' && !canReadPrivateImages || (activeTab === 'custom' || activeTab === 'public') && !canManageCloud) {
       return;
     }
 
@@ -1065,10 +1076,10 @@ function CloudImageCenterScreen({
       apiBaseUrl,
       session.token,
       activeTab === 'platform'
-        ? 'platform-images:platform'
+        ? `platform-images:platform${resourceSuffix}`
         : activeTab === 'mine'
-          ? 'image-center:mine'
-          : `image-center:${activeTab}`,
+          ? `image-center:mine${resourceSuffix}`
+          : `image-center:${activeTab}${resourceSuffix}`,
     );
 
     if (
@@ -1103,7 +1114,7 @@ function CloudImageCenterScreen({
               ? screenCache.load(
                   apiBaseUrl,
                   token,
-                  'platform-images:platform',
+                  `platform-images:platform${resourceSuffix}`,
                   () => checkedPlatformImages(apiBaseUrl, token, 'platform'),
                   { force: loadAttempt > 0 },
                 )
@@ -1124,7 +1135,7 @@ function CloudImageCenterScreen({
                   ? screenCache.load(
                       apiBaseUrl,
                       token,
-                      'image-center:custom',
+                      `image-center:custom${resourceSuffix}`,
                       () => checkedCustomCatalog(apiBaseUrl, token),
                       { force: loadAttempt > 0 },
                     )
@@ -1142,7 +1153,7 @@ function CloudImageCenterScreen({
                   ? screenCache.load(
                       apiBaseUrl,
                       token,
-                      'image-center:public',
+                      `image-center:public${resourceSuffix}`,
                       () => checkedPublicCatalog(apiBaseUrl, token),
                       { force: loadAttempt > 0 },
                     )
@@ -1204,10 +1215,14 @@ function CloudImageCenterScreen({
     session.isReady,
     session.token,
     showAcr,
+    canReadImages,
+    canReadPrivateImages,
+    canManageCloud,
+    resourceSuffix,
   ]);
 
   async function handleSyncPublicImages() {
-    if (!session.token) {
+    if (!session.token || !canManageCloud || workspace?.isReadOnly) {
       return;
     }
 
@@ -1241,7 +1256,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleSyncCustomImages() {
-    if (!session.token) {
+    if (!session.token || !canManageCloud || workspace?.isReadOnly) {
       return;
     }
 
@@ -1275,7 +1290,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleSubmitImageImport() {
-    if (!session.token || !imageImportDraft || !activeCloudContext || !canImportImages) {
+    if (!session.token || !imageImportDraft || !canImportImages) {
       setImageImportErrorMessage(imageImportUnavailableMessage ?? '当前镜像导入不可用。');
       return;
     }
@@ -1318,7 +1333,7 @@ function CloudImageCenterScreen({
       setImageImportSuccessMessage('');
       setImageImportProgress(0);
       const sessionPayload = await createImageImport(apiBaseUrl, session.token, {
-        cloudContextId: activeCloudContext.id,
+        ...(activeCloudContext ? { cloudContextId: activeCloudContext.id } : {}),
         displayName: imageImportDraft.displayName.trim(),
         defaultHostName: imageImportDraft.defaultHostName.trim() || undefined,
         defaultPassword: imageImportDraft.defaultPassword || undefined,
@@ -1374,7 +1389,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleRetryImageImport(job: ImageImportJob) {
-    if (!session.token) {
+    if (!session.token || !canImportImages) {
       return;
     }
 
@@ -1398,10 +1413,10 @@ function CloudImageCenterScreen({
   }
 
   async function handleCollectSnapshot() {
-    if (!session.token || !collectDraft || collectSubmittingRef.current) return;
+    if (!session.token || !canManageCloud || !canWriteImages || workspace?.isReadOnly || !collectDraft || collectSubmittingRef.current) return;
     const draft = collectDraft, snapshot = draft.snapshot, displayName = draft.displayName.trim();
     if (!displayName) { setCollectDraft({ ...draft, error: '请填写平台镜像名。' }); return; }
-    const actionKey = `collect:${snapshot.scope}:${snapshot.imageId}`;
+    const actionKey = `collect:${snapshot.id}`;
     collectSubmittingRef.current = true;
     try {
       setActionErrorMessage('');
@@ -1436,6 +1451,7 @@ function CloudImageCenterScreen({
   }
 
   function openRenameDialog(asset: PlatformImageAsset) {
+    if (!canWriteImages || !canManageAsset(asset)) return;
     setRenamingAsset(asset);
     setRenameDraft(asset.displayName);
   }
@@ -1446,7 +1462,7 @@ function CloudImageCenterScreen({
   }
 
   async function createPlatformImageTagForAsset(name: string) {
-    if (!session.token || !session.isAdmin) {
+    if (!session.token || !canManageCloud || workspace?.isReadOnly) {
       throw new Error('仅管理员可以新建镜像标签。');
     }
 
@@ -1473,7 +1489,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleDeleteTag() {
-    if (!deletingTag || !session.token || !session.isAdmin || pendingActionKeys.includes('delete:platform-image-tag')) return;
+    if (!deletingTag || !session.token || !canManageCloud || workspace?.isReadOnly || pendingActionKeys.includes('delete:platform-image-tag')) return;
     const tagId = deletingTag.id;
     const actionKey = 'delete:platform-image-tag';
     try {
@@ -1505,7 +1521,7 @@ function CloudImageCenterScreen({
   }
 
   async function savePlatformImageTags(asset: PlatformImageAsset, tagIds: string[]) {
-    if (!session.token) {
+    if (!session.token || !canWriteImages || !canManageAsset(asset)) {
       throw new Error('登录已失效。');
     }
 
@@ -1535,7 +1551,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleRenamePlatformAsset() {
-    if (!renamingAsset || !session.token) {
+    if (!renamingAsset || !session.token || !canWriteImages || !canManageAsset(renamingAsset)) {
       return;
     }
 
@@ -1566,7 +1582,7 @@ function CloudImageCenterScreen({
   }
 
   async function handlePublishPlatformAsset(asset: PlatformImageAsset) {
-    if (!session.token) {
+    if (!session.token || !canPublishImages || !canManageAsset(asset) || asset.canChangeVisibility === false || !canCreateInstanceFromAsset(asset)) {
       return;
     }
 
@@ -1590,7 +1606,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleUnpublishPlatformAsset(asset: PlatformImageAsset) {
-    if (!session.token) {
+    if (!session.token || !canPublishImages || !canManageAsset(asset) || asset.canChangeVisibility === false) {
       return;
     }
 
@@ -1615,7 +1631,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleRemovePlatformAsset(asset: PlatformImageAsset) {
-    if (!session.token) {
+    if (!session.token || !canDeleteImages || !canManageAsset(asset)) {
       return;
     }
 
@@ -1641,7 +1657,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleRemoveContainerAsset(asset: PlatformContainerImage) {
-    if (!session.token) return;
+    if (!session.token || !canManageCloud || workspace?.isReadOnly) return;
     const actionKey = `remove:container:${asset.id}`;
     try {
       setActionErrorMessage('');
@@ -1658,7 +1674,7 @@ function CloudImageCenterScreen({
   }
 
   async function handleDeleteCustomSnapshot(snapshot: ImageSnapshot, deleteOwnedSnapshots: boolean) {
-    if (!session.token) {
+    if (!session.token || !canManageCloud || !canDeleteImages || workspace?.isReadOnly) {
       return;
     }
 
@@ -1695,31 +1711,45 @@ function CloudImageCenterScreen({
       .sort((left, right) => left.localeCompare(right, 'zh-CN')),
     [platformAssets, platformContainers],
   );
+  const showRegionFilter = !showMogong && !showAcr && (activeTab !== 'platform' || platformTypeFilter !== 'container');
+  const regionFilter = showRegionFilter ? regionFilters[activeTab] ?? '' : '';
+  const regionOptions = useMemo(() => {
+    if (!showRegionFilter) return [];
+    const images = activeTab === 'platform' ? platformAssets : activeTab === 'mine' ? myAssets
+      : (activeTab === 'public' ? publicScope : customScope)?.snapshots ?? [];
+    const ids = new Set(images.map(image => image.regionId).filter(Boolean));
+    if (regionFilter) ids.add(regionFilter);
+    return Array.from(ids, value => ({ value, label: cloudRegionLabel(value) }))
+      .sort((left, right) => left.label.localeCompare(right.label, 'zh-CN') || left.value.localeCompare(right.value));
+  }, [showRegionFilter, activeTab, platformAssets, myAssets, publicScope, customScope, regionFilter]);
+  const regionControl = showRegionFilter && <AdminSelectField ariaLabel="按镜像区域筛选" className="w-28 max-w-full"
+    emptyOptionLabel="全部区域" options={regionOptions} value={regionFilter}
+    onValueChange={value => { setRegionFilters(previous => ({ ...previous, [activeTab]: value })); setPage(activeTab, 1); }} />;
   const keyword = normalizeKeyword(searchName);
   const filteredPlatformAssets = useMemo(() =>
     activeTab === 'platform' && !showMogong && platformTypeFilter !== 'container' ? platformAssets.filter(asset =>
-      matchesPlatformAssetSearch(asset, keyword) &&
+      matchesPlatformAssetSearch(asset, keyword) && (!regionFilter || asset.regionId === regionFilter) &&
       (!platformCreatedByFilter || getPlatformAssetCreator(asset) === platformCreatedByFilter) &&
       (!platformTagFilter || asset.tags.some(tag => tag.id === platformTagFilter))) : [],
-    [activeTab, keyword, platformAssets, platformCreatedByFilter, platformTagFilter, platformTypeFilter, showMogong],
+    [activeTab, keyword, platformAssets, platformCreatedByFilter, platformTagFilter, platformTypeFilter, regionFilter, showMogong],
   );
   const filteredPlatformContainers = useMemo(() =>
-    activeTab === 'platform' && !showMogong && platformTypeFilter !== 'vm' && !platformTagFilter ? platformContainers.filter(asset =>
+    activeTab === 'platform' && !showMogong && platformTypeFilter !== 'vm' && !platformTagFilter && !regionFilter ? platformContainers.filter(asset =>
       (!keyword || asset.displayName.toLowerCase().includes(keyword)) &&
       (!platformCreatedByFilter || (asset.creator?.trim() || '—') === platformCreatedByFilter)) : [],
-    [activeTab, keyword, platformContainers, platformCreatedByFilter, platformTagFilter, platformTypeFilter, showMogong],
+    [activeTab, keyword, platformContainers, platformCreatedByFilter, platformTagFilter, platformTypeFilter, regionFilter, showMogong],
   );
   const filteredMyAssets = useMemo(() => activeTab === 'mine' ? myAssets.filter(
-    asset => matchesPlatformAssetSearch(asset, keyword) && (!myTagFilter || asset.tags.some(tag => tag.id === myTagFilter))) : [],
-    [activeTab, keyword, myAssets, myTagFilter],
+    asset => matchesPlatformAssetSearch(asset, keyword) && (!regionFilter || asset.regionId === regionFilter) && (!myTagFilter || asset.tags.some(tag => tag.id === myTagFilter))) : [],
+    [activeTab, keyword, myAssets, myTagFilter, regionFilter],
   );
   const filteredCustomSnapshots = useMemo(() => activeTab === 'custom' && !showAcr
-    ? (customScope?.snapshots ?? []).filter(snapshot => matchesSnapshotSearch(snapshot, keyword)) : [],
-    [activeTab, customScope?.snapshots, keyword, showAcr],
+    ? (customScope?.snapshots ?? []).filter(snapshot => (!regionFilter || snapshot.regionId === regionFilter) && matchesSnapshotSearch(snapshot, keyword)) : [],
+    [activeTab, customScope?.snapshots, keyword, regionFilter, showAcr],
   );
   const filteredPublicSnapshots = useMemo(() => activeTab === 'public'
-    ? (publicScope?.snapshots ?? []).filter(snapshot => matchesSnapshotSearch(snapshot, keyword)) : [],
-    [activeTab, keyword, publicScope?.snapshots],
+    ? (publicScope?.snapshots ?? []).filter(snapshot => (!regionFilter || snapshot.regionId === regionFilter) && matchesSnapshotSearch(snapshot, keyword)) : [],
+    [activeTab, keyword, publicScope?.snapshots, regionFilter],
   );
 
   const activeItemsCount =
@@ -1737,11 +1767,17 @@ function CloudImageCenterScreen({
 
   const activePagination = getPagination(activeItemsCount, tabPages[activeTab], pageSize);
 
+  const wantsVm = activeTab === 'platform' && platformTypeFilter !== 'container';
+  const wantsContainers = activeTab === 'platform' && platformTypeFilter !== 'vm' && !platformTagFilter && !regionFilter;
+  const vmPending = wantsVm && !loadedTabs.platform && !tabErrors.platform;
+  const containersPending = wantsContainers && !containersLoaded && !containerError;
+  const platformPending = vmPending || containersPending;
+  const platformError = (wantsVm && tabErrors.platform) || (wantsContainers && containerError) || '';
   useEffect(() => {
-    if (tabPages[activeTab] !== activePagination.page) {
+    if (!platformPending && tabPages[activeTab] !== activePagination.page) {
       setPage(activeTab, activePagination.page);
     }
-  }, [activePagination.page, activeTab, tabPages]);
+  }, [activePagination.page, activeTab, tabPages, platformPending]);
 
   function handlePageSizeChange(nextValue: 20 | 50 | 100) {
     setPageSize(nextValue);
@@ -1757,15 +1793,26 @@ function CloudImageCenterScreen({
   const pagedCustomSnapshots = filteredCustomSnapshots.slice(activePagination.startIndex, activePagination.endIndex);
   const pagedPublicSnapshots = filteredPublicSnapshots.slice(activePagination.startIndex, activePagination.endIndex);
 
+  const focusedAsset = useRef<string | null>(null);
+  useEffect(() => {
+    if (!assetId || focusedAsset.current === assetId) return;
+    const row = document.querySelector<HTMLElement>('[data-home-resource-id]');
+    if (row?.dataset.homeResourceId !== assetId) return;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: 'nearest' });
+    focusedAsset.current = assetId;
+  }, [assetId, pagedMyAssets, pagedPlatformAssets]);
+
   const collectedImageIds = useMemo(() => buildCollectedImageIdSet(platformAssets), [platformAssets]);
   const visibleImageImportJobs = useMemo(() => {
     const myAssetIds = new Set(myAssets.map(asset => asset.id));
-    return imageImportJobs.filter(job => shouldShowImageImportJob(job, myAssetIds));
-  }, [imageImportJobs, myAssets]);
+    return imageImportJobs.filter(job => (!creator && !assetId || Boolean(job.platformImageAssetId && myAssetIds.has(job.platformImageAssetId)))
+      && shouldShowImageImportJob(job, myAssetIds));
+  }, [imageImportJobs, myAssets, creator, assetId]);
   const importingAssetIds = useMemo(() => new Set(
     imageImportJobs
       .filter((job) => job.status === 'importing')
-      .flatMap((job) => [job.platformImageAssetId, job.imageId].filter((value): value is string => Boolean(value))),
+      .flatMap((job) => [job.platformImageAssetId, job.imageId && job.regionId ? `${job.regionId}:${job.imageId}` : null].filter((value): value is string => Boolean(value))),
   ), [imageImportJobs]);
 
   function renderAssetRows(
@@ -1774,7 +1821,8 @@ function CloudImageCenterScreen({
     view: 'platform' | 'mine',
   ) {
     return items.map((asset) => {
-      const [nameColumn, typeColumn, imageIdColumn, tagsColumn] = columns;
+      const sourceView = creator ? asset.ownerUserId === session.profile?.id ? 'mine' : 'platform' : view;
+      const [nameColumn, typeColumn, imageIdColumn, region, tagsColumn] = columns;
       const statusColumn = columns.find(column => column.id === 'status');
       const createdByColumn = columns.find(column => column.id === 'createdBy');
       const actionsColumn = columns.find(column => column.id === 'actions');
@@ -1785,21 +1833,21 @@ function CloudImageCenterScreen({
       const isPending = [renameActionKey, visibilityActionKey, taggingActionKey, removeActionKey].some((key) =>
         pendingActionKeys.includes(key),
       );
-      const canManageAsset = !workspace?.isReadOnly && (view === 'platform'
+      const canManageRow = !workspace?.isReadOnly && (sourceView === 'platform'
         ? session.isAdmin && asset.canManage !== false : asset.canManage !== false);
-      const canToggleVisibility = asset.canChangeVisibility ?? Boolean(asset.ownerUserId);
-      const canManageTags = canManageAsset;
+      const canToggleVisibility = canPublishImages && (asset.canChangeVisibility ?? Boolean(asset.ownerUserId));
+      const canManageTags = canManageRow && canWriteImages;
       const isImportingAsset =
         importingAssetIds.has(asset.id) ||
-        importingAssetIds.has(asset.imageId) ||
+        importingAssetIds.has(`${asset.regionId}:${asset.imageId}`) ||
         /^Creating\b/i.test(asset.sourceSnapshotStatus?.trim() ?? '');
-      const canCreate = !workspace?.isReadOnly && (!workspace || workspace.capabilities.provisioning) && canCreateInstanceFromAsset(asset);
+      const canCreate = canCreateInstances && !workspace?.isReadOnly && (!workspace || workspace.capabilities.provisioning) && canCreateInstanceFromAsset(asset);
 
       return (
-        <TableRow key={asset.id}>
+        <TableRow key={asset.id} data-home-resource-id={asset.id} data-state={asset.id === assetId ? 'selected' : undefined} tabIndex={asset.id === assetId ? -1 : undefined}>
           <AdminDataTableCell className="font-medium" column={nameColumn!}>
             <AdminDataTableText>{asset.displayName}</AdminDataTableText>
-            {view === 'mine' && isImportingAsset ? <span className="block text-xs text-muted-foreground">
+            {sourceView === 'mine' && isImportingAsset ? <span className="block text-xs text-muted-foreground">
               {asset.sourceSnapshotStatus ? formatCloudImageStatusText(asset.sourceSnapshotStatus, false) : '导入中'}
             </span> : null}
           </AdminDataTableCell>
@@ -1807,11 +1855,12 @@ function CloudImageCenterScreen({
           <AdminDataTableCell className="font-mono text-xs text-muted-foreground" column={imageIdColumn!}>
             {asset.imageId}
           </AdminDataTableCell>
+          <AdminDataTableCell column={region!}><span title={asset.regionId}>{cloudRegionLabel(asset.regionId)}</span></AdminDataTableCell>
           <AdminDataTableCell column={tagsColumn!}>
             <ImageTagsDropdown
               asset={asset}
               availableTags={platformImageTags}
-              canCreateTags={session.isAdmin && activeTab === 'platform'}
+              canCreateTags={canManageCloud && sourceView === 'platform'}
               canManage={canManageTags}
               onCreateTag={createPlatformImageTagForAsset}
               onSave={savePlatformImageTags}
@@ -1823,7 +1872,7 @@ function CloudImageCenterScreen({
             </Badge>
           </AdminDataTableCell> : null}
           <AdminDataTableCell column={createdByColumn!}>{getPlatformAssetCreator(asset)}</AdminDataTableCell>
-          <AdminDataTableCell column={actionsColumn!}>
+          {actionsColumn ? <AdminDataTableCell column={actionsColumn}>
             <div className="inline-flex flex-nowrap! items-center justify-start gap-1">
               {canCreate ? (
                 <Button
@@ -1836,17 +1885,17 @@ function CloudImageCenterScreen({
                   创建实例
                 </Button>
               ) : null}
-              {canManageAsset ? (
+              {canManageRow && (canWriteImages || canToggleVisibility || sourceView === 'mine' && canDeleteImages) ? (
                 <>
                   {!isImportingAsset ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button aria-label="更多操作" disabled={isPending} size="icon-sm" type="button" variant="ghost">
+                        <Button aria-label="更多操作" disabled={isPending || !canCheckImportStatus} size="icon-sm" type="button" variant="ghost">
                           <MoreHorizontal aria-hidden="true" />
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        {view === 'mine' && canToggleVisibility ? (
+                        {sourceView === 'mine' && canToggleVisibility ? (
                           <DropdownMenuItem
                             disabled={isPending || (asset.visibility !== 'platform' && !canCreateInstanceFromAsset(asset))}
                             onSelect={() => void (asset.visibility === 'platform'
@@ -1856,61 +1905,62 @@ function CloudImageCenterScreen({
                             {asset.visibility === 'platform' ? '回退为私有' : '发布到平台'}
                           </DropdownMenuItem>
                         ) : null}
-                        <DropdownMenuItem onSelect={() => openRenameDialog(asset)}>重命名</DropdownMenuItem>
-                        {view === 'platform' ? (canToggleVisibility ? (
+                        {canWriteImages ? <DropdownMenuItem onSelect={() => openRenameDialog(asset)}>重命名</DropdownMenuItem> : null}
+                        {sourceView === 'platform' ? (canToggleVisibility ? (
                           <DropdownMenuItem variant="destructive" onSelect={() => setConfirmState({ type: 'unpublish-platform', asset })}>
                             删除(回退为私有)
                           </DropdownMenuItem>
-                        ) : null) : (
+                        ) : null) : canDeleteImages ? (
                           <DropdownMenuItem variant="destructive" onSelect={() => setConfirmState({ type: 'remove-platform', asset })}>
                             {asset.sourceScope === 'public' ? '移除收录' : '删除'}
                           </DropdownMenuItem>
-                        )}
+                        ) : null}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   ) : null}
                 </>
               ) : null}
             </div>
-          </AdminDataTableCell>
+          </AdminDataTableCell> : null}
         </TableRow>
       );
     });
   }
 
   function renderContainerRows(items: PlatformContainerImage[], columns: readonly AdminDataColumn[]) {
-    const [nameColumn, typeColumn, imageIdColumn, tagsColumn, createdByColumn, actionsColumn] = columns;
+    const [nameColumn, typeColumn, imageIdColumn, region, tagsColumn, createdByColumn, actionsColumn] = columns;
     return items.map((asset) => (
       <TableRow key={`container:${asset.id}`}>
         <AdminDataTableCell className="font-medium" column={nameColumn!}><AdminDataTableText>{asset.displayName}</AdminDataTableText></AdminDataTableCell>
         <AdminDataTableCell column={typeColumn!}><span title={asset.acrMatch ? acrMatchLabels[asset.acrMatch] : undefined}>容器</span></AdminDataTableCell>
         <AdminDataTableCell column={imageIdColumn!}>—</AdminDataTableCell>
+        <AdminDataTableCell column={region!}>—</AdminDataTableCell>
         <AdminDataTableCell column={tagsColumn!}>—</AdminDataTableCell>
         <AdminDataTableCell column={createdByColumn!}>{asset.creator || '—'}</AdminDataTableCell>
-        <AdminDataTableCell column={actionsColumn!}>
-          {session.isAdmin && !workspace?.isReadOnly ? (
+        {actionsColumn ? <AdminDataTableCell column={actionsColumn}>
+          {canManageCloud && !workspace?.isReadOnly ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button aria-label={`更多操作 ${asset.displayName}`} disabled={pendingActionKeys.includes(`remove:container:${asset.id}`)} size="icon-sm" type="button" variant="ghost"><MoreHorizontal aria-hidden="true" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end"><DropdownMenuItem variant="destructive" onSelect={() => setConfirmState({ type: 'remove-container', asset })}>移除收录</DropdownMenuItem></DropdownMenuContent>
             </DropdownMenu>
           ) : null}
-        </AdminDataTableCell>
+        </AdminDataTableCell> : null}
       </TableRow>
     ));
   }
 
   function renderScopeRows(scope: 'custom' | 'public', snapshots: ImageSnapshot[], columns: readonly AdminDataColumn[]) {
     return snapshots.map((snapshot) => {
-      const [nameColumn, imageIdColumn, osColumn, statusColumn, actionsColumn] = columns;
-      const isCollected = collectedImageIds.has(snapshot.imageId);
-      const collectActionKey = `collect:${snapshot.scope}:${snapshot.imageId}`;
+      const [nameColumn, imageIdColumn, region, osColumn, statusColumn, actionsColumn] = columns;
+      const isCollected = collectedImageIds.has(`${snapshot.regionId}:${snapshot.imageId}`);
+      const collectActionKey = `collect:${snapshot.id}`;
       const deleteActionKey = `delete:custom:${snapshot.id}`;
       const isCollectPending = pendingActionKeys.includes(collectActionKey);
       const isDeletePending = pendingActionKeys.includes(deleteActionKey);
       const isImportingSnapshot = imageImportJobs.some(
         (job) =>
           job.status === 'importing' &&
-          (job.sourceSnapshotId === snapshot.id || (job.imageId !== null && job.imageId === snapshot.imageId)),
+          (job.sourceSnapshotId === snapshot.id || (job.regionId === snapshot.regionId && job.imageId === snapshot.imageId)),
       );
 
       return (
@@ -1921,17 +1971,18 @@ function CloudImageCenterScreen({
           <AdminDataTableCell className="font-mono text-xs text-muted-foreground" column={imageIdColumn!}>
             {snapshot.imageId}
           </AdminDataTableCell>
+          <AdminDataTableCell column={region!}><span title={snapshot.regionId}>{cloudRegionLabel(snapshot.regionId)}</span></AdminDataTableCell>
           <AdminDataTableCell column={osColumn!}>
             <AdminDataTableText>{snapshot.platform?.trim() || snapshot.osType?.trim() || '—'}</AdminDataTableText>
           </AdminDataTableCell>
           <AdminDataTableCell column={statusColumn!}>
             <Badge data-dense-tone={snapshot.isAvailable ? 'success' : /^Creating\b/i.test(snapshot.status ?? '') ? 'warning' : undefined} variant={snapshot.isAvailable ? 'default' : 'secondary'}>{snapshot.status === 'Deleted' && snapshot.ownedSnapshotCleanup ? '快照待回收' : formatImageStatus(snapshot)}</Badge>
           </AdminDataTableCell>
-          <AdminDataTableCell column={actionsColumn!}>
+          {actionsColumn ? <AdminDataTableCell column={actionsColumn}>
             <div className="inline-flex flex-nowrap! items-center justify-start gap-1">
-              {session.isAdmin && !workspace?.isReadOnly ? (
+              {canManageCloud && canWriteImages && !workspace?.isReadOnly ? (
                 <Button
-                  disabled={isCollected || isCollectPending || !snapshot.isAvailable || isImportingSnapshot}
+                  disabled={isCollected || isCollectPending || !snapshot.isAvailable || !canCheckImportStatus || isImportingSnapshot}
                   aria-label={`${isCollected ? '已收录' : '收录到平台'} ${snapshot.sourceImageName}`}
                   onClick={() => setCollectDraft({ snapshot, displayName: '', tagIds: [], error: '' })}
                   size="sm"
@@ -1941,7 +1992,7 @@ function CloudImageCenterScreen({
                   {isCollected ? '已收录' : '收录到平台'}
                 </Button>
               ) : null}
-              {scope === 'custom' && session.isAdmin && !workspace?.isReadOnly && !isImportingSnapshot ? (
+              {scope === 'custom' && canManageCloud && canDeleteImages && !workspace?.isReadOnly && canCheckImportStatus && !isImportingSnapshot ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button aria-label={`更多操作 ${snapshot.sourceImageName}`} disabled={isDeletePending} size="icon-sm" type="button" variant="ghost"><MoreHorizontal aria-hidden="true" /></Button>
@@ -1962,7 +2013,7 @@ function CloudImageCenterScreen({
                 </DropdownMenu>
               ) : null}
             </div>
-          </AdminDataTableCell>
+          </AdminDataTableCell> : null}
         </TableRow>
       );
     });
@@ -1983,37 +2034,39 @@ function CloudImageCenterScreen({
         : activeTab === 'custom'
           ? `${providerName}自定义镜像`
           : `${providerName}公共镜像`;
-  const activeColumns = activeTab === 'platform' ? PLATFORM_COLUMNS : activeTab === 'mine' ? ASSET_COLUMNS : CLOUD_IMAGE_COLUMNS;
-  const activeTabError = tabErrors[activeTab] ?? '';
+  const syncReport = activeTab === 'custom' ? customScope?.sync : activeTab === 'public' ? publicScope?.sync : undefined;
+  const viewColumns = activeTab === 'platform' ? PLATFORM_COLUMNS : activeTab === 'mine' ? ASSET_COLUMNS : CLOUD_IMAGE_COLUMNS;
+  const activeColumns = hasImageActions ? viewColumns : viewColumns.filter(column => column.id !== 'actions');
+  const activeTabError = activeTab === 'platform' ? (!activeItemsCount && !platformPending ? platformError : '') : tabErrors[activeTab] ?? '';
   const activeRevalidationError = revalidationErrors[activeTab] ?? '';
-  const isActiveTabLoading = (!loadedTabs[activeTab] || activeTab === 'platform' && !containersLoaded) && !activeTabError;
+  const isActiveTabLoading = activeTab === 'platform' ? platformPending && !activeItemsCount : !loadedTabs[activeTab] && !activeTabError;
   const isRefreshing = refreshingTabs[activeTab] || (isLoading && loadedTabs[activeTab]);
-  const hasActiveFilters = !!searchName || (activeTab === 'platform' && (!!platformTypeFilter || !!platformCreatedByFilter || !!platformTagFilter)) || (activeTab === 'mine' && !!myTagFilter);
+  const hasActiveFilters = !!searchName || !!regionFilter || (activeTab === 'platform' && (!!platformTypeFilter || !!platformCreatedByFilter || !!platformTagFilter)) || (activeTab === 'mine' && !!myTagFilter);
   const emptyState = hasActiveFilters
     ? {
         title: '没有匹配的镜像',
-        description: activeMainView === 'cloud'
-          ? '请调整名称或镜像 ID 筛选条件。'
-          : activeMainView === 'mine'
-            ? '请调整名称或标签筛选条件。'
-            : '请调整名称、类型、创建人或标签筛选条件。',
+        description: regionFilter ? '可切换到全部区域，或调整其他筛选条件。' : '请调整搜索词或筛选条件。',
       }
     : activeTab === 'platform'
       ? {
           title: '当前没有平台镜像',
-          description: '当前没有平台镜像。',
+          description: '已发布的私有镜像和已收录的镜像会列在这里。',
         }
       : activeTab === 'mine'
         ? {
             title: '当前没有我的镜像',
-            description: '当前没有我的镜像。',
+            description: '本人导入和从实例打包的镜像会列在这里。',
           }
         : {
             title: '当前没有可展示的云镜像',
-            description: '当前没有可展示的云镜像。',
+            description: '可以切换镜像来源查看其他镜像。',
           };
 
   function retryActiveTabLoad() {
+    if (wantsContainers && containerError) {
+      setContainerAttempt(value => value + 1);
+      if (!wantsVm || !tabErrors.platform) return;
+    }
     clearTabError(activeTab);
     setLoadAttempt((current) => current + 1);
   }
@@ -2041,145 +2094,140 @@ function CloudImageCenterScreen({
   ];
   const cloudSource = showAcr ? 'acr' : activeTab === 'public' ? 'public' : 'custom';
   const isCloudView = activeMainView === 'cloud' && !showMogong;
+  const sourceView = showMogong ? 'mogong' : activeMainView;
+  const sourceViews = creator && canReadPrivateImages ? [
+    { label: '我创建的镜像', value: 'mine', icon: imageSourceIcons.mine },
+  ] : [
+    { label: '平台镜像', value: 'platform', icon: imageSourceIcons.platform },
+    ...(canReadPrivateImages ? [{ label: '我的镜像', value: 'mine', icon: imageSourceIcons.mine }] : []),
+    ...(provider === 'alibaba_cloud' ? [{ label: '墨攻镜像中心', value: 'mogong', icon: imageSourceIcons.mogong }] : []),
+    ...(canManageCloud ? [{ label: '云上镜像来源', value: 'cloud', icon: imageSourceIcons.cloud }] : []),
+  ];
+  function changeSourceView(view: string) {
+    if (view === 'mogong' && provider === 'alibaba_cloud') {
+      setShowMogong(true);
+      return;
+    }
+    if (view === 'platform' || view === 'mine' || view === 'cloud') {
+      setShowMogong(false);
+      setActiveMainView(view);
+    }
+  }
   function changeCloudSource(value: string) {
     setAcrSelected(value === 'acr');
     if (value === 'custom' || value === 'public') setActiveTab(value);
   }
 
   return (
-    <div className="admin-screen image-center-screen admin-pagination-screen">
-      <section className="admin-workbench-surface admin-pagination-surface">
-        <AdminPageHeader artwork="images" description="收录、导入和维护演练镜像资产。" title="镜像中心" action={<Button type="button" variant="outline" onClick={() => setPackTasksOpen(true)}>镜像导出</Button>} />
-        {isPageActive && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.token}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} /> : null}
+    <Tabs className="admin-screen image-center-screen admin-pagination-screen gap-0" value={sourceView} onValueChange={changeSourceView}>
+      <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
+        <AdminPageHeader title="镜像中心" description={canWriteImages ? '收录、导入和维护演练镜像资产。' : '查看已收录的演练镜像资产。'}
+          filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />}
+          action={canReadPrivateImages && <Button type="button" variant="outline" onClick={() => setPackTasksOpen(true)}>镜像导出</Button>} />
+        <WorkbenchResourceContext />
+        {isPageActive && canReadPrivateImages && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.token}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} canVerifyImages={canWriteImages} /> : null}
         {isPageActive ? <AdminActionNotice message={imageImportSuccessMessage || null} tone="info" onDismiss={() => setImageImportSuccessMessage('')} /> : null}
 
-        <div className="admin-workbench-list mt-4 flex min-h-0 flex-1 flex-col">
-          <AdminListToolbar
-            listTitle="镜像清单"
-            celViewsInBand
-            celHeadingControls={compactWorkbench && isCloudView ? (
-              <div className="inline-flex" data-cel-view-buttons="" role="group" aria-label="云上镜像来源切换">
-                {cloudSourceOptions.map(({ label, value }) => (
-                  <Button aria-pressed={cloudSource === value} key={value} onClick={() => changeCloudSource(value)}
-                    size="sm" type="button" variant="ghost">{label}</Button>
-                ))}
-              </div>
-            ) : undefined}
-            activeView={showMogong ? 'mogong' : activeMainView}
-            compactViewAction
-            onSearchChange={setSearchName}
-            onViewChange={(view) => {
-              if (view === 'mogong' && provider === 'alibaba_cloud') {
-                setShowMogong(true);
-                return;
-              }
-              if (view === 'platform' || view === 'mine' || view === 'cloud') {
-                setShowMogong(false);
-                setActiveMainView(view);
-              }
-            }}
-            searchLabel={showAcr ? '筛选 ACR 镜像' : '筛选镜像名'}
-            searchPlaceholder={showAcr ? '搜索仓库、标签或地域' : '搜索镜像名或镜像 ID'}
-            searchValue={searchName}
-            views={[
-              { label: '平台镜像', value: 'platform', celIcon: imageSourceIcons.platform },
-              { label: '我的镜像', value: 'mine', celIcon: imageSourceIcons.mine },
-              ...(provider === 'alibaba_cloud' ? [{ label: '墨攻镜像中心', value: 'mogong', celIcon: imageSourceIcons.mogong }] : []),
-              ...(session.isAdmin ? [{ label: '云上镜像来源', value: 'cloud', celIcon: imageSourceIcons.cloud }] : []),
-            ]}
-            searchControls={compactWorkbench && isCloudView ? undefined : (
-              <div className={cn(session.isAdmin ? 'w-full sm:w-[22.5rem]' : 'w-full sm:w-auto',
-                (showMogong || activeTab !== 'platform') && 'cel-image-filters-fit')}>
-                {showMogong ? <div ref={setMogongFilterHost} /> : activeTab === 'platform' ? (
-                  <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3">
-                    <AdminSelectField ariaLabel="按镜像类型筛选" emptyOptionLabel="全部类型"
-                      onValueChange={setPlatformTypeFilter} options={[{ label: '虚拟机', value: 'vm' }, { label: '容器', value: 'container' }]} value={platformTypeFilter} />
-                    <AdminSelectField
-                      ariaLabel="按创建人筛选"
-                      className="w-full"
-                      emptyOptionLabel="全部创建人"
-                      onValueChange={(value) => {
-                        setPlatformCreatedByFilter(value);
-                        setPage('platform', 1);
-                      }}
-                      options={platformCreators.map((creator) => ({ label: creator, value: creator }))}
-                      value={platformCreatedByFilter}
-                    />
-                    <AdminSelectField
-                      ariaLabel="按标签筛选"
-                      className="w-full"
-                      emptyOptionLabel="全部标签"
-                      onValueChange={(value) => {
-                        setPlatformTagFilter(value);
-                        setPage('platform', 1);
-                      }}
-                      options={platformImageTags.map((tag) => ({ label: tag.name, value: tag.id }))}
-                      value={platformTagFilter}
-                    />
-                  </div>
-                ) : activeTab === 'mine' ? (
+        <AdminListToolbar
+          compactViewAction
+          filtersAtStart
+          onSearchChange={setSearchName}
+          searchLabel={showAcr ? '筛选 ACR 镜像' : '筛选镜像名'}
+          searchPlaceholder={showAcr ? '搜索仓库、标签或地域' : '搜索镜像名、ID 或区域'}
+          searchValue={searchName}
+          searchControls={<>{isCloudView ? (
+            <div className="inline-flex" data-cel-view-buttons="" role="group" aria-label="云上镜像来源切换">
+              {cloudSourceOptions.map(({ label, value }) => (
+                <Button aria-pressed={cloudSource === value} key={value} onClick={() => changeCloudSource(value)}
+                  size="sm" type="button" variant="ghost">{label}</Button>
+              ))}
+            </div>
+          ) : (
+            <div className={cn(session.isAdmin ? 'w-full sm:w-[22.5rem]' : 'w-full sm:w-auto',
+              (showMogong || activeTab !== 'platform') && 'cel-image-filters-fit')}>
+              {showMogong ? <div ref={setMogongFilterHost} /> : activeTab === 'platform' ? (
+                <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3">
+                  <AdminSelectField ariaLabel="按镜像类型筛选" emptyOptionLabel="全部类型"
+                    onValueChange={setPlatformTypeFilter} options={[{ label: '虚拟机', value: 'vm' }, { label: '容器', value: 'container' }]} value={platformTypeFilter} />
+                  <AdminSelectField
+                    ariaLabel="按创建人筛选"
+                    className="w-full"
+                    emptyOptionLabel="全部创建人"
+                    onValueChange={(value) => {
+                      setPlatformCreatedByFilter(value);
+                      setPage('platform', 1);
+                    }}
+                    options={platformCreators.map((creator) => ({ label: creator, value: creator }))}
+                    value={platformCreatedByFilter}
+                  />
                   <AdminSelectField
                     ariaLabel="按标签筛选"
-                    className="w-full sm:w-44"
+                    className="w-full"
                     emptyOptionLabel="全部标签"
                     onValueChange={(value) => {
-                      setMyTagFilter(value);
-                      setPage('mine', 1);
+                      setPlatformTagFilter(value);
+                      setPage('platform', 1);
                     }}
                     options={platformImageTags.map((tag) => ({ label: tag.name, value: tag.id }))}
-                    value={myTagFilter}
+                    value={platformTagFilter}
                   />
-                 ) : (
-                   <AdminSelectField
-                     ariaLabel="云上镜像来源切换"
-                     className="w-full sm:w-44"
-                     onValueChange={changeCloudSource}
-                     options={cloudSourceOptions}
-                     value={cloudSource}
-                   />
-                 )}
-              </div>
-            )}
-            action={
-              <div className={session.isAdmin ? 'cel-image-toolbar-actions flex w-56 flex-wrap items-center gap-2' : 'flex flex-wrap items-center gap-2'}>
-                {session.isAdmin && activeTab !== 'mine' ? <Button disabled={workspace?.isReadOnly || pendingActionKeys.length > 0} onClick={() => { setTagManagerError(''); setTagManagerOpen(true); }} size="sm" type="button" variant="outline">管理标签</Button> : null}
-                {showMogong ? <div data-slot="image-toolbar-portal" ref={setMogongActionHost} /> : showAcr ? <div data-slot="image-toolbar-portal" ref={setAcrActionHost} /> : (activeTab === 'mine' || activeTab === 'platform' && session.isAdmin) ? (
-                  <Button
-                    disabled={!canImportImages || pendingActionKeys.includes('create:image-import')}
-                    title={imageImportUnavailableMessage ?? undefined}
-                    onClick={openImageImportDialog}
-                    size="sm"
-                    type="button"
-                  >
-                    <Upload aria-hidden="true" />
-                    上传镜像
-                  </Button>
-                ) : activeTab === 'custom' && session.isAdmin ? (
-                  <Button
-                    disabled={workspace?.isReadOnly || pendingActionKeys.includes('sync:custom')}
-                    onClick={() => void handleSyncCustomImages()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    <RefreshCw aria-hidden="true" />
-                    同步镜像
-                  </Button>
-                ) : activeTab === 'public' && session.isAdmin ? (
-                  <Button
-                    disabled={workspace?.isReadOnly || pendingActionKeys.includes('sync:public')}
-                    onClick={() => void handleSyncPublicImages()}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    <RefreshCw aria-hidden="true" />
-                    同步公共镜像
-                  </Button>
-                ) : undefined}
-              </div>
-            }
-          >
+                </div>
+              ) : activeTab === 'mine' ? (
+                <AdminSelectField
+                  ariaLabel="按标签筛选"
+                  className="w-full sm:w-44"
+                  emptyOptionLabel="全部标签"
+                  onValueChange={(value) => {
+                    setMyTagFilter(value);
+                    setPage('mine', 1);
+                  }}
+                  options={platformImageTags.map((tag) => ({ label: tag.name, value: tag.id }))}
+                  value={myTagFilter}
+                />
+              ) : null}
+            </div>
+          )}{regionControl}</>}
+          action={
+            <div className={session.isAdmin ? 'cel-image-toolbar-actions flex w-56 flex-wrap items-center gap-2' : 'flex flex-wrap items-center gap-2'}>
+              {canManageCloud && activeTab !== 'mine' ? <Button disabled={workspace?.isReadOnly || pendingActionKeys.length > 0} onClick={() => { setTagManagerError(''); setTagManagerOpen(true); }} size="sm" type="button" variant="outline">管理标签</Button> : null}
+              {showMogong ? <div data-slot="image-toolbar-portal" ref={setMogongActionHost} /> : showAcr ? <div data-slot="image-toolbar-portal" ref={setAcrActionHost} /> : canUploadImages && (activeTab === 'mine' || activeTab === 'platform' && session.isAdmin) ? (
+                <Button
+                  disabled={!canImportImages || pendingActionKeys.includes('create:image-import')}
+                  title={imageImportUnavailableMessage ?? undefined}
+                  onClick={openImageImportDialog}
+                  size="sm"
+                  type="button"
+                >
+                  <Upload aria-hidden="true" />
+                  上传镜像
+                </Button>
+              ) : activeTab === 'custom' && canManageCloud ? (
+                <Button
+                  disabled={workspace?.isReadOnly || pendingActionKeys.includes('sync:custom')}
+                  onClick={() => void handleSyncCustomImages()}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <RefreshCw aria-hidden="true" />
+                  同步镜像
+                </Button>
+              ) : activeTab === 'public' && canManageCloud ? (
+                <Button
+                  disabled={workspace?.isReadOnly || pendingActionKeys.includes('sync:public')}
+                  onClick={() => void handleSyncPublicImages()}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <RefreshCw aria-hidden="true" />
+                  同步公共镜像
+                </Button>
+              ) : undefined}
+            </div>
+          }
+        >
+          <TabsContent className="admin-list-toolbar-panel flex min-h-0 flex-1 flex-col" value={sourceView}>
             {showMogong ? (
               <MogongImageCatalogView
                 apiBaseUrl={apiBaseUrl}
@@ -2187,8 +2235,11 @@ function CloudImageCenterScreen({
                 filterHost={mogongFilterHost}
                 token={session.token}
                 search={searchName}
-                readOnly={Boolean(workspace?.isReadOnly)}
-                canSync={session.isAdmin}
+                readOnly={Boolean(workspace?.isReadOnly) || !canWriteImages}
+                canSync={canManageCloud}
+                canReadPrivate={canReadPrivateImages}
+                canCollectImages={canWriteImages}
+                cacheScope={permissionScope}
                 refreshRevision={mogongRefreshRevision}
                 logout={session.logout}
                 onCollected={(asset) => { syncAssetAcrossViews(asset); setMogongRefreshRevision((value) => value + 1); }}
@@ -2205,8 +2256,9 @@ function CloudImageCenterScreen({
             ) : <AdminPaginatedList
               className="mt-4"
               footer={
-                !isActiveTabLoading && !activeTabError && activeItemsCount ? (
+                !isActiveTabLoading && !platformPending && !activeTabError && activeItemsCount ? (
                   <AdminPaginationControls
+                    navigationOnly={Boolean(platformError)}
                     label={`${activeTabTitle} 分页`}
                     pageSize={pageSize}
                     pagination={activePagination}
@@ -2224,9 +2276,9 @@ function CloudImageCenterScreen({
                           <strong>{job.displayName}</strong>
                           <span>{job.status === 'available' && job.errorMessage ? '临时文件清理重试中' : formatImportStatus(job.status)}</span>
                           {job.errorMessage ? <AdminNotice tone="error">{job.errorMessage}</AdminNotice> : null}
-                          {job.status === 'failed' && !job.imageId ? (
+                          {canUploadImages && job.status === 'failed' && !job.imageId ? (
                             <Button
-                              disabled={workspace?.isReadOnly || pendingActionKeys.includes(`retry:image-import:${job.id}`)}
+                              disabled={!canImportImages || pendingActionKeys.includes(`retry:image-import:${job.id}`)}
                               onClick={() => void handleRetryImageImport(job)}
                               size="sm"
                               type="button"
@@ -2241,7 +2293,7 @@ function CloudImageCenterScreen({
                   ) : null}
 
                   <div>
-                    <AdminDataTable
+                    <AdminDataTable rangeDirectory
                       columns={activeColumns}
                       contentVersion={tableContentVersions[activeTab]}
                       isRefreshing={isRefreshing}
@@ -2251,11 +2303,17 @@ function CloudImageCenterScreen({
                         const actionErrorRow = actionErrorMessage || metadataErrorMessage ? (
                           <TableRow className="hover:bg-transparent">
                             <TableCell className="px-3 py-3 text-sm text-destructive whitespace-normal" colSpan={columns.length}>
-                              <AdminNotice tone="error">{actionErrorMessage || metadataErrorMessage}</AdminNotice>
+                              <AdminNotice tone="error" actions={!actionErrorMessage && metadataErrorMessage
+                                ? <Button size="sm" variant="outline" onClick={() => setMetadataAttempt(value => value + 1)}>重试配置</Button> : undefined}>{actionErrorMessage || metadataErrorMessage}</AdminNotice>
                             </TableCell>
                           </TableRow>
                         ) : null;
-                        const revalidationErrorRow = activeRevalidationError ? (
+                        const failedRegions = syncReport?.failedRegions ?? [];
+                        const revalidationErrorRow = failedRegions.length ? (
+                          <TableRow><TableCell colSpan={columns.length}><AdminNotice tone="warning">
+                            已同步 {syncReport!.syncedRegions.length} 个区域。{failedRegions.map(cloudRegionLabel).join('、')} 读取失败，保留上次结果。
+                          </AdminNotice></TableCell></TableRow>
+                        ) : activeRevalidationError ? (
                           <AdminDataTableRevalidationNotice
                             columns={columns}
                             description={activeRevalidationError}
@@ -2308,6 +2366,12 @@ function CloudImageCenterScreen({
                               {actionErrorRow}
                               {renderAssetRows(pagedPlatformAssets, columns, 'platform')}
                               {renderContainerRows(pagedPlatformContainers, columns)}
+                              {platformPending && <TableRow><TableCell colSpan={columns.length}>
+                                <ContentActivity label={vmPending ? '正在加载虚拟机镜像' : '正在加载容器镜像'} />
+                              </TableCell></TableRow>}
+                              {platformError && <TableRow><TableCell colSpan={columns.length}>
+                                <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={retryActiveTabLoad}>重试加载</Button>}>{platformError}</AdminNotice>
+                              </TableCell></TableRow>}
                             </>
                           );
                         }
@@ -2337,13 +2401,13 @@ function CloudImageCenterScreen({
 
                 </div>
             </AdminPaginatedList>}
-          </AdminListToolbar>
-        </div>
+          </TabsContent>
+        </AdminListToolbar>
 
           {collectDraft ? (
             <AdminDialog open title="收录到平台" size="compact"
               description="设置平台中的镜像名和已有标签；不修改云端镜像。"
-              pending={pendingActionKeys.includes(`collect:${collectDraft.snapshot.scope}:${collectDraft.snapshot.imageId}`)}
+              pending={pendingActionKeys.includes(`collect:${collectDraft.snapshot.id}`)}
               onOpenChange={open => { if (!open && !collectSubmittingRef.current) setCollectDraft(null); }}
               footer={<>
                 <Button disabled={collectSubmittingRef.current} onClick={() => setCollectDraft(null)} type="button" variant="outline">取消</Button>
@@ -2373,7 +2437,7 @@ function CloudImageCenterScreen({
             </AdminDialog>
           ) : null}
 
-          {tagManagerOpen && session.isAdmin ? (
+          {tagManagerOpen && canManageCloud ? (
             <AdminDialog
               open
               title={deletingTag ? '确认删除镜像标签' : '管理镜像标签'}
@@ -2391,7 +2455,7 @@ function CloudImageCenterScreen({
                   <span className="min-w-0 break-words">{tag.name}</span>
                   <Button aria-label={`删除标签 ${tag.name}`} onClick={() => { setTagManagerError(''); setDeletingTag(tag); }} size="sm" type="button" variant="destructive">删除</Button>
                 </li>)}
-                {platformImageTags.length === 0 ? <li className="py-4 text-sm text-muted-foreground">暂无镜像标签</li> : null}
+                {platformImageTags.length === 0 ? <li><AsyncContentState variant="empty" title="暂无镜像标签" /></li> : null}
               </ul> : null}
             </AdminDialog>
           ) : null}
@@ -2425,7 +2489,8 @@ function CloudImageCenterScreen({
                 }}
               >
                 <p className="image-import-dialog-copy">
-                  文件会直接上传到当前云账号的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。
+                  {workspace && !canManageCloud ? '上传系统盘镜像文件。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。'
+                    : <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。</>}
                 </p>
                 <fieldset className="grid gap-4 border-0 p-0" disabled={pendingActionKeys.includes('create:image-import')}>
                   <div className="grid gap-1.5">
@@ -2558,30 +2623,9 @@ function CloudImageCenterScreen({
             </ImageCenterDialog>
           ) : null}
 
-          {renamingAsset ? (
-            <ImageCenterDialog
-              footer={
-                <>
-                  <Button disabled={pendingActionKeys.includes(`rename:platform:${renamingAsset.id}`)} type="button" variant="outline" onClick={closeRenameDialog}>
-                    取消编辑
-                  </Button>
-                  <Button disabled={pendingActionKeys.includes(`rename:platform:${renamingAsset.id}`)} type="button" onClick={() => void handleRenamePlatformAsset()}>
-                    保存信息
-                  </Button>
-                </>
-              }
-              pending={pendingActionKeys.includes(`rename:platform:${renamingAsset.id}`)}
-              title="编辑镜像名称"
-              onClose={closeRenameDialog}
-            >
-              <div className="grid gap-3">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="rename-platform-image">镜像名</Label>
-                  <Input aria-label="镜像名" autoFocus id="rename-platform-image" value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)} />
-                </div>
-              </div>
-            </ImageCenterDialog>
-          ) : null}
+          {renamingAsset ? <ImageRenameDialog name={renameDraft} onChange={setRenameDraft}
+            pending={pendingActionKeys.includes(`rename:platform:${renamingAsset.id}`)} error={actionErrorMessage}
+            onClose={closeRenameDialog} onSave={() => void handleRenamePlatformAsset()} /> : null}
 
           {confirmState?.type === 'unpublish-platform' ? (
             <AdminConfirmationDialog
@@ -2653,6 +2697,6 @@ function CloudImageCenterScreen({
             </AdminDialog>
           ) : null}
       </section>
-    </div>
+    </Tabs>
   );
-}
+});

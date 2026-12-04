@@ -6,15 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateAdminSessionForLogout, writeAdminSession } from '../../../lib/admin-auth-storage';
 import { AdminPageCache } from '../admin-page-cache';
 import { setCloudWorkspaceSelection, workspaceStorageKey } from '../../../lib/cloud-workspace-selection';
+import type { AdminProfile } from '../../../lib/admin-types';
 import type { TopologyFlowCanvas } from './topology-flow-canvas';
 
+const editorQueryState = vi.hoisted(() => ({ value: '' }));
 const workspaceState = vi.hoisted(() => ({ value: null as any }));
-const editorSessionState = vi.hoisted(() => ({ profile: { id: 'template-author-fixture', username: 'author', role: 'admin' as const } }));
+const editorSessionState = vi.hoisted(() => ({ profile: { id: 'template-author-fixture', username: 'author', role: 'admin' } as AdminProfile }));
 vi.mock('../cloud-workspace-provider', () => ({ useCloudWorkspace: () => workspaceState.value }));
 
 type TopologyFlowCanvasMockProps = React.ComponentProps<typeof TopologyFlowCanvas>;
 
 function TopologyFlowCanvasMock({
+  mode,
   edges,
   nodes,
   onAddNode,
@@ -63,7 +66,7 @@ function TopologyFlowCanvasMock({
   }
 
   return (
-    <section data-testid="topology-flow-canvas" data-viewport={JSON.stringify(viewport)}>
+    <section data-testid="topology-flow-canvas" data-mode={mode} data-viewport={JSON.stringify(viewport)}>
       <button onClick={() => onAddNode('router')} type="button">路由器 router</button>
       <button onClick={() => onAddNode('switch')} type="button">交换机 switch</button>
       <button onClick={() => onAddNode('ecs')} type="button">虚拟主机 virtual client</button>
@@ -185,6 +188,7 @@ const {
   fetchCustomImageCatalogScopeMock,
   fetchInstanceTypeAvailabilityMock,
   replaceMock,
+  pushMock,
 } = vi.hoisted(() => ({
   fetchRangeTemplatesMock: vi.fn(),
   fetchRangeTemplateByIdMock: vi.fn(),
@@ -196,6 +200,7 @@ const {
   fetchCustomImageCatalogScopeMock: vi.fn(),
   fetchInstanceTypeAvailabilityMock: vi.fn(),
   replaceMock: vi.fn(),
+  pushMock: vi.fn(),
 }));
 
 vi.mock('../../../lib/admin-api', async () => {
@@ -215,8 +220,10 @@ vi.mock('../../../lib/admin-api', async () => {
   };
 });
 vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(editorQueryState.value),
   useRouter: () => ({
     replace: replaceMock,
+    push: pushMock,
   }),
 }));
 vi.mock('./topology-flow-canvas', () => ({
@@ -320,6 +327,8 @@ function buildUpdatedTemplateResponse(
 }
 
 beforeEach(() => {
+  editorQueryState.value = '';
+  pushMock.mockReset();
   editorSessionState.profile = { id: 'template-author-fixture', username: 'author', role: 'admin' };
   workspaceState.value = null;
   setCloudWorkspaceSelection('template-author-fixture', null);
@@ -421,6 +430,71 @@ afterEach(() => {
 });
 
 describe('TemplateEditorScreen', () => {
+  it('keeps a same-owner server denial read-only through every canvas mutation callback', async () => {
+    render(<TemplateEditorScreen template={{ id: 'denied-owner', slug: 'denied-owner', name: '撤写后的拓扑', ownerUserId: editorSessionState.profile.id, canManage: false, status: 'published', revision: 1, topologyGraph: { nodes: [], edges: [] } }} />);
+    expect(screen.getByTestId('topology-flow-canvas').getAttribute('data-mode')).toBe('readonly');
+    for (const name of ['路由器 router', '交换机 switch', '虚拟主机 virtual client', 'flow delete selection', 'flow commit positions', 'flow layout all', 'flow undo', 'flow redo']) fireEvent.click(screen.getByRole('button', { name }));
+    expect(screen.queryByRole('button', { name: /VPC 根节点/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: '检测与保存' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '发布到平台' })).toBeNull();
+    expect(validateAndSaveRangeTemplateMock).not.toHaveBeenCalled();
+    expect(shareRangeTemplateMock).not.toHaveBeenCalled();
+  });
+
+  it('loads only public images and returns to the original filtered page for a scoped public reader', async () => {
+    editorSessionState.profile = { id: 'template-author-fixture', username: 'reader', role: 'admin', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.image.read'] }] };
+    const listReturn = '/admin/scenarios?view=platform&search=公开&author=原作者&page=2';
+    editorQueryState.value = new URLSearchParams({ listReturnTo: listReturn }).toString();
+    render(<TemplateEditorScreen template={{ id: 'public-owned', slug: 'public-owned', ownerUserId: editorSessionState.profile.id, canManage: true, status: 'published', revision: 1, topologyGraph: { nodes: [], edges: [] } }} />);
+    await waitFor(() => expect(fetchPlatformImagesMock).toHaveBeenCalledTimes(1));
+    expect(fetchPlatformImagesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'platform');
+    expect(screen.getByTestId('topology-flow-canvas').getAttribute('data-mode')).toBe('readonly');
+    fireEvent.click(screen.getByRole('button', { name: '路由器 router' }));
+    expect(screen.queryByRole('button', { name: /VPC 根节点/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(pushMock).toHaveBeenCalledWith(listReturn);
+    expect(fetchInstanceTypeAvailabilityMock).not.toHaveBeenCalled();
+  });
+
+  it('drops edit access immediately when scoped write is revoked on an owned topology', async () => {
+    editorSessionState.profile = { id: 'template-author-fixture', username: 'author', role: 'admin', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.image.read', 'range.template.write', 'range.template.publish', 'range.image.private.read'] }] };
+    const template = { id: 'owned-before-revoke', slug: 'owned-before-revoke', ownerUserId: editorSessionState.profile.id, canManage: true, status: 'published' as const, revision: 1, topologyGraph: { nodes: [], edges: [] } };
+    const view = render(<TemplateEditorScreen template={template} />);
+    expect(screen.getByTestId('topology-flow-canvas').getAttribute('data-mode')).toBe('edit');
+    expect(screen.getByRole('button', { name: '发布到平台' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '路由器 router' }));
+    expect(screen.getByRole('button', { name: /VPC 根节点/ })).toBeTruthy();
+    editorSessionState.profile = { ...editorSessionState.profile, permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.image.read'] }] };
+    view.rerender(<TemplateEditorScreen template={{ ...template, canManage: false }} />);
+    expect(screen.getByTestId('topology-flow-canvas').getAttribute('data-mode')).toBe('readonly');
+    expect(screen.queryByRole('button', { name: /VPC 根节点/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: '发布到平台' })).toBeNull();
+  });
+
+  it('asks before returning to the workbench with unsaved topology changes', async () => {
+    editorQueryState.value = 'returnTo=%2Fadmin%2Fworkbench%3FinstanceView%3Dcurrent';
+    render(<TemplateEditorScreen template={{ id: 'home-draft', name: '工作台拓扑', slug: 'home-draft', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } }} />);
+    fireEvent.click(screen.getByRole('button', { name: '路由器 router' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    expect(await screen.findByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    expect(pushMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改并离开' }));
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/workbench?instanceView=current'));
+    expect(validateAndSaveRangeTemplateMock).not.toHaveBeenCalled();
+  });
+
+  it('returns directly after a viewport-only change', async () => {
+    editorQueryState.value = 'returnTo=%2Fadmin%2Fworkbench';
+    render(<TemplateEditorScreen template={{ id: 'home-viewport', name: '视图拓扑', slug: 'home-viewport', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'flow commit viewport' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+    expect(pushMock).toHaveBeenCalledWith('/admin/workbench');
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+  });
+
   it('restores DNS configuration from a saved template and blocks stale NIC targets before API validation', async () => {
     render(<TemplateEditorScreen template={{
       id: 'template-dns', name: '域场景', slug: 'domain-range', revision: 1,
@@ -542,11 +616,8 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('loads platform image assets and the current user\'s own image assets for ecs image options', async () => {
-    fetchPlatformImagesMock.mockImplementation(
-      async (_apiBaseUrl: string, _token: string, view?: string) => ({
-        items:
-          view === 'mine'
-            ? [
+    fetchPlatformImagesMock.mockResolvedValue({
+        items: [
                 {
                   id: 'my-image-1',
                   displayName: '我的渗透靶机',
@@ -561,8 +632,6 @@ describe('TemplateEditorScreen', () => {
                   createdAt: '2026-07-03T00:00:00.000Z',
                   updatedAt: '2026-07-03T00:00:00.000Z',
                 },
-              ]
-            : [
                 {
                   id: 'platform-image-1',
                   displayName: 'Ubuntu 24.04 LTS',
@@ -578,8 +647,7 @@ describe('TemplateEditorScreen', () => {
                   updatedAt: '2026-07-03T00:00:00.000Z',
                 },
               ],
-      }),
-    );
+    });
 
     render(
       <TemplateEditorScreen
@@ -607,8 +675,8 @@ describe('TemplateEditorScreen', () => {
     );
 
     await waitFor(() => {
-      expect(fetchPlatformImagesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'platform');
-      expect(fetchPlatformImagesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'mine');
+      expect(fetchPlatformImagesMock).toHaveBeenCalledTimes(1);
+      expect(fetchPlatformImagesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'selectable');
     });
     expect(fetchPublicImageCatalogScopeMock).not.toHaveBeenCalled();
     expect(fetchCustomImageCatalogScopeMock).not.toHaveBeenCalled();
@@ -825,6 +893,7 @@ describe('TemplateEditorScreen', () => {
         'dev-admin-token',
         2,
         2,
+        undefined,
       ),
     );
 
@@ -922,6 +991,7 @@ describe('TemplateEditorScreen', () => {
         'dev-admin-token',
         2,
         4,
+        undefined,
       ),
     );
   });
@@ -4048,6 +4118,33 @@ describe('TemplateEditorScreen', () => {
     expect(screen.getByText('请先点击“检测与保存”，再发布到平台。')).toBeTruthy();
     expect(shareRangeTemplateMock).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /本地未保存主机/ })).toBeTruthy();
+  });
+
+  it('reads the published graph without restoring or rewriting a matching author draft cache', async () => {
+    const serverGraph = savedTopologyFixture.topologyGraph;
+    const cacheKey = workspaceStorageKey('template-editor:topology-cache:saved-template:7');
+    const cachedDraft = JSON.stringify({
+      persistedGraphSignature: JSON.stringify({ nodes: serverGraph.nodes, edges: serverGraph.edges }),
+      topologyGraph: {
+        ...serverGraph,
+        nodes: serverGraph.nodes.map(node => node.id === 'host' ? { ...node, label: '仅作者私稿节点' } : node),
+      },
+    });
+    window.localStorage.setItem(cacheKey, cachedDraft);
+    const cacheWrite = vi.spyOn(window.localStorage, 'setItem');
+    render(<TemplateEditorScreen template={{ ...savedTopologyFixture, status: 'published', ownerUserId: editorSessionState.profile.id, canManage: false }} />);
+
+    await waitFor(() => expect(fetchPlatformImagesMock).toHaveBeenCalled());
+    expect(screen.getByTestId('topology-flow-canvas').getAttribute('data-mode')).toBe('readonly');
+    expect(screen.getByRole('button', { name: /业务主机/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /仅作者私稿节点/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'flow commit viewport' }));
+    expect(window.localStorage.getItem(cacheKey)).toBe(cachedDraft);
+    expect(cacheWrite).not.toHaveBeenCalledWith(cacheKey, expect.any(String));
+    expect(validateAndSaveRangeTemplateMock).not.toHaveBeenCalled();
+    expect(createRangeTemplateMock).not.toHaveBeenCalled();
+    expect(shareRangeTemplateMock).not.toHaveBeenCalled();
+    cacheWrite.mockRestore();
   });
 
   it('shows structured publish precheck errors when publishing fails', async () => {

@@ -15,6 +15,7 @@ function fixture() {
     cloudAccountContext: {
       findUnique: jest.fn(async () => context),
       findUniqueOrThrow: jest.fn(async () => context),
+      findFirst: jest.fn(async () => context ? { regionId: context.regionId, zoneId: context.zoneId } : null),
       findMany: jest.fn(async () => context ? [context] : []),
       upsert: jest.fn(async ({ create, update }) => {
         context = context ? { ...context, ...update } : { id: 'tencent-context', createdAt: new Date(), updatedAt: new Date(), ...create };
@@ -66,6 +67,45 @@ describe('Tencent cloud account persistence and isolation', () => {
     expect(saved).toMatchObject({ id: 'tencent-context', isActive: false, accountUid: '100001' });
     expect(db.cloudAccountContext.upsert).toHaveBeenCalledTimes(2);
     await expect(service.getCredentials(saved.id)).resolves.toMatchObject({ accessKeySecret: 'rotated-tencent-secret' });
+  });
+  it('retains the existing workspace and placement when binding with only provider and credentials', async () => {
+    const { db, service } = fixture();
+    const cloud = validCloud();
+    const original = await service.saveAccountBinding(input);
+    const workspaceBefore = await db.cloudWorkspace.findUnique();
+    jest.clearAllMocks();
+    db.cloudAccountContext.findMany.mockResolvedValue([]);
+    cloud.mockImplementation(async (url, init) => {
+      expect(new URL(String(url)).hostname).toBe('sts.tencentcloudapi.com');
+      expect(new Headers(init?.headers).get('X-TC-Action')).toBe('GetCallerIdentity');
+      expect(new Headers(init?.headers).has('X-TC-Region')).toBe(false);
+      return json({ AccountId: '100001', UserId: '200001' });
+    });
+
+    const saved = await service.saveAccountBinding({
+      provider: 'tencent_cloud', accessKeyId: 'rotated-tencent-key', accessKeySecret: 'rotated-tencent-secret',
+    });
+
+    expect(saved).toMatchObject({
+      id: original.id, cloudWorkspaceId: original.cloudWorkspaceId,
+      provider: 'tencent_cloud', accountUid: '100001', regionId: input.regionId, zoneId: input.zoneId,
+    });
+    expect(db.cloudAccountContext.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { cloudWorkspaceId: original.cloudWorkspaceId, provider: 'tencent_cloud', accountUid: '100001', id: original.id },
+      select: { regionId: true, zoneId: true },
+    }));
+    expect(db.cloudAccountContext.upsert).toHaveBeenCalledTimes(1);
+    expect(db.cloudAccountContext.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { provider_accountUid_regionId: { provider: 'tencent_cloud', accountUid: '100001', regionId: input.regionId } },
+      update: expect.objectContaining({ cloudWorkspaceId: original.cloudWorkspaceId, regionId: input.regionId, zoneId: input.zoneId }),
+    }));
+    expect(await db.cloudWorkspace.findUnique()).toEqual(workspaceBefore);
+    await expect(service.getCredentials(saved.id, { requireReady: true })).resolves.toMatchObject({
+      accessKeyId: 'rotated-tencent-key', accessKeySecret: 'rotated-tencent-secret',
+    });
+    expect(saved).not.toHaveProperty('accessKeyId');
+    expect(saved).not.toHaveProperty('accessKeySecret');
+    expect(cloud).toHaveBeenCalledTimes(1);
   });
   it('encrypts a newly bound Alibaba secret and preserves its verified source for decryption', async () => {
     const { db, service } = fixture();

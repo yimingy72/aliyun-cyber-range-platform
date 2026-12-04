@@ -90,7 +90,13 @@ export type RangeProvisionCreateResult = {
 
 export type RangeProvisionDestroyInput = {
   onExecutionZoneRecovered?: (zoneId: string) => Promise<void>;
-  verifyUnresolvedApplyAbsence?: (intent: { sourceProvisionJobId: string; submittedAt: string; hostKeys: string[]; eipNames: string[] }) => Promise<void>;
+  verifyUnresolvedApplyAbsence?: (intent: {
+    sourceProvisionJobId: string;
+    submittedAt: string;
+    hostKeys: string[];
+    newHostKeys?: string[];
+    eipNames: string[];
+  }) => Promise<void>;
   assertRecoverySourceJob?: (sourceProvisionJobId: string) => Promise<void>;
   assertRecoveryClaim?: () => Promise<void>;
   knownResourceSummary?: RangeResourceSummary;

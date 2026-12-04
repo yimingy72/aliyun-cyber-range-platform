@@ -173,7 +173,7 @@ describe('RangeTemplatesService publish precheck', () => {
 
   function createRepository(template: RangeTemplateRecord) {
     return {
-      getPlatformUserById: jest.fn().mockResolvedValue(null),
+      listCreatorUsernames: jest.fn().mockResolvedValue([]),
       getRangeTemplateById: jest.fn().mockResolvedValue(template),
       saveRangeTemplateTopology: jest.fn().mockResolvedValue(template),
       updateRangeTemplateMetadata: jest.fn().mockResolvedValue(template),

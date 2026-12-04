@@ -1,4 +1,6 @@
-import { listAllInstanceOwners } from './instance-list-owner';
+import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { assertPrivateInstanceUse, instanceListFilter, instanceListSource, instanceTeachingContexts, type InstanceListFilterInput } from './instance-list-source';
+import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll, instanceHistoryJobs, listAllReadableInstanceOwners } from './instance-list-owner';
 import {
   BadRequestException,
   ConflictException,
@@ -6,12 +8,13 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { describeAliyunEcsPasswordFailure, validateAliyunEcsPassword } from '@aliyun-cyber-range/scenario-runtime/compiled';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type { SessionUserProfile } from './admin-user-auth';
-import { attachCreatedByUsernames } from './creator-display';
+import { loadCreatorDisplay } from './creator-display';
 import { generateAliyunEcsPassword } from './ecs-password-generator';
 import {
   ADMIN_REPOSITORY,
@@ -34,8 +37,23 @@ import { readTencentSingleRecordedResourceStatus } from './single-instance-recor
 import { packedImageArtifactSummaries } from './packed-image-diagnostic';
 import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
 import { readAliyunImageSystemDisk } from './aliyun-image-capacity';
+import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
+import { TeachingInstancesService } from '../teaching/teaching-instances.service';
+import type { TeachingImageSource } from '../teaching/teaching-image-source';
 
 const SINGLE_INSTANCE_ACTION_ALLOWLIST = new Set(['reboot', 'open-vnc', 'pack-image']);
+
+export type TeachingSingleInstanceIntake = {
+  learnerId?: string;
+  replacementId?: string;
+  imageSource: TeachingImageSource;
+  attemptId: string;
+  paperItemId: string;
+  requestId: string;
+  verify(tx: Prisma.TransactionClient, member?: CreateRangeInstanceInput): Promise<Date>;
+  record(tx: Prisma.TransactionClient, instance: RangeInstanceRecord): Promise<void>;
+};
 
 @Injectable()
 export class SingleInstancesService {
@@ -46,80 +64,166 @@ export class SingleInstancesService {
     private readonly singleInstanceBatchExecutionService: SingleInstanceBatchExecutionService,
     private readonly provisioningWorkerService: ProvisioningWorkerService,
     private readonly rangeInstanceNodeActionsService: RangeInstanceNodeActionsService,
+    @Optional() private readonly teaching?: TeachingInstancesService,
   ) {}
 
-  async list(currentUser: SessionUserProfile, view: 'active' | 'history' = 'active', owner?: string) {
-    const allOwners = listAllInstanceOwners(currentUser, owner);
-    const instances = await this.adminRepository.listRangeInstances();
-    const visibleInstances =
-      allOwners
-        ? instances
-        : instances.filter((instance) => this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id));
-    const batches = await this.adminRepository.listSingleInstanceBatchesWithInstances();
-    const batchIds = new Set(batches.map((entry) => entry.batch.id));
-    const standaloneInstances = visibleInstances.filter(
-      (instance) =>
-        instance.instanceMode === 'single' &&
-        (!instance.singleInstanceBatchId || !batchIds.has(instance.singleInstanceBatchId)),
-    );
-    const visibleBatches =
-      allOwners
-        ? batches
-        : batches
-            .filter((entry) => this.isOwnedBy(entry.batch.ownerUserId, entry.batch.createdBy, currentUser.id))
-            .map((entry) => ({
-              ...entry,
-              instances: entry.instances.filter((instance) =>
-                this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id),
-              ),
-            }));
-
-    const isHistoryView = view === 'history';
-    const normalizedBatches = await Promise.all(
-      visibleBatches
-        .map((entry) => ({
-          ...entry,
-          instances: entry.instances.filter(
-            (instance) => isSingleInstanceHistoryStatus(instance.status) === isHistoryView,
-          ),
-        }))
-        .filter((entry) => entry.instances.length > 0)
-        .map(async (entry) => {
-          const [batch] = await attachCreatedByUsernames(this.adminRepository, [entry.batch]);
-          const instances = await attachCreatedByUsernames(
-            this.adminRepository,
-            entry.instances.map((instance) => toSingleInstanceListItem(instance)),
-          );
-
-          return {
-            ...entry,
-            batch,
-            instances,
-          };
-        }),
-    );
-
-    const standaloneItems = await attachCreatedByUsernames(
-      this.adminRepository,
-      standaloneInstances.map((instance) => toSingleInstanceListItem(instance)),
-    );
-    const standaloneForView = standaloneItems.filter((instance) =>
-      isSingleInstanceHistoryStatus(instance.status) === isHistoryView,
-    );
-
+  async list(currentUser: SessionUserProfile, view: 'active' | 'history' = 'active', owner?: string, filterInput: InstanceListFilterInput = {}) {
+    const filter = instanceListFilter(filterInput, currentUser.id);
+    const requestedAllOwners = listAllReadableInstanceOwners(currentUser, 'single', owner);
+    const allOwners = requestedAllOwners || Boolean(filter.creatorUserId && canAccessAllInstanceOwners(currentUser));
+    const [instances, batches] = await Promise.all([
+      this.adminRepository.listStandaloneSingleInstances(), this.adminRepository.listSingleInstanceBatchesWithInstances(),
+    ]);
+    const canSee = (instance: { ownerUserId: string | null; createdBy: string | null }) =>
+      allOwners || this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id);
+    const matchesSource = (instance: RangeInstanceRecord) => filter.source === 'all' || instanceListSource(instance) === filter.source;
+    const matchesCreator = (instance: RangeInstanceRecord) => !filter.creatorUserId || instance.creatorUserId === filter.creatorUserId;
+    const matchesId = (instance: RangeInstanceRecord) => !filter.id || instance.id === filter.id;
+    const matchesView = (instance: RangeInstanceRecord) => isSingleInstanceHistoryStatus(instance.status) === (view === 'history');
+    const standaloneInstances = instances.filter(instance => canSee(instance) && matchesSource(instance)
+      && matchesCreator(instance) && matchesId(instance) && matchesView(instance));
+    const matchingBatches = batches.filter(entry => canSee(entry.batch)).flatMap(entry => {
+      const accessible = entry.instances.filter(canSee);
+      const matching = accessible.filter(instance => matchesCreator(instance) && matchesSource(instance));
+      const members = matching.filter(matchesView);
+      if (!members.some(matchesId)) return [];
+      if (matching.length !== accessible.length || (filter.source !== 'all' && members.length !== entry.instances.length)
+        || this.isForeignRead(entry.batch, currentUser) || entry.instances.some(instance => this.isForeignRead(instance, currentUser))) {
+        standaloneInstances.push(...members.filter(matchesId));
+        return [];
+      }
+      return [{ batch: entry.batch, instances: members }];
+    });
+    const rows = [...standaloneInstances, ...matchingBatches.flatMap(entry => entry.instances)];
+    const [toListItem, withCreator, jobs] = await Promise.all([
+      this.listItemMapper(rows, currentUser),
+      loadCreatorDisplay(this.adminRepository, [...rows, ...matchingBatches.map(entry => entry.batch)]),
+      instanceHistoryJobs(this.adminRepository, 'single', currentUser, rows, view === 'history' && filterInput.historyJobs === true),
+    ]);
+    const item = (instance: RangeInstanceRecord) => withCreator({ ...toListItem(instance), ...(jobs ? { historyJobs: jobs.get(instance.id) ?? [] } : {}) });
     return {
-      batches: normalizedBatches,
-      standaloneInstances: standaloneForView,
+      batches: matchingBatches.map(({ batch, instances }) => ({ batch: withCreator(batch), instances: instances.map(item) })),
+      standaloneInstances: standaloneInstances.map(item),
     };
   }
 
   async getById(id: string, currentUser: SessionUserProfile) {
-    const instance = await this.requireSingleInstance(id, currentUser);
-    const [detail] = await attachCreatedByUsernames(this.adminRepository, [toSingleInstanceListItem(instance)]);
-    const packedImageArtifacts = packedImageArtifactSummaries(instance, await this.adminRepository.listPackedImageArtifacts({ cloudAccountUid: instance.singleInstanceConfig?.cloudAccountUid ?? undefined,
+    const instance = await this.requireSingleInstance(id);
+    const readOnly = this.isForeignRead(instance, currentUser);
+    if (readOnly && !hasWorkspaceInstanceReadAll(currentUser, 'single')) throw new ForbiddenException('Single instance access denied');
+    const [toListItem, withCreator] = await Promise.all([
+      this.listItemMapper([instance], currentUser), loadCreatorDisplay(this.adminRepository, [instance]),
+    ]);
+    const detail = withCreator(toListItem(instance));
+    if (readOnly) return { ...detail, packedImageArtifacts: [], packSourceSnapshots: [] };
+    const packedImageArtifacts = packedImageArtifactSummaries(instance, await this.adminRepository.listPackedImageArtifacts({ sourceRangeInstanceId: id, cloudAccountUid: instance.singleInstanceConfig?.cloudAccountUid ?? undefined,
       regionId: instance.singleInstanceConfig?.regionId }));
     const packSourceSnapshots = await readPackedImageSourceSnapshots(packedImageArtifacts, this.systemConfigService);
     return { ...detail, packedImageArtifacts, packSourceSnapshots };
+  }
+
+  private async listItemMapper(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
+    const managedIds = this.workspaceManagedIds(rows, actor);
+    const [contexts, powerActions, managed] = await Promise.all([
+      instanceTeachingContexts(this.adminRepository, rows, canAccessAllInstanceOwners(actor) || hasWorkspaceInstanceReadAll(actor, 'single')),
+      this.teachingPowerActions(rows, actor),
+      this.teaching?.workspaceSingleActions(actor, managedIds),
+    ]);
+    return (row: RangeInstanceRecord) => ({
+      ...toSingleInstanceListItem(row, this.isForeignRead(row, actor)),
+      teachingContext: contexts.get(row.id) ?? null, teachingPowerAction: powerActions.get(row.id) ?? null,
+      ...managed?.get(row.id),
+    });
+  }
+
+  private workspaceManagedIds(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
+    return rows
+      .filter(row => row.ownerUserId && row.singleInstanceConfig?.cloudAccountContextId && row.resourceSummary?.mode !== 'dry-run'
+        && (instanceListSource(row) === 'class' || this.isForeignRead(row, actor)))
+      .map(row => row.id);
+  }
+
+  workspaceReboot(request: AuthenticatedPlatformRequest, id: string, version: unknown, requestId: unknown) {
+    if (!this.teaching) throw new ForbiddenException('委派重启入口不可用。');
+    return this.teaching.workspaceReboot(request, id, version, requestId);
+  }
+
+  workspaceRebootStatus(request: AuthenticatedPlatformRequest, id: string, requestId: unknown) {
+    if (!this.teaching) throw new ForbiddenException('委派重启入口不可用。');
+    return this.teaching.workspaceRebootStatus(request, id, requestId);
+  }
+
+  async mcpUsesDelegation(request: AuthenticatedPlatformRequest, id: string, action: 'reboot' | 'release' | 'power') {
+    const instance = await this.requireSingleInstance(id);
+    const source = instanceListSource(instance);
+    if (action === 'power' && source === 'unknown') throw new ForbiddenException('无法核验原单机来源。');
+    if ((source === 'private' || action === 'release' || action === 'power' && canAccessAllInstanceOwners(request.adminUser)) && !this.isForeignRead(instance, request.adminUser)) return false;
+    if (!this.teaching || source === 'unknown') throw new ForbiddenException('当前实例或账号不支持委派操作。');
+    await this.teaching.assertWorkspaceSingleAccess(request, id, action);
+    return true;
+  }
+
+  async prepareWorkspaceConfirmation(request: AuthenticatedPlatformRequest, id: string, action: 'reboot' | 'release', requestId: string) {
+    const instance = await this.requireSingleInstance(id);
+    const options = (await this.teaching?.workspaceSingleActions(request.adminUser, [id], [action]))?.get(id);
+    const availability = action === 'reboot' ? options?.workspaceReboot : options?.workspaceRelease;
+    if (!availability || !('canReboot' in availability ? availability.canReboot : availability.canRelease))
+      throw new ConflictException('当前实例无法执行该操作，请核对状态和原请求。');
+    return { targetId: id, targetSnapshot: { mode: 'workspace', targetId: id, expectedVersion: availability.version, requestId },
+      summary: { targetName: instance.name || id, action: action === 'release' ? 'destroy' : 'reboot', destructive: true } };
+  }
+
+  async prepareWorkspacePowerConfirmation(request: AuthenticatedPlatformRequest, id: string, action: 'economical_stop' | 'resume') {
+    const instance = await this.requireSingleInstance(id);
+    const options = (await this.teaching?.workspaceSingleActions(request.adminUser, [id], ['power']))?.get(id)?.workspacePower;
+    if (options?.action !== action) throw new ConflictException('实例状态已变化，请核对可用操作。');
+    return { targetId: id, targetSnapshot: { mode: 'workspace', targetId: id, action, expectedVersion: options.version, requestId: randomUUID() },
+      summary: { targetName: instance.name, action, impact: action === 'resume' ? '恢复原实例并继续计算费用。' : '停机将断开这台实例的连接。' } };
+  }
+
+  workspacePower(request: AuthenticatedPlatformRequest, id: string, body: Parameters<TeachingInstancesService['workspacePower']>[2],
+    service: import('./instance-power.service').InstancePowerService) {
+    if (!this.teaching) throw new ForbiddenException('委派电源入口不可用。');
+    return this.teaching.workspacePower(request, id, body, service);
+  }
+
+  workspacePowerStatus(request: AuthenticatedPlatformRequest, id: string, requestId: unknown) {
+    if (!this.teaching) throw new ForbiddenException('委派电源入口不可用。');
+    return this.teaching.workspacePowerStatus(request, id, requestId);
+  }
+
+  workspaceLifecycleVerify(request: AuthenticatedPlatformRequest, id: string, jobId: string, version: unknown) {
+    if (!this.teaching) throw new ForbiddenException('委派核验入口不可用。');
+    return this.teaching.workspaceLifecycleVerify(request, id, jobId, version,
+      row => this.singleInstanceBatchExecutionService.findCloudInstanceIdsByRangeInstanceId(id, row));
+  }
+
+  workspacePowerVerify(request: AuthenticatedPlatformRequest, id: string, jobId: string, version: unknown,
+    service: import('./instance-power.service').InstancePowerService) {
+    if (!this.teaching) throw new ForbiddenException('委派电源入口不可用。');
+    return this.teaching.workspacePowerVerify(request, id, jobId, version, service);
+  }
+
+  workspaceRelease(request: AuthenticatedPlatformRequest, id: string, version: unknown, requestId: unknown) {
+    if (!this.teaching) throw new ForbiddenException('委派回收入口不可用。');
+    return this.teaching.workspaceRelease(request, id, version, requestId);
+  }
+
+  workspaceReleaseStatus(request: AuthenticatedPlatformRequest, id: string, requestId: unknown) {
+    if (!this.teaching) throw new ForbiddenException('委派回收入口不可用。');
+    return this.teaching.workspaceReleaseStatus(request, id, requestId);
+  }
+
+  private async teachingPowerActions(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
+    const workspaceId = getCurrentCloudWorkspaceId();
+    return this.teaching && workspaceId && canAccessAllInstanceOwners(actor)
+      && (actor.rbacMode !== 'enforce' || actor.permissions?.includes('range.instance.control'))
+      ? this.teaching.rangePowerActions(actor, workspaceId, rows.filter(row => instanceListSource(row) === 'class').map(row => row.id))
+      : new Map<string, import('./instance-power-types').PowerAction>();
+  }
+
+  private isForeignRead(instance: Pick<RangeInstanceRecord, 'ownerUserId' | 'createdBy'>, currentUser: SessionUserProfile) {
+    return !canAccessAllInstanceOwners(currentUser) && !this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id);
   }
 
   async getCloudResourceStatus(id: string, currentUser: SessionUserProfile) {
@@ -157,9 +261,9 @@ export class SingleInstancesService {
   }
 
   async prepareLaunchConfirmation(input: LaunchSingleInstanceDto & { expiresAt: string }, currentUserId: string) {
-    const image = await this.requireEnabledPlatformImage(input.platformImageAssetId, currentUserId);
+    const { image, account } = await this.privateLaunchTarget(input.platformImageAssetId, currentUserId);
     const systemDiskSize = image.provider === 'alibaba_cloud'
-      ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, image.imageId, await this.systemConfigService.getExecutionAccountContext())
+      ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, image.imageId, account)
       : input.systemDiskSize ?? 50;
     const ingress = 'All protocols and ports from 0.0.0.0/0';
     return {
@@ -167,6 +271,7 @@ export class SingleInstancesService {
       targetSnapshot: {
         imageId: image.imageId,
         imageName: image.displayName,
+        regionId: image.regionId,
         instanceName: input.name,
         cpu: input.cpu,
         memory: input.memory,
@@ -199,12 +304,7 @@ export class SingleInstancesService {
   }
 
   async prepareDestroyBatchConfirmation(batchId: string, currentUser: SessionUserProfile) {
-    const groups = await this.adminRepository.listSingleInstanceBatchesWithInstances();
-    const group = groups.find((entry) => entry.batch.id === batchId);
-    if (!group) {
-      throw new NotFoundException('Single instance batch not found');
-    }
-    this.assertBatchAccess(group.batch.ownerUserId, group.batch.createdBy, currentUser);
+    const group = await this.requireOwnedBatch(batchId, currentUser);
     return {
       targetId: group.batch.id,
       targetSnapshot: {
@@ -226,6 +326,7 @@ export class SingleInstancesService {
 
   async prepareActionConfirmation(id: string, action: 'reboot' | 'pack-image', currentUser: SessionUserProfile) {
     const instance = await this.requireSingleInstance(id, currentUser);
+    if (action === 'reboot') assertPrivateInstanceUse(instance, '从通用入口重启');
     return {
       targetId: instance.id,
       targetSnapshot: { status: instance.status, name: instance.name, action },
@@ -233,51 +334,66 @@ export class SingleInstancesService {
     };
   }
 
-  async launch(input: LaunchSingleInstanceDto & { expiresAt: string }, currentUserId: string) {
+  async launch(input: LaunchSingleInstanceDto & { expiresAt: string }, currentUserId: string, teaching?: TeachingSingleInstanceIntake) {
     this.assertFutureInstanceExpiration(input.expiresAt);
-    const accountContext = { ...await this.systemConfigService.getExecutionAccountContext() };
+    const target = teaching ? null : await this.privateLaunchTarget(input.platformImageAssetId, currentUserId);
+    const accountContext = target?.account ?? await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: teaching!.imageSource.cloudAccountContextId });
     try { assertPlatformExpirationSupportsCloudDeadline(accountContext.provider, input.expiresAt); }
     catch (error) { throw new ConflictException(error instanceof Error ? error.message : '云端截止时间不可用。'); }
     if (!accountContext.accountUid || !accountContext.cloudAccountContextId) throw new ConflictException('创建实例前必须配置并验证云账号。');
     if (accountContext.provider === 'tencent_cloud' && new Date(input.expiresAt).getTime() - Date.now() <= 10 * 60_000) throw new ConflictException('腾讯云定时销毁需至少预留十分钟，请延长实例到期时间。');
-    const launchImage = await this.requireEnabledPlatformImage(input.platformImageAssetId, currentUserId, accountContext);
-    await this.assertProvidedLaunchPassword(input.password, launchImage, accountContext.provider);
+    const launchImage = target?.image ?? await this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching);
+    const password = input.password?.trim();
+    if (password && accountContext.provider === 'alibaba_cloud') {
+      this.assertProvidedLaunchPassword(password, await this.launchUsername(launchImage));
+    }
     const offered = await this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext);
     const matches = accountContext.provider === 'tencent_cloud' ? offered.matches.filter(match => match.architecture === 'X86_64') : offered.matches;
     const availability = { ...offered, matches, exactAvailable: offered.exactAvailable && matches.length > 0 };
     if (!availability.exactAvailable || !availability.matches.length) throw new ConflictException(availability.warning ?? '规格不可售');
-    return this.adminRepository.withSingleInstanceControlLock(() => this.launchLocked(input, currentUserId, accountContext, availability));
+    const diskSize = accountContext.provider === 'alibaba_cloud'
+      ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
+      : input.systemDiskSize ?? 50;
+    const { batch, created } = await this.adminRepository.withSingleInstanceControlLock(() =>
+      this.launchLocked(input, currentUserId, accountContext, availability, launchImage.imageId, diskSize, teaching));
+    const withCreator = await loadCreatorDisplay(this.adminRepository, [batch, ...created]);
+    return { batch: withCreator(batch), instances: created.map(withCreator) };
   }
 
   private async launchLocked(input: LaunchSingleInstanceDto & { expiresAt: string }, currentUserId: string,
-    accountContext: SystemCloudAccountContext, availability: InstanceTypeAvailabilitySnapshot) {
+    accountContext: SystemCloudAccountContext, availability: InstanceTypeAvailabilitySnapshot, checkedImageId: string,
+    systemDiskSize: number, teaching?: TeachingSingleInstanceIntake) {
     this.assertFutureInstanceExpiration(input.expiresAt);
-    let systemDiskSize = input.systemDiskSize ?? (accountContext.provider === 'tencent_cloud' ? 50 : 40);
     if (accountContext.provider === 'tencent_cloud' && availability.matches[0]?.architecture !== 'X86_64') throw new ConflictException('腾讯云实例需要已核验的 x86_64 可售机型。');
 
-    if (accountContextFingerprint(accountContext) !== accountContextFingerprint(await this.systemConfigService.getExecutionAccountContext()))
+    if (accountContextFingerprint(accountContext) !== accountContextFingerprint(await this.systemConfigService.getExecutionAccountContext({ regionId: accountContext.defaultRegion,
+      ...(teaching ? { cloudAccountContextId: teaching.imageSource.cloudAccountContextId } : {}) })))
       throw new ConflictException('云账号配置在规格检查期间发生变化，请重新提交。');
-    const selectedImageForCapacity = await this.requireEnabledPlatformImage(input.platformImageAssetId, currentUserId, accountContext);
-    if (accountContext.provider === 'alibaba_cloud') systemDiskSize = await this.resolveAliyunSystemDiskSize(input.systemDiskSize, selectedImageForCapacity.imageId, accountContext);
+    const selectedImageForCapacity = await this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching);
+    if (selectedImageForCapacity.imageId !== checkedImageId) throw new ConflictException('镜像来源在规格检查期间发生变化，请重新提交。');
     if (accountContext.provider === 'tencent_cloud') {
-      const selectedImage = await this.requireEnabledPlatformImage(input.platformImageAssetId,currentUserId,accountContext);
-      const metadata = await assertTencentImagesAvailable(accountContext,[selectedImage.imageId]);
-      if (systemDiskSize < metadata[selectedImage.imageId].minimumSystemDiskSize) throw new ConflictException(`腾讯云镜像至少需要 ${metadata[selectedImage.imageId].minimumSystemDiskSize} GiB 系统盘。`);
+      const metadata = await assertTencentImagesAvailable(accountContext,[selectedImageForCapacity.imageId]);
+      if (systemDiskSize < metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize) throw new ConflictException(`腾讯云镜像至少需要 ${metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize} GiB 系统盘。`);
     }
-    const profile = await this.singleInstanceNetworkService.ensureDefaultProfile(accountContext,currentUserId);
+    const admissionDeadline = teaching ? await this.adminRepository.withSingleInstanceTransaction(async (_repository, tx) => {
+      if (!tx) throw new Error('Teaching single-instance intake requires its database transaction');
+      const expiresAt = await teaching.verify(tx);
+      this.assertTeachingLaunchDeadline(accountContext, expiresAt);
+      return expiresAt;
+    }) : new Date(input.expiresAt);
+    const profile = await this.singleInstanceNetworkService.ensureDefaultProfile(accountContext, teaching?.learnerId ?? currentUserId, Boolean(teaching));
     this.assertFutureInstanceExpiration(input.expiresAt);
-    const image = await this.requireEnabledPlatformImage(input.platformImageAssetId, currentUserId, accountContext);
+    const image = await this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching);
+    if (image.imageId !== checkedImageId) throw new ConflictException('镜像来源在网络准备期间发生变化，请重新提交。');
     if (accountContext.provider === 'tencent_cloud') {
       const metadata = await assertTencentImagesAvailable(accountContext,[image.imageId]);
       if (systemDiskSize < metadata[image.imageId].minimumSystemDiskSize) throw new ConflictException('腾讯云镜像系统盘要求已变化，请重新提交。');
     }
-    const sourceSnapshot = image.sourceSnapshotId ? await this.adminRepository.getImageSnapshotById(image.sourceSnapshotId) : null;
-    const runtimeUsername = `${sourceSnapshot?.osType ?? ''} ${sourceSnapshot?.platform ?? ''}`.toLowerCase().includes('windows') ? 'Administrator' : 'root';
+    const runtimeUsername = await this.launchUsername(image);
     const sharedPassword = input.password?.trim() || null;
+    if (sharedPassword && accountContext.provider === 'alibaba_cloud') this.assertProvidedLaunchPassword(sharedPassword, runtimeUsername);
     const quantity = input.quantity;
-    const activeCount = (await this.adminRepository.listRangeInstances()).filter(
-      (instance) => instance.instanceMode === 'single' && !isSingleInstanceHistoryStatus(instance.status),
-    ).length;
+    const activeCount = await this.adminRepository.countCurrentSingleInstances();
     const preparedMembers: CreateRangeInstanceInput[] = [];
     for (let index = 0; index < quantity; index += 1) {
       const quantityIndex = index + 1;
@@ -309,8 +425,9 @@ export class SingleInstancesService {
 
       preparedMembers.push({
         name,
+        creatorUserId: currentUserId,
         createdBy: currentUserId,
-        ownerUserId: currentUserId,
+        ownerUserId: teaching?.learnerId ?? currentUserId,
         cloudProvider: accountContext.provider,
         instanceMode: 'single',
         status: 'pending_create',
@@ -346,7 +463,10 @@ export class SingleInstancesService {
       });
     }
 
-    const { batch, created } = await this.adminRepository.withSingleInstanceTransaction(async repository => {
+    return this.adminRepository.withSingleInstanceTransaction(async (repository, tx) => {
+      if (teaching && (!tx || preparedMembers.length !== 1)) throw new Error('Teaching single-instance intake requires its database transaction');
+      const expiresAt = teaching ? new Date(Math.min(admissionDeadline.valueOf(), (await teaching.verify(tx!, preparedMembers[0])).valueOf())) : admissionDeadline;
+      if (teaching) this.assertTeachingLaunchDeadline(accountContext, expiresAt);
       const batch = await repository.createSingleInstanceBatch({
         name: input.name,
         platformImageAssetId: image.id,
@@ -357,42 +477,47 @@ export class SingleInstancesService {
         systemDiskSize,
         quantity,
         remark: input.remark?.trim() || null,
+        creatorUserId: currentUserId,
         createdBy: currentUserId,
-        ownerUserId: currentUserId,
-        expiresAt: new Date(input.expiresAt),
+        ownerUserId: teaching?.learnerId ?? currentUserId,
+        expiresAt,
       });
       const created: RangeInstanceRecord[] = [];
       for (const member of preparedMembers) {
-        const instance = await repository.createRangeInstance({ ...member, singleInstanceBatchId: batch.id });
+        const origin = teaching ? { id: teaching.replacementId, teachingAttemptId: teaching.attemptId, teachingPaperItemId: teaching.paperItemId,
+          singleInstanceConfig: { ...member.singleInstanceConfig!, teachingLaunchRequestId: teaching.requestId }, expiresAt: expiresAt.toISOString() } : {};
+        const instance = await repository.createRangeInstance({ ...member, ...origin, singleInstanceBatchId: batch.id });
         const job = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'create', triggeredBy: currentUserId });
-        created.push(await repository.updateRangeInstance(instance.id, { lastJobId: job.id }));
+        const saved = await repository.updateRangeInstance(instance.id, { lastJobId: job.id });
+        if (teaching) await teaching.record(tx!, saved);
+        created.push(saved);
       }
       return { batch, created };
     });
 
-    const [normalizedBatch] = await attachCreatedByUsernames(this.adminRepository, [batch]);
+  }
 
-    return {
-      batch: normalizedBatch,
-      instances: await attachCreatedByUsernames(this.adminRepository, created),
-    };
+  private assertTeachingLaunchDeadline(account: SystemCloudAccountContext, expiresAt: Date) {
+    this.assertFutureInstanceExpiration(expiresAt.toISOString());
+    assertPlatformExpirationSupportsCloudDeadline(account.provider, expiresAt.toISOString());
+    if (account.provider === 'tencent_cloud' && expiresAt.valueOf() - Date.now() <= 10 * 60_000)
+      throw new ConflictException('剩余作答时间不足以开启环境。');
   }
 
   async destroyBatch(batchId: string, currentUser: SessionUserProfile) {
     return this.adminRepository.withSingleInstanceControlLock(() => this.destroyBatchLocked(batchId, currentUser));
   }
 
-  private async destroyBatchLocked(batchId: string, currentUser: SessionUserProfile) {
-    const groups = await this.adminRepository.listSingleInstanceBatchesWithInstances();
-    const group = groups.find((entry) => entry.batch.id === batchId);
-
-    if (!group) {
-      throw new NotFoundException('Single instance batch not found');
-    }
-
+  private async requireOwnedBatch(batchId: string, currentUser: SessionUserProfile) {
+    const group = await this.adminRepository.getSingleInstanceBatchWithInstancesById(batchId);
+    if (!group) throw new NotFoundException('Single instance batch not found');
     this.assertBatchAccess(group.batch.ownerUserId, group.batch.createdBy, currentUser);
+    return group;
+  }
 
-    if(currentUser.role !== 'admin' && group.instances.some(instance=>!this.isOwnedBy(instance.ownerUserId,instance.createdBy,currentUser.id))) throw new ForbiddenException('Single instance batch member access denied');
+  private async destroyBatchLocked(batchId: string, currentUser: SessionUserProfile) {
+    const group = await this.requireOwnedBatch(batchId, currentUser);
+    if(!canAccessAllInstanceOwners(currentUser) && group.instances.some(instance=>!this.isOwnedBy(instance.ownerUserId,instance.createdBy,currentUser.id))) throw new ForbiddenException('Single instance batch member access denied');
     if (group.instances.some(instance => ['pending_create','creating'].includes(instance.status))) throw new ConflictException('批次仍在创建，请等待创建完成后销毁。');
     await this.assertOpenTofuBatchCreationFinished(group.instances);
     const targetInstances = group.instances.filter((instance) => ['running','destroy_failed'].includes(instance.status));
@@ -511,18 +636,14 @@ export class SingleInstancesService {
     }
   }
 
-  private async assertProvidedLaunchPassword(
-    password: string | undefined,
-    image: PlatformImageAssetRecord,
-    provider: SystemCloudAccountContext['provider'],
-  ) {
-    const normalized = password?.trim();
-    if (!normalized || provider !== 'alibaba_cloud') {
-      return;
-    }
+  private async launchUsername(image: { runtimeUsername?: string; sourceSnapshotId: string | null }) {
+    if (image.runtimeUsername) return image.runtimeUsername;
     const snapshot = image.sourceSnapshotId ? await this.adminRepository.getImageSnapshotById(image.sourceSnapshotId) : null;
-    const windows = `${snapshot?.osType ?? ''} ${snapshot?.platform ?? ''}`.toLowerCase().includes('windows');
-    const validation = validateAliyunEcsPassword(normalized, { windows });
+    return imageUsername(snapshot);
+  }
+
+  private assertProvidedLaunchPassword(password: string, runtimeUsername: string) {
+    const validation = validateAliyunEcsPassword(password, { windows: runtimeUsername === 'Administrator' });
     if (!validation.valid && validation.code) {
       throw new BadRequestException(`密码不符合阿里云 ECS 要求：${describeAliyunEcsPasswordFailure(validation.code)}。`);
     }
@@ -554,36 +675,54 @@ export class SingleInstancesService {
       throw new ConflictException('Range instance is not a single instance');
     }
 
-    if (currentUser && currentUser.role !== 'admin' && !this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id)) {
+    if (currentUser && !canAccessAllInstanceOwners(currentUser) && !this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id)) {
       throw new ForbiddenException('Single instance access denied');
     }
 
     return instance;
   }
 
-  private async requireEnabledPlatformImage(id: string, currentUserId: string, preparedContext?: SystemCloudAccountContext): Promise<PlatformImageAssetRecord> {
+  private async launchImage(id: string, userId: string, account: SystemCloudAccountContext, teaching?: TeachingSingleInstanceIntake) {
+    if (!teaching) return this.requireEnabledPlatformImage(id, userId, account);
+    // Only the learner intake can supply a published source. Its transaction rechecks the attempt before provisioning.
+    const source = teaching.imageSource;
+    if (source.assetId !== id || source.cloudWorkspaceId !== getCurrentCloudWorkspaceId() || source.provider !== account.provider
+      || source.cloudAccountContextId !== account.cloudAccountContextId || source.cloudAccountUid !== account.accountUid
+      || source.regionId !== account.defaultRegion || source.zoneId !== account.defaultZoneId) {
+      throw new ConflictException('任务镜像与原执行配置不匹配。');
+    }
+    return { id: source.assetId, imageId: source.imageId, displayName: source.name, provider: source.provider,
+      sourceSnapshotId: source.sourceSnapshotId, defaultHostName: null };
+  }
+
+  private async privateLaunchTarget(id: string, userId: string) {
+    const image = await this.requireEnabledPlatformImage(id, userId);
+    const account = await this.systemConfigService.getExecutionAccountContext({ regionId: image.regionId });
+    if (!this.isPlatformImageInScope(image, account)) throw new NotFoundException('Platform image asset not found');
+    return { image, account };
+  }
+
+  private async requireEnabledPlatformImage(id: string, currentUserId: string, preparedContext?: SystemCloudAccountContext) {
     const image = await this.adminRepository.getPlatformImageAssetById(id);
-    const accountContext = preparedContext ?? await this.systemConfigService.getExecutionAccountContext();
+    const scope = getCurrentCloudWorkspaceScope();
 
     if (
       !image ||
       !image.enabled ||
-      !this.isPlatformImageInScope(image, accountContext) ||
+      (scope && !('system' in scope) && (image.provider !== scope.provider || image.accountUid !== scope.accountUid)) ||
+      (preparedContext && !this.isPlatformImageInScope(image, preparedContext)) ||
       (image.visibility !== 'platform' && image.ownerUserId !== currentUserId)
     ) {
       throw new NotFoundException('Platform image asset not found');
     }
 
     if (!image.sourceSnapshotId) throw new ConflictException('Platform image source is unavailable; sync the catalog before launching.');
-    if (image.sourceSnapshotId) {
-      const sourceSnapshot = await this.adminRepository.getImageSnapshotById(image.sourceSnapshotId);
-
-      if (!sourceSnapshot || !sourceSnapshot.isAvailable) {
-        throw new ConflictException('Platform image asset source snapshot is still exporting');
-      }
+    const sourceSnapshot = await this.adminRepository.getImageSnapshotById(image.sourceSnapshotId);
+    if (!sourceSnapshot || !sourceSnapshot.isAvailable || sourceSnapshot.imageId !== image.imageId || sourceSnapshot.provider !== image.provider
+      || sourceSnapshot.accountUid !== image.accountUid || sourceSnapshot.regionId !== image.regionId) {
+      throw new ConflictException('Platform image asset source snapshot is still exporting');
     }
-
-    return image;
+    return { ...image, runtimeUsername: imageUsername(sourceSnapshot) };
   }
 
   private isPlatformImageInScope(
@@ -610,7 +749,7 @@ export class SingleInstancesService {
   }
 
   private assertBatchAccess(ownerUserId: string | null, createdBy: string | null, currentUser: SessionUserProfile) {
-    if (currentUser.role === 'admin') {
+    if (canAccessAllInstanceOwners(currentUser)) {
       return;
     }
 
@@ -622,6 +761,10 @@ export class SingleInstancesService {
   private isOwnedBy(ownerUserId: string | null, createdBy: string | null, currentUserId: string) {
     return (ownerUserId ?? createdBy) === currentUserId;
   }
+}
+
+function imageUsername(snapshot: { osType: string | null; platform: string | null } | null) {
+  return `${snapshot?.osType ?? ''} ${snapshot?.platform ?? ''}`.toLowerCase().includes('windows') ? 'Administrator' : 'root';
 }
 
 function normalizeOptionalValue(value: string | null | undefined) {
@@ -640,15 +783,19 @@ function isSingleInstanceHistoryStatus(status: string) {
   return status === 'destroyed' || status === 'create_failed';
 }
 
-function toSingleInstanceListItem(instance: RangeInstanceRecord) {
+function toSingleInstanceListItem(instance: RangeInstanceRecord, readOnly = false) {
+  const power = instance.powerControl;
   return {
     id: instance.id,
     name: instance.name,
     createdBy: instance.createdBy,
+    creatorUserId: instance.creatorUserId ?? null,
     ownerUserId: instance.ownerUserId,
     instanceMode: instance.instanceMode,
+    source: instanceListSource(instance),
     singleInstanceBatchId: instance.singleInstanceBatchId ?? null,
-    singleInstanceConfig: instance.singleInstanceConfig
+    ...(readOnly ? { readOnly: true as const } : {}),
+    singleInstanceConfig: !readOnly && instance.singleInstanceConfig
       ? {
           networkProfileId: instance.singleInstanceConfig.networkProfileId,
           cloudAccountUid: instance.singleInstanceConfig.cloudAccountUid,
@@ -666,11 +813,11 @@ function toSingleInstanceListItem(instance: RangeInstanceRecord) {
           cloudReleaseDeadline: instance.singleInstanceConfig.cloudReleaseDeadline ?? null,
         }
       : null,
-    runtimeCredentials: instance.runtimeCredentials,
+    runtimeCredentials: readOnly ? null : instance.runtimeCredentials,
     status: instance.status,
     createdAt: instance.createdAt,
     expiresAt: instance.expiresAt,
-    accessEntry: instance.accessEntry
+    accessEntry: !readOnly && instance.accessEntry
       ? {
           hostRole: instance.accessEntry.hostRole,
           publicIp: instance.accessEntry.publicIp,
@@ -678,7 +825,7 @@ function toSingleInstanceListItem(instance: RangeInstanceRecord) {
           ssh: instance.accessEntry.ssh,
         }
       : null,
-    resourceSummary: instance.resourceSummary
+    resourceSummary: !readOnly && instance.resourceSummary
       ? {
           mode: instance.resourceSummary.mode,
           vpcId: instance.resourceSummary.vpcId ?? null,
@@ -690,7 +837,7 @@ function toSingleInstanceListItem(instance: RangeInstanceRecord) {
         }
       : null,
     lastJobId: instance.lastJobId ?? null,
-    powerControl: publicPowerControl(instance.powerControl),
-    errorSummary: instance.errorSummary ?? null,
+    powerControl: readOnly ? power && { version: power.version, state: power.state, phase: power.phase } : publicPowerControl(power),
+    errorSummary: readOnly ? null : instance.errorSummary ?? null,
   };
 }

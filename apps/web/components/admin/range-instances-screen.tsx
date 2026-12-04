@@ -1,26 +1,28 @@
 'use client';
 
+import { instanceHistoryJobs } from '@/lib/instance-history';
+
+import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
+import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Download, Trash2 } from 'lucide-react';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { instancePowerStatus } from '@/lib/instance-power-state';
-import { usePlatformTheme } from './platform-theme-menu';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
 import { RangeInstanceCreateButton } from './range-instance-create-button';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
-  fetchProvisionJobs,
   fetchRangeInstances,
   fetchRangeInstanceDetail,
   fetchRangeInstanceAccess,
   triggerRangeAction,
 } from '../../lib/admin-api';
+import { canUseRangePermission } from '@/lib/admin-modules';
 import { useAdminScreenCache } from '../../lib/admin-screen-cache';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { readAdminSession } from '@/lib/admin-auth-storage';
@@ -39,7 +41,7 @@ import {
   getPagination,
   useAdminPageSize,
 } from './admin-pagination';
-import { useAdminRouteIsActive } from './admin-page-cache';
+import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { AdminDialog } from './shared/admin-dialog';
 import {
@@ -47,16 +49,20 @@ import {
   AdminDataTableCell,
   AdminDataTableRevalidationNotice,
   AdminDataTableState,
+  AdminDataTableText,
   ADMIN_TABLE_WIDTHS,
   type AdminDataColumn,
 } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
+import { WorkbenchResourceContext, workbenchReturnHref } from './shared/workbench-resource-context';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
 import { useAdminSession } from './use-admin-session';
-import type { InstanceOwnerFilter } from '../../lib/admin-types';
+import { InstanceSourceSelect, InstanceTeachingContext, useInstanceListScope } from './instance-source-filter';
+import { rangeListPermissionSuffix, rangeListReturnHref } from '@/lib/instance-list-source';
+import styles from './instance-list.module.css';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
 
 type RangeInstancesScreenProps = {
@@ -99,21 +105,21 @@ type RangeListSnapshot = {
 };
 
 const RANGE_ACTIVE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', minWidth: '14rem' },
-  { id: 'template', label: '所属靶场', priority: 'secondary', minWidth: '14rem' },
-  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'primary', width: '10rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '12rem' },
+  { id: 'template', label: '所属靶场', priority: 'secondary', width: '12rem' },
   { id: 'status', label: '状态', priority: 'primary', width: ADMIN_TABLE_WIDTHS.status },
   { id: 'createdAt', label: '创建时间', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.dateTime },
+  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'primary', minWidth: '10rem' },
   { id: 'createdBy', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
   { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
 ];
 
 const RANGE_HISTORY_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', minWidth: '14rem' },
-  { id: 'template', label: '所属靶场', priority: 'secondary', minWidth: '14rem' },
-  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'primary', width: '10rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '12rem' },
+  { id: 'template', label: '所属靶场', priority: 'secondary', width: '12rem' },
   { id: 'status', label: '状态', priority: 'primary', width: ADMIN_TABLE_WIDTHS.status },
   { id: 'createdAt', label: '创建时间', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.dateTime },
+  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'primary', minWidth: '10rem' },
   { id: 'endedAt', label: '结束时间', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.dateTime },
   { id: 'duration', label: '持续时长', priority: 'detail', width: '8rem' },
   { id: 'createdBy', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
@@ -206,27 +212,65 @@ function getDurationLabel(start?: string | null, end?: string | null) {
 }
 
 export function RangeInstancesScreen(props: RangeInstancesScreenProps) {
-  const session = useAdminSession();
-  const [selectedOwner, setSelectedOwner] = useState<InstanceOwnerFilter>('mine');
-  const owner = session.isAdmin ? selectedOwner : 'mine';
-  return <RangeInstancesScreenList key={`${session.profile?.id ?? ''}:${session.profile?.role ?? ''}:${owner}`} {...props}
-    owner={owner} onOwnerChange={session.isAdmin ? setSelectedOwner : undefined} />;
+  return <ReadAdminRouteQuery>{query => <RangeInstancesScreenRoute {...props} query={query} />}</ReadAdminRouteQuery>;
 }
 
-function RangeInstancesScreenList({
+function RangeInstancesScreenRoute({ query, ...props }: RangeInstancesScreenProps & { query: AdminRouteQuery }) {
+  const creatorScope = query.get('creator') === 'me' ? 'me' : '';
+  const instanceId = query.get('instanceId') ?? undefined;
+  const session = useAdminSession();
+  const workspace = useCloudWorkspace()?.workspace;
+  const authorizationScope = JSON.stringify([session.profile, workspace?.id, workspace?.isReadOnly, workspace?.capabilities]);
+  const canManageOwners = session.profile?.rbacMode === 'enforce'
+    ? session.profile.isPlatformManager === true || canUseRangePermission(session.profile, 'range.orchestration.read_all', { workspaceId: workspace?.id })
+    : session.isAdmin;
+  const scope = useInstanceListScope(query, useAdminRouteIsActive('/admin/ranges'), canManageOwners, session.profile?.rbacMode === 'enforce');
+  const listScope = JSON.stringify([authorizationScope, scope.owner, scope.source, creatorScope, instanceId]);
+  return <RangeInstancesScreenList key={listScope} {...props} {...scope} instanceId={instanceId} searchParams={query} />;
+}
+
+const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   apiBaseUrl = 'http://localhost:3001',
   owner,
   onOwnerChange,
-}: RangeInstancesScreenProps & { owner: InstanceOwnerFilter; onOwnerChange?: (owner: InstanceOwnerFilter) => void }) {
-  const ownerSuffix = owner === 'all' ? ':all' : '';
-  const router = useRouter();
-  const searchParams = useSearchParams();
+  source,
+  onSourceChange,
+  instanceId,
+  searchParams,
+}: RangeInstancesScreenProps & ReturnType<typeof useInstanceListScope> & {
+  instanceId?: string;
+  searchParams: AdminRouteQuery;
+}) {
+  const router = useAdminRouter();
+  const creator = searchParams.get('creator') === 'me' ? 'me' as const : undefined;
+  const ownerSuffix = `${owner === 'all' ? ':all' : ''}${source === 'all' ? '' : `:source:${source}`}${creator ? ':created' : ''}${instanceId !== undefined ? `:id:${encodeURIComponent(instanceId)}` : ''}`;
   const session = useAdminSession();
   const workspace = useCloudWorkspace()?.workspace;
+  const permissionContext = { workspaceId: workspace?.id ?? session.profile?.cloudWorkspaceId };
+  const canReadInstances = canUseRangePermission(session.profile, 'range.orchestration.read', permissionContext);
+  const canReadJobs = canReadInstances && canUseRangePermission(session.profile, 'range.job.read', permissionContext);
+  const historyJobUnavailable = <AdminDataTableText tooltipContent="当前权限无法查看作业记录中的结束时间与运行时长。">无查看权限</AdminDataTableText>;
+  const canReadCredentials = canReadInstances && canUseRangePermission(session.profile, 'range.credentials.read', permissionContext);
+  const canControlInstances = canReadInstances && canUseRangePermission(session.profile, 'range.orchestration.control', permissionContext);
+  const canDestroyInstances = canReadInstances && canUseRangePermission(session.profile, 'range.orchestration.destroy', permissionContext);
+  const authorizationSuffix = rangeListPermissionSuffix(session.profile, workspace?.id);
+  const canReadAll = session.profile?.rbacMode === 'enforce' && canUseRangePermission(session.profile, 'range.orchestration.read_all', permissionContext);
+  const isManager = session.profile?.rbacMode === 'enforce' ? session.profile.isPlatformManager === true : session.profile?.role === 'admin';
+  function canUseFullInstance(instance: RangeInstance) {
+    if (instance.readOnly || (instance.source === 'class' || instance.source === 'unknown') && !isManager) return false;
+    return session.profile?.rbacMode !== 'enforce' || session.profile.isPlatformManager === true || instance.ownerUserId === session.profile.id;
+  }
+  function canViewDetail(instance: RangeInstance) {
+    return canReadInstances && (canUseFullInstance(instance) || canReadAll);
+  }
+  function canDestroyInstance(instance: RangeInstance) {
+    return canDestroyInstances && canUseFullInstance(instance) && !workspace?.isReadOnly && Boolean(getInstanceActionLabel(instance))
+      && !instance.powerControl?.phase && (instance.status !== 'destroy_failed' || canControlInstances);
+  }
   const isPageActive = useAdminRouteIsActive('/admin/ranges');
   const actionSession = readAdminSession();
   const actionWorkspaceId = workspace?.id ?? readCloudWorkspaceSelection() ?? '';
-  const actionScopeKey = JSON.stringify([apiBaseUrl, session.profile?.id, session.profile?.role, actionWorkspaceId, workspace?.isReadOnly, session.token, actionSession?.sessionGeneration, isPageActive]);
+  const actionScopeKey = JSON.stringify([apiBaseUrl, session.profile?.id, session.profile?.role, actionWorkspaceId, workspace?.isReadOnly, authorizationSuffix, session.token, actionSession?.sessionGeneration, isPageActive]);
   const actionContextRef = useRef({ scope: actionScopeKey });
   if (actionContextRef.current.scope !== actionScopeKey) actionContextRef.current = { scope: actionScopeKey };
   const mountedRef = useRef(true);
@@ -238,8 +282,8 @@ function RangeInstancesScreenList({
   const pageActiveRef = useRef(isPageActive); pageActiveRef.current = isPageActive;
   const [listMode, setListMode] = useState<RangeListMode>(() => readRangeListMode(searchParams.get('view')));
   const screenCache = useAdminScreenCache();
-  const cachedActiveSnapshot = screenCache?.read<RangeListSnapshot>(apiBaseUrl, session.token, `range-instances:active${ownerSuffix}`);
-  const cachedHistorySnapshot = screenCache?.read<RangeListSnapshot>(apiBaseUrl, session.token, `range-instances:history${ownerSuffix}`);
+  const cachedActiveSnapshot = screenCache?.read<RangeListSnapshot>(apiBaseUrl, session.token, `range-instances:active${ownerSuffix}${authorizationSuffix}`);
+  const cachedHistorySnapshot = screenCache?.read<RangeListSnapshot>(apiBaseUrl, session.token, `range-instances:history${ownerSuffix}${authorizationSuffix}`);
   const [instancesByView, setInstancesByView] = useState<RangeListRecord<ExtendedRangeInstance[]>>(() => ({
     active: cachedActiveSnapshot?.data.instances ?? [],
     history: cachedHistorySnapshot?.data.instances ?? [],
@@ -248,11 +292,14 @@ function RangeInstancesScreenList({
     active: cachedActiveSnapshot?.data.jobs ?? [],
     history: cachedHistorySnapshot?.data.jobs ?? [],
   }));
-  const [searchName, setSearchName] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState('all');
-  const compactWorkbench = usePlatformTheme() !== 'classic';
-  const statusFilter = compactWorkbench ? selectedStatus : 'all';
-  const hasListFilters = compactWorkbench && (Boolean(searchName.trim()) || statusFilter !== 'all');
+  const [searchName, setSearchName] = useState(() => searchParams.get('search')?.slice(0, 200) ?? '');
+  const [selectedStatus, setSelectedStatus] = useState(() => {
+    const status = searchParams.get('status');
+    const options = listMode === 'history' ? historyStatusFilters : activeStatusFilters;
+    return status && options.some(item => item.value === status) ? status : 'all';
+  });
+  const statusFilter = selectedStatus;
+  const hasListFilters = Boolean(searchName.trim()) || statusFilter !== 'all';
   const [listErrors, setListErrors] = useState<RangeListRecord<string | null>>({
     active: null,
     history: null,
@@ -288,7 +335,10 @@ function RangeInstancesScreenList({
     setBatchDestroyTarget(null); setExpandedBatches([]); setActionNotice(null); setExportTarget(null); setExportPending(false); setExportError(null);
     exportPendingRef.current = null;
   }, [actionScopeKey]);
-  const [listPages, setListPages] = useState<Record<RangeListMode, number>>({ active: 1, history: 1 });
+  const [listPages, setListPages] = useState<Record<RangeListMode, number>>(() => {
+    const page = Number(searchParams.get('page'));
+    return { active: 1, history: 1, [listMode]: Number.isSafeInteger(page) && page > 1 ? page : 1 };
+  });
   const { pageSize, setPageSize } = useAdminPageSize();
 
   function markTableContentUpdated(view: RangeListMode) {
@@ -300,25 +350,27 @@ function RangeInstancesScreenList({
 
   async function reloadRangeInstanceRows(token: string, nextListMode: RangeListMode, force = false) {
     const load = async (): Promise<RangeListSnapshot> => {
-      const [nextInstances, nextJobs] = await Promise.all([
-        fetchRangeInstances(apiBaseUrl, token, {
-          view: nextListMode === 'history' ? 'history' : 'active',
-          ...(owner === 'all' ? { owner } : {}),
-        }),
-        nextListMode === 'history'
-          ? fetchProvisionJobs(apiBaseUrl, token, { instanceMode: 'range' })
-          : Promise.resolve([] as ProvisionJob[]),
-      ]);
+      const withHistory = nextListMode === 'history' && canReadJobs;
+      const nextInstances = await fetchRangeInstances(apiBaseUrl, token, {
+        view: nextListMode === 'history' ? 'history' : 'active',
+        ...(owner === 'all' ? { owner } : {}),
+        ...(source === 'all' ? {} : { source }),
+        ...(creator ? { creator } : {}),
+        ...(instanceId !== undefined ? { instanceId } : {}),
+        ...(withHistory ? { historyJobs: true } : {}),
+      });
 
-      const ids = new Set(nextInstances.map(instance => instance.id));
+      const matchingInstances = nextInstances.filter(instance => (source === 'all' || instance.source === source)
+        && (instanceId === undefined || instance.id === instanceId));
       return {
-        instances: nextInstances as ExtendedRangeInstance[],
-        jobs: nextJobs.filter(job => ids.has(job.rangeInstanceId)) as ExtendedProvisionJob[],
+        // An exact link offers just the member's actions even if it is the only member in a batch.
+        instances: instanceId === undefined ? matchingInstances : matchingInstances.map(instance => ({ ...instance, launchBatch: null })),
+        jobs: withHistory ? await instanceHistoryJobs(matchingInstances, apiBaseUrl, token, 'range') : [],
       };
     };
 
     return screenCache
-      ? screenCache.load(apiBaseUrl, token, `range-instances:${nextListMode}${ownerSuffix}`, load, { force })
+      ? screenCache.load(apiBaseUrl, token, `range-instances:${nextListMode}${ownerSuffix}${authorizationSuffix}`, load, { force })
       : load();
   }
 
@@ -327,7 +379,7 @@ function RangeInstancesScreenList({
       return;
     }
 
-    if (!session.token) {
+    if (!session.token || !canReadInstances) {
       setInstancesByView({ active: [], history: [] });
       setJobsByView({ active: [], history: [] });
       setListErrors({ active: null, history: null });
@@ -341,7 +393,7 @@ function RangeInstancesScreenList({
     const token = session.token;
     let isActive = true;
     function loadView(view: RangeListMode, force = false) {
-      const cachedSnapshot = screenCache?.read<RangeListSnapshot>(apiBaseUrl, token, `range-instances:${view}${ownerSuffix}`);
+      const cachedSnapshot = screenCache?.read<RangeListSnapshot>(apiBaseUrl, token, `range-instances:${view}${ownerSuffix}${authorizationSuffix}`);
       function applySnapshot(snapshot: RangeListSnapshot) {
         setInstancesByView((current) => ({ ...current, [view]: snapshot.instances }));
         setJobsByView((current) => ({ ...current, [view]: snapshot.jobs }));
@@ -381,12 +433,12 @@ function RangeInstancesScreenList({
     }
 
     loadView(listMode, loadAttempt > 0);
-    if (compactWorkbench && listMode === 'history') loadView('active');
+    if (listMode === 'history') loadView('active');
 
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, compactWorkbench, isPageActive, listMode, loadAttempt, router, screenCache, session.isReady, session.token]);
+  }, [apiBaseUrl, canReadInstances, canReadJobs, isPageActive, listMode, loadAttempt, router, screenCache, session.isReady, session.token]);
 
   const currentJobs = jobsByView[listMode];
   const currentInstances = instancesByView[listMode];
@@ -443,24 +495,17 @@ function RangeInstancesScreenList({
     return () => { live = false; clearTimeout(timer); };
   }, [apiBaseUrl, actionScopeKey, currentInstances, isPageActive, isSubmittingAction, listMode, router, screenCache, session.token]);
 
-  useEffect(() => {
-    setListPages((current) => ({
-      ...current,
-      [listMode]: 1,
-    }));
-  }, [listMode, searchName, statusFilter]);
-
   const activePagination = getPagination(visibleGroups.length, listPages[listMode], pageSize);
   const pagedGroups = visibleGroups.slice(activePagination.startIndex, activePagination.endIndex);
 
   useEffect(() => {
-    if (listPages[listMode] !== activePagination.page) {
+    if (loadedViews[listMode] && listPages[listMode] !== activePagination.page) {
       setListPages((current) => ({
         ...current,
         [listMode]: activePagination.page,
       }));
     }
-  }, [activePagination.page, listMode, listPages]);
+  }, [activePagination.page, listMode, listPages, loadedViews]);
 
   function handlePageSizeChange(nextValue: 20 | 50 | 100) {
     setPageSize(nextValue);
@@ -487,17 +532,35 @@ function RangeInstancesScreenList({
     }));
   }
 
-  function prefetchDetail(instanceId: string) {
+  function prefetchDetail(instance: RangeInstance) {
+    if (!canViewDetail(instance)) return;
+    const instanceId = instance.id;
     router.prefetch?.(`/admin/ranges/${instanceId}`);
-    if (session.token && screenCache) {
+    if (session.token && canReadInstances && session.profile?.rbacMode !== 'enforce' && screenCache) {
       void screenCache.load(apiBaseUrl, session.token, `range-instance-detail:${instanceId}:${session.profile?.id ?? 'current-session'}:${session.profile?.role ?? ''}`,
         () => fetchRangeInstanceDetail(apiBaseUrl, session.token!, instanceId)).catch(() => {});
     }
   }
 
-  function handleViewDetail(instanceId: string) {
-    prefetchDetail(instanceId);
-    router.push(`/admin/ranges/${instanceId}`);
+  function handleViewDetail(instance: RangeInstance) {
+    if (!canViewDetail(instance)) return;
+    prefetchDetail(instance);
+    const instanceId = instance.id;
+    const returnTo = workbenchReturnHref(searchParams.get('returnTo'));
+    const detailQuery = new URLSearchParams();
+    if (returnTo) detailQuery.set('returnTo', returnTo);
+    if (returnTo || source !== 'all' || owner === 'all' || listMode === 'history' || creator || hasListFilters || activePagination.page > 1 || searchParams.has('instanceId') || searchParams.has('owner')) {
+      const listFilters = new URLSearchParams({ source, view: listMode });
+      if (onOwnerChange) listFilters.set('owner', owner);
+      if (creator) listFilters.set('creator', creator);
+      if (searchName.trim()) listFilters.set('search', searchName);
+      if (statusFilter !== 'all') listFilters.set('status', statusFilter);
+      if (activePagination.page > 1) listFilters.set('page', String(activePagination.page));
+      const targetId = searchParams.get('instanceId');
+      if (targetId) listFilters.set('instanceId', targetId);
+      detailQuery.set('listReturnTo', rangeListReturnHref(listFilters));
+    }
+    router.push(`/admin/ranges/${instanceId}${detailQuery.size ? `?${detailQuery}` : ''}`);
   }
 
   function isCurrentAction(context: { scope: string }) {
@@ -508,6 +571,7 @@ function RangeInstancesScreenList({
   }
 
   async function submitDestroy(instance: RangeInstance, isCurrent: () => boolean) {
+    if (!canDestroyInstance(instance)) return 'pending';
     const recoveryScope = recoveryScopeFor(instance.id);
     if (readRangeRecoveryIntent(recoveryScope)) return 'pending';
     let persisted = false;
@@ -529,8 +593,8 @@ function RangeInstancesScreenList({
   }
 
   async function performListDestroyAction(instance: ExtendedRangeInstance) {
-    if (!session.token || submittingRef.current || workspace?.isReadOnly) return;
-    if (readRangeRecoveryIntent(recoveryScopeFor(instance.id))) { handleViewDetail(instance.id); return; }
+    if (!session.token || submittingRef.current || !canDestroyInstance(instance)) return;
+    if (readRangeRecoveryIntent(recoveryScopeFor(instance.id))) { handleViewDetail(instance); return; }
     const context = actionContextRef.current;
     const marker = crypto.randomUUID(); submittingRef.current = marker;
     setActionErrorMessage(null); setActionNotice(null); setIsSubmittingAction('destroy');
@@ -549,14 +613,14 @@ function RangeInstancesScreenList({
   }
 
   function openBatchDestroy(group: RangeInstanceGroup) {
-    const targets = group.instances.filter(instance => Boolean(getInstanceActionLabel(instance)) && !readRangeRecoveryIntent(recoveryScopeFor(instance.id)));
+    const targets = group.instances.filter(instance => canDestroyInstance(instance) && !readRangeRecoveryIntent(recoveryScopeFor(instance.id)));
     if (!targets.length || rangeBatchBusy(group.instances) || submittingRef.current || workspace?.isReadOnly) return;
     setBatchProgress(0);
     setBatchDestroyTarget({ name: group.name, instances: targets, skipped: group.instances.length - targets.length });
   }
 
   async function performBatchDestroy() {
-    if (!session.token || !batchDestroyTarget || submittingRef.current || workspace?.isReadOnly) return;
+    if (!session.token || !batchDestroyTarget || submittingRef.current || !batchDestroyTarget.instances.every(canDestroyInstance)) return;
     const target = batchDestroyTarget, context = actionContextRef.current;
     const marker = crypto.randomUUID(); submittingRef.current = marker;
     setIsSubmittingAction('destroy'); setActionErrorMessage(null); setActionNotice(null);
@@ -587,7 +651,7 @@ function RangeInstancesScreenList({
   }
 
   function openExport(group: RangeInstanceGroup) {
-    if (exportPendingRef.current) return;
+    if (!canReadInstances || !group.instances.every(canUseFullInstance) || exportPendingRef.current) return;
     setIncludeCredentials(false); setExportError(null); setExportTarget(group);
   }
 
@@ -596,7 +660,7 @@ function RangeInstancesScreenList({
   }
 
   async function exportInstances() {
-    if (!session.token || !exportTarget || exportPendingRef.current) return;
+    if (!session.token || !canReadInstances || !exportTarget || !exportTarget.instances.every(canUseFullInstance) || exportPendingRef.current || includeCredentials && !canReadCredentials) return;
     const context = actionContextRef.current, target = exportTarget;
     const marker = crypto.randomUUID(); exportPendingRef.current = marker;
     setExportPending(true); setExportError(null);
@@ -606,6 +670,7 @@ function RangeInstancesScreenList({
         if (!isCurrentAction(context)) return;
         const detail = await fetchRangeInstanceDetail(apiBaseUrl, session.token, instance.id);
         if (!isCurrentAction(context)) return;
+        if (detail.readOnly) throw new Error('当前仅可查看实例摘要。');
         if (detail.id !== instance.id) throw new Error('返回的编排实例与导出目标不符。');
         const access = includeCredentials ? await fetchRangeInstanceAccess(apiBaseUrl, session.token, instance.id) : undefined;
         if (!isCurrentAction(context)) return;
@@ -629,14 +694,7 @@ function RangeInstancesScreenList({
   }
 
   if (!session.token) {
-    return (
-      <main className="admin-shell">
-        <section className="admin-panel admin-login-panel">
-          <h2>正在跳转到管理员登录页...</h2>
-          <p className="admin-empty">检测到当前没有有效的管理员会话。</p>
-        </section>
-      </main>
-    );
+    return <AdminRoutePlaceholder />;
   }
 
   const isInitialLoading = !hasLoadedList && !listErrorMessage;
@@ -651,8 +709,11 @@ function RangeInstancesScreenList({
 
     setListMode(nextListMode);
     setSelectedStatus('all');
+    setListPages(current => ({ ...current, [nextListMode]: 1 }));
 
     const nextSearchParams = new URLSearchParams(searchParams.toString());
+    nextSearchParams.delete('page');
+    nextSearchParams.delete('status');
     if (nextListMode === 'history') {
       nextSearchParams.set('view', 'history');
     } else {
@@ -682,15 +743,15 @@ function RangeInstancesScreenList({
   const createAction = <RangeInstanceCreateButton apiBaseUrl={apiBaseUrl} onCreated={retryListLoad} />;
 
   return (
-    <div className="admin-screen admin-pagination-screen range-list-screen">
+    <div className={`admin-screen admin-pagination-screen range-list-screen ${styles.list}`}>
       {actionErrorMessage ? <AdminNotice tone="error" className="mb-3">{actionErrorMessage}</AdminNotice> : null}
       {actionNotice ? <AdminNotice tone="info" className="mb-3">{actionNotice}</AdminNotice> : null}
 
-      <section className="admin-workbench-surface admin-pagination-surface">
-        <AdminPageHeader artwork="ranges"
-          action={compactWorkbench ? createAction : undefined}
-          description={compactWorkbench ? '查看每套靶场的运行状态、访问入口和生命周期。' : '查看靶场实例状态和生命周期。'}
+      <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
+        <AdminPageHeader
+          action={createAction}
           title="编排实例"
+          description="查看每套靶场的运行状态、访问入口和生命周期。"
           overview={{
             label: '按当前实例状态筛选',
             metrics: activeStatusFilters.map(({ value, label, tone }) => ({
@@ -701,25 +762,27 @@ function RangeInstancesScreenList({
               onClick: () => {
                 setListModeWithUrl('active');
                 setSelectedStatus(listMode === 'active' && statusFilter === value ? 'all' : value);
+                setListPages(current => ({ ...current, active: 1 }));
               },
             })),
           }}
         />
+        <WorkbenchResourceContext />
 
         <div className="admin-workbench-list mt-4 flex min-h-0 flex-1 flex-col">
           <AdminListToolbar
             listTitle="实例清单"
-            action={!compactWorkbench ? createAction : undefined}
             activeView={listMode}
-            onSearchChange={setSearchName}
+            onSearchChange={value => { setSearchName(value); setListPages(current => ({ ...current, [listMode]: 1 })); }}
             onViewChange={(value) => {
               if (value === 'active' || value === 'history') {
                 setListModeWithUrl(value);
               }
             }}
             searchControls={<>
-              {onOwnerChange ? <InstanceOwnerSelect owner={owner} onChange={onOwnerChange} /> : null}
-              {compactWorkbench ? <Select value={statusFilter} onValueChange={setSelectedStatus}>
+              {onOwnerChange && !creator ? <InstanceOwnerSelect owner={owner} onChange={onOwnerChange} /> : null}
+              <InstanceSourceSelect source={source} onChange={onSourceChange} />
+              <Select value={statusFilter} onValueChange={value => { setSelectedStatus(value); setListPages(current => ({ ...current, [listMode]: 1 })); }}>
                 <SelectTrigger aria-label="筛选实例状态" className="min-w-36"><SelectValue /></SelectTrigger>
                 <SelectContent align="start" className="cel-range-status-options" position="popper">
                   <SelectItem value="all">全部状态</SelectItem>
@@ -727,10 +790,10 @@ function RangeInstancesScreenList({
                     <SelectItem key={value} value={value}>{label}</SelectItem>,
                   )}
                 </SelectContent>
-              </Select> : null}
+              </Select>
             </>}
             searchLabel="筛选实例名"
-            searchPlaceholder="搜索实例名"
+            searchPlaceholder={source === 'class' ? '搜索实例、班级、学员或任务' : '搜索实例名'}
             searchValue={searchName}
             views={[
               { value: 'active', label: '实例列表' },
@@ -756,7 +819,7 @@ function RangeInstancesScreenList({
                 ) : null
               }
             >
-              <div className="range-instance-list-table min-w-0"><AdminDataTable
+              <div className="range-instance-list-table min-w-0"><AdminDataTable rangeDirectory
                 columns={columns}
                 contentVersion={tableContentVersions[listMode]}
                 isRefreshing={isRefreshing}
@@ -816,6 +879,16 @@ function RangeInstancesScreenList({
                     const createdAtColumn = getRangeColumn(tableColumns, 'createdAt');
                     const actionsColumn = getRangeColumn(tableColumns, 'actions');
 
+                    const fullAccess = canUseFullInstance(instance);
+                    const canOpenDetail = canViewDetail(instance);
+                    const name = getInstanceDisplayName(instance);
+                    const detailName = canOpenDetail ? <button id={`range-name-${instance.id}`} data-detail-opener="" type="button" title={name}
+                      className="block max-w-full truncate text-left font-semibold underline underline-offset-2"
+                      onClick={() => handleViewDetail(instance)}>{name}</button> : <AdminDataTableText>{name}</AdminDataTableText>;
+                    const detailAction = canOpenDetail ? (
+                      <Button id={`range-detail-${instance.id}`} data-detail-opener="" onMouseEnter={() => prefetchDetail(instance)} onFocus={() => prefetchDetail(instance)} onClick={() => handleViewDetail(instance)} size="sm" type="button" variant="outline">查看详情</Button>
+                    ) : <span className="text-xs text-muted-foreground">仅列表可见</span>;
+
                     if (listMode === 'history') {
                       const recentJob = jobsByInstanceId.get(instance.id);
                       const endedAt = recentJob?.finishedAt ?? recentJob?.startedAt ?? null;
@@ -823,13 +896,11 @@ function RangeInstancesScreenList({
                       return (
                         <TableRow key={instance.id}>
                           <AdminDataTableCell className={indented ? 'pl-10 font-medium' : 'font-medium'} column={nameColumn}>
-                            {getInstanceDisplayName(instance)}
+                            {detailName}
+                            <InstanceTeachingContext instance={instance} />
                           </AdminDataTableCell>
                           <AdminDataTableCell column={templateColumn}>
                             {getInstanceTemplateLabel(instance)}
-                          </AdminDataTableCell>
-                          <AdminDataTableCell column={getRangeColumn(tableColumns, 'dnatPublicIp')}>
-                            {instance.dnatPublicIp?.trim() || '暂无'}
                           </AdminDataTableCell>
                           <AdminDataTableCell column={getRangeColumn(tableColumns, 'status')}>
                             <InstancePowerBadge instance={instance} />
@@ -837,21 +908,22 @@ function RangeInstancesScreenList({
                           <AdminDataTableCell className="text-xs tabular-nums" column={createdAtColumn}>
                             {formatAdminDateTime(instance.createdAt)}
                           </AdminDataTableCell>
+                          <AdminDataTableCell column={getRangeColumn(tableColumns, 'dnatPublicIp')}>
+                            {instance.dnatPublicIp?.trim() || '暂无'}
+                          </AdminDataTableCell>
                           <AdminDataTableCell className="text-xs tabular-nums" column={getRangeColumn(tableColumns, 'endedAt')}>
-                            {getEndedAtLabel(recentJob)}
+                            {canReadJobs ? getEndedAtLabel(recentJob) : historyJobUnavailable}
                           </AdminDataTableCell>
                           <AdminDataTableCell column={getRangeColumn(tableColumns, 'duration')}>
-                            {getDurationLabel(instance.createdAt, endedAt)}
+                            {canReadJobs ? getDurationLabel(instance.createdAt, endedAt) : historyJobUnavailable}
                           </AdminDataTableCell>
                           <AdminDataTableCell column={createdByColumn}>
-                            {instance.createdBy?.trim() || 'admin'}
+                            {instance.createdBy?.trim() || '未记录'}
                           </AdminDataTableCell>
                           <AdminDataTableCell column={actionsColumn}>
                             <div className="flex justify-start gap-1" data-slot="range-history-detail-action">
-                              <Button onMouseEnter={() => prefetchDetail(instance.id)} onFocus={() => prefetchDetail(instance.id)} onClick={() => void handleViewDetail(instance.id)} size="sm" type="button" variant="outline">
-                                查看详情
-                              </Button>
-                              <Button aria-label={`导出靶场信息 ${getInstanceDisplayName(instance)}`} onClick={() => openInstanceExport(instance)} size="sm" type="button" variant="outline">导出</Button>
+                              {detailAction}
+                              {fullAccess && <Button aria-label={`导出靶场信息 ${getInstanceDisplayName(instance)}`} onClick={() => openInstanceExport(instance)} size="sm" type="button" variant="outline">导出</Button>}
                             </div>
                           </AdminDataTableCell>
                         </TableRow>
@@ -859,7 +931,7 @@ function RangeInstancesScreenList({
                     }
 
                     const pendingIntent = readRangeRecoveryIntent(recoveryScopeFor(instance.id));
-                    const actionLabel = getInstanceActionLabel(instance);
+                    const actionLabel = canDestroyInstance(instance) ? getInstanceActionLabel(instance) : null;
                     const statusActionLabel = ['pending_destroy', 'destroying'].includes(instance.status)
                       ? '查看回收进度'
                       : pendingIntent ? '确认回收状态' : null;
@@ -867,13 +939,11 @@ function RangeInstancesScreenList({
                     return (
                       <TableRow key={instance.id}>
                         <AdminDataTableCell className={indented ? 'pl-10 font-medium' : 'font-medium'} column={nameColumn}>
-                          {getInstanceDisplayName(instance)}
+                          {detailName}
+                          <InstanceTeachingContext instance={instance} />
                         </AdminDataTableCell>
                         <AdminDataTableCell column={templateColumn}>
                           {getInstanceTemplateLabel(instance)}
-                        </AdminDataTableCell>
-                        <AdminDataTableCell column={getRangeColumn(tableColumns, 'dnatPublicIp')}>
-                          {instance.dnatPublicIp?.trim() || '暂无'}
                         </AdminDataTableCell>
                         <AdminDataTableCell column={getRangeColumn(tableColumns, 'status')}>
                           <InstancePowerBadge instance={instance} />
@@ -881,23 +951,24 @@ function RangeInstancesScreenList({
                         <AdminDataTableCell className="text-xs tabular-nums" column={createdAtColumn}>
                           {getInstanceCreatedAt(instance)}
                         </AdminDataTableCell>
+                        <AdminDataTableCell column={getRangeColumn(tableColumns, 'dnatPublicIp')}>
+                          {instance.dnatPublicIp?.trim() || '暂无'}
+                        </AdminDataTableCell>
                         <AdminDataTableCell column={createdByColumn}>
-                          {instance.createdBy?.trim() || 'admin'}
+                          {instance.createdBy?.trim() || '未记录'}
                         </AdminDataTableCell>
                         <AdminDataTableCell column={actionsColumn}>
                           <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="range-instance-actions">
-                            <Button onMouseEnter={() => prefetchDetail(instance.id)} onFocus={() => prefetchDetail(instance.id)} onClick={() => void handleViewDetail(instance.id)} size="sm" type="button" variant="outline">
-                              查看详情
-                            </Button>
-                            <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={`${session.profile?.id}:${session.profile?.role}:${workspace?.id}`}
+                            {detailAction}
+                            {fullAccess && <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={actionScopeKey}
                               target={{ kind: 'range', id: instance.id }} name={getInstanceDisplayName(instance)} label="更多" sources={[instance]}
-                              showPowerActions={instance.status === 'running' && !workspace?.isReadOnly && workspace?.provider !== 'tencent_cloud'}
+                              showPowerActions={canControlInstances && instance.status === 'running' && !workspace?.isReadOnly && workspace?.provider !== 'tencent_cloud'}
                               disabled={isSubmittingAction !== null} onChanged={retryListLoad}
                               destructive={actionLabel ? <DropdownMenuItem variant="destructive" disabled={workspace?.isReadOnly || Boolean(instance.powerControl?.phase)}
                                 onSelect={() => setConfirmDestroyTarget(instance)}><Trash2 aria-hidden="true" />{actionLabel}</DropdownMenuItem> : undefined}>
                               <DropdownMenuItem aria-label={`导出靶场信息 ${getInstanceDisplayName(instance)}`} onSelect={() => openInstanceExport(instance)}><Download aria-hidden="true" />导出靶场信息</DropdownMenuItem>
-                              {statusActionLabel ? <DropdownMenuItem onSelect={() => void handleViewDetail(instance.id)}>{statusActionLabel}</DropdownMenuItem> : null}
-                            </InstancePowerMenu>
+                              {statusActionLabel ? <DropdownMenuItem onSelect={() => void handleViewDetail(instance)}>{statusActionLabel}</DropdownMenuItem> : null}
+                            </InstancePowerMenu>}
                           </div>
                         </AdminDataTableCell>
                       </TableRow>
@@ -911,7 +982,8 @@ function RangeInstancesScreenList({
                     const endedAt = group.instances.map(instance => jobsByInstanceId.get(instance.id))
                       .map(job => job?.finishedAt ?? job?.startedAt).filter((value): value is string => Boolean(value))
                       .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-                    const closeable = group.instances.some(instance => Boolean(getInstanceActionLabel(instance)) && !readRangeRecoveryIntent(recoveryScopeFor(instance.id)));
+                    const closeable = group.instances.some(instance => canDestroyInstance(instance) && !readRangeRecoveryIntent(recoveryScopeFor(instance.id)));
+                    const fullBatchAccess = group.instances.every(canUseFullInstance);
                     const busy = rangeBatchBusy(group.instances);
                     const header = <TableRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch" key={group.id}>
                       {tableColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
@@ -923,21 +995,21 @@ function RangeInstancesScreenList({
                           <div className="min-w-0"><strong className="block truncate" title={group.name}>{group.name}</strong>
                             <span className="text-xs text-muted-foreground">{group.instances.length === group.quantity ? `${group.quantity} 套` : `当前 ${group.instances.length} 套 / 批次 ${group.quantity} 套`}</span>
                           </div>
-                        </div> : column.id === 'createdBy' ? first.createdBy?.trim() || 'admin'
+                        </div> : column.id === 'createdBy' ? first.createdBy?.trim() || '未记录'
                           : column.id === 'template' ? getInstanceTemplateLabel(first)
                           : column.id === 'status' ? <span className="text-xs whitespace-normal">{rangeBatchStatus(group.instances)}</span>
                           : column.id === 'dnatPublicIp' ? <span title={publicIps.join('、')}>{publicIps.length ? `${publicIps.length} 个公网入口` : '暂无'}</span>
                           : column.id === 'createdAt' ? <span className="text-xs tabular-nums">{getInstanceCreatedAt(first)}</span>
-                          : column.id === 'endedAt' ? <span className="text-xs tabular-nums">{formatAdminDateTime(endedAt)}</span>
-                          : column.id === 'duration' ? getDurationLabel(first.createdAt, endedAt)
+                          : column.id === 'endedAt' ? <span className="text-xs tabular-nums">{canReadJobs ? formatAdminDateTime(endedAt) : historyJobUnavailable}</span>
+                          : column.id === 'duration' ? canReadJobs ? getDurationLabel(first.createdAt, endedAt) : historyJobUnavailable
                           : column.id === 'actions' ? <div className="inline-flex flex-nowrap! items-center gap-1 whitespace-nowrap" data-slot="range-batch-actions">
-                            <Button aria-label={`导出批次 ${group.name}`} onClick={() => openExport(group)} size="sm" type="button" variant="outline">导出</Button>
-                            {listMode === 'active' && first.launchBatch ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={`${session.profile?.id}:${session.profile?.role}:${workspace?.id}`}
+                            {fullBatchAccess && <Button aria-label={`导出批次 ${group.name}`} onClick={() => openExport(group)} size="sm" type="button" variant="outline">导出</Button>}
+                            {fullBatchAccess && listMode === 'active' && first.launchBatch && (source === 'all' || group.instances.length === group.quantity) && (canControlInstances || canDestroyInstances) ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={actionScopeKey}
                               target={{ kind: 'range_batch', id: first.launchBatch.id }} name={group.name} label="更多" sources={group.instances}
-                              showPowerActions={workspace?.provider !== 'tencent_cloud'} disabled={workspace?.isReadOnly || isSubmittingAction !== null} onChanged={retryListLoad}
-                              destructive={<DropdownMenuItem aria-label={`销毁批次 ${group.name}`} variant="destructive" disabled={busy || !closeable}
+                              showPowerActions={canControlInstances && workspace?.provider !== 'tencent_cloud'} disabled={workspace?.isReadOnly || isSubmittingAction !== null} onChanged={retryListLoad}
+                              destructive={canDestroyInstances ? <DropdownMenuItem aria-label={`销毁批次 ${group.name}`} variant="destructive" disabled={busy || !closeable}
                                 title={busy ? '创建、更新或启停任务完成后，才能整批销毁。' : '仅销毁本批次中可回收的编排实例。'}
-                                onSelect={() => openBatchDestroy(group)}><Trash2 aria-hidden="true" />销毁整批</DropdownMenuItem>} /> : null}
+                                onSelect={() => openBatchDestroy(group)}><Trash2 aria-hidden="true" />销毁整批</DropdownMenuItem> : undefined} /> : null}
                           </div> : null}
                       </AdminDataTableCell>)}
                     </TableRow>;
@@ -1006,13 +1078,13 @@ function RangeInstancesScreenList({
         footer={<><Button disabled={exportPending} onClick={() => setExportTarget(null)} type="button" variant="outline">取消</Button>
           <Button disabled={exportPending} onClick={() => void exportInstances()} type="button">{exportPending ? '正在导出…' : '导出 CSV'}</Button></>}>
         <p className="text-sm text-muted-foreground">包含批次、实例、节点、镜像、私网 IP、公网入口、端口映射和到期时间。不会修改云资源。</p>
-        <label className="mt-4 flex items-start gap-2 text-sm">
+        {canReadCredentials && exportTarget.instances.every(canUseFullInstance) ? <label className="mt-4 flex items-start gap-2 text-sm">
           <Checkbox checked={includeCredentials} disabled={exportPending} onCheckedChange={checked => setIncludeCredentials(checked === true)} />
           包含节点登录账号和密码（敏感）
-        </label>
+        </label> : null}
         {includeCredentials ? <p className="mt-2 text-xs text-destructive">CSV 将包含明文登录凭据，请妥善保管；仅在本次导出中读取，不写入列表缓存。</p> : null}
         {exportError ? <AdminNotice tone="error" className="mt-3">{exportError}</AdminNotice> : null}
       </AdminDialog> : null}
     </div>
   );
-}
+});

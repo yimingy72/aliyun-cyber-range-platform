@@ -1,7 +1,8 @@
 'use client';
 
 import { AdminNotice } from './shared/admin-notice';
-import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
+import { TableLoadingState } from './shared/table-loading-state';
+import { ADMIN_TABLE_WIDTHS, TableEmptyState } from './shared/admin-data-table';
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -51,12 +52,12 @@ function time(value: string | null) {
 
 type Props = {
   apiBaseUrl: string; token: string; open: boolean; onOpenChange: (open: boolean) => void;
-  sourceRangeInstanceId?: string; initialTaskId?: string | null;
+  sourceRangeInstanceId?: string; initialTaskId?: string | null; canVerifyImages?: boolean;
 };
 
-export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, sourceRangeInstanceId, initialTaskId }: Props) {
+export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, sourceRangeInstanceId, initialTaskId, canVerifyImages = true }: Props) {
   const workspace = useCloudWorkspace()?.workspace;
-  const scope = JSON.stringify([apiBaseUrl, token, workspace?.id, readCloudWorkspaceSelection(), sourceRangeInstanceId]);
+  const scope = JSON.stringify([apiBaseUrl, token, workspace?.id, readCloudWorkspaceSelection(), sourceRangeInstanceId, canVerifyImages]);
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const openRef = useRef(open); openRef.current = open;
   const requestRef = useRef(0);
@@ -106,7 +107,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
   }, [open, scope, attempt, initialTaskId]);
 
   async function verify(task: PackedImageTask) {
-    if (verifyingRef.current || !task.canVerify || workspace?.isReadOnly) return;
+    if (!canVerifyImages || verifyingRef.current || !task.canVerify || workspace?.isReadOnly) return;
     verifyingRef.current = task.id;
     const request = ++requestRef.current;
     setPendingId(task.id); setError(null); setNotice(null);
@@ -144,7 +145,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
       </div>
       {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       {notice ? <AdminNotice tone="info">{notice}</AdminNotice> : null}
-      {initialMissing ? <AdminNotice tone="warning" role="alert">当前工作空间未找到任务 {initialTaskId}，请核对账号与访问权限。</AdminNotice> : null}
+      {initialMissing ? <AdminNotice tone="warning" role="alert">当前账号未找到任务 {initialTaskId}，请核对账号与访问权限。</AdminNotice> : null}
       {selected ? <section id="packed-image-task-detail" className="space-y-5" aria-label="镜像导出详情">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-4">
           <div className="min-w-0 flex-1 space-y-2">
@@ -155,7 +156,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
             </div>
             <p className="text-sm text-muted-foreground">{selected.message}</p>
           </div>
-          {selected.canVerify ? <Button type="button" disabled={Boolean(pendingId) || workspace?.isReadOnly} onClick={() => void verify(selected)} title="核对原请求的云端结果并恢复镜像收录">{pendingId === selected.id ? '核验中…' : '核验并恢复'}</Button> : null}
+          {canVerifyImages && selected.canVerify ? <Button type="button" disabled={Boolean(pendingId) || workspace?.isReadOnly} onClick={() => void verify(selected)} title="核对原请求的云端结果并恢复镜像收录">{pendingId === selected.id ? '核验中…' : '核验并恢复'}</Button> : null}
         </div>
         {selected.diagnostic ? <section className="space-y-2 border-l-2 border-destructive/60 pl-3 text-sm" aria-label="失败原因">
           <h4 className="font-medium">{PHASES[selected.diagnostic.phase] ?? '未知阶段'}未完成</h4>
@@ -185,12 +186,14 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
           {selected.state === 'available' ? <p className="mt-3 text-xs text-muted-foreground">镜像和关联快照保留期间可能继续计费。</p> : null}
         </details>
       </section> : <>
-      <div className="max-h-80 overflow-auto rounded-md border" tabIndex={0} aria-label="镜像导出记录">
+      <div className="admin-table-scroll max-h-80" role="region" tabIndex={0} aria-label="镜像导出记录">
         <Table className="min-w-[40rem] table-fixed">
           <colgroup><col /><col style={{ width: ADMIN_TABLE_WIDTHS.status }} /><col style={{ width: ADMIN_TABLE_WIDTHS.dateTime }} /><col style={{ width: '7rem' }} /></colgroup>
-          <TableHeader className="sticky top-0 z-10 bg-muted"><TableRow><TableHead>镜像 / 来源</TableHead><TableHead>状态</TableHead><TableHead>创建时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>镜像 / 来源</TableHead><TableHead>状态</TableHead><TableHead>创建时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader>
           <TableBody>
-            {!filtered.length ? <TableRow><TableCell className="h-32 text-center text-sm text-muted-foreground" colSpan={4}>{loading ? '正在读取导出记录…' : error ? '记录暂不可读，请刷新重试。' : search ? '没有匹配的导出记录。' : '暂无导出记录。可从实例的“打包为镜像”操作创建。'}</TableCell></TableRow> : null}
+            {!filtered.length && (loading ? <TableLoadingState columnCount={4} rowCount={2} label="正在读取导出记录" />
+              : error ? <TableRow><TableCell colSpan={4}>记录暂不可读，请刷新重试。</TableCell></TableRow>
+              : <TableEmptyState columnCount={4} title={search ? '没有匹配的导出记录。' : '暂无导出记录。'} description={search ? undefined : '可从实例的“打包为镜像”操作创建。'} />)}
             {filtered.slice(pagination.startIndex, pagination.endIndex).map(task => <TableRow key={task.id}>
               <TableCell><strong className="block truncate" title={task.displayName}>{task.displayName}</strong><p className="truncate text-xs text-muted-foreground" title={`${task.sourceName} · ${task.sourceHostKey}`}>{task.sourceName} · {task.sourceHostKey}</p></TableCell>
               <TableCell><Badge variant={['failed', 'rejected'].includes(task.state) ? 'destructive' : task.state === 'available' ? 'default' : 'secondary'}>{STATES[task.state]}</Badge>{task.cloudImageStatus ? <p className="mt-1 text-xs text-muted-foreground">云端：{task.cloudImageStatus}</p> : null}</TableCell>

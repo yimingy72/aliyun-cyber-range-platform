@@ -2,7 +2,7 @@ import { ForbiddenException, Injectable, OnModuleDestroy, OnModuleInit, Optional
 
 import { Prisma, PrismaClient } from '@aliyun-cyber-range/database/generated/client';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
-import { scopePrismaQuery, scopePrismaResult } from './prisma-workspace-scope';
+import { GLOBAL_PLATFORM_MODELS, scopePrismaQuery, scopePrismaResult } from './prisma-workspace-scope';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -15,7 +15,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
           async $allOperations({ model, operation, args, query }) {
             const scope = getCurrentCloudWorkspaceScope();
             if (!scope && process.env.NODE_ENV !== 'test'
-              && !['CloudWorkspace', 'CloudAccountContext', 'SystemCloudConfig'].includes(model)) {
+              && !GLOBAL_PLATFORM_MODELS.has(model)) {
               throw new ForbiddenException('Cloud workspace scope is required');
             }
             const result = await query(scopePrismaQuery(model, operation, args, scope) as typeof args);

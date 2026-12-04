@@ -53,11 +53,13 @@ function DialogContent({
   children,
   showCloseButton = true,
   closeButtonDisabled = false,
+  closeLabel = "关闭弹窗",
   animated = true,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
   closeButtonDisabled?: boolean
+  closeLabel?: string
   animated?: boolean
 }) {
   return (
@@ -85,7 +87,7 @@ function DialogContent({
             >
               <XIcon
               />
-              <span className="sr-only">关闭弹窗</span>
+              <span className="sr-only">{closeLabel}</span>
             </Button>
           </DialogPrimitive.Close>
         )}

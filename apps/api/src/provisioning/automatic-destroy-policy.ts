@@ -1,3 +1,4 @@
+import { isProvisionDestroyJob } from '../admin/provision-job-intent';
 // Pure admission policy. No cloud call or billing mutation belongs in expiry intake.
 type ExpiringSingleInstance = {
   id: string;
@@ -16,9 +17,22 @@ type PreviousJob = {
   status: string;
   triggeredBy: string;
   retryCount: number;
+  topologySnapshot?: unknown;
   finishedAt: Date | null;
   errorSummary: string | null;
 };
+
+export function transientDestroyRetryCount(previous: PreviousJob | null, now: Date) {
+  const error = previous?.errorSummary ?? '';
+  const transient = /timeout|timed out|temporar|throttl|RequestLimit|InternalError|ECONN|ETIMEDOUT|status 50[0-9]|NETWORK_OR_TIMEOUT/i.test(error)
+    && !/unverified|ownership|identity|binding|recovery|required state|unknown|unauthor|forbidden|credential/i.test(error);
+  if (!previous || previous.status !== 'failed' || !isProvisionDestroyJob(previous)
+    || !transient
+    || !Number.isSafeInteger(previous.retryCount) || previous.retryCount < 0 || previous.retryCount >= 3
+    || !previous.finishedAt || !Number.isFinite(previous.finishedAt.getTime())
+    || now.getTime() < previous.finishedAt.getTime() + 60_000 * 2 ** previous.retryCount) return null;
+  return previous.retryCount + 1;
+}
 
 export function expiredSingleDestroyDecision(instance: ExpiringSingleInstance, previous: PreviousJob | null, now: Date) {
   if (!Number.isFinite(now.getTime()) || instance.instanceMode !== 'single'
@@ -35,15 +49,9 @@ export function expiredSingleDestroyDecision(instance: ExpiringSingleInstance, p
         const value = (binding as Record<string, unknown>)[key];
         return typeof value === 'string' && value.trim().length > 0;
       })) return null;
-    const error = previous?.errorSummary ?? '';
-    const transient = /timeout|timed out|temporar|throttl|RequestLimit|InternalError|ECONN|ETIMEDOUT|status 50[0-9]|NETWORK_OR_TIMEOUT/i.test(error)
-      && !/unverified|ownership|identity|binding|recovery|required state|unknown|unauthor|forbidden|credential/i.test(error);
-    if (!previous || previous.status !== 'failed' || previous.jobType !== 'destroy'
-      || previous.triggeredBy !== 'system:auto-expire' || !transient
-      || !Number.isSafeInteger(previous.retryCount) || previous.retryCount < 0 || previous.retryCount >= 3
-      || !previous.finishedAt || !Number.isFinite(previous.finishedAt.getTime())
-      || now.getTime() < previous.finishedAt.getTime() + 60_000 * 2 ** previous.retryCount) return null;
-    return { retryCount: previous.retryCount + 1, supersedeJobId: null as string | null };
+    if (previous?.triggeredBy !== 'system:auto-expire') return null;
+    const retryCount = transientDestroyRetryCount(previous, now);
+    return retryCount === null ? null : { retryCount, supersedeJobId: null as string | null };
   }
 
   // Never replace an executing cloud operation, or an already accepted destroy.

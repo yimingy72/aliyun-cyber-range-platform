@@ -25,8 +25,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe('resource alerts UI safety', () => {
   it('shows the hourly background patrol cadence', async () => {
     render(<ResourceAlertsScreen />);
-    expect(await screen.findByText('111 · 每 1 小时')).toBeTruthy();
-    expect(screen.queryByText(/每 5 分钟/)).toBeNull();
+    expect(await screen.findByText('每小时巡检')).toBeTruthy();
+    expect(screen.queryByText(/111/)).toBeNull();
   });
 
   it('retains visible alerts when cloud inspection failed and blocks unproved reclaim', async () => {

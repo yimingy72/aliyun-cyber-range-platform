@@ -7,12 +7,12 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 
-import { hashPassword } from '../src/admin/admin-user-auth';
 import { ADMIN_REPOSITORY, type AdminRepository } from '../src/admin/admin.repository';
 import { SingleInstanceNetworkService } from '../src/admin/single-instance-network.service';
 import { SingleInstancesService } from '../src/admin/single-instances.service';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap/configure-app';
+import { PrismaService } from '../src/database/prisma.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { CidrPoolService } from '../src/provisioning/cidr-pool.service';
 import { SingleInstanceNetworkBootstrapService } from '../src/provisioning/single-instance-network-bootstrap';
@@ -151,10 +151,28 @@ describe('single instances', () => {
     adminToken = await loginAs(app);
   });
 
+  const lifecycleFixtureIds: string[] = [];
+
+  async function createActiveLoginFixture(username: string, role: 'admin' | 'user') {
+    const id = randomUUID();
+    const user = { id, username, role, passwordHash: 'unused', status: 'active' as const };
+    await workspaceScope.runInSystemCloudWorkspaceScope(() => app.get(PrismaService).platformUser.create({
+      data: { ...user, loginUsername: `single-test-${id}` },
+    }));
+    lifecycleFixtureIds.push(id);
+    await repository.createPlatformUser(user);
+    return id;
+  }
+
   afterEach(async () => {
     const worker = app.get(ProvisioningWorkerService) as unknown as { activeTasks: Set<Promise<void>> };
     while (worker.activeTasks.size > 0) {
       await Promise.allSettled([...worker.activeTasks]);
+    }
+    if (lifecycleFixtureIds.length) {
+      await workspaceScope.runInSystemCloudWorkspaceScope(() => app.get(PrismaService).platformUser.deleteMany({
+        where: { id: { in: lifecycleFixtureIds.splice(0) } },
+      }));
     }
     fetchMock.mockRestore();
     await app.close();
@@ -184,6 +202,7 @@ describe('single instances', () => {
         name: 'web-lab',
         quantity: 2,
         createdBy: 'admin',
+        creatorUserId: 'admin',
       }),
     );
     expect(response.body.instances).toHaveLength(2);
@@ -656,13 +675,7 @@ describe('single instances', () => {
   });
 
   it("rejects launching from another admin's private image asset", async () => {
-    await repository.createPlatformUser({
-      id: 'other-admin',
-      username: 'other-admin',
-      passwordHash: hashPassword('other-password'),
-      role: 'admin',
-      status: 'active',
-    });
+    await createActiveLoginFixture('other-admin', 'admin');
 
     await repository.upsertImageSnapshots({
       provider: 'alibaba_cloud',
@@ -1056,13 +1069,7 @@ describe('single instances', () => {
   });
 
   it('allows regular users to load their own single instances and jobs while blocking other users resources', async () => {
-    await repository.createPlatformUser({
-      id: 'test-user',
-      username: 'test',
-      passwordHash: hashPassword('test-password'),
-      role: 'user',
-      status: 'active',
-    });
+    const ownerId = await createActiveLoginFixture('test', 'user');
 
     const userBatch = await repository.createSingleInstanceBatch({
       name: 'user-batch',
@@ -1073,15 +1080,15 @@ describe('single instances', () => {
       memory: 2,
       systemDiskSize: 40,
       quantity: 1,
-      createdBy: 'test-user',
-      ownerUserId: 'test-user',
+      createdBy: ownerId,
+      ownerUserId: ownerId,
       expiresAt: new Date(futureExpiration),
     });
 
     const userInstance = await repository.createRangeInstance({
       name: 'user-single-01',
-      createdBy: 'test-user',
-      ownerUserId: 'test-user',
+      createdBy: ownerId,
+      ownerUserId: ownerId,
       instanceMode: 'single',
       status: 'running',
       singleInstanceBatchId: userBatch.id,
@@ -1126,7 +1133,7 @@ describe('single instances', () => {
     const userJob = await repository.createProvisionJob({
       rangeInstanceId: userInstance.id,
       jobType: 'create',
-      triggeredBy: 'test-user',
+      triggeredBy: ownerId,
     });
     await repository.createProvisionJob({
       rangeInstanceId: adminInstance.id,
@@ -1145,8 +1152,8 @@ describe('single instances', () => {
       expect.objectContaining({
         batches: expect.arrayContaining([
           expect.objectContaining({
-            batch: expect.objectContaining({ id: userBatch.id, createdBy: 'test', ownerUserId: 'test-user' }),
-            instances: expect.arrayContaining([expect.objectContaining({ id: userInstance.id, createdBy: 'test' })]),
+            batch: expect.objectContaining({ id: userBatch.id, createdBy: '未记录', ownerUserId: ownerId }),
+            instances: expect.arrayContaining([expect.objectContaining({ id: userInstance.id, createdBy: '未记录', ownerUserId: ownerId })]),
           }),
         ]),
       }),

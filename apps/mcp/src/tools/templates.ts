@@ -88,11 +88,7 @@ export const templateTools: ToolDefinition[] = [
     async call(context, args) {
       const input = args as CreateInput;
       const workspace = await context.client.getCurrentCloudWorkspace();
-      const active = Array.isArray(workspace?.contexts) ? workspace.contexts.find(account => account.id === workspace.activeCloudAccountContextId) : null;
-      if (!workspace || workspace.isReadOnly || !workspace.accountUid || !workspace.activeCloudAccountContextId
-        || !['alibaba_cloud', 'tencent_cloud'].includes(workspace.provider) || !workspace.capabilities?.provisioning
-        || !active || active.status !== 'ready' || active.provider !== workspace.provider || active.accountUid !== workspace.accountUid
-        || active.cloudWorkspaceId != null && active.cloudWorkspaceId !== workspace.id) {
+      if (!workspace || workspace.isReadOnly || !['alibaba_cloud', 'tencent_cloud'].includes(workspace.provider) || !workspace.capabilities?.provisioning) {
         throw new Error('模板创建需要当前已验证且可执行的云账号工作空间。');
       }
       const imageOsHints = await resolveToolImageOsHints(context.client, input.topologyGraph as Record<string, unknown>);

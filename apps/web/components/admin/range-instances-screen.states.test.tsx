@@ -1,4 +1,5 @@
 import React from 'react';
+import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -123,9 +124,8 @@ describe('RangeInstancesScreen list states', () => {
     expect(screen.getByRole('columnheader', { name: '所属靶场' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '公网 IP（DNAT IP）' })).toBeTruthy();
-    expect(
-      Array.from(screen.getByRole('table', { name: '编排实例列表' }).querySelectorAll('col')).at(-1)?.getAttribute('style') ?? '',
-    ).toContain('width: 11rem');
+    const actions = screen.getByRole('table', { name: '编排实例列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
+    expect(actions?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
   });
 
   it.each(['active', 'history'])('shows the explicit DNAT public IP in the %s list', async view => {
@@ -151,9 +151,8 @@ describe('RangeInstancesScreen list states', () => {
     expect((await screen.findByRole('tab', { name: '实例历史' })).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('columnheader', { name: '结束时间' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
-    expect(
-      Array.from(screen.getByRole('table', { name: '编排实例历史' }).querySelectorAll('col')).at(-1)?.getAttribute('style') ?? '',
-    ).toContain('width: 11rem');
+    const actions = screen.getByRole('table', { name: '编排实例历史' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
+    expect(actions?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
     expect(fetchRangeInstancesMock).toHaveBeenCalledWith(
       'http://localhost:3001',
       'dev-admin-token',
@@ -303,14 +302,21 @@ describe('RangeInstancesScreen list states', () => {
     fireEvent.keyDown(historyTab, { key: 'ArrowLeft' });
 
     const retainedError = await screen.findByRole('alert');
+    expect(retainedError.textContent).toContain('正在显示上次成功加载的数据。');
     expect(retainedError.closest('tr')).toBeTruthy();
     expect(retainedError.closest('td')?.getAttribute('colspan')).toBe('7');
     expect(screen.getByText('蓝队靶场')).toBeTruthy();
   });
 
-  it('keeps the in-table retry affordance when search hides a retained snapshot', async () => {
-    fetchRangeInstancesMock
-      .mockResolvedValueOnce([
+  it.each(['cel', 'data-dense'])('keeps the in-table retry affordance when search hides a retained snapshot in %s', async theme => {
+    document.documentElement.dataset.platformTheme = theme;
+    let activeRequests = 0;
+    fetchRangeInstancesMock.mockImplementation((_url, _token, options) => {
+      if (options?.view === 'history') return Promise.resolve([]);
+      activeRequests += 1;
+      // The history overview refreshes current instances before returning to the live list.
+      if (activeRequests > 2) return Promise.reject(new Error('network unavailable'));
+      return Promise.resolve([
         {
           id: 'range-active',
           name: '蓝队靶场',
@@ -318,21 +324,21 @@ describe('RangeInstancesScreen list states', () => {
           status: 'running',
           createdAt: '2026-07-22T08:00:00.000Z',
         },
-      ])
-      .mockResolvedValueOnce([])
-      .mockRejectedValueOnce(new Error('network unavailable'));
+      ]);
+    });
     fetchProvisionJobsMock.mockResolvedValue([]);
 
     render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
 
     await screen.findByText('蓝队靶场');
     fireEvent.change(screen.getByLabelText('筛选实例名'), { target: { value: '未匹配' } });
-    await screen.findByText('还没有编排实例');
+    await screen.findByText('没有符合条件的实例');
 
     const activeTab = screen.getByRole('tab', { name: '实例列表' });
     activeTab.focus();
     fireEvent.keyDown(activeTab, { key: 'ArrowRight' });
-    await screen.findByText('还没有历史实例');
+    await screen.findByRole('tab', { name: '实例历史', selected: true });
+    await screen.findByText('没有符合条件的实例');
 
     const historyTab = screen.getByRole('tab', { name: '实例历史' });
     historyTab.focus();
@@ -343,6 +349,7 @@ describe('RangeInstancesScreen list states', () => {
     expect(retainedError.closest('td')?.getAttribute('colspan')).toBe('7');
     expect(screen.getByRole('button', { name: '重试加载' })).toBeTruthy();
     expect(screen.queryByText('还没有编排实例')).toBeNull();
+    expect(screen.queryByText('没有符合条件的实例')).toBeNull();
   });
 
   it('preserves detail navigation and range lifecycle actions', async () => {

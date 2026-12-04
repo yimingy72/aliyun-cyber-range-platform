@@ -16,6 +16,27 @@ export class RangeCreationReceiptPersistenceError extends Error {
   constructor() { super('Range creation receipts could not be persisted; original state requires recovery'); }
 }
 
+export const aliyunRangeHostAddress = (key: string) => `module.range.alicloud_instance.hosts[${JSON.stringify(key)}]`;
+
+export function hasAliyunRangeStockRejection(output: string, address: string, regionId: string, submittedAt: number) {
+  return output.split('\n').some(line => {
+    try {
+      const event = JSON.parse(line);
+      const diagnostic = event?.diagnostic;
+      if (event?.type !== 'diagnostic' || event['@module'] !== 'tofu.ui' || diagnostic?.severity !== 'error'
+        || diagnostic.address !== address || !(Date.parse(event['@timestamp']) >= submittedAt)
+        || typeof diagnostic.summary !== 'string' || !diagnostic.summary.includes('Resource alicloud_instance RunInstances Failed')
+        || !/^\s*StatusCode: 403\s*$/m.test(diagnostic.summary)
+        || !/^\s*Code: OperationDenied\.NoStock\s*$/m.test(diagnostic.summary)) return false;
+      const data = JSON.parse(diagnostic.summary.match(/^\s*Data:\s*(\{[^\n]+\})\s*$/m)?.[1] ?? 'null');
+      return data?.Code === 'OperationDenied.NoStock' && data.HostId === `ecs.${regionId}.aliyuncs.com`
+        && typeof data.RequestId === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(data.RequestId);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function validRangeResourceCreatedEvent(event: RangeResourceCreatedEvent, provider: 'alibaba_cloud' | 'tencent_cloud') {
   const prefix = provider === 'alibaba_cloud' ? 'alicloud_' : 'tencentcloud_';
   if (!event || typeof event.providerResourceType !== 'string' || typeof event.address !== 'string'

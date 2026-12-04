@@ -52,12 +52,20 @@ describe('billing safety', () => {
     expect(await f.repository.listBillingLineItems()).toEqual(previous);
   });
 
-  it.each([' ', '0x10', 'NaN', 'Infinity', '0.0000000000000000001', '0.123456789123456789', '99999999999.123456789', '100000000000', '-100000000000'])('retains the previous day instead of rounding or coercing BSS amount %s', async amount => {
+  it.each([' ', '0x10', 'NaN', 'Infinity', '0.0000000000000000001', '100000000000', '-100000000000'])('retains the previous day instead of rounding or coercing BSS amount %s', async amount => {
     const f = await fixture();
     await f.sync([row()]).syncRange({ startAt: DAY, endAt: DAY });
     const previous = await f.repository.listBillingLineItems();
     await expect(f.sync([row({ PretaxAmount: amount })]).syncRange({ startAt: DAY, endAt: DAY })).rejects.toThrow(/invalid|precision/);
     expect(await f.repository.listBillingLineItems()).toEqual(previous);
+  });
+
+  it('retains exact official decimals beyond the numeric projection in sync, aggregation and CSV', async () => {
+    const f = await fixture();
+    const amount = '0.123456789123456789';
+    await f.sync([row({ PretaxAmount: amount })]).syncRange({ startAt: DAY, endAt: DAY });
+    expect(await f.repository.listBillingLineItems()).toEqual([expect.objectContaining({ pretaxAmountExact: amount })]);
+    expect(await new BillingService(f.repository).exportPlatformCsv({ startAt: DAY, endAt: DAY })).toContain(amount);
   });
 
   it('preserves supported fractional charges and negative refunds exactly', async () => {
@@ -262,13 +270,14 @@ describe('billing safety', () => {
   it('retains packed images and snapshots after the original instance is released', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-01-01'));
     const f = await fixture();
-    const packed = await f.repository.createPackedImageArtifact({ cloudAccountContextId: 'test-cloud', cloudAccountUid: CONTEXT.accountUid, regionId: 'cn-hangzhou', ownerUserId: 'test-user', sourceRangeInstanceId: 'source-instance', sourceHostKey: 'host', sourceInstanceId: 'i-test', sourceDiskIds: [] });
+    const source = await f.repository.createRangeInstance({ name: 'packed-source', ownerUserId: 'test-user' });
+    const packed = await f.repository.createPackedImageArtifact({ cloudAccountContextId: 'test-cloud', cloudAccountUid: CONTEXT.accountUid, regionId: 'cn-hangzhou', ownerUserId: 'test-user', sourceRangeInstanceId: source.id, sourceHostKey: 'host', sourceInstanceId: 'i-test', sourceDiskIds: [] });
     await f.repository.updatePackedImageArtifact(packed.id, { imageId: 'm-packed', backingSnapshotIds: ['s-packed'] });
     for (const [cloudResourceId, cloudResourceType] of [['m-packed', 'image'], ['s-packed', 'snapshot']] as const) {
-      await f.repository.createBillingLedgerResource({ cloudAccountUid: CONTEXT.accountUid, regionId: 'cn-hangzhou', cloudResourceId, cloudResourceType, billingScope: 'user', ownerUserId: 'test-user', rangeInstanceId: 'source-instance', billingStartAt: new Date('2026-01-01') });
+      await f.repository.createBillingLedgerResource({ cloudAccountUid: CONTEXT.accountUid, regionId: 'cn-hangzhou', cloudResourceId, cloudResourceType, billingScope: 'user', ownerUserId: 'test-user', rangeInstanceId: source.id, billingStartAt: new Date('2026-01-01') });
     }
-    await releaseRangeInstanceBillingLedger(f.repository, 'source-instance', new Date('2026-09-01'));
-    expect((await f.repository.listBillingLedgerResources()).filter(item => item.rangeInstanceId === 'source-instance').every(item => item.releasedAt === null)).toBe(true);
+    await releaseRangeInstanceBillingLedger(f.repository, source, new Date('2026-09-01'));
+    expect((await f.repository.listBillingLedgerResources()).filter(item => item.rangeInstanceId === source.id).every(item => item.releasedAt === null)).toBe(true);
     jest.setSystemTime(new Date('2026-10-09'));
     await f.sync([row({ ProductCode: 'snapshot', BillingItem: 'snapshot storage', InstanceID: 's-packed', PretaxAmount: 2 })]).syncRange({ startAt: DAY, endAt: DAY });
     expect((await f.repository.listBillingLineItems())[0].pretaxAmount).toBe(2);

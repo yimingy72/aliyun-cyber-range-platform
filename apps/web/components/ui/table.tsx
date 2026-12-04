@@ -4,18 +4,22 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+const TableColumnCount = React.createContext<number | undefined>(undefined)
+
+function Table({ className, visibleColumnCount, ...props }: React.ComponentProps<"table"> & { visibleColumnCount?: number }) {
   return (
-    <div
-      data-slot="table-container"
-      className="relative w-full overflow-x-auto"
-    >
-      <table
-        data-slot="table"
-        className={cn("w-full caption-bottom text-sm", className)}
-        {...props}
-      />
-    </div>
+    <TableColumnCount.Provider value={visibleColumnCount}>
+      <div
+        data-slot="table-container"
+        className="relative w-full overflow-x-auto"
+      >
+        <table
+          data-slot="table"
+          className={cn("w-full caption-bottom text-sm", className)}
+          {...props}
+        />
+      </div>
+    </TableColumnCount.Provider>
   )
 }
 
@@ -78,10 +82,12 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   )
 }
 
-function TableCell({ className, ...props }: React.ComponentProps<"td">) {
+function TableCell({ className, colSpan, ...props }: React.ComponentProps<"td">) {
+  const visibleColumnCount = React.useContext(TableColumnCount)
   return (
     <td
       data-slot="table-cell"
+      colSpan={colSpan && visibleColumnCount ? Math.min(colSpan, visibleColumnCount) : colSpan}
       className={cn(
         "h-11 px-3 py-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className

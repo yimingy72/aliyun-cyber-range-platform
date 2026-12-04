@@ -1,3 +1,5 @@
+import { InstancePowerService } from '../src/admin/instance-power.service';
+import { powerSourceDigest, type PowerPlan } from '../src/admin/instance-power-types';
 import { PrismaService } from '../src/database/prisma.service';
 import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
 import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
@@ -32,6 +34,49 @@ databaseDescribe('power migration, CAS and worker claims', () => {
     expect(await repository.updateInstancePowerForClaim(job!.id, job!.startedAt!, { powerControl: { version: 1, state: 'economical_stopped' } }, { status: 'succeeded', finishedAt: new Date() })).toBe(true);
     expect(await repository.getRangeInstanceById(row.id)).toMatchObject({ status: 'running', powerControl: { state: 'economical_stopped' } });
     expect(await runInCloudWorkspace({ ...scope, cloudWorkspaceId: 'foreign' }, () => repository.getRangeInstanceById(row.id))).toBeNull();
+  }));
+  it('arbitrates duplicate workers and cancellation with one connection per client', async () => runInCloudWorkspace(scope, async () => {
+    const smallPool = new URL(url!);
+    smallPool.searchParams.set('connection_limit', '1');
+    smallPool.searchParams.set('pool_timeout', '1');
+    const clients = [1, 2].map(() => new PrismaService({ datasourceUrl: smallPool.href }));
+    const [worker, other] = clients.map(client => new InstancePowerService(new PrismaAdminRepository(client), {} as never, {} as never));
+    const actor = { id: 'schedule-pool-owner', role: 'admin' as const };
+    await repository.createPlatformUser({ ...actor, username: actor.id, passwordHash: 'fixture' });
+    async function appointment() {
+      const row = await repository.createRangeInstance({ name: 'schedule-race', status: 'running', instanceMode: 'single', ownerUserId: actor.id });
+      const target = { id: row.id, kind: 'single' as const }, at = new Date().toISOString();
+      const plan: PowerPlan = { version: 1, target, instanceId: row.id, instanceName: row.name, instanceMode: 'single', ownerUserId: actor.id,
+        cloudWorkspaceId: scope.cloudWorkspaceId, cloudAccountContextId: 'fixture', accountUid: scope.accountUid, regionId: 'fixture',
+        previousJobId: null, expiresAt: null, sourceDigest: powerSourceDigest(row), hosts: [] };
+      const schedule = { id: 'schedule-' + row.id, revision: 1, triggeredBy: actor.id, createdAt: at, updatedAt: at, at, status: 'scheduled' as const, plan };
+      await repository.saveInstancePowerControl(row.id, row.updatedAt, { version: 1, state: 'running', schedule });
+      return { target, expected: [{ instanceId: row.id, scheduleId: schedule.id, revision: 1 }] };
+    }
+    try {
+      const cancelled = await appointment();
+      const cancel = await Promise.allSettled([worker, other].map(service => service.cancel(cancelled.target, actor, cancelled.expected)));
+      expect(cancel.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      expect(cancel.find(r => r.status === 'rejected')).toMatchObject({ reason: { status: 409 } });
+      const due = await appointment(), race = await appointment();
+      const [cancelWhileDue, firstWorker, secondWorker] = await Promise.allSettled([other.cancel(race.target, actor, race.expected), worker.processSchedules(), other.processSchedules()]);
+      expect([firstWorker.status, secondWorker.status]).toEqual(['fulfilled', 'fulfilled']);
+      const jobs = await repository.listProvisionJobs(race.target.id);
+      if (cancelWhileDue.status === 'fulfilled') {
+        expect(jobs).toHaveLength(0);
+        expect((await repository.getRangeInstanceById(race.target.id))?.powerControl?.schedule?.status).toBe('cancelled');
+      } else {
+        expect(cancelWhileDue.reason).toMatchObject({ status: 409 });
+        expect(jobs).toHaveLength(1);
+        expect((await repository.getRangeInstanceById(race.target.id))?.powerControl?.schedule?.jobId).toBe(jobs[0].id);
+      }
+      const queued = await repository.listProvisionJobs(due.target.id);
+      expect(queued).toHaveLength(1);
+      expect((await repository.getRangeInstanceById(due.target.id))?.powerControl?.schedule).toMatchObject({ status: 'queued', jobId: queued[0].id });
+    } finally {
+      await Promise.all(clients.map(client => client.$disconnect()));
+      await prisma.platformUser.delete({ where: { id: actor.id } });
+    }
   }));
   it('rolls back batch enqueue if any member CAS fails', async () => runInCloudWorkspace(scope, async () => {
     const one = await repository.createRangeInstance({ name: 'one', status: 'running', instanceMode: 'single' });

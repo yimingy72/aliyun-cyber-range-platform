@@ -11,11 +11,12 @@ import {
   AdminDataTableCell,
   AdminDataTableRevalidationNotice,
   AdminDataTableState,
+  AdminDataTableText,
 } from './admin-data-table';
 
 class ResizeObserverMock {
   private static readonly observers = new Set<ResizeObserverMock>();
-  private observedElement: Element | null = null;
+  private readonly elements = new Set<Element>();
 
   constructor(private readonly callback: ResizeObserverCallback) {
     ResizeObserverMock.observers.add(this);
@@ -26,25 +27,19 @@ class ResizeObserverMock {
   }
 
   observe(element: Element) {
-    this.observedElement = element;
+    this.elements.add(element);
   }
 
   unobserve(element: Element) {
-    if (this.observedElement === element) {
-      this.observedElement = null;
-    }
+    this.elements.delete(element);
   }
 
   static notify(element: Element) {
     for (const observer of ResizeObserverMock.observers) {
-      if (observer.observedElement === element) {
-        observer.callback([], observer as unknown as ResizeObserver);
+      if (observer.elements.has(element)) {
+        observer.callback([{ target: element } as ResizeObserverEntry], observer as unknown as ResizeObserver);
       }
     }
-  }
-
-  static reset() {
-    ResizeObserverMock.observers.clear();
   }
 }
 
@@ -52,7 +47,6 @@ vi.stubGlobal('ResizeObserver', ResizeObserverMock);
 
 afterEach(() => {
   cleanup();
-  ResizeObserverMock.reset();
   vi.useRealTimers();
 });
 
@@ -179,9 +173,9 @@ describe('AdminDataTable', () => {
     const table = screen.getByRole('table', { name: '实例列表' });
     const frame = table.closest('[data-slot="admin-data-table-frame"]');
 
-    expect(frame?.className).toContain('rounded');
-    expect(frame?.className).toContain('border');
-    expect(frame?.className).toContain('bg-card');
+    expect(frame).toBeTruthy();
+    const styles = readFileSync(resolve(process.cwd(), 'app/globals.css'), 'utf8');
+    expect(styles).toMatch(/\[data-slot='admin-data-table-frame'\]\s*\{\s*border: [^;]+;\s*border-radius: [^;]+;\s*background: var\(--card\);/);
     expect(table.querySelector('thead')?.className).toContain('bg-muted');
   });
 
@@ -306,6 +300,26 @@ describe('AdminDataTable', () => {
     expect(screen.getByRole('cell', { name: '更多操作' }).className).toContain('text-right');
   });
 
+  it('shows the clipped account name when its original button receives keyboard focus', async () => {
+    const username = '联合班级综合训练第二阶段验收账号';
+    const open = vi.fn();
+    render(
+      <AdminDataTable columns={instanceColumns} label="平台用户">
+        {columns => <TableRow><AdminDataTableCell column={columns[0]}>
+          <AdminDataTableText asChild><button onClick={open}>{username}</button></AdminDataTableText>
+        </AdminDataTableCell></TableRow>}
+      </AdminDataTable>,
+    );
+    const button = screen.getByRole('button', { name: username });
+    Object.defineProperties(button, { clientWidth: { value: 80 }, scrollWidth: { value: 320 } });
+    act(() => ResizeObserverMock.notify(button));
+    act(() => button.focus());
+    expect((await screen.findByRole('tooltip')).textContent).toContain(username);
+    expect(screen.getAllByRole('button', { name: username })).toEqual([button]);
+    fireEvent.click(button);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   it('does not show a tooltip when a fixed-column value fits in full', async () => {
     vi.useFakeTimers();
 
@@ -363,7 +377,7 @@ describe('AdminDataTable', () => {
     });
     act(() => ResizeObserverMock.notify(value));
 
-    fireEvent.pointerMove(value);
+    fireEvent.pointerMove(screen.getByText(longName));
 
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip.textContent).toContain(longName);
@@ -391,5 +405,27 @@ describe('AdminDataTable', () => {
 
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('cell').getAttribute('colspan')).toBe(String(instanceColumns.length));
+  });
+
+  it('spans only rendered headers when a breakpoint hides or restores a field in an empty table', () => {
+    const original = window.matchMedia;
+    const medium = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal('matchMedia', (query: string) =>
+      query === '(min-width: 48rem)' ? medium : Object.assign(new EventTarget(), { matches: false }));
+    try {
+      render(<AdminDataTable columns={instanceColumns} label="实例历史">{columns =>
+        <AdminDataTableState columns={columns} variant="empty" title="暂无实例历史" description="" />
+      }</AdminDataTable>);
+      const cell = screen.getByRole('cell');
+      expect(cell.getAttribute('colspan')).toBe('4');
+      medium.matches = false;
+      act(() => { medium.dispatchEvent(new Event('change')); });
+      expect(cell.getAttribute('colspan')).toBe('3');
+      medium.matches = true;
+      act(() => { medium.dispatchEvent(new Event('change')); });
+      expect(cell.getAttribute('colspan')).toBe('4');
+    } finally {
+      vi.stubGlobal('matchMedia', original);
+    }
   });
 });

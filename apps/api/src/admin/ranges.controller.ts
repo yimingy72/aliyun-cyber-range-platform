@@ -17,6 +17,7 @@ import { RangeInstancesService } from './range-instances.service';
 import { RangeNetworkDiagnosticsQueryDto } from './dto/range-network-diagnostics-query.dto';
 import { OperationControlService, readOperationRequestMetadata } from '../operations/operation-control.service';
 import { redactMcpMetadata } from '../auth/mcp-response.interceptor';
+import { WorkspaceRangeOperationsService } from './workspace-range-operations.service';
 import { RangeNodeResetService } from './range-node-reset.service';
 
 type AuthenticatedAdminRequest = AuthenticatedPlatformRequest;
@@ -29,11 +30,14 @@ export class RangesController {
     private readonly rangeInstanceNodeActionsService: RangeInstanceNodeActionsService,
     private readonly operationControlService: OperationControlService,
     @Optional() private readonly nodeReset?: RangeNodeResetService,
+    @Optional() private readonly delegatedOperations?: WorkspaceRangeOperationsService,
   ) {}
 
   @Get()
-  list(@Req() request: AuthenticatedAdminRequest, @Query('view') view?: 'active' | 'history', @Query('owner') owner?: string) {
-    return this.rangeInstancesService.list(request.adminUser, view, owner);
+  list(@Req() request: AuthenticatedAdminRequest, @Query('view') view?: 'active' | 'history', @Query('owner') owner?: string, @Query('creator') creator?: string, @Query('instanceId') instanceId?: string, @Query('source') source?: string, @Query('historyJobs') historyJobs?: string) {
+    return creator !== undefined || instanceId !== undefined || source !== undefined || historyJobs === 'true'
+      ? this.rangeInstancesService.list(request.adminUser, view, owner, { creator, id: instanceId, source, ...(historyJobs === 'true' ? { historyJobs: true } : {}) })
+      : this.rangeInstancesService.list(request.adminUser, view, owner);
   }
 
   @Get(':id')
@@ -125,6 +129,32 @@ export class RangesController {
   @Post(':id/create')
   triggerCreate(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Body() _body: TriggerProvisionJobDto) {
     return this.rangeInstancesService.triggerCreate(id, request.adminUser);
+  }
+
+  @Get(':id/delegated/node-power')
+  delegatedNodes(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string) {
+    return this.workspaceOperations().inspectNodes(request, id);
+  }
+
+  @Post(':id/delegated/nodes/:nodeId/power')
+  delegatedNodePower(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Param('nodeId') nodeId: string,
+    @Body() body: { action?: unknown; requestId?: unknown; expectedVersion?: unknown }) {
+    return this.workspaceOperations().controlNode(request, id, nodeId, body);
+  }
+
+  @Get(':id/delegated/nodes/:nodeId/power/:requestId')
+  delegatedNodeReceipt(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Param('nodeId') nodeId: string, @Param('requestId') requestId: string) {
+    return this.workspaceOperations().nodeReceipt(request, id, nodeId, requestId);
+  }
+
+  private workspaceOperations() {
+    if (!this.delegatedOperations) throw new ServiceUnavailableException('委派运维入口不可用。');
+    return this.delegatedOperations;
+  }
+
+  @Post(':id/delegated-release')
+  releaseDelegated(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string) {
+    return this.workspaceOperations().release(request, id);
   }
 
   @Post(':id/destroy')

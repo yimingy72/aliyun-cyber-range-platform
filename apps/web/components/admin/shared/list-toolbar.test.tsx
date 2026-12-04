@@ -30,7 +30,7 @@ describe('ListToolbar', () => {
     const searchInput = screen.getByRole('searchbox', { name: '筛选靶场名' });
     const activeTab = screen.getByRole('tab', { name: '我的拓扑' });
     expect(searchInput.getAttribute('type')).toBe('search');
-    const tabList = screen.getByRole('tablist', { name: '靶场编排视图' });
+    const tabList = screen.getByRole('tablist', { name: '编排中心视图' });
     expect(screen.getByRole('tabpanel').textContent).toContain('靶场列表');
     expect(activeTab.getAttribute('aria-selected')).toBe('true');
 

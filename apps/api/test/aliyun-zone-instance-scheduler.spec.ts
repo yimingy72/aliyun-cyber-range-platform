@@ -170,6 +170,36 @@ describe('selectZoneAndHostInstanceTypes', () => {
     expect(requests[1].get('NextToken')).toBe('page-two');
   });
 
+  it('uses a price-checked match of the same size when the preferred default-zone families are sold out', async () => {
+    const catalog = [
+      { InstanceTypeId: 'ecs.wrong-size', CpuArchitecture: 'X86', CpuCoreCount: 2, MemorySize: 8, EniQuantity: 3 },
+      { InstanceTypeId: 'ecs.exact-a', CpuArchitecture: 'X86', CpuCoreCount: 2, MemorySize: 4, EniQuantity: 3 },
+      { InstanceTypeId: 'ecs.exact-b', CpuArchitecture: 'X86', CpuCoreCount: 2, MemorySize: 4, EniQuantity: 3 },
+    ];
+    const prices: string[] = [];
+    jest.spyOn(global, 'fetch').mockImplementation(async value => {
+      const params = new URL(String(value)).searchParams;
+      switch (params.get('Action')) {
+        case 'DescribeInstanceTypes': return { ok: true, json: async () => ({ InstanceTypes: { InstanceType: catalog } }) } as Response;
+        case 'DescribeAvailableResource': return { ok: true, json: async () => ({ AvailableZones: { AvailableZone: { AvailableResources: {
+          AvailableResource: { Type: 'InstanceType', SupportedResources: { SupportedResource: catalog.map(row => ({ Value: row.InstanceTypeId, Status: 'Available' })) } },
+        } } } }) } as Response;
+        case 'DescribePrice': {
+          const type = params.get('InstanceType')!;
+          prices.push(type);
+          return { ok: true, json: async () => ({ PriceInfo: { Price: { TradePrice: type === 'ecs.exact-b' ? 0.1 : 0.2 } } }) } as Response;
+        }
+        default: throw new Error('Unexpected pricing or zone request');
+      }
+    });
+    const result = await selectZoneAndHostInstanceTypes({
+      regionId: 'region', defaultZoneId: 'zone', account: { accessKeyId: 'test', accessKeySecret: 'test' },
+      hostRequests: [{ hostKey: 'host', cpu: 2, memoryGiB: 4, preferredInstanceTypes: ['ecs.preferred'], networkInterfaceCount: 1 }],
+    });
+    expect(result.hostInstanceTypes).toEqual({ host: 'ecs.exact-b' });
+    expect(prices).toEqual(['ecs.exact-a', 'ecs.exact-b']);
+  });
+
   it('rejects a repeated instance-type token rather than accepting an incomplete catalogue', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ InstanceTypes: { InstanceType: [] }, NextToken: 'same' }) } as Response);
     await expect(selectZoneAndHostInstanceTypes({

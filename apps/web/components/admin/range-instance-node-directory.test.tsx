@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RangeInstanceNodeDirectory, type RangeNodeDnsVerification } from './range-instance-node-directory';
 
@@ -18,6 +18,33 @@ const verification: RangeNodeDnsVerification = {
 };
 
 describe('range node DNS verification', () => {
+  it('omits credential and action columns for readers while retaining authorized fields', () => {
+    const { rerender } = render(<RangeInstanceNodeDirectory nodes={[{ ...host, account: 'root', password: 'private-password' }]}
+      allowCredentials={false} allowControl={false} allowVnc={false} allowPackImage={false} />);
+    const table = screen.getByRole('table', { name: '实例节点目录' });
+    expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名', '镜像信息', 'IP 地址', '状态', '创建时间', '有效期']);
+    expect(within(table).getAllByRole('cell')).toHaveLength(6);
+    expect(within(table).queryByText('仅查看')).toBeNull();
+    expect(within(table).queryByText('未获凭据读取权限')).toBeNull();
+    expect(within(table).queryByRole('button', { name: '复制密码' })).toBeNull();
+    rerender(<RangeInstanceNodeDirectory nodes={[{ ...host, account: 'root', password: 'private-password' }]} />);
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(8);
+    expect(within(table).getAllByRole('cell')).toHaveLength(8);
+    expect(within(table).getByRole('columnheader', { name: '账号信息' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
+    expect(within(table).getByRole('button', { name: '复制密码' })).toBeTruthy();
+    expect(within(table).getByRole('button', { name: '打开VNC' })).toBeTruthy();
+  });
+
+  it('keeps empty and loading rows aligned with the readable columns', () => {
+    const { rerender } = render(<RangeInstanceNodeDirectory nodes={[]} allowCredentials={false} allowActions={false} />);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(6);
+    expect(screen.getByRole('cell').getAttribute('colspan')).toBe('6');
+    rerender(<RangeInstanceNodeDirectory nodes={[]} allowCredentials={false} allowActions={false} isLoading />);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(6);
+    expect(screen.getByRole('cell').getAttribute('colspan')).toBe('6');
+  });
+
   it('offers verification only for configured running hosts and disables another submit while pending', () => {
     const onNodeAction = vi.fn();
     const { rerender } = render(<RangeInstanceNodeDirectory nodes={[host]} onNodeAction={onNodeAction} />);

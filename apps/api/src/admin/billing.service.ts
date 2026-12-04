@@ -1,8 +1,10 @@
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
 import { Inject, Injectable } from '@nestjs/common';
-import { BillingDecimal } from './billing-amount';
+import { BillingDecimal, billingAmountFields } from './billing-amount';
 import { billingExpenseScope } from './billing-expense-scope';
+import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
+import { isProvisionResourceCreationJob } from './provision-job-intent';
 
 import {
   ADMIN_REPOSITORY,
@@ -46,6 +48,7 @@ type BillingLaunchGroup = {
   instance: { id: string; name: string; batchId: string | null } | null;
   resourceCount: number;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   items: BillingLineItemRecord[];
 };
@@ -65,26 +68,26 @@ function toIsoDate(value: Date) {
   return value.toISOString().slice(0, 10);
 }
 
-function sumExact(items: Array<{ pretaxAmount: number }>) {
-  return items.reduce((total, item) => total.plus(item.pretaxAmount), new BillingDecimal(0));
+function sumExact(items: Array<{ pretaxAmount: number; pretaxAmountExact?: string }>) {
+  return items.reduce((total, item) => total.plus(item.pretaxAmountExact ?? item.pretaxAmount), new BillingDecimal(0));
 }
-function sumPretax(items: Array<{ pretaxAmount: number }>) {
+function sumPretax(items: Array<{ pretaxAmount: number; pretaxAmountExact?: string }>) {
   return sumExact(items).toNumber();
 }
 
 function currencyAmounts(items: Array<{ currency: string; pretaxAmount: number }>) {
-  const grouped = new Map<string, Array<{ pretaxAmount: number }>>();
+  const grouped = new Map<string, Array<{ pretaxAmount: number; pretaxAmountExact?: string }>>();
   for (const item of items) {
     const lines = grouped.get(item.currency) ?? [];
     lines.push(item);
     grouped.set(item.currency, lines);
   }
-  return [...grouped].sort(([a], [b]) => a.localeCompare(b)).map(([currency, lines]) => ({ currency, pretaxAmount: sumPretax(lines) }));
+  return [...grouped].sort(([a], [b]) => a.localeCompare(b)).map(([currency, lines]) => ({ currency, ...billingAmountFields(sumExact(lines)) }));
 }
 
 function moneySummary(items: Array<{ currency: string; pretaxAmount: number }>) {
   const amounts = currencyAmounts(items);
-  return { currency: amounts.length > 1 ? null : amounts[0]?.currency ?? 'CNY', pretaxAmount: amounts.length > 1 ? null : amounts[0]?.pretaxAmount ?? 0, amounts };
+  return { currency: amounts.length > 1 ? null : amounts[0]?.currency ?? 'CNY', pretaxAmount: amounts.length > 1 ? null : amounts[0]?.pretaxAmount ?? 0, ...(amounts.length === 1 && amounts[0].pretaxAmountExact ? { pretaxAmountExact: amounts[0].pretaxAmountExact } : {}), amounts };
 }
 
 function snapshotIdsCoveredOnBillingDay(item: BillingLineItemRecord, proof: PlatformBillingProof) {
@@ -111,7 +114,9 @@ export function platformBillingItems(items: BillingLineItemRecord[], proof: Plat
     if (!ledger || !isPlatformCreatedLedger(ledger, proof) && !snapshotScope
       || (item.cloudWorkspaceId ?? 'legacy-unbound') !== (ledger.cloudWorkspaceId ?? 'legacy-unbound')
       || (item.cloudProvider ?? 'alibaba_cloud') !== ledger.cloudProvider
-      || (ledger.cloudProvider === 'alibaba_cloud' ? !isAlibabaBillingPayload(item.rawPayload) : !verifiedTencentItem(item, ledger))
+      || (ledger.cloudProvider === 'alibaba_cloud'
+        ? !isAlibabaBillingPayload(item.rawPayload) || !alibabaInstanceBillingTagsAgree(ledger, item.rawPayload)
+        : !verifiedTencentItem(item, ledger))
       || item.cloudResourceId !== ledger.cloudResourceId || item.cloudResourceType !== ledger.cloudResourceType
       || item.cloudAccountUid && item.cloudAccountUid !== ledger.cloudAccountUid
       || item.rawPayload.OwnerID != null && String(item.rawPayload.OwnerID) !== ledger.cloudAccountUid
@@ -140,7 +145,7 @@ function verifiedTencentItem(item: BillingLineItemRecord, ledger: BillingLedgerR
     && raw.BillDay === `${toIsoDate(item.billingDate)} 00:00:00` && raw.BillMonth === `${item.billCycle}-01 00:00:00`
     && classification.kind === 'direct' && classification.cloudResourceType === ledger.cloudResourceType && tencentCosBillLifetimeMatches(ledger, raw, toIsoDate(item.billingDate))
     && typeof component?.RealCost === 'string' && /^-?\d+(?:\.\d+)?$/.test(component.RealCost)
-    && new Prisma.Decimal(component.RealCost).equals(item.pretaxAmount) && item.currency === 'CNY';
+    && new Prisma.Decimal(component.RealCost).equals(item.pretaxAmountExact ?? item.pretaxAmount) && item.currency === 'CNY';
 }
 
 function pendingEvidence(item: BillingAnomalyRecord | BillingLineItemRecord, proof: PlatformBillingProof) {
@@ -323,6 +328,8 @@ export class BillingService {
     const missingBillResources = resourcesWithoutBill.filter(item => !diskCoverage.covered.has(item.id) && !diskCoverage.mappingPending.has(item.id));
     const resourcesWithoutBillCount = missingBillResources.length;
 
+    const platformTotals = new Map(currencyAmounts(trackedLineItems.filter(item => item.billingScope === 'platform')).map(amount => [amount.currency, amount]));
+    const platformTotal = money.currency ? platformTotals.get(money.currency) : null;
     return { items: trackedLineItems, unallocatedItems, summary: {
       startAt: window.startAtText,
       endAt: window.endAtText,
@@ -330,8 +337,13 @@ export class BillingService {
       ...(this.platformBillingStartedAt ? { platformBillingStartedAt: this.platformBillingStartedAt.toISOString() } : {}),
       currency: money.currency,
       totalPretaxAmount: money.pretaxAmount,
-      platformPretaxAmount: money.currency ? sumPretax(trackedLineItems.filter(item => item.billingScope === 'platform')) : null,
-      currencyTotals: money.amounts.map(amount => ({ currency: amount.currency, totalPretaxAmount: amount.pretaxAmount, platformPretaxAmount: sumPretax(trackedLineItems.filter(item => item.currency === amount.currency && item.billingScope === 'platform')) })),
+      ...(money.pretaxAmountExact ? { totalPretaxAmountExact: money.pretaxAmountExact } : {}),
+      platformPretaxAmount: money.currency ? platformTotal?.pretaxAmount ?? 0 : null,
+      ...(platformTotal?.pretaxAmountExact ? { platformPretaxAmountExact: platformTotal.pretaxAmountExact } : {}),
+      currencyTotals: money.amounts.map(amount => ({ currency: amount.currency, totalPretaxAmount: amount.pretaxAmount,
+        ...(amount.pretaxAmountExact ? { totalPretaxAmountExact: amount.pretaxAmountExact } : {}),
+        platformPretaxAmount: platformTotals.get(amount.currency)?.pretaxAmount ?? 0,
+        ...(platformTotals.get(amount.currency)?.pretaxAmountExact ? { platformPretaxAmountExact: platformTotals.get(amount.currency)!.pretaxAmountExact } : {}) })),
       anomalyCount: unallocatedItems.length,
       billingStatus: 'provisional' as const,
       unallocatedCurrencyTotals: currencyAmounts(unallocatedItems),
@@ -382,7 +394,7 @@ export class BillingService {
             if (!job) proofFailureReason = 'SOURCE_JOB_NOT_FOUND';
             else if (!inWorkspace(job)) proofFailureReason = 'SOURCE_JOB_WORKSPACE_MISMATCH';
             else if (job.rangeInstanceId !== ledger.rangeInstanceId) proofFailureReason = 'SOURCE_JOB_RANGE_MISMATCH';
-            else if (!['create', 'retry', 'update'].includes(job.jobType)) proofFailureReason = 'SOURCE_JOB_NOT_CREATION';
+            else if (!isProvisionResourceCreationJob(job)) proofFailureReason = 'SOURCE_JOB_NOT_CREATION';
             else if (ledger.cloudProvider === 'tencent_cloud') {
               if (!logs.has(id)) logs.set(id, this.adminRepository.listProvisionJobStepLogs(id));
               const inventories = (await logs.get(id)!).filter(log => log.jobId === id && inWorkspace(log)
@@ -457,7 +469,6 @@ export class BillingService {
           itemCount: 0,
           launchCount: 0,
         };
-      user.pretaxAmount += item.pretaxAmount;
       user.itemCount += 1;
       user.launchCount = launchJobsByUserId.get(item.ownerUserId)?.size ?? 0;
       usersById.set(item.ownerUserId, user);
@@ -598,7 +609,7 @@ export class BillingService {
         item.billItem,
         item.cloudResourceType,
         item.cloudResourceId,
-        item.pretaxAmount,
+        item.pretaxAmountExact ?? item.pretaxAmount,
         item.currency,
       ]),
     ]);
@@ -724,7 +735,7 @@ export class BillingService {
     return [...groups.values()]
       .map(({ resourceKeys, ...group }) => ({
         ...group,
-        pretaxAmount: sumPretax(group.items),
+        ...billingAmountFields(sumExact(group.items)),
         id: [...groups.values()].filter(candidate => candidate.id === group.id).length > 1 ? `${group.id}:${group.currency}` : group.id,
         resourceCount: resourceKeys.size,
       }))

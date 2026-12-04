@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AdminPaginationControls, buildVisiblePages, getPagination } from './admin-pagination';
+import { AdminPaginationControls, buildVisiblePages, FixedPagePagination, getPagination } from './admin-pagination';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 
 Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined });
@@ -34,6 +34,38 @@ describe('admin pagination boundaries', () => {
   });
 });
 describe('framework pagination integration', () => {
+  it('keeps unknown totals distinct from an empty result and prevents navigation', () => {
+    const p = props(); const view = render(<AdminPaginationControls {...p} isTotalKnown={false} />);
+    expect(screen.getByText('总数暂不可用')).toBeTruthy();
+    fireEvent.click(screen.getByRole('link', { name: '下一页' }));
+    fireEvent.click(screen.getByRole('link', { name: '第 3 页' }));
+    expect(p.onPageSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '跳转' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('combobox', { name: '每页条数' })).toHaveProperty('disabled', true);
+    view.rerender(<AdminPaginationControls {...p} isTotalKnown={false} isPending />);
+    expect(screen.getByRole('status', { name: '正在加载列表' }).textContent).toBe('');
+    expect(screen.queryByText(/共 0 条/)).toBeNull();
+  });
+  it.each([0, 3, 20])('shows only a count when all %i rows fit at every page size', (total) => {
+    const p = props(1, total);
+    const view = render(<AdminPaginationControls {...p} />);
+    expect(screen.getByText(new RegExp(`共 ${total} 条`))).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: '每页条数' })).toBeNull();
+    view.rerender(<AdminPaginationControls {...p} onPageSizeChange={undefined} />);
+    expect(screen.queryByText('每页 20 条')).toBeNull();
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
+  it('keeps the selector when 35 rows fit on one page of 50 but could be split', () => {
+    const p = props(1, 35);
+    render(<AdminPaginationControls {...p} pageSize={50} pagination={getPagination(35, 1, 50)} />);
+    expect(screen.getByText('共 35 条')).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '每页条数' }), { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: '20 条' }));
+    expect(p.onPageSizeChange).toHaveBeenCalledWith(20);
+  });
   it('uses shadcn navigation and current-page semantics and forwards normalized actions', () => {
     const p = props(); render(<AdminPaginationControls {...p} />);
     expect(screen.getByRole('navigation', { name: '测试分页导航' }).getAttribute('data-slot')).toBe('pagination');
@@ -45,7 +77,7 @@ describe('framework pagination integration', () => {
     fireEvent.keyDown(screen.getByRole('combobox', { name: '每页条数' }), { key: 'ArrowDown' });
     fireEvent.click(screen.getByRole('option', { name: '100 条' }));
     expect(p.onPageSizeChange).toHaveBeenCalledWith(100);
-    expect(screen.getByText('显示 21–40 条，共 101 条')).toBeTruthy();
+    expect(screen.getByText('21–40 条，共 101 条')).toBeTruthy();
   });
   it('never sends a previous/next or current-page action outside the valid range', () => {
     const p = props(1); const view = render(<AdminPaginationControls {...p} />);
@@ -60,9 +92,12 @@ describe('framework pagination integration', () => {
     expect(p.onPageSelect).not.toHaveBeenCalled();
   });
   it.each([['99', 6], ['0', 1], ['-3', 1], ['3', 3]])('normalizes jump %s before any client or server callback', (input, expected) => {
-    const p = props(); render(<AdminPaginationControls {...p} />);
+    const p = props();
+    const { container } = render(<form><AdminPaginationControls {...p} /></form>);
     const field = screen.getByRole('spinbutton', { name: '跳转到页码' });
-    fireEvent.change(field, { target: { value: input } }); fireEvent.submit(field.closest('form')!);
+    expect(container.querySelectorAll('form')).toHaveLength(1);
+    fireEvent.change(field, { target: { value: input } });
+    expect(fireEvent.keyDown(field, { key: 'Enter' })).toBe(false);
     expect(p.onPageSelect).toHaveBeenCalledWith(expected);
     expect((field as HTMLInputElement).value).toBe(String(expected));
   });
@@ -88,5 +123,14 @@ describe('framework pagination integration', () => {
     render(<Harness />);
     const body = screen.getByRole('region', { name: '列表内容，可滚动' }); body.scrollTop = 200;
     fireEvent.click(screen.getByRole('link', { name: '下一页' })); expect(body.scrollTop).toBe(0);
+  });
+  it('recovers a fixed-size list that shrinks below the requested page after the total arrives', () => {
+    const options = { label: '导入结果分页', page: 3, pageSize: 25, onPageSelect: vi.fn() };
+    const view = render(<FixedPagePagination {...options} isPending />);
+    expect(options.onPageSelect).not.toHaveBeenCalled();
+    view.rerender(<FixedPagePagination {...options} total={14} />);
+    expect(options.onPageSelect).toHaveBeenCalledWith(1);
+    expect(screen.getByText('共 14 条')).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
   });
 });

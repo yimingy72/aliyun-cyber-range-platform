@@ -27,7 +27,7 @@ describe('power confirmation transport', () => {
   });
   it('stops confirmation replay if the selected workspace changes', async () => {
     const fetcher = vi.fn(async () => { selection.workspace = 'different-space'; return challenge(); }); vi.stubGlobal('fetch', fetcher);
-    await expect(submitInstancePower('', 'token', preview, { idempotencyKey: 'power-key' })).rejects.toThrow('空间已切换'); expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(submitInstancePower('', 'token', preview, { idempotencyKey: 'power-key' })).rejects.toThrow('管理范围已切换'); expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it('previews a timezone-qualified appointment and cancels exact schedule versions', async () => {
     const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => json(preview)); vi.stubGlobal('fetch', fetcher);

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { fetchDetail, router } = vi.hoisted(() => ({ fetchDetail: vi.fn(), router: { replace: vi.fn(), push: vi.fn() } }));
-vi.mock('next/navigation', () => ({ useRouter: () => router }));
+vi.mock('next/navigation', () => ({ useRouter: () => router, useSearchParams: () => new URLSearchParams() }));
 vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: 'test-token', profile: { id: 'admin', role: 'admin' }, isReady: true, logout: vi.fn() }) }));
 vi.mock('../../lib/admin-api', () => ({ fetchRangeInstanceDetail: fetchDetail }));
 vi.mock('./template-editor/topology-flow-canvas', () => ({ TopologyFlowCanvas: ({ mode }: { mode: string }) => <div className="topology-flow-workbench" data-mode={mode}>画布就绪</div> }));

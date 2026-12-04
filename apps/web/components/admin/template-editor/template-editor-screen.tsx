@@ -1,10 +1,14 @@
 'use client';
 
+import './topology-workbench.css';
 import { AdminNotice, type AdminNoticeTone } from '../shared/admin-notice';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { AdminRouteLink, useAdminRouter } from '../shared/admin-route-link';
+import { ReadAdminRouteQuery, useAdminPageIsVisible, type AdminRouteQuery } from '../admin-page-cache';
+import { AdminRoutePlaceholder } from '../shared/content-activity';
+import { useUnsavedChanges } from '../use-unsaved-changes';
+import { WorkbenchResourceContext, workbenchReturnHref } from '../shared/workbench-resource-context';
 import {
   nextAvailableGraphId,
   defaultSwitchCidr as readDefaultSwitchCidr,
@@ -27,7 +31,7 @@ import {
 } from '../../../lib/admin-api';
 import { useAdminScreenCache } from '../../../lib/admin-screen-cache';
 import { readAdminSession } from '../../../lib/admin-auth-storage';
-import { tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
+import { instanceTypeLookupError, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
 import { readCloudWorkspaceSelection, workspaceStorageKey } from '../../../lib/cloud-workspace-selection';
 import { useCloudWorkspace } from '../cloud-workspace-provider';
 import type { InstanceTypeAvailabilitySnapshot, PlatformImageAsset, RangeTemplate } from '../../../lib/admin-types';
@@ -48,6 +52,7 @@ import type {
 } from '../../../lib/scenario-graph';
 import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../../lib/topology-draft-payload';
 import { useAdminSession } from '../use-admin-session';
+import { canUseRangePermission } from '@/lib/admin-modules';
 import { readTopologyViewport, writeTopologyViewport } from './topology-flow-adapter';
 import {
   createTopologyHistory,
@@ -309,6 +314,8 @@ function readPersistedTopologyGraphSignature(template: RangeTemplate | null) {
 function readResolvedTopologyGraph(template: RangeTemplate | null, fallbackTemplateId?: string) {
   const persistedTopologyGraph = readTemplateTopologyGraph(template);
   const currentPersistedGraphSignature = readPersistedTopologyGraphSignature(template);
+
+  if (template?.canManage === false) return persistedTopologyGraph;
 
   return (
     readTopologyGraphFromCache(readTopologyCacheKey(template, fallbackTemplateId), currentPersistedGraphSignature) ??
@@ -1103,21 +1110,39 @@ function readEdgesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
     .filter((edge): edge is TemplateEdge => edge !== null);
 }
 
-export function TemplateEditorScreen({
+export function TemplateEditorScreen(props: TemplateEditorScreenProps) {
+  const session = useAdminSession();
+  const workspace = useCloudWorkspace()?.workspace;
+  const scope = JSON.stringify([props.templateId, workspace?.id, session.profile?.id, session.profile?.role, session.profile?.cloudWorkspaceId, session.profile?.isPlatformManager, workspace?.isReadOnly, session.profile?.rbacMode, session.profile?.modules, session.profile?.permissionGrants]);
+  const canWrite = canUseRangePermission(session.profile, 'range.template.write', { workspaceId: workspace?.id ?? session.profile?.cloudWorkspaceId });
+  const template = !canWrite && props.template ? { ...props.template, canManage: false } : props.template;
+  return <ReadAdminRouteQuery>{query => <TemplateEditorScreenContent {...props} template={template} key={scope} query={query} />}</ReadAdminRouteQuery>;
+}
+
+function TemplateEditorScreenContent({
   templateId,
   apiBaseUrl = 'http://localhost:3001',
   template: providedTemplate,
-}: TemplateEditorScreenProps) {
+  query,
+}: TemplateEditorScreenProps & { query: AdminRouteQuery }) {
   const session = useAdminSession();
   const workspace = useCloudWorkspace()?.workspace;
-  const router = useRouter();
+  const router = useAdminRouter();
+  const isPageVisible = useAdminPageIsVisible();
+  const returnTo = workbenchReturnHref(query.get('returnTo'));
+  const rawListReturn = query.get('listReturnTo');
+  const listReturnTo = rawListReturn?.startsWith('/admin/scenarios?') ? rawListReturn : returnTo ?? '/admin/scenarios';
+  const permissionContext = { workspaceId: workspace?.id ?? session.profile?.cloudWorkspaceId };
+  const canWrite = canUseRangePermission(session.profile, 'range.template.write', permissionContext);
+  const canPublish = canUseRangePermission(session.profile, 'range.template.publish', permissionContext);
+  const canReadImages = canUseRangePermission(session.profile, 'range.image.read', permissionContext);
+  const canReadMineImages = canUseRangePermission(session.profile, 'range.image.private.read', permissionContext);
   const screenCache = useAdminScreenCache();
   const [template, setTemplate] = useState<RangeTemplate | null>(() =>
     readInitialTemplate(providedTemplate, templateId),
   );
-  const canEdit = (!workspace || (!workspace.isReadOnly && workspace.capabilities.provisioning)) &&
-    (templateId === 'new' || template?.canManage === true ||
-      Boolean(session.profile?.id && template?.ownerUserId === session.profile.id));
+  const canEdit = canWrite && canReadImages && (!workspace || (!workspace.isReadOnly && workspace.capabilities.provisioning)) &&
+    (templateId === 'new' || (template?.canManage ?? Boolean(session.profile?.id && template?.ownerUserId === session.profile.id)));
   const [nodes, setNodes] = useState<TemplateNode[]>(() =>
     readNodesFromTemplate(readInitialTemplate(providedTemplate, templateId), templateId),
   );
@@ -1166,6 +1191,11 @@ export function TemplateEditorScreen({
     const savedGraph = readTemplateTopologyGraph(template);
     return readGraphSignature(readNodesFromTopologyGraph(savedGraph, template), readEdgesFromTopologyGraph(savedGraph), savedGraph?.regions);
   }, [template]);
+  const leave = useUnsavedChanges({
+    when: () => Boolean(isPageVisible && session.token && canEdit && graphSignature !== savedGraphSignature),
+    onClose: () => router.push(listReturnTo),
+    pending: isSubmitting,
+  });
   const lastPersistedGraphRef = useRef('');
 
   if (!lastPersistedGraphRef.current) {
@@ -1183,6 +1213,7 @@ export function TemplateEditorScreen({
   function currentProvider() { return templateProvider(template ?? providedTemplate, workspace?.provider); }
 
   function applyTemplateState(nextTemplate: RangeTemplate | null) {
+    if (!canWrite && nextTemplate) nextTemplate = { ...nextTemplate, canManage: false };
     const nextNodes = readNodesFromTemplate(nextTemplate, templateId);
     const nextEdges = readEdgesFromTemplate(nextTemplate, templateId);
     const nextViewport = readViewportFromTemplate(nextTemplate, templateId);
@@ -1384,21 +1415,17 @@ export function TemplateEditorScreen({
     }
 
     let isActive = true;
+    applyTemplateState(null);
     setLoadError(null);
 
-    fetchRangeTemplateById(apiBaseUrl, session.token, templateId)
-      .then((nextTemplate) => {
-        if (!isActive) {
-          return;
-        }
-
-        applyTemplateState(nextTemplate);
-      })
-      .catch((error) => {
-        if (!isActive) {
-          return;
-        }
-
+    const token = session.token;
+    queueMicrotask(async () => {
+      if (!isActive) return;
+      try {
+        const nextTemplate = await fetchRangeTemplateById(apiBaseUrl, token, templateId);
+        if (isActive) applyTemplateState(nextTemplate);
+      } catch (error) {
+        if (!isActive) return;
         if (error instanceof AdminApiError && error.status === 401) {
           session.logout();
           return;
@@ -1406,7 +1433,8 @@ export function TemplateEditorScreen({
 
         applyTemplateState(null);
         setLoadError(error instanceof Error ? error.message : '编排模板加载失败');
-      });
+      }
+    });
 
     return () => {
       isActive = false;
@@ -1414,44 +1442,31 @@ export function TemplateEditorScreen({
   }, [apiBaseUrl, providedTemplate, session.isReady, session.token, templateId, loadAttempt]);
 
   useEffect(() => {
-    if (!session.isReady || !session.token) {
-      return;
-    }
-
+    setPlatformImageAssets([]);
+    if (!session.isReady || !session.token || !canReadImages) return;
     let isActive = true;
-
-    Promise.all([
-      fetchPlatformImages(apiBaseUrl, session.token, 'platform'),
-      fetchPlatformImages(apiBaseUrl, session.token, 'mine'),
-    ])
-      .then(([platformPayload, minePayload]) => {
-        if (!isActive) {
-          return;
-        }
-
-        setPlatformImageAssets(
-          [...platformPayload.items, ...minePayload.items]
-            .filter((item) => item.enabled)
-            .filter((item, index, items) => items.findIndex((candidate) => candidate.id === item.id) === index),
-        );
-      })
-      .catch((error) => {
-        if (!isActive) {
-          return;
-        }
-
+    const token = session.token;
+    queueMicrotask(async () => {
+      if (!isActive) return;
+      try {
+        const { items } = await fetchPlatformImages(apiBaseUrl, token, canReadMineImages ? 'selectable' : 'platform');
+        if (!isActive) return;
+        setPlatformImageAssets(items.filter(item => item.enabled));
+      } catch (error) {
+        if (!isActive) return;
         if (error instanceof AdminApiError && error.status === 401) {
           session.logout();
           return;
         }
 
         setStatusMessage(error instanceof Error ? error.message : '平台镜像加载失败', 'error');
-      });
+      }
+    });
 
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, session.isReady, session.token, workspace?.id]);
+  }, [apiBaseUrl, session.isReady, session.token, workspace?.id, canReadImages, canReadMineImages]);
 
   const selectedNode = useMemo(
     () =>
@@ -1465,7 +1480,7 @@ export function TemplateEditorScreen({
     [selectedNode],
   );
   useEffect(() => {
-    if (!selectedEcsNode) {
+    if (!canEdit || !selectedEcsNode) {
       setInstanceTypeAvailability(null);
       return;
     }
@@ -1486,7 +1501,7 @@ export function TemplateEditorScreen({
     const requestId = instanceTypeAvailabilityRequestRef.current + 1;
     instanceTypeAvailabilityRequestRef.current = requestId;
 
-    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory)
+    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory, selectedEcsNode.platformImageAssetId)
       .then((payload) => {
         if (!isActive || requestId !== instanceTypeAvailabilityRequestRef.current) {
           return;
@@ -1515,17 +1530,17 @@ export function TemplateEditorScreen({
           zoneId: '',
           exactAvailable: false,
           matches: [],
-          warning: error instanceof Error ? `规格校验失败：${error.message}` : '规格校验失败，请稍后重试',
+          warning: instanceTypeLookupError(error),
         });
       });
 
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, selectedEcsNode, session.isReady, session.token, workspace?.id]);
+  }, [apiBaseUrl, selectedEcsNode, session.isReady, session.token, workspace?.id, canEdit]);
 
   useEffect(() => {
-    if (!topologyCacheKey || !template) {
+    if (!canEdit || !topologyCacheKey || !template) {
       return;
     }
 
@@ -1539,7 +1554,7 @@ export function TemplateEditorScreen({
       } satisfies ScenarioGraphDraft, viewport),
       lastPersistedGraphRef.current,
     );
-  }, [edges, nodes, regions, template, topologyCacheKey, viewport]);
+  }, [canEdit, edges, nodes, regions, template, topologyCacheKey, viewport]);
   const linkedSwitchIdsByHostId = useMemo(() => {
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
     const nextMap: Record<string, string[]> = {};
@@ -1623,7 +1638,7 @@ export function TemplateEditorScreen({
   }
 
   function handleAddNode(kind: string, position?: { x: number; y: number }) {
-    if (isSubmitting || (kind !== 'router' && kind !== 'switch' && kind !== 'ecs')) {
+    if (!canEdit || isSubmitting || (kind !== 'router' && kind !== 'switch' && kind !== 'ecs')) {
       return;
     }
 
@@ -1690,7 +1705,7 @@ export function TemplateEditorScreen({
   }
 
   function handleUpdateNode(nodeId: string, nextNode: TemplateNode) {
-    if (isSubmitting) {
+    if (!canEdit || isSubmitting) {
       return;
     }
 
@@ -1720,7 +1735,7 @@ export function TemplateEditorScreen({
   }
 
   function handleFlowConnect(connection: { source: string; target: string }) {
-    if (isSubmitting) {
+    if (!canEdit || isSubmitting) {
       return;
     }
 
@@ -1776,7 +1791,7 @@ export function TemplateEditorScreen({
   }
 
   function handleDeleteSelection() {
-    if (isSubmitting) {
+    if (!canEdit || isSubmitting) {
       return;
     }
 
@@ -1819,7 +1834,7 @@ export function TemplateEditorScreen({
   }
 
   function handlePositionsCommit(positions: Array<{ id: string; position: { x: number; y: number } }>) {
-    if (isSubmitting) {
+    if (!canEdit || isSubmitting) {
       return;
     }
 
@@ -1856,7 +1871,7 @@ export function TemplateEditorScreen({
   }
 
   function handleLayoutAll(canvas?: TopologyLayoutSize) {
-    if (isSubmitting || nodes.length === 0) {
+    if (!canEdit || isSubmitting || nodes.length === 0) {
       return;
     }
 
@@ -1868,10 +1883,12 @@ export function TemplateEditorScreen({
   }
 
   function handleUndo() {
+    if (!canEdit || isSubmitting) return;
     restoreHistory(undoTopology(historyRef.current!), '已撤销上一步拓扑操作。');
   }
 
   function handleRedo() {
+    if (!canEdit || isSubmitting) return;
     restoreHistory(redoTopology(historyRef.current!), '已重做上一步拓扑操作。');
   }
 
@@ -1892,18 +1909,27 @@ export function TemplateEditorScreen({
     const newTemplateSessionKey = workspaceStorageKey(NEW_TEMPLATE_SESSION_KEY);
     setIsSubmitting(true);
     try {
+      let first: { region: string; label: string } | undefined;
+      const imageById = new Map(platformImageAssets.map(asset => [asset.id, asset]));
+      for (const node of nodes) {
+        if (node.kind !== 'ecs' || !node.platformImageAssetId) continue;
+        const region = imageById.get(node.platformImageAssetId)?.regionId;
+        if (!region) continue;
+        if (first && first.region !== region) throw new Error(`${first.label} 的镜像位于 ${first.region}，${node.label} 的镜像位于 ${region}。请为同一编排选择同一区域的镜像。`);
+        first ??= { region, label: node.label };
+      }
       let validatedNodes = nodes;
       if (currentProvider() === 'tencent_cloud') {
         validatedNodes = await Promise.all(nodes.map(async node => {
           if (node.kind !== 'ecs') return node;
-          const image = platformImageAssets.find(asset => asset.id === node.platformImageAssetId && asset.imageId === node.imageId);
-          if (!image) throw new Error(`${node.label} 请选择当前工作空间的可用镜像。`);
+          const image = node.platformImageAssetId ? imageById.get(node.platformImageAssetId) : undefined;
+          if (!image || image.imageId !== node.imageId) throw new Error(`${node.label} 请选择当前账号的可用镜像。`);
           const imageError = tencentImageError(image);
           if (imageError) throw new Error(`${node.label} ${imageError}`);
           const cpu = Number(node.cpu);
           const memory = Number(node.memory);
           if (!Number.isInteger(cpu) || cpu <= 0 || !Number.isInteger(memory) || memory <= 0) throw new Error(`${node.label} 请填写有效的 CPU 和内存规格。`);
-          const snapshot = await fetchInstanceTypeAvailability(apiBaseUrl, session.token!, cpu, memory);
+          const snapshot = await fetchInstanceTypeAvailability(apiBaseUrl, session.token!, cpu, memory, node.platformImageAssetId);
           const instanceTypes = verifiedTencentInstanceTypes(snapshot, cpu, memory);
           return { ...node, instanceType: instanceTypes[0], instanceTypeStrategy: { mode: 'prefer-list' as const, preferredInstanceTypes: instanceTypes } };
         }));
@@ -1959,7 +1985,7 @@ export function TemplateEditorScreen({
   }
 
   async function handlePublishTemplate() {
-    if (!canEdit || !template || !session.token || isSubmitting) {
+    if (!canPublish || !canEdit || !template || !session.token || isSubmitting) {
       return;
     }
 
@@ -2006,12 +2032,14 @@ export function TemplateEditorScreen({
     }
   }
 
+  if (!isPageVisible) return null;
+
   if (!template && session.isReady && !session.token) {
     return (
       <section className="admin-panel admin-login-panel">
         <h2>请先登录管理员后台</h2>
         <p className="admin-empty">当前没有有效会话，无法打开编排中心页。</p>
-        <Link href="/admin/login">返回登录页</Link>
+        <AdminRouteLink href="/admin/login">返回登录页</AdminRouteLink>
       </section>
     );
   }
@@ -2020,21 +2048,22 @@ export function TemplateEditorScreen({
     if (loadError) {
       return (
         <section className="admin-panel">
+          {returnTo ? <WorkbenchResourceContext onReturn={leave.close} /> : null}
           <AdminNotice tone="error" className="mb-3">编排模板加载失败：{loadError}</AdminNotice>
           <Button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重试加载</Button>
-          <Link href="/admin/scenarios">返回编排中心</Link>
+          <AdminRouteLink href={listReturnTo}>返回编排中心</AdminRouteLink>
         </section>
       );
     }
-    return null;
+    return <>{returnTo && <WorkbenchResourceContext onReturn={leave.close} />}<AdminRoutePlaceholder label="正在读取编排模板" /></>;
   }
 
   return (
     <section className="template-editor-screen">
-      <div className="template-editor-toolbar admin-workbench-surface">
-        <div className="template-editor-toolbar-copy">
+      <header data-slot="admin-page-header">
+        <div className="template-editor-toolbar-copy admin-page-header-copy">
           <div className="template-editor-toolbar-identity">
-            <h1>{template.name ?? template.slug}</h1>
+            <h1 title={template.name ?? template.slug}>{template.name ?? template.slug}</h1>
             <Badge className="template-editor-toolbar-status" variant={template.status === 'published' ? 'default' : 'outline'}>
               {template.status === 'published' ? '已发布' : '私有'}
             </Badge>
@@ -2044,8 +2073,11 @@ export function TemplateEditorScreen({
               </AdminNotice>
             ) : null}
           </div>
+          <p>{canEdit ? '编辑节点、网段和连接关系。' : '查看节点、网段和连接关系。'}</p>
         </div>
-        <div className="template-editor-toolbar-actions">
+        <div className="template-editor-toolbar-actions" data-slot="admin-page-header-actions">
+          {rawListReturn || !returnTo ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排中心</Button> : <WorkbenchResourceContext onReturn={leave.close} />}
+          {canEdit ? <>
           <Button
             className="border border-destructive/40 bg-card hover:bg-destructive/10 hover:text-destructive"
             disabled={!canEdit || (selection.nodeIds.length === 0 && selection.edgeIds.length === 0) || isSubmitting}
@@ -2066,16 +2098,18 @@ export function TemplateEditorScreen({
             检测与保存
           </Button>
           <Button
-            disabled={!canEdit || isSubmitting}
+            disabled={!canPublish || !canEdit || isSubmitting}
             onClick={() => void handlePublishTemplate()}
             size="sm"
             type="button"
           >
             发布到平台
           </Button>
+          </> : null}
         </div>
-      </div>
+      </header>
 
+      {leave.confirmation}
       <div className="template-editor-grid">
         <TopologyFlowCanvas
           mode={canEdit ? 'edit' : 'readonly'}

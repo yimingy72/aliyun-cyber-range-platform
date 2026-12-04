@@ -14,6 +14,7 @@ import type {
   ImageCatalogScopePayload,
   InstanceTypeAvailabilitySnapshot,
   InstanceOwnerFilter,
+  InstanceSourceFilter,
   PlatformImageAsset,
   PlatformContainerImage,
   PlatformImageAssetListPayload,
@@ -166,8 +167,8 @@ export async function verifyPackedImageTask(apiBaseUrl: string, token: string, t
   }));
 }
 
-export async function fetchCloudWorkspaces(apiBaseUrl: string, token: string) {
-  return readJson<CloudWorkspaceView[]>(await fetch(`${apiBaseUrl}/admin/cloud-workspaces`, { headers: createAdminHeaders(token, null) }));
+export async function fetchCloudWorkspaces(apiBaseUrl: string, token: string, signal?: AbortSignal) {
+  return readJson<CloudWorkspaceView[]>(await fetch(`${apiBaseUrl}/admin/cloud-workspaces`, { signal, headers: createAdminHeaders(token, null) }));
 }
 
 export async function fetchCurrentCloudWorkspace(apiBaseUrl: string, token: string, cloudWorkspaceId: string | null = null) {
@@ -268,9 +269,12 @@ export async function fetchRangeTemplates(
   apiBaseUrl: string,
   token: string,
   view: RangeTemplateView,
+  options?: { creator?: 'me'; templateId?: string },
 ) {
   const url = new URL(`${apiBaseUrl}/admin/scenarios`);
   url.searchParams.set('view', view);
+  if (options?.creator) url.searchParams.set('creator', options.creator);
+  if (options?.templateId) url.searchParams.set('templateId', options.templateId);
 
   const response = await fetch(url, {
     headers: createAdminHeaders(token),
@@ -287,24 +291,21 @@ export async function fetchRangeTemplateById(apiBaseUrl: string, token: string, 
   return readJson<Scenario>(response);
 }
 
-export async function fetchRangeInstances(
-  apiBaseUrl: string,
-  token: string,
-  options?: { view?: 'active' | 'history'; owner?: InstanceOwnerFilter },
-) {
-  const url = new URL(`${apiBaseUrl}/admin/ranges`);
+type InstanceListOptions = { view?: 'active' | 'history'; owner?: InstanceOwnerFilter; source?: InstanceSourceFilter; creator?: 'me'; instanceId?: string; historyJobs?: boolean };
 
-  if (options?.view) {
-    url.searchParams.set('view', options.view);
-  }
-
+async function fetchInstanceDirectory<T>(apiBaseUrl: string, token: string, collection: 'ranges' | 'instances', options?: InstanceListOptions) {
+  const url = new URL(`${apiBaseUrl}/admin/${collection}`);
+  if (options?.view) url.searchParams.set('view', options.view);
+  if (options?.historyJobs) url.searchParams.set('historyJobs', 'true');
   if (options?.owner) url.searchParams.set('owner', options.owner);
+  if (options?.source && options.source !== 'all') url.searchParams.set('source', options.source);
+  if (options?.creator) url.searchParams.set('creator', options.creator);
+  if (options?.instanceId) url.searchParams.set('instanceId', options.instanceId);
+  return readJson<T>(await fetch(url, { headers: createAdminHeaders(token) }));
+}
 
-  const response = await fetch(url, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<RangeInstance[]>(response);
+export function fetchRangeInstances(apiBaseUrl: string, token: string, options?: InstanceListOptions) {
+  return fetchInstanceDirectory<RangeInstance[]>(apiBaseUrl, token, 'ranges', options);
 }
 
 export async function fetchRangeInstanceDetail(apiBaseUrl: string, token: string, id: string) {
@@ -315,24 +316,8 @@ export async function fetchRangeInstanceDetail(apiBaseUrl: string, token: string
   return readJson<RangeInstanceDetail>(response);
 }
 
-export async function fetchSingleInstances(
-  apiBaseUrl: string,
-  token: string,
-  options?: { view?: 'active' | 'history'; owner?: InstanceOwnerFilter },
-) {
-  const url = new URL(`${apiBaseUrl}/admin/instances`);
-
-  if (options?.view) {
-    url.searchParams.set('view', options.view);
-  }
-
-  if (options?.owner) url.searchParams.set('owner', options.owner);
-
-  const response = await fetch(url, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<RangeInstance[] | SingleInstanceListPayload>(response);
+export function fetchSingleInstances(apiBaseUrl: string, token: string, options?: InstanceListOptions) {
+  return fetchInstanceDirectory<RangeInstance[] | SingleInstanceListPayload>(apiBaseUrl, token, 'instances', options);
 }
 
 export async function fetchProvisionJobs(
@@ -504,7 +489,7 @@ export type RangeNodeResetOperation = {idempotencyKey:string;confirmationId?:str
 // Retries reuse this same operation object, including after an uncertain network result.
 export async function resetRangeInstanceNode(apiBaseUrl:string,token:string,preview:RangeNodeResetPreview,
   confirmedNodeName:string,workspaceId:string,operation:RangeNodeResetOperation) {
-  if(confirmedNodeName!==preview.nodeName||!workspaceId||!operation.idempotencyKey) throw new Error('请核验工作空间并输入完整节点名称。');
+  if(confirmedNodeName!==preview.nodeName||!workspaceId||!operation.idempotencyKey) throw new Error('请核对当前配置并输入完整节点名称。');
   const url=`${apiBaseUrl}/admin/ranges/${encodeURIComponent(preview.rangeInstanceId)}/nodes/${encodeURIComponent(preview.nodeId)}/actions/reset`;
   const body=JSON.stringify({planDigest:preview.planDigest,confirmedNodeName});
   const send=()=>fetch(url,{method:'POST',headers:{...createAdminHeaders(token,workspaceId),'x-idempotency-key':operation.idempotencyKey,
@@ -883,11 +868,12 @@ export async function exportBillingUserItemsCsv(
 export async function saveCloudConfig(
   apiBaseUrl: string,
   token: string,
-  payload: CloudConfigSnapshot,
+  payload: Partial<CloudConfigSnapshot>,
+  workspaceId: string | null = readCloudWorkspaceSelection(),
 ): Promise<CloudConfigSnapshot> {
   const response = await fetch(`${apiBaseUrl}/admin/system-config`, {
     method: 'PATCH',
-    headers: createAdminHeaders(token),
+    headers: createAdminHeaders(token, workspaceId),
     body: JSON.stringify(payload),
   });
 
@@ -963,10 +949,12 @@ export async function fetchInstanceTypeAvailability(
   token: string,
   cpu: number,
   memory: number,
+  platformImageAssetId?: string,
 ): Promise<InstanceTypeAvailabilitySnapshot> {
   const searchParams = new URLSearchParams({
     cpu: String(cpu),
     memory: String(memory),
+    ...(platformImageAssetId ? { platformImageAssetId } : {}),
   });
   const response = await fetch(`${apiBaseUrl}/admin/system-config/instance-type-availability?${searchParams}`, {
     headers: createAdminHeaders(token),
@@ -1133,9 +1121,11 @@ export async function collectImageCatalogItem(
   return readJson<ImageCatalogItem>(response);
 }
 
-export async function fetchPlatformImages(apiBaseUrl: string, token: string, view: PlatformImageView = 'platform') {
+export async function fetchPlatformImages(apiBaseUrl: string, token: string, view: PlatformImageView | 'selectable' = 'platform', options?: { creator?: 'me'; assetId?: string }) {
   const url = new URL(`${apiBaseUrl}/admin/platform-images`);
   url.searchParams.set('view', view);
+  if (options?.creator) url.searchParams.set('creator', options.creator);
+  if (options?.assetId) url.searchParams.set('assetId', options.assetId);
 
   const response = await fetch(url, {
     headers: createAdminHeaders(token),

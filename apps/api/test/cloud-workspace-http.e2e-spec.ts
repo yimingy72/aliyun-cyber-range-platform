@@ -98,8 +98,8 @@ isolated('Cloud workspace HTTP selection and authorization (isolated PostgreSQL)
   it('denies business users and business administrators foreign data or credentials', async () => {
     await request(app.getHttpServer()).post('/admin/cloud-workspaces/space-b/switch').set('authorization', authorization('alice')).send({}).expect(403);
     await request(app.getHttpServer()).get('/admin/scenarios?view=platform').set('authorization', authorization('alice')).set('x-cloud-workspace-id', 'space-b').expect(403);
-    const list = await request(app.getHttpServer()).get('/admin/cloud-workspaces').set('authorization', authorization('bob')).expect(200);
-    expect(list.body.map((space: { id: string }) => space.id)).toEqual(['space-b']);
+    await request(app.getHttpServer()).get('/admin/cloud-workspaces').set('authorization', authorization('bob')).expect(403);
+    await request(app.getHttpServer()).post('/admin/cloud-workspaces/space-b/switch').set('authorization', authorization('bob')).expect(403);
     await request(app.getHttpServer()).get('/admin/cloud-contexts/context-a/instance-type-availability?cpu=2&memory=4').set('authorization', authorization('bob')).expect(404);
   });
 

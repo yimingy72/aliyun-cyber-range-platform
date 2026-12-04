@@ -3,12 +3,8 @@ import type { AdminRepository } from './admin.repository';
 import { billRegionConflict, billRegionId, classifyPlatformBillLine, isAlibabaBillingPayload, ledgerBillingDateMatches, type PlatformBillingProof } from './billing-platform-scope';
 import { parseAliyunBillingTags } from './billing-tagging';
 import { billingDayText } from './billing-window';
-import { BillingDecimal, isSupportedBillingAmount } from './billing-amount';
-
-function validAmount(value: unknown) {
-  if ((typeof value !== 'number' && typeof value !== 'string') || !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(String(value))) return false;
-  return isSupportedBillingAmount(new BillingDecimal(value));
-}
+import { parseBillingAmount } from './billing-amount';
+import { isProvisionLaunchJob } from './provision-job-intent';
 
 // Official tags corroborate an existing physical ledger and a frozen platform request; they never create ownership.
 export async function repairAlibabaLedgerOrigins(repository: AdminRepository, proof: PlatformBillingProof,
@@ -44,8 +40,8 @@ export async function repairAlibabaLedgerOrigins(repository: AdminRepository, pr
       const job = jobs.find(value => value.id === tags.PlatformCreateJobId);
       if (new Set(keys).size !== keys.length || Object.entries(expected).some(([key, value]) => tags[key] !== value)
         || (tags.PlatformUserId ?? '') !== (instance.ownerUserId ?? '') || tags.CloudProvider && tags.CloudProvider !== 'alibaba_cloud'
-        || !validAmount(line.PretaxAmount)
-        || !job || !['create', 'retry'].includes(job.jobType) || job.rangeInstanceId !== instance.id
+        || !parseBillingAmount(line.PretaxAmount)
+        || !job || !isProvisionLaunchJob(job) || job.rangeInstanceId !== instance.id
         || (job.cloudWorkspaceId ?? 'legacy-unbound') !== namespace || job.createdAt > ledger.createdAt
         || config.opentofuCreateJobId && config.opentofuCreateJobId !== job.id
         || billRegionConflict(line) || billRegionId(line) && billRegionId(line) !== ledger.regionId || line.Zone !== config.zoneId) { valid = false; break; }

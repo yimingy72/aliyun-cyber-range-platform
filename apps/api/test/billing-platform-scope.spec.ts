@@ -1,3 +1,4 @@
+import { platformBillingItems } from '../src/admin/billing.service';
 import { BillingSyncService } from '../src/admin/billing-sync.service';
 import type { BillingBssClient } from '../src/admin/billing-bss-client';
 import type { SystemConfigService } from '../src/admin/system-config.service';
@@ -31,6 +32,39 @@ describe('platform-created billing scope', () => {
     await repository.updateProvisionJob(f.job.id, { status: 'failed' });
     const proof = await loadPlatformBillingProof(repository);
     expect(isPlatformCreatedLedger(f.ledger, proof)).toBe(true);
+  });
+
+  it('retains each learner and staff owner across administrative retries, and holds conflicting charges for review', async () => {
+    const repository = createMemoryAdminRepository();
+    const owners = ['learner-owner', 'teacher-owner', 'range-author-owner'];
+    const ownedCharges = [];
+    for (const ownerUserId of owners) {
+      const { ledger, instance } = await createProvenBillingLedger(repository, { ...base, cloudResourceId: `i-${ownerUserId}`,
+        billingScope: 'user', ownerUserId });
+      const retry = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'retry', triggeredBy: 'admin-operator' });
+      await repository.updateRangeInstance(instance.id, { lastJobId: retry.id });
+      ownedCharges.push(bill({ InstanceID: ledger.cloudResourceId, Tag: `key:PlatformScope value:user; key:PlatformUserId value:${ownerUserId}` }));
+    }
+    const shared = await createProvenBillingLedger(repository, { ...base, cloudResourceId: 'i-shared', ownerUserId: owners[0],
+      billingScope: 'user', tagsSnapshot: { PlatformNetworkProfileKey: 'shared-network' } });
+    const sharedCharge = bill({ InstanceID: shared.ledger.cloudResourceId, Tag: 'key:PlatformNetworkProfileKey value:shared-network' });
+    const conflicting = bill({ ...ownedCharges[0], PretaxAmount: 7, Tag: 'key:PlatformScope value:user; key:PlatformUserId value:admin-operator' });
+    await sync(repository, [...ownedCharges, ownedCharges[0], sharedCharge, conflicting]);
+    const fees = await repository.listBillingLineItems();
+    expect(fees).toHaveLength(4);
+    expect(new Set(fees.map(row => row.sourceFingerprint)).size).toBe(4);
+    expect(fees.map(row => row.ownerUserId)).toEqual(expect.arrayContaining([...owners, null]));
+    expect(fees.find(row => row.matchedLedgerId === shared.ledger.id)).toMatchObject({ billingScope: 'platform', ownerUserId: null });
+    expect((await repository.listBillingLedgerResources()).find(row => row.id === shared.ledger.id)).toMatchObject({
+      billingScope: 'user', ownerUserId: owners[0],
+    });
+    expect(await repository.listBillingAnomalies()).toEqual([expect.objectContaining({ rawPayload: expect.objectContaining({
+      __platformBillingScope: expect.objectContaining({ kind: 'source_pending' }),
+    }) })]);
+    const oldLedgerRow = fees.find(row => row.ownerUserId === owners[0])!;
+    const proof = await loadPlatformBillingProof(repository);
+    expect(platformBillingItems([{ ...oldLedgerRow, rawPayload: conflicting }], proof)).toEqual([]);
+    expect(platformBillingItems(fees, proof).map(row => row.ownerUserId)).toEqual(expect.arrayContaining([...owners, null]));
   });
 
   it('does not accept tagged external resources or a forged range reference without a creation job', async () => {

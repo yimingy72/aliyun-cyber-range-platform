@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PlatformApiClient } from '@aliyun-cyber-range/platform-api-client';
 import { createToolRegistry } from '../src/server';
+import { pickRole } from '../src/sdk-server';
 
 const account = { cloudWorkspaceId: 'space-a', id: 'context-a', provider: 'alibaba_cloud', displayName: '训练地域', accountUid: '111', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', isActive: false, status: 'ready', imageImportBucket: '', bucketStatus: 'unconfigured' };
 const space = { id: 'space-a', provider: 'alibaba_cloud', accountUid: '111', displayName: '训练账号', isReadOnly: false, activeCloudAccountContextId: account.id, contexts: [account], capabilities: { provisioning: true, imageImport: false, billingSync: true } };
@@ -8,21 +9,31 @@ const payload = { provider: 'alibaba_cloud', cloudWorkspaceId: 'space-a', region
 describe('cloud workspace MCP contract', () => {
   it('separates read, selection, and manager binding scopes and marks selection as an idempotent write', async () => {
     const registry = createToolRegistry({} as never);
-    const read = registry.listTools(['settings:read', 'settings:write'], 'user');
+    const read = registry.listTools(['settings:read', 'settings:write'], 'admin');
     expect(read.map(tool => tool.name)).toEqual(expect.arrayContaining(['cloud_workspace_list', 'cloud_workspace_switch']));
-    expect(read.map(tool => tool.name)).not.toContain('cloud_account_bind');
+    expect(read.map(tool => tool.name)).toContain('cloud_account_bind');
     expect(read.find(tool => tool.name === 'cloud_workspace_switch')!.annotations).toMatchObject({ readOnlyHint: false, idempotentHint: true, destructiveHint: false });
     await expect(registry.callTool('cloud_account_bind', ['settings:write'], payload, 'user')).rejects.toThrow('Forbidden tool');
+    expect(registry.listTools(['settings:read', 'settings:write'], 'user').map(tool => tool.name)).not.toContain('cloud_workspace_list');
+    expect(registry.listTools(['settings:read', 'settings:write'], 'user').map(tool => tool.name)).not.toContain('cloud_workspace_switch');
+    await expect(registry.callTool('cloud_workspace_list', ['settings:read'], {}, 'user')).rejects.toThrow('Forbidden tool');
+    await expect(registry.callTool('cloud_workspace_switch', ['settings:write'], { cloudWorkspaceId: 'space-a' }, 'user')).rejects.toThrow('Forbidden tool');
     await expect(registry.callTool('cloud_workspace_switch', ['images:read'], { cloudWorkspaceId: 'space-a' })).rejects.toThrow('Forbidden tool');
-    await expect(registry.callTool('cloud_workspace_switch', ['settings:write'], { cloudWorkspaceId: 'space-a', confirmationId: 'unneeded' })).rejects.toThrow('Invalid input');
+    await expect(registry.callTool('cloud_workspace_switch', ['settings:write'], { cloudWorkspaceId: 'space-a', confirmationId: 'unneeded' }, 'admin')).rejects.toThrow('Invalid input');
+  });
+  it('keeps a legacy workspace administrator outside manager-only workspace tooling', () => {
+    const role = pickRole({ extra: { role: 'admin', isPlatformManager: false, cloudWorkspaceId: 'space-a' } });
+    expect(role).toBe('user');
+    expect(createToolRegistry({} as never).listTools(['settings:read', 'settings:write'], role).map(tool => tool.name))
+      .not.toEqual(expect.arrayContaining(['cloud_workspace_list', 'cloud_workspace_switch']));
   });
   it('strips nested credentials from workspace and binding output and forwards the exact edit target', async () => {
     const secretContext = { ...account, accessKeyId: payload.accessKeyId, accessKeySecret: payload.accessKeySecret, credentials: { secret: 'nested-secret' } };
     const save = vi.fn(async () => secretContext);
     const select = vi.fn(async () => ({ ...space, contexts: [secretContext], apiToken: 'private-token' }));
     const registry = createToolRegistry({ listCloudWorkspaces: async () => [{ ...space, contexts: [secretContext] }], saveCloudAccountBinding: save, switchCloudWorkspace: select } as never);
-    const listed = await registry.callTool('cloud_workspace_list', ['settings:read'], {});
-    const switched = await registry.callTool('cloud_workspace_switch', ['settings:write'], { cloudWorkspaceId: 'space-a' });
+    const listed = await registry.callTool('cloud_workspace_list', ['settings:read'], {}, 'admin');
+    const switched = await registry.callTool('cloud_workspace_switch', ['settings:write'], { cloudWorkspaceId: 'space-a' }, 'admin');
     expect(select).toHaveBeenCalledWith('space-a');
     const bound = await registry.callTool('cloud_account_bind', ['settings:write'], { ...payload, idempotencyKey: 'same-key', confirmationId: 'confirmed' }, 'admin');
     expect(save).toHaveBeenCalledWith(payload, { idempotencyKey: 'same-key', confirmationId: 'confirmed' });

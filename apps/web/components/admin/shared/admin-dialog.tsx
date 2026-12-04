@@ -12,16 +12,21 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
+import { useOverlayFocus } from './use-overlay-focus';
 
 export type AdminDialogSize = 'compact' | 'standard' | 'wide';
 
 type AdminDialogProps = {
   open: boolean;
   title: string;
+  closeLabel?: string;
+  headerActions?: React.ReactNode;
+  className?: string;
   description?: string;
   size?: AdminDialogSize;
   pending?: boolean;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
+  returnFocusId?: string;
   onOpenChange: (open: boolean) => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
@@ -30,14 +35,19 @@ type AdminDialogProps = {
 export function AdminDialog({
   open,
   title,
+  closeLabel,
+  headerActions,
+  className,
   description,
   size = 'standard',
   pending = false,
   initialFocusRef,
+  returnFocusId,
   onOpenChange,
   children,
   footer,
 }: AdminDialogProps) {
+  const focus = useOverlayFocus(initialFocusRef, returnFocusId);
   const handleOpenChange = (nextOpen: boolean) => {
     if (pending && !nextOpen) {
       return;
@@ -55,22 +65,20 @@ export function AdminDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
-        className={cn('admin-dialog-content', `admin-dialog-size-${size}`)}
+        className={cn('admin-dialog-content', `admin-dialog-size-${size}`, className)}
         closeButtonDisabled={pending}
+        closeLabel={closeLabel}
         onEscapeKeyDown={preventPendingClose}
         onInteractOutside={preventPendingClose}
-        onOpenAutoFocus={(event) => {
-          if (!initialFocusRef?.current) {
-            return;
-          }
-
-          event.preventDefault();
-          initialFocusRef.current.focus();
-        }}
+        {...focus}
+        {...(!description ? { 'aria-describedby': undefined } : {})}
         onPointerDownOutside={preventPendingClose}
       >
         <DialogHeader className="admin-dialog-header">
-          <DialogTitle>{title}</DialogTitle>
+          {headerActions ? <div className="flex min-w-0 items-center justify-between gap-3">
+            <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
+            <div className="flex shrink-0 items-center gap-2">{headerActions}</div>
+          </div> : <DialogTitle>{title}</DialogTitle>}
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
         <div className="admin-dialog-body">{children}</div>
@@ -86,6 +94,7 @@ type AdminConfirmationDialogProps = {
   description: string;
   confirmLabel: string;
   cancelLabel?: string;
+  returnFocusId?: string;
   pending: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
@@ -97,6 +106,7 @@ export function AdminConfirmationDialog({
   description,
   confirmLabel,
   cancelLabel = '取消',
+  returnFocusId,
   pending,
   onOpenChange,
   onConfirm,
@@ -116,6 +126,7 @@ export function AdminConfirmationDialog({
       }
       open={open}
       pending={pending}
+      returnFocusId={returnFocusId}
       size="compact"
       title={title}
       onOpenChange={onOpenChange}

@@ -92,10 +92,10 @@ export function packedImageArtifactSummaries(instance: RangeInstanceRecord, rows
 
 export async function rangePackedImageArtifactSummaries(instance: RangeInstanceRecord, repository: AdminRepository) {
   if (instance.instanceMode !== 'range' || instance.cloudProvider !== 'tencent_cloud') return [];
-  const rows = (await repository.listPackedImageArtifacts()).filter(row => row.sourceRangeInstanceId === instance.id && row.cloudProvider === 'tencent_cloud'
+  const rows = (await repository.listPackedImageArtifacts({ sourceRangeInstanceId: instance.id })).filter(row => row.cloudProvider === 'tencent_cloud'
     && row.cloudWorkspaceId === (instance.cloudWorkspaceId ?? 'legacy-unbound') && row.ownerUserId === (instance.ownerUserId ?? instance.createdBy));
   if (!rows.length) return [];
-  const ledgers = await repository.listBillingLedgerResources();
+  const ledgers = await repository.listBillingLedgerResources({ rangeInstanceId: instance.id });
   const proofs = new Set<string>();
   for (const row of rows) {
     if (!readTencentPackBaseline(row)) continue;

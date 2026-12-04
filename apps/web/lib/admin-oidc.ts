@@ -1,18 +1,21 @@
 import type { AdminSessionPayload } from './admin-types';
+import { PLATFORM_THEME_KEY, resolvePlatformTheme } from './platform-theme';
 
 export const ADMIN_OIDC_STATE_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-state';
 export const ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-code-verifier';
+export const ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-pending-login';
 
 export type AdminOidcAuthorizeInput = {
   issuer: string;
   clientId: string;
   redirectUri: string;
+  action?: 'UPDATE_PASSWORD';
 };
 
 export type AdminOidcPendingLogin = {
   state: string;
   codeVerifier: string;
-};
+} & ({ kind: 'staff' | 'browser'; returnTo?: string } | { kind: 'learner'; learnerContextId: string });
 
 export type AdminOidcTokenResponse = {
   access_token?: string;
@@ -33,11 +36,17 @@ export async function buildAdminOidcAuthorizeUrl(input: AdminOidcAuthorizeInput)
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
+  try {
+    url.searchParams.set('platform_theme', resolvePlatformTheme(window.localStorage.getItem(PLATFORM_THEME_KEY)));
+  } catch {}
+  if (input.action) url.searchParams.set('kc_action', input.action);
 
   return {
     url: url.toString(),
     state,
     codeVerifier,
+    codeChallenge,
+    kind: 'staff' as const,
   };
 }
 
@@ -46,8 +55,11 @@ export function writePendingAdminOidcLogin(pendingLogin: AdminOidcPendingLogin) 
     return;
   }
 
-  window.sessionStorage.setItem(ADMIN_OIDC_STATE_STORAGE_KEY, pendingLogin.state);
-  window.sessionStorage.setItem(ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY, pendingLogin.codeVerifier);
+  clearPendingAdminOidcLogin();
+  window.sessionStorage.setItem(ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY, JSON.stringify({
+    kind: pendingLogin.kind, state: pendingLogin.state, codeVerifier: pendingLogin.codeVerifier,
+    ...(pendingLogin.kind === 'learner' ? { learnerContextId: pendingLogin.learnerContextId } : { returnTo: pendingLogin.returnTo }),
+  }));
 }
 
 export function consumePendingAdminOidcLogin(expectedState: string) {
@@ -55,20 +67,23 @@ export function consumePendingAdminOidcLogin(expectedState: string) {
     return null;
   }
 
-  const storedState = window.sessionStorage.getItem(ADMIN_OIDC_STATE_STORAGE_KEY);
-  const storedCodeVerifier = window.sessionStorage.getItem(ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY);
-
-  window.sessionStorage.removeItem(ADMIN_OIDC_STATE_STORAGE_KEY);
-  window.sessionStorage.removeItem(ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY);
-
-  if (!storedState || !storedCodeVerifier || storedState !== expectedState) {
-    return null;
+  const stored = window.sessionStorage.getItem(ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY);
+  let pending: Partial<AdminOidcPendingLogin> | null = null;
+  try {
+    if (stored) pending = JSON.parse(stored) as Partial<AdminOidcPendingLogin>;
+  } catch {}
+  // A stale callback must leave another login in the same tab available.
+  if (typeof pending?.state === 'string' && pending.state !== expectedState) return null;
+  clearPendingAdminOidcLogin();
+  if (!pending || pending.state !== expectedState || typeof pending.codeVerifier !== 'string' || !pending.codeVerifier
+    || (pending.kind !== 'staff' && pending.kind !== 'browser' && pending.kind !== 'learner')) return null;
+  if (pending.kind === 'learner') {
+    if (typeof pending.learnerContextId !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(pending.learnerContextId)) return null;
+    return { kind: 'learner', state: expectedState, codeVerifier: pending.codeVerifier, learnerContextId: pending.learnerContextId } as const;
   }
-
-  return {
-    state: storedState,
-    codeVerifier: storedCodeVerifier,
-  };
+  if ('learnerContextId' in pending) return null;
+  return { kind: pending.kind, state: expectedState, codeVerifier: pending.codeVerifier,
+    ...('returnTo' in pending && typeof pending.returnTo === 'string' ? { returnTo: pending.returnTo } : {}) } as const;
 }
 
 export function clearPendingAdminOidcLogin() {
@@ -78,6 +93,7 @@ export function clearPendingAdminOidcLogin() {
 
   window.sessionStorage.removeItem(ADMIN_OIDC_STATE_STORAGE_KEY);
   window.sessionStorage.removeItem(ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY);
+  window.sessionStorage.removeItem(ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY);
 }
 
 export function buildAdminOidcLogoutUrl(input: {
@@ -104,27 +120,27 @@ export async function exchangeAdminOidcCode(input: {
   clientId: string;
   redirectUri: string;
   code: string;
-  codeVerifier: string;
-}) {
-  const response = await fetch(adminTokenEndpoint(input.issuer), {
+} & AdminOidcPendingLogin) {
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: input.clientId,
+    code: input.code,
+    redirect_uri: input.redirectUri,
+    code_verifier: input.codeVerifier,
+    state: input.state,
+    login_kind: input.kind,
+  });
+  if (input.kind === 'learner') body.set('learner_context', input.learnerContextId);
+  const response = await fetch(input.kind === 'learner' ? '/auth/oidc/token' : adminTokenEndpoint(input.issuer), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
-    body: new URLSearchParams({
-      grant_type: 'authorization_code',
-      client_id: input.clientId,
-      code: input.code,
-      redirect_uri: input.redirectUri,
-      code_verifier: input.codeVerifier,
-    }),
+    body,
   });
-
-  if (!response.ok) {
-    return null;
-  }
-
-  return (await response.json()) as AdminOidcTokenResponse;
+  return response.ok
+    ? { ok: true as const, tokens: await response.json() as AdminOidcTokenResponse }
+    : { ok: false as const, status: response.status };
 }
 
 export async function refreshAdminOidcToken(input: {
@@ -171,7 +187,9 @@ export function parseAdminOidcSessionPayload(tokenResponse: AdminOidcTokenRespon
   const clientRoles = payload?.resource_access?.[process.env.NEXT_PUBLIC_OIDC_CLIENT_ID || 'cyber-range']?.roles;
   const configuredRoles = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? clientRoles : payload?.realm_access?.roles;
   const roles = Array.isArray(configuredRoles) ? configuredRoles : [];
-  const role = roles.includes('admin') ? 'admin' : roles.includes('user') ? 'user' : null;
+  // The API verifies identity and decides business access; the token may have no legacy client roles.
+  const role = roles.includes('admin') ? 'admin' : roles.includes('user')
+    || process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? 'user' : null;
 
   if (!subject || !username || !role) {
     return null;

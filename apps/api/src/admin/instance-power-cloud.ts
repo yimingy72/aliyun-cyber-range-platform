@@ -5,6 +5,18 @@ import { RangeNodeResetCloudClient, type ResetCloudRow } from './range-node-rese
 import type { SystemCloudAccountContext } from './system-config.service';
 import { powerHash, type PowerHostFact } from './instance-power-types';
 
+export function readAliyunPowerTags(host: ResetCloudRow): Record<string, string> {
+  const rows = host.Tags?.Tag;
+  if (!Array.isArray(rows)) throw new Error('POWER_TAGS_UNVERIFIED');
+  const result: Record<string, string> = Object.create(null);
+  for (const row of rows) {
+    const key = row?.TagKey ?? row?.Key, value = row?.TagValue ?? row?.Value;
+    if (typeof key !== 'string' || typeof value !== 'string' || Object.hasOwn(result, key)) throw new Error('POWER_TAGS_UNVERIFIED');
+    result[key] = value;
+  }
+  return result;
+}
+
 @Injectable()
 export class InstancePowerCloudClient extends RangeNodeResetCloudClient {
   async modifyReleaseTime(account: SystemCloudAccountContext, instanceId: string, at: string) {
@@ -70,15 +82,7 @@ export class InstancePowerCloudClient extends RangeNodeResetCloudClient {
   }
 
   tags(host: ResetCloudRow): Record<string, string> {
-    const rows = host.Tags?.Tag;
-    if (!Array.isArray(rows)) throw new Error('POWER_TAGS_UNVERIFIED');
-    const result: Record<string, string> = Object.create(null);
-    for (const row of rows) {
-      const key = row?.TagKey ?? row?.Key, value = row?.TagValue ?? row?.Value;
-      if (typeof key !== 'string' || typeof value !== 'string' || Object.hasOwn(result, key)) throw new Error('POWER_TAGS_UNVERIFIED');
-      result[key] = value;
-    }
-    return result;
+    return readAliyunPowerTags(host);
   }
 
   fact(host: ResetCloudRow): PowerHostFact {

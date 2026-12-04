@@ -1,5 +1,6 @@
 'use client';
 
+import { AsyncContentState } from './shared/async-content-state';
 import { AdminNotice } from './shared/admin-notice';
 import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import { ChevronDown, RefreshCw, X } from 'lucide-react';
@@ -8,11 +9,12 @@ import { fetchBillingEntryDetail, readCachedBillingDetail, type BillingAmount, t
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
-import { Skeleton } from '../ui/skeleton';
+import { ContentActivity } from './shared/content-activity';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { formatMoney } from './billing-workbench-utils';
 import { formatBillingResourceType } from './billing-pending-resources';
 import { StatusBadge } from './shared/status-badge';
+import { useOverlayFocus } from './shared/use-overlay-focus';
 import { BillingDetailResize, billingDetailStyle } from './billing-detail-resize';
 
 export const billingDocumentLabels: Record<BillingDocumentStatus,string> = { issued:'已出账',partial:'部分出账',unissued:'未出账',not_applicable:'无需出账',pending:'待核验' };
@@ -99,7 +101,7 @@ function billingResourcePeriod({billingStartAt,releasedAt,allocationEndedAt}:Bil
 }
 
 function BillingRelatedResources({resources,emptyMessage}:{resources:BillingEntryDetail['resources'];emptyMessage?:string|null}) {
-  if(!resources.length)return <p className="py-8 text-center text-sm text-muted-foreground">{emptyMessage??'资源创建记录尚待确认。'}</p>;
+  if(!resources.length)return <AsyncContentState variant="empty" title={emptyMessage??'资源创建记录尚待确认。'} />;
   return <div className={detailSurface}>
     <div aria-hidden="true" className={`${detailHeading} ${ledgerColumns} @min-[38rem]/billing:grid`}>
       <span>资源 / 地域</span><span>使用期间</span><span>出账情况</span><span className="text-right">已关联金额</span>
@@ -144,14 +146,17 @@ function BillingOperationHistory({bill,events}:{bill:BillingEntry;events:Billing
         </div>
         <div className="col-start-2 row-start-2 justify-self-end @min-[28rem]/billing:col-start-3 @min-[28rem]/billing:row-start-1"><StatusBadge status={event.status}/></div>
       </li>)}</ol>
-    </div>:<p className="py-8 text-center text-sm text-muted-foreground">暂无操作记录。</p>}
+    </div>:<AsyncContentState variant="empty" title="暂无操作记录。" />}
   </div>;
 }
 
-export function BillingEntryDetails({context,entry,range,revision,container,onOpenChange,onUnauthorized}:{
-  context:BillingRequestContext;entry:BillingEntry;range:BillingRange;revision:number;container?:HTMLElement|null;onOpenChange:(open:boolean)=>void;onUnauthorized:()=>void;
+export function BillingEntryDetails({context,entry,range,revision,container,returnFocusId,onOpenChange,onUnauthorized}:{
+  context:BillingRequestContext;entry:BillingEntry;range:BillingRange;revision:number;container?:HTMLElement|null;returnFocusId:string;onOpenChange:(open:boolean)=>void;onUnauthorized:()=>void;
 }) {
   const panel = useRef<HTMLDivElement>(null), panelId = useId();
+  const focus = useOverlayFocus(undefined, returnFocusId);
+  const returnToRow = useRef(false);
+  const dismissToRow = () => { returnToRow.current = true; };
   const [panelStyle] = useState(billingDetailStyle);
   const key=JSON.stringify([context,entry.id,range.startAt,range.endAt]);
   const [snapshot,setSnapshot]=useState<{key:string;detail:BillingEntryDetail}|null>(null);
@@ -176,13 +181,15 @@ export function BillingEntryDetails({context,entry,range,revision,container,onOp
   }
   return <Sheet open onOpenChange={onOpenChange} modal={false}>
     <SheetContent ref={panel} id={panelId} portalContainer={container} style={panelStyle}
+      onOpenAutoFocus={focus.onOpenAutoFocus} onEscapeKeyDown={dismissToRow}
+      onCloseAutoFocus={event => { if (returnToRow.current) focus.onCloseAutoFocus(event); }}
       className={`${container?'absolute rounded-md border border-border':''} shadow-lg data-[side=right]:w-full data-[side=right]:sm:w-[var(--billing-detail-width)] data-[side=right]:sm:max-w-none motion-reduce:animate-none`}
       showCloseButton={false} aria-describedby="billing-detail-description">
       <SheetHeader className="shrink-0 gap-1.5 border-b border-border p-3 sm:p-4">
         <div className="flex min-h-7 items-center gap-2">
           <SheetTitle className="min-w-0 flex-1 font-heading text-lg font-semibold [overflow-wrap:anywhere]">{bill.name}</SheetTitle>
           <BillingDocumentBadge entry={bill}/>
-          <SheetClose asChild><Button aria-label="关闭账单详情" size="icon-sm" variant="ghost"><X className="size-4"/></Button></SheetClose>
+          <SheetClose asChild><Button aria-label="关闭账单详情" size="icon-sm" variant="ghost" onClick={dismissToRow}><X className="size-4"/></Button></SheetClose>
         </div>
         <SheetDescription id="billing-detail-description" className="sr-only">账目费用明细、关联资源和操作记录</SheetDescription>
         <dl className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
@@ -196,7 +203,7 @@ export function BillingEntryDetails({context,entry,range,revision,container,onOp
       <BillingDetailResize panel={panel} panelId={panelId}/>
       <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4" aria-label="账单详情内容" aria-busy={loading||undefined}>
         {error?<AdminNotice tone="error" className="mb-4" actions={<Button type="button" variant="outline" size="sm" onClick={()=>setAttempt(value=>value+1)}>重试详情</Button>}>详情加载失败{detail?'，暂时显示上次数据':'。'}</AdminNotice>:null}
-        {!detail&&loading?<div aria-label="正在加载费用明细" className="grid gap-3"><Skeleton className="h-8 w-64"/>{[0,1,2,3].map(id=><Skeleton key={id} className="h-12 w-full"/>)}</div>:null}
+        {!detail&&loading?<ContentActivity label="正在加载费用明细" />:null}
         {detail?<Tabs defaultValue="charges" className="gap-3">
           <TabsList variant="line" className="h-8 w-full justify-start gap-0 border-b border-border sm:gap-2"><TabsTrigger className="flex-1 px-1 sm:flex-none sm:px-3" value="charges">费用明细</TabsTrigger><TabsTrigger className="flex-1 px-1 sm:flex-none sm:px-3" value="resources">关联资源</TabsTrigger><TabsTrigger className="flex-1 px-1 sm:flex-none sm:px-3" value="events">操作记录</TabsTrigger></TabsList>
           <TabsContent value="charges" className="min-w-0">

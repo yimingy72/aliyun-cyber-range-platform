@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, type ReactNode, useContext, useMemo, useRef } from 'react';
+import { createContext, type ReactNode, type Ref, type RefObject, useContext, useImperativeHandle, useMemo, useRef } from 'react';
 import { readCloudWorkspaceSelection } from './cloud-workspace-selection';
 
 const DEFAULT_STALE_TIME_MS = 20_000;
@@ -23,6 +23,7 @@ type CacheReadResult<T> = {
 
 type CacheLoadOptions = {
   force?: boolean;
+  reuseWithinMs?: number;
 };
 
 export type AdminScreenCache = {
@@ -57,7 +58,8 @@ export function createAdminScreenCache(options: CacheOptions = {}): AdminScreenC
         return existing.request as Promise<T>;
       }
 
-      if (!loadOptions.force && existing && 'data' in existing && existing.freshUntil > now()) {
+      if (existing && 'data' in existing && existing.freshUntil > now() &&
+        (!loadOptions.force || (loadOptions.reuseWithinMs && now() - (existing.freshUntil - staleTimeMs) <= loadOptions.reuseWithinMs))) {
         return Promise.resolve(existing.data as T);
       }
 
@@ -109,7 +111,9 @@ export function createAdminScreenCache(options: CacheOptions = {}): AdminScreenC
   };
 }
 
-type AdminScreenCacheContextValue = {
+type ListReturnPosition = { key: string; top: number; left: number };
+export type AdminScreenCacheContextValue = {
+  listReturnPosition: RefObject<ListReturnPosition | null>;
   read<T>(apiBaseUrl: string, token: string | null, resource: string): CacheReadResult<T> | null;
   load<T>(
     apiBaseUrl: string,
@@ -127,8 +131,9 @@ function buildCacheKey(apiBaseUrl: string, token: string, resource: string) {
   return `${apiBaseUrl}\u0000${token}\u0000${readCloudWorkspaceSelection() ?? ''}\u0000${resource}`;
 }
 
-export function AdminScreenCacheProvider({ children }: { children: ReactNode }) {
+export function AdminScreenCacheProvider({ children, navigationCache }: { children: ReactNode; navigationCache?: Ref<AdminScreenCacheContextValue> }) {
   const cacheRef = useRef<AdminScreenCache | null>(null);
+  const listReturnPosition = useRef<ListReturnPosition | null>(null);
 
   if (!cacheRef.current) {
     cacheRef.current = createAdminScreenCache();
@@ -137,6 +142,7 @@ export function AdminScreenCacheProvider({ children }: { children: ReactNode }) 
   const cache = cacheRef.current;
   const value = useMemo<AdminScreenCacheContextValue>(
     () => ({
+      listReturnPosition,
       read<T>(apiBaseUrl: string, token: string | null, resource: string): CacheReadResult<T> | null {
         return token ? cache.read<T>(buildCacheKey(apiBaseUrl, token, resource)) : null;
       },
@@ -160,6 +166,7 @@ export function AdminScreenCacheProvider({ children }: { children: ReactNode }) 
     [cache],
   );
 
+  useImperativeHandle(navigationCache, () => value, [value]);
   return <AdminScreenCacheContext.Provider value={value}>{children}</AdminScreenCacheContext.Provider>;
 }
 

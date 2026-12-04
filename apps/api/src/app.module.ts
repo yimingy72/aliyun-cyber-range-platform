@@ -1,3 +1,22 @@
+import { TeachingEnvironmentRebuildService } from './teaching/teaching-environment-rebuild.service';
+import { LearnerEnvironmentService } from './teaching/learner-environment.service';
+import { LearnerRangeNodePowerService } from './teaching/learner-range-node-power.service';
+import { LearnerInstancesController } from './teaching/learner-instances.controller';
+import { TeachingBillingController } from './teaching/teaching-billing.controller';
+import { TeachingInstancesController } from './teaching/teaching-instances.controller';
+import { ClassHostAccessController } from './teaching/class-host-access.controller';
+import { ClassHostAccessService } from './teaching/class-host-access.service';
+import { TeachingMaintenanceAccess } from './teaching/teaching-maintenance-access';
+import { TeachingInstancesService } from './teaching/teaching-instances.service';
+import { TeachingImportCredentialRecoveryController } from './teaching/teaching-import-credential-recovery.controller';
+import { TeachingImportCredentialRecoveryService } from './teaching/teaching-import-credential-recovery.service';
+import { TeachingLegacyImportReconciliationController } from './identity/legacy-import-reconciliation.controller';
+import { TeachingLegacyImportReconciliationService } from './identity/legacy-import-reconciliation.service';
+import { TeachingDurableImportsController } from './teaching/teaching-durable-imports.controller';
+import { TeachingDurableImportsService } from './teaching/teaching-durable-imports.service';
+import { TeachingImportsWorkerService } from './teaching/teaching-imports-worker.service';
+import { WorkbenchHomeController } from './workbench/workbench-home.controller';
+import { WorkbenchHomeService } from './workbench/workbench-home.service';
 import { RangeDnsVerificationService } from './admin/range-dns-verification.service';
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
@@ -18,6 +37,28 @@ import { CloudAccountContextsController } from './admin/cloud-account-contexts.c
 import { CloudAccountContextsService } from './admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from './admin/cloud-workspaces.service';
 import { CloudWorkspacesController, PlatformSessionController } from './admin/cloud-workspaces.controller';
+import { AuthorizationController } from './authorization/authorization.controller';
+import { PlatformAccessService } from './authorization/platform-access.service';
+import { TeachingLearnerAccountsController } from './teaching/teaching-learner-accounts.controller';
+import { TeachingLearnerLifecycleService } from './teaching/teaching-learner-lifecycle.service';
+import { TeachingLearnerPasswordResetsController } from './teaching/teaching-learner-password-resets.controller';
+import { TeachingLearnerPasswordResetsService } from './teaching/teaching-learner-password-resets.service';
+import { TeachingLearnerAccountsService } from './teaching/teaching-learner-accounts.service';
+import { TeachingImportPreviewController } from './teaching/teaching-import-preview.controller';
+import { TeachingImportPreviewService } from './teaching/teaching-import-preview.service';
+import { TeachingTheoryContentController } from './teaching/teaching-theory-content.controller';
+import { TeachingTheoryContentService } from './teaching/teaching-theory-content.service';
+import { TeachingTheoryAssessmentController, LearningTheoryAssessmentController } from './assessment/theory-assessment.controller';
+import { TheoryAssessmentService } from './assessment/theory-assessment.service';
+import { TheoryAssessmentWorkerService } from './assessment/theory-assessment-worker.service';
+import { TeachingController } from './teaching/teaching.controller';
+import { ClassIdentityWorkerService } from './teaching/class-identity-worker.service';
+import { TeachingClassService } from './teaching/teaching-class.service';
+import { LearnerAuthController } from './identity/learner-auth.controller';
+import { LearnerAuthService } from './identity/learner-auth.service';
+import { IdentityImportController } from './identity/identity-import.controller';
+import { IdentityImportService } from './identity/identity-import.service';
+import { KeycloakAccountProvisioner } from './identity/keycloak-account-provisioner';
 import { CloudWorkspaceInterceptor } from './auth/cloud-workspace.interceptor';
 import { McpResponseInterceptor } from './auth/mcp-response.interceptor';
 import { ImageImportsController } from './admin/image-imports.controller';
@@ -59,6 +100,9 @@ import { KeycloakAdminService } from './admin/keycloak-admin.service';
 import { OidcJwtVerifier } from './admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from './admin/oidc-principal-resolver';
 import { KeycloakIdentityService, usesKeycloakRoles } from './auth/keycloak-identity.service';
+import { PlatformAccountsController, TeachingTeachersController } from './identity/platform-accounts.controller';
+import { PlatformAccountsService } from './identity/platform-accounts.service';
+import { WorkspaceRangeOperationsService } from './admin/workspace-range-operations.service';
 import { RangeInstancesService } from './admin/range-instances.service';
 import { RangeNetworkDiagnosticsService } from './admin/range-network-diagnostics.service';
 import { RangeInstanceNodeActionsService } from './admin/range-instance-node-actions.service';
@@ -85,6 +129,7 @@ import { CidrPoolService } from './provisioning/cidr-pool.service';
 import { DryRunRangeProvisioner } from './provisioning/dry-run-range-provisioner';
 import { createRangeProvisionerFromEnv } from './provisioning/open-tofu-range-provisioner';
 import { ProvisioningWorkerService } from './provisioning/provisioning-worker.service';
+import { TeachingEnvironmentClosureService } from './provisioning/teaching-environment-closure.service';
 import {
   AliyunEcsResourceClient,
   PlatformResourceReconciliationService,
@@ -113,6 +158,7 @@ function resolveProjectRootDir() {
 @Module({
   controllers: [
     AppController,
+    WorkbenchHomeController,
     ...(usesKeycloakRoles() ? [] : [AdminUsersController]),
     ScenariosController,
     RangesController,
@@ -136,9 +182,29 @@ function resolveProjectRootDir() {
     PlatformImagesController,
     PlatformImageTagsController,
     SingleInstancesController,
+    TeachingController,
+    ClassHostAccessController,
+    TeachingInstancesController,
+    TeachingBillingController,
+    LearnerInstancesController,
+    TeachingTheoryContentController,
+    TeachingTheoryAssessmentController,
+    LearningTheoryAssessmentController,
+    TeachingImportPreviewController,
+    TeachingDurableImportsController,
+    TeachingImportCredentialRecoveryController,
+    TeachingLegacyImportReconciliationController,
+    TeachingLearnerAccountsController,
+    TeachingLearnerPasswordResetsController,
+    IdentityImportController,
+    LearnerAuthController,
+    AuthorizationController,
+    PlatformAccountsController,
+    TeachingTeachersController,
   ],
   providers: [
     AdminAuthGuard,
+    WorkbenchHomeService,
     BillingBssClient,
     BillingDiagnosticsService,
     ImageCatalogService,
@@ -175,8 +241,31 @@ function resolveProjectRootDir() {
     OidcJwtVerifier,
     OidcPrincipalResolver,
     KeycloakIdentityService,
+    KeycloakAccountProvisioner,
+    PlatformAccountsService,
+    PlatformAccessService,
+    TeachingClassService,
+    TeachingInstancesService,
+    ClassHostAccessService,
+    TeachingMaintenanceAccess,
+    TeachingEnvironmentRebuildService,
+    TeachingTheoryContentService,
+    TheoryAssessmentService,
+    TheoryAssessmentWorkerService,
+    TeachingImportPreviewService,
+    TeachingDurableImportsService,
+    TeachingImportCredentialRecoveryService,
+    TeachingLegacyImportReconciliationService,
+    TeachingImportsWorkerService,
+    TeachingLearnerAccountsService,
+    TeachingLearnerLifecycleService,
+    TeachingLearnerPasswordResetsService,
+    ClassIdentityWorkerService,
+    IdentityImportService,
+    LearnerAuthService,
     RangeTemplatesService,
     RangeInstancesService,
+    WorkspaceRangeOperationsService,
     RangeNetworkDiagnosticsService,
     RangeInstanceNodeActionsService,
     RangeNodeResetService,
@@ -190,6 +279,8 @@ function resolveProjectRootDir() {
       inject: [ADMIN_REPOSITORY, SystemConfigService, SingleInstanceBatchExecutionService],
     },
     SingleInstancesService,
+    LearnerEnvironmentService,
+    LearnerRangeNodePowerService,
     SingleInstanceNetworkService,
     ProvisionJobsService,
     SystemConfigService,
@@ -198,6 +289,7 @@ function resolveProjectRootDir() {
     AliyunEcsResourceClient,
     PlatformResourceReconciliationService,
     ProvisioningWorkerService,
+    TeachingEnvironmentClosureService,
     OperationControlService,
     PrismaService,
     PrismaAdminRepository,

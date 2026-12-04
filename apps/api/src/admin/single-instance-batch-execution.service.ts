@@ -793,7 +793,7 @@ export class SingleInstanceBatchExecutionService {
       if (!(await this.isCurrent(item))) continue;
       const clearedConfig = { ...item.instance.singleInstanceConfig! };
       delete clearedConfig.nativeCreateJobId;
-      if (clearRecoveredResourceState) await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance.id, new Date());
+      if (clearRecoveredResourceState) await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance, new Date());
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           await this.adminRepository.commitSingleInstanceClaim(item.job, { status: cleanupFailed ? 'destroy_failed' : 'create_failed', errorSummary: message,
@@ -885,7 +885,7 @@ export class SingleInstanceBatchExecutionService {
   private async markDestroySucceeded(items: SingleInstanceExecutionItem[]) {
     for (const item of items) {
       await this.assertCurrent(item);
-      await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance.id, new Date());
+      await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance, new Date());
       await this.adminRepository.commitSingleInstanceClaim(item.job, { status: 'destroyed', errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
     }
   }

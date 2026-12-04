@@ -1,0 +1,76 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { TableRow } from '@/components/ui/table';
+import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
+import { fetchTeachingLearnerOperation, fetchTeachingLearnerOperations, type TeachingLearnerOperation, type TeachingLearnerOperationPage } from '@/lib/teaching-api';
+import { FixedPagePagination } from './admin-pagination';
+import { AdminDialog } from './shared/admin-dialog';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
+import { AdminNotice } from './shared/admin-notice';
+import { TableLoadingState } from './shared/table-loading-state';
+import { teachingErrorMessage } from './teaching-workspace-scope';
+import { localDateTime } from './teaching-display';
+
+const columns: readonly AdminDataColumn[] = [
+  { id: 'learner', label: '学员', priority: 'primary', minWidth: '9rem' },
+  { id: 'class', label: '班级', priority: 'primary', minWidth: '9rem' },
+  { id: 'type', label: '账号操作', priority: 'primary', width: '7rem' },
+  { id: 'state', label: '操作结果', priority: 'primary', minWidth: '12rem' },
+  { id: 'time', label: '创建时间', priority: 'secondary', width: '11.5rem' },
+  { id: 'actions', label: '回执', priority: 'primary', width: '7rem' },
+];
+
+export function TeachingLearnerOperationsDialog({ token, workspaceId, isPlatformAdmin, userId, classId, actorId, onClose, onSelect }: {
+  token: string; workspaceId: string; isPlatformAdmin: boolean; userId?: string; classId?: string; actorId?: string; onClose: () => void; onSelect: (operation: TeachingLearnerOperation) => void;
+}) {
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState<TeachingLearnerOperationPage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [recovered, setRecovered] = useState<TeachingLearnerOperation[]>([]);
+  const [unresolved, setUnresolved] = useState<string[]>([]);
+  const retry = useCallback(() => setRefresh(value => value + 1), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setError(null);
+    void fetchTeachingLearnerOperations(resolveAdminApiBaseUrl(), token, page, { workspaceId, userId, classId, signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setData(result); })
+      .catch(failure => { if (!controller.signal.aborted) setError(teachingErrorMessage(failure instanceof Error ? failure.message : '账号操作记录加载失败。', isPlatformAdmin)); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [token, workspaceId, userId, classId, page, refresh, isPlatformAdmin]);
+  useEffect(() => {
+    if (!actorId) return;
+    const controller = new AbortController();
+    let ids: string[] = [];
+    try {
+      const saved: unknown = JSON.parse(window.sessionStorage.getItem(`teaching-learner-operations:${actorId}:${workspaceId}`) ?? '[]');
+      if (Array.isArray(saved)) ids = saved.filter((item): item is string => typeof item === 'string').slice(0, 10);
+    } catch { /* Recovery IDs contain no credentials. */ }
+    setUnresolved(ids);
+    void Promise.allSettled(ids.map(id => fetchTeachingLearnerOperation(resolveAdminApiBaseUrl(), token, id, { workspaceId, signal: controller.signal }))).then(results => {
+      if (controller.signal.aborted) return;
+      setRecovered(results.flatMap(result => result.status === 'fulfilled' && (!userId || result.value.userId === userId) && (!classId || result.value.classId === classId) ? [result.value] : []));
+      setUnresolved(ids.filter((_, index) => results[index].status === 'rejected'));
+    });
+    return () => controller.abort();
+  }, [actorId, workspaceId, token, userId, classId, refresh]);
+  return <AdminDialog open size="wide" title="学员账号操作记录" onOpenChange={open => { if (!open) onClose(); }}
+    footer={<Button variant="outline" onClick={onClose}>关闭</Button>}>
+    {unresolved.length ? <AdminNotice tone="warning" actions={<Button variant="outline" disabled={loading} onClick={retry}>核验原操作</Button>}><span>本机有 {unresolved.length} 项提交结果尚未确认，请核验原操作后继续。</span><p className="mt-2 text-xs">服务端没有回执时，本机仅保留编号，无法重发已清除的请求内容，请先核验受理结果。</p><details className="mt-2"><summary className="cursor-pointer">操作编号</summary>{unresolved.map(id => <p className="break-all font-mono text-xs" key={id}>{id}</p>)}</details></AdminNotice> : null}
+    {recovered.filter(item => !data?.items.some(row => row.id === item.id)).map(item => <div className="mb-3 flex items-center justify-between gap-3" key={item.id}><span className="text-sm">{item.username} · {item.message}</span><Button variant="outline" size="sm" onClick={() => onSelect(item)}>继续原操作</Button></div>)}
+    <AdminDataTable label="学员账号操作记录" columns={columns}>{tableColumns => loading ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载账号操作记录" /> : error ? <AdminDataTableState columns={tableColumns} variant="error" title="记录加载失败" description={error} onRetry={retry} /> : data?.items.length ? data.items.map(operation => <TableRow key={operation.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
+      {column.id === 'learner' ? <div className="grid gap-1"><span>{operation.username || operation.displayName}</span></div> : null}
+      {column.id === 'class' ? <div className="grid gap-1"><span>{operation.className}</span><span className="font-mono text-xs text-muted-foreground">{operation.classCode}</span></div> : null}
+      {column.id === 'type' ? <span>{operation.type === 'learner_delete' ? '删除账号' : operation.type === 'learner_password' ? '重置密码' : operation.type === 'learner_status' ? operation.action === 'enable' ? '启用账号' : '禁用账号' : '创建账号'}</span> : null}
+      {column.id === 'state' ? <span>{operation.message}</span> : null}
+      {column.id === 'time' ? <span className="font-mono text-xs">{localDateTime(operation.createdAt ?? null) || '—'}</span> : null}
+      {column.id === 'actions' ? <Button size="sm" variant="outline" onClick={() => onSelect(operation)}>查看记录</Button> : null}
+    </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={tableColumns} variant="empty" title="暂无账号操作记录" description="" />}</AdminDataTable>
+    <FixedPagePagination label="学员账号操作记录分页" page={page} pageSize={data?.pageSize ?? 25}
+      total={error ? undefined : data?.total} isPending={loading} onPageSelect={setPage} />
+  </AdminDialog>;
+}

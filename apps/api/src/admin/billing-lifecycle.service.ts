@@ -7,7 +7,7 @@ import { currentBillingRows, currentPlatformBillingProof, readPlatformBillingSta
 import { billingDayText, resolveBillingWindow } from './billing-window';
 import { getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 import { platformBillingItems } from './billing.service';
-import { BillingDecimal } from './billing-amount';
+import { billingAmountFields, BillingDecimal } from './billing-amount';
 import { rangeLaunchBatches } from './range-launch-batches';
 import { readAliyunOssDedicatedBilling, aliyunOssBindingCoversBillingDay } from './billing-oss-binding-proof';
 import { readAliyunSnapshotEcsScope } from './aliyun-snapshot-ecs-evidence';
@@ -33,8 +33,7 @@ export function billingAmounts(rows: Array<{
     const totals = new Map<string, InstanceType<typeof BillingDecimal>>();
     for (const row of rows)
         totals.set(row.currency, (totals.get(row.currency) ?? new BillingDecimal(0)).plus(row.pretaxAmountExact ?? row.pretaxAmount));
-    return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, value]) => ({ currency, pretaxAmount: value.toNumber(),
-        ...(!new BillingDecimal(value.toNumber()).equals(value) ? { pretaxAmountExact: value.toFixed() } : {}) }));
+    return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, value]) => ({ currency, ...billingAmountFields(value) }));
 }
 export function contiguousCoveredThrough(start: string, end: string, units: Array<{
     billingDate: Date;
@@ -68,7 +67,8 @@ function coverageWindow(ledger: BillingLedgerResourceRecord, window: ReturnType<
 
 @Injectable()
 export class BillingLifecycleService {
-    private readonly readCache = new Map<string, { loadedAt: number; value?: Awaited<ReturnType<BillingLifecycleService['load']>>; pending?: Promise<Awaited<ReturnType<BillingLifecycleService['load']>>> }>();
+    private readonly readCache = new Map<string, { loadedAt: number; value: Awaited<ReturnType<BillingLifecycleService['load']>> }>();
+    private readonly pendingReads = new Map<string, ReturnType<BillingLifecycleService['load']>>();
     constructor(
     @Inject(ADMIN_REPOSITORY)
     private readonly repository: AdminRepository, private readonly reconciliation: BillingReconciliationRepository) { }
@@ -128,15 +128,21 @@ export class BillingLifecycleService {
         if (!scope || 'system' in scope) throw new BadRequestException('请选择已核验的云账号空间。');
         const key = JSON.stringify([scope.cloudWorkspaceId, scope.provider, scope.accountUid, scope.actorUserId, scope.isPlatformManager === true,
             scope.isBillingWorker === true, scope.isReadOnly === true, readPlatformBillingStartedAt()?.toISOString(), window.startAtText, window.endAtText]);
+        const pending = this.pendingReads.get(key);
+        if (pending) return pending;
         const cached = this.readCache.get(key);
-        if (cached?.pending) return cached.pending;
-        if (!refresh && cached?.value && Date.now() - cached.loadedAt < 30_000) return cached.value;
-        if (!cached && this.readCache.size >= 8) this.readCache.delete(this.readCache.keys().next().value!);
-        const cell: { loadedAt: number; value?: Awaited<ReturnType<BillingLifecycleService['load']>>; pending?: Promise<Awaited<ReturnType<BillingLifecycleService['load']>>> } = { loadedAt: 0 };
-        this.readCache.set(key, cell);
-        const pending = this.load(input, true).then(value => { cell.value = value; cell.loadedAt = Date.now(); cell.pending = undefined; return value; }, error => { if (this.readCache.get(key) === cell) this.readCache.delete(key); throw error; });
-        cell.pending = pending;
-        return pending;
+        if (!refresh && cached && Date.now() - cached.loadedAt < 30_000) return cached.value;
+        this.readCache.delete(key);
+        const load = this.load(input, true);
+        this.pendingReads.set(key, load);
+        try {
+            const value = await load;
+            if (this.readCache.size >= 8) this.readCache.delete(this.readCache.keys().next().value!);
+            this.readCache.set(key, { value, loadedAt: Date.now() });
+            return value;
+        } finally {
+            this.pendingReads.delete(key);
+        }
     }
     async load(input: LifecycleWindow, display = false) {
         const window = this.window(input);
@@ -201,9 +207,21 @@ export class BillingLifecycleService {
             sourceInstanceId?: string | null;
             sourceInstanceName?: string | null;
         }> = [];
+        const instanceById = new Map(instances.map(instance => [instance.id, instance]));
+        const userResources = new Map<string, BillingLedgerResourceRecord[]>();
+        const platformResources: BillingLedgerResourceRecord[] = [];
+        for (const ledger of ledgers) {
+            if (!billable(ledger) || !overlaps(ledger) && !billedLedgerIds.has(ledger.id)) continue;
+            const { billingScope } = billingExpenseScope(ledger);
+            if (billingScope === 'platform') platformResources.push(ledger);
+            else if (billingScope === 'user' && ledger.rangeInstanceId) {
+                const group = userResources.get(ledger.rangeInstanceId);
+                if (group) group.push(ledger);
+                else userResources.set(ledger.rangeInstanceId, [ledger]);
+            }
+        }
         for (const instance of list) {
-            const resources = ledgers.filter(row => billingExpenseScope(row).billingScope === 'user' && row.rangeInstanceId === instance.id && billable(row)
-                && (overlaps(row) || billedLedgerIds.has(row.id)));
+            const resources = userResources.get(instance.id) ?? [];
             if (!resources.length && (billingDayText(instance.createdAt) < window.startAtText || billingDayText(instance.createdAt) > window.endAtText))
                 continue;
             const launchBatch = rangeBatches.get(instance.id);
@@ -214,7 +232,7 @@ export class BillingLifecycleService {
                 createdAt: instance.createdAt, instanceStatus: instance.status, plannedExpiresAt: instance.expiresAt, instanceId: instance.id });
             entryResources.set(id, resources);
         }
-        for (const ledger of ledgers.filter(row => billingExpenseScope(row).billingScope === 'platform' && billable(row) && (overlaps(row) || billedLedgerIds.has(row.id)))) {
+        for (const ledger of platformResources) {
             const origins = all.packedImages.filter(row => row.cloudAccountUid === ledger.cloudAccountUid && row.regionId === ledger.regionId
                 && (row.cloudProvider ?? 'alibaba_cloud') === ledger.cloudProvider && (row.cloudWorkspaceId ?? 'legacy-unbound') === workspace
                 && (row.imageId === ledger.cloudResourceId || row.backingSnapshotIds.includes(ledger.cloudResourceId)));
@@ -224,11 +242,11 @@ export class BillingLifecycleService {
             const key = ledger.cloudResourceType === 'oss_bucket' ? 'bucket:' + ledger.id : origin ? 'image-export:' + origin.id : importId ? 'image-import:' + importId : asset ? 'image:' + asset : 'resource:' + ledger.id;
             if (!entryResources.has(key)) {
                 const image = asset ? await this.repository.getPlatformImageAssetById(asset) : null;
-                const sourceName = instances.find(row => row.id === (origin?.sourceRangeInstanceId ?? ledger.rangeInstanceId))?.name;
+                const sourceName = instanceById.get(origin?.sourceRangeInstanceId ?? ledger.rangeInstanceId ?? '')?.name;
                 roots.push({ id: key, kind: ledger.cloudResourceType === 'oss_bucket' ? 'platform_bucket' : ['snapshot','image'].includes(ledger.cloudResourceType) ? 'platform_image' : 'resource', name: image?.displayName ?? (sourceName && ['snapshot','image'].includes(ledger.cloudResourceType) ? sourceName + ' · 镜像 / 快照' : ledger.cloudResourceId),
                     ownerUserId: null, batch: null, createdAt: ledger.billingStartAt, instanceStatus: origin?.status ?? null, plannedExpiresAt: null, instanceId: null,
                     sourceInstanceId: origin?.sourceRangeInstanceId ?? ledger.rangeInstanceId,
-                    sourceInstanceName: instances.find(row => row.id === (origin?.sourceRangeInstanceId ?? ledger.rangeInstanceId))?.name ?? null,
+                    sourceInstanceName: sourceName ?? null,
                     sourcePackedImageArtifactIds: origin ? [origin.id] : [] });
                 entryResources.set(key, []);
             }
@@ -238,7 +256,7 @@ export class BillingLifecycleService {
             if ((artifact.cloudWorkspaceId ?? 'legacy-unbound') !== workspace || (artifact.cloudProvider ?? 'alibaba_cloud') !== scope.provider || artifact.cloudAccountUid !== scope.accountUid) continue;
             const id = 'image-export:' + artifact.id;
             if (entryResources.has(id) || billingDayText(artifact.createdAt) < window.startAtText || billingDayText(artifact.createdAt) > window.endAtText) continue;
-            const source = instances.find(row => row.id === artifact.sourceRangeInstanceId);
+            const source = instanceById.get(artifact.sourceRangeInstanceId);
             const asset = artifact.platformImageAssetId ? await this.repository.getPlatformImageAssetById(artifact.platformImageAssetId) : null;
             roots.push({ id, kind: 'platform_image', name: asset?.displayName ?? (source?.name ? source.name + ' · 镜像导出' : '镜像导出'), ownerUserId: null,
                 batch: null, createdAt: artifact.createdAt, instanceStatus: artifact.status, plannedExpiresAt: null, instanceId: null,
@@ -330,8 +348,10 @@ export class BillingLifecycleService {
         }
         for (const row of items) if (row.matchedLedgerId) { const list = itemsByLedger.get(row.matchedLedgerId) ?? []; list.push(row); itemsByLedger.set(row.matchedLedgerId, list); }
         const entryInstanceIds = new Set(roots.flatMap(root => root.instanceId ? [root.instanceId] : []));
+        const ledgerInstances = new Set(all.ledgers.map(row => row.rangeInstanceId));
+        const failedCreates = new Set(jobs.filter(job => ['create', 'retry', 'update'].includes(job.jobType) && job.status === 'failed').map(job => job.rangeInstanceId));
         const withoutResourceCreation = new Set((await Promise.all(list.filter(instance => entryInstanceIds.has(instance.id)
-            && !all.ledgers.some(row => row.rangeInstanceId === instance.id))
+            && !ledgerInstances.has(instance.id))
             .map(async instance => await this.failedBeforeResourceCreation(instance, jobs, scope.accountUid) ? instance.id : null))).filter((id): id is string => id !== null));
         const entries = roots.map(root => {
             const resources = entryResources.get(root.id)!;
@@ -348,7 +368,7 @@ export class BillingLifecycleService {
             const allocationEnded = root.kind === 'platform_bucket' && resources.length > 0 && resources.every(row => readAliyunOssDedicatedBilling(row)?.effectiveEndAt);
             const billingNotRequired = uniqueFees.length === 0 && resources.length === 0 && withoutResourceCreation.has(root.instanceId ?? '');
             const missingInventory = !billingNotRequired && resources.length === 0 && (Boolean(root.instanceStatus?.includes('failed')) || root.instanceStatus === 'destroyed'
-                || jobs.some(job => job.rangeInstanceId === root.instanceId && ['create','retry','update'].includes(job.jobType) && job.status === 'failed'));
+                || Boolean(root.instanceId && failedCreates.has(root.instanceId)));
             const lifecycleStatus = resources.length && released.length === resources.length || !resources.length && (root.instanceStatus === 'destroyed' || root.kind === 'platform_image' && root.instanceStatus === 'deleted') ? 'released' : allocationEnded ? 'allocation_ended' : released.length || root.instanceStatus === 'destroyed' && resources.length ? 'partially_released'
                 : root.instanceStatus && /failed/.test(root.instanceStatus) ? 'failed' : root.instanceStatus && /creat|pending/.test(root.instanceStatus) ? 'creating' : 'active';
             return { ...root, ownerUsername: root.ownerUserId ? names.get(root.ownerUserId) ?? root.ownerUserId : null,
@@ -416,6 +436,8 @@ export class BillingLifecycleService {
         if (input.billStatus) rows = rows.filter(row=>row.billingStatus===input.billStatus);
         const page = Math.min(Math.max(1, input.page ?? 1), Math.max(1, Math.ceil(rows.length / size)));
         const totals = billingAmounts(data.items);
+        const userTotals = new Map(billingAmounts(data.items.filter(row => row.billingScope === 'user')).map(value => [value.currency, value]));
+        const platformTotals = new Map(billingAmounts(data.items.filter(row => row.billingScope === 'platform')).map(value => [value.currency, value]));
         const batches = [...new Map(selected.filter(row => row.batch).map(row => [row.batch!.id, row.batch!])).values()];
         const batchSummaries = batches.map(batch => {
             const members = selected.filter(row => row.batch?.id === batch.id);
@@ -426,10 +448,11 @@ export class BillingLifecycleService {
         return { version: 2, startAt: data.window.startAtText, endAt: data.window.endAtText, mode: data.settings.mode,
             items: rows.slice((page - 1) * size, page * size), page, pageSize: size, total: rows.length, entryTotal: selected.length,
             billingStatusCounts, rowTotal: Object.values(billingStatusCounts).reduce((sum,count)=>sum+count,0),
-            currencyTotals: totals.map(amount => ({ ...amount, userPretaxAmount: billingAmounts(data.items.filter(row => row.currency === amount.currency && row.billingScope === 'user'))[0]?.pretaxAmount ?? 0,
-                platformPretaxAmount: billingAmounts(data.items.filter(row => row.currency === amount.currency && row.billingScope === 'platform'))[0]?.pretaxAmount ?? 0,
-                userPretaxAmountExact: billingAmounts(data.items.filter(row => row.currency === amount.currency && row.billingScope === 'user'))[0]?.pretaxAmountExact,
-                platformPretaxAmountExact: billingAmounts(data.items.filter(row => row.currency === amount.currency && row.billingScope === 'platform'))[0]?.pretaxAmountExact })),
+            currencyTotals: totals.map(amount => {
+                const user = userTotals.get(amount.currency), platform = platformTotals.get(amount.currency);
+                return { ...amount, userPretaxAmount: user?.pretaxAmount ?? 0, platformPretaxAmount: platform?.pretaxAmount ?? 0,
+                    userPretaxAmountExact: user?.pretaxAmountExact, platformPretaxAmountExact: platform?.pretaxAmountExact };
+            }),
             batchSummaries,
             filteredAmounts: billingAmounts(rows.flatMap(row => row.amounts)), pendingEntryCount: all.filter(row => row.reconciliationStatus !== 'current').length,
             integrity: data.integrity,

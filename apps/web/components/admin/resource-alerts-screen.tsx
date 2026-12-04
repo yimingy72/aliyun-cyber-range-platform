@@ -1,5 +1,6 @@
 'use client';
 
+import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
@@ -22,7 +23,7 @@ const types: Record<string, string> = { ecs: '云主机', disk: '系统盘', eip
   vswitch: '交换机', security_group: '安全组', network_acl: 'ACL', route_table: '路由表', snat_entry: 'SNAT', dnat_entry: 'DNAT' };
 const columns: readonly AdminDataColumn[] = [
   { id: 'resource', label: '资源', priority: 'primary', width: '18rem' },
-  { id: 'source', label: '所属实例 / 账号', priority: 'secondary', width: '18rem' },
+  { id: 'source', label: '所属实例 / 地域', priority: 'secondary', width: '18rem' },
   { id: 'reason', label: '告警原因', priority: 'primary', minWidth: '20rem' },
   { id: 'action', label: '操作', priority: 'primary', width: '8.5rem' },
 ];
@@ -52,7 +53,7 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
     try {
       const [alerts, state] = await Promise.all([fetchResourceAlerts(apiBaseUrl, session.token), fetchResourcePatrol(apiBaseUrl, session.token)]);
       if (sourceRef.current !== started || request.current !== revision) return;
-      if (alerts.some(alert => alert.cloudWorkspaceId !== workspaceId)) throw new Error('告警账号与当前工作空间不一致。');
+      if (alerts.some(alert => alert.cloudWorkspaceId !== workspaceId)) throw new Error('告警归属与当前管理范围不一致，请刷新列表。');
       setRows(alerts); setPatrol(state); setError(null);
     } catch (failure) {
       if (sourceRef.current === started && request.current === revision) setError(failure instanceof Error ? failure.message : '资源告警读取失败。');
@@ -128,28 +129,28 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
       <div className="min-w-0">
-        <span>后台巡检：{patrol?.managerUsername ?? '未指定管理员'}</span>
-        {patrol?.accountUid ? <span className="ml-3">{patrol.accountUid} · 每 1 小时</span> : null}
+        <span>后台巡检：{patrol ? (patrol.managerUsername ?? '未指定管理员') : error ? '状态未获取' : <ContentActivity label="正在读取巡检状态" />}</span>
+        {patrol?.accountUid ? <span className="ml-3">每小时巡检</span> : null}
         {patrol?.lastScanAt && patrol.lastCompleted ? <span className="ml-3 text-muted-foreground">最近检查 {formatAdminDateTime(patrol.lastScanAt)}</span> : null}
         {patrol && ['pending', 'not_configured', 'unavailable'].includes(patrol.status) ? <span className="ml-3 text-amber-800">{patrol.status === 'pending' ? '当前账号待检查' : '巡检尚未就绪'}</span> : null}
       </div>
-      <Button size="sm" disabled={busy || patrol?.managerUserId === session.profile.id} variant="ghost" onClick={() => void followMe()}>跟随我的账号</Button>
+      <Button size="sm" disabled={busy || !patrol || patrol.managerUserId === session.profile.id} variant="ghost" onClick={() => void followMe()}>跟随我的账号</Button>
     </div>
     {patrol?.lastScanError ? <AdminNotice tone="error" className="mb-3">巡检失败：{patrol.lastScanError} 现有告警已保留。</AdminNotice> : null}
-    {error ? <AdminNotice tone="error" className="mb-3">{error}</AdminNotice> : null}
+    {error && visible.length > 0 ? <AdminNotice tone="error" className="mb-3">{error}</AdminNotice> : null}
     <AdminActionNotice message={notice} tone="info" onDismiss={() => setNotice(null)} />
-    <AdminDataTable columns={columns} label="资源告警列表" isRefreshing={loading && rows !== null}>
+    <AdminDataTable rangeDirectory columns={columns} label="资源告警列表" isRefreshing={loading && rows !== null}>
       {cols => rows === null && !error ? <TableLoadingState columnCount={cols.length} rowCount={5} label="读取资源告警" /> : !visible.length ? <AdminDataTableState columns={cols} variant={error ? 'error' : 'empty'} title={error ? '检查未完成' : '暂无平台资源告警'} description={error ?? '范围仅限已证明由平台创建的资源；检查状态见上方。'} onRetry={error ? () => void refresh() : undefined} /> :
         visible.map(row => <TableRow key={row.id}>
           <AdminDataTableCell column={cols[0]}><div className="flex items-center gap-2">{types[row.type] ?? row.type}<span className={`admin-pill admin-pill-${row.status === 'resolved' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'}`}>{labels[row.status]}</span></div><div className="mt-1 break-all whitespace-normal text-xs text-muted-foreground">{row.resourceId}</div></AdminDataTableCell>
-          <AdminDataTableCell column={cols[1]}><div className="truncate" title={row.rangeInstanceId ?? undefined}>{row.rangeName ?? row.rangeInstanceId ?? '无完整关联记录'}</div><div className="mt-1 text-xs text-muted-foreground">{row.accountUid} · {row.regionId}</div></AdminDataTableCell>
+          <AdminDataTableCell column={cols[1]}><div className="truncate" title={row.rangeInstanceId ?? undefined}>{row.rangeName ?? row.rangeInstanceId ?? '无完整关联记录'}</div><div className="mt-1 text-xs text-muted-foreground">{row.regionId}</div></AdminDataTableCell>
           <AdminDataTableCell className="whitespace-normal" column={cols[2]}><p className="text-sm">{row.reason}</p><p className="mt-1 text-xs text-muted-foreground" title={`首次发现 ${formatAdminDateTime(row.firstSeenAt)}`}>{row.evidenceSummary.recordedInventory ? '已记录准确库存' : '创建来源待核验'} · 最近发现 {formatAdminDateTime(row.lastSeenAt)}</p>{row.errorSummary ? <p className="mt-1 text-xs text-destructive">{row.errorSummary}</p> : null}</AdminDataTableCell>
           <AdminDataTableCell column={cols[3]}><Button disabled={busy || row.status === 'reclaiming' || row.status === 'resolved'} size="sm" variant="outline" onClick={() => void inspect(row.id)}>查看清单</Button></AdminDataTableCell>
         </TableRow>)}
     </AdminDataTable>
     <AdminDialog open={Boolean(review)} title="确认残留资源回收" description="只回收以下准确资源；来源和占用会在确认后再次核验。" pending={busy} onOpenChange={open => { if (!open) setReview(null); }}
       footer={<><Button disabled={busy} variant="outline" onClick={() => setReview(null)}>取消</Button><Button disabled={busy || !review?.preview.reclaimable} variant="destructive" onClick={() => void confirm()}>确认回收</Button></>}>
-      {review ? <><p className="mb-3 text-sm">{review.preview.accountUid} · {review.preview.regionId}</p>
+      {review ? <><p className="mb-3 text-sm">资源地域 {review.preview.regionId}</p>
         {review.preview.reason ? <AdminNotice tone="error" className="mb-3">{review.preview.reason}</AdminNotice> : null}
         <ul className="grid gap-2 text-sm">{review.preview.resources.map(item => <li className="break-all" key={`${item.type}:${item.id}`}>{types[item.type] ?? item.type} · {item.id}</li>)}</ul>
       </> : null}

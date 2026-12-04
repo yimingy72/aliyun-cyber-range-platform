@@ -49,7 +49,7 @@ describeDb('Tencent billing atomic persistence in isolated PostgreSQL', () => {
         resourceSummary: source.instance.resourceSummary, sourceProvisionJobId: source.job.id, billingStartAt: source.instance.createdAt });
       expect(await repository.listProvisionJobStepLogs(source.job.id)).toEqual([expect.objectContaining({ cloudWorkspaceId: b.cloudWorkspaceId,
         stepName: 'platform_billing_creation_inventory', status: 'succeeded' })]);
-      await releaseRangeInstanceBillingLedger(repository, source.instance.id, new Date('2026-09-10'));
+      await releaseRangeInstanceBillingLedger(repository, source.instance, new Date('2026-09-10'));
       await repository.updateRangeInstance(source.instance.id, { resourceSummary: null, status: 'destroyed' });
       fetchMock.mockImplementation(async () => signedTencentBillingResponse([tencentBill()]));
       await tencentBillingSync(repository).syncRange(WINDOW);

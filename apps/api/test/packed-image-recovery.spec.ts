@@ -109,9 +109,9 @@ describe('Packed image submission and restart recovery', () => {
       if (crash && row?.imageId && !row.sourceSnapshotId) { crash = false; throw new Error('synthetic exit before asset transaction'); }
       return claim(id, token, work);
     });
-    await expect(nodes.run(rangeId, 'host', 'pack-image', payload, { id: 'owner', role: 'user' })).rejects.toThrow('打包结果未完整确认');
+    await expect(nodes.run(rangeId, 'host', 'pack-image', payload, { id: 'packing-admin', role: 'admin' })).rejects.toThrow('打包结果未完整确认');
     const artifact = (await repository.listPackedImageArtifacts())[0];
-    expect(artifact).toMatchObject({ imageId: 'm-packed', status: 'creating', platformImageAssetId: null, sourceSnapshotId: null });
+    expect(artifact).toMatchObject({ creatorUserId: 'packing-admin', imageId: 'm-packed', status: 'creating', platformImageAssetId: null, sourceSnapshotId: null });
     expect(await repository.listPlatformImageAssets()).toHaveLength(0);
     await repository.updateRangeInstance(rangeId, { name: 'source changed since submission' });
     credentials.mockResolvedValue({ ...context, accessKeyId: 'rotated-ak', accessKeySecret: 'rotated-sk' });
@@ -121,7 +121,7 @@ describe('Packed image submission and restart recovery', () => {
     const [asset] = await repository.listPlatformImageAssets();
     expect(await repository.listPlatformImageAssets()).toHaveLength(1);
     expect(asset).toMatchObject({ displayName: payload.displayName, defaultHostName: payload.defaultHostName, description: payload.description,
-      ownerUserId: 'owner', visibility: 'private', imageId: 'm-packed', enabled: true });
+      creatorUserId: 'packing-admin', ownerUserId: 'owner', visibility: 'private', imageId: 'm-packed', enabled: true });
     expect(decryptPlatformImageDefaultPassword(asset.defaultPassword)).toBe(payload.defaultPassword);
     expect(await repository.getPackedImageArtifact(artifact.id)).toMatchObject({ status: 'available', platformImageAssetId: asset.id, sourceSnapshotId: asset.sourceSnapshotId });
     const ledger = await repository.listBillingLedgerResources();

@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { readAliyunCapacity } from './aliyun-capacity-read';
 
 type HostRequest = {
   hostKey: string;
@@ -29,10 +29,6 @@ type ZoneEvaluation = AttemptedZone & {
   hostInstanceTypes: Record<string, string>;
 };
 
-const ALICLOUD_RPC_FORMAT = 'JSON';
-const ALICLOUD_RPC_SIGNATURE_METHOD = 'HMAC-SHA1';
-const ALICLOUD_RPC_SIGNATURE_VERSION = '1.0';
-const ALICLOUD_RPC_API_VERSION = '2014-05-26';
 const ALICLOUD_PAGE_SIZE = 100;
 const PRICE_READ_CONCURRENCY = 3;
 
@@ -160,7 +156,9 @@ async function evaluateZone(input: {
       };
     }
 
-    if (!input.includePrice) {
+    const needsFallbackPricing = host.preferredInstanceTypes.length > 0
+      && !candidateInstanceTypes.some(type => host.preferredInstanceTypes.includes(type));
+    if (!input.includePrice && !needsFallbackPricing) {
       hostInstanceTypes[host.hostKey] = candidateInstanceTypes[0]!;
       continue;
     }
@@ -237,20 +235,7 @@ function resolveSaleableHostInstanceTypeCandidates(input: {
     input.host.preferredInstanceTypes.map((item) => item.trim()).filter(Boolean),
   );
 
-  if (input.host.exactResources) {
-    const { cpu, memoryGiB } = input.host;
-    if (typeof cpu !== 'number' || !Number.isSafeInteger(cpu) || cpu <= 0 ||
-      typeof memoryGiB !== 'number' || !Number.isSafeInteger(memoryGiB) || memoryGiB <= 0) return [];
-    return [...input.x86InstanceTypesById.values()]
-      .filter(type => input.saleableInstanceTypeIds.has(type.instanceTypeId))
-      .filter(type => type.cpu === input.host.cpu && type.memoryGiB === input.host.memoryGiB)
-      .filter(type => type.eniQuantity >= requiredNetworkInterfaceCount(input.host))
-      .filter(type => !input.host.strictPreferredInstanceTypes || preferredInstanceTypeIds.has(type.instanceTypeId))
-      .sort((left, right) => left.instanceTypeId.localeCompare(right.instanceTypeId))
-      .map(type => type.instanceTypeId);
-  }
-
-  if (requiresMultiNicInstanceType(input.host)) {
+  if (!input.host.exactResources && requiresMultiNicInstanceType(input.host)) {
     const minimumCpu = input.host.cpu ?? 0;
     const minimumMemoryGiB = input.host.memoryGiB ?? 0;
     const minimumEniQuantity = requiredNetworkInterfaceCount(input.host);
@@ -273,10 +258,22 @@ function resolveSaleableHostInstanceTypeCandidates(input: {
       .map((instanceType) => instanceType.instanceTypeId);
   }
 
-  return [...preferredInstanceTypeIds].filter(
-    (instanceTypeId) =>
-      input.saleableInstanceTypeIds.has(instanceTypeId) && input.x86InstanceTypesById.has(instanceTypeId),
-  );
+  if (!input.host.exactResources) {
+    const preferred = [...preferredInstanceTypeIds].filter(
+      instanceTypeId => input.saleableInstanceTypeIds.has(instanceTypeId) && input.x86InstanceTypesById.has(instanceTypeId),
+    );
+    if (preferred.length || input.host.strictPreferredInstanceTypes) return preferred;
+  }
+
+  const { cpu, memoryGiB } = input.host;
+  if (typeof cpu !== 'number' || !Number.isSafeInteger(cpu) || cpu <= 0 ||
+    typeof memoryGiB !== 'number' || !Number.isSafeInteger(memoryGiB) || memoryGiB <= 0) return [];
+  return [...input.x86InstanceTypesById.values()]
+    .filter(type => input.saleableInstanceTypeIds.has(type.instanceTypeId)
+      && type.cpu === cpu && type.memoryGiB === memoryGiB && type.eniQuantity >= requiredNetworkInterfaceCount(input.host)
+      && (!input.host.strictPreferredInstanceTypes || preferredInstanceTypeIds.has(type.instanceTypeId)))
+    .sort((left, right) => left.instanceTypeId.localeCompare(right.instanceTypeId))
+    .map(type => type.instanceTypeId);
 }
 
 async function describeAvailableInstanceTypeIds(input: {
@@ -285,7 +282,7 @@ async function describeAvailableInstanceTypeIds(input: {
   systemDiskCategory?: string;
   account: { accessKeyId: string; accessKeySecret: string };
 }) {
-  const payload = await performAliyunRpcRequest({
+  const payload = await readAliyunCapacity({
     accessKeyId: input.account.accessKeyId,
     accessKeySecret: input.account.accessKeySecret,
     regionId: input.regionId,
@@ -393,7 +390,7 @@ async function describeZones(input: {
   regionId: string;
   account: { accessKeyId: string; accessKeySecret: string };
 }) {
-  const payload = await performAliyunRpcRequest({
+  const payload = await readAliyunCapacity({
     accessKeyId: input.account.accessKeyId,
     accessKeySecret: input.account.accessKeySecret,
     regionId: input.regionId,
@@ -441,7 +438,7 @@ async function describeInstanceTypes(input: {
   const seenTokens = new Set<string>();
 
   do {
-    const payload = await performAliyunRpcRequest({
+    const payload = await readAliyunCapacity({
       accessKeyId: input.account.accessKeyId,
       accessKeySecret: input.account.accessKeySecret,
       regionId: input.regionId,
@@ -516,7 +513,7 @@ async function describeInstanceTypePrice(input: {
   let payload: unknown;
 
   try {
-    payload = await performAliyunRpcRequest({
+    payload = await readAliyunCapacity({
       accessKeyId: input.account.accessKeyId,
       accessKeySecret: input.account.accessKeySecret,
       regionId: input.regionId,
@@ -552,60 +549,6 @@ async function describeInstanceTypePrice(input: {
   return originalPrice > 0 ? originalPrice : null;
 }
 
-async function performAliyunRpcRequest(input: {
-  accessKeyId: string;
-  accessKeySecret: string;
-  regionId: string;
-  action: string;
-  parameters?: Record<string, string>;
-}) {
-  const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-  const query = signAliyunRpcQuery(
-    {
-      Action: input.action,
-      AccessKeyId: input.accessKeyId,
-      Format: ALICLOUD_RPC_FORMAT,
-      RegionId: input.regionId,
-      SignatureMethod: ALICLOUD_RPC_SIGNATURE_METHOD,
-      SignatureNonce: randomUUID(),
-      SignatureVersion: ALICLOUD_RPC_SIGNATURE_VERSION,
-      Timestamp: formatAliyunTimestamp(new Date()),
-      Version: ALICLOUD_RPC_API_VERSION,
-      ...(input.parameters ?? {}),
-    },
-    input.accessKeySecret,
-  );
-  const response = await fetch(`${endpoint}?${query}`, {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json',
-    },
-  });
-
-  let payload: unknown = null;
-
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const errorCode =
-      payload && typeof payload === 'object' && 'Code' in payload && typeof (payload as { Code?: unknown }).Code === 'string'
-        ? (payload as { Code: string }).Code
-        : `HTTP_${response.status}`;
-    const errorMessage =
-      payload && typeof payload === 'object' && 'Message' in payload && typeof (payload as { Message?: unknown }).Message === 'string'
-        ? (payload as { Message: string }).Message
-        : `Aliyun RPC request failed with status ${response.status}`;
-
-    throw new Error(`${input.action} failed: ${errorCode} - ${errorMessage}`);
-  }
-
-  return payload;
-}
-
 function compareZoneEvaluations(left: ZoneEvaluation, right: ZoneEvaluation) {
   if (left.canCreateAllHosts !== right.canCreateAllHosts) {
     return left.canCreateAllHosts ? -1 : 1;
@@ -627,30 +570,7 @@ function toAttemptedZone(zone: ZoneEvaluation): AttemptedZone {
   };
 }
 
-function signAliyunRpcQuery(parameters: Record<string, string>, accessKeySecret: string) {
-  const canonicalizedQuery = Object.entries(parameters)
-    .sort(([leftKey], [rightKey]) => compareAliyunRpcKeys(leftKey, rightKey))
-    .map(([key, value]) => `${percentEncodeAliyunRpc(key)}=${percentEncodeAliyunRpc(value)}`)
-    .join('&');
-  const stringToSign = `GET&${percentEncodeAliyunRpc('/')}&${percentEncodeAliyunRpc(canonicalizedQuery)}`;
-  const signature = createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
 
-  return `${canonicalizedQuery}&Signature=${percentEncodeAliyunRpc(signature)}`;
-}
-
-function percentEncodeAliyunRpc(value: string) {
-  return encodeURIComponent(value)
-    .replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%7E/g, '~');
-}
-
-function compareAliyunRpcKeys(leftKey: string, rightKey: string) {
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-}
-
-function formatAliyunTimestamp(value: Date) {
-  return value.toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
 
 function isX86Architecture(value: string) {
   return value.toUpperCase().includes('X86');

@@ -1,7 +1,9 @@
 import { ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
-import { ADMIN_REPOSITORY, AdminRepository, type ProvisionJobRecord, type ProvisionJobStepLogRecord } from './admin.repository';
+import { ADMIN_REPOSITORY, AdminRepository, type ProvisionJobRecord, type ProvisionJobStepLogRecord, type RangeInstanceRecord } from './admin.repository';
 import type { SessionUserProfile } from './admin-user-auth';
+import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll } from './instance-list-owner';
+import { isTeachingRange } from './instance-list-source';
 import { buildProvisionJobEvidence } from './provision-job-evidence';
 import { SystemConfigService } from './system-config.service';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';
@@ -15,19 +17,15 @@ export class ProvisionJobsService {
 
   async list(currentUser: SessionUserProfile, instanceMode?: 'single' | 'range') {
     const jobs = await this.adminRepository.listProvisionJobs();
-    const instanceIdsByMode = instanceMode ? await this.listInstanceIdsByMode(instanceMode) : null;
-
-    if (currentUser.role === 'admin') {
-      return (instanceIdsByMode ? jobs.filter((job) => instanceIdsByMode.has(job.rangeInstanceId)) : jobs).map(redactJobSecrets);
-    }
-
-    const ownedInstanceIds = await this.listOwnedInstanceIds(currentUser.id);
-
-    return jobs.filter(
-      (job) =>
-        ownedInstanceIds.has(job.rangeInstanceId) &&
-        (!instanceIdsByMode || instanceIdsByMode.has(job.rangeInstanceId)),
-    ).map(redactJobSecrets);
+    const admin = canAccessAllInstanceOwners(currentUser);
+    if (admin && !instanceMode) return jobs.map(redactJobSecrets);
+    const access = new Map((await this.adminRepository.listRangeInstances())
+      .filter(instance => !instanceMode || instance.instanceMode === instanceMode)
+      .map(instance => [instance.id, this.jobAccess(instance, currentUser)]));
+    return jobs.flatMap(job => {
+      const scope = access.get(job.rangeInstanceId);
+      return scope === 'full' ? [redactJobSecrets(job)] : scope === 'summary' ? [jobSummary(job)] : [];
+    });
   }
 
   async getById(id: string, currentUser: SessionUserProfile, includeEvidence = false, includeCloudEvents = false, cloudResourceIds?: string[]) {
@@ -37,7 +35,7 @@ export class ProvisionJobsService {
       throw new NotFoundException('Provision job not found');
     }
 
-    await this.assertJobAccess(job.rangeInstanceId, currentUser);
+    if (await this.requireJobAccess(job.rangeInstanceId, currentUser) === 'summary') return jobSummary(job);
 
     includeEvidence ||= includeCloudEvents;
     if (!includeEvidence && (job.status !== 'failed' || !this.systemConfigService)) return redactJobSecrets(job);
@@ -45,7 +43,7 @@ export class ProvisionJobsService {
     const cloudErrorSummary = job.status === 'failed' ? await this.readCloudErrorSummary(job, steps) : null;
     if (!includeEvidence) return { ...redactJobSecrets(job), ...(cloudErrorSummary ? { errorSummary: `${job.errorSummary ?? ''}\n${cloudErrorSummary}` } : {}) };
     const [jobs, ledgers, instance] = await Promise.all([
-      this.adminRepository.listProvisionJobs(), this.adminRepository.listBillingLedgerResources({ rangeInstanceId: job.rangeInstanceId }),
+      this.adminRepository.listProvisionJobs(job.rangeInstanceId), this.adminRepository.listBillingLedgerResources({ rangeInstanceId: job.rangeInstanceId }),
       this.adminRepository.getRangeInstanceById(job.rangeInstanceId),
     ]);
     const cloudEvents = includeCloudEvents ? await this.readCloudEvents(job, ledgers, cloudResourceIds) : undefined;
@@ -102,46 +100,36 @@ export class ProvisionJobsService {
       throw new NotFoundException('Provision job not found');
     }
 
-    await this.assertJobAccess(job.rangeInstanceId, currentUser);
-
-    return this.adminRepository.listProvisionJobStepLogs(id);
+    const access = await this.requireJobAccess(job.rangeInstanceId, currentUser);
+    const steps = await this.adminRepository.listProvisionJobStepLogs(id);
+    return access === 'full' ? steps : steps.map(step => ({
+      id: step.id, jobId: step.jobId, stepName: step.stepName, status: step.status, createdAt: step.createdAt,
+    }));
   }
 
-  private async assertJobAccess(rangeInstanceId: string, currentUser: SessionUserProfile) {
-    if (currentUser.role === 'admin') {
-      return;
-    }
-
-    const instance = await this.adminRepository.getRangeInstanceById(rangeInstanceId);
-
-    if (!instance || !this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id)) {
-      throw new ForbiddenException('Provision job access denied');
-    }
+  private async requireJobAccess(rangeInstanceId: string, currentUser: SessionUserProfile) {
+    if (canAccessAllInstanceOwners(currentUser)) return 'full';
+    const access = this.jobAccess(await this.adminRepository.getRangeInstanceById(rangeInstanceId), currentUser);
+    if (!access) throw new ForbiddenException('Provision job access denied');
+    return access;
   }
 
-  private async listOwnedInstanceIds(currentUserId: string) {
-    const instances = await this.adminRepository.listRangeInstances();
-
-    return new Set(
-      instances
-        .filter((instance) => this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUserId))
-        .map((instance) => instance.id),
-    );
+  private jobAccess(instance: RangeInstanceRecord | null, currentUser: SessionUserProfile) {
+    if (!instance) return null;
+    const ownsInstance = instance.ownerUserId === currentUser.id
+      || (currentUser.rbacMode === 'enforce' ? !instance.ownerUserId : true) && instance.createdBy === currentUser.id;
+    if (canAccessAllInstanceOwners(currentUser) || ownsInstance && !isTeachingRange(instance)) return 'full';
+    return currentUser.permissions?.includes('range.job.read') && hasWorkspaceInstanceReadAll(currentUser, instance.instanceMode)
+      ? 'summary' : null;
   }
+}
 
-  private async listInstanceIdsByMode(instanceMode: 'single' | 'range') {
-    const instances = await this.adminRepository.listRangeInstances();
-
-    return new Set(
-      instances
-        .filter((instance) => instance.instanceMode === instanceMode)
-        .map((instance) => instance.id),
-    );
-  }
-
-  private isOwnedBy(ownerUserId: string | null, createdBy: string | null, currentUserId: string) {
-    return ownerUserId === currentUserId || createdBy === currentUserId;
-  }
+function jobSummary(job: ProvisionJobRecord): ProvisionJobRecord {
+  return {
+    id: job.id, rangeInstanceId: job.rangeInstanceId, jobType: job.jobType, status: job.status,
+    createdAt: job.createdAt, startedAt: job.startedAt, finishedAt: job.finishedAt, retryCount: job.retryCount,
+    updatedAt: job.updatedAt, triggeredBy: job.triggeredBy, topologySnapshot: null, errorSummary: null,
+  };
 }
 
 function redactJobSecrets<T>(value: T): T {

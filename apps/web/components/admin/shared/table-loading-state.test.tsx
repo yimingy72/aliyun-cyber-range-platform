@@ -9,7 +9,7 @@ import { TableLoadingState } from './table-loading-state';
 afterEach(cleanup);
 
 describe('TableLoadingState', () => {
-  it('renders valid table rows and an announced loading status', () => {
+  it('reserves blank table space with one accessible status while rows are pending', () => {
     render(
       <Table>
         <TableBody>
@@ -18,13 +18,9 @@ describe('TableLoadingState', () => {
       </Table>,
     );
 
-    const rows = screen.getAllByTestId('table-loading-row');
-    expect(rows).toHaveLength(3);
-    expect(within(rows[0]).getByRole('status', { name: '正在加载靶场编排' })).toBeTruthy();
-
-    for (const row of rows) {
-      const cell = row.querySelector('td');
-      expect(cell?.getAttribute('colspan')).toBe('5');
-    }
+    const row = screen.getByRole('row');
+    expect(within(row).getByRole('status', { name: '正在加载靶场编排' }).classList.contains('sr-only')).toBe(true);
+    expect(row.querySelector('[data-slot="skeleton"]')).toBeNull();
+    expect(within(row).getByRole('cell').getAttribute('colspan')).toBe('5');
   });
 });

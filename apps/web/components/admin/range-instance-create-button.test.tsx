@@ -1,12 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ templates: vi.fn(), launch: vi.fn(), push: vi.fn(), replace: vi.fn(), workspace: null as null | { workspace: { id: string; provider: 'alibaba_cloud' | 'tencent_cloud'; isReadOnly: boolean; capabilities: { provisioning: boolean } } } }));
+const state = vi.hoisted(() => ({ templates: vi.fn(), launch: vi.fn(), push: vi.fn(), replace: vi.fn(), profile: { id: 'user-1', username: 'user', role: 'user' } as AdminProfile, workspace: null as null | { workspace: { id: string; provider: 'alibaba_cloud' | 'tencent_cloud'; isReadOnly: boolean; capabilities: { provisioning: boolean } } } }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: state.push, replace: state.replace }) }));
-vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: 'fixture-token', profile: { id: 'user-1' }, logout: vi.fn() }) }));
+vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: 'fixture-token', profile: state.profile, logout: vi.fn() }) }));
 vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => state.workspace }));
 vi.mock('./admin-page-cache', () => ({ useAdminRouteIsActive: () => true }));
 vi.mock('@/lib/admin-api', async () => ({ ...(await vi.importActual('@/lib/admin-api')), fetchRangeTemplates: state.templates, launchRangeInstance: state.launch }));
+import type { AdminProfile } from '@/lib/admin-types';
 import { RangeInstanceCreateButton } from './range-instance-create-button';
 
 afterEach(cleanup);
@@ -14,6 +15,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   vi.clearAllMocks();
   state.workspace = null;
+  state.profile = { id: 'user-1', username: 'user', role: 'user' };
   state.templates.mockResolvedValue([{ id: 'template-1', name: '训练模板', slug: 'training' }]);
   state.launch.mockResolvedValue({ id: 'range-1' });
 });
@@ -28,6 +30,44 @@ async function fill() {
 }
 
 describe('range list creation entry', () => {
+  it('requires scoped orchestration creation even for the legacy admin role', () => {
+    state.profile = { id: 'user-1', username: 'admin', role: 'admin', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.instance.create'] }] };
+    render(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
+    expect(screen.queryByRole('button', { name: '创建实例' })).toBeNull();
+    expect(state.templates).not.toHaveBeenCalled();
+    expect(state.launch).not.toHaveBeenCalled();
+  });
+
+  it('does not request template candidates when a creator lacks template reading', async () => {
+    state.profile = { id: 'user-1', username: 'creator', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.orchestration.create'] }] };
+    render(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
+    fireEvent.click(screen.getByRole('button', { name: '创建实例', exact: true }));
+    await screen.findByText('当前没有读取拓扑的权限。');
+    expect(state.templates).not.toHaveBeenCalled();
+    expect(state.launch).not.toHaveBeenCalled();
+  });
+
+  it('loads public templates for an authorized creator without private reading', async () => {
+    state.profile = { id: 'user-1', username: 'creator', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.orchestration.create'] }] };
+    render(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
+    await fill();
+    expect(state.templates).toHaveBeenCalledTimes(1);
+    expect(state.templates).toHaveBeenCalledWith('http://localhost:3001', 'fixture-token', 'platform');
+    fireEvent.click(screen.getByRole('button', { name: '确认创建' }));
+    await waitFor(() => expect(state.launch).toHaveBeenCalledTimes(1));
+  });
+
+  it('closes a pending creation form when creation access is revoked', async () => {
+    state.profile = { id: 'user-1', username: 'creator', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.orchestration.create'] }] };
+    const view = render(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
+    await fill();
+    state.profile = { ...state.profile, permissionGrants: [] };
+    view.rerender(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: '创建实例' })).toBeNull();
+    expect(state.launch).not.toHaveBeenCalled();
+  });
+
   it('creates independently numbered instances and returns to the refreshed list', async () => {
     const onCreated = vi.fn();
     state.launch.mockResolvedValueOnce({ id: 'range-1' }).mockResolvedValueOnce({ id: 'range-2' });

@@ -17,11 +17,12 @@ export async function imageRpc<T>(credentials: ImageCredentials, action: string,
   if (credentials.provider !== undefined && credentials.provider !== 'alibaba_cloud') {
     throw new BadGatewayException('当前镜像操作尚未适配该云厂商。');
   }
-  const query = signAliyunRpcQuery({ Action: action, AccessKeyId: credentials.accessKeyId, Format: 'JSON', RegionId: credentials.regionId,
+  const query = signAliyunRpcQuery({ Action: action, AccessKeyId: credentials.accessKeyId, Format: 'JSON',
+    ...(action === 'DescribeRegions' ? {} : { RegionId: credentials.regionId }),
     SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0',
     Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), Version: '2014-05-26', ...parameters }, credentials.accessKeySecret);
   let response: Response;
-  try { response = await fetch(`https://ecs.${credentials.regionId}.aliyuncs.com/?${query}`, { method: 'GET', signal: AbortSignal.timeout(30_000) }); }
+  try { response = await fetch(`https://ecs.${credentials.regionId}.aliyuncs.com/?${query}`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30_000) }); }
   catch { throw new BadGatewayException(`Aliyun ${action} unavailable`); }
   let body: Record<string, unknown>;
   try { body = await response.json() as Record<string, unknown>; } catch { throw new BadGatewayException(`Aliyun ${action} returned invalid JSON`); }

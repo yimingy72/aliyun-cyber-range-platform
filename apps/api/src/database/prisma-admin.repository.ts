@@ -1,6 +1,9 @@
+import { billingAmountFields } from '../admin/billing-amount';
+import { assertTeachingSourceCanBeRemoved } from '../teaching/published-source-retention';
 import { expiredSingleDestroyDecision } from '../provisioning/automatic-destroy-policy';
 import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { rangeDraftSourceDigest } from '../admin/range-draft-change-policy';
+import { isProvisionLaunchJob } from '../admin/provision-job-intent';
 import type { RangeDnsVerification } from '../admin/range-dns-types';
 import { ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,6 +18,8 @@ import {
   CloudProvider,
   CloudResourceDriftRecord,
   CloudImageSnapshotRecord,
+  CloudImageRemovalSource,
+  CloudImageRemovalReservation,
   CollectImageCatalogItemInput,
   CollectPlatformImageAssetInput,
   CompleteRangeInstanceDraftApplyInput,
@@ -54,11 +59,12 @@ import {
   PlatformImageTagRecord,
   ProvisionJobRecord,
   ProvisionJobSchedulingRecord,
+  ExpiryJobFilter,
   ListPendingProvisionJobsInput,
   SingleInstanceBatchProvisionLease,
   ProvisionJobStepLogRecord,
   ReconcileImageSnapshotsInput,
-  RangeInstanceRecord,
+  RangeInstanceRecord, RangeDirectoryRecord, JobTimelineOwner,
   RangeLaunchReceipt,
   RangeResourceSummary,
   RangeInstanceSchedulingRecord,
@@ -68,6 +74,8 @@ import {
   SingleInstanceBatchRecord,
   SingleInstanceBatchWithInstancesRecord,
   RangeTemplateRecord,
+  type RangeTemplateDirectoryFilter,
+  type RangeTemplateDirectoryRecord,
   SaveRangeTemplateTopologyInput,
   TemplateRevisionConflictError,
   UpsertImageSnapshotsInput,
@@ -129,7 +137,7 @@ function toBillingLineItemRecord(
 ): BillingLineItemRecord {
   return {
     ...record,
-    pretaxAmount: Number(record.pretaxAmount),
+    ...billingAmountFields(record.pretaxAmount),
     rawPayload: (record.rawPayload ?? {}) as Record<string, unknown>,
   };
 }
@@ -155,7 +163,7 @@ function toBillingAnomalyRecord(
 ): BillingAnomalyRecord {
   return {
     ...record,
-    pretaxAmount: Number(record.pretaxAmount),
+    ...billingAmountFields(record.pretaxAmount),
     rawPayload: (record.rawPayload ?? {}) as Record<string, unknown>,
   };
 }
@@ -303,12 +311,21 @@ export class PrismaAdminRepository implements AdminRepository {
     }) as Promise<PlatformUserRecord[]>;
   }
 
-  async getPlatformUserById(id: string): Promise<PlatformUserRecord | null> {
+  private withUserVisibility<T>(read: (where: Prisma.PlatformUserWhereInput) => Promise<T>) {
     const cloudWorkspaceId = getCurrentCloudWorkspaceId();
-    if (!cloudWorkspaceId) return this.prisma.platformUser.findUnique({ where: { id } }) as Promise<PlatformUserRecord | null>;
-    return runInSystemCloudWorkspaceScope(() => this.prisma.platformUser.findFirst({
-      where: { id, OR: [{ cloudWorkspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }] },
-    })) as Promise<PlatformUserRecord | null>;
+    if (!cloudWorkspaceId) return read({});
+    return runInSystemCloudWorkspaceScope(() => read({ OR: [{ cloudWorkspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }] }));
+  }
+
+  async listCreatorUsernames(ids: string[]) {
+    if (!ids.length) return [];
+    return this.withUserVisibility(where => this.prisma.platformUser.findMany({
+      where: { ...where, id: { in: ids } }, select: { id: true, username: true },
+    }));
+  }
+
+  getPlatformUserById(id: string): Promise<PlatformUserRecord | null> {
+    return this.withUserVisibility(where => this.prisma.platformUser.findFirst({ where: { ...where, id } }));
   }
 
   async getPlatformUserByUsername(username: string): Promise<PlatformUserRecord | null> {
@@ -441,6 +458,10 @@ export class PrismaAdminRepository implements AdminRepository {
     return record ? toOperationAuditEventRecord(record) : null;
   }
 
+  listRangeTemplateNames(ids: string[]) {
+    return this.prisma.rangeTemplate.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, slug: true } });
+  }
+
   async listRangeTemplates(): Promise<RangeTemplateRecord[]> {
     return this.prisma.rangeTemplate.findMany({
       include: {
@@ -454,7 +475,21 @@ export class PrismaAdminRepository implements AdminRepository {
     }) as Promise<RangeTemplateRecord[]>;
   }
 
-  async getRangeTemplateById(id: string): Promise<RangeTemplateRecord | null> {
+  listRangeTemplateDirectory(filter: RangeTemplateDirectoryFilter) {
+    const visible: Prisma.RangeTemplateWhereInput[] = [];
+    if (filter.published) visible.push({ visibility: 'platform', currentPublishedVersionId: { not: null } });
+    if (filter.ownerUserId !== undefined) visible.push({ ownerUserId: filter.ownerUserId });
+    const topology = { topologyGraph: true, topologySpec: true } as const;
+    return this.prisma.rangeTemplate.findMany({
+      where: { id: filter.id, creatorUserId: filter.creatorUserId, ...(visible.length ? { OR: visible } : {}) },
+      select: { id: true, name: true, createdBy: true, creatorUserId: true, ownerUserId: true, description: true,
+        slug: true, cloudProvider: true, iacType: true, visibility: true, revision: true, currentPublishedVersionId: true,
+        createdAt: true, updatedAt: true, ...topology, currentPublishedVersion: { select: topology }, currentDraftVersion: { select: topology } },
+      orderBy: { createdAt: 'desc' },
+    }) as Promise<RangeTemplateDirectoryRecord[]>;
+  }
+
+  async getRangeTemplateById(id: string, includeHistory = true): Promise<RangeTemplateRecord | null> {
     return this.prisma.rangeTemplate.findUnique({
       where: {
         id,
@@ -462,7 +497,7 @@ export class PrismaAdminRepository implements AdminRepository {
       include: {
         currentDraftVersion: true,
         currentPublishedVersion: true,
-        versions: true,
+        versions: includeHistory,
       },
     }) as Promise<RangeTemplateRecord | null>;
   }
@@ -486,15 +521,17 @@ export class PrismaAdminRepository implements AdminRepository {
         throw new ConflictException('Template copy idempotency key is bound to another request');
       return existing.result as SaveRangeInstanceAsTemplateResult;
     };
+    if (input.teaching) await this.prisma.$transaction(input.teaching.verifyAuthor);
     const prior = await replay();
     if (prior) return prior;
     try {
       return await this.prisma.$transaction(async tx => {
+        if (input.teaching) await input.teaching.verifyAuthor(tx);
         // Lock the source revision; creation and replay receipt commit together.
         const locked = await tx.rangeInstance.updateMany({ where: {
           id: input.rangeInstanceId, instanceMode: 'range', status: 'running',
           draftRevision: input.expectedDraftRevision,
-          ...(input.isAdmin ? {} : { ownerUserId: input.actorUserId }),
+          ...(input.isAdmin ? {} : { ownerUserId: input.teaching?.learnerId ?? input.actorUserId }),
         }, data: { draftRevision: { increment: 0 } } });
         if (locked.count !== 1) return null;
         const source = await tx.rangeInstance.findUnique({ where: { id: input.rangeInstanceId } });
@@ -519,6 +556,7 @@ export class PrismaAdminRepository implements AdminRepository {
       data: {
         name: input.name,
         createdBy: input.createdBy ?? 'admin',
+        creatorUserId: input.creatorUserId ?? null,
         ownerUserId: input.ownerUserId ?? null,
         description: input.description ?? null,
         slug: input.slug,
@@ -716,6 +754,7 @@ export class PrismaAdminRepository implements AdminRepository {
     input: SyncRangeInstanceDraftToTemplateInput,
   ): Promise<RangeTemplateRecord | null> {
     return this.prisma.$transaction(async (transaction) => {
+      if (input.verifyTeachingAuthor) await input.verifyTeachingAuthor(transaction);
       const instance = await transaction.rangeInstance.findUnique({
         where: { id: input.rangeInstanceId },
       });
@@ -857,7 +896,7 @@ export class PrismaAdminRepository implements AdminRepository {
 
         const publishedVersion = await tx.rangeTemplateVersion.update({
           where: { id: template.currentDraftVersion.id },
-          data: { status: 'published' },
+          data: { status: 'published', publishedAt: new Date() },
         });
         const nextDraft = await tx.rangeTemplateVersion.create({
           data: {
@@ -963,9 +1002,94 @@ export class PrismaAdminRepository implements AdminRepository {
     });
   }
 
+  private async checkTemplateRemoval(tx: Prisma.TransactionClient, id: string) {
+    const template = await tx.rangeTemplate.findUnique({ where: { id }, select: { id: true, cloudWorkspaceId: true } });
+    if (!template) return;
+    await tx.$queryRaw`SELECT id FROM "RangeTemplate" WHERE id=${id} AND "cloudWorkspaceId"=${template.cloudWorkspaceId} FOR UPDATE`;
+    const reference = JSON.stringify({ templateSource: { templateId: id } });
+    await assertTeachingSourceCanBeRemoved(tx, template.cloudWorkspaceId, Prisma.sql`q.item @> ${reference}::jsonb`);
+  }
+
+  async guardRangeTemplateRemoval(id: string) {
+    await this.prisma.$transaction(tx => this.checkTemplateRemoval(tx, id));
+  }
+
   async deleteRangeTemplate(id: string, expectedRevision?: number): Promise<void> {
-    await this.prisma.rangeTemplate.delete({
-      where: { id, ...(expectedRevision === undefined ? {} : { revision: expectedRevision, visibility: 'platform' }) },
+    await this.prisma.$transaction(async tx => {
+      await this.checkTemplateRemoval(tx, id);
+      await tx.rangeTemplate.delete({ where: { id, ...(expectedRevision === undefined ? {} : { revision: expectedRevision, visibility: 'platform' }) } });
+    });
+  }
+
+  private cloudImageRemovalFilter(source: CloudImageRemovalSource) {
+    const workspaceId = source.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
+    const currentWorkspace = getCurrentCloudWorkspaceId();
+    if (currentWorkspace && workspaceId !== currentWorkspace) throw new ForbiddenException('镜像不属于当前空间。');
+    const { provider, accountUid, regionId, imageId } = source;
+    return { cloudWorkspaceId: workspaceId, provider, accountScopeKey: toAccountScopeKey(accountUid), regionId, imageId };
+  }
+
+  private lockCloudImageRemovalRows(tx: Prisma.TransactionClient, where: ReturnType<PrismaAdminRepository['cloudImageRemovalFilter']>) {
+    const { cloudWorkspaceId, provider, accountScopeKey, regionId, imageId } = where;
+    return tx.$queryRaw<CloudImageRemovalReservation['snapshots']>`
+      SELECT id, status, "isAvailable" FROM "CloudImageSnapshot"
+      WHERE "cloudWorkspaceId"=${cloudWorkspaceId} AND provider::text=${provider}
+        AND "accountScopeKey"=${accountScopeKey} AND "regionId"=${regionId} AND "imageId"=${imageId}
+      ORDER BY id FOR UPDATE`;
+  }
+
+  async guardCloudImageRemoval(source: CloudImageRemovalSource, reserve: boolean): Promise<CloudImageRemovalReservation | null> {
+    const where = this.cloudImageRemovalFilter(source);
+    const { cloudWorkspaceId, provider, regionId, imageId } = where;
+    const physical = { cloudWorkspaceId, provider, cloudAccountUid: source.accountUid, regionId, imageId };
+    const single = JSON.stringify({ imageSource: physical });
+    const topology = JSON.stringify({ templateSource: { nodes: [{ imageSource: physical }] } });
+    return this.prisma.$transaction(async tx => {
+      let snapshots: CloudImageRemovalReservation['snapshots'] = [];
+      if (reserve) {
+        const key = { ...where, scope: 'custom' };
+        await tx.cloudImageSnapshot.upsert({
+          where: { cloudWorkspaceId_provider_accountScopeKey_regionId_scope_imageId: key },
+          update: {},
+          create: { ...key, accountUid: source.accountUid, sourceImageName: imageId, status: 'Missing', isAvailable: false, lastSyncedAt: new Date() },
+        });
+        snapshots = await this.lockCloudImageRemovalRows(tx, where);
+      }
+      await assertTeachingSourceCanBeRemoved(tx, cloudWorkspaceId, Prisma.sql`q.item @> ${single}::jsonb OR q.item @> ${topology}::jsonb`);
+      if (!reserve || snapshots.some(({ status }) => status === 'Deleting' || status === 'Deleted')) return null;
+      const reservedAt = new Date();
+      await tx.cloudImageSnapshot.updateMany({
+        where: { ...where, id: { in: snapshots.map(({ id }) => id) } },
+        data: { status: 'Deleting', isAvailable: false, updatedAt: reservedAt },
+      });
+      return { cloudWorkspaceId, reservedAt, snapshots };
+    });
+  }
+
+  async restoreRejectedCloudImageRemoval(reservation: CloudImageRemovalReservation): Promise<void> {
+    await this.prisma.$transaction(async tx => {
+      for (const { id, status, isAvailable } of reservation.snapshots) {
+        await tx.cloudImageSnapshot.updateMany({
+          where: { id, cloudWorkspaceId: reservation.cloudWorkspaceId, status: 'Deleting', updatedAt: reservation.reservedAt },
+          data: { status, isAvailable },
+        });
+      }
+    });
+  }
+
+  async disableCloudImageAssets(source: CloudImageRemovalSource): Promise<void> {
+    await this.prisma.platformImageAsset.updateMany({
+      where: { ...this.cloudImageRemovalFilter(source), enabled: true },
+      data: { enabled: false },
+    });
+  }
+
+  async completeCloudImageRemoval(source: CloudImageRemovalSource): Promise<void> {
+    const where = this.cloudImageRemovalFilter(source);
+    await this.prisma.$transaction(async tx => {
+      await this.lockCloudImageRemovalRows(tx, where);
+      await tx.cloudImageSnapshot.updateMany({ where, data: { status: 'Deleted', isAvailable: false, lastSyncedAt: new Date() } });
+      await tx.platformImageAsset.updateMany({ where: { ...where, enabled: true }, data: { enabled: false } });
     });
   }
 
@@ -981,6 +1105,7 @@ export class PrismaAdminRepository implements AdminRepository {
         systemDiskSize: input.systemDiskSize,
         quantity: input.quantity,
         remark: input.remark ?? null,
+        creatorUserId: input.creatorUserId ?? null,
         createdBy: input.createdBy ?? null,
         ownerUserId: input.ownerUserId ?? null,
         expiresAt: input.expiresAt ?? null,
@@ -1000,40 +1125,59 @@ export class PrismaAdminRepository implements AdminRepository {
     return ids.length ? this.prisma.singleInstanceBatch.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : [];
   }
 
-  async listSingleInstanceBatchesWithInstances(): Promise<SingleInstanceBatchWithInstancesRecord[]> {
-    const batches = await this.prisma.singleInstanceBatch.findMany({
-      include: {
-        instances: {
-          orderBy: {
-            createdAt: 'asc',
-          },
-        },
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
+  async listSingleInstanceBatchesWithInstances(id?: string): Promise<SingleInstanceBatchWithInstancesRecord[]> {
+    const batches = await this.prisma.singleInstanceBatch.findMany({ where: { id },
+      include: { instances: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } }, orderBy: { createdAt: 'desc' },
     });
-
-    return batches.map((record) => ({
-      batch: record as unknown as SingleInstanceBatchRecord,
-      instances: record.instances as unknown as RangeInstanceRecord[],
-    }));
+    return batches.map(({ instances, ...batch }) => ({ batch, instances: instances as unknown as RangeInstanceRecord[] }));
   }
 
-  async getSingleInstanceBatchWithInstancesById(id: string): Promise<SingleInstanceBatchWithInstancesRecord | null> {
-    const record = await this.prisma.singleInstanceBatch.findUnique({
-      where: { id }, include: { instances: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
-    });
-    return record ? { batch: record as unknown as SingleInstanceBatchRecord,
-      instances: record.instances as unknown as RangeInstanceRecord[] } : null;
+  async getSingleInstanceBatchWithInstancesById(id: string) {
+    if (!id) return null;
+    const [batch] = await this.listSingleInstanceBatchesWithInstances(id);
+    return batch ?? null;
   }
 
-  async listRangeInstances(): Promise<RangeInstanceRecord[]> {
-    return this.prisma.rangeInstance.findMany({
-      orderBy: {
-        createdAt: 'desc',
+  async listStandaloneSingleInstances(): Promise<RangeInstanceRecord[]> {
+    const workspace = getCurrentCloudWorkspaceId();
+    // A legacy reference to a batch outside the visible workspace still belongs in the standalone list.
+    return this.prisma.rangeInstance.findMany({ where: { instanceMode: 'single', OR: [
+      { singleInstanceBatchId: null }, ...(workspace ? [{ singleInstanceBatch: { is: { cloudWorkspaceId: { not: workspace } } } }] : []),
+    ] }, orderBy: { createdAt: 'desc' } }) as Promise<RangeInstanceRecord[]>;
+  }
+
+  countCurrentSingleInstances() {
+    return this.prisma.rangeInstance.count({ where: { instanceMode: 'single', status: { notIn: ['destroyed', 'create_failed'] } } });
+  }
+
+  async listRangeDirectory(ownerId?: string) {
+    return this.prisma.rangeInstance.findMany({ where: { instanceMode: 'range', ownerUserId: ownerId }, orderBy: { createdAt: 'desc' },
+      select: { id: true, name: true, createdBy: true, creatorUserId: true, ownerUserId: true, cloudWorkspaceId: true, instanceMode: true,
+        status: true, templateId: true, templateNameSnapshot: true, teachingAttemptId: true, teachingPaperItemId: true,
+        createdAt: true, expiresAt: true, lastJobId: true, powerControl: true, errorSummary: true, accessEntry: true } }) as Promise<RangeDirectoryRecord[]>;
+  }
+
+  async listRangeInstances(instanceMode?: RangeInstanceRecord['instanceMode']): Promise<RangeInstanceRecord[]> {
+    return this.prisma.rangeInstance.findMany({ where: { instanceMode }, orderBy: { createdAt: 'desc' } }) as Promise<RangeInstanceRecord[]>;
+  }
+
+  async listRangeInstanceTeachingContexts(ids: string[]) {
+    if (!ids.length) return [];
+    const rows = await this.prisma.rangeInstance.findMany({
+      where: { id: { in: ids }, teachingAttemptId: { not: null }, teachingPaperItemId: { not: null } },
+      select: {
+        id: true,
+        teachingAttempt: { select: { participant: { select: {
+          username: true, task: { select: { className: true, title: true } },
+        } } } },
+        teachingPaperItem: { select: { questionVersion: { select: { title: true } } } },
       },
-    }) as Promise<RangeInstanceRecord[]>;
+    });
+    return rows.flatMap(({ id, teachingAttempt, teachingPaperItem }) => {
+      if (!teachingAttempt || !teachingPaperItem) return [];
+      const { username, task } = teachingAttempt.participant;
+      return [{ id, className: task.className, taskName: task.title, username, questionName: teachingPaperItem.questionVersion.title }];
+    });
   }
 
   async listBillingSourceInstances(): Promise<import('../admin/admin.repository').BillingSourceInstance[]> {
@@ -1099,9 +1243,12 @@ export class PrismaAdminRepository implements AdminRepository {
 
   async createRangeInstance(input: CreateRangeInstanceInput, initialJob?: { triggeredBy: string; topologySnapshot: ProvisionJobTopologySnapshot; expectedTemplateRevision?: number }): Promise<RangeInstanceRecord> {
     const data = {
+        ...(input.id ? { id: input.id } : {}),
+        ...(input.teachingAttemptId ? { teachingAttemptId: input.teachingAttemptId, teachingPaperItemId: input.teachingPaperItemId } : {}),
         cloudProvider: input.cloudProvider ?? workspaceProvider(),
         name: input.name,
         createdBy: input.createdBy ?? 'admin',
+        creatorUserId: input.creatorUserId ?? null,
         ownerUserId: input.ownerUserId ?? null,
         templateId: input.templateId ?? null,
         sourceTemplateVersionId: input.sourceTemplateVersionId ?? null,
@@ -1154,7 +1301,7 @@ export class PrismaAdminRepository implements AdminRepository {
     if (!initialJob) {
       return this.prisma.rangeInstance.create({ data }) as Promise<RangeInstanceRecord>;
     }
-    return this.prisma.$transaction(async transaction => {
+    const write = async (transaction: Prisma.TransactionClient) => {
       if (initialJob.expectedTemplateRevision !== undefined && input.templateId) {
         const frozen = await transaction.rangeTemplate.updateMany({ where: { id: input.templateId, revision: initialJob.expectedTemplateRevision }, data: { revision: { increment: 0 } } });
         if (frozen.count !== 1) throw new TemplateRevisionConflictError();
@@ -1165,7 +1312,10 @@ export class PrismaAdminRepository implements AdminRepository {
         topologySnapshot: initialJob.topologySnapshot as Prisma.InputJsonValue,
       } });
       return transaction.rangeInstance.update({ where: { id: instance.id }, data: { lastJobId: job.id } }) as Promise<RangeInstanceRecord>;
-    });
+    };
+    return typeof this.prisma.$transaction === 'function'
+      ? this.prisma.$transaction(write)
+      : write(this.prisma as unknown as Prisma.TransactionClient);
   }
 
   async getRangeInstanceById(id: string): Promise<RangeInstanceRecord | null> {
@@ -1240,7 +1390,7 @@ export class PrismaAdminRepository implements AdminRepository {
   }
 
   async updateInstancePowerForClaim(id: string, startedAt: Date, input: UpdateRangeInstanceInput, jobInput: UpdateProvisionJobInput) {
-    return this.prisma.$transaction(async tx => {
+    return this.powerTransaction(async tx => {
       const job = await tx.provisionJob.findUnique({ where: { id } });
       if (!job || !['economical_stop', 'resume', 'change_expiry'].includes(job.jobType)) return false;
       const source = await tx.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } });
@@ -1387,6 +1537,7 @@ export class PrismaAdminRepository implements AdminRepository {
     input: SaveRangeInstanceDraftInput,
   ): Promise<RangeInstanceRecord | null> {
     return this.prisma.$transaction(async (transaction) => {
+      if (input.verifyTeaching) await input.verifyTeaching(transaction);
       const result = await transaction.rangeInstance.updateMany({
         where: {
           id,
@@ -1412,8 +1563,9 @@ export class PrismaAdminRepository implements AdminRepository {
     });
   }
 
-  async discardRangeInstanceDraft(id: string, expectedDraftRevision: number): Promise<RangeInstanceRecord | null> {
+  async discardRangeInstanceDraft(id: string, expectedDraftRevision: number, verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>): Promise<RangeInstanceRecord | null> {
     return this.prisma.$transaction(async (transaction) => {
+      if (verifyTeaching) await verifyTeaching(transaction);
       const result = await transaction.rangeInstance.updateMany({
         where: {
           id,
@@ -1442,6 +1594,7 @@ export class PrismaAdminRepository implements AdminRepository {
   async applyRangeInstanceDraft(input: ApplyRangeInstanceDraftInput): Promise<ProvisionJobRecord | null> {
     try {
       return await this.prisma.$transaction(async (transaction) => {
+        if (input.verifyTeaching) await input.verifyTeaching(transaction);
         await transaction.rangeInstance.updateMany({ where: { id: input.rangeInstanceId }, data: { draftRevision: { increment: 0 } } });
         const instance = await transaction.rangeInstance.findUnique({
           where: { id: input.rangeInstanceId },
@@ -1566,8 +1719,46 @@ export class PrismaAdminRepository implements AdminRepository {
     });
   }
 
-  async listProvisionJobs(): Promise<ProvisionJobRecord[]> {
+  listInstancePowerHistory(instanceIds: string[]) {
     return this.prisma.provisionJob.findMany({
+      where: { rangeInstanceId: { in: instanceIds }, jobType: { in: ['economical_stop', 'resume'] } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 100,
+      select: { id: true, rangeInstanceId: true, jobType: true, status: true, errorSummary: true,
+        createdAt: true, startedAt: true, finishedAt: true, stepLogs: {
+          where: { stepName: { startsWith: 'power\\_' } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: { stepName: true, status: true, message: true, createdAt: true },
+        } },
+    });
+  }
+
+  listInstanceExpiryJobs(instanceIds: string[], filter: ExpiryJobFilter = {}) {
+    return this.prisma.provisionJob.findMany({ where: { rangeInstanceId: { in: instanceIds }, jobType: 'change_expiry', status: filter.status,
+      ...(filter.delegatedActorId !== undefined ? { triggeredBy: filter.delegatedActorId,
+        topologySnapshot: { path: ['expiryPlan', 'workspaceTiming'], equals: 'expiry' } } : {}),
+    }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: filter.take }) as Promise<ProvisionJobRecord[]>;
+  }
+
+  async hasActiveProvisionJob(instanceId: string) {
+    return Boolean(await this.prisma.provisionJob.findFirst({ where: { rangeInstanceId: instanceId, status: { in: ['pending', 'running'] } }, select: { id: true } }));
+  }
+
+  async hasActiveImagePacking(instanceId: string) {
+    return Boolean(await this.prisma.packedImageArtifact.findFirst({ where: { sourceRangeInstanceId: instanceId,
+      status: { in: ['pending', 'creating', 'deleting'] } }, select: { id: true } }));
+  }
+
+  listHistoryJobTimeline(mode: RangeInstanceRecord['instanceMode'], ids: string[], owner?: JobTimelineOwner) {
+    return this.prisma.provisionJob.findMany({ where: { rangeInstanceId: { in: ids }, rangeInstance: {
+      instanceMode: mode, cloudWorkspaceId: getCurrentCloudWorkspaceId() ?? undefined, status: { in: ['create_failed', 'destroyed'] },
+      ...(owner ? { OR: [{ ownerUserId: owner.id }, { createdBy: owner.id, ...(owner.legacy ? {} : { ownerUserId: null }) }],
+        ...(mode === 'range' ? { teachingAttemptId: null, teachingPaperItemId: null } : {}) } : {}),
+    } }, orderBy: { createdAt: 'desc' }, select: { id: true, rangeInstanceId: true, jobType: true, status: true,
+      startedAt: true, finishedAt: true, createdAt: true, updatedAt: true, triggeredBy: true } });
+  }
+
+  async listProvisionJobs(rangeInstanceId?: string): Promise<ProvisionJobRecord[]> {
+    return this.prisma.provisionJob.findMany({
+      ...(rangeInstanceId ? { where: { rangeInstanceId } } : {}),
       orderBy: {
         createdAt: 'desc',
       },
@@ -1578,6 +1769,7 @@ export class PrismaAdminRepository implements AdminRepository {
     const limit = input.limit ?? 100;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('Pending job page size must be between 1 and 1000');
     return this.prisma.provisionJob.findMany({ where: { status: 'pending', availableAt: { lte: input.now ?? new Date() },
+      ...(input.instanceMode ? { rangeInstance: { instanceMode: input.instanceMode } } : {}),
       ...(input.after ? { OR: [{ createdAt: { gt: input.after.createdAt } },
         { createdAt: input.after.createdAt, id: { gt: input.after.id } }] } : {}),
     }, take: limit, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -1588,6 +1780,7 @@ export class PrismaAdminRepository implements AdminRepository {
     const operation = input.intakeOperation;
     try {
       return await this.prisma.$transaction(async transaction => {
+        if (input.verifyTeaching) await input.verifyTeaching(transaction);
         if (operation) {
           if (operation.actorUserId !== input.triggeredBy) throw new ConflictException('恢复请求身份不一致。');
           const previous = await this.lockRangeIntake(transaction, operation);
@@ -1672,6 +1865,9 @@ export class PrismaAdminRepository implements AdminRepository {
       const instance = await tx.rangeInstance.findUnique({ where: { id: input.rangeInstanceId } });
       if (!instance || instance.lastJobId !== observed.lastJobId) return null;
       const previous = instance.lastJobId ? await tx.provisionJob.findUnique({ where: { id: instance.lastJobId } }) : null;
+      // A recovered teaching power or create job can be pending with a cloud result still in flight.
+      if (instance.teachingAttemptId && previous && ['pending', 'running'].includes(previous.status)
+        && previous.jobType !== 'refresh_status') return null;
       const decision = expiredSingleDestroyDecision(instance, previous, input.now);
       if (!decision || await tx.provisionJob.count({ where: { rangeInstanceId: instance.id,
         status: { in: ['pending', 'running'] }, ...(decision.supersedeJobId ? { id: { not: decision.supersedeJobId } } : {}) } })) return null;
@@ -1687,6 +1883,25 @@ export class PrismaAdminRepository implements AdminRepository {
       // Supersession, job insertion and lastJobId move commit together, or all roll back.
       return job as ProvisionJobRecord;
     }, { timeout: 10_000, maxWait: 5_000 });
+  }
+
+  async claimNodeResetIntent(job: ProvisionJobRecord, target: NonNullable<ProvisionJobTopologySnapshot['nodeReset']>, verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>) {
+    return this.prisma.$transaction(async tx => {
+      if (verifyTeaching) await verifyTeaching(tx);
+      const [locked] = await tx.$queryRaw<{ id: string }[]>`SELECT i.id FROM "RangeInstance" i WHERE i.id = ${job.rangeInstanceId}
+        AND i."cloudWorkspaceId" = ${target.cloudWorkspaceId} AND i."lastJobId" = ${job.id} AND i.status = 'running'
+        AND i."ownerUserId" IS NOT DISTINCT FROM ${target.ownerUserId} AND (i."expiresAt" IS NULL OR i."expiresAt" > clock_timestamp())
+        AND i."resourceSummary"->'hostIds'->>${target.nodeId} = ${target.instanceId}
+        AND i."resourceSummary"->'systemDiskIds'->>${target.nodeId} = ${target.systemDiskId} FOR UPDATE`;
+      if (!locked || !job.startedAt) return false;
+      const [claim] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "ProvisionJob" WHERE id = ${job.id} AND "rangeInstanceId" = ${job.rangeInstanceId}
+        AND "cloudWorkspaceId" = ${target.cloudWorkspaceId} AND "jobType" = 'reset' AND status = 'running' AND "startedAt" = ${job.startedAt} FOR UPDATE`;
+      if (!claim || await tx.provisionJobStepLog.findFirst({ where: { jobId: job.id, stepName: 'node_reset_reinit_intent' }, select: { id: true } })) return false;
+      const now = new Date();
+      await tx.provisionJobStepLog.create({ data: { jobId: job.id, cloudWorkspaceId: target.cloudWorkspaceId, stepName: 'node_reset_reinit_intent',
+        status: 'succeeded', startedAt: now, finishedAt: now, message: '已记录原系统盘的唯一恢复请求。' } });
+      return true;
+    });
   }
 
   async claimRangeProvisionJob(id: string, startedAt: Date): Promise<ProvisionJobRecord | null> {
@@ -1752,7 +1967,8 @@ export class PrismaAdminRepository implements AdminRepository {
     return this.prisma.$transaction(async transaction => {
       const job = await this.lockRangeClaim(transaction, id, startedAt);
       if (!job) return null;
-      return transaction.rangeInstance.update({ where: { id: job.rangeInstanceId }, data: this.rangeInstanceUpdateData(input) }) as Promise<RangeInstanceRecord>;
+      const patch = await this.withoutClosedTeachingAccess(transaction, job.rangeInstanceId, input);
+      return transaction.rangeInstance.update({ where: { id: job.rangeInstanceId }, data: this.rangeInstanceUpdateData(patch) }) as Promise<RangeInstanceRecord>;
     });
   }
 
@@ -1836,8 +2052,9 @@ export class PrismaAdminRepository implements AdminRepository {
   }
 
   private async recoverSingleInstanceRefreshJobs(now: Date) {
+    const mayContinue = { OR: [{ teachingAttemptId: null }, { teachingAttempt: { environmentCloseRequestedAt: null } }] };
     const candidates = await this.prisma.rangeInstance.findMany({ where: {
-      instanceMode: 'single', status: 'creating', expiresAt: { gt: now },
+      ...mayContinue, instanceMode: 'single', status: 'creating', expiresAt: { gt: now },
       lastJob: { OR: [
         { status: 'succeeded', jobType: { in: ['create', 'retry', 'refresh_status'] } },
         { status: 'failed', jobType: 'refresh_status' },
@@ -1852,7 +2069,7 @@ export class PrismaAdminRepository implements AdminRepository {
         // Use the same job -> instance lock order as completion and expiry.
         await tx.$queryRaw`SELECT id FROM "ProvisionJob" WHERE id = ${observed.lastJobId}
           AND "cloudWorkspaceId" = ${observed.cloudWorkspaceId} FOR UPDATE`;
-        const locked = await tx.rangeInstance.updateMany({ where: { id: observed.id,
+        const locked = await tx.rangeInstance.updateMany({ where: { ...mayContinue, id: observed.id,
           lastJobId: observed.lastJobId, instanceMode: 'single', status: 'creating', expiresAt: { gt: now } },
           data: { draftRevision: { increment: 0 } } });
         if (locked.count !== 1) return;
@@ -2000,6 +2217,7 @@ export class PrismaAdminRepository implements AdminRepository {
   async listImageSnapshots(filter: ListImageSnapshotsFilter): Promise<CloudImageSnapshotRecord[]> {
     return this.prisma.cloudImageSnapshot.findMany({
       where: {
+        ...(filter.ids ? { id: { in: filter.ids } } : {}),
         ...(filter.provider !== undefined ? { provider: filter.provider } : {}),
         ...(filter.accountUid !== undefined ? { accountUid: filter.accountUid } : {}),
         ...(filter.regionId !== undefined ? { regionId: filter.regionId } : {}),
@@ -2059,18 +2277,46 @@ export class PrismaAdminRepository implements AdminRepository {
   }
 
   async reconcileImageSnapshots(input: ReconcileImageSnapshotsInput): Promise<void> {
-    await this.upsertImageSnapshots(input);
-
-    const imageIds = input.snapshots.map((snapshot) => snapshot.imageId);
-
-    const where = { provider: input.provider, accountScopeKey: toAccountScopeKey(input.accountUid), regionId: input.regionId, scope: input.scope, ...(imageIds.length ? { imageId: { notIn: imageIds } } : {}) };
+    const workspace = getCurrentCloudWorkspaceScope();
+    if (workspace && !('system' in workspace) && (workspace.isReadOnly || workspace.provider !== input.provider || workspace.accountUid !== input.accountUid)) {
+      throw new ConflictException('镜像目录与账号工作空间不一致。');
+    }
+    const workspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
+    const accountScopeKey = toAccountScopeKey(input.accountUid);
+    const where = { cloudWorkspaceId: workspaceId, provider: input.provider, accountScopeKey, regionId: input.regionId, scope: input.scope };
+    const observedAt = input.observedAt ?? new Date();
+    const rows = input.snapshots;
     await this.prisma.$transaction(async tx => {
-      const missing = await tx.cloudImageSnapshot.findMany({ where, select: { id: true } });
-      await tx.cloudImageSnapshot.updateMany({ where: { ...where, OR: [{ status: null }, { status: { notIn: ['Deleting', 'Deleted'] } }] }, data: { status: 'Missing', isAvailable: false } });
-      if (missing.length) {
-        await tx.platformImageAsset.updateMany({ where: { sourceSnapshotId: { in: missing.map(item => item.id) } }, data: { enabled: false } });
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify(where)}, 0))`;
+      const latest = await tx.cloudImageSnapshot.findFirst({ where, orderBy: { lastSyncedAt: 'desc' }, select: { lastSyncedAt: true } });
+      if (latest && latest.lastSyncedAt > observedAt) return;
+      if (rows.length) {
+        // One complete regional page set is published atomically, including links to older unbound assets.
+        await tx.$executeRaw`INSERT INTO "CloudImageSnapshot" AS old
+          (id, "cloudWorkspaceId", provider, "accountUid", "accountScopeKey", "regionId", scope, "imageId", "sourceImageName",
+           "osType", platform, architecture, "minimumSystemDiskSize", status, "isAvailable", "lastSyncedAt", "updatedAt")
+          SELECT gen_random_uuid()::text, ${workspaceId}, ${input.provider}::"CloudProvider", ${input.accountUid}, ${accountScopeKey},
+            ${input.regionId}, ${input.scope}, r."imageId", r."sourceImageName", r."osType", r.platform, r.architecture,
+            r."minimumSystemDiskSize", r.status, COALESCE(r."isAvailable", true), ${observedAt}, now()
+          FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r("imageId" text, "sourceImageName" text, "osType" text,
+            platform text, architecture text, "minimumSystemDiskSize" integer, status text, "isAvailable" boolean)
+          ORDER BY r."imageId"
+          ON CONFLICT ("cloudWorkspaceId", provider, "accountScopeKey", "regionId", scope, "imageId") DO UPDATE SET
+            "sourceImageName"=EXCLUDED."sourceImageName", "osType"=EXCLUDED."osType", platform=EXCLUDED.platform,
+            architecture=EXCLUDED.architecture, "minimumSystemDiskSize"=COALESCE(EXCLUDED."minimumSystemDiskSize",old."minimumSystemDiskSize"),
+            status=EXCLUDED.status, "isAvailable"=EXCLUDED."isAvailable", "lastSyncedAt"=EXCLUDED."lastSyncedAt", "updatedAt"=now()
+          WHERE old.status IS NULL OR old.status NOT IN ('Deleting','Deleted')`;
+        await tx.$executeRaw`UPDATE "PlatformImageAsset" a SET "sourceSnapshotId"=s.id, "sourceScope"=s.scope, "updatedAt"=now()
+          FROM "CloudImageSnapshot" s WHERE s."cloudWorkspaceId"=${workspaceId} AND s.provider=${input.provider}::"CloudProvider"
+            AND s."accountScopeKey"=${accountScopeKey} AND s."regionId"=${input.regionId} AND s.scope=${input.scope} AND s."lastSyncedAt"=${observedAt}
+            AND a."cloudWorkspaceId"=s."cloudWorkspaceId" AND a.provider=s.provider AND a."accountScopeKey"=s."accountScopeKey"
+            AND a."regionId"=s."regionId" AND a."imageId"=s."imageId" AND a."sourceSnapshotId" IS NULL`;
       }
-    });
+      const missing = { ...where, ...(rows.length ? { imageId: { notIn: rows.map(row => row.imageId) } } : {}) };
+      await tx.cloudImageSnapshot.updateMany({ where: { ...missing, OR: [{ status: null }, { status: { notIn: ['Deleting','Deleted'] } }] },
+        data: { status: 'Missing', isAvailable: false, lastSyncedAt: observedAt } });
+      await tx.platformImageAsset.updateMany({ where: { cloudWorkspaceId: workspaceId, enabled: true, sourceSnapshot: { is: missing } }, data: { enabled: false } });
+    }, { timeout: 30_000 });
   }
 
   async listImageCatalogItems(filter: ListImageCatalogItemsFilter = {}): Promise<ImageCatalogItemRecord[]> {
@@ -2122,6 +2368,7 @@ export class PrismaAdminRepository implements AdminRepository {
   async listPlatformImageAssets(filter: ListPlatformImageAssetsFilter = {}): Promise<PlatformImageAssetRecord[]> {
     const assets = await this.prisma.platformImageAsset.findMany({
       where: {
+        id: filter.id, creatorUserId: filter.creatorUserId,
         ...(filter.provider !== undefined ? { provider: filter.provider } : {}),
         ...(filter.accountUid !== undefined ? { accountUid: filter.accountUid } : {}),
         ...(filter.accountScopeKey !== undefined ? { accountScopeKey: filter.accountScopeKey } : {}),
@@ -2198,6 +2445,7 @@ export class PrismaAdminRepository implements AdminRepository {
         defaultPassword: input.defaultPassword ?? null,
         description: input.description ?? null,
         ownerUserId: input.ownerUserId ?? null,
+        creatorUserId: input.creatorUserId ?? null,
         visibility: input.visibility ?? 'private',
         enabled: true,
       },
@@ -2298,6 +2546,7 @@ export class PrismaAdminRepository implements AdminRepository {
   }
 
   async hasActiveImageImportForArtifact(input: {
+    regionId?: string;
     platformImageAssetId?: string | null;
     sourceSnapshotId?: string | null;
     imageId?: string | null;
@@ -2305,7 +2554,7 @@ export class PrismaAdminRepository implements AdminRepository {
     const references = [
       input.platformImageAssetId ? { platformImageAssetId: input.platformImageAssetId } : null,
       input.sourceSnapshotId ? { sourceSnapshotId: input.sourceSnapshotId } : null,
-      input.imageId ? { imageId: input.imageId } : null,
+      input.imageId ? { imageId: input.imageId, ...(input.regionId ? { OR: [{ regionId: input.regionId }, { regionId: null, cloudAccountContext: { regionId: input.regionId } }] } : {}) } : null,
     ].filter(
       (value): value is { platformImageAssetId: string } | { sourceSnapshotId: string } | { imageId: string } =>
         value !== null,
@@ -2341,17 +2590,21 @@ export class PrismaAdminRepository implements AdminRepository {
     });
   }
 
-  async withSingleInstanceControlLock<T>(work: () => Promise<T>): Promise<T> {
+  withSingleInstanceControlLock<T>(work: () => Promise<T>): Promise<T> {
+    return this.withSingleInstanceControlTransaction(work);
+  }
+
+  async withSingleInstanceControlTransaction<T>(work: (repository: AdminRepository) => Promise<T>): Promise<T> {
     return this.prisma.$transaction(async (tx) => {
       // Serialize native job intake/network lifecycle across API processes, not cloud execution.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(714921, 1)`;
-      return work();
+      return work(new PrismaAdminRepository(tx as unknown as PrismaService));
     }, { timeout: 15 * 60_000, maxWait: 30_000 });
   }
 
-  async withSingleInstanceTransaction<T>(work: (repository: AdminRepository) => Promise<T>): Promise<T> {
+  async withSingleInstanceTransaction<T>(work: (repository: AdminRepository, tx?: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     // Network preparation and the outer control lock belong to the caller.
-    return this.prisma.$transaction(tx => work(new PrismaAdminRepository(tx as unknown as PrismaService)),
+    return this.prisma.$transaction(tx => work(new PrismaAdminRepository(tx as unknown as PrismaService), tx),
       { timeout: 10_000, maxWait: 5_000 });
   }
 
@@ -2394,7 +2647,7 @@ export class PrismaAdminRepository implements AdminRepository {
     }
   }
 
-  async commitSingleInstanceClaim(job: ProvisionJobRecord, instancePatch: UpdateRangeInstanceInput, jobPatch?: UpdateProvisionJobInput) {
+  async commitSingleInstanceClaim(job: ProvisionJobRecord, instancePatch: UpdateRangeInstanceInput, jobPatch?: UpdateProvisionJobInput, verifiedRelease = false) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT id FROM "ProvisionJob" WHERE id = ${job.id} AND "cloudWorkspaceId" = ${getCurrentCloudWorkspaceId() ?? 'legacy-unbound'} FOR UPDATE`;
       await tx.$executeRaw`SELECT id FROM "RangeInstance" WHERE id = ${job.rangeInstanceId} AND "cloudWorkspaceId" = ${getCurrentCloudWorkspaceId() ?? 'legacy-unbound'} FOR UPDATE`;
@@ -2404,15 +2657,28 @@ export class PrismaAdminRepository implements AdminRepository {
         || currentJob.startedAt?.getTime() !== job.startedAt.getTime()
         || instance?.lastJobId !== job.id || instance.instanceMode !== 'single' || ['destroyed','create_failed'].includes(instance.status)) return false;
       const jsonFields = new Set(['accessEntry', 'resourceSummary', 'singleInstanceConfig', 'runtimeTopologyGraph', 'runtimeScenarioTemplateSpec', 'runtimeCompiledProvisionSpec']);
-      const data = Object.fromEntries(Object.entries(instancePatch).map(([key, value]) => [key, jsonFields.has(key) && value === null ? Prisma.DbNull : value]));
+      const patch = instance.teachingAttemptId ? await this.withoutClosedTeachingAccess(tx, instance.id, instancePatch) : instancePatch;
+      const data = Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, jsonFields.has(key) && value === null ? Prisma.DbNull : value]));
       await tx.rangeInstance.update({ where: { id: instance.id }, data: data as Prisma.RangeInstanceUncheckedUpdateInput });
       if (jobPatch) {
         const { topologySnapshot, ...data } = jobPatch;
         await tx.provisionJob.update({ where: { id: job.id }, data: { ...data,
           ...(topologySnapshot ? { topologySnapshot: topologySnapshot as Prisma.InputJsonValue } : {}) } });
       }
+      if (verifiedRelease && instancePatch.status === 'destroyed' && jobPatch?.status === 'succeeded') {
+        const now = new Date();
+        await tx.provisionJobStepLog.create({ data: { jobId: job.id, cloudWorkspaceId: instance.cloudWorkspaceId, stepName: 'verify_destroy',
+          status: 'succeeded', startedAt: now, finishedAt: now, message: '原单机已完成云端释放核验。' } });
+      }
       return true;
     });
+  }
+
+  private async withoutClosedTeachingAccess(tx: Prisma.TransactionClient, id: string, input: UpdateRangeInstanceInput) {
+    if (input.status !== 'running' && !(input.status === 'creating' && input.accessEntry)) return input;
+    const closing = await tx.rangeInstance.count({ where: { id, teachingAttempt: { environmentCloseRequestedAt: { not: null } } } });
+    // Keep late cloud inventory and the original job receipt while withholding a usable instance.
+    return closing ? { ...input, status: 'creating' as const, accessEntry: null } : input;
   }
 
   async listSingleInstanceNetworkProfiles() {
@@ -2439,7 +2705,7 @@ export class PrismaAdminRepository implements AdminRepository {
     return this.prisma.packedImageArtifact.findUnique({ where: { id } }) as unknown as Promise<PackedImageArtifactRecord | null>;
   }
 
-  async listPackedImageArtifacts(filter: Partial<Pick<PackedImageArtifactRecord, 'imageId' | 'sourceSnapshotId' | 'platformImageAssetId' | 'cloudAccountUid' | 'regionId'>> = {}): Promise<PackedImageArtifactRecord[]> {
+  async listPackedImageArtifacts(filter: Partial<Pick<PackedImageArtifactRecord, 'imageId' | 'sourceSnapshotId' | 'platformImageAssetId' | 'cloudAccountUid' | 'regionId' | 'sourceRangeInstanceId' | 'sourceInstanceId'>> = {}): Promise<PackedImageArtifactRecord[]> {
     return this.prisma.packedImageArtifact.findMany({ where: filter, orderBy: { createdAt: 'desc' } }) as unknown as Promise<PackedImageArtifactRecord[]>;
   }
 
@@ -2630,7 +2896,7 @@ export class PrismaAdminRepository implements AdminRepository {
         rangeInstanceId, jobType: { in: ['create', 'retry', ...(input.cloudAccountUid ? ['update' as const] : [])] } } });
       if (!source) return false;
       const operation = (source.topologySnapshot as { operation?: string } | null)?.operation;
-      if (operation === 'destroy' || source.jobType === 'update' && operation !== 'update') return false;
+      if (source.jobType === 'update' ? operation !== 'update' : !isProvisionLaunchJob(source)) return false;
       const updated = await tx.billingLedgerResource.updateMany({ where: { id: ledger.id, cloudWorkspaceId,
         cloudProvider: ledger.cloudProvider, cloudAccountUid: ledger.cloudAccountUid, regionId: ledger.regionId,
         cloudResourceId: ledger.cloudResourceId, cloudResourceType: ledger.cloudResourceType,
@@ -2696,10 +2962,10 @@ export class PrismaAdminRepository implements AdminRepository {
       await tx.billingLineItem.deleteMany({ where });
       await tx.billingAnomaly.deleteMany({ where });
       if (input.lineItems.length) {
-        await tx.billingLineItem.createMany({ data: input.lineItems.map(item => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
+        await tx.billingLineItem.createMany({ data: input.lineItems.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
       }
       if (input.anomalies.length) {
-        await tx.billingAnomaly.createMany({ data: input.anomalies.map(item => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
+        await tx.billingAnomaly.createMany({ data: input.anomalies.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
       }
     }, { timeout: 30_000 });
   }
@@ -2730,7 +2996,7 @@ export class PrismaAdminRepository implements AdminRepository {
             billItem: item.billItem,
             cloudResourceId: item.cloudResourceId,
             cloudResourceType: item.cloudResourceType,
-            pretaxAmount: new Prisma.Decimal(item.pretaxAmount),
+            pretaxAmount: new Prisma.Decimal(item.pretaxAmountExact ?? item.pretaxAmount),
             currency: item.currency,
             billingScope: item.billingScope,
             ownerUserId: item.ownerUserId ?? null,
@@ -2749,7 +3015,7 @@ export class PrismaAdminRepository implements AdminRepository {
             billItem: item.billItem,
             cloudResourceId: item.cloudResourceId,
             cloudResourceType: item.cloudResourceType,
-            pretaxAmount: new Prisma.Decimal(item.pretaxAmount),
+            pretaxAmount: new Prisma.Decimal(item.pretaxAmountExact ?? item.pretaxAmount),
             currency: item.currency,
             billingScope: item.billingScope,
             ownerUserId: item.ownerUserId ?? null,
@@ -2816,7 +3082,7 @@ export class PrismaAdminRepository implements AdminRepository {
         billingDate: input.billingDate instanceof Date ? input.billingDate : new Date(input.billingDate),
         cloudResourceId: input.cloudResourceId,
         cloudResourceType: input.cloudResourceType,
-        pretaxAmount: new Prisma.Decimal(input.pretaxAmount),
+        pretaxAmount: new Prisma.Decimal(input.pretaxAmountExact ?? input.pretaxAmount),
         currency: input.currency,
         reason: input.reason,
         rawPayload: (input.rawPayload ?? {}) as Prisma.InputJsonValue,
@@ -2830,7 +3096,7 @@ export class PrismaAdminRepository implements AdminRepository {
         billingDate: input.billingDate instanceof Date ? input.billingDate : new Date(input.billingDate),
         cloudResourceId: input.cloudResourceId,
         cloudResourceType: input.cloudResourceType,
-        pretaxAmount: new Prisma.Decimal(input.pretaxAmount),
+        pretaxAmount: new Prisma.Decimal(input.pretaxAmountExact ?? input.pretaxAmount),
         currency: input.currency,
         reason: input.reason,
         rawPayload: (input.rawPayload ?? {}) as Prisma.InputJsonValue,

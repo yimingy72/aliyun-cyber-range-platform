@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { useAdminSession } from '../components/admin/use-admin-session';
+import { defaultAdminPath } from '../lib/admin-modules';
 
 export default function HomePage() {
   const router = useRouter();
@@ -14,8 +15,8 @@ export default function HomePage() {
       return;
     }
 
-    router.replace(session.token ? '/admin/scenarios' : '/admin/login');
-  }, [router, session.isReady, session.token]);
+    router.replace(defaultAdminPath(session.token ? session.profile : null));
+  }, [router, session.isReady, session.profile, session.token]);
 
   return null;
 }

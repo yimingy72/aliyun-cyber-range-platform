@@ -14,16 +14,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RangeInstance, RangeInstanceDetail } from '../../lib/admin-types';
 import { beginRangeRecoveryIntent, readRangeRecoveryIntent } from '../../lib/range-recovery-intent';
+import { AdminScreenCacheProvider } from '../../lib/admin-screen-cache';
 
 const mock = vi.hoisted(() => ({ list: vi.fn(), jobs: vi.fn(), detail: vi.fn(), access: vi.fn(), destroy: vi.fn(), download: vi.fn(),
   push: vi.fn(), replace: vi.fn(), logout: vi.fn(), active: true,
-  workspace: { id: 'workspace-a', isReadOnly: false },
+  search: '', workspace: { id: 'workspace-a', isReadOnly: false },
 }));
-vi.mock('next/navigation', () => ({ useRouter: () => mock, useSearchParams: () => new URLSearchParams() }));
+vi.mock('next/navigation', () => ({ useRouter: () => mock, useSearchParams: () => new URLSearchParams(mock.search) }));
 vi.mock('./range-instance-create-button', () => ({ RangeInstanceCreateButton: () => null }));
 vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ workspace: mock.workspace }) }));
-vi.mock('./admin-page-cache', () => ({ useAdminRouteIsActive: () => mock.active }));
-vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: 'fixture-token', profile: { id: 'admin', username: 'admin', role: 'admin' }, isReady: true, logout: mock.logout }) }));
+vi.mock('./admin-page-cache', () => ({
+  useAdminRouteIsActive: () => mock.active,
+  ReadAdminRouteQuery: ({ children }: { children: (query: URLSearchParams) => import('react').ReactNode }) => children(new URLSearchParams(mock.search)),
+}));
+vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: 'fixture-token', profile: { id: 'admin', username: 'admin', role: 'admin' }, isAdmin: true, isReady: true, logout: mock.logout }) }));
 vi.mock('../../lib/admin-api', () => ({ AdminApiError: class extends Error { constructor(readonly status: number, message?: string) { super(message); } },
   fetchRangeInstances: mock.list, fetchProvisionJobs: mock.jobs, fetchRangeInstanceDetail: mock.detail,
   fetchRangeInstanceAccess: mock.access, triggerRangeAction: mock.destroy,
@@ -49,7 +53,7 @@ describe('range batch list actions', () => {
   let instances: RangeInstance[];
   beforeEach(() => {
     vi.clearAllMocks();
-    mock.active = true; mock.workspace = { id: 'workspace-a', isReadOnly: false };
+    mock.search = ''; mock.active = true; mock.workspace = { id: 'workspace-a', isReadOnly: false };
     window.localStorage.clear(); window.sessionStorage.clear();
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     instances = [...batch(), ...batch('batch-b', '批次B'), { id: 'standalone', name: '独立靶场', templateId: 'template-a', status: 'running' }];
@@ -61,6 +65,54 @@ describe('range batch list actions', () => {
     mock.destroy.mockReset().mockImplementation(async (_url, _token, id) => ({ id: `job-${id}`, rangeInstanceId: id, status: 'pending' }));
   });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); window.sessionStorage.clear(); });
+
+  it('isolates exact workbench instance links from a cached full list and only offers member actions', async () => {
+    mock.search = 'owner=all';
+    const tree = () => <AdminScreenCacheProvider><RangeInstancesScreen /></AdminScreenCacheProvider>;
+    const view = render(tree());
+    await screen.findByRole('button', { name: '展开批次 批次A' });
+    expect(mock.list).toHaveBeenLastCalledWith('http://localhost:3001', 'fixture-token', { view: 'active', owner: 'all' });
+
+    mock.search = 'owner=all&instanceId=batch-a-2&returnTo=%2Fadmin%2Fworkbench%3FinstancePage%3D2';
+    view.rerender(tree());
+    const row = (await screen.findByText('批次A-2')).closest('tr')!;
+    expect(mock.list).toHaveBeenLastCalledWith('http://localhost:3001', 'fixture-token', { view: 'active', owner: 'all', instanceId: 'batch-a-2' });
+    expect(screen.queryByText('批次A-1')).toBeNull();
+    expect(screen.queryByText('独立靶场')).toBeNull();
+    expect(screen.queryByRole('button', { name: /批次操作|导出批次|展开批次/ })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: '查看详情' }));
+    const detail = new URL(mock.push.mock.calls[0][0], 'https://platform.test');
+    expect(detail.pathname).toBe('/admin/ranges/batch-a-2');
+    expect(detail.searchParams.get('listReturnTo')).toBe('/admin/ranges?owner=all&instanceId=batch-a-2');
+    expect(detail.searchParams.get('returnTo')).toBe('/admin/workbench?instancePage=2');
+
+    fireEvent.keyDown(within(row).getByRole('button', { name: '更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '销毁实例' }));
+    await screen.findByRole('button', { name: '确认销毁' });
+    mock.search = 'owner=all&instanceId=batch-a-1';
+    view.rerender(tree());
+    await screen.findByText('批次A-1');
+    expect(mock.list).toHaveBeenLastCalledWith('http://localhost:3001', 'fixture-token', { view: 'active', owner: 'all', instanceId: 'batch-a-1' });
+    expect(screen.queryByText('批次A-2')).toBeNull();
+    expect(screen.queryByRole('button', { name: '确认销毁' })).toBeNull();
+    expect(mock.destroy).not.toHaveBeenCalled();
+  });
+
+  it('confirms only the matching range when the selected source splits its launch batch', async () => {
+    mock.search = 'owner=all&source=class';
+    const [training, personal] = batch('mixed', '同批环境');
+    // The filtered list returns single rows if the source matches only part of the launch receipt.
+    instances = [{ ...training, source: 'class', launchBatch: null }, { ...personal, source: 'private', launchBatch: null }];
+    render(<RangeInstancesScreen />);
+    const row = (await screen.findByText(training.name!)).closest('tr')!;
+    expect(screen.queryByText(personal.name!)).toBeNull();
+    expect(screen.queryByRole('button', { name: '更多批次操作' })).toBeNull();
+    fireEvent.keyDown(within(row).getByRole('button', { name: '更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '销毁实例' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认销毁' }));
+    await waitFor(() => expect(mock.destroy).toHaveBeenCalledTimes(1));
+    expect(mock.destroy.mock.calls[0].slice(2, 4)).toEqual([training.id, 'destroy']);
+  });
 
   it('shows one row per batch and expands members in launch order', async () => {
     instances = [...batch().reverse(), ...batch('batch-b', '批次B'), instances[4]];

@@ -1,3 +1,4 @@
+import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import type { IncomingMessage } from 'node:http';
 import { createHmac } from 'node:crypto';
 
@@ -82,10 +83,10 @@ async function authenticateOidcToken(token: string): Promise<AuthInfo | null> {
         oidcIssuer: claims.issuer,
         oidcSubject: claims.subject,
         status: 'active',
-      },
+      }, include: accountAccessInclude,
     });
 
-    if (!user) {
+    if (!user || accountAccessIssue(user)) {
       return null;
     }
 
@@ -159,6 +160,8 @@ async function authenticateUnified(
   if (!session.ok) return null;
   const user = await session.json();
   if ((user.role !== 'user' && user.role !== 'admin') || typeof user.id !== 'string') return null;
+  if (user.rbacMode === 'enforce' && (!Array.isArray(user.modules) || !user.modules.includes('range'))) return null;
+  if (user.rbacMode === 'enforce' && user.isPlatformManager !== true && (typeof user.cloudWorkspaceId !== 'string' || !user.cloudWorkspaceId)) return null;
   return {
     token: publicToken, clientId: authorizedParty,
     scopes: scopesForRole(user.role, scopes).filter(scope => !scope.startsWith('users:')),

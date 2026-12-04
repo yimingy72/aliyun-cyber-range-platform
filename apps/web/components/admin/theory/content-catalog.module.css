@@ -1,0 +1,114 @@
+.filterGroup, .actions, .answerOption {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.filterGroup {
+  gap: .75rem;
+  flex-wrap: wrap;
+}
+.filterGroup [role='group'] {
+  padding-inline-start: .75rem;
+  border-inline-start: 1px solid var(--border);
+}
+.actions { gap: .25rem; white-space: nowrap; }
+.catalog .actions [data-platform-button]:not([data-size^='icon']) { padding-inline: .48rem; }
+.questionForm { display: grid; gap: 1rem; min-width: 0; }
+.questionForm > label:first-of-type input { font-weight: 600; }
+.questionForm > label textarea { min-height: 5.5rem; line-height: 1.55; }
+.theoryMetadata, .practicalMetadata {
+  display: grid;
+  align-items: start;
+  gap: 1rem;
+  min-width: 0;
+}
+.theoryMetadata { grid-template-columns: minmax(7rem,1fr) 7rem minmax(10rem,2fr); }
+.practicalMetadata { grid-template-columns: minmax(10rem,1fr) minmax(14rem,1.45fr) minmax(8rem,.8fr); gap: 12px; }
+.theoryMetadata [role='combobox'] { width: 100%; }
+.questionForm > fieldset, .wpField { padding-block-start: .8rem; border-top: 1px solid var(--border); }
+.questionForm > fieldset > legend:not(:global(.sr-only)) { float: inline-start; width: 100%; }
+.answerOption { min-width: 0; }
+.answerOption input:not([type='checkbox'], [type='radio']) { flex: 1; min-width: 0; }
+.answerOption input:is([type='checkbox'], [type='radio']) { accent-color: var(--primary); }
+.optionLetter { font-family: var(--font-mono,monospace); color: var(--muted-foreground); }
+.attachments { display: grid; align-content: start; gap: .25rem; min-width: 0; }
+.draftState { align-self: center; margin-inline-end: auto; color: var(--muted-foreground); font-size: .8125rem; }
+
+.practicalDialog:global(.admin-dialog-content) { width: min(55rem, calc(100vw - 3rem)); }
+.practicalForm { gap: 12px; }
+.practicalForm > label textarea { min-height: 4.5rem; }
+.formAuthor { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); font-size: .8125rem; }
+.fieldTitle { font-size: .875rem; font-weight: 600; }
+.resourceField { display: grid; min-width: 0; align-content: start; gap: 5px; }
+.sourceSelection { display: flex; align-items: baseline; min-width: 0; gap: 8px; }
+.sourceSelection > span:first-child:not(:only-child) {
+  flex: none;
+  border-inline-end: 1px solid var(--border);
+  padding-inline-end: 8px;
+  color: var(--muted-foreground);
+}
+.flagEditor { display: grid; min-width: 0; gap: 6px; padding-block-start: 8px; border-block-start: 1px solid var(--border); }
+.flagToolbar, .sourceDetailsTitle, .sourceToolbar { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.flagToolbar h3, .sourceDetails h3 { font-size: var(--ui-font-group-title); font-weight: var(--ui-weight-section-title); }
+.flagColumns { display: grid; grid-template-columns: 3.75rem minmax(0, 1fr) 5.75rem 2rem; align-items: center; gap: 8px; }
+.flagColumns[aria-hidden] {
+  padding-block: 4px;
+  font-size: .8125rem;
+  color: var(--muted-foreground);
+  border-block-end: 1px solid var(--border);
+}
+.flagColumns[aria-hidden] > :last-child { text-align: end; }
+.flagColumns textarea { min-height: 2rem; min-width: 0; }
+.flagItem { display: grid; min-width: 0; gap: 4px; }
+.flagItem + .flagItem { border-block-start: 1px solid var(--border); padding-block-start: 6px; }
+
+.sourceDialog:global(.admin-dialog-content) { width: min(66rem, calc(100vw - 3rem)); }
+.sourceLayout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(15rem, 1fr); align-items: start; gap: 16px; }
+.sourceDirectory, .sourceDetails { min-width: 0; display: grid; gap: 8px; }
+.sourceDirectory :global(.admin-paginated-list-body) { max-height: min(26rem, 49dvh); }
+.sourceDetails {
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--border);
+  align-content: start;
+  font-size: .875rem;
+}
+.sourceDetails > p { color: var(--muted-foreground); }
+.sourceDetailsTitle strong, .sourceNodes label { overflow-wrap: anywhere; }
+.sourceToolbar { justify-content: flex-start; flex-wrap: wrap; }
+.sourceSearch { position: relative; flex: 0 1 14rem; min-width: 9rem; }
+.sourceSearch svg { position: absolute; top: 50%; inset-inline-start: 8px; width: 16px; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
+.sourceSearch input { padding-inline-start: 2rem; }
+.sourceCandidate { display: flex; width: 100%; min-width: 0; align-items: baseline; gap: 8px; text-align: start; cursor: pointer; }
+.sourceCandidate > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.sourceCandidate > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; color: var(--muted-foreground); font-size: .8125rem; }
+.sourceCandidate:hover > :first-child { text-decoration: underline; }
+.sourceCandidate:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sourceDirectory tr:has(.sourceCandidate[aria-pressed='true']) td { background: var(--accent); }
+.sourceNodes legend { margin-block-end: 6px; font-weight: 600; }
+.sourceNodes > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(6rem, .8fr); align-items: center; gap: 8px; padding-block: 5px; border-block-start: 1px solid var(--border); }
+.sourceNodes label { display: flex; min-width: 0; align-items: baseline; gap: 6px; }
+.sourceNodes label input { flex: none; accent-color: var(--primary); }
+@media (max-width: 780px) {
+  .practicalMetadata { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .resourceField { grid-column: 1 / -1; grid-row: 1; }
+  .sourceLayout { grid-template-columns: minmax(0,1fr); }
+  .sourceDetails { padding-inline-start: 0; border-inline-start: 0; }
+}
+
+/* Keep the score pairs at their natural width and give the remaining space to the title. */
+.catalog[data-paper-directory] table { table-layout: auto; }
+.catalog[data-paper-directory] td[data-column-id='title'] > span { width: 0; min-width: 100%; }
+.paperTitleHeader { display: block; min-width: 9rem; }
+.scorePair { display: inline-flex; align-items: baseline; gap: .2em; white-space: nowrap; font: 400 .75rem/1.4 var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
+.scoreSlash { color: var(--muted-foreground); }
+
+@media (max-width: 1279px) {
+  .catalog[data-paper-directory] td[data-column-id='title'] a {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+}
