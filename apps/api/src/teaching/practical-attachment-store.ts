@@ -3,14 +3,14 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 
-type ObjectReference = { objectKey: string; size: number; sha256: string };
-type Storage =
+export type ObjectReference = { cloudWorkspaceId?: string; objectKey: string; size: number; sha256: string };
+export type Storage =
   | { environment: string; root: string }
-  | { environment: string; bucket: string; region: string; accessKeyId: string; secret: string; token: string | undefined };
-export const objectSelect = { objectKey: true, sha256: true } as const;
+  | { environment: string; binding?: string; bucket: string; region: string; accessKeyId: string; secret: string; token: string | undefined };
+export const objectSelect = { cloudWorkspaceId: true, objectKey: true, sha256: true } as const;
 
 const namespacePattern = /^[a-z0-9][a-z0-9-]{0,30}$/;
-const keyPattern = /^training\/[a-z0-9][a-z0-9-]{0,30}\/(?:question-attachments|teacher-wp)\/[a-f0-9]{32}\/[a-f0-9]{64}$/;
+const keyPattern = /^training\/[a-z0-9][a-z0-9-]{0,30}\/(?:question-attachments|teacher-wp)\/[a-f0-9]{32}\/(?:[0-9]{1,32}\.[a-z0-9-]{2,40}\.[a-z0-9-]{3,63}\.\d{1,15}\/)?[a-f0-9]{64}$/;
 
 export function attachmentStorage(): Storage {
   const environment = process.env.TEACHING_ATTACHMENT_ENVIRONMENT;
@@ -37,7 +37,8 @@ export function attachmentObject(storage: Storage, workspaceId: string, actorId:
   purpose: 'question-attachments' | 'teacher-wp' = 'question-attachments'): ObjectReference {
   const digest = sha256(bytes);
   const ownerAndFile = sha256(JSON.stringify([actorId, name, digest]));
-  return { objectKey: `training/${storage.environment}/${purpose}/${sha256(workspaceId).slice(0, 32)}/${ownerAndFile}`,
+  const binding = 'bucket' in storage && storage.binding ? `${storage.binding}/` : '';
+  return { objectKey: `training/${storage.environment}/${purpose}/${sha256(workspaceId).slice(0, 32)}/${binding}${ownerAndFile}`,
     size: bytes.length, sha256: digest };
 }
 
@@ -49,7 +50,8 @@ class AttachmentVerificationNeeded extends Error {
 
 // Only database work belongs in the callback. If it encounters files, its transaction rolls back
 // before storage I/O. The commit pass rechecks authorization and the exact immutable object identities.
-export async function withVerifiedAttachmentObjects<T>(transaction: (check: CheckAttachmentObjects) => Promise<T>): Promise<T> {
+export async function withVerifiedAttachmentObjects<T>(transaction: (check: CheckAttachmentObjects) => Promise<T>,
+  resolve: (file: ObjectReference) => Promise<Storage> | Storage = () => attachmentStorage()): Promise<T> {
   let files: readonly ObjectReference[];
   try {
     return await transaction(wanted => { if (wanted.length) throw new AttachmentVerificationNeeded(wanted); });
@@ -59,10 +61,19 @@ export async function withVerifiedAttachmentObjects<T>(transaction: (check: Chec
   }
   const identity = (file: ObjectReference) => JSON.stringify([file.objectKey, file.sha256, file.size]);
   const proofs = new Map<string, PromiseSettledResult<void>>();
-  let storage: Storage | undefined;
+
+  const stores = new Map<string, Promise<Storage>>();
+  function resolveOnce(file: ObjectReference) {
+    const location = JSON.stringify([file.cloudWorkspaceId, file.objectKey.slice(0, file.objectKey.lastIndexOf('/'))]);
+    const pending = stores.get(location) ?? Promise.resolve().then(() => resolve(file));
+    stores.set(location, pending);
+    return pending;
+  }
   for (let i = 0; i < files.length; i += 12) {
     const batch = files.slice(i, i + 12);
-    const results = await Promise.allSettled(batch.map(async file => requireAttachmentObject(file, storage ??= attachmentStorage())));
+    const results = await Promise.allSettled(batch.map(async file => {
+      if (!await restoredBytes(file)) await requireAttachmentObject(file, await resolveOnce(file));
+    }));
     batch.forEach((file, index) => proofs.set(identity(file), results[index]));
   }
   // A concurrent publication may already have committed. Only require proofs still used by this transaction.
@@ -97,6 +108,22 @@ export async function writeAttachmentObject(storage: Storage, reference: ObjectR
     return;
   }
   await readAttachmentObject(reference, storage);
+}
+
+async function restoredBytes(file: ObjectReference) {
+  const root = process.env.PLATFORM_BACKUP_RUNTIME;
+  if (!root || !keyPattern.test(file.objectKey)) return;
+  try {
+    const bytes = await readFile(join(root, 'attachments', sha256(file.objectKey)));
+    if (bytes.length !== file.size || sha256(bytes) !== file.sha256) throw unavailable();
+    return bytes;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw unavailable();
+  }
+}
+
+export async function readSavedAttachment(file: ObjectReference, resolve: (file: ObjectReference) => Storage | Promise<Storage>) {
+  return await restoredBytes(file) ?? readAttachmentObject(file, await resolve(file));
 }
 
 export async function readAttachmentObject(reference: ObjectReference, storage = attachmentStorage()) {

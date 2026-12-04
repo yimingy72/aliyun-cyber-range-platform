@@ -91,6 +91,8 @@ services:
       keycloak-bootstrap:
         condition: service_completed_successfully
     environment:
+      PLATFORM_BACKUP_RUNTIME: /var/lib/cyber-range/backup-runtime
+      PLATFORM_BACKUP_SOCKET: /run/cyber-range-backup/agent.sock
       NODE_ENV: ${NODE_ENV:-development}
       API_PORT: 3001
       PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-off}
@@ -164,6 +166,8 @@ services:
     ports:
       - "${API_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-3001}:3001"
     volumes:
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
+      - ${PLATFORM_BACKUP_SOCKET_MOUNT:-platform-backup-socket}:/run/cyber-range-backup:ro
       - ${MOGONG_CATALOG_HOST_PATH:-../../.local/mogong}:/var/lib/cyber-range/mogong
       - opentofu-workspaces:/var/lib/cyber-range/workspaces
       - ${OPENTOFU_PROVIDER_MIRROR_HOST_PATH:-../../.local/provider-fast-wait/mirror}:/var/lib/cyber-range/provider-mirror:ro
@@ -185,6 +189,7 @@ services:
         condition: service_healthy
     command: ["node", "apps/api/dist/apps/api/src/worker-main.js"]
     environment:
+      PLATFORM_BACKUP_RUNTIME: /var/lib/cyber-range/backup-runtime
       NODE_ENV: ${NODE_ENV:-development}
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cyber_range}?schema=public
       OIDC_ISSUER: ${OIDC_ISSUER:-http://localhost:8080/realms/${KEYCLOAK_REALM:-cyber-range}}
@@ -238,6 +243,7 @@ services:
       ALICLOUD_INSTANCE_TYPE_PREFERENCES: ${ALICLOUD_INSTANCE_TYPE_PREFERENCES:-}
       ALICLOUD_PROVIDER_ZIP_PATH: /var/lib/cyber-range/provider-mirror/registry.opentofu.org/aliyun/alicloud/terraform-provider-alicloud_${ALICLOUD_PROVIDER_VERSION:-1.282.0-range.1}_linux_amd64.zip
     volumes:
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
       - opentofu-workspaces:/var/lib/cyber-range/workspaces
       - ${OPENTOFU_PROVIDER_MIRROR_HOST_PATH:-../../.local/provider-fast-wait/mirror}:/var/lib/cyber-range/provider-mirror:ro
       - ${TENCENTCLOUD_PROVIDER_MIRROR_HOST_PATH:-../../.local/tencentcloud-idempotency/mirror}:/var/lib/cyber-range/tencentcloud-provider-mirror:ro
@@ -334,6 +340,8 @@ services:
       - ./Caddyfile.direct:/etc/caddy/Caddyfile.direct:ro
 
 volumes:
+  platform-backup-runtime:
+  platform-backup-socket:
   postgres-data:
   keycloak-postgres-data:
   opentofu-workspaces:

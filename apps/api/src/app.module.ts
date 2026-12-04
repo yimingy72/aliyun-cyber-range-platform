@@ -1,3 +1,5 @@
+import { PlatformBackupService } from './admin/platform-backup.service';
+import { WorkspaceAttachmentStorage } from './teaching/workspace-attachment-storage';
 import { TeachingEnvironmentRebuildService } from './teaching/teaching-environment-rebuild.service';
 import { LearnerEnvironmentService } from './teaching/learner-environment.service';
 import { LearnerRangeNodePowerService } from './teaching/learner-range-node-power.service';
@@ -203,6 +205,8 @@ function resolveProjectRootDir() {
     TeachingTeachersController,
   ],
   providers: [
+    WorkspaceAttachmentStorage,
+    PlatformBackupService,
     AdminAuthGuard,
     WorkbenchHomeService,
     BillingBssClient,
