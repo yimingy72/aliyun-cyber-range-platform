@@ -85,7 +85,7 @@ class Installation:
         self.id = json.loads(ident.read_text())
         self.project = project
 
-    def services(self):
+    def services(self, stopped_ids=()):
         ids = subprocess.check_output(
             [
                 "docker",
@@ -113,6 +113,8 @@ class Installation:
             ):
                 continue
             if labels.get("com.docker.compose.oneoff", "False").lower() == "true":
+                continue
+            if not row["State"]["Running"] and row["Id"] not in stopped_ids:
                 continue
             if name in result:
                 raise ValueError("此部署存在服务副本，请核对备份服务配置")
@@ -336,7 +338,7 @@ class Installation:
                 shutil.rmtree(temp, ignore_errors=True)
 
     def finish(self, cut):
-        rows = self.services()
+        rows = self.services(stopped_ids=cut["running"])
         dsns = self.dsns(rows)
         env, _, workspaces, catalogue = self.storage(rows)
         folder = self.private / cut["job"] / "bundle"
