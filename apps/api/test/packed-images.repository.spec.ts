@@ -18,7 +18,8 @@ describeDb('Packed-image repository in isolated PostgreSQL', () => {
   afterAll(async () => { await prisma?.$disconnect(); });
   beforeEach(async () => {
     await prisma.imageImportJob.deleteMany(); await prisma.cloudAccountContext.deleteMany();
-    await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.packedImageArtifact.deleteMany(); await prisma.platformUser.deleteMany();
+    await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.packedImageArtifact.deleteMany();
+    await prisma.platformUser.deleteMany({ where: { id: 'owner' } });
   });
   const newArtifact = () => repository.createPackedImageArtifact({ cloudAccountContextId: 'ctx', cloudAccountUid: '100001', regionId: 'cn-hangzhou', ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'ecs', sourceInstanceId: 'i-owned', sourceDiskIds: ['d-owned'] });
   it('keeps new baseline JSON and source identity immutable while leaving old NULL artifacts unupgraded', async () => {

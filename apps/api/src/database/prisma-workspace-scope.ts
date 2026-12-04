@@ -1,7 +1,28 @@
 import { ForbiddenException } from '@nestjs/common';
 import type { CloudWorkspaceScope, SystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 
-const globalModels = new Set(['CloudWorkspace', 'CloudAccountContext', 'SystemCloudConfig']);
+const globalModels = new Set([
+  'CloudWorkspace',
+  'CloudAccountContext',
+  'SystemCloudConfig',
+  'PlatformAuditEvent',
+  'PlatformRole',
+  'PlatformRolePermission',
+  'UserRoleAssignment',
+  'WorkspaceMembership',
+  'TeachingClass',
+  'ClassTeacher',
+  'ClassEnrollment',
+  'ImportBatch',
+  'ImportRow',
+  'IdentityProvisioning',
+  'IdentityAccountOperation',
+  'LearnerPasswordResetBatch',
+  'ClassIdentityOperation',
+  'LearnerLoginContext',
+  'LearnerAuthRateLimit',
+]);
+export const GLOBAL_PLATFORM_MODELS = globalModels;
 const writes = new Set(['create', 'createMany', 'createManyAndReturn', 'update', 'updateMany', 'updateManyAndReturn', 'delete', 'deleteMany', 'upsert']);
 
 const compoundKeys: Record<string, string[]> = {

@@ -49,9 +49,15 @@ type RangeInstanceNodeDirectoryProps = {
   onNodeAction?: (nodeId: string, action: NodeActionName) => void;
   allowActions?: boolean;
   allowReset?: boolean;
+  allowControl?: boolean;
+  allowVnc?: boolean;
+  allowPackImage?: boolean;
+  allowCredentials?: boolean;
   pendingAction?: { nodeId: string; action: NodeActionName } | null;
   isLoading?: boolean;
   isRefreshing?: boolean;
+  compact?: boolean;
+  renderActions?: (nodeId: string) => React.ReactNode;
 };
 
 const COLUMNS: readonly AdminDataColumn[] = [
@@ -94,15 +100,22 @@ function DnsVerificationStatus({ node }: { node: RangeInstanceWorkbenchNode }) {
 }
 
 export function RangeInstanceNodeDirectory({
-  nodes, onNodeAction, allowActions = true, allowReset = true, pendingAction = null, isLoading = false, isRefreshing = false,
+  nodes, onNodeAction, allowActions = true, allowReset = true, allowControl = true, allowVnc = true, allowPackImage = true, allowCredentials = true,
+  pendingAction = null, isLoading = false, isRefreshing = false, compact = false, renderActions,
 }: RangeInstanceNodeDirectoryProps) {
   const [copiedPasswordNodeId, setCopiedPasswordNodeId] = useState<string | null>(null);
   const copiedPasswordTimerRef = useRef<number | null>(null);
   const directoryRef = useRef<HTMLDivElement | null>(null);
   const hostNodes = nodes.filter((node) => node.kind === 'ecs');
-  const columns = COLUMNS.map(column => column.id === 'actions'
-    ? { ...column, width: !allowActions ? '5rem' : hostNodes.some(node => node.dns) ? '15rem' : '9rem' }
-    : column);
+  const hasActions = Boolean(renderActions) || allowActions && (allowControl || allowVnc || allowPackImage);
+  const columns = COLUMNS.filter(column => (!compact || !['image', 'created', 'expiry'].includes(column.id))
+      && (column.id !== 'account' || allowCredentials) && (column.id !== 'actions' || hasActions))
+    .map(column => column.id === 'actions'
+      ? { ...column, width: allowControl && hostNodes.some(node => node.dns) ? '15rem' : '9rem' }
+      : column);
+  const columnsById = Object.fromEntries(columns.map(column => [column.id, column]));
+
+  useEffect(() => { if (!allowCredentials) setCopiedPasswordNodeId(null); }, [allowCredentials]);
 
   useEffect(() => () => {
     if (copiedPasswordTimerRef.current !== null) window.clearTimeout(copiedPasswordTimerRef.current);
@@ -117,7 +130,7 @@ export function RangeInstanceNodeDirectory({
   }, []);
 
   async function handleCopyPassword(node: RangeInstanceWorkbenchNode) {
-    if (!node.password?.trim() || !navigator.clipboard?.writeText) return;
+    if (!allowCredentials || !node.password?.trim() || !navigator.clipboard?.writeText) return;
     try {
       await navigator.clipboard.writeText(node.password.trim());
       setCopiedPasswordNodeId(node.id);
@@ -138,63 +151,65 @@ export function RangeInstanceNodeDirectory({
         {(columns) => isLoading ? (
           <TableLoadingState columnCount={columns.length} rowCount={2} label="正在获取节点目录" />
         ) : hostNodes.length === 0 ? (
-          <AdminDataTableState columns={columns} title="暂无 ECS 节点" description="可在拓扑结构中查看当前网络节点。" variant="empty" />
+          <AdminDataTableState columns={columns} title={compact ? '暂无已登记节点' : '暂无 ECS 节点'}
+            description={compact ? '' : '可在拓扑结构中查看当前网络节点。'} variant="empty" />
         ) : hostNodes.map((node) => {
           const isPending = pendingAction?.nodeId === node.id;
           const isStopped = node.cloudStatus === 'Stopped';
           return (
             <TableRow className="range-instance-directory-row" key={node.id}>
-              <AdminDataTableCell column={columns[0]!}><strong className="block min-w-0 truncate" title={node.label}>{node.label}</strong></AdminDataTableCell>
-              <AdminDataTableCell column={columns[1]!}><AdminDataTableText>{node.imageName || '暂无'}</AdminDataTableText></AdminDataTableCell>
-              <AdminDataTableCell column={columns[2]!}>
+              <AdminDataTableCell column={columnsById.name!}><strong className="block min-w-0 truncate" title={node.label}>{node.label}</strong></AdminDataTableCell>
+              {!compact && <AdminDataTableCell column={columnsById.image!}><AdminDataTableText>{node.imageName || '暂无'}</AdminDataTableText></AdminDataTableCell>}
+              <AdminDataTableCell column={columnsById.address!}>
                 <div className="range-instance-address-cell">
                   {node.publicEntry ? <>
                     <span className="font-medium text-foreground">{node.publicEntry.address}</span>
                     {node.publicEntry.ports.map((port) => <span key={port}>{port}</span>)}
                   </> : null}
-                  {node.ipAddresses?.length ? node.ipAddresses.map((ip) => <span key={ip}>私网 · {ip}</span>) : <span>暂无私网 IP</span>}
+                  {node.ipAddresses?.length ? node.ipAddresses.map((ip) => <span key={ip}>私网 · {ip}</span>)
+                    : !compact ? <span>暂无私网 IP</span> : !node.publicEntry ? <span>暂无记录</span> : null}
                 </div>
               </AdminDataTableCell>
-              <AdminDataTableCell column={columns[3]!}>
+              {allowCredentials ? <AdminDataTableCell column={columnsById.account!}>
                 <div className="flex min-w-0 items-center gap-1">
-                  <Tooltip>
+                  {node.account?.trim() || node.password?.trim() ? <Tooltip>
                     <TooltipTrigger asChild>
                       <span className="min-w-0 truncate" tabIndex={0}>{node.account?.trim() || '暂无'} / {node.password?.trim() ? '******' : '暂无'}</span>
                     </TooltipTrigger>
                     <TooltipContent className="max-w-sm break-all">{node.account?.trim() || '暂无'} / {node.password?.trim() || '暂无'}</TooltipContent>
-                  </Tooltip>
-                  <Button aria-label="复制密码" size="sm" type="button" variant="ghost" className="shrink-0 px-2"
-                    disabled={!node.password?.trim()} onClick={() => void handleCopyPassword(node)}>
+                  </Tooltip> : <span className="text-muted-foreground">暂无</span>}
+                  {node.password?.trim() && <Button aria-label="复制密码" size="sm" type="button" variant="ghost" className="shrink-0 px-2"
+                    onClick={() => void handleCopyPassword(node)}>
                     {copiedPasswordNodeId === node.id ? '已复制' : '复制'}
-                  </Button>
+                  </Button>}
                 </div>
-              </AdminDataTableCell>
-              <AdminDataTableCell column={columns[4]!}><span className="block">{node.statusLabel ?? '未知状态'}</span><DnsVerificationStatus node={node} /></AdminDataTableCell>
-              <AdminDataTableCell column={columns[5]!}><span className="whitespace-nowrap text-xs tabular-nums">{node.createdAt || '暂无'}</span></AdminDataTableCell>
-              <AdminDataTableCell column={columns[6]!}><span className="whitespace-nowrap text-xs tabular-nums">{node.expiresAt || '暂无'}</span></AdminDataTableCell>
-              <AdminDataTableCell column={columns[7]!}>
-                {allowActions ? <div className="flex flex-wrap items-center justify-start gap-1">
-                  {node.dns ? <Button size="sm" variant="outline" disabled={isPending || node.cloudStatus !== 'Running'} onClick={() => onNodeAction?.(node.id, 'verify-dns')}>
+              </AdminDataTableCell> : null}
+              <AdminDataTableCell column={columnsById.status!}><span className="block">{node.statusLabel ?? '未知状态'}</span><DnsVerificationStatus node={node} /></AdminDataTableCell>
+              {!compact && <AdminDataTableCell column={columnsById.created!}><span className="whitespace-nowrap text-xs tabular-nums">{node.createdAt || '暂无'}</span></AdminDataTableCell>}
+              {!compact && <AdminDataTableCell column={columnsById.expiry!}><span className="whitespace-nowrap text-xs tabular-nums">{node.expiresAt || '暂无'}</span></AdminDataTableCell>}
+              {hasActions ? <AdminDataTableCell column={columnsById.actions!}>{renderActions ? renderActions(node.id) :
+                <div className="flex flex-wrap items-center justify-start gap-1">
+                  {allowControl && node.dns ? <Button size="sm" variant="outline" disabled={isPending || node.cloudStatus !== 'Running'} onClick={() => onNodeAction?.(node.id, 'verify-dns')}>
                     {isPending && pendingAction?.action === 'verify-dns' ? '核验中...' : '核验 DNS'}
                   </Button> : null}
-                  <Button size="sm" variant="outline" disabled={isPending || isStopped} onClick={() => onNodeAction?.(node.id, 'open-vnc')}>
+                  {allowVnc ? <Button size="sm" variant="outline" disabled={isPending || isStopped} onClick={() => onNodeAction?.(node.id, 'open-vnc')}>
                     {isPending && pendingAction?.action === 'open-vnc' ? '处理中...' : '打开VNC'}
-                  </Button>
-                  <DropdownMenu>
+                  </Button> : null}
+                  {allowControl || allowPackImage ? <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button aria-label="更多操作" size="icon-sm" variant="ghost" disabled={isPending}><MoreHorizontal aria-hidden="true" /></Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      {isStopped ? <DropdownMenuItem onSelect={() => onNodeAction?.(node.id, 'start')}>开机</DropdownMenuItem> : <>
+                      {allowControl ? <>{isStopped ? <DropdownMenuItem onSelect={() => onNodeAction?.(node.id, 'start')}>开机</DropdownMenuItem> : <>
                         <DropdownMenuItem onSelect={() => onNodeAction?.(node.id, 'stop')}>关机</DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => onNodeAction?.(node.id, 'reboot')}>重启</DropdownMenuItem>
                       </>}
-                      <DropdownMenuItem disabled={!allowReset} onSelect={() => onNodeAction?.(node.id, 'reset')}>重置系统盘</DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => onNodeAction?.(node.id, 'pack-image')}>二次打包镜像</DropdownMenuItem>
+                      <DropdownMenuItem disabled={!allowReset} onSelect={() => onNodeAction?.(node.id, 'reset')}>重置系统盘</DropdownMenuItem></> : null}
+                      {allowPackImage ? <DropdownMenuItem onSelect={() => onNodeAction?.(node.id, 'pack-image')}>二次打包镜像</DropdownMenuItem> : null}
                     </DropdownMenuContent>
-                  </DropdownMenu>
-                </div> : <span>仅查看</span>}
-              </AdminDataTableCell>
+                  </DropdownMenu> : null}
+                </div>}
+              </AdminDataTableCell> : null}
             </TableRow>
           );
         })}

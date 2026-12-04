@@ -1,0 +1,10 @@
+ALTER TABLE "IdentityAccountOperation" ADD COLUMN "credentialMaterialExpiresAt" TIMESTAMP(3), ADD COLUMN "credentialReadyAt" TIMESTAMP(3);
+CREATE TABLE "ImportCredentialRecovery" ("id" TEXT PRIMARY KEY, "batchId" TEXT NOT NULL, "actorUserId" TEXT NOT NULL, "requestHash" TEXT NOT NULL, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE "ImportCredentialRecoveryRow" ("operationId" TEXT PRIMARY KEY, "recoveryId" TEXT NOT NULL, "importRowId" TEXT NOT NULL);
+ALTER TABLE "ImportCredentialRecovery" ADD CONSTRAINT "ImportCredentialRecovery_batchId_fkey" FOREIGN KEY ("batchId") REFERENCES "ImportBatch"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "ImportCredentialRecoveryRow" ADD CONSTRAINT "ImportCredentialRecoveryRow_recoveryId_fkey" FOREIGN KEY ("recoveryId") REFERENCES "ImportCredentialRecovery"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "ImportCredentialRecoveryRow" ADD CONSTRAINT "ImportCredentialRecoveryRow_importRowId_fkey" FOREIGN KEY ("importRowId") REFERENCES "ImportRow"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "ImportCredentialRecoveryRow" ADD CONSTRAINT "ImportCredentialRecoveryRow_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES "IdentityAccountOperation"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+CREATE INDEX "ImportCredentialRecovery_batchId_createdAt_idx" ON "ImportCredentialRecovery"("batchId", "createdAt");
+CREATE INDEX "ImportCredentialRecoveryRow_importRowId_idx" ON "ImportCredentialRecoveryRow"("importRowId");
+CREATE UNIQUE INDEX "ImportCredentialRecoveryRow_recoveryId_importRowId_key" ON "ImportCredentialRecoveryRow"("recoveryId", "importRowId");

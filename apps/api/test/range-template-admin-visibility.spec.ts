@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
+import type { SessionUserProfile } from '../src/admin/admin-user-auth';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
 
@@ -7,6 +8,34 @@ const workspaceA = { cloudWorkspaceId: 'workspace-a', provider: 'alibaba_cloud' 
 const workspaceB = { cloudWorkspaceId: 'workspace-b', provider: 'tencent_cloud' as const, accountUid: 'account-b' };
 const admin = { id: 'admin', role: 'admin' as const };
 const owner = { id: 'owner', role: 'user' as const };
+
+it.each<{ mode: 'enforce' | 'off' | 'shadow' | undefined; permissions: SessionUserProfile['permissions']; canManage: boolean }>([
+  { mode: 'enforce', permissions: ['range.template.read'], canManage: false },
+  { mode: 'enforce', permissions: ['range.template.read', 'range.template.write'], canManage: true },
+  { mode: 'off', permissions: [], canManage: true },
+  { mode: 'shadow', permissions: [], canManage: true },
+  { mode: undefined, permissions: undefined, canManage: true },
+])('keeps owner list and detail management metadata consistent in $mode with $permissions', async ({ mode, permissions, canManage }) => {
+  const environment = jest.replaceProperty(process, 'env', { ...process.env, PLATFORM_RBAC_MODE: mode ?? 'off' });
+  try {
+    const repository = createMemoryAdminRepository();
+    const template = await repository.createRangeTemplate({
+      name: 'Published owner topology', slug: 'published-owner', version: 'v1', createdBy: owner.id,
+      ownerUserId: owner.id, modulePathOrRef: 'fixture-module',
+      topologySpec: { vpcCidr: '10.0.0.0/16', networkZones: [], hosts: [], publicEntry: { hostKey: '', protocols: [] } },
+    });
+    await repository.publishRangeTemplateToPlatform(template.id, template.revision);
+    const service = new RangeTemplatesService(repository);
+    const currentUser = { ...owner, rbacMode: mode === 'enforce' ? 'enforce' as const : undefined, permissions };
+
+    await expect(service.list(currentUser, 'platform')).resolves.toEqual([
+      expect.objectContaining({ id: template.id, ownerUserId: owner.id, canManage }),
+    ]);
+    await expect(service.getById(template.id, currentUser)).resolves.toMatchObject({ id: template.id, ownerUserId: owner.id, canManage });
+  } finally {
+    environment.restore();
+  }
+});
 
 it('lets administrators moderate publications without accessing other users’ private drafts', async () => {
   const repository = createMemoryAdminRepository();

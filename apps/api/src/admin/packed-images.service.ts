@@ -7,6 +7,7 @@ import { CloudAccountContextsService, type CloudAccountContextCredentials } from
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
 import type { SessionUserProfile } from './admin-user-auth';
 import { imageRpc, cloudItems, cloudTags, cloudTotal, cloudPage } from './aliyun-image-rpc';
+import { isImageDeletionRejection } from './image-deletion-rejection';
 import { describeTencentImages, describeTencentSnapshot, tagTencentImageResources, deleteTencentImage, deleteTencentSnapshot, tencentImageRequest, type TencentSnapshot } from './tencent-image-rpc';
 import { describeTencentResourceInventory, describeTencentInstances, assertTencentOwnedInstance, type TencentResourceEvidence } from './tencent-cloud-resources';
 import { randomUUID } from 'node:crypto';
@@ -72,7 +73,7 @@ export class PackedImagesService {
     return packedImageTaskView(row, asset, source, snapshot);
   }
 
-  async begin(input: { cloudAccountContextId: string; cloudAccountUid: string; regionId: string; ownerUserId: string; sourceRangeInstanceId: string; sourceHostKey: string; sourceInstanceId: string }, context: CloudAccountContextCredentials, assetConfig?: PackedImageAssetConfig) {
+  async begin(input: { cloudAccountContextId: string; cloudAccountUid: string; regionId: string; ownerUserId: string; sourceRangeInstanceId: string; sourceHostKey: string; sourceInstanceId: string }, context: CloudAccountContextCredentials, assetConfig?: PackedImageAssetConfig, actor?: Pick<SessionUserProfile, 'id'>) {
     this.assertContext(input, context);
     const body = context.provider === 'tencent_cloud' ? await this.tencentSourceDisks(input, context) : await imageRpc(context, 'DescribeDisks', { InstanceId: input.sourceInstanceId, PageNumber: '1', PageSize: '100' });
     const disks = cloudItems<{ DiskId?: string }>(body, 'Disks', 'Disk');
@@ -82,12 +83,17 @@ export class PackedImagesService {
     }
     const submissionToken = randomUUID();
     const artifact = await this.repository.withSingleInstanceControlLock(async () => {
-      const existing = (await this.repository.listPackedImageArtifacts()).find(item => (item.cloudProvider ?? 'alibaba_cloud') === context.provider && ACTIVE.includes(item.status)
-        && item.cloudAccountUid === input.cloudAccountUid && item.regionId === input.regionId && item.sourceInstanceId === input.sourceInstanceId);
+      const existing = (await this.repository.listPackedImageArtifacts({ cloudAccountUid: input.cloudAccountUid, regionId: input.regionId,
+        sourceInstanceId: input.sourceInstanceId })).find(item => (item.cloudProvider ?? 'alibaba_cloud') === context.provider && ACTIVE.includes(item.status));
       if (existing) throw new ConflictException({ message: '该实例已有尚未确认或清理中的打包任务，请先核验原任务，避免重复生成计费快照。', packedImageArtifactId: existing.id });
       const source = await this.repository.getRangeInstanceById(input.sourceRangeInstanceId);
-      if (source) assertPowerAllowsMutation(source);
-      const identity = { ...input, id: randomUUID(), cloudProvider: context.provider, cloudWorkspaceId: source?.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound', sourceDiskIds };
+      if (source) {
+        assertPowerAllowsMutation(source);
+        const job = source.lastJobId && await this.repository.getProvisionJobById(source.lastJobId);
+        if (job && job.rangeInstanceId === source.id && job.jobType === 'change_expiry' && ['pending', 'running'].includes(job.status))
+          throw new ConflictException('实例正在修改回收时间，请等待完成后打包镜像。');
+      }
+      const identity = { ...input, creatorUserId: actor?.id ?? null, id: randomUUID(), cloudProvider: context.provider, cloudWorkspaceId: source?.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound', sourceDiskIds };
       const assetConfigCiphertext = assetConfig ? encryptPackedImageAssetConfig(identity, assetConfig) : undefined;
       const createArtifact = (sourceSnapshotBaseline?: Record<string, unknown>) => this.repository.createPackedImageArtifact({ ...identity,
         ...(sourceSnapshotBaseline ? { sourceSnapshotBaseline } : {}), ...(assetConfigCiphertext ? { assetConfigCiphertext } : {}),
@@ -206,7 +212,7 @@ export class PackedImagesService {
     if (artifact.platformImageAssetId && existing?.id !== artifact.platformImageAssetId) throw new ConflictException('打包资产关联不匹配，拒绝替换原归属。');
     const legacyIncomplete = !config && !existing?.defaultHostName && !existing?.defaultPassword;
     const asset = await repo.collectPlatformImageAsset({ preserveExisting: true, snapshotId: source.id,
-      ...(config ?? { displayName: source.sourceImageName || source.imageId }), ownerUserId: artifact.ownerUserId, visibility: 'private' });
+      ...(config ?? { displayName: source.sourceImageName || source.imageId }), ownerUserId: artifact.ownerUserId, creatorUserId: artifact.creatorUserId ?? null, visibility: 'private' });
     // Legacy missing defaults remain NULL and disabled until an owner explicitly reviews them.
     const platformImageAsset = await repo.setPlatformImageAssetEnabled(asset.id, available && (!legacyIncomplete || Boolean(existing?.enabled)));
     return { platformImageAsset, legacyIncomplete };
@@ -217,7 +223,7 @@ export class PackedImagesService {
       const artifact = (await repo.getPackedImageArtifact(id))!;
       const source = await repo.getImageSnapshotById(snapshotId);
       if (artifact.status !== 'available' || !source?.isAvailable || source.imageId !== artifact.imageId) throw new ConflictException('打包镜像尚不可用或已进入清理，不能重新收录。');
-      const asset = await repo.collectPlatformImageAsset({ preserveExisting: true, snapshotId, displayName, ownerUserId: artifact.ownerUserId, visibility: 'private' });
+      const asset = await repo.collectPlatformImageAsset({ preserveExisting: true, snapshotId, displayName, ownerUserId: artifact.ownerUserId, creatorUserId: artifact.creatorUserId ?? null, visibility: 'private' });
       await repo.updatePackedImageArtifact(id, { platformImageAssetId: asset.id });
       // Recollecting a catalog asset does not restart billing or change the resource's creator.
       for (const ledger of await repo.listBillingLedgerResources()) {
@@ -232,8 +238,8 @@ export class PackedImagesService {
     }));
   }
 
-  async hasPending(input: { imageId?: string | null; sourceSnapshotId?: string | null; platformImageAssetId?: string | null }) {
-    const all = await this.repository.listPackedImageArtifacts();
+  async hasPending(input: { regionId?: string; imageId?: string | null; sourceSnapshotId?: string | null; platformImageAssetId?: string | null }) {
+    const all = await this.repository.listPackedImageArtifacts(input.regionId ? { regionId: input.regionId } : {});
     return all.some(item => ACTIVE.includes(item.status) && ((input.imageId && item.imageId === input.imageId) || (input.sourceSnapshotId && item.sourceSnapshotId === input.sourceSnapshotId) || (input.platformImageAssetId && item.platformImageAssetId === input.platformImageAssetId)));
   }
 
@@ -339,6 +345,7 @@ export class PackedImagesService {
     if (artifact.status === 'deleted') return this.cleanupView(artifact);
     if (!artifact.imageId) throw new ConflictException('云镜像身份尚未确认，等待打包状态恢复。');
     const context = await this.boundContext(artifact, token);
+    const previousStatus = artifact.status;
     if (artifact.status !== 'deleting') {
       const [image] = await this.describeImages(context, { ImageId: artifact.imageId! });
       if (image) {
@@ -348,17 +355,12 @@ export class PackedImagesService {
       const ids = image ? this.snapshotIds(image) : artifact.backingSnapshotIds;
       if (!ids.length) throw new ConflictException('云镜像未返回确切 backing snapshot，拒绝清理。');
       if (image) await this.captureSnapshots(artifact, context, ids);
-      artifact.backingSnapshotIds = ids;
-      for (const sid of ids) await this.assertExclusiveSnapshot(artifact, context, sid);
-      await this.repository.withPackedImageArtifactClaim(artifact.id, token, async repo => {
-        await repo.updatePackedImageArtifact(artifact.id, { status: 'deleting', errorMessage: null });
-        if (artifact.platformImageAssetId && await repo.getPlatformImageAssetById(artifact.platformImageAssetId)) await repo.setPlatformImageAssetEnabled(artifact.platformImageAssetId, false);
-        await repo.upsertImageSnapshots({ provider: context.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId, scope: 'custom', snapshots: [{ imageId: artifact.imageId!, sourceImageName: artifact.imageId!, status: 'Deleting', isAvailable: false, lastSyncedAt: new Date() }] });
-      });
     }
     try { return this.cleanupView(await this.processCleanup(await this.require(artifact.id), context)); }
-    catch {
-      await this.updateClaimed(artifact.id, token, { errorMessage: '云资源清理未确认，确切快照清单和已删除进度已保留，请重试。' });
+    catch (error) {
+      await this.updateClaimed(artifact.id, token, isImageDeletionRejection(error)
+        ? { status: previousStatus, errorMessage: '云厂商拒绝删除镜像，请核对权限后重试。' }
+        : { errorMessage: '云资源清理未确认，确切快照清单和已删除进度已保留，请重试。' });
       throw new ConflictException({ message: '云资源清理未确认，材料已保留，可用相同 snapshotId 重试。', packedImageArtifactId: artifact.id });
     }
   }
@@ -367,15 +369,36 @@ export class PackedImagesService {
     const token = context.artifactLease!.token;
     if (!artifact.imageId || !artifact.backingSnapshotIds.length) throw new ConflictException('清理证明不完整。');
     if (!artifact.cloudImageDeletedAt) {
+      const source = { cloudWorkspaceId: artifact.cloudWorkspaceId, provider: context.provider, accountUid: artifact.cloudAccountUid,
+        regionId: artifact.regionId, imageId: artifact.imageId };
       const [image] = await this.describeImages(context, { ImageId: artifact.imageId });
       if (image) {
         this.assertImage(artifact, image);
         if (context.provider === 'tencent_cloud' && image.Status !== 'Available' && !/Failed|UnAvailable/i.test(image.Status)) throw new ConflictException('腾讯云镜像操作仍在进行，请查询终态后再清理。');
+        if (/^deleting\b/i.test(image.Status)) throw new ConflictException('云镜像删除尚未确认。');
         if (this.snapshotIds(image).sort().join(',') !== [...artifact.backingSnapshotIds].sort().join(',')) throw new ConflictException('镜像快照绑定发生变化，拒绝清理。');
-        for (const sid of artifact.backingSnapshotIds) await this.assertExclusiveSnapshot(artifact, context, sid);
-        await this.rpc(context, 'DeleteImage', { ImageId: artifact.imageId, Force: 'false' });
-        if ((await this.describeImages(context, { ImageId: artifact.imageId })).length) throw new ConflictException('云镜像删除尚未确认。');
       }
+      if (image || artifact.status !== 'deleting') {
+        for (const sid of artifact.backingSnapshotIds) await this.assertExclusiveSnapshot(artifact, context, sid);
+      }
+      const reservation = await this.repository.guardCloudImageRemoval(source, true);
+      if (image && !reservation) throw new ConflictException('云镜像删除尚未确认。');
+      try {
+        if (artifact.status !== 'deleting') artifact = await this.updateClaimed(artifact.id, token, { status: 'deleting', errorMessage: null });
+      } catch (error) {
+        if (reservation) await this.repository.restoreRejectedCloudImageRemoval(reservation);
+        throw error;
+      }
+      if (image && reservation) {
+        try {
+          await this.rpc(context, 'DeleteImage', { ImageId: source.imageId, Force: 'false' });
+        } catch (error) {
+          if (isImageDeletionRejection(error)) await this.repository.restoreRejectedCloudImageRemoval(reservation);
+          throw error;
+        }
+      }
+      await this.repository.disableCloudImageAssets(source);
+      if (image && (await this.describeImages(context, { ImageId: source.imageId })).length) throw new ConflictException('云镜像删除尚未确认。');
       artifact = await this.updateClaimed(artifact.id, token, { cloudImageDeletedAt: new Date(), errorMessage: null });
     }
     await this.releaseLedger(artifact, artifact.imageId!, 'image', token);
@@ -486,7 +509,7 @@ export class PackedImagesService {
     const sourceInstance = await repo.getRangeInstanceById(artifact.sourceRangeInstanceId);
     const sourceEcs = await repo.findBillingLedgerResource({ cloudProvider: provider, regionId: artifact.regionId, cloudResourceId: artifact.sourceInstanceId, cloudResourceType: 'ecs' });
     const provenSourceEcs = sourceEcs?.cloudAccountUid === artifact.cloudAccountUid && sourceEcs.ownerUserId === artifact.ownerUserId && sourceEcs.rangeInstanceId === artifact.sourceRangeInstanceId ? sourceEcs : null;
-    const sourceJob = (await repo.listProvisionJobs()).filter(job => job.rangeInstanceId === artifact.sourceRangeInstanceId && job.jobType === 'create' && job.status === 'succeeded').sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0];
+    const sourceJob = (await repo.listProvisionJobs(artifact.sourceRangeInstanceId)).filter(job => job.rangeInstanceId === artifact.sourceRangeInstanceId && job.jobType === 'create' && job.status === 'succeeded').sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0];
     const tagsSnapshot: Record<string, string> = { ...this.tags(artifact), CloudProvider: provider, CloudAccountUid: artifact.cloudAccountUid, CloudAccountContextId: artifact.cloudAccountContextId };
     const singleInstanceBatchId = provenSourceEcs?.singleInstanceBatchId ?? sourceInstance?.singleInstanceBatchId ?? existing?.singleInstanceBatchId ?? null;
     if (singleInstanceBatchId) tagsSnapshot.SingleInstanceBatchId = singleInstanceBatchId;

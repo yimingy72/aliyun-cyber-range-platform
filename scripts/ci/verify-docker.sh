@@ -95,7 +95,7 @@ docker run --rm --network none "${CI_PROVIDER_MIRROR_ARGS[@]}" \
   "$CI_IMAGE" sh scripts/docker/seed-provider-mirror.sh tofu version -json
 
 docker network create --internal "$CI_NETWORK" >/dev/null
-docker run -d --name "$CI_DB" --network "$CI_NETWORK" --network-alias postgres \
+docker run -d --name "$CI_DB" --network "$CI_NETWORK" --network-alias postgres --network-alias teaching-ci-postgres \
   --network-alias billing-test-postgres --network-alias cos-test-postgres \
   --network-alias oss-binding-test-postgres --network-alias billing-v2-postgres \
   --network-alias eco-stop-db --network-alias expiry-postgres \
@@ -159,7 +159,9 @@ docker exec "$CI_DB" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
   -c "CREATE DATABASE billing_v2_test" -c "CREATE DATABASE power_test" \
   -c "CREATE DATABASE expiry_test" -c "CREATE DATABASE node_reset_test" >/dev/null
 
-docker run --rm --network "$CI_NETWORK" \
+bash scripts/ci/prepare-teaching-postgres.sh "$CI_DB" "$CI_NETWORK" "$CI_IMAGE" > "$CONTEXT_DIR/teaching-postgres.env"
+
+docker run --rm --network "$CI_NETWORK" --env-file "$CONTEXT_DIR/teaching-postgres.env" \
   "${CI_PROVIDER_MIRROR_ARGS[@]}" \
   -e DATABASE_URL='postgresql://postgres:postgres@postgres:5432/cyber_range?schema=public' \
   -e BILLING_V2_TEST_DATABASE_URL='postgresql://postgres:postgres@billing-v2-postgres:5432/billing_v2_test?schema=public' \

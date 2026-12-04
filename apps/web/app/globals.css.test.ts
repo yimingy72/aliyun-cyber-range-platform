@@ -37,7 +37,8 @@ function getAtRuleBlock(css: string, atRule: string) {
 }
 
 describe('design system CSS transition contract', () => {
-  const stylesheet = fs.readFileSync(path.resolve(__dirname, 'globals.css'), 'utf8');
+  const stylesheet = ['globals.css', '../components/admin/template-editor/topology-workbench.css']
+    .map(file => fs.readFileSync(path.resolve(__dirname, file), 'utf8')).join('\n');
 
   it('keeps one table scroller and gives cold topology the same bounded workspace footprint', () => {
     const outer = getRuleBlock(stylesheet, '.range-instance-directory-table');
@@ -121,10 +122,9 @@ describe('design system CSS transition contract', () => {
     const tableRefresh = getRuleBlock(stylesheet, '.admin-data-table-refresh-indicator');
     const reducedMotion = getAtRuleBlock(stylesheet, '@media (prefers-reduced-motion: reduce)');
 
-    expect(routeTransition).toContain('animation: admin-content-enter 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both');
-    expect(tableRefresh).toContain('animation: admin-table-refresh-reveal 160ms ease-out 150ms both');
-    expect(stylesheet).toContain('@keyframes admin-content-enter');
-    expect(stylesheet).toContain('@keyframes admin-table-content-enter');
+    expect(routeTransition).not.toContain('animation:');
+    expect(tableRefresh).toContain('opacity: 1');
+    expect(tableRefresh).not.toContain('animation:');
     expect(reducedMotion).toContain('animation: none !important');
     expect(reducedMotion).toContain('transition-duration: 0.01ms !important');
   });
@@ -189,7 +189,8 @@ describe('design system CSS transition contract', () => {
 });
 
 describe('admin page scroll ownership', () => {
-  const stylesheet = fs.readFileSync(path.resolve(__dirname, 'globals.css'), 'utf8');
+  const stylesheet = ['globals.css', '../components/admin/template-editor/topology-workbench.css']
+    .map(file => fs.readFileSync(path.resolve(__dirname, file), 'utf8')).join('\n');
 
   it('lets expanded billing proofs grow the page while keeping the details workspace usable', () => {
     const expanded = '.billing-screen:has(#billing-pending-resources, details[open])';
@@ -202,20 +203,22 @@ describe('admin page scroll ownership', () => {
   });
 
   it('keeps shared table headers opaque and sticky below dialogs and popovers', () => {
-    const header = getRuleBlock(stylesheet, "[data-slot='admin-data-table-frame'] [data-slot='table-header']");
+    const table = ":is(.admin-table-scroll, [data-slot='admin-data-table-frame'])";
+    const header = getRuleBlock(stylesheet, `${table} [data-slot='table-header']`);
     expect(header).toContain('position: sticky');
     expect(header).toContain('top: 0');
     expect(header).toContain('z-index: var(--layer-sticky)');
     expect(header).toContain('background: var(--muted)');
-    expect(header).toContain('box-shadow: inset 0 -1px 0 var(--border)');
+    expect(getRuleBlock(stylesheet, `${table} [data-slot='table-head']`)).toContain('box-shadow: inset 0 -1px 0 var(--border)');
     expect(stylesheet).toContain('--layer-sticky: 20');
   });
 
   it('uses only the paginated body as the shared tables scroll owner, including nested image tabs', () => {
-    const body = getRuleBlock(stylesheet, '.admin-paginated-list-body');
+    const body = getRuleBlock(stylesheet, '\n.admin-table-scroll');
+    expect(fs.readFileSync(path.resolve(__dirname, '../components/admin/shared/admin-paginated-list.tsx'), 'utf8')).toContain('admin-paginated-list-body admin-table-scroll');
     expect(body).toContain('overflow: auto');
-    expect(getRuleBlock(stylesheet, ".admin-paginated-list-body [data-slot='admin-data-table-frame']")).toContain('overflow: visible');
-    const inner = getRuleBlock(stylesheet, ".admin-paginated-list-body [data-slot='admin-data-table-frame'] > [data-slot='table-container']");
+    expect(getRuleBlock(stylesheet, ".admin-table-scroll [data-slot='admin-data-table-frame']")).toContain('overflow: visible');
+    const inner = getRuleBlock(stylesheet, ".admin-table-scroll [data-slot='admin-data-table-frame'] > [data-slot='table-container']");
     expect(inner).toContain('overflow: visible');
     expect(inner).toContain('max-height: none');
   });
@@ -290,7 +293,7 @@ describe('admin page scroll ownership', () => {
   });
 
   it('keeps inline topology editor feedback from expanding the desktop toolbar', () => {
-    const toolbarTitle = getRuleBlock(stylesheet, '.template-editor-toolbar-copy h1');
+    const toolbarTitle = getRuleBlock(stylesheet, '\n.template-editor-toolbar-copy h1');
     const toolbarActions = getRuleBlock(stylesheet, '.template-editor-toolbar-actions');
     const feedback = getRuleBlock(stylesheet, '.template-editor-feedback');
 

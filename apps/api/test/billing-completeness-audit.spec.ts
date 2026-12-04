@@ -75,16 +75,26 @@ describe('billing source and displayed totals completeness', () => {
     const list = await runInCloudWorkspace({ ...scope, isPlatformManager: false }, () => f.service.list({ startAt: day, endAt: '2026-10-16', view: 'platform' }));
     expect(list.items).toEqual([]);
   }));
-  it('keeps the original monetary literal and rejects an unsafe rounded value', async () => inScope(async () => {
+  it.each([
+    { literal: '0.123456789012345678', supported: true },
+    { literal: '0.1234567890123456789', supported: false },
+  ])('keeps the original monetary literal $literal and enforces ledger precision', async ({ literal, supported }) => inScope(async () => {
     const f = await fixture(), receipt = evidence();
     const body = JSON.stringify({ Success: true, Code: 'Success', RequestId: 'official-precision', Data: { AccountID: scope.accountUid, BillingCycle: '2026-10', TotalCount: 1,
-      Items: [raw({ PretaxAmount: 'REPLACE_LITERAL' })] } }).replace('"REPLACE_LITERAL"', '0.123456789012345678');
+      Items: [raw({ PretaxAmount: 'REPLACE_LITERAL' })] } }).replace('"REPLACE_LITERAL"', literal);
     jest.spyOn(global, 'fetch').mockResolvedValue(new Response(body));
     const sync = new BillingSyncService(f.repository, f.bss, config);
-    await expect(f.bss.captureQuery(receipt, async () => sync.prepareScopedRows({ context, billingDate: day,
-      items: await f.bss.listDailyBillingItems({ billingDate: day, instanceId: 'i-audit' }, context) }))).rejects.toThrow('precision');
-    expect(receipt.complete).toBe(false);
-    expect(receipt.datasets).toMatchObject([{ complete: true, rows: [{ PretaxAmount: '0.123456789012345678' }] }]);
+    const query = f.bss.captureQuery(receipt, async () => sync.prepareScopedRows({ context, billingDate: day,
+      items: await f.bss.listDailyBillingItems({ billingDate: day, instanceId: 'i-audit' }, context) }));
+    if (supported) {
+      await expect(query).resolves.toMatchObject({ groups: [{ items: [{
+        matchedLedgerId: f.source.ledger.id, pretaxAmountExact: literal, rawPayload: { PretaxAmount: literal },
+      }] }] });
+    } else {
+      await expect(query).rejects.toThrow('precision');
+    }
+    expect(receipt.complete).toBe(supported);
+    expect(receipt.datasets).toMatchObject([{ complete: true, rows: [{ PretaxAmount: literal }] }]);
   }));
   it('retains a validated first page when the next official page fails', async () => inScope(async () => {
     const f = await fixture(), receipt = evidence();

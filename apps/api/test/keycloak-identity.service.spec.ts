@@ -48,3 +48,38 @@ it('rejects an unavailable identity service instead of trusting the old local ro
   global.fetch = jest.fn().mockResolvedValue(new Response(null, { status: 401 }));
   await expect(new KeycloakIdentityService().resolve('member')).rejects.toBeInstanceOf(ServiceUnavailableException);
 });
+
+it('retries a shared failed service grant and obtains a new token after credential rotation', async () => {
+  let issues = 0;
+  let accountReads = 0;
+  global.fetch = jest.fn(async (input, init) => {
+    if (String(input).endsWith('/token')) {
+      issues++;
+      if (issues === 1) return new Response(null, { status: 503 });
+      return Response.json({ access_token: `fixture-${issues}`, expires_in: 120 });
+    }
+    accountReads++;
+    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer fixture-${issues}`);
+    return Response.json({ id: 'member', enabled: true, username: 'member' });
+  });
+  const service = new KeycloakIdentityService();
+  const wave = () => Promise.allSettled(Array.from({ length: 8 }, () => service.confirmActive('member')));
+  expect((await wave()).every(result => result.status === 'rejected')).toBe(true);
+  expect(issues).toBe(1);
+  expect((await wave()).every(result => result.status === 'fulfilled')).toBe(true);
+  process.env.OIDC_UNIFIED_CLIENT_SECRET = 'rotated-fixture';
+  await service.confirmActive('member');
+  expect(issues).toBe(3);
+  expect(accountReads).toBe(9);
+});
+
+it('reports a disabled identity for migration without allowing it to authenticate', async () => {
+  const fetch = jest.fn().mockImplementation(async (url: string) => url.endsWith('/token')
+    ? Response.json({ access_token: 'service-token', expires_in: 120 })
+    : Response.json({ id: 'disabled', username: 'disabled', enabled: false }));
+  global.fetch = fetch;
+  const service = new KeycloakIdentityService();
+  await expect(service.inspectMigrationIdentity('disabled')).resolves.toEqual({ enabled: false, role: null, workspaceIds: [] });
+  await expect(service.confirmActive('disabled')).rejects.toThrow('Keycloak account is inactive');
+  expect(fetch.mock.calls.some(([url]) => url.includes('/role-mappings/'))).toBe(false);
+});

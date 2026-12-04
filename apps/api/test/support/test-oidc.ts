@@ -4,10 +4,11 @@ import type { INestApplication } from '@nestjs/common';
 import type { TestingModuleBuilder } from '@nestjs/testing';
 
 import { OidcJwtVerifier } from '../../src/admin/oidc-jwt-verifier';
+import { OidcPrincipalResolver } from '../../src/admin/oidc-principal-resolver';
 import type { AdminRepository } from '../../src/admin/admin.repository';
 import { PrismaService } from '../../src/database/prisma.service';
 
-const TEST_OIDC_ISSUER = 'https://test-issuer.example/realms/cyber-range';
+export const TEST_OIDC_ISSUER = 'https://test-issuer.example/realms/cyber-range';
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 
 type TestClaims = {
@@ -16,10 +17,21 @@ type TestClaims = {
   audience: string[];
 };
 
-export function overrideTestOidc(moduleBuilder: TestingModuleBuilder) {
-  return moduleBuilder.overrideProvider(OidcJwtVerifier).useValue({
+export function overrideTestOidc(moduleBuilder: TestingModuleBuilder, repository?: AdminRepository) {
+  moduleBuilder.overrideProvider(OidcJwtVerifier).useValue({
     verifyAccessToken: async (token: string): Promise<TestClaims> => decodeTestToken(token),
   });
+  if (repository) {
+    moduleBuilder.overrideProvider(OidcPrincipalResolver).useValue(new OidcPrincipalResolver(repository, undefined, {
+      platformUser: {
+        findUnique: async ({ where }: { where: { id: string } }) => {
+          const user = await repository.getPlatformUserById(where.id);
+          return user ? { ...user, lifecycleType: 'staff', accessBlockReasons: [], classEnrollments: [], accountDeletedAt: null } : null;
+        },
+      },
+    } as unknown as PrismaService));
+  }
+  return moduleBuilder;
 }
 
 export async function loginAsRepositoryUser(repository: AdminRepository, username: string) {
@@ -53,21 +65,11 @@ export async function loginAsPrismaUser(app: INestApplication, username: string)
   const prisma = app.get(PrismaService);
   const user = await prisma.platformUser.findFirst({ where: { OR: [{ loginUsername: username }, { username }] } });
 
-  if (!user) {
-    throw new Error(`Platform user not found: ${username}`);
+  if (!user?.oidcSubject || user.oidcIssuer !== TEST_OIDC_ISSUER) {
+    throw new Error(`Test OIDC identity not bound: ${username}`);
   }
 
-  const subject = `${user.id}-oidc`;
-
-  await prisma.platformUser.update({
-    where: { id: user.id },
-    data: {
-      oidcIssuer: TEST_OIDC_ISSUER,
-      oidcSubject: subject,
-    },
-  });
-
-  return signTestToken(subject);
+  return signTestToken(user.oidcSubject);
 }
 
 function signTestToken(subject: string) {

@@ -1,12 +1,22 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
-const PLATFORM_IMAGE_VIEWS = ['platform', 'mine'] as const;
+const PLATFORM_IMAGE_VIEWS = ['platform', 'mine', 'selectable'] as const;
 const PLATFORM_IMAGE_VISIBILITIES = ['private', 'platform'] as const;
 export type PlatformImageView = (typeof PLATFORM_IMAGE_VIEWS)[number];
 export type PlatformImageVisibility = (typeof PLATFORM_IMAGE_VISIBILITIES)[number];
 
 export class ListPlatformImagesDto {
+  @IsOptional()
+  @IsIn(['me'])
+  creator?: 'me';
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(192)
+  assetId?: string;
+
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsIn(PLATFORM_IMAGE_VIEWS)

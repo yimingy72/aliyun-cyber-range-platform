@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Header, HttpCode, Optional, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 
 import { AdminAuthGuard } from './admin-auth.guard';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
@@ -9,6 +10,7 @@ import {
 } from './dto/single-instance.dto';
 import { SingleInstancesService } from './single-instances.service';
 import { SingleInstanceNetworkService } from './single-instance-network.service';
+import { InstancePowerService } from './instance-power.service';
 import { OperationControlService, readOperationRequestMetadata } from '../operations/operation-control.service';
 
 type AuthenticatedAdminRequest = AuthenticatedPlatformRequest;
@@ -22,11 +24,14 @@ export class SingleInstancesController {
     private readonly singleInstancesService: SingleInstancesService,
     private readonly operationControlService: OperationControlService,
     private readonly networks: SingleInstanceNetworkService,
+    @Optional() private readonly power?: InstancePowerService,
   ) {}
 
   @Get()
-  list(@Req() request: AuthenticatedAdminRequest, @Query('view') view?: 'active' | 'history', @Query('owner') owner?: string) {
-    return this.singleInstancesService.list(request.adminUser, view, owner);
+  list(@Req() request: AuthenticatedAdminRequest, @Query('view') view?: 'active' | 'history', @Query('owner') owner?: string, @Query('creator') creator?: string, @Query('instanceId') instanceId?: string, @Query('source') source?: string, @Query('historyJobs') historyJobs?: string) {
+    return creator !== undefined || instanceId !== undefined || source !== undefined || historyJobs === 'true'
+      ? this.singleInstancesService.list(request.adminUser, view, owner, { creator, id: instanceId, source, ...(historyJobs === 'true' ? { historyJobs: true } : {}) })
+      : this.singleInstancesService.list(request.adminUser, view, owner);
   }
 
   @Get('networks')
@@ -120,23 +125,34 @@ export class SingleInstancesController {
 
   @Post(':id/destroy')
   destroy(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Body() _body: TriggerSingleInstanceDestroyDto) {
-    if (request.authContext.source === 'mcp') {
-      const metadata = readOperationRequestMetadata(request);
-      return this.operationControlService.executeConfirmed({
-        context: request.authContext,
-        metadata,
-        toolName: 'single_instance_destroy',
-        arguments: { singleInstanceId: id },
-        targetType: 'single_instance',
-        targetId: id,
-        resolveConfirmation: () => this.singleInstancesService.prepareDestroyConfirmation(id, request.adminUser),
-        execute: async () => {
-          const job = await this.singleInstancesService.destroy(id, request.adminUser);
-          return { singleInstanceId: id, jobId: job.id };
-        },
-      });
-    }
+    if (request.authContext.source === 'mcp') return this.confirmMcpDestroy(request, id);
     return this.singleInstancesService.destroy(id, request.adminUser);
+  }
+
+  private async confirmMcpDestroy(request: AuthenticatedAdminRequest, id: string) {
+    const delegated = await this.singleInstancesService.mcpUsesDelegation(request, id, 'release');
+    return this.operationControlService.executeConfirmed({
+      context: request.authContext,
+      metadata: readOperationRequestMetadata(request),
+      toolName: 'single_instance_destroy',
+      arguments: { singleInstanceId: id },
+      targetType: 'single_instance',
+      targetId: id,
+      resolveConfirmation: () => delegated
+        ? this.singleInstancesService.prepareWorkspaceConfirmation(request, id, 'release', randomUUID())
+        : this.singleInstancesService.prepareDestroyConfirmation(id, request.adminUser),
+      execute: async target => {
+        if (delegated) {
+          if (target?.mode !== 'workspace' || target.targetId !== id)
+            throw new ConflictException('实例管理范围已变化，请重新确认。');
+          const receipt = await this.singleInstancesService.workspaceRelease(request, id, target.expectedVersion, target.requestId);
+          return { singleInstanceId: id, ...receipt };
+        }
+        if (target?.mode === 'workspace') throw new ConflictException('实例管理范围已变化，请重新确认。');
+        const job = await this.singleInstancesService.destroy(id, request.adminUser);
+        return { singleInstanceId: id, jobId: job.id };
+      },
+    });
   }
 
   @Post('batches/:id/destroy-all')
@@ -182,6 +198,101 @@ export class SingleInstancesController {
     return this.singleInstancesService.retry(id, request.adminUser);
   }
 
+  @Post(':id/reboot')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  workspaceReboot(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string,
+    @Body() body: { expectedVersion?: unknown; requestId?: unknown }) {
+    return this.singleInstancesService.workspaceReboot(request, id, body?.expectedVersion, body?.requestId);
+  }
+
+  @Get(':id/reboot/:requestId')
+  @Header('Cache-Control', 'private, no-store')
+  workspaceRebootStatus(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Param('requestId') requestId: string) {
+    return this.singleInstancesService.workspaceRebootStatus(request, id, requestId);
+  }
+
+  @Post(':id/power')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  workspacePower(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string,
+    @Body() body: Parameters<SingleInstancesService['workspacePower']>[2]) {
+    if (!this.power) throw new ServiceUnavailableException('委派电源入口不可用。');
+    return this.singleInstancesService.workspacePower(request, id, body, this.power);
+  }
+
+  @Get(':id/power/:requestId')
+  @Header('Cache-Control', 'no-store')
+  workspacePowerStatus(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Param('requestId') requestId: string) {
+    return this.singleInstancesService.workspacePowerStatus(request, id, requestId);
+  }
+
+  @Post(':id/lifecycle/jobs/:jobId/verify')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  verifyLifecycle(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Param('jobId') jobId: string,
+    @Body() body: { expectedVersion?: unknown }) {
+    return this.singleInstancesService.workspaceLifecycleVerify(request, id, jobId, body?.expectedVersion);
+  }
+
+  @Post(':id/power/jobs/:jobId/verify')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  workspacePowerVerify(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Param('jobId') jobId: string,
+    @Body() body: { expectedVersion?: unknown }) {
+    if (!this.power) throw new ServiceUnavailableException('委派电源入口不可用。');
+    return this.singleInstancesService.workspacePowerVerify(request, id, jobId, body?.expectedVersion, this.power);
+  }
+
+  @Post(':id/release')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  workspaceRelease(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string,
+    @Body() body: { expectedVersion?: unknown; requestId?: unknown }) {
+    if (!body || Object.keys(body).some(key => key !== 'expectedVersion' && key !== 'requestId'))
+      throw new BadRequestException('需要原实例版本和回收请求编号。');
+    return this.singleInstancesService.workspaceRelease(request, id, body.expectedVersion, body.requestId);
+  }
+
+  @Get(':id/release/:requestId')
+  @Header('Cache-Control', 'no-store')
+  workspaceReleaseStatus(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Param('requestId') requestId: string) {
+    return this.singleInstancesService.workspaceReleaseStatus(request, id, requestId);
+  }
+
+  @Post(':id/actions/power')
+  @HttpCode(200)
+  async immediatePower(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Body() body: { action?: unknown }) {
+    const power: InstancePowerService | undefined = this.power;
+    if (!power) throw new ServiceUnavailableException('电源操作暂不可用。');
+    if (!body || Object.keys(body).length !== 1) throw new BadRequestException('请选择单机电源动作。');
+    const action = body.action;
+    if (action !== 'economical_stop' && action !== 'resume') throw new BadRequestException('请选择节省停机或恢复开机。');
+    const target = power.validateTarget('single', id);
+    // Recheck object access before an idempotent replay may return an existing receipt.
+    const delegated = await this.singleInstancesService.mcpUsesDelegation(request, id, 'power');
+    if (!delegated) await power.targets(target, request.adminUser);
+    return this.operationControlService.executeConfirmed<Record<string, unknown>>({
+      context: request.authContext, metadata: readOperationRequestMetadata(request), toolName: 'single_instance_power',
+      targetType: 'single_instance', targetId: id, arguments: { singleInstanceId: id, action },
+      resolveConfirmation: async () => {
+        if (delegated) return this.singleInstancesService.prepareWorkspacePowerConfirmation(request, id, action);
+        const preview = await power.preview(target, action, request.adminUser);
+        return { targetId: id, targetSnapshot: { mode: 'direct', targetId: id, action, planDigest: preview.planDigest },
+          summary: { targetName: preview.plans[0]?.instanceName, action, warnings: preview.warnings } };
+      },
+      execute: async snapshot => {
+        if (snapshot?.targetId !== id || snapshot.action !== action || snapshot.mode !== (delegated ? 'workspace' : 'direct'))
+          throw new ConflictException('实例或管理范围已变化，请重新确认。');
+        if (delegated) return this.singleInstancesService.workspacePower(request, id,
+          { action, expectedVersion: snapshot.expectedVersion, requestId: snapshot.requestId }, power);
+        if (typeof snapshot.planDigest !== 'string') throw new ConflictException('原计划摘要不可用，请重新确认。');
+        const result = await power.submit(target, action, request.adminUser, snapshot.planDigest);
+        return { status: result.status, jobId: result.items[0]?.jobId };
+      },
+    });
+  }
+
   @Post(':id/actions/:action')
   runAction(
     @Req() request: AuthenticatedAdminRequest,
@@ -207,7 +318,9 @@ export class SingleInstancesController {
         return result;
       });
     }
-    if (request.authContext.source === 'mcp' && (action === 'reboot' || action === 'pack-image')) {
+    if (request.authContext.source === 'mcp' && action === 'reboot')
+      return this.confirmMcpReboot(request, id, payload);
+    if (request.authContext.source === 'mcp' && action === 'pack-image') {
       const metadata = readOperationRequestMetadata(request);
       return this.operationControlService.executeConfirmed({
         context: request.authContext,
@@ -222,6 +335,35 @@ export class SingleInstancesController {
     }
     return this.singleInstancesService.runAction(id, action, request.adminUser, {
       ...payload,
+    });
+  }
+
+  private async confirmMcpReboot(request: AuthenticatedAdminRequest, id: string, payload: Record<string, string>) {
+    const delegated = await this.singleInstancesService.mcpUsesDelegation(request, id, 'reboot');
+    return this.operationControlService.executeConfirmed<Record<string, unknown>>({
+      context: request.authContext,
+      metadata: readOperationRequestMetadata(request),
+      toolName: 'single_instance_reboot',
+      arguments: { singleInstanceId: id, ...payload },
+      targetType: 'single_instance',
+      targetId: id,
+      resolveConfirmation: () => delegated
+        ? this.singleInstancesService.prepareWorkspaceConfirmation(request, id, 'reboot', randomUUID())
+        : this.singleInstancesService.prepareActionConfirmation(id, 'reboot', request.adminUser),
+      execute: (target) => {
+        if (delegated) {
+          if (target?.mode !== 'workspace' || target.targetId !== id)
+            throw new ConflictException('实例管理范围已变化，请重新确认。');
+          return this.singleInstancesService.workspaceReboot(request, id, target.expectedVersion, target.requestId);
+        }
+        if (target?.mode === 'workspace') throw new ConflictException('实例管理范围已变化，请重新确认。');
+        return this.singleInstancesService.runAction(id, 'reboot', request.adminUser, payload);
+      },
+      receiptSettlement: result => {
+        if (delegated && result.status === 'needs_review') return { status: 'accepted', errorCode: 'REBOOT_RECEIPT_UNCONFIRMED' };
+        if (delegated && result.status === 'rejected') return { status: 'failed', errorCode: 'REBOOT_NOT_SENT' };
+        return { status: 'succeeded' };
+      },
     });
   }
 

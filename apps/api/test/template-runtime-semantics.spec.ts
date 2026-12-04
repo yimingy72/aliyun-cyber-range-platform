@@ -1,5 +1,6 @@
 import { compileTemplateTopology, metadataFromTemplate } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
+import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { buildEnterpriseProvisionPlan } from '../src/provisioning/enterprise-provision-plan';
 import { AlibabaCloudOpenTofuRenderer } from '../src/provisioning/renderers/alibaba-cloud-opentofu-renderer';
 import { buildRootWrapperFiles } from '../src/provisioning/root-wrapper-template';
@@ -18,9 +19,28 @@ function graph(): any {
 }
 function plan(payload: any): any {return buildEnterpriseProvisionPlan({rangeInstanceId:'audit',templateModulePath:metadata.modulePathOrRef,topologySpec:payload.topologySpec,compiledProvisionSpec:payload.compiledProvisionSpec,compiledSpec:payload.compiledSpec,allocatedCidr:null});}
 function render(payload:any): any {return new AlibabaCloudOpenTofuRenderer().render({plan:plan(payload),rangeInstanceId:'audit',zoneId:'audit-zone',instanceType:'ecs.fake',hostInstanceTypes:{h:'ecs.fake'},imageId:'m-audit',hostPasswords:{},instancePassword:'test-only',allowedIngressCidr:'0.0.0.0/0',tags:{}});}
-function repository(): any {return {getPlatformImageAssetById:async()=>({id:'asset-audit',imageId:'m-audit',enabled:true,visibility:'platform'}),createRangeTemplate:async(input:any)=>({id:'template-audit',revision:1,...input}),getPlatformUserById:async()=>null};}
+function repository(): any {return {getPlatformImageAssetById:async()=>({id:'asset-audit',imageId:'m-audit',enabled:true,visibility:'platform'}),createRangeTemplate:async(input:any)=>({id:'template-audit',revision:1,...input}),listCreatorUsernames:async()=>[]};}
 
 describe('template runtime semantics',()=>{
+  it('rejects images from Beijing and Hangzhou in the same workspace and names both nodes and regions', async () => {
+    const workspace = { cloudWorkspaceId: 'fixture-workspace', provider: 'alibaba_cloud' as const, accountUid: '111' };
+    const images = [
+      { id: 'asset-beijing', imageId: 'm-beijing', regionId: 'cn-beijing' },
+      { id: 'asset-hangzhou', imageId: 'm-hangzhou', regionId: 'cn-hangzhou' },
+    ].map(image => ({ ...workspace, ...image, enabled: true, visibility: 'platform' }));
+    const getPlatformImageAssetById = jest.fn(async (id: string) => images.find(image => image.id === id) ?? null);
+    const service = new RangeTemplatesService({ ...repository(), getPlatformImageAssetById });
+    const nodes = images.map((image, index) => ({
+      id: `host-${index}`, kind: 'ecs', label: index === 0 ? '北京入口' : '杭州应用',
+      platformImageAssetId: image.id, imageId: image.imageId,
+      imageStrategy: { mode: 'fixed', imageId: image.imageId },
+    }));
+
+    await expect(runInCloudWorkspace(workspace, () => service.assertTopologyGraphEcsImageSelections(
+      { nodes }, { id: 'owner', role: 'user' },
+    ))).rejects.toThrow(/北京入口.*cn-beijing.*杭州应用.*cn-hangzhou/);
+    expect(getPlatformImageAssetById.mock.calls.map(([id]) => id)).toEqual(['asset-beijing', 'asset-hangzhou']);
+  });
   it('rejects duplicate Alibaba backend ports before creating cloud resources',()=>{
     const value=graph(); value.nodes[1].nat.dnatMappings.push({key:'same-backend',targetHostId:'h',protocol:'tcp',externalPort:38080,internalPort:80});
     expect(()=>compileTemplateTopology(value,metadata)).toThrow('阿里云 DNAT 后端协议、IP 和端口重复');
@@ -106,10 +126,11 @@ describe('template runtime semantics',()=>{
     g.nodes.push(second);g.edges.push({id:'s2-internal',fromNodeId:'s2',toNodeId:'internal',relationType:'manual'});
     const repo=repository();repo.createRangeTemplate=jest.fn(async(input:any)=>({id:input.ownerUserId,revision:1,...input}));
     const service=new RangeTemplatesService(repo);
-    const results=await Promise.all(['alice','bob'].map(id=>service.create({name:metadata.name,...compileTemplateTopology(g,metadata)} as any,{id,role:'user'})));
+    const results=await Promise.all(['alice','bob'].map(id=>service.create({name:metadata.name,...compileTemplateTopology(g,metadata), creatorUserId:'spoofed-creator', createdBy:'spoofed-creator', ownerUserId:'spoofed-owner'} as any,{id,role:'user'})));
     expect(results.map(result=>result.ownerUserId)).toEqual(['alice','bob']);
     expect(results[0].topologySpec!.hosts).toHaveLength(2);
     expect(repo.createRangeTemplate).toHaveBeenCalledTimes(2);
+    expect(repo.createRangeTemplate.mock.calls.map(([input]: any[]) => input.creatorUserId)).toEqual(['alice','bob']);
   });
   it('preserves legacy host rules and NICs without new scoping fields',()=>{
     const payload:any=compileTemplateTopology(graph(),metadata);

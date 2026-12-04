@@ -8,7 +8,9 @@ function fixture() {
     { id: 'space-b', provider: 'tencent_cloud', accountUid: '222', displayName: '训练腾讯账号', isReadOnly: false, activeCloudAccountContextId: 'context-b' }];
   const contexts = spaces.map((space, index) => ({ id: space.activeCloudAccountContextId, cloudWorkspaceId: space.id, provider: space.provider, accountUid: space.accountUid, displayName: '训练地域', regionId: index ? 'ap-nanjing' : 'cn-hangzhou', zoneId: index ? 'ap-nanjing-1' : 'cn-hangzhou-h', isActive: false, status: 'ready', imageImportBucket: '', bucketStatus: 'unconfigured', lastVerifiedAt: null, accessKeyId: 'private-key', accessKeySecret: 'private-secret' }));
   const users = new Map([['manager', { selectedCloudWorkspaceId: 'space-a' }]]);
-  const db = { cloudWorkspace: { findMany: jest.fn(async ({ where }) => spaces.filter(space => !where.id || space.id === where.id)), findUnique: jest.fn(async ({ where }) => spaces.find(space => space.id === where.id) ?? null), findUniqueOrThrow: jest.fn(async ({ where }) => { const space = spaces.find(space => space.id === where.id); if (!space) throw new Error('missing'); return space; }) },
+  const db = { cloudWorkspace: { findMany: jest.fn(async ({ include }) => spaces.map(space => ({
+    ...space, ...(include?.cloudAccountContextRows ? { cloudAccountContextRows: contexts.filter(row => row.cloudWorkspaceId === space.id) } : {}),
+  }))), findUnique: jest.fn(async ({ where }) => spaces.find(space => space.id === where.id) ?? null), findUniqueOrThrow: jest.fn(async ({ where }) => { const space = spaces.find(space => space.id === where.id); if (!space) throw new Error('missing'); return space; }) },
     cloudAccountContext: { findMany: jest.fn(async ({ where }) => contexts.filter(context => context.cloudWorkspaceId === where.cloudWorkspaceId)), findFirst: jest.fn(async () => contexts[0]), findUnique: jest.fn(async ({ where }) => contexts.find(context => context.id === where.id)) },
     platformUser: { findUnique: jest.fn(async ({ where }) => users.get(where.id)), update: jest.fn(async ({ where, data }) => { users.set(where.id, data); return data; }) } };
   return { service: new CloudWorkspacesService(db as never), db, contexts, spaces };
@@ -16,13 +18,16 @@ function fixture() {
 describe('cloud account workspace metadata and selection', () => {
   it('keeps account data and encrypted credentials intact through A -> B -> A selection', async () => {
     const { service, db, contexts, spaces } = fixture(); const originalContexts = structuredClone(contexts); const originalSpaces = structuredClone(spaces);
-    expect((await service.current(manager)).id).toBe('space-a');
+    expect(await service.current(manager)).toMatchObject({ id: 'space-a' });
     expect((await service.switch(manager, 'space-b')).id).toBe('space-b');
-    expect((await service.current(manager)).id).toBe('space-b');
+    expect(await service.current(manager)).toMatchObject({ id: 'space-b' });
     expect((await service.switch(manager, 'space-a')).id).toBe('space-a');
     expect(contexts).toEqual(originalContexts); expect(spaces).toEqual(originalSpaces);
     expect(db.platformUser.update).toHaveBeenCalledTimes(2);
+    db.cloudAccountContext.findMany.mockClear();
     const listed = await service.list(manager); expect(listed).toHaveLength(2);
+    expect(db.cloudAccountContext.findMany).not.toHaveBeenCalled();
+    expect(listed.map(row => row.contexts.map(context => context.id))).toEqual([['context-a'], ['context-b']]);
     expect(JSON.stringify(listed)).not.toContain('private-key'); expect(JSON.stringify(listed)).not.toContain('private-secret');
     expect(listed[0].capabilities.provisioning).toBe(true); expect(listed[1].capabilities.provisioning).toBe(true);
     expect(listed[0].capabilities.rangeProvisioning).toBe(true);
@@ -43,8 +48,9 @@ describe('cloud account workspace metadata and selection', () => {
     }
   });
   it('does not elevate a workspace administrator into a platform manager or fall back from a bad ID', async () => {
-    const { service, db } = fixture(); expect((await service.list(member)).map(space => space.id)).toEqual(['space-a']);
-    await expect(service.switch(member, 'space-b')).rejects.toThrow('无权访问');
+    const { service, db } = fixture(); await expect(service.list(member)).rejects.toThrow('只有平台管理员');
+    expect(await service.current(member)).toMatchObject({ id: 'space-a' });
+    await expect(service.switch(member, 'space-b')).rejects.toThrow('只有平台管理员');
     await expect(service.current(manager, 'missing-space')).rejects.toThrow('不存在');
     await expect(service.current(manager, ' ')).rejects.toThrow('标识无效');
     expect(db.platformUser.update).not.toHaveBeenCalled();

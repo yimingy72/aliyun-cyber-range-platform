@@ -1,5 +1,7 @@
 'use client';
 
+import { cloudRegionLabel } from '@/lib/cloud-region-label';
+
 import { AdminNotice } from '../shared/admin-notice';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -253,10 +255,11 @@ function TemplateImageCombobox({ selectedImageAsset, imageOptions, onSelectImage
     placeholder="请选择平台镜像"
     value={query}
     selectedValue={selectedImageAsset?.id}
-    options={imageOptions.map((image) => ({ value: image.id, label: image.displayName, description: image.imageId }))}
+    options={imageOptions.map((image) => ({ value: image.id, label: image.displayName, description: `${cloudRegionLabel(image.regionId)} · ${image.imageId}` }))}
     onValueChange={(value) => {
       const normalized = value.trim().toLowerCase();
-      const asset = imageOptions.find((image) => image.id === value || image.displayName.toLowerCase() === normalized || image.imageId.toLowerCase() === normalized);
+      const matches = imageOptions.filter(image => image.displayName.toLowerCase() === normalized || image.imageId.toLowerCase() === normalized);
+      const asset = imageOptions.find(image => image.id === value) ?? (matches.length === 1 ? matches[0] : undefined);
       setQuery(asset?.displayName ?? value);
       if (asset || !normalized) onSelectImageAsset(asset ?? null);
     }}

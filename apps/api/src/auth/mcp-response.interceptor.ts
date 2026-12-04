@@ -1,9 +1,9 @@
-import { Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
+import { Injectable, StreamableFile, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
 import { map } from 'rxjs/operators';
 import type { RequestAuthContext } from './request-auth-context';
 
 const secretKeys = new Set(['password', 'custompassword', 'defaultpassword', 'runtimecredentials', 'credentials',
-  'ssh', 'vnc', 'vncurl', 'vncpassword', 'accesstoken', 'refreshtoken', 'accesskeyid', 'accesskeysecret', 'secretkey']);
+  'ssh', 'vnc', 'vncurl', 'webterminalurl', 'vncpassword', 'accesstoken', 'refreshtoken', 'accesskeyid', 'accesskeysecret', 'secretkey']);
 
 export function redactMcpMetadata(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redactMcpMetadata);
@@ -23,7 +23,14 @@ export class McpResponseInterceptor implements NestInterceptor {
     // Credential retrieval has its own scopes and owner checks. Ordinary metadata never carries guest secrets.
     const access = request.method === 'GET' && /^\/admin\/(?:instances|ranges)\/[^/]+\/access$/.test(path)
       || request.method === 'POST' && /^\/admin\/(?:instances\/[^/]+|ranges\/[^/]+\/nodes\/[^/]+)\/actions\/open-vnc$/.test(path);
-    if (request.authContext?.source !== 'mcp' && request.authContext?.delegatedScopes === undefined || access) return next.handle();
-    return next.handle().pipe(map(redactMcpMetadata));
+    const permissionRestricted = request.authContext?.user?.rbacMode === 'enforce'
+      && !request.authContext.user.permissions?.includes('range.credentials.read')
+      && !/^\/admin\/(?:session|authorization|teaching|identity)(?:\/|$)/.test(path);
+    const ordinaryWeb = request.authContext?.source !== 'mcp' && request.authContext?.delegatedScopes === undefined;
+    if (ordinaryWeb && request.method === 'POST' && /^\/admin\/(?:instances|ranges)\/[^/]+\/class-hosts\/(?:credentials|vnc)$/.test(path)) return next.handle();
+    if (!permissionRestricted && (access || ordinaryWeb)) return next.handle();
+    const learnerAttachment = ordinaryWeb && request.method === 'GET'
+      && /^\/admin\/learning\/theory\/attempts\/[^/]+\/questions\/[^/]+\/attachments\/[^/]+$/.test(path);
+    return next.handle().pipe(map(value => learnerAttachment && value instanceof StreamableFile ? value : redactMcpMetadata(value)));
   }
 }

@@ -8,7 +8,7 @@ import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from '../admin/aliyun
 import { readAliyunImageSystemDisk } from '../admin/aliyun-image-capacity';
 import { assertApprovedRangeUpdatePlan, assertRangeStateOwnership, assertRangeStateMatchesInventory, preserveDeployedRangeHostFacts } from './range-update-plan-safety';
 import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, verifyCloudReleaseDeadlines, assertPlatformExpirationSupportsCloudDeadline } from './cloud-release-deadlines';
-import { createRangeResourceReceiptObserver } from './range-resource-creation-receipts';
+import { aliyunRangeHostAddress, createRangeResourceReceiptObserver } from './range-resource-creation-receipts';
 
 import {
   OpenTofuRunner,
@@ -661,8 +661,14 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           || !Array.isArray(variables.hosts) || !variables.hosts.length || variables.hosts.some((host: any) => typeof host?.key !== 'string' || !host.key)
           || !Array.isArray(variables.eips) || variables.eips.some((eip: any) => typeof eip?.name !== 'string' || !eip.name))
           throw new Error('Alibaba absence recovery intent differs from its original frozen submission');
+        const hostKeys = variables.hosts.map((host: { key: string }) => host.key) as string[];
+        const newHostKeys = hostKeys.filter(key => {
+          const address = aliyunRangeHostAddress(key);
+          return pending.createAddresses.includes(address) && !Object.hasOwn(pending.priorIds, address);
+        });
         await input.verifyUnresolvedApplyAbsence({ sourceProvisionJobId: pending.sourceProvisionJobId, submittedAt: pending.submittedAt,
-          hostKeys: variables.hosts.map((host: any) => host.key), eipNames: variables.eips.map((eip: any) => eip.name.replaceAll(' ', '-').slice(0,128)) });
+          hostKeys, ...(newHostKeys.length ? { newHostKeys } : {}),
+          eipNames: variables.eips.map((eip: any) => eip.name.replaceAll(' ', '-').slice(0,128)) });
         if (JSON.stringify(await readPendingApplyEvidence(workspace.workspaceDir)) !== JSON.stringify(pending))
           throw new Error('Alibaba pending apply generation changed during absence recovery');
         absenceProof = true;

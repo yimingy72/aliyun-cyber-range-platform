@@ -37,23 +37,23 @@ export const settingsTools: ToolDefinition[] = [
   {
     name: 'cloud_workspace_list', title: '查询云账号工作空间',
     description: '查询当前登录用户可选的云账号数据空间及配置状态，不返回凭据。厂商和主账号共同决定独立数据空间。',
-    requiredScopes: ['settings:read'], readOnlyHint: true, inputSchema: z.object({}).strict(),
+    requiredScopes: ['settings:read'], adminOnly: true, readOnlyHint: true, inputSchema: z.object({}).strict(),
     outputSchema: resultOutputSchema(z.array(cloudWorkspaceSchema)),
     async call(context) { return z.array(cloudWorkspaceSchema).parse(await context.client.listCloudWorkspaces()); },
   },
   {
     name: 'cloud_workspace_switch', title: '切换云账号数据空间',
     description: '显式切换当前登录用户默认工作空间。后续未显式指定工作空间请求头的操作使用该空间，镜像、用户、靶场、实例和账单隔离；不会创建/销毁云资源或改变已受理任务的冻结账号。',
-    requiredScopes: ['settings:write'], inputSchema: z.object({ cloudWorkspaceId: z.string().trim().min(1).max(192) }).strict(),
+    requiredScopes: ['settings:write'], adminOnly: true, inputSchema: z.object({ cloudWorkspaceId: z.string().trim().min(1).max(192) }).strict(),
     outputSchema: resultOutputSchema(cloudWorkspaceSchema), annotations: { idempotentHint: true },
     async call(context, args) { return cloudWorkspaceSchema.parse(await context.client.switchCloudWorkspace(args.cloudWorkspaceId as string)); },
   },
   {
     name: 'cloud_account_bind', title: '绑定或更新云厂商账号',
-    description: '由管理员使用明确的厂商、账号凭据和地域绑定独立工作空间。保存不切换当前数据；编辑时传目标cloudWorkspaceId，凭据必须属于该账号。平台确认后才验证与保存。',
+    description: '由管理员使用云厂商和账号凭据绑定独立工作空间，镜像覆盖有权读取的区域。保存不切换当前数据；编辑时传目标cloudWorkspaceId，凭据必须属于该账号。平台确认后才验证与保存。',
     requiredScopes: ['settings:write'], adminOnly: true,
     inputSchema: operationSchema.extend({ provider: z.enum(['alibaba_cloud', 'tencent_cloud']), cloudWorkspaceId: z.string().trim().min(1).max(192).optional(),
-      displayName: z.string().trim().min(1).max(80).optional(), regionId: z.string().trim().min(1), zoneId: z.string().trim().min(1),
+      displayName: z.string().trim().min(1).max(80).optional(), regionId: z.string().trim().min(1).optional(), zoneId: z.string().trim().min(1).optional(),
       accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey, imageImportBucket: z.string().max(63).optional() }).strict(),
     outputSchema: resultOutputSchema(cloudContextSchema),
     async call(context, args) {
@@ -86,9 +86,9 @@ export const settingsTools: ToolDefinition[] = [
   },
   {
     name: 'tencent_cloud_account_save', title: '验证并保存腾讯云账号',
-    description: '按明确指定的地域、可用区和腾讯云凭据验证账号并加密保存。保存不切换当前工作空间；创建和费用同步能力以该空间 capabilities 为准，写入前需要平台确认。',
+    description: '验证腾讯云凭据并加密保存，镜像覆盖有权读取的区域。保存不切换当前工作空间；创建和费用同步能力以该空间 capabilities 为准，写入前需要平台确认。',
     requiredScopes: ['settings:write'], adminOnly: true,
-    inputSchema: operationSchema.extend({ provider: z.literal('tencent_cloud'), regionId: z.string().trim().min(1), zoneId: z.string().trim().min(1), accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey }).strict(),
+    inputSchema: operationSchema.extend({ provider: z.literal('tencent_cloud'), regionId: z.string().trim().min(1).optional(), zoneId: z.string().trim().min(1).optional(), accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey }).strict(),
     outputSchema: resultOutputSchema(tencentAccountSchema),
     async call(context, args) {
       const { idempotencyKey, confirmationId, ...payload } = args;

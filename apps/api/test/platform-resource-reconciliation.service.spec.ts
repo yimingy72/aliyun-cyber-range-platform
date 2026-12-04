@@ -213,19 +213,29 @@ describe('OpenTofu member reconciliation isolation', () => {
     let enter!: () => void, resume!: () => void;
     const entered = new Promise<void>(resolve => { enter = resolve; });
     const resumeRead = new Promise<void>(resolve => { resume = resolve; });
-    const list = test.repository.listBillingLedgerResources.bind(test.repository);
-    jest.spyOn(test.repository, 'listBillingLedgerResources').mockImplementationOnce(async filter => { enter(); await resumeRead; return list(filter); });
-    const reconcile = test.service.reconcile();
-    await entered;
-    let destroyEntered = false;
-    const destroy = test.repository.withSingleInstanceControlLock(async () => {
-      destroyEntered = true;
-      await test.repository.updateRangeInstance(test.instances[0].id, { status: 'destroyed', resourceSummary: null });
+    const find = test.repository.findBillingLedgerResource.bind(test.repository);
+    jest.spyOn(test.repository, 'findBillingLedgerResource').mockImplementationOnce(async filter => {
+      enter();
+      await resumeRead;
+      return find(filter);
     });
-    await Promise.resolve();
-    expect(destroyEntered).toBe(false);
-    resume();
-    await Promise.all([reconcile, destroy]);
+    const reconcile = test.service.reconcile();
+    let destroy: Promise<void> | undefined;
+    try {
+      await Promise.race([entered, reconcile.then(() => {
+        throw new Error('Reconciliation completed before reaching the ledger lookup');
+      })]);
+      let destroyEntered = false;
+      destroy = test.repository.withSingleInstanceControlLock(async () => {
+        destroyEntered = true;
+        await test.repository.updateRangeInstance(test.instances[0].id, { status: 'destroyed', resourceSummary: null });
+      });
+      await Promise.resolve();
+      expect(destroyEntered).toBe(false);
+    } finally {
+      resume();
+      await Promise.all([reconcile, destroy]);
+    }
     expect(await test.repository.getRangeInstanceById(test.instances[0].id)).toMatchObject({ status: 'destroyed', resourceSummary: null });
     expect(test.client.tagResources).not.toHaveBeenCalled();
   });

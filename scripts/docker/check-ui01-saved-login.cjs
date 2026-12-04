@@ -1,0 +1,12 @@
+const {chromium,origin,api,login,artifacts}=require('./check-r01-session.cjs');
+const fs=require('node:fs'),assert=require('node:assert/strict');
+(async()=>{const browser=await chromium.launch({headless:true,args:['--disable-dev-shm-usage']});try{
+  const state=JSON.parse(fs.readFileSync(artifacts+'/ui01-state.json'));
+  const teacher=await login(browser,'m01-staff',process.env.R01_STAFF_PASSWORD,'cel');
+  const r=await teacher.context.request.post(api+'/admin/teaching/learners/'+state.single.userId+'/password-record',{headers:{authorization:'Bearer '+teacher.session.token,'x-cloud-workspace-id':state.workspaceId}});assert(r.ok());const saved=await r.json();assert(saved.password===process.env.UI01_RESET_PASSWORD,'Expected latest confirmed password');
+  const ageSeconds=Math.floor((Date.now()-Date.parse(saved.passwordSetAt))/1000);
+  const context=await browser.newContext({viewport:{width:1100,height:1000},locale:'zh-CN',timezoneId:'Asia/Shanghai'});const page=await context.newPage();await page.goto(origin+'/admin/login');await page.getByRole('tab',{name:'学员登录',exact:true}).click();await page.getByLabel('班级内用户名').fill(saved.username);await page.getByRole('button',{name:'查询所在班级',exact:true}).click();await page.getByRole('combobox',{name:'所在班级'}).click();await page.getByRole('option',{name:saved.className+' · '+saved.classCode,exact:true}).click();await page.getByRole('button',{name:'继续学员登录',exact:true}).click();await page.locator('#password').fill(saved.password);await page.locator('#kc-login').click();await page.waitForURL(u=>u.origin===origin&&u.pathname==='/admin/account');
+  const id=await page.evaluate(()=>JSON.parse(localStorage.getItem('aliyun-cyber-range-admin-session')).profile.id);assert.equal(id,state.single.userId);await page.getByRole('heading',{name:'个人账号',exact:true}).waitFor();await page.screenshot({path:artifacts+'/ui01-learner-login.png'});
+  const staff=await login(browser,state.staff.username,process.env.UI01_INITIAL_PASSWORD,'data-dense');assert.equal(staff.session.profile.id,state.staff.userId);
+  const result={realLearnerClassLogin:true,realStaffLogin:true,sameStableIdentity:true,afterResetSavedValueUsable:true,observedSavedAgeSeconds:ageSeconds,beyondFormer900SecondWindow:ageSeconds>900,experimentalAuth:false};fs.writeFileSync(artifacts+'/ui01-login-results.json',JSON.stringify(result,null,2));console.log(JSON.stringify(result));
+}finally{await browser.close();}})().catch(error=>{console.error(error.message.split('\n')[0]);process.exit(1)});

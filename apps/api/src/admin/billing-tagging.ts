@@ -1,4 +1,4 @@
-import type { BillingScope } from './admin.repository';
+import type { BillingLedgerResourceRecord, BillingScope } from './admin.repository';
 import { billingDayText } from './billing-window';
 
 type BuildBillingTagsInput = {
@@ -129,6 +129,25 @@ export function parseAliyunBillingTags(value: unknown): Record<string, string> {
   }
 
   return tags;
+}
+
+export function billingInstanceIdentityTagsAgree(ledger: BillingLedgerResourceRecord, tags: Record<string, unknown>) {
+  const expected = {
+    RangeInstanceId: ledger.rangeInstanceId,
+    SingleInstanceBatchId: ledger.singleInstanceBatchId,
+    PlatformScope: ledger.billingScope,
+    PlatformUserId: ledger.ownerUserId,
+    CloudAccountUid: ledger.cloudAccountUid,
+    CloudProvider: ledger.cloudProvider,
+    PlatformNetworkProfileKey: ledger.tagsSnapshot?.PlatformNetworkProfileKey,
+  };
+  return Object.entries(expected).every(([key, value]) => tags[key] === undefined || tags[key] === value);
+}
+
+export function alibabaInstanceBillingTagsAgree(ledger: BillingLedgerResourceRecord, line: Record<string, unknown>) {
+  if (!ledger.rangeInstanceId || line.ProductCode === 'snapshot'
+    || !['ecs', 'disk', 'eip', 'nat_gateway', 'snat_entry', 'dnat_entry'].includes(ledger.cloudResourceType)) return true;
+  return billingInstanceIdentityTagsAgree(ledger, parseAliyunBillingTags(line.Tag));
 }
 
 export function parsePlatformBillingTags(value: unknown): ParsedBillingTags | null {

@@ -22,15 +22,15 @@ describe('AdminPageHeader', () => {
     expect(screen.getByRole('button', { name: '新建靶场' })).toBeTruthy();
   });
 
-  it('omits optional description and action slots', () => {
-    render(<AdminPageHeader title="镜像中心" />);
+  it('shows a description even when the page has no actions', () => {
+    render(<AdminPageHeader title="镜像中心" description="按来源查找镜像。" />);
 
-    expect(screen.queryByText('管理可复用的靶场拓扑。')).toBeNull();
+    expect(screen.getByText('按来源查找镜像。').tagName).toBe('P');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('keeps the primary command in a stable right-aligned header action slot', () => {
-    render(<AdminPageHeader action={<button type="button">创建实例</button>} title="实例管理" />);
+    render(<AdminPageHeader action={<button type="button">创建实例</button>} title="实例管理" description="查看实例状态。" />);
 
     const header = screen.getByRole('heading', { level: 1 }).closest('header');
     const actionSlot = screen.getByRole('button', { name: '创建实例' }).parentElement;

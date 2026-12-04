@@ -66,10 +66,10 @@ describe('SystemConfigService instance type availability', () => {
         }),
       )
       .mockResolvedValueOnce(
+        createJsonResponse({ InstanceTypes: { InstanceType: [] }, NextToken: 'page-two' }),
+      )
+      .mockResolvedValueOnce(
         createJsonResponse({
-          TotalCount: 2,
-          PageNumber: 1,
-          PageSize: 100,
           InstanceTypes: {
             InstanceType: [
               {
@@ -100,7 +100,12 @@ describe('SystemConfigService instance type availability', () => {
         matches: [expect.objectContaining({ instanceTypeId: 'ecs.e-c1m2.large' })],
       }),
     );
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const firstPage = new URL(String(fetchMock.mock.calls[1][0])).searchParams;
+    const secondPage = new URL(String(fetchMock.mock.calls[2][0])).searchParams;
+    expect(firstPage.get('MaxResults')).toBe('100');
+    expect(firstPage.has('PageNumber')).toBe(false);
+    expect(secondPage.get('NextToken')).toBe('page-two');
   });
 
   it('rejects CPU and memory pairs outside the single-instance candidate catalog without a cloud query', async () => {

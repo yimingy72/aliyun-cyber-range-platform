@@ -70,9 +70,19 @@ describe.each([false, true])('approved runtime update safety, Tencent=%s', tence
       const f = fixture(tencent); mutate(f); expect(() => assertApprovedRangeUpdatePlan(f.input)).toThrow();
     }
   });
-  it('permits ownership tags to change without replacing an existing VM', () => {
-    const f = fixture(tencent); vm(f).change.actions = ['update']; vm(f).change.after.tags.PlatformCreateJobId = 'new-job';
+  it('retains the creation job and billing start on existing VMs across topology updates', () => {
+    const f = fixture(tencent);
+    const change = vm(f).change;
+    change.actions = ['update'];
+    Object.assign(change.before.tags, { PlatformCreateJobId: 'original-job', BillingStartAt: '2026-11-01' });
+    Object.assign(change.after.tags, change.before.tags, { role: 'teaching' });
     expect(() => assertApprovedRangeUpdatePlan(f.input)).not.toThrow();
+    for (const key of ['PlatformCreateJobId', 'BillingStartAt']) {
+      const original = change.after.tags[key];
+      change.after.tags[key] = 'replacement';
+      expect(() => assertApprovedRangeUpdatePlan(f.input)).toThrow('billing origin');
+      change.after.tags[key] = original;
+    }
   });
   it('permits an explicit deleted host and its own security group, retaining VPC and subnet', () => {
     const f = fixture(tencent); f.approval.deletedHostKeys = ['old']; f.nextVariables.hosts = []; f.nextVariables.host_network_interfaces = []; f.nextVariables.network_interfaces = [];

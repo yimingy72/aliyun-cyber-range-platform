@@ -27,7 +27,7 @@ describe('Tencent images in the image center', () => {
     expect(screen.queryByText('外国账号镜像')).toBeNull();
     images.mockClear();
     view.rerender(<TencentImageCenterScreen apiBaseUrl="https://fixture.invalid" workspace={{ ...workspace, contexts: [{ ...workspace.contexts[0]!, cloudWorkspaceId: 'another' }] }} />);
-    await screen.findByText('当前工作空间尚未配置可用的腾讯云地域。'); expect(images).not.toHaveBeenCalled();
+    await screen.findByText('当前账号尚未配置可用的腾讯云地域，请联系管理员。'); expect(images).not.toHaveBeenCalled();
   });
   it('does not show a late response after the workspace source has changed', async () => {
     let resolve!: (result: TencentCloudImagesPayload) => void;

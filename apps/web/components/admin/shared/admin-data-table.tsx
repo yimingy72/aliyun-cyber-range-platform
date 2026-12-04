@@ -1,7 +1,7 @@
 'use client';
 
-import { type ComponentProps, type CSSProperties, type ReactNode, useCallback, useLayoutEffect, useState } from 'react';
-import { Inbox } from 'lucide-react';
+import { type ComponentProps, type CSSProperties, type ReactNode, isValidElement, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Slot } from 'radix-ui';
 
 import { AsyncContentState } from '@/components/admin/shared/async-content-state';
 import { Button } from '@/components/ui/button';
@@ -10,17 +10,22 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { cn } from '@/lib/utils';
 import { AdminNotice } from './admin-notice';
 
+const imageNameWidth = 'clamp(12rem, 18vw, 22rem)';
 export const ADMIN_TABLE_WIDTHS = {
+  imageName: imageNameWidth,
+  imageNameWithoutType: `calc(${imageNameWidth} + 6rem)`,
   creator: '7rem',
   status: '7rem',
   dateTime: '11.5rem',
   identifier: '14rem',
   actions: '11rem',
+  rangeActions: '12rem',
 } as const;
 
 export type AdminDataColumn = {
   id: string;
   label: string;
+  header?: ReactNode;
   priority: 'primary' | 'secondary' | 'tertiary' | 'detail';
   align?: 'left' | 'right';
   width?: string;
@@ -33,12 +38,13 @@ interface AdminDataTableProps {
   children: (columns: readonly AdminDataColumn[]) => ReactNode;
   contentVersion?: number;
   isRefreshing?: boolean;
+  rangeDirectory?: boolean;
 }
 
 interface AdminDataTableStateProps {
   columns: readonly AdminDataColumn[];
   title: string;
-  description: string;
+  description?: string;
   variant: 'empty' | 'error';
   action?: ReactNode;
   onRetry?: () => void;
@@ -57,116 +63,110 @@ interface AdminDataTableCellProps extends ComponentProps<typeof TableCell> {
 
 interface AdminDataTableTextProps {
   children: ReactNode;
+  asChild?: boolean;
   className?: string;
   tooltipContent?: ReactNode;
 }
 
-function columnPriorityClassName(priority: AdminDataColumn['priority']) {
-  if (priority === 'secondary') {
-    return 'hidden md:table-cell';
-  }
-
-  if (priority === 'tertiary') {
-    return 'hidden lg:table-cell';
-  }
-
-  if (priority === 'detail') {
-    return 'hidden xl:table-cell';
-  }
-
-  return undefined;
+const columnLayout = {
+  primary: { level: 0, cell: undefined, col: undefined },
+  secondary: { level: 1, cell: 'hidden md:table-cell', col: 'hidden md:table-column' },
+  tertiary: { level: 2, cell: 'hidden lg:table-cell', col: 'hidden lg:table-column' },
+  detail: { level: 3, cell: 'hidden xl:table-cell', col: 'hidden xl:table-column' },
+} as const;
+// Match the md/lg/xl queries that show the actual headers and colgroup. Row content and table width do not change visibility.
+let viewportQueries: MediaQueryList[] | undefined;
+function columnBreakpoints() {
+  return viewportQueries ??= [48, 64, 80].map(rem => window.matchMedia(`(min-width: ${rem}rem)`));
+}
+const allColumns = () => columnLayout.detail.level;
+const noSubscription = () => () => {};
+function currentColumnLevel() {
+  return typeof window.matchMedia === 'function' ? columnBreakpoints().filter(query => query.matches).length : allColumns();
+}
+function subscribeColumnLevel(update: () => void) {
+  if (typeof window.matchMedia !== 'function') return noSubscription();
+  const queries = columnBreakpoints();
+  for (const query of queries) query.addEventListener('change', update);
+  return () => { for (const query of queries) query.removeEventListener('change', update); };
 }
 
-function columnPriorityColumnClassName(priority: AdminDataColumn['priority']) {
-  if (priority === 'secondary') {
-    return 'hidden md:table-column';
-  }
+const overflowMeasurements = new WeakMap<Element, () => void>();
+let overflowObserver: ResizeObserver | undefined;
 
-  if (priority === 'tertiary') {
-    return 'hidden lg:table-column';
+function observeOverflow(element: HTMLElement, measure: () => void) {
+  if (typeof ResizeObserver === 'undefined') {
+    measure();
+    return;
   }
-
-  if (priority === 'detail') {
-    return 'hidden xl:table-column';
-  }
-
-  return undefined;
+  overflowObserver ??= new ResizeObserver(entries => {
+    for (const entry of entries) overflowMeasurements.get(entry.target)?.();
+  });
+  overflowMeasurements.set(element, measure);
+  overflowObserver.observe(element);
+  return () => {
+    overflowMeasurements.delete(element);
+    overflowObserver?.unobserve(element);
+  };
 }
 
-function useTextOverflow(content: ReactNode) {
-  const [element, setElement] = useState<HTMLSpanElement | null>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
-
-  const textRef = useCallback((nextElement: HTMLSpanElement | null) => {
-    setElement(nextElement);
-  }, []);
-
-  const updateOverflow = useCallback(() => {
-    const nextIsOverflowing = element !== null && element.scrollWidth > element.clientWidth;
-
-    setIsOverflowing((current) => (current === nextIsOverflowing ? current : nextIsOverflowing));
-  }, [element]);
-
-  useLayoutEffect(() => {
-    if (!element) {
-      return;
-    }
-
-    updateOverflow();
-
-    if (typeof ResizeObserver === 'undefined') {
-      return;
-    }
-
-    const observer = new ResizeObserver(updateOverflow);
-    observer.observe(element);
-
-    return () => observer.disconnect();
-  }, [element, updateOverflow, content]);
-
-  return { isOverflowing, textRef };
+// The scroll frame and the fixed table must budget the same amount for each visible column.
+function rangeColumnWidth(column: AdminDataColumn, width: string) {
+  if (column.id === 'actions' || column.id === 'action') return ADMIN_TABLE_WIDTHS.rangeActions;
+  if (width === 'auto') return width;
+  const scaled = `calc(${width} * var(--range-column-scale, 1))`;
+  return /(?:At|-at)$/.test(column.id) || column.id === 'created' ? `max(10rem, ${scaled})` : scaled;
 }
 
-export function AdminDataTable({ label, columns, children, contentVersion, isRefreshing = false }: AdminDataTableProps) {
-  const priorities = ['primary', 'secondary', 'tertiary', 'detail'];
-  const minimumWidths = Object.fromEntries(priorities.map((priority, index) => [
+export function AdminDataTable({ label, columns, children, contentVersion, isRefreshing = false, rangeDirectory = false }: AdminDataTableProps) {
+  const responsive = columns.some(column => column.priority !== 'primary');
+  const level = useSyncExternalStore(responsive ? subscribeColumnLevel : noSubscription, responsive ? currentColumnLevel : allColumns, allColumns);
+  const visibleColumnCount = responsive ? columns.filter(column => columnLayout[column.priority].level <= level).length : columns.length;
+  const minimumWidths = useMemo(() => Object.fromEntries(Object.entries(columnLayout).map(([priority, { level }]) => [
     `--admin-table-min-${priority}`,
-    `calc(${columns.filter(column => priorities.indexOf(column.priority) <= index)
-      .map(column => column.minWidth ?? (column.width?.includes('%') ? undefined : column.width) ?? '14rem').join(' + ') || '0px'})`,
-  ])) as CSSProperties;
+    `calc(${columns.filter(column => columnLayout[column.priority].level <= level)
+      .map(column => {
+        const min = column.minWidth ?? (column.width?.endsWith('%') ? '7rem' : column.width ?? '14rem');
+        return rangeDirectory ? rangeColumnWidth(column, min) : min;
+      }).join(' + ') || '0px'})`,
+  ])) as CSSProperties, [columns, rangeDirectory]);
   return (
     <TooltipProvider>
       <div
-        className="relative w-full overflow-hidden rounded border border-border bg-card"
+        className="relative w-full overflow-hidden"
         data-refreshing={isRefreshing || undefined}
         data-slot="admin-data-table-frame"
+        data-range-directory={rangeDirectory || undefined}
         style={minimumWidths}
       >
         <span aria-hidden="true" className="admin-data-table-refresh-indicator" />
-        <Table aria-busy={isRefreshing || undefined} aria-label={label} className="min-w-full table-fixed">
+        <Table aria-busy={isRefreshing || undefined} aria-label={label} className="min-w-full table-fixed" visibleColumnCount={visibleColumnCount}>
           <colgroup>
-            {columns.map((column) => (
-              <col
-                className={columnPriorityColumnClassName(column.priority)}
+            {columns.map((column) => {
+              const width = rangeDirectory ? rangeColumnWidth(column, column.width ?? 'auto') : column.width ?? column.minWidth;
+              return <col
+                className={columnLayout[column.priority].col}
                 data-dense-column={column.id}
+                data-proportional={width?.endsWith('%') || undefined}
                 key={column.id}
-                style={column.width ? { width: column.width, '--admin-column-width': column.width } as CSSProperties : undefined}
-              />
-            ))}
+                style={width ? { width, '--admin-column-width': width } as CSSProperties : undefined}
+              />;
+            })}
           </colgroup>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               {columns.map((column) => (
                 <TableHead
                   data-column-id={column.id}
+                  data-align={column.align}
                   className={cn(
                     'min-w-0 overflow-hidden break-words whitespace-normal',
-                    columnPriorityClassName(column.priority),
+                    columnLayout[column.priority].cell,
                     column.align === 'right' && 'text-right',
                   )}
                   key={column.id}
                 >
-                  {column.label}
+                  {column.header ?? column.label}
                 </TableHead>
               ))}
             </TableRow>
@@ -183,15 +183,47 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
   );
 }
 
-export function AdminDataTableText({ children, className, tooltipContent }: AdminDataTableTextProps) {
-  const { isOverflowing, textRef } = useTextOverflow(children);
-  const showTooltip = isOverflowing || tooltipContent !== undefined;
+export const AdminDataTableText = memo(function AdminDataTableText({ children, asChild = false, className, tooltipContent }: AdminDataTableTextProps) {
+  const hasExplicitTooltip = tooltipContent !== undefined;
+  const [isOverflowing, setIsOverflowing] = useState(false);
+  const measuredOverflow = useRef(false);
+  const activated = useRef(false);
+  const element = useRef<HTMLElement | null>(null);
+  const stopObserving = useRef<(() => void) | undefined>(undefined);
+  const previousContent = useRef(children);
+  const measure = useCallback(() => {
+    const text = element.current;
+    if (!text) return;
+    const width = text.clientWidth;
+    if (width === 0) return;
+    const overflowing = text.scrollWidth > width;
+    if (measuredOverflow.current === overflowing) return;
+    measuredOverflow.current = overflowing;
+    if (overflowing) activated.current = true;
+    setIsOverflowing(overflowing);
+  }, []);
+  const textRef = useCallback((next: HTMLElement | null) => {
+    stopObserving.current?.();
+    element.current = next;
+    stopObserving.current = next && !hasExplicitTooltip ? observeOverflow(next, measure) : undefined;
+  }, [hasExplicitTooltip, measure]);
+
+  useLayoutEffect(() => {
+    if (previousContent.current !== children && !hasExplicitTooltip) measure();
+    previousContent.current = children;
+  }, [children, hasExplicitTooltip, measure]);
+
+  const showTooltip = hasExplicitTooltip || isOverflowing;
+  const Text = asChild ? Slot.Root : 'span';
   const text = (
-    <span className={cn('block min-w-0 truncate', className)} ref={textRef} tabIndex={showTooltip ? 0 : undefined}>
+    <Text data-slot="admin-data-table-text" className={cn('block min-w-0 truncate', className)} ref={textRef} tabIndex={showTooltip && !asChild ? 0 : undefined}>
       {children}
-    </span>
+    </Text>
   );
 
+  // Interactive cells keep their original trigger. Plain text mounts a trigger only when it first clips.
+  if (!asChild && !hasExplicitTooltip && !activated.current && (typeof children === 'string' || typeof children === 'number')) return text;
+  const label = asChild && isValidElement<{ children?: ReactNode }>(children) ? children.props.children : children;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -199,12 +231,12 @@ export function AdminDataTableText({ children, className, tooltipContent }: Admi
       </TooltipTrigger>
       {showTooltip ? (
         <TooltipContent className="max-w-sm break-all whitespace-normal" sideOffset={6}>
-          {tooltipContent ?? children}
+          {tooltipContent ?? label}
         </TooltipContent>
       ) : null}
     </Tooltip>
   );
-}
+});
 
 export function AdminDataTableCell({ column, className, children, ...props }: AdminDataTableCellProps) {
   const isPlainText = typeof children === 'string' || typeof children === 'number';
@@ -213,10 +245,11 @@ export function AdminDataTableCell({ column, className, children, ...props }: Ad
   return (
     <TableCell
       data-column-id={column.id}
+      data-align={column.align}
       data-numeric={typeof children === 'number' || undefined}
       className={cn(
         'min-w-0 overflow-hidden px-3 whitespace-nowrap',
-        columnPriorityClassName(column.priority),
+        columnLayout[column.priority].cell,
         column.align === 'right' && 'text-right',
         isActionColumn && '[&>div]:flex-nowrap',
         className,
@@ -236,22 +269,18 @@ export function AdminDataTableState({
   action,
   onRetry,
 }: AdminDataTableStateProps) {
-  return (
-    <TableRow className="hover:bg-transparent">
-      <TableCell className="h-56 px-3 py-6 align-middle whitespace-normal" colSpan={columns.length}>
-        <div className="mx-auto flex max-w-md flex-col items-center text-center">
-          {variant === 'empty' ? <Inbox aria-hidden="true" className="size-5 text-muted-foreground" /> : null}
-          <AsyncContentState
-            action={action}
-            description={description}
-            onRetry={onRetry}
-            title={title}
-            variant={variant}
-          />
-        </div>
-      </TableCell>
-    </TableRow>
-  );
+  if (variant === 'empty') return <TableEmptyState columnCount={columns.length} title={title} description={description} action={action} />;
+  return <TableRow className="hover:bg-transparent"><TableCell className="px-3 py-4 whitespace-normal" colSpan={columns.length}>
+    <AsyncContentState action={action} description={description} onRetry={onRetry} title={title} variant="error" />
+  </TableCell></TableRow>;
+}
+
+export function TableEmptyState({ columnCount, title, description, action }: {
+  columnCount: number; title: string; description?: string; action?: ReactNode;
+}) {
+  return <TableRow className="hover:bg-transparent"><TableCell colSpan={columnCount} className="whitespace-normal">
+    <AsyncContentState variant="empty" title={title} description={description} action={action} />
+  </TableCell></TableRow>;
 }
 
 export function AdminDataTableRevalidationNotice({

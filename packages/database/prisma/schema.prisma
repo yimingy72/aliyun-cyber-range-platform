@@ -23,6 +23,12 @@ enum UserRole {
   user
 }
 
+enum AccountLifecycle {
+  staff
+  class_managed
+  legacy_review
+}
+
 enum UserStatus {
   active
   disabled
@@ -144,6 +150,7 @@ enum CloudResourceDriftSeverity {
 }
 
 model CloudWorkspace {
+  teachingRebuilds TeachingEnvironmentRebuild[]
   id                         String        @id @default(cuid())
   provider                   CloudProvider
   accountUid                 String?
@@ -186,6 +193,11 @@ model CloudWorkspace {
   billingLineItemRows BillingLineItem[]
   billingAnomalyRows BillingAnomaly[]
   platformUserRows PlatformUser[]
+  memberships WorkspaceMembership[]
+  teachingClasses TeachingClass[]
+  teachingImportBatches ImportBatch[]
+  theoryQuestions TheoryQuestion[]
+  theoryPapers TheoryPaper[]
 
 }
 
@@ -230,7 +242,22 @@ model CloudAccountContext {
 
 model PlatformUser {
   cloudWorkspaceId          String?
+  lifecycleType             AccountLifecycle      @default(staff)
+  lifecycleVersion          Int                   @default(1)
+  lifecycleReviewReason     String?
+  identitySyncVersion       Int                   @default(0)
+  accountDeletedAt          DateTime?
+  identityProfileVersion    Int                   @default(1)
+  credentialVersion         Int                   @default(0)
+  identityActiveOperationId String?
+  identityDisabledByOperationId String?
+  classDisabledByOperationId String?
+  accessBlockReasons        String[]              @default([])
+  learnerLoginContexts      LearnerLoginContext[]
   loginUsername             String                @unique
+  displayName               String?
+  studentNo                 String?
+  email                     String?
   isPlatformManager         Boolean               @default(false)
   selectedCloudWorkspaceId  String?
   id                        String                @id
@@ -248,9 +275,20 @@ model PlatformUser {
   rangeInstances            RangeInstance[]
   singleInstanceBatches     SingleInstanceBatch[]
   imageImportJobs           ImageImportJob[]
+  roleAssignments           UserRoleAssignment[]
+  workspaceMemberships      WorkspaceMembership[]
+  createdClasses            TeachingClass[]
+  classTeacherSeats         ClassTeacher[]
+  classEnrollments          ClassEnrollment[]
+  importBatches             ImportBatch[]
+  theoryQuestions           TheoryQuestion[]
+  theoryPapers              TheoryPaper[]
+  theoryAssessmentTasks    TheoryAssessmentTask[]
+  theoryAssessmentSeats    TheoryAssessmentParticipant[]
 
   @@unique([oidcIssuer, oidcSubject])
   @@unique([cloudWorkspaceId, username])
+  @@index([studentNo])
   @@index([cloudWorkspaceId])
   cloudWorkspace CloudWorkspace? @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
 
@@ -366,6 +404,7 @@ model CloudImageSnapshot {
 }
 
 model ImageImportJob {
+  creatorUserId String?
   cloudProvider CloudProvider @default(alibaba_cloud)
   managedBucketId String?
   managedBucket CloudImageImportBucket? @relation(fields: [cloudWorkspaceId, managedBucketId], references: [cloudWorkspaceId, id], onDelete: Restrict)
@@ -427,6 +466,7 @@ model ImageImportJob {
 }
 
 model PackedImageArtifact {
+  creatorUserId String?
   cloudProvider CloudProvider @default(alibaba_cloud)
   cloudWorkspaceId String @default("legacy-unbound")
   id                       String   @id @default(cuid())
@@ -490,6 +530,7 @@ model ImageCatalogItem {
 }
 
 model PlatformImageAsset {
+  creatorUserId String?
   cloudWorkspaceId String @default("legacy-unbound")
   id               String              @id @default(cuid())
   provider         CloudProvider       @default(alibaba_cloud)
@@ -518,6 +559,7 @@ model PlatformImageAsset {
   @@index([ownerUserId])
   @@index([visibility, enabled])
   @@index([cloudWorkspaceId])
+  @@index([cloudWorkspaceId, creatorUserId, createdAt])
   cloudWorkspace CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
 
 }
@@ -572,6 +614,7 @@ model PlatformImageAssetTag {
 }
 
 model RangeTemplate {
+  creatorUserId String?
   cloudWorkspaceId String @default("legacy-unbound")
   id                       String          @id @default(cuid())
   name                     String
@@ -607,6 +650,7 @@ model RangeTemplate {
   @@index([ownerUserId])
   @@index([visibility, updatedAt])
   @@index([cloudWorkspaceId])
+  @@index([cloudWorkspaceId, creatorUserId, createdAt])
   cloudWorkspace CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
 
 }
@@ -626,6 +670,7 @@ model RangeTemplateVersion {
   variableSchema       Json
   outputSchema         Json
   defaultNetworkPolicy Json?
+  publishedAt          DateTime?
   createdAt            DateTime                   @default(now())
   updatedAt            DateTime                   @updatedAt
   template             RangeTemplate              @relation(fields: [templateId], references: [id], onDelete: Cascade)
@@ -651,6 +696,7 @@ model SingleInstanceBatch {
   systemDiskSize       Int
   quantity             Int
   remark               String?
+  creatorUserId        String?
   createdBy            String?
   ownerUserId          String?
   expiresAt            DateTime?
@@ -666,7 +712,44 @@ model SingleInstanceBatch {
 
 }
 
+model TeachingEnvironmentRebuild {
+  id                String @id @default(uuid())
+  cloudWorkspaceId  String
+  classId           String
+  taskId            String
+  attemptId         String
+  paperItemId       String
+  learnerId         String
+  actorId           String
+  oldInstanceId     String @unique
+  destroyJobId      String @unique
+  newInstanceId     String? @unique
+  createJobId       String? @unique
+  expectedVersion   DateTime
+  deadline          DateTime
+  state             String @default("waiting")
+  nextCheckAt       DateTime @default(now())
+  createdAt         DateTime @default(now())
+  workspace         CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  attempt           TheoryAssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  paperItem         TheoryPaperItem @relation(fields: [paperItemId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  destroyJob        ProvisionJob @relation("RebuildDestroy", fields: [destroyJobId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  createJob         ProvisionJob? @relation("RebuildCreate", fields: [createJobId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  oldInstance       RangeInstance @relation("RebuildOld", fields: [oldInstanceId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  newInstance       RangeInstance? @relation("RebuildNew", fields: [newInstanceId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([state, nextCheckAt])
+  @@index([cloudWorkspaceId, learnerId, taskId, state], map: "TeachingEnvironmentRebuild_cloudWorkspaceId_learnerId_taskI_idx")
+}
+
 model RangeInstance {
+  rebuildRequest TeachingEnvironmentRebuild? @relation("RebuildOld")
+  rebuildOrigin  TeachingEnvironmentRebuild? @relation("RebuildNew")
+  teachingAttemptId  String?
+  teachingPaperItemId String?
+  teachingAttempt    TheoryAssessmentAttempt? @relation(fields: [teachingAttemptId], references: [id], onDelete: Restrict)
+  teachingPaperItem  TheoryPaperItem? @relation(fields: [teachingPaperItemId], references: [id], onDelete: Restrict)
+  creatorUserId String?
   cloudWorkspaceId String @default("legacy-unbound")
   id                           String              @id @default(cuid())
   name                         String
@@ -717,6 +800,7 @@ model RangeInstance {
   @@index([status, expiresAt])
   @@index([ownerUserId, createdAt])
   @@index([cloudWorkspaceId])
+  @@index([cloudWorkspaceId, creatorUserId, createdAt])
   cloudWorkspace CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
 
 }
@@ -752,6 +836,8 @@ model SingleInstanceNetworkProfile {
 }
 
 model ProvisionJob {
+  rebuildDestroy TeachingEnvironmentRebuild? @relation("RebuildDestroy")
+  rebuildCreate TeachingEnvironmentRebuild? @relation("RebuildCreate")
   cloudWorkspaceId String @default("legacy-unbound")
   id              String               @id @default(cuid())
   rangeInstanceId String
@@ -1058,4 +1144,633 @@ model CloudImageImportBucket {
   @@unique([cloudWorkspaceId, id])
   @@index([cloudWorkspaceId, cloudProvider, cloudAccountUid, regionId], map: "CloudImageImportBucket_workspace_identity_idx")
   @@index([status, leaseExpiresAt])
+}
+
+enum AccessScopeType {
+  platform
+  workspace
+  class
+}
+
+enum RoleAssignmentStatus {
+  pending
+  active
+  revoked
+}
+
+enum ImportRowAction {
+  create
+  reuse
+  skip
+  conflict
+}
+
+enum ImportRowStatus {
+  preview
+  pending
+  completed
+  failed
+}
+
+model PlatformRole {
+  id          String                   @id
+  revision    Int                      @default(1)
+  key         String                   @unique
+  name        String
+  description String
+  preset      Boolean                  @default(false)
+  createdAt   DateTime                 @default(now())
+  updatedAt   DateTime                 @updatedAt
+  permissions PlatformRolePermission[]
+  assignments UserRoleAssignment[]
+}
+
+model PlatformRolePermission {
+  roleId     String
+  permission String
+  role       PlatformRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permission])
+}
+
+model UserRoleAssignment {
+  id              String               @id
+  userId          String
+  roleId          String
+  scopeType       AccessScopeType
+  scopeId         String               @default("")
+  status          RoleAssignmentStatus @default(active)
+  grantedByUserId String?
+  createdAt       DateTime             @default(now())
+  revokedAt       DateTime?
+  user            PlatformUser         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  role            PlatformRole         @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, roleId, scopeType, scopeId])
+  @@index([userId, status])
+}
+
+model WorkspaceMembership {
+  id               String         @id
+  userId           String
+  cloudWorkspaceId String
+  source           String
+  createdAt        DateTime       @default(now())
+  user             PlatformUser   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  workspace        CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, cloudWorkspaceId])
+  @@index([cloudWorkspaceId])
+}
+
+enum TheoryContentVisibility {
+  private
+  public
+}
+
+enum TheoryQuestionType {
+  single_choice
+  multiple_choice
+  true_false
+  practical
+}
+
+model TheoryQuestion {
+  id                String                  @id @default(cuid())
+  cloudWorkspaceId  String
+  createdByUserId   String
+  visibility        TheoryContentVisibility @default(public)
+  currentVersionId  String?                 @unique
+  deletedAt         DateTime?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+  cloudWorkspace    CloudWorkspace          @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
+  createdBy         PlatformUser            @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  currentVersion    TheoryQuestionVersion?  @relation("TheoryQuestionCurrentVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
+  versions          TheoryQuestionVersion[] @relation("TheoryQuestionVersions")
+
+  @@index([cloudWorkspaceId, visibility, deletedAt, createdAt, id], map: "TheoryQuestion_platform_list_idx")
+  @@index([cloudWorkspaceId, createdByUserId, deletedAt, createdAt, id], map: "TheoryQuestion_author_list_idx")
+}
+
+model TheoryQuestionVersion {
+  id               String              @id @default(cuid())
+  questionId       String
+  version          Int
+  title            String
+  description      String
+  prompt           String
+  type             TheoryQuestionType
+  visibility       TheoryContentVisibility @default(public)
+  knowledgeType    String?
+  tags             String[]
+  options          Json
+  correctOptionIds String[]
+  explanation      String
+  learnerExplanation String           @default("")
+  defaultPoints    Decimal             @db.Decimal(12, 2)
+  subquestions     Json                @default("[]")
+  attachments      Json                @default("[]")
+  templateSource   Json?
+  visibleNodes     Json                @default("[]")
+  imageSource      Json?
+  ports            Int[]               @default([])
+  teacherWp        String              @default("")
+  teacherWpObjectId String?
+  createdAt        DateTime            @default(now())
+  question         TheoryQuestion      @relation("TheoryQuestionVersions", fields: [questionId], references: [id], onDelete: Restrict)
+  teacherWpObject  TeachingQuestionWp? @relation(fields: [teacherWpObjectId], references: [id], onDelete: Restrict)
+  currentFor       TheoryQuestion?     @relation("TheoryQuestionCurrentVersion")
+  paperItems       TheoryPaperItem[]
+
+  @@unique([questionId, version])
+  @@index([teacherWpObjectId])
+}
+
+model TheoryPaper {
+  id                String                  @id @default(cuid())
+  cloudWorkspaceId  String
+  createdByUserId   String
+  visibility        TheoryContentVisibility @default(private)
+  currentVersionId  String?                 @unique
+  deletedAt         DateTime?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+  cloudWorkspace    CloudWorkspace          @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
+  createdBy         PlatformUser            @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  currentVersion    TheoryPaperVersion?     @relation("TheoryPaperCurrentVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
+  versions          TheoryPaperVersion[]    @relation("TheoryPaperVersions")
+
+  @@index([cloudWorkspaceId, visibility, deletedAt, createdAt, id], map: "TheoryPaper_platform_list_idx")
+  @@index([cloudWorkspaceId, createdByUserId, deletedAt, createdAt, id], map: "TheoryPaper_author_list_idx")
+}
+
+model TheoryPaperVersion {
+  id           String            @id @default(cuid())
+  paperId      String
+  version      Int
+  title        String
+  description  String
+  visibility   TheoryContentVisibility @default(private)
+  questionCount Int
+  totalPoints  Decimal           @db.Decimal(12, 2)
+  practicalQuestionCount Int    @default(0)
+  practicalPoints Decimal       @default(0) @db.Decimal(12, 2)
+  createdAt    DateTime          @default(now())
+  paper        TheoryPaper       @relation("TheoryPaperVersions", fields: [paperId], references: [id], onDelete: Restrict)
+  currentFor   TheoryPaper?      @relation("TheoryPaperCurrentVersion")
+  items        TheoryPaperItem[]
+  assessmentTasks TheoryAssessmentTask[]
+  assessmentSnapshots TheoryAssessmentPaperSnapshot[]
+
+  @@unique([paperId, version])
+}
+
+model TheoryPaperItem {
+  teachingRebuilds TeachingEnvironmentRebuild[]
+  teachingInstances RangeInstance[]
+  id                String                @id @default(cuid())
+  paperVersionId    String
+  questionVersionId String
+  position          Int
+  points            Decimal               @db.Decimal(12, 2)
+  subquestionPoints Json                  @default("{}")
+  paperVersion      TheoryPaperVersion    @relation(fields: [paperVersionId], references: [id], onDelete: Restrict)
+  questionVersion   TheoryQuestionVersion @relation(fields: [questionVersionId], references: [id], onDelete: Restrict)
+
+  @@unique([paperVersionId, position])
+  @@unique([paperVersionId, questionVersionId])
+  @@index([questionVersionId])
+}
+
+model TeachingQuestionAttachment {
+  id               String   @id @default(cuid())
+  cloudWorkspaceId String
+  uploadedByUserId  String
+  name             String
+  size             Int
+  objectKey        String   @unique
+  sha256           String
+  createdAt        DateTime @default(now())
+  verifiedAt       DateTime?
+  linkedAt         DateTime?
+
+  @@index([cloudWorkspaceId, uploadedByUserId, linkedAt])
+}
+
+model TeachingQuestionWp {
+  id               String                  @id @default(cuid())
+  cloudWorkspaceId String
+  uploadedByUserId String
+  name             String
+  size             Int
+  objectKey        String                  @unique
+  sha256           String
+  createdAt        DateTime                @default(now())
+  questionVersions TheoryQuestionVersion[]
+}
+
+model TeachingClass {
+  code            String            @unique @default(cuid())
+  expiresAt       DateTime?
+  lifecycleVersion Int              @default(1)
+  takeoverRequired Boolean          @default(false)
+  id              String            @id
+  name            String
+  cloudWorkspaceId String?
+  createdByUserId String
+  deletedAt       DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  createdBy       PlatformUser      @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  teachers        ClassTeacher[]
+  enrollments     ClassEnrollment[]
+  theoryAssessmentTasks TheoryAssessmentTask[]
+  cloudWorkspace CloudWorkspace? @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
+
+  @@index([deletedAt, createdAt])
+  @@index([cloudWorkspaceId, deletedAt, createdAt])
+}
+
+model ClassTeacher {
+  classId   String
+  userId    String
+  createdAt DateTime     @default(now())
+  class     TeachingClass @relation(fields: [classId], references: [id], onDelete: Restrict)
+  user      PlatformUser  @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([classId, userId])
+  @@index([userId])
+}
+
+model ClassEnrollment {
+  id                 String        @id @default(cuid())
+  legacyReviewRequired Boolean     @default(false)
+  username           String?
+  normalizedUsername String?
+  aliasVersion       Int           @default(1)
+  classId   String
+  userId    String
+  createdAt DateTime      @default(now())
+  removedAt DateTime?
+  class     TeachingClass @relation(fields: [classId], references: [id], onDelete: Restrict)
+  user      PlatformUser  @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([classId, userId])
+  @@index([userId, removedAt])
+  @@index([normalizedUsername, removedAt])
+}
+
+model ImportBatch {
+  credentialRecoveries ImportCredentialRecovery[]
+  confirmationRequest Json?
+  confirmationState String?
+  confirmationToken String?
+  confirmationLeaseExpiresAt DateTime?
+  confirmationErrorCode String?
+  classId String?
+  requestHash String?
+  confirmedAt DateTime?
+  stoppedAt DateTime?
+  revision Int @default(1)
+  identityVersion Int     @default(0)
+  id          String      @id
+  actorUserId String
+  cloudWorkspaceId String?
+  createdAt   DateTime    @default(now())
+  actor       PlatformUser @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  rows        ImportRow[]
+  cloudWorkspace CloudWorkspace? @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
+
+  @@index([actorUserId, createdAt])
+  @@index([cloudWorkspaceId, createdAt])
+  @@index([identityVersion, createdAt])
+  @@index([classId, createdAt])
+}
+
+model ImportRow {
+  credentialRecoveries ImportCredentialRecoveryRow[]
+  normalizedUsername String?
+  passwordSource String?
+  identityOperationId String? @unique
+  identityOperation IdentityAccountOperation? @relation(fields: [identityOperationId], references: [id], onDelete: Restrict)
+  id               String          @id
+  batchId          String
+  operationKey     String
+  lineNumber       Int
+  username         String
+  displayName      String
+  studentNo        String?
+  classId          String?
+  action           ImportRowAction
+  status           ImportRowStatus
+  externalSubject  String?
+  platformUserId   String?
+  errorCode        String?
+  batch            ImportBatch     @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@unique([batchId, operationKey])
+  @@index([batchId, status])
+}
+
+model IdentityProvisioning {
+  id               String   @id
+  operationKey     String   @unique
+  username         String
+  externalSubject  String?
+  platformUserId   String?
+  phase            String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([platformUserId, phase])
+  @@index([username])
+}
+
+model PlatformAuditEvent {
+  id            String @id @default(cuid())
+  requestId     String
+  actorUserId   String
+  source        OperationSource
+  oauthClientId String?
+  action        String
+  targetType    String
+  targetId      String
+  changes       Json?
+  createdAt     DateTime @default(now())
+
+  @@index([actorUserId, createdAt])
+  @@index([targetType, targetId, createdAt])
+  @@index([createdAt, id])
+}
+
+// Intent and external progress are committed separately. Credentials never enter JSON/audits.
+model LearnerPasswordResetBatch {
+  id String @id
+  actorUserId String
+  requestHash String
+  createdAt DateTime @default(now())
+  operations IdentityAccountOperation[]
+
+  @@index([actorUserId, createdAt])
+}
+
+model IdentityAccountOperation {
+  passwordResetBatchId String?
+  passwordResetBatch LearnerPasswordResetBatch? @relation(fields: [passwordResetBatchId], references: [id], onDelete: Restrict)
+  credentialRecoveryRow ImportCredentialRecoveryRow?
+  credentialMaterialExpiresAt DateTime?
+  credentialReadyAt DateTime?
+  importRow ImportRow?
+  id                     String   @id
+  actorUserId            String
+  targetUserId           String
+  type                   String
+  state                  String   @default("queued")
+  stage                  String   @default("intent")
+  requestHash            String
+  requestData            Json
+  issuer                 String
+  externalSubject        String?
+  accountVersion         Int?
+  credentialVersion      Int?
+  errorCode              String?
+  executionToken         String?
+  leaseExpiresAt         DateTime?
+  encryptedCredential    String?
+  savedEncryptedCredential String?
+  passwordSetAt          DateTime?
+  credentialExpiresAt    DateTime?
+  credentialClaimedAt    DateTime?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([passwordResetBatchId, createdAt, id])
+  @@index([targetUserId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([state, leaseExpiresAt])
+  @@index([credentialExpiresAt])
+}
+
+// The public context is never stored; tokenHash is SHA-256 of 32 random bytes.
+model LearnerLoginContext {
+  tokenHash        String       @id
+  stateHash        String
+  codeChallenge    String
+  userId           String
+  classId          String
+  normalizedUsername String
+  aliasVersion     Int
+  enrollmentId     String
+  accountVersion   Int
+  classVersion     Int
+  issuer           String
+  subject          String
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  createdAt        DateTime     @default(now())
+  user             PlatformUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+}
+
+model LearnerAuthRateLimit {
+  key       String @id
+  count     Int
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+// Class lifecycle work is durable and never owns manual/external account blocks.
+model ClassIdentityOperation {
+  id                String @id
+  userId            String
+  classId           String?
+  enrollmentId      String?
+  classVersion      Int?
+  accountVersion    Int
+  action            String
+  reason            String
+  issuer            String
+  subject           String
+  state             String @default("pending")
+  stage             String @default("intent")
+  ownershipConfirmed Boolean @default(false)
+  executionToken    String?
+  leaseExpiresAt    DateTime?
+  retryAt           DateTime?
+  attempts          Int @default(0)
+  errorCode         String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([userId, accountVersion, action])
+  @@index([state, retryAt, leaseExpiresAt])
+  @@index([userId, createdAt])
+}
+
+model ImportCredentialRecovery {
+  id String @id
+  batchId String
+  actorUserId String
+  requestHash String
+  createdAt DateTime @default(now())
+  batch ImportBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  rows ImportCredentialRecoveryRow[]
+  @@index([batchId, createdAt])
+}
+
+model ImportCredentialRecoveryRow {
+  operationId String @id
+  recoveryId String
+  importRowId String
+  recovery ImportCredentialRecovery @relation(fields: [recoveryId], references: [id], onDelete: Restrict)
+  row ImportRow @relation(fields: [importRowId], references: [id], onDelete: Restrict)
+  operation IdentityAccountOperation @relation(fields: [operationId], references: [id], onDelete: Restrict)
+  @@unique([recoveryId, importRowId])
+  @@index([importRowId])
+}
+
+enum TheoryAssessmentState {
+  in_progress
+  submitted
+  auto_submitted
+  interrupted
+  abandoned
+}
+
+enum TheoryTaskKind {
+  assessment
+  practice
+}
+
+enum PracticeFeedbackTiming {
+  after_close
+  after_submit
+}
+
+model TheoryAssessmentTask {
+  id                  String @id
+  classId             String
+  kind                TheoryTaskKind @default(assessment)
+  createdByUserId     String
+  paperVersionId      String
+  operationId         String
+  requestHash         String
+  title               String
+  description         String
+  className           String
+  paperTitle          String
+  questions           Json
+  totalPoints         Decimal @db.Decimal(12, 2)
+  opensAt             DateTime
+  closesAt            DateTime
+  durationMinutes     Int?
+  maxAttempts         Int?
+  environmentLimit    Int @default(3)
+  aggregation         String
+  practiceFeedbackTiming PracticeFeedbackTiming @default(after_close)
+  showPracticeExplanations Boolean @default(false)
+  scoringVersion      String @default("exact_set_v1")
+  revision            Int @default(1)
+  publishedAt         DateTime?
+  resultsPublishedAt  DateTime?
+  createdAt           DateTime @default(now())
+  class               TeachingClass @relation(fields: [classId], references: [id], onDelete: Restrict)
+  createdBy           PlatformUser @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  paperVersion        TheoryPaperVersion @relation(fields: [paperVersionId], references: [id], onDelete: Restrict)
+  participants        TheoryAssessmentParticipant[]
+  paperSnapshots      TheoryAssessmentPaperSnapshot[]
+
+  @@unique([createdByUserId, operationId])
+  @@index([classId, createdAt, id])
+  @@index([paperVersionId, closesAt])
+}
+
+model TheoryAssessmentPaperSnapshot {
+  taskId         String
+  revision       Int
+  paperVersionId String
+  questions      Json
+  totalPoints    Decimal @db.Decimal(12, 2)
+  scoringVersion String
+  task           TheoryAssessmentTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  paperVersion   TheoryPaperVersion @relation(fields: [paperVersionId], references: [id], onDelete: Restrict)
+  attempts       TheoryAssessmentAttempt[]
+
+  @@id([taskId, revision])
+  @@index([paperVersionId])
+}
+
+model TheoryAssessmentParticipant {
+  taskId       String
+  userId       String
+  username     String
+  revokedAt    DateTime?
+  task         TheoryAssessmentTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  user         PlatformUser @relation(fields: [userId], references: [id], onDelete: Restrict)
+  attempts     TheoryAssessmentAttempt[]
+
+  @@id([taskId, userId])
+  @@index([userId, taskId])
+}
+
+model TheoryAssessmentAttempt {
+  teachingRebuilds TeachingEnvironmentRebuild[]
+  teachingInstances RangeInstance[]
+  environmentCloseRequestedAt DateTime?
+  id           String @id
+  taskId       String
+  userId       String
+  number       Int
+  state        TheoryAssessmentState @default(in_progress)
+  revision     Int @default(1)
+  startedAt    DateTime
+  deadline     DateTime
+  endedAt      DateTime?
+  endReason    String?
+  paperRevision Int?
+  participant  TheoryAssessmentParticipant @relation(fields: [taskId, userId], references: [taskId, userId], onDelete: Restrict)
+  paperSnapshot TheoryAssessmentPaperSnapshot? @relation(fields: [taskId, paperRevision], references: [taskId, revision], onDelete: Restrict)
+  answers      TheoryAssessmentAnswer[]
+  starts       TheoryAssessmentStartRequest[]
+  result       TheoryAssessmentResult?
+
+  @@unique([taskId, userId, number])
+  @@index([state, deadline, id])
+  @@index([environmentCloseRequestedAt])
+  @@index([userId, state])
+  @@index([taskId, paperRevision])
+}
+
+model TheoryAssessmentStartRequest {
+  taskId      String
+  userId      String
+  operationId String
+  attemptId   String
+  replacesAttemptId String?
+  attempt     TheoryAssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@id([taskId, userId, operationId])
+  @@index([attemptId])
+}
+
+model TheoryAssessmentAnswer {
+  attemptId         String
+  questionId        String
+  selectedOptionIds String[]
+  textAnswer        String?
+  savedAt           DateTime
+  attempt           TheoryAssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@id([attemptId, questionId])
+}
+
+model TheoryAssessmentResult {
+  attemptId     String @id
+  status        String
+  score         Decimal? @db.Decimal(12, 2)
+  items         Json?
+  attempt       TheoryAssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
 }

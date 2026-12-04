@@ -33,6 +33,7 @@ import type {
   InstanceTypeAvailabilitySnapshot,
   InstanceView,
   InstanceOwnerFilter,
+  InstanceSource,
   ImageCatalogScope,
   ImageCatalogScopePayload,
   ImageImportJob,
@@ -40,6 +41,7 @@ import type {
   LaunchRangeInput,
   LaunchSingleInstancesInput,
   OperationRequest,
+  SingleTimingAction,
   PaginatedResult,
   PlatformApiClientLike,
   PlatformApiClientOptions,
@@ -283,8 +285,11 @@ export class PlatformApiClient implements PlatformApiClientLike {
     });
   }
 
-  listRangeInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter) {
-    return this.request<RangeInstance[]>(`/admin/ranges?view=${encodeURIComponent(view)}${owner ? `&owner=${owner}` : ''}`);
+  listRangeInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter, source?: InstanceSource) {
+    const query = new URLSearchParams({ view });
+    if (owner) query.set('owner', owner);
+    if (source) query.set('source', source);
+    return this.request<RangeInstance[]>(`/admin/ranges?${query}`);
   }
 
   getRangeInstance(id: string, options?: GetRangeInstanceOptions) {
@@ -383,8 +388,11 @@ export class PlatformApiClient implements PlatformApiClientLike {
     return this.request<Record<string,unknown>>(`/admin/instances/networks/${encodeURIComponent(id)}/destroy`,{method:'POST',body:JSON.stringify({cleanupRunId}),operation});
   }
 
-  listSingleInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter) {
-    return this.request<SingleInstanceListPayload>(`/admin/instances?view=${encodeURIComponent(view)}${owner ? `&owner=${owner}` : ''}`);
+  listSingleInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter, source?: InstanceSource) {
+    const query = new URLSearchParams({ view });
+    if (owner) query.set('owner', owner);
+    if (source) query.set('source', source);
+    return this.request<SingleInstanceListPayload>(`/admin/instances?${query}`);
   }
 
   async getSingleInstance(id: string) {
@@ -589,6 +597,20 @@ export class PlatformApiClient implements PlatformApiClientLike {
     });
   }
 
+  listDelegatedRangeNodes(id: string) {
+    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(id)}/delegated/node-power`);
+  }
+
+  changeDelegatedRangeNode(id: string, nodeId: string, action: 'start' | 'stop' | 'reboot', operation?: OperationRequest) {
+    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(id)}/delegated/nodes/${encodeURIComponent(nodeId)}/power`, {
+      method: 'POST', body: JSON.stringify({ action }), operation,
+    });
+  }
+
+  releaseDelegatedRange(rangeInstanceId: string, operation?: OperationRequest) {
+    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(rangeInstanceId)}/delegated-release`, { method: 'POST', body: '{}', operation });
+  }
+
   destroyRange(rangeInstanceId: string, operation?: OperationRequest) {
     return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(rangeInstanceId)}/destroy`, {
       method: 'POST',
@@ -631,6 +653,35 @@ export class PlatformApiClient implements PlatformApiClientLike {
 
   rebootSingleInstance(id: string, payload: SingleInstanceActionPayload = {}, operation?: OperationRequest) {
     return this.action(id, 'reboot', payload, operation);
+  }
+
+  changeSingleInstancePower(id: string, action: 'economical_stop' | 'resume', operation?: OperationRequest) {
+    return this.request<Record<string, unknown>>(`/admin/instances/${encodeURIComponent(id)}/actions/power`, {
+      method: 'POST', body: JSON.stringify({ action }), operation,
+    });
+  }
+
+  getSingleInstanceTiming(id: string, kind: 'power' | 'expiry') {
+    return this.request<Record<string, unknown>>(`/admin/instance-${kind}/single/${encodeURIComponent(id)}`);
+  }
+
+  previewSingleInstanceTiming(id: string, action: SingleTimingAction, at: string) {
+    const expiry = action === 'change_expiry';
+    const query = new URLSearchParams(expiry ? { expiresAt: at } : { action, scheduledAt: at });
+    return this.request<Record<string, unknown>>(`/admin/instance-${expiry ? 'expiry' : 'power'}/single/${encodeURIComponent(id)}/preview?${query}`);
+  }
+
+  submitSingleInstanceTiming(id: string, action: SingleTimingAction, at: string, planDigest: string, operation?: OperationRequest) {
+    const expiry = action === 'change_expiry';
+    return this.request<Record<string, unknown>>(`/admin/instance-${expiry ? 'expiry' : 'power'}/single/${encodeURIComponent(id)}`, {
+      method: 'POST', body: JSON.stringify(expiry ? { expiresAt: at, planDigest } : { action, scheduledAt: at, planDigest }), operation,
+    });
+  }
+
+  cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest) {
+    return this.request<Record<string, unknown>>(`/admin/instance-power/single/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST', body: JSON.stringify({ schedules: [{ instanceId: id, scheduleId, revision }] }), operation,
+    });
   }
 
   openSingleInstanceVnc(id: string, payload: SingleInstanceActionPayload = {}) {
@@ -773,16 +824,18 @@ export class PlatformApiClient implements PlatformApiClientLike {
 function unwrapConfirmedOperationResult(value: unknown): unknown {
   let current = value;
   let unwrappedOperation = false;
+  let replayId: string | undefined;
 
   // Confirmed MCP writes include operation metadata around the business response.
   while (
     current &&
     typeof current === 'object' &&
     !Array.isArray(current) &&
-    typeof (current as { operationId?: unknown }).operationId === 'string' &&
+    'operationId' in current && typeof current.operationId === 'string' &&
     'result' in current &&
     (current as { result?: unknown }).result !== null
   ) {
+    if ('status' in current && 'errorCode' in current) replayId = current.operationId;
     current = (current as { result: unknown }).result;
     unwrappedOperation = true;
   }
@@ -799,5 +852,7 @@ function unwrapConfirmedOperationResult(value: unknown): unknown {
     current = (current as { result: unknown }).result;
   }
 
+  if (replayId && current && typeof current === 'object' && 'jobId' in current && typeof current.jobId === 'string')
+    return { ...current, operationId: replayId };
   return current;
 }

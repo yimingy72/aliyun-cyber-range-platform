@@ -80,7 +80,7 @@ pnpm compose:up
 API 负责校验并入队，资源任务统一由 worker 执行。每个 worker 默认同时执行 **2 个编排任务**、**3 个单实例批次任务**。新单实例通过 OpenTofu 创建和销毁：同批冻结账号与网络、共享一个状态工作区，以平台实例 ID 管理独立 ECS。数据库批次租约和逐成员认领防止多个 worker 拆分或重复执行同一状态图。已有 API 实例保留兼容回收路径。状态刷新每次只读一次，未就绪时延迟入队并释放执行名额。
 
 ```dotenv
-PROVISIONING_WORKER_RANGE_CONCURRENCY=2
+PROVISIONING_WORKER_RANGE_CONCURRENCY=10
 PROVISIONING_WORKER_SINGLE_BATCH_CONCURRENCY=3
 ```
 
@@ -181,6 +181,7 @@ MCP 服务使用 Streamable HTTP：`POST /mcp`，健康检查为 `GET /healthz`�
 | --- | --- |
 | [PRODUCT.md](PRODUCT.md) | 产品定位、体验原则与当前交付快照 |
 | [产品规划与系统能力说明](docs/product/2026-07-08-综合靶场平台-产品规划与系统能力说明.md) | **当前能力完成度与模块看板**（以代码为准） |
+| [统一培训平台开发计划 v4](docs/product/2026-11-11-unified-training-platform-plan.md) | **待审核**：按 M00～M11 分模块实施；包含详细规格、待定业务规则和真实开发进度 |
 | [DESIGN.md](DESIGN.md) | 后台 UI 设计规范 |
 | [MCP 客户端接入手册](docs/product/2026-07-15-MCP客户端接入示例.md) | MCP 连接唯一详细手册 |
 | [MCP 服务开发说明](apps/mcp/README.md) | MCP 服务开发与 smoke |

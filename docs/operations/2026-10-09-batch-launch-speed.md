@@ -12,10 +12,12 @@
 
 | 设置 | 默认值 | 含义 |
 | --- | ---: | --- |
-| `PROVISIONING_WORKER_RANGE_CONCURRENCY` | 2 | 每个 worker 同时执行的编排任务数 |
+| `PROVISIONING_WORKER_RANGE_CONCURRENCY` | 10 | 每个 worker 同时执行的编排任务数 |
 | `PROVISIONING_WORKER_SINGLE_BATCH_CONCURRENCY` | 3 | 每个 worker 同时执行的单实例批次数 |
 | `OPENTOFU_PARALLELISM` | 10 | 每个编排图的资源并发 |
 | `OPENTOFU_SINGLE_INSTANCE_PARALLELISM` | 20 | 每个独立实例批次的资源并发，允许 1–32 |
+
+编排每完成一个作业就补一个空位。单机批次使用独立额度。现有部署如果显式设置了 `PROVISIONING_WORKER_RANGE_CONCURRENCY=2`，升级时将该值改为 10 后重建 worker 容器。
 
 50 台同批通常形成约三轮流水处理。它们共享一次初始化与计划，不为每台启动独立 CLI。三个批次可产生约 60 个 ECS 并发资源操作；多个 worker 还会放大总量，同一账号的云 API 限流额度仍共享。
 

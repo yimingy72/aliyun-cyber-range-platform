@@ -42,6 +42,30 @@ describe('economical power control', () => {
     expect((await f.repository.listProvisionJobs()).filter(job => job.jobType === 'economical_stop')).toHaveLength(0);
     expect((await f.service.list(f.target, actor)).instances[0].powerControl?.schedule).not.toHaveProperty('plan');
   }));
+  it('rejects a competing revision even when both edits have the same timestamp', async () => inSpace(async () => {
+    jest.useFakeTimers();
+    try {
+      const f = await fixture(), at = new Date(Date.now() + 120_000).toISOString();
+      await f.submit('economical_stop', at);
+      const preview = await f.service.preview(f.target, 'economical_stop', actor, at);
+      const locked = f.repository.withSingleInstanceControlTransaction.bind(f.repository);
+      jest.spyOn(f.repository, 'withSingleInstanceControlTransaction').mockImplementationOnce(async work => {
+        const row = (await f.repository.getRangeInstanceById(f.target.id))!;
+        const control = row.powerControl!;
+        await f.repository.saveInstancePowerControl(row.id, row.updatedAt, { ...control,
+          schedule: { ...control.schedule!, revision: control.schedule!.revision + 1, status: 'cancelled' } });
+        return locked(work);
+      });
+      await expect(f.service.submit(f.target, 'economical_stop', actor, preview.planDigest, at)).rejects.toThrow(ConflictException);
+      expect((await f.repository.getRangeInstanceById(f.target.id))?.powerControl?.schedule?.status).toBe('cancelled');
+    } finally { jest.useRealTimers(); }
+  }));
+  it('rechecks an image pack that starts between preview and acceptance', async () => inSpace(async () => {
+    const f = await fixture(), preview = await f.service.preview(f.target, 'economical_stop', actor);
+    jest.spyOn(f.repository, 'hasActiveImagePacking').mockResolvedValueOnce(false).mockResolvedValue(true);
+    await expect(f.service.submit(f.target, 'economical_stop', actor, preview.planDigest)).rejects.toThrow('未结束的镜像任务');
+    expect((await f.repository.listProvisionJobs(f.target.id)).some(job => job.jobType === 'economical_stop')).toBe(false);
+  }));
   it('refreshes the Windows public IP without advertising a Linux SSH command', async () => inSpace(async () => {
     const f = await fixture();
     await f.repository.updateRangeInstance(f.target.id, { runtimeCredentials: { host: { username: 'Administrator', password: 'NeverPrintThis9!' } },
@@ -53,6 +77,10 @@ describe('economical power control', () => {
   it('executes a persisted batch schedule after service restart and cannot cancel a queued schedule', async () => inSpace(async () => {
     const f = await fixture('single', 2), target: PowerTarget = { kind: 'single_batch', id: f.batch.id }, at = new Date(Date.now() + 60_000).toISOString();
     await f.submit('economical_stop', at, target);
+    const legacy = (await f.repository.getRangeInstanceById(f.target.id))!;
+    const scheduleWithoutAction = { ...legacy.powerControl!.schedule! };
+    delete scheduleWithoutAction.action;
+    await f.repository.saveInstancePowerControl(legacy.id, legacy.updatedAt, { ...legacy.powerControl!, schedule: scheduleWithoutAction });
     const restarted = new InstancePowerService(f.repository, f.config as any, f.cloud as any);
     await restarted.processSchedules(new Date(Date.parse(at) + 1000));
     const jobs = (await f.repository.listProvisionJobs()).filter(job => job.jobType === 'economical_stop'); expect(jobs).toHaveLength(2);

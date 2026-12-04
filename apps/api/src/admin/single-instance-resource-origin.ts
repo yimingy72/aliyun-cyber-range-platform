@@ -4,7 +4,7 @@ const object = (value: unknown): value is Record<string, any> => Boolean(value) 
 
 // Cloud tags only locate candidates. Read these independent, already persisted
 // identities before a candidate can be written into a summary or billing ledger.
-export async function readProvenSingleInstanceIds(repository: AdminRepository, instance: RangeInstanceRecord) {
+export async function readProvenSingleInstanceIds(repository: AdminRepository, instance: RangeInstanceRecord, options?: { independentOnly: boolean }) {
   const config = instance.singleInstanceConfig;
   const sourceId = config?.opentofuCreateJobId ?? config?.nativeCreateJobId;
   const source = sourceId ? await repository.getProvisionJobById(sourceId) : null;
@@ -21,8 +21,8 @@ export async function readProvenSingleInstanceIds(repository: AdminRepository, i
   const contextMatches = (context: any) => object(context) && context.provider === instance.cloudProvider
     && context.cloudAccountContextId === config.cloudAccountContextId && context.cloudAccountUid === config.cloudAccountUid
     && context.regionId === config.regionId && context.zoneId === config.zoneId;
-  if (contextMatches(instance.resourceSummary?.executionContext)
-    || config.executionBackend !== 'opentofu' && config.nativeCreateJobId === source.id && instance.resourceSummary?.mode === 'ecs-native') {
+  if (!options?.independentOnly && (contextMatches(instance.resourceSummary?.executionContext)
+    || config.executionBackend !== 'opentofu' && config.nativeCreateJobId === source.id && instance.resourceSummary?.mode === 'ecs-native')) {
     for (const id of Object.values(instance.resourceSummary?.hostIds ?? {})) if (validId(id)) proven.add(id);
   }
   for (const row of await repository.listBillingLedgerResources({ rangeInstanceId: instance.id })) {

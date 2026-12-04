@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { KeycloakServiceToken } from '../auth/keycloak-service-token';
 
 import type { UserRole, UserStatus } from './admin.repository';
 
@@ -43,6 +44,7 @@ type KeycloakRealmRole = {
 @Injectable()
 export class KeycloakAdminService {
   private readonly logger = new Logger(KeycloakAdminService.name);
+  private readonly serviceToken = new KeycloakServiceToken();
   async createUser(input: CreateKeycloakUserInput): Promise<string> {
     const loginUsername = input.loginUsername ?? input.username;
     const identityEmail = input.loginUsername
@@ -257,30 +259,14 @@ export class KeycloakAdminService {
   }
 
   private async getAccessToken() {
-    const response = await fetch(`${this.baseUrl()}/realms/${this.realm()}/protocol/openid-connect/token`, {
-      signal: AbortSignal.timeout(5_000),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams({
-        grant_type: 'client_credentials',
-        client_id: this.clientId(),
-        client_secret: this.clientSecret(),
-      }),
+    const tokenUrl = `${this.baseUrl()}/realms/${this.realm()}/protocol/openid-connect/token`;
+    return this.serviceToken.get({ tokenUrl, clientId: this.clientId(), clientSecret: this.clientSecret() }, async (url, init) => {
+      const response = await fetch(url, { ...init, signal: AbortSignal.timeout(5_000) });
+      if (response.status !== 200) throw new KeycloakAdminError('Failed to obtain Keycloak admin access token', response.status);
+      const payload = (await response.json()) as { access_token?: string };
+      if (!payload.access_token) throw new KeycloakAdminError('Keycloak admin token response missing access_token');
+      return { token: payload.access_token, expiresIn: 0 };
     });
-
-    if (response.status !== 200) {
-      throw new KeycloakAdminError('Failed to obtain Keycloak admin access token', response.status);
-    }
-
-    const payload = (await response.json()) as { access_token?: string };
-
-    if (!payload.access_token) {
-      throw new KeycloakAdminError('Keycloak admin token response missing access_token');
-    }
-
-    return payload.access_token;
   }
 
   private realmAdminUrl() {

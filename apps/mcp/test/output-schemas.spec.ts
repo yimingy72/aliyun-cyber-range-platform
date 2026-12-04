@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
 
-import { resultOutputSchema } from '../src/tools/output-schemas';
+import { rangeLaunchInputSchema } from '../src/tools/input-schemas';
+import { imageImportJobSchema, rangeInstanceDetailOutputSchema, resourceListOutputSchema, resourceOutputSchema, resultOutputSchema } from '../src/tools/output-schemas';
 
 describe('tool output envelopes', () => {
   const schema = resultOutputSchema(z.object({ id: z.string().min(1), state: z.literal('ready') }).strict());
@@ -21,5 +22,19 @@ describe('tool output envelopes', () => {
       expect(schema.safeParse({ result }).success).toBe(false);
     }
     expect(schema.safeParse({}).success).toBe(false);
+  });
+
+  it.each([null, 'stable-user-id'])('accepts optional resource creator metadata %s', creatorUserId => {
+    const resource = { id: 'resource', creatorUserId };
+    expect(resourceOutputSchema.parse({ result: resource })).toEqual({ result: resource });
+    expect(resourceListOutputSchema.parse({ result: [resource] })).toEqual({ result: [resource] });
+    expect(rangeInstanceDetailOutputSchema.parse({ result: resource })).toEqual({ result: resource });
+    const job = { ...resource, status: 'importing', displayName: 'Imported image' };
+    expect(imageImportJobSchema.parse(job)).toEqual(job);
+  });
+  it('accepts an ordinary launch without a creator and rejects a caller-supplied creator', () => {
+    const input = { templateId: 'template', name: 'Range', expiresAt: '2099-01-01T00:00:00Z' };
+    expect(rangeLaunchInputSchema.safeParse(input).success).toBe(true);
+    expect(rangeLaunchInputSchema.safeParse({ ...input, creatorUserId: 'spoofed' }).success).toBe(false);
   });
 });

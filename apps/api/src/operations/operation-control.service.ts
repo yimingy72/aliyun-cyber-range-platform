@@ -131,7 +131,8 @@ export class OperationControlService {
     targetType: string;
     targetId?: string | null;
     resolveConfirmation: () => Promise<{ targetId: string | null; targetSnapshot: Record<string, unknown> | null; summary: Record<string, unknown> }>;
-    execute: () => Promise<TResult>;
+    execute: (confirmedTarget: Record<string, unknown> | null) => Promise<TResult>;
+    receiptSettlement?: (result: TResult) => { status: 'accepted' | 'succeeded' | 'failed'; errorCode?: string };
   }) {
     const cloudWorkspaceId = requireCurrentCloudWorkspaceId();
     const argumentsHash = hash({ cloudWorkspaceId, arguments: input.arguments });
@@ -219,7 +220,7 @@ export class OperationControlService {
     }
 
     try {
-      const result = await input.execute();
+      const result = await input.execute(confirmation.targetSnapshot);
       const jobId = typeof result.jobId === 'string' ? result.jobId : null;
       if (jobId) {
         await this.repository.updateIdempotentOperation(operation.id, { result });
@@ -227,14 +228,16 @@ export class OperationControlService {
         // Close the dispatch/completion race: the worker may have finished before
         // its audit association became visible. Later completions use its finalizer.
         const job = await this.repository.getProvisionJobById(jobId);
-        if (job && (job.status === 'succeeded' || job.status === 'failed')) {
-          const errorCode = job.status === 'failed' ? 'PROVISIONING_FAILED' : null;
-          await this.repository.updateIdempotentOperation(operation.id, { status: job.status, result, errorCode });
-          await this.audit({ ...auditBase, operationId: operation.operationId, phase: job.status, jobId, errorCode });
+        if (job && (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled')) {
+          const status = job.status === 'succeeded' ? 'succeeded' : 'failed';
+          const errorCode = job.status === 'cancelled' ? 'PROVISIONING_CANCELLED' : status === 'failed' ? 'PROVISIONING_FAILED' : null;
+          await this.repository.updateIdempotentOperation(operation.id, { status, result, errorCode });
+          await this.audit({ ...auditBase, operationId: operation.operationId, phase: status, jobId, errorCode });
         }
       } else {
-        await this.repository.updateIdempotentOperation(operation.id, { status: 'succeeded', result, errorCode: null });
-        await this.audit({ ...auditBase, operationId: operation.operationId, phase: 'succeeded' });
+        const { status, errorCode = null } = input.receiptSettlement?.(result) ?? { status: 'succeeded' as const };
+        await this.repository.updateIdempotentOperation(operation.id, { status, result, errorCode });
+        await this.audit({ ...auditBase, operationId: operation.operationId, phase: status === 'accepted' ? 'dispatched' : status, errorCode });
       }
       return { operationId: operation.operationId, ...result };
     } catch (error) {

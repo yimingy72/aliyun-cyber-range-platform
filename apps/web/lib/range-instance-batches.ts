@@ -1,4 +1,5 @@
 import type { RangeInstance } from './admin-types';
+import { teachingContextLabel } from './instance-list-source';
 import { instancePowerStatus, POWER_STATUS_LABELS } from './instance-power-state';
 
 export type RangeInstanceGroup = { id: string; name: string; isBatch: boolean; quantity: number; instances: RangeInstance[] };
@@ -15,7 +16,7 @@ export function groupRangeInstances(instances: RangeInstance[], search = '') {
   }
   const keyword = search.trim().toLowerCase();
   return [...groups.values()].filter(group => !keyword || group.name.toLowerCase().includes(keyword)
-    || group.instances.some(instance => instance.name?.toLowerCase().includes(keyword))).map(group => ({ ...group,
+    || group.instances.some(instance => [instance.name, teachingContextLabel(instance)].some(value => value?.toLowerCase().includes(keyword)))).map(group => ({ ...group,
     instances: group.isBatch ? [...group.instances].sort((a, b) => (a.launchBatch?.index ?? 0) - (b.launchBatch?.index ?? 0)) : group.instances,
   }));
 }

@@ -3,6 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { PlatformApiClient, PlatformApiError } from '../src/client';
 
 describe('PlatformApiClient', () => {
+  it('keeps the operation and job identifiers on a confirmed release replay', async () => {
+    const result = { jobId: 'job', rangeInstanceId: 'range', status: 'pending_destroy' };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ operationId: 'op', ...result }))
+      .mockResolvedValueOnce(Response.json({ operationId: 'op', status: 'accepted', result, errorCode: null }));
+    const client = new PlatformApiClient({ baseUrl: 'https://platform.example', token: 'mock', fetch });
+    const request = { confirmationId: 'confirmation', idempotencyKey: 'key' };
+    const first = await client.releaseDelegatedRange('range', request);
+    expect(first).toEqual({ operationId: 'op', ...result });
+    await expect(client.releaseDelegatedRange('range', request)).resolves.toEqual(first);
+  });
   it('maps a bounded DNS verification to the exact node and preserves operation confirmation', async () => {
     const proof = { status: 'verified', method: 'readback', expected: [], actual: [], resolutionStatus: 'not_requested' };
     const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {

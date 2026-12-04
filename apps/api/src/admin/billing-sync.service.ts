@@ -13,8 +13,9 @@ import {
   type BillingLineItemRecord,
 } from './admin.repository';
 import { assertAlibabaBillingContext, BillingBssClient, type SplitBillingProduct } from './billing-bss-client';
-import { BillingDecimal, isSupportedBillingAmount } from './billing-amount';
+import { BillingDecimal, billingAmountFields, isSupportedBillingAmount, parseBillingAmount } from './billing-amount';
 import { billingExpenseScope } from './billing-expense-scope';
+import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
 import { billRegionId, billRegionConflict, classifyPlatformBillLine, isAlibabaBillingPayload, isPlatformCreatedLedger, loadPlatformBillingProof, type PlatformBillingProof, ledgerBillingDateMatches, pendingPlatformBillingEvidence } from './billing-platform-scope';
 import { TencentBillingClient, type TencentBillingContext } from './tencent-billing-client';
 import { classifyTencentBillLine, isTencentBillingPayload, pendingTencentBillingEvidence, tencentBillRegionId, tencentCosBillLifetimeMatches } from './billing-platform-scope';
@@ -51,17 +52,10 @@ function readString(line: RawBillLine, key: string) {
   return typeof value === 'string' ? value : '';
 }
 
-function readNumber(line: RawBillLine, key: string) {
-  const value = line[key];
-  if ((typeof value !== 'number' && typeof value !== 'string')
-    || !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(String(value))) {
-    throw new Error(`BSS returned an invalid ${key}; previous bills were retained`);
-  }
-  const amount = new BillingDecimal(value);
-  if (!isSupportedBillingAmount(amount)) {
-    throw new Error(`BSS ${key} exceeds ledger precision; previous bills were retained`);
-  }
-  return amount.toNumber();
+function readAmount(line: RawBillLine) {
+  const amount = parseBillingAmount(line.PretaxAmount);
+  if (!amount) throw new Error('BSS returned an invalid PretaxAmount or exceeded ledger precision; previous bills were retained');
+  return amount;
 }
 
 function readCurrency(line: RawBillLine) {
@@ -264,7 +258,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
                 billRegionId(line),
               );
 
-            if (matchedLedger) {
+            if (matchedLedger && alibabaInstanceBillingTagsAgree(matchedLedger, line)) {
               const matched = this.buildMatchedBillLine({
                 cloudAccountUid,
                 syncBatchId,
@@ -290,7 +284,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
             billingDate,
             cloudResourceId: classification.cloudResourceId,
             cloudResourceType: classification.cloudResourceType,
-            pretaxAmount: readNumber(line, 'PretaxAmount'),
+            ...billingAmountFields(readAmount(line)),
             currency: readCurrency(line),
             reason: evidence.kind === 'aggregate_pending'
               ? '该账单覆盖的平台资源费用尚待资源级分账；源账单总额可能包含外部资源，不计入平台费用或平台待归属金额。'
@@ -364,7 +358,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       const source = snapshotScope ? (proof.snapshotParentProof ?? proof).ledgers.find(row => row.id === snapshotScope.sourceLedgerId) : null;
       const ledger = source ?? (classification.kind === 'direct' && !billRegionConflict(line)
         ? this.findActiveLedgerResource(proof,classification.cloudResourceId,classification.cloudResourceType,billingDate,uid,billRegionId(line)) : null);
-      if (ledger) {
+      if (ledger && alibabaInstanceBillingTagsAgree(ledger, line)) {
         const matched = this.buildMatchedBillLine({ cloudAccountUid:uid, syncBatchId:'billing-resource:'+key, billingDate, line,ledger,
           cloudResourceId:ledger.cloudResourceId,cloudResourceType:ledger.cloudResourceType });
         matched.sourceFingerprint = 'billing-resource:' + key + ':' + billingKey(stableJson(Object.fromEntries(Object.entries(line).filter(([name])=>!name.startsWith('__')))));
@@ -434,7 +428,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
             const base = { cloudProvider: 'tencent_cloud' as const, cloudAccountUid: accountUid, syncBatchId,
               sourceFingerprint: createHash('sha256').update(`${syncBatchId}:${item.sourceId}:${index}`).digest('hex'),
               billCycle: month, billingDate: day, cloudResourceId: item.cloudResourceId,
-              cloudResourceType: classification.cloudResourceType, pretaxAmount: amount.toNumber(), currency: item.currency, rawPayload };
+              cloudResourceType: classification.cloudResourceType, ...billingAmountFields(amount), currency: item.currency, rawPayload };
             if (ledger) lineItems.push({ ...base, productCode: String(item.rawPayload.BusinessCode),
               productDetail: readString(item.rawPayload, 'ProductCode') || null,
               billItem: [readString(item.rawPayload, 'ActionType'), String(component.ComponentCode ?? component.ItemCode ?? index)].filter(Boolean).join(' / '),
@@ -471,7 +465,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       billItem: readString(input.line, 'BillingItem'),
       cloudResourceId: input.cloudResourceId,
       cloudResourceType: input.cloudResourceType,
-      pretaxAmount: readNumber(input.line, 'PretaxAmount'),
+      ...billingAmountFields(readAmount(input.line)),
       currency: readCurrency(input.line),
       ...billingExpenseScope(input.ledger, readString(input.line, 'ProductCode')),
       matchedLedgerId: input.ledger.id,
@@ -487,6 +481,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     const sourceProof = sourceFee ? proof.snapshotParentProof ?? proof : proof;
     return sourceProof.ledgers.find(ledger => ledger.id === line.matchedLedgerId && isPlatformCreatedLedger(ledger, sourceProof)
       && (!sourceFee || sourceFee.sourceLedgerId === ledger.id) && ledger.cloudProvider === 'alibaba_cloud' && isAlibabaBillingPayload(line.rawPayload)
+      && alibabaInstanceBillingTagsAgree(ledger, line.rawPayload)
       && ledger.cloudAccountUid === cloudAccountUid && ledger.cloudResourceId === line.cloudResourceId && ledger.cloudResourceType === line.cloudResourceType);
   }
 
@@ -586,7 +581,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         if (!/^[A-Z]{3}$/.test(currency)) return null;
         const key = JSON.stringify([readString(line, 'ProductCode'), currency, billRegionId(line), readString(line, 'InstanceID'), readString(line, 'CommodityCode'),
           readString(line, 'BillingItemCode') || readString(line, 'BillingItem'), readString(line, 'Item')]);
-        totals.set(key, (totals.get(key) ?? new BillingDecimal(0)).plus(readNumber(line, 'PretaxAmount')));
+        totals.set(key, (totals.get(key) ?? new BillingDecimal(0)).plus(readAmount(line)));
       }
       return totals;
     };

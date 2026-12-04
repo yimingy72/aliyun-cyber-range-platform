@@ -97,6 +97,22 @@ describe('Image import resource ownership and recovery', () => {
   async function submitted() { const result = await service.completeUpload(job.id, USER); expect(result).toMatchObject({ status: 'importing', imageId: 'm-imported' }); return result; }
   async function failAndClean() { image.Status = 'UnAvailable'; job.uploadExpiresAt = new Date(0); return service.refreshImport(job.id); }
 
+  it('freezes the authenticated creator when accepting an upload', async () => {
+    await service.createUpload({ cloudContextId: CONTEXT.id, displayName: 'Import', sourceFileName: 'image.qcow2',
+      sourceSizeBytes: 4096, imageFormat: 'qcow2', defaultPassword: 'SyntheticPass123!', osType: 'linux',
+      architecture: 'x86_64', bootMode: 'BIOS', systemDiskSize: 40, creatorUserId: 'spoofed' } as any, USER);
+    expect(imageImportJob.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ creatorUserId: USER.id, ownerUserId: USER.id }),
+    }));
+  });
+
+  it.each(['original-initiator', undefined])('uses frozen import creator %s when an administrator completes the job', async creatorUserId => {
+    job.creatorUserId = creatorUserId;
+    await service.completeUpload(job.id, { id: 'later-admin', username: 'later-admin', role: 'admin' });
+    const [asset] = await repository.listPlatformImageAssets();
+    expect(asset).toMatchObject({ creatorUserId: creatorUserId ?? null, ownerUserId: USER.id });
+  });
+
   it('keeps completed imports pollable until their reusable upload grant and drain window expire', async () => {
     await submitted(); image.Status = 'Available';
     await service.refreshImport(job.id);
@@ -203,6 +219,20 @@ describe('Image import resource ownership and recovery', () => {
     await service.refreshPendingImports();
     expect(job.snapshotCleanupCompletedAt).toBeInstanceOf(Date); expect(job.deletedSnapshotIds).toEqual(['s-system', 's-data']); expect(actions().filter(action => action === 'DeleteImage')).toHaveLength(1);
     const count = calls.length; await service.refreshPendingImports(); expect(calls).toHaveLength(count);
+  });
+  it('rechecks an accepted image deletion across worker retries before reclaiming its snapshots', async () => {
+    await submitted();
+    fault = action => action === 'DeleteImage' ? response({ RequestId: 'accepted' }) : undefined;
+    await failAndClean();
+    await service.refreshPendingImports();
+    expect(job.cloudImageDeletedAt).toBeNull();
+    expect(job.snapshotCleanupCompletedAt).toBeNull();
+    expect(actions().filter(action => action === 'DeleteImage')).toHaveLength(1);
+    expect(actions()).not.toContain('DeleteSnapshot');
+    image = null;
+    await service.refreshPendingImports();
+    expect(job.snapshotCleanupCompletedAt).toBeInstanceOf(Date);
+    expect(actions().filter(action => action === 'DeleteImage')).toHaveLength(1);
   });
   it.each(['image still present', 'snapshot still present', 'malformed image result', 'malformed snapshot result', 'cross-account snapshot', 'shared snapshot', 'disk dependency'])('does not falsely finish cleanup for %s', async reason => {
     await submitted();

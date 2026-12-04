@@ -1,11 +1,11 @@
-import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAdminSession } from '@/components/admin/use-admin-session';
 import { ADMIN_SESSION_STORAGE_KEY, writeAdminSession } from '@/lib/admin-auth-storage';
 
 const replace = vi.fn();
-const assign = vi.fn();
+const navigate = vi.fn();
 const storage = new Map<string, string>();
 const sessionStorageState = new Map<string, string>();
 const LEGACY_ADMIN_TOKEN_STORAGE_KEY = 'aliyun-cyber-range-admin-token';
@@ -53,7 +53,7 @@ Object.defineProperty(window, 'location', {
   configurable: true,
   value: {
     origin: 'http://localhost:3000',
-    assign,
+    replace: navigate,
   },
 });
 
@@ -62,7 +62,7 @@ import AdminLoginPage from './page';
 describe('AdminLoginPage', () => {
   beforeEach(() => {
     replace.mockReset();
-    assign.mockReset();
+    navigate.mockReset();
     storage.clear();
     sessionStorageState.clear();
     process.env.NEXT_PUBLIC_OIDC_ISSUER = 'http://localhost:8080/realms/cyber-range';
@@ -72,6 +72,7 @@ describe('AdminLoginPage', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
     if (typeof ORIGINAL_NEXT_PUBLIC_OIDC_ISSUER === 'string') {
       process.env.NEXT_PUBLIC_OIDC_ISSUER = ORIGINAL_NEXT_PUBLIC_OIDC_ISSUER;
     } else {
@@ -84,16 +85,14 @@ describe('AdminLoginPage', () => {
     }
   });
 
-  it('redirects to the Keycloak authorization endpoint with PKCE after clicking login', async () => {
+  it('redirects to the Keycloak authorization endpoint with PKCE as soon as the page loads', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PLATFORM_AUTH_MODE', 'legacy');
     render(<AdminLoginPage />);
-
-    fireEvent.click(screen.getByRole('button', { name: '使用平台账号登录' }));
-
     await waitFor(() => {
-      expect(assign).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledTimes(1);
     });
 
-    const authorizeUrl = new URL(String(assign.mock.calls[0][0]));
+    const authorizeUrl = new URL(String(navigate.mock.calls[0][0]));
     expect(authorizeUrl.origin + authorizeUrl.pathname).toBe(
       'http://localhost:8080/realms/cyber-range/protocol/openid-connect/auth',
     );
@@ -104,40 +103,53 @@ describe('AdminLoginPage', () => {
     expect(authorizeUrl.searchParams.get('code_challenge_method')).toBe('S256');
     expect(authorizeUrl.searchParams.get('state')).toBeTruthy();
     expect(authorizeUrl.searchParams.get('code_challenge')).toBeTruthy();
-    expect(window.sessionStorage.getItem('aliyun-cyber-range-admin-oidc-state')).toBeTruthy();
-    expect(window.sessionStorage.getItem('aliyun-cyber-range-admin-oidc-code-verifier')).toBeTruthy();
+    expect(JSON.parse(window.sessionStorage.getItem('aliyun-cyber-range-admin-oidc-pending-login')!)).toMatchObject({
+      kind: 'staff', state: authorizeUrl.searchParams.get('state'), codeVerifier: expect.any(String),
+    });
   });
 
-  it('renders a single admin-only login experience without player entry copy', () => {
+  it('leaves the username and password form to Keycloak', async () => {
     render(<AdminLoginPage />);
 
-    expect(screen.getByRole('heading', { name: '登录综合靶场平台' })).toBeTruthy();
-    expect(screen.queryByText(/选手/)).toBeNull();
-    expect(screen.queryByRole('link', { name: '选手入口' })).toBeNull();
-    expect(screen.queryByText('阿里云企业网络型靶场编排与实例管理工作台')).toBeNull();
-    expect(screen.queryByText('工作台 / 靶场编排')).toBeNull();
-    expect(screen.queryByText('管理员登录')).toBeNull();
-    expect(screen.queryByText('账号')).toBeNull();
-    expect(screen.queryByText('密码')).toBeNull();
-    expect(screen.getByRole('button', { name: '使用平台账号登录' })).toBeTruthy();
+    await waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 
-  it('renders the workbench-aligned entry title with the canonical platform mark', () => {
+  it('starts the unified browser flow with a fresh Keycloak login and the saved theme', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PLATFORM_AUTH_MODE', 'keycloak');
+    const returnTo = '/admin/teaching/content?view=mine-papers&search=100';
+    vi.stubGlobal('location', { ...window.location, search: `?${new URLSearchParams({ returnTo })}` });
+    window.localStorage.setItem('range-platform-theme', 'data-dense');
     render(<AdminLoginPage />);
+    await waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+    const url = new URL(navigate.mock.calls[0][0]);
+    expect(url.searchParams.get('scope')).toBe('openid web-access');
+    expect(url.searchParams.get('prompt')).toBe('login');
+    expect(url.searchParams.get('platform_theme')).toBe('data-dense');
+    expect(url.searchParams.has('returnTo')).toBe(false);
+    expect(JSON.parse(window.sessionStorage.getItem('aliyun-cyber-range-admin-oidc-pending-login')!)).toMatchObject({
+      kind: 'browser', state: url.searchParams.get('state'), returnTo,
+    });
+  });
 
-    const title = screen.getByRole('heading', { name: '登录综合靶场平台' });
-    const mark = screen.getByTestId('admin-login-title-mark');
-
-    expect(title).toBeTruthy();
-    expect(mark.getAttribute('src')).toBe('/brand/platform-mark.svg');
-    expect(mark.getAttribute('aria-hidden')).toBe('true');
-    expect(screen.getByText('管理入口')).toBeTruthy();
-    expect(screen.getByText('使用平台统一账号验证身份并进入管理后台。')).toBeTruthy();
-    expect(screen.getByText('登录由平台统一身份认证服务保护')).toBeTruthy();
-    expect(screen.queryByText('CYBER RANGE / ADMIN')).toBeNull();
-    expect(screen.queryByText('统一身份验证完成后，继续进入综合靶场管理工作台。')).toBeNull();
-    expect(screen.getByRole('button', { name: '使用平台账号登录' })).toBeTruthy();
-    expect(screen.queryByText('使用平台统一账号登录管理后台。')).toBeNull();
+  it.each([
+    ['original', '/admin/teaching/questions?view=mine-questions', true],
+    ['unrelated', '/admin/teaching/questions?view=mine-questions', false],
+    ['original', 'https://elsewhere.invalid', false],
+  ])('renews an expired login while validating its original destination (%s, %s)', async (marker, returnTo, keep) => {
+    vi.stubEnv('NEXT_PUBLIC_PLATFORM_AUTH_MODE', 'keycloak');
+    vi.stubGlobal('location', { ...window.location, search: '', hash: `#restart=${marker}` });
+    const key = 'aliyun-cyber-range-admin-oidc-pending-login';
+    window.sessionStorage.setItem(key, JSON.stringify({ kind: 'browser', state: 'original', codeVerifier: 'old', returnTo }));
+    render(<AdminLoginPage />);
+    await waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+    const next = JSON.parse(window.sessionStorage.getItem(key)!);
+    expect(next.returnTo).toBe(keep ? returnTo : undefined);
+    expect(next.state).not.toBe('original');
+    expect(next.codeVerifier).not.toBe('old');
+    expect(new URL(navigate.mock.calls[0][0]).searchParams.get('state')).toBe(next.state);
   });
 
   it('normalizes shared admin sessions before persisting them', async () => {

@@ -11,11 +11,11 @@ export type ExpiryView = {
 };
 export type ExpiryPreview = {
   target: InstancePowerTarget; expiresAt: string; planDigest: string; warnings: string[];
-  plans: Array<{ instanceId: string; instanceName: string; expiresAt: string; requestedExpiresAt: string; cloudReleaseAt: string;
-    hosts: Array<{ instanceId: string }> }>;
+  plans: Array<{ instanceId: string; instanceName: string; expiresAt: string; requestedExpiresAt?: string; cloudReleaseAt?: string;
+    hosts: Array<{ instanceId?: string; name?: string }> }>;
   skipped: Array<{ id: string; name: string; reason: string }>;
 };
-const path = (base: string, target: InstancePowerTarget) => `${base}/admin/instance-expiry/${target.kind}/${encodeURIComponent(target.id)}`;
+const path = (base: string, target: InstancePowerTarget) => `${base}/admin/instance-expiry/${target.classTiming ? 'teaching_single' : target.kind}/${encodeURIComponent(target.id)}`;
 const headers = (token: string, operation?: ExpiryOperation) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
   ...(readCloudWorkspaceSelection() ? { 'x-cloud-workspace-id': readCloudWorkspaceSelection()! } : {}),
   ...(operation ? { 'x-idempotency-key': operation.idempotencyKey, ...(operation.confirmationId ? { 'x-confirmation-id': operation.confirmationId } : {}) } : {}) });
@@ -24,19 +24,19 @@ async function read<T>(response: Response): Promise<T> {
   if (!response.ok) throw new AdminApiError(response.status, typeof body?.message === 'string' ? body.message : '回收时间请求未完成，请查看原任务。', body);
   return body;
 }
-export async function fetchInstanceExpiry(base: string, token: string, target: InstancePowerTarget) {
-  return read<ExpiryView>(await fetch(path(base, target), { headers: headers(token) }));
+export async function fetchInstanceExpiry(base: string, token: string, target: InstancePowerTarget, signal?: AbortSignal) {
+  return read<ExpiryView>(await fetch(path(base, target), { headers: headers(token), signal }));
 }
-export async function previewInstanceExpiry(base: string, token: string, target: InstancePowerTarget, expiresAt: string) {
+export async function previewInstanceExpiry(base: string, token: string, target: InstancePowerTarget, expiresAt: string, signal?: AbortSignal) {
   return read<ExpiryPreview>(await fetch(`${path(base, target)}/preview?${new URLSearchParams({ expiresAt })}`,
-    { headers: headers(token), signal: AbortSignal.timeout(180_000) }));
+    { headers: headers(token), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(180_000)]) : AbortSignal.timeout(180_000) }));
 }
 export async function submitInstanceExpiry(base: string, token: string, preview: ExpiryPreview, operation: ExpiryOperation, signal?: AbortSignal) {
   const workspace = readCloudWorkspaceSelection();
   const body = JSON.stringify({ expiresAt: preview.expiresAt, planDigest: preview.planDigest });
   const send = () => {
     signal?.throwIfAborted();
-    if (workspace !== readCloudWorkspaceSelection()) throw new Error('账号空间已切换，未继续修改回收时间。');
+    if (workspace !== readCloudWorkspaceSelection()) throw new Error('管理范围已切换，未继续修改回收时间。');
     return fetch(path(base, preview.target), { method: 'POST', headers: headers(token, operation), body, signal }).then(read<Record<string, unknown>>);
   };
   try { return await send(); }
@@ -47,7 +47,7 @@ export async function submitInstanceExpiry(base: string, token: string, preview:
     if (envelope?.code !== 'CONFIRMATION_REQUIRED') throw error;
     if (!envelope.confirmationId || envelope.idempotencyKey !== operation.idempotencyKey
       || envelope.summary?.planDigest !== preview.planDigest || envelope.summary.expiresAt !== preview.expiresAt
-      || envelope.summary.target?.kind !== preview.target.kind || envelope.summary.target?.id !== preview.target.id
+      || Boolean(envelope.summary.target?.classTiming) !== Boolean(preview.target.classTiming) || envelope.summary.target?.kind !== preview.target.kind || envelope.summary.target?.id !== preview.target.id
       || JSON.stringify(envelope.summary.instances?.map(item => [item.id, item.previousExpiresAt])) !== JSON.stringify(preview.plans.map(item => [item.instanceId, item.expiresAt])))
       throw new Error('服务端确认的实例或回收时间与预览不符，未执行修改。');
     operation.confirmationId = envelope.confirmationId;

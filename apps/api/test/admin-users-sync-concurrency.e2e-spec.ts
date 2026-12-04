@@ -11,8 +11,9 @@ isolatedDatabase('User synchronization against isolated PostgreSQL', () => {
   let prisma: PrismaService;
   let repository: PrismaAdminRepository;
   beforeAll(async () => runInSystemCloudWorkspaceScope(async () => { prisma = new PrismaService({ datasources: { db: { url: databaseUrl! } } }); repository = new PrismaAdminRepository(prisma); await prisma.cloudWorkspace.upsert({ where: { id: workspace.cloudWorkspaceId }, create: { id: workspace.cloudWorkspaceId, provider: workspace.provider, accountUid: workspace.accountUid, displayName: 'Users sync test' }, update: {} }); }));
-  beforeEach(async () => runInSystemCloudWorkspaceScope(async () => { await prisma.platformUser.deleteMany(); }));
-  afterAll(async () => runInSystemCloudWorkspaceScope(async () => { await prisma.platformUser.deleteMany(); await prisma.$disconnect(); }));
+  const cleanUsers = () => runInSystemCloudWorkspaceScope(() => prisma.platformUser.deleteMany({ where: { cloudWorkspaceId: workspace.cloudWorkspaceId } }));
+  beforeEach(cleanUsers);
+  afterAll(async () => { await cleanUsers(); await prisma.$disconnect(); });
   async function seed() {
     await prisma.platformUser.createMany({ data: ['first-admin', 'second-admin'].map((id) => ({ id, username: id, loginUsername: id, cloudWorkspaceId: workspace.cloudWorkspaceId, passwordHash: 'synthetic-hash', oidcIssuer: 'https://issuer.invalid', oidcSubject: `subject-${id}`, role: 'admin', status: 'active' })) });
   }

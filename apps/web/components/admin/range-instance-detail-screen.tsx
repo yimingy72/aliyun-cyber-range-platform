@@ -1,11 +1,13 @@
 'use client';
 
+import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { AdminNotice } from './shared/admin-notice';
 import React from 'react';
 import { defaultSwitchCidr as readDefaultSwitchCidr, nextAvailableGraphId } from '@aliyun-cyber-range/scenario-runtime';
 import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useUnsavedChanges } from './use-unsaved-changes';
+import { WorkbenchResourceContext, workbenchReturnHref } from './shared/workbench-resource-context';
 
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -28,7 +30,7 @@ import {
   type RangeNodeResetOperation,
 } from '../../lib/admin-api';
 import { useAdminScreenCache } from '../../lib/admin-screen-cache';
-import { tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
+import { instanceTypeLookupError, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { readAdminSession } from '@/lib/admin-auth-storage';
 import { beginRangeRecoveryIntent, clearRangeRecoveryIntent, readRangeRecoveryIntent, type RangeRecoveryIntent } from '@/lib/range-recovery-intent';
@@ -45,21 +47,21 @@ import type {
 import { resolvePreferredInstanceTypes } from '../../lib/instance-type-catalog';
 import {
   findDuplicateDnatExternalPorts,
-  isPhaseOneNodeKind,
   type EcsTemplateNode,
-  type ScenarioGraphDraft,
   type SwitchTemplateNode,
   type TemplateNode,
 } from '../../lib/scenario-graph';
 import { nextAvailableSwitchCidr, reconcileHostNicConnections } from '../../lib/scenario-graph-linking';
+import { INSTANCE_TOPOLOGY_SCHEMA_VERSION, readNodeLabel, readTopologyGraphDraft } from './range-runtime-graph';
 import { readHostDns } from '../../lib/host-dns';
 import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../lib/topology-draft-payload';
 import { RangeInstanceNodeDirectory, type RangeNodeDnsVerification } from './range-instance-node-directory';
-import { RangeInstanceDetailBodySkeleton, RangeInstanceTopologyLoading } from './range-instance-detail-loading';
+import { RangeInstanceDetailLoading, RangeInstanceTopologyLoading } from './range-instance-detail-loading';
 import { AsyncContentState } from './shared/async-content-state';
-import { useAdminRouteIsActive } from './admin-page-cache';
+import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminPageHeader } from './shared/admin-page-header';
+import { rangeListReturnHref, teachingContextLabel } from '@/lib/instance-list-source';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { PackedImageTasksDialog } from './packed-image-tasks-dialog';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
@@ -86,6 +88,7 @@ import type {
   TopologyViewport,
 } from './template-editor/topology-flow-types';
 import { useAdminSession } from './use-admin-session';
+import { canUseRangePermission } from '@/lib/admin-modules';
 
 type RangeInstanceDetailScreenProps = {
   rangeId: string;
@@ -94,9 +97,9 @@ type RangeInstanceDetailScreenProps = {
 
 type WorkbenchTab = 'directory' | 'topology';
 type NodeActionName = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'reset' | 'pack-image' | 'verify-dns';
-type DraftTopologyGraph = ScenarioGraphDraft & { viewport?: TopologyViewport };
 
-const INSTANCE_TOPOLOGY_SCHEMA_VERSION = '2.0.0';
+const WorkspaceRangeNodesDialog = dynamic(() => import('./workspace-range-nodes-dialog').then(module => module.WorkspaceRangeNodesDialog));
+const WorkspaceRangeReleaseDialog = dynamic(() => import('./workspace-range-release-dialog').then(module => module.WorkspaceRangeReleaseDialog));
 
 let topologyWorkspaceRequest: Promise<typeof import('./range-instance-topology-workspace')['RangeInstanceTopologyWorkspace']> | null = null;
 
@@ -158,23 +161,6 @@ type PackImageDialogDraft = {
   defaultPassword: string;
   description: string;
 };
-
-function readNodeLabel(node: Record<string, unknown>) {
-  if (typeof node.label === 'string' && node.label.trim()) {
-    return node.label.trim();
-  }
-
-  const data = node.data;
-
-  if (data && typeof data === 'object') {
-    const label = (data as Record<string, unknown>).label;
-    if (typeof label === 'string' && label.trim()) {
-      return label.trim();
-    }
-  }
-
-  return typeof node.id === 'string' ? node.id : 'unknown-node';
-}
 
 function readNodeKind(node: Record<string, unknown>) {
   return typeof node.kind === 'string' ? node.kind : 'unknown';
@@ -578,131 +564,6 @@ function cleanupEdgeReferencesAfterDeletion(nodes: TemplateNode[], edge: Templat
   );
 }
 
-function normalizeTopologyNode(value: Record<string, unknown>): TemplateNode | null {
-  if (typeof value.id !== 'string' || !isPhaseOneNodeKind(value.kind)) {
-    return null;
-  }
-
-  const position =
-    value.position && typeof value.position === 'object'
-      ? {
-          x: typeof (value.position as Record<string, unknown>).x === 'number' ? ((value.position as Record<string, unknown>).x as number) : 0,
-          y: typeof (value.position as Record<string, unknown>).y === 'number' ? ((value.position as Record<string, unknown>).y as number) : 0,
-        }
-      : undefined;
-
-  if (value.kind === 'router') {
-    return {
-      id: value.id,
-      kind: 'router',
-      label: readNodeLabel(value),
-      position,
-      description: typeof value.description === 'string' ? value.description : '',
-      routeRole: typeof value.routeRole === 'string' ? value.routeRole : 'root',
-      egressType: typeof value.egressType === 'string' ? value.egressType : 'internet',
-      bindEip: typeof value.bindEip === 'boolean' ? value.bindEip : false,
-    };
-  }
-
-  if (value.kind === 'switch') {
-    return {
-      id: value.id,
-      kind: 'switch',
-      label: readNodeLabel(value),
-      position,
-      zoneKey: typeof value.zoneKey === 'string' ? value.zoneKey : value.id,
-      cidr: typeof value.cidr === 'string' ? value.cidr : '10.0.0.0/24',
-      purpose: typeof value.purpose === 'string' ? value.purpose : 'business-zone',
-      description: typeof value.description === 'string' ? value.description : '',
-      aclRules: Array.isArray(value.aclRules) ? (value.aclRules as any[]) : [],
-      nat:
-        value.nat && typeof value.nat === 'object'
-          ? {
-              snatEnabled: typeof (value.nat as Record<string, unknown>).snatEnabled === 'boolean'
-                ? ((value.nat as Record<string, unknown>).snatEnabled as boolean)
-                : false,
-              dnatMappings: Array.isArray((value.nat as Record<string, unknown>).dnatMappings)
-                ? (((value.nat as Record<string, unknown>).dnatMappings as unknown[]) as any[])
-                : [],
-            }
-          : {
-              snatEnabled: false,
-              dnatMappings: [],
-            },
-    };
-  }
-
-  const imageName =
-    typeof value.imageName === 'string'
-      ? value.imageName
-      : typeof value.image === 'string'
-        ? value.image
-        : typeof value.imageId === 'string'
-          ? value.imageId
-          : '';
-  const imageId = typeof value.imageId === 'string' ? value.imageId : imageName;
-  const defaultPrivateIp = typeof value.privateIp === 'string' ? value.privateIp : '';
-  const normalizedNics = Array.isArray(value.nics)
-    ? ((value.nics as unknown[]) as any[])
-    : defaultPrivateIp
-      ? [
-          {
-            id: `${value.id}-nic-1`,
-            switchId: '',
-            privateIp: defaultPrivateIp,
-            secondaryIps: [],
-            securityGroupRules: [],
-          },
-        ]
-      : [];
-
-  return {
-    id: value.id,
-    kind: 'ecs',
-    label: readNodeLabel(value),
-    position,
-    zoneKey: typeof value.zoneKey === 'string' ? value.zoneKey : '',
-    role: typeof value.role === 'string' ? value.role : 'host',
-    privateIp: defaultPrivateIp,
-    customPassword: typeof value.customPassword === 'string' ? value.customPassword : undefined,
-    exposePublic: typeof value.exposePublic === 'boolean' ? value.exposePublic : false,
-    image: imageName,
-    platformImageAssetId: typeof value.platformImageAssetId === 'string' ? value.platformImageAssetId : undefined,
-    instanceName: typeof value.instanceName === 'string' ? value.instanceName : readNodeLabel(value),
-    hostName: typeof value.hostName === 'string' ? value.hostName : '',
-    imageName,
-    imageId,
-    cpu: typeof value.cpu === 'number' ? value.cpu : 1,
-    memory: typeof value.memory === 'number' ? value.memory : 2,
-    instanceType: typeof value.instanceType === 'string' ? value.instanceType : undefined,
-    description: typeof value.description === 'string' ? value.description : '',
-    bootPriority: typeof value.bootPriority === 'number' ? value.bootPriority : 1,
-    bootWaitSeconds: typeof value.bootWaitSeconds === 'number' ? value.bootWaitSeconds : 0,
-    dnatMappings: Array.isArray(value.dnatMappings) ? ((value.dnatMappings as unknown[]) as any[]) : [],
-    networkInterfaces: Array.isArray(value.networkInterfaces) ? ((value.networkInterfaces as unknown[]) as any[]) : [],
-    portGroups: Array.isArray(value.portGroups) ? ((value.portGroups as unknown[]) as any[]) : [],
-    nics: normalizedNics,
-    initScript: typeof value.initScript === 'string' ? value.initScript : '',
-    dns: readHostDns(value.dns),
-    imageStrategy:
-      value.imageStrategy && typeof value.imageStrategy === 'object'
-        ? ((value.imageStrategy as Record<string, unknown>) as any)
-        : {
-            mode: 'fixed',
-            imageId,
-          },
-    instanceTypeStrategy:
-      value.instanceTypeStrategy && typeof value.instanceTypeStrategy === 'object'
-        ? ((value.instanceTypeStrategy as Record<string, unknown>) as any)
-        : {
-            mode: 'auto',
-            preferredInstanceTypes: [],
-          },
-    ...(typeof value.account === 'string' ? { account: value.account } : {}),
-    ...(typeof value.password === 'string' ? { password: value.password } : {}),
-  } as EcsTemplateNode;
-}
-
 function restoreDeployedHostDefinitions(nodes: TemplateNode[], runtimeGraph: Record<string, unknown> | null | undefined): TemplateNode[] {
   const deployedNodes = (Array.isArray(runtimeGraph?.nodes) ? runtimeGraph.nodes : []) as TemplateNode[];
   const deployed = new Map(deployedNodes.filter((node) => node.kind === 'ecs').map((node) => [node.id, node]));
@@ -718,52 +579,6 @@ function restoreDeployedHostDefinitions(nodes: TemplateNode[], runtimeGraph: Rec
       }) } : {}),
     };
   });
-}
-
-function readTopologyGraphDraft(graph: Record<string, unknown> | null | undefined): DraftTopologyGraph | null {
-  if (!graph || typeof graph !== 'object') {
-    return null;
-  }
-
-  const nodes = Array.isArray(graph.nodes)
-    ? (graph.nodes as Array<Record<string, unknown>>).flatMap((node) => {
-        if (!node || typeof node !== 'object') {
-          return [];
-        }
-
-        const normalized = normalizeTopologyNode(node);
-        return normalized ? [normalized] : [];
-      })
-    : [];
-
-  const edges = Array.isArray(graph.edges)
-    ? (graph.edges as Array<Record<string, unknown>>).flatMap((edge) => {
-        if (
-          typeof edge.id === 'string' &&
-          typeof edge.fromNodeId === 'string' &&
-          typeof edge.toNodeId === 'string'
-        ) {
-          return [
-            {
-              id: edge.id,
-              fromNodeId: edge.fromNodeId,
-              toNodeId: edge.toNodeId,
-              relationType: 'manual' as const,
-              label: typeof edge.label === 'string' ? edge.label : undefined,
-            },
-          ];
-        }
-
-        return [];
-      })
-    : [];
-
-  return writeTopologyViewport({
-    schemaVersion: typeof graph.schemaVersion === 'string' ? graph.schemaVersion : INSTANCE_TOPOLOGY_SCHEMA_VERSION,
-    nodes,
-    edges,
-    ...topologyRegionFields(graph.regions),
-  }, readTopologyViewport(graph.viewport));
 }
 
 function readDirectoryNetwork(nodeId: string, graph: Record<string, unknown>, detail: RangeInstanceDetail | null) {
@@ -920,17 +735,32 @@ function readWorkbenchNodesFromGraph(
   });
 }
 
-export function RangeInstanceDetailScreen({
-  rangeId,
-  apiBaseUrl = 'http://localhost:3001',
-}: RangeInstanceDetailScreenProps) {
-  const router = useRouter();
+export function RangeInstanceDetailScreen(props: RangeInstanceDetailScreenProps) {
+  return <ReadAdminRouteQuery>{query => <RangeInstanceDetailScreenRoute {...props} query={query} />}</ReadAdminRouteQuery>;
+}
+
+function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhost:3001', query }: RangeInstanceDetailScreenProps & { query: AdminRouteQuery }) {
+  const router = useAdminRouter();
+  const workbenchReturn = workbenchReturnHref(query.get('returnTo'));
+  const listReturnParam = query.get('listReturnTo');
+  const listReturn = listReturnParam === '/admin/ranges' || listReturnParam?.startsWith('/admin/ranges?')
+    ? rangeListReturnHref(new URLSearchParams(listReturnParam.slice('/admin/ranges?'.length)), workbenchReturn)
+    : null;
+  const returnTo = listReturn ?? workbenchReturn;
   const session = useAdminSession();
   const workspace = useCloudWorkspace()?.workspace;
-  const screenCache = useAdminScreenCache();
+  const sharedScreenCache = useAdminScreenCache();
+  // Enforced responses may contain credentials and stay within this mounted detail.
+  const screenCache = session.profile?.rbacMode === 'enforce' ? null : sharedScreenCache;
+  const permissionContext = { workspaceId: workspace?.id ?? session.profile?.cloudWorkspaceId };
+  const permitted = (permission: string) => canUseRangePermission(session.profile, permission, permissionContext);
+  const canReadDetail = permitted('range.orchestration.read');
+  const accessKey = JSON.stringify([session.profile?.rbacMode, session.profile?.cloudWorkspaceId,
+    session.profile?.isPlatformManager, session.profile?.modules, session.profile?.permissionGrants,
+    workspace?.isReadOnly, workspace?.capabilities]);
   const isPageActive = useAdminRouteIsActive(`/admin/ranges/${encodeURIComponent(rangeId)}`);
   const resourceKey = `range-instance-detail:${rangeId}:${session.profile?.id ?? 'current-session'}:${session.profile?.role ?? ''}`;
-  const identityKey = `${apiBaseUrl}\u0000${session.profile?.id ?? 'current-session'}\u0000${session.profile?.role ?? ''}\u0000${rangeId}\u0000${workspace?.id ?? readCloudWorkspaceSelection() ?? ''}`;
+  const identityKey = `${apiBaseUrl}\u0000${session.profile?.id ?? 'current-session'}\u0000${session.profile?.role ?? ''}\u0000${rangeId}\u0000${workspace?.id ?? readCloudWorkspaceSelection() ?? ''}\u0000${accessKey}`;
   const scopeSession = readAdminSession();
   const scopeKey = `${identityKey}\u0000${session.token}\u0000${scopeSession?.sessionGeneration ?? ''}`;
   const scopeRef = useRef(scopeKey);
@@ -941,6 +771,7 @@ export function RangeInstanceDetailScreen({
   const recoveryScope = { apiBaseUrl, userId: session.profile?.id ?? '', workspaceId: workspace?.id ?? readCloudWorkspaceSelection() ?? '', rangeId };
   const recoveryContextRef = useRef({ scope: scopeKey });
   if (recoveryContextRef.current.scope !== scopeKey) recoveryContextRef.current = { scope: scopeKey };
+  const previousIdentityRef = useRef(identityKey);
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const isCurrentScope = () => {
@@ -951,13 +782,36 @@ export function RangeInstanceDetailScreen({
   };
   const cachedDetail = screenCache?.read<RangeInstanceDetail>(apiBaseUrl, session.token, resourceKey);
   const [detailState, setDetailState] = useState(() => ({ scope: identityKey, data: cachedDetail?.data ?? null }));
-  const detail = session.isReady && session.token && detailState.scope === identityKey ? detailState.data : null;
+  const detail = canReadDetail && session.isReady && session.token && detailState.scope === identityKey ? detailState.data : null;
+  const allowedOwner = detail?.readOnly !== true && (session.profile?.rbacMode !== 'enforce' || session.profile.isPlatformManager === true
+    || (detail?.ownerUserId ? detail.ownerUserId === session.profile.id : !permitted('range.orchestration.read_all')));
+  const canReadJobs = allowedOwner && permitted('range.job.read');
+  const canReadCredentials = allowedOwner && detail?.source !== 'class' && detail?.source !== 'unknown' && permitted('range.credentials.read');
+  const canWriteOrchestration = allowedOwner && permitted('range.orchestration.write');
+  const canControlOrchestration = allowedOwner && permitted('range.orchestration.control');
+  const canControlDelegated = detail?.readOnly && !workspace?.isReadOnly && detail.status === 'running' && (detail.source === 'private' || detail.source === 'class')
+    && permitted('range.orchestration.read_all') && permitted('range.orchestration.control')
+    && permitted(detail.source === 'class' ? 'range.orchestration.class_node_power_all' : 'range.orchestration.private_node_power_all');
+  const classHostRights = detail?.source === 'class' && detail.status === 'running' && !workspace?.isReadOnly && permitted('range.orchestration.read_all')
+    ? { credentials: permitted('range.credentials.class_read_all'), vnc: permitted('range.credentials.class_vnc_all') } : undefined;
+  const canManageNodes = Boolean(canControlDelegated || classHostRights?.credentials || classHostRights?.vnc);
+  const canReleaseDelegated = detail?.readOnly && !workspace?.isReadOnly && ['running', 'destroy_failed'].includes(detail.status)
+    && (detail.source === 'private' || detail.source === 'class') && permitted('range.orchestration.read_all') && permitted('range.orchestration.destroy')
+    && permitted(detail.source === 'class' ? 'range.orchestration.class_destroy_all' : 'range.orchestration.private_destroy_all');
+  const canDestroyOrchestration = allowedOwner && permitted('range.orchestration.destroy');
+  const canWriteTemplate = allowedOwner && permitted('range.template.write');
+  const canWriteImage = allowedOwner && permitted('range.image.write');
+  const canReadImage = allowedOwner && permitted('range.image.read');
+  const canReadPrivateImage = allowedOwner && permitted('range.image.private.read');
+  const privateInstance = detail !== null && detail.source !== 'class' && detail.source !== 'unknown';
   function setDetail(next: React.SetStateAction<RangeInstanceDetail | null>) {
     if (scopeRef.current !== scopeKey) return;
     setDetailState((current) => ({ scope: identityKey, data: typeof next === 'function'
       ? next(current.scope === identityKey ? current.data : null) : next }));
   }
   const detailRequestRef = useRef(0);
+  const [delegatedNodesOpen, setDelegatedNodesOpen] = useState(false);
+  const [delegatedReleaseOpen, setDelegatedReleaseOpen] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [isRefreshingDetail, setIsRefreshingDetail] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1004,9 +858,19 @@ export function RangeInstanceDetailScreen({
   const [, setHistoryState] = useState<TopologyHistory | null>(null);
   const instanceTypeAvailabilityRequestRef = useRef(0);
   useEffect(() => {
+    if (previousIdentityRef.current !== identityKey) {
+      previousIdentityRef.current = identityKey;
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instance-detail:');
+      replaceTopologyDraft(null); setDetail(null); setTrackedUpdateJobId(null);
+      setSuccessMessage(null); setErrorMessage(null);
+    }
     setChangePreview(null); setIsTemplateCopyDialogOpen(false); copyRequestRef.current = null;
     setResetDialog(null);resetOperationRef.current=null;resetPreviewRequestRef.current++;
     setIsNodeResetBusy(false);
+    setPlatformImageAssets([]); setInstanceTypeAvailability(null);
+    setPackImageDialog(null); setPackTasksOpen(false); setPackTaskId(null); setPackImageError(null);
+    setPackImageUnconfirmed(false); setTemplateCopyName(''); setTemplateCopyDescription('');
+    setPendingNodeAction(null); setNodeStatusOverrides({});
     setPendingRecoveryTrigger(null); setIsRecoverySubmitting(false);
     setPendingRecoveryLookup(readRangeRecoveryIntent(recoveryScope)); recoveryTriggeredJobsRef.current.clear();
     acceptedRecoveryRef.current = null; recoverySubmittingRef.current = null;
@@ -1064,12 +928,12 @@ export function RangeInstanceDetailScreen({
   }
 
   async function reloadDetailSnapshot() {
-    if (!session.token || scopeRef.current !== scopeKey) {
+    if (!canReadDetail || !session.token || scopeRef.current !== scopeKey) {
       return null;
     }
 
     const request = ++detailRequestRef.current;
-    screenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
+    sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
     const payload = await (screenCache?.load(apiBaseUrl, session.token, resourceKey,
       () => fetchRangeInstanceDetail(apiBaseUrl, session.token!, rangeId)) ?? fetchRangeInstanceDetail(apiBaseUrl, session.token, rangeId));
     if (request !== detailRequestRef.current || scopeRef.current !== scopeKey) return null;
@@ -1078,7 +942,8 @@ export function RangeInstanceDetailScreen({
   }
 
   useEffect(() => {
-    if (!isPageActive || !detail?.powerControl?.phase || !session.token) return;
+    if (!isPageActive || !canReadDetail || !session.token || (!detail?.powerControl?.phase &&
+      (canReadJobs || !detail || !['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(detail.status) && !trackedUpdateJobId))) return;
     let disposed = false, reading = false;
     const interval = window.setInterval(async () => {
       if (disposed || reading || document.visibilityState === 'hidden') return;
@@ -1087,9 +952,10 @@ export function RangeInstanceDetailScreen({
       finally { reading = false; }
     }, 5000);
     return () => { disposed = true; window.clearInterval(interval); };
-  }, [isPageActive, scopeKey, session.token, detail?.powerControl?.phase]);
+  }, [isPageActive, scopeKey, session.token, detail?.powerControl?.phase, detail?.status, canReadDetail, canReadJobs, trackedUpdateJobId]);
 
   useEffect(() => {
+    if (!canReadDetail) { setErrorMessage('当前没有读取该编排实例的权限。'); return; }
     if (!isPageActive || !session.isReady || !session.token) {
       return;
     }
@@ -1116,20 +982,22 @@ export function RangeInstanceDetailScreen({
     }
     if (cached) {
       receiveDetailSnapshot(cached.data);
-      setTrackedUpdateJobId(acceptedRecoveryRef.current?.jobId ?? cached.data.lastJobId ?? null);
+      setTrackedUpdateJobId(canReadJobs ? acceptedRecoveryRef.current?.jobId ?? cached.data.lastJobId ?? null : null);
     }
     setIsRefreshingDetail(Boolean(cached && !cached.isFresh));
-    const load = () => fetchRangeInstanceDetail(apiBaseUrl, session.token!, rangeId);
-    void (screenCache?.load(apiBaseUrl, session.token, resourceKey, load, { force: loadAttempt > 0 }) ?? load())
-      .then((payload) => {
+    const token = session.token;
+    queueMicrotask(async () => {
+      if (!isActive) return;
+      const load = () => fetchRangeInstanceDetail(apiBaseUrl, token, rangeId);
+      try {
+        const payload = await (screenCache?.load(apiBaseUrl, token, resourceKey, load, { force: loadAttempt > 0 }) ?? load());
         if (!isActive || request !== detailRequestRef.current || scopeRef.current !== scopeKey) {
           return;
         }
 
         receiveDetailSnapshot(payload);
-        setTrackedUpdateJobId(acceptedRecoveryRef.current?.jobId ?? payload.lastJobId ?? null);
-      })
-      .catch((error: unknown) => {
+        setTrackedUpdateJobId(canReadJobs ? acceptedRecoveryRef.current?.jobId ?? payload.lastJobId ?? null : null);
+      } catch (error) {
         if (!isActive || request !== detailRequestRef.current || scopeRef.current !== scopeKey) {
           return;
         }
@@ -1141,31 +1009,40 @@ export function RangeInstanceDetailScreen({
         }
 
         setErrorMessage('实例详情加载失败，请稍后重试。');
-      }).finally(() => {
+      } finally {
         if (isActive && request === detailRequestRef.current) setIsRefreshingDetail(false);
-      });
+      }
+    });
 
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, isPageActive, loadAttempt, rangeId, router, screenCache, session.isReady, session.token, session.profile?.id, session.profile?.role, identityKey]);
+  }, [apiBaseUrl, isPageActive, loadAttempt, rangeId, router, screenCache, session.isReady, session.token, session.profile?.id, session.profile?.role, identityKey, canReadDetail, canReadJobs]);
 
   function acceptRecoveryIntent(intent: RangeRecoveryIntent, jobId: string, message = '原请求已受理，正在跟踪任务。') {
     acceptedRecoveryRef.current = { intent, jobId };
     recoveryTriggeredJobsRef.current.add(jobId);
-    setTrackedUpdateJobId(jobId);
+    setTrackedUpdateJobId(canReadJobs ? jobId : null);
+    if (!canReadJobs) {
+      clearRangeRecoveryIntent(recoveryScope, intent.key);
+      acceptedRecoveryRef.current = null;
+      recoveryTriggeredJobsRef.current.delete(jobId);
+      void reloadDetailSnapshot().catch(() => {
+        if (isCurrentScope()) setErrorMessage('原请求已受理，实例状态刷新失败，请重新加载详情。');
+      });
+    }
     setPendingRecoveryLookup(null);
     recoverySubmittingRef.current = null;
     setIsRecoverySubmitting(false);
     setPendingRecoveryTrigger(null);
     setErrorMessage(null);
     setSuccessMessage(message);
-    screenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
-    screenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
+    sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
+    sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
   }
 
   useEffect(() => {
-    if (!isPageActive || !session.token || !pendingRecoveryLookup) return;
+    if (!canReadDetail || !isPageActive || !session.token || !pendingRecoveryLookup) return;
     let isActive = true;
     let timer: number | undefined;
     const intent = pendingRecoveryLookup;
@@ -1205,7 +1082,7 @@ export function RangeInstanceDetailScreen({
   }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, session.token, pendingRecoveryLookup, scopeKey]);
 
   useEffect(() => {
-    if (!isPageActive || !session.token || detailState.scope !== identityKey || !trackedUpdateJobId || pendingRecoveryLookup ||
+    if (!canReadJobs || !isPageActive || !session.token || detailState.scope !== identityKey || !trackedUpdateJobId || pendingRecoveryLookup ||
       (readRangeRecoveryIntent(recoveryScope) && !acceptedRecoveryRef.current)) {
       return;
     }
@@ -1229,7 +1106,7 @@ export function RangeInstanceDetailScreen({
         }
 
         if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') {
-          screenCache?.invalidate(apiBaseUrl, token, 'range-instances:');
+          sharedScreenCache?.invalidate(apiBaseUrl, token, 'range-instances:');
           // Sequence-guarded reload: an older detail response must never overwrite the
           // fresher terminal snapshot. Tracking only stops after the refresh resolves so
           // a failed refresh keeps polling and never swallows the terminal message.
@@ -1282,16 +1159,15 @@ export function RangeInstanceDetailScreen({
       isActive = false;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, session.token, trackedUpdateJobId, pendingRecoveryLookup, scopeKey]);
+  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, session.token, trackedUpdateJobId, pendingRecoveryLookup, scopeKey, canReadJobs]);
 
-  const topologyDraft = useMemo(() => {
-    return (
-      readTopologyGraphDraft(draftGraph) ??
-      readTopologyGraphDraft((detail?.runtimeTopologyGraph as Record<string, unknown> | null) ?? null)
-    );
-  }, [detail, draftGraph]);
+  const runtimeGraph = detail?.runtimeTopologyGraph;
+  const deployedTopology = useMemo(() => readTopologyGraphDraft(runtimeGraph), [runtimeGraph]);
+  const topologyDraft = useMemo(() => draftGraph && draftGraph !== runtimeGraph
+    ? readTopologyGraphDraft(draftGraph) ?? deployedTopology : deployedTopology, [draftGraph, runtimeGraph, deployedTopology]);
 
-  const directoryNodes = useMemo(() => readWorkbenchNodesFromGraph(detail?.runtimeTopologyGraph ?? null, detail), [detail]);
+  const directoryNodes = useMemo(() => readWorkbenchNodesFromGraph(detail?.runtimeTopologyGraph ?? null, detail)
+    .map(node => canReadCredentials ? node : { ...node, password: undefined }), [detail, canReadCredentials]);
   const displayedDirectoryNodes = useMemo(
     () =>
       directoryNodes.map((node) => ({
@@ -1301,12 +1177,18 @@ export function RangeInstanceDetailScreen({
     [directoryNodes, nodeStatusOverrides],
   );
 
-  const topologyNodes = topologyDraft?.nodes ?? [];
-  const deployedTopology = readTopologyGraphDraft(detail?.runtimeTopologyGraph ?? null);
-  const deployedNodes = deployedTopology?.nodes ?? [];
-  const deployedNodeIds = deployedNodes.map(node => node.id);
-  const pendingAddedHosts = topologyNodes.filter(node => node.kind === 'ecs' && !deployedNodeIds.includes(node.id));
-  const pendingDeletedHosts = deployedNodes.filter(node => node.kind === 'ecs' && !topologyNodes.some(draft => draft.id === node.id));
+  const topologyNodes = useMemo(() => (topologyDraft?.nodes ?? []).map(node =>
+    !canReadCredentials && node.kind === 'ecs' ? { ...node, password: undefined } : node), [topologyDraft, canReadCredentials]);
+  const deployedNodes = useMemo(() => deployedTopology?.nodes ?? [], [deployedTopology]);
+  const deployedNodeIds = useMemo(() => deployedNodes.map(node => node.id), [deployedNodes]);
+  const { pendingAddedHosts, pendingDeletedHosts } = useMemo(() => {
+    const deployedIds = new Set(deployedNodeIds);
+    const draftIds = new Set(topologyNodes.map(node => node.id));
+    return {
+      pendingAddedHosts: topologyNodes.filter(node => node.kind === 'ecs' && !deployedIds.has(node.id)),
+      pendingDeletedHosts: deployedNodes.filter(node => node.kind === 'ecs' && !draftIds.has(node.id)),
+    };
+  }, [deployedNodeIds, deployedNodes, topologyNodes]);
   const topologyEdges = useMemo<TemplateEdge[]>(() => topologyDraft?.edges ?? [], [topologyDraft]);
   const topologyViewport = readTopologyViewport(topologyDraft?.viewport);
   const selectedTopologyNode = useMemo(
@@ -1320,8 +1202,29 @@ export function RangeInstanceDetailScreen({
   const canOperateInstance = !workspace?.isReadOnly && (!workspace || workspace.capabilities.provisioning) && detail?.status === 'running'
     && !detail.powerControl?.phase && (!detail.powerControl || detail.powerControl.state === 'running')
     && !isRecoverySubmitting && !pendingRecoveryLookup && !recoveryInFlight && !isNodeResetBusy && pendingNodeAction?.action!=='reset';
-  const canApplyInstance = canOperateInstance && workspace?.capabilities.rangeProvisioning !== false;
-  const canEditTopology = canOperateInstance && !isSavingDraft && !isCopyingTemplate && !trackedUpdateJobId;
+  const canApplyInstance = canOperateInstance && canWriteOrchestration && canControlOrchestration && workspace?.capabilities.rangeProvisioning !== false;
+  const canEditTopology = canOperateInstance && canWriteOrchestration && !isSavingDraft && !isCopyingTemplate && !trackedUpdateJobId;
+  const canCopyTemplate = canOperateInstance && canWriteTemplate && privateInstance;
+  const hasSavedTemplateDraft = Boolean(detail?.draftRevision != null && detail.draftTopologyGraph && detail.draftTopologySpec &&
+    detail.draftScenarioTemplateSpec && detail.draftCompiledProvisionSpec);
+  const canPackImage = canOperateInstance && canControlOrchestration && canWriteImage && privateInstance;
+  const canOperateNodes = canOperateInstance && canControlOrchestration;
+  const canOpenVnc = canOperateInstance && canReadCredentials;
+  const canReadImageExports = canReadPrivateImage && privateInstance;
+  const canPerformRecovery = (trigger: 'retry' | 'destroy') => trigger === 'destroy' ? canDestroyOrchestration : canControlOrchestration;
+  const leave = useUnsavedChanges({
+    when: () => {
+      const current = historyRef.current?.present;
+      if (!returnTo || !isPageActive || !canEditTopology || !current || !persistedSnapshotRef.current) return false;
+      try {
+        const saved = JSON.parse(persistedSnapshotRef.current) as TopologySnapshot;
+        return JSON.stringify([current.nodes, current.edges, current.regions]) !== JSON.stringify([saved.nodes, saved.edges, saved.regions]);
+      } catch { return true; }
+    },
+    onClose: () => { if (returnTo) router.push(returnTo); },
+    pending: isSavingDraft || isCopyingTemplate,
+  });
+  useEffect(() => { leave.cancel(); }, [identityKey]);
   const recoveryActionsDisabled = Boolean(workspace?.isReadOnly) || !session.profile?.id || isRecoverySubmitting || Boolean(pendingRecoveryLookup) || recoveryInFlight;
   const canRetryRecovery = detail?.recoverySummary?.canRetry !== false;
   useEffect(() => { if (!canApplyInstance) setChangePreview(null); }, [canApplyInstance]);
@@ -1354,7 +1257,7 @@ export function RangeInstanceDetailScreen({
   }, [selection, topologyNodes]);
 
   useEffect(() => {
-    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !session.token || !canOperateInstance) {
+    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !session.token || !canEditTopology || !canReadImage) {
       return;
     }
 
@@ -1365,14 +1268,14 @@ export function RangeInstanceDetailScreen({
       const load = () => fetchPlatformImages(apiBaseUrl, token, view);
       return screenCache ? screenCache.load(apiBaseUrl, token, `platform-images:${view}`, load) : load();
     };
-    Promise.all([loadImages('platform'), loadImages('mine')])
-      .then(([platformPayload, minePayload]) => {
+    Promise.all(canReadPrivateImage ? [loadImages('platform'), loadImages('mine')] : [loadImages('platform')])
+      .then((payloads) => {
         if (!isActive) {
           return;
         }
 
         const byId = new Map<string, PlatformImageAsset>();
-        for (const item of [...platformPayload.items, ...minePayload.items]) {
+        for (const item of payloads.flatMap(payload => payload.items)) {
           if (item.enabled && !byId.has(item.id)) byId.set(item.id, item);
         }
         setPlatformImageAssets([...byId.values()]);
@@ -1394,10 +1297,10 @@ export function RangeInstanceDetailScreen({
     return () => {
       isActive = false;
     };
-  }, [activeTab, apiBaseUrl, canOperateInstance, isPageActive, router, screenCache, session.isReady, session.token]);
+  }, [activeTab, apiBaseUrl, canEditTopology, canReadImage, canReadPrivateImage, identityKey, isPageActive, router, screenCache, session.isReady, session.token]);
 
   useEffect(() => {
-    if (!isPageActive || !selectedTopologyNode || selectedTopologyNode.kind !== 'ecs') {
+    if (!canEditTopology || !isPageActive || !selectedTopologyNode || selectedTopologyNode.kind !== 'ecs') {
       setInstanceTypeAvailability(null);
       return;
     }
@@ -1418,7 +1321,7 @@ export function RangeInstanceDetailScreen({
     const requestId = instanceTypeAvailabilityRequestRef.current + 1;
     instanceTypeAvailabilityRequestRef.current = requestId;
 
-    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory)
+    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory, selectedTopologyNode.platformImageAssetId)
       .then((payload) => {
         if (isActive && requestId === instanceTypeAvailabilityRequestRef.current) {
           setInstanceTypeAvailability(payload);
@@ -1442,17 +1345,17 @@ export function RangeInstanceDetailScreen({
           zoneId: '',
           exactAvailable: false,
           matches: [],
-          warning: error instanceof Error ? `规格校验失败：${error.message}` : '规格校验失败，请稍后重试。',
+          warning: instanceTypeLookupError(error),
         });
       });
 
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, isPageActive, router, selectedTopologyNode, session.isReady, session.token]);
+  }, [apiBaseUrl, isPageActive, router, selectedTopologyNode, session.isReady, session.token, canEditTopology, identityKey]);
 
   async function persistDraftChanges() {
-    if (!session.token || !detail || !topologyDraft) {
+    if (!canWriteOrchestration || !canOperateInstance || !session.token || !detail || !topologyDraft) {
       return null;
     }
 
@@ -1499,16 +1402,16 @@ export function RangeInstanceDetailScreen({
         verifiedNodes = await Promise.all(verifiedNodes.map(async node => {
           if (node.kind !== 'ecs' || deployedNodeIds.includes(node.id)) return node;
           const image = platformImageAssets.find(asset => asset.id === node.platformImageAssetId && asset.imageId === node.imageId);
-          if (!image) throw new Error(`${node.label} 请选择当前工作空间的可用镜像。`);
+          if (!image) throw new Error(`${node.label} 请选择当前账号的可用镜像。`);
           const imageError = tencentImageError(image);
           if (imageError) throw new Error(`${node.label} ${imageError}`);
           const cpu = Number(node.cpu); const memory = Number(node.memory);
           if (!Number.isInteger(cpu) || cpu <= 0 || !Number.isInteger(memory) || memory <= 0) throw new Error(`${node.label} 请填写有效的 CPU 和内存规格。`);
-          const snapshot = await fetchInstanceTypeAvailability(apiBaseUrl, session.token!, cpu, memory);
+          const snapshot = await fetchInstanceTypeAvailability(apiBaseUrl, session.token!, cpu, memory, node.platformImageAssetId);
           const instanceTypes = verifiedTencentInstanceTypes(snapshot, cpu, memory);
           return { ...node, instanceType: instanceTypes[0], instanceTypeStrategy: { mode: 'prefer-list' as const, preferredInstanceTypes: instanceTypes } };
         }));
-        if (scopeRef.current !== scopeKey || workspace?.id && readCloudWorkspaceSelection() !== workspace.id) throw new Error('云账号工作空间已切换，请在当前空间重新保存。');
+        if (scopeRef.current !== scopeKey || workspace?.id && readCloudWorkspaceSelection() !== workspace.id) throw new Error('账号配置已更新，请重新加载后保存。');
       }
       const payload = buildTopologyDraftPayload({
         graph: {
@@ -1549,8 +1452,8 @@ export function RangeInstanceDetailScreen({
         draftTopologyGraph: updated.draftTopologyGraph ?? payload.topologyGraph,
         sourceTemplateRevision: updated.sourceTemplateRevision ?? detail.sourceTemplateRevision ?? null,
       };
-      screenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
-      screenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
 
       setDetail(nextDetail);
       replaceTopologyDraft(
@@ -1597,27 +1500,28 @@ export function RangeInstanceDetailScreen({
       const job = await applyRangeInstanceDraft(apiBaseUrl, session.token, detail.id, preview.expectedDraftRevision, preview.previewToken);
       if (scopeRef.current !== scopeKey) return;
       if (!job.id) throw new Error('应用结果不完整，请刷新查看任务状态。');
-      setTrackedUpdateJobId(job.id); setChangePreview(null);
-      screenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
-      screenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
+      setTrackedUpdateJobId(canReadJobs ? job.id : null); setChangePreview(null);
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
       setSuccessMessage('实例配置变更已提交，任务完成后更新运行拓扑。');
     } catch (error) {
       if (scopeRef.current !== scopeKey) return;
       if (isUnauthorizedAdminError(error)) { session.logout(); router.replace('/admin/login'); }
       else { setChangePreview(null); setErrorMessage(error instanceof Error ? error.message : '提交结果未确认，请刷新查看任务状态后再操作。'); void reloadDetailSnapshot().then(payload => {
-        if (scopeRef.current === scopeKey && payload?.lastJobId && payload.lastJobId !== detail.lastJobId) setTrackedUpdateJobId(payload.lastJobId);
+        if (scopeRef.current === scopeKey && payload?.lastJobId && payload.lastJobId !== detail.lastJobId) setTrackedUpdateJobId(canReadJobs ? payload.lastJobId : null);
       }).catch(() => undefined); }
     } finally { if (scopeRef.current === scopeKey) setIsSavingDraft(false); }
   }
 
   async function performRecoveryAction(trigger: 'retry' | 'destroy', replayOriginal = false) {
-    if (!session.token || !detail || workspace?.isReadOnly || recoverySubmittingRef.current ||
+    if (!canPerformRecovery(trigger) || !session.token || !detail || workspace?.isReadOnly || recoverySubmittingRef.current ||
       (!replayOriginal && recoveryActionsDisabled)) return;
     let intent: RangeRecoveryIntent;
     try {
       const existing = readRangeRecoveryIntent(recoveryScope);
       if (existing && !replayOriginal) { setPendingRecoveryLookup(existing); return; }
       if (replayOriginal && !existing) return;
+      if (existing && !canPerformRecovery(existing.trigger)) return;
       intent = existing ?? beginRangeRecoveryIntent(recoveryScope, trigger);
     } catch {
       setErrorMessage('无法保存原请求标识，请检查浏览器存储后重试。');
@@ -1661,7 +1565,7 @@ export function RangeInstanceDetailScreen({
   }
 
   async function handleSaveDraft() {
-    if (!session.token || !detail) {
+    if (!canEditTopology || !session.token || !detail) {
       return;
     }
 
@@ -1683,22 +1587,23 @@ export function RangeInstanceDetailScreen({
   }
 
   async function handleConfirmCopyTemplate() {
-    if (!session.token || !detail || isCopyingTemplate || !templateCopyName.trim()) return;
+    if (!canCopyTemplate || !session.token || !detail || isCopyingTemplate || !templateCopyName.trim()) return;
+    if (!canWriteOrchestration && !hasSavedTemplateDraft) { setErrorMessage('实例尚无已保存草稿，需要先保存草稿后再另存。'); return; }
     setIsCopyingTemplate(true); setErrorMessage(null); setSuccessMessage(null);
     const name = templateCopyName.trim(), description = templateCopyDescription.trim();
     try {
       const graph = JSON.stringify(topologyDraft);
       let request = copyRequestRef.current;
       if (!request || request.scope !== identityKey || request.graph !== graph || request.name !== name || request.description !== description) {
-        const saved = await persistDraftChanges();
-        if (!saved?.draftRevision) return;
+        const saved = canWriteOrchestration ? await persistDraftChanges() : detail;
+        if (!saved || saved.draftRevision == null) return;
         request = { scope: identityKey, graph: JSON.stringify(readTopologyGraphDraft(saved.draftTopologyGraph ?? saved.runtimeTopologyGraph)), name, description, revision: saved.draftRevision, key: crypto.randomUUID() };
         copyRequestRef.current = request;
       }
       const result = await saveRangeInstanceAsTemplate(apiBaseUrl, session.token, detail.id, { name, description, expectedDraftRevision: request.revision }, request.key);
       if (scopeRef.current !== scopeKey) return;
       if (!result.templateId || result.rangeInstanceId !== detail.id || result.sourceDraftRevision !== request.revision || result.visibility !== 'private') throw new Error('另存返回不一致，请使用原请求重试。');
-      screenCache?.invalidate(apiBaseUrl, session.token, 'templates:');
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'templates:');
       setSuccessMessage(`已另存为私有拓扑“${result.name}”，原拓扑保持不变。`);
       copyRequestRef.current = null; setIsTemplateCopyDialogOpen(false);
     } catch (error) {
@@ -1709,6 +1614,7 @@ export function RangeInstanceDetailScreen({
   }
 
   function openPackImageDialog(nodeId: string) {
+    if (!canPackImage) return;
     const node =
       displayedDirectoryNodes.find((item) => item.id === nodeId) ??
       topologyNodes.find((item) => item.id === nodeId) ??
@@ -1731,7 +1637,7 @@ export function RangeInstanceDetailScreen({
   }
 
   async function handleConfirmPackImage() {
-    if (!session.token || !detail || !packImageDialog || packImageUnconfirmed) {
+    if (!canPackImage || !session.token || !detail || !packImageDialog || packImageUnconfirmed) {
       return;
     }
 
@@ -1758,10 +1664,10 @@ export function RangeInstanceDetailScreen({
       if (!isCurrentPack()) return;
 
       const responseToken = readAdminSession()?.token ?? session.token;
-      screenCache?.invalidate(apiBaseUrl, responseToken, 'range-instances:');
-      screenCache?.invalidate(apiBaseUrl, responseToken, resourceKey);
-      screenCache?.invalidate(apiBaseUrl, responseToken, 'image-center:');
-      screenCache?.invalidate(apiBaseUrl, responseToken, 'platform-images:');
+      sharedScreenCache?.invalidate(apiBaseUrl, responseToken, 'range-instances:');
+      sharedScreenCache?.invalidate(apiBaseUrl, responseToken, resourceKey);
+      sharedScreenCache?.invalidate(apiBaseUrl, responseToken, 'image-center:');
+      sharedScreenCache?.invalidate(apiBaseUrl, responseToken, 'platform-images:');
       setPackImageDialog(null);
       setPackTaskId(result.packedImageArtifactId ?? null);
       setPackTasksOpen(true);
@@ -1795,7 +1701,7 @@ export function RangeInstanceDetailScreen({
   }
 
   async function openResetDialog(nodeId:string) {
-    if(!session.token||!detail||!canOperateInstance||trackedUpdateJobId||detail.cloudProvider!=='alibaba_cloud')return;
+    if(!session.token||!detail||!canOperateNodes||trackedUpdateJobId||detail.cloudProvider!=='alibaba_cloud')return;
     const node=directoryNodes.find(node=>node.id===nodeId),request=++resetPreviewRequestRef.current;
     resetOperationRef.current={idempotencyKey:`node-reset:${crypto.randomUUID()}`};
     setResetDialog({nodeId,nodeName:node?.label??nodeId,preview:null,loading:true,error:null,uncertain:false});
@@ -1810,7 +1716,7 @@ export function RangeInstanceDetailScreen({
   }
 
   async function confirmNodeReset(name:string) {
-    if(!session.token||!resetDialog?.preview||!resetOperationRef.current||pendingNodeAction||!canOperateInstance)return;
+    if(!session.token||!resetDialog?.preview||!resetOperationRef.current||pendingNodeAction||!canOperateNodes)return;
     const preview=resetDialog.preview;
     setPendingNodeAction({nodeId:preview.nodeId,action:'reset'});
     setResetDialog(current=>current?{...current,error:null}:null);
@@ -1818,7 +1724,7 @@ export function RangeInstanceDetailScreen({
       const result=await resetRangeInstanceNode(apiBaseUrl,session.token,preview,name,recoveryScope.workspaceId,resetOperationRef.current);
       if(!isCurrentScope())return;
       if(!result.jobId)throw new Error('未取得原重置任务 ID，请核对原提交，不要新建请求。');
-      setTrackedUpdateJobId(result.jobId);setIsNodeResetBusy(true);setResetDialog(null);resetOperationRef.current=null;
+      setTrackedUpdateJobId(canReadJobs ? result.jobId : null);setIsNodeResetBusy(canReadJobs);setResetDialog(null);resetOperationRef.current=null;
       setErrorMessage(null);setSuccessMessage('节点重置任务已受理，尚未完成。');
       await reloadDetailSnapshot();
     } catch(error) {
@@ -1829,9 +1735,14 @@ export function RangeInstanceDetailScreen({
   }
 
   async function handleNodeAction(nodeId: string, action: NodeActionName) {
-    if (!session.token || !detail) {
+    const allowed = action === 'open-vnc' ? canOpenVnc : action === 'pack-image' ? canPackImage : canOperateNodes;
+    const node = directoryNodes.find(node => node.id === nodeId && node.kind === 'ecs');
+    if (!allowed || !node || !session.token || !detail) {
       return;
     }
+
+    if (action === 'verify-dns' && (!node.dns || node.cloudStatus !== 'Running')) return;
+    if (['open-vnc', 'stop', 'reboot'].includes(action) && node.cloudStatus === 'Stopped') return;
 
     if (action === 'pack-image') {
       openPackImageDialog(nodeId);
@@ -1859,8 +1770,8 @@ export function RangeInstanceDetailScreen({
 
       const result = await runRangeInstanceNodeAction(apiBaseUrl, session.token, detail.id, nodeId, action, {});
       if (scopeRef.current !== scopeKey) { vncWindow?.close(); return; }
-      screenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
-      screenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
+      sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
 
       if (action === 'verify-dns') {
         if (result.dnsVerification) {
@@ -2272,22 +2183,27 @@ export function RangeInstanceDetailScreen({
     <main className="admin-screen range-instance-detail-screen min-w-0">
       <section className="admin-workbench-surface range-instance-detail-workbench">
         <AdminPageHeader
-          description="查看实例运行状态、节点目录与拓扑编排。"
           title="实例详情"
-          action={<div className="flex flex-wrap gap-2">{detail?.status === 'running' ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={identityKey} target={{ kind: 'range', id: rangeId }} name={detail.name || rangeId} label="实例操作" disabled={workspace?.isReadOnly || detail.cloudProvider === 'tencent_cloud'} onChanged={() => { void reloadDetailSnapshot(); }} /> : null}<Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksOpen(true); }}>镜像导出</Button></div>}
+          description="查看节点状态、连接信息和运行拓扑。"
+          action={<div className="flex flex-wrap gap-2">{listReturn ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排实例</Button> : workbenchReturn ? <WorkbenchResourceContext onReturn={leave.close} /> : null}{detail?.status === 'running' && canControlOrchestration && privateInstance ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={identityKey} target={{ kind: 'range', id: rangeId }} name={detail.name || rangeId} label="实例操作" sources={[detail]} disabled={workspace?.isReadOnly || detail.cloudProvider === 'tencent_cloud'} onChanged={() => { void reloadDetailSnapshot(); }} /> : null}{canReadImageExports ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksOpen(true); }}>镜像导出</Button> : null}</div>}
         />
-        {isPageActive && packTasksOpen ? <PackedImageTasksDialog key={identityKey} apiBaseUrl={apiBaseUrl} token={session.token ?? ''} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={rangeId} initialTaskId={packTaskId} /> : null}
+        {leave.confirmation}
+        {isPageActive && canReadImageExports && packTasksOpen ? <PackedImageTasksDialog key={identityKey} apiBaseUrl={apiBaseUrl} token={session.token ?? ''} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={rangeId} initialTaskId={packTaskId} canVerifyImages={canWriteImage} /> : null}
 
         {errorMessage ? <AdminNotice tone="error" className="mt-4">{errorMessage}</AdminNotice> : null}
         {isPageActive ? <AdminActionNotice message={successMessage} onDismiss={() => setSuccessMessage(null)} /> : null}
 
         {detail ? (
           <>
-            <section className="range-instance-overview-grid">
+            <section className="range-instance-overview-grid" style={detail.readOnly ? { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' } : undefined}>
                 <div className="range-instance-overview-item">
                   <span>实例名</span>
                   <strong>{detail.name?.trim() || detail.id}</strong>
                 </div>
+                {detail.source === 'class' && <div className="range-instance-overview-item" style={detail.readOnly ? { gridColumn: '1 / -1' } : undefined}>
+                  <span>教学归属</span>
+                  <strong>{teachingContextLabel(detail)}</strong>
+                </div>}
                 <div className="range-instance-overview-item">
                   <span>场景名称</span>
                   <strong title={readScenarioName(detail)}>{readScenarioName(detail)}</strong>
@@ -2298,7 +2214,7 @@ export function RangeInstanceDetailScreen({
                 </div>
                 <div className="range-instance-overview-item">
                   <span>创建人</span>
-                  <strong>{detail.createdBy ?? 'admin'}</strong>
+                  <strong>{detail.createdBy?.trim() || '未记录'}</strong>
                 </div>
                 <div className="range-instance-overview-item">
                   <span>创建时间</span>
@@ -2308,22 +2224,33 @@ export function RangeInstanceDetailScreen({
                   <span>平台到期</span>
                   <strong>{formatAdminDateTime(detail.expiresAt)}</strong>
                 </div>
-                <div className="range-instance-overview-item">
+                {!detail.readOnly && <><div className="range-instance-overview-item">
                   <span>公网IP（DNAT IP）</span>
                   <strong>{detail.accessEntry?.publicIp ?? '暂无'}</strong>
                 </div>
                 <div className="range-instance-overview-item">
                   <span>网络规则</span>
                   <strong>{formatNetworkRuleSummary(detail)}</strong>
-                </div>
+                </div></>}
             </section>
 
+            {detail.readOnly ? <>
+              {canManageNodes && <Button id="workspace-range-nodes" variant="outline" size="sm" className="mr-2" onClick={() => setDelegatedNodesOpen(true)}>节点管理</Button>}
+              {canManageNodes && delegatedNodesOpen && session.token && workspace?.id && <WorkspaceRangeNodesDialog key={`${workspace.id}:${rangeId}`}
+                apiBaseUrl={apiBaseUrl} token={session.token} workspaceId={workspace.id} actorId={session.profile?.id ?? ''} rangeId={rangeId} canControl={Boolean(canControlDelegated)} hostRights={classHostRights} deadline={detail.expiresAt}
+                name={detail.name ?? rangeId} classInstance={detail.source === 'class'} onClose={() => setDelegatedNodesOpen(false)} />}
+              {canReleaseDelegated ? <Button id="workspace-range-release" variant="outline" size="sm" onClick={() => setDelegatedReleaseOpen(true)}>回收整套编排</Button>
+                : !canManageNodes && <p className="mt-3 text-sm text-muted-foreground">当前权限可查看实例基本信息。</p>}
+              {canReleaseDelegated && delegatedReleaseOpen && session.token && workspace?.id && <WorkspaceRangeReleaseDialog key={`${workspace.id}:${rangeId}`}
+                apiBaseUrl={apiBaseUrl} token={session.token} workspaceId={workspace.id} rangeId={rangeId} onClose={() => setDelegatedReleaseOpen(false)}
+                onAccepted={() => { setDelegatedReleaseOpen(false); setSuccessMessage('整套回收已受理，可在原编排中核对作业。'); setLoadAttempt(value => value + 1); }} />}
+            </> : <>
             {pendingRecoveryLookup ? (
               <section aria-label="原请求状态确认" className="mt-4 rounded-md border border-border px-4 py-3">
                 <p className="text-sm">原{pendingRecoveryLookup.trigger === 'destroy' ? '回收' : '重试'}请求结果尚未确认，正在只读查询。请确认原请求结果后再发起其他操作。</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <Button onClick={() => setPendingRecoveryLookup({ ...pendingRecoveryLookup })} size="sm" type="button" variant="outline">查询请求状态</Button>
-                  <Button disabled={Boolean(workspace?.isReadOnly) || isRecoverySubmitting} onClick={() => void performRecoveryAction(pendingRecoveryLookup.trigger, true)} size="sm" type="button" variant="outline">安全重试原请求</Button>
+                  {canPerformRecovery(pendingRecoveryLookup.trigger) ? <Button disabled={Boolean(workspace?.isReadOnly) || isRecoverySubmitting} onClick={() => void performRecoveryAction(pendingRecoveryLookup.trigger, true)} size="sm" type="button" variant="outline">安全重试原请求</Button> : null}
                 </div>
               </section>
             ) : null}
@@ -2349,7 +2276,7 @@ export function RangeInstanceDetailScreen({
                     ) : null}
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-2">
-                    {detail.status === 'create_failed' ? (
+                    {detail.status === 'create_failed' && canControlOrchestration ? (
                       <Button
                         disabled={recoveryActionsDisabled}
                         onClick={() => void performRecoveryAction('retry')}
@@ -2360,12 +2287,12 @@ export function RangeInstanceDetailScreen({
                         {isRecoverySubmitting && pendingRecoveryTrigger === null ? '处理中...' : '重试创建'}
                       </Button>
                     ) : null}
-                    {detail.status === 'destroy_failed' ? (
+                    {detail.status === 'destroy_failed' && canControlOrchestration ? (
                       <Button disabled={recoveryActionsDisabled} onClick={() => setPendingRecoveryTrigger('retry')} size="sm" type="button" variant="outline">
                         重试回收
                       </Button>
                     ) : null}
-                    {detail.status === 'create_failed' ? (
+                    {detail.status === 'create_failed' && canDestroyOrchestration ? (
                       <Button disabled={recoveryActionsDisabled} onClick={() => setPendingRecoveryTrigger('destroy')} size="sm" type="button" variant="destructive">
                         回收资源
                       </Button>
@@ -2375,6 +2302,7 @@ export function RangeInstanceDetailScreen({
               </section>
             ) : null}
 
+            {!canReadJobs && detail.lastJobId ? <p className="mt-3 text-xs text-muted-foreground">当前权限可查看实例资料，作业进度需要作业读取权限。</p> : null}
             <div className="range-instance-detail-toolbar">
               <Tabs onValueChange={(value) => setActiveTab(value as WorkbenchTab)} value={activeTab}>
                 <TabsList aria-label="实例详情视图切换" variant="line">
@@ -2389,9 +2317,9 @@ export function RangeInstanceDetailScreen({
                 </TabsList>
               </Tabs>
 
-              {activeTab === 'topology' && canOperateInstance ? (
+              {activeTab === 'topology' && canOperateInstance && (canWriteOrchestration || canCopyTemplate) ? (
                 <div className="range-instance-workbench-actions">
-                  <Button disabled={!canEditTopology} onClick={() => handleAddTopologyNode('ecs')} size="sm" type="button" variant="outline">添加主机</Button>
+                  {canWriteOrchestration ? <><Button disabled={!canEditTopology} onClick={() => handleAddTopologyNode('ecs')} size="sm" type="button" variant="outline">添加主机</Button>
                   <Button
                     disabled={isSavingDraft || isCopyingTemplate}
                     onClick={() => void handleSaveDraft()}
@@ -2400,25 +2328,26 @@ export function RangeInstanceDetailScreen({
                     variant="outline"
                   >
                       {isSavingDraft ? '处理中...' : '保存草稿'}
-                  </Button>
-                  <Button
+                  </Button></> : null}
+                  {canWriteOrchestration && canControlOrchestration ? <Button
                     disabled={!canApplyInstance || isSavingDraft || isCopyingTemplate || Boolean(trackedUpdateJobId)}
-                    title={!canApplyInstance ? '当前云账号尚未开放编排资源变更。' : undefined}
+                    title={!canApplyInstance ? '当前尚未开放编排资源变更。' : undefined}
                     onClick={() => void handleApplyDraft()}
                     size="sm"
                     type="button"
                     variant="outline"
                   >
                       {isSavingDraft ? '处理中...' : '预览变更'}
-                  </Button>
-                  <Button
-                    disabled={isSavingDraft || isCopyingTemplate}
+                  </Button> : null}
+                  {canCopyTemplate ? <Button
+                    disabled={isSavingDraft || isCopyingTemplate || !canWriteOrchestration && !hasSavedTemplateDraft}
+                    title={!canWriteOrchestration && !hasSavedTemplateDraft ? '实例尚无已保存草稿，需要先保存草稿后再另存。' : undefined}
                     onClick={() => { setTemplateCopyName(templateCopyName || `${detail.name ?? '编排'}-副本`); setIsTemplateCopyDialogOpen(true); }}
                     size="sm"
                     type="button"
                   >
                       {isCopyingTemplate ? '处理中...' : '另存为新拓扑'}
-                  </Button>
+                  </Button> : null}
                 </div>
               ) : null}
             </div>
@@ -2441,7 +2370,11 @@ export function RangeInstanceDetailScreen({
                       createdAt: formatAdminDateTime(detail.createdAt),
                     }))}
                     onNodeAction={handleNodeAction}
-                    allowActions={canOperateInstance}
+                    allowActions={canOperateNodes || canOpenVnc || canPackImage}
+                    allowControl={canOperateNodes}
+                    allowVnc={canOpenVnc}
+                    allowPackImage={canPackImage}
+                    allowCredentials={canReadCredentials}
                     allowReset={detail.cloudProvider==='alibaba_cloud'}
                     pendingAction={pendingNodeAction}
                     isRefreshing={isRefreshingDetail}
@@ -2454,34 +2387,34 @@ export function RangeInstanceDetailScreen({
                   nodes={topologyNodes}
                   edges={topologyEdges}
                   regions={topologyDraft?.regions}
-                  onRegionsChange={handleRegionsChange}
+                  onRegionsChange={canEditTopology ? handleRegionsChange : undefined}
                   linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
                   instanceTypeAvailability={instanceTypeAvailability}
                   platformImageAssets={platformImageAssets}
                   runtimeNodeStatus={selectedTopologyNode ? detail?.powerControl?.hosts?.[selectedTopologyNode.id]?.status ?? detail?.nodeStatuses?.[selectedTopologyNode.id] ?? null : null}
                   selection={selection}
                   viewport={topologyViewport}
-                  onAddNode={handleAddTopologyNode}
-                  onConnect={handleConnectTopologyNodes}
-                  onDeleteSelection={handleDeleteTopologySelection}
-                  onLayoutAll={handleLayoutAll}
+                  onAddNode={canEditTopology ? handleAddTopologyNode : undefined}
+                  onConnect={canEditTopology ? handleConnectTopologyNodes : undefined}
+                  onDeleteSelection={canEditTopology ? handleDeleteTopologySelection : undefined}
+                  onLayoutAll={canEditTopology ? handleLayoutAll : undefined}
                   onNodeActivate={handleFlowNodeActivate}
-                  onPositionsCommit={handlePositionsCommit}
-                  onRedo={handleRedo}
+                  onPositionsCommit={canEditTopology ? handlePositionsCommit : undefined}
+                  onRedo={canEditTopology ? handleRedo : undefined}
                   onSelectionChange={handleSelectionChange}
-                  onUndo={handleUndo}
-                  onUpdateNode={handleUpdateTopologyNode}
-                  onViewportCommit={handleViewportCommit}
+                  onUndo={canEditTopology ? handleUndo : undefined}
+                  onUpdateNode={canEditTopology ? handleUpdateTopologyNode : undefined}
+                  onViewportCommit={canEditTopology ? handleViewportCommit : undefined}
                 />
               )}
-            </div>
+            </div></>}
           </>
         ) : errorMessage ? <AsyncContentState title="实例详情加载失败" description="请重试加载或返回编排实例列表。" variant="error" onRetry={() => setLoadAttempt((attempt) => attempt + 1)} />
-          : <RangeInstanceDetailBodySkeleton />}
+          : <RangeInstanceDetailLoading />}
       </section>
 
-      <RangeChangePreviewDialog preview={changePreview} pending={isSavingDraft} onClose={() => setChangePreview(null)} onConfirm={() => void handleConfirmApply()} />
-      {resetDialog?<RangeNodeResetDialog key={resetDialog.nodeId} {...resetDialog} pending={pendingNodeAction?.action==='reset'}
+      <RangeChangePreviewDialog preview={canApplyInstance ? changePreview : null} pending={isSavingDraft} onClose={() => setChangePreview(null)} onConfirm={() => void handleConfirmApply()} />
+      {canOperateNodes && resetDialog?<RangeNodeResetDialog key={resetDialog.nodeId} {...resetDialog} pending={pendingNodeAction?.action==='reset'}
         onClose={()=>{setResetDialog(null);resetOperationRef.current=null;resetPreviewRequestRef.current++;}}
         onRetryPreview={()=>void openResetDialog(resetDialog.nodeId)} onConfirm={name=>void confirmNodeReset(name)} />:null}
       <ConfirmActionDialog
@@ -2489,7 +2422,7 @@ export function RangeInstanceDetailScreen({
         description={pendingRecoveryTrigger === 'retry'
           ? `将重新执行回收任务，继续删除“${detail?.name?.trim() || rangeId}”的剩余云资源；回收完成后无法恢复。`
           : `将回收“${detail?.name?.trim() || rangeId}”已创建的云主机与随实例磁盘；回收完成后无法恢复。`}
-        open={pendingRecoveryTrigger !== null}
+        open={pendingRecoveryTrigger !== null && canPerformRecovery(pendingRecoveryTrigger)}
         pending={isRecoverySubmitting}
         title={pendingRecoveryTrigger === 'retry' ? '重试回收实例资源' : '回收失败实例资源'}
         onConfirm={() => {
@@ -2503,12 +2436,12 @@ export function RangeInstanceDetailScreen({
           }
         }}
       />
-      <AdminDialog open={isTemplateCopyDialogOpen} title="另存为新拓扑" description="保存当前草稿为新的私有编排拓扑，原拓扑和运行资源保持不变。" pending={isCopyingTemplate}
+      <AdminDialog open={canCopyTemplate && isTemplateCopyDialogOpen} title="另存为新拓扑" description="保存当前草稿为新的私有编排拓扑，原拓扑和运行资源保持不变。" pending={isCopyingTemplate}
         onOpenChange={setIsTemplateCopyDialogOpen} footer={<><Button disabled={isCopyingTemplate} variant="outline" onClick={() => setIsTemplateCopyDialogOpen(false)}>取消</Button><Button disabled={isCopyingTemplate || !templateCopyName.trim()} onClick={() => void handleConfirmCopyTemplate()}>{isCopyingTemplate ? '正在保存…' : '保存新拓扑'}</Button></>}>
         <div className="grid gap-3"><label className="grid gap-2 text-sm"><span>新拓扑名称</span><Input autoFocus maxLength={80} aria-label="新拓扑名称" value={templateCopyName} disabled={isCopyingTemplate} onChange={event => setTemplateCopyName(event.target.value)} /></label><label className="grid gap-2 text-sm"><span>描述</span><Input aria-label="新拓扑描述" value={templateCopyDescription} disabled={isCopyingTemplate} onChange={event => setTemplateCopyDescription(event.target.value)} /></label></div>
       </AdminDialog>
 
-      {isPageActive && packImageDialog && detail ? (
+      {isPageActive && canPackImage && packImageDialog && detail ? (
         <AdminDialog
           footer={
             <>

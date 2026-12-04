@@ -1,3 +1,4 @@
+import { resourceListFilter, type ResourceListFilterInput } from './resource-list-filter';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { preserveOmittedHostPasswords } from './topology-secret-preservation';
@@ -15,6 +16,7 @@ import {
   SaveRangeTemplateTopologyInput,
   TemplateRevisionConflictError,
   RangeTemplateVersionRecord,
+  type RangeTemplateDirectoryRecord,
   RangeTemplateTopologySpec,
   UpdateRangeTemplateMetadataInput,
 } from './admin.repository';
@@ -27,9 +29,10 @@ import {
 } from '../provisioning/alibaba-cloud-vpc-cidrs';
 
 type ExistingRangeTemplate = NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>;
-type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role'>;
+type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'permissions'>;
 type RangeTemplateView = 'platform' | 'mine';
 type EcsImageSelection = {
+  regionId: string;
   platformImageAssetId: string;
   imageId: string;
 };
@@ -60,23 +63,28 @@ export class RangeTemplatesService {
     @Optional() private readonly systemConfigService?: SystemConfigService,
   ) {}
 
-  async list(currentUser?: AuthenticatedUser, viewText?: string) {
-    const templates = await this.adminRepository.listRangeTemplates();
-
+  async list(currentUser?: AuthenticatedUser, viewText?: string, filterInput: ResourceListFilterInput = {}) {
+    const filter = resourceListFilter(filterInput, currentUser?.id);
     if (!currentUser) {
+      const templates = await this.adminRepository.listRangeTemplateDirectory(filter);
       return this.withCreatorUsernames(templates.map((template) => toRangeTemplateListItem(template)));
     }
 
     const view = this.normalizeView(viewText);
-    const visibleTemplates = templates.filter((template) =>
-      view === 'mine' ? template.ownerUserId === currentUser.id : isPublishedTemplate(template),
-    );
+    const canReadOwn = currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.private.read');
+    if (!filter.creatorUserId && view === 'mine' && !canReadOwn) {
+      throw new ForbiddenException('当前账号没有查看私有拓扑的权限。');
+    }
+    const visibleTemplates = await this.adminRepository.listRangeTemplateDirectory({ ...filter,
+      published: Boolean(filter.creatorUserId) || view === 'platform',
+      ownerUserId: canReadOwn && (filter.creatorUserId || view === 'mine') ? currentUser.id : undefined,
+    });
 
     return this.withCreatorUsernames(visibleTemplates.map((template) => toRangeTemplateListItem(template, currentUser)));
   }
 
   async getById(id: string, currentUser?: AuthenticatedUser) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await this.adminRepository.getRangeTemplateById(id, false);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -122,6 +130,7 @@ export class RangeTemplatesService {
       name: input.name,
       description: input.description,
       createdBy: actorId,
+      creatorUserId: currentUser?.id ?? null,
       ownerUserId: currentUser?.id ?? null,
       slug,
       version: INTERNAL_TEMPLATE_VERSION,
@@ -165,7 +174,7 @@ export class RangeTemplatesService {
     }
     return { ...topology, name: input.name, description: input.description, slug, version: INTERNAL_TEMPLATE_VERSION,
       cloudProvider: frozen.cloudProvider, iacType: 'opentofu', modulePathOrRef: frozen.modulePathOrRef,
-      createdBy: currentUser.id, ownerUserId: currentUser.id, visibility: 'private', variableSchema: {}, outputSchema: {} };
+      createdBy: currentUser.id, creatorUserId: currentUser.id, ownerUserId: currentUser.id, visibility: 'private', variableSchema: {}, outputSchema: {} };
   }
 
   async clone(id: string, currentUser?: AuthenticatedUser, usePublishedVersion = false) {
@@ -217,6 +226,7 @@ export class RangeTemplatesService {
     const template = await this.adminRepository.createRangeTemplate({
       name: `${existingTemplate.name} 副本`,
       createdBy: actorId,
+      creatorUserId: currentUser?.id ?? null,
       ownerUserId: currentUser?.id ?? existingTemplate.ownerUserId,
       description: existingTemplate.description ?? undefined,
       slug: this.buildClonedSlug(existingTemplate.slug),
@@ -386,6 +396,7 @@ export class RangeTemplatesService {
     }
 
     if (linkedInstances.length > 0) {
+      await this.adminRepository.guardRangeTemplateRemoval(id);
       await this.adminRepository.archiveDestroyedRangeInstancesForDeletedTemplate(existingTemplate);
     }
 
@@ -414,7 +425,8 @@ export class RangeTemplatesService {
     currentUser?: AuthenticatedUser,
     usePublishedVersion = false,
   ): Promise<RangeTemplateVersionRecord | null> {
-    if (!usePublishedVersion && (!currentUser || this.isTemplateOwner(template, currentUser))) {
+    if (!usePublishedVersion && (!currentUser || this.isTemplateOwner(template, currentUser)
+      && (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.private.read')))) {
       return (
         template.currentDraftVersion ??
         (template.currentDraftVersionId
@@ -456,7 +468,8 @@ export class RangeTemplatesService {
   }
 
   private assertTemplateReadable(template: ExistingRangeTemplate, currentUser: AuthenticatedUser) {
-    if (this.isTemplateOwner(template, currentUser)) {
+    if (this.isTemplateOwner(template, currentUser)
+      && (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.private.read'))) {
       return;
     }
 
@@ -489,7 +502,9 @@ export class RangeTemplatesService {
       return false;
     }
 
-    return !this.isTemplateOwner(template, currentUser) && template.visibility === 'platform';
+    return (!this.isTemplateOwner(template, currentUser)
+      || currentUser.rbacMode === 'enforce' && !currentUser.permissions?.includes('range.template.private.read'))
+      && template.visibility === 'platform';
   }
 
   private buildClonedSlug(sourceSlug: string) {
@@ -513,7 +528,10 @@ export class RangeTemplatesService {
     currentUser?: AuthenticatedUser,
     sourceGraph?: Record<string, unknown> | null,
   ): Promise<TemplateTopologyPayload> {
-    const systemDefaults = this.systemConfigService ? await this.getTemplatePlacementDefaults() : null;
+    this.validateTopologySpec(input.topologySpec);
+    const selections = await this.assertTopologyGraphEcsImageSelections(input.topologyGraph, currentUser, input.topologySpec);
+    const regionId = Object.values(selections)[0]?.regionId;
+    const systemDefaults = this.systemConfigService ? await this.getTemplatePlacementDefaults(regionId) : null;
     const workspaceScope = getCurrentCloudWorkspaceScope();
     const cloudProvider = workspaceScope && !('system' in workspaceScope) ? workspaceScope.provider : 'alibaba_cloud';
     const modulePathOrRef = cloudProvider === 'tencent_cloud' ? TENCENT_TEMPLATE_MODULE_PATH : INTERNAL_TEMPLATE_MODULE_PATH;
@@ -584,8 +602,7 @@ export class RangeTemplatesService {
     };
 
     // Only the graph and display metadata are inputs; executable snapshots must match the server compiler.
-    this.validateTopologySpec(normalized.topologySpec);
-    await this.assertTemplateEcsImageSelections(normalized, currentUser);
+    this.assertCompiledEcsImageSelections(normalized, selections);
     let compiled: ReturnType<typeof compileTemplateTopology>;
     const compilationMetadata: Parameters<typeof compileTemplateTopology>[1] = {
         name: identity.name,
@@ -645,12 +662,12 @@ export class RangeTemplatesService {
     return topology;
   }
 
-  private async getTemplatePlacementDefaults() {
+  private async getTemplatePlacementDefaults(regionId?: string) {
     const snapshot = typeof this.systemConfigService!.getExecutionAccountContext === 'function'
-      ? await this.systemConfigService!.getExecutionAccountContext() : await this.systemConfigService!.getSnapshot();
+      ? await this.systemConfigService!.getExecutionAccountContext({ regionId }) : await this.systemConfigService!.getSnapshot();
 
     if (!snapshot.defaultRegion || !snapshot.defaultZoneId) {
-      throw new BadRequestException('平台基础配置缺少默认地域或可用区，无法创建或保存模板拓扑');
+      throw new BadRequestException('无法核实所选镜像的部署区域和可用区。');
     }
 
     return snapshot;
@@ -682,6 +699,7 @@ export class RangeTemplatesService {
       options,
     );
     this.assertCompiledEcsImageSelections(input, selections);
+    return Object.values(selections)[0]?.regionId;
   }
 
   private async validateTopologyPayload(
@@ -733,7 +751,8 @@ export class RangeTemplatesService {
       cloudProvider: template.cloudProvider,
       iacType: template.iacType,
       visibility: template.visibility,
-      ...(currentUser ? { canManage: this.isTemplateOwner(template, currentUser) } : {}),
+      ...(currentUser ? { canManage: this.isTemplateOwner(template, currentUser)
+        && (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.write')) } : {}),
       status:
         template.visibility === 'platform' && Boolean(template.currentPublishedVersionId)
           ? ('published' as const)
@@ -815,11 +834,14 @@ export class RangeTemplatesService {
     topologyGraph: Record<string, unknown> | undefined,
     currentUser?: AuthenticatedUser,
     topologySpec?: RangeTemplateTopologySpec | null,
-    options?: { requirePlatformVisibility?: boolean },
+    options?: { requirePlatformVisibility?: boolean; requiredRegion?: string },
   ): Promise<Record<string, EcsImageSelection>> {
     const nodes = Array.isArray(topologyGraph?.nodes) ? topologyGraph.nodes : [];
     const selectedImageIds: Record<string, EcsImageSelection> = {};
 
+    const workspace = getCurrentCloudWorkspaceScope();
+    let first: { region: string; label: string } | undefined;
+    const assets = new Map<string, Awaited<ReturnType<AdminRepository['getPlatformImageAssetById']>>>();
     for (const nodeValue of nodes) {
       if (!nodeValue || typeof nodeValue !== 'object') {
         continue;
@@ -845,9 +867,11 @@ export class RangeTemplatesService {
         throw new BadRequestException(`${label} 请选择镜像`);
       }
 
-      const asset = await this.adminRepository.getPlatformImageAssetById(platformImageAssetId);
+      if (!assets.has(platformImageAssetId)) assets.set(platformImageAssetId, await this.adminRepository.getPlatformImageAssetById(platformImageAssetId));
+      const asset = assets.get(platformImageAssetId);
 
-      if (!asset || !asset.enabled) {
+      if (!asset || !asset.enabled || workspace && !('system' in workspace) && (asset.provider !== workspace.provider
+        || asset.accountUid && asset.accountUid !== workspace.accountUid)) {
         throw new BadRequestException(`${label} 选择的镜像不可用`);
       }
 
@@ -863,6 +887,13 @@ export class RangeTemplatesService {
         throw new ForbiddenException(`${label} 选择的镜像未发布到平台`);
       }
 
+      if (options?.requiredRegion && asset.regionId !== options.requiredRegion) {
+        throw new BadRequestException(`${label} 的镜像位于 ${asset.regionId}，请选用实例部署区域 ${options.requiredRegion} 的镜像。`);
+      }
+      if (first && first.region !== asset.regionId) {
+        throw new BadRequestException(`${first.label} 的镜像位于 ${first.region}，${label} 的镜像位于 ${asset.regionId}。同一编排须选择同一区域的镜像。`);
+      }
+      first ??= { region: asset.regionId, label };
       const selectedImageId = typeof nodeData.imageId === 'string' ? nodeData.imageId.trim() : '';
       const strategy = nodeData.imageStrategy && typeof nodeData.imageStrategy === 'object'
         ? (nodeData.imageStrategy as Record<string, unknown>)
@@ -876,6 +907,7 @@ export class RangeTemplatesService {
       const hostKey = typeof node.id === 'string' ? node.id.trim() : '';
       if (hostKey) {
         selectedImageIds[hostKey] = {
+          regionId: asset.regionId,
           platformImageAssetId,
           imageId: asset.imageId,
         };
@@ -1419,7 +1451,7 @@ export class RangeTemplatesService {
     return normalizedTemplate;
   }
 
-  private withCreatorUsernames<T extends { createdBy: string; ownerUserId: string | null }>(templates: T[]) {
+  private withCreatorUsernames<T extends { creatorUserId?: string | null }>(templates: T[]) {
     return attachCreatedByUsernames(this.adminRepository, templates);
   }
 }
@@ -1428,7 +1460,7 @@ function isPublishedTemplate(template: ExistingRangeTemplate) {
   return template.visibility === 'platform' && Boolean(template.currentPublishedVersionId);
 }
 
-function toRangeTemplateListItem(template: ExistingRangeTemplate, currentUser?: AuthenticatedUser) {
+function toRangeTemplateListItem(template: RangeTemplateDirectoryRecord, currentUser?: AuthenticatedUser) {
   const externallyPublished =
     template.visibility === 'platform' && Boolean(template.currentPublishedVersionId);
   const visibleVersion = externallyPublished
@@ -1441,6 +1473,7 @@ function toRangeTemplateListItem(template: ExistingRangeTemplate, currentUser?: 
     id: template.id,
     name: template.name,
     createdBy: template.createdBy,
+    creatorUserId: template.creatorUserId ?? null,
     ownerUserId: template.ownerUserId,
     description: template.description,
     slug: template.slug,
@@ -1448,7 +1481,8 @@ function toRangeTemplateListItem(template: ExistingRangeTemplate, currentUser?: 
     iacType: template.iacType,
     visibility: template.visibility,
     ...(currentUser
-      ? { canManage: template.ownerUserId === currentUser.id }
+      ? { canManage: template.ownerUserId === currentUser.id
+        && (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.write')) }
       : {}),
     status: externallyPublished ? ('published' as const) : ('private' as const),
     revision: template.revision,

@@ -1,3 +1,8 @@
+import type { ProvisionJobRecord, RangeInstanceRecord } from '../src/admin/admin.repository';
+import type { SingleInstanceBatchExecutionService } from '../src/admin/single-instance-batch-execution.service';
+import type { SystemConfigService } from '../src/admin/system-config.service';
+import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
+import type { RangeProvisionCreateInput } from '../src/provisioning/provisioning.types';
 import { PrismaService } from '../src/database/prisma.service';
 import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
 const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
@@ -59,6 +64,94 @@ const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
       expect((await b.listExpiredRangeInstances(new Date())).map(value => value.id)).not.toContain(instance.id);
     } finally { await first.rangeInstance.delete({ where: { id: instance.id } }); }
   });
+  it('starts ten ranges, dispatches a single during saturation, and refills after just one completion', async () => {
+    const waitFor = async (condition: () => boolean | Promise<boolean>) => {
+      const deadline = Date.now() + 5_000;
+      while (!await condition()) {
+        if (Date.now() >= deadline) throw new Error('The expected worker state was not reached');
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    };
+    const active = new Map<string, () => void>();
+    const ranges: RangeInstanceRecord[] = [];
+    const started: string[] = [];
+    let peak = 0;
+    const create = jest.fn(async ({ rangeInstanceId }: RangeProvisionCreateInput) => {
+      started.push(rangeInstanceId);
+      await new Promise<void>(release => {
+        active.set(rangeInstanceId, release);
+        peak = Math.max(peak, active.size);
+      });
+      active.delete(rangeInstanceId);
+      return { accessEntry: { hostRole: 'entry', publicIp: null, privateIp: null, ssh: null }, resourceSummary: { mode: 'dry-run' as const } };
+    });
+    const destroy = jest.fn(async () => undefined);
+    const singleExecutor = { executeCreateBatch: async (items: { job: ProvisionJobRecord }[]) => {
+      for (const { job } of items) await a.commitSingleInstanceClaim(job, { status: 'running', resourceSummary: { mode: 'dry-run' } },
+        { status: 'succeeded', finishedAt: new Date() });
+    } };
+    const config = { getSnapshot: async () => ({ provider: 'alibaba_cloud', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h' }) };
+    const worker = new ProvisioningWorkerService(a, { mode: 'dry-run', create, destroy }, config as SystemConfigService,
+      singleExecutor as unknown as SingleInstanceBatchExecutionService);
+    const scheduler = worker as unknown as { startEligiblePendingJobs(): Promise<number>; activeTasks: Set<Promise<void>> };
+    const stopLoop = new Error('Verify worker loop complete');
+    const scan = scheduler.startEligiblePendingJobs.bind(worker);
+    let stop = false;
+    jest.spyOn(scheduler, 'startEligiblePendingJobs').mockImplementation(() => stop ? Promise.reject(stopLoop) : scan());
+    jest.spyOn(worker, 'reconcilePlatformResources').mockResolvedValue(undefined as never);
+    let completion: Promise<unknown> | undefined;
+    let singleId: string | undefined;
+    try {
+      for (let index = 0; index < 11; index++) {
+        ranges.push(await a.createRangeInstance({ name: `parallel-range-${index}`, status: 'pending_create' }, {
+          triggeredBy: 'synthetic', topologySnapshot: { operation: 'create', draftRevision: 0, templateModulePath: 'fixture/range',
+            topologyGraph: {}, topologySpec: {}, scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {} },
+        }));
+      }
+      completion = expect(worker.runLoop()).rejects.toBe(stopLoop);
+      await waitFor(() => active.size === 10);
+      const waiting = (await first.provisionJob.findMany({ where: { rangeInstanceId: { in: ranges.map(range => range.id) }, status: 'pending' } }))[0];
+      expect(waiting).toBeDefined();
+      expect(peak).toBe(10);
+      const original = await a.getProvisionJobById(ranges.find(range => active.has(range.id))!.lastJobId!);
+      expect(await b.claimRangeProvisionJob(original!.id, new Date())).toBeNull();
+      expect(await b.queueRangeInstanceJob({ rangeInstanceId: original!.rangeInstanceId, jobType: 'destroy', triggeredBy: 'synthetic',
+        expectedOwnerUserId: null, expectedStatus: 'creating', nextStatus: 'pending_destroy' })).toBeNull();
+
+      const single = await a.createRangeInstance({ name: 'single-during-range-saturation', status: 'pending_create', instanceMode: 'single',
+        singleInstanceConfig: { baseName: 'single', quantityIndex: 1, hostKey: 'entry', hostName: 'single', imageId: 'fixture-image',
+          platformImageAssetId: 'fixture-asset', imageDisplayName: 'Fixture', cpu: 2, memory: 4, systemDiskSize: 40 } });
+      singleId = single.id;
+      const singleJob = await a.createProvisionJob({ rangeInstanceId: single.id, jobType: 'create', triggeredBy: 'synthetic' });
+      await a.updateRangeInstance(single.id, { lastJobId: singleJob.id });
+      const singleQueuedAt = Date.now();
+      await waitFor(async () => (await a.getProvisionJobById(singleJob.id))?.status === 'succeeded');
+      const singleWaitMs = Date.now() - singleQueuedAt;
+      expect(active.size).toBe(10);
+      expect((await a.getProvisionJobById(waiting.id))?.status).toBe('pending');
+
+      const freedAt = Date.now();
+      active.get(original!.rangeInstanceId)!();
+      await waitFor(() => active.has(waiting.rangeInstanceId));
+      const refillMs = Date.now() - freedAt;
+      expect(active.size).toBe(10);
+      expect(started).toHaveLength(11);
+      expect(new Set(started).size).toBe(11);
+      for (const release of active.values()) release();
+      await waitFor(async () => (await first.provisionJob.count({ where: { id: { in: ranges.map(range => range.lastJobId!) }, status: 'succeeded' } })) === 11);
+      await a.updateRangeInstance(ranges[0].id, { expiresAt: new Date(Date.now() - 60_000) });
+      await waitFor(async () => (await a.getRangeInstanceById(ranges[0].id))?.status === 'destroyed');
+      expect(destroy).toHaveBeenCalledTimes(1);
+      console.log('RANGE_WORKER_CAPACITY', { peak, completedRanges: started.length, singleWaitMs, refillMs });
+    } finally {
+      stop = true;
+      for (const release of active.values()) release();
+      await completion;
+      await Promise.all([...scheduler.activeTasks]);
+      await first.rangeInstance.deleteMany({ where: { id: { in: [...ranges.map(range => range.id), ...(singleId ? [singleId] : [])] } } });
+    }
+  }, 20_000);
+
   it('atomically rejects a lost lease and a replaced lastJobId', async () => {
     const instance = await a.createRangeInstance({ name: 'native-db-test', instanceMode: 'single', status: 'pending_create' });
     const job = await a.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'create', triggeredBy: 'synthetic' });

@@ -1,4 +1,11 @@
 import type { CloudWorkspaceView, PlatformImageAsset } from './admin-types';
+import { AdminApiError } from './admin-api';
+
+export function instanceTypeLookupError(error: unknown) {
+  return error instanceof AdminApiError && error.status === 403
+    ? '当前账号没有查询 CPU / 内存规格的权限。'
+    : '暂时无法查询 CPU / 内存规格，请稍后重试。';
+}
 
 export function minimumSystemDiskSize(provider: CloudWorkspaceView['provider'], image?: Pick<PlatformImageAsset, 'minimumSystemDiskSize'> | null) {
   return Math.max(provider === 'tencent_cloud' ? 50 : 20, Math.ceil(image?.minimumSystemDiskSize ?? 0));
@@ -13,7 +20,7 @@ export function cloudExpiryError(expiresAt: string, provider: CloudWorkspaceView
 }
 
 export function tencentImageError(image: PlatformImageAsset) {
-  if (image.provider !== 'tencent_cloud') return '镜像与当前腾讯云工作空间不一致，请重新选择。';
+  if (image.provider !== 'tencent_cloud') return '请选择当前可用的腾讯云镜像。';
   if (!['x86_64', 'amd64', 'x64'].includes(image.architecture?.toLowerCase() ?? '')) return '腾讯云实例仅支持已核验的 x86_64 镜像，请重新同步并选择镜像。';
   if (!Number.isFinite(image.minimumSystemDiskSize) || !image.minimumSystemDiskSize || image.minimumSystemDiskSize <= 0) return '镜像系统盘大小尚未核验，请在镜像中心重新同步后再创建实例。';
   return null;

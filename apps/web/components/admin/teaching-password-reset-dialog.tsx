@@ -1,0 +1,197 @@
+'use client';
+
+import { AdminRouteLink } from './shared/admin-route-link';
+import { teachingLearnerHref } from '@/lib/platform-management-navigation';
+import { useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { TableRow } from '@/components/ui/table';
+import { AdminApiError } from '@/lib/admin-api';
+import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
+import { createTeachingPasswordReset, fetchTeachingPasswordReset,
+  type ManagedLearner, type TeachingLearnerOperation, type TeachingPasswordResetBatch,
+  type TeachingPasswordResetInput } from '@/lib/teaching-api';
+import { AccountPasswordRecord } from './account-password-record';
+import { FixedPagePagination } from './admin-pagination';
+import { TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
+import { AdminDialog } from './shared/admin-dialog';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
+import { AdminNotice } from './shared/admin-notice';
+import { TableLoadingState } from './shared/table-loading-state';
+import { teachingErrorMessage } from './teaching-workspace-scope';
+
+const columns: readonly AdminDataColumn[] = [
+  { id: 'selected', label: '选择', priority: 'primary', width: '3.5rem' },
+  { id: 'username', label: '用户名', priority: 'primary', minWidth: '8rem' },
+  { id: 'class', label: '当前班级', priority: 'primary', minWidth: '8rem' },
+  { id: 'result', label: '重置结果', priority: 'primary', minWidth: '12rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' },
+];
+
+export function TeachingPasswordResetDialog({ learners = [], initialBatchId, actorId, token, workspaceId, isPlatformAdmin, returnTo, onClose, onAccepted, onRevoked }: {
+  learners?: ManagedLearner[]; initialBatchId?: string; actorId?: string; token: string; workspaceId: string;
+  isPlatformAdmin: boolean; returnTo?: string; onClose: () => void; onAccepted?: () => void; onRevoked?: () => void;
+}) {
+  const [batch, setBatch] = useState<TeachingPasswordResetBatch | null>(null);
+  const [batchId, setBatchId] = useState(initialBatchId ?? null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(Boolean(initialBatchId));
+  const [error, setError] = useState<string | null>(null);
+  const [rejections, setRejections] = useState<{ userId: string; code: string; message: string }[]>([]);
+  const [unaccepted, setUnaccepted] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [canReplay, setCanReplay] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+  const [page, setPage] = useState(1);
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [passwordsOpen, setPasswordsOpen] = useState(false);
+  const [operation, setOperation] = useState<TeachingLearnerOperation | null>(null);
+  const input = useRef<TeachingPasswordResetInput | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const passwordSection = useRef<HTMLDivElement | null>(null);
+  const base = resolveAdminApiBaseUrl();
+  const callbacks = useRef({ onAccepted, onRevoked }); callbacks.current = { onAccepted, onRevoked };
+  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => { if (passwordsOpen) passwordSection.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [passwordsOpen, selected]);
+
+  function showFailure(failure: unknown) {
+    setError(teachingErrorMessage(failure instanceof Error ? failure.message : '批量重置结果加载失败，请重试查询原批次。', isPlatformAdmin));
+    if (failure instanceof AdminApiError && failure.status === 404 && !input.current) {
+      setBatch(null); setSelected([]); setPasswordsOpen(false);
+    }
+    if (failure instanceof AdminApiError && [401, 403].includes(failure.status)) {
+      setSelected([]); setPasswordsOpen(false); setBatch(null); setOperation(null); setRevoked(true);
+      input.current = null; setCanReplay(false); callbacks.current.onRevoked?.();
+    }
+  }
+  function apply(result: TeachingPasswordResetBatch) {
+    setBatch(result); setBatchId(result.id); setError(null); setUnaccepted(false); setUnconfirmed(false); setCanReplay(false);
+    input.current = null;
+    if (result.hasUnavailableItems) { setSelected([]); setPasswordsOpen(false); }
+    else {
+      const unavailable = result.items.filter(item => !item.allowedActions.viewPassword).map(item => item.id);
+      setSelected(values => values.filter(id => !unavailable.includes(id)));
+    }
+  }
+
+  useEffect(() => {
+    if (!batchId || revoked || operation) return;
+    const controller = new AbortController(); request.current?.abort(); request.current = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setLoading(true); setSelected([]); setPasswordsOpen(false);
+    async function load() {
+      try {
+        const result = await fetchTeachingPasswordReset(base, token, batchId!, { workspaceId, page, pageSize: 25, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        apply(result); setLoading(false);
+        if (result.summary.queued + result.summary.running > 0) timer = setTimeout(() => void load(), 2000);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        setLoading(false); showFailure(failure);
+        if (failure instanceof AdminApiError && failure.status === 404 && input.current) {
+          setUnconfirmed(true); setCanReplay(true);
+        }
+      }
+    }
+    void load();
+    return () => { controller.abort(); if (timer) clearTimeout(timer); };
+  }, [base, token, workspaceId, batchId, page, refresh, revoked, operation]);
+
+  async function submit() {
+    if (busy || revoked || !confirmed || learners.length < 1 || learners.length > 500) return;
+    if (!input.current) input.current = {
+      operationId: crypto.randomUUID(), confirmPasswordReplacement: true,
+      items: learners.map(learner => ({ userId: learner.id,
+        expectedIdentityVersion: learner.accountActions!.identityVersion,
+        expectedCredentialVersion: learner.accountActions!.credentialVersion! })),
+    };
+    await sendOriginal();
+  }
+  async function sendOriginal() {
+    if (!input.current || busy || revoked) return;
+    const original = input.current;
+    const controller = new AbortController(); request.current?.abort(); request.current = controller;
+    setBusy(true); setError(null); setRejections([]); setUnaccepted(false);
+    try {
+      const result = await createTeachingPasswordReset(base, token, original, { workspaceId, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      apply(result); callbacks.current.onAccepted?.();
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      const details = failure instanceof AdminApiError ? failure.details as { accepted?: boolean; items?: { userId: string; code: string; message: string }[] } | undefined : undefined;
+      if (failure instanceof AdminApiError && [401, 403].includes(failure.status)) {
+        showFailure(failure);
+      } else if (details?.accepted === false) {
+        setRejections(details.items ?? []); setUnaccepted(true); input.current = null; setConfirmed(false); setCanReplay(false);
+        showFailure(failure);
+      } else {
+        try {
+          const result = await fetchTeachingPasswordReset(base, token, original.operationId, { workspaceId, signal: controller.signal });
+          if (controller.signal.aborted) return;
+          apply(result); callbacks.current.onAccepted?.();
+        } catch (lookupFailure) {
+          if (controller.signal.aborted) return;
+          setBatchId(original.operationId); setUnconfirmed(true);
+          setCanReplay(lookupFailure instanceof AdminApiError && lookupFailure.status === 404);
+          showFailure(lookupFailure);
+        }
+      }
+    } finally { if (!controller.signal.aborted) setBusy(false); }
+  }
+
+  if (operation) return <TeachingLearnerAccountDialog key={operation.id} initialOperation={operation}
+    actorId={actorId} token={token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin}
+    onClose={() => { setOperation(null); setRefresh(value => value + 1); }}
+    onChanged={() => callbacks.current.onAccepted?.()} onRevoked={() => { setOperation(null); setBatch(null); setSelected([]); setPasswordsOpen(false); setRevoked(true); callbacks.current.onRevoked?.(); }} />;
+
+  return <AdminDialog open size={batchId ? 'wide' : 'standard'} title={batchId ? '批量重置密码结果' : '批量重置密码'}
+    pending={busy} onOpenChange={open => { if (!open) onClose(); }}
+    footer={<>
+      <Button variant="outline" disabled={busy} onClick={onClose}>{batchId || revoked ? '关闭' : '取消'}</Button>
+      {!batchId && !revoked ? <Button disabled={busy || !confirmed || unaccepted || !learners.length || learners.length > 500}
+        onClick={() => void submit()}>确认重置 {learners.length} 人密码</Button> : null}
+    </>}>
+    <div className="grid gap-3">
+      {error && (!batchId || batch) ? <AdminNotice tone="error">{error}</AdminNotice> : null}
+      {!batchId && !revoked ? <>
+        <p className="text-sm">共 {learners.length} 名学员，每人生成独立随机密码。成功后可按权限查看、复制或下载。</p>
+        <div className="admin-table-scroll max-h-64" role="region" aria-label="所选学员" tabIndex={0}><AdminDataTable label="确认重置名单" columns={columns.filter(column => ['username', 'class'].includes(column.id))}>{tableColumns => learners.map(learner => <TableRow key={learner.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
+          {column.id === 'username' ? <span className="break-all">{learner.username}</span> : learner.classes.find(item => item.current !== false && !item.removedAt)?.name || '待分班'}
+        </AdminDataTableCell>)}</TableRow>)}</AdminDataTable></div>
+        {unaccepted ? <AdminNotice tone="warning">本次未受理，未修改任何密码。账号状态或权限已变化，请关闭并重新加载名单后选择。
+          <ul className="mt-2 grid gap-1">{rejections.map(item => <li key={item.userId}>{learners.find(learner => learner.id === item.userId)?.username || item.userId} · {item.message}</li>)}</ul>
+        </AdminNotice> : null}
+        <label className="flex items-start gap-2 text-sm"><Checkbox className="mt-0.5" aria-label="确认替换所选学员密码并退出登录会话" checked={confirmed} disabled={busy || unaccepted} onCheckedChange={value => setConfirmed(value === true)} />
+          <span>替换以上学员的当前密码，并退出其现有登录会话。</span>
+        </label>
+      </> : null}
+      {unconfirmed && !revoked ? <AdminNotice tone="warning">提交结果尚未确认，请查询原批次。<p className="mt-1 break-all font-mono text-xs">{batchId}</p></AdminNotice> : null}
+      {batchId ? <>
+        {!revoked ? <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" disabled={loading || busy} onClick={() => setRefresh(value => value + 1)}>{batch && !unconfirmed ? '刷新结果' : '查询原批次'}</Button>
+          {canReplay ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void sendOriginal()}>重新发送原请求</Button> : null}
+          {batch ? <span className="text-sm" role="status">当前可见 {batch.total} 人 · 成功 {batch.summary.completed} · 失败 {batch.summary.failed} · 待核验 {batch.summary.pending + batch.summary.identityUnconfirmed} · 排队 {batch.summary.queued} · 执行中 {batch.summary.running}</span> : null}
+        </div> : null}
+        {batch?.hasUnavailableItems ? <AdminNotice tone="warning">部分学员已超出当前管理范围，以下仅展示当前可见结果。请按当前班级和权限核验。</AdminNotice> : null}
+        <AdminDataTable label="批量重置逐人结果" columns={columns}>{tableColumns => loading ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在查询原批次" /> : batch?.items.length ? batch.items.map(item => <TableRow key={item.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
+          {column.id === 'selected' ? <Checkbox aria-label={`选择${item.username || '学员'}的保存密码`} disabled={!item.allowedActions.viewPassword || loading}
+            checked={selected.includes(item.id)} onCheckedChange={value => { setPasswordsOpen(false); setSelected(ids => value === true ? [...ids, item.id] : ids.filter(id => id !== item.id)); }} /> : null}
+          {column.id === 'username' ? <span className="block truncate" title={item.username}>{item.username || '用户名未记录'}</span> : null}
+          {column.id === 'class' ? <span className="block truncate" title={item.className}>{item.className || '待分班'}</span> : null}
+          {column.id === 'result' ? <div className="grid gap-1"><span className={`admin-pill admin-pill-${item.state === 'completed' ? 'success' : item.state === 'failed' || item.state === 'superseded' ? 'danger' : 'warning'}`}>{({ completed: '成功', failed: '失败', superseded: '已结束', preparing: '排队中', queued: '排队中', running: '执行中' } as Record<string, string>)[item.state] || '待核验'}</span>{item.state !== 'completed' ? <span className="whitespace-normal break-words text-xs">{item.message}</span> : !item.allowedActions.viewPassword && item.credentialState !== 'forbidden' ? <span className="whitespace-normal break-words text-xs">本次记录当前不可查看，请到学员详情核对最新保存值。</span> : null}</div> : null}
+          {column.id === 'actions' ? item.allowedActions.viewPassword ? <Button size="sm" variant="outline" disabled={loading} onClick={() => { setSelected([item.id]); setPasswordsOpen(true); }}>查看密码</Button> : item.state === 'completed' ? item.credentialState === 'forbidden' ? <span className="text-xs text-muted-foreground">无密码查看权限</span> : <AdminRouteLink className="text-primary hover:underline" href={teachingLearnerHref(item.userId, returnTo ?? '/admin/teaching/learners')}>学员详情</AdminRouteLink> : item.allowedActions.retry || item.allowedActions.reconcile || item.allowedActions.regenerateCredential ? <Button size="sm" variant="outline" disabled={loading} onClick={() => { setSelected([]); setPasswordsOpen(false); setOperation(item); }}>{item.requiresReview ? '核验' : '处理'}</Button> : <span className="text-muted-foreground">—</span> : null}
+        </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={tableColumns} variant={error ? 'error' : 'empty'} title={error ? '批次查询失败' : '当前无可见结果'} description={error || '请重新核验当前账号的班级和管理权限。'} onRetry={revoked ? undefined : () => setRefresh(value => value + 1)} />}</AdminDataTable>
+        {batch ? <>
+          <FixedPagePagination label="批量重置结果分页" page={page} pageSize={batch.pageSize} total={batch.total}
+            isPending={loading} onPageSelect={setPage} />
+          <div className="flex flex-wrap items-center gap-2"><span className="text-sm">已选 {selected.length} 人密码</span><Button variant="outline" size="sm" disabled={!selected.length || loading} onClick={() => setPasswordsOpen(true)}>查看所选账号密码</Button><Button variant="outline" size="sm" disabled={!selected.length} onClick={() => { setSelected([]); setPasswordsOpen(false); }}>清空选择</Button></div>
+        </> : null}
+        {passwordsOpen && selected.length ? <div ref={passwordSection} tabIndex={-1}><AccountPasswordRecord kind="password-reset-batch" id={batchId} token={token} workspaceId={workspaceId} operationIds={selected} automatic onClose={() => setPasswordsOpen(false)}
+          onDenied={() => { setSelected([]); setPasswordsOpen(false); setRefresh(value => value + 1); }} /></div> : null}
+        <p className="text-xs text-muted-foreground">关闭后已受理操作继续执行。需要再查看时，打开本批学员详情，在“账号操作记录”中查看该批结果。</p>
+      </> : null}
+    </div>
+  </AdminDialog>;
+}

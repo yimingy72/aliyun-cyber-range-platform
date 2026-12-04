@@ -1,5 +1,6 @@
 'use client';
 
+import './template-editor/topology-workbench.css';
 import type { XYPosition } from '@xyflow/react';
 import type { TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
 import { useEffect, useState } from 'react';
@@ -25,6 +26,7 @@ type RangeInstanceTopologyWorkspaceProps = {
   viewport?: TopologyViewport | null;
   selection?: TopologySelection;
   editable?: boolean;
+  layoutOnly?: boolean;
   deployedNodeIds?: string[];
   linkedSwitchIdsByHostId?: Record<string, string[]>;
   platformImageAssets?: PlatformImageAsset[];
@@ -39,7 +41,7 @@ type RangeInstanceTopologyWorkspaceProps = {
   onRedo?: () => void;
   onSelectionChange?: (selection: TopologySelection) => void;
   onUndo?: () => void;
-  onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void;
+  onUpdateNode?: (nodeId: string, nextNode: TemplateNode) => void;
   onViewportCommit?: (viewport: TopologyViewport) => void;
 
   // Compatibility with the old instance-detail caller until it owns Flow state.
@@ -64,7 +66,7 @@ export function RangeInstanceTopologyWorkspace({
   onRegionsChange,
   viewport = null,
   selection,
-  editable,
+  editable, layoutOnly,
   deployedNodeIds = [],
   linkedSwitchIdsByHostId = {},
   platformImageAssets = [],
@@ -79,7 +81,7 @@ export function RangeInstanceTopologyWorkspace({
   onRedo = () => undefined,
   onSelectionChange,
   onUndo = () => undefined,
-  onUpdateNode,
+  onUpdateNode = () => undefined,
   onViewportCommit = () => undefined,
   selectedNodeId = null,
   selectedNode: legacySelectedNode = null,
@@ -121,7 +123,7 @@ export function RangeInstanceTopologyWorkspace({
         regions={regions}
         onRegionsChange={onRegionsChange}
         fullscreenTargetSelector=".range-instance-topology-grid"
-        mode={isEditable ? 'edit' : 'readonly'}
+        mode={isEditable ? layoutOnly ? 'layout' : 'edit' : 'readonly'}
         nodes={nodes}
         onAddNode={onAddNode}
         onConnect={onConnect}
@@ -143,7 +145,7 @@ export function RangeInstanceTopologyWorkspace({
         linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
         onUpdateNode={onUpdateNode}
         platformImageAssets={platformImageAssets}
-        readOnly={!isEditable}
+        readOnly={!isEditable || layoutOnly}
         runtimeNodeStatus={runtimeNodeStatus}
         runtimeExistingNode={Boolean(selectedNode && deployedNodeIds.includes(selectedNode.id))}
         selectedNode={selectedNode}

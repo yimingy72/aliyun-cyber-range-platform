@@ -17,7 +17,7 @@ const owner = {
 };
 
 type SystemConfigStub = {
-  getSnapshot: jest.Mock;
+  getExecutionAccountContext: jest.Mock;
 };
 
 const topologySpec: RangeTemplateTopologySpec = {
@@ -102,12 +102,13 @@ function createTemplate(overrides: Record<string, unknown> = {}) {
 
 function createRepository(template: ReturnType<typeof createTemplate>) {
   return {
-    listRangeTemplates: jest.fn().mockResolvedValue([template]),
+    listRangeTemplateDirectory: jest.fn().mockResolvedValue([template]),
     getRangeTemplateById: jest.fn().mockResolvedValue(template),
     createRangeTemplate: jest.fn().mockResolvedValue(template),
     getPlatformImageAssetById: jest.fn().mockResolvedValue({
       id: 'asset-1',
       imageId: 'image-1',
+      regionId: 'cn-hangzhou',
       enabled: true,
       visibility: 'private',
       ownerUserId: owner.id,
@@ -132,7 +133,7 @@ function createRepository(template: ReturnType<typeof createTemplate>) {
         currentPublishedVersionId: 'published-1',
       }),
     ),
-    getPlatformUserById: jest.fn().mockResolvedValue(null),
+    listCreatorUsernames: jest.fn().mockResolvedValue([]),
   } as unknown as AdminRepository & {
     createRangeTemplate: jest.Mock;
     saveRangeTemplateTopology: jest.Mock;
@@ -147,7 +148,7 @@ describe('RangeTemplatesService state machine', () => {
     const template = createTemplate();
     const repository = createRepository(template);
     const systemConfig: SystemConfigStub = {
-      getSnapshot: jest.fn().mockResolvedValue({
+      getExecutionAccountContext: jest.fn().mockResolvedValue({
         provider: 'alibaba_cloud',
         defaultRegion: 'cn-hangzhou',
         defaultZoneId: 'cn-hangzhou-h',
@@ -169,7 +170,8 @@ describe('RangeTemplatesService state machine', () => {
     );
 
     const createInput = repository.createRangeTemplate.mock.calls[0]![0] as Record<string, unknown>;
-    expect(systemConfig.getSnapshot).toHaveBeenCalledTimes(1);
+    expect(systemConfig.getExecutionAccountContext).toHaveBeenCalledTimes(1);
+    expect(systemConfig.getExecutionAccountContext).toHaveBeenCalledWith({ regionId: 'cn-hangzhou' });
     expect(createInput.scenarioTemplateSpec).toEqual(
       expect.objectContaining({
         topology: expect.objectContaining({
@@ -192,7 +194,7 @@ describe('RangeTemplatesService state machine', () => {
     const template = createTemplate();
     const repository = createRepository(template);
     const systemConfig: SystemConfigStub = {
-      getSnapshot: jest.fn().mockResolvedValue({
+      getExecutionAccountContext: jest.fn().mockResolvedValue({
         provider: 'alibaba_cloud',
         defaultRegion: '',
         defaultZoneId: '',
@@ -213,7 +215,9 @@ describe('RangeTemplatesService state machine', () => {
         },
         owner,
       ),
-    ).rejects.toThrow('平台基础配置缺少默认地域或可用区');
+    ).rejects.toThrow('无法核实所选镜像的部署区域和可用区');
+    expect(systemConfig.getExecutionAccountContext).toHaveBeenCalledTimes(1);
+    expect(systemConfig.getExecutionAccountContext).toHaveBeenCalledWith({ regionId: 'cn-hangzhou' });
     expect(repository.createRangeTemplate).not.toHaveBeenCalled();
   });
 
@@ -268,6 +272,10 @@ describe('RangeTemplatesService state machine', () => {
 
     const [result] = await service.list(owner, 'mine');
 
+    expect(repository.listRangeTemplateDirectory).toHaveBeenCalledWith({
+      published: false,
+      ownerUserId: owner.id,
+    });
     expect(result).toEqual(
       expect.objectContaining({
         id: template.id,

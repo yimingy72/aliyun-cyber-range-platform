@@ -13,5 +13,5 @@ export const imageSourceIcons = {
 } as const satisfies Record<string, WorkbenchIconProps>;
 
 export function AdminWorkbenchIcon({ icon: Icon, tone }: WorkbenchIconProps) {
-  return <span aria-hidden="true" className="cel-workbench-icon" data-tone={tone}><Icon size={19} /></span>;
+  return <Icon aria-hidden="true" className="admin-view-tab-icon shrink-0" data-tone={tone} size={15} />;
 }

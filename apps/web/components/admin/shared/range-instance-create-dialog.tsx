@@ -1,5 +1,6 @@
 'use client';
 
+import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminNotice } from './admin-notice';
 import { type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -48,7 +49,8 @@ export function RangeInstanceCreateDialog({ open, pending, onOpenChange, onConfi
   </>}>
     <form className="grid gap-3" id={formId} onSubmit={(event) => { event.preventDefault(); onConfirm(); }}>
       {templateOptions ? <AdminFormField label="靶场模板" htmlFor={`${formId}-template`} required>
-        <Combobox ariaLabel="靶场模板" id={`${formId}-template`} disabled={pending || canReplay || loadingTemplates} placeholder={loadingTemplates ? '正在读取模板…' : '搜索或选择靶场模板'} value={templateName ?? templateQuery} selectedValue={templateId} options={templateOptions} onValueChange={(value) => { const selected = templateOptions.find((option) => option.value === value); setTemplateQuery(selected?.label ?? value); onTemplateChange?.(selected?.value ?? ''); }} required />
+        <Combobox ariaLabel="靶场模板" id={`${formId}-template`} disabled={pending || canReplay || loadingTemplates} placeholder="搜索或选择靶场模板" value={templateName ?? templateQuery} selectedValue={templateId} options={templateOptions} onValueChange={(value) => { const selected = templateOptions.find((option) => option.value === value); setTemplateQuery(selected?.label ?? value); onTemplateChange?.(selected?.value ?? ''); }} required />
+        {loadingTemplates && <ContentActivity label="正在读取模板" />}
         {templateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" type="button" onClick={onRetryTemplates}>重试</Button>}>{templateError}</AdminNotice> : !loadingTemplates && !templateOptions.length ? <p className="text-xs text-muted-foreground">暂无可用模板，请先在编排中心页创建模板。</p> : null}
       </AdminFormField> : null}
       <AdminFormField label="实例名" htmlFor={`${formId}-name`} required><Input id={`${formId}-name`} aria-label="实例名" ref={initialFocusRef ?? nameRef} disabled={pending || canReplay} value={name} onChange={(event) => onNameChange(event.target.value)} required /></AdminFormField>

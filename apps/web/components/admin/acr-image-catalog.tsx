@@ -101,7 +101,7 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
       {catalog?.syncedAt ? <p className="mb-2 text-xs text-muted-foreground">
         {catalog.regionCount} 个地域 · {catalog.instanceCount} 个实例 · {catalog.repositoryCount} 个仓库 · {catalog.imageCount} 个镜像标签
       </p> : null}
-      <AdminDataTable columns={columns} label="ACR 容器镜像" isRefreshing={syncing && Boolean(catalog?.syncedAt)}>
+      <AdminDataTable rangeDirectory columns={columns} label="ACR 容器镜像" isRefreshing={syncing && Boolean(catalog?.syncedAt)}>
         {visible => {
           if (failure && !catalog?.syncedAt) return <AdminDataTableState columns={visible} title="无法读取 ACR 目录" description={failure} variant="error" />;
           if (!catalog || (syncing && !catalog.syncedAt)) return <TableLoadingState columnCount={visible.length} rowCount={4} label="正在读取 ACR 目录" />;

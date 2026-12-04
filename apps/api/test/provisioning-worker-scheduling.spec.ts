@@ -59,7 +59,8 @@ async function drain(workers: ProvisioningWorkerService[], repository: ReturnTyp
 }
 
 describe('Provisioning worker bounded scheduling', () => {
-  it('runs different owners and instances in parallel within the range budget, leaving excess jobs pending', async () => {
+  it('runs different owners and instances in parallel within an explicit range budget, leaving excess jobs pending', async () => {
+    process.env.PROVISIONING_WORKER_RANGE_CONCURRENCY = '2';
     const fixture = await ranges(5), release = gate(), started = gate();
     let active = 0, peak = 0;
     const create = jest.fn(async () => { active += 1; peak = Math.max(peak, active); if (active === 2) started.release(); await release.promise; active -= 1; return result; });
@@ -90,10 +91,10 @@ describe('Provisioning worker bounded scheduling', () => {
 
   it.each(['0', '-2', '1.5', 'Infinity', 'invalid'])('uses the safe default range budget for invalid configuration %s', async value => {
     process.env.PROVISIONING_WORKER_RANGE_CONCURRENCY = value;
-    const fixture = await ranges(3), release = gate();
+    const fixture = await ranges(11), release = gate();
     const worker = new ProvisioningWorkerService(fixture.repository, {} as RangeProvisioner, config as any);
     jest.spyOn(worker, 'process').mockImplementation(() => release.promise);
-    expect(await scheduler(worker).startEligiblePendingJobs()).toBe(2);
+    expect(await scheduler(worker).startEligiblePendingJobs()).toBe(10);
     release.release(); await Promise.all([...scheduler(worker).activeTasks]);
   });
 
@@ -152,6 +153,7 @@ describe('Provisioning worker bounded scheduling', () => {
   });
 
   it.each(['read', 'claim', 'persist'] as const)('releases a failed %s slot without rejecting the loop or interrupting another owner', async stage => {
+    process.env.PROVISIONING_WORKER_RANGE_CONCURRENCY = '2';
     const fixture = await ranges(3), release = gate(), started = gate();
     const failedId = (await fixture.repository.listPendingProvisionJobs({ limit: 1 }))[0].id;
     const fail = () => Promise.reject(new Error('fixture secret must not be logged'));

@@ -11,6 +11,7 @@ override_resource {
 }
 
 variables {
+  tags                 = { PlatformCreateJobId = "job-first", BillingStartAt = "2026-11-01" }
   resource_name_prefix = "nic-test"
   zone_id              = "cn-hangzhou-h"
   vpc_cidr             = "10.0.0.0/16"
@@ -151,10 +152,20 @@ run "rejects_unowned_dnat_address" {
 run "preserves_release_deadline_when_rendered_field_is_absent" {
   command = plan
   variables {
+    tags = { PlatformCreateJobId = "job-update", BillingStartAt = "2026-12-04" }
     hosts = [
       { key = "entry", name = "Entry", host_name = "entry-host", zone_key = "dmz", private_ip = "10.0.1.10", role = "entry", expose_public = true },
-      { key = "internal", name = "Internal", host_name = "internal-host", zone_key = "private", private_ip = "10.0.2.20", role = "internal", expose_public = false }
+      { key = "internal", name = "Internal", host_name = "internal-host", zone_key = "private", private_ip = "10.0.2.20", role = "internal", expose_public = false },
+      { key = "new", name = "New", zone_key = "private", private_ip = "10.0.2.30", role = "internal", expose_public = false }
     ]
+  }
+  assert {
+    condition     = alicloud_instance.hosts["entry"].tags["PlatformCreateJobId"] == "job-first" && alicloud_instance.hosts["entry"].tags["BillingStartAt"] == "2026-11-01"
+    error_message = "An existing ECS host retains its creation job and billing start across updates."
+  }
+  assert {
+    condition     = alicloud_instance.hosts["new"].tags["PlatformCreateJobId"] == "job-update" && alicloud_instance.hosts["new"].tags["BillingStartAt"] == "2026-12-04"
+    error_message = "A new host receives the job and billing start that created it."
   }
   assert {
     condition     = alicloud_instance.hosts["entry"].auto_release_time == "2100-01-01T00:00:00Z" && alicloud_instance.hosts["internal"].auto_release_time == "2100-01-01T00:00:00Z"

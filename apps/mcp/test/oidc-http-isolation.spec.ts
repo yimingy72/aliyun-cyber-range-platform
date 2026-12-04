@@ -7,7 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 const { users } = vi.hoisted(() => ({ users: new Map<string, { id: string; username: string; role: 'admin' | 'user'; status: string; cloudWorkspaceId: string; isPlatformManager: boolean }>() }));
 vi.mock('@aliyun-cyber-range/database/generated/client', () => ({ PrismaClient: class { platformUser = { findFirst: async ({ where }: { where: { oidcSubject: string; status: string } }) => {
-  const user = users.get(where.oidcSubject); return user?.status === where.status ? user : null;
+  const user = users.get(where.oidcSubject); return user?.status === where.status ? { ...user, lifecycleType: 'staff', accessBlockReasons: [], classEnrollments: [] } : null;
 } }; } }));
 import { createHttpApp } from '../src/http-app';
 

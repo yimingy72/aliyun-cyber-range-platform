@@ -5,17 +5,17 @@ import { useSyncExternalStore } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import type { AdminAreaTone } from '@/lib/admin-modules';
 import { DEFAULT_PLATFORM_THEME, PLATFORM_THEMES, PLATFORM_THEME_KEY, resolvePlatformTheme, type PlatformTheme } from '@/lib/platform-theme';
 
 const themeEvent = 'range-platform-theme-change';
 
 function getTheme(): PlatformTheme {
-  return resolvePlatformTheme(document.documentElement.dataset.platformTheme ?? 'classic');
+  return resolvePlatformTheme(document.documentElement.dataset.platformTheme);
 }
 
 function applyTheme(theme: PlatformTheme) {
-  if (theme === 'classic') delete document.documentElement.dataset.platformTheme;
-  else document.documentElement.dataset.platformTheme = theme;
+  document.documentElement.dataset.platformTheme = theme;
 }
 
 function setTheme(theme: PlatformTheme) {
@@ -47,7 +47,7 @@ export function usePlatformTheme() {
   return useSyncExternalStore<PlatformTheme>(subscribe, getTheme, () => DEFAULT_PLATFORM_THEME);
 }
 
-export function PlatformThemeMenu() {
+export function PlatformThemeMenu({ tone }: { tone?: AdminAreaTone }) {
   const theme = usePlatformTheme();
 
   return (
@@ -57,7 +57,7 @@ export function PlatformThemeMenu() {
           <Palette aria-hidden="true" />主题
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" aria-label="平台主题">
+      <DropdownMenuContent align="end" aria-label="平台主题" data-area-tone={tone}>
         <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(resolvePlatformTheme(value))}>
           {Object.entries(PLATFORM_THEMES).map(([value, label]) =>
             <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>

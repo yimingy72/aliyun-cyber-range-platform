@@ -1,8 +1,11 @@
 'use client';
 
+import { AdminRoutePlaceholder } from './shared/content-activity';
+import { AdminRouteLink, useAdminRouter } from './shared/admin-route-link';
+import { canAccessAdminPath } from '@/lib/admin-modules';
+import { rangeClassBillingPath } from '@/lib/teaching-billing';
 import { AdminNotice } from './shared/admin-notice';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, CalendarDays, ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { AdminApiError, exportBillingUserItemsCsv, exportBillingUsersCsv, exportPlatformBillingCsv, fetchAdminUsers } from '@/lib/admin-api';
@@ -14,15 +17,14 @@ import { Button } from '../ui/button';
 import { DateTimePicker, parseLocalDate } from '../ui/date-time-picker';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
-import { Skeleton } from '../ui/skeleton';
-import { TableCell, TableRow } from '../ui/table';
+import { TableRow } from '../ui/table';
+import { TableLoadingState } from './shared/table-loading-state';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 import { useAdminRouteIsActive } from './admin-page-cache';
 import { BillingAmounts, BillingDocumentBadge, BillingEntryDetails, billingDocumentLabels, canActivateBillingRow } from './billing-entry-details';
 import { downloadCsv, getDefaultRange } from './billing-workbench-utils';
 import { useCloudWorkspace } from './cloud-workspace-provider';
-import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
-import { usePlatformTheme } from './platform-theme-menu';
+import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
 import { AdminWorkbenchControls } from './shared/admin-workbench-controls';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
@@ -42,10 +44,10 @@ const uses:Record<string,string>={creating:'创建中',active:'使用中',partia
 const billStatuses=['','issued','partial','unissued','not_applicable','pending'] as const;
 const validBillingRange=({startAt,endAt}:BillingRange)=>Boolean(parseLocalDate(startAt,false)&&parseLocalDate(endAt,false)&&startAt<=endAt);
 const LegacyBillingScreen = dynamic(() => import('./billing-legacy-screen').then(module => module.LegacyBillingScreen), {
-  loading: () => <Skeleton aria-label="正在加载账单费用" className="h-20 w-full" />,
+  loading: () => <AdminRoutePlaceholder label="正在加载账单费用" />,
 });
 const ResourceAlertsPanel = dynamic(() => import('./resource-alerts-screen').then(module => module.ResourceAlertsPanel), {
-  loading: () => <Skeleton aria-label="正在加载资源告警" className="h-20 w-full" />,
+  loading: () => <AdminRoutePlaceholder label="正在加载资源告警" />,
 });
 
 function BillingRangeFilter({range,onChange}:{range:BillingRange;onChange:(range:BillingRange)=>void}) {
@@ -76,7 +78,7 @@ function BillingRangeFilter({range,onChange}:{range:BillingRange;onChange:(range
 }
 
 export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:string}) {
-  const router=useRouter(),session=useAdminSession(),workspaceContext=useCloudWorkspace();
+  const router=useAdminRouter(),session=useAdminSession(),workspaceContext=useCloudWorkspace();
   const active=useAdminRouteIsActive('/admin/billing');
   const [alertsOpen,setAlertsOpen]=useState(false);
   const workspaceId=workspaceContext?.workspace?.id??readCloudWorkspaceSelection(session.profile?.id);
@@ -86,24 +88,29 @@ export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:
   const onUnauthorized=useCallback(()=>{clearBillingReadCache();session.logout();router.replace('/admin/login');},[session.logout,router]);
   useEffect(()=>{if(!active||!session.isReady)return;if(!session.token)router.replace('/admin/login');else if(!session.isAdmin)router.replace('/admin/scenarios');},[active,session.isReady,session.token,session.isAdmin,router]);
   if(!session.isReady)return null;
-  if(!session.token||!session.isAdmin)return <p className="admin-empty">{!session.token?'正在跳转到管理员登录页...':'当前账号无权访问账单费用。'}</p>;
-  if(workspaceContext&&(!workspaceContext.isReady||workspaceContext.isSwitching||!workspaceContext.workspace))return <div className="admin-screen"><section className="admin-workbench-surface"><AdminPageHeader title="账单费用"/><Skeleton aria-label="正在确认云账号工作空间" className="mt-4 h-12 w-full"/></section></div>;
+  if (!session.token) return <AdminRoutePlaceholder />;
+  if (!session.isAdmin) return <p className="admin-empty">当前账号无权访问账单费用。</p>;
+  if(workspaceContext&&(!workspaceContext.isReady||workspaceContext.isSwitching||!workspaceContext.workspace))return <AdminRoutePlaceholder label="正在加载账单配置" />;
   const showAlerts=alertsOpen&&session.profile?.isPlatformManager===true;
-  const resourceAction=session.profile?.isPlatformManager?<Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(true)}>资源告警</Button>:null;
+  const canReadClassBilling = canAccessAdminPath(workspaceContext?.profile, rangeClassBillingPath, { workspaceId });
+  const resourceAction = <>
+    {canReadClassBilling && <Button asChild size="sm" variant="outline"><AdminRouteLink href={rangeClassBillingPath}>班级费用</AdminRouteLink></Button>}
+    {session.profile?.isPlatformManager && <Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(true)}>资源告警</Button>}
+  </>;
   return <>
     <div style={{display:showAlerts?'none':'contents'}} hidden={showAlerts}>
       {workspaceContext?.workspace?.provider==='tencent_cloud'?<LegacyBillingScreen apiBaseUrl={apiBaseUrl} visible={active&&!showAlerts} resourceAction={resourceAction}/>
         :<BillingLifecycleScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} context={context} active={active&&!showAlerts} readOnly={workspaceContext?.workspace?.isReadOnly===true} onUnauthorized={onUnauthorized} resourceAction={resourceAction}/>}
     </div>
     {showAlerts?<div className="admin-screen"><section className="admin-workbench-surface">
-      <AdminPageHeader title="账单费用" action={<Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(false)}><ArrowLeft aria-hidden="true"/>返回费用明细</Button>}/>
+      <AdminPageHeader title="账单费用" description="查看资源告警和巡检结果。" action={<Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(false)}><ArrowLeft aria-hidden="true"/>返回费用明细</Button>}/>
       {active?<ResourceAlertsPanel apiBaseUrl={apiBaseUrl}/>:null}
     </section></div>:null}
   </>;
 }
 
 function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resourceAction}:{context:BillingRequestContext;active:boolean;readOnly:boolean;onUnauthorized:()=>void;resourceAction:ReactNode}) {
-  const compactWorkbench = usePlatformTheme() !== 'classic';
+  const actionPrefix = useId();
   const [range,setRange]=useState<BillingRange>(getDefaultRange),[view,setView]=useState<'user'|'platform'>('user');
   const [userId,setUserId]=useState(''),[billStatus,setBillStatus]=useState<BillingDocumentStatus|''>('');
   const [page,setPage]=useState(1),{pageSize,setPageSize}=useAdminPageSize();
@@ -123,7 +130,16 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
   useEffect(()=>{setExporting(false);setActionError(null);},[context]);
   useEffect(()=>{
     if(!active||legacy)return;let current=true;setUsersError(false);
-    fetchAdminUsers(context.apiBaseUrl,context.token,context.workspaceId).then(items=>{if(current)setUsers(items);}).catch(error=>{if(!current)return;if(isUnauthorizedAdminError(error))onUnauthorized();else setUsersError(true);});
+    queueMicrotask(async () => {
+      if (!current) return;
+      try {
+        const items = await fetchAdminUsers(context.apiBaseUrl, context.token, context.workspaceId);
+        if (current) setUsers(items);
+      } catch (error) {
+        if (!current) return;
+        if (isUnauthorizedAdminError(error)) onUnauthorized(); else setUsersError(true);
+      }
+    });
     return()=>{current=false;};
   },[context,active,legacy,usersAttempt,onUnauthorized]);
   useEffect(()=>{
@@ -140,10 +156,11 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       }catch(error){
         if(!current)return;
         if(isUnauthorizedAdminError(error))onUnauthorized();else if(error instanceof AdminApiError&&(error.status===404||error.status===501))setLegacy(true);
-        else {if(error instanceof AdminApiError&&error.status===403){clearBillingReadCache();setSnapshot(null);}setLoadError(error instanceof AdminApiError&&error.status===403?'当前账号无权查看此工作空间的账单。':'账单加载失败，请稍后重试。');}
+        else {if(error instanceof AdminApiError&&error.status===403){clearBillingReadCache();setSnapshot(null);}setLoadError(error instanceof AdminApiError&&error.status===403?'当前账号无权查看这些账单。':'账单加载失败，请稍后重试。');}
       }finally{if(current)setLoading(false);}
     };
-    void load(refresh);return()=>{current=false;controller.abort();clearTimeout(timer);};
+    queueMicrotask(() => { if (current) void load(refresh); });
+    return()=>{current=false;controller.abort();clearTimeout(timer);};
   },[context,active,readOnly,legacy,validRange,queryKey,revision,onUnauthorized]);
   const closeDetail=()=>{setSelectedEntry(null);setActionError(null);};
   const updateRange=(next:BillingRange)=>{closeDetail();setRange(next);setPage(1);setExpanded(new Set());};
@@ -173,7 +190,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       status:<BillingDocumentBadge entry={entry}/>,
       amount:<span className={batch?'font-semibold':'font-medium'}><BillingAmounts amounts={entry.amounts}/></span>,
       created:<span className="text-xs text-muted-foreground">{formatAdminDateTime(entry.createdAt)}</span>,
-      action:<Button variant="outline" size="sm" type="button" className="min-w-16 px-2 text-xs"
+      action:<Button id={`${actionPrefix}-${entry.id}`} variant="outline" size="sm" type="button" className="min-w-16 px-2 text-xs"
         aria-label={batch?`${isExpanded?'收起':'展开'}批次 ${entry.name}`:`查看 ${entry.name} 账单详情`}
         aria-expanded={batch?isExpanded:undefined} aria-haspopup={batch?undefined:'dialog'} onClick={activate}>
         {batch?isExpanded?'收起':'展开':'明细'}
@@ -211,35 +228,27 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
         {usersError?<Button variant="ghost" size="sm" type="button" className="col-span-full justify-self-start" onClick={()=>setUsersAttempt(value=>value+1)}>重试用户列表</Button>:null}
       </>;
   return <div ref={screen} className="admin-screen admin-pagination-screen relative" data-testid="billing-lifecycle-screen">
-    <section className="admin-workbench-surface admin-pagination-surface">
-      {compactWorkbench ? <>
-        <AdminPageHeader artwork="billing" title="账单费用" description="查看当前账期的费用归属和出账状态。" action={billingActions}
+    <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
+      <>
+        <AdminPageHeader title="账单费用" description="查看当前账期的费用归属和出账状态。" action={billingActions}
           overview={{ metrics: [
             { label: '已出账', tone: 'green', value: counts?.issued ?? (result?.total === 0 ? 0 : null) },
             { label: '当前账目', tone: 'blue', value: result?.rowTotal ?? result?.total },
             { label: '待核对资源', tone: 'red', value: result?.pendingResourceCount },
           ] }} />
         <AdminWorkbenchControls title="账目清单" views={billingViews} actions={billedTotal} filters={billingFilters} />
-      </> : <>
-        <header className="flex shrink-0 flex-wrap items-center gap-2 pb-2 sm:gap-x-3">
-          <h1 className="mr-auto font-heading text-lg font-semibold text-foreground">账单费用</h1>
-          {billedTotal}{billingActions}
-        </header>
-        <div className="grid shrink-0 grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] items-center gap-2 pb-2 sm:flex sm:flex-wrap" aria-label="账单筛选">
-          {billingViews}{billingFilters}
-        </div>
-      </>}
+      </>
       {loadError?<AdminNotice tone="error" className="mb-3" actions={<Button variant="outline" size="sm" onClick={refresh}>重试加载</Button>}>{loadError}{result?' 当前显示上次数据。':''}</AdminNotice>:null}
       {actionError?<AdminNotice tone="error" className="mb-3">{actionError}</AdminNotice>:null}
       {result?.integrity&&result.integrity.unrepresentedRows>0?<AdminNotice tone="warning" role="alert" className="mb-3">有 {result.integrity.unrepresentedRows} 条出账明细尚未关联账目。</AdminNotice>:null}
       <AdminPaginatedList footer={result&&result.total>0?<AdminPaginationControls label="账目分页" pagination={getPagination(result.total,page,pageSize)} pageSize={pageSize} isPending={loading} onPageSelect={value=>{closeDetail();setPage(value);}} onPageSizeChange={value=>{closeDetail();setPageSize(value);setPage(1);}}/>:null}>
-        <AdminDataTable label="实例与平台资产账目" columns={columns} isRefreshing={loading&&Boolean(result)}>{visibleColumns=><>
-          {!result&&loading&&validRange?Array.from({length:6},(_,i)=><TableRow key={i}><TableCell colSpan={visibleColumns.length}><Skeleton className="my-1 h-10 w-full" aria-label={i===0?'正在加载账目':undefined}/></TableCell></TableRow>):null}
+        <AdminDataTable rangeDirectory label="实例与平台资产账目" columns={columns} isRefreshing={loading&&Boolean(result)}>{visibleColumns=><>
+          {!result&&loading&&validRange?<TableLoadingState columnCount={visibleColumns.length} rowCount={6} label="正在加载账目" />:null}
           {result?.items.map(entry=><Fragment key={entry.id}>{row(entry,visibleColumns)}{entry.rowType==='batch'&&expanded.has(entry.id)?entry.members?.map(member=>row(member,visibleColumns,true)):null}</Fragment>)}
-          {result?.total===0?<TableRow><TableCell colSpan={visibleColumns.length}><p className="py-12 text-center text-sm text-muted-foreground">{billStatus?'当前筛选没有账目。':'当前账期没有账目。'}</p></TableCell></TableRow>:null}
+          {result?.total===0?<AdminDataTableState columns={visibleColumns} variant="empty" title={billStatus?'当前筛选没有账目。':'当前账期没有账目。'} />:null}
         </>}</AdminDataTable>
       </AdminPaginatedList>
     </section>
-    {selectedEntry&&active?<BillingEntryDetails key={JSON.stringify([context.apiBaseUrl,context.workspaceId,context.principalKey,selectedEntry.id])} context={context} entry={selectedEntry} range={range} revision={revision} container={screen.current} onOpenChange={open=>{if(!open)setSelectedEntry(null);}} onUnauthorized={onUnauthorized}/>:null}
+    {selectedEntry&&active?<BillingEntryDetails key={JSON.stringify([context.apiBaseUrl,context.workspaceId,context.principalKey,selectedEntry.id])} context={context} entry={selectedEntry} range={range} revision={revision} container={screen.current} returnFocusId={`${actionPrefix}-${selectedEntry.id}`} onOpenChange={open=>{if(!open)setSelectedEntry(null);}} onUnauthorized={onUnauthorized}/>:null}
   </div>;
 }

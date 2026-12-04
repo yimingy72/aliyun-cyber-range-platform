@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 
 const IMAGE_FORMATS = ['qcow2', 'raw', 'vhd'] as const;
 const OS_TYPES = ['linux', 'windows'] as const;
@@ -19,10 +19,11 @@ function upperCaseString(value: unknown) {
 }
 
 export class CreateImageImportDto {
+  @ValidateIf((_object, value) => value !== undefined)
   @Transform(({ value }) => trimString(value))
   @IsString()
   @IsNotEmpty()
-  cloudContextId!: string;
+  cloudContextId?: string;
 
   @Transform(({ value }) => trimString(value))
   @IsString()

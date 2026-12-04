@@ -1,4 +1,5 @@
 import { RangeDnsVerificationService } from './range-dns-verification.service';
+import { isIP } from 'node:net';
 import {
   BadGatewayException,
   ConflictException,
@@ -14,18 +15,25 @@ import { ADMIN_REPOSITORY, AdminRepository, RangeInstanceRecord } from './admin.
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
 import type { SessionUserProfile } from './admin-user-auth';
 import { PackedImagesService } from './packed-images.service';
-import { imageRpc, AliyunImageRpcError, isAliyunImageSubmissionRejection } from './aliyun-image-rpc';
+import { cloudItems, imageRpc, AliyunImageRpcError, isAliyunImageSubmissionRejection } from './aliyun-image-rpc';
 import { describeTencentInstances, assertTencentOwnedInstance } from './tencent-cloud-resources';
 import { requestTencentCloud } from './tencent-cloud-client';
 import { encryptPlatformImageDefaultPassword } from './platform-image-password';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { encodePackedImageDiagnostic, packedImageDiagnostic, type PackedImagePhase } from './packed-image-diagnostic';
 import { assertPowerAllowsMutation } from './instance-power-types';
+import { readAliyunPowerTags } from './instance-power-cloud';
+import { readProvenSingleInstanceIds } from './single-instance-resource-origin';
+import { canAccessAllInstanceOwners } from './instance-list-owner';
+import { assertPrivateInstanceUse, isTeachingRange } from './instance-list-source';
+import { readPatrolInventories } from './resource-patrol-inventory';
 
 const ALICLOUD_VNC_CONSOLE_URL = 'https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html';
 
 type NodeActionName = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'pack-image' | 'verify-dns' | 'apply-dns';
-type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role'>;
+export type TeachingNodePowerAction = 'start' | 'stop' | 'reboot';
+type TeachingNodeFact = { state: 'running' | 'stopped' | 'starting' | 'stopping' | 'unknown'; ip: string | null };
+type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager'>;
 
 @Injectable()
 export class RangeInstanceNodeActionsService {
@@ -52,9 +60,12 @@ export class RangeInstanceNodeActionsService {
       throw new NotFoundException('Range instance not found');
     }
 
-    if (currentUser && currentUser.role !== 'admin' && instance.ownerUserId !== currentUser.id) {
+    if (currentUser && !canAccessAllInstanceOwners(currentUser) && (instance.ownerUserId !== currentUser.id || isTeachingRange(instance))) {
       throw new ForbiddenException('Range instance access denied');
     }
+    if (action === 'open-vnc') assertPrivateInstanceUse(instance, '从通用入口打开控制台');
+    if (action === 'reboot' && instance.instanceMode === 'single') assertPrivateInstanceUse(instance, '从通用入口重启');
+    if (action === 'pack-image') assertPrivateInstanceUse(instance, '打包镜像');
     if (!['alibaba_cloud', 'tencent_cloud'].includes(instance.cloudProvider)) throw new ConflictException('该云厂商的节点控制与镜像打包尚未开放。');
     if (packMode && (action !== 'pack-image' || instance.instanceMode !== 'range' || instance.cloudProvider !== 'tencent_cloud' || !currentUser))
       throw new ConflictException('参数核验只允许已认证 owner/admin 的腾讯云编排节点。');
@@ -66,8 +77,7 @@ export class RangeInstanceNodeActionsService {
 
     if (instance.instanceMode === 'range') {
       if (instance.status !== 'running') throw new ConflictException('Only running ranges can control nodes');
-      const activeOperation = (await this.adminRepository.listProvisionJobs()).some(job =>
-        job.rangeInstanceId === instance.id && ['pending', 'running'].includes(job.status));
+      const activeOperation = (await this.adminRepository.listProvisionJobs(instance.id)).some(job => ['pending', 'running'].includes(job.status));
       if (activeOperation) throw new ConflictException('Range instance has an active operation');
     }
 
@@ -103,75 +113,10 @@ export class RangeInstanceNodeActionsService {
     if (accountContext.provider === 'tencent_cloud' && action !== 'pack-image') return this.runTencentNodeAction(instance, nodeId, hostInstanceId, action, accountContext);
 
 
-    if (action === 'start') {
-      const response = await this.performAliyunRpcRequest({
-        accessKeyId: accountContext.accessKeyId,
-        accessKeySecret: accountContext.accessKeySecret,
-        regionId: accountContext.defaultRegion,
-        action: 'StartInstance',
-        parameters: {
-          InstanceId: hostInstanceId,
-        },
-      });
+    if (action === 'start' || action === 'stop' || action === 'reboot')
+      return this.submitAliyunNodePower(hostInstanceId, action, accountContext);
 
-      return { status: 'accepted', action, response };
-    }
-
-    if (action === 'stop') {
-      const response = await this.performAliyunRpcRequest({
-        accessKeyId: accountContext.accessKeyId,
-        accessKeySecret: accountContext.accessKeySecret,
-        regionId: accountContext.defaultRegion,
-        action: 'StopInstance',
-        parameters: {
-          InstanceId: hostInstanceId,
-          ForceStop: 'true',
-        },
-      });
-
-      return { status: 'accepted', action, response };
-    }
-
-    if (action === 'reboot') {
-      const response = await this.performAliyunRpcRequest({
-        accessKeyId: accountContext.accessKeyId,
-        accessKeySecret: accountContext.accessKeySecret,
-        regionId: accountContext.defaultRegion,
-        action: 'RebootInstance',
-        parameters: {
-          InstanceId: hostInstanceId,
-          ForceStop: 'true',
-        },
-      });
-
-      return { status: 'accepted', action, response };
-    }
-
-    if (action === 'open-vnc') {
-      const response = await this.performAliyunRpcRequest<{
-        VncUrl?: string;
-      }>({
-        accessKeyId: accountContext.accessKeyId,
-        accessKeySecret: accountContext.accessKeySecret,
-        regionId: accountContext.defaultRegion,
-        action: 'DescribeInstanceVncUrl',
-        parameters: {
-          InstanceId: hostInstanceId,
-        },
-      });
-
-      const vncUrl = response.VncUrl?.trim() || null;
-      const webTerminalUrl = vncUrl
-        ? await this.buildAliyunVncConsoleUrl(instance, nodeId, hostInstanceId, vncUrl)
-        : null;
-
-      return {
-        status: 'accepted',
-        action,
-        vncUrl,
-        webTerminalUrl,
-      };
-    }
+    if (action === 'open-vnc') return this.openAliyunVnc(instance, nodeId, hostInstanceId, accountContext);
 
     const displayName = payload.displayName?.trim() || `${nodeId}-snapshot`;
     if (packMode === 'dry-run') {
@@ -191,7 +136,7 @@ export class RangeInstanceNodeActionsService {
     if (!ownerUserId || !accountContext.accountUid || !accountContext.cloudAccountContextId) throw new ConflictException('打包需要明确 owner 和已验证云账号。');
     const artifact = await this.packedImages.begin({ cloudAccountContextId: accountContext.cloudAccountContextId, cloudAccountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, ownerUserId, sourceRangeInstanceId: rangeInstanceId, sourceHostKey: nodeId, sourceInstanceId: hostInstanceId }, {
       id: accountContext.cloudAccountContextId, provider: accountContext.provider, accountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, zoneId: accountContext.defaultZoneId, accessKeyId: accountContext.accessKeyId, accessKeySecret: accountContext.accessKeySecret, imageImportBucket: accountContext.imageImportBucket, status: 'ready',
-    }, { displayName, defaultHostName, defaultPassword: defaultPassword ? encryptPlatformImageDefaultPassword(defaultPassword) : null, description });
+    }, { displayName, defaultHostName, defaultPassword: defaultPassword ? encryptPlatformImageDefaultPassword(defaultPassword) : null, description }, currentUser);
     let packPhase: PackedImagePhase = 'create_image';
     try {
       if (accountContext.provider === 'alibaba_cloud') await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
@@ -299,13 +244,122 @@ export class RangeInstanceNodeActionsService {
     }
   }
 
-  private async runTencentNodeAction(instance: RangeInstanceRecord, nodeId: string, instanceId: string, action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns'>, account: SystemCloudAccountContext) {
-    if (action === 'pack-image') throw new ConflictException('腾讯云镜像打包需由已绑定来源的镜像服务执行。');
+  private async openAliyunVnc(instance: RangeInstanceRecord, nodeId: string, hostId: string, account: SystemCloudAccountContext) {
+    const response = await this.performAliyunRpcRequest<{ VncUrl?: string }>({
+      accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion,
+      action: 'DescribeInstanceVncUrl', parameters: { InstanceId: hostId },
+    });
+    const vncUrl = response.VncUrl?.trim() || null;
+    const webTerminalUrl = vncUrl ? await this.buildAliyunVncConsoleUrl(instance, nodeId, hostId, vncUrl) : null;
+    return { status: 'accepted', action: 'open-vnc', vncUrl, webTerminalUrl };
+  }
+
+  private async submitAliyunNodePower(instanceId: string, action: TeachingNodePowerAction, account: SystemCloudAccountContext) {
+    if (action === 'reboot') return this.rebootAliyunNode(account, instanceId);
+    const response = await this.performAliyunRpcRequest<{ RequestId?: string }>({
+      accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion,
+      action: action === 'start' ? 'StartInstance' : 'StopInstance',
+      parameters: { InstanceId: instanceId, ...(action === 'stop' ? { ForceStop: 'true' } : {}) },
+    });
+    return { status: 'accepted', action, response };
+  }
+
+  async readTeachingRangeNodes(instance: RangeInstanceRecord, keys: string[], allowPrivate = false) {
+    const facts = new Map<string, TeachingNodeFact>();
+    const source = instance.resourceSummary?.executionContext;
+    const workspaceId = instance.cloudWorkspaceId;
+    if (!keys.length || !workspaceId || !source || !allowPrivate && !instance.teachingAttemptId || instance.instanceMode !== 'range'
+      || instance.status !== 'running' || instance.resourceSummary?.mode !== 'opentofu') return { facts };
+    const account = await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: source.cloudAccountContextId });
+    if (!account.accountUidResolved || account.provider !== instance.cloudProvider || source.cloudAccountUid !== account.accountUid
+      || source.regionId !== account.defaultRegion || source.cloudAccountContextId !== account.cloudAccountContextId) return { facts };
+    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
+    const inventories = await readPatrolInventories(this.adminRepository, [instance], jobs,
+      { provider: account.provider, accountUid: source.cloudAccountUid, cloudWorkspaceId: workspaceId });
+    const inventory = inventories.find(item => item.context.cloudAccountContextId === source.cloudAccountContextId
+      && item.context.regionId === source.regionId && item.context.zoneId === source.zoneId);
+    const hosts = keys.flatMap(key => {
+      const id = instance.resourceSummary?.hostIds?.[key];
+      const origin = id && inventory?.birthSources.get(`ecs:${id}`);
+      return id && origin ? [{ key, id, origin }] : [];
+    });
+    if (!hosts.length || new Set(hosts.map(host => host.id)).size !== hosts.length) return { facts };
+    const observation = (status: string | null | undefined, candidates: unknown[]): TeachingNodeFact => {
+      const state = status === 'Running' ? 'running' : status === 'Stopped' ? 'stopped'
+        : status === 'Starting' ? 'starting' : status === 'Stopping' ? 'stopping' : 'unknown';
+      const ip = candidates.find((value): value is string => typeof value === 'string' && Boolean(isIP(value)));
+      return { state, ip: state === 'running' ? ip ?? null : null };
+    };
+    for (let offset = 0; offset < hosts.length; offset += 50) {
+      const batch = hosts.slice(offset, offset + 50);
+      const ids = batch.map(host => host.id);
+      if (account.provider === 'tencent_cloud') {
+        const details = await describeTencentInstances(account, { instanceIds: ids });
+        for (const host of batch) {
+          const matches = details.filter(detail => detail.instanceId === host.id);
+          const detail = matches[0];
+          if (matches.length !== 1 || detail.tags.PlatformCreateJobId !== host.origin) continue;
+          try { assertTencentOwnedInstance(instance, account, detail, host.key); } catch { continue; }
+          facts.set(host.key, observation(detail.status, [detail.publicIp, detail.privateIp]));
+        }
+      } else if (account.provider === 'alibaba_cloud') {
+        const description = await this.performAliyunRpcRequest({
+          accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion,
+          action: 'DescribeInstances', parameters: { InstanceIds: JSON.stringify(ids), PageSize: '50' },
+        });
+        const details = cloudItems<{ InstanceId?: string; RegionId?: string; Status?: string;
+          EipAddress?: { IpAddress?: string }; PublicIpAddress?: { IpAddress?: string[] };
+          VpcAttributes?: { PrivateIpAddress?: { IpAddress?: string[] } } }>(description, 'Instances', 'Instance');
+        for (const host of batch) {
+          const matches = details.filter(detail => detail.InstanceId === host.id);
+          const detail = matches[0];
+          if (matches.length !== 1 || detail.RegionId !== account.defaultRegion) continue;
+          let tags: Record<string, string>;
+          try { tags = readAliyunPowerTags(detail); } catch { continue; }
+          if (tags.CreatedBy !== 'cyber-range-platform' || tags.RangeInstanceId !== instance.id || tags.PlatformUserId !== instance.ownerUserId
+            || tags.CloudAccountContextId !== source.cloudAccountContextId || tags.CloudAccountUid !== source.cloudAccountUid
+            || tags.PlatformHostKey !== host.key || tags.PlatformCreateJobId !== host.origin) continue;
+          const publicIps = detail.PublicIpAddress?.IpAddress;
+          const privateIps = detail.VpcAttributes?.PrivateIpAddress?.IpAddress;
+          facts.set(host.key, observation(detail.Status, [detail.EipAddress?.IpAddress,
+            ...(Array.isArray(publicIps) ? publicIps : []), ...(Array.isArray(privateIps) ? privateIps : [])]));
+        }
+      }
+    }
+    return { facts, account };
+  }
+
+  async prepareTeachingRangeNodePower(instance: RangeInstanceRecord, key: string, action: TeachingNodePowerAction, allowPrivate = false) {
+    const { facts, account } = await this.readTeachingRangeNodes(instance, [key], allowPrivate);
+    if (!account || facts.get(key)?.state !== (action === 'start' ? 'stopped' : 'running'))
+      throw new ConflictException('原云账号下的节点当前不允许此操作。');
+    const hostId = this.resolveHostInstanceId(instance, key);
+    return async () => {
+      const result = await (account.provider === 'tencent_cloud'
+        ? this.submitTencentNodeAction(hostId, action, account) : this.submitAliyunNodePower(hostId, action, account));
+      const receipt = 'response' in result ? result.response?.RequestId : null;
+      if (typeof receipt !== 'string' || !receipt.trim()) throw new BadGatewayException('节点请求缺少云端受理回执。');
+    };
+  }
+
+  private async verifyTencentNodeAction(instance: RangeInstanceRecord, nodeId: string, instanceId: string,
+    action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns' | 'pack-image'>, account: SystemCloudAccountContext) {
     const [detail] = await describeTencentInstances(account, { instanceIds: [instanceId] });
     if (!detail) throw new NotFoundException('Tencent CVM node was not found');
     assertTencentOwnedInstance(instance, account, detail, nodeId);
     if (action === 'start' && detail.status !== 'Stopped' || ['stop', 'reboot'].includes(action) && detail.status !== 'Running')
       throw new ConflictException('腾讯云节点当前状态不允许此操作。');
+  }
+
+  private async runTencentNodeAction(instance: RangeInstanceRecord, nodeId: string, instanceId: string,
+    action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns'>, account: SystemCloudAccountContext) {
+    if (action === 'pack-image') throw new ConflictException('腾讯云镜像打包需由已绑定来源的镜像服务执行。');
+    await this.verifyTencentNodeAction(instance, nodeId, instanceId, action, account);
+    return this.submitTencentNodeAction(instanceId, action, account);
+  }
+
+  private async submitTencentNodeAction(instanceId: string, action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns' | 'pack-image'>,
+    account: SystemCloudAccountContext) {
     const cloudAction = { start: 'StartInstances', stop: 'StopInstances', reboot: 'RebootInstances', 'open-vnc': 'DescribeInstanceVncUrl' }[action];
     const response = await requestTencentCloud<{ RequestId: string; InstanceVncUrl?: string }>({ service: 'cvm', version: '2017-03-12', action: cloudAction,
       regionId: account.defaultRegion, accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret,
@@ -323,6 +377,102 @@ export class RangeInstanceNodeActionsService {
       webTerminalUrl: `https://img.qcloud.com/qcloud/app/active_vnc/index.html?InstanceVncUrl=${encodeURIComponent(decoded)}` };
   }
 
+  private async verifiedRunningSingle(instance: RangeInstanceRecord) {
+    assertPowerAllowsMutation(instance);
+    const config = instance.singleInstanceConfig;
+    if (!config?.cloudAccountContextId || !config.cloudAccountUid || !config.regionId || !config.hostKey
+      || !instance.resourceSummary || instance.resourceSummary.mode === 'dry-run') {
+      throw new ConflictException('实例缺少已核验的原云账号或单机资源。');
+    }
+    const hostId = this.resolveHostInstanceId(instance, config.hostKey);
+    const proven = await readProvenSingleInstanceIds(this.adminRepository, instance, { independentOnly: true });
+    if (!proven.has(hostId)) throw new ConflictException('原开通回执或资源账本无法确认这台主机。');
+    const account = await this.systemConfigService.getAccountContextById(config.cloudAccountContextId);
+    if (account.provider !== instance.cloudProvider || !account.accountUidResolved || account.cloudAccountContextId !== config.cloudAccountContextId
+      || account.accountUid !== config.cloudAccountUid || account.defaultRegion !== config.regionId
+      || !account.accessKeyId.trim() || !account.accessKeySecret.trim()) {
+      throw new ConflictException('实例云账号与创建时绑定不符。');
+    }
+    if (account.provider === 'tencent_cloud') {
+      await this.verifyTencentNodeAction(instance, config.hostKey, hostId, 'reboot', account);
+    } else if (account.provider === 'alibaba_cloud') {
+      const description = await this.performAliyunRpcRequest({
+        accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion,
+        action: 'DescribeInstances', parameters: { InstanceIds: JSON.stringify([hostId]) },
+      });
+      const hosts = cloudItems<{ InstanceId?: string; RegionId?: string; Status?: string }>(description, 'Instances', 'Instance');
+      if (hosts.length !== 1 || hosts[0].InstanceId !== hostId || hosts[0].RegionId !== account.defaultRegion || hosts[0].Status !== 'Running') {
+        throw new ConflictException('原云账号下未核验到运行中的单机。');
+      }
+      const tags = readAliyunPowerTags(hosts[0]);
+      const sourceJobId = config.opentofuCreateJobId ?? config.nativeCreateJobId;
+      if (tags.CreatedBy !== 'cyber-range-platform' || tags.RangeInstanceId !== instance.id
+        || tags.PlatformUserId !== instance.ownerUserId || tags.PlatformCreateJobId !== sourceJobId) {
+        throw new ConflictException('云端主机归属与原开通记录不符。');
+      }
+    } else {
+      throw new ConflictException('实例云厂商不支持此操作。');
+    }
+    return { account, hostId };
+  }
+
+  async openVerifiedClassVnc(target: { instanceId: string; workspaceId: string; ownerUserId: string; version: string;
+    mode: 'single' | 'range'; nodeId: string; hostId: string }) {
+    const instance = await this.adminRepository.getRangeInstanceById(target.instanceId);
+    if (!instance?.teachingAttemptId || !instance.teachingPaperItemId || instance.cloudWorkspaceId !== target.workspaceId || instance.ownerUserId !== target.ownerUserId
+      || instance.instanceMode !== target.mode || instance.status !== 'running' || instance.updatedAt.toISOString() !== target.version
+      || this.resolveHostInstanceId(instance, target.nodeId) !== target.hostId) throw new ConflictException('靶机状态已变化，请核对当前实例。');
+    assertPowerAllowsMutation(instance);
+    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
+    if (jobs.some(job => job.status === 'pending' || job.status === 'running')) throw new ConflictException('靶机仍在执行作业，请等待作业结束。');
+    let account: SystemCloudAccountContext;
+    if (instance.instanceMode === 'single') {
+      if (instance.singleInstanceConfig?.hostKey !== target.nodeId) throw new ConflictException('单机来源已变化。');
+      account = (await this.verifiedRunningSingle(instance)).account;
+    } else {
+      const cloud = await this.readTeachingRangeNodes(instance, [target.nodeId]);
+      if (!cloud.account || cloud.facts.get(target.nodeId)?.state !== 'running') throw new ConflictException('原云账号下未核验到运行中的节点。');
+      account = cloud.account;
+    }
+    const result = account.provider === 'tencent_cloud' ? await this.submitTencentNodeAction(target.hostId, 'open-vnc', account)
+      : await this.openAliyunVnc(instance, target.nodeId, target.hostId, account);
+    if (!result.webTerminalUrl) throw new BadGatewayException('云端暂未返回 VNC 控制台地址。');
+    return result.webTerminalUrl;
+  }
+
+  async prepareVerifiedSingleInstanceReboot(input: {
+    instanceId: string;
+    workspaceId: string;
+    ownerUserId: string;
+    version: string;
+  }) {
+    const instance = await this.adminRepository.getRangeInstanceById(input.instanceId);
+    if (!instance || instance.cloudWorkspaceId !== input.workspaceId || instance.ownerUserId !== input.ownerUserId
+      || instance.instanceMode !== 'single' || instance.status !== 'running' || instance.updatedAt.toISOString() !== input.version) {
+      throw new ConflictException('实例状态已变化，请核对当前状态。');
+    }
+    const { account, hostId } = await this.verifiedRunningSingle(instance);
+    return async () => {
+      const { response } = account.provider === 'tencent_cloud'
+        ? await this.submitTencentNodeAction(hostId, 'reboot', account)
+        : await this.rebootAliyunNode(account, hostId);
+      if (typeof response?.RequestId !== 'string' || !response.RequestId.trim()) {
+        throw new BadGatewayException('重启请求缺少云端受理回执。');
+      }
+    };
+  }
+
+  private async rebootAliyunNode(account: SystemCloudAccountContext, instanceId: string) {
+    const response = await this.performAliyunRpcRequest<{ RequestId?: string }>({
+      accessKeyId: account.accessKeyId,
+      accessKeySecret: account.accessKeySecret,
+      regionId: account.defaultRegion,
+      action: 'RebootInstance',
+      parameters: { InstanceId: instanceId, ForceStop: 'true' },
+    });
+    return { status: 'accepted', action: 'reboot', response };
+  }
+
   async runSingleInstanceAction(
     rangeInstanceId: string,
     action: 'reboot' | 'open-vnc' | 'pack-image',
@@ -338,6 +488,12 @@ export class RangeInstanceNodeActionsService {
     if (instance.instanceMode !== 'single') {
       throw new NotFoundException('Single instance not found');
     }
+
+    if (currentUser && !canAccessAllInstanceOwners(currentUser) && instance.ownerUserId !== currentUser.id) {
+      throw new ForbiddenException('Single instance access denied');
+    }
+    if (action === 'reboot') assertPrivateInstanceUse(instance, '从通用入口重启');
+    if (action === 'pack-image') assertPrivateInstanceUse(instance, '打包镜像');
 
     const hostKey =
       instance.singleInstanceConfig?.hostKey ??

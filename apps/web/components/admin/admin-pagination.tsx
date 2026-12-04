@@ -1,5 +1,6 @@
 'use client';
 
+import { ContentActivity } from './shared/content-activity';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -55,8 +56,16 @@ export function buildVisiblePages(totalPages: number, currentPage: number): Visi
   return [1, 'ellipsis-left', page - 1, page, page + 1, 'ellipsis-right', count];
 }
 
-export function useAdminPageSize() {
-  const [pageSize, setPageSizeState] = useState<AdminPageSize>(DEFAULT_ADMIN_PAGE_SIZE);
+export function savedAdminPageSize() {
+  return typeof window === 'undefined' ? DEFAULT_ADMIN_PAGE_SIZE : parsePageSize(window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY));
+}
+
+export function useAdminPageSize(initialSize?: number) {
+  const [pageSize, setPageSizeState] = useState<AdminPageSize>(() => {
+    if (ADMIN_PAGE_SIZE_OPTIONS.includes(initialSize as AdminPageSize)) return initialSize as AdminPageSize;
+    // The authenticated list mounts after hydration, so the first query can use the saved size.
+    return savedAdminPageSize();
+  });
 
   useEffect(() => {
     const savedPageSize = window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
@@ -65,8 +74,6 @@ export function useAdminPageSize() {
     if (nextPageSize === DEFAULT_ADMIN_PAGE_SIZE && savedPageSize !== null && savedPageSize !== String(nextPageSize)) {
       window.localStorage.removeItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
     }
-
-    setPageSizeState(nextPageSize);
   }, []);
 
   const setPageSize = useCallback((nextValue: number | string) => {
@@ -91,18 +98,31 @@ export function AdminPaginationControls({
   pageSize,
   pagination,
   isPending = false,
+  isTotalKnown = true,
+  disabled = false,
+  unknownLabel = '总数暂不可用',
   onPageSizeChange,
+  navigationOnly = false,
   onPageSelect,
 }: {
   label: string;
-  pageSize: AdminPageSize;
+  pageSize: number;
   pagination: ReturnType<typeof getPagination>;
   isPending?: boolean;
-  onPageSizeChange: (value: AdminPageSize) => void;
+  isTotalKnown?: boolean;
+  disabled?: boolean;
+  unknownLabel?: string;
+  onPageSizeChange?: (value: AdminPageSize) => void;
+  navigationOnly?: boolean;
   onPageSelect: (page: number) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [jumpPageValue, setJumpPageValue] = useState(String(pagination.page));
+  const showNavigation = !isTotalKnown || isPending || pagination.totalPages > 1;
+  const countOnly = !showNavigation && (!onPageSizeChange || pagination.totalItems <= ADMIN_PAGE_SIZE_OPTIONS[0]);
+  const controlsDisabled = disabled || !isTotalKnown;
+  const previousDisabled = controlsDisabled || pagination.page <= 1;
+  const nextDisabled = controlsDisabled || pagination.page >= pagination.totalPages;
   const visiblePages = buildVisiblePages(pagination.totalPages, pagination.page);
   useLayoutEffect(() => {
     setJumpPageValue(String(pagination.page));
@@ -110,6 +130,7 @@ export function AdminPaginationControls({
     if (body) body.scrollTop = 0;
   }, [label, pageSize, pagination.page]);
   function selectPage(value: number) {
+    if (controlsDisabled) return;
     const page = getPagination(pagination.totalPages, value, 1).page;
     if (page !== pagination.page) onPageSelect(page);
   }
@@ -120,19 +141,23 @@ export function AdminPaginationControls({
     setJumpPageValue(String(page));
     selectPage(page);
   }
+  let summary: React.ReactNode = `共 ${pagination.totalItems} 条`;
+  if (!isTotalKnown) summary = isPending ? <ContentActivity label="正在加载列表" /> : unknownLabel;
+  else if (isPending) summary = <ContentActivity label={`正在加载第 ${pagination.page} 页，共 ${pagination.totalItems} 条`} />;
+  else if (pagination.totalPages > 1) summary = `${pagination.itemStart}–${pagination.itemEnd} 条，${summary}`;
+
   return (
-    <div aria-label={label} aria-busy={isPending || undefined} className="admin-pagination" ref={root}>
-      <span className="admin-pagination-summary">
-        {isPending ? `正在加载第 ${pagination.page} 页，共 ${pagination.totalItems} 条` : `显示 ${pagination.itemStart}–${pagination.itemEnd} 条，共 ${pagination.totalItems} 条`}
-      </span>
-      <div className="admin-pagination-actions">
-        <div className="admin-pagination-size">
-          <span>每页条数</span>
-          <Select value={String(pageSize)} onValueChange={(value) => onPageSizeChange(parsePageSize(value))}>
+    <div role="group" aria-label={label} aria-busy={isPending || undefined} data-single-page={isTotalKnown && pagination.totalPages === 1 || undefined}
+      data-count-only={countOnly || undefined} className="admin-pagination" ref={root}>
+      {countOnly && !navigationOnly && <span className="admin-pagination-summary">{summary}</span>}
+      {!countOnly && !navigationOnly && <div className="admin-pagination-meta">
+        <span className="admin-pagination-summary">{summary}</span>
+        {onPageSizeChange ? (
+          <Select disabled={controlsDisabled} value={String(pageSize)} onValueChange={value => onPageSizeChange(parsePageSize(value))}>
             <SelectTrigger aria-label="每页条数" size="sm">
-              <SelectValue />
+              <SelectValue>{pageSize} 条/页</SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent position="popper" side="top" align="start" className="admin-pagination-options">
               {ADMIN_PAGE_SIZE_OPTIONS.map((option) => (
                 <SelectItem key={option} value={String(option)}>
                   {option} 条
@@ -140,38 +165,53 @@ export function AdminPaginationControls({
               ))}
             </SelectContent>
           </Select>
-        </div>
-        <Pagination aria-label={`${label}导航`} className="mx-0 w-auto">
+        ) : <span className="admin-pagination-size">每页 {pageSize} 条</span>}
+      </div>}
+      {showNavigation && <div className="admin-pagination-actions">
+        <Pagination aria-label={`${label}导航`} className="mx-0 w-auto max-w-full">
           <PaginationContent className="flex-wrap justify-end">
-            <PaginationItem><PaginationPrevious aria-label="上一页" aria-disabled={pagination.page <= 1}
-              className="aria-disabled:pointer-events-none aria-disabled:opacity-50" href="#" tabIndex={pagination.page <= 1 ? -1 : 0}
-              text="上一页" onClick={event => { event.preventDefault(); selectPage(pagination.page - 1); }} /></PaginationItem>
+            <PaginationItem><PaginationPrevious aria-label="上一页" title="上一页" aria-disabled={previousDisabled}
+              href="#" tabIndex={previousDisabled ? -1 : 0} text=""
+              onClick={event => { event.preventDefault(); selectPage(pagination.page - 1); }} /></PaginationItem>
             {visiblePages.map(pageNumber => <PaginationItem key={pageNumber}>
-              {typeof pageNumber === 'number' ? <PaginationLink aria-label={`第 ${pageNumber} 页`} href="#" isActive={pageNumber === pagination.page}
+              {typeof pageNumber === 'number' ? <PaginationLink aria-label={`第 ${pageNumber} 页`} href="#" aria-disabled={controlsDisabled || undefined} tabIndex={controlsDisabled ? -1 : 0} isActive={pageNumber === pagination.page}
                 onClick={event => { event.preventDefault(); selectPage(pageNumber); }}>{pageNumber}</PaginationLink> : <PaginationEllipsis />}
             </PaginationItem>)}
-            <PaginationItem><PaginationNext aria-label="下一页" aria-disabled={pagination.page >= pagination.totalPages}
-              className="aria-disabled:pointer-events-none aria-disabled:opacity-50" href="#" tabIndex={pagination.page >= pagination.totalPages ? -1 : 0}
-              text="下一页" onClick={event => { event.preventDefault(); selectPage(pagination.page + 1); }} /></PaginationItem>
+            <PaginationItem><PaginationNext aria-label="下一页" title="下一页" aria-disabled={nextDisabled}
+              href="#" tabIndex={nextDisabled ? -1 : 0} text=""
+              onClick={event => { event.preventDefault(); selectPage(pagination.page + 1); }} /></PaginationItem>
           </PaginationContent>
         </Pagination>
-        <form className="admin-pagination-jump" noValidate onSubmit={event => { event.preventDefault(); jump(); }}>
+        {!navigationOnly && <div className="admin-pagination-jump">
           <label>
-            <span>跳转到</span>
+            到第
             <Input
-              aria-label="跳转到页码"
-              min={1}
-              max={pagination.totalPages}
-              type="number"
-              value={jumpPageValue}
-              onChange={(event) => setJumpPageValue(event.target.value)}
+              aria-label="跳转到页码" disabled={controlsDisabled} min={1} max={pagination.totalPages}
+              type="number" inputMode="numeric" value={jumpPageValue}
+              onChange={event => setJumpPageValue(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); jump(); }
+              }}
             />
+            页
           </label>
-          <Button aria-label="跳转" size="sm" type="submit" variant="outline">
-            跳转
-          </Button>
-        </form>
-      </div>
+          <Button disabled={controlsDisabled} size="sm" type="button" variant="outline" onClick={jump}>跳转</Button>
+        </div>}
+      </div>}
     </div>
   );
+}
+
+export function FixedPagePagination({
+  label, page, total, pageSize = DEFAULT_ADMIN_PAGE_SIZE, isPending = false, unknownLabel, onPageSelect,
+}: {
+  label: string; page: number; total?: number; pageSize?: number; isPending?: boolean;
+  unknownLabel?: string; onPageSelect: (page: number) => void;
+}) {
+  const pagination = getPagination(total ?? 0, page, pageSize);
+  useEffect(() => {
+    if (total !== undefined && !isPending && page !== pagination.page) onPageSelect(pagination.page);
+  }, [total, page, pagination.page, isPending, onPageSelect]);
+  return <AdminPaginationControls label={label} pagination={pagination} pageSize={pageSize} isTotalKnown={total !== undefined}
+    isPending={isPending} disabled={isPending} unknownLabel={unknownLabel} onPageSelect={onPageSelect} />;
 }

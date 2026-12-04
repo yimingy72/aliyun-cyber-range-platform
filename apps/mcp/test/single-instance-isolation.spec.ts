@@ -3,6 +3,60 @@ import { createToolRegistry } from '../src/server';
 import { PlatformApiClient } from '@aliyun-cyber-range/platform-api-client';
 const member = (id: string) => ({ id, name: id, singleInstanceConfig: { hostKey: 'ecs', imageDisplayName: 'Ubuntu' }, runtimeCredentials: { ecs: { username: 'root', password: 'synthetic-only' } } });
 describe('single instance MCP isolation', () => {
+  it('uses the original timing endpoints, scopes, preview and confirmation for a scheduled start', async () => {
+    const at = '2028-01-01T09:30:00+08:00', digest = 'a'.repeat(64);
+    const calls: Array<{ url: URL; method: string; body: unknown; headers: Headers }> = [];
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      const request = { url: new URL(url), method: init.method!, body: init.body ? JSON.parse(String(init.body)) : null, headers: new Headers(init.headers) };
+      calls.push(request);
+      if (request.method === 'GET') return Response.json({ target: { kind: 'single', id: 'single' }, action: 'resume', scheduledAt: at,
+        planDigest: digest, warnings: [], plans: [{ instanceId: 'single', instanceName: '单机', expiresAt: at,
+          accountUid: 'private-origin', hosts: [{ name: '主机', originalStatus: 'Stopped', diskIds: ['private-disk'] }] }] });
+      return Response.json({ status: 'scheduled' });
+    });
+    const registry = createToolRegistry(new PlatformApiClient({ baseUrl: 'http://platform.test', token: 'test', fetch: fetch as typeof globalThis.fetch }));
+    const args = { singleInstanceId: 'single', action: 'resume', at };
+    await expect(registry.callTool('single_instance_timing_preview', ['instances:read'], args)).rejects.toThrow('Forbidden');
+    const result = await registry.callTool('single_instance_timing_preview', ['instances:control'], args);
+    expect(calls[0].url.pathname).toBe('/admin/instance-power/single/single/preview');
+    expect(calls[0].url.searchParams.get('scheduledAt')).toBe(at);
+    expect(JSON.stringify(result)).not.toMatch(/private-origin|private-disk/);
+    await registry.callTool('single_instance_timing_submit', ['instances:control'], { ...args, planDigest: digest, confirmationId: 'confirm', idempotencyKey: 'key' });
+    expect(calls[1].body).toEqual({ action: 'resume', scheduledAt: at, planDigest: digest });
+    expect(calls[1].headers.get('x-confirmation-id')).toBe('confirm');
+    expect(calls[1].headers.get('x-idempotency-key')).toBe('key');
+    await registry.callTool('single_instance_schedule_cancel', ['instances:control'], { singleInstanceId: 'single', scheduleId: 'appointment', revision: 3 });
+    expect(calls[2].body).toEqual({ schedules: [{ instanceId: 'single', scheduleId: 'appointment', revision: 3 }] });
+  });
+  it('confirms immediate single power on the exact target without a schedule', async () => {
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      expect(new URL(url).pathname).toBe('/admin/instances/one/actions/power');
+      expect(JSON.parse(String(init.body))).toEqual({ action: 'resume' });
+      expect(new Headers(init.headers).get('x-confirmation-id')).toBe('original');
+      return Response.json({ status: 'accepted', jobId: 'job-1' });
+    });
+    const registry = createToolRegistry(new PlatformApiClient({ baseUrl: 'http://platform.test', token: 'fixture', fetch: fetch as typeof globalThis.fetch }));
+    const args = { singleInstanceId: 'one', action: 'resume', confirmationId: 'original', idempotencyKey: 'same' };
+    await expect(registry.callTool('single_instance_power', ['instances:read'], args)).rejects.toThrow('Forbidden');
+    await registry.callTool('single_instance_power', ['instances:control'], args);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('routes delegated range maintenance to the scoped endpoints and preserves confirmation metadata', async () => {
+    const paths: string[] = [];
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname; paths.push(path);
+      if (!init.method || init.method === 'GET') return Response.json({ version: 'v', nodes: [{ id: 'h', name: '应用', state: 'running', canStart: false, canStop: true, canReboot: true, operation: null }] });
+      expect(new Headers(init.headers).get('x-confirmation-id')).toBe('review');
+      return Response.json({ status: 'accepted' });
+    });
+    const registry = createToolRegistry(new PlatformApiClient({ baseUrl: 'http://platform.test', token: 'fixture', fetch: fetch as typeof globalThis.fetch }));
+    const args = { rangeInstanceId: 'range' }, confirmation = { confirmationId: 'review', idempotencyKey: 'stable' };
+    await registry.callTool('range_instance_delegated_nodes', ['ranges:control'], args);
+    await registry.callTool('range_instance_delegated_node_power', ['ranges:control'], { ...args, ...confirmation, nodeId: 'h', action: 'stop' });
+    await expect(registry.callTool('range_instance_delegated_release', ['ranges:control'], { ...args, ...confirmation })).rejects.toThrow('Forbidden');
+    await registry.callTool('range_instance_delegated_release', ['ranges:destroy'], { ...args, ...confirmation });
+    expect(paths).toEqual(['/admin/ranges/range/delegated/node-power', '/admin/ranges/range/delegated/nodes/h/power', '/admin/ranges/range/delegated-release']);
+  });
   it('reaches the exact detail endpoint and preserves destroyed-source pack receipt evidence through MCP redaction and schema', async () => {
     const calls: string[] = [];
     const packedImageArtifacts = [{ id: 'original-artifact', status: 'creating', phase: 'unknown', cloudErrorCode: 'UNKNOWN', sourceDiskIds: ['disk-original'] }];

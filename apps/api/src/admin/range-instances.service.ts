@@ -1,6 +1,13 @@
+import { portableRangeTemplateGraph } from './range-template-portable-graph';
+import { TeachingMaintenanceAccess, type TeachingMaintenanceTarget } from '../teaching/teaching-maintenance-access';
+import { teachingGraphDiff, teachingGraphDraft, teachingGraphFields } from '../teaching/teaching-topology-draft';
+import { teachingRuntimeTopology } from '../teaching/teaching-runtime-topology';
+import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { compiledInstanceTopology } from '../provisioning/compiled-instance-topology';
+import { assertPrivateInstanceUse, instanceListFilter, instanceListSource, instanceTeachingContexts, isTeachingRange, type InstanceListFilterInput } from './instance-list-source';
 import { createHash, randomUUID } from 'node:crypto';
-import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
-import { buildRangeChangeApproval, expectedRangeChangeSummary, rangeDraftSourceDigest } from './range-draft-change-policy';
+import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId, runInCloudWorkspace } from '../auth/cloud-workspace-scope';
+import { buildRangeChangeApproval, expectedRangeChangeSummary, rangeChangeDigest, rangeDraftSourceDigest } from './range-draft-change-policy';
 import { SaveRangeInstanceAsTemplateDto } from './dto/range-instance-template-copy.dto';
 import { assertExistingHostBootstrapUnchanged } from './range-host-bootstrap-policy';
 export { assertExistingHostBootstrapUnchanged } from './range-host-bootstrap-policy';
@@ -10,10 +17,10 @@ import { rangePackedImageArtifactSummaries } from './packed-image-diagnostic';
 import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
 import { assertTencentOwnedInstance, describeTencentInstances } from './tencent-cloud-resources';
 
-import { listAllInstanceOwners } from './instance-list-owner';
+import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll, instanceHistoryJobs, listAllReadableInstanceOwners } from './instance-list-owner';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import {
-  type ScenarioGraphDraft,
+  compileTemplateTopology, type ScenarioGraphDraft,
   type TemplateAuthoringMetadata,
 } from '@aliyun-cyber-range/scenario-runtime/compiled';
 
@@ -28,6 +35,7 @@ import {
   type CreateIdempotentOperationInput,
   RangeTemplateCompiledSpec,
   RangeTemplateTopologySpec,
+  RangeTemplateVersionRecord,
   RangeRuntimeCredentials,
 } from './admin.repository';
 import type { SessionUserProfile } from './admin-user-auth';
@@ -41,9 +49,11 @@ import { RangeTemplatesService } from './range-templates.service';
 import { validateRangeInstanceDraftPayload } from './range-instance-draft.validation';
 import { resolveTemplateImageOsHints } from './template-image-os-hints';
 import { buildRangeRecoverySummary } from './range-instance-recovery';
-import { SystemConfigService } from './system-config.service';
+import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
+import type { TeachingTemplateSource } from '../teaching/teaching-template-source';
 import { CidrPoolService } from '../provisioning/cidr-pool.service';
 import { ProvisioningWorkerService } from '../provisioning/provisioning-worker.service';
+import { TeachingEnvironmentClosureService } from '../provisioning/teaching-environment-closure.service';
 import { assertPlatformExpirationSupportsCloudDeadline } from '../provisioning/cloud-release-deadlines';
 import { RangeNetworkDiagnosticsService } from './range-network-diagnostics.service';
 import { rangeLaunchBatches } from './range-launch-batches';
@@ -51,7 +61,11 @@ import { rangeLaunchBatches } from './range-launch-batches';
 const ALICLOUD_ECS_API_VERSION = '2014-05-26';
 const ALICLOUD_SIGNATURE_METHOD = 'HMAC-SHA1';
 const ALICLOUD_SIGNATURE_VERSION = '1.0';
-type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role'>;
+type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager' | 'permissions' | 'cloudWorkspaceId'>;
+type RangeTemplate = NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>;
+type LaunchTemplate = Pick<RangeTemplate, 'id' | 'name' | 'slug' | 'cloudProvider'>
+  & Partial<Pick<RangeTemplate, 'topologyGraph' | 'topologySpec' | 'scenarioTemplateSpec' | 'compiledProvisionSpec' | 'compiledSpec'>>;
+type TeachingRangeLaunch = { learnerId?: string; attemptId: string; paperItemId: string; requestId: string };
 
 @Injectable()
 export class RangeInstancesService {
@@ -62,39 +76,54 @@ export class RangeInstancesService {
     private readonly cidrPoolService: CidrPoolService,
     private readonly provisioningWorkerService: ProvisioningWorkerService,
     @Optional() private readonly rangeNetworkDiagnosticsService?: RangeNetworkDiagnosticsService,
+    @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
+    @Optional() private readonly teachingAccess?: TeachingMaintenanceAccess,
   ) {}
 
-  async list(currentUser?: AuthenticatedUser, view: 'active' | 'history' = 'active', owner?: string) {
-    const allOwners = listAllInstanceOwners(currentUser, owner);
-    const instances = await this.adminRepository.listRangeInstances();
-    const scopedInstances =
-      currentUser && !allOwners
-        ? instances.filter((instance) => instance.ownerUserId === currentUser.id)
-        : instances;
-    const templates = await this.adminRepository.listRangeTemplates();
-    const templateNameById = new Map(
-      templates.map((template) => [template.id, template.name?.trim() || template.slug]),
-    );
-    const rangeInstances = scopedInstances.filter(instance => instance.instanceMode === 'range');
-    const batches = rangeLaunchBatches(rangeInstances,
-      await this.adminRepository.listRangeLaunchReceipts(rangeInstances.map(instance => instance.id)));
-
-    const hydratedInstances = await Promise.all(
-      scopedInstances
-        .filter((instance) => instance.instanceMode === 'range')
-        .map((instance) => this.attachRecoverySummary(instance)),
-    );
-
-    const listItems = hydratedInstances
-      .filter((instance): instance is NonNullable<typeof instance> => Boolean(instance))
-      .map((instance) => ({ ...toRangeInstanceListItem(instance, templateNameById), launchBatch: batches.get(instance.id) ?? null }))
-      .filter((instance) =>
-        view === 'history' ? isRangeInstanceHistoryStatus(instance.status) : !isRangeInstanceHistoryStatus(instance.status),
-      );
-
+  async list(currentUser?: AuthenticatedUser, view: 'active' | 'history' = 'active', owner?: string, filterInput: InstanceListFilterInput = {}) {
+    const filter = instanceListFilter(filterInput, currentUser?.id);
+    const requestedAllOwners = listAllReadableInstanceOwners(currentUser, 'range', owner);
+    const isManager = canAccessAllInstanceOwners(currentUser);
+    const allOwners = requestedAllOwners || Boolean(filter.creatorUserId && isManager);
+    const accessibleInstances = await this.adminRepository.listRangeDirectory(allOwners ? undefined : currentUser?.id);
+    const matchingInstances = accessibleInstances.filter(instance =>
+      (!filter.creatorUserId || instance.creatorUserId === filter.creatorUserId) && (!filter.id || instance.id === filter.id)
+      && (filter.source === 'all' || instanceListSource(instance) === filter.source)
+      && isRangeInstanceHistoryStatus(instance.status) === (view === 'history'));
+    const missingNames = [...new Set(matchingInstances.flatMap(row => row.templateId && !row.templateNameSnapshot?.trim() ? [row.templateId] : []))];
+    const [templates, receipts, contexts, jobs] = await Promise.all([
+      missingNames.length ? this.adminRepository.listRangeTemplateNames(missingNames) : [],
+      this.adminRepository.listRangeLaunchReceipts(accessibleInstances.map(row => row.id)),
+      instanceTeachingContexts(this.adminRepository, matchingInstances, isManager || hasWorkspaceInstanceReadAll(currentUser, 'range')),
+      instanceHistoryJobs(this.adminRepository, 'range', currentUser, matchingInstances, view === 'history' && filterInput.historyJobs === true),
+    ]);
+    const templateNameById = new Map(templates.map(template => [template.id, template.name?.trim() || template.slug]));
+    const batches = rangeLaunchBatches(accessibleInstances, receipts);
+    const visibleBatchCounts = new Map<string, number>();
+    for (const instance of matchingInstances) {
+      const batch = batches.get(instance.id);
+      if (batch) visibleBatchCounts.set(batch.id, (visibleBatchCounts.get(batch.id) ?? 0) + 1);
+    }
+    const filteredContext = Boolean(filter.creatorUserId || filter.id || filter.source !== 'all');
     return attachCreatedByUsernames(
       this.adminRepository,
-      listItems,
+      matchingInstances.map(instance => {
+        const batch = batches.get(instance.id);
+        // A filtered row must not retain a batch action that could affect hidden members.
+        const completeBatch = batch && (!filteredContext || visibleBatchCounts.get(batch.id) === batch.quantity);
+        const teaching = isTeachingRange(instance);
+        const readOnly = Boolean(currentUser && !isManager && (instance.ownerUserId !== currentUser.id || teaching));
+        const row = toRangeInstanceListItem(instance, templateNameById);
+        return {
+          ...row,
+          ...(readOnly ? { powerControl: null, dnatPublicIp: null, errorSummary: null, readOnly: true } : {}),
+          ...(readOnly && teaching ? { templateId: null, templateNameSnapshot: null, lastJobId: null } : {}),
+          ...(jobs ? { historyJobs: jobs.get(instance.id) ?? [] } : {}),
+          source: instanceListSource(instance),
+          teachingContext: contexts.get(instance.id) ?? null,
+          launchBatch: completeBatch && !readOnly ? batch : null,
+        };
+      }),
     );
   }
 
@@ -105,15 +134,22 @@ export class RangeInstancesService {
       throw new NotFoundException('Range instance not found');
     }
 
+    const readAllAllowed = hasWorkspaceInstanceReadAll(currentUser, 'range');
+    const isManager = canAccessAllInstanceOwners(currentUser);
+    if (currentUser && !isManager && (instance.ownerUserId !== currentUser.id || instanceListSource(instance) !== 'private') && instance.instanceMode === 'range' && readAllAllowed) {
+      const contexts = await instanceTeachingContexts(this.adminRepository, [instance], true);
+      return {
+        ...await this.withCreatorUsername(toRangeInstanceListItem(instance, new Map())),
+        powerControl: null, dnatPublicIp: null, errorSummary: null,
+        source: instanceListSource(instance), teachingContext: contexts.get(instance.id) ?? null,
+        readOnly: true as const,
+      };
+    }
     if (currentUser) {
       this.assertInstanceOwnerOrAdmin(instance, currentUser);
     }
 
     const hydrated = await this.attachRecoverySummary(instance);
-
-    if (!hydrated) {
-      throw new NotFoundException('Range instance not found');
-    }
 
     let networkDiagnostics: Awaited<ReturnType<RangeNetworkDiagnosticsService['get']>> | undefined;
     if (options?.includeNetworkDiagnostics) {
@@ -132,8 +168,16 @@ export class RangeInstancesService {
     const packedImageArtifacts = await rangePackedImageArtifactSummaries(instance, this.adminRepository);
     const packSourceSnapshots = currentUser ? await readPackedImageSourceSnapshots(packedImageArtifacts, this.systemConfigService) : [];
 
+    const { teachingAttemptId, teachingPaperItemId, ...detail } = hydrated;
+    const contexts = await instanceTeachingContexts(this.adminRepository, [instance], isManager || readAllAllowed);
+    const source = instanceListSource({ teachingAttemptId, teachingPaperItemId });
+    const canReadCredentials = source === 'private' && (currentUser?.rbacMode !== 'enforce' || isManager || !!currentUser.permissions?.includes('range.credentials.read'));
     return {
-      ...hydrated,
+      ...await this.withCreatorUsername(detail),
+      runtimeCredentials: canReadCredentials ? detail.runtimeCredentials : null,
+      accessEntry: canReadCredentials ? detail.accessEntry : null,
+      source,
+      teachingContext: contexts.get(instance.id) ?? null,
       powerControl: publicPowerControl(hydrated.powerControl),
       resourceSummary: hydrated.resourceSummary ? { ...hydrated.resourceSummary, dnsVerification: undefined } : hydrated.resourceSummary,
       dnsVerification: publicDnsVerification(hydrated.resourceSummary?.dnsVerification),
@@ -141,7 +185,7 @@ export class RangeInstancesService {
       sourceTemplateRevision,
       packedImageArtifacts, packSourceSnapshots,
       ...(networkDiagnostics ? { networkDiagnostics } : {}),
-      runtimeTopologySpec: (await this.adminRepository.listProvisionJobs()).find(job => job.rangeInstanceId === id
+      runtimeTopologySpec: (await this.adminRepository.listProvisionJobs(id)).find(job => job.rangeInstanceId === id
         && job.status === 'succeeded' && job.topologySnapshot && ['create','retry','update'].includes(job.jobType))?.topologySnapshot?.topologySpec ?? null,
     };
   }
@@ -157,6 +201,7 @@ export class RangeInstancesService {
       this.assertInstanceOwnerOrAdmin(instance, currentUser);
     }
 
+    assertPrivateInstanceUse(instance, '从通用入口读取凭据');
     return {
       id: instance.id,
       runtimeCredentials: instance.runtimeCredentials ?? null,
@@ -234,6 +279,7 @@ export class RangeInstancesService {
     const instance = await this.adminRepository.createRangeInstance({
       ...input,
       createdBy: currentUser?.id ?? input.createdBy,
+      creatorUserId: currentUser?.id ?? null,
       ownerUserId: currentUser?.id ?? input.ownerUserId,
       sourceTemplateVersionId: sourceTemplateVersion.id,
       templateNameSnapshot: template.name,
@@ -247,15 +293,6 @@ export class RangeInstancesService {
 
   async launch(input: LaunchRangeInstanceDto, currentUser?: AuthenticatedUser) {
     this.assertFutureInstanceExpiration(input.expiresAt);
-    const requestScope = getCurrentCloudWorkspaceScope();
-    const account = requestScope && !('system' in requestScope) ? await this.systemConfigService.getExecutionAccountContext() : null;
-    if (account?.provider === 'tencent_cloud' && Date.parse(input.expiresAt) - Date.now() < 600_000) {
-      throw new ConflictException('腾讯云编排实例有效期至少为 10 分钟，以便设置云端定时回收。');
-    }
-    if (account && (!account.cloudAccountContextId || !account.accountUid || !account.accountUidResolved)) {
-      throw new ConflictException('创建编排实例前必须验证当前工作空间的云账号。');
-    }
-
     const template = await this.adminRepository.getRangeTemplateById(input.templateId);
 
     if (!template) {
@@ -265,8 +302,8 @@ export class RangeInstancesService {
     this.assertRangeProvisioningEnabled(template.cloudProvider);
     try { assertPlatformExpirationSupportsCloudDeadline(template.cloudProvider, input.expiresAt); }
     catch (error) { throw new ConflictException(error instanceof Error ? error.message : '云端截止时间不可用。'); }
-    if (account && template.cloudProvider !== account.provider) {
-      throw new ConflictException('模板云厂商与当前已验证账号不一致。');
+    if (template.cloudProvider === 'tencent_cloud' && Date.parse(input.expiresAt) - Date.now() < 600_000) {
+      throw new ConflictException('腾讯云编排实例有效期至少为 10 分钟，以便设置云端定时回收。');
     }
 
     const sourceTemplateVersion = await this.rangeTemplatesService.resolveTemplateConsumptionVersion(template, currentUser, input.usePublishedVersion);
@@ -276,6 +313,37 @@ export class RangeInstancesService {
       throw new ConflictException('Range template does not have an active template version');
     }
 
+    const material = await this.rangeLaunchMaterial(input, template, sourceTemplateVersion, null, { allowTemplateFallback, currentUser });
+    const instance = await this.adminRepository.createRangeInstance(material.instance, { ...material.initialJob, expectedTemplateRevision: template.revision }).catch(error => {
+      if (error instanceof TemplateRevisionConflictError) throw new ConflictException('Range template changed before launch; refresh and confirm again');
+      throw error;
+    });
+
+    // The insert checked this exact template revision in the job transaction.
+    return this.withCreatorUsername({ ...instance, recoverySummary: null, sourceTemplateRevision: template.revision });
+  }
+
+  async preparePublishedTeachingLaunch(input: Pick<LaunchRangeInstanceDto, 'name' | 'expiresAt'>, actorId: string,
+    source: TeachingTemplateSource, sourceVersion: RangeTemplateVersionRecord, teaching: TeachingRangeLaunch) {
+    this.assertFutureInstanceExpiration(input.expiresAt);
+    this.assertRangeProvisioningEnabled(source.provider);
+    if (source.provider === 'tencent_cloud' && Date.parse(input.expiresAt) - Date.now() < 600_000)
+      throw new ConflictException('剩余作答时间不足以开启环境。');
+    assertPlatformExpirationSupportsCloudDeadline(source.provider, input.expiresAt);
+    const account = await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: source.cloudAccountContextId });
+    if (!account.accountUidResolved || account.provider !== source.provider || account.accountUid !== source.cloudAccountUid
+      || account.cloudAccountContextId !== source.cloudAccountContextId || account.defaultRegion !== source.regionId || account.defaultZoneId !== source.zoneId
+      || sourceVersion.id !== source.versionId || sourceVersion.templateId !== source.templateId) throw new ConflictException('原题目编排来源已变化。');
+    const template = await this.adminRepository.getRangeTemplateById(source.templateId);
+    if (!template) throw new ConflictException('原题目编排来源已变化。');
+    return this.rangeLaunchMaterial(input, { id: source.templateId, name: source.name, slug: template.slug, cloudProvider: source.provider },
+      sourceVersion, account, { allowTemplateFallback: false, actorId, teaching });
+  }
+
+  private async rangeLaunchMaterial(input: Pick<LaunchRangeInstanceDto, 'name' | 'expiresAt'>, template: LaunchTemplate,
+    sourceTemplateVersion: RangeTemplateVersionRecord, account: SystemCloudAccountContext | null,
+    options: { allowTemplateFallback: boolean; currentUser?: AuthenticatedUser; actorId?: string; teaching?: TeachingRangeLaunch }) {
+    const { allowTemplateFallback, currentUser, actorId = currentUser?.id, teaching } = options;
     const sourceTopologyGraph =
       sourceTemplateVersion.topologyGraph ??
       (allowTemplateFallback ? template.topologyGraph : null) ??
@@ -294,23 +362,33 @@ export class RangeInstancesService {
       null;
     const sourceCompiledSpec =
       sourceTemplateVersion.compiledSpec ?? (allowTemplateFallback ? template.compiledSpec : null) ?? null;
-    await this.rangeTemplatesService.assertTemplateEcsImageSelections(
-      {
+    if (!teaching) {
+      const imageRegion = await this.rangeTemplatesService.assertTemplateEcsImageSelections({
         topologyGraph: sourceTopologyGraph,
         topologySpec: sourceTopologySpec,
         scenarioTemplateSpec: runtimeScenarioTemplateSpec,
         compiledProvisionSpec: runtimeCompiledProvisionSpec,
         compiledSpec: sourceCompiledSpec,
-      },
-      currentUser,
-    );
+      }, currentUser);
+      const frozen = this.readRecord(runtimeScenarioTemplateSpec?.topology);
+      const specRegion = this.readNonEmptyString(frozen?.defaultRegion);
+      if (imageRegion && specRegion && imageRegion !== specRegion) throw new ConflictException('模板记录的区域与所选镜像不一致，请重新保存模板后开通。');
+      const scope = getCurrentCloudWorkspaceScope();
+      if (scope && !('system' in scope)) {
+        account = await this.systemConfigService.getExecutionAccountContext({ regionId: imageRegion ?? specRegion ?? undefined });
+        if (account.provider !== template.cloudProvider || (frozen?.defaultZoneId && frozen.defaultZoneId !== account.defaultZoneId)) {
+          throw new ConflictException('模板记录的云厂商或可用区与镜像执行配置不一致，请核对模板。');
+        }
+      }
+    }
     const runtimeCredentials = await this.resolveRuntimeCredentials(runtimeScenarioTemplateSpec);
-    const actorId = currentUser?.id ?? 'admin';
-
-    const instance = await this.adminRepository.createRangeInstance({
+    const triggeredBy = actorId ?? 'admin';
+    const instance: CreateRangeInstanceInput = {
       name: input.name,
-      createdBy: actorId,
-      ownerUserId: currentUser?.id ?? null,
+      createdBy: triggeredBy,
+      creatorUserId: actorId ?? null,
+      ownerUserId: teaching?.learnerId ?? actorId ?? null,
+      ...(teaching ? { teachingAttemptId: teaching.attemptId, teachingPaperItemId: teaching.paperItemId } : {}),
       instanceMode: 'range',
       cloudProvider: template.cloudProvider,
       templateId: template.id,
@@ -328,27 +406,111 @@ export class RangeInstancesService {
           regionId: account.defaultRegion, zoneId: account.defaultZoneId } } } : {}),
       status: 'pending_create',
       expiresAt: input.expiresAt,
-    }, { triggeredBy: actorId, expectedTemplateRevision: template.revision, topologySnapshot: {
+    };
+    const topologySnapshot: ProvisionJobTopologySnapshot = {
       operation: 'create', draftRevision: 0, templateModulePath: sourceTemplateVersion.modulePathOrRef,
+      ...(teaching ? { teachingRangeLaunchRequestId: teaching.requestId } : {}),
       topologyGraph: this.normalizeJsonRecord(sourceTopologyGraph ?? {}),
       topologySpec: this.normalizeJsonRecord(sourceTopologySpec ?? {}),
       scenarioTemplateSpec: this.normalizeJsonRecord(runtimeScenarioTemplateSpec ?? {}),
       compiledProvisionSpec: this.normalizeJsonRecord(runtimeCompiledProvisionSpec ?? {}),
       compiledSpec: this.normalizeJsonRecord(sourceCompiledSpec ?? {}), runtimeCredentials,
-    } }).catch(error => {
-      if (error instanceof TemplateRevisionConflictError) throw new ConflictException('Range template changed before launch; refresh and confirm again');
-      throw error;
+    };
+    return { instance, initialJob: { triggeredBy, topologySnapshot } };
+  }
+
+  async teachingDraft(actor: AuthenticatedUser, workspaceId: string | undefined, id: string, action: 'read' | 'save' | 'discard' | 'preview' | 'apply' | 'copy' | 'sync',
+    body: { expectedDraftRevision?: number; graph?: Record<string, unknown>; previewToken?: string; expectedTemplateRevision?: number; name?: string; requestId?: string } = {}) {
+    if (!this.teachingAccess) throw new ForbiddenException('教学拓扑权限暂不可核验。');
+    const { source, scope } = await this.teachingAccess.check(actor.id, workspaceId, id, 'range', 'teaching.instance.topology_write');
+    return runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, provider: source.provider, accountUid: source.cloudAccountUid,
+      cloudAccountContextId: source.cloudAccountContextId, actorUserId: actor.id }, async () => {
+      const instance = await this.adminRepository.getRangeInstanceById(id);
+      if (!instance?.runtimeTopologyGraph || instance.status !== 'running' || instance.ownerUserId !== scope.learnerId || instance.teachingAttemptId !== scope.attemptId
+        || instance.teachingPaperItemId !== scope.paperItemId) throw new ConflictException('教学编排已变化。');
+      const verifyTeaching = this.teachingAccess!.guard(actor.id, id, 'teaching.instance.topology_write', scope);
+      const revision = instance.draftRevision ?? 0;
+      const runtime = instance.runtimeTopologyGraph;
+      const originalImages = new Map('nodes' in source ? source.nodes.map(node => [node.key, node.imageSource.assetId]) : []);
+      const allowedSources = new Set((Array.isArray(runtime.nodes) ? runtime.nodes : []).filter(node => node.kind === 'ecs' && originalImages.get(node.id) === node.platformImageAssetId
+        && node.platformImageAssetId && Array.isArray(node.nics) && node.nics.length === 1).map(node => String(node.id)));
+      const view = (graph: Record<string, unknown>, draftRevision: number, hasDraft: boolean) => ({
+        ...teachingRuntimeTopology(graph as Prisma.JsonObject, null), draftRevision, hasDraft, changes: teachingGraphDiff(runtime, graph),
+        sourceNodeIds: [...allowedSources], addedHosts: teachingGraphFields(graph, runtime).nodes.filter(node => node.sourceNodeId),
+      });
+      const draft = instance.draftTopologyGraph;
+      if (action === 'read') {
+        const template = actor.permissions?.includes('range.template.write') && instance.templateId ? await this.adminRepository.getRangeTemplateById(instance.templateId) : null;
+        return { ...view(draft ?? runtime, revision, Boolean(draft)), templateRevision: template?.ownerUserId === actor.id ? template.revision : null };
+      }
+      if (body.expectedDraftRevision !== revision) throw new ConflictException('草稿已有新版，请重新读取。');
+      const metadata = await this.resolveDraftCompilationMetadata(instance, this.readPublicEntryProtocols(instance.draftTopologySpec ?? instance.runtimeCompiledProvisionSpec?.topology as Record<string, unknown>));
+      if (draft) {
+        const allowed = teachingGraphDraft(runtime, teachingGraphFields(draft, runtime), allowedSources);
+        const hints = await resolveTemplateImageOsHints(this.adminRepository, allowed, runtime);
+        const compiled = compileTemplateTopology(allowed as ScenarioGraphDraft, metadata, hints);
+        if (rangeChangeDigest(this.normalizeJsonRecord(compiled.topologyGraph)) !== rangeChangeDigest(draft))
+          throw new ConflictException('此草稿含有其他运维变更，请在靶场管理核对。');
+      }
+      if (action === 'discard') {
+        if (!await this.adminRepository.discardRangeInstanceDraft(id, revision, verifyTeaching)) throw new ConflictException('草稿已有新版。');
+        return { discarded: true };
+      }
+      if (action === 'save') {
+        if (!body.graph) throw new BadRequestException('缺少拓扑草稿。');
+        const graph = teachingGraphDraft(runtime, body.graph, allowedSources);
+        const hints = await resolveTemplateImageOsHints(this.adminRepository, graph, runtime);
+        const compiled = compileTemplateTopology(graph as ScenarioGraphDraft, metadata, hints);
+        await this.assertNewDraftHostImages(instance, this.normalizeJsonRecord(compiled.topologyGraph), actor);
+        const saved = await this.adminRepository.saveRangeInstanceDraft(id, revision, { verifyTeaching, draftTopologyGraph: this.normalizeJsonRecord(compiled.topologyGraph),
+          draftTopologySpec: this.normalizeJsonRecord(compiled.topologySpec), draftScenarioTemplateSpec: this.normalizeJsonRecord(compiled.scenarioTemplateSpec),
+          draftCompiledProvisionSpec: this.normalizeJsonRecord(compiled.compiledProvisionSpec), draftUpdatedBy: actor.id, draftUpdatedAt: new Date() });
+        if (!saved?.draftTopologyGraph) throw new ConflictException('草稿已有新版。');
+        return view(saved.draftTopologyGraph, saved.draftRevision!, true);
+      }
+      if (!draft) throw new ConflictException('请先保存草稿。');
+      if (action === 'copy' || action === 'sync') {
+        const template = instance.templateId && await this.adminRepository.getRangeTemplateById(instance.templateId);
+        if (!template || template.ownerUserId !== actor.id || template.revision !== body.expectedTemplateRevision) throw new ConflictException('原稿归属或版本已变化。');
+        const verifyAuthor = (tx: Prisma.TransactionClient) => this.teachingAccess!.templateAuthor(tx, actor.id, scope.workspaceId, id, template.id, template.revision);
+        if (action === 'copy') {
+          if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 100 || typeof body.requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.requestId))
+            throw new BadRequestException('请填写模板名称并提交有效请求编号。');
+          const graph = portableRangeTemplateGraph(draft);
+          for (const node of graph.nodes) if (node.kind === 'ecs') node.initScript = '';
+          const copy = await this.rangeTemplatesService.preparePrivateTemplateFromInstance({ name: body.name.trim(), topologyGraph: graph }, metadata, actor);
+          const saved = await this.adminRepository.createRangeTemplateFromInstance({ rangeInstanceId: id, actorUserId: actor.id, isAdmin: false,
+            expectedDraftRevision: revision, template: copy, operationId: randomUUID(), argumentsHash: rangeChangeDigest([id, revision, template.revision, body.name]),
+            idempotencyKey: body.requestId, teaching: { learnerId: scope.learnerId, verifyAuthor } });
+          if (!saved) throw new ConflictException('草稿已变化。');
+          return { templateId: saved.templateId, name: saved.name };
+        }
+        const original = template.currentDraftVersion?.topologyGraph;
+        if (!original) throw new ConflictException('没有可写回的拓扑原稿。');
+        const graph = teachingGraphDraft(original, teachingGraphFields(draft, original), allowedSources);
+        const version = template.currentDraftVersion!;
+        const originalMetadata = version.scenarioTemplateSpec?.metadata as Record<string, unknown> | undefined;
+        const topologySpec = version.topologySpec as RangeTemplateTopologySpec;
+        const templateHints = await resolveTemplateImageOsHints(this.adminRepository, graph, original);
+        const material = compileTemplateTopology(graph as ScenarioGraphDraft, { ...metadata, name: template.name, slug: template.slug, version: template.version,
+          description: typeof originalMetadata?.description === 'string' ? originalMetadata.description : '', primaryVpcCidr: topologySpec.vpcCidr,
+          publicEntryProtocols: topologySpec.publicEntry.protocols }, templateHints);
+        const topology = await this.rangeTemplatesService.prepareTopologySave(template.id, { ...material, expectedRevision: template.revision,
+          topologySpec: material.topologySpec as RangeTemplateTopologySpec }, actor);
+        const saved = await this.adminRepository.syncRangeInstanceDraftToTemplate({ rangeInstanceId: id, expectedDraftRevision: revision,
+          expectedTemplateRevision: template.revision, topology: { ...topology, expectedRevision: template.revision }, verifyTeachingAuthor: verifyAuthor });
+        if (!saved) throw new ConflictException('原稿或运行草稿已有新版。');
+        return { templateId: saved.id, name: saved.name };
+      }
+      if (action === 'preview') {
+        const preview = await this.previewDraft(id, { expectedDraftRevision: revision }, actor, scope);
+        return { previewToken: preview.previewToken, draftRevision: revision, changes: teachingGraphDiff(runtime, draft) };
+      }
+      if (!body.previewToken) throw new BadRequestException('请先预览当前版本。');
+      if (instance.expiresAt && instance.expiresAt.getTime() > Date.parse(scope.deadline)) throw new ConflictException('原实例晚于当前作答截止，须先收紧回收时间。');
+      const job = await this.applyDraft(id, { expectedDraftRevision: revision, previewToken: body.previewToken }, actor, scope);
+      return { jobId: job.id };
     });
-
-    this.provisioningWorkerService.dispatch(instance.lastJobId!);
-
-    const hydrated = await this.attachRecoverySummary(instance);
-
-    if (!hydrated) {
-      throw new NotFoundException('Range instance not found');
-    }
-
-    return this.withCreatorUsername(await this.withSourceTemplateRevision(hydrated));
   }
 
   async saveDraft(id: string, input: SaveRangeInstanceDraftDto, currentUser?: AuthenticatedUser) {
@@ -388,10 +550,6 @@ export class RangeInstancesService {
 
     const hydrated = await this.attachRecoverySummary(updated);
 
-    if (!hydrated) {
-      throw new NotFoundException('Range instance not found');
-    }
-
     return this.withCreatorUsername(await this.withSourceTemplateRevision(hydrated));
   }
 
@@ -422,21 +580,17 @@ export class RangeInstancesService {
 
     const hydrated = await this.attachRecoverySummary(updated);
 
-    if (!hydrated) {
-      throw new NotFoundException('Range instance not found');
-    }
-
     return this.withCreatorUsername(hydrated);
   }
 
-  async previewDraft(id: string, input: PreviewRangeInstanceDraftDto, currentUser: AuthenticatedUser) {
+  async previewDraft(id: string, input: PreviewRangeInstanceDraftDto, currentUser: AuthenticatedUser, teaching?: TeachingMaintenanceTarget) {
     const instance = await this.adminRepository.getRangeInstanceById(id);
     if (!instance) throw new NotFoundException('Range instance not found');
-    this.assertInstanceOwnerOrAdmin(instance, currentUser);
+    if (!teaching) this.assertInstanceOwnerOrAdmin(instance, currentUser);
     if (instance.instanceMode !== 'range' || instance.status !== 'running' || instance.draftRevision !== input.expectedDraftRevision
       || !instance.draftTopologyGraph || !instance.draftTopologySpec || !instance.draftScenarioTemplateSpec || !instance.draftCompiledProvisionSpec)
       throw new ConflictException('请先保存当前变更；实例状态或草稿版本已变化。');
-    const pending = (await this.adminRepository.listProvisionJobs()).some(job => job.rangeInstanceId === instance.id && ['pending', 'running'].includes(job.status));
+    const pending = (await this.adminRepository.listProvisionJobs(instance.id)).some(job => ['pending', 'running'].includes(job.status));
     if (pending) throw new ConflictException('实例存在未完成任务，请等待完成后重新预览。');
     const metadata = await this.resolveDraftCompilationMetadata(instance, this.readPublicEntryProtocols(instance.draftTopologySpec));
     const compiled = await this.validateDraftPayloadWithImageOs({ draftTopologyGraph: this.normalizeJsonRecord(instance.draftTopologyGraph),
@@ -464,13 +618,15 @@ export class RangeInstancesService {
     if (added.some((node: any) => Object.hasOwn(instance.resourceSummary?.cloudReleaseDeadlines ?? {}, node.id))) {
       throw new BadRequestException('新增主机不能复用历史主机标识，请使用新的节点 ID。');
     }
-    await this.rangeTemplatesService.assertTopologyGraphEcsImageSelections({ nodes: added }, currentUser);
+    const region = instance.resourceSummary?.executionContext?.regionId ?? this.readNonEmptyString(this.readRecord(instance.runtimeScenarioTemplateSpec?.topology)?.defaultRegion);
+    await this.rangeTemplatesService.assertTopologyGraphEcsImageSelections({ nodes: added }, currentUser, undefined, { requiredRegion: region ?? undefined });
   }
 
   async applyDraft(
     id: string,
     input: ApplyRangeInstanceDraftDto,
     currentUserOrTriggeredBy?: AuthenticatedUser | string,
+    teaching?: TeachingMaintenanceTarget,
   ) {
     const instance = await this.adminRepository.getRangeInstanceById(id);
 
@@ -483,10 +639,14 @@ export class RangeInstancesService {
         ? currentUserOrTriggeredBy
         : currentUserOrTriggeredBy?.id ?? 'admin';
 
-    if (typeof currentUserOrTriggeredBy === 'object' && currentUserOrTriggeredBy) {
+    if (!teaching && typeof currentUserOrTriggeredBy === 'object' && currentUserOrTriggeredBy) {
       this.assertInstanceOwnerOrAdmin(instance, currentUserOrTriggeredBy);
     }
 
+    if (!teaching && isTeachingRange(instance)) {
+      if (!this.teachingAccess) throw new ForbiddenException('教学运维权限暂不可核验。');
+      teaching = (await this.teachingAccess.check(actorId, requireCurrentCloudWorkspaceId(), id, 'range', 'teaching.instance.topology_write')).scope;
+    }
     this.assertRangeProvisioningEnabled(instance.cloudProvider);
     if (instance.status !== 'running') {
       throw new ConflictException('Only running instances can apply draft changes');
@@ -527,7 +687,7 @@ export class RangeInstancesService {
     const viewport = this.readDraftViewport(draftTopologyGraph);
     const templateModulePath = await this.resolveApplyTemplateModulePath(instance);
     const topologySnapshot: ProvisionJobTopologySnapshot = {
-      operation: 'update', runtimeCredentials,
+      operation: 'update', runtimeCredentials, ...(teaching ? { teachingMaintenance: teaching } : {}),
       draftRevision: input.expectedDraftRevision,
       topologyGraph: {
         ...compiled.topologyGraph,
@@ -559,6 +719,7 @@ export class RangeInstancesService {
         rangeInstanceId: id,
         expectedDraftRevision: input.expectedDraftRevision,
         previewToken: input.previewToken, expectedSourceDigest,
+        ...(teaching ? { verifyTeaching: this.teachingAccess!.guard(actorId, id, 'teaching.instance.topology_write', teaching) } : {}),
         triggeredBy: actorId,
         topologySnapshot,
       });
@@ -594,6 +755,7 @@ export class RangeInstancesService {
     const instance = await this.adminRepository.getRangeInstanceById(id);
     if (!instance) throw new NotFoundException('Range instance not found');
     this.assertInstanceOwnerOrAdmin(instance, currentUser);
+    assertPrivateInstanceUse(instance, '另存为模板');
     const context = instance.resourceSummary?.executionContext;
     if (!scope || 'system' in scope || scope.isReadOnly || instance.cloudWorkspaceId !== workspaceId || instance.cloudProvider !== scope.provider
       || context && ((context.provider ?? instance.cloudProvider) !== scope.provider || context.cloudAccountUid !== scope.accountUid || (scope.cloudAccountContextId && context.cloudAccountContextId !== scope.cloudAccountContextId)))
@@ -602,7 +764,7 @@ export class RangeInstancesService {
     if (instance.draftRevision !== input.expectedDraftRevision || !instance.draftTopologyGraph || !instance.draftTopologySpec || !instance.draftScenarioTemplateSpec || !instance.draftCompiledProvisionSpec)
       throw new ConflictException('Saved draft has changed or is missing; save and refresh before copying');
     const frozen = await this.resolveDraftCompilationMetadata(instance, this.readPublicEntryProtocols(instance.draftTopologySpec));
-    const account = await this.systemConfigService.getExecutionAccountContext();
+    const account = await this.systemConfigService.getExecutionAccountContext(context ? { cloudAccountContextId: context.cloudAccountContextId } : { regionId: frozen.defaultRegion });
     const originalRegion = context?.regionId ?? frozen.defaultRegion;
     const originalZone = context?.zoneId ?? frozen.defaultZoneId;
     if (!originalRegion || !originalZone || frozen.cloudProvider !== scope.provider || account.provider !== scope.provider || !account.accountUidResolved
@@ -616,7 +778,7 @@ export class RangeInstancesService {
       topologyGraph: { ...compiled.topologyGraph, ...(this.readDraftViewport(instance.draftTopologyGraph) ? { viewport: this.readDraftViewport(instance.draftTopologyGraph) } : {}) } }, { ...frozen, ...(context ? { defaultRegion: context.regionId, defaultZoneId: context.zoneId } : {}) }, currentUser);
     try {
       const created = await this.adminRepository.createRangeTemplateFromInstance({ rangeInstanceId: id, expectedDraftRevision: input.expectedDraftRevision,
-        actorUserId: currentUser.id, isAdmin: currentUser.role === 'admin', idempotencyKey, argumentsHash, operationId: randomUUID(), template });
+        actorUserId: currentUser.id, isAdmin: canAccessAllInstanceOwners(currentUser), idempotencyKey, argumentsHash, operationId: randomUUID(), template });
       if (!created) throw new ConflictException('Instance draft or ownership changed; refresh before copying');
       return created;
     } catch (error) {
@@ -873,7 +1035,7 @@ export class RangeInstancesService {
       this.assertInstanceOwnerOrAdmin(instance, currentUserOrTriggeredBy);
     }
 
-    if (!instance.templateId) {
+    if (!instance.templateId && instance.status !== 'destroy_failed') {
       throw new ConflictException('Range instance no longer references an active template');
     }
 
@@ -886,25 +1048,31 @@ export class RangeInstancesService {
       this.assertRangeProvisioningEnabled(instance.cloudProvider);
       this.assertFutureInstanceExpiration(instance.expiresAt);
 
-      const template = await this.adminRepository.getRangeTemplateById(instance.templateId);
+      if (isTeachingRange(instance)) {
+        if (!this.teachingClosures || !instance.lastJobId || !instance.cloudWorkspaceId)
+          throw new ConflictException('原作答环境的创建失败记录无法核验。');
+        topologySnapshot = await this.teachingClosures.prepareRangeCreateRetry(instance.id, instance.cloudWorkspaceId, instance.lastJobId, actorId);
+      } else {
+        const template = await this.adminRepository.getRangeTemplateById(instance.templateId!);
 
-      if (!template) {
-        throw new NotFoundException('Range template not found');
+        if (!template) {
+          throw new NotFoundException('Range template not found');
+        }
+
+        const sourceTemplateVersion = instance.sourceTemplateVersionId
+          ? await this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId)
+          : template.currentDraftVersion ?? template.currentPublishedVersion;
+        const imageValidationUser =
+          typeof currentUserOrTriggeredBy === 'object' && currentUserOrTriggeredBy
+            ? currentUserOrTriggeredBy
+            : instance.ownerUserId
+              ? await this.adminRepository.getPlatformUserById(instance.ownerUserId)
+              : undefined;
+        topologySnapshot = await this.resolveCreateSnapshot(instance, template, sourceTemplateVersion);
+        await this.rangeTemplatesService.assertTemplateEcsImageSelections({
+          ...topologySnapshot, topologySpec: topologySnapshot.topologySpec as RangeTemplateTopologySpec,
+        }, imageValidationUser ?? undefined);
       }
-
-      const sourceTemplateVersion = instance.sourceTemplateVersionId
-        ? await this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId)
-        : template.currentDraftVersion ?? template.currentPublishedVersion;
-      const imageValidationUser =
-        typeof currentUserOrTriggeredBy === 'object' && currentUserOrTriggeredBy
-          ? currentUserOrTriggeredBy
-          : instance.ownerUserId
-            ? await this.adminRepository.getPlatformUserById(instance.ownerUserId)
-            : undefined;
-      topologySnapshot = await this.resolveCreateSnapshot(instance, template, sourceTemplateVersion);
-      await this.rangeTemplatesService.assertTemplateEcsImageSelections({
-        ...topologySnapshot, topologySpec: topologySnapshot.topologySpec as RangeTemplateTopologySpec,
-      }, imageValidationUser ?? undefined);
     }
 
     const previousJob = instance.lastJobId
@@ -913,10 +1081,13 @@ export class RangeInstancesService {
 
     const retryCount = (previousJob?.retryCount ?? 0) + 1;
     const pendingStatus = instance.status === 'create_failed' ? 'pending_create' : 'pending_destroy';
+    if (pendingStatus === 'pending_destroy') topologySnapshot = { operation: 'destroy', draftRevision: 0, topologyGraph: {}, topologySpec: {},
+      scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {}, templateModulePath: instance.templateModulePathSnapshot ?? '' };
 
     const job = await this.adminRepository.queueRangeInstanceJob({
       rangeInstanceId: instance.id, jobType: 'retry', triggeredBy: actorId, retryCount, topologySnapshot,
       expectedStatus: instance.status, expectedOwnerUserId: instance.ownerUserId, nextStatus: pendingStatus,
+      ...(topologySnapshot?.teachingRangeRetryOfJobId ? { expectedUpdatedAt: instance.updatedAt } : {}),
       intakeOperation,
     });
     if (!job) throw new ConflictException('Range instance has an active operation or its state has changed');
@@ -940,7 +1111,7 @@ export class RangeInstancesService {
     template: NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>,
     version: Awaited<ReturnType<AdminRepository['getRangeTemplateVersionById']>> | undefined,
   ): Promise<ProvisionJobTopologySnapshot> {
-    const previous = (await this.adminRepository.listProvisionJobs()).find(job => job.rangeInstanceId === instance.id
+    const previous = (await this.adminRepository.listProvisionJobs(instance.id)).find(job => job.rangeInstanceId === instance.id
       && job.topologySnapshot && (job.topologySnapshot.operation === 'create' || job.jobType === 'create'
         || job.jobType === 'update' && job.status === 'succeeded'))?.topologySnapshot;
     if (previous) return { ...previous, operation: 'create', draftRevision: 0 };
@@ -961,11 +1132,11 @@ export class RangeInstancesService {
     instance: NonNullable<Awaited<ReturnType<AdminRepository['getRangeInstanceById']>>>,
     currentUser: AuthenticatedUser,
   ) {
-    if (currentUser.role === 'admin') {
+    if (canAccessAllInstanceOwners(currentUser)) {
       return;
     }
 
-    if (instance.ownerUserId === currentUser.id) {
+    if (instance.ownerUserId === currentUser.id && instanceListSource(instance) === 'private') {
       return;
     }
 
@@ -979,29 +1150,16 @@ export class RangeInstancesService {
     return Boolean(currentUser && template.ownerUserId !== currentUser.id);
   }
 
-  private async attachRecoverySummary(instance: Awaited<ReturnType<AdminRepository['getRangeInstanceById']>>) {
-    if (!instance) {
-      return instance;
-    }
-
-    const lastJob = instance.lastJobId
-      ? await this.adminRepository.getProvisionJobById(instance.lastJobId)
-      : null;
-    const steps = instance.lastJobId
-      ? await this.adminRepository.listProvisionJobStepLogs(instance.lastJobId)
-      : [];
-
-    return {
-      ...instance,
-      recoverySummary: buildRangeRecoverySummary({
-        instance,
-        job: lastJob,
-        steps,
-      }),
-    };
+  private async attachRecoverySummary(instance: RangeInstanceRecord) {
+    const jobId = instance.lastJobId;
+    if (!instance.status.includes('failed')) return { ...instance, recoverySummary: null };
+    const [job, steps] = jobId ? await Promise.all([
+      this.adminRepository.getProvisionJobById(jobId), this.adminRepository.listProvisionJobStepLogs(jobId),
+    ]) : [null, []];
+    return { ...instance, recoverySummary: buildRangeRecoverySummary({ instance, job, steps }) };
   }
 
-  private async withCreatorUsername<T extends { createdBy: string | null; ownerUserId: string | null }>(instance: T) {
+  private async withCreatorUsername<T extends { creatorUserId?: string | null }>(instance: T) {
     const [normalizedInstance] = await attachCreatedByUsernames(this.adminRepository, [instance]);
     return normalizedInstance;
   }
@@ -1256,6 +1414,7 @@ export class RangeInstancesService {
       : sourceTemplate?.iacType === 'terraform' || sourceTemplate?.iacType === 'opentofu'
         ? sourceTemplate.iacType
         : null;
+    publicEntryProtocols ??= this.readPublicEntryProtocols(sourceTemplateVersion?.topologySpec ?? sourceTemplate?.topologySpec);
     const description = this.readNonEmptyString(metadata?.description);
     const defaultRegion = this.readNonEmptyString(runtimeTopology?.defaultRegion);
     const defaultZoneId = this.readNonEmptyString(runtimeTopology?.defaultZoneId);
@@ -1342,10 +1501,6 @@ export class RangeInstancesService {
     return value as Record<string, unknown>;
   }
 
-  private readArray(value: unknown): unknown[] {
-    return Array.isArray(value) ? value : [];
-  }
-
   private resolveFrozenSourceTopologySpec(
     sourceTemplateVersion: Awaited<ReturnType<AdminRepository['getRangeTemplateVersionById']>> | undefined,
   ): RangeTemplateTopologySpec | null {
@@ -1354,182 +1509,13 @@ export class RangeInstancesService {
     }
 
     return (
-      this.readTopologySpecFromCompiledProvisionSpec(sourceTemplateVersion.compiledProvisionSpec) ??
-      this.readTopologySpecFromCompiledSpec(sourceTemplateVersion.compiledSpec as RangeTemplateCompiledSpec | null | undefined) ??
+      compiledInstanceTopology(sourceTemplateVersion.compiledProvisionSpec, sourceTemplateVersion.compiledSpec as RangeTemplateCompiledSpec | null) ??
       sourceTemplateVersion.topologySpec
     );
   }
 
-  private readTopologySpecFromCompiledProvisionSpec(
-    value: Record<string, unknown> | null | undefined,
-  ): RangeTemplateTopologySpec | null {
-    if (!value) {
-      return null;
-    }
 
-    const topology = this.readRecord(value.topology);
-    const networkZones = this.readArray(value.networkZones);
-    const hosts = this.readArray(value.hosts);
-    const publicEntryHostKey = typeof topology?.entryHostKey === 'string' ? topology.entryHostKey : null;
-    const vpcCidr = typeof topology?.vpcCidr === 'string' ? topology.vpcCidr : null;
 
-    if (!publicEntryHostKey || !vpcCidr || networkZones.length === 0 || hosts.length === 0) {
-      return null;
-    }
-
-    return {
-      vpcCidr,
-      networkZones: networkZones.flatMap((zoneValue) => {
-        const zone = this.readRecord(zoneValue);
-
-        if (!zone || typeof zone.key !== 'string' || typeof zone.name !== 'string' || typeof zone.cidr !== 'string') {
-          return [];
-        }
-
-        return [
-          {
-            key: zone.key,
-            name: zone.name,
-            purpose: typeof zone.purpose === 'string' ? zone.purpose : zone.key,
-            cidr: zone.cidr,
-            ...(zone.isPublicEntry === true ? { isPublicEntry: true } : {}),
-          },
-        ];
-      }),
-      hosts: hosts.flatMap((hostValue) => {
-        const host = this.readRecord(hostValue);
-
-        if (
-          !host ||
-          typeof host.key !== 'string' ||
-          typeof host.name !== 'string' ||
-          typeof host.zoneKey !== 'string' ||
-          typeof host.role !== 'string'
-        ) {
-          return [];
-        }
-
-        const privateIp = this.readCompiledProvisionHostPrivateIp(host);
-
-        if (!privateIp) {
-          return [];
-        }
-
-        return [
-          {
-            key: host.key,
-            name: host.name,
-            zoneKey: host.zoneKey,
-            role: host.role,
-            privateIp,
-            ...(host.exposePublic === true ? { exposePublic: true } : {}),
-          },
-        ];
-      }),
-      publicEntry: {
-        hostKey: publicEntryHostKey,
-        protocols: [{ protocol: 'ssh', port: 22 }],
-      },
-    };
-  }
-
-  private readTopologySpecFromCompiledSpec(
-    compiledSpec: RangeTemplateCompiledSpec | null | undefined,
-  ): RangeTemplateTopologySpec | null {
-    if (!compiledSpec) {
-      return null;
-    }
-
-    if (compiledSpec.topologySpec) {
-      return compiledSpec.topologySpec;
-    }
-
-    const switchResources = compiledSpec.resources.filter((resource) => resource.type === 'switch');
-    const hostResources = compiledSpec.resources.filter((resource) => resource.type === 'host');
-    const vpcCidr = compiledSpec.topology?.vpcCidr;
-
-    if (!vpcCidr || switchResources.length === 0 || hostResources.length === 0) {
-      return null;
-    }
-
-    const publicEntryHostKey =
-      compiledSpec.topology?.publicEntryHostKey ??
-      hostResources.find((resource) => resource.config.exposePublic === true)?.id ??
-      hostResources.find((resource) => resource.config.role === 'entry')?.id;
-
-    if (!publicEntryHostKey) {
-      return null;
-    }
-
-    const publicEntryHost = hostResources.find((resource) => resource.id === publicEntryHostKey);
-
-    if (!publicEntryHost?.config.zoneKey) {
-      return null;
-    }
-
-    return {
-      vpcCidr,
-      networkZones: switchResources.flatMap((resource) => {
-        const zoneKey = typeof resource.config.zoneKey === 'string' ? resource.config.zoneKey : null;
-        const name = typeof resource.config.label === 'string' ? resource.config.label : null;
-        const cidr = typeof resource.config.cidr === 'string' ? resource.config.cidr : null;
-
-        if (!zoneKey || !name || !cidr) {
-          return [];
-        }
-
-        return [
-          {
-            key: zoneKey,
-            name,
-            purpose: typeof resource.config.purpose === 'string' ? resource.config.purpose : zoneKey,
-            cidr,
-            ...(zoneKey === publicEntryHost.config.zoneKey ? { isPublicEntry: true } : {}),
-          },
-        ];
-      }),
-      hosts: hostResources.flatMap((resource) => {
-        const zoneKey = typeof resource.config.zoneKey === 'string' ? resource.config.zoneKey : null;
-        const role = typeof resource.config.role === 'string' ? resource.config.role : null;
-        const privateIp = typeof resource.config.privateIp === 'string' ? resource.config.privateIp : null;
-
-        if (!zoneKey || !role || !privateIp) {
-          return [];
-        }
-
-        return [
-          {
-            key: resource.id,
-            name: typeof resource.config.label === 'string' ? resource.config.label : resource.id,
-            zoneKey,
-            role,
-            privateIp,
-            ...(typeof resource.config.exposePublic === 'boolean'
-              ? { exposePublic: resource.config.exposePublic }
-              : {}),
-          },
-        ];
-      }),
-      publicEntry: {
-        hostKey: publicEntryHostKey,
-        protocols: [{ protocol: 'ssh', port: 22 }],
-      },
-    };
-  }
-
-  private readCompiledProvisionHostPrivateIp(host: Record<string, unknown>) {
-    if (typeof host.primaryPrivateIp === 'string') {
-      return host.primaryPrivateIp;
-    }
-
-    const primaryInterface = this.readRecord(this.readArray(host.networkInterfaces)[0]);
-
-    if (typeof primaryInterface?.privateIp === 'string') {
-      return primaryInterface.privateIp;
-    }
-
-    return null;
-  }
 }
 
 function toRangeInstanceListItem(
@@ -1537,6 +1523,7 @@ function toRangeInstanceListItem(
     id: string;
     name: string;
     createdBy: string | null;
+    creatorUserId?: string | null;
     ownerUserId: string | null;
     status: string;
     templateId: string | null;
@@ -1554,6 +1541,7 @@ function toRangeInstanceListItem(
     id: instance.id,
     name: instance.name,
     createdBy: instance.createdBy,
+    creatorUserId: instance.creatorUserId ?? null,
     ownerUserId: instance.ownerUserId,
     status: instance.status,
     templateId: instance.templateId,

@@ -13,7 +13,7 @@ async function rangeActionItem(name: string, batch = false) {
   throw new Error('Missing menu action: ' + name);
 }
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readRangeRecoveryIntent } from '../../lib/range-recovery-intent';
 const listSessionState = vi.hoisted(() => ({ profile: { id: 'admin', username: 'admin', role: 'admin' as 'admin' | 'user' } }));
@@ -263,7 +263,8 @@ describe('RangeInstancesScreen', () => {
     expect(screen.getByText('创建时间')).toBeTruthy();
     expect(screen.getByText('操作')).toBeTruthy();
     expect(await screen.findByText('蓝队靶场 01')).toBeTruthy();
-    expect(screen.getByText('admin')).toBeTruthy();
+    expect(within(screen.getByText('蓝队靶场 01').closest('tr')!).getByText('未记录')).toBeTruthy();
+    expect(screen.queryByText('admin')).toBeNull();
     expect(screen.queryByText('range-1')).toBeNull();
     expect(screen.getAllByText('企业攻防靶场').length).toBeGreaterThan(0);
     expect(screen.queryByText('红队靶场 02')).toBeNull();
@@ -338,7 +339,12 @@ describe('RangeInstancesScreen', () => {
     expect(pushMock).toHaveBeenCalledWith('/admin/ranges/range-1');
   });
 
-  it('navigates to the standalone detail workbench from instance history', async () => {
+  it.each([
+    ['没有工作台上下文', null, null],
+    ['从工作台进入', '/admin/workbench?instancePage=2&instanceView=current', '/admin/workbench?instanceView=current&instancePage=2'],
+    ['传入外部返回地址', 'https://external.example/admin/workbench?instancePage=2', null],
+  ])('opens the exact history detail and preserves its return path when %s', async (_, returnTo, safeWorkbenchReturn) => {
+    if (returnTo) searchParamsState.value = new URLSearchParams({ returnTo }).toString();
     fetchAdminBootstrapMock.mockResolvedValue({
       competitions: [],
       teams: [],
@@ -369,12 +375,26 @@ describe('RangeInstancesScreen', () => {
       ],
     });
 
-    render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    const list = render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
 
     fireEvent.mouseDown(await screen.findByRole('tab', { name: '实例历史' }), { button: 0 });
-    fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+    const history = await screen.findByRole('table', { name: '编排实例历史' });
+    fireEvent.click(await within(history).findByRole('button', { name: '查看详情' }));
 
-    expect(pushMock).toHaveBeenCalledWith('/admin/ranges/range-2');
+    expect(pushMock).toHaveBeenCalledOnce();
+    const detail = new URL(pushMock.mock.lastCall![0], 'https://platform.example');
+    expect(detail.origin).toBe('https://platform.example');
+    expect(detail.pathname).toBe('/admin/ranges/range-2');
+    expect(Object.fromEntries(detail.searchParams)).toEqual({
+      listReturnTo: '/admin/ranges?view=history',
+      ...(safeWorkbenchReturn ? { returnTo: safeWorkbenchReturn } : {}),
+    });
+
+    list.unmount();
+    searchParamsState.value = new URL(detail.searchParams.get('listReturnTo')!, detail.origin).search;
+    render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    expect(screen.getByRole('tab', { name: '实例历史', selected: true })).toBeTruthy();
+    expect(await within(screen.getByRole('table', { name: '编排实例历史' })).findByText('红队靶场 02')).toBeTruthy();
   });
 
   it('allows switching to an empty tab even when the other instance list has data', async () => {

@@ -45,6 +45,7 @@ export class OidcJwtVerifier {
   private readonly expectedAudience = process.env.PLATFORM_AUTH_MODE === 'keycloak'
     ? 'cyber-range-web' : process.env.PLATFORM_API_AUDIENCE?.trim() || 'platform-api';
   private cachedKeys: OidcJwk[] | null = null;
+  private readonly verificationKeys = new WeakMap<OidcJwk, Promise<webcrypto.CryptoKey>>();
   private jwksRequest: Promise<OidcJwk[]> | null = null;
   private refreshAfter = 0;
   private cacheExpiresAt = 0;
@@ -92,18 +93,7 @@ export class OidcJwtVerifier {
       throw new UnauthorizedException('OIDC token is not active yet');
     }
 
-    const key = await this.getSigningKey(header.kid);
-    const publicKey = createPublicKey({ key, format: 'jwk' });
-    const cryptoKey = await webcrypto.subtle.importKey(
-      'spki',
-      publicKey.export({ format: 'der', type: 'spki' }),
-      {
-        name: 'RSASSA-PKCS1-v1_5',
-        hash: 'SHA-256',
-      },
-      false,
-      ['verify'],
-    );
+    const cryptoKey = await this.getSigningKey(header.kid);
     const signature = Buffer.from(encodedSignature, 'base64url');
     const isValid = await webcrypto.subtle.verify(
       'RSASSA-PKCS1-v1_5',
@@ -136,7 +126,18 @@ export class OidcJwtVerifier {
       throw new UnauthorizedException('OIDC signing key was not found');
     }
 
-    return key;
+    const cached = this.verificationKeys.get(key);
+    if (cached) return cached;
+    const publicKey = createPublicKey({ key, format: 'jwk' });
+    const imported = webcrypto.subtle.importKey('spki', publicKey.export({ format: 'der', type: 'spki' }),
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+    this.verificationKeys.set(key, imported);
+    try {
+      return await imported;
+    } catch (error) {
+      this.verificationKeys.delete(key);
+      throw error;
+    }
   }
 
   private async getJwks(refresh = false): Promise<OidcJwk[]> {

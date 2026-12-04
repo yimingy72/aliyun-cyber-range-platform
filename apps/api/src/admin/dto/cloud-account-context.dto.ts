@@ -21,15 +21,17 @@ export class SaveCloudAccountContextDto {
   @MaxLength(63)
   imageImportBucket?: string;
 
+  @IsOptional()
   @IsString()
   @Matches(/\S/)
   @MaxLength(64)
-  regionId!: string;
+  regionId?: string;
 
+  @IsOptional()
   @IsString()
   @Matches(/\S/)
   @MaxLength(80)
-  zoneId!: string;
+  zoneId?: string;
 
   @IsString()
   @Matches(/\S/)

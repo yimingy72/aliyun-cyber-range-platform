@@ -19,9 +19,9 @@ import { AdminSelectField } from './shared/admin-select-field';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '镜像名', priority: 'primary' },
+  { id: 'name', label: '镜像名', priority: 'primary', width: ADMIN_TABLE_WIDTHS.imageName },
   { id: 'type', label: '镜像类型', priority: 'primary', width: '6rem' },
-  { id: 'imageId', label: '阿里云镜像 ID', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.identifier },
+  { id: 'imageId', label: '阿里云镜像 ID', priority: 'secondary', minWidth: ADMIN_TABLE_WIDTHS.identifier },
   { id: 'creator', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
   { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
 ];
@@ -47,7 +47,7 @@ function imageStatus(image: MogongImage, collected: boolean, privateAsset: boole
   return collected ? '已收录' : privateAsset ? '私有镜像待发布' : '可收录';
 }
 
-export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, token, search, readOnly, canSync = true, refreshRevision, logout, onCollected, onContainerCollected }: {
+export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, token, search, readOnly, canSync = true, canReadPrivate = true, canCollectImages = true, cacheScope = '', refreshRevision, logout, onCollected, onContainerCollected }: {
   apiBaseUrl: string;
   actionHost: HTMLElement | null;
   filterHost?: HTMLElement | null;
@@ -55,13 +55,17 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
   search: string;
   readOnly: boolean;
   canSync?: boolean;
+  canReadPrivate?: boolean;
+  canCollectImages?: boolean;
+  cacheScope?: string;
   refreshRevision: number;
   logout: () => void;
   onCollected: (asset: PlatformImageAsset) => void;
   onContainerCollected: (asset: PlatformContainerImage) => void;
 }) {
   const screenCache = useAdminScreenCache();
-  const cached = screenCache?.read<MogongCache>(apiBaseUrl, token, 'image-center:mogong');
+  const cacheKey = `image-center:mogong:${cacheScope}:${canReadPrivate}`;
+  const cached = screenCache?.read<MogongCache>(apiBaseUrl, token, cacheKey);
   const [catalog, setCatalog] = useState<MogongImageCatalog | null>(() => cached?.data.catalog ?? null);
   const [collectedIds, setCollectedIds] = useState<Set<string>>(() => new Set(cached?.data.platform.map(asset => asset.imageId) ?? []));
   const [privateIds, setPrivateIds] = useState<Set<string>>(() => new Set(cached?.data.mine.filter(asset => asset.visibility === 'private').map(asset => asset.imageId) ?? []));
@@ -80,18 +84,18 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
   useEffect(() => {
     let active = true;
     const version = ++requestVersion.current;
-    const existing = screenCache?.read<MogongCache>(apiBaseUrl, token, 'image-center:mogong');
+    const existing = screenCache?.read<MogongCache>(apiBaseUrl, token, cacheKey);
     setLoading(!existing);
     setError('');
     const load = async (): Promise<MogongCache> => {
       const [nextCatalog, platform, mine, containers] = await Promise.all([
         fetchMogongImageCatalog(apiBaseUrl, token),
-        fetchPlatformImages(apiBaseUrl, token, 'platform'), fetchPlatformImages(apiBaseUrl, token, 'mine'),
+        fetchPlatformImages(apiBaseUrl, token, 'platform'), canReadPrivate ? fetchPlatformImages(apiBaseUrl, token, 'mine') : Promise.resolve({ items: [] }),
         fetchPlatformContainerImages(apiBaseUrl, token),
       ]);
       return { catalog: nextCatalog, platform: platform.items, mine: mine.items, containers: containers.items };
     };
-    const request = screenCache ? screenCache.load(apiBaseUrl, token, 'image-center:mogong', load, { force: attempt > 0 }) : load();
+    const request = screenCache ? screenCache.load(apiBaseUrl, token, cacheKey, load, { force: attempt > 0 }) : load();
     request.then((data) => {
       if (!active || requestVersion.current !== version) return;
       setCatalog(data.catalog);
@@ -105,13 +109,14 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
       else setError(err instanceof Error ? err.message : '墨攻镜像目录加载失败');
     }).finally(() => { if (active && requestVersion.current === version) setLoading(false); });
     return () => { active = false; };
-  }, [apiBaseUrl, token, attempt, screenCache, refreshRevision]);
+  }, [apiBaseUrl, token, attempt, screenCache, refreshRevision, canReadPrivate, cacheKey]);
 
   useEffect(() => { setPage(1); }, [search, typeFilter, creatorFilter]);
 
   async function handleSync() {
+    if (readOnly || !canSync) return;
     requestVersion.current += 1;
-    screenCache?.invalidate(apiBaseUrl, token, 'image-center:mogong');
+    screenCache?.invalidate(apiBaseUrl, token, cacheKey);
     setPending('sync');
     setError('');
     setSyncNotice('');
@@ -129,13 +134,14 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
   }
 
   async function handleCollect(image: MogongImage) {
+    if (readOnly || !canCollectImages) return;
     requestVersion.current += 1;
-    screenCache?.invalidate(apiBaseUrl, token, 'image-center:mogong');
+    screenCache?.invalidate(apiBaseUrl, token, cacheKey);
     setPending(String(image.id));
     setError('');
     try {
       const asset = await collectMogongImage(apiBaseUrl, token, image.id);
-      screenCache?.invalidate(apiBaseUrl, token, 'image-center:mogong');
+      screenCache?.invalidate(apiBaseUrl, token, cacheKey);
       if ('sourceId' in asset) {
         setCollectedContainerIds((current) => new Set([...current, asset.sourceId]));
         onContainerCollected(asset);
@@ -194,7 +200,7 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
       ) : null}
       {error && catalog ? <AdminNotice tone="error" className="mb-3">{error}</AdminNotice> : null}
       <AdminActionNotice message={syncNotice || null} onDismiss={() => setSyncNotice('')} />
-      <AdminDataTable columns={columns} label="墨攻镜像中心">
+      <AdminDataTable rangeDirectory columns={columns} label="墨攻镜像中心">
         {(visibleColumns) => {
           if (loading) return <TableLoadingState columnCount={visibleColumns.length} label="正在加载墨攻镜像" rowCount={5} />;
           if (!catalog) return <AdminDataTableState columns={visibleColumns} description={error} onRetry={() => setAttempt((value) => value + 1)} title="无法加载墨攻镜像" variant="error" />;
@@ -211,7 +217,7 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
                 <AdminDataTableCell className="font-mono text-xs text-muted-foreground" column={imageIdColumn!}>{item.imageId || '—'}</AdminDataTableCell>
                 <AdminDataTableCell column={creatorColumn!}>{item.creator || '—'}</AdminDataTableCell>
                 <AdminDataTableCell column={actionColumn!}>
-                  {canCollect || status === '已收录' ? (
+                  {canCollectImages && (canCollect || status === '已收录') ? (
                     <Button aria-label={`${status === '已收录' ? '已收录' : '收录到平台'} ${item.name}`} disabled={readOnly || pending !== null || !canCollect}
                       onClick={() => void handleCollect(item)} size="sm" type="button" variant="outline" title={status === '引用待核验' ? status : undefined}>
                       {status === '已收录' ? '已收录' : '收录到平台'}

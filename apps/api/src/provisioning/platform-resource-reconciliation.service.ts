@@ -429,7 +429,7 @@ export class PlatformResourceReconciliationService {
         // A failed job does not make a proven surviving cloud resource free. Do not revive its lifecycle.
         await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance,
           regionId: credentials.regionId, cloudAccountUid: credentials.accountUid,
-          resourceSummary: observedSummary,
+          resourceSummary: observedSummary, verifiedPresentAt: cloudReadStartedAt,
           billingStartAt: instance.createdAt, sourceProvisionJobId: sourceJob.id });
         await this.recordDrift({ cloudInstance, rangeInstanceId: instance.id, regionId: credentials.regionId, observedAt: now,
           reason: `Platform instance is ${instance.status} but its owned ECS still exists; billing remains open until cloud deletion is verified.` });
@@ -440,8 +440,8 @@ export class PlatformResourceReconciliationService {
       // OpenTofu owns volume_tags; this path performs no cloud mutations while holding the intake lock.
       await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance,
         regionId: credentials.regionId, cloudAccountUid: credentials.accountUid,
-        resourceSummary: observedSummary, billingStartAt: instance.createdAt,
-        sourceProvisionJobId: ['create', 'retry'].includes(job.jobType) ? job.id : null });
+        resourceSummary: observedSummary, billingStartAt: instance.createdAt, verifiedPresentAt: cloudReadStartedAt,
+        sourceProvisionJobId: sourceJob.id });
       await this.adminRepository.resolveCloudResourceDrift({ regionId: credentials.regionId, cloudResourceType: 'ecs',
         cloudResourceId: cloudInstance.instanceId, resolvedAt: now });
       return { recovered: 0, drifts: 0 };

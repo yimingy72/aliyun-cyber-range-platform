@@ -1,16 +1,13 @@
+import { createClientStub as createBaseClientStub } from './support/platform-client-stub';
 import { describe, expect, it, vi } from 'vitest';
 
-import { PlatformApiClient, PlatformApiError, type PlatformApiClientLike } from '@aliyun-cyber-range/platform-api-client';
+import { PlatformApiClient, PlatformApiError } from '@aliyun-cyber-range/platform-api-client';
 import {
   resolveUniqueDnatEntryHost,
   type ScenarioGraphDraft,
 } from '@aliyun-cyber-range/scenario-runtime';
 
 import { createToolRegistry } from '../src/server';
-
-type ClientStub = PlatformApiClientLike & {
-  getInstanceTypeAvailability: ReturnType<typeof vi.fn>;
-};
 
 const authoringGraph: ScenarioGraphDraft = {
   schemaVersion: '2.0.0',
@@ -185,85 +182,15 @@ function createAuthoringTemplate(topologyGraph = authoringGraph, topologySpec?: 
   };
 }
 
-function createClientStub(): ClientStub {
+function createClientStub() {
   return {
-    getResourcePatrol: vi.fn(),
-    setResourcePatrolManager: vi.fn(),
-    listResourceAlerts: vi.fn(),
-    previewResourceReclaim: vi.fn(),
-    reclaimResourceAlert: vi.fn(),
-    listRangeTemplates: vi.fn().mockResolvedValue([{ id: 'tpl-1' }]),
-    getRangeTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1' }),
-    createRangeTemplate: vi.fn().mockResolvedValue({ id: 'tpl-2' }),
-    updateRangeTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1' }),
-    cloneRangeTemplate: vi.fn().mockResolvedValue({ id: 'tpl-2' }),
+    ...createBaseClientStub(),
     saveRangeTemplateTopology: vi.fn().mockResolvedValue({ id: 'tpl-1', revision: 8 }),
-    publishRangeTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1' }),
-    returnRangeTemplateToPrivate: vi.fn().mockResolvedValue({ id: 'tpl-1' }),
-    removeRangeTemplate: vi.fn().mockResolvedValue(undefined),
-    listPlatformImages: vi.fn().mockResolvedValue([{ id: 'img-1' }]),
-    listPlatformContainerImages: vi.fn().mockResolvedValue([]),
-    listAcrImageCatalog: vi.fn().mockResolvedValue({ state: 'idle', error: null, syncedAt: null, regionCount: 0,
-      instanceCount: 0, repositoryCount: 0, imageCount: 0, items: [], page: 1, pageSize: 20, total: 0 }),
-    syncAcrImageCatalog: vi.fn().mockResolvedValue({ state: 'running' }),
-    previewMogongContainers: vi.fn().mockResolvedValue({ digest: 'a'.repeat(64), eligible: 1, alreadyCollected: 0, toCollect: 1, needsReview: 0, capturedAt: '2026-10-28T00:00:00Z' }),
-    collectMogongContainers: vi.fn().mockResolvedValue({ added: 1, alreadyCollected: 0, eligible: 1 }),
-    listPlatformImageTags: vi.fn().mockResolvedValue([{ id: 'tag-1', name: 'Web' }]),
-    createPlatformImageTag: vi.fn().mockResolvedValue({ id: 'tag-2', name: 'Service' }),
-    deletePlatformImageTag: vi.fn().mockResolvedValue({ removed: true, platformImageTagId: 'tag-1' }),
-    setPlatformImageTags: vi.fn().mockResolvedValue({ id: 'img-1', tags: [] }),
-    collectPlatformImage: vi.fn().mockResolvedValue({ id: 'img-2' }),
-    renamePlatformImage: vi.fn().mockResolvedValue({ id: 'img-1', displayName: 'renamed' }),
-    publishPlatformImage: vi.fn().mockResolvedValue({ id: 'img-1', visibility: 'platform' }),
-    unpublishPlatformImage: vi.fn().mockResolvedValue({ id: 'img-1', visibility: 'private' }),
-    enablePlatformImage: vi.fn().mockResolvedValue({ id: 'img-1', enabled: true }),
-    disablePlatformImage: vi.fn().mockResolvedValue({ id: 'img-1', enabled: false }),
-    deleteOwnedPlatformImage: vi.fn(),
-    removePlatformImage: vi.fn().mockResolvedValue(undefined),
     listImageCatalog: vi.fn().mockResolvedValue({ snapshots: [{ id: 'snapshot-1' }], catalogItems: [] }),
     syncImageCatalog: vi.fn().mockResolvedValue({ snapshots: [{ id: 'snapshot-1' }], catalogItems: [] }),
-    removeCustomImageSnapshot: vi.fn().mockResolvedValue(undefined),
     listImageImportJobs: vi.fn().mockResolvedValue({ items: [{ id: 'import-1', status: 'failed' }] }),
-    retryImageImport: vi.fn().mockResolvedValue({ id: 'import-1', status: 'importing' }),
-    listRangeInstances: vi.fn().mockResolvedValue([{ id: 'range-1' }]),
-    getRangeInstance: vi.fn().mockResolvedValue({ id: 'range-1' }),
-    getRangeInstanceAccess: vi.fn().mockResolvedValue({ accessEntry: { publicIp: '1.1.1.1' } }),
-    saveRangeInstanceDraft: vi.fn().mockResolvedValue({ id: 'range-1' }),
-    applyRangeInstanceDraft: vi.fn().mockResolvedValue({ id: 'job-1' }),
-    previewRangeInstanceDraft: vi.fn(),
-    saveRangeInstanceAsTemplate: vi.fn(),
-    syncRangeInstanceTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1' }),
-    retryRangeInstance: vi.fn().mockResolvedValue({ id: 'job-1' }),
-    runRangeInstanceNodeAction: vi.fn().mockResolvedValue({ status: 'accepted' }),
     listSingleInstances: vi.fn().mockResolvedValue({ batches: [{ batch: { id: 'batch-1', name: 'batch-a' }, instances: [{ id: 'ins-1', name: 'ins-1', accessEntry: { publicIp: '1.1.1.1' }, runtimeCredentials: { 'single-ecs-1': { username: 'root', password: 'secret' } }, singleInstanceConfig: { hostKey: 'single-ecs-1', imageDisplayName: 'Ubuntu 24.04' } }] }], standaloneInstances: [{ id: 'ins-1' }] }),
-    getSingleInstance: vi.fn().mockResolvedValue({ id: 'ins-1' }),
-    getSingleInstanceCloudResourceStatus: vi.fn().mockResolvedValue({
-      singleInstanceId: 'ins-1',
-      regionId: 'cn-hangzhou',
-      exists: false,
-      instanceIds: [],
-      checkedAt: '2026-07-29T00:00:00.000Z',
-    }),
     getSingleInstanceAccess: vi.fn().mockResolvedValue({ accessEntry: { publicIp: '1.1.1.1' }, runtimeCredentials: { 'single-ecs-1': { username: 'root', password: 'secret' } } }),
-    listProvisionJobs: vi.fn().mockResolvedValue([{ id: 'job-1' }]),
-    getProvisionJob: vi.fn().mockResolvedValue({ id: 'job-1' }),
-    fetchCloudConfig: vi.fn().mockResolvedValue({ provider: 'alibaba_cloud' }),
-    saveCloudConfig: vi.fn().mockResolvedValue({ provider: 'alibaba_cloud', defaultRegion: 'cn-hangzhou' }),
-    listCloudAccountContexts: vi.fn().mockResolvedValue([]),
-    listCloudWorkspaces: vi.fn().mockResolvedValue([]),
-    getCurrentCloudWorkspace: vi.fn().mockResolvedValue({ id: 'fixture-ali-workspace', provider: 'alibaba_cloud', accountUid: '100001', isReadOnly: false, activeCloudAccountContextId: 'fixture-context', contexts: [{ id: 'fixture-context', provider: 'alibaba_cloud', accountUid: '100001', status: 'ready' }], capabilities: { provisioning: true, imageImport: true, billingSync: true } }),
-    switchCloudWorkspace: vi.fn(),
-    deleteCloudWorkspace: vi.fn(),
-    saveCloudAccountBinding: vi.fn(),
-    saveTencentCloudAccount: vi.fn(),
-    discoverTencentCloudRegions: vi.fn(),
-    listTencentCloudImages: vi.fn(),
-    getCloudAccountInstanceTypeAvailability: vi.fn(),
-    listAdminUsers: vi.fn().mockResolvedValue([{ id: 'user-1', username: 'alice' }]),
-    createAdminUser: vi.fn().mockResolvedValue({ id: 'user-2', username: 'bob' }),
-    updateAdminUserRole: vi.fn().mockResolvedValue({ id: 'user-1', username: 'alice', role: 'admin' }),
-    updateAdminUserStatus: vi.fn().mockResolvedValue({ id: 'user-1', username: 'alice', status: 'disabled' }),
-    resetAdminUserPassword: vi.fn().mockResolvedValue({ id: 'user-1', username: 'alice' }),
     getBillingSummary: vi.fn().mockResolvedValue({ totalPretaxAmount: 12.5 }),
     listBillingUsers: vi.fn().mockResolvedValue({
       items: [{ userId: 'user-1', username: 'alice' }],
@@ -271,37 +198,16 @@ function createClientStub(): ClientStub {
       pageSize: 20,
       total: 1,
     }),
-    getBillingUserSummary: vi.fn().mockResolvedValue({ userId: 'user-1', username: 'alice' }),
     listBillingUserGroups: vi.fn().mockResolvedValue({ items: [{ id: 'group-1' }], page: 1, pageSize: 20, total: 1 }),
     listBillingPlatformGroups: vi.fn().mockResolvedValue({ items: [{ id: 'group-2' }], page: 1, pageSize: 20, total: 1 }),
     listBillingUserItems: vi.fn().mockResolvedValue([{ id: 'bill-user-1' }]),
     listBillingPlatformItems: vi.fn().mockResolvedValue([{ id: 'bill-platform-1' }]),
     listBillingAnomalies: vi.fn().mockResolvedValue([{ id: 'anomaly-1' }]),
-    listOssBillingBindings: vi.fn().mockResolvedValue([]), bindOssBilling: vi.fn(), endOssBillingBinding: vi.fn(),
-    createDedicatedOssBucket: vi.fn(),
     syncBilling: vi.fn().mockResolvedValue({ syncedDays: 1, importedLineItems: 2, anomalyCount: 0, deferredCount: 0 }),
     exportPlatformBillingCsv: vi.fn().mockResolvedValue('startAt,2026-07-01\n'),
     exportBillingUsersCsv: vi.fn().mockResolvedValue('userId,username\n'),
     exportBillingUserItemsCsv: vi.fn().mockResolvedValue('billingDate,amount\n'),
-    launchRange: vi.fn().mockResolvedValue({ id: 'range-2' }),
-    destroyRange: vi.fn().mockResolvedValue({ ok: true }),
-    launchSingleInstances: vi.fn().mockResolvedValue({ batch: { id: 'batch-1' }, instances: [] }),
-    destroySingleInstance: vi.fn().mockResolvedValue({ ok: true }),
-    destroySingleInstanceBatch: vi.fn().mockResolvedValue({ batchId: 'batch-1', jobCount: 2 }),
-    retrySingleInstance: vi.fn().mockResolvedValue({ ok: true }),
-    rebootSingleInstance: vi.fn().mockResolvedValue({ ok: true }),
-    openSingleInstanceVnc: vi.fn().mockResolvedValue({ status: 'accepted', vncUrl: 'wss://vnc' }),
-    packSingleInstanceImage: vi.fn().mockResolvedValue({ status: 'accepted', imageId: 'm-1' }),
-    getInstanceTypeAvailability: vi.fn().mockResolvedValue({
-      cpu: 2,
-      memory: 4,
-      regionId: 'cn-hangzhou',
-      zoneId: 'cn-hangzhou-h',
-      exactAvailable: true,
-      matches: [{ instanceTypeId: 'ecs.e-c1m2.large', cpu: 2, memoryGiB: 4, family: 'ecs.e', generation: 'c1', architecture: 'x86' }],
-      warning: null,
-    }),
-  } as ClientStub;
+  };
 }
 
 describe('tool registry', () => {
@@ -449,6 +355,18 @@ describe('tool registry', () => {
     expect(client.getRangeInstance).not.toHaveBeenCalled();
   });
 
+  it('passes source and lifecycle through the original instance tools and keeps their read scopes', async () => {
+    const client = createClientStub();
+    const registry = createToolRegistry(client);
+    await registry.callTool('range_instance_list', ['ranges:read'], { view: 'history', owner: 'all', source: 'class' });
+    expect(client.listRangeInstances).toHaveBeenCalledWith('history', 'all', 'class');
+    const singles = await registry.callTool('single_instance_list', ['instances:read'], { source: 'private' });
+    expect(client.listSingleInstances).toHaveBeenCalledWith('active', undefined, 'private');
+    expect(JSON.stringify(singles)).not.toContain('runtimeCredentials');
+    await expect(registry.callTool('single_instance_list', [], { source: 'class' })).rejects.toThrow('Forbidden tool');
+    await expect(registry.callTool('range_instance_list', ['ranges:read'], { source: 'invalid' })).rejects.toThrow('Invalid input');
+  });
+
   it('publishes every front-end range-instance operation as a complete MCP tool', () => {
     const registry = createToolRegistry(createClientStub());
     const tools = registry.listTools([
@@ -566,8 +484,8 @@ describe('tool registry', () => {
 
   it('derives Tencent creation metadata from the verified fixed workspace for an ordinary template author', async () => {
     const client = createClientStub();
-    (client.getCurrentCloudWorkspace as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'tencent-workspace', provider: 'tencent_cloud', accountUid: '100001', isReadOnly: false,
-      activeCloudAccountContextId: 'tencent-context', contexts: [{ id: 'tencent-context', provider: 'tencent_cloud', accountUid: '100001', status: 'ready' }], capabilities: { provisioning: true } });
+    (client.getCurrentCloudWorkspace as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'tencent-workspace', provider: 'tencent_cloud', accountUid: null, isReadOnly: false,
+      activeCloudAccountContextId: null, contexts: [], capabilities: { provisioning: true, rangeProvisioning: false, imageImport: true, billingSync: false } });
     const registry = createToolRegistry(client);
     const graph = structuredClone(authoringGraph);
     const host = graph.nodes.find(node => node.kind === 'ecs')!;
@@ -677,11 +595,7 @@ describe('tool registry', () => {
     }));
   });
 
-  it.each([null, { isReadOnly: true }, { accountUid: null }, { activeCloudAccountContextId: null }, { contexts: [] },
-    { contexts: [{ id: 'fixture-context', provider: 'tencent_cloud', accountUid: '100001', status: 'ready' }] },
-    { contexts: [{ id: 'fixture-context', provider: 'alibaba_cloud', accountUid: 'different', status: 'ready' }] },
-    { contexts: [{ id: 'fixture-context', provider: 'alibaba_cloud', accountUid: '100001', status: 'ready', cloudWorkspaceId: 'foreign-workspace' }] },
-    { capabilities: { provisioning: false } }])('refuses unverified creation workspace %j before a template write', async overrides => {
+  it.each([null, { isReadOnly: true }, { provider: 'unknown' }, { capabilities: { provisioning: false } }, { capabilities: null }])('refuses unverified creation workspace %j before a template write', async overrides => {
     const client = createClientStub();
     const current = await client.getCurrentCloudWorkspace();
     (client.getCurrentCloudWorkspace as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue(overrides === null ? null : { ...current, ...overrides });

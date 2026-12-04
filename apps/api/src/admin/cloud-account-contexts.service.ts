@@ -5,6 +5,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { FAILED_CREATE_CLEANUP_PROOF_STEP, FAILED_CREATE_SWITCH_PROOF_STEP, readFailedCreateCleanupProof, type FailedCreateCleanupProof } from './failed-create-cleanup-evidence';
+import { discoveryRegion, isRegionId, listCloudRegions, listCloudZones } from './cloud-region-discovery';
 import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
 import type { SaveCloudAccountContextDto } from './dto/cloud-account-context.dto';
 import { decryptCloudCredential, encryptCloudCredential, readCloudCredentialEncryptionKey } from './cloud-credential-encryption';
@@ -147,10 +148,10 @@ export class CloudAccountContextsService {
       accessKeyId: typeof input.accessKeyId === 'string' ? input.accessKeyId.trim() : '',
       accessKeySecret: typeof input.accessKeySecret === 'string' ? input.accessKeySecret.trim() : '',
     };
-    if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/.test(normalized.regionId)
-      || !normalized.zoneId.startsWith(`${normalized.regionId}-`)
-      || !/^[1-9]\d*$/.test(normalized.zoneId.slice(normalized.regionId.length + 1))) {
-      throw new BadRequestException('腾讯云可用区必须属于所填写的地域，请同时填写地域和可用区。');
+    const explicitPlacement = input.regionId !== undefined || input.zoneId !== undefined;
+    if (explicitPlacement && (!isRegionId(normalized.regionId) || !normalized.zoneId.startsWith(`${normalized.regionId}-`)
+      || !/^[1-9]\d*$/.test(normalized.zoneId.slice(normalized.regionId.length + 1)))) {
+      throw new BadRequestException('腾讯云可用区必须属于所填写的地域。');
     }
     if (!normalized.accessKeyId || !normalized.accessKeySecret
       || normalized.accessKeyId === '********' || normalized.accessKeySecret === '********'
@@ -164,22 +165,18 @@ export class CloudAccountContextsService {
     try {
       const identity = await requestTencentCloud<{ AccountId?: unknown }>({
         service: 'sts', version: '2018-08-13', action: 'GetCallerIdentity',
-        regionId: normalized.regionId,
+        regionId: normalized.regionId || discoveryRegion.tencent_cloud,
         accessKeyId: normalized.accessKeyId, accessKeySecret: normalized.accessKeySecret,
       });
       if (typeof identity.AccountId !== 'string' || !/^[1-9]\d{0,19}$/.test(identity.AccountId)) {
         throw new BadRequestException('腾讯云身份校验未返回有效的主账号 AccountId。');
       }
       accountUid = identity.AccountId;
-      const zones = await requestTencentCloud<{ TotalCount?: unknown; ZoneSet?: unknown }>({
-        service: 'cvm', version: '2017-03-12', action: 'DescribeZones',
-        regionId: normalized.regionId, accessKeyId: normalized.accessKeyId, accessKeySecret: normalized.accessKeySecret,
-      });
-      if (!Number.isSafeInteger(zones.TotalCount) || !Array.isArray(zones.ZoneSet)
-        || zones.TotalCount !== zones.ZoneSet.length
-        || zones.ZoneSet.filter((item) => item && typeof item === 'object'
-          && item.Zone === normalized.zoneId && item.ZoneState === 'AVAILABLE').length !== 1) {
-        throw new BadRequestException('腾讯云可用区未通过云端校验，请检查地域、可用区和 CVM 查询权限。');
+      if (explicitPlacement) {
+        const zones = await listCloudZones(input.provider, normalized, normalized.regionId).catch(() => [] as string[]);
+        if (!zones.includes(normalized.zoneId)) throw new BadRequestException('腾讯云可用区未通过云端校验，请检查地域、可用区和 CVM 查询权限。');
+      } else {
+        Object.assign(normalized, await this.bindingPlacement(input, accountUid));
       }
     } catch (error) {
       if (error instanceof TencentCloudRequestError) {
@@ -205,13 +202,15 @@ export class CloudAccountContextsService {
       if (input.provider === 'tencent_cloud') return this.saveTencentCloudContext(input);
       if (input.provider !== 'alibaba_cloud') throw new BadRequestException('不支持该云厂商。');
       const encryptionKey = readCloudCredentialEncryptionKey();
-      const values = { regionId: input.regionId.trim(), zoneId: input.zoneId.trim(), accessKeyId: input.accessKeyId.trim(), accessKeySecret: input.accessKeySecret.trim() };
+      const values = { regionId: input.regionId?.trim() ?? '', zoneId: input.zoneId?.trim() ?? '', accessKeyId: input.accessKeyId.trim(), accessKeySecret: input.accessKeySecret.trim() };
       if (!values.accessKeyId || !values.accessKeySecret || values.accessKeyId === '********' || values.accessKeySecret === '********'
-        || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/.test(values.regionId)
-        || !values.zoneId.startsWith(values.regionId) || !/^-?[a-z][a-z0-9]*$/.test(values.zoneId.slice(values.regionId.length))) {
-        throw new BadRequestException('请填写有效的阿里云地域、可用区和两个访问凭据。');
+        || /\s/.test(values.accessKeyId + values.accessKeySecret)
+        || (input.regionId !== undefined || input.zoneId !== undefined) && (!isRegionId(values.regionId)
+          || !values.zoneId.startsWith(values.regionId) || !/^-?[a-z][a-z0-9]*$/.test(values.zoneId.slice(values.regionId.length)))) {
+        throw new BadRequestException('阿里云凭据或地域参数无效。');
       }
       const accountUid = await this.resolveAccountUid(values.accessKeyId, values.accessKeySecret);
+      if (input.regionId === undefined) Object.assign(values, await this.bindingPlacement(input, accountUid));
       const space = await this.resolveBindingWorkspace('alibaba_cloud', accountUid, input);
       const existing = await this.prisma.cloudAccountContext.findUnique({ where: { provider_accountUid_regionId: { provider: 'alibaba_cloud', accountUid, regionId: values.regionId } } });
       const imageImportBucket = input.imageImportBucket?.trim() ?? existing?.imageImportBucket ?? '';
@@ -224,6 +223,63 @@ export class CloudAccountContextsService {
         displayName: `阿里云 ${accountUid} · ${values.regionId}`, imageImportBucket, status: 'ready' as const,
         ...bucketVerification };
       return this.commitVerifiedBinding({ ...data, isActive: false }, input, space.archivedAt ?? null);
+    });
+  }
+
+  private async bindingPlacement(input: SaveCloudAccountContextDto, accountUid: string) {
+    const { provider } = input;
+    const space = await this.prisma.cloudWorkspace.findUnique({ where: { provider_accountUid: { provider, accountUid } } });
+    if (input.cloudWorkspaceId && space?.id !== input.cloudWorkspaceId) throw new ConflictException('输入的云凭据不属于正在编辑的账号。');
+    const existing = space && await this.prisma.cloudAccountContext.findFirst({
+      where: { cloudWorkspaceId: space.id, provider, accountUid, ...(space.activeCloudAccountContextId ? { id: space.activeCloudAccountContextId } : {}) },
+      orderBy: { createdAt: 'asc' }, select: { regionId: true, zoneId: true },
+    });
+    if (existing?.zoneId) return existing;
+    // The routing region also supports accounts limited to inventory reads. A zone is needed only for deployment.
+    const bootstrap = discoveryRegion[provider];
+    const keys = { accessKeyId: input.accessKeyId.trim(), accessKeySecret: input.accessKeySecret.trim() };
+    const regions = existing ? [existing.regionId] : await listCloudRegions(provider, keys).catch(() => [] as string[]);
+    const regionId = regions.includes(bootstrap) ? bootstrap : regions[0] ?? bootstrap;
+    const zones = await listCloudZones(provider, keys, regionId).catch(() => [] as string[]);
+    return { regionId, zoneId: zones[0] ?? '' };
+  }
+
+  async regionalContextId(bindingId: string, regionId: string, requireZone = true) {
+    if (!isRegionId(regionId)) throw new BadRequestException('区域标识无效。');
+    const root = await this.getCredentials(bindingId, { requireReady: true });
+    if (!root.cloudWorkspaceId) throw new ConflictException('云账号缺少工作空间。');
+    const identity = { provider: root.provider, accountUid: root.accountUid, regionId };
+    const existing = await this.prisma.cloudAccountContext.findFirst({ where: { ...identity, cloudWorkspaceId: root.cloudWorkspaceId } });
+    const usesBindingKeys = (row: NonNullable<typeof existing>) => row.accessKeyId === root.accessKeyId &&
+      (row.accessKeySecret.startsWith('cloud-credential:v1:') ? decryptCloudCredential(row.accessKeySecret, row) : row.accessKeySecret) === root.accessKeySecret;
+    if (existing?.status === 'ready' && existing.zoneId && usesBindingKeys(existing)) return existing.id;
+    if (existing && existing.status !== 'ready') throw new ConflictException('该区域的云账号配置不可用。');
+    const zones = existing?.zoneId ? [existing.zoneId] : await listCloudZones(root.provider, root, regionId).catch(() => [] as string[]);
+    if (requireZone && !zones.length) throw new BadRequestException(`无法核实 ${regionId} 的可用区，请检查可用区查询权限后重试。`);
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "CloudWorkspace" WHERE id = ${root.cloudWorkspaceId} FOR UPDATE`;
+      const space = await tx.cloudWorkspace.findUnique({ where: { id: root.cloudWorkspaceId } });
+      if (!space || space.archivedAt || space.isReadOnly || space.activeCloudAccountContextId !== bindingId
+        || space.provider !== root.provider || space.accountUid !== root.accountUid) throw new ConflictException('云账号绑定已变化，请刷新后重试。');
+      const active = await tx.cloudAccountContext.findUniqueOrThrow({ where: { id: bindingId } });
+      if (active.status !== 'ready' || !usesBindingKeys(active)) {
+        throw new ConflictException('云账号凭据已变化，请刷新后重试。');
+      }
+      const current = await tx.cloudAccountContext.findFirst({ where: { ...identity, cloudWorkspaceId: space.id } });
+      if (current) {
+        if (current.status !== 'ready') throw new ConflictException('该区域的云账号配置不可用。');
+        const keys = usesBindingKeys(current) ? {} : { accessKeyId: root.accessKeyId,
+          accessKeySecret: encryptCloudCredential(root.accessKeySecret, { ...identity, accessKeyId: root.accessKeyId }, readCloudCredentialEncryptionKey()) };
+        if (!current.zoneId && zones.length || keys.accessKeyId) {
+          await tx.cloudAccountContext.update({ where: { id: current.id }, data: { ...keys, zoneId: current.zoneId || zones[0] || '' } });
+        }
+        return current.id;
+      }
+      const result = await tx.cloudAccountContext.create({ data: { ...identity, cloudWorkspaceId: space.id,
+        zoneId: zones[0] ?? '', displayName: `${space.displayName} · ${regionId}`, status: 'ready',
+        accessKeyId: root.accessKeyId, accessKeySecret: encryptCloudCredential(root.accessKeySecret, { ...identity, accessKeyId: root.accessKeyId }, readCloudCredentialEncryptionKey()),
+        imageImportBucket: '', bucketStatus: 'unconfigured', isActive: false } });
+      return result.id;
     });
   }
 
@@ -268,6 +324,15 @@ export class CloudAccountContextsService {
         if (data.provider === 'alibaba_cloud') await this.assertImageImportBucketCanChange(existing, data.imageImportBucket, tx);
         const { isActive: _legacyFlag, ...update } = data;
         const context = await tx.cloudAccountContext.upsert({ where: { provider_accountUid_regionId: key }, create: data, update });
+        if (input.regionId === undefined) {
+          const regions = await tx.cloudAccountContext.findMany({ where: { cloudWorkspaceId: workspace.id, provider: data.provider, accountUid: data.accountUid,
+            id: { not: context.id }, ...(workspace.archivedAt ? {} : { status: 'ready' }) }, select: { id: true, regionId: true } });
+          const encryptionKey = readCloudCredentialEncryptionKey();
+          for (const region of regions) {
+            await tx.cloudAccountContext.update({ where: { id: region.id }, data: { status: 'ready', accessKeyId: context.accessKeyId,
+              accessKeySecret: encryptCloudCredential(input.accessKeySecret.trim(), { ...context, regionId: region.regionId }, encryptionKey) } });
+          }
+        }
         await tx.cloudWorkspace.update({ where: { id: workspace.id }, data: {
           ...(input.displayName ? { displayName: input.displayName.trim() } : {}),
           archivedAt: null,

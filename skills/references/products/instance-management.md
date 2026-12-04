@@ -12,7 +12,7 @@
 | 创建/确保共享网络 | `single_instance_network_create` | — | 操作元数据 | `settings:write`、`instances:create`，仅管理员 |
 | 登记本轮网络回收 | `single_instance_network_cleanup_register` | `networkProfileId`、`runId`、带时区 `createdAfter`、明确 `ownerUserIds` | — | `settings:write`，仅管理员 |
 | 回收空闲共享网络 | `single_instance_network_destroy` | `networkProfileId`、`cleanupRunId` | 操作元数据 | `settings:write`、`instances:destroy`，仅管理员 |
-| 查询单实例/批次 | `single_instance_list` | — | `view: active\|history`，默认 `active`；`owner: mine\|all`，默认本人，全部仅管理员 | `instances:read` |
+| 查询单实例/批次 | `single_instance_list` | — | `view: active\|history`，默认 `active`；`owner: mine\|all`，默认本人，全量需相应读取权，`source: all\|private\|class` 筛选资源来源 | `instances:read` |
 | 查询单实例详情 | `single_instance_get` | `singleInstanceId` | — | `instances:read` |
 | 核验云端 ECS | `single_instance_cloud_resource_status` | `singleInstanceId` | — | `instances:read` |
 | 查询访问凭据 | `single_instance_get_access` | `singleInstanceId` | — | `instances:read`、`instances:credentials:read` |
@@ -22,12 +22,18 @@
 | 销毁整批 | `single_instance_batch_destroy` | `batchId` | 操作元数据 | `instances:destroy` |
 | 重试失败任务 | `single_instance_retry` | `singleInstanceId` | 操作元数据 | `instances:control` |
 | 重启 | `single_instance_reboot` | `singleInstanceId` | 操作元数据 | `instances:control` |
+| 查看启停预约或改期记录 | `single_instance_timing_status` | `singleInstanceId`、`kind` | — | `instances:read` |
+| 立即节省停机或恢复开机 | `single_instance_power` | `singleInstanceId`、`action` | 操作元数据 | `instances:control` |
+| 预览预约或改期 | `single_instance_timing_preview` | `singleInstanceId`、`action`、`at` | — | `instances:control` |
+| 提交原预览 | `single_instance_timing_submit` | `singleInstanceId`、`action`、`at`、`planDigest` | 操作元数据 | `instances:control` |
+| 取消单机预约 | `single_instance_schedule_cancel` | `singleInstanceId`、`scheduleId`、`revision` | 操作元数据 | `instances:control` |
 | 打开 VNC | `single_instance_open_vnc` | `singleInstanceId` | — | `instances:read`、`instances:credentials:read` |
 | 打包镜像 | `single_instance_pack_image` | `singleInstanceId` | `displayName`、`defaultHostName`、敏感 `defaultPassword`、`description`、操作元数据 | `instances:control`、`images:write` |
 | 导出凭据 CSV | `single_instance_batch_export_csv` | `batchId` | `view: active\|history`、`owner: mine\|all`（全部仅管理员） | `instances:read`、`instances:credentials:read` |
 
 ## 操作规则
 
+- 阿里云单机可预约一次节省停机或恢复开机，也可调整回收时间。先用 `single_instance_timing_preview` 核对时间和目标，提交时使用原摘要及平台确认。取消时从当前预约读取 ID 和版本。班级单机以本轮作答、任务和班级的最早截止为上限。
 - 查询状态使用 `list`/`get`；密码、SSH、VNC 和 CSV 必须有用户明确请求并具备 `instances:credentials:read`。
 - `single_instance_network_create` 只创建或复用当前冻结账号、地域和可用区的共享 VPC、交换机与安全组，不创建 ECS；调用需要平台二阶段确认。
 - 云端 ECS 核验按 `RangeInstanceId` 标签只读查询实例启动时绑定的地域；返回匹配 ECS ID 和真实云标签白名单（PlatformUserId 对应 owner、RangeInstanceId、SingleInstanceBatchId、CreatedBy、PlatformScope），完整核验响应与分页，不会创建、停止或释放资源。

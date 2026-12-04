@@ -58,12 +58,12 @@ def login(browser_client, auth_url, username):
     return headers['Location']
 
 def web_token(username):
-    b=browser(); v=verifier(); cb=web+'/admin/callback'
-    url=issuer+'/protocol/openid-connect/auth?'+urlencode(dict(client_id='cyber-range',redirect_uri=cb,response_type='code',scope='openid web-access',state='web-test',code_challenge_method='S256',code_challenge=challenge(v)))
+    b=browser(); v=verifier(); web_state=verifier(); cb=web+'/admin/callback'
+    url=issuer+'/protocol/openid-connect/auth?'+urlencode(dict(client_id='cyber-range',redirect_uri=cb,response_type='code',scope='openid web-access',state=web_state,code_challenge_method='S256',code_challenge=challenge(v)))
     location=login(b,url,username)
     params=parse_qs(urlsplit(location).query)
-    assert params['state']==['web-test']
-    data=dict(grant_type='authorization_code',code=params['code'][0],redirect_uri=cb,code_verifier=v)
+    assert params['state']==[web_state]
+    data=dict(grant_type='authorization_code',code=params['code'][0],redirect_uri=cb,code_verifier=v,state=web_state,login_kind='staff')
     req(b,web+'/auth/oidc/token',data=data,form=True,headers={'Origin':'http://127.0.0.1:13461'},expect=403)
     payload,_=req(b,web+'/auth/oidc/token',data=data,form=True,headers={'Origin':web})
     token=json.loads(payload)['access_token']

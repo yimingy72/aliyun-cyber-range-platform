@@ -8,8 +8,17 @@ export type AdminProfile = {
   id: string;
   username: string;
   role: 'admin' | 'user';
+  accountLifecycle?: 'staff' | 'class_managed' | 'legacy_review';
+  learnerLogin?: { username: string; classId: string; classCode: string };
+  currentClass?: { name: string; expiresAt: string | null };
   isPlatformManager?: boolean;
   cloudWorkspaceId?: string | null;
+  rbacMode?: 'off' | 'shadow' | 'enforce';
+  roles?: Array<{ id: string; name: string }>;
+  modules?: Array<'workbench' | 'range' | 'teaching' | 'assessment'>;
+  workspaceOptional?: boolean;
+  permissions?: string[];
+  permissionGrants?: Array<{ scopeType: 'platform' | 'workspace' | 'class'; scopeId: string; permissions: string[] }>;
 };
 
 export type AdminSessionPayload = {
@@ -24,6 +33,7 @@ export type AdminUserRole = AdminProfile['role'];
 export type ResourceVisibility = 'private' | 'platform';
 export type RangeTemplateView = 'platform' | 'mine';
 export type InstanceOwnerFilter = 'mine' | 'all';
+export type InstanceSourceFilter = 'all' | 'private' | 'class';
 export type PlatformImageView = 'platform' | 'mine';
 
 export type AdminUserStatus = 'active' | 'disabled';
@@ -254,6 +264,33 @@ export type RangeRecoverySummary = {
 };
 
 export type RangeInstance = {
+  historyJobs?: ProvisionJob[];
+  readOnly?: boolean;
+  source?: 'private' | 'class' | 'unknown';
+  workspaceReboot?: {
+    version: string;
+    canReboot: boolean;
+    rebootOperation: { requestId: string; status: 'accepted' | 'rejected' | 'needs_review' } | null;
+  };
+  workspacePower?: {
+    version: string;
+    action: InstancePowerAction | null;
+    operation: { requestId: string; action: InstancePowerAction; status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' } | null;
+  };
+  workspaceLifecycleReview?: { version: string; jobId: string };
+  workspacePowerReview?: { version: string; jobId: string };
+  workspaceRelease?: {
+    version: string;
+    canRelease: boolean;
+    operation: { requestId: string; status: 'pending_destroy' | 'destroying' | 'destroyed' | 'needs_review' } | null;
+  };
+  teachingPowerAction?: 'economical_stop' | 'resume' | null;
+  teachingContext?: {
+    className?: string | null;
+    taskName?: string | null;
+    username?: string | null;
+    questionName?: string | null;
+  } | null;
   powerControl?: InstancePowerControl | null;
   launchBatch?: { id: string; name: string; index: number; quantity: number } | null;
   ownerUserId?: string | null;
@@ -295,17 +332,17 @@ export type RangeInstance = {
   recoverySummary?: RangeRecoverySummary | null;
 };
 
-export type InstancePowerTarget = { kind: 'single' | 'single_batch' | 'range' | 'range_batch'; id: string };
+export type InstancePowerTarget = { kind: 'single' | 'single_batch' | 'range' | 'range_batch'; id: string; classTiming?: true };
 export type InstancePowerAction = 'economical_stop' | 'resume';
 export type InstancePowerControl = {
   version: 1; state: 'running' | 'economical_stopped' | 'stopped_standard' | 'partial' | 'unknown';
   phase?: 'stopping' | 'starting'; jobId?: string; checkedAt?: string; error?: string | null;
   hosts?: Record<string, { instanceId: string; status: string; stoppedMode: string | null; publicIp: string | null; checkedAt: string }>;
-  schedule?: { id: string; revision: number; at: string; status: 'scheduled' | 'queued' | 'succeeded' | 'failed' | 'cancelled'; jobId?: string; message?: string; createdAt: string; updatedAt: string } | null;
+  schedule?: { id: string; revision: number; at: string; action?: InstancePowerAction; status: 'scheduled' | 'queued' | 'succeeded' | 'failed' | 'cancelled'; jobId?: string; message?: string; createdAt: string; updatedAt: string } | null;
 };
 export type InstancePowerPreview = {
   target: InstancePowerTarget; action: InstancePowerAction; scheduledAt: string | null; planDigest: string;
-  plans: Array<{ instanceId: string; instanceName: string; expiresAt: string | null; hosts: Array<{ nodeId: string; name: string; instanceId: string; originalStatus: string; originalStoppedMode: string | null }> }>;
+  plans: Array<{ instanceId: string; instanceName: string; expiresAt: string | null; hosts: Array<{ nodeId: string; name: string; instanceId?: string; originalStatus: string; originalStoppedMode: string | null }> }>;
   skipped: Array<{ id: string; name: string; reason: string }>; warnings: string[]; replacingSchedule: boolean;
 };
 export type InstancePowerView = {
@@ -433,29 +470,33 @@ export type BillingResourceTypeTotal = {
   currency?: string;
   resourceType: string;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
 };
 
 export type BillingDailyTotal = {
   currency?: string;
   billingDate: string;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
 };
 
 export type BillingSummary = {
   startAt: string;
   endAt: string;
   currency?: string | null;
-  currencyTotals?: Array<{ currency: string; totalPretaxAmount: number; platformPretaxAmount: number }>;
+  currencyTotals?: Array<{ currency: string; totalPretaxAmount: number; totalPretaxAmountExact?: string; platformPretaxAmount: number; platformPretaxAmountExact?: string }>;
   billingStatus?: 'provisional';
   billingScope?: 'platform_resources';
   platformBillingStartedAt?: string;
   reconciliationIssues?: Array<{ resourceType: 'snapshot' | 'oss' | 'unknown' | 'disk'; resourceCount: number; reason: string;
     resources?: import('../../../packages/platform-api-client/src/types').BillingReconciliationResource[] }>;
-  unallocatedCurrencyTotals?: Array<{ currency: string; pretaxAmount: number }>;
+  unallocatedCurrencyTotals?: Array<{ currency: string; pretaxAmount: number; pretaxAmountExact?: string }>;
   resourcesWithoutBillCount?: number;
   resourcesWithoutBill?: import('../../../packages/platform-api-client/src/types').BillingReconciliationResource[];
   totalPretaxAmount: number | null;
+  totalPretaxAmountExact?: string;
   platformPretaxAmount: number | null;
+  platformPretaxAmountExact?: string;
   anomalyCount: number;
   resourceTypeTotals: BillingResourceTypeTotal[];
   dailyTotals: BillingDailyTotal[];
@@ -463,10 +504,11 @@ export type BillingSummary = {
 
 export type BillingUserSummary = {
   currency?: string | null;
-  amounts?: Array<{ currency: string; pretaxAmount: number }>;
+  amounts?: Array<{ currency: string; pretaxAmount: number; pretaxAmountExact?: string }>;
   userId: string;
   username: string;
   pretaxAmount: number | null;
+  pretaxAmountExact?: string;
   itemCount: number;
   launchCount: number;
 };
@@ -490,6 +532,7 @@ export type BillingLineItem = {
   cloudResourceId: string;
   cloudResourceType: string;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   billingScope: 'user' | 'platform';
   ownerUserId?: string | null;
@@ -509,6 +552,7 @@ export type BillingLaunchGroup = {
   instance: { id: string; name: string; batchId: string | null } | null;
   resourceCount: number;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   items: BillingLineItem[];
 };
@@ -522,6 +566,7 @@ export type BillingAnomaly = {
   cloudResourceId: string;
   cloudResourceType: string;
   pretaxAmount: number;
+  pretaxAmountExact?: string;
   currency: string;
   reason: string;
 };
@@ -614,6 +659,7 @@ export type PlatformImageAsset = {
 };
 
 export type ImageCatalogScopePayload = {
+  sync?: { syncedRegions: string[]; failedRegions: string[] };
   snapshots: ImageSnapshot[];
   catalogItems: ImageCatalogItem[];
 };
@@ -668,8 +714,8 @@ export type CloudWorkspaceView = {
 export type SaveCloudAccountInput = {
   cloudWorkspaceId?: string;
   provider: CloudWorkspaceView['provider'];
-  regionId: string;
-  zoneId: string;
+  regionId?: string;
+  zoneId?: string;
   accessKeyId: string;
   accessKeySecret: string;
   imageImportBucket?: string;
@@ -707,6 +753,7 @@ export type RangeInstanceTemplateCopy = {
 };
 
 export type ImageImportJob = {
+  regionId?: string | null;
   id: string;
   cloudAccountContextId: string;
   ownerUserId: string;
@@ -737,7 +784,7 @@ export type ImageImportJob = {
 };
 
 export type CreateImageImportInput = {
-  cloudContextId: string;
+  cloudContextId?: string;
   displayName: string;
   defaultHostName?: string;
   defaultPassword?: string;

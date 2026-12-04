@@ -16,6 +16,7 @@ describe('Owned packed-image lifecycle', () => {
   let image: any;
   let snapshots: Map<string, any>;
   let calls: URLSearchParams[];
+  let imageDeleteResponse: Record<string, string> | null;
   let failSnapshot: string | null;
   let contradictorySnapshot: string | null;
   let sharedSnapshot: string | null;
@@ -25,7 +26,7 @@ describe('Owned packed-image lifecycle', () => {
     repository = createMemoryAdminRepository();
     credentials = jest.fn().mockResolvedValue(context);
     service = new PackedImagesService(repository, { getCredentials: credentials } as unknown as CloudAccountContextsService);
-    calls = []; failSnapshot = null; contradictorySnapshot = null; sharedSnapshot = null; snapshots = new Map(); image = null;
+    calls = []; imageDeleteResponse = null; failSnapshot = null; contradictorySnapshot = null; sharedSnapshot = null; snapshots = new Map(); image = null;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const p = new URL(String(input)).searchParams; calls.push(p);
       const action = p.get('Action');
@@ -49,7 +50,11 @@ describe('Owned packed-image lifecycle', () => {
         snapshot.Tags = { Tag: [] };
         for (let n = 1; p.has(`Tag.${n}.Key`); n++) snapshot.Tags.Tag.push({ TagKey: p.get(`Tag.${n}.Key`), TagValue: p.get(`Tag.${n}.Value`) });
       }
-      if (action === 'DeleteImage') { expect(p.get('Force')).toBe('false'); image = null; }
+      if (action === 'DeleteImage') {
+        expect(p.get('Force')).toBe('false');
+        if (imageDeleteResponse) return new Response(JSON.stringify(imageDeleteResponse), { status: 200 });
+        image = null;
+      }
       if (action === 'DeleteSnapshot') {
         expect(p.get('Force')).toBe('false');
         const sid = p.get('SnapshotId')!;
@@ -141,6 +146,31 @@ describe('Owned packed-image lifecycle', () => {
     failSnapshot = null;
     expect(await service.cleanup(sourceId, owner)).toMatchObject({ removed: true });
     expect(deletes().filter(action => action === 'DeleteImage')).toHaveLength(1);
+  });
+  it('waits for a catalog-owned image deletion before attempting backing snapshots', async () => {
+    await ready();
+    const source = (await repository.getImageSnapshotById(sourceId))!;
+    expect(await repository.guardCloudImageRemoval(source, true)).not.toBeNull();
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow('清理未确认');
+    expect(deletes()).toEqual([]);
+    image = null;
+    await expect(service.cleanup(sourceId, owner)).resolves.toMatchObject({ removed: true });
+    expect(deletes()).toEqual(['DeleteSnapshot', 'DeleteSnapshot']);
+  });
+  it('restores an explicitly rejected packed image, and checks an accepted retry without repeating it', async () => {
+    await ready();
+    imageDeleteResponse = { Code: 'OperationDenied' };
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
+    expect(await repository.getImageSnapshotById(sourceId)).toMatchObject({ status: 'Available', isAvailable: true });
+    expect(await repository.getPlatformImageAssetById(assetId)).toMatchObject({ enabled: true });
+    expect(await repository.getPackedImageArtifact(artifactId)).toMatchObject({ status: 'available' });
+    imageDeleteResponse = { RequestId: 'accepted' };
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
+    expect(deletes()).toEqual(['DeleteImage', 'DeleteImage']);
+    image = null;
+    await expect(service.cleanup(sourceId, owner)).resolves.toMatchObject({ removed: true });
+    expect(deletes()).toEqual(['DeleteImage', 'DeleteImage', 'DeleteSnapshot', 'DeleteSnapshot']);
   });
   it.each(['foreign owner', 'foreign disk', 'foreign region', 'copied snapshot', 'shared image'])('refuses %s snapshot before deleting any cloud resource', async reason => {
     await ready();

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
 import { OpenTofuRangeProvisioner } from '../src/provisioning/open-tofu-range-provisioner';
 import { APPLY_PENDING_FILE } from '../src/provisioning/opentofu-state-evidence';
+import { aliyunRangeHostAddress } from '../src/provisioning/range-resource-creation-receipts';
 
 const account = { provider: 'alibaba_cloud', accountUid: '100000000001', accountUidResolved: true,
   cloudAccountContextId: 'context-a', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-i', accessKeyId: 'fixture', accessKeySecret: 'fixture' };
@@ -40,6 +41,34 @@ it('uses two independent tracked-resource and complete regional EIP reads before
   expect(rpc).toHaveBeenCalledTimes(2);
   expect(rpc.mock.calls[0][0]).toMatchObject({ action: 'DescribeEipAddresses', parameters: { RegionId: 'cn-hangzhou', PageSize: '50', PageNumber: '1' } });
 });
+it.each(['verified', 'different-host', 'older-submission', 'missing-create-intent'] as const)(
+  'requires a matching official absence proof for an ECS stock rejection (%s)', async scenario => {
+    const f = fixture();
+    const value = structuredClone(instance);
+    Object.assign(value.resourceSummary, { hostIds: {}, systemDiskIds: {}, diskInventoryHostIds: {}, diskOwnershipProofs: {} });
+    f.repository.listBillingLedgerResources.mockResolvedValue([]);
+    f.repository.getProvisionJobById.mockResolvedValue({ ...source, status: 'failed', retryCount: 0 } as typeof source);
+    const address = aliyunRangeHostAddress(scenario === 'different-host' ? 'host-b' : 'host-a');
+    const rejection = JSON.stringify({ '@module': 'tofu.ui', '@timestamp': scenario === 'older-submission' ? '2026-10-10T12:00:00Z' : '2026-10-10T12:00:02Z',
+      type: 'diagnostic', diagnostic: { severity: 'error', address,
+        summary: 'Resource alicloud_instance RunInstances Failed\nStatusCode: 403\nCode: OperationDenied.NoStock\nData: '
+          + JSON.stringify({ Code: 'OperationDenied.NoStock', HostId: 'ecs.cn-hangzhou.aliyuncs.com', RequestId: 'receipt-stock' }) } });
+    f.repository.listProvisionJobStepLogs.mockResolvedValue([{
+      jobId: source.id, cloudWorkspaceId: source.cloudWorkspaceId, stepName: 'tofu_apply', status: 'failed',
+      startedAt: source.startedAt, finishedAt: new Date('2026-10-10T12:00:03Z'), stdoutExcerpt: rejection,
+    }]);
+    const requested = { ...intent, newHostKeys: scenario === 'missing-create-intent' ? [] : ['host-a'] };
+    const proof = f.worker.verifyAlibabaUnknownApplyAbsent(value, { id: 'destroy-job' }, account, requested);
+    if (scenario === 'verified') {
+      await expect(proof).resolves.toBeUndefined();
+      expect(f.known).toHaveBeenCalledTimes(2);
+      expect(f.rpc).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(proof).rejects.toThrow('no definitive creation rejection evidence');
+      expect(f.known).not.toHaveBeenCalled();
+    }
+  },
+);
 it.each(['foreign-account','foreign-source','missing-disk','invalid-time','missing-ledger'])('fails closed before cloud queries for %s', async scenario => {
   const f = fixture(); const value = structuredClone(instance); const submitted = { ...intent };
   if (scenario === 'foreign-account') value.resourceSummary.executionContext.cloudAccountUid = 'other';

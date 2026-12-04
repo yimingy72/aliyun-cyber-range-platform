@@ -1,4 +1,5 @@
 import { compileTemplateTopology, type ScenarioGraphDraft } from '@aliyun-cyber-range/scenario-runtime/compiled';
+import type { AdminRepository } from '../src/admin/admin.repository';
 import { preserveOmittedHostPasswords } from '../src/admin/topology-secret-preservation';
 import { validateRangeInstanceDraftPayload } from '../src/admin/range-instance-draft.validation';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
@@ -30,9 +31,17 @@ describe('opaque topology secret updates', () => {
   });
 
   it('preserves template passwords entirely inside the service after a redacted whole-graph edit', async () => {
-    const service = new RangeTemplatesService({} as any);
-    jest.spyOn(service, 'assertTemplateEcsImageSelections').mockResolvedValue(undefined);
-    jest.spyOn(service as any, 'validateTopologyPayload').mockResolvedValue(undefined);
+    const repository = {
+      getPlatformImageAssetById: jest.fn().mockResolvedValue({
+        id: 'asset-1',
+        imageId: 'image-1',
+        regionId: 'cn-hangzhou',
+        enabled: true,
+        visibility: 'private',
+        ownerUserId: 'owner',
+      }),
+    };
+    const service = new RangeTemplatesService(repository as unknown as AdminRepository);
     const edited = { ...base.topologyGraph, nodes: (base.topologyGraph.nodes as any[]).map(node => node.kind === 'ecs' ? { ...node, label: 'Edited label' } : node) };
     const payload = JSON.parse(JSON.stringify(compileTemplateTopology(edited as ScenarioGraphDraft, metadata)));
     const restored = await (service as any).normalizeAndValidateTopology({ ...metadata, topologyGraph: source }, payload, { id: 'owner', role: 'user' });

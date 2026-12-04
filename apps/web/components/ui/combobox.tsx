@@ -69,7 +69,9 @@ export function Combobox({ id, ariaLabel, value, selectedValue = value, onValueC
               }
               if (event.key === 'Enter' && open) {
                 event.preventDefault();
-                const option = filtered[activeIndex] ?? filtered.find((item) => item.value === value || item.label === value);
+                const matchingLabels = filtered.filter((item) => item.label === value);
+                const option = filtered[activeIndex] ?? filtered.find((item) => item.value === value)
+                  ?? (matchingLabels.length === 1 ? matchingLabels[0] : undefined);
                 if (option) select(option);
               }
               if (event.key === 'Escape') { event.preventDefault(); setOpen(false); }

@@ -41,13 +41,6 @@ body.login-pf {
   text-align: start;
 }
 
-.cr-login-eyebrow {
-  color: #4d76aa;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
-
 .cr-login-title-row {
   display: flex;
   align-items: center;
@@ -215,6 +208,7 @@ html[data-platform-theme="cel"] {
   --cel-paper: #fafaf5;
   --cel-yellow: #f1c40f;
   --cel-blue: #4ea8de;
+  --cel-red: #e63946;
   --cel-error: #b51f30;
   --cel-outline: 3px solid var(--cel-ink);
   --cel-shadow: 3px 3px 0 var(--cel-ink);
@@ -243,7 +237,6 @@ html[data-platform-theme="cel"] .cr-login-copy {
   background: var(--cel-blue);
 }
 
-html[data-platform-theme="cel"] .cr-login-eyebrow { display: none; }
 html[data-platform-theme="cel"] .cr-login-title-row { gap: 14px; }
 html[data-platform-theme="cel"] .cr-login-title-mark {
   box-sizing: border-box;
@@ -302,7 +295,6 @@ html[data-platform-theme="data-dense"] :is(.cr-login-card, .cr-form-input, .cr-l
 
 html[data-platform-theme="data-dense"] .cr-login-card { padding: 16px; border-color: #e2e8f0; }
 html[data-platform-theme="data-dense"] .cr-login-copy { gap: 8px; margin-bottom: 12px; }
-html[data-platform-theme="data-dense"] .cr-login-eyebrow { display: none; }
 html[data-platform-theme="data-dense"] .cr-login-title { font-size: 18px; color: #1e293b; }
 html[data-platform-theme="data-dense"] :is(.cr-login-subtitle, .cr-form-label) { color: #64748b; font-size: 12px; }
 html[data-platform-theme="data-dense"] :is(.cr-login-form, .cr-form-group) { gap: 8px; }
@@ -360,3 +352,41 @@ html[data-platform-theme="cel"] .cr-oauth-body .cr-oauth-deny {
 }
 html[data-platform-theme="data-dense"] .cr-oauth-body { gap: 8px; }
 html[data-platform-theme="data-dense"] .cr-oauth-actions { gap: 8px; }
+
+.cr-class-dialog.cr-login-card {
+  width: min(400px, calc(100% - 40px));
+  max-height: min(600px, 85dvh);
+  padding: 20px;
+  color: inherit;
+}
+.cr-class-dialog::backdrop { background: rgb(26 26 46 / 38%); }
+.cr-class-dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.cr-class-options { min-width: 0; display: grid; gap: 4px; margin: 0; padding: 0; border: 0; }
+.cr-class-options legend { margin-bottom: 8px; font-weight: 700; }
+.cr-class-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.cr-class-options label:is(:hover, :has(input:checked)) { background: #eff6ff; }
+.cr-class-options label:focus-within { outline: 2px solid #2563eb; outline-offset: 1px; }
+.cr-class-options input { flex: none; }
+.cr-class-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+.cr-class-actions .cr-login-secondary:not(:disabled) { border: 1px solid #e2e8f0; background: #fff; color: #1e293b; }
+html[data-platform-theme="cel"] .cr-class-dialog,
+html[data-platform-theme="cel"] .cr-class-options label,
+html[data-platform-theme="cel"] .cr-class-actions .cr-login-secondary:not(:disabled) {
+  border: var(--cel-outline);
+  border-radius: 0;
+}
+html[data-platform-theme="cel"] .cr-class-dialog { padding: 24px; }
+html[data-platform-theme="cel"] :is(#kc-login, .cr-class-actions button[type="submit"]) { background: var(--cel-red); }
+html[data-platform-theme="cel"] .cr-class-options label:is(:hover, :has(input:checked)) { background: #dceefa; }
+html[data-platform-theme="cel"] .cr-class-options label:focus-within { outline-color: var(--cel-ink); }
+html[data-platform-theme="cel"] .cr-class-options input { accent-color: var(--cel-ink); }
+html[data-platform-theme="data-dense"] .cr-class-options label { padding: 5px 8px; font-size: 12px; }

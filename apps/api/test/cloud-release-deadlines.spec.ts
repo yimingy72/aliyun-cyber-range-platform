@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, verifyCloudReleaseDeadlines, assertPlatformExpirationSupportsCloudDeadline, ALIBABA_MAX_RELEASE_DELAY_MS } from '../src/provisioning/cloud-release-deadlines';
+import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, verifyCloudReleaseDeadlines, assertPlatformExpirationSupportsCloudDeadline, hasSingleInstanceLaunchWindow, ALIBABA_MAX_RELEASE_DELAY_MS } from '../src/provisioning/cloud-release-deadlines';
 import { OpenTofuRangeProvisioner, networkPreparationTargets, assertNetworkPreparationPlan } from '../src/provisioning/open-tofu-range-provisioner';
 import { imageRpc } from '../src/admin/aliyun-image-rpc';
 import { requestTencentCloud } from '../src/admin/tencent-cloud-client';
@@ -42,6 +42,14 @@ describe('immutable cloud release deadline', () => {
     const record = deadline(60), before = structuredClone(record);
     expect(() => assertCloudReleaseDeadlineCanCreate(record,new Date('2026-10-13T02:37:00Z'))).toThrow('cannot be extended'); expect(record).toEqual(before);
     expect(() => assertCloudReleaseDeadlineCanCreate(deadline(),new Date('2026-10-13T02:10:17Z'))).toThrow('expiry');
+  });
+  it('requires more than ten minutes to launch a replacement Tencent single instance', () => {
+    const now = Date.parse(C);
+    const tenMinutes = 10 * 60_000;
+    expect(hasSingleInstanceLaunchWindow('tencent_cloud', new Date(now + tenMinutes - 1), now)).toBe(false);
+    expect(hasSingleInstanceLaunchWindow('tencent_cloud', new Date(now + tenMinutes), now)).toBe(false);
+    expect(hasSingleInstanceLaunchWindow('tencent_cloud', new Date(now + tenMinutes + 1), now)).toBe(true);
+    expect(hasSingleInstanceLaunchWindow('alibaba_cloud', new Date(now + tenMinutes - 1), now)).toBe(true);
   });
   it('uses Tencent T+5 and checks Tencent constraints separately', () => {
     const record = deadline(10,'tencent_cloud'); expect(record.cloudReleaseAt).toBe('2026-10-13T02:15:17Z');

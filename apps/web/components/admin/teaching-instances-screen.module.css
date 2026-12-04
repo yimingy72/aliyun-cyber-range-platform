@@ -1,0 +1,46 @@
+.list :global(:is([data-slot='table-head'], [data-slot='table-cell'])[data-column-id]) {
+  padding-inline: 0.5rem;
+}
+
+@media (min-width: 1280px) {
+  .list :global(:is([data-slot='table-head'], [data-slot='table-cell'])[data-column-id]) {
+    padding-inline: 0.75rem;
+  }
+}
+
+@media (max-width: 1279px) {
+  .list :global(:is([data-slot='table-head'], [data-slot='table-cell'])[data-column-id='username']) {
+    padding-inline-end: 0.25rem;
+  }
+
+  .list :global(:is([data-slot='table-head'], [data-slot='table-cell']):is([data-column-id='connection'], [data-column-id='actions'])) {
+    padding-inline: 0.375rem;
+  }
+
+  .list :global(:is([data-slot='table-head'], [data-slot='table-cell'])[data-column-id='deadline']) {
+    padding-inline: 0.25rem;
+  }
+}
+
+.list :global([data-column-id='actions'] [data-platform-button][data-variant='link']) {
+  padding-inline: 0;
+}
+
+.list :global([data-column-id='status'] [data-slot='badge']) {
+  padding-inline: 0.25rem;
+}
+
+.connection {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--ui-font-row-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.topology :global(.range-instance-topology-grid:not(:fullscreen)) {
+  height: clamp(18rem, 44vh, 32rem);
+}
+
+.list:not(:has(> :global(.admin-paginated-list-footer))) {
+  flex: 0 1 auto;
+  grid-template-rows: minmax(0, auto);
+}

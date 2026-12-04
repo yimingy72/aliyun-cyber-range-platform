@@ -1,11 +1,23 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { Prisma, type CloudWorkspace } from '@aliyun-cyber-range/database/generated/client';
 
 import { PrismaService } from '../database/prisma.service';
 import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope, type CloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { platformRbacMode } from '../authorization/permission-catalog';
+import { lockAuthorization } from '../authorization/authorization-invariants';
+import { hasPermission, type AccessGrant } from '../authorization/platform-access';
 import type { SessionUserProfile } from './admin-user-auth';
 
 export const LEGACY_CLOUD_WORKSPACE_ID = 'legacy-unbound';
+
+const contextMetadata = {
+  select: {
+    id: true, cloudWorkspaceId: true, provider: true, accountUid: true, displayName: true,
+    regionId: true, zoneId: true, imageImportBucket: true, status: true, bucketStatus: true, lastVerifiedAt: true,
+  },
+  orderBy: [{ regionId: 'asc' }, { id: 'asc' }],
+} satisfies Prisma.CloudAccountContextFindManyArgs;
+type ContextMetadata = Prisma.CloudAccountContextGetPayload<{ select: typeof contextMetadata.select }>;
 
 @Injectable()
 export class CloudWorkspacesService {
@@ -13,50 +25,47 @@ export class CloudWorkspacesService {
 
   async list(user: SessionUserProfile) {
     return runInSystemCloudWorkspaceScope(async () => {
+      user = await this.principal(user);
+      if (!user.isPlatformManager) throw new ForbiddenException('只有平台管理员可查看云空间列表。');
       const spaces = await this.prisma.cloudWorkspace.findMany({
-        where: { archivedAt: null, ...(user.isPlatformManager ? {} : { id: user.cloudWorkspaceId ?? '__no_workspace__' }) },
+        where: { archivedAt: null },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        include: { cloudAccountContextRows: contextMetadata },
       });
-      return Promise.all(spaces.map(space => this.view(space)));
+      return spaces.map(({ cloudAccountContextRows, ...space }) => this.view(space, cloudAccountContextRows, true));
     });
   }
 
   async resolve(user: SessionUserProfile, requestedId?: string): Promise<CloudWorkspaceScope> {
     return runInSystemCloudWorkspaceScope(async () => {
-      if (requestedId !== undefined && (!requestedId.trim() || requestedId.length > 192)) {
-        throw new BadRequestException('云账号工作空间标识无效。');
-      }
-      let id = requestedId?.trim() || user.cloudWorkspaceId || null;
-      if (!id && user.isPlatformManager) {
-        const stored = await this.prisma.platformUser.findUnique({ where: { id: user.id } });
-        id = stored?.selectedCloudWorkspaceId ?? null;
-        if (!id) {
-          const active = await this.prisma.cloudAccountContext.findFirst({ where: { isActive: true, status: 'ready' }, orderBy: { updatedAt: 'desc' } });
-          id = active?.cloudWorkspaceId ?? LEGACY_CLOUD_WORKSPACE_ID;
-        }
-      }
-      if (!id || (!user.isPlatformManager && id !== user.cloudWorkspaceId)) {
-        throw new ForbiddenException('当前登录用户无权访问该云账号工作空间。');
-      }
-      const space = await this.prisma.cloudWorkspace.findUnique({ where: { id } });
-      if (!space) throw new NotFoundException('云账号工作空间不存在，请重新选择。');
-      if (space.archivedAt) throw new ConflictException('该云账号绑定已删除，请重新绑定相同账号以恢复数据。');
+      user = await this.principal(user);
+      const space = await this.resolveSpace(user, requestedId);
       return { cloudWorkspaceId: space.id, provider: space.provider, accountUid: space.accountUid,
         isReadOnly: space.isReadOnly, actorUserId: user.id, isPlatformManager: user.isPlatformManager === true };
     });
   }
 
   async current(user: SessionUserProfile, requestedId?: string) {
-    const scope = await this.resolve(user, requestedId);
-    return runInSystemCloudWorkspaceScope(async () => this.view(await this.prisma.cloudWorkspace.findUniqueOrThrow({ where: { id: scope.cloudWorkspaceId } })));
+    return runInSystemCloudWorkspaceScope(async () => {
+      user = await this.principal(user);
+      if (requestedId === undefined && platformRbacMode() === 'enforce' && !user.isPlatformManager) {
+        if (!user.cloudWorkspaceId) return null;
+        const space = await this.prisma.cloudWorkspace.findFirst({ where: { id: user.cloudWorkspaceId, archivedAt: null } });
+        return space && this.currentView(user, space);
+      }
+      return this.currentView(user, await this.resolveSpace(user, requestedId));
+    });
   }
 
   async switch(user: SessionUserProfile, id: string) {
+    user = await runInSystemCloudWorkspaceScope(() => this.principal(user));
+    if (!user.isPlatformManager) throw new ForbiddenException('只有平台管理员可以切换云空间。');
     const scope = await this.resolve(user, id);
     return runInSystemCloudWorkspaceScope(async () => {
       await this.prisma.platformUser.update({ where: { id: user.id }, data: { selectedCloudWorkspaceId: scope.cloudWorkspaceId } });
       // Selecting data never replaces credentials or changes a running job's frozen context.
-      return this.view(await this.prisma.cloudWorkspace.findUniqueOrThrow({ where: { id: scope.cloudWorkspaceId } }));
+      const space = await this.prisma.cloudWorkspace.findUniqueOrThrow({ where: { id: scope.cloudWorkspaceId } });
+      return this.currentView(user, space);
     });
   }
 
@@ -74,6 +83,7 @@ export class CloudWorkspacesService {
   }
 
   async removalTarget(user: SessionUserProfile, id: string) {
+    user = await runInSystemCloudWorkspaceScope(() => this.principal(user));
     if (!user.isPlatformManager) throw new ForbiddenException('仅管理员可删除云账号绑定。');
     if (!id.trim() || id.length > 192) throw new BadRequestException('云账号工作空间标识无效。');
     const scope = getCurrentCloudWorkspaceScope();
@@ -91,6 +101,9 @@ export class CloudWorkspacesService {
     await this.removalTarget(user, id);
     try {
       return await runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
+        await lockAuthorization(tx);
+        user = await this.principal(user, tx);
+        if (!user.isPlatformManager) throw new ForbiddenException('仅管理员可删除云账号绑定。');
         // Existing APIs/workers do not all share one admission service. Protect
         // their ordinary DML too, and fail quickly instead of waiting on jobs.
         await tx.$executeRaw`LOCK TABLE "CloudWorkspace", "CloudAccountContext", "SystemCloudConfig", "PlatformUser", "RangeInstance", "ProvisionJob", "BillingLedgerResource", "ImageImportJob", "PackedImageArtifact", "CloudImageImportBucket", "SingleInstanceNetworkProfile" IN SHARE ROW EXCLUSIVE MODE NOWAIT`;
@@ -119,6 +132,48 @@ export class CloudWorkspacesService {
     }
   }
 
+  private async resolveSpace(user: SessionUserProfile, requestedId?: string) {
+    if (requestedId !== undefined && (!requestedId.trim() || requestedId.length > 192)) {
+      throw new BadRequestException('云账号工作空间标识无效。');
+    }
+    let id = requestedId?.trim() || user.cloudWorkspaceId;
+    if (!id && user.isPlatformManager) {
+      id = platformRbacMode() === 'enforce' ? user.selectedCloudWorkspaceId
+        : (await this.prisma.platformUser.findUnique({ where: { id: user.id }, select: { selectedCloudWorkspaceId: true } }))?.selectedCloudWorkspaceId;
+      if (!id) {
+        const active = await this.prisma.cloudAccountContext.findFirst({
+          where: { isActive: true, status: 'ready' }, orderBy: { updatedAt: 'desc' }, select: { cloudWorkspaceId: true },
+        });
+        id = active?.cloudWorkspaceId ?? LEGACY_CLOUD_WORKSPACE_ID;
+      }
+    }
+    if (!id || (!user.isPlatformManager && id !== user.cloudWorkspaceId)) {
+      throw new ForbiddenException('当前登录用户无权访问该云账号工作空间。');
+    }
+    const space = await this.prisma.cloudWorkspace.findUnique({ where: { id } });
+    if (!space) throw new NotFoundException('云账号工作空间不存在，请重新选择。');
+    if (space.archivedAt) throw new ConflictException('该云账号绑定已删除，请重新绑定相同账号以恢复数据。');
+    return space;
+  }
+
+  private async principal(user: SessionUserProfile, db: Prisma.TransactionClient = this.prisma): Promise<SessionUserProfile> {
+    if (platformRbacMode() !== 'enforce') return user;
+    const stored = await db.platformUser.findUnique({ where: { id: user.id },
+      select: { status: true, cloudWorkspaceId: true, selectedCloudWorkspaceId: true } });
+    if (!stored || stored.status !== 'active') throw new ForbiddenException('当前账号不可用。');
+    const manager = Boolean(await db.userRoleAssignment.count({ where: { userId: user.id, status: 'active', scopeType: 'platform', role: { key: 'platform_admin' } } }));
+    return { ...user, isPlatformManager: manager, cloudWorkspaceId: stored.cloudWorkspaceId, selectedCloudWorkspaceId: stored.selectedCloudWorkspaceId };
+  }
+
+  private async rangeMetadataAllowed(user: SessionUserProfile, workspaceId: string) {
+    if (platformRbacMode() !== 'enforce') return true;
+    const assignments = await this.prisma.userRoleAssignment.findMany({ where: { userId: user.id, status: 'active', user: { status: 'active' } },
+      include: { role: { include: { permissions: true } } } });
+    const grants: AccessGrant[] = assignments.map(row => ({ id: row.id, userId: row.userId, roleKey: row.role.key, scopeType: row.scopeType,
+      scopeId: row.scopeId, status: row.status, userStatus: 'active', permissions: row.role.permissions.map(item => item.permission) }));
+    return hasPermission(grants, user.id, 'module.range.access', { type: 'workspace', id: workspaceId });
+  }
+
   private async assertNotSelected(db: Prisma.TransactionClient | PrismaService, user: SessionUserProfile, id: string) {
     const scope = getCurrentCloudWorkspaceScope();
     const actor = await db.platformUser.findUnique({ where: { id: user.id } });
@@ -128,6 +183,7 @@ export class CloudWorkspacesService {
   }
 
   private async assertRemovalSafe(db: Prisma.TransactionClient, cloudWorkspaceId: string) {
+    if (await db.teachingClass.count({ where: { cloudWorkspaceId } })) throw new ConflictException('云空间仍被教学班级引用，不能删除绑定。');
     const counts = await Promise.all([
       db.rangeInstance.count({ where: { cloudWorkspaceId, OR: [{ status: { not: 'destroyed' } }, { resourceSummary: { not: Prisma.AnyNull } }, { accessEntry: { not: Prisma.AnyNull } }] } }),
       db.provisionJob.count({ where: { cloudWorkspaceId, status: { in: ['pending', 'running'] } } }),
@@ -142,16 +198,24 @@ export class CloudWorkspacesService {
     if (counts.some(count => count > 0)) throw new ConflictException('账号仍有未回收资源、失败实例或待清理任务。请完成回收并关闭资源台账后再删除绑定。');
   }
 
-  private async view(space: { id: string; provider: 'alibaba_cloud' | 'tencent_cloud'; accountUid: string | null; displayName: string; isReadOnly: boolean; activeCloudAccountContextId: string | null }) {
-    const contexts = await this.prisma.cloudAccountContext.findMany({ where: { cloudWorkspaceId: space.id }, orderBy: [{ regionId: 'asc' }, { id: 'asc' }] });
+  private async currentView(user: SessionUserProfile, space: CloudWorkspace) {
+    const contexts = await this.rangeMetadataAllowed(user, space.id)
+      ? await this.prisma.cloudAccountContext.findMany({ where: { cloudWorkspaceId: space.id }, ...contextMetadata }) : null;
+    return this.view(space, contexts, platformRbacMode() !== 'enforce' || user.isPlatformManager === true);
+  }
+
+  private view(space: CloudWorkspace, contexts: ContextMetadata[] | null, discloseDetails: boolean) {
+    if (!contexts) return { id: space.id, provider: space.provider, displayName: space.displayName, isReadOnly: space.isReadOnly,
+      accountUid: null, activeCloudAccountContextId: null, contexts: [],
+      capabilities: { provisioning: false, rangeProvisioning: false, imageImport: false, billingSync: false } };
     const active = contexts.find(context => context.id === space.activeCloudAccountContextId && context.status === 'ready'
       && context.provider === space.provider && context.accountUid === space.accountUid);
     return {
-      ...space,
-      contexts: contexts.map(context => ({ id: context.id, cloudWorkspaceId: context.cloudWorkspaceId, provider: context.provider,
+      ...(discloseDetails ? space : { id: space.id, provider: space.provider, displayName: space.displayName, isReadOnly: space.isReadOnly, accountUid: null, activeCloudAccountContextId: null }),
+      contexts: discloseDetails ? contexts.map(context => ({ id: context.id, cloudWorkspaceId: context.cloudWorkspaceId, provider: context.provider,
         displayName: context.displayName, accountUid: context.accountUid, regionId: context.regionId, zoneId: context.zoneId,
         imageImportBucket: context.imageImportBucket, isActive: context.id === space.activeCloudAccountContextId,
-        status: context.status, bucketStatus: context.bucketStatus, lastVerifiedAt: context.lastVerifiedAt })),
+        status: context.status, bucketStatus: context.bucketStatus, lastVerifiedAt: context.lastVerifiedAt })) : [],
       capabilities: { provisioning: !space.isReadOnly && Boolean(active),
         rangeProvisioning: !space.isReadOnly && Boolean(active)
           && (space.provider === 'alibaba_cloud' || process.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED === '1'),

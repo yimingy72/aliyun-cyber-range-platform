@@ -1,9 +1,12 @@
+import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import { randomUUID } from 'node:crypto';
 import { ForbiddenException, Inject, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 
 import { ADMIN_REPOSITORY, AdminRepository } from './admin.repository';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { KeycloakIdentityService, usesKeycloakRoles } from '../auth/keycloak-identity.service';
+import { roleHasPermission, platformRbacMode } from '../authorization/permission-catalog';
+import { provisioningBlocksAccess } from '../identity/import-policy';
 import { PrismaService } from '../database/prisma.service';
 
 type ResolveOidcPrincipalInput = {
@@ -20,11 +23,13 @@ export class OidcPrincipalResolver {
   ) {}
 
   async resolve(input: ResolveOidcPrincipalInput, browserToken?: string) {
+    if (platformRbacMode() === 'enforce') return this.resolveEnforced(input, browserToken);
     if (usesKeycloakRoles()) {
       if (!this.identity || !this.prisma) throw new UnauthorizedException('Keycloak identity is not configured');
       const identity = await this.identity.resolve(input.subject, browserToken);
       return runInSystemCloudWorkspaceScope(async () => {
         const existing = await this.repository.getPlatformUserByOidcIdentity(input.issuer, input.subject);
+        if (existing) await this.assertLifecycle(existing.id);
         if (identity.role === 'admin') {
           const user = existing ?? await this.createIdentity(input, identity.username, null, true);
           // Keep persisted home-workspace and ownership records unchanged when an existing user is promoted.
@@ -49,6 +54,7 @@ export class OidcPrincipalResolver {
           if (!created || created.cloudWorkspaceId !== workspaceId || created.isPlatformManager) {
             throw new ForbiddenException('Existing platform account requires an explicit identity binding');
           }
+          await this.assertLifecycle(created.id);
           return { ...created, role: identity.role, status: 'active' as const };
         }
       });
@@ -59,7 +65,53 @@ export class OidcPrincipalResolver {
       throw new UnauthorizedException('OIDC principal is not mapped to an active platform user');
     }
 
+    await this.assertLifecycle(user.id);
     return user;
+  }
+
+  private async resolveEnforced(input: ResolveOidcPrincipalInput, browserToken?: string) {
+    const db = this.prisma;
+    if (!this.identity || !db) throw new UnauthorizedException('Keycloak identity is not configured');
+    await this.identity.confirmActive(input.subject, browserToken);
+    return runInSystemCloudWorkspaceScope(async () => {
+      const account = await db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer: input.issuer, oidcSubject: input.subject } },
+        include: accountAccessInclude });
+      if (!account || account.status !== 'active') {
+        throw new UnauthorizedException('OIDC principal is not mapped to an active platform user');
+      }
+      const issue = accountAccessIssue(account);
+      if (issue) throw new UnauthorizedException(`账号当前不可用：${issue}`);
+      const { classEnrollments: _enrollments, ...existing } = account;
+      const [pending, grants] = await Promise.all([
+        db.identityProvisioning.findFirst({ where: { platformUserId: existing.id, NOT: { phase: 'completed' } }, select: { phase: true } }),
+        db.userRoleAssignment.findMany({ where: { userId: existing.id, status: 'active' },
+          select: { scopeType: true, scopeId: true, role: { select: { key: true,
+            permissions: { where: { permission: 'module.range.access' }, select: { permission: true } } } } } }),
+      ]);
+      if (provisioningBlocksAccess(pending?.phase ?? null)) throw new UnauthorizedException('账号开通尚未完成');
+      if (grants.length === 0) throw new ForbiddenException('No platform role is assigned');
+      const platformAdmin = grants.some((grant) => grant.role.key === 'platform_admin' && grant.scopeType === 'platform');
+      const hasRange = grants.some((grant) => (platformAdmin || Boolean(existing.cloudWorkspaceId)
+        && (grant.scopeType === 'platform' || grant.scopeType === 'workspace' && grant.scopeId === existing.cloudWorkspaceId))
+        && roleHasPermission(grant.role.key, grant.role.permissions.map(item => item.permission), 'module.range.access'));
+      return {
+        ...existing,
+        role: platformAdmin ? 'admin' as const : 'user' as const,
+        isPlatformManager: platformAdmin,
+        status: 'active' as const,
+        cloudWorkspaceId: existing.cloudWorkspaceId,
+        workspaceOptional: !hasRange,
+      };
+    });
+  }
+
+
+  private async assertLifecycle(userId: string) {
+    if (!this.prisma) return;
+    const issue = await runInSystemCloudWorkspaceScope(async () => accountAccessIssue(await this.prisma!.platformUser.findUnique({
+      where: { id: userId }, include: accountAccessInclude,
+    })));
+    if (issue) throw new UnauthorizedException(`账号当前不可用：${issue}`);
   }
 
   private async createIdentity(input: ResolveOidcPrincipalInput, username: string, cloudWorkspaceId: string | null, isPlatformManager: boolean) {
@@ -72,6 +124,7 @@ export class OidcPrincipalResolver {
       if ((error as { code?: string }).code !== 'P2002') throw error;
       const created = await this.repository.getPlatformUserByOidcIdentity(input.issuer, input.subject);
       if (!created) throw new ForbiddenException('Existing platform account requires an explicit identity binding');
+      await this.assertLifecycle(created.id);
       return created;
     }
   }

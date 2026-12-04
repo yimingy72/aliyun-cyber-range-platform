@@ -29,7 +29,7 @@ test('packages the canonical platform mark inside the Keycloak login theme', () 
 
 test('keeps the Keycloak title and credential form semantics inside the login card', () => {
   assert.match(template, /class="cr-login-card"/);
-  assert.match(template, /平台账号认证/);
+  assert.doesNotMatch(template, /平台账号认证|使用平台账号继续/);
   assert.match(template, /<#nested "header">/);
   assert.match(template, /<#nested "form">/);
   assert.match(loginTemplate, /name="username"/);
@@ -38,6 +38,7 @@ test('keeps the Keycloak title and credential form semantics inside the login ca
   assert.match(loginTemplate, /autocomplete="current-password"/);
   assert.match(loginTemplate, /id="kc-login"[^>]*type="submit"/);
   assert.match(loginTemplate, /messagesPerField\.existsError\('username','password'\)/);
+  assert.match(loginTemplate, /<dialog[^>]+id="platform-class-dialog"/);
 });
 
 test('uses the blue workbench login treatment instead of the retired green gradient', () => {

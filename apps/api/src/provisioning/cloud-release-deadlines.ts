@@ -15,6 +15,10 @@ function utcTime(value: string) {
 }
 const iso = (time: number) => new Date(time).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
+export function hasSingleInstanceLaunchWindow(provider: CloudProvider, expiresAt: Date, now = Date.now()) {
+  return expiresAt.getTime() - now > (provider === 'tencent_cloud' ? 10 * MINUTE : 0);
+}
+
 export function assertPlatformExpirationSupportsCloudDeadline(provider: CloudProvider, platformExpiresAt: string, now = new Date()) {
   const expiresAt = utcTime(platformExpiresAt);
   if (expiresAt <= now.getTime()) throw new Error('Platform expiry reached before host creation');

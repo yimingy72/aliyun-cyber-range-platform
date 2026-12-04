@@ -39,7 +39,7 @@ const calls = (path: string) => fetchMock.mock.calls.filter(([input]) => new URL
 function routeList(handler: (url: URL, init?: RequestInit) => Promise<Response> | Response) {
   fetchMock.mockImplementation(async (input, init) => {
     const url = new URL(String(input));
-    if (url.pathname === '/admin/users') return json([
+    if (url.pathname === '/admin/billing/workspace-members' || url.pathname === '/admin/users') return json([
       { id: 'alice', username: 'alice' }, { id: 'bob', username: 'bob（尚无账单）' },
     ]);
     return handler(url, init);
@@ -265,6 +265,11 @@ describe('lifecycle billing interactions', () => {
     expect(screen.getAllByRole('button', { name: /查看 .* 账单详情/ })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button',{name:'关闭账单详情'}));
     expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    fireEvent.click(button);
+    fireEvent.keyDown(await screen.findByRole('button', { name: '关闭账单详情' }), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
   it('filters users with no bills, changes views, validates dates and uses server pagination', async () => {
@@ -412,7 +417,7 @@ describe('lifecycle billing interactions', () => {
   it.each([403, 500, 'network'])('exposes %s errors and never masks them with the legacy API', async failure => {
     routeList(() => { if (failure === 'network') throw new TypeError('private network diagnostics'); return json({}, Number(failure)); });
     render(<BillingScreen />);
-    await screen.findByText(failure === 403 ? '当前账号无权查看此工作空间的账单。' : '账单加载失败，请稍后重试。');
+    await screen.findByText(failure === 403 ? '当前账号无权查看这些账单。' : '账单加载失败，请稍后重试。');
     expect(calls('/admin/billing/summary')).toHaveLength(0);
     expect(screen.queryByText('private network diagnostics')).toBeNull();
     routeList(() => json(entries()));

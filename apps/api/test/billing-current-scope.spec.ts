@@ -84,7 +84,9 @@ describe('fixed current platform billing scope', () => {
     const repository = createMemoryAdminRepository();
     const old = await source(repository, 'i-old', OLD);
     jest.setSystemTime(NEW);
-    const retry = await repository.createProvisionJob({ rangeInstanceId: old.instance.id, jobType: 'retry', triggeredBy: 'admin' });
+    const retry = await repository.createProvisionJob({ rangeInstanceId: old.instance.id, jobType: 'retry', triggeredBy: 'admin',
+      topologySnapshot: { operation: 'create', draftRevision: 0, templateModulePath: '',
+        topologyGraph: {}, topologySpec: {}, compiledSpec: {}, compiledProvisionSpec: {}, scenarioTemplateSpec: {} } });
     const created = await repository.createBillingLedgerResource({ ...base, cloudResourceId: 'i-retry-new', rangeInstanceId: old.instance.id,
       sourceProvisionJobId: retry.id, billingStartAt: OLD });
     const lateObserved = await repository.createBillingLedgerResource({ ...base, cloudResourceId: 'i-old-discovered-late', rangeInstanceId: old.instance.id,

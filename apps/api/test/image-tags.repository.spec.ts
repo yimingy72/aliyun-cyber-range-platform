@@ -5,7 +5,8 @@ import { SystemConfigService } from '../src/admin/system-config.service';
 const url = process.env.IMAGE_TAG_TEST_DATABASE_URL;
 if (url && (new URL(url).hostname !== 'image-tags-test-postgres' || new URL(url).pathname !== '/image_tags_test')) throw new Error('Tag DB tests require isolated image_tags_test');
 const describeDb = url ? describe : describe.skip;
-const admin = { id: 'admin', username: 'admin', role: 'admin' as const }, owner = { id: 'owner', username: 'owner', role: 'user' as const };
+const admin = { id: 'image-tags-admin', username: 'image-tags-admin', role: 'admin' as const };
+const owner = { id: 'image-tags-owner', username: 'image-tags-owner', role: 'user' as const };
 
 describeDb('Image tag existing capabilities in isolated PostgreSQL', () => {
   let prisma: PrismaService, repository: PrismaAdminRepository, service: ImageCatalogService;
@@ -15,7 +16,8 @@ describeDb('Image tag existing capabilities in isolated PostgreSQL', () => {
   });
   afterAll(async () => { await prisma?.$disconnect(); });
   beforeEach(async () => {
-    await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.platformImageTag.deleteMany(); await prisma.platformUser.deleteMany();
+    await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.platformImageTag.deleteMany();
+    await prisma.platformUser.deleteMany({ where: { id: { in: [admin.id, owner.id] } } });
     for (const user of [admin, owner]) await repository.createPlatformUser({ ...user, passwordHash: 'mock' });
   });
   it('creates dictionary definitions, normalizes duplicates, and rejects simultaneous duplicate inserts', async () => {

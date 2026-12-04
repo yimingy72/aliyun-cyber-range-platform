@@ -9,6 +9,8 @@ import { hashPassword } from '../src/admin/admin-user-auth';
 import { ADMIN_REPOSITORY, type AdminRepository } from '../src/admin/admin.repository';
 import { generateAliyunEcsPassword } from '../src/admin/ecs-password-generator';
 import { AppModule } from '../src/app.module';
+import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
+import type { PrismaService } from '../src/database/prisma.service';
 import { configureApp } from '../src/bootstrap/configure-app';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { loginAsRepositoryUser, overrideTestOidc } from './support/test-oidc';
@@ -207,11 +209,22 @@ describe('Range instance launch API', () => {
     process.env.ADMIN_PASSWORD = 'change-me';
     process.env.ADMIN_TOKEN = 'dev-admin-token';
 
+    repository = createMemoryAdminRepository();
     const moduleRef = await overrideTestOidc(Test.createTestingModule({
       imports: [AppModule],
     }))
       .overrideProvider(ADMIN_REPOSITORY)
-      .useValue(createMemoryAdminRepository())
+      .useValue(repository)
+      .overrideProvider(OidcPrincipalResolver)
+      .useValue(new OidcPrincipalResolver(repository, undefined, {
+        platformUser: {
+          // The legacy fixture stores identities and lifecycle status in the same memory repository.
+          findUnique: async ({ where }: { where: { id: string } }) => {
+            const user = await repository.getPlatformUserById(where.id);
+            return user ? { ...user, lifecycleType: 'staff', accessBlockReasons: [], classEnrollments: [], accountDeletedAt: null } : null;
+          },
+        },
+      } as unknown as PrismaService))
       .overrideProvider(SystemConfigService)
       .useValue(createSystemConfigServiceStub())
       .compile();

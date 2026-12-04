@@ -1,0 +1,1579 @@
+/* globals */
+.template-editor-screen {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.template-editor-toolbar-copy {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.template-editor-toolbar-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.template-editor-toolbar-copy h1 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-editor-toolbar-status {
+  flex: none;
+  white-space: nowrap;
+}
+
+.template-editor-feedback {
+  margin: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(420px, 34vw);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.template-editor-toolbar-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .template-editor-toolbar-actions { flex-wrap: wrap; }
+}
+
+.template-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  align-items: stretch;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  isolation: isolate;
+}
+
+.template-editor-grid:not(:has(.topology-flow-workbench)) {
+  grid-template-columns: 202px minmax(0, 1fr) 324px;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.template-editor-panel {
+  padding: 14px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 8px rgba(24, 44, 74, 0.06);
+  min-width: 0;
+}
+
+.template-editor-grid > .template-editor-panel:first-child {
+  align-self: start;
+}
+
+.template-editor-panel .admin-section-header {
+  align-items: baseline;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.template-editor-panel .admin-section-header h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--ui-font-section-title);
+  font-weight: var(--ui-weight-section-title);
+  line-height: 1.35;
+}
+
+.template-editor-panel .admin-section-header span {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.template-node-palette {
+  display: grid;
+  gap: 12px;
+  margin-top: 0;
+}
+
+.template-node-group {
+  display: grid;
+  gap: 8px;
+}
+
+.template-node-group-title {
+  color: #20324f;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.template-node-card {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  border: 1px solid #d8e2ef;
+  border-radius: 10px;
+  background: #fcfdff;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.template-node-card:hover {
+  border-color: #bfd0e5;
+  background: #f6f9fd;
+}
+
+.template-node-card-icon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.template-node-card-copy {
+  display: grid;
+  gap: 2px;
+}
+
+.template-node-card-copy strong {
+  color: #0f2038;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.template-node-card-copy span {
+  color: #5a6a82;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.template-canvas-placeholder {
+  display: grid;
+  gap: 0;
+  margin-top: 0;
+  min-height: 0;
+  align-self: stretch;
+}
+
+.template-canvas-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.template-canvas-status {
+  display: block;
+  flex: 1 1 auto;
+  margin: 0;
+  color: #607089;
+  font-size: 11px;
+  line-height: 1.5;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.template-canvas-status[aria-hidden='true'] {
+  visibility: hidden;
+}
+
+.template-canvas-board {
+  position: relative;
+  overflow: hidden;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background:
+    linear-gradient(180deg, rgba(249, 251, 254, 0.98), rgba(255, 255, 255, 0.98)),
+    radial-gradient(circle at 1px 1px, rgba(115, 134, 165, 0.12) 1px, transparent 0);
+  background-size: auto, 20px 20px;
+}
+
+.template-canvas-scene {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  overflow: visible;
+}
+
+.template-canvas-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.template-canvas-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.template-canvas-svg path {
+  stroke: rgba(31, 95, 191, 0.42);
+  stroke-width: 2;
+  fill: none;
+}
+
+.template-canvas-edge-hit {
+  stroke: transparent;
+  stroke-width: 14;
+  fill: none;
+}
+
+.template-canvas-svg path[data-selected='true'] {
+  stroke: rgba(28, 97, 191, 0.72);
+  stroke-width: 2.5;
+}
+
+.template-canvas-svg marker path {
+  fill: rgba(31, 95, 191, 0.58);
+}
+
+.template-canvas-node {
+  position: absolute;
+  box-sizing: border-box;
+  width: 176px;
+  min-height: 60px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  border: 1px solid #d8e2ef;
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f2038;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(22, 40, 68, 0.05);
+}
+
+.template-canvas-node[aria-pressed='true'] {
+  border-color: rgba(31, 95, 191, 0.52);
+  box-shadow:
+    0 0 0 3px rgba(31, 95, 191, 0.12),
+    0 8px 18px rgba(22, 40, 68, 0.08);
+  background: rgba(241, 247, 255, 0.98);
+}
+
+.template-canvas-node[data-link-source='true'] {
+  border-color: rgba(46, 110, 198, 0.72);
+  box-shadow:
+    0 0 0 3px rgba(46, 110, 198, 0.14),
+    0 8px 18px rgba(22, 40, 68, 0.08);
+}
+
+.template-canvas-node-icon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.template-canvas-node-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.template-canvas-node-copy strong {
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.template-canvas-node-copy span {
+  color: #5a6a82;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.template-property-check {
+  display: flex !important;
+  gap: 10px;
+  align-items: center;
+}
+
+.template-property-check input {
+  width: auto;
+}
+
+.template-property-panel {
+  --template-property-title-size: var(--ui-font-section-title);
+  --template-property-section-size: 13px;
+  --template-property-label-size: 12px;
+  --template-property-hint-size: 11px;
+  align-self: stretch;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.template-property-panel-header {
+  align-items: center;
+}
+
+.template-property-panel .admin-section-header h2 {
+  font-size: var(--template-property-title-size);
+}
+
+.template-property-panel-header-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.template-property-save-button {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid #d7e1ec;
+  border-radius: 999px;
+  background: #eef4fb;
+  color: #22314d;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.template-property-save-button:disabled {
+  cursor: default;
+  opacity: 0.56;
+}
+
+.template-property-shell {
+  display: grid;
+  gap: 8px;
+  margin-top: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.template-property-readonly-shell {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.template-property-readonly-shell:disabled {
+  opacity: 1;
+}
+
+.template-property-node-header {
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+  border-radius: 8px;
+  background: #f7f9fc;
+  border: 1px solid #e8edf3;
+}
+
+.template-property-kicker {
+  margin: 0;
+  color: #6a7b96;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.template-property-title-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.template-property-title-row strong {
+  color: #0f2038;
+  font-size: 14px;
+}
+
+.template-property-kind-badge {
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(31, 95, 191, 0.16);
+  color: #22539c;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.template-property-meta {
+  display: grid;
+  gap: 6px;
+}
+
+.template-property-meta code {
+  width: fit-content;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(20, 42, 72, 0.08);
+  color: #0f2038;
+  font-size: 12px;
+}
+
+.template-property-meta span {
+  color: #5a6a82;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.template-property-stack {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  align-content: start;
+}
+
+.template-property-inline-button {
+  border: 1px solid #d8e2ee;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #29415f;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.template-property-inline-button.is-danger {
+  border-color: #e8d3d4;
+  color: #8d474c;
+}
+
+.template-property-group {
+  display: grid;
+  gap: 8px;
+  padding: 7px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e8edf3;
+  min-width: 0;
+  width: 100%;
+  align-self: start;
+  align-content: start;
+}
+
+.template-property-group-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.template-property-group-head-badge {
+  position: relative;
+  padding-right: 52px;
+}
+
+.template-property-group-action {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.template-property-group-action-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+.template-property-group-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid #d7e1ec;
+  background: #edf4ff;
+  color: #1f5ab8;
+  font-size: var(--template-property-label-size);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.template-property-card {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid #dfe7f0;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.template-property-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: #f7f9fc;
+  border-bottom: 1px solid #e5ebf2;
+}
+
+.template-property-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.template-property-card-sub {
+  background: #fbfcfe;
+}
+
+.template-property-card-sub-list {
+  display: grid;
+  gap: 8px;
+  padding: 8px 12px 12px;
+}
+
+.template-property-card-title {
+  color: #22314d;
+  font-size: var(--template-property-label-size);
+  line-height: 1.4;
+}
+
+.template-property-card-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  padding: 12px;
+}
+
+.template-property-card-grid-compact {
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.template-property-card-grid > .template-property-field-full {
+  grid-column: 1 / -1;
+}
+
+.template-property-note {
+  margin: 0;
+  color: #5a6a82;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.template-property-empty-note {
+  margin: 0;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px dashed #d7e0eb;
+  color: #708099;
+  font-size: var(--template-property-label-size);
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.template-property-group-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.template-property-group-copy strong {
+  color: #0f2038;
+  font-size: var(--template-property-section-size);
+  line-height: 1.2;
+}
+
+.template-property-group-copy span {
+  color: #5a6a82;
+  font-size: var(--template-property-label-size);
+  line-height: 1.45;
+}
+
+.template-property-form {
+  display: grid;
+  gap: 10px;
+}
+
+.template-property-form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 10px;
+  row-gap: 10px;
+  align-items: start;
+}
+
+.template-property-field {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+
+.template-property-field textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.template-property-field-switch-description textarea {
+  min-height: 74px;
+  resize: none;
+}
+
+.template-property-form-grid-switch {
+  align-items: start;
+}
+
+.template-property-field-switch-description-inline textarea {
+  min-height: 2rem;
+  height: 2rem;
+  padding-block: 5px;
+  line-height: 1.25rem;
+  resize: none;
+  overflow: hidden;
+}
+
+.template-property-field-switch-description-inline textarea:placeholder-shown {
+  text-align: center;
+}
+
+.template-property-field-full {
+  grid-column: 1 / -1;
+}
+
+.template-property-group > .template-property-form > .template-property-empty-note:first-child,
+.template-property-group > .template-property-check-card:first-child {
+  margin-top: 2px;
+}
+
+.template-property-field-label {
+  color: #0f2038;
+  font-size: var(--template-property-label-size);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.template-property-field-hint {
+  color: #6b7d97;
+  font-size: var(--template-property-hint-size);
+  line-height: 1.45;
+}
+
+.template-property-warning-note {
+  grid-column: 1 / -1;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(179, 106, 16, 0.18);
+  background: rgba(179, 106, 16, 0.08);
+  color: var(--warning);
+  font-size: var(--template-property-hint-size);
+  line-height: 1.5;
+}
+
+.template-property-check-card {
+  padding: 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(24, 44, 74, 0.08);
+}
+
+.template-property-check-card span {
+  color: #0f2038;
+  font-size: var(--template-property-label-size);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.template-property-placeholder {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border-radius: 18px;
+  background: rgba(245, 248, 252, 0.94);
+  border: 1px solid rgba(24, 44, 74, 0.08);
+}
+
+.template-property-placeholder strong {
+  color: #0f2038;
+}
+
+.template-property-placeholder p {
+  margin: 0;
+  color: #5a6a82;
+  line-height: 1.6;
+}
+
+.template-property-placeholder-list {
+  margin: 0;
+  padding-left: 18px;
+  color: #5a6a82;
+  display: grid;
+  gap: 8px;
+}
+
+.template-editor-grid:has(.topology-flow-workbench) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+}
+
+.topology-flow-workbench {
+  position: relative;
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid #d5e1ef;
+  border-radius: 8px;
+  background-color: #f9fcff;
+  background-image: radial-gradient(circle at 1px 1px, rgba(63, 105, 151, 0.16) 1px, transparent 1.1px);
+  background-size: 20px 20px;
+  isolation: isolate;
+}
+
+.topology-flow-workbench:focus-visible {
+  outline: 2px solid #1f5fbf;
+  outline-offset: 2px;
+}
+
+.template-editor-grid:fullscreen {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: #f9fcff;
+}
+
+.template-editor-grid:fullscreen .topology-flow-workbench {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.topology-flow-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.topology-flow-canvas .react-flow {
+  --xy-background-color: transparent;
+  --xy-background-pattern-dots-color: rgba(63, 105, 151, 0.2);
+  --xy-connectionline-stroke: #13795b;
+  --xy-connectionline-stroke-width: 2;
+  --xy-edge-stroke: #4b7fab;
+  --xy-edge-stroke-selected: #0d8393;
+  --xy-edge-stroke-width: 2;
+  --xy-handle-background-color: #1f5fbf;
+  --xy-handle-border-color: #ffffff;
+  --xy-minimap-background-color: #f8fbff;
+  --xy-minimap-mask-background-color: rgba(217, 230, 242, 0.56);
+  --xy-minimap-mask-stroke-color: #6f9cc8;
+  --xy-minimap-node-background-color: #d9e9fa;
+  --xy-minimap-node-stroke-color: #4b7fab;
+  --xy-selection-background-color: rgba(31, 95, 191, 0.1);
+  --xy-selection-border: 1px solid #1f5fbf;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
+.topology-flow-canvas .react-flow__edge-path {
+  stroke: var(--network-edge-color, #71859c);
+  stroke-width: 1.5;
+}
+
+.topology-flow-canvas .react-flow__edge.selected .react-flow__edge-path,
+.topology-flow-canvas .react-flow__edge.selectable:focus-visible .react-flow__edge-path {
+  stroke: #0d8393;
+  stroke-width: 2.5;
+}
+
+.topology-flow-canvas .react-flow__edge.updating .react-flow__edge-path {
+  stroke: #bf3f45;
+}
+
+.topology-flow-canvas .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  min-width: 10px;
+  min-height: 10px;
+  border: 2px solid #ffffff;
+  background: #1f5fbf;
+}
+
+.topology-flow-canvas .react-flow__handle-right {
+  background: #13795b;
+}
+
+.topology-flow-canvas .react-flow__handle.topology-flow-node-assigned-handle {
+  width: 8px;
+  height: 8px;
+  min-width: 8px;
+  min-height: 8px;
+  z-index: 2;
+}
+
+.topology-flow-node[data-connect-mode='false'] .topology-flow-node-default-handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.topology-flow-node[data-connect-mode='false'] .topology-flow-node-assigned-handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.topology-flow-node[data-connect-mode='false'][data-has-multiple-targets='true'] .topology-flow-node-target-port,
+.topology-flow-node[data-connect-mode='false'][data-has-multiple-sources='true'] .topology-flow-node-source-port {
+  opacity: 1;
+}
+
+.topology-flow-canvas .react-flow__panel {
+  z-index: 4;
+}
+
+.topology-flow-canvas .react-flow__controls {
+  overflow: hidden;
+  border: 1px solid #c9d9eb;
+  border-radius: 6px;
+  box-shadow: 0 3px 8px rgba(24, 44, 74, 0.12);
+}
+
+.topology-flow-canvas .react-flow__controls-button {
+  width: 30px;
+  height: 30px;
+  border-bottom-color: #dbe5f0;
+  background: #ffffff;
+  color: #29496e;
+}
+
+.topology-flow-canvas .react-flow__controls-button:hover {
+  background: #eaf3ff;
+  color: #184b97;
+}
+
+.topology-flow-canvas .react-flow__controls-button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid #1f5fbf;
+  outline-offset: -2px;
+}
+
+.topology-flow-canvas .react-flow__minimap {
+  overflow: hidden;
+  border: 1px solid #c9d9eb;
+  border-radius: 6px;
+  box-shadow: 0 3px 8px rgba(24, 44, 74, 0.12);
+}
+
+.topology-flow-canvas .topology-flow-mini-map {
+  right: 16px;
+  bottom: 56px;
+  width: 120px;
+  height: 80px;
+}
+
+.topology-flow-toolbar {
+  position: absolute;
+  z-index: 6;
+  top: 16px;
+  left: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 4px;
+  border: 1px solid #c9d9eb;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 4px 12px rgba(24, 44, 74, 0.12);
+  transform: translateX(-50%);
+}
+
+.topology-flow-tool-button,
+.topology-resource-rail-toggle,
+.topology-flow-mini-map-toggle {
+  display: inline-flex;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #385776;
+  cursor: pointer;
+}
+
+.topology-flow-tool-button svg,
+.topology-resource-rail-toggle svg {
+  width: 16px;
+  height: 16px;
+}
+
+.topology-flow-tool-button:hover,
+.topology-resource-rail-toggle:hover {
+  border-color: #b8d1ec;
+  background: #eaf3ff;
+  color: #184b97;
+}
+
+.topology-flow-tool-button:focus-visible,
+.topology-resource-rail-toggle:focus-visible,
+.topology-resource-entry:focus-visible {
+  outline: 2px solid #1f5fbf;
+  outline-offset: 2px;
+}
+
+.topology-flow-tool-button:active,
+.topology-resource-rail-toggle:active,
+.topology-flow-tool-button[data-active='true'],
+.topology-resource-rail[data-expanded='true'] .topology-resource-rail-toggle {
+  border-color: #77aae0;
+  background: #dcecff;
+  color: #184b97;
+}
+
+.topology-resource-rail {
+  position: absolute;
+  z-index: 7;
+  top: 16px;
+  left: 16px;
+}
+
+.topology-resource-palette {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 8px);
+  display: grid;
+  gap: 4px;
+  width: min(224px, calc(100vw - 80px));
+  padding: 6px;
+  border: 1px solid #c9d9eb;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 6px 16px rgba(24, 44, 74, 0.14);
+}
+
+.topology-resource-entry {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #29496e;
+  cursor: grab;
+  text-align: left;
+}
+
+.topology-resource-entry:hover,
+.topology-resource-entry:active {
+  border-color: #b8d1ec;
+  background: #eef6ff;
+}
+
+.topology-resource-entry > svg {
+  width: 18px;
+  height: 18px;
+  color: #1f5fbf;
+}
+
+.topology-resource-entry > span {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.topology-resource-entry strong,
+.topology-resource-entry small {
+  overflow-wrap: anywhere;
+}
+
+.topology-resource-entry strong {
+  color: #1d3858;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.topology-resource-entry small {
+  color: #60758f;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.topology-flow-mini-map-toggle {
+  position: absolute;
+  z-index: 6;
+  right: 16px;
+  bottom: 16px;
+  border-color: #c9d9eb;
+  background: #ffffff;
+  color: #29496e;
+  box-shadow: 0 3px 8px rgba(24, 44, 74, 0.12);
+}
+
+.topology-flow-mini-map-toggle:hover {
+  border-color: #9cb9d4;
+  background: #eaf3ff;
+  color: #184b97;
+}
+
+.topology-flow-mini-map-toggle:focus-visible {
+  outline: 2px solid #1f5fbf;
+  outline-offset: 2px;
+}
+
+.topology-flow-node {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  min-height: 72px;
+  padding: 10px;
+  border: 1px solid #cbd9e8;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1d3858;
+}
+
+.topology-flow-node[data-kind='router'] {
+  border-color: #9eb9dc;
+}
+
+.topology-flow-node[data-kind='switch'] {
+  border-color: #92b9bf;
+}
+
+.topology-flow-node[data-kind='ecs'] {
+  border-color: #b3c9bd;
+}
+
+.topology-flow-node[data-selected='true'] {
+  border-color: #1f5fbf;
+  background: #f1f7ff;
+  outline: 2px solid #78addf;
+  outline-offset: 1px;
+}
+
+.topology-flow-node-icon {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  object-fit: contain;
+}
+
+.topology-flow-node-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.topology-flow-node-copy strong,
+.topology-flow-node-copy span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topology-flow-node-copy strong {
+  color: #193551;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.topology-flow-network-memberships {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 4px;
+  align-self: start;
+  padding-top: 6px;
+  border-top: 1px solid #e5ebf2;
+}
+
+.topology-flow-network-row {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: center;
+  color: #344b66;
+  font-size: 11px;
+  line-height: 1.1;
+}
+
+.topology-flow-network-row i,
+.topology-network-region header i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.topology-flow-network-row span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.topology-flow-network-row small {
+  grid-column: 2;
+  font-size: 11px;
+  color: #4e627c;
+}
+
+.topology-network-regions {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.topology-network-region {
+  position: absolute;
+  border: 1px solid #cad8e7;
+  border-radius: 12px;
+  background: #f6f9fd;
+}
+
+.topology-network-region header {
+  font-size: 12px;
+  color: #304965;
+}
+
+.topology-network-region header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.topology-network-region[data-selected='true'] { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+.topology-network-region[data-region-styled='true'][data-region-fill='tint'] {
+  background: color-mix(in srgb, var(--topology-region-color) 13%, var(--background));
+}
+
+.topology-network-region[data-region-styled='true'][data-region-fill='none'] { background: transparent; }
+
+.topology-network-region[data-region-styled='true'] header {
+  background: color-mix(in srgb, var(--topology-region-color) 22%, var(--card));
+}
+
+.template-property-panel[data-property-kind='region'] > .template-property-shell {
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.topology-network-region header strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.topology-network-region header span {
+  grid-column: 2;
+  font-size: 11px;
+  color: #4d647e;
+}
+
+.topology-flow-node-copy span {
+  color: #61758d;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.template-editor-grid:has(.topology-flow-workbench) > .template-property-panel {
+  position: absolute;
+  z-index: 8;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: min(324px, calc(100% - 32px));
+  max-width: 324px;
+  height: auto;
+  min-height: 0;
+  padding: 12px;
+  border-color: #c9d9eb;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(24, 44, 74, 0.12);
+}
+
+.template-editor-grid:has(.template-property-panel) .topology-flow-mini-map-toggle,
+.template-editor-grid:has(.template-property-panel) .topology-flow-mini-map {
+  right: 352px;
+}
+
+.template-editor-grid:fullscreen .topology-flow-mini-map-toggle {
+  right: 16px;
+  bottom: 16px;
+}
+
+.template-editor-grid:fullscreen .topology-flow-mini-map {
+  right: 16px;
+  bottom: 56px;
+}
+
+@media (max-width: 1180px) {
+  .template-editor-grid:not(:has(.topology-flow-workbench)) {
+    grid-template-columns: 1fr;
+  }
+
+  .topology-flow-toolbar {
+    top: 12px;
+    max-width: calc(100% - 24px);
+  }
+
+  .topology-resource-rail {
+    top: 68px;
+    left: 12px;
+  }
+
+  .topology-resource-palette {
+    width: min(224px, calc(100vw - 68px));
+  }
+
+  .template-editor-grid:has(.topology-flow-workbench) > .template-property-panel {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    max-width: none;
+    height: min(52dvh, 420px);
+    border-radius: 8px 8px 0 0;
+  }
+
+  .template-editor-grid:has(.topology-flow-workbench) .react-flow__panel.bottom {
+    bottom: min(52dvh, 420px);
+  }
+
+  .template-editor-grid:has(.topology-flow-workbench) .topology-flow-mini-map-toggle {
+    right: 16px;
+    bottom: calc(min(52dvh, 420px) + 16px);
+  }
+
+  .template-editor-grid:has(.topology-flow-workbench) .topology-flow-mini-map {
+    right: 16px;
+    bottom: calc(min(52dvh, 420px) + 56px);
+  }
+
+  .template-editor-grid:fullscreen .topology-flow-mini-map-toggle {
+    right: 16px;
+    bottom: 16px;
+  }
+
+  .template-editor-grid:fullscreen .topology-flow-mini-map {
+    right: 16px;
+    bottom: 56px;
+  }
+
+}
+
+@media (max-width: 720px) {
+
+  .template-canvas-summary-grid,
+  .template-canvas-node-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+.range-instance-topology-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: max(680px, calc(100dvh - 240px));
+  min-height: 0;
+  isolation: isolate;
+}
+
+.range-instance-topology-grid > .topology-flow-workbench,
+.range-instance-topology-grid > .template-property-panel {
+  animation: admin-table-content-enter 160ms ease-out both;
+}
+
+.range-instance-topology-placeholder {
+  height: 100%;
+  min-height: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .range-instance-topology-grid > .topology-flow-workbench,
+  .range-instance-topology-grid > .template-property-panel {
+    animation: none;
+  }
+}
+
+.range-instance-topology-grid:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: #f9fcff;
+}
+
+.range-instance-topology-grid:fullscreen .topology-flow-workbench {
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.range-instance-topology-grid:has(.topology-flow-workbench) > .template-property-panel {
+  position: absolute;
+  z-index: 8;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: min(324px, calc(100% - 32px));
+  max-width: 324px;
+  height: auto;
+  min-height: 0;
+  padding: 12px;
+  border-color: #c9d9eb;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(24, 44, 74, 0.12);
+}
+
+.range-instance-topology-grid:has(.template-property-panel) .topology-flow-mini-map-toggle,
+.range-instance-topology-grid:has(.template-property-panel) .topology-flow-mini-map {
+  right: 352px;
+}
+
+.range-instance-topology-grid:fullscreen .topology-flow-mini-map-toggle {
+  right: 16px;
+  bottom: 16px;
+}
+
+.range-instance-topology-grid:fullscreen .topology-flow-mini-map {
+  right: 16px;
+  bottom: 56px;
+}
+
+/* cel-theme */
+html[data-platform-theme='cel'] {
+  & .template-property-field-switch-description-inline textarea { padding-block: 3px; }
+  & .topology-flow-workbench { background-image: none; }
+  & .topology-flow-canvas .react-flow {
+    --xy-background-pattern-dots-color: rgb(26 26 46 / 28%);
+    --xy-connectionline-stroke: var(--cel-ink);
+    --xy-connectionline-stroke-width: 3;
+    --xy-minimap-background-color: var(--cel-paper);
+    --xy-minimap-mask-background-color: rgb(78 168 222 / 30%);
+    --xy-minimap-mask-stroke-color: var(--cel-ink);
+    --xy-minimap-node-background-color: var(--cel-blue);
+    --xy-minimap-node-stroke-color: var(--cel-ink);
+  }
+  & .topology-flow-canvas .react-flow__edge-path { stroke-width: 2; }
+  & .topology-flow-canvas .react-flow__edge:is(.selected, .selectable:focus-visible) .react-flow__edge-path {
+    stroke: var(--cel-ink);
+    stroke-width: 3;
+  }
+  & .topology-flow-canvas .react-flow__edge.updating .react-flow__edge-path { stroke: var(--destructive); }
+  & .topology-flow-canvas .react-flow__handle {
+    border: 2px solid var(--cel-ink);
+    border-radius: 0;
+    background: var(--cel-yellow);
+  }
+  & .topology-flow-toolbar .topology-flow-tool-button {
+    border: var(--cel-outline);
+    border-radius: 0;
+    background: #fff;
+    color: var(--cel-ink);
+    box-shadow: none;
+  }
+  & .topology-flow-toolbar .topology-flow-tool-button:is(:hover, [data-active='true']),
+  & .topology-resource-rail-toggle:hover,
+  & .topology-resource-rail[data-expanded='true'] .topology-resource-rail-toggle,
+  & .topology-flow-mini-map-toggle:is(:hover, [aria-pressed='true']),
+  & .topology-flow-canvas .react-flow__controls-button:hover {
+    border-color: var(--cel-ink);
+    background: var(--cel-yellow);
+    color: var(--cel-ink);
+  }
+  & .topology-flow-canvas .react-flow__controls-button {
+    border-bottom: 3px solid var(--cel-ink);
+    background: #fff;
+    color: var(--cel-ink);
+  }
+  & .topology-flow-canvas .react-flow__controls-button:last-child { border-bottom: 0; }
+
+  & .topology-resource-entry {
+    border: 3px solid transparent;
+    border-radius: 0;
+    color: var(--cel-ink);
+  }
+  & .topology-resource-entry:is(:hover, :active) { border-color: var(--cel-ink); background: var(--cel-paper); }
+  & .topology-resource-entry > svg {
+    width: 28px;
+    height: 28px;
+    padding: 3px;
+    border: var(--cel-outline);
+    background: var(--cel-blue);
+    color: var(--cel-ink);
+  }
+  & .topology-resource-entry[data-kind='router'] > svg { background: var(--cel-yellow); }
+  & .topology-resource-entry[data-kind='ecs'] > svg { background: var(--cel-green); }
+  & .topology-resource-entry :is(strong, small) { color: var(--cel-ink); }
+  & .topology-resource-entry strong { font-weight: 850; }
+  & .topology-flow-node[data-selected='true'] {
+    background: var(--cel-yellow);
+    outline: 2px solid var(--cel-ink);
+    outline-offset: 2px;
+  }
+  & .topology-flow-node[data-kind='router'] .topology-flow-node-icon { content: url('/topology-icons/router-cel.svg'); }
+  & .topology-flow-node[data-kind='switch'] .topology-flow-node-icon { content: url('/topology-icons/switch-cel.svg'); }
+  & .topology-flow-node[data-kind='ecs'] .topology-flow-node-icon { content: url('/topology-icons/server-cel.svg'); }
+  & .topology-flow-node-copy :is(span, strong) { color: var(--cel-ink); }
+  & .topology-flow-node-copy strong { font-weight: 850; }
+  & .topology-flow-network-memberships { border-top: var(--cel-outline); }
+  & .topology-flow-network-row :is(span, small) { color: var(--cel-ink); }
+  & .topology-flow-network-row i,
+  & .topology-network-region header i { border-radius: 0; }
+  & .topology-network-region header {
+    border-bottom: var(--cel-outline);
+    background: var(--cel-blue);
+    color: var(--cel-ink);
+  }
+  & .topology-network-region header i { width: 10px; height: 10px; border: 2px solid var(--cel-ink); }
+  & .topology-network-region header strong { font-weight: 850; }
+  & .topology-network-region header span { color: var(--cel-ink); }
+  & .topology-network-region[data-selected='true'] { outline-color: var(--cel-ink); }
+  & .template-property-panel .template-property-panel-header {
+    align-items: center;
+    padding: 6px 8px;
+    border: var(--cel-outline);
+    background: var(--cel-blue);
+  }
+  & .template-property-panel .template-property-panel-header h2 { color: var(--cel-ink); font-weight: var(--ui-weight-section-title); }
+  & .template-property-panel-close {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: var(--cel-outline);
+    border-radius: 0;
+    background: #fff;
+    color: var(--cel-ink);
+  }
+  & .template-property-panel-close:hover { background: var(--cel-yellow); }
+  & .template-property-panel :is(.template-property-node-header, .template-property-group, .template-property-card,
+        .template-property-placeholder, .template-property-check-card, .template-property-inline-button,
+        .template-property-kind-badge, .template-property-group-badge, .template-property-warning-note,
+        .template-switch-cidr-octet, .template-switch-cidr-prefix) {
+    border: var(--cel-outline);
+    border-radius: 0;
+    background: var(--cel-paper);
+    color: var(--cel-ink);
+  }
+  & .template-property-panel .template-property-empty-note {
+    min-height: 32px;
+    border: 0;
+    border-radius: 0;
+    background: #fff;
+    color: var(--muted-foreground);
+    font-weight: 700;
+  }
+  & .template-property-panel :is(.template-switch-cidr-octet, .template-switch-cidr-prefix):focus-visible {
+    border-color: var(--cel-blue);
+    outline: 2px solid var(--cel-ink);
+    outline-offset: 1px;
+    box-shadow: 2px 2px 0 var(--cel-ink);
+  }
+  & .template-property-panel .template-property-card-head {
+    border-bottom: var(--cel-outline);
+    background: #fff;
+  }
+  & .template-property-panel :is(.template-property-kind-badge, .template-property-group-badge) { background: var(--cel-blue); }
+  & .template-property-panel .template-property-warning-note { background: var(--cel-yellow); }
+  & .template-property-panel .template-property-inline-button.is-danger { color: var(--destructive); }
+  & .template-property-panel :is(.template-property-field-label, .template-property-card-title, .template-property-group-copy strong) {
+    color: var(--cel-ink);
+    font-weight: 850;
+  }
+
+  @media (max-width: 1180px) {
+    & .range-instance-topology-grid:has(> .topology-flow-workbench) > .template-property-panel {
+      top: auto;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      max-width: none;
+      height: min(52dvh, 420px);
+    }
+    & .range-instance-topology-grid:has(> .template-property-panel) .react-flow__panel.bottom { bottom: min(52dvh, 420px); }
+    & .range-instance-topology-grid:has(> .template-property-panel) .topology-flow-mini-map-toggle {
+      right: 16px;
+      bottom: calc(min(52dvh, 420px) + 16px);
+    }
+    & .range-instance-topology-grid:has(> .template-property-panel) .topology-flow-mini-map {
+      right: 16px;
+      bottom: calc(min(52dvh, 420px) + 56px);
+    }
+  }
+}
+
+/* data-dense-theme */
+html[data-platform-theme='data-dense'] {
+  & .topology-flow-tool-button { border-radius: var(--dense-radius); box-shadow: none; }
+}

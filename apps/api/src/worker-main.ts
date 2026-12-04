@@ -2,6 +2,9 @@ import 'reflect-metadata';
 
 import { NestFactory } from '@nestjs/core';
 
+import { TeachingImportsWorkerService } from './teaching/teaching-imports-worker.service';
+import { ClassIdentityWorkerService } from './teaching/class-identity-worker.service';
+import { TheoryAssessmentWorkerService } from './assessment/theory-assessment-worker.service';
 import { AppModule } from './app.module';
 import { ProvisioningWorkerService } from './provisioning/provisioning-worker.service';
 import { ImageImportsWorkerService } from './admin/image-imports-worker.service';
@@ -9,11 +12,13 @@ import { PackedImagesWorkerService } from './admin/packed-images-worker.service'
 
 async function bootstrap() {
   const app = await NestFactory.createApplicationContext(AppModule);
+  app.enableShutdownHooks();
   const worker = app.get(ProvisioningWorkerService);
   const imageImportsWorker = app.get(ImageImportsWorkerService);
   const packedImagesWorker = app.get(PackedImagesWorkerService);
 
-  await Promise.all([worker.runLoop(), imageImportsWorker.runLoop(), packedImagesWorker.runLoop()]);
+  await Promise.all([worker.runLoop(), imageImportsWorker.runLoop(), packedImagesWorker.runLoop(), app.get(ClassIdentityWorkerService).runLoop(), app.get(TeachingImportsWorkerService).runLoop(),
+    app.get(TheoryAssessmentWorkerService).runLoop()]);
 }
 
 void bootstrap();

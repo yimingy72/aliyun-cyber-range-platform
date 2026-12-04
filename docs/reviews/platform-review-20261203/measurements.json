@@ -1,0 +1,164 @@
+{
+  "billing": [
+    {
+      "items": 8000,
+      "resources": 1600,
+      "sha256": "b7315e850ebea7ab2e37876c7ce697c5f19d10382be0a7765090afcbe4ba9b88",
+      "rounds": 7,
+      "medianMs": [
+        80.55,
+        48
+      ],
+      "runsMs": [
+        [
+          110.19,
+          109.62,
+          79.18,
+          80.88,
+          80.55,
+          68.58,
+          80.04
+        ],
+        [
+          116.11,
+          94.8,
+          47.87,
+          54.96,
+          48,
+          40.48,
+          41.55
+        ]
+      ]
+    },
+    {
+      "items": 24000,
+      "resources": 4800,
+      "sha256": "3436ccfcd096376729c571884624bc4b41a0364bdcb0204fc6f556529addc54e",
+      "rounds": 7,
+      "medianMs": [
+        378.34,
+        131.71
+      ],
+      "runsMs": [
+        [
+          607.33,
+          378.34,
+          382.28,
+          350.78,
+          422.31,
+          325.41,
+          332.38
+        ],
+        [
+          126.24,
+          126.39,
+          136.46,
+          156.59,
+          159.53,
+          131.71,
+          129.53
+        ]
+      ]
+    }
+  ],
+  "artifacts": {
+    "r12-api": {
+      "files": 403,
+      "different": []
+    },
+    "mcp": {
+      "files": 135,
+      "different": []
+    },
+    "migrations": {
+      "applied": 102,
+      "different": []
+    }
+  },
+  "browser": {
+    "before": {
+      "build": "7r-plG3PW5cMoF1tqEF0q",
+      "tasksMs": [
+        490,
+        473.6,
+        557.2
+      ],
+      "rows": [
+        20,
+        20,
+        20
+      ],
+      "loginProfiles": {
+        "平台管理员": 2,
+        "教师": 2,
+        "学员": 2
+      },
+      "sharedCssBytes": 40352
+    },
+    "candidate": {
+      "build": "6gMK1kR7soTCoeiQLYy9V",
+      "tasksMs": [
+        204.6,
+        175.8,
+        171.1
+      ],
+      "rows": [
+        20,
+        20,
+        20
+      ],
+      "loginProfiles": {
+        "平台管理员": 1,
+        "教师": 1,
+        "学员": 1
+      },
+      "sharedCssBytes": 35501
+    }
+  },
+  "history": {
+    "build": "G4QxPjXVviZmDdREt5p4d",
+    "samples": [
+      {
+        "route": "/admin/instances?view=history",
+        "rows_rendered": 0,
+        "business_ready": true,
+        "business_gets": 1,
+        "history_gets": 1,
+        "separate_job_gets": 0,
+        "reads": [
+          {
+            "path": "/admin/instances",
+            "view": "history",
+            "historyJobs": true
+          }
+        ]
+      },
+      {
+        "route": "/admin/ranges?view=history",
+        "rows_rendered": 0,
+        "business_ready": true,
+        "business_gets": 2,
+        "history_gets": 1,
+        "separate_job_gets": 0,
+        "reads": [
+          {
+            "path": "/admin/ranges",
+            "view": "history",
+            "historyJobs": true
+          },
+          {
+            "path": "/admin/ranges",
+            "view": "active",
+            "historyJobs": false
+          }
+        ]
+      }
+    ]
+  },
+  "finalImages": {
+    "r12-api": "sha256:54ae965b1a283b29f5a4e34a5e091b6cb674e0ecfc80e64689f89c9a30f472a5",
+    "r12-worker": "sha256:54ae965b1a283b29f5a4e34a5e091b6cb674e0ecfc80e64689f89c9a30f472a5",
+    "MCP": "sha256:d9046a3ae2e82f01140b63c79968c68761e1990b1e79ceca7e79584da089e103"
+  },
+  "finalBuild": "G4QxPjXVviZmDdREt5p4d"
+}

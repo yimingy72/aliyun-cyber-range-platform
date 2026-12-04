@@ -33,7 +33,9 @@ export function createSdkServer(client: PlatformApiClientLike, scopes: string[],
 }
 
 export function pickRole(authInfo: unknown): 'admin' | 'user' | undefined {
-  const role = (authInfo as { extra?: { role?: unknown } } | undefined)?.extra?.role;
+  const extra = (authInfo as { extra?: { role?: unknown; isPlatformManager?: unknown } } | undefined)?.extra;
+  if (extra?.isPlatformManager === false) return 'user';
+  const role = extra?.role;
   return role === 'admin' || role === 'user' ? role : undefined;
 }
 

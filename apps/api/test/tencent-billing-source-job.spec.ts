@@ -14,11 +14,14 @@ describe('Tencent original resource source jobs',()=>{
     let instance=await repository.createRangeInstance({name:'source-jobs',cloudProvider:'tencent_cloud',ownerUserId:'owner',status:'running',resourceSummary:summary('old')});
     const create=await repository.createProvisionJob({rangeInstanceId:instance.id,jobType:'create',triggeredBy:'owner'});
     await repository.updateProvisionJob(create.id,{status:'succeeded'});
-    const sync=async(jobId:string,resourceSummary:ReturnType<typeof summary>)=>syncRangeInstanceBillingLedger({repository,instance,resourceSummary,regionId:context.regionId,
+    const sync=async(jobId:string,resourceSummary:ReturnType<typeof summary>,previousResourceSummary?:ReturnType<typeof summary>)=>syncRangeInstanceBillingLedger({repository,instance,resourceSummary,previousResourceSummary,regionId:context.regionId,
       cloudAccountUid:context.cloudAccountUid,sourceProvisionJobId:jobId,billingStartAt:new Date('2026-09-01')});
     await sync(create.id,summary('old'));
     const update=await repository.createProvisionJob({rangeInstanceId:instance.id,jobType:'update',triggeredBy:'owner'});
-    await sync(update.id,summary('new')); await sync(update.id,summary('new'));
+    const startedAt=new Date('2026-09-02');
+    await repository.updateProvisionJob(update.id,{status:'running',startedAt});
+    await repository.createProvisionJobStepLog({jobId:update.id,stepName:'tofu_apply',status:'succeeded',startedAt});
+    await sync(update.id,summary('new'),summary('old')); await sync(update.id,summary('new'),summary('old'));
     await repository.updateProvisionJob(update.id,{status});
     const later=await repository.createProvisionJob({rangeInstanceId:instance.id,jobType:'update',triggeredBy:'owner'});
     await sync(later.id,summary('new'));
@@ -27,7 +30,7 @@ describe('Tencent original resource source jobs',()=>{
     const rows=await repository.listBillingLedgerResources();
     expect(rows.filter(row=>row.cloudResourceId.endsWith('-new')).map(row=>row.sourceProvisionJobId)).toEqual(Array(4).fill(update.id));
     expect(rows.filter(row=>row.cloudResourceId.endsWith('-old')).map(row=>row.sourceProvisionJobId)).toEqual(Array(4).fill(create.id));
-    await releaseRangeInstanceBillingLedger(repository,instance.id,new Date('2026-09-30T12:00:00Z'));
+    await releaseRangeInstanceBillingLedger(repository,instance,new Date('2026-09-30T12:00:00Z'));
     instance=await repository.updateRangeInstance(instance.id,{status:'destroyed',resourceSummary:null});
     const proof=await loadPlatformBillingProof(repository);
     expect(proof.createdLedgerIds.size).toBe(8);

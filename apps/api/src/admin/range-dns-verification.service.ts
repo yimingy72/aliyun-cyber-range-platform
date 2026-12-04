@@ -4,6 +4,8 @@ import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundExce
 import { validateHostDnsConfig } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { ADMIN_REPOSITORY, type AdminRepository, type RangeInstanceRecord } from './admin.repository';
 import { runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
+import { TeachingMaintenanceAccess } from '../teaching/teaching-maintenance-access';
+import { runInCloudWorkspace } from '../auth/cloud-workspace-scope';
 import { SystemConfigService } from './system-config.service';
 import { DnsGuestCommandClient } from './dns-guest-command-client';
 import { buildWindowsDnsConfigurationScript, buildWindowsDnsVerificationScript, windowsDnsPolicyHash, type WindowsDnsTarget } from '../provisioning/renderers/guest-dns-scripts';
@@ -13,7 +15,7 @@ type Actor = { id: string; role: string };
 const record = (value: unknown): Record<string, any> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-export function deployedDnsPolicy(instance: RangeInstanceRecord, hostKey: string) {
+export function deployedDnsPolicy(instance: Pick<RangeInstanceRecord, 'runtimeTopologyGraph'>, hostKey: string) {
   const nodes = Array.isArray(instance.runtimeTopologyGraph?.nodes) ? instance.runtimeTopologyGraph.nodes : [];
   const host = nodes.map(record).find(node => node.id === hostKey && node.kind === 'ecs');
   if (!host?.dns) throw new ConflictException('该主机没有已部署的自定义 DNS。');
@@ -81,7 +83,7 @@ export class RangeDnsVerificationService {
   private readonly client: DnsGuestCommandClient;
   private automaticQueue: Promise<void> = Promise.resolve();
   constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository,
-    private readonly config: SystemConfigService, @Optional() client?: DnsGuestCommandClient) { this.client = client ?? new DnsGuestCommandClient(); }
+    private readonly config: SystemConfigService, @Optional() client?: DnsGuestCommandClient, @Optional() private readonly maintenance?: TeachingMaintenanceAccess) { this.client = client ?? new DnsGuestCommandClient(); }
 
   scheduleAll(id: string, jobId: string, workspaceId: string | null | undefined) {
     // Guest readers have their own bounded queue, so Windows readiness never occupies a cloud provisioning slot.
@@ -100,16 +102,35 @@ export class RangeDnsVerificationService {
       if (!current || current.lastJobId !== jobId || current.status !== 'running') return;
       const prior = current.resourceSummary?.dnsVerification?.[node.id];
       if (prior?.status === 'verified' && prior.instanceId === current.resourceSummary?.hostIds?.[node.id] && prior.policyHash === deployedDnsPolicy(current, node.id).policyHash) return;
-      try { await this.verify(id, node.id, { id: range!.ownerUserId ?? 'system:worker', role: 'admin' }, jobId); } catch { /* Cloud lifecycle remains independent of guest verification. */ }
+      try { await this.verify(id, node.id, { id: 'system:worker', role: 'user' }, jobId, false, async row => {
+        if (row.lastJobId !== jobId || row.status !== 'running') throw new ConflictException('原 DNS 作业已变化。');
+      }); } catch { /* Cloud lifecycle remains independent of guest verification. */ }
     }));
   }
 
-  async verify(id: string, hostKey: string, actor: Actor, ownJobId?: string, configure = false) {
+  async teachingDns(id: string, hostKey: string, actorId: string, workspaceId: string | undefined, configure: boolean, policyHash: string) {
+    if (!this.maintenance) throw new ForbiddenException('教学 DNS 权限暂不可核验。');
+    const check = () => this.maintenance!.check(actorId, workspaceId, id, 'range', 'teaching.instance.topology_write', hostKey);
+    const { source, scope } = await check();
+    return runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, actorUserId: actorId, accountUid: source.cloudAccountUid,
+      provider: source.provider, cloudAccountContextId: source.cloudAccountContextId }, async () => {
+      const guard = async (range: RangeInstanceRecord) => {
+        const { scope: latest } = await check();
+        if (latest.attemptId !== scope.attemptId || latest.paperItemId !== scope.paperItemId || latest.learnerId !== scope.learnerId
+          || deployedDnsPolicy(range, hostKey).policyHash !== policyHash) throw new ConflictException('DNS 配置或教学范围已变化。');
+      };
+      const state = await this.verify(id, hostKey, { id: actorId, role: 'user' }, undefined, configure, guard);
+      return { status: state.status, checkedAt: state.dnsVerification.checkedAt };
+    });
+  }
+
+  async verify(id: string, hostKey: string, actor: Actor, ownJobId?: string, configure = false, guard?: (range: RangeInstanceRecord) => Promise<void>) {
     const range = await this.repository.getRangeInstanceById(id);
     if (!range) throw new NotFoundException('Range instance not found');
-    if (!actor || actor.role !== 'admin' && range.ownerUserId !== actor.id) throw new ForbiddenException('Range instance access denied');
+    if (guard) await guard(range);
+    else if (!actor || actor.role !== 'admin' && range.ownerUserId !== actor.id) throw new ForbiddenException('Range instance access denied');
     if (range.instanceMode !== 'range' || range.status !== 'running' || range.resourceSummary?.mode !== 'opentofu') throw new ConflictException('只能核验运行中的真实编排实例。');
-    if ((await this.repository.listProvisionJobs()).some(job => job.rangeInstanceId === id && job.id !== ownJobId && ['pending', 'running'].includes(job.status))) throw new ConflictException('实例正在执行编排操作，请稍后核验。');
+    if ((await this.repository.listProvisionJobs(id)).some(job => job.id !== ownJobId && ['pending', 'running'].includes(job.status))) throw new ConflictException('实例正在执行编排操作，请稍后核验。');
     const instanceId = range.resourceSummary.hostIds?.[hostKey];
     if (!instanceId) throw new NotFoundException('Range host not found');
     const policy = deployedDnsPolicy(range, hostKey), previous = range.resourceSummary.dnsVerification?.[hostKey];
@@ -133,6 +154,7 @@ export class RangeDnsVerificationService {
       };
       const execute = async (script: string, domain: string | undefined, configuration = false) => {
         await assertCurrent();
+        if (guard) await guard(range);
         if (Date.now() >= deadline) throw new Error('DNS_COMMAND_TIMEOUT');
         const submission = await this.client.submit(account, instanceId, script, claimId);
         state = { ...state, status: 'checking', method: domain ? 'ad_srv' : 'readback', errorCode: undefined,

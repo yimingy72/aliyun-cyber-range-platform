@@ -1,0 +1,9 @@
+@media (min-width: 1024px) and (max-width: 1280px) {
+  .list :global(.cel-workbench-tools) div:has(> input[type='search']) {
+    width: clamp(8rem, 15vw, 12rem);
+  }
+
+  .list :global(.cel-workbench-tools) [aria-label='筛选实例状态'] {
+    min-width: 7rem;
+  }
+}

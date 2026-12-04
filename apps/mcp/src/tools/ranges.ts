@@ -37,6 +37,7 @@ import {
 import type { ToolDefinition } from './tool-context';
 import * as z from 'zod/v4';
 
+const delegatedNodePowerInput = rangeNodeActionInputSchema.extend({ action: z.enum(['start', 'stop', 'reboot']) });
 const operation = (args: { idempotencyKey?: string; confirmationId?: string }) => ({
   idempotencyKey: args.idempotencyKey,
   confirmationId: args.confirmationId,
@@ -46,15 +47,15 @@ export const rangeTools: ToolDefinition[] = [
   {
     name: 'range_instance_list',
     title: '查询编排实例',
-    description: '对应编排实例页的“实例列表/实例历史”。查询本人综合靶场实例（管理员可用 owner=all 查询当前空间全部）；view=active 查询未销毁实例，view=history 查询已销毁历史。',
+    description: '查询编排实例。管理员可用 owner=all 查询当前空间全部实例；view 区分当前与历史，source 独立筛选全部、私人或班级来源。',
     requiredScopes: ['ranges:read'],
     readOnlyHint: true,
     inputSchema: rangeListInputSchema,
     outputSchema: resourceListOutputSchema,
     async call(context, args) {
-      const { view = 'active', owner } = rangeListInputSchema.parse(args);
+      const { view = 'active', owner, source } = rangeListInputSchema.parse(args);
       return redactRangeInstanceSecrets(
-        await context.client.listRangeInstances(view, ...(owner ? [owner] as const : [])),
+        await context.client.listRangeInstances(view, owner, source),
       );
     },
   },
@@ -295,6 +296,29 @@ export const rangeTools: ToolDefinition[] = [
           operation(input),
         ),
       );
+    },
+  },
+  {
+    name: 'range_instance_delegated_nodes', title: '查看受托编排节点', description: '核对获授权的节点名称、云端状态和可执行动作。',
+    requiredScopes: ['ranges:control'], readOnlyHint: true, inputSchema: rangeInstanceIdInputSchema,
+    outputSchema: resultOutputSchema(z.object({ version: z.string(), nodes: z.array(z.object({ id: z.string(), name: z.string(), state: z.string(),
+      canStart: z.boolean(), canStop: z.boolean(), canReboot: z.boolean(), operation: z.object({ action: z.string(), requestId: z.string(), status: z.string() }).nullable() })) })),
+    call(context, args) { return context.client.listDelegatedRangeNodes(rangeInstanceIdInputSchema.parse(args).rangeInstanceId); },
+  },
+  {
+    name: 'range_instance_delegated_node_power', title: '受托启停或重启编排节点', description: '核对节点和动作，确认后提交到经过原创建回执验证的主机。',
+    requiredScopes: ['ranges:control'], annotations: { destructiveHint: true, idempotentHint: true },
+    inputSchema: delegatedNodePowerInput, outputSchema: actionOutputSchema,
+    call(context, args) { const input = delegatedNodePowerInput.parse(args); return context.client.changeDelegatedRangeNode(input.rangeInstanceId, input.nodeId, input.action, operation(input)); },
+  },
+  {
+    name: 'range_instance_delegated_release', title: '受托回收整套编排',
+    description: '按独立的私人或班级编排回收授权核对原账号、已登记资源及影响，确认后提交原实例的销毁作业。',
+    requiredScopes: ['ranges:destroy'], annotations: { destructiveHint: true, idempotentHint: true },
+    inputSchema: rangeDestroyInputSchema, outputSchema: actionOutputSchema,
+    call(context, args) {
+      const input = rangeDestroyInputSchema.parse(args);
+      return context.client.releaseDelegatedRange(input.rangeInstanceId, operation(input));
     },
   },
   {

@@ -15,6 +15,7 @@ export function configureApp(app: INestApplication) {
   app.enableCors({
     origin: true,
     credentials: true,
+    maxAge: 600,
     allowedHeaders: ['authorization', 'content-type', 'cache-control', 'x-cloud-workspace-id', 'x-request-id', 'x-idempotency-key', 'idempotency-key', 'x-confirmation-id', 'x-operation-confirmation-id'],
   });
 }

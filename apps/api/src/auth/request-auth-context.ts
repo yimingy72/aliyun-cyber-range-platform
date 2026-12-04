@@ -2,8 +2,9 @@ import type { SessionUserProfile } from '../admin/admin-user-auth';
 
 export type RequestAuthContext = {
   user: SessionUserProfile;
-  source: 'web' | 'mcp';
+  source: 'web' | 'mcp' | 'system';
   oauthClientId: string | null;
+  oidcIdentity?: { issuer: string; subject: string };
   cloudWorkspaceId?: string | null;
   delegatedScopes?: string[];
 };

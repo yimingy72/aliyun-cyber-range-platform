@@ -1,3 +1,4 @@
+import { teachingGraphDraft, teachingGraphFields, teachingGraphDiff } from '../src/teaching/teaching-topology-draft';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
@@ -137,18 +138,18 @@ describe('Range instance draft API', () => {
     process.env.ADMIN_PASSWORD = 'change-me';
     process.env.ADMIN_TOKEN = 'dev-admin-token';
 
+    repository = createMemoryAdminRepository();
     const moduleRef = await overrideTestOidc(Test.createTestingModule({
       imports: [AppModule],
-    }))
+    }), repository)
       .overrideProvider(ADMIN_REPOSITORY)
-      .useValue(createMemoryAdminRepository())
+      .useValue(repository)
       .compile();
 
     app = moduleRef.createNestApplication();
     configureApp(app);
     await app.init();
 
-    repository = app.get(ADMIN_REPOSITORY);
     await repository.upsertImageSnapshots({ provider: 'alibaba_cloud', accountUid: null, regionId: 'cn-hangzhou', scope: 'public',
       snapshots: [{ imageId: 'img-entry', sourceImageName: 'Draft fixture image', status: 'Available', isAvailable: true, lastSyncedAt: new Date() }],
     });
@@ -229,6 +230,21 @@ describe('Range instance draft API', () => {
 
   afterAll(async () => {
     await app.close();
+  });
+
+  it('compiles an added teaching host from the permitted question image without copying its password or startup script', () => {
+    const graph = structuredClone(validGraph), original = graph.nodes.find(node => node.kind === 'ecs')!;
+    original.customPassword = 'Fixture-Only9!'; original.initScript = 'fixture startup';
+    const edits = teachingGraphFields(graph);
+    const added = { id: 'host-12345678-abcd-4abc-9abc-123456789012', label: '新增教学主机', sourceNodeId: original.id, privateIp: '10.77.10.15' };
+    const graphInput = { ...edits, nodes: [...edits.nodes, added] }, allowed = new Set([original.id]);
+    expect(() => teachingGraphDraft(graph, graphInput)).toThrow();
+    const updated = teachingGraphDraft(graph, graphInput, allowed);
+    const compiled = compileTemplateTopology(updated as ScenarioGraphDraft, draftMetadata);
+    expect(compiled.topologyGraph.nodes.find(node => node.id === added.id)).toMatchObject({ platformImageAssetId: original.platformImageAssetId, initScript: '', exposePublic: false });
+    expect(compiled.topologyGraph.nodes.find(node => node.id === added.id)).not.toHaveProperty('customPassword');
+    expect(teachingGraphDiff(graph, compiled.topologyGraph).nodes).toEqual([expect.objectContaining({ added: true, name: added.label })]);
+    expect(compileTemplateTopology(teachingGraphDraft(graph, teachingGraphFields(compiled.topologyGraph, graph), allowed) as ScenarioGraphDraft, draftMetadata).topologyGraph).toEqual(compiled.topologyGraph);
   });
 
   it('saves visual regions with the draft while keeping the server-compiled artifacts identical', async () => {

@@ -1,0 +1,227 @@
+.editor,
+.settings {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.paperMetadata {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-inline-end: 4px;
+  font-size: .8125rem;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.paperAuthor {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+}
+
+.paperAuthor + span {
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.inventory,
+.pickerToolbar,
+.rowActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inventory {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: .8125rem;
+}
+
+.rowActions {
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.points,
+.number,
+.readingMeta {
+  font-variant-numeric: tabular-nums;
+}
+
+.points,
+.number {
+  font-family: var(--font-mono, monospace);
+}
+
+.points {
+  text-align: end;
+  width: 5.5rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.reading {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+
+.readingMeta {
+  color: var(--muted-foreground);
+  font-size: .8125rem;
+  white-space: nowrap;
+}
+
+.scoreEditor {
+}
+
+.scoreEditor > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+
+.scoreEditor > div + div {
+  border-block-start: 1px solid var(--border);
+}
+
+.paperDialog:global(.admin-dialog-content),
+.pickerDialog:global(.admin-dialog-content) {
+  width: min(70rem, calc(100vw - 3rem));
+  max-width: calc(100vw - 3rem);
+  max-height: calc(100dvh - 4rem);
+}
+
+.paperDialog:global(.admin-dialog-content) > :global(.admin-dialog-header),
+.readingDialog:global(.admin-dialog-content) > :global(.admin-dialog-header) {
+  padding-inline-end: 3.5rem;
+}
+
+.readingDialog:global(.admin-dialog-content) {
+  width: min(47rem, calc(100vw - 3rem));
+  max-width: calc(100vw - 3rem);
+}
+
+.pickerDialog:global(.admin-dialog-content) {
+  width: min(64rem, calc(100vw - 5rem));
+  height: min(45rem, calc(100dvh - 5rem));
+}
+
+.pickerDialog > :global(.admin-dialog-body),
+.picker {
+  min-height: 0;
+  height: 100%;
+}
+
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.candidates {
+  flex: 1;
+  min-height: 0;
+}
+
+.candidates > :global(.admin-paginated-list-body) {
+  min-height: 0;
+}
+
+.pickerToolbar {
+  flex-wrap: wrap;
+}
+
+.pickerToolbar > [role='combobox'] {
+  min-width: 7rem;
+}
+
+.search {
+  position: relative;
+  flex: 0 1 16rem;
+  min-width: 11rem;
+}
+
+.search svg {
+  position: absolute;
+  inset-inline-start: .65rem;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1rem;
+  pointer-events: none;
+  color: var(--muted-foreground);
+}
+
+.search input {
+  padding-inline-start: 2rem;
+}
+
+.selectionCount {
+  margin-inline-end: auto;
+  align-self: center;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.choiceState {
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  font-size: .75rem;
+}
+
+.candidateTitle {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 8px;
+}
+
+.questionText, .candidateTags {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.questionText { font-weight: var(--ui-weight-row-title); }
+
+.candidateTags,
+.versionNote {
+  color: var(--muted-foreground);
+  font-size: .75rem;
+}
+
+.candidateTags { max-width: 28%; }
+.versionNote { flex: none; font-weight: 600; }
+
+.candidates tr:has([role='checkbox'][aria-checked='true']:not(:disabled)) td {
+  background: color-mix(in srgb, var(--accent) 22%, var(--card));
+}
+
+.paperDialog > :global(.admin-dialog-body):has(.editor),
+.editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.paperDialog > :global(.admin-dialog-body):has(.editor) { overflow: hidden; }
+.editor > :global([data-slot='admin-data-table-frame']) { display: flex; min-height: 0; }
+
+@media (max-width: 840px) {
+  .paperDialog > :global(.admin-dialog-header) > div {
+    flex-wrap: wrap;
+  }
+  .paperDialog > :global(.admin-dialog-header) > div > div {
+    flex-wrap: wrap;
+  }
+}

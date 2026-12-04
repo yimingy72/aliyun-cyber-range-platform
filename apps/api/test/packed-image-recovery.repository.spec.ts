@@ -32,7 +32,8 @@ describeDb('Packed image migration and process restart in PostgreSQL', () => {
   });
   beforeEach(async () => {
     await prisma.packedImageArtifact.deleteMany(); await prisma.billingLedgerResource.deleteMany(); await prisma.platformImageAsset.deleteMany();
-    await prisma.cloudImageSnapshot.deleteMany(); await prisma.rangeInstance.deleteMany(); await prisma.platformUser.deleteMany();
+    await prisma.cloudImageSnapshot.deleteMany(); await prisma.rangeInstance.deleteMany();
+    await prisma.platformUser.deleteMany({ where: { id: source.ownerUserId } });
   });
   afterAll(async () => {
     await prisma?.$disconnect();

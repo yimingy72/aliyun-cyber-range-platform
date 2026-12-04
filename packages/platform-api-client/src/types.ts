@@ -2,6 +2,7 @@ export type RangeTemplateView = 'platform' | 'mine';
 export type InstanceOwnerFilter = 'mine' | 'all';
 export type PlatformImageView = 'platform' | 'mine';
 export type InstanceView = 'active' | 'history';
+export type InstanceSource = 'all' | 'private' | 'class';
 export type InstanceMode = 'single' | 'range';
 export type ImageCatalogScope = 'public' | 'custom';
 
@@ -9,6 +10,8 @@ export type OperationRequest = {
   idempotencyKey?: string;
   confirmationId?: string;
 };
+
+export type SingleTimingAction = 'economical_stop' | 'resume' | 'change_expiry';
 
 export type PlatformApiClientOptions = {
   baseUrl: string;
@@ -81,6 +84,7 @@ export type SyncRangeInstanceTemplateInput = {
 export type PlatformImageAsset = Record<string, unknown> & { id: string };
 export type PlatformImageTag = { id: string; name: string };
 export type ImageCatalogScopePayload = {
+  sync?: { syncedRegions: string[]; failedRegions: string[] };
   snapshots: Array<Record<string, unknown> & { id: string }>;
   catalogItems: Array<Record<string, unknown> & { id: string }>;
 };
@@ -139,25 +143,28 @@ export type BillingSummary = Record<string, unknown> & {
   startAt: string;
   endAt: string;
   currency?: string | null;
-  currencyTotals?: Array<{ currency: string; totalPretaxAmount: number; platformPretaxAmount: number }>;
+  currencyTotals?: Array<{ currency: string; totalPretaxAmount: number; totalPretaxAmountExact?: string; platformPretaxAmount: number; platformPretaxAmountExact?: string }>;
   billingStatus?: 'provisional';
   billingScope?: 'platform_resources';
   platformBillingStartedAt?: string;
   reconciliationIssues?: Array<{ resourceType: 'snapshot' | 'oss' | 'unknown' | 'disk'; resourceCount: number; reason: string; resources?: BillingReconciliationResource[] }>;
-  unallocatedCurrencyTotals?: Array<{ currency: string; pretaxAmount: number }>;
+  unallocatedCurrencyTotals?: Array<{ currency: string; pretaxAmount: number; pretaxAmountExact?: string }>;
   resourcesWithoutBillCount?: number;
   resourcesWithoutBill?: BillingReconciliationResource[];
   totalPretaxAmount: number | null;
+  totalPretaxAmountExact?: string;
   platformPretaxAmount: number | null;
+  platformPretaxAmountExact?: string;
   anomalyCount: number;
 };
 
 export type BillingUserSummary = Record<string, unknown> & {
   currency?: string | null;
-  amounts?: Array<{ currency: string; pretaxAmount: number }>;
+  amounts?: Array<{ currency: string; pretaxAmount: number; pretaxAmountExact?: string }>;
   userId: string;
   username: string;
   pretaxAmount: number | null;
+  pretaxAmountExact?: string;
   itemCount: number;
   launchCount: number;
 };
@@ -208,6 +215,9 @@ export type RangeInstance = Record<string, unknown> & {
   resourceSummary?: { cloudReleaseDeadlines?: Record<string, import('./resource-alerts').HostCloudReleaseDeadline>; [key: string]: unknown } | null;
   id: string;
   instanceMode?: 'range' | 'single';
+  source?: Exclude<InstanceSource, 'all'> | 'unknown';
+  teachingContext?: { className: string; taskName: string; username: string; questionName: string } | null;
+  readOnly?: boolean;
   networkDiagnostics?: RangeInstanceNetworkDiagnostics;
   dnsVerification?: Record<string, RangeNodeDnsVerification>;
 };
@@ -252,8 +262,8 @@ export type CloudAccountContext = {
 };
 export type SaveTencentCloudAccountInput = {
   provider: 'tencent_cloud';
-  regionId: string;
-  zoneId: string;
+  regionId?: string;
+  zoneId?: string;
   accessKeyId: string;
   accessKeySecret: string;
 };
@@ -468,7 +478,7 @@ export type PlatformApiClientLike = {
   removeCustomImageSnapshot(snapshotId: string, options?: { deleteOwnedSnapshots?: boolean }, operation?: OperationRequest): Promise<Record<string, unknown> | void>;
   listImageImportJobs(): Promise<ImageImportJobListPayload>;
   retryImageImport(id: string): Promise<ImageImportJob>;
-  listRangeInstances(view?: InstanceView, owner?: InstanceOwnerFilter): Promise<RangeInstance[]>;
+  listRangeInstances(view?: InstanceView, owner?: InstanceOwnerFilter, source?: InstanceSource): Promise<RangeInstance[]>;
   getRangeInstance(id: string, options?: GetRangeInstanceOptions): Promise<RangeInstance>;
   validateRangeInstanceNodePackImage?(rangeInstanceId: string, nodeId: string, payload: Pick<RangeInstanceNodeActionPayload, 'displayName' | 'description'>): Promise<Record<string, unknown>>;
   getRangeInstanceAccess(id: string): Promise<RangeAccessPayload>;
@@ -501,7 +511,7 @@ export type PlatformApiClientLike = {
   createSingleInstanceNetwork?(operation?:OperationRequest):Promise<Record<string,unknown>>;
   registerSingleInstanceNetworkCleanup?(id:string,payload:{runId:string;createdAfter:string;ownerUserIds:string[]}):Promise<Record<string,unknown>>;
   destroySingleInstanceNetwork?(id:string,cleanupRunId:string,operation?:OperationRequest):Promise<Record<string,unknown>>;
-  listSingleInstances(view?: InstanceView, owner?: InstanceOwnerFilter): Promise<SingleInstanceListPayload>;
+  listSingleInstances(view?: InstanceView, owner?: InstanceOwnerFilter, source?: InstanceSource): Promise<SingleInstanceListPayload>;
   getSingleInstance(id: string): Promise<RangeInstance | null>;
   getSingleInstanceCloudResourceStatus(id: string): Promise<SingleInstanceCloudResourceStatus>;
   getSingleInstanceAccess(id: string): Promise<RangeAccessPayload>;
@@ -545,12 +555,20 @@ export type PlatformApiClientLike = {
   updateAdminUserStatus(id: string, payload: UpdateAdminUserStatusInput, operation?: OperationRequest): Promise<AdminUser>;
   resetAdminUserPassword(id: string, payload: ResetAdminUserPasswordInput, operation?: OperationRequest): Promise<AdminUser>;
   launchRange(payload: LaunchRangeInput, operation?: OperationRequest): Promise<RangeInstance>;
+  listDelegatedRangeNodes(id: string): Promise<Record<string, unknown>>;
+  changeDelegatedRangeNode(id: string, nodeId: string, action: 'start' | 'stop' | 'reboot', operation?: OperationRequest): Promise<Record<string, unknown>>;
+  releaseDelegatedRange(rangeInstanceId: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
   destroyRange(rangeInstanceId: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
   launchSingleInstances(payload: LaunchSingleInstancesInput, operation?: OperationRequest): Promise<Record<string, unknown>>;
   destroySingleInstance(id: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
   destroySingleInstanceBatch(id: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
   retrySingleInstance(id: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
   rebootSingleInstance(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
+  changeSingleInstancePower(id: string, action: 'economical_stop' | 'resume', operation?: OperationRequest): Promise<Record<string, unknown>>;
+  getSingleInstanceTiming(id: string, kind: 'power' | 'expiry'): Promise<Record<string, unknown>>;
+  previewSingleInstanceTiming(id: string, action: SingleTimingAction, at: string): Promise<Record<string, unknown>>;
+  submitSingleInstanceTiming(id: string, action: SingleTimingAction, at: string, planDigest: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
+  cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest): Promise<Record<string, unknown>>;
   openSingleInstanceVnc(id: string, payload?: SingleInstanceActionPayload): Promise<Record<string, unknown>>;
   packSingleInstanceImage(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
 };

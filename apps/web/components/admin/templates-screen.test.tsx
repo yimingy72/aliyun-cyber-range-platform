@@ -3,8 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdminApiError } from '../../lib/admin-api';
 import { AdminScreenCacheProvider } from '../../lib/admin-screen-cache';
+import { readRangeLaunchBatch, saveRangeLaunchBatch } from '../../lib/range-launch-batch';
 import { AdminPageCache } from './admin-page-cache';
+import type { AdminProfile } from '../../lib/admin-types';
 import { ADMIN_PAGE_SIZE_STORAGE_KEY } from './admin-pagination';
+import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 
 Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
   configurable: true,
@@ -43,8 +46,8 @@ const {
     profile: {
       id: 'admin-user',
       username: 'admin',
-      role: 'admin' as const,
-    },
+      role: 'admin',
+    } as AdminProfile,
   },
 }));
 
@@ -183,6 +186,93 @@ function selectTemplateView(view: 'mine' | 'platform') {
 }
 
 describe('TemplatesScreen', () => {
+  it('opens the original detail with filters and page for a public-only scoped reader', async () => {
+    sessionState.profile = { id: 'reader', username: 'reader', role: 'admin', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.image.read', 'range.template.read'] }] };
+    window.history.replaceState(null, '', '/admin/scenarios?view=mine&search=公开&page=2');
+    fetchRangeTemplatesMock.mockResolvedValue(Array.from({ length: 25 }, (_, index) => ({ ...bootstrapPayload.rangeTemplates[0], id: `public-${index}`, name: `公开拓扑${index}`, canManage: false })));
+    render(<TemplatesScreen />);
+    const row = await screen.findByRole('row', { name: /公开拓扑20/ });
+    expect(fetchRangeTemplatesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'platform');
+    expect(screen.queryByRole('tab', { name: '我的拓扑' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '新建拓扑' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '创建实例' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
+    expect(screen.getByRole('table', { name: '靶场列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    fireEvent.click(within(row).getByRole('button', { name: '查看拓扑' }));
+    const url = new URL(pushMock.mock.calls[0][0], 'http://localhost');
+    expect(url.pathname).toBe('/admin/scenarios/public-20');
+    const returned = new URL(url.searchParams.get('listReturnTo')!, 'http://localhost');
+    expect(returned.pathname).toBe('/admin/scenarios');
+    expect(Object.fromEntries(returned.searchParams)).toEqual({ view: 'platform', search: '公开', page: '2' });
+    expect(cloneRangeTemplateMock).not.toHaveBeenCalled();
+    expect(launchRangeInstanceMock).not.toHaveBeenCalled();
+  });
+
+  it('publishes an owned topology with publish permission and a false write capability', async () => {
+    sessionState.profile = { id: 'publish-owner', username: 'publisher', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.template.private.read', 'range.template.publish'] }] };
+    const template = { ...bootstrapPayload.rangeTemplates[1], ownerUserId: sessionState.profile.id, canManage: false };
+    fetchRangeTemplatesMock.mockResolvedValue([template]);
+    shareRangeTemplateMock.mockResolvedValue({ ...template, status: 'published', visibility: 'platform' });
+    render(<TemplatesScreen />);
+    const row = await screen.findByRole('row', { name: /办公网横向移动靶场/ });
+    expect(within(row).getByRole('button', { name: '更多操作' }).closest('td')?.dataset.columnId).toBe('actions');
+    openTemplateActionMenu(row);
+    expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '复制模板' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '删除模板' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '发布到平台' }));
+    await waitFor(() => expect(shareRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', template.id, { expectedRevision: template.revision }));
+    expect(updateRangeTemplateMock).not.toHaveBeenCalled();
+  });
+
+  it('deletes an owned topology with delete permission and a false write capability', async () => {
+    sessionState.profile = { id: 'delete-owner', username: 'deleter', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.template.delete'] }] };
+    window.history.replaceState(null, '', '/admin/scenarios?view=platform');
+    const template = { ...bootstrapPayload.rangeTemplates[0], ownerUserId: sessionState.profile.id, canManage: false };
+    fetchRangeTemplatesMock.mockResolvedValue([template]);
+    deleteRangeTemplateMock.mockResolvedValue(undefined);
+    render(<TemplatesScreen />);
+    const row = await screen.findByRole('row', { name: /企业攻防靶场/ });
+    openTemplateActionMenu(row);
+    expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '复制模板' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '回退为私有' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除靶场' })).getByRole('button', { name: '删除模板' }));
+    await waitFor(() => expect(deleteRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', template.id));
+    expect(updateRangeTemplateMock).not.toHaveBeenCalled();
+  });
+
+  it('copies the published version of a created topology owned by another user', async () => {
+    window.history.replaceState(null, '', '/admin/scenarios?view=mine&creator=me');
+    const template = { ...bootstrapPayload.rangeTemplates[0], id: 'created-for-other', name: '代建公开拓扑', ownerUserId: 'other-owner', canManage: false };
+    fetchRangeTemplatesMock.mockResolvedValue([template]);
+    cloneRangeTemplateMock.mockResolvedValue({ ...template, id: 'created-copy', name: '本人副本', ownerUserId: 'admin-user', visibility: 'private', status: 'private', canManage: true });
+    render(<TemplatesScreen />);
+    const row = await screen.findByRole('row', { name: /代建公开拓扑/ });
+    expect(within(row).queryByRole('button', { name: '进入编排' })).toBeNull();
+    openTemplateActionMenu(row);
+    expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '复制模板' }));
+    await waitFor(() => expect(cloneRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', template.id, 'platform'));
+  });
+
+  it('creates an instance from the published version in the creator union view', async () => {
+    window.history.replaceState(null, '', '/admin/scenarios?view=mine&creator=me');
+    const template = { ...bootstrapPayload.rangeTemplates[0], id: 'created-published', name: '代建发布拓扑', ownerUserId: 'other-owner', canManage: false };
+    fetchRangeTemplatesMock.mockResolvedValue([template]);
+    launchRangeInstanceMock.mockResolvedValue({ id: 'from-published' });
+    render(<TemplatesScreen />);
+    const row = await screen.findByRole('row', { name: /代建发布拓扑/ });
+    fireEvent.click(within(row).getByRole('button', { name: '创建实例' }));
+    const dialog = screen.getByRole('dialog', { name: '创建实例' });
+    fireEvent.change(within(dialog).getByLabelText('到期时间'), { target: { value: '2100-01-01T12:00' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建' }));
+    await waitFor(() => expect(launchRangeInstanceMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', expect.objectContaining({
+      templateId: template.id, usePublishedVersion: true,
+    }), expect.any(String)));
+  });
+
   it.each(['admin', 'user'] as const)('defaults %s to published topology with moderation only for administrators', async role => {
     sessionState.profile = { id: 'viewer', username: 'viewer', role };
     window.history.replaceState(null, '', '/admin/scenarios?view=all');
@@ -259,9 +349,9 @@ describe('TemplatesScreen', () => {
     expect(screen.getByRole('columnheader', { name: '拓扑概览' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
-    expect(
-      Array.from(screen.getByRole('table', { name: '靶场列表' }).querySelectorAll('col')).at(-1)?.getAttribute('style') ?? '',
-    ).toContain('width: 11rem');
+    const table = screen.getByRole('table', { name: '靶场列表' });
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="template"]')?.style.width).toBe('auto');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
     expect(screen.queryByText('模板')).toBeNull();
     expect(screen.queryByText('状态与版本 / 操作')).toBeNull();
     expect(screen.queryByText('名称 / 标识 / 描述')).toBeNull();
@@ -303,7 +393,7 @@ describe('TemplatesScreen', () => {
 
     render(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
 
-    expect(await screen.findByText('当前筛选条件下没有靶场')).toBeTruthy();
+    expect(await screen.findByText('暂无我的拓扑')).toBeTruthy();
     expect(screen.getByRole('tab', { name: '我的拓扑', selected: true })).toBeTruthy();
 
     const table = screen.getByRole('table', { name: '靶场列表' });
@@ -314,7 +404,7 @@ describe('TemplatesScreen', () => {
     expect(within(table).getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
 
-    const stateCell = screen.getByText('当前筛选条件下没有靶场').closest('td');
+    const stateCell = screen.getByText('暂无我的拓扑').closest('td');
     expect(stateCell?.getAttribute('colspan')).toBe('6');
     expect(stateCell?.className).toContain('h-56');
     expect(within(stateCell as HTMLElement).queryByRole('button', { name: '新建拓扑' })).toBeNull();
@@ -398,7 +488,7 @@ describe('TemplatesScreen', () => {
     fireEvent.click(retryButton);
 
     expect(await screen.findByRole('status', { name: '正在加载靶场列表' })).toBeTruthy();
-    expect(screen.getAllByTestId('table-loading-row')).toHaveLength(5);
+    expect(screen.getByTestId('table-loading-row')).toBeTruthy();
     expect(screen.queryByText('无法加载靶场列表')).toBeNull();
     expect(screen.queryByText('当前筛选条件下没有靶场')).toBeNull();
   });
@@ -618,7 +708,7 @@ describe('TemplatesScreen', () => {
 
     fireEvent.click(enterButton);
 
-    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios/template-2');
+    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios/template-2?listReturnTo=%2Fadmin%2Fscenarios%3Fview%3Dmine%26page%3D1');
     expect(enterButton.disabled).toBe(true);
     expect(within(row).getByRole('button', { name: '正在进入编排...' })).toBeTruthy();
   });
@@ -666,6 +756,59 @@ describe('TemplatesScreen', () => {
     await screen.findByRole('tab', { name: '平台拓扑' });
     selectTemplateView('platform');
     expect(screen.queryByText('办公网横向移动靶场')).toBeNull();
+  });
+
+  it('consumes the create link on a retained list and opens the existing naming flow', async () => {
+    fetchRangeTemplatesMock.mockResolvedValue([]);
+    window.history.replaceState(null, '', '/admin/scenarios?view=platform');
+    const view = render(<TemplatesScreen />);
+    expect(await screen.findByRole('tab', { name: '平台拓扑', selected: true })).toBeTruthy();
+
+    const link = '/admin/scenarios?view=mine&action=create&search=100#templates';
+    window.history.replaceState(null, '', link);
+    view.rerender(<TemplatesScreen />);
+    const dialog = await screen.findByRole('dialog', { name: '创建靶场' });
+    expect(`${window.location.search}${window.location.hash}`).toBe('?view=mine&search=100#templates');
+    expect(screen.getByRole('tab', { name: '我的拓扑', selected: true, hidden: true })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    view.unmount();
+
+    const refreshed = render(<TemplatesScreen />);
+    expect(screen.queryByRole('dialog', { name: '创建靶场' })).toBeNull();
+    expect(window.sessionStorage.getItem('template-editor:new-template')).toBeNull();
+
+    window.history.replaceState(null, '', link);
+    refreshed.rerender(<TemplatesScreen />);
+    const newDialog = await screen.findByRole('dialog', { name: '创建靶场' });
+    fireEvent.change(within(newDialog).getByLabelText('靶场名'), { target: { value: '首页新建拓扑' } });
+    fireEvent.click(within(newDialog).getByRole('button', { name: '创建并进入编排' }));
+    expect(pushMock).toHaveBeenCalledOnce();
+    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios/new');
+    expect(JSON.parse(window.sessionStorage.getItem('template-editor:new-template') ?? '{}')).toMatchObject({
+      name: '首页新建拓扑', draftId: expect.any(String),
+    });
+    expect(createRangeTemplateMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing write permission', 'read-only space', 'provisioning disabled'])('consumes a create link without opening for %s', async reason => {
+    fetchRangeTemplatesMock.mockResolvedValue([]);
+    workspaceState.value = { workspace: {
+      id: 'space-a', provider: 'alibaba_cloud', isReadOnly: reason === 'read-only space',
+      capabilities: { provisioning: reason !== 'provisioning disabled', rangeProvisioning: true },
+    } };
+    sessionState.profile = {
+      id: 'author', username: 'author', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a',
+      permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: [
+        'module.range.access', 'range.template.read', 'range.template.private.read',
+        ...(reason === 'missing write permission' ? [] : ['range.template.write']),
+      ] }],
+    };
+    window.history.replaceState(null, '', '/admin/scenarios?view=mine&action=create');
+
+    render(<TemplatesScreen />);
+    await waitFor(() => expect(window.location.search).toBe('?view=mine'));
+    expect(screen.queryByRole('dialog', { name: '创建靶场' })).toBeNull();
+    expect(pushMock).not.toHaveBeenCalled();
   });
 
   it('opens a local new-template editor without calling the create API', async () => {
@@ -1038,6 +1181,60 @@ describe('TemplatesScreen', () => {
     expect(launchRangeInstanceMock).toHaveBeenCalledTimes(2);
   });
 
+  it('opens the original launch dialog for the exact topology linked from the administrator workbench', async () => {
+    window.history.replaceState(null, '', '/admin/scenarios?view=mine&templateId=template-2&action=launch&returnTo=%2Fadmin%2Fworkbench%3FinstancePage%3D2');
+    fetchRangeTemplatesMock.mockResolvedValue([bootstrapPayload.rangeTemplates[1]]);
+    render(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
+    const dialog = await screen.findByRole('dialog', { name: '创建实例' });
+    expect(within(dialog).getByLabelText('实例名')).toHaveProperty('value', '办公网横向移动靶场 实例');
+    expect(fetchRangeTemplatesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'mine', { templateId: 'template-2' });
+    expect(new URLSearchParams(window.location.search).has('action')).toBe(false);
+    expect(launchRangeInstanceMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a different topology', 'template-2'],
+    ['the same topology in another version mode', 'template-1'],
+  ])('keeps an unconfirmed launch with its original intent when a workbench link opens %s', async (_case, requestedId) => {
+    const scope = JSON.stringify(['http://localhost:3001', 'admin-user', null]);
+    const expiresAtInput = '2026-11-25T12:00';
+    const original = {
+      fingerprint: JSON.stringify([scope, 'template-1', '原创建请求', expiresAtInput, '2', 'platform']),
+      key: 'original-launch', templateName: '企业攻防靶场', quantity: 2, expiresAtInput,
+      payload: { templateId: 'template-1', name: '原创建请求', expiresAt: '2026-11-25T12:00:00.000Z', usePublishedVersion: true as const },
+      accepted: [{ id: 'already-accepted' }],
+    };
+    saveRangeLaunchBatch(scope, original);
+    const start = `/admin/scenarios?view=mine&templateId=${requestedId}&action=launch&returnTo=%2Fadmin%2Fworkbench%3FinstancePage%3D2`;
+    window.history.replaceState(null, '', start);
+    fetchRangeTemplatesMock.mockImplementation(async (_base, _token, _view, { templateId }) =>
+      bootstrapPayload.rangeTemplates.filter(template => template.id === templateId));
+    launchRangeInstanceMock.mockResolvedValue({ id: 'second-member' });
+    const view = render(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
+    const warning = await screen.findByRole('dialog', { name: '原创建请求待核验' });
+    expect(within(warning).getByText(/企业攻防靶场.*平台发布版/)).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: '创建实例' })).toBeNull();
+    const returnHref = within(warning).getByRole('link', { name: '返回原拓扑核验' }).getAttribute('href')!;
+    const returnUrl = new URL(returnHref, 'https://platform.test');
+    expect(Object.fromEntries(returnUrl.searchParams)).toEqual({
+      view: 'platform', templateId: 'template-1', action: 'launch', returnTo: '/admin/workbench?instancePage=2',
+    });
+    fireEvent.click(within(warning).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog', { name: '原创建请求待核验' })).toBeNull();
+    expect(launchRangeInstanceMock).not.toHaveBeenCalled();
+    expect(readRangeLaunchBatch(scope)).toEqual(original);
+
+    window.history.replaceState(null, '', returnHref);
+    view.rerender(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
+    const recovery = await screen.findByRole('dialog', { name: '创建实例' });
+    expect(within(recovery).getByLabelText('实例名')).toHaveProperty('value', original.payload.name);
+    fireEvent.click(within(recovery).getByRole('button', { name: '查询原请求' }));
+    await waitFor(() => expect(launchRangeInstanceMock).toHaveBeenCalledOnce());
+    expect(launchRangeInstanceMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token',
+      { ...original.payload, name: '原创建请求-2' }, 'original-launch-2');
+    await waitFor(() => expect(readRangeLaunchBatch(scope)).toBeNull());
+  });
+
   it('queries the original Tencent launch after its expiry crosses the new-request minimum', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(new Date('2026-10-11T08:00:00Z').getTime());
     try {
@@ -1261,22 +1458,22 @@ describe('final authoring coverage: integrated template pagination', () => {
     const table = await renderPagedTemplates();
     const pagination = within(screen.getByLabelText('靶场列表分页'));
     expect(within(table).getAllByRole('row').slice(1)).toHaveLength(20);
-    expectSummary('显示 1–20 条，共 125 条');
+    expectSummary('1–20 条，共 125 条');
     expect(pagination.getByRole('link', { name: '上一页' }).getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(pagination.getByRole('link', { name: '下一页' }));
-    expectSummary('显示 21–40 条，共 125 条');
+    expectSummary('21–40 条，共 125 条');
     expect(within(table).queryByText('Audit Alpha 001')).toBeNull();
     expect(within(table).getByText('Audit Alpha 021')).toBeTruthy();
     fireEvent.change(pagination.getByRole('spinbutton', { name: '跳转到页码' }), { target: { value: '6' } });
     fireEvent.click(pagination.getByRole('button', { name: '跳转' }));
-    expectSummary('显示 101–120 条，共 125 条');
+    expectSummary('101–120 条，共 125 条');
     expect(pagination.getByRole('link', { name: '第 6 页' }).getAttribute('aria-current')).toBe('page');
     fireEvent.click(pagination.getByRole('link', { name: '下一页' }));
-    expectSummary('显示 121–125 条，共 125 条');
+    expectSummary('121–125 条，共 125 条');
     expect(within(table).getAllByRole('row').slice(1)).toHaveLength(5);
     expect(pagination.getByRole('link', { name: '下一页' }).getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(pagination.getByRole('link', { name: '上一页' }));
-    expectSummary('显示 101–120 条，共 125 条');
+    expectSummary('101–120 条，共 125 条');
     expect(fetchRangeTemplatesMock).toHaveBeenCalledTimes(1);
   }, 15_000);
 
@@ -1286,19 +1483,19 @@ describe('final authoring coverage: integrated template pagination', () => {
     fireEvent.click(pagination.getByRole('link', { name: '下一页' }));
     fireEvent.keyDown(pagination.getByRole('combobox', { name: '每页条数' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: '100 条' }));
-    await waitFor(() => expectSummary('显示 1–100 条，共 125 条'));
+    await waitFor(() => expectSummary('1–100 条，共 125 条'));
     expect(within(table).getAllByRole('row').slice(1)).toHaveLength(100);
     expect(pagination.getByRole('link', { name: '第 1 页' }).getAttribute('aria-current')).toBe('page');
     fireEvent.click(pagination.getByRole('link', { name: '下一页' }));
-    expectSummary('显示 101–125 条，共 125 条');
+    expectSummary('101–125 条，共 125 条');
     expect(within(table).getByText('Audit Beta 101')).toBeTruthy();
     fireEvent.keyDown(pagination.getByRole('combobox', { name: '每页条数' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: '50 条' }));
-    await waitFor(() => expectSummary('显示 1–50 条，共 125 条'));
+    await waitFor(() => expectSummary('1–50 条，共 125 条'));
     expect(within(table).getAllByRole('row').slice(1)).toHaveLength(50);
     expect(window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY)).toBe('50');
     fireEvent.click(pagination.getByRole('link', { name: '下一页' }));
-    expectSummary('显示 51–100 条，共 125 条');
+    expectSummary('51–100 条，共 125 条');
     expect(within(table).getByText('Audit Alpha 051')).toBeTruthy();
     expect(within(table).getByText('Audit Beta 100')).toBeTruthy();
   }, 15_000);
@@ -1307,16 +1504,16 @@ describe('final authoring coverage: integrated template pagination', () => {
     const table = await renderPagedTemplates();
     fireEvent.change(screen.getByRole('spinbutton', { name: '跳转到页码' }), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: '跳转' }));
-    expectSummary('显示 41–60 条，共 125 条');
+    expectSummary('41–60 条，共 125 条');
     fireEvent.change(screen.getByRole('searchbox', { name: '筛选靶场名' }), { target: { value: 'Alpha' } });
-    await waitFor(() => expectSummary('显示 1–20 条，共 80 条'));
+    await waitFor(() => expectSummary('1–20 条，共 80 条'));
     expect(screen.getByRole('link', { name: '第 1 页' }).getAttribute('aria-current')).toBe('page');
     expect(within(table).getByText('Audit Alpha 001')).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox', { name: '筛选靶场名' }), { target: { value: 'no matching template' } });
     expect(screen.getByText('当前筛选条件下没有靶场')).toBeTruthy();
     expect(screen.queryByRole('link', { name: '下一页' })).toBeNull();
     fireEvent.change(screen.getByRole('searchbox', { name: '筛选靶场名' }), { target: { value: '' } });
-    await waitFor(() => expectSummary('显示 1–20 条，共 125 条'));
+    await waitFor(() => expectSummary('1–20 条，共 125 条'));
     expect(fetchRangeTemplatesMock).toHaveBeenCalledTimes(1);
   });
 
@@ -1340,7 +1537,7 @@ describe('final authoring coverage: integrated template pagination', () => {
       expect(valuesAtFirstCommit).toEqual(['2']);
       fireEvent.click(pagination.getByRole('button', { name: '跳转' }));
       await within(table).findByText('Audit Beta 101');
-      expectSummary('显示 101–120 条，共 125 条');
+      expectSummary('101–120 条，共 125 条');
     } finally {
       observer.disconnect();
     }

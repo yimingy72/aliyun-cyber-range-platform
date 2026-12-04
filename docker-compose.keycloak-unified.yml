@@ -8,6 +8,11 @@ x-unified-auth: &unified-auth
 
 services:
   keycloak:
+    image: ${KEYCLOAK_THEME_IMAGE:-cyber-range-keycloak:26.8.2}
+    build:
+      context: ./infra/keycloak
+      args:
+        KEYCLOAK_BASE_IMAGE: ${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.8.2}
     environment:
       OIDC_UNIFIED_CLIENT_SECRET: ${OIDC_UNIFIED_CLIENT_SECRET:?set the Keycloak confidential client secret}
       OIDC_UNIFIED_WEB_REDIRECT_URI: ${OIDC_UNIFIED_WEB_ORIGIN:?set the external web origin}/admin/callback

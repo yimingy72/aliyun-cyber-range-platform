@@ -8,9 +8,10 @@ import { AppModule } from '../src/app.module';
 import { KeycloakAdminService } from '../src/admin/keycloak-admin.service';
 import { configureApp } from '../src/bootstrap/configure-app';
 import { PrismaService } from '../src/database/prisma.service';
-import { loginAsPrismaUser, overrideTestOidc } from './support/test-oidc';
+import { loginAsPrismaUser, overrideTestOidc, TEST_OIDC_ISSUER } from './support/test-oidc';
 import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
 const workspaceId = 'users-api-test-workspace';
+const adminSubject = 'users-api-test-admin';
 
 const databaseUrl = process.env.USER_AUTH_TEST_DATABASE_URL;
 const isolated = databaseUrl ? describe : describe.skip;
@@ -20,9 +21,11 @@ isolated('Admin users (isolated PostgreSQL with enforced workspace scope)', () =
   let prisma: PrismaService;
   let keycloakSequence = 0;
   const previousEnforce = process.env.CLOUD_WORKSPACE_ENFORCE_TEST_SCOPE;
+  const previousIssuer = process.env.OIDC_ISSUER;
 
   beforeAll(async () => {
     process.env.CLOUD_WORKSPACE_ENFORCE_TEST_SCOPE = '1';
+    process.env.OIDC_ISSUER = TEST_OIDC_ISSUER;
     process.env.ADMIN_USERNAME = 'admin';
     process.env.ADMIN_PASSWORD = 'change-me';
     process.env.ADMIN_TOKEN = 'dev-admin-token';
@@ -66,7 +69,7 @@ isolated('Admin users (isolated PostgreSQL with enforced workspace scope)', () =
       where: { id: 'admin' },
       create: { id: 'admin', username: 'admin', loginUsername: 'admin', passwordHash: 'synthetic-unused-hash',
         cloudWorkspaceId: null, isPlatformManager: true, selectedCloudWorkspaceId: workspaceId,
-        role: 'admin', status: 'active' },
+        role: 'admin', status: 'active', oidcIssuer: TEST_OIDC_ISSUER, oidcSubject: adminSubject },
       update: {
         username: 'admin',
         loginUsername: 'admin',
@@ -75,8 +78,8 @@ isolated('Admin users (isolated PostgreSQL with enforced workspace scope)', () =
         selectedCloudWorkspaceId: workspaceId,
         role: 'admin',
         status: 'active',
-        oidcIssuer: null,
-        oidcSubject: null,
+        oidcIssuer: TEST_OIDC_ISSUER,
+        oidcSubject: adminSubject,
       },
     });
   }));
@@ -99,14 +102,14 @@ isolated('Admin users (isolated PostgreSQL with enforced workspace scope)', () =
         selectedCloudWorkspaceId: null,
         role: 'admin',
         status: 'active',
-        oidcIssuer: null,
-        oidcSubject: null,
       },
     });
 
     await app.close();
     if (previousEnforce === undefined) delete process.env.CLOUD_WORKSPACE_ENFORCE_TEST_SCOPE;
     else process.env.CLOUD_WORKSPACE_ENFORCE_TEST_SCOPE = previousEnforce;
+    if (previousIssuer === undefined) delete process.env.OIDC_ISSUER;
+    else process.env.OIDC_ISSUER = previousIssuer;
   }));
 
   it('lets an admin create and disable a regular user, and blocks that user from using the API afterward', async () => {

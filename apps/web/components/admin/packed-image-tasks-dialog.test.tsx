@@ -98,3 +98,11 @@ describe('Original packed-image task workflow', () => {
     expect(screen.getByText('镜像-24')).toBeTruthy();
   });
 });
+
+
+it('keeps export details readable without image write permission', async () => {
+  render(<PackedImageTasksDialog {...props} canVerifyImages={false} />);
+  expect(await screen.findByText('Forbidden.RAM')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '核验并恢复' })).toBeNull();
+  expect(api.verify).not.toHaveBeenCalled();
+});

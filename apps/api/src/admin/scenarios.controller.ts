@@ -23,8 +23,10 @@ export class ScenariosController {
   ) {}
 
   @Get()
-  list(@Req() request: AuthenticatedAdminRequest, @Query('view') view?: string) {
-    return this.rangeTemplatesService.list(request.adminUser, view);
+  list(@Req() request: AuthenticatedAdminRequest, @Query('view') view?: string, @Query('creator') creator?: string, @Query('templateId') templateId?: string) {
+    return creator !== undefined || templateId !== undefined
+      ? this.rangeTemplatesService.list(request.adminUser, view, { creator, id: templateId })
+      : this.rangeTemplatesService.list(request.adminUser, view);
   }
 
   @Get('mogong-archive')

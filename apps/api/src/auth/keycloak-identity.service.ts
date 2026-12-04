@@ -1,4 +1,5 @@
-import { ForbiddenException, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { KeycloakServiceToken } from './keycloak-service-token';
 
 type Configuration = {
   clientId: string;
@@ -15,20 +16,31 @@ export function usesKeycloakRoles() {
 
 @Injectable()
 export class KeycloakIdentityService {
-  private serviceToken?: { token: string; expires: number };
+  private readonly serviceToken = new KeycloakServiceToken('kc-admin-api');
 
   async resolve(subject: string, browserToken?: string) {
     const config = this.configuration();
-    if (browserToken) {
-      const status = await this.post(config, config.tokenUrl + '/introspect', { token: browserToken });
-      if (status.active !== true || status.sub !== subject) throw new UnauthorizedException('Keycloak session is inactive');
+    const account = await this.activeAccount(subject, browserToken, config);
+    const grants = await this.roleAndWorkspaces(subject, config);
+    if (!grants.role) throw new ForbiddenException('No cyber-range client role is assigned');
+    return { username: account.username as string, ...grants, role: grants.role };
+  }
+
+  // Migration must distinguish a disabled identity from an unavailable identity service.
+  async inspectMigrationIdentity(subject: string) {
+    const config = this.configuration();
+    const token = await this.getServiceToken(config);
+    const account = await this.get(config.adminUrl + '/users/' + encodeURIComponent(subject), token);
+    if (account.id !== subject || typeof account.username !== 'string' || typeof account.enabled !== 'boolean') {
+      throw new ServiceUnavailableException('Keycloak identity response is invalid');
     }
+    if (!account.enabled) return { enabled: false, role: null, workspaceIds: [] as string[] };
+    return { enabled: true, ...await this.roleAndWorkspaces(subject, config) };
+  }
+
+  private async roleAndWorkspaces(subject: string, config: Configuration) {
     const token = await this.getServiceToken(config);
     const path = config.adminUrl + '/users/' + encodeURIComponent(subject);
-    const account = await this.get(path, token);
-    if (account.id !== subject || account.enabled !== true || typeof account.username !== 'string') {
-      throw new UnauthorizedException('Keycloak account is inactive');
-    }
     const [roles, groups] = await Promise.all([
       this.get(path + '/role-mappings/clients/' + encodeURIComponent(config.clientUuid) + '/composite', token),
       this.get(path + '/groups?first=0&max=101&briefRepresentation=true', token),
@@ -36,23 +48,71 @@ export class KeycloakIdentityService {
     if (!Array.isArray(roles) || !Array.isArray(groups) || groups.length > 100) {
       throw new ForbiddenException('Keycloak role or workspace assignment is invalid');
     }
-    const role = roles.some(entry => entry.name === 'admin') ? 'admin'
-      : roles.some(entry => entry.name === 'user') ? 'user' : null;
-    if (!role) throw new ForbiddenException('No cyber-range client role is assigned');
+    const role = roles.some(entry => entry.name === 'admin') ? 'admin' as const
+      : roles.some(entry => entry.name === 'user') ? 'user' as const : null;
     const workspaceIds = [...new Set(groups.flatMap(group => (
       typeof group.id === 'string' && Object.hasOwn(config.workspaces, group.id) ? [config.workspaces[group.id]] : []
     )))];
-    return { username: account.username as string, role, workspaceIds } as const;
+    return { role, workspaceIds };
   }
 
-  private async getServiceToken(config: Configuration) {
-    if (this.serviceToken && this.serviceToken.expires > Date.now()) return this.serviceToken.token;
-    const body = await this.post(config, config.tokenUrl, { grant_type: 'client_credentials', scope: 'kc-admin-api' });
-    if (typeof body.access_token !== 'string' || typeof body.expires_in !== 'number') {
-      throw new ServiceUnavailableException('Keycloak identity lookup is unavailable');
+  async confirmActive(subject: string, browserToken?: string) {
+    const account = await this.activeAccount(subject, browserToken);
+    return { username: account.username as string };
+  }
+
+  async changeOwnPassword(authorization: string, currentPassword: string, newPassword: string) {
+    const config = this.configuration();
+    const endpoint = new URL(config.tokenUrl);
+    const realmPath = endpoint.pathname.replace(/\/protocol\/openid-connect\/token$/, '');
+    if (realmPath === endpoint.pathname) throw new ServiceUnavailableException('账号服务未配置。');
+    endpoint.pathname = `${realmPath}/platform-password`;
+    endpoint.search = '';
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+        headers: { Authorization: authorization, 'X-Platform-Client-Secret': config.clientSecret, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+    } catch {
+      throw new ServiceUnavailableException('暂时无法确认修改结果。若会话已结束，请用新密码重新登录核对。');
     }
-    this.serviceToken = { token: body.access_token, expires: Date.now() + Math.max(0, body.expires_in - 10) * 1000 };
-    return this.serviceToken.token;
+    if (response.status === 204) return;
+    if (response.status === 401) throw new UnauthorizedException('当前登录已失效，请重新登录。');
+    if (response.status === 409) throw new ConflictException('正在处理此前的密码修改，请稍后再试。');
+    if (response.status === 429) throw new HttpException('密码验证次数过多，请稍后再试。', HttpStatus.TOO_MANY_REQUESTS);
+    if (response.status === 400) {
+      const body = await response.json().catch(() => null);
+      if (body?.code === 'CURRENT_PASSWORD_INVALID') throw new BadRequestException('当前密码不正确。');
+      if (body?.code === 'PASSWORD_POLICY_REJECTED') throw new BadRequestException('新密码不符合账号密码规则，请换一个密码。');
+    }
+    throw new ServiceUnavailableException('暂时无法修改密码，请稍后重试。');
+  }
+
+  private async activeAccount(subject: string, browserToken?: string, config = this.configuration(), token?: string) {
+    if (browserToken) {
+      const status = await this.post(config, config.tokenUrl + '/introspect', { token: browserToken });
+      if (status.active !== true || status.sub !== subject) throw new UnauthorizedException('Keycloak session is inactive');
+    }
+    const serviceToken = token ?? await this.getServiceToken(config);
+    const account = await this.get(config.adminUrl + '/users/' + encodeURIComponent(subject), serviceToken);
+    if (account.id !== subject || account.enabled !== true || typeof account.username !== 'string') {
+      throw new UnauthorizedException('Keycloak account is inactive');
+    }
+    return account;
+  }
+
+  private getServiceToken(config: Configuration) {
+    return this.serviceToken.get(config, async (url, init) => {
+      const body = await this.request(url, init);
+      if (typeof body.access_token !== 'string' || typeof body.expires_in !== 'number') {
+        throw new ServiceUnavailableException('Keycloak identity lookup is unavailable');
+      }
+      return { token: body.access_token, expiresIn: body.expires_in };
+    });
   }
 
   private post(config: Configuration, url: string, data: Record<string, string>) {

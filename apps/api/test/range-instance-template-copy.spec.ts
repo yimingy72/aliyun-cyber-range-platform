@@ -1,3 +1,4 @@
+import { teachingGraphFields } from '../src/teaching/teaching-topology-draft';
 import { compileTemplateTopology, type ScenarioGraphDraft, type TemplateAuthoringMetadata } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { RangeInstancesService } from '../src/admin/range-instances.service';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
@@ -7,7 +8,7 @@ import { createMemoryAdminRepository } from './support/create-memory-admin-repos
 const actor = { id: 'owner', role: 'user' as const };
 const scope = { cloudWorkspaceId: 'template-copy-workspace', provider: 'alibaba_cloud' as const, accountUid: '1001', cloudAccountContextId: 'context-a' };
 const scoped = <T>(work: () => T) => runInCloudWorkspace(scope, work);
-async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud') {
+async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud', teaching = false) {
  const repository = createMemoryAdminRepository();
  const actualScope = { ...scope, provider };
  const run = <T>(work: () => T) => runInCloudWorkspace(actualScope, work);
@@ -24,7 +25,7 @@ async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cl
   (graph as any).runtimeCredentials = { password: 'TopLevel-Runtime!123' }; (graph.nodes[2] as any).cloudInstanceId = 'i-annotated'; (graph.nodes[2] as any).nics[0].networkInterfaceId = 'eni-annotated';
   const compiled = JSON.parse(JSON.stringify(compileTemplateTopology(graph, metadata)));
   const source = await repository.createRangeTemplate({ ...compiled, name: 'Original', slug: 'original', version: 'v1', modulePathOrRef: metadata.modulePathOrRef, cloudProvider: provider, createdBy: 'author', ownerUserId: 'author', visibility: 'platform' });
-  const instance = await repository.createRangeInstance({ name: 'Running', status: 'running', instanceMode: 'range', ownerUserId: actor.id, templateId: source.id, sourceTemplateVersionId: source.currentDraftVersionId, templateSlugSnapshot: 'original', templateVersionSnapshot: 'v1', templateModulePathSnapshot: metadata.modulePathOrRef, runtimeTopologyGraph: compiled.topologyGraph, runtimeScenarioTemplateSpec: compiled.scenarioTemplateSpec, runtimeCompiledProvisionSpec: compiled.compiledProvisionSpec, runtimeCredentials: { entry: { username: 'root', password: 'Runtime-Password!123' } }, resourceSummary: { mode: 'opentofu', vpcId: 'vpc-original', hostIds: { entry: 'i-original' }, executionContext: { provider, cloudAccountContextId: scope.cloudAccountContextId, cloudAccountUid: scope.accountUid, regionId: metadata.defaultRegion!, zoneId: metadata.defaultZoneId! } }, draftTopologyGraph: compiled.topologyGraph, draftTopologySpec: compiled.topologySpec, draftScenarioTemplateSpec: compiled.scenarioTemplateSpec, draftCompiledProvisionSpec: compiled.compiledProvisionSpec, draftRevision: 1 });
+  const instance = await repository.createRangeInstance({ name: 'Running', status: 'running', instanceMode: 'range', ownerUserId: actor.id, ...(teaching ? { teachingAttemptId: 'round', teachingPaperItemId: 'item', expiresAt: new Date(Date.now() + 3600_000).toISOString() } : {}), templateId: source.id, sourceTemplateVersionId: source.currentDraftVersionId, templateSlugSnapshot: 'original', templateVersionSnapshot: 'v1', templateModulePathSnapshot: metadata.modulePathOrRef, runtimeTopologyGraph: compiled.topologyGraph, runtimeScenarioTemplateSpec: compiled.scenarioTemplateSpec, runtimeCompiledProvisionSpec: compiled.compiledProvisionSpec, runtimeCredentials: { entry: { username: 'root', password: 'Runtime-Password!123' } }, resourceSummary: { mode: 'opentofu', vpcId: 'vpc-original', hostIds: { entry: 'i-original' }, executionContext: { provider, cloudAccountContextId: scope.cloudAccountContextId, cloudAccountUid: scope.accountUid, regionId: metadata.defaultRegion!, zoneId: metadata.defaultZoneId! } }, draftTopologyGraph: compiled.topologyGraph, draftTopologySpec: compiled.topologySpec, draftScenarioTemplateSpec: compiled.scenarioTemplateSpec, draftCompiledProvisionSpec: compiled.compiledProvisionSpec, draftRevision: 1 });
   const worker = { dispatch: jest.fn() };
   const system = { getExecutionAccountContext: jest.fn().mockResolvedValue({ provider, defaultRegion: metadata.defaultRegion, defaultZoneId: metadata.defaultZoneId, accountUid: scope.accountUid, cloudAccountContextId: scope.cloudAccountContextId, accountUidResolved: true }) };
   const service = new RangeInstancesService(repository, new RangeTemplatesService(repository, system as any), system as any, {} as any, worker as any);
@@ -33,6 +34,34 @@ async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cl
 }
 
 describe('save runtime draft as new private template', () => {
+ it('saves, previews, copies and writes back the authorized teaching draft while keeping advanced drafts protected', async () => {
+  const f = await fixture('alibaba_cloud', true), operator = { id: 'author', role: 'user' as const, permissions: ['range.template.write'] };
+  const binding = { classId: 'class', workspaceId: scope.cloudWorkspaceId, learnerId: actor.id, attemptId: 'round', paperItemId: 'item', deadline: f.instance.expiresAt!.toISOString() };
+  const permit = { check: async () => ({ scope: binding, source: { provider: scope.provider, cloudAccountUid: scope.accountUid, cloudAccountContextId: scope.cloudAccountContextId,
+    nodes: [{ key: 'entry', imageSource: { assetId: f.asset.id } }] } }), guard: () => async () => {}, templateAuthor: async () => {} };
+  const ranges = new RangeInstancesService(f.repository, new RangeTemplatesService(f.repository, f.system as never), f.system as never, {} as never, f.worker as never,
+    undefined, undefined, permit as never);
+  const call = (action: Parameters<typeof ranges.teachingDraft>[3], body?: Parameters<typeof ranges.teachingDraft>[4]) => ranges.teachingDraft(operator, scope.cloudWorkspaceId, f.instance.id, action, body);
+  const edits = teachingGraphFields(f.instance.runtimeTopologyGraph!);
+  edits.nodes[0].label = '更新后的 VPC';
+  await call('save', { expectedDraftRevision: 1, graph: edits });
+  const preview = await call('preview', { expectedDraftRevision: 2 });
+  if (!('previewToken' in preview) || !preview.previewToken) throw new Error('Missing authorized change preview');
+  expect(JSON.stringify(preview)).not.toContain('Password!');
+  const copyInput = { expectedDraftRevision: 2, expectedTemplateRevision: f.source.revision, name: '教学副本', requestId: 'a1234567-abcd-4abc-9abc-123456789012' };
+  await expect(call('copy', copyInput)).rejects.toThrow('无权使用所选镜像');
+  await f.run(() => f.repository.updatePlatformImageAsset(f.asset.id, { displayName: '教学镜像', visibility: 'platform' }));
+  const copy = await call('copy', copyInput);
+  if (!('templateId' in copy) || !copy.templateId) throw new Error('Missing copy');
+  expect(JSON.stringify(await f.run(() => f.repository.getRangeTemplateById(copy.templateId!)))).not.toContain('Password!');
+  expect(await call('sync', { expectedDraftRevision: 2, expectedTemplateRevision: f.source.revision })).toMatchObject({ templateId: f.source.id });
+  await expect(call('apply', { expectedDraftRevision: 1, previewToken: preview.previewToken })).rejects.toThrow();
+  expect(await call('apply', { expectedDraftRevision: 2, previewToken: preview.previewToken })).toHaveProperty('jobId');
+  const changed = structuredClone(f.instance.runtimeTopologyGraph!); (changed.nodes as Record<string,unknown>[])[2].initScript = 'private author change';
+  await f.run(() => f.repository.updateRangeInstance(f.instance.id, { status: 'running', draftTopologyGraph: changed, draftRevision: 3 }));
+  await expect(call('discard', { expectedDraftRevision: 3 })).rejects.toThrow();
+  await expect(call('save', { expectedDraftRevision: 3, graph: edits })).rejects.toThrow();
+ });
  it.each(['alibaba_cloud', 'tencent_cloud'] as const)('preserves original %s template/version/instance and strips runtime credentials', async provider => {
   const f = await fixture(provider);
   await f.run(async () => {
@@ -47,7 +76,8 @@ describe('save runtime draft as new private template', () => {
    for (const forbidden of ['Runtime-Password', 'Legacy-Password', 'vpc-original', 'i-original', 'runtimeCredentials', 'workspaceDir', 'customPassword', 'TopLevel-Runtime', 'i-annotated', 'eni-annotated']) expect(JSON.stringify(copy)).not.toContain(forbidden);
    expect(await f.repository.getRangeTemplateById(f.source.id)).toEqual(original);
    expect(await f.repository.getRangeInstanceById(f.instance.id)).toEqual(before);
-   expect(f.worker.dispatch).not.toHaveBeenCalled(); expect(f.system.getExecutionAccountContext).toHaveBeenCalledWith();
+   expect(f.worker.dispatch).not.toHaveBeenCalled();
+   expect(f.system.getExecutionAccountContext).toHaveBeenCalledWith({ cloudAccountContextId: scope.cloudAccountContextId });
   });
  });
  it('keeps saved visual regions when copying the instance draft into a private template', async () => {

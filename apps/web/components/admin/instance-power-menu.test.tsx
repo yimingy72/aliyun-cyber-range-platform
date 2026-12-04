@@ -1,7 +1,8 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { InstancePowerDialog, InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
+import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
+import { InstancePowerDialog } from './instance-power-dialog';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { AdminDialog } from './shared/admin-dialog';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,16 @@ describe('power dialog', () => {
 describe('unified instance action menu', () => {
   const source = (state: string) => ({ status: 'running', powerControl: { version: 1, state } }) as RangeInstance;
   const open = () => fireEvent.keyDown(screen.getByRole('button', { name: '更多操作' }), { key: 'Enter' });
+  it.each([
+    ['economical_stop', 'running', '节省停机'], ['resume', 'economical_stopped', '恢复开机'], [null, 'running', null],
+  ] as const)('offers the single action granted for this teaching instance: %s', (allowed, state, label) => {
+    ready();
+    render(<InstancePowerMenu {...defaults} target={{ kind: 'single', id: 'class-instance' }} label="更多"
+      sources={[{ status: 'running', source: 'class', powerControl: { version: 1, state }, teachingPowerAction: allowed }]} />);
+    open();
+    const items = screen.getAllByRole('menuitem').map(item => item.textContent);
+    expect(items).toEqual(label ? [label, '查看启停任务'] : ['查看启停任务']);
+  });
   it('keeps actions grouped, destruction last, and opening the menu read-only', () => {
     render(<InstancePowerMenu {...defaults} label="更多" sources={[source('running')]} destructive={<DropdownMenuItem variant="destructive">销毁实例</DropdownMenuItem>}>
       <DropdownMenuItem>重启实例</DropdownMenuItem><DropdownMenuItem>打包为镜像</DropdownMenuItem>
@@ -70,6 +81,20 @@ describe('unified instance action menu', () => {
     expect(api.previewInstancePower).not.toHaveBeenCalled(); expect(api.submitInstancePower).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '核对目标与影响' }));
     await waitFor(() => expect(api.previewInstancePower).toHaveBeenCalledWith('', 'token', preview.target, 'resume', undefined));
+  });
+  it('previews a delegated scheduled start without offering immediate power or expiry', async () => {
+    ready();
+    render(<InstancePowerMenu {...defaults} label="更多" sources={[source('economical_stopped')]} showPowerActions={false} delegatedSchedule />);
+    open();
+    expect(screen.queryByRole('menuitem', { name: '恢复开机', exact: true })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '修改回收时间' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '预约恢复开机' }));
+    fireEvent.change(await screen.findByLabelText('恢复开机预约时间'), { target: { value: '2028-01-01T09:30' } });
+    fireEvent.click(screen.getByRole('button', { name: '核对目标与影响' }));
+    await waitFor(() => expect(api.previewInstancePower).toHaveBeenCalledWith('', 'token', preview.target, 'resume', '2028-01-01T01:30:00.000Z'));
+    expect(api.submitInstancePower).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '关闭', exact: true }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '更多操作' })));
   });
   it.each(['unknown', 'stopping'] as const)('keeps original-task lookup available while %s prevents new writes', async state => {
     ready(); const current = state === 'stopping' ? { ...source('running'), powerControl: { version: 1 as const, state: 'running' as const, phase: 'stopping' as const } } : source(state);

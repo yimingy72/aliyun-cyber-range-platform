@@ -19,7 +19,9 @@ export class PlatformImagesController {
   @Get()
   @UseGuards(AdminAuthGuard)
   list(@Req() request: AuthenticatedAdminRequest, @Query() query: ListPlatformImagesDto) {
-    return this.imageCatalogService.listPlatformAssets(request.adminUser, query.view);
+    return query.creator !== undefined || query.assetId !== undefined
+      ? this.imageCatalogService.listPlatformAssets(request.adminUser, query.view, { creator: query.creator, id: query.assetId })
+      : this.imageCatalogService.listPlatformAssets(request.adminUser, query.view);
   }
 
   @Post()

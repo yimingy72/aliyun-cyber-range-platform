@@ -3,6 +3,7 @@ import { AdminAuthGuard } from './admin-auth.guard';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { InstanceExpiryService } from './instance-expiry.service';
 import { InstancePowerService } from './instance-power.service';
+import { publicTimingPreview } from './instance-power-types';
 import { OperationControlService, readOperationRequestMetadata } from '../operations/operation-control.service';
 
 @Controller('admin/instance-expiry')
@@ -17,15 +18,16 @@ export class InstanceExpiryController {
   }
 
   @Get(':kind/:id/preview')
-  preview(@Req() request: AuthenticatedPlatformRequest, @Param('kind') kind: string, @Param('id') id: string, @Query('expiresAt') at: string) {
-    return this.expiry.preview(this.power.validateTarget(kind, id), request.adminUser, this.expiry.validateTime(at));
+  async preview(@Req() request: AuthenticatedPlatformRequest, @Param('kind') kind: string, @Param('id') id: string, @Query('expiresAt') at: string) {
+    return publicTimingPreview(await this.expiry.preview(this.power.validateTarget(kind, id), request.adminUser, this.expiry.validateTime(at)));
   }
 
   @Post(':kind/:id')
-  submit(@Req() request: AuthenticatedPlatformRequest, @Param('kind') kind: string, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+  async submit(@Req() request: AuthenticatedPlatformRequest, @Param('kind') kind: string, @Param('id') id: string, @Body() body: Record<string, unknown>) {
     if (!body || Object.keys(body).some(key => !['expiresAt', 'planDigest'].includes(key))
       || typeof body.planDigest !== 'string' || !/^[a-f0-9]{64}$/.test(body.planDigest)) throw new BadRequestException('必须提交新回收时间及原预览摘要。');
     const target = this.power.validateTarget(kind, id), at = this.expiry.validateTime(body.expiresAt, false), digest = body.planDigest;
+    await this.power.targets(target, request.adminUser, 'expiry');
     return this.operations.executeConfirmed({ context: request.authContext, metadata: readOperationRequestMetadata(request),
       toolName: 'instance_expiry_' + kind, arguments: { target, expiresAt: at, planDigest: digest },
       targetType: 'instance_expiry', targetId: kind + ':' + id,

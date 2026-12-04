@@ -2,6 +2,8 @@ import type { AdminRepository, BillingImageImportResourceRecord, BillingManagedC
 import { classifyBillLine, cdtBillingIdentity } from './billing-classifier';
 import { ownedCosBucketProof } from './tencent-cos-proof';
 import { billingDayText } from './billing-window';
+import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
+import { isProvisionResourceCreationJob } from './provision-job-intent';
 import { readTencentPackBaseline } from './tencent-pack-snapshot-baseline';
 import { readAliyunOssDedicatedBilling, aliyunOssBindingCoversBillingDay, aliyunOssBindingOverlapsBillingDay } from './billing-oss-binding-proof';
 
@@ -67,7 +69,7 @@ function originalTencentCreationSource(ledger: BillingLedgerResourceRecord, inst
   const original = { ...instance, resourceSummary: null };
   const frozen = instance.singleInstanceConfig ?? instance.resourceSummary?.executionContext;
   const eligible = jobs.filter(job => job.rangeInstanceId === instance.id && (job.cloudWorkspaceId ?? 'legacy-unbound') === namespace
-    && ['create', 'retry', 'update'].includes(job.jobType));
+    && isProvisionResourceCreationJob(job));
   const matches = (job: BillingSourceJob, log: ProvisionJobStepLogRecord) => {
       // Both timestamps come from the database. Later inventories cannot establish this resource's original creator.
       if (Object.prototype.toString.call(ledger.createdAt) !== '[object Date]' || Object.prototype.toString.call(log.createdAt) !== '[object Date]'
@@ -98,9 +100,9 @@ export async function loadPlatformBillingProof(repository: AdminRepository, opti
   const instancesById = new Map(instances.map(instance => [instance.id, instance]));
   const tencentRangeIds = new Set(ledgers.filter(ledger => ledger.cloudProvider === 'tencent_cloud').map(ledger => ledger.rangeInstanceId));
   const inventoryLogs = new Map(await Promise.all([...new Set([...ledgers.filter(ledger => ledger.cloudProvider === 'tencent_cloud' && ledger.sourceProvisionJobId)
-    .map(ledger => ledger.sourceProvisionJobId!), ...sourceJobs.filter(job => tencentRangeIds.has(job.rangeInstanceId) && ['create','retry','update'].includes(job.jobType)).map(job => job.id)])]
+    .map(ledger => ledger.sourceProvisionJobId!), ...sourceJobs.filter(job => tencentRangeIds.has(job.rangeInstanceId) && isProvisionResourceCreationJob(job)).map(job => job.id)])]
     .map(async id => [id, await repository.listProvisionJobStepLogs(id)] as const)));
-  const launchInstanceIds = new Set(sourceJobs.filter(job => ['create', 'retry', 'update'].includes(job.jobType)).map(job => job.rangeInstanceId));
+  const launchInstanceIds = new Set(sourceJobs.filter(isProvisionResourceCreationJob).map(job => job.rangeInstanceId));
   const createdLedgerIds = new Set<string>();
   const creationJobs = new Map<string, BillingSourceJob>();
   const unverifiedSourceLedgerIds = new Set<string>();
@@ -143,7 +145,7 @@ export async function loadPlatformBillingProof(repository: AdminRepository, opti
             && ledger.tagsSnapshot.PlatformPackedImageArtifactId === artifact.id && source?.cloudProvider === 'tencent_cloud'
             && source.ownerUserId === artifact.ownerUserId && source.cloudWorkspaceId === artifact.cloudWorkspaceId
             && hasResource(artifact.sourceInstanceId, 'ecs') && artifact.sourceDiskIds.length > 0 && artifact.sourceDiskIds.every(id => hasResource(id, 'disk'))
-            && sourceJob?.rangeInstanceId === source.id && sourceJob.cloudWorkspaceId === artifact.cloudWorkspaceId && ['create', 'retry', 'update'].includes(sourceJob.jobType)
+            && sourceJob?.rangeInstanceId === source.id && sourceJob.cloudWorkspaceId === artifact.cloudWorkspaceId && isProvisionResourceCreationJob(sourceJob)
             && (ledger.cloudResourceType === 'image' ? artifact.imageId === ledger.cloudResourceId : artifact.backingSnapshotIds.includes(ledger.cloudResourceId));
         });
         const imported = imageImports.some(job => {
@@ -180,7 +182,10 @@ export async function loadPlatformBillingProof(repository: AdminRepository, opti
       || (ledger.cloudWorkspaceId ?? 'legacy-unbound') !== (instance?.cloudWorkspaceId ?? 'legacy-unbound')
       || (ledger.cloudWorkspaceId ?? 'legacy-unbound') !== (job?.cloudWorkspaceId ?? 'legacy-unbound')
       || !job)) continue;
-    if (instance && job?.rangeInstanceId === instance.id && (['create', 'retry', 'update'].includes(job.jobType) || job.jobType === 'destroy' && inventoryIncludes(instance.resourceSummary, ledger))
+    if (instance && job?.rangeInstanceId === instance.id
+      && (ledger.cloudWorkspaceId ?? 'legacy-unbound') === (instance.cloudWorkspaceId ?? 'legacy-unbound')
+      && (ledger.cloudWorkspaceId ?? 'legacy-unbound') === (job.cloudWorkspaceId ?? 'legacy-unbound')
+      && isProvisionResourceCreationJob(job)
       && instance.cloudProvider === ledger.cloudProvider
       && (!context || !('provider' in context) || context.provider === ledger.cloudProvider)
       && (!context?.cloudAccountUid || context.cloudAccountUid === ledger.cloudAccountUid)
@@ -283,7 +288,9 @@ export function pendingPlatformBillingEvidence(input: {
       }
     }
     const scoped = exact.filter(ledger => !regionId || ledger.regionId === regionId);
-    return { kind: accountConflict || billRegionConflict(input.line) || scoped.length !== 1 ? 'source_pending' : 'resource_pending',
+    const sourceConflict = accountConflict || billRegionConflict(input.line) || scoped.length !== 1
+      || !alibabaInstanceBillingTagsAgree(scoped[0], input.line);
+    return { kind: sourceConflict ? 'source_pending' : 'resource_pending',
       ledgerIds: (scoped.length ? scoped : exact).map(ledger => ledger.id), imageImportJobIds: [] };
   }
   const candidates = owned.filter(ledger => ledger.regionId === regionId && ledgerBillingDateMatches(ledger, input.billingDate, correction));

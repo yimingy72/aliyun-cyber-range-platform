@@ -11,7 +11,15 @@ type Rpc = { performAliyunRpcRequest: (input: typeof rpcInput) => Promise<unknow
 
 function invoke(kind: 'native' | 'system' | 'range' | 'sts' | 'image') {
   if (kind === 'native') return (new SingleInstanceBatchExecutionService({} as never, {} as never) as unknown as Rpc).performAliyunRpcRequest(rpcInput);
-  if (kind === 'system') return (new SystemConfigService({} as never, {} as never) as unknown as Rpc).performAliyunRpcRequest(rpcInput);
+  if (kind === 'system') {
+    return new SystemConfigService({} as never, {} as never).getInstanceTypeAvailabilityInContext({ cpu: 2, memory: 2 }, {
+      ...credentials,
+      provider: 'alibaba_cloud',
+      defaultRegion: credentials.regionId,
+      defaultZoneId: 'cn-test-a',
+      accountUid: '100001', accountUidResolved: true, imageImportBucket: '',
+    });
+  }
   if (kind === 'image') return imageRpc(credentials, 'DescribeImages');
   if (kind === 'sts') return (new CloudAccountContextsService({} as never) as unknown as { resolveAccountUid: (key: string, secret: string) => Promise<string> }).resolveAccountUid(credentials.accessKeyId, credentials.accessKeySecret);
   return resolveAliyunWindowsDnsHostImages({ hosts: [{ key: 'host', dns: { servers: ['10.0.0.1'] } }], hostImageIds: { host: 'm-fixture' },

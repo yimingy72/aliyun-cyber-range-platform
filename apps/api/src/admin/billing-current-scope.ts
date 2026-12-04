@@ -1,4 +1,5 @@
 import type { PlatformBillingProof } from './billing-platform-scope';
+import { isProvisionResourceCreationJob } from './provision-job-intent';
 
 export function readPlatformBillingStartedAt(): Date | null {
   const value = process.env.PLATFORM_BILLING_STARTED_AT?.trim();
@@ -26,7 +27,7 @@ export function currentPlatformBillingProof(proof: PlatformBillingProof, started
     // A retry can create a new physical resource under an older platform instance.
     // A later observation/recovery job cannot turn a pre-existing resource into a new one.
     const birth = job?.startedAt ?? job?.createdAt;
-    const verifiedBirth = job && birth && ['create', 'retry', 'update'].includes(job.jobType)
+    const verifiedBirth = job && birth && isProvisionResourceCreationJob(job)
       && job.rangeInstanceId === ledger.rangeInstanceId
       && (job.cloudWorkspaceId ?? 'legacy-unbound') === (ledger.cloudWorkspaceId ?? 'legacy-unbound')
       && job.createdAt <= ledger.createdAt && birth <= ledger.createdAt ? birth : null;
