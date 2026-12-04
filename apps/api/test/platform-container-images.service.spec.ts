@@ -61,19 +61,20 @@ describe('platform container catalog', () => {
     expect(JSON.stringify(list)).not.toContain('registry.example');
   }));
 
-  it('rejects stale previews, other workspaces, ordinary users, and disabled entries', async () => {
+  it('checks catalog and workspace access and requires an administrator for bulk collection', async () => {
     await runInCloudWorkspace(a, async () => {
       const preview = await service.preview();
+      await expect(service.collectAll(preview.digest, ordinary)).rejects.toThrow('Admin access');
       writeFileSync(file, JSON.stringify({ ...fixture, items: fixture.items.map(item => item.id === 1 ? { ...item, name: '新名称' } : item) }));
       await expect(service.collectAll(preview.digest, admin)).rejects.toThrow('目录已变化');
-      await expect(service.collectOne(3, admin)).rejects.toThrow('已停用');
-      await expect(service.collectOne(1, ordinary)).rejects.toThrow('Admin access');
+      await expect(service.collectOne(3)).rejects.toThrow('已停用');
       expect(records).toHaveLength(0);
     });
     await runInCloudWorkspace(b, async () => {
       await expect(service.preview()).rejects.toThrow('未绑定');
+      await expect(service.collectOne(1)).rejects.toThrow('未绑定');
       expect((await service.list()).items).toEqual([]);
     });
-    await expect(runInCloudWorkspace({ ...a, isReadOnly: true }, () => service.collectOne(1, admin))).rejects.toThrow('不可写');
+    await expect(runInCloudWorkspace({ ...a, isReadOnly: true }, () => service.collectOne(1))).rejects.toThrow('不可写');
   });
 });

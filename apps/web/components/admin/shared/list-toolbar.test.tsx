@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ListToolbar } from './list-toolbar';
@@ -28,14 +28,14 @@ describe('ListToolbar', () => {
     render(<ControlledListToolbar onSearchChange={onSearchChange} />);
 
     const searchInput = screen.getByRole('searchbox', { name: '筛选靶场名' });
-    const activeTab = screen.getByRole('tab', { name: '我的拓扑' });
+    const tabList = screen.getByRole('tablist', { name: '编排中心视图' });
+    const activeTab = within(tabList).getByRole('tab', { name: '我的拓扑' });
     expect(searchInput.getAttribute('type')).toBe('search');
-    const tabList = screen.getByRole('tablist', { name: '靶场编排视图' });
     expect(screen.getByRole('tabpanel').textContent).toContain('靶场列表');
     expect(activeTab.getAttribute('aria-selected')).toBe('true');
 
     fireEvent.change(searchInput, { target: { value: '办公网' } });
-    tabList.focus();
+    activeTab.focus();
     fireEvent.keyDown(activeTab, { key: 'ArrowRight' });
 
     expect(onSearchChange).toHaveBeenCalledWith('办公网');

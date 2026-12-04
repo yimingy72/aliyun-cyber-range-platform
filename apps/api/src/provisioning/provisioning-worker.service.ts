@@ -1922,25 +1922,39 @@ export class ProvisioningWorkerService {
       || !intent.hostKeys.length || new Set(intent.hostKeys).size !== intent.hostKeys.length)
       throw new Error('Alibaba unknown apply absence requires the original job, frozen account and complete host/disk inventory');
     const missing = intent.hostKeys.filter(key => !summary.hostIds?.[key] || summary.diskInventoryHostIds?.[key] !== summary.hostIds[key] || !summary.systemDiskIds?.[key]);
+    let checkUnrecordedComputeResources = false;
     if (missing.length) {
-      const logs = await this.adminRepository.listProvisionJobStepLogs(source.id);
-      const rejectedCloudInit = source.jobType === 'create' && source.status === 'failed' && (source.retryCount ?? 0) === 0
-        && logs.some(log => log.jobId === source.id && log.cloudWorkspaceId === source.cloudWorkspaceId && log.stepName === 'tofu_apply' && log.status === 'failed'
-          && /\bCode:\s*ImageNotSupportCloudInit(?:\\n|\s|$)/.test(log.stdoutExcerpt ?? ''));
-      const hosts = source.topologySnapshot?.compiledProvisionSpec?.hosts;
-      if (!rejectedCloudInit || !Array.isArray(hosts)) throw new Error('Alibaba missing hosts have no definitive creation rejection evidence');
-      for (const key of missing) {
-        const frozen = hosts.filter((host: any) => host?.key === key);
-        if (summary.hostIds?.[key] || summary.systemDiskIds?.[key] || frozen.length !== 1 || !frozen[0].dns || typeof frozen[0].imageId !== 'string')
-          throw new Error('Alibaba missing host has incomplete physical inventory or frozen DNS image identity');
-        const response = await this.performAliyunRpcRequest<Record<string, any>>({ endpoint: `ecs.${account.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action: 'DescribeImages',
-          accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret,
-          parameters: { RegionId: account.defaultRegion, ImageId: frozen[0].imageId, Status: 'ALL', PageNumber: '1', PageSize: '100' } });
-        const images = this.readVerificationPage(response, response.Images?.Image, 'ImageId', [frozen[0].imageId]) as Record<string, unknown>[];
-        // Immutable image capability proves that the frozen DNS userdata request could not create this host.
-        if (response.TotalCount !== 1 || images.length !== 1
-          || images[0].ImageId !== frozen[0].imageId || images[0].Status !== 'Available' || images[0].IsSupportCloudinit !== false)
-          throw new Error('Alibaba original image does not prove its userdata creation request was rejected');
+      const failedApplies = (await this.adminRepository.listProvisionJobStepLogs(source.id)).filter(log =>
+        log.jobId === source.id && log.cloudWorkspaceId === source.cloudWorkspaceId
+        && log.stepName === 'tofu_apply' && log.status === 'failed');
+      const firstCreate = source.jobType === 'create' && (source.retryCount ?? 0) === 0;
+      const activeCreate = source.status === 'running' && job.id === source.id && job.startedAt?.getTime() === source.startedAt.getTime();
+      const [missingHost] = missing;
+      // A historical diagnostic can be truncated. Use the rejection to trigger
+      // absence checks only for a single host with no recorded physical identity.
+      checkUnrecordedComputeResources = firstCreate && (source.status === 'failed' || activeCreate)
+        && missing.length === 1 && !summary.hostIds?.[missingHost] && !summary.systemDiskIds?.[missingHost] && !summary.diskInventoryHostIds?.[missingHost]
+        && failedApplies.some(log => log.startedAt && log.startedAt.getTime() <= submittedAt
+          && log.finishedAt && log.finishedAt.getTime() >= submittedAt
+          && /\bCode:\s*InvalidPrivateIpAddress\.Duplicated(?:\\[nr]|\s|$)/.test(`${log.stdoutExcerpt ?? ''}\n${log.stderrExcerpt ?? ''}`));
+      if (!checkUnrecordedComputeResources) {
+        const rejectedCloudInit = firstCreate && source.status === 'failed'
+          && failedApplies.some(log => /\bCode:\s*ImageNotSupportCloudInit(?:\\n|\s|$)/.test(log.stdoutExcerpt ?? ''));
+        const hosts = source.topologySnapshot?.compiledProvisionSpec?.hosts;
+        if (!rejectedCloudInit || !Array.isArray(hosts)) throw new Error('Alibaba missing hosts have no definitive creation rejection evidence');
+        for (const key of missing) {
+          const frozen = hosts.filter((host: any) => host?.key === key);
+          if (summary.hostIds?.[key] || summary.systemDiskIds?.[key] || frozen.length !== 1 || !frozen[0].dns || typeof frozen[0].imageId !== 'string')
+            throw new Error('Alibaba missing host has incomplete physical inventory or frozen DNS image identity');
+          const response = await this.performAliyunRpcRequest<Record<string, any>>({ endpoint: `ecs.${account.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action: 'DescribeImages',
+            accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret,
+            parameters: { RegionId: account.defaultRegion, ImageId: frozen[0].imageId, Status: 'ALL', PageNumber: '1', PageSize: '100' } });
+          const images = this.readVerificationPage(response, response.Images?.Image, 'ImageId', [frozen[0].imageId]) as Record<string, unknown>[];
+          // Immutable image capability proves that the frozen DNS userdata request could not create this host.
+          if (response.TotalCount !== 1 || images.length !== 1
+            || images[0].ImageId !== frozen[0].imageId || images[0].Status !== 'Available' || images[0].IsSupportCloudinit !== false)
+            throw new Error('Alibaba original image does not prove its userdata creation request was rejected');
+        }
       }
     }
     if (Object.values(summary.unverifiedDiskIds ?? {}).length
@@ -1973,6 +1987,10 @@ export class ProvisioningWorkerService {
       await current();
       if ((await this.findResidualCloudResources(summary, account)).length)
         throw new Error('Alibaba original tracked resources remain; preserve unknown apply evidence');
+      if (checkUnrecordedComputeResources) {
+        await current();
+        await this.assertAlibabaTaggedComputeResourcesAbsent(instance.id, account);
+      }
       let total: number | null = null;
       const seen = new Set<string>();
       for (let page = 1; ; page++) {
@@ -2013,6 +2031,20 @@ export class ProvisioningWorkerService {
       }
     }
     await current();
+  }
+
+  private async assertAlibabaTaggedComputeResourcesAbsent(rangeInstanceId: string, account: ResolvedProvisioningRuntimeConfig) {
+    const request = {
+      endpoint: `ecs.${account.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION,
+      accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret,
+      parameters: { RegionId: account.defaultRegion, 'Tag.1.Key': 'RangeInstanceId', 'Tag.1.Value': rangeInstanceId, PageNumber: '1', PageSize: '100' },
+    };
+    const [instances, disks] = await Promise.all([
+      this.performAliyunRpcRequest<{ Instances?: { Instance?: unknown } }>({ ...request, action: 'DescribeInstances' }),
+      this.performAliyunRpcRequest<{ Disks?: { Disk?: unknown } }>({ ...request, action: 'DescribeDisks' }),
+    ]);
+    this.readVerificationPage(instances, instances.Instances?.Instance, 'InstanceId', []);
+    this.readVerificationPage(disks, disks.Disks?.Disk, 'DiskId', []);
   }
 
   private async isEipRecordedForAnotherRange(id: string, tags: Record<string, string>, current: RangeInstanceRecord,

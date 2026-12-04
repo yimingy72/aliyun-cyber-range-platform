@@ -24,7 +24,11 @@ function fixture() {
   const worker = new ProvisioningWorkerService(repository as any, {} as any, {} as any, {} as any, {} as any, {} as any) as any;
   const claim = jest.spyOn(worker,'ownsProvisionJobClaim').mockResolvedValue(true);
   const known = jest.spyOn(worker,'findResidualCloudResources').mockResolvedValue([]);
-  const rpc = jest.spyOn(worker,'performAliyunRpcRequest').mockResolvedValue({ RequestId: 'receipt-1', TotalCount: 0, PageNumber: 1, PageSize: 50, EipAddresses: { EipAddress: [] } });
+  const rpc = jest.spyOn(worker, 'performAliyunRpcRequest') as jest.SpyInstance<Promise<unknown>, [{
+    action: string;
+    parameters: Record<string, string>;
+  }]>;
+  rpc.mockResolvedValue({ RequestId: 'receipt-1', TotalCount: 0, PageNumber: 1, PageSize: 50, EipAddresses: { EipAddress: [] } });
   return { worker, repository, claim, known, rpc };
 }
 afterEach(() => jest.restoreAllMocks());
@@ -56,6 +60,74 @@ it.each(['named-untagged-eip','tagged-eip','incomplete-page','missing-receipt','
   if (scenario === 'remaining-disk') f.known.mockResolvedValue(['disk:d-owned']);
   if (scenario === 'lost-claim') f.claim.mockResolvedValue(false);
   await expect(f.worker.verifyAlibabaUnknownApplyAbsent(instance, {}, account, intent)).rejects.toThrow();
+});
+
+describe('Alibaba private IP rejection during the original create', () => {
+  function rejectedCreate() {
+    const f = fixture();
+    const target = structuredClone(instance);
+    const original = { ...source, status: 'failed', retryCount: 0 };
+    const submitted = { ...intent, hostKeys: [...intent.hostKeys, 'host-b'] };
+    const failedApply = {
+      jobId: original.id, cloudWorkspaceId: original.cloudWorkspaceId, stepName: 'tofu_apply', status: 'failed',
+      startedAt: original.startedAt, finishedAt: new Date('2026-10-10T12:00:03Z'),
+      stdoutExcerpt: '… SDKError: Code: InvalidPrivateIpAddress.Duplicated\\nMessage: The specified private IP address is duplicated.',
+    };
+    const empty = { RequestId: 'cloud-read', TotalCount: 0, PageNumber: 1, PageSize: 100 };
+    f.repository.getProvisionJobById.mockResolvedValue(original);
+    f.repository.listProvisionJobStepLogs.mockResolvedValue([failedApply]);
+    f.rpc.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'DescribeInstances') return { ...empty, Instances: { Instance: [] } };
+      if (action === 'DescribeDisks') return { ...empty, Disks: { Disk: [] } };
+      return { ...empty, PageSize: 50, EipAddresses: { EipAddress: [] } };
+    });
+    const run = (job = { id: 'destroy-job', startedAt: new Date() }) =>
+      f.worker.verifyAlibabaUnknownApplyAbsent(target, job, account, submitted);
+    return { ...f, target, original, submitted, failedApply, run };
+  }
+
+  it.each(['automatic compensation', 'later destroy retry'])('verifies scoped compute and network absence during %s', async operation => {
+    const f = rejectedCreate();
+    if (operation === 'automatic compensation') f.original.status = 'running';
+    await expect(f.run(operation === 'automatic compensation' ? f.original : undefined)).resolves.toBeUndefined();
+    expect(f.known).toHaveBeenCalledTimes(2);
+    for (const action of ['DescribeInstances', 'DescribeDisks']) {
+      const requests = f.rpc.mock.calls.filter(([request]) => request.action === action);
+      expect(requests).toHaveLength(2);
+      for (const [request] of requests) expect(request.parameters).toEqual({
+        RegionId: account.defaultRegion, 'Tag.1.Key': 'RangeInstanceId', 'Tag.1.Value': instance.id, PageNumber: '1', PageSize: '100',
+      });
+    }
+    expect(f.rpc.mock.calls.filter(([request]) => request.action === 'DescribeEipAddresses')).toHaveLength(2);
+  });
+
+  it.each(['unrelated job log', 'stale failed step', 'different provider error', 'several missing hosts', 'partial host inventory', 'another active claim'])
+  ('keeps recovery pending without original rejection evidence: %s', async scenario => {
+    const f = rejectedCreate();
+    if (scenario === 'unrelated job log') f.failedApply.jobId = 'another-job';
+    if (scenario === 'stale failed step') f.failedApply.finishedAt = f.original.startedAt;
+    if (scenario === 'different provider error') f.failedApply.stdoutExcerpt = 'Code: InvalidPrivateIpAddress.Duplicated.Unknown';
+    if (scenario === 'several missing hosts') f.submitted.hostKeys.push('host-c');
+    if (scenario === 'partial host inventory') f.target.resourceSummary.diskInventoryHostIds['host-b'] = 'i-unconfirmed';
+    if (scenario === 'another active claim') f.original.status = 'running';
+    await expect(f.run()).rejects.toThrow('no definitive creation rejection evidence');
+    expect(f.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each(['live ECS', 'live disk', 'incomplete disk response'])('refuses to close recovery with %s', async scenario => {
+    const f = rejectedCreate();
+    const empty = { RequestId: 'cloud-read', TotalCount: 0, PageNumber: 1, PageSize: 100 };
+    f.rpc.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'DescribeInstances') return scenario === 'live ECS'
+        ? { ...empty, TotalCount: 1, Instances: { Instance: [{ InstanceId: 'i-unrecorded' }] } }
+        : { ...empty, Instances: { Instance: [] } };
+      return scenario === 'live disk'
+        ? { ...empty, TotalCount: 1, Disks: { Disk: [{ DiskId: 'd-unrecorded' }] } }
+        : { ...empty, NextToken: 'unknown-page', Disks: { Disk: [] } };
+    });
+    await expect(f.run()).rejects.toThrow('verification response is incomplete or contains unexpected resource identities');
+    expect(f.known).toHaveBeenCalledTimes(1);
+  });
 });
 
 function concurrentRangesFixture() {

@@ -89,28 +89,32 @@ describe('AdminListToolbar', () => {
     expect(searchControls.parentElement?.className).toContain('sm:flex-wrap');
   });
 
-  it('reserves a fixed view-action slot for tabbed toolbars', () => {
-    render(
-      <AdminListToolbar
-        activeView="platform"
-        onSearchChange={vi.fn()}
-        onViewChange={vi.fn()}
-        searchLabel="筛选镜像名"
-        searchPlaceholder="搜索镜像名"
-        searchValue=""
-        views={[
-          { value: 'platform', label: '平台镜像' },
-          { value: 'mine', label: '我的镜像' },
-        ]}
-      >
-        <div>镜像列表</div>
-      </AdminListToolbar>,
+  it('renders a fixed-width view action when an action is supplied', () => {
+    const props = {
+      activeView: 'platform',
+      onSearchChange: vi.fn(),
+      onViewChange: vi.fn(),
+      searchLabel: '筛选镜像名',
+      searchPlaceholder: '搜索镜像名',
+      searchValue: '',
+      views: [
+        { value: 'platform', label: '平台镜像' },
+        { value: 'mine', label: '我的镜像' },
+      ],
+      children: <div>镜像列表</div>,
+    };
+    const { rerender } = render(<AdminListToolbar {...props} />);
+
+    expect(screen.queryByTestId('admin-list-toolbar-view-action')).toBeNull();
+
+    rerender(
+      <AdminListToolbar {...props} action={<button type="button">上传镜像</button>} />,
     );
 
     const actionSlot = screen.getByTestId('admin-list-toolbar-view-action');
 
     expect(actionSlot.className).toContain('w-36');
-    expect(actionSlot.textContent).toBe('');
+    expect(actionSlot.contains(screen.getByRole('button', { name: '上传镜像' }))).toBe(true);
   });
 
   it('can keep a tabbed action adjacent to the view labels', () => {

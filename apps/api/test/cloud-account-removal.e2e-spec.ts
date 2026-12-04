@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
 import { CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
@@ -113,7 +114,7 @@ isolated('cloud account removal (isolated PostgreSQL)', () => {
     await expect(remove()).rejects.toThrow('先切换');
   });
   it('denies non-manager, readonly history, and nonexistent IDs', async () => {
-    await expect(spaces.remove({ ...manager, isPlatformManager: false }, target)).rejects.toThrow('仅平台超管');
+    await expect(spaces.remove({ ...manager, isPlatformManager: false }, target)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(spaces.remove(manager, 'legacy-unbound')).rejects.toThrow('历史工作空间');
     await expect(spaces.remove(manager, 'missing')).rejects.toThrow('不存在');
   });

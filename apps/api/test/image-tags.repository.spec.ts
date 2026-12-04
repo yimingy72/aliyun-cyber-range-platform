@@ -27,15 +27,21 @@ describeDb('Image tag existing capabilities in isolated PostgreSQL', () => {
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     expect((await repository.listPlatformImageTags()).map(t => t.normalizedName).sort()).toEqual(['service', 'web']);
   });
-  it('allows only owner/admin association replacement and clears associations while keeping definitions', async () => {
+  it('lets owners tag private images and administrators clear platform image tags while keeping definitions', async () => {
     const tag = await service.createPlatformImageTag({ name: 'Web' }, admin);
     await repository.upsertImageSnapshots({ provider: 'alibaba_cloud', accountUid: '100001', regionId: 'cn-hangzhou', scope: 'custom', snapshots: [{ imageId: 'm-tagged', sourceImageName: 'tagged', status: 'Available', isAvailable: true, lastSyncedAt: new Date() }] });
     const source = (await repository.listImageSnapshots({ imageId: 'm-tagged' }))[0];
     const asset = await repository.collectPlatformImageAsset({ snapshotId: source.id, displayName: 'private', ownerUserId: owner.id, visibility: 'private' });
+    const otherUser = { ...owner, id: 'other-user' };
+
     await service.setPlatformAssetTags(asset.id, { tagIds: [tag.id] }, owner);
-    await expect(service.setPlatformAssetTags(asset.id, { tagIds: [] }, { ...owner, id: 'other-user' })).rejects.toThrow('not found');
+    await expect(service.setPlatformAssetTags(asset.id, { tagIds: [] }, otherUser)).rejects.toThrow('not found');
+    await expect(service.setPlatformAssetTags(asset.id, { tagIds: [] }, admin)).rejects.toThrow('not found');
     await expect(service.setPlatformAssetTags(asset.id, { tagIds: ['missing'] }, owner)).rejects.toThrow('不存在');
     expect((await repository.getPlatformImageAssetById(asset.id))!.tags.map(t => t.id)).toEqual([tag.id]);
+
+    await repository.updatePlatformImageAsset(asset.id, { displayName: asset.displayName, visibility: 'platform' });
+    await expect(service.setPlatformAssetTags(asset.id, { tagIds: [] }, otherUser)).rejects.toThrow('not found');
     await service.setPlatformAssetTags(asset.id, { tagIds: [] }, admin);
     expect((await repository.getPlatformImageAssetById(asset.id))!.tags).toEqual([]);
     expect(await repository.listPlatformImageTags()).toHaveLength(1);
