@@ -72,54 +72,54 @@ def inventory(conn):
     return files, contexts
 
 
-def file_stamps(source, exclude_provider_cache=False):
-    stamps = {}
+def business_files(source, workspaces=False):
     for root, dirs, files in os.walk(source, followlinks=False):
-        if exclude_provider_cache:
-            dirs[:] = [d for d in dirs if d != ".terraform"]
+        directory = Path(root)
+        if workspaces:
+            caches = {".terraform"}
+            if directory == source:
+                caches.add("provider-mirror-unpacked")
+            dirs[:] = [
+                name
+                for name in dirs
+                if name not in caches or (directory / name).is_symlink()
+            ]
         for name in [*dirs, *files]:
-            path = Path(root) / name
-            st = path.lstat()
+            path = directory / name
+            metadata = path.lstat()
             if (
-                not exclude_provider_cache
+                not workspaces
                 and path == source / "sync.sock"
-                and stat.S_ISSOCK(st.st_mode)
+                and stat.S_ISSOCK(metadata.st_mode)
             ):
                 continue
-            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)):
                 raise ValueError("业务目录含有未识别的文件类型")
-            stamps[str(path.relative_to(source))] = (
-                st.st_ino,
-                st.st_size,
-                st.st_mtime_ns,
-                st.st_ctime_ns,
-            )
-    return stamps
+            yield path, metadata
+
+
+def file_stamps(source, exclude_provider_cache=False):
+    return {
+        str(path.relative_to(source)): (
+            st.st_ino,
+            st.st_size,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+        )
+        for path, st in business_files(source, exclude_provider_cache)
+    }
 
 
 def copy_files(source, target, exclude_provider_cache=False):
     target.mkdir(parents=True, exist_ok=True)
-    for current, dirs, files in os.walk(source, followlinks=False):
-        root = Path(current)
-        dest = target / root.relative_to(source)
-        if exclude_provider_cache:
-            dirs[:] = [d for d in dirs if d != ".terraform"]
-        for name in dirs:
-            if (root / name).is_symlink():
-                raise ValueError("业务目录含有未识别的符号链接")
-            (dest / name).mkdir(exist_ok=True)
-        for name in files:
-            src = root / name
-            if (
-                not exclude_provider_cache
-                and src == source / "sync.sock"
-                and stat.S_ISSOCK(src.lstat().st_mode)
-            ):
-                continue
-            if not stat.S_ISREG(src.lstat().st_mode) or src.is_symlink():
-                raise ValueError("业务目录含有未识别的文件类型")
-            with src.open("rb") as inp, (dest / name).open("xb") as out:
+    for path, metadata in business_files(source, exclude_provider_cache):
+        dest = target / path.relative_to(source)
+        if stat.S_ISDIR(metadata.st_mode):
+            dest.mkdir(exist_ok=True)
+        else:
+            with path.open("rb") as inp, dest.open("xb") as out:
                 shutil.copyfileobj(inp, out, 1024 * 1024)
+            dest.chmod(0o700 if metadata.st_mode & 0o100 else 0o600)
 
 
 def save_attachments(files, contexts, env, restored, dest):
@@ -250,6 +250,11 @@ def unpack(source, folder):
             path.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(entry) as src, path.open("xb") as out:
                 shutil.copyfileobj(src, out, 1024 * 1024)
+            if (
+                p.parts[0] in ("workspaces", "catalogue")
+                and entry.external_attr >> 16 & 0o100
+            ):
+                path.chmod(0o700)
     for n in ("platform", "identity", "workspaces", "catalogue", "attachments"):
         if not (folder / n).is_dir():
             raise ValueError("备份缺少必要内容")

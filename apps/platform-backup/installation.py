@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -25,6 +26,7 @@ from database import (
 )
 from bundle import (
     KEYS,
+    business_files,
     copy_files,
     file_stamps,
     inventory,
@@ -233,10 +235,9 @@ class Installation:
     def fresh(self, dsns, uid, workspaces, catalogue, realm="cyber-range"):
         if (
             any(
-                not (path == catalogue / "sync.sock" and path.is_socket())
-                and (path.is_symlink() or not path.is_dir())
-                for root in (workspaces, catalogue)
-                for path in root.rglob("*")
+                stat.S_ISREG(st.st_mode)
+                for source in (workspaces, catalogue)
+                for _, st in business_files(source, source == workspaces)
             )
             or (self.runtime / "imported.json").exists()
         ):
@@ -400,6 +401,8 @@ class Installation:
                     path.open("rb") as inp,
                 ):
                     shutil.copyfileobj(inp, f)
+                    if path.stat().st_mode & 0o100:
+                        os.fchmod(f.fileno(), 0o700)
                     f.flush()
                     os.fsync(f.fileno())
                     tmp = f.name
@@ -433,7 +436,7 @@ class Installation:
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             rows = self.services()
-            if all(
+            if set(running) <= {row["Id"] for row in rows.values()} and all(
                 row["State"]["Running"]
                 and row["State"].get("Health", {}).get("Status", "healthy") == "healthy"
                 for row in rows.values()
