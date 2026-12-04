@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 
-// Exercise the actual dependency-free policy without Nest, a database, Docker or cloud access.
-const require = createRequire(new URL('../apps/api/package.json', import.meta.url));
-const ts = require('typescript');
-const source = readFileSync(new URL('../apps/api/src/provisioning/automatic-destroy-policy.ts', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
-const exports = {};
-new Function('exports', compiled.outputText)(exports);
-const decide = exports.expiredSingleDestroyDecision;
+const requireApi = createRequire(new URL('../apps/api/package.json', import.meta.url));
+requireApi('tsx/cjs');
+const { expiredSingleDestroyDecision: decide } = requireApi('./src/provisioning/automatic-destroy-policy.ts');
 const now = new Date('2026-10-12T00:05:00Z');
 const instance = (patch = {}) => ({ id: 'fixture-instance', instanceMode: 'single', status: 'running',
   cloudWorkspaceId: 'fixture-space', expiresAt: new Date('2026-10-12T00:00:00Z'), lastJobId: null,
