@@ -316,7 +316,7 @@ html[data-platform-theme='cel'] {
     color: var(--cel-ink);
     font-weight: var(--ui-weight-table-head);
   }
-  & [data-slot='table-cell'] a.text-primary { color: var(--cel-ink); text-decoration: underline; text-underline-offset: 3px; }
+  & [data-slot='table-cell'] a.text-primary { color: var(--cel-ink); }
   & .range-list-screen [data-slot='table-cell'][data-column-id='actions'] :is([data-slot='range-instance-actions'], [data-slot='range-history-detail-action']) {
     gap: 6px;
   }

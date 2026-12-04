@@ -1730,7 +1730,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     return (
       <>
         <AdminDataTableCell className={indented ? 'pl-10' : undefined} column={columns[0]}>
-          {canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold underline underline-offset-2"
+          {canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold admin-list-link"
             title={`连接靶机 · ${name}`} aria-label={`连接靶机 ${name}`} onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>{name}</button>
             : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>}
           <InstanceTeachingContext instance={instance} />

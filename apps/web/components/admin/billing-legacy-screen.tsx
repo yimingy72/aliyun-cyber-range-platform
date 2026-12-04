@@ -611,7 +611,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
             <dd className="text-base font-semibold tabular-nums text-foreground">
               {hasPlatformBillingScope && typeof summary.resourcesWithoutBillCount === 'number' ? summary.resourcesWithoutBillCount > 0 ? (
                 <button aria-controls="billing-pending-resources" aria-expanded={pendingDetailsOpen} aria-label="查看待补齐费用明细"
-                  className="rounded-sm text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary focus-visible:outline-2 focus-visible:outline-primary"
+                  className="rounded-sm text-primary admin-list-link focus-visible:outline-2 focus-visible:outline-primary"
                   onClick={() => setPendingDetailsOpen(open => !open)} type="button">{summary.resourcesWithoutBillCount} 项</button>
               ) : `${summary.resourcesWithoutBillCount} 项`
                 : summary && !hasPlatformBillingScope ? '范围待确认' : isLoading && !summary ? null : '未知'}
@@ -651,12 +651,12 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
             {overviewReconciliationIssues.map((issue, index) => (
               <li className="break-words" key={`${issue.resourceType}-${index}`}>
                 <details>
-                  <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-primary">
+                  <summary className="group cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-primary">
                     {issue.resourceType === 'unknown'
                       ? `平台资源来源待核验：${issue.resourceCount} 项。`
                       : issue.resourceType === 'disk' ? `磁盘映射待核验：${issue.resourceCount} 项。`
                       : `${issue.resourceType === 'snapshot' ? '快照' : 'OSS'}：${issue.resourceCount} 项平台资源待核对。`}{issue.reason}
-                    <span className="ml-2 text-primary underline underline-offset-2">查看资源</span>
+                    <span className="ml-2 text-primary underline-offset-2 group-hover:underline">查看资源</span>
                   </summary>
                   <BillingPendingResources key={`${overviewResource}-${issue.resourceType}-${index}`} label={`${issue.resourceType} 对账资源清单`}
                     resourceCount={issue.resourceCount} resources={issue.resources} userNameById={userNameById} />

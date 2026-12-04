@@ -157,8 +157,8 @@ a.rowTitle:hover {
 .taskFacts dd { font-weight: 650; font-size: .875rem; line-height: 1.45; overflow-wrap: anywhere; }
 .taskFacts .factDetail, .factDetail { color: var(--muted-foreground); font-size: .8125rem; font-weight: 450; }
 .taskFacts .factDetail { margin-block-start: 2px; }
-.paperLink { text-align: start; text-decoration: underline dotted var(--muted-foreground); text-underline-offset: 3px; cursor: pointer; }
-.paperLink:hover { text-decoration-style: solid; }
+.paperLink { text-align: start; text-underline-offset: 3px; cursor: pointer; }
+.paperLink:hover { text-decoration: underline; }
 .paperLink:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .briefNotes { border-top: 1px solid var(--border); padding: 8px 14px; font-size: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .taskRosterHeading { margin-block: 2px -6px; }

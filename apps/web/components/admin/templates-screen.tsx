@@ -1062,7 +1062,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                     return (
                       <TableRow key={template.id} data-state={templateId === template.id ? 'selected' : undefined}>
                         <AdminDataTableCell className="font-medium" column={templateColumn!}>
-                          <button id={`template-name-${template.id}`} data-detail-opener="" className="text-left underline underline-offset-2" type="button" onClick={() => handleOpenTemplateEditor(template)}>{getScenarioDisplayName(template)}</button>
+                          <button id={`template-name-${template.id}`} data-detail-opener="" className="text-left admin-list-link" type="button" onClick={() => handleOpenTemplateEditor(template)}>{getScenarioDisplayName(template)}</button>
                         </AdminDataTableCell>
                         <AdminDataTableCell
                           className="max-w-72 whitespace-normal text-muted-foreground"
