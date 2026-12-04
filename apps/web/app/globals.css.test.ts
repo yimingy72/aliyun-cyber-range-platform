@@ -162,7 +162,7 @@ describe('design system CSS transition contract', () => {
     const themeMapping = getRuleBlock(stylesheet, '@theme inline');
 
     expect(rootTokens).toContain(
-      '--platform-font-sans: "IBM Plex Sans", "PingFang SC", "Helvetica Neue", sans-serif;',
+      "--platform-font-sans: 'PingFang SC', 'Noto Sans CJK SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;",
     );
     expect(themeMapping).toContain('--font-sans: var(--platform-font-sans);');
     expect(themeMapping).toContain('--font-heading: var(--platform-font-sans);');

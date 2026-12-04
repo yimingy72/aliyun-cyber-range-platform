@@ -136,8 +136,8 @@ describe('RangeInstanceTopologyWorkspace', () => {
     expect(screen.getByLabelText('名称')).toBeTruthy();
   });
 
-  it('declares a fullscreen-capable three-column instance topology grid', () => {
-    const styles = readFileSync(resolve(process.cwd(), 'app/globals.css'), 'utf8');
+  it('keeps the fullscreen instance canvas and floating property panel in the same grid', () => {
+    const styles = readFileSync(resolve(__dirname, 'template-editor/topology-workbench.css'), 'utf8');
 
     expect(styles).toMatch(
       /\.range-instance-topology-grid\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/,

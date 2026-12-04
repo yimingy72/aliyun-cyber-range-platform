@@ -469,7 +469,7 @@ describe('AdminWorkspaceShell', () => {
     sessionOverrideState.value = { token: 'combined-token', idToken: null, refreshToken: null, profile,
       isAdmin: false, isReady: true, login: vi.fn(), logout: vi.fn() };
     const sections = [
-      { path: '/admin/workbench', label: '工作台', tone: 'blue' },
+      { path: '/admin/workbench', label: '工作台', tone: 'violet' },
       { path: '/admin/scenarios', label: '靶场管理', tone: 'amber' },
       { path: '/admin/teaching/classes', label: '教学管理', tone: 'blue' },
       { path: '/admin/assessment', label: '学习中心', tone: 'green' },
@@ -489,7 +489,8 @@ describe('AdminWorkspaceShell', () => {
       const shell = navigation.closest('[data-module-shell]');
       expect(shell?.getAttribute('data-area-tone')).toBe(section.tone);
       const sidebar = screen.getByRole('navigation', { name: '后台导航' });
-      for (const link of [...tabs, ...within(sidebar).getAllByRole('link')]) {
+      expect(tabs.map(tab => tab.getAttribute('data-area-tone'))).toEqual(sections.map(item => item.tone));
+      for (const link of within(sidebar).getAllByRole('link')) {
         expect(link.closest('[data-area-tone]')).toBe(shell);
       }
       expect(within(navigation).getAllByRole('link')).toEqual(tabs);

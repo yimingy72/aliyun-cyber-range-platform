@@ -186,7 +186,11 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
   const taskScope = query.has('learnerId') ? '指定学员' : query.has('taskId') ? '指定任务' : '';
   const filtered = Boolean(search || status || classId || taskScope);
   const readable = context.canLoad && Boolean(context.session.token) && api.canOpen(path);
-  const list = useTheoryRead<PageData<Instance>>(api.request, readable ? `${endpoint}?${query}` : null, true);
+  const [verifyingRelease, setVerifyingRelease] = useState(false);
+  const list = useTheoryRead<PageData<Instance>>(api.request, readable ? `${endpoint}?${query}` : null, !verifyingRelease);
+  useEffect(() => {
+    if (verifyingRelease && (list.data || list.error)) setVerifyingRelease(false);
+  }, [verifyingRelease, list.data, list.error]);
   const canFilterClass = readable && !taskScope && api.canOpen('/admin/teaching/classes');
   const [rebuildTarget, setRebuildTarget] = useState<string | null>(null);
   const [classFilterOpened, setClassFilterOpened] = useState(false);
@@ -289,12 +293,14 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
       const result = await api.request<{ status: string }>(`${endpoint}/${encodeURIComponent(row.id)}/release`, 'POST', { expectedVersion: row.version }, controller.signal);
       if (!controller.signal.aborted) {
         setMessage(result.status === 'destroyed' ? '实例已回收。' : '回收请求已受理，可在实例详情核对作业进度。');
+        setVerifyingRelease(true);
         check();
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
         setError(teachingErrorMessage(reason(failure), context.isPlatformAdmin));
         setSelection(previous => previous && { ...previous, version: undefined });
+        setVerifyingRelease(true);
         list.retry();
       }
     } finally {
@@ -378,7 +384,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
     {selection && readable && <TeachingConfigSheet title={selected?.name ?? '实例详情'} returnFocusId={selection.triggerId}
       pending={busy} onClose={close} footer={<>
         {selected?.taskId && !taskId && <Button asChild variant="outline"><AdminRouteLink href={`${path}?${new URLSearchParams({ classId: selected.classId, taskId: selected.taskId })}`} onClick={close}>查看同任务实例</AdminRouteLink></Button>}
-        <Button variant="outline" onClick={check} disabled={busy}>核对实例状态</Button>
+        <Button variant="outline" onClick={check} disabled={busy || verifyingRelease}>核对实例状态</Button>
         {selected && canRelease(selected) && !error && (selection.version === selected.version
           ? <Button variant="destructive" disabled={busy} onClick={() => void release(selected)}>确认回收</Button>
           : <Button variant="outline" onClick={() => open(selected, true)}>回收实例</Button>)}

@@ -76,7 +76,7 @@ describe('墨攻镜像中心', () => {
     await screen.findByText('未匹配靶机');
     fireEvent.click(screen.getByRole('button', { name: '同步墨攻镜像' }));
     expect(await screen.findByText('新墨攻镜像')).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('已同步 5 条墨攻镜像');
+    expect((await screen.findByText('已同步 5 条墨攻镜像。')).closest('[role="status"]')).toBeTruthy();
     expect(api.syncMogongImages).toHaveBeenCalledWith('http://api', 'token');
     expect(within(screen.getByText('新墨攻镜像').closest('tr')!).getByText('云镜像不可用')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '收录到平台 新墨攻镜像' })).toBeNull();

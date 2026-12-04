@@ -338,11 +338,12 @@ describe('TopologyFlowCanvas', () => {
   });
 
   it('declares a viewport-filling editor grid and compact navigation map layout contract', () => {
-    const styles = readFileSync(resolve(process.cwd(), 'app/globals.css'), 'utf8');
-    const desktopRules = getAtRuleBlock(styles, '@media (min-width: 1024px)');
+    const shellStyles = readFileSync(resolve(process.cwd(), 'app/globals.css'), 'utf8');
+    const styles = readFileSync(resolve(__dirname, 'topology-workbench.css'), 'utf8');
+    const desktopRules = getAtRuleBlock(shellStyles, '@media (min-width: 1024px)');
     const editorGrid = getRuleBlock(styles, '.template-editor-grid');
     const loadingGrid = getRuleBlock(styles, '.template-editor-grid:not(:has(.topology-flow-workbench))');
-    const transition = getRuleBlock(styles, '.admin-content-transition:has(.template-editor-screen)');
+    const transition = getRuleBlock(shellStyles, '.admin-content-transition:has(.template-editor-screen)');
     const workbench = getRuleBlock(styles, '.topology-flow-workbench');
     const desktopMainShell = getRuleBlock(
       desktopRules,
@@ -359,7 +360,7 @@ describe('TopologyFlowCanvas', () => {
     expect(loadingGrid).not.toContain('height: calc(100vh - 176px)');
     expect(workbench).toContain('min-height: 0');
     expect(styles).toContain('.template-editor-grid:fullscreen');
-    expect(styles).toContain(".admin-workspace[data-topology-editor='true'] .admin-topbar");
+    expect(shellStyles).toContain(".admin-workspace[data-topology-editor='true'] .admin-topbar");
     expect(desktopMainShell).toContain('grid-template-rows: minmax(0, 1fr)');
     expect(styles).toContain('.topology-flow-mini-map-toggle');
     expect(styles).toContain('.topology-flow-node-assigned-handle');
@@ -808,7 +809,7 @@ describe('TopologyFlowCanvas', () => {
     fireEvent.click(screen.getByRole('button', { name: '显示导航图' }));
     expect(screen.getByTestId('flow-mini-map')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '进入全屏编辑模式' }));
+    fireEvent.click(screen.getByRole('button', { name: '全屏查看' }));
     expect(fullscreenRequestTarget).toBe(screen.getByTestId('instance-detail-three-column'));
   });
 

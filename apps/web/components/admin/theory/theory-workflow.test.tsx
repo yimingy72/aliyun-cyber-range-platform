@@ -824,7 +824,7 @@ it('updates grades in the roster and opens each round with its saved question ti
   expect(dialog.getByText('0 / 3 分')).toBeTruthy();
   fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
   await waitFor(() => expect(document.activeElement).toBe(details));
-  expect(calls.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+  expect(calls.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
   expect(calls.mock.calls.some(([path]) => /\/participants\?|\/results\?/.test(path))).toBe(false);
 });
 

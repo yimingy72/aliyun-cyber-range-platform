@@ -24,7 +24,7 @@ import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { TeachingLearnerDetailScreen } from './teaching-learner-detail-screen';
 
 const permissions = ['teaching.class.read', 'teaching.class.manage', 'iam.user.create_learner', 'teaching.learner.reset_password'];
-const teacher: AdminProfile = { id: 'teacher', username: 'teacher', role: 'user', rbacMode: 'enforce', isPlatformManager: false,
+let teacher: AdminProfile = { id: 'teacher', username: 'teacher', role: 'user', rbacMode: 'enforce', isPlatformManager: false,
   permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions }] };
 const classA: TeachingClass = { id: 'class-a', name: '网络安全一班', code: 'CLASS-A', expiresAt: '2099-12-31T10:00:00.000Z',
   createdByUserId: 'teacher', teacherIds: ['teacher'], learnerCount: 1, cloudWorkspaceId: 'space-a', cloudWorkspace: null,
@@ -212,6 +212,8 @@ describe('R0.3 learner list and stable details', () => {
     let finish!: (value: typeof learner) => void;
     mocks.learner.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const view = render(<TeachingLearnerDetailScreen learnerId="old-id" />);
+    await waitFor(() => expect(mocks.learner).toHaveBeenCalledWith(expect.any(String), 'teacher-token', 'old-id',
+      expect.objectContaining({ signal: expect.anything() })));
     const oldSignal = mocks.learner.mock.calls[0][3].signal as AbortSignal;
     view.rerender(<TeachingLearnerDetailScreen learnerId="stable-user-id" />);
     await screen.findByRole('heading', { name: '中文学员' });
@@ -506,6 +508,22 @@ describe('class learner account export', () => {
     expect(screen.queryByRole('group', { name: '学员批量操作' })).toBeNull();
   });
 
+  it('discards an in-flight account download when a later roster read denies access to the same class', async () => {
+    let finish!: (file: Blob) => void;
+    mocks.download.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const view = render(<TeachingLearnersScreen routeClassId={classA.id} embedded />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择中文学员' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出账号 Excel' }));
+    const signal = mocks.download.mock.calls[0][4].signal as AbortSignal;
+    mocks.learners.mockRejectedValueOnce(new AdminApiError(403, '班级范围已变化'));
+    mocks.route.query = 'learnerPage=2';
+    view.rerender(<TeachingLearnersScreen routeClassId={classA.id} embedded />);
+    await screen.findByText('班级范围已变化');
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish(new Blob(['late workbook'])));
+    expect(mocks.saveFile).not.toHaveBeenCalled();
+  });
+
   it('shows which selection changed and drops a download response after permission changes', async () => {
     mocks.download.mockRejectedValueOnce(new AdminApiError(409, '文件未下载。', { code: 'CLASS_ACCOUNT_EXPORT_UNAVAILABLE',
       items: [{ userId: learner.id, message: '学员已不在可读取范围。' }] }));
@@ -521,7 +539,7 @@ describe('class learner account export', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: '选择中文学员' }));
     fireEvent.click(screen.getByRole('button', { name: '导出账号 Excel' }));
     const signal = mocks.download.mock.calls[1][4].signal as AbortSignal;
-    teacher.permissionGrants![0].permissions = ['teaching.class.read'];
+    teacher = { ...teacher, permissionGrants: [{ ...teacher.permissionGrants![0], permissions: ['teaching.class.read'] }] };
     view.rerender(<TeachingLearnersScreen routeClassId={classA.id} embedded />);
     expect(signal.aborted).toBe(true);
     await act(async () => finish(new Blob(['late workbook'])));

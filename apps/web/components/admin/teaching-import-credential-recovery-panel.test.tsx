@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdminApiError } from '@/lib/admin-api';
 import type { TeachingCredentialRecoveryCandidate, TeachingCredentialRecoveryDetail } from '@/lib/teaching-api';
@@ -70,23 +70,46 @@ describe('R1.2 persistent credential recovery panel', () => {
     const pending = { ...recovery, allowedActions: { retry: true, stop: true, regenerateExpiredMaterial: true }, items: recovery.items.map((row, index) => index ? row : { ...row, status: 'pending', stage: 'awaiting_validation', credentialAvailable: false, allowedActions: { retry: true, reconcile: false, stop: true, regenerateExpiredMaterial: true } }) };
     const view = render(<TeachingImportCredentialRecoveryPanel {...props} tasks={[pending]} recovery={pending} recoveryId={pending.id} />);
     await screen.findByRole('table', { name: '凭据恢复逐项结果' });
-    fireEvent.keyDown(screen.getByRole('button', { name: '更多凭据恢复操作' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: action === 'stop' ? '停止未开始恢复项' : '重新生成过期的待重设材料' }));
+    const command = action === 'stop' ? '停止未开始恢复项' : '重新生成过期的待重设材料';
+    const title = action === 'stop' ? '停止未开始恢复项' : '重新生成待重设材料';
     const name = action === 'stop' ? '确认停止 1 个未开始恢复项' : '确认更新 1 人材料并继续';
-    const submit = screen.getByRole('button', { name }) as HTMLButtonElement; expect(submit.disabled).toBe(true);
-    const other = { ...pending, id: 'newer-task' }; view.rerender(<TeachingImportCredentialRecoveryPanel {...props} tasks={[other, pending]} recovery={other} recoveryId={other.id} />);
-    fireEvent.click(screen.getByRole('checkbox', { name: '确认恢复任务处置影响' })); fireEvent.click(submit);
+    async function openConfirmation() {
+      fireEvent.keyDown(screen.getByRole('button', { name: '更多凭据恢复操作' }), { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: command }));
+      return within(await screen.findByRole('dialog', { name: title }));
+    }
+    const original = await openConfirmation();
+    expect(original.getByText('学员1')).toBeTruthy();
+    expect(original.queryByText('学员2')).toBeNull();
+    expect(original.getByRole('button', { name })).toHaveProperty('disabled', true);
+    const other = { ...pending, id: 'newer-task' };
+    view.rerender(<TeachingImportCredentialRecoveryPanel {...props} tasks={[other, pending]} recovery={other} recoveryId={other.id} />);
+    expect(screen.queryByRole('dialog', { name: title })).toBeNull();
+    expect(mocks.stop).not.toHaveBeenCalled();
+    expect(mocks.retry).not.toHaveBeenCalled();
+    view.rerender(<TeachingImportCredentialRecoveryPanel {...props} tasks={[other, pending]} recovery={pending} recoveryId={pending.id} />);
+    const reopened = await openConfirmation();
+    fireEvent.click(reopened.getByRole('checkbox', { name: '确认恢复任务处置影响' }));
+    fireEvent.click(reopened.getByRole('button', { name }));
     if (action === 'stop') await waitFor(() => expect(mocks.stop).toHaveBeenCalledWith(expect.any(String), 'token', 'batch-a', pending.id, expect.objectContaining({ workspaceId: 'space-a' })));
     else await waitFor(() => expect(mocks.retry).toHaveBeenCalledWith(expect.any(String), 'token', 'batch-a', pending.id, expect.objectContaining({ workspaceId: 'space-a', regenerateExpiredMaterial: true })));
   });
 
-  it('keeps a confirmed claim bound to the original selected reset operations when the current task changes', async () => {
+  it('clears a pending claim on task switch and requires a fresh selection', async () => {
     const view = render(<TeachingImportCredentialRecoveryPanel {...props} tasks={[recovery]} recovery={recovery} recoveryId={recovery.id} />);
     await screen.findByRole('table', { name: '凭据恢复逐项结果' }); fireEvent.click(screen.getByRole('button', { name: '选择已完成可领取项' })); fireEvent.click(screen.getByRole('button', { name: '领取新凭据（1）' }));
     const newer = { ...recovery, id: 'newer-task', items: recovery.items.map(row => ({ ...row, operationId: `new-${row.operationId}` })) };
     view.rerender(<TeachingImportCredentialRecoveryPanel {...props} tasks={[newer, recovery]} recovery={newer} recoveryId={newer.id} />);
-    fireEvent.click(screen.getByRole('button', { name: '确认领取 1 人新凭据' }));
-    await waitFor(() => expect(mocks.download).toHaveBeenCalledWith(expect.any(String), 'token', 'batch-a', ['reset-op-1'], expect.any(Object)));
+    expect(screen.queryByRole('dialog', { name: '领取本次新凭据' })).toBeNull();
+    expect(screen.getByRole('button', { name: '领取新凭据（0）' })).toHaveProperty('disabled', true);
+    expect(mocks.download).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '选择已完成可领取项' }));
+    fireEvent.click(screen.getByRole('button', { name: '领取新凭据（1）' }));
+    const claim = within(await screen.findByRole('dialog', { name: '领取本次新凭据' }));
+    fireEvent.click(claim.getByRole('button', { name: '确认领取 1 人新凭据' }));
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledWith(expect.any(String), 'token', 'batch-a',
+      ['new-reset-op-1'], expect.objectContaining({ workspaceId: 'space-a' })));
+    expect(mocks.download).toHaveBeenCalledTimes(1);
   });
 
   it('removes task actions and an open claim confirmation when its detail can no longer be queried', async () => {

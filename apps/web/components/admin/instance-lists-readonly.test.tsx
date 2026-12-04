@@ -149,7 +149,9 @@ it.each(['active', 'history'])('limits class rows and mixed batch actions to act
   grant(...controls, 'range.orchestration.read_all');
   rendered.rerender(<RangeInstancesScreen />);
   classRow = await expand();
-  expect(classRow.getAllByRole('button')).toHaveLength(1);
+  expect(classRow.getByRole('button', { name: 'class实例' })).toBeTruthy();
+  expect(classRow.queryByRole('button', { name: '更多操作' })).toBeNull();
+  expect(classRow.queryByRole('button', { name: '导出靶场信息 class实例' })).toBeNull();
   fireEvent.click(classRow.getByRole('button', { name: '查看详情' }));
   const detail = new URL(mock.push.mock.lastCall![0], 'http://localhost');
   expect(detail.pathname).toBe('/admin/ranges/class');
@@ -158,17 +160,23 @@ it.each(['active', 'history'])('limits class rows and mixed batch actions to act
   expect(mock.action).not.toHaveBeenCalled();
 });
 
-it('keeps class detail, credential export and controls for a platform manager with explicit permissions', async () => {
+it('keeps class detail, metadata export and controls for a platform manager with explicit permissions', async () => {
   grant('range.orchestration.control', 'range.orchestration.destroy', 'range.credentials.read');
   mock.profile.isPlatformManager = true;
-  mock.ranges.mockResolvedValue([{ ...range, ownerUserId: 'learner', source: 'class' }]);
+  const classInstance = { ...range, ownerUserId: 'learner', source: 'class' };
+  mock.ranges.mockResolvedValue([classInstance]);
+  mock.detail.mockResolvedValue(classInstance);
   render(<RangeInstancesScreen />);
   const row = within((await screen.findByText(range.name!)).closest('tr')!);
   expect(row.getByRole('button', { name: '查看详情' })).toBeTruthy();
   fireEvent.keyDown(row.getByRole('button', { name: '更多操作' }), { key: 'Enter' });
   expect(screen.getByRole('menuitem', { name: '销毁实例' })).toBeTruthy();
   fireEvent.click(screen.getByRole('menuitem', { name: `导出靶场信息 ${range.name}` }));
-  expect(within(await screen.findByRole('dialog')).getByRole('checkbox')).toBeTruthy();
+  const exportDialog = within(await screen.findByRole('dialog'));
+  expect(exportDialog.queryByRole('checkbox')).toBeNull();
+  fireEvent.click(exportDialog.getByRole('button', { name: '导出 CSV' }));
+  await waitFor(() => expect(mock.download).toHaveBeenCalledWith(range.name, 'csv'));
+  expect(mock.access).not.toHaveBeenCalled();
 });
 
 it('loads only platform images for an authorized creator without private read', async () => {

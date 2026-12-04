@@ -7,9 +7,9 @@ function file(name: string, bytes: Uint8Array) {
   return { name, size: bytes.length, arrayBuffer: async () => bytes.buffer } as File;
 }
 afterEach(cleanup);
-it('renders legacy and uploaded Markdown, preserving code indentation and suppressing external resources and raw HTML', () => {
+it('renders legacy and uploaded Markdown, preserving code indentation and suppressing external resources and raw HTML', async () => {
   const { container } = render(<QuestionWpPreview markdown={`${text}\n![图片说明](https://example.invalid/image.png)\n\n<script>alert(1)</script>\n\n<iframe src="https://example.invalid/"></iframe>`} />);
-  expect(screen.getByRole('heading', { name: '查看记录' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: '查看记录' })).toBeTruthy();
   expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(2);
   expect(container.querySelector('pre code')?.textContent).toContain('indented code');
   expect(container.querySelector('img,iframe,script')).toBeNull();
