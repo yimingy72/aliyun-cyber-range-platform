@@ -1,0 +1,1450 @@
+{
+  "date": "2026-12-03",
+  "frontend": {
+    "baseline": "Y9pFLLx6X8ejzKwgL_qQd",
+    "delivered": "AxwaG2LsURCB3CtAlIMC6",
+    "measurement": {
+      "viewport": [
+        1440,
+        1080
+      ],
+      "theme": "cel",
+      "reduced_motion": "reduce",
+      "cache": "HTTP cache enabled; fresh context per first+revisit pair",
+      "dwell_ms": 400,
+      "rounds": 3,
+      "primary_metric": "trusted click event.timeStamp to second consecutive qualified DOM rAF callback"
+    },
+    "probe_sha256": {
+      "click_probe.py": "9f922042440262ba9dcd1c6e0ba978024e633d24c43d318f84638d26bfe39210",
+      "page_probe.js": "8c0e4dac0b61bd51fc5833c04790f685fe55235952d36aeaaeb8be67cd08392c"
+    },
+    "cases": {
+      "home": {
+        "source": "/admin/workbench/accounts",
+        "destination": "/admin/workbench",
+        "role": "平台管理员",
+        "primary_api": "/admin/workbench/instances",
+        "first": {
+          "baseline": {
+            "click_to_usable_ms": [
+              142.2,
+              123.2,
+              172.8
+            ],
+            "median_ms": 142.2,
+            "click_to_url_ms": [
+              32.1,
+              25.2,
+              51.6
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              0,
+              0,
+              0
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              44.5,
+              44.7,
+              42.3
+            ],
+            "median_ms": 44.5,
+            "click_to_url_ms": [
+              3.5,
+              3.5,
+              3.5
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 68.7
+        },
+        "revisit": {
+          "baseline": {
+            "click_to_usable_ms": [
+              84.7,
+              90.0,
+              75.6
+            ],
+            "median_ms": 84.7,
+            "click_to_url_ms": [
+              58.5,
+              63.1,
+              56.1
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              45.8,
+              45.4,
+              42.8
+            ],
+            "median_ms": 45.4,
+            "click_to_url_ms": [
+              3.0,
+              2.6,
+              2.3
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 46.4
+        },
+        "prefetched_primary_transfer_bytes": [
+          3476,
+          3476,
+          3476
+        ],
+        "initial_source_rsc_to_primary_response_ms": {
+          "v1": [
+            118.0,
+            91.9,
+            92.8
+          ],
+          "v2": [
+            108.6,
+            106.4,
+            100.0
+          ]
+        }
+      },
+      "accounts": {
+        "source": "/admin/workbench",
+        "destination": "/admin/workbench/accounts",
+        "role": "平台管理员",
+        "primary_api": "/admin/identity/accounts",
+        "first": {
+          "baseline": {
+            "click_to_usable_ms": [
+              147.9,
+              132.5,
+              158.6
+            ],
+            "median_ms": 147.9,
+            "click_to_url_ms": [
+              37.1,
+              35.4,
+              38.2
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              0,
+              0,
+              0
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              40.5,
+              41.0,
+              40.1
+            ],
+            "median_ms": 40.5,
+            "click_to_url_ms": [
+              3.6,
+              3.6,
+              3.5
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 72.6
+        },
+        "revisit": {
+          "baseline": {
+            "click_to_usable_ms": [
+              41.5,
+              44.5,
+              32.2
+            ],
+            "median_ms": 41.5,
+            "click_to_url_ms": [
+              12.5,
+              14.6,
+              10.7
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              30.8,
+              30.1,
+              31.6
+            ],
+            "median_ms": 30.8,
+            "click_to_url_ms": [
+              2.5,
+              2.5,
+              2.9
+            ],
+            "rows": [
+              10,
+              10,
+              10
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 25.8
+        },
+        "prefetched_primary_transfer_bytes": [
+          25503,
+          25503,
+          25503
+        ],
+        "initial_source_rsc_to_primary_response_ms": {
+          "v1": [
+            138.5,
+            87.3,
+            66.4
+          ],
+          "v2": [
+            66.5,
+            68.7,
+            102.4
+          ]
+        }
+      },
+      "ranges": {
+        "source": "/admin/scenarios",
+        "destination": "/admin/ranges",
+        "role": "平台管理员",
+        "primary_api": "/admin/ranges",
+        "first": {
+          "baseline": {
+            "click_to_usable_ms": [
+              123.5,
+              129.9,
+              125.0
+            ],
+            "median_ms": 125.0,
+            "click_to_url_ms": [
+              47.6,
+              56.9,
+              47.3
+            ],
+            "rows": [
+              4,
+              4,
+              4
+            ],
+            "primary_get_completed_before_click": [
+              0,
+              0,
+              0
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              37.9,
+              35.7,
+              35.2
+            ],
+            "median_ms": 35.7,
+            "click_to_url_ms": [
+              4.6,
+              4.4,
+              3.3
+            ],
+            "rows": [
+              4,
+              4,
+              4
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 71.4
+        },
+        "revisit": {
+          "baseline": {
+            "click_to_usable_ms": [
+              41.1,
+              56.7,
+              41.7
+            ],
+            "median_ms": 41.7,
+            "click_to_url_ms": [
+              19.6,
+              28.1,
+              23.2
+            ],
+            "rows": [
+              4,
+              4,
+              4
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              18.5,
+              19.7,
+              20.6
+            ],
+            "median_ms": 19.7,
+            "click_to_url_ms": [
+              2.2,
+              2.2,
+              2.4
+            ],
+            "rows": [
+              4,
+              4,
+              4
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 52.8
+        },
+        "prefetched_primary_transfer_bytes": [
+          2391,
+          2391,
+          2391
+        ],
+        "initial_source_rsc_to_primary_response_ms": {
+          "v1": [
+            64.6,
+            65.5,
+            75.9
+          ],
+          "v2": [
+            73.4,
+            69.4,
+            76.1
+          ]
+        }
+      },
+      "tasks": {
+        "source": "/admin/teaching/classes",
+        "destination": "/admin/teaching/tasks",
+        "role": "教师",
+        "primary_api": "/admin/teaching/theory/tasks",
+        "first": {
+          "baseline": {
+            "click_to_usable_ms": [
+              154.4,
+              117.1,
+              117.4
+            ],
+            "median_ms": 117.4,
+            "click_to_url_ms": [
+              35.8,
+              34.1,
+              32.5
+            ],
+            "rows": [
+              20,
+              20,
+              20
+            ],
+            "primary_get_completed_before_click": [
+              0,
+              0,
+              0
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              46.6,
+              45.7,
+              46.8
+            ],
+            "median_ms": 46.6,
+            "click_to_url_ms": [
+              4.2,
+              3.8,
+              3.9
+            ],
+            "rows": [
+              20,
+              20,
+              20
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 60.3
+        },
+        "revisit": {
+          "baseline": {
+            "click_to_usable_ms": [
+              41.0,
+              38.2,
+              39.0
+            ],
+            "median_ms": 39.0,
+            "click_to_url_ms": [
+              11.0,
+              8.9,
+              10.3
+            ],
+            "rows": [
+              20,
+              20,
+              20
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              31.2,
+              30.0,
+              31.1
+            ],
+            "median_ms": 31.1,
+            "click_to_url_ms": [
+              2.4,
+              2.4,
+              2.2
+            ],
+            "rows": [
+              20,
+              20,
+              20
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 20.3
+        },
+        "prefetched_primary_transfer_bytes": [
+          20012,
+          20012,
+          20012
+        ],
+        "initial_source_rsc_to_primary_response_ms": {
+          "v1": [
+            96.0,
+            96.2,
+            105.7
+          ],
+          "v2": [
+            102.1,
+            103.8,
+            124.3
+          ]
+        }
+      },
+      "assessment": {
+        "source": "/admin/assessment/practice",
+        "destination": "/admin/assessment",
+        "role": "学员",
+        "primary_api": "/admin/learning/theory/tasks",
+        "first": {
+          "baseline": {
+            "click_to_usable_ms": [
+              108.6,
+              95.1,
+              94.5
+            ],
+            "median_ms": 95.1,
+            "click_to_url_ms": [
+              25.6,
+              34.2,
+              25.6
+            ],
+            "rows": [
+              19,
+              19,
+              19
+            ],
+            "primary_get_completed_before_click": [
+              0,
+              0,
+              0
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              36.1,
+              35.2,
+              36.1
+            ],
+            "median_ms": 36.1,
+            "click_to_url_ms": [
+              3.7,
+              3.2,
+              3.5
+            ],
+            "rows": [
+              19,
+              19,
+              19
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 62.0
+        },
+        "revisit": {
+          "baseline": {
+            "click_to_usable_ms": [
+              61.3,
+              57,
+              60.0
+            ],
+            "median_ms": 60.0,
+            "click_to_url_ms": [
+              36.8,
+              34.7,
+              37.5
+            ],
+            "rows": [
+              19,
+              19,
+              19
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "delivered": {
+            "click_to_usable_ms": [
+              30.6,
+              39.4,
+              30.1
+            ],
+            "median_ms": 30.6,
+            "click_to_url_ms": [
+              2.5,
+              3.2,
+              2.1
+            ],
+            "rows": [
+              19,
+              19,
+              19
+            ],
+            "primary_get_completed_before_click": [
+              1,
+              1,
+              1
+            ]
+          },
+          "reduction_percent": 49.0
+        },
+        "prefetched_primary_transfer_bytes": [
+          16955,
+          16955,
+          16955
+        ],
+        "initial_source_rsc_to_primary_response_ms": {
+          "v1": [
+            59.9,
+            66.0,
+            58.9
+          ],
+          "v2": [
+            67.4,
+            78.1,
+            71.9
+          ]
+        }
+      }
+    }
+  },
+  "backend": {
+    "baseline": {
+      "measuredAt": "2026-12-03T00:02:17.289Z",
+      "image": "sha256:54ae965b1a283b29f5a4e34a5e091b6cb674e0ecfc80e64689f89c9a30f472a5",
+      "pollMs": 1000,
+      "rangeSlots": 2,
+      "singleSlots": 3,
+      "holdMs": 40,
+      "peakRange": 2,
+      "callsCompleted": 12,
+      "unexpectedCalls": 0,
+      "taskErrors": 0,
+      "guardChecksPerRound": [
+        "same idempotency key",
+        "pending overflow",
+        "second claim denied",
+        "same-range destroy denied",
+        "single batch lease busy",
+        "cross-workspace read denied",
+        "exactly one executor entry and original owner"
+      ],
+      "rounds": [
+        {
+          "requestedOffsetMs": 50,
+          "jobs": [
+            {
+              "kind": "single",
+              "label": "single-1",
+              "submitAfterEmptyScanMs": 51.94,
+              "submitToDurableMs": 136.38,
+              "submitToReceiptMs": 166.56,
+              "durableToClaimMs": 911.51,
+              "receiptToClaimMs": 881.33,
+              "receiptToExecutorMs": 1005.16,
+              "claimToWorkerEntryMs": 0.92,
+              "claimToExecutorMs": 123.83,
+              "observedClaimTransactionMs": 23.36,
+              "apiCalls": {
+                "getPlatformImageAssetById": 3,
+                "getImageSnapshotById": 4,
+                "fakeDescribeImages": 1,
+                "getSingleInstanceNetworkProfile": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-1-1",
+              "submitAfterEmptyScanMs": 54.6,
+              "submitToDurableMs": 172.93,
+              "submitToReceiptMs": 191.48,
+              "durableToClaimMs": 1258.06,
+              "receiptToClaimMs": 1239.51,
+              "receiptToExecutorMs": 1269.9,
+              "claimToWorkerEntryMs": 0.06,
+              "claimToExecutorMs": 30.39,
+              "observedClaimTransactionMs": 13.9,
+              "gateReleaseToSlotFreeMs": 45.4,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-1-2",
+              "submitAfterEmptyScanMs": 54.95,
+              "submitToDurableMs": 99.27,
+              "submitToReceiptMs": 145.14,
+              "durableToClaimMs": 952.74,
+              "receiptToClaimMs": 906.87,
+              "receiptToExecutorMs": 1047.35,
+              "claimToWorkerEntryMs": 0.06,
+              "claimToExecutorMs": 140.48,
+              "observedClaimTransactionMs": 35.42,
+              "gateReleaseToSlotFreeMs": 71.93,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-1-3",
+              "submitAfterEmptyScanMs": 55.04,
+              "submitToDurableMs": 133.78,
+              "submitToReceiptMs": 170.94,
+              "durableToClaimMs": 931.79,
+              "receiptToClaimMs": 894.63,
+              "receiptToExecutorMs": 1030.43,
+              "claimToWorkerEntryMs": 0.1,
+              "claimToExecutorMs": 135.81,
+              "observedClaimTransactionMs": 48.94,
+              "gateReleaseToSlotFreeMs": 44.03,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            }
+          ],
+          "refill": {
+            "deferredLabel": "range-1-1",
+            "releaseAfterFullScanMs": 42.81,
+            "gateReleaseToSlotFreeMs": 71.93,
+            "slotFreeToClaimMs": 43.94,
+            "slotFreeToExecutorMs": 74.33
+          }
+        },
+        {
+          "requestedOffsetMs": 350,
+          "jobs": [
+            {
+              "kind": "single",
+              "label": "single-2",
+              "submitAfterEmptyScanMs": 353.01,
+              "submitToDurableMs": 110.09,
+              "submitToReceiptMs": 120.86,
+              "durableToClaimMs": 579.42,
+              "receiptToClaimMs": 568.65,
+              "receiptToExecutorMs": 606.43,
+              "claimToWorkerEntryMs": 0.04,
+              "claimToExecutorMs": 37.78,
+              "observedClaimTransactionMs": 3.84,
+              "apiCalls": {
+                "getPlatformImageAssetById": 3,
+                "getImageSnapshotById": 4,
+                "fakeDescribeImages": 1,
+                "getSingleInstanceNetworkProfile": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-2-1",
+              "submitAfterEmptyScanMs": 353.44,
+              "submitToDurableMs": 107.43,
+              "submitToReceiptMs": 120.83,
+              "durableToClaimMs": 800.43,
+              "receiptToClaimMs": 787.03,
+              "receiptToExecutorMs": 817.12,
+              "claimToWorkerEntryMs": 0.04,
+              "claimToExecutorMs": 30.09,
+              "observedClaimTransactionMs": 9.44,
+              "gateReleaseToSlotFreeMs": 32.89,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-2-2",
+              "submitAfterEmptyScanMs": 353.59,
+              "submitToDurableMs": 59.52,
+              "submitToReceiptMs": 84.01,
+              "durableToClaimMs": 638.47,
+              "receiptToClaimMs": 613.99,
+              "receiptToExecutorMs": 675.48,
+              "claimToWorkerEntryMs": 0.09,
+              "claimToExecutorMs": 61.49,
+              "observedClaimTransactionMs": 20.52,
+              "gateReleaseToSlotFreeMs": 33.11,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-2-3",
+              "submitAfterEmptyScanMs": 353.65,
+              "submitToDurableMs": 84.47,
+              "submitToReceiptMs": 108.04,
+              "durableToClaimMs": 614.13,
+              "receiptToClaimMs": 590.56,
+              "receiptToExecutorMs": 649.57,
+              "claimToWorkerEntryMs": 0.06,
+              "claimToExecutorMs": 59.01,
+              "observedClaimTransactionMs": 21.18,
+              "gateReleaseToSlotFreeMs": 33.09,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            }
+          ],
+          "refill": {
+            "deferredLabel": "range-2-1",
+            "releaseAfterFullScanMs": 40.37,
+            "gateReleaseToSlotFreeMs": 33.11,
+            "slotFreeToClaimMs": 24.86,
+            "slotFreeToExecutorMs": 54.95
+          }
+        },
+        {
+          "requestedOffsetMs": 700,
+          "jobs": [
+            {
+              "kind": "single",
+              "label": "single-3",
+              "submitAfterEmptyScanMs": 703.31,
+              "submitToDurableMs": 79.98,
+              "submitToReceiptMs": 87.43,
+              "durableToClaimMs": 246.34,
+              "receiptToClaimMs": 238.88,
+              "receiptToExecutorMs": 291.41,
+              "claimToWorkerEntryMs": 0.05,
+              "claimToExecutorMs": 52.53,
+              "observedClaimTransactionMs": 5.21,
+              "apiCalls": {
+                "getPlatformImageAssetById": 3,
+                "getImageSnapshotById": 4,
+                "fakeDescribeImages": 1,
+                "getSingleInstanceNetworkProfile": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-3-1",
+              "submitAfterEmptyScanMs": 703.51,
+              "submitToDurableMs": 95.89,
+              "submitToReceiptMs": 103.07,
+              "durableToClaimMs": 428.32,
+              "receiptToClaimMs": 421.14,
+              "receiptToExecutorMs": 447.63,
+              "claimToWorkerEntryMs": 0.06,
+              "claimToExecutorMs": 26.48,
+              "observedClaimTransactionMs": 7.7,
+              "gateReleaseToSlotFreeMs": 33.33,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-3-2",
+              "submitAfterEmptyScanMs": 703.6,
+              "submitToDurableMs": 48.91,
+              "submitToReceiptMs": 71.73,
+              "durableToClaimMs": 294.52,
+              "receiptToClaimMs": 271.7,
+              "receiptToExecutorMs": 320,
+              "claimToWorkerEntryMs": 0.09,
+              "claimToExecutorMs": 48.3,
+              "observedClaimTransactionMs": 25,
+              "gateReleaseToSlotFreeMs": 27.45,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-3-3",
+              "submitAfterEmptyScanMs": 703.62,
+              "submitToDurableMs": 71.75,
+              "submitToReceiptMs": 86.31,
+              "durableToClaimMs": 270.22,
+              "receiptToClaimMs": 255.66,
+              "receiptToExecutorMs": 308.32,
+              "claimToWorkerEntryMs": 0.14,
+              "claimToExecutorMs": 52.66,
+              "observedClaimTransactionMs": 23.57,
+              "gateReleaseToSlotFreeMs": 34.6,
+              "apiCalls": {
+                "getRangeTemplateById": 2,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1,
+                "getProvisionJobById": 1,
+                "getRangeInstanceById": 1
+              }
+            }
+          ],
+          "refill": {
+            "deferredLabel": "range-3-1",
+            "releaseAfterFullScanMs": 41.55,
+            "gateReleaseToSlotFreeMs": 27.45,
+            "slotFreeToClaimMs": 24.7,
+            "slotFreeToExecutorMs": 51.18
+          }
+        }
+      ]
+    },
+    "delivered": {
+      "measuredAt": "2026-12-03T00:40:57.060Z",
+      "image": "sha256:35d69f25ce5a46b148dec3a214a66bdfc124415af5511fd0d94c8750f3e62136",
+      "pollMs": 1000,
+      "rangeSlots": 2,
+      "singleSlots": 3,
+      "holdMs": 40,
+      "peakRange": 2,
+      "callsCompleted": 12,
+      "unexpectedCalls": 0,
+      "taskErrors": 0,
+      "guardChecksPerRound": [
+        "same idempotency key",
+        "pending overflow",
+        "second claim denied",
+        "same-range destroy denied",
+        "single batch lease busy",
+        "cross-workspace read denied",
+        "exactly one executor entry and original owner"
+      ],
+      "rounds": [
+        {
+          "requestedOffsetMs": 50,
+          "jobs": [
+            {
+              "kind": "single",
+              "label": "single-1",
+              "submitAfterEmptyScanMs": 50.42,
+              "submitToDurableMs": 144.99,
+              "submitToReceiptMs": 180.83,
+              "durableToClaimMs": 65.96,
+              "receiptToClaimMs": 30.11,
+              "receiptToExecutorMs": 89.37,
+              "claimToWorkerEntryMs": 0.04,
+              "claimToExecutorMs": 59.26,
+              "observedClaimTransactionMs": 8.3,
+              "apiCalls": {
+                "getPlatformImageAssetById": 3,
+                "getImageSnapshotById": 3,
+                "fakeDescribeImages": 1,
+                "getSingleInstanceNetworkProfile": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-1-1",
+              "submitAfterEmptyScanMs": 52.68,
+              "submitToDurableMs": 192.62,
+              "submitToReceiptMs": 211.16,
+              "durableToClaimMs": 280.34,
+              "receiptToClaimMs": 261.8,
+              "receiptToExecutorMs": 303.4,
+              "claimToWorkerEntryMs": 0.06,
+              "claimToExecutorMs": 41.6,
+              "observedClaimTransactionMs": 12.69,
+              "gateReleaseToSlotFreeMs": 45.5,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-1-2",
+              "submitAfterEmptyScanMs": 52.9,
+              "submitToDurableMs": 144.22,
+              "submitToReceiptMs": 168.86,
+              "durableToClaimMs": 110.17,
+              "receiptToClaimMs": 85.54,
+              "receiptToExecutorMs": 135.71,
+              "claimToWorkerEntryMs": 0.05,
+              "claimToExecutorMs": 50.18,
+              "observedClaimTransactionMs": 40.03,
+              "gateReleaseToSlotFreeMs": 50.17,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-1-3",
+              "submitAfterEmptyScanMs": 53.05,
+              "submitToDurableMs": 111.43,
+              "submitToReceiptMs": 131.6,
+              "durableToClaimMs": 91.49,
+              "receiptToClaimMs": 71.33,
+              "receiptToExecutorMs": 163.9,
+              "claimToWorkerEntryMs": 0.14,
+              "claimToExecutorMs": 92.57,
+              "observedClaimTransactionMs": 54.57,
+              "gateReleaseToSlotFreeMs": 45.05,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            }
+          ],
+          "refill": {
+            "deferredLabel": "range-1-1",
+            "releaseAfterFullScanMs": 42.58,
+            "gateReleaseToSlotFreeMs": 50.17,
+            "slotFreeToClaimMs": 22.92,
+            "slotFreeToExecutorMs": 64.51
+          }
+        },
+        {
+          "requestedOffsetMs": 350,
+          "jobs": [
+            {
+              "kind": "single",
+              "label": "single-2",
+              "submitAfterEmptyScanMs": 352.76,
+              "submitToDurableMs": 56.18,
+              "submitToReceiptMs": 89.9,
+              "durableToClaimMs": 55.35,
+              "receiptToClaimMs": 21.63,
+              "receiptToExecutorMs": 69.58,
+              "claimToWorkerEntryMs": 0.09,
+              "claimToExecutorMs": 47.94,
+              "observedClaimTransactionMs": 6.13,
+              "apiCalls": {
+                "getPlatformImageAssetById": 3,
+                "getImageSnapshotById": 3,
+                "fakeDescribeImages": 1,
+                "getSingleInstanceNetworkProfile": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-2-1",
+              "submitAfterEmptyScanMs": 353.09,
+              "submitToDurableMs": 45.48,
+              "submitToReceiptMs": 58.64,
+              "durableToClaimMs": 69.48,
+              "receiptToClaimMs": 56.32,
+              "receiptToExecutorMs": 110.5,
+              "claimToWorkerEntryMs": 0.51,
+              "claimToExecutorMs": 54.18,
+              "observedClaimTransactionMs": 35.97,
+              "gateReleaseToSlotFreeMs": 34.85,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-2-2",
+              "submitAfterEmptyScanMs": 353.19,
+              "submitToDurableMs": 116.31,
+              "submitToReceiptMs": 128.78,
+              "durableToClaimMs": 176.87,
+              "receiptToClaimMs": 164.39,
+              "receiptToExecutorMs": 192.83,
+              "claimToWorkerEntryMs": 0.08,
+              "claimToExecutorMs": 28.43,
+              "observedClaimTransactionMs": 7.11,
+              "gateReleaseToSlotFreeMs": 30.52,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-2-3",
+              "submitAfterEmptyScanMs": 353.29,
+              "submitToDurableMs": 82.47,
+              "submitToReceiptMs": 108.1,
+              "durableToClaimMs": 52.8,
+              "receiptToClaimMs": 27.17,
+              "receiptToExecutorMs": 66.16,
+              "claimToWorkerEntryMs": 0.09,
+              "claimToExecutorMs": 39,
+              "observedClaimTransactionMs": 21.74,
+              "gateReleaseToSlotFreeMs": 30.94,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            }
+          ],
+          "refill": {
+            "deferredLabel": "range-2-2",
+            "releaseAfterFullScanMs": 42.45,
+            "gateReleaseToSlotFreeMs": 34.85,
+            "slotFreeToClaimMs": 15.24,
+            "slotFreeToExecutorMs": 43.67
+          }
+        },
+        {
+          "requestedOffsetMs": 700,
+          "jobs": [
+            {
+              "kind": "single",
+              "label": "single-3",
+              "submitAfterEmptyScanMs": 700.75,
+              "submitToDurableMs": 79.15,
+              "submitToReceiptMs": 110.66,
+              "durableToClaimMs": 59.21,
+              "receiptToClaimMs": 27.7,
+              "receiptToExecutorMs": 61.11,
+              "claimToWorkerEntryMs": 0.03,
+              "claimToExecutorMs": 33.41,
+              "observedClaimTransactionMs": 4.22,
+              "apiCalls": {
+                "getPlatformImageAssetById": 3,
+                "getImageSnapshotById": 3,
+                "fakeDescribeImages": 1,
+                "getSingleInstanceNetworkProfile": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-3-1",
+              "submitAfterEmptyScanMs": 701.01,
+              "submitToDurableMs": 54.84,
+              "submitToReceiptMs": 71.75,
+              "durableToClaimMs": 60.67,
+              "receiptToClaimMs": 43.76,
+              "receiptToExecutorMs": 96.6,
+              "claimToWorkerEntryMs": 0.03,
+              "claimToExecutorMs": 52.84,
+              "observedClaimTransactionMs": 37.04,
+              "gateReleaseToSlotFreeMs": 25.05,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-3-2",
+              "submitAfterEmptyScanMs": 701.11,
+              "submitToDurableMs": 113.17,
+              "submitToReceiptMs": 129.09,
+              "durableToClaimMs": 178.07,
+              "receiptToClaimMs": 162.15,
+              "receiptToExecutorMs": 186.87,
+              "claimToWorkerEntryMs": 0.05,
+              "claimToExecutorMs": 24.71,
+              "observedClaimTransactionMs": 8.31,
+              "gateReleaseToSlotFreeMs": 38.38,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            },
+            {
+              "kind": "range",
+              "label": "range-3-3",
+              "submitAfterEmptyScanMs": 701.14,
+              "submitToDurableMs": 79.15,
+              "submitToReceiptMs": 104.46,
+              "durableToClaimMs": 65.31,
+              "receiptToClaimMs": 40,
+              "receiptToExecutorMs": 74.08,
+              "claimToWorkerEntryMs": 0.03,
+              "claimToExecutorMs": 34.07,
+              "observedClaimTransactionMs": 13.22,
+              "gateReleaseToSlotFreeMs": 39.84,
+              "apiCalls": {
+                "getRangeTemplateById": 1,
+                "getPlatformImageAssetById": 2,
+                "getImageSnapshotById": 1
+              }
+            }
+          ],
+          "refill": {
+            "deferredLabel": "range-3-2",
+            "releaseAfterFullScanMs": 42.85,
+            "gateReleaseToSlotFreeMs": 25.05,
+            "slotFreeToClaimMs": 15.22,
+            "slotFreeToExecutorMs": 39.93
+          }
+        }
+      ]
+    }
+  },
+  "validation": {
+    "final_single_intake": {
+      "image": "sha256:35d69f25ce5a46b148dec3a214a66bdfc124415af5511fd0d94c8750f3e62136",
+      "matchesImplementationTree": true,
+      "selected": 17,
+      "passed": 17,
+      "failed": [],
+      "insufficientDiskControlLockAssertion": "passed"
+    },
+    "queue_and_capacity": {
+      "measuredAt": "2026-12-03T00:22:18.088Z",
+      "transaction": {
+        "rolledBackRowsVisible": 0,
+        "notificationsBeforeCommit": 0,
+        "notificationsAfterRollback": 0,
+        "committedJobs": 2,
+        "committedNotifications": 1,
+        "callbackEndToNotifyMs": 0.68
+      },
+      "delayed": {
+        "pollMs": 700,
+        "listenerOffline": true,
+        "pendingBeforeDue": true,
+        "dueToClaimMs": 541,
+        "dueToExecutorMs": 570
+      },
+      "reconnect": {
+        "newListenerBackend": true,
+        "missedCommitSeenBeforeNextPeriodicScan": true,
+        "reconnectToListenMs": 9,
+        "reconnectToMissedClaimMs": 19,
+        "nextCommitToClaimMs": 23
+      },
+      "expiry": {
+        "pollMs": 700,
+        "notifications": 93,
+        "maxNotificationGapMs": 25,
+        "scansDuringFlood": 98,
+        "maintenanceDuringFlood": 3,
+        "expiryToDestroyQueueMs": 478,
+        "expiryToDestroyExecutorMs": 532,
+        "notificationsAfterDestroy": 31
+      },
+      "unexpectedWorkerCloudCalls": 0,
+      "capacityIdentical": {
+        "concurrentSelections": 10,
+        "upstreamCalls": {
+          "DescribeInstanceTypes": 1,
+          "DescribeAvailableResource": 1
+        }
+      },
+      "capacityIsolation": {
+        "concurrentSelections": 5,
+        "distinctCredentialIdSecretRegionWorkspace": true,
+        "upstreamCalls": {
+          "DescribeInstanceTypes": 5,
+          "DescribeAvailableResource": 5
+        }
+      },
+      "capacityRetry": {
+        "concurrentRejections": 10,
+        "failedUpstreamCalls": {
+          "DescribeInstanceTypes": 1
+        },
+        "cumulativeUpstreamAfterRetry": {
+          "DescribeInstanceTypes": 2,
+          "DescribeAvailableResource": 1
+        }
+      }
+    },
+    "frontend_cache_and_query": {
+      "cache_query_cases_passed": 14,
+      "navigation_cases_passed": 2,
+      "coverage": [
+        "fresh snapshot and explicit retry",
+        "destination query during route transition",
+        "modified click and menu state",
+        "pending navigation status and selection"
+      ]
+    },
+    "teacher_history": {
+      "build": "AxwaG2LsURCB3CtAlIMC6",
+      "frontend_port": 13546,
+      "browser_origin": "http://127.0.0.1:13521",
+      "page_errors": 0,
+      "steps": [
+        {
+          "step": "filtered-classes",
+          "path": "/admin/teaching/classes?status=active&pageSize=20",
+          "history_offset": 0,
+          "heading_matches": true,
+          "rows": 14,
+          "filter": "active"
+        },
+        {
+          "step": "tasks",
+          "path": "/admin/teaching/tasks",
+          "history_offset": 1,
+          "heading_matches": true,
+          "rows": 20,
+          "filter": null
+        },
+        {
+          "step": "task-detail",
+          "path": "/admin/teaching/tasks/[task]?returnTo=%2Fadmin%2Fteaching%2Ftasks",
+          "history_offset": 2,
+          "heading_matches": true,
+          "rows": 1,
+          "filter": null
+        },
+        {
+          "step": "back-to-tasks",
+          "path": "/admin/teaching/tasks",
+          "history_offset": 1,
+          "heading_matches": true,
+          "rows": 20,
+          "filter": null
+        },
+        {
+          "step": "forward-to-detail",
+          "path": "/admin/teaching/tasks/[task]?returnTo=%2Fadmin%2Fteaching%2Ftasks",
+          "history_offset": 2,
+          "heading_matches": true,
+          "rows": 1,
+          "filter": null
+        },
+        {
+          "step": "refresh-detail",
+          "path": "/admin/teaching/tasks/[task]?returnTo=%2Fadmin%2Fteaching%2Ftasks",
+          "history_offset": 2,
+          "heading_matches": true,
+          "rows": 1,
+          "filter": null
+        },
+        {
+          "step": "back-to-tasks-after-refresh",
+          "path": "/admin/teaching/tasks",
+          "history_offset": 1,
+          "heading_matches": true,
+          "rows": 20,
+          "filter": null
+        },
+        {
+          "step": "back-to-filtered-classes",
+          "path": "/admin/teaching/classes?status=active&pageSize=20",
+          "history_offset": 0,
+          "heading_matches": true,
+          "rows": 14,
+          "filter": "active"
+        }
+      ],
+      "ok": true,
+      "initial_classes_url_to_usable_ms": 85.1,
+      "detail_same_document": true,
+      "history_before_refresh": [
+        {
+          "operation": "push",
+          "target": "tasks",
+          "callerState": "null"
+        },
+        {
+          "operation": "push",
+          "target": "task-detail",
+          "callerState": "next"
+        },
+        {
+          "operation": "traverse",
+          "target": "tasks"
+        },
+        {
+          "operation": "traverse",
+          "target": "task-detail"
+        }
+      ],
+      "blocked": {},
+      "chrome": "158.0.8127.89"
+    },
+    "worker_and_database_unchanged_components": [
+      {
+        "suite": "provisioning-worker-concurrency.e2e-spec.ts",
+        "passed": 5
+      },
+      {
+        "suite": "aliyun-zone-instance-scheduler.spec.ts",
+        "passed": 12
+      },
+      {
+        "suite": "provisioning-worker-scheduling.spec.ts",
+        "passed": 17
+      },
+      {
+        "suite": "native-repository-concurrency.e2e-spec.ts",
+        "passed": 5
+      },
+      {
+        "suite": "worker-claim-readiness.repository.e2e-spec.ts",
+        "passed": 10
+      },
+      {
+        "suite": "system-config.service.spec.ts",
+        "passed": 2
+      },
+      {
+        "suite": "single-instance-transaction.repository.e2e-spec.ts",
+        "passed": 4
+      }
+    ]
+  },
+  "local_preview": {
+    "api_worker_image": "sha256:35d69f25ce5a46b148dec3a214a66bdfc124415af5511fd0d94c8750f3e62136",
+    "database_migrations": 103,
+    "listeners": 1,
+    "api_health": 200,
+    "web_build": "AxwaG2LsURCB3CtAlIMC6",
+    "web_port": 13547,
+    "verified_runtime_source_and_migration_files": 11,
+    "workbench_screenshot": {
+      "file": "delivered-home.png",
+      "pixels": [
+        1440,
+        1308
+      ],
+      "sha256": "02c4f4c0d2104661b32f5fd3858572cdf98a144038162d710df5d0e41c0e4f1f",
+      "masked": "signed-in name, including its occurrences in creator cells"
+    }
+  }
+}

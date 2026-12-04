@@ -13,7 +13,7 @@
 ## 预约和任务可靠性
 
 - 未来预约持久存储于 `RangeInstance.powerControl.schedule`，不提前占用活动作业槽，也不阻止正常使用；每个实例仅一份未来预约，修改和取消校验准确预约 ID 与版本。
-- worker 到点重新检查原 workspace/账号、owner、操作者当前权限、来源和原到期时间后，转换为 `economical_stop` 作业。遇到其他活动任务或镜像打包最多等待 5 分钟，错过窗口会失败，不无限延迟补发。
+- 单台 ECS 可预约节省停机或恢复开机。worker 到点重新检查工作空间、原账号、所有者、操作者权限及有效期，按预约保存的动作生成 `economical_stop` 或 `resume` 作业。旧预约缺少动作字段时执行节省停机。其他活动任务或镜像打包最多占用 5 分钟执行窗口。
 - 立即操作和预约执行均复用持久 ProvisionJob 与租约，逐主机记录唯一请求意图、云回执和原实例实况。服务重启后继续观察同一作业，不自动补发已记录意图的 Stop/Start。
 - 失败任务可“核验原任务”。该入口只观察原 ECS，不发送新的电源指令；仍需新动作时须等待原任务完成核验并重新预览/确认。
 - 创建、更新、打包、节点动作与执行中的电源任务互斥；处于节省停机/未知状态的实例须先恢复或核验，仍可按原生命周期销毁。批次基于持久父子关系或独立启动回执，不能靠名称猜测。
@@ -23,14 +23,16 @@
 `/admin/instance-power/:kind/:id` 的 `kind` 为 `single`、`single_batch`、`range` 或 `range_batch`；编排批次 ID 需 URL 编码。
 
 - `GET /`：成员、预约、任务与安全步骤摘要。
-- `GET /preview?action=economical_stop|resume&scheduledAt=<带时区 ISO>`：只读预览；仅节省停机支持预约。
+- `GET /preview?action=economical_stop|resume&scheduledAt=<带时区 ISO>` 预览原目标和时间。单机两种动作均支持预约，批次和编排支持预约节省停机。
 - `POST /`：提交 `action`、`planDigest`、可选 `scheduledAt`，必须保留相同幂等键并完成服务端二次确认。
 - `POST /cancel`：提交准确 `schedules:[{instanceId,scheduleId,revision}]`。
 - `POST /jobs/:jobId/verify`：核验原任务，不重发电源操作。
 
-读操作使用对应 `instances:read` / `ranges:read`，预览和变更使用对应 `*:control`，同时受 workspace、只读历史空间和 owner/admin 校验约束。
+读操作使用对应 `instances:read` / `ranges:read`，预览和变更使用对应 `*:control`。同空间他人单机的预约和改期分别核验 `range.instance.schedule_all` 和 `range.instance.expiry_all` 及相应的读取、全量读取和控制权限。MCP 的预览、提交和取消沿用相同目标及确认版本。[单机工具](../../skills/references/products/instance-management.md)
 
 ## 发布与回滚
+
+启用预约开机前先更新所有消费电源预约的 worker。旧 worker 会把预约解释为停机。回退前按原预约 ID 核对并处理仍待执行的开机预约。
 
 增量迁移 `20261022010000_economical_stop` 增加两个作业枚举和一个可空 JSON 字段，不改写现有实例。先备份数据库、源文件及现有 API/web/worker 镜像，构建三个服务，运行迁移后成组更新。保留原 DNS 覆盖文件和 provider/workspace 挂载，不操作现有云资源。
 

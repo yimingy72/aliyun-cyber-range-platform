@@ -22,9 +22,21 @@
 
 ## 并行验证、切换与回滚
 
+### 开通直接登录与同名选班
+
+统一 Web 入口直接跳转到 Keycloak 的用户名和密码表单。登录镜像包含 `platform-browser-login` 扩展。部署完成并确认 API 与 Keycloak 使用同一个统一客户端密钥后，在管理网络内配置：
+
+```sh
+KEYCLOAK_ADMIN_BASE_URL=http://keycloak:8080 \
+KEYCLOAK_PROFILE_ADMIN_TOKEN_FILE=/path/to/private-temporary-admin-token \
+node scripts/dev/configure-keycloak-platform-browser.mjs
+```
+
+脚本复制 `cyber-range` 当前生效的浏览器流程，将其中的用户名和密码执行器替换为平台扩展，再绑定给该客户端。复制保留原有的其他身份步骤及二次验证。`PLATFORM_BROWSER_LOGIN_API_URL` 默认为 `http://api:3001`。Keycloak 通过该内网地址核对当前学员别名和班级，密码仅由 Keycloak 校验。安装后分别验证工作人员、唯一学员、同名学员、过期或移出班级的账号及 MCP 授权。回退时恢复统一客户端先前的浏览器流程绑定，再恢复对应 Web 和 API 镜像。
+
 ### 更新公网登录和 MCP 授权主题
 
-从同一发布提交构建 Keycloak 和 MCP 镜像。Keycloak 只在现有版本的基础镜像上加入主题文件，不执行领域导入或变更认证配置：
+从同一发布提交构建 Keycloak 和 MCP 镜像。Keycloak 在现有版本的基础镜像上加入主题和浏览器登录扩展。镜像构建不会执行领域导入或修改现有认证绑定：
 
 ```sh
 docker build -t "cyber-range-release-keycloak:$release" infra/keycloak

@@ -14,7 +14,7 @@
 
 | 操作 | MCP 工具 | 必填参数 | 可选参数 | Scope |
 |---|---|---|---|---|
-| 实例列表/实例历史 | `range_instance_list` | — | `view: active\|history`，默认 `active`；`owner: mine\|all`，默认本人，全部仅管理员 | `ranges:read` |
+| 实例列表/实例历史 | `range_instance_list` | — | `view: active\|history`，默认 `active`；`owner: mine\|all`，默认本人，全量需相应读取权，`source: all\|private\|class` 筛选资源来源 | `ranges:read` |
 | 查看详情 | `range_instance_get` | `rangeInstanceId` | `includeNetworkDiagnostics: boolean` | `ranges:read` |
 | 获取访问入口 | `range_instance_get_access` | `rangeInstanceId` | — | `ranges:read`、`instances:credentials:read` |
 | 生成实例 | `range_instance_launch` | `templateId`、`name`、带时区 ISO-8601 `expiresAt` | 操作元数据 | `ranges:create` |
@@ -35,6 +35,9 @@
 | ECS VNC | `range_instance_node_open_vnc` | `rangeInstanceId`、`nodeId` | — | `ranges:read`、`instances:credentials:read` |
 | ECS 打包镜像 | `range_instance_node_pack_image` | `rangeInstanceId`、`nodeId` | `displayName`、`defaultHostName`、敏感 `defaultPassword`、`description`、操作元数据 | `ranges:control`、`images:write` |
 | 腾讯镜像参数只读核验 | `range_instance_node_pack_image_validate` | `rangeInstanceId`、`nodeId`、`displayName` | `description` | `ranges:read`、`images:read` |
+| 查看受托编排节点 | `range_instance_delegated_nodes` | `rangeInstanceId` | — | `ranges:control` |
+| 受托节点电源操作 | `range_instance_delegated_node_power` | `rangeInstanceId`、`nodeId`、`action` | 操作元数据 | `ranges:control` |
+| 受托回收整套编排 | `range_instance_delegated_release` | `rangeInstanceId` | 操作元数据 | `ranges:destroy` |
 | 关闭/销毁 | `range_instance_destroy` | `rangeInstanceId` | 操作元数据 | `ranges:destroy` |
 
 ## 实例拓扑转换流程

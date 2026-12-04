@@ -146,7 +146,7 @@ product
 | 编排实例 | `/admin/ranges` | 整套靶场生命周期与详情工作台 |
 | 用户管理 | `/admin/users` | 仅 admin：账号、角色、状态 |
 | 账单费用 | `/admin/billing` | 仅 admin：费用概览、归属、同步与导出 |
-| 基础配置 | `/admin/settings/cloud` | 仅 admin：云账号与默认地域/可用区 |
+| 基础配置 | `/admin/workbench/settings` | 仅 admin。旧地址 `/admin/settings/cloud` 仍打开同一页面 |
 
 另有 MCP Gateway（`apps/mcp`），将上述能力以 Streamable HTTP 工具面暴露给自动化客户端。
 
