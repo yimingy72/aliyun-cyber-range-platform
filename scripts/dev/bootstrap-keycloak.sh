@@ -80,18 +80,9 @@ if [ -z "$ADMIN_REALM_USER_ID" ]; then
       -s email="${PLATFORM_ADMIN_USERNAME}@example.local" \
       -i
   )
+  /opt/keycloak/bin/kcadm.sh set-password -r "$REALM" --userid "$ADMIN_REALM_USER_ID" --new-password "$PLATFORM_ADMIN_PASSWORD" >/dev/null
+  /opt/keycloak/bin/kcadm.sh add-roles -r "$REALM" --uid "$ADMIN_REALM_USER_ID" --rolename admin >/dev/null
 fi
-
-/opt/keycloak/bin/kcadm.sh update "users/$ADMIN_REALM_USER_ID" -r "$REALM" \
-  -s enabled=true \
-  -s emailVerified=true \
-  -s firstName=Platform \
-  -s lastName=Admin \
-  -s email="${PLATFORM_ADMIN_USERNAME}@example.local" \
-  -s 'requiredActions=[]' >/dev/null
-
-/opt/keycloak/bin/kcadm.sh set-password -r "$REALM" --userid "$ADMIN_REALM_USER_ID" --new-password "$PLATFORM_ADMIN_PASSWORD" >/dev/null
-/opt/keycloak/bin/kcadm.sh add-roles -r "$REALM" --uid "$ADMIN_REALM_USER_ID" --rolename admin >/dev/null 2>&1 || true
 
 /opt/keycloak/bin/kcadm.sh add-roles \
   -r "$REALM" \

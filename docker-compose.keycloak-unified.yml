@@ -10,7 +10,7 @@ services:
   keycloak:
     image: ${KEYCLOAK_THEME_IMAGE:-cyber-range-keycloak:26.8.2}
     build:
-      context: ./infra/keycloak
+      context: ${KEYCLOAK_BUILD_CONTEXT:-./infra/keycloak}
       args:
         KEYCLOAK_BASE_IMAGE: ${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.8.2}
     environment:
@@ -19,8 +19,8 @@ services:
       OIDC_UNIFIED_WEB_ORIGIN: ${OIDC_UNIFIED_WEB_ORIGIN:?set the external web origin}
       OIDC_MCP_PUBLIC_ORIGIN: ${OIDC_MCP_PUBLIC_ORIGIN:?set the external MCP origin}
     volumes: !override
-      - ./infra/keycloak-unified:/opt/keycloak/data/import:ro
-      - ./infra/keycloak/themes:/opt/keycloak/themes:ro
+      - ${KEYCLOAK_UNIFIED_IMPORT_PATH:-./infra/keycloak-unified}:/opt/keycloak/data/import:ro
+      - ${KEYCLOAK_THEMES_PATH:-./infra/keycloak/themes}:/opt/keycloak/themes:ro
   keycloak-bootstrap:
     # The imported client already has its read-only service account permissions.
     # Never run the legacy client provisioning script against the unified realm.

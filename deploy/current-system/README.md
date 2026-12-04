@@ -86,10 +86,10 @@ sh ../../scripts/dev/download-alicloud-provider.sh
 6. 启动系统：
 
 ```bash
-COMPOSE_BAKE=false docker compose up -d --build
+sudo ./start-with-backup.sh
 ```
 
-`COMPOSE_BAKE=false` 与根目录启动脚本保持一致，用于规避部分 Docker Desktop 版本的 Bake builder 请求头兼容问题。
+本机备份服务在 Linux 主机上运行。macOS 本地预览仍可使用 `COMPOSE_BAKE=false docker compose up -d --build`。
 
 ## 临时兼容阿里云镜像系统类型标识错误
 
@@ -148,7 +148,7 @@ sh ../../scripts/dev/download-alicloud-provider.sh
 5. 使用镜像版 compose 启动：
 
 ```bash
-docker compose -f docker-compose.images.yml up -d
+sudo ./start-with-backup.sh -f docker-compose.images.yml
 ```
 
 镜像版 compose 默认使用以下标签：
@@ -261,3 +261,7 @@ curl -fsS http://127.0.0.1:8787/healthz
 4. 已销毁实例保持只读
 5. 到期实例会自动进入销毁任务
 6. `provisioner-worker` 必须等待 `api` healthy 后再启动，避免数据库迁移未完成时先读新列
+
+### 平台备份与换机
+
+Linux Docker 主机使用 `start-with-backup.sh` 安装本机备份服务并启动平台。教学平台新机使用 `sudo ./start-with-backup.sh --teaching`。已有部署可用 `apps/platform-backup/install.sh <Compose 项目名>` 安装服务，并为 API 和两个 worker 添加恢复目录挂载。平台管理员从工作台基础配置的阿里云账号菜单进入「平台数据备份」。部署前提、OSS 权限和换机接管见[平台备份与恢复](../../docs/operations/platform-oss-recovery.md)。
