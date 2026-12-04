@@ -60,6 +60,7 @@ describe('TemplateCanvas', () => {
         pendingLinkSourceNodeId={null}
         onSelectNode={onSelectNode}
         onOpenNode={vi.fn()}
+        onMoveNode={vi.fn()}
       />,
     );
 
@@ -129,6 +130,7 @@ describe('TemplateCanvas', () => {
         pendingLinkSourceNodeId={null}
         onSelectNode={vi.fn()}
         onOpenNode={vi.fn()}
+        onMoveNode={vi.fn()}
       />,
     );
 

@@ -120,13 +120,13 @@ describe('R0.3 class workflow', () => {
     fireEvent.keyDown(screen.getByRole('button', { name: '班级“中文培训班”的更多操作' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: '删除班级' }));
     expect(screen.getByRole('dialog', { name: '删除班级' }).textContent).toContain('本班进行中的作答将中断，学员账号、答卷和历史成绩保留');
-    fireEvent.click(within(screen.getByRole('dialog', { name: '删除班级' })).getByRole('button', { name: '删除班级', exact: true }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除班级' })).getByRole('button', { name: '删除班级' }));
     const error = await screen.findByText(message);
     expect(screen.getAllByText(message)).toHaveLength(1);
     expect(error.closest('tbody')).toBeTruthy();
     expect(screen.getByText('总数暂不可用')).toBeTruthy();
     expect(screen.queryByText(/共 0 条/)).toBeNull();
-    expect(screen.getByRole('button', { name: '跳转', exact: true })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '跳转' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('columnheader', { name: '班级名称' })).toBe(header);
     expect(screen.getByRole('searchbox', { name: '搜索班级' })).toBe(search);
     expect(screen.queryByRole('link', { name: '中文培训班' })).toBeNull();
@@ -155,7 +155,7 @@ describe('R0.3 class workflow', () => {
     render(<TeachingClassesScreen />);
     fireEvent.keyDown(await screen.findByRole('button', { name: '班级“中文培训班”的更多操作' }), { key: 'Enter' });
     expect(screen.queryByRole('menuitem', { name: '解除我的绑定' })).toBeNull();
-    fireEvent.click(await screen.findByRole('menuitem', { name: '编辑', exact: true }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '编辑' }));
     await waitFor(() => expect(screen.getByLabelText('修改班级到期时间')).toHaveProperty('disabled', false));
     expect(screen.queryByRole('table', { name: '任课老师' })).toBeNull();
     fireEvent.change(screen.getByLabelText('修改班级到期时间'), { target: { value: '' } });

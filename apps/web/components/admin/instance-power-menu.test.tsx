@@ -86,14 +86,14 @@ describe('unified instance action menu', () => {
     ready();
     render(<InstancePowerMenu {...defaults} label="更多" sources={[source('economical_stopped')]} showPowerActions={false} delegatedSchedule />);
     open();
-    expect(screen.queryByRole('menuitem', { name: '恢复开机', exact: true })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '恢复开机' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: '修改回收时间' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: '预约恢复开机' }));
     fireEvent.change(await screen.findByLabelText('恢复开机预约时间'), { target: { value: '2028-01-01T09:30' } });
     fireEvent.click(screen.getByRole('button', { name: '核对目标与影响' }));
     await waitFor(() => expect(api.previewInstancePower).toHaveBeenCalledWith('', 'token', preview.target, 'resume', '2028-01-01T01:30:00.000Z'));
     expect(api.submitInstancePower).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '关闭', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '更多操作' })));
   });
   it.each(['unknown', 'stopping'] as const)('keeps original-task lookup available while %s prevents new writes', async state => {

@@ -238,13 +238,13 @@ it('checks references after clicking Delete and only removes a paper after a fre
   render(<ContentLibrary resource="papers" />);
   async function openDelete() {
     fireEvent.keyDown(await screen.findByRole('button', { name: '更多操作 课堂卷' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: '删除', exact: true }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
     return within(await screen.findByRole('dialog', { name: '删除试卷' }));
   }
   const blocked = await openDelete();
   expect(await blocked.findByText('网络课堂')).toBeTruthy();
   expect(blocked.queryByRole('button', { name: '确认删除' })).toBeNull();
-  fireEvent.click(blocked.getByRole('button', { name: '关闭', exact: true }));
+  fireEvent.click(blocked.getByRole('button', { name: '关闭' }));
   active = false;
   const allowed = await openDelete();
   await allowed.findByText('已结束的任务仍可查看原卷面和成绩。');
@@ -626,7 +626,7 @@ it('opens a direct create link over the list and saves the selected paper versio
   fireEvent.change(panel.getByLabelText('截止时间', { exact: true }), { target: { value: '2031-06-10T11:00' } });
   fireEvent.click(panel.getByRole('button', { name: '保存草稿' }));
   await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith(expect.stringContaining('/admin/teaching/tasks/created-task?returnTo=')));
-  expect(calls.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  expect(calls.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
 });
 
 it.each([

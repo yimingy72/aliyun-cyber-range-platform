@@ -66,12 +66,13 @@ const adminSession = {
   token: 'dev-admin-token',
   idToken: 'fixture-id-token',
   refreshToken: 'fixture-refresh-token',
-  profile: { id: 'admin', username: 'admin', role: 'admin' as const },
+  sessionGeneration: 1,
+  profile: { id: 'admin', username: 'admin', role: 'admin' },
   isAdmin: true,
   isReady: true,
   login: vi.fn(),
   logout: vi.fn(),
-};
+} satisfies ReturnType<typeof adminSessionModule.useAdminSession>;
 
 const userGroups = [
   {

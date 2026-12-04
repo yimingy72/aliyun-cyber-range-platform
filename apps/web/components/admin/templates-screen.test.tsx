@@ -709,7 +709,7 @@ describe('TemplatesScreen', () => {
     fireEvent.click(enterButton);
 
     expect(pushMock).toHaveBeenCalledWith('/admin/scenarios/template-2?listReturnTo=%2Fadmin%2Fscenarios%3Fview%3Dmine%26page%3D1');
-    expect(enterButton.disabled).toBe(true);
+    expect(enterButton).toHaveProperty('disabled', true);
     expect(within(row).getByRole('button', { name: '正在进入编排...' })).toBeTruthy();
   });
 

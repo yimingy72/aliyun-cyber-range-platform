@@ -92,7 +92,7 @@ describe('M03 class management', () => {
     showClass();
     await screen.findByText('王老师');
     const colleague = within(screen.getByRole('row', { name: /李老师/ }));
-    fireEvent.click(colleague.getByRole('button', { name: '解除绑定', exact: true }));
+    fireEvent.click(colleague.getByRole('button', { name: '解除绑定' }));
     fireEvent.click(screen.getByRole('button', { name: '确认解除' }));
     await screen.findByText('最后一位有效老师不能解除绑定。');
     expect(screen.queryByRole('button', { name: '确认解除' })).toBeNull();

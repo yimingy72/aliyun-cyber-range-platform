@@ -21,7 +21,7 @@ beforeEach(() => {
 });
 
 async function fill() {
-  fireEvent.click(screen.getByRole('button', { name: '创建实例', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
   await waitFor(() => expect((screen.getByRole('combobox', { name: '靶场模板' }) as HTMLInputElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('combobox', { name: '靶场模板' }));
   fireEvent.click(screen.getByRole('option', { name: '训练模板' }));
@@ -41,7 +41,7 @@ describe('range list creation entry', () => {
   it('does not request template candidates when a creator lacks template reading', async () => {
     state.profile = { id: 'user-1', username: 'creator', role: 'user', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.orchestration.create'] }] };
     render(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
-    fireEvent.click(screen.getByRole('button', { name: '创建实例', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
     await screen.findByText('当前没有读取拓扑的权限。');
     expect(state.templates).not.toHaveBeenCalled();
     expect(state.launch).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ describe('range list creation entry', () => {
     view.unmount();
     state.launch.mockResolvedValueOnce({ id: 'range-2' });
     render(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
-    fireEvent.click(screen.getByRole('button', { name: '创建实例', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
     fireEvent.click(await screen.findByRole('button', { name: '查询原请求' }));
     await waitFor(() => expect(state.push).toHaveBeenCalledWith('/admin/ranges'));
     expect(state.launch).toHaveBeenCalledTimes(3);
@@ -127,7 +127,7 @@ describe('range list creation entry', () => {
     rerender(<RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />);
     fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
     await screen.findByText('模板读取失败，请重试。');
-    fireEvent.click(screen.getByRole('button', { name: '重试', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect((screen.getByRole('combobox', { name: '靶场模板' }) as HTMLInputElement).disabled).toBe(false));
   });
 });

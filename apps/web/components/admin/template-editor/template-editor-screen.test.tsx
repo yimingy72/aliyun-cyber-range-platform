@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateAdminSessionForLogout, writeAdminSession } from '../../../lib/admin-auth-storage';
 import { AdminPageCache } from '../admin-page-cache';
 import { setCloudWorkspaceSelection, workspaceStorageKey } from '../../../lib/cloud-workspace-selection';
-import type { AdminProfile } from '../../../lib/admin-types';
+import type { AdminProfile, RangeTemplate, RangeTemplateTopologySaveInput } from '../../../lib/admin-types';
 import type { TopologyFlowCanvas } from './topology-flow-canvas';
 
 const editorQueryState = vi.hoisted(() => ({ value: '' }));
@@ -123,7 +123,7 @@ function TopologyFlowCanvasMock({
       <button onClick={() => onViewportCommit({ x: -80, y: 40, zoom: 1.2 })} type="button">
         flow commit viewport
       </button>
-      <button onClick={onLayoutAll} type="button">flow layout all</button>
+      <button onClick={() => onLayoutAll()} type="button">flow layout all</button>
       <button onClick={onUndo} type="button">flow undo</button>
       <button onClick={onRedo} type="button">flow redo</button>
       <button
@@ -232,30 +232,24 @@ vi.mock('./topology-flow-canvas', () => ({
 import { AdminApiError } from '../../../lib/admin-api';
 import type { TemplateNode } from '../../../lib/scenario-graph';
 import { buildScenarioTemplateSpecFromTopologyGraph } from '../../../lib/topology-graph-to-scenario-template';
-import { TemplateEditorScreen as ActualTemplateEditorScreen } from './template-editor-screen';
+import { TemplateEditorScreen } from './template-editor-screen';
 import { TemplatePropertyPanel } from './template-property-panel';
 
-function normalizeTemplateFixture(template: React.ComponentProps<typeof ActualTemplateEditorScreen>['template']) {
-  const legacyTemplate = template as
-    | (React.ComponentProps<typeof ActualTemplateEditorScreen>['template'] & {
-        currentDraftVersion?: { topologyGraph?: Record<string, unknown> | null } | null;
-        currentPublishedVersion?: unknown;
-      })
-    | undefined;
-
-  return legacyTemplate
-    ? ({
-        ...legacyTemplate,
-        canManage: legacyTemplate.canManage ?? true,
-        status: legacyTemplate.status ?? (legacyTemplate.currentPublishedVersion ? 'published' : 'private'),
-        revision: legacyTemplate.revision ?? 1,
-        topologyGraph: legacyTemplate.topologyGraph ?? legacyTemplate.currentDraftVersion?.topologyGraph ?? null,
-      } as React.ComponentProps<typeof ActualTemplateEditorScreen>['template'])
-    : undefined;
+function emptyTopology(schemaVersion = '2.0.0') {
+  return { schemaVersion, nodes: [], edges: [] };
 }
 
-function TemplateEditorScreen(props: React.ComponentProps<typeof ActualTemplateEditorScreen>) {
-  return <ActualTemplateEditorScreen {...props} template={normalizeTemplateFixture(props.template)} />;
+function templateFixture(overrides: Partial<RangeTemplate> = {}): RangeTemplate {
+  return {
+    id: 'template-1',
+    name: '企业攻防靶场',
+    slug: 'enterprise-range',
+    status: 'published',
+    revision: 1,
+    canManage: true,
+    topologyGraph: emptyTopology(),
+    ...overrides,
+  };
 }
 
 function selectAdminOption(controlName: string, optionName: string) {
@@ -284,46 +278,20 @@ vi.mock('../use-admin-session', () => ({
 }));
 
 function buildUpdatedTemplateResponse(
-  payload: Record<string, unknown> | undefined,
-  overrides: Record<string, unknown> = {},
+  { topologyGraph, topologySpec, scenarioTemplateSpec, compiledProvisionSpec, compiledSpec }: Omit<RangeTemplateTopologySaveInput, 'expectedRevision'>,
+  overrides: Partial<RangeTemplate> = {},
 ) {
-  return {
-    canManage: true,
-    id: 'template-1',
-    name: '企业攻防靶场',
-    slug: 'enterprise-range',
-    version: 'v1.1.0',
-    visibility: 'private',
+  return templateFixture({
     status: 'private',
+    visibility: 'private',
     revision: 4,
-    topologyGraph: (payload?.topologyGraph as Record<string, unknown> | undefined) ?? {
-      schemaVersion: '2.0.0',
-      nodes: [],
-      edges: [],
-    },
-    ...(payload?.topologySpec ? { topologySpec: payload.topologySpec } : {}),
-    ...(payload?.scenarioTemplateSpec ? { scenarioTemplateSpec: payload.scenarioTemplateSpec } : {}),
-    ...(payload?.compiledProvisionSpec ? { compiledProvisionSpec: payload.compiledProvisionSpec } : {}),
-    ...(payload?.compiledSpec ? { compiledSpec: payload.compiledSpec } : {}),
-    currentDraftVersionId: 'draft-2',
-    currentPublishedVersionId: null,
-    currentDraftVersion: {
-      id: 'draft-2',
-      status: 'draft',
-      version: 'v1.1.0',
-      topologyGraph: (payload?.topologyGraph as Record<string, unknown> | undefined) ?? {
-        schemaVersion: '2.0.0',
-        nodes: [],
-        edges: [],
-      },
-      ...(payload?.topologySpec ? { topologySpec: payload.topologySpec } : {}),
-      ...(payload?.scenarioTemplateSpec ? { scenarioTemplateSpec: payload.scenarioTemplateSpec } : {}),
-      ...(payload?.compiledProvisionSpec ? { compiledProvisionSpec: payload.compiledProvisionSpec } : {}),
-      ...(payload?.compiledSpec ? { compiledSpec: payload.compiledSpec } : {}),
-    },
-    currentPublishedVersion: null,
+    topologyGraph,
+    topologySpec,
+    scenarioTemplateSpec,
+    compiledProvisionSpec,
+    compiledSpec,
     ...overrides,
-  };
+  });
 }
 
 beforeEach(() => {
@@ -351,7 +319,7 @@ beforeEach(() => {
   fetchRangeTemplatesMock.mockResolvedValue([]);
   fetchRangeTemplateByIdMock.mockResolvedValue(null);
   validateAndSaveRangeTemplateMock.mockImplementation(
-    async (_apiBaseUrl: string, _token: string, _id: string, payload: Record<string, unknown>) =>
+    async (_apiBaseUrl: string, _token: string, _id: string, payload: RangeTemplateTopologySaveInput) =>
       buildUpdatedTemplateResponse(payload),
   );
   fetchPlatformImagesMock.mockResolvedValue({
@@ -473,7 +441,7 @@ describe('TemplateEditorScreen', () => {
 
   it('asks before returning to the workbench with unsaved topology changes', async () => {
     editorQueryState.value = 'returnTo=%2Fadmin%2Fworkbench%3FinstanceView%3Dcurrent';
-    render(<TemplateEditorScreen template={{ id: 'home-draft', name: '工作台拓扑', slug: 'home-draft', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } }} />);
+    render(<TemplateEditorScreen template={{ id: 'home-draft', canManage: true, name: '工作台拓扑', slug: 'home-draft', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } }} />);
     fireEvent.click(screen.getByRole('button', { name: '路由器 router' }));
     fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
     expect(await screen.findByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
@@ -488,7 +456,7 @@ describe('TemplateEditorScreen', () => {
 
   it('returns directly after a viewport-only change', async () => {
     editorQueryState.value = 'returnTo=%2Fadmin%2Fworkbench';
-    render(<TemplateEditorScreen template={{ id: 'home-viewport', name: '视图拓扑', slug: 'home-viewport', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } }} />);
+    render(<TemplateEditorScreen template={{ id: 'home-viewport', canManage: true, name: '视图拓扑', slug: 'home-viewport', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } }} />);
     fireEvent.click(screen.getByRole('button', { name: 'flow commit viewport' }));
     fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
     expect(pushMock).toHaveBeenCalledWith('/admin/workbench');
@@ -497,7 +465,7 @@ describe('TemplateEditorScreen', () => {
 
   it('restores DNS configuration from a saved template and blocks stale NIC targets before API validation', async () => {
     render(<TemplateEditorScreen template={{
-      id: 'template-dns', name: '域场景', slug: 'domain-range', revision: 1,
+      id: 'template-dns', canManage: true, name: '域场景', slug: 'domain-range', revision: 1, status: 'private',
       topologyGraph: { schemaVersion: '2.0.0', nodes: [{
         id: 'member', kind: 'ecs', label: 'Windows 成员', imageId: 'windows-image',
         platformImageAssetId: 'windows-asset', imageName: 'Windows Server',
@@ -527,30 +495,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('renders the topology-flow editor workspace instead of the retired template canvas', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     expect(screen.getByText('企业攻防靶场')).toBeTruthy();
     expect(screen.getByTestId('topology-flow-canvas')).toBeTruthy();
@@ -649,30 +594,7 @@ describe('TemplateEditorScreen', () => {
               ],
     });
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     await waitFor(() => {
       expect(fetchPlatformImagesMock).toHaveBeenCalledTimes(1);
@@ -691,30 +613,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('starts a new ECS without an image and blocks topology validation until an image is selected', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -729,30 +628,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('supports only router, switch and ecs nodes in the phase-one topology editor', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     expect(screen.queryByRole('button', { name: '编辑模式' })).toBeNull();
     expect(screen.queryByRole('button', { name: '连线模式' })).toBeNull();
@@ -781,30 +657,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('uses per-kind naming, keeps router singleton, and assigns the new default switch cidr sequence', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '路由器 router' })[0]!);
@@ -859,30 +712,7 @@ describe('TemplateEditorScreen', () => {
       warning: '当前默认可用区 cn-hangzhou-h 没有精确匹配 2C2G 的 X86 按量付费实例规格。',
     });
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -907,11 +737,7 @@ describe('TemplateEditorScreen', () => {
       cpu: 1, memory: 2, regionId: 'cn-test', zoneId: 'test-zone',
       exactAvailable: false, matches: [], warning: '平台单实例执行器不支持 1C2G 规格。',
     });
-    render(<TemplateEditorScreen template={{
-      id: 'template-1', name: 'Imported scene', slug: 'imported', cloudProvider: 'alibaba_cloud', version: 'v1',
-      currentDraftVersionId: 'draft-1',
-      currentDraftVersion: { id: 'draft-1', status: 'draft', version: 'v1', topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } },
-    }} />);
+    render(<TemplateEditorScreen template={templateFixture({ name: 'Imported scene', slug: 'imported', cloudProvider: 'alibaba_cloud', status: 'private' })} />);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
     fireEvent.change(screen.getByLabelText('CPU'), { target: { value: '1' } });
@@ -950,30 +776,7 @@ describe('TemplateEditorScreen', () => {
         warning: null,
       });
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -997,30 +800,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('creates ecs without default ip and only accepts nic ip values inside the selected switch cidr', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1041,30 +821,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('creates a persisted edge in online orchestration mode and saves it with the topology graph', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -1208,30 +965,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('blocks saving when ecs custom password is invalid and surfaces the shared validation message', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1258,30 +992,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('blocks topology detection when ecs custom password is invalid', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1307,30 +1018,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('blocks publishing when ecs custom password is invalid', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1357,30 +1045,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('creates canonical edges even when linking starts from ecs or switch', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '路由器 router' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -1396,30 +1061,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('deletes the selected node and removes its related persisted edges', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1436,30 +1078,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('deletes a selected edge through the delete action', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1474,30 +1093,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('clears the ecs nic switch binding when deleting a selected switch-to-ecs edge', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1516,30 +1112,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('clears invalid nic and dnat references when deleting a node', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1558,30 +1131,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('rejects invalid links outside router -> switch and switch -> ecs in online orchestration mode', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '路由器 router' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1594,30 +1144,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('renders node-specific property drawer sections for ecs, switch, and router nodes', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -1655,30 +1182,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('opens node properties on right click without requiring a separate mode switch', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -1690,30 +1194,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('keeps addition feedback while selections are managed by the flow canvas', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     expect(screen.getByText('已添加ECS 1，可继续补充属性和关系。')).toBeTruthy();
@@ -1722,30 +1203,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('clears addition feedback without reporting a successful automatic layout', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getByRole('button', { name: '交换机 switch' }));
     expect(screen.getByText('已添加交换机 1，可继续补充属性和关系。')).toBeTruthy();
@@ -1757,30 +1215,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('deduplicates repeated flow selection callbacks after a graph update', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getByRole('button', { name: '虚拟主机 virtual client' }));
     fireEvent.click(screen.getByRole('button', { name: 'flow replay selection' }));
@@ -1789,30 +1224,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('keeps a closed property panel closed until the user activates the same node again', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getByRole('button', { name: '虚拟主机 virtual client' }));
     expect(screen.getByLabelText('主机名')).toBeTruthy();
@@ -1825,30 +1237,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('creates new ECS nodes with 2 CPU and 2 GB memory', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
 
@@ -1857,30 +1246,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('clears the selected property panel when the flow canvas clears its selection', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -1890,30 +1256,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('adds structured nic, acl, and dnat cards from the property panel actions', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -1934,30 +1277,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('shows startup fields and supports removing security, acl, and dnat rules', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -1986,30 +1306,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('shows policy and priority fields for security and acl rules', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -2025,30 +1322,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('uses selects for direction and protocol style fields in rule editors', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -2066,30 +1340,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('edits switch cidr through segmented subnet controls', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /交换机 1/ }));
@@ -2106,30 +1357,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('uses selects for nic switch binding and dnat target host selection', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -2144,87 +1372,70 @@ describe('TemplateEditorScreen', () => {
   it('does not render inferred edges when the saved topology has no explicit edges', () => {
     render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: {
-              schemaVersion: '1.0.0',
-              nodes: [
-                {
-                  id: 'router-core',
-                  kind: 'router',
-                  label: '主路由',
-                  routeRole: 'core',
-                  egressType: 'internet',
-                  bindEip: false,
-                },
-                {
-                  id: 'switch-dmz',
-                  kind: 'switch',
-                  label: 'DMZ 交换机',
-                  zoneKey: 'dmz',
-                  cidr: '10.70.10.0/24',
-                  purpose: 'public-entry',
-                  description: '',
-                  aclRules: [],
-                  nat: {
-                    snatEnabled: false,
-                    dnatMappings: [],
-                  },
-                },
-                {
-                  id: 'host-entry',
-                  kind: 'ecs',
-                  label: '边界主机',
-                  instanceName: 'host-entry',
-                  hostName: 'host-entry',
-                  zoneKey: 'dmz',
-                  role: 'entry',
-                  privateIp: '10.70.10.10',
-                  exposePublic: true,
-                  image: 'aliyun_linux_3_x64_20G_alibase',
-                  imageName: 'aliyun_linux_3_x64_20G_alibase',
-                  imageId: 'aliyun_linux_3_x64_20G_alibase',
-                  cpu: 2,
-                  memory: 4,
-                  description: '',
-                  bootPriority: 1,
-                  bootWaitSeconds: 0,
+        template={templateFixture({
+          topologyGraph: {
+            schemaVersion: '1.0.0',
+            nodes: [
+              {
+                id: 'router-core',
+                kind: 'router',
+                label: '主路由',
+                routeRole: 'core',
+                egressType: 'internet',
+                bindEip: false,
+              },
+              {
+                id: 'switch-dmz',
+                kind: 'switch',
+                label: 'DMZ 交换机',
+                zoneKey: 'dmz',
+                cidr: '10.70.10.0/24',
+                purpose: 'public-entry',
+                description: '',
+                aclRules: [],
+                nat: {
+                  snatEnabled: false,
                   dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'dmz', privateIp: '10.70.10.10' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'host-entry-nic-1',
-                      switchId: 'switch-dmz',
-                      privateIp: '10.70.10.10',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'aliyun_linux_3_x64_20G_alibase' },
-                  instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
                 },
-              ],
-              edges: [],
-            },
+              },
+              {
+                id: 'host-entry',
+                kind: 'ecs',
+                label: '边界主机',
+                instanceName: 'host-entry',
+                hostName: 'host-entry',
+                zoneKey: 'dmz',
+                role: 'entry',
+                privateIp: '10.70.10.10',
+                exposePublic: true,
+                image: 'aliyun_linux_3_x64_20G_alibase',
+                imageName: 'aliyun_linux_3_x64_20G_alibase',
+                imageId: 'aliyun_linux_3_x64_20G_alibase',
+                cpu: 2,
+                memory: 4,
+                description: '',
+                bootPriority: 1,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'dmz', privateIp: '10.70.10.10' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'host-entry-nic-1',
+                    switchId: 'switch-dmz',
+                    privateIp: '10.70.10.10',
+                    secondaryIps: [],
+                    securityGroupRules: [],
+                  },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'aliyun_linux_3_x64_20G_alibase' },
+                instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+              },
+            ],
+            edges: [],
           },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
+        })}
       />,
     );
 
@@ -2237,30 +1448,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('edits a node and keeps the change in local topology state', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -2273,30 +1461,7 @@ describe('TemplateEditorScreen', () => {
   it('derives economy-first instance candidates from cpu and memory before validation payload is saved', async () => {
     validateAndSaveRangeTemplateMock.mockClear();
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -2358,94 +1523,77 @@ describe('TemplateEditorScreen', () => {
 
     render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: {
-              schemaVersion: '2.0.0',
-              nodes: [
-                {
-                  id: 'switch-1',
-                  kind: 'switch',
-                  label: '交换机 1',
-                  position: { x: 360, y: 180 },
-                  zoneKey: 'zone-1',
-                  cidr: '10.0.0.0/24',
-                  purpose: 'business-zone',
-                  description: '',
-                  aclRules: [],
-                  nat: {
-                    snatEnabled: false,
-                    dnatMappings: [],
-                  },
-                },
-                {
-                  id: 'ecs-1',
-                  kind: 'ecs',
-                  label: 'ECS 1',
-                  position: { x: 620, y: 180 },
-                  instanceName: 'ECS 1',
-                  hostName: 'ecs-1',
-                  zoneKey: 'core',
-                  role: 'entry',
-                  privateIp: '',
-                  exposePublic: true,
-                  image: 'ubuntu_22_04_x64_20G_alibase',
-                  platformImageAssetId: 'platform-image-1',
-                  imageName: 'ubuntu_22_04_x64_20G_alibase',
-                  imageId: 'ubuntu_22_04_x64_20G_alibase',
-                  cpu: 2,
-                  memory: 2,
-                  instanceType: 'ecs.e-c1m1.large',
-                  description: '',
-                  bootPriority: 1,
-                  bootWaitSeconds: 0,
+        template={templateFixture({
+          topologyGraph: {
+            schemaVersion: '2.0.0',
+            nodes: [
+              {
+                id: 'switch-1',
+                kind: 'switch',
+                label: '交换机 1',
+                position: { x: 360, y: 180 },
+                zoneKey: 'zone-1',
+                cidr: '10.0.0.0/24',
+                purpose: 'business-zone',
+                description: '',
+                aclRules: [],
+                nat: {
+                  snatEnabled: false,
                   dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'ecs-1-nic-1',
-                      switchId: 'switch-1',
-                      privateIp: '10.0.0.13',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
-                  instanceTypeStrategy: {
-                    mode: 'fixed',
-                    instanceType: 'ecs.e-c1m1.large',
+                },
+              },
+              {
+                id: 'ecs-1',
+                kind: 'ecs',
+                label: 'ECS 1',
+                position: { x: 620, y: 180 },
+                instanceName: 'ECS 1',
+                hostName: 'ecs-1',
+                zoneKey: 'core',
+                role: 'entry',
+                privateIp: '',
+                exposePublic: true,
+                image: 'ubuntu_22_04_x64_20G_alibase',
+                platformImageAssetId: 'platform-image-1',
+                imageName: 'ubuntu_22_04_x64_20G_alibase',
+                imageId: 'ubuntu_22_04_x64_20G_alibase',
+                cpu: 2,
+                memory: 2,
+                instanceType: 'ecs.e-c1m1.large',
+                description: '',
+                bootPriority: 1,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'ecs-1-nic-1',
+                    switchId: 'switch-1',
+                    privateIp: '10.0.0.13',
+                    secondaryIps: [],
+                    securityGroupRules: [],
                   },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
+                instanceTypeStrategy: {
+                  mode: 'fixed',
+                  instanceType: 'ecs.e-c1m1.large',
                 },
-              ],
-              edges: [
-                {
-                  id: 'edge-switch-1-ecs-1',
-                  fromNodeId: 'switch-1',
-                  toNodeId: 'ecs-1',
-                  relationType: 'manual',
-                  label: '交换机 1 -> ECS 1',
-                },
-              ],
-            },
+              },
+            ],
+            edges: [
+              {
+                id: 'edge-switch-1-ecs-1',
+                fromNodeId: 'switch-1',
+                toNodeId: 'ecs-1',
+                relationType: 'manual',
+                label: '交换机 1 -> ECS 1',
+              },
+            ],
           },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
+        })}
       />,
     );
 
@@ -2498,51 +1646,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('does not render the old property-panel helper copy or save button', () => {
-    validateAndSaveRangeTemplateMock.mockResolvedValue({
-      id: 'template-1',
-      name: '企业攻防靶场',
-      slug: 'enterprise-range',
-      version: 'v1.1.0',
-      currentDraftVersionId: 'draft-2',
-      currentPublishedVersionId: 'published-1',
-      currentDraftVersion: {
-        id: 'draft-2',
-        status: 'draft',
-        version: 'v1.1.0',
-        topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-      },
-      currentPublishedVersion: {
-        id: 'published-1',
-        status: 'published',
-        version: 'v1.0.0',
-        topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-      },
-    });
-
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
@@ -2553,26 +1657,7 @@ describe('TemplateEditorScreen', () => {
   it('places 检测与保存 failure feedback beside the toolbar title', () => {
     const { container } = render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
+        template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })}
       />,
     );
 
@@ -2592,30 +1677,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('saves a pure private topology without DNAT or unintended NAT resources', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -2636,30 +1698,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('saves mappings to multiple hosts through one shared DNAT EIP', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
@@ -2699,89 +1738,72 @@ describe('TemplateEditorScreen', () => {
   it('allows topology detection when an ecs hostName is left blank', async () => {
     render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: {
-              schemaVersion: '2.0.0',
-              nodes: [
-                {
-                  id: 'switch-1',
-                  kind: 'switch',
-                  label: '交换机 1',
-                  position: { x: 360, y: 180 },
-                  zoneKey: 'zone-1',
-                  cidr: '10.0.0.0/24',
-                  purpose: 'business-zone',
-                  description: '',
-                  aclRules: [],
-                  nat: {
-                    snatEnabled: false,
-                    dnatMappings: [],
-                  },
-                },
-                {
-                  id: 'ecs-1',
-                  kind: 'ecs',
-                  label: 'ECS 1',
-                  position: { x: 620, y: 180 },
-                  instanceName: 'ECS 1',
-                  hostName: 'ecs-1',
-                  zoneKey: 'zone-1',
-                  role: 'entry',
-                  privateIp: '10.0.0.10',
-                  exposePublic: true,
-                  image: 'ubuntu_22_04_x64_20G_alibase',
-                  platformImageAssetId: 'platform-image-1',
-                  imageName: 'ubuntu_22_04_x64_20G_alibase',
-                  imageId: 'ubuntu_22_04_x64_20G_alibase',
-                  cpu: 1,
-                  memory: 2,
-                  description: '',
-                  bootPriority: 1,
-                  bootWaitSeconds: 0,
+        template={templateFixture({
+          topologyGraph: {
+            schemaVersion: '2.0.0',
+            nodes: [
+              {
+                id: 'switch-1',
+                kind: 'switch',
+                label: '交换机 1',
+                position: { x: 360, y: 180 },
+                zoneKey: 'zone-1',
+                cidr: '10.0.0.0/24',
+                purpose: 'business-zone',
+                description: '',
+                aclRules: [],
+                nat: {
+                  snatEnabled: false,
                   dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'zone-1', privateIp: '10.0.0.10' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'ecs-1-nic-1',
-                      switchId: 'switch-1',
-                      privateIp: '10.0.0.10',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
-                  instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
                 },
-              ],
-              edges: [
-                {
-                  id: 'edge-switch-1-ecs-1',
-                  fromNodeId: 'switch-1',
-                  toNodeId: 'ecs-1',
-                  relationType: 'manual',
-                },
-              ],
-            },
+              },
+              {
+                id: 'ecs-1',
+                kind: 'ecs',
+                label: 'ECS 1',
+                position: { x: 620, y: 180 },
+                instanceName: 'ECS 1',
+                hostName: 'ecs-1',
+                zoneKey: 'zone-1',
+                role: 'entry',
+                privateIp: '10.0.0.10',
+                exposePublic: true,
+                image: 'ubuntu_22_04_x64_20G_alibase',
+                platformImageAssetId: 'platform-image-1',
+                imageName: 'ubuntu_22_04_x64_20G_alibase',
+                imageId: 'ubuntu_22_04_x64_20G_alibase',
+                cpu: 1,
+                memory: 2,
+                description: '',
+                bootPriority: 1,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'zone-1', privateIp: '10.0.0.10' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'ecs-1-nic-1',
+                    switchId: 'switch-1',
+                    privateIp: '10.0.0.10',
+                    secondaryIps: [],
+                    securityGroupRules: [],
+                  },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
+                instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+              },
+            ],
+            edges: [
+              {
+                id: 'edge-switch-1-ecs-1',
+                fromNodeId: 'switch-1',
+                toNodeId: 'ecs-1',
+                relationType: 'manual',
+              },
+            ],
           },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
+        })}
       />,
     );
 
@@ -2810,89 +1832,72 @@ describe('TemplateEditorScreen', () => {
   it('restores stored switch and ecs positions from the saved topology after refresh', () => {
     render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: {
-              schemaVersion: '2.0.0',
-              nodes: [
-                {
-                  id: 'switch-1',
-                  kind: 'switch',
-                  label: '交换机 1',
-                  position: { x: 400, y: 200 },
-                  zoneKey: 'zone-1',
-                  cidr: '10.0.0.0/16',
-                  purpose: 'business-zone',
-                  description: '',
-                  aclRules: [],
-                  nat: {
-                    snatEnabled: false,
-                    dnatMappings: [],
-                  },
-                },
-                {
-                  id: 'ecs-1',
-                  kind: 'ecs',
-                  label: 'ECS 1',
-                  position: { x: 860, y: 360 },
-                  instanceName: 'ECS 1',
-                  hostName: 'ecs-1',
-                  zoneKey: 'core',
-                  role: 'entry',
-                  privateIp: '',
-                  exposePublic: true,
-                  image: 'aliyun_linux_3_x64_20G_alibase',
-                  platformImageAssetId: 'platform-image-1',
-                  imageName: 'aliyun_linux_3_x64_20G_alibase',
-                  imageId: 'aliyun_linux_3_x64_20G_alibase',
-                  cpu: 1,
-                  memory: 2,
-                  description: '',
-                  bootPriority: 1,
-                  bootWaitSeconds: 0,
+        template={templateFixture({
+          topologyGraph: {
+            schemaVersion: '2.0.0',
+            nodes: [
+              {
+                id: 'switch-1',
+                kind: 'switch',
+                label: '交换机 1',
+                position: { x: 400, y: 200 },
+                zoneKey: 'zone-1',
+                cidr: '10.0.0.0/16',
+                purpose: 'business-zone',
+                description: '',
+                aclRules: [],
+                nat: {
+                  snatEnabled: false,
                   dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'core', privateIp: '10.0.0.13' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'ecs-1-nic-1',
-                      switchId: 'switch-1',
-                      privateIp: '10.0.0.13',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'aliyun_linux_3_x64_20G_alibase' },
-                  instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
                 },
-              ],
-              edges: [
-                {
-                  id: 'edge-switch-1-ecs-1',
-                  fromNodeId: 'switch-1',
-                  toNodeId: 'ecs-1',
-                  relationType: 'manual',
-                },
-              ],
-            },
+              },
+              {
+                id: 'ecs-1',
+                kind: 'ecs',
+                label: 'ECS 1',
+                position: { x: 860, y: 360 },
+                instanceName: 'ECS 1',
+                hostName: 'ecs-1',
+                zoneKey: 'core',
+                role: 'entry',
+                privateIp: '',
+                exposePublic: true,
+                image: 'aliyun_linux_3_x64_20G_alibase',
+                platformImageAssetId: 'platform-image-1',
+                imageName: 'aliyun_linux_3_x64_20G_alibase',
+                imageId: 'aliyun_linux_3_x64_20G_alibase',
+                cpu: 1,
+                memory: 2,
+                description: '',
+                bootPriority: 1,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'core', privateIp: '10.0.0.13' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'ecs-1-nic-1',
+                    switchId: 'switch-1',
+                    privateIp: '10.0.0.13',
+                    secondaryIps: [],
+                    securityGroupRules: [],
+                  },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'aliyun_linux_3_x64_20G_alibase' },
+                instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+              },
+            ],
+            edges: [
+              {
+                id: 'edge-switch-1-ecs-1',
+                fromNodeId: 'switch-1',
+                toNodeId: 'ecs-1',
+                relationType: 'manual',
+              },
+            ],
           },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
+        })}
       />,
     );
 
@@ -2949,119 +1954,64 @@ describe('TemplateEditorScreen', () => {
       }),
     );
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     expect(screen.getByRole('button', { name: /ECS 1/ })).toBeTruthy();
   });
 
   it('reloads the full topology by template id instead of replacing it with list summary data', async () => {
-    fetchRangeTemplatesMock.mockImplementation(async (_apiBaseUrl: string, _token: string, view: 'platform' | 'mine') =>
-      view === 'mine'
-        ? [
-            {
-              id: 'template-1',
-              name: '企业攻防靶场',
-              createdBy: 'test',
-              ownerUserId: 'user-1',
-              description: 'summary only',
-              slug: 'enterprise-range',
-              version: 'v1.1.0',
-              visibility: 'private',
-              currentDraftVersionId: 'draft-1',
-              currentPublishedVersionId: null,
-              createdAt: '2026-07-16T00:00:00.000Z',
-              updatedAt: '2026-07-16T00:00:00.000Z',
-              nodeCount: 1,
-              zoneCount: 1,
-              hostCount: 1,
-            },
-          ]
-        : [],
-    );
-    fetchRangeTemplateByIdMock.mockResolvedValue(normalizeTemplateFixture({
-      id: 'template-1',
-      name: '企业攻防靶场',
-      createdBy: 'test',
-      ownerUserId: 'user-1',
+    const summary = {
+      id: 'template-1', name: '企业攻防靶场', slug: 'enterprise-range',
+      status: 'private', revision: 1, visibility: 'private', canManage: true,
+      createdBy: 'test', ownerUserId: 'user-1', description: 'summary only',
+      nodeCount: 1, zoneCount: 1, hostCount: 1,
+    } satisfies RangeTemplate;
+    fetchRangeTemplatesMock.mockImplementation(async (_url, _token, view) => view === 'mine' ? [summary] : []);
+    fetchRangeTemplateByIdMock.mockResolvedValue({
+      ...summary,
       description: 'full draft',
-      slug: 'enterprise-range',
-      version: 'v1.1.0',
-      visibility: 'private',
-      currentDraftVersionId: 'draft-1',
-      currentPublishedVersionId: null,
-      createdAt: '2026-07-16T00:00:00.000Z',
-      updatedAt: '2026-07-16T00:00:00.000Z',
-      currentDraftVersion: {
-        id: 'draft-1',
-        status: 'draft',
-        version: 'v1.1.0',
-        topologyGraph: {
-          schemaVersion: '2.0.0',
-          nodes: [
-            {
-              id: 'ecs-1',
-              kind: 'ecs',
-              label: 'ECS 1',
-              position: { x: 620, y: 180 },
-              instanceName: 'ECS 1',
-              hostName: 'ecs-1',
-              zoneKey: 'core',
-              role: 'host',
-              privateIp: '',
-              exposePublic: false,
-              image: 'ubuntu_22_04_x64_20G_alibase',
-              imageName: 'ubuntu_22_04_x64_20G_alibase',
-              imageId: 'ubuntu_22_04_x64_20G_alibase',
-              cpu: 1,
-              memory: 2,
-              description: '',
-              bootPriority: 1,
-              bootWaitSeconds: 0,
-              dnatMappings: [],
-              networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
-              portGroups: [],
-              nics: [
-                {
-                  id: 'ecs-1-nic-1',
-                  switchId: '',
-                  privateIp: '',
-                  secondaryIps: [],
-                  securityGroupRules: [],
-                },
-              ],
-              initScript: '',
-              imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
-              instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
-            },
-          ],
-          edges: [],
-        },
+      topologyGraph: {
+        schemaVersion: '2.0.0',
+        nodes: [
+          {
+            id: 'ecs-1',
+            kind: 'ecs',
+            label: 'ECS 1',
+            position: { x: 620, y: 180 },
+            instanceName: 'ECS 1',
+            hostName: 'ecs-1',
+            zoneKey: 'core',
+            role: 'host',
+            privateIp: '',
+            exposePublic: false,
+            image: 'ubuntu_22_04_x64_20G_alibase',
+            imageName: 'ubuntu_22_04_x64_20G_alibase',
+            imageId: 'ubuntu_22_04_x64_20G_alibase',
+            cpu: 1,
+            memory: 2,
+            description: '',
+            bootPriority: 1,
+            bootWaitSeconds: 0,
+            dnatMappings: [],
+            networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
+            portGroups: [],
+            nics: [
+              {
+                id: 'ecs-1-nic-1',
+                switchId: '',
+                privateIp: '',
+                secondaryIps: [],
+                securityGroupRules: [],
+              },
+            ],
+            initScript: '',
+            imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
+            instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+          },
+        ],
+        edges: [],
       },
-      currentPublishedVersion: null,
-    } as never));
+    } satisfies RangeTemplate);
 
     render(<TemplateEditorScreen templateId="template-1" />);
 
@@ -3134,67 +2084,50 @@ describe('TemplateEditorScreen', () => {
 
     render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: {
-              schemaVersion: '2.0.0',
-              nodes: [
-                {
-                  id: 'ecs-1',
-                  kind: 'ecs',
-                  label: 'ECS 1',
-                  position: { x: 620, y: 180 },
-                  instanceName: 'ECS 1',
-                  hostName: 'ecs-1',
-                  zoneKey: 'core',
-                  role: 'host',
-                  privateIp: '',
-                  exposePublic: false,
-                  image: 'ubuntu_22_04_x64_20G_alibase',
-                  imageName: 'ubuntu_22_04_x64_20G_alibase',
-                  imageId: 'ubuntu_22_04_x64_20G_alibase',
-                  cpu: 2,
-                  memory: 4,
-                  instanceType: 'ecs.e-c1m2.large',
-                  description: '',
-                  bootPriority: 1,
-                  bootWaitSeconds: 0,
-                  dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'ecs-1-nic-1',
-                      switchId: '',
-                      privateIp: '',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
-                  instanceTypeStrategy: { mode: 'fixed', instanceType: 'ecs.e-c1m2.large' },
-                },
-              ],
-              edges: [],
-            },
+        template={templateFixture({
+          topologyGraph: {
+            schemaVersion: '2.0.0',
+            nodes: [
+              {
+                id: 'ecs-1',
+                kind: 'ecs',
+                label: 'ECS 1',
+                position: { x: 620, y: 180 },
+                instanceName: 'ECS 1',
+                hostName: 'ecs-1',
+                zoneKey: 'core',
+                role: 'host',
+                privateIp: '',
+                exposePublic: false,
+                image: 'ubuntu_22_04_x64_20G_alibase',
+                imageName: 'ubuntu_22_04_x64_20G_alibase',
+                imageId: 'ubuntu_22_04_x64_20G_alibase',
+                cpu: 2,
+                memory: 4,
+                instanceType: 'ecs.e-c1m2.large',
+                description: '',
+                bootPriority: 1,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'ecs-1-nic-1',
+                    switchId: '',
+                    privateIp: '',
+                    secondaryIps: [],
+                    securityGroupRules: [],
+                  },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
+                instanceTypeStrategy: { mode: 'fixed', instanceType: 'ecs.e-c1m2.large' },
+              },
+            ],
+            edges: [],
           },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
+        })}
       />,
     );
 
@@ -3208,90 +2141,73 @@ describe('TemplateEditorScreen', () => {
 
     render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: {
-              schemaVersion: '2.0.0',
-              nodes: [
-                {
-                  id: 'switch-1',
-                  kind: 'switch',
-                  label: '交换机 1',
-                  position: { x: 360, y: 180 },
-                  zoneKey: 'zone-1',
-                  cidr: '10.0.0.0/24',
-                  purpose: 'business-zone',
-                  description: '',
-                  aclRules: [],
-                  nat: {
-                    snatEnabled: false,
-                    dnatMappings: [],
-                  },
-                },
-                {
-                  id: 'ecs-1',
-                  kind: 'ecs',
-                  label: 'ECS 1',
-                  position: { x: 620, y: 180 },
-                  instanceName: 'ECS 1',
-                  hostName: 'ecs-1',
-                  zoneKey: 'zone-1',
-                  role: 'entry',
-                  privateIp: '10.0.0.13',
-                  exposePublic: true,
-                  image: 'ubuntu_22_04_x64_20G_alibase',
-                  platformImageAssetId: 'platform-image-1',
-                  imageName: 'ubuntu_22_04_x64_20G_alibase',
-                  imageId: 'ubuntu_22_04_x64_20G_alibase',
-                  cpu: 8,
-                  memory: 16,
-                  instanceType: 'ecs.custom.saved',
-                  description: '',
-                  bootPriority: 1,
-                  bootWaitSeconds: 0,
+        template={templateFixture({
+          topologyGraph: {
+            schemaVersion: '2.0.0',
+            nodes: [
+              {
+                id: 'switch-1',
+                kind: 'switch',
+                label: '交换机 1',
+                position: { x: 360, y: 180 },
+                zoneKey: 'zone-1',
+                cidr: '10.0.0.0/24',
+                purpose: 'business-zone',
+                description: '',
+                aclRules: [],
+                nat: {
+                  snatEnabled: false,
                   dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'zone-1', privateIp: '10.0.0.13' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'ecs-1-nic-1',
-                      switchId: 'switch-1',
-                      privateIp: '10.0.0.13',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
-                  instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
                 },
-              ],
-              edges: [
-                {
-                  id: 'edge-switch-1-ecs-1',
-                  fromNodeId: 'switch-1',
-                  toNodeId: 'ecs-1',
-                  relationType: 'manual',
-                },
-              ],
-            },
+              },
+              {
+                id: 'ecs-1',
+                kind: 'ecs',
+                label: 'ECS 1',
+                position: { x: 620, y: 180 },
+                instanceName: 'ECS 1',
+                hostName: 'ecs-1',
+                zoneKey: 'zone-1',
+                role: 'entry',
+                privateIp: '10.0.0.13',
+                exposePublic: true,
+                image: 'ubuntu_22_04_x64_20G_alibase',
+                platformImageAssetId: 'platform-image-1',
+                imageName: 'ubuntu_22_04_x64_20G_alibase',
+                imageId: 'ubuntu_22_04_x64_20G_alibase',
+                cpu: 8,
+                memory: 16,
+                instanceType: 'ecs.custom.saved',
+                description: '',
+                bootPriority: 1,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'zone-1', privateIp: '10.0.0.13' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'ecs-1-nic-1',
+                    switchId: 'switch-1',
+                    privateIp: '10.0.0.13',
+                    secondaryIps: [],
+                    securityGroupRules: [],
+                  },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
+                instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+              },
+            ],
+            edges: [
+              {
+                id: 'edge-switch-1-ecs-1',
+                fromNodeId: 'switch-1',
+                toNodeId: 'ecs-1',
+                relationType: 'manual',
+              },
+            ],
           },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
+        })}
       />,
     );
 
@@ -3346,30 +2262,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('stores platformImageAssetId, imageName, imageId, and final instanceType when validating an ecs node', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture()} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -3459,32 +2352,7 @@ describe('TemplateEditorScreen', () => {
       topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
     });
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          status: 'private',
-          revision: 3,
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ revision: 3, status: 'private', topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -3747,30 +2615,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('blocks publishing when the canvas has unsaved topology changes', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: '发布到平台' }));
@@ -3780,30 +2625,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('warns when the current topology is already published', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getByRole('button', { name: '发布到平台' }));
 
@@ -3817,118 +2639,101 @@ describe('TemplateEditorScreen', () => {
 
     render(
       <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: {
-              schemaVersion: '2.0.0',
-              nodes: [
-                {
-                  id: 'switch-1',
-                  kind: 'switch',
-                  label: '交换机 1',
-                  position: { x: 360, y: 180 },
-                  zoneKey: 'zone-1',
-                  cidr: '10.0.0.0/16',
-                  purpose: 'business-zone',
-                  description: '',
-                  aclRules: [],
-                  nat: {
-                    snatEnabled: false,
-                    dnatMappings: [],
+        template={templateFixture({
+          topologyGraph: {
+            schemaVersion: '2.0.0',
+            nodes: [
+              {
+                id: 'switch-1',
+                kind: 'switch',
+                label: '交换机 1',
+                position: { x: 360, y: 180 },
+                zoneKey: 'zone-1',
+                cidr: '10.0.0.0/16',
+                purpose: 'business-zone',
+                description: '',
+                aclRules: [],
+                nat: {
+                  snatEnabled: false,
+                  dnatMappings: [],
+                },
+              },
+              {
+                id: 'ecs-1',
+                kind: 'ecs',
+                label: 'ECS 1',
+                position: { x: 620, y: 180 },
+                instanceName: 'ECS 1',
+                hostName: 'ecs-1',
+                zoneKey: 'core',
+                role: 'entry',
+                privateIp: '',
+                exposePublic: true,
+                image: 'ubuntu_22_04_x64_20G_alibase',
+                platformImageAssetId: 'platform-image-1',
+                imageName: 'ubuntu_22_04_x64_20G_alibase',
+                imageId: 'ubuntu_22_04_x64_20G_alibase',
+                cpu: 1,
+                memory: 2,
+                description: '',
+                bootPriority: 1,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'ecs-1-nic-1',
+                    switchId: 'switch-1',
+                    privateIp: '10.0.0.4',
+                    secondaryIps: [],
+                    securityGroupRules: [],
                   },
-                },
-                {
-                  id: 'ecs-1',
-                  kind: 'ecs',
-                  label: 'ECS 1',
-                  position: { x: 620, y: 180 },
-                  instanceName: 'ECS 1',
-                  hostName: 'ecs-1',
-                  zoneKey: 'core',
-                  role: 'entry',
-                  privateIp: '',
-                  exposePublic: true,
-                  image: 'ubuntu_22_04_x64_20G_alibase',
-                  platformImageAssetId: 'platform-image-1',
-                  imageName: 'ubuntu_22_04_x64_20G_alibase',
-                  imageId: 'ubuntu_22_04_x64_20G_alibase',
-                  cpu: 1,
-                  memory: 2,
-                  description: '',
-                  bootPriority: 1,
-                  bootWaitSeconds: 0,
-                  dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'ecs-1-nic-1',
-                      switchId: 'switch-1',
-                      privateIp: '10.0.0.4',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
-                  instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
-                },
-                {
-                  id: 'ecs-2',
-                  kind: 'ecs',
-                  label: 'ECS 2',
-                  position: { x: 620, y: 300 },
-                  instanceName: 'ECS 2',
-                  hostName: 'ecs-2',
-                  zoneKey: 'core',
-                  role: 'host',
-                  privateIp: '',
-                  exposePublic: false,
-                  image: 'ubuntu_22_04_x64_20G_alibase',
-                  platformImageAssetId: 'platform-image-1',
-                  imageName: 'ubuntu_22_04_x64_20G_alibase',
-                  imageId: 'ubuntu_22_04_x64_20G_alibase',
-                  cpu: 1,
-                  memory: 2,
-                  description: '',
-                  bootPriority: 2,
-                  bootWaitSeconds: 0,
-                  dnatMappings: [],
-                  networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
-                  portGroups: [],
-                  nics: [
-                    {
-                      id: 'ecs-2-nic-1',
-                      switchId: 'switch-1',
-                      privateIp: '10.0.0.4',
-                      secondaryIps: [],
-                      securityGroupRules: [],
-                    },
-                  ],
-                  initScript: '',
-                  imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
-                  instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
-                },
-              ],
-              edges: [],
-            },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
+                instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+              },
+              {
+                id: 'ecs-2',
+                kind: 'ecs',
+                label: 'ECS 2',
+                position: { x: 620, y: 300 },
+                instanceName: 'ECS 2',
+                hostName: 'ecs-2',
+                zoneKey: 'core',
+                role: 'host',
+                privateIp: '',
+                exposePublic: false,
+                image: 'ubuntu_22_04_x64_20G_alibase',
+                platformImageAssetId: 'platform-image-1',
+                imageName: 'ubuntu_22_04_x64_20G_alibase',
+                imageId: 'ubuntu_22_04_x64_20G_alibase',
+                cpu: 1,
+                memory: 2,
+                description: '',
+                bootPriority: 2,
+                bootWaitSeconds: 0,
+                dnatMappings: [],
+                networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
+                portGroups: [],
+                nics: [
+                  {
+                    id: 'ecs-2-nic-1',
+                    switchId: 'switch-1',
+                    privateIp: '10.0.0.4',
+                    secondaryIps: [],
+                    securityGroupRules: [],
+                  },
+                ],
+                initScript: '',
+                imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
+                instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+              },
+            ],
+            edges: [],
           },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-        }}
+        })}
       />,
     );
 
@@ -3943,30 +2748,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('updates node positions in the local topology state after the flow canvas commits a drag batch', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: 'flow commit positions' }));
@@ -3986,30 +2768,7 @@ describe('TemplateEditorScreen', () => {
       topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
     });
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -4041,7 +2800,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   const savedTopologyFixture = {
-    id: 'saved-template', name: '已保存拓扑', slug: 'saved-topology', revision: 7,
+    id: 'saved-template', canManage: true, name: '已保存拓扑', slug: 'saved-topology', revision: 7,
     status: 'private' as const,
     topologyGraph: {
       schemaVersion: '2.0.0',
@@ -4157,30 +2916,7 @@ describe('TemplateEditorScreen', () => {
       }),
     );
 
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     fireEvent.click(screen.getAllByRole('button', { name: '虚拟主机 virtual client' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: '交换机 switch' })[0]!);
@@ -4205,30 +2941,7 @@ describe('TemplateEditorScreen', () => {
 
 
   it('does not expose extended network resource entry points in phase one', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: 'published-1',
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: {
-            id: 'published-1',
-            status: 'published',
-            version: 'v1.0.0',
-            topologyGraph: { schemaVersion: '1.0.0', nodes: [], edges: [] },
-          },
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ topologyGraph: emptyTopology('1.0.0') })} />);
 
     expect(screen.queryByRole('button', { name: /NAT 网关/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /^EIP/i })).toBeNull();
@@ -4237,27 +2950,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('commits valid flow edits to history and the save payload without persisting before detection', async () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          revision: 3,
-          status: 'private',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: null,
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: null,
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ revision: 3, status: 'private' })} />);
 
     fireEvent.click(screen.getByRole('button', { name: '虚拟主机 virtual client' }));
     fireEvent.click(screen.getByRole('button', { name: '交换机 switch' }));
@@ -4298,27 +2991,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('undoes property drafts without losing the preceding connection or drag snapshot', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          revision: 3,
-          status: 'private',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: null,
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: null,
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ revision: 3, status: 'private' })} />);
 
     fireEvent.click(screen.getByRole('button', { name: '交换机 switch' }));
     fireEvent.click(screen.getByRole('button', { name: '虚拟主机 virtual client' }));
@@ -4341,27 +3014,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('rejects invalid flow connections without creating a history entry', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          revision: 3,
-          status: 'private',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: null,
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: null,
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ revision: 3, status: 'private' })} />);
 
     fireEvent.click(screen.getByRole('button', { name: '交换机 switch' }));
     fireEvent.click(screen.getByRole('button', { name: '虚拟主机 virtual client' }));
@@ -4376,27 +3029,7 @@ describe('TemplateEditorScreen', () => {
   });
 
   it('uses the same bulk delete callback for the flow canvas and restores the property panel on a new single selection', () => {
-    render(
-      <TemplateEditorScreen
-        template={{
-          id: 'template-1',
-          name: '企业攻防靶场',
-          slug: 'enterprise-range',
-          version: 'v1.1.0',
-          revision: 3,
-          status: 'private',
-          currentDraftVersionId: 'draft-1',
-          currentPublishedVersionId: null,
-          currentDraftVersion: {
-            id: 'draft-1',
-            status: 'draft',
-            version: 'v1.1.0',
-            topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
-          },
-          currentPublishedVersion: null,
-        }}
-      />,
-    );
+    render(<TemplateEditorScreen template={templateFixture({ revision: 3, status: 'private' })} />);
 
     fireEvent.click(screen.getByRole('button', { name: '交换机 switch' }));
     fireEvent.click(screen.getByRole('button', { name: '虚拟主机 virtual client' }));
@@ -4421,7 +3054,7 @@ describe('TemplateEditorScreen', () => {
 });
 
 describe('template authoring regression recovery', () => {
-  const emptyTemplate = {id:'audit',name:'Audit',slug:'audit',revision:1,status:'private' as const,visibility:'private' as const,topologyGraph:{schemaVersion:'2.0.0',nodes:[],edges:[]}};
+  const emptyTemplate = templateFixture({ id: 'audit', name: 'Audit', slug: 'audit', status: 'private', visibility: 'private' });
   it('keeps node IDs unique after deleting an earlier ECS', () => {
     render(<TemplateEditorScreen template={emptyTemplate} />);
     fireEvent.click(screen.getByRole('button',{name:'路由器 router'}));
@@ -4486,7 +3119,7 @@ describe('template authoring regression recovery', () => {
 });
 
 describe('final authoring coverage: recreated nodes', () => {
-  const emptyTemplate = { id: 'recreated', name: 'Recreated', slug: 'recreated', revision: 1, status: 'private' as const, visibility: 'private' as const, topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] } };
+  const emptyTemplate = templateFixture({ id: 'recreated', name: 'Recreated', slug: 'recreated', status: 'private', visibility: 'private' });
   const graphFromCache = () => JSON.parse(window.localStorage.getItem('template-editor:topology-cache:recreated:1')!).topologyGraph;
 
   it('deletes and recreates a Router without colliding with remaining imported node IDs', () => {
@@ -4537,7 +3170,7 @@ it.each(['missing host', 'unattached NIC'])('checks every DNAT mapping and rejec
     { id: 'switch-b', kind: 'switch', label: 'B', zoneKey: 'b', cidr: '10.0.1.0/24', purpose: 'internal', aclRules: [], nat: { snatEnabled: false, dnatMappings: invalidTarget === 'unattached NIC' ? [invalid] : [] } },
     { id: 'host', kind: 'ecs', label: 'Host', zoneKey: 'a', role: 'host', privateIp: '10.0.0.10', exposePublic: false, platformImageAssetId: 'platform-image-1', image: 'Ubuntu 24.04 LTS', imageName: 'Ubuntu 24.04 LTS', imageId: 'ubuntu_24_04_x64_20G_alibase', cpu: 1, memory: 2, dnatMappings: [], networkInterfaces: [], portGroups: [], nics: [{ id: 'primary', switchId: 'switch-a', privateIp: '10.0.0.10', secondaryIps: [], securityGroupRules: [] }], initScript: '', imageStrategy: { mode: 'fixed', imageId: 'ubuntu_24_04_x64_20G_alibase' }, instanceTypeStrategy: { mode: 'auto' } },
   ];
-  render(<TemplateEditorScreen template={{ id: 'target-validation', name: 'Targets', slug: 'targets', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes, edges: [
+  render(<TemplateEditorScreen template={{ id: 'target-validation', canManage: true, name: 'Targets', slug: 'targets', revision: 1, status: 'private', topologyGraph: { schemaVersion: '2.0.0', nodes, edges: [
     { id: 'router-a', fromNodeId: 'router', toNodeId: 'switch-a', relationType: 'manual' },
     { id: 'router-b', fromNodeId: 'router', toNodeId: 'switch-b', relationType: 'manual' },
     { id: 'a-host', fromNodeId: 'switch-a', toNodeId: 'host', relationType: 'manual' },
@@ -4560,7 +3193,7 @@ it.each([80, 8081])('surfaces the Alibaba compiler DNAT backend constraint befor
       dnatMappings: [], networkInterfaces: [], portGroups: [], nics: [{ id: 'primary', switchId: 'switch-a', privateIp: '10.0.0.10', secondaryIps: [], securityGroupRules: [] }],
       initScript: '', imageStrategy: { mode: 'fixed', imageId: 'ubuntu_24_04_x64_20G_alibase' }, instanceTypeStrategy: { mode: 'auto' } },
   ];
-  render(<TemplateEditorScreen template={{ id: 'backend-uniqueness', name: 'Backend uniqueness', slug: 'backend-uniqueness', revision: 1, status: 'private', topologyGraph: {
+  render(<TemplateEditorScreen template={{ id: 'backend-uniqueness', canManage: true, name: 'Backend uniqueness', slug: 'backend-uniqueness', revision: 1, status: 'private', topologyGraph: {
     schemaVersion: '2.0.0', nodes, edges: [
       { id: 'router-a', fromNodeId: 'router', toNodeId: 'switch-a', relationType: 'manual' },
       { id: 'a-host', fromNodeId: 'switch-a', toNodeId: 'host', relationType: 'manual' },
@@ -4582,7 +3215,7 @@ it.each([80, 8081])('surfaces the Alibaba compiler DNAT backend constraint befor
 
 function userFlowTemplate(id = 'new', name = 'Draft A') {
   return {
-    id, name, slug: 'user-flow', version: 'v1', draftId: name, status: 'private' as const, visibility: 'private' as const, revision: 1,
+    id, name, slug: 'user-flow', canManage: true, draftId: name, status: 'private' as const, visibility: 'private' as const, revision: 1,
     topologyGraph: {
       schemaVersion: '2.0.0',
       nodes: [

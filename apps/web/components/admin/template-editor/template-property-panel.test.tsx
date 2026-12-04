@@ -3,13 +3,14 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { EcsTemplateNode } from '../../../lib/scenario-graph';
 import { TemplatePropertyPanel, type TemplateNode } from './template-property-panel';
 
 afterEach(() => {
   cleanup();
 });
 
-function createEcsNodeWithPlatformDefaults(): TemplateNode {
+function createEcsNodeWithPlatformDefaults() {
   return {
     id: 'ecs-1',
     kind: 'ecs',
@@ -40,7 +41,7 @@ function createEcsNodeWithPlatformDefaults(): TemplateNode {
     initScript: '',
     imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase' },
     instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
-  };
+  } satisfies EcsTemplateNode;
 }
 
 describe('TemplatePropertyPanel', () => {
@@ -854,6 +855,7 @@ describe('TemplatePropertyPanel', () => {
             regionId: 'cn-hangzhou',
             sourceScope: 'public',
             enabled: true,
+            tags: [],
             sourceSnapshotId: 'snapshot-1',
             createdAt: '2026-07-03T00:00:00.000Z',
             updatedAt: '2026-07-03T00:00:00.000Z',

@@ -75,6 +75,20 @@ vi.mock('../../lib/admin-api', () => ({
 
 import { SingleInstancesScreen } from './single-instances-screen';
 
+function capturePolling(...delays: number[]) {
+  const browser: Window = window;
+  const setInterval = browser.setInterval.bind(browser);
+  const polls: Array<() => void> = [];
+  const interval = vi.spyOn(browser, 'setInterval').mockImplementation((callback, delay, ...args) => {
+    if (typeof callback === 'function' && delay !== undefined && delays.includes(delay)) {
+      polls.push(() => callback(...args));
+      return -polls.length;
+    }
+    return setInterval(callback, delay, ...args);
+  });
+  return { interval, polls };
+}
+
 function createDeferred<T>() {
   let resolve: (value: T) => void;
   let reject: (reason?: unknown) => void;
@@ -179,7 +193,7 @@ describe('SingleInstancesScreen list states', () => {
     expect(screen.getByRole('table', { name: '实例历史' })).toBeTruthy();
     expect(screen.getByText('结束时间')).toBeTruthy();
     expect(screen.getByRole('status', { name: '正在加载实例历史' })).toBeTruthy();
-    expect(fetchSingleInstancesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', { view: 'history' });
+    expect(fetchSingleInstancesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', { view: 'history', historyJobs: true });
     expect(replaceStateSpy).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -256,7 +270,7 @@ describe('SingleInstancesScreen list states', () => {
       expect(fetchSingleInstancesMock).toHaveBeenLastCalledWith(
         'http://localhost:3001',
         'dev-admin-token',
-        { view: 'history' },
+        { view: 'history', historyJobs: true },
       );
     });
 
@@ -267,13 +281,7 @@ describe('SingleInstancesScreen list states', () => {
 
   it('silently polls changing instances without replaying unchanged rows or overlapping requests', async () => {
     const pendingRefresh = createDeferred<unknown>();
-    const polls: Array<() => void> = [];
-    vi.spyOn(window, 'setInterval').mockImplementation((callback, delay) => {
-      if (delay === 100) {
-        polls.push(callback as () => void);
-      }
-      return 1;
-    });
+    const { polls } = capturePolling(100);
     fetchSingleInstancesMock
       .mockResolvedValueOnce([{ ...activeInstance, status: 'creating' }])
       .mockReturnValueOnce(pendingRefresh.promise);
@@ -318,26 +326,22 @@ describe('SingleInstancesScreen list states', () => {
   });
 
   it('stops rapid polling after a job finishes and pauses when the browser tab or route is hidden', async () => {
-    const callbacks: Array<() => void> = [];
     let hidden = false;
     vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
-    const interval = vi.spyOn(window, 'setInterval').mockImplementation((callback, delay) => {
-      if (delay === 100 || delay === 60_000) callbacks.push(callback as () => void);
-      return callbacks.length;
-    });
+    const { interval, polls } = capturePolling(100, 60_000);
     const clearInterval = vi.spyOn(window, 'clearInterval');
     fetchSingleInstancesMock.mockResolvedValueOnce([{ ...activeInstance, status: 'creating' }]).mockResolvedValue([activeInstance]);
     const view = render(<SingleInstancesScreen pollIntervalMs={100} />);
     await screen.findByText('web-lab-01');
     expect(interval).toHaveBeenLastCalledWith(expect.any(Function), 100);
-    await act(async () => { callbacks.at(-1)?.(); });
+    await act(async () => { polls.at(-1)?.(); });
     expect(interval).toHaveBeenLastCalledWith(expect.any(Function), 60_000);
     expect(await within(screen.getByRole('table', { name: '实例列表' })).findByText('运行中')).toBeTruthy();
 
     hidden = true;
     fireEvent(document, new Event('visibilitychange'));
-    expect(clearInterval).toHaveBeenLastCalledWith(2);
-    act(() => { callbacks.at(-1)?.(); });
+    expect(clearInterval).toHaveBeenLastCalledWith(-2);
+    act(() => { polls.at(-1)?.(); });
     expect(fetchSingleInstancesMock).toHaveBeenCalledTimes(2);
     hidden = false;
     await act(async () => { fireEvent(document, new Event('visibilitychange')); });
@@ -346,20 +350,14 @@ describe('SingleInstancesScreen list states', () => {
 
     routeState.active = false;
     view.rerender(<SingleInstancesScreen pollIntervalMs={100} />);
-    expect(clearInterval).toHaveBeenLastCalledWith(3);
+    expect(clearInterval).toHaveBeenLastCalledWith(-3);
     fireEvent.focus(window);
     expect(fetchSingleInstancesMock).toHaveBeenCalledTimes(3);
   });
 
   it('adds an in-table retryable error row ahead of retained rows when revalidation fails', async () => {
     const failedRefresh = createDeferred<unknown>();
-    const polls: Array<() => void> = [];
-    vi.spyOn(window, 'setInterval').mockImplementation((callback, delay) => {
-      if (delay === 100) {
-        polls.push(callback as () => void);
-      }
-      return 1;
-    });
+    const { polls } = capturePolling(100);
     fetchSingleInstancesMock
       .mockResolvedValueOnce([{ ...activeInstance, status: 'creating' }])
       .mockReturnValueOnce(failedRefresh.promise)
@@ -396,13 +394,7 @@ describe('SingleInstancesScreen list states', () => {
 
   it('keeps the in-table retry affordance above an empty search result when revalidation fails', async () => {
     const failedRefresh = createDeferred<unknown>();
-    const polls: Array<() => void> = [];
-    vi.spyOn(window, 'setInterval').mockImplementation((callback, delay) => {
-      if (delay === 100) {
-        polls.push(callback as () => void);
-      }
-      return 1;
-    });
+    const { polls } = capturePolling(100);
     fetchSingleInstancesMock
       .mockResolvedValueOnce([{ ...activeInstance, status: 'creating' }])
       .mockReturnValueOnce(failedRefresh.promise)

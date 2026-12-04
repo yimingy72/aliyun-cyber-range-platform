@@ -168,6 +168,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
     setSelected(current => current.length ? current.map(item => data.items.find(row => row.id === item.id) ?? item) : current);
   }, [data]);
   const [createOpen, setCreateOpen] = useState(false);
+  useEffect(() => setCreateOpen(false), [classFilter]);
   const [accountTarget, setAccountTarget] = useState<{ learner: ManagedLearner; action: TeachingLearnerAccountAction } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeTone, setNoticeTone] = useState<AdminNoticeTone>('success');

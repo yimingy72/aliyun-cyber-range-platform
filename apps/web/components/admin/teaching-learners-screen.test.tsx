@@ -70,7 +70,7 @@ describe('R0.3 learner list and stable details', () => {
     render(<TeachingLearnersScreen />);
     await screen.findByRole('link', { name: '中文学员' });
     fireEvent.change(screen.getByLabelText('搜索学员'), { target: { value: '  新同学  ' } });
-    expect(screen.queryByRole('button', { name: '搜索', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '搜索' })).toBeNull();
     fireEvent.submit(screen.getByRole('search', { name: '按用户名搜索' }));
     const target = new URL(window.location.href);
     expect(target.searchParams.get('search')).toBe('新同学'); expect(target.searchParams.get('page')).toBeNull();
@@ -105,8 +105,8 @@ describe('R0.3 learner list and stable details', () => {
     await screen.findByRole('link', { name: '中文学员' });
     expect(mocks.learners.mock.calls[0][2]).toMatchObject({ classId: 'class-a', search: '中文', page: 2 });
     expect(screen.queryByRole('combobox', { name: '按班级筛选' })).toBeNull();
-    expect(screen.queryByRole('heading', { name: '学员管理', exact: true })).toBeNull();
-    expect(screen.queryByRole('heading', { name: '学员', exact: true })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '学员管理' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '学员' })).toBeNull();
     expect(screen.queryByRole('columnheader', { name: '当前班级' })).toBeNull();
     expect(screen.queryByRole('columnheader', { name: '到期时间' })).toBeNull();
     const href = new URL(screen.getByRole('link', { name: '中文学员' }).getAttribute('href')!, 'https://platform.invalid');
@@ -132,11 +132,11 @@ describe('R0.3 learner list and stable details', () => {
     expect(Boolean(screen.queryByRole('columnheader', { name: '到期时间' }))).toBe(!embedded);
     expect(Boolean(within(row).queryByText(/2099-12-31/))).toBe(!embedded);
     expect(within(row).getByText('已停用')).toBeTruthy();
-    expect(within(row).getByRole('button', { name: '重置密码', exact: true })).toBeTruthy();
-    expect(within(row).getByRole('button', { name: '删除', exact: true })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '重置密码' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '删除' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '导入记录' })).toBeNull();
     expect(screen.queryByRole('button', { name: '账号操作记录' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '导入学员', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '导入学员' }));
     const importTarget = new URL(mocks.router.push.mock.calls.at(-1)![0], 'https://platform.invalid');
     expect(importTarget.pathname).toBe('/admin/teaching/imports/new');
     const returnUrl = new URL(importTarget.searchParams.get('returnTo')!, 'https://platform.invalid');
@@ -166,11 +166,11 @@ describe('R0.3 learner list and stable details', () => {
     fireEvent.click(dialog.getByRole('button', { name: '创建学员' }));
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
     expect(mocks.create.mock.calls[0][3].expectedVersion).toBe(3);
-    await waitFor(() => expect((dialog.getByRole('button', { name: '关闭', exact: true }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((dialog.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(false));
     expect(dialog.queryByRole('button', { name: '刷新开通状态' })).toBeNull();
     expect(mocks.operation).not.toHaveBeenCalled();
     expect(changed).toHaveBeenCalledTimes(1); expect(mocks.classes).toHaveBeenCalledTimes(2);
-    fireEvent.click(dialog.getByRole('button', { name: '关闭', exact: true }));
+    fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
     fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
     dialog = within(screen.getByRole('dialog'));
     fireEvent.change(dialog.getByLabelText('新学员用户名'), { target: { value: '第二位学员' } });
@@ -191,7 +191,7 @@ describe('R0.3 learner list and stable details', () => {
     expect(screen.queryByText('old-number')).toBeNull(); expect(screen.queryByText('old@example.test')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '账号操作记录' }));
     await waitFor(() => expect(mocks.operations.mock.calls[0][3]).toMatchObject({ userId: 'stable-user-id' }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭', exact: true }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
     expect(mocks.router.push).toHaveBeenCalledWith('/admin/teaching/classes/class-a?tab=learners&learnerPage=2');
   });
@@ -231,7 +231,7 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     const passwordView = within(screen.getByRole('region', { name: '账号密码' }));
     await passwordView.findByText('当前没有查看普通学员保存密码的功能权限。');
     expect(screen.getByRole('heading', { name: '中文学员' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '重置密码', exact: true })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('button', { name: '重置密码' })).toHaveProperty('disabled', false);
     expect(screen.getByRole('button', { name: '移出班级' })).toHaveProperty('disabled', false);
     expect(passwordView.getByRole('button', { name: '重试读取' })).toBeTruthy();
     expect(screen.queryByText('账号管理范围已变化，请返回学员列表重新核验。')).toBeNull();
@@ -252,13 +252,13 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
     await waitFor(() => expect(mocks.passwordRecord).toHaveBeenCalledTimes(1));
     const oldSignal = mocks.passwordRecord.mock.calls[0][3].signal as AbortSignal;
-    fireEvent.click(screen.getByRole('button', { name: '重置密码', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '重置密码' }));
     expect(oldSignal.aborted).toBe(true);
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重置密码' })).toHaveProperty('disabled', false));
     fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
     const dialog = within(screen.getByRole('dialog'));
     await dialog.findByText('密码已重置。');
-    fireEvent.click(dialog.getByRole('button', { name: '关闭', exact: true }));
+    fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
     fireEvent.click(await screen.findByRole('button', { name: '查看账号密码' }));
     await screen.findByDisplayValue(newPassword);
     await act(async () => finishOld({ operationId: 'old-setting', userId: learner.id, username: learner.username, password: oldPassword }));
@@ -291,7 +291,7 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     mocks.resetPassword.mockResolvedValueOnce(failed).mockResolvedValueOnce({ ...failed, id: 'corrected-reset', operationId: 'corrected-reset', state: 'completed', message: '账号操作已完成。' });
     render(<TeachingLearnersScreen />);
     await screen.findByRole('link', { name: '中文学员' });
-    fireEvent.click(screen.getByRole('button', { name: '重置密码', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '重置密码' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认重置密码' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.change(screen.getByLabelText('学员新密码'), { target: { value: 'rejected-password' } });
     fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
@@ -299,11 +299,11 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     const rejection = await dialog.findByText(failed.message);
     expect(rejection.closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('error');
     expect(dialog.queryByRole('button', { name: '重试原操作' })).toBeNull();
-    await waitFor(() => expect((dialog.getByRole('button', { name: '关闭', exact: true }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(dialog.getByRole('button', { name: '关闭', exact: true }));
+    await waitFor(() => expect((dialog.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
     expect(screen.getByText(failed.message).closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('error');
     mocks.accountActions.mockResolvedValueOnce({ ...accountActions, identityVersion: 8 });
-    fireEvent.click(screen.getByRole('button', { name: '重置密码', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '重置密码' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认重置密码' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.change(screen.getByLabelText('学员新密码'), { target: { value: 'CorrectedPassword!234' } });
     fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
@@ -330,12 +330,12 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     render(<TeachingLearnersScreen />);
     await screen.findByRole('link', { name: '中文学员' });
     const row = screen.getByRole('row', { name: /中文学员/ });
-    expect(within(row).queryByRole('button', { name: '禁用', exact: true })).toBeNull();
-    expect(within(row).getByRole('button', { name: '重置密码', exact: true })).toBeTruthy();
-    expect(within(row).getByRole('button', { name: '删除', exact: true })).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: '禁用' })).toBeNull();
+    expect(within(row).getByRole('button', { name: '重置密码' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '删除' })).toBeTruthy();
     expect(within(row).queryByRole('link', { name: '调班' })).toBeNull();
     expect(mocks.accountActions).not.toHaveBeenCalled();
-    fireEvent.click(within(row).getByRole('button', { name: '删除', exact: true }));
+    fireEvent.click(within(row).getByRole('button', { name: '删除' }));
     await waitFor(() => expect(mocks.accountActions).toHaveBeenCalledWith(expect.any(String), 'teacher-token', learner.id, expect.objectContaining({ workspaceId: 'space-a' })));
   });
 
@@ -345,7 +345,7 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     mocks.learners.mockResolvedValueOnce({ items: [learner], total: 1, page: 1, pageSize: 25 }).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
     render(<TeachingLearnersScreen routeClassId="class-a" embedded onChanged={changed} />);
     await screen.findByRole('link', { name: '中文学员' });
-    fireEvent.click(screen.getByRole('button', { name: '删除', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认删除' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await within(screen.getByRole('dialog')).findByText('登录账号已删除。');
@@ -359,12 +359,12 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
   it('keeps the deletion receipt on a stable detail page without reloading the deleted directory entry', async () => {
     render(<TeachingLearnerDetailScreen learnerId={learner.id} />);
     await screen.findByRole('heading', { name: '中文学员' });
-    fireEvent.click(screen.getByRole('button', { name: '删除', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认删除' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await within(screen.getByRole('dialog')).findByText('登录账号已删除。');
-    await waitFor(() => expect((within(screen.getByRole('dialog')).getByRole('button', { name: '关闭', exact: true }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭', exact: true }));
+    await waitFor(() => expect((within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
     await screen.findByRole('heading', { name: '学员账号已删除' });
     expect(screen.queryByRole('button', { name: '移出班级' })).toBeNull();
     expect(screen.getByRole('button', { name: '账号操作记录' })).toBeTruthy();
@@ -490,7 +490,7 @@ describe('class learner account export', () => {
     expect(descriptions.find(text => text?.includes(onlyExport.username))).not.toContain('可重置');
     expect(descriptions.find(text => text?.includes(onlyReset.username))).toContain('可重置');
     expect(descriptions.find(text => text?.includes(onlyReset.username))).not.toContain('可导出');
-    fireEvent.click(selection.getByRole('button', { name: '关闭', exact: true }));
+    fireEvent.click(selection.getByRole('button', { name: '关闭' }));
     fireEvent.click(screen.getByRole('button', { name: '导出账号 Excel（2 人）' }));
     await screen.findByText('已下载 2 名学员的账号信息。');
     expect(mocks.download.mock.calls[0][3]).toEqual([learner.id, onlyExport.id]);
@@ -498,7 +498,7 @@ describe('class learner account export', () => {
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText(onlyReset.username)).toBeTruthy();
     expect(dialog.queryByText(onlyExport.username)).toBeNull();
-    fireEvent.click(dialog.getByRole('button', { name: '取消', exact: true }));
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
     fireEvent.click(all);
     expect(screen.getByRole('button', { name: '查看已选 1 人' })).toBeTruthy();
     mocks.route.query = 'learnerStatus=active';
@@ -543,7 +543,7 @@ it('refreshes the existing learner page when closing completed batch results so 
   fireEvent.click(screen.getByRole('button', { name: '确认重置 1 人密码' }));
   await screen.findByRole('dialog', { name: '批量重置密码结果' });
   await waitFor(() => expect(mocks.learners).toHaveBeenCalledTimes(2));
-  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭', exact: true }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
   await waitFor(() => expect(mocks.learners).toHaveBeenCalledTimes(3));
   expect(screen.queryByRole('dialog')).toBeNull();
 });

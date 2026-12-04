@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -21,6 +21,7 @@ const {
 }));
 
 vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
   useRouter: () => ({
     replace: replaceMock,
   }),
@@ -43,6 +44,18 @@ import * as adminSessionModule from './use-admin-session';
 import { AdminScreenCacheProvider } from '../../lib/admin-screen-cache';
 import { UsersScreen } from './users-screen';
 import { AdminPageCache } from './admin-page-cache';
+
+const adminSession = {
+  token: 'dev-admin-token',
+  idToken: null,
+  refreshToken: null,
+  sessionGeneration: 1,
+  profile: { id: 'admin', username: 'admin', role: 'admin' },
+  isAdmin: true,
+  isReady: true,
+  login: vi.fn(),
+  logout: logoutMock,
+} satisfies ReturnType<typeof adminSessionModule.useAdminSession>;
 
 const adminUsersPayload = [
   {
@@ -67,7 +80,7 @@ describe('UsersScreen', () => {
   it('shows and copies the distinct login identity for a workspace user', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({ token: 'fixture-token', profile: { id: 'admin', username: 'admin', role: 'admin' }, isAdmin: true, isReady: true, login: vi.fn(), logout: logoutMock, idToken: null, refreshToken: null });
+    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({ ...adminSession, token: 'fixture-token' });
     fetchAdminUsersMock.mockResolvedValue([{ ...adminUsersPayload[1]!, loginUsername: 'workspace-login-operator' }]);
     render(<UsersScreen />);
     await screen.findByText('登录账号：workspace-login-operator');
@@ -83,6 +96,7 @@ describe('UsersScreen', () => {
     resetAdminUserPasswordMock.mockReset();
     replaceMock.mockReset();
     logoutMock.mockReset();
+    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
   });
 
   afterEach(() => {
@@ -91,18 +105,6 @@ describe('UsersScreen', () => {
   });
 
   it('loads the user list for admins', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue(adminUsersPayload);
 
     render(<UsersScreen apiBaseUrl="http://localhost:3001" />);
@@ -136,18 +138,6 @@ describe('UsersScreen', () => {
   });
 
   it('renders an empty user list inside the shared table body', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue([]);
 
     render(<UsersScreen apiBaseUrl="http://localhost:3001" />);
@@ -160,18 +150,6 @@ describe('UsersScreen', () => {
   });
 
   it('keeps a failed initial user load inside the table and retries it', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockRejectedValueOnce(new Error('network error')).mockResolvedValue(adminUsersPayload);
 
     render(<UsersScreen apiBaseUrl="http://localhost:3001" />);
@@ -186,18 +164,6 @@ describe('UsersScreen', () => {
   });
 
   it('shows a newly created user after the initial list request failed', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockRejectedValue(new Error('network error'));
     createAdminUserMock.mockResolvedValue({
       id: 'user-2',
@@ -230,18 +196,6 @@ describe('UsersScreen', () => {
   it('retains users and exposes an in-table retry after revalidation fails', async () => {
     let rejectRevalidation: (error: Error) => void = () => undefined;
 
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock
       .mockResolvedValueOnce(adminUsersPayload)
       .mockImplementationOnce(
@@ -270,18 +224,6 @@ describe('UsersScreen', () => {
   });
 
   it('restores a fresh cached user list without another request after returning', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue(adminUsersPayload);
 
     function CachedUsersScreen({ visible }: { visible: boolean }) {
@@ -305,18 +247,6 @@ describe('UsersScreen', () => {
   });
 
   it('creates a user from the create dialog', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue([]);
     createAdminUserMock.mockResolvedValue({
       id: 'user-2',
@@ -356,18 +286,6 @@ describe('UsersScreen', () => {
   });
 
   it('disables a user and updates the rendered status', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue(adminUsersPayload);
     updateAdminUserStatusMock.mockResolvedValue({
       ...adminUsersPayload[1],
@@ -393,16 +311,10 @@ describe('UsersScreen', () => {
 
   it('shows a permission state for non-admin sessions without loading users', () => {
     vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
+      ...adminSession,
       token: 'dev-user-token',
-      profile: {
-        id: 'user-2',
-        username: 'range-ops',
-        role: 'user',
-      },
+      profile: { id: 'user-2', username: 'range-ops', role: 'user' },
       isAdmin: false,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
     });
 
     render(<UsersScreen apiBaseUrl="http://localhost:3001" />);
@@ -412,18 +324,6 @@ describe('UsersScreen', () => {
   });
 
   it('shows a localized message when disabling the last active admin is rejected', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue([adminUsersPayload[0]]);
     updateAdminUserStatusMock.mockRejectedValue(new Error('Cannot disable the last active admin'));
 
@@ -442,18 +342,6 @@ describe('UsersScreen', () => {
   });
 
   it('logs the current admin out after resetting their own password', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue([adminUsersPayload[0]]);
     resetAdminUserPasswordMock.mockResolvedValue({
       ...adminUsersPayload[0],
@@ -488,18 +376,6 @@ describe('UsersScreen', () => {
   });
 
   it('logs the current admin out after demoting themselves', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue([adminUsersPayload[0]]);
     updateAdminUserRoleMock.mockResolvedValue({
       ...adminUsersPayload[0],
@@ -530,16 +406,8 @@ describe('UsersScreen', () => {
 
   it('logs the current admin out when the API identifies them by platform user ID', async () => {
     vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'oidc-subject-admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
+      ...adminSession,
+      profile: { ...adminSession.profile, id: 'oidc-subject-admin' },
     });
     const currentAdmin = {
       ...adminUsersPayload[0],
@@ -568,18 +436,6 @@ describe('UsersScreen', () => {
   });
 
   it('keeps status toggle inline and reserves 更多操作 for role and password actions', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({
-      token: 'dev-admin-token',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: logoutMock,
-    });
     fetchAdminUsersMock.mockResolvedValue(adminUsersPayload);
 
     render(<UsersScreen apiBaseUrl="http://localhost:3001" />);
@@ -600,7 +456,7 @@ describe('UsersScreen', () => {
 describe('UsersScreen mutation and form recovery', () => {
   beforeEach(() => {
     fetchAdminUsersMock.mockReset(); createAdminUserMock.mockReset(); updateAdminUserStatusMock.mockReset();
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({token:'synthetic-ui-token', profile:{id:'admin',username:'admin',role:'admin'},isAdmin:true,isReady:true,login:vi.fn(),logout:logoutMock});
+    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue({ ...adminSession, token: 'synthetic-ui-token' });
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -624,19 +480,30 @@ describe('UsersScreen mutation and form recovery', () => {
 
   it('ignores a pre-mutation revalidation response after successfully disabling a user', async () => {
     let resolveList!: (value: typeof adminUsersPayload) => void;
-    let currentTime=Date.now(); vi.spyOn(Date,'now').mockImplementation(()=>currentTime);
-    fetchAdminUsersMock.mockResolvedValueOnce(adminUsersPayload).mockImplementationOnce(() => new Promise(resolve=>{resolveList=resolve;}));
-    updateAdminUserStatusMock.mockResolvedValue({...adminUsersPayload[1],status:'disabled',isCurrentUser:false});
-    const page=(pathname:string)=><AdminScreenCacheProvider><AdminPageCache pathname={pathname} createPage={()=> <UsersScreen />}><div>Other page</div></AdminPageCache></AdminScreenCacheProvider>;
-    const {rerender}=render(page('/admin/users'));
+    let currentTime = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => currentTime);
+    fetchAdminUsersMock.mockResolvedValueOnce(adminUsersPayload).mockReturnValueOnce(
+      new Promise<typeof adminUsersPayload>(resolve => { resolveList = resolve; }),
+    );
+    updateAdminUserStatusMock.mockResolvedValue({ ...adminUsersPayload[1], status: 'disabled', isCurrentUser: false });
+    const routeContent = (path: string) => path === '/admin/users' ? <UsersScreen /> : <div>Other page</div>;
+    const page = (path: string) => (
+      <AdminScreenCacheProvider>
+        <AdminPageCache pathname={path} createPage={routeContent}>{routeContent(path)}</AdminPageCache>
+      </AdminScreenCacheProvider>
+    );
+    const { rerender } = render(page('/admin/users'));
     await screen.findByText('operator');
-    rerender(page('/admin/away')); currentTime+=30_000; rerender(page('/admin/users'));
-    await waitFor(()=>expect(fetchAdminUsersMock).toHaveBeenCalledTimes(2));
-    fireEvent.click(within(screen.getByRole('row',{name:/operator/})).getByRole('button',{name:'禁用用户'}));
-    await waitFor(()=>expect(within(screen.getByRole('row',{name:/operator/})).getByRole('button',{name:'启用用户'})).toBeTruthy());
-    resolveList(adminUsersPayload);
-    await waitFor(()=>expect(screen.queryByLabelText('正在后台刷新用户列表')).toBeNull());
-    expect(within(screen.getByRole('row',{name:/operator/})).getByRole('button',{name:'启用用户'})).toBeTruthy();
+    rerender(page('/admin/away'));
+    currentTime += 30_000;
+    rerender(page('/admin/users'));
+    await waitFor(() => expect(fetchAdminUsersMock).toHaveBeenCalledTimes(2));
+    const operator = within(screen.getByRole('row', { name: /operator/ }));
+    fireEvent.click(operator.getByRole('button', { name: '禁用用户' }));
+    await screen.findByRole('button', { name: '启用用户' });
+    await act(async () => resolveList(adminUsersPayload));
+    expect(screen.queryByLabelText('正在后台刷新用户列表')).toBeNull();
+    expect(within(screen.getByRole('row', { name: /operator/ })).getByRole('button', { name: '启用用户' })).toBeTruthy();
     expect(screen.getByText('已更新 operator 的状态。')).toBeTruthy();
   });
 });

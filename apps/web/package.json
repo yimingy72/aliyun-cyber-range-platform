@@ -5,6 +5,7 @@
     "dev": "next dev -p ${WEB_PORT:-3000}",
     "build": "next build",
     "start": "next start -p ${WEB_PORT:-3000}",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "NODE_ENV=test vitest run"
   },
   "dependencies": {
