@@ -1,3 +1,4 @@
+import { readRecoveredKeys, waitForCloudTakeover } from '@aliyun-cyber-range/database/backup-runtime';
 import 'reflect-metadata';
 
 import { NestFactory } from '@nestjs/core';
@@ -11,6 +12,8 @@ import { ImageImportsWorkerService } from './admin/image-imports-worker.service'
 import { PackedImagesWorkerService } from './admin/packed-images-worker.service';
 
 async function bootstrap() {
+  readRecoveredKeys();
+  await waitForCloudTakeover();
   const app = await NestFactory.createApplicationContext(AppModule);
   app.enableShutdownHooks();
   const worker = app.get(ProvisioningWorkerService);

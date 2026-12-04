@@ -1,3 +1,5 @@
+import { Optional } from '@nestjs/common';
+import { WorkspaceAttachmentStorage } from './workspace-attachment-storage';
 import { checkedVisibleNodes, frozenTeachingTemplate, listTeachingTemplates, requireFrozenTeachingTemplates, requireTeachingTemplateSource, teacherTemplate } from './teaching-template-source';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, type TheoryQuestionVersion } from '@aliyun-cyber-range/database/generated/client';
@@ -15,7 +17,7 @@ import { TeachingClassService } from './teaching-class.service';
 import type { AttachmentSummary, PracticalSubquestion, TheoryChoice, TheoryCopyInput, TheoryListQuery, TheoryPage, TheoryPaperDetail, TheoryPaperInput, TheoryPaperRow,
   TheoryQuestionDetail, TheoryQuestionInput, TheoryQuestionRow, TheoryVisibility, TheoryVisibilityInput } from './theory-content-contract';
 import { attachmentSelect, checkedAttachment, type AttachmentUpload } from './practical-attachment';
-import { attachmentObject, attachmentStorage, objectSelect, readAttachmentObject, withVerifiedAttachmentObjects, type CheckAttachmentObjects, writeAttachmentObject } from './practical-attachment-store';
+import { attachmentObject, attachmentStorage, objectSelect, readSavedAttachment, withVerifiedAttachmentObjects, type CheckAttachmentObjects, type ObjectReference, writeAttachmentObject } from './practical-attachment-store';
 import { frozenTeachingImage, listTeachingImages, requireFrozenTeachingImages, requireTeachingImageSource } from './teaching-image-source';
 import { searchLibrary } from './teaching-library-search';
 import { contentCopyTitle, contentListQuery, contentVersionId, contentVisibility, contentVisibilityChange, expectContentVersion, maxPaperQuestions, newPaperVersion,
@@ -53,7 +55,10 @@ function unfinishedTask(now: Date): Prisma.TheoryAssessmentTaskWhereInput {
 
 @Injectable()
 export class TeachingTheoryContentService {
-  constructor(private readonly prisma: PrismaService, private readonly access: PlatformAccessService, private readonly classes: TeachingClassService) {}
+  constructor(private readonly prisma: PrismaService, private readonly access: PlatformAccessService, private readonly classes: TeachingClassService,
+    @Optional() private readonly fileStorage?: WorkspaceAttachmentStorage) {}
+
+  storageForFile = (file: ObjectReference) => this.fileStorage?.forFile(file) ?? attachmentStorage();
 
   templateCandidates(request: AuthenticatedPlatformRequest, input: TheoryListQuery) {
     return runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
@@ -186,9 +191,11 @@ export class TeachingTheoryContentService {
 
   async uploadAttachment(request: AuthenticatedPlatformRequest, file: AttachmentUpload | undefined) {
     const { name, bytes } = checkedAttachment(file);
+    const initial = await this.write(tx => this.resolveScope(request, 'teaching.question.manage', tx, true));
+    const storage = await (this.fileStorage?.forUpload(initial.workspaceId) ?? attachmentStorage());
     const reserved = await this.write(async tx => {
       const scope = await this.resolveScope(request, 'teaching.question.manage', tx, true);
-      const storage = attachmentStorage();
+      if (scope.workspaceId !== initial.workspaceId || scope.actorId !== initial.actorId) throw new ConflictException('当前教学空间发生变化，请重新上传附件。');
       const object = attachmentObject(storage, scope.workspaceId, scope.actorId, name, bytes);
       const select = { ...attachmentSelect, ...objectSelect };
       const existing = await tx.teachingQuestionAttachment.findUnique({ where: { objectKey: object.objectKey }, select });
@@ -215,7 +222,7 @@ export class TeachingTheoryContentService {
       const file = await this.prisma.teachingQuestionAttachment.findFirst({ where: { id: attachmentId, cloudWorkspaceId: scope.workspaceId, linkedAt: { not: null } },
         select: { ...attachmentSelect, ...objectSelect } });
       if (!file) throw new NotFoundException('附件不存在或无权下载。');
-      return { ...file, bytes: await readAttachmentObject(file) };
+      return { ...file, bytes: await readSavedAttachment(file, this.storageForFile) };
     });
   }
 
@@ -257,7 +264,7 @@ export class TeachingTheoryContentService {
   private async storeQuestionWp(name: string, markdown: string,
     context: (tx: Prisma.TransactionClient) => Promise<{ scope: ContentAccess }>) {
     const { scope } = await this.write(context);
-    const storage = attachmentStorage();
+    const storage = await (this.fileStorage?.forUpload(scope.workspaceId) ?? attachmentStorage());
     const bytes = Buffer.from(markdown, 'utf8');
     const object = attachmentObject(storage, scope.workspaceId, scope.actorId, name, bytes, 'teacher-wp');
     await writeAttachmentObject(storage, object, bytes);
@@ -744,7 +751,7 @@ export class TeachingTheoryContentService {
     return withVerifiedAttachmentObjects(check => runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
       await lockAuthorization(tx);
       return run(tx, check);
-    })));
+    })), this.storageForFile);
   }
 }
 

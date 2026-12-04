@@ -6,6 +6,7 @@
   "exports": {
     ".": "./generated/client/index.js",
     "./generated/client": "./generated/client/index.js",
+    "./backup-runtime": "./backup-runtime.js",
     "./account-lifecycle": "./account-lifecycle.js"
   },
   "scripts": {

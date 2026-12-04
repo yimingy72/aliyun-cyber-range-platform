@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { PlatformBackupService } from './platform-backup.service';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Header, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 
 import { AdminAuthGuard } from './admin-auth.guard';
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
@@ -14,6 +15,7 @@ export class CloudAccountContextsController {
     private readonly cloudAccountContextsService: CloudAccountContextsService,
     private readonly systemConfigService: SystemConfigService,
     private readonly operationControl: OperationControlService,
+    @Optional() private readonly backups?: PlatformBackupService,
   ) {}
 
   @Get()
@@ -31,7 +33,15 @@ export class CloudAccountContextsController {
   async save(@Req() request: AuthenticatedPlatformRequest, @Body() payload: SaveCloudAccountContextDto) {
     if (!request.adminUser.isPlatformManager) throw new ForbiddenException('仅管理员可绑定或更新云账号。');
     const metadata = readOperationRequestMetadata(request);
-    const execute = () => this.cloudAccountContextsService.saveAccountBinding(payload);
+    const execute = async () => {
+      const result = await this.cloudAccountContextsService.saveAccountBinding(payload);
+      if (payload.provider === 'alibaba_cloud' && result.cloudWorkspaceId && this.backups && request.authContext.source === 'web') {
+        const backup = await this.backups.run(result.cloudWorkspaceId, 'discover', request.adminUser)
+          .catch(() => ({ state: 'failed' as const, message: '云账号已保存，备份检测暂不可用。可在账号菜单中重新检测。' }));
+        return { ...result, backup };
+      }
+      return result;
+    };
     const toolName = 'cloud_account_bind';
     if (request.authContext.source === 'mcp') {
       return this.operationControl.executeConfirmed({
@@ -55,6 +65,23 @@ export class CloudAccountContextsController {
       await this.operationControl.audit({ ...audit, phase: 'failed', errorCode: 'CLOUD_ACCOUNT_BIND_FAILED' });
       throw error;
     }
+  }
+
+  @Get(':workspaceId/backup') @Header('Cache-Control', 'no-store')
+  status(@Req() request: AuthenticatedPlatformRequest, @Param('workspaceId') workspaceId: string) {
+    if (request.authContext.source !== 'web' || !request.adminUser.isPlatformManager) throw new ForbiddenException();
+    return this.backups!.run(workspaceId, 'status', request.adminUser);
+  }
+
+  @Post(':workspaceId/backup/:action')
+  async backup(@Req() request: AuthenticatedPlatformRequest, @Param('workspaceId') workspaceId: string, @Param('action') action: string) {
+    if (request.authContext.source !== 'web' || !request.adminUser.isPlatformManager) throw new ForbiddenException();
+    if (action !== 'backup' && action !== 'discover') throw new BadRequestException('备份操作无效。');
+    const { requestId } = readOperationRequestMetadata(request);
+    const audit = { requestId, operationId: requestId, actorUserId: request.adminUser.id, source: request.authContext.source,
+      oauthClientId: request.authContext.oauthClientId, toolName: `platform_backup_${action}`, targetType: 'cloud_workspace', targetId: workspaceId, sanitizedInput: {} };
+    await this.operationControl.audit({ ...audit, phase: 'requested' });
+    return this.backups!.run(workspaceId, action, request.adminUser);
   }
 
   @Get(':id/instance-type-availability')

@@ -1,4 +1,5 @@
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { cloudExecutionHeld } from '@aliyun-cyber-range/database/backup-runtime';
 import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 
@@ -93,6 +94,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.timer = setInterval(() => {
+      if (cloudExecutionHeld()) return;
       // Month-end settlement can revise bills older than the default seven-day manual window.
       const today = resolveBillingWindow({}, 1).endAt;
       const previousMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
