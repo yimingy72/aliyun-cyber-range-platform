@@ -134,7 +134,7 @@ function TeacherRow({ name, username, classes, classHref, status, actions, colum
     {column.id === 'name' && <AdminDataTableText>{name || '—'}</AdminDataTableText>}
     {column.id === 'username' && <AdminDataTableText className="font-mono">{username || '—'}</AdminDataTableText>}
     {column.id === 'classes' && (firstClass ? <div className="flex min-w-0 items-center gap-2">
-      {firstHref ? <AdminRouteLink className="truncate underline decoration-current/40 underline-offset-2 hover:decoration-current" href={firstHref} title={firstClass.name}>{firstClass.name}</AdminRouteLink>
+      {firstHref ? <AdminRouteLink className="truncate admin-list-link" href={firstHref} title={firstClass.name}>{firstClass.name}</AdminRouteLink>
         : <AdminDataTableText>{firstClass.name}</AdminDataTableText>}
       {classes && classes.length > 1 && <DropdownMenu>
         <DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="shrink-0" aria-label={`查看${name}负责的其余 ${classes.length - 1} 个班级`}>另 {classes.length - 1} 班<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>

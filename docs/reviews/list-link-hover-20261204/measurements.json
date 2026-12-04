@@ -1,0 +1,163 @@
+{
+  "viewport": [
+    1080,
+    580
+  ],
+  "fixture": "本机 Chromium，实际编译样式和表格组件",
+  "measurements": {
+    "cel": [
+      {
+        "sample": "教学编排名称",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "3px",
+            "rgb(26, 26, 46)",
+            "2px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "靶场编排名称",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "3px",
+            "rgb(26, 26, 46)",
+            "2px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "班级费用文字链接",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "3px",
+            "rgb(26, 26, 46)",
+            "2px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "普通表格链接",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "3px",
+            "rgb(26, 26, 46)",
+            "2px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "费用明细按钮式链接",
+        "before": "none",
+        "hover": "none",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "3px",
+            "rgb(26, 26, 46)",
+            "2px"
+          ],
+          "focusVisible": true
+        }
+      }
+    ],
+    "data-dense": [
+      {
+        "sample": "教学编排名称",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "2px",
+            "color(srgb 0.134118 0.297255 0.64549)",
+            "1px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "靶场编排名称",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "2px",
+            "color(srgb 0.36 0.24549 0.12549)",
+            "1px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "班级费用文字链接",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "2px",
+            "color(srgb 0.134118 0.297255 0.64549)",
+            "1px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "普通表格链接",
+        "before": "none",
+        "hover": "underline",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "2px",
+            "color(srgb 0.134118 0.297255 0.64549)",
+            "1px"
+          ],
+          "focusVisible": true
+        }
+      },
+      {
+        "sample": "费用明细按钮式链接",
+        "before": "none",
+        "hover": "none",
+        "after": "none",
+        "focus": {
+          "outline": [
+            "solid",
+            "2px",
+            "color(srgb 0.134118 0.297255 0.64549)",
+            "1px"
+          ],
+          "focusVisible": true
+        }
+      }
+    ]
+  }
+}

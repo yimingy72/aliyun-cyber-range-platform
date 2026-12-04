@@ -28,7 +28,7 @@ export function TeachingBillingSummaryTable({ rows, view, error, retry, target, 
       column('amount', '已归属税前金额', '16rem', 'right'), column('status', '出账与归属', '12rem'), column('actions', '操作', '7rem'),
     ]} cell={(row, key) => {
       if (key === 'name') return view === 'classes'
-        ? <AdminQueryLink href={target(row, 'learners')} aria-label={`${row.className}的学员费用`} className="font-medium underline underline-offset-2"><Text>{row.className}</Text></AdminQueryLink>
+        ? <AdminQueryLink href={target(row, 'learners')} aria-label={`${row.className}的学员费用`} className="font-medium admin-list-link"><Text>{row.className}</Text></AdminQueryLink>
         : <><Text>{row.username ?? '未归属学员'}</Text><Text>{row.className}</Text></>;
       if (key === 'tasks' || key === 'envs') return <span className="font-mono">{key === 'tasks' ? row.taskCount : row.environmentCount}</span>;
       if (key === 'amount') return row.amounts.length ? row.amounts.map(item => <div key={item.currency}>{amount(item.amount, item.currency)}</div>) : '—';

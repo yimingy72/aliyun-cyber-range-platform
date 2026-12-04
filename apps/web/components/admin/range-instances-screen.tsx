@@ -886,7 +886,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     const canOpenDetail = canViewDetail(instance);
                     const name = getInstanceDisplayName(instance);
                     const detailName = canOpenDetail ? <button id={`range-name-${instance.id}`} data-detail-opener="" type="button" title={name}
-                      className="block max-w-full truncate text-left font-semibold underline underline-offset-2"
+                      className="block max-w-full truncate text-left font-semibold admin-list-link"
                       onClick={() => handleViewDetail(instance)}>{name}</button> : <AdminDataTableText>{name}</AdminDataTableText>;
                     const detailAction = canOpenDetail ? (
                       <Button id={`range-detail-${instance.id}`} data-detail-opener="" onMouseEnter={() => prefetchDetail(instance)} onFocus={() => prefetchDetail(instance)} onClick={() => handleViewDetail(instance)} size="sm" type="button" variant="outline">查看详情</Button>

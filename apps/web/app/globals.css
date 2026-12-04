@@ -1411,6 +1411,17 @@ button.admin-page-header-metric[aria-pressed="true"] {
   min-width: var(--admin-table-min-width);
 }
 
+:is(.admin-list-link, [data-slot='table-cell'] a[href]:not([data-slot='button'], [data-platform-button])) {
+  text-decoration-line: none;
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  :is(.admin-list-link, [data-slot='table-cell'] a[href]:not([data-slot='button'], [data-platform-button])):hover:where(:not(:disabled, [aria-disabled='true'])) {
+    text-decoration-line: underline;
+  }
+}
+
 [data-slot='table'], [data-slot='table-cell'] {
   font-size: var(--ui-font-row-body);
   line-height: var(--ui-line-row-body);

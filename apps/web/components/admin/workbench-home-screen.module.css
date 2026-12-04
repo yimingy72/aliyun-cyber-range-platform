@@ -130,7 +130,8 @@
 .agendaActions, .agendaSort { margin-inline-start: auto; }
 .agendaActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; white-space: nowrap; }
 .agendaPanel button.agendaSort { flex-shrink: 0; width: 128px; height: 28px; min-height: 28px; padding: 0 9px; font-size: 11px; }
-.clearDay, .agendaMore { color: var(--foreground); font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.clearDay, .agendaMore { color: var(--foreground); font-size: 12px; text-underline-offset: 2px; }
+.clearDay:hover, .agendaMore:hover { text-decoration: underline; }
 .agendaHeading > .agendaMore { margin-block: 8px; }
 .todayBody, .upcomingBody { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 0 16px; border-top: 1px solid var(--agenda-rule); }
 .todayBody > a:first-child, .upcomingBody > a:first-child { border-top: 0; }
