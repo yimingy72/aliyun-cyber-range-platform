@@ -83,7 +83,7 @@ const url = process.env.LEARNER_ENVIRONMENT_TEST_DATABASE_URL;
   }
 
   beforeAll(async () => {
-    if (!url || !['127.0.0.1', 'r2-learner-api-db'].includes(new URL(url).hostname) || new URL(url).pathname !== '/learner_environment_test')
+    if (!url || !['127.0.0.1', 'r2-learner-api-db', 'teaching-ci-postgres'].includes(new URL(url).hostname) || new URL(url).pathname !== '/learner_environment_test')
       throw new Error('Requires the dedicated isolated learner environment database');
     process.env.OIDC_ISSUER = issuer;
     process.env.PLATFORM_RBAC_MODE = 'enforce';

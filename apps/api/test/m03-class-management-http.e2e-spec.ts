@@ -19,7 +19,7 @@ import { TeachingLearnerAccountsController } from '../src/teaching/teaching-lear
 import { TeachingLearnerLifecycleService } from '../src/teaching/teaching-learner-lifecycle.service';
 import { TeachingLearnerAccountsService } from '../src/teaching/teaching-learner-accounts.service';
 
-const databaseUrl = process.env.M03_TEST_DATABASE_URL;
+const databaseUrl = process.env.M03_HTTP_TEST_DATABASE_URL;
 (databaseUrl ? describe : describe.skip)('M03 teaching HTTP routes with real authorization and PostgreSQL', () => {
   let app: INestApplication;
   let db: PrismaService;
@@ -54,7 +54,7 @@ const databaseUrl = process.env.M03_TEST_DATABASE_URL;
   const operationPath = (operationId: string) => `/admin/teaching/learner-operations/${operationId}`;
 
   beforeAll(async () => {
-    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres'].includes(new URL(databaseUrl!).hostname)) {
+    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres', 'teaching-ci-postgres'].includes(new URL(databaseUrl!).hostname)) {
       throw new Error('M03 HTTP tests require isolated local PostgreSQL');
     }
     process.env.PLATFORM_RBAC_MODE = 'enforce';

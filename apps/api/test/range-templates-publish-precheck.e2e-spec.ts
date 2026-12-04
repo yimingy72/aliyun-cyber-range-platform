@@ -156,13 +156,6 @@ function createTemplateRecord(overrides: Partial<RangeTemplateRecord> = {}): Ran
   };
 }
 
-function createCompleteSavePayload(
-  template: RangeTemplateRecord,
-  topologyGraph: Record<string, unknown>,
-) {
-  return { ...completeTemplatePayload(template.currentDraftVersion!.topologySpec!), expectedRevision: template.revision };
-}
-
 describe('RangeTemplatesService publish precheck', () => {
   const ownerUser = {
     id: 'owner-user',
@@ -173,6 +166,11 @@ describe('RangeTemplatesService publish precheck', () => {
 
   function createRepository(template: RangeTemplateRecord) {
     return {
+      getPlatformImageAssetById: jest.fn(async (id: string) => id === 'asset-1' ? {
+        id, provider: template.cloudProvider, accountUid: null, enabled: true, visibility: 'platform',
+        regionId: template.cloudProvider === 'tencent_cloud' ? 'ap-guangzhou' : 'cn-hangzhou',
+        imageId: 'image-1', sourceSnapshotId: null,
+      } : null),
       listCreatorUsernames: jest.fn().mockResolvedValue([]),
       getRangeTemplateById: jest.fn().mockResolvedValue(template),
       saveRangeTemplateTopology: jest.fn().mockResolvedValue(template),
@@ -185,7 +183,7 @@ describe('RangeTemplatesService publish precheck', () => {
   beforeEach(() => {
     assertTemplateEcsImageSelectionsSpy = jest
       .spyOn(RangeTemplatesService.prototype, 'assertTemplateEcsImageSelections')
-      .mockResolvedValue(undefined);
+      .mockResolvedValue('cn-hangzhou');
   });
 
   afterEach(() => {
@@ -197,6 +195,7 @@ describe('RangeTemplatesService publish precheck', () => {
     ['alibaba_cloud', 'snat'], ['tencent_cloud', 'snat'],
     ['alibaba_cloud', 'multiple-dnat'], ['tencent_cloud', 'multiple-dnat'],
   ] as const)('creates, saves and publishes a compiled %s %s topology', async (provider, mode) => {
+    assertTemplateEcsImageSelectionsSpy.mockRestore();
     const source = createDraftVersion().topologySpec!;
     const graph = completeTemplatePayload(source).topologyGraph as unknown as ScenarioGraphDraft;
     for (const node of graph.nodes) {
@@ -495,11 +494,7 @@ describe('RangeTemplatesService publish precheck', () => {
       saveRangeTemplateTopology: jest.Mock;
     };
     const service = new RangeTemplatesService(repository);
-    const savePayload = createCompleteSavePayload(template, {
-      schemaVersion: '2.0.0',
-      nodes: [],
-      edges: [],
-    });
+    const savePayload = { ...completeTemplatePayload(template.currentDraftVersion!.topologySpec!), expectedRevision: template.revision };
 
     await expect(
       service.validateAndSave(template.id, savePayload, ownerUser),

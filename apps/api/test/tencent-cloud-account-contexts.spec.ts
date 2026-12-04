@@ -75,12 +75,7 @@ describe('Tencent cloud account persistence and isolation', () => {
     const workspaceBefore = await db.cloudWorkspace.findUnique();
     jest.clearAllMocks();
     db.cloudAccountContext.findMany.mockResolvedValue([]);
-    cloud.mockImplementation(async (url, init) => {
-      expect(new URL(String(url)).hostname).toBe('sts.tencentcloudapi.com');
-      expect(new Headers(init?.headers).get('X-TC-Action')).toBe('GetCallerIdentity');
-      expect(new Headers(init?.headers).has('X-TC-Region')).toBe(false);
-      return json({ AccountId: '100001', UserId: '200001' });
-    });
+    cloud.mockResolvedValueOnce(json({ AccountId: '100001', UserId: '200001' }));
 
     const saved = await service.saveAccountBinding({
       provider: 'tencent_cloud', accessKeyId: 'rotated-tencent-key', accessKeySecret: 'rotated-tencent-secret',
@@ -106,6 +101,11 @@ describe('Tencent cloud account persistence and isolation', () => {
     expect(saved).not.toHaveProperty('accessKeyId');
     expect(saved).not.toHaveProperty('accessKeySecret');
     expect(cloud).toHaveBeenCalledTimes(1);
+    const [url, init] = cloud.mock.calls[0];
+    const headers = new Headers(init?.headers);
+    expect(new URL(String(url)).hostname).toBe('sts.tencentcloudapi.com');
+    expect(headers.get('X-TC-Action')).toBe('GetCallerIdentity');
+    expect(headers.get('X-TC-Region')).toBe('ap-guangzhou');
   });
   it('encrypts a newly bound Alibaba secret and preserves its verified source for decryption', async () => {
     const { db, service } = fixture();

@@ -12,7 +12,7 @@ const url = process.env.TEACHING_BILLING_TEST_DATABASE_URL;
   const read = (view: TeachingBillingQuery['view'], filters: Partial<TeachingBillingQuery> = {}, classIds: string[] | null = null, workspaceId = seed.workspaceId) =>
     db.$transaction(tx => readTeachingBilling(tx, { workspaceId, classIds }, { view, page: 1, pageSize: 100, ...filters }), { isolationLevel: 'RepeatableRead' });
   beforeAll(async () => {
-    if (!url || new URL(url).hostname !== '127.0.0.1' || new URL(url).pathname !== '/teaching_billing_test') throw new Error('Requires disposable local PostgreSQL');
+    if (!url || !['127.0.0.1', 'teaching-ci-postgres'].includes(new URL(url).hostname) || new URL(url).pathname !== '/teaching_billing_test') throw new Error('Requires disposable local PostgreSQL');
     db = new PrismaClient({ datasources: { db: { url } } });
     const workspace = await db.cloudWorkspace.create({ data: { provider: 'alibaba_cloud', accountUid: randomUUID(), displayName: '费用验证' } });
     const other = await db.cloudWorkspace.create({ data: { provider: 'alibaba_cloud', accountUid: randomUUID(), displayName: '另一空间' } });

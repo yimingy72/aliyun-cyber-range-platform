@@ -29,7 +29,6 @@ import { TeachingImportsWorkerService } from '../src/teaching/teaching-imports-w
 import { TeachingImportCredentialRecoveryController } from '../src/teaching/teaching-import-credential-recovery.controller';
 import { TeachingImportCredentialRecoveryService } from '../src/teaching/teaching-import-credential-recovery.service';
 import * as workbook from '../src/teaching/text-workbook';
-import * as audit from '../src/authorization/platform-audit';
 
 jest.setTimeout(60000);
 
@@ -55,11 +54,6 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
   let heldIdentityBody: Identity | undefined;
   let holdIdentityUsername: string | undefined;
   let enteredIdentityRead: (() => void) | undefined;
-  let heldResetResponse: ServerResponse | undefined;
-  let enteredReset: (() => void) | undefined;
-  const resetModes = new Map<string, 'normal' | 'reject' | 'unavailable' | 'disconnect' | 'hold'>();
-  const passwordWrites: Array<{ subject: string; password: string }> = [];
-  const logoutFailures = new Set<string>();
   let enterPolicy: (() => void) | undefined;
   let policyFault = false;
   let policyReadCount = 0;
@@ -104,24 +98,6 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     return { subject, targetUserId };
   });
 
-  const expireCreatedCredentials = async (names?: string[]) => {
-    await confirm(names); await drain();
-    const rows = (await storedBatch()).rows;
-    await scoped(() => db.identityAccountOperation.updateMany({ where: { id: { in: rows.map(row => row.identityOperationId!) } }, data: { credentialExpiresAt: new Date(1), encryptedCredential: null } }));
-    return rows;
-  };
-  const recoveryInput = async (actor = 'teacher', mode: 'expired_unclaimed' | 'delivery_lost' = 'expired_unclaimed', operationId = id('recovery')) => {
-    const candidates = await recovery.candidates(request(actor), id('batch'), { mode, page: '1', pageSize: '500' }, id('space-a'));
-    return { operationId, mode, confirmPasswordReplacement: true as const, items: candidates.items.filter(item => item.eligible).map(item => ({ rowId: item.rowId,
-      sourceOperationId: item.sourceOperationId, expectedCredentialVersion: item.expectedCredentialVersion, expectedIdentityVersion: item.expectedIdentityVersion })) };
-  };
-  const recoveryDetail = (actor = 'teacher', recoveryId = id('recovery')) => recovery.detail(request(actor), id('batch'), recoveryId, {}, id('space-a'));
-  const teacherPermissions = async (permissions: string[]) => scoped(async () => {
-    await db.platformRole.create({ data: { id: id('custom-teacher-role'), key: id('custom-teacher-role'), name: '本测试受限教师', description: 'R12 credential permission isolation',
-      permissions: { create: permissions.map(permission => ({ permission })) } } });
-    await db.userRoleAssignment.update({ where: { id: id('grant-teacher') }, data: { roleId: id('custom-teacher-role') } });
-  });
-
   const waitForAuthorizationWaiter = async (relation: string, mode: string) => {
     for (let attempt = 0; attempt < 100; attempt++) {
       const [locks] = await scoped(() => db.$queryRaw<Array<{ waiting: number }>>`SELECT count(*)::int AS waiting FROM pg_locks
@@ -135,7 +111,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
   };
 
   beforeAll(async () => {
-    if (!['localhost', '127.0.0.1', '::1', 'r12-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('Requires isolated local R1.2 PostgreSQL');
+    if (!['localhost', '127.0.0.1', '::1', 'r12-postgres', 'teaching-ci-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('Requires isolated local R1.2 PostgreSQL');
     server = createServer(async (req, res) => {
       const path = req.url!;
       directoryCalls.push({ method: req.method!, path });
@@ -163,24 +139,6 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
         res.setHeader('Location', `${baseUrl}/admin/realms/r12/users/${subject}`);
         if (createMode === 'hold') { heldResponse = res; enteredCreate?.(); return; }
         return reply(201);
-      }
-      if (req.method === 'PUT' && path.endsWith('/reset-password')) {
-        const subject = decodeURIComponent(path.slice('/admin/realms/r12/users/'.length, -'/reset-password'.length));
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) chunks.push(Buffer.from(chunk));
-        const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        passwordWrites.push({ subject, password: payload.value });
-        const mode = resetModes.get(subject) ?? 'normal';
-        if (mode === 'reject') return reply(400);
-        if (mode === 'unavailable') return reply(503);
-        if (mode === 'disconnect') { req.socket.destroy(); return; }
-        if (mode === 'hold') { heldResetResponse = res; enteredReset?.(); return; }
-        res.statusCode = 204; res.end(); return;
-      }
-      if (req.method === 'POST' && path.endsWith('/logout')) {
-        const subject = decodeURIComponent(path.slice('/admin/realms/r12/users/'.length, -'/logout'.length));
-        if (logoutFailures.has(subject)) return reply(503);
-        res.statusCode = 204; res.end(); return;
       }
       if (path.startsWith('/admin/realms/r12/clients?')) return reply(200, [{ id: 'realm-manager', clientId: 'realm-management' }]);
       if (path.includes('/role-mappings/')) return reply(200, []);
@@ -231,7 +189,6 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
   beforeEach(async () => scoped(async () => {
     prefix = `r12-${randomUUID().slice(0, 12)}`;
     identities.clear(); createdInputs.length = 0; directoryCalls.length = 0;
-    passwordWrites.length = 0; resetModes.clear(); logoutFailures.clear(); heldResetResponse = undefined; enteredReset = undefined;
     createMode = 'normal'; heldResponse = undefined; enteredCreate = undefined; onIdentityRead = undefined;
     heldPolicyResponse = undefined; heldIdentityResponse = undefined; heldIdentityBody = undefined; holdIdentityUsername = undefined; enteredIdentityRead = undefined; enterPolicy = undefined; policyFault = false; policyReadCount = 0; policyText = ''; onPolicyRead = undefined;
     await db.cloudWorkspace.createMany({ data: ['a', 'b'].map(name => ({ id: id(`space-${name}`), provider: 'alibaba_cloud', accountUid: id(`account-${name}`), displayName: name })) });
@@ -251,7 +208,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
 
   afterEach(async () => scoped(async () => {
     jest.useRealTimers();
-    heldResponse?.destroy(); heldPolicyResponse?.destroy(); heldResetResponse?.destroy(); heldIdentityResponse?.destroy();
+    heldResponse?.destroy(); heldPolicyResponse?.destroy(); heldIdentityResponse?.destroy();
     const batches = await db.importBatch.findMany({ where: { actorUserId: { startsWith: prefix } }, select: { id: true } });
     const batchIds = batches.map(batch => batch.id);
     const operations = await db.identityAccountOperation.findMany({ where: { actorUserId: { startsWith: prefix } }, select: { targetUserId: true } });
@@ -295,7 +252,10 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     const receipt = await detail();
     expect(receipt.initiator).toEqual({ id: id('teacher'), name: id('teacher') });
     expect(receipt.confirmationRequest).toEqual({ expectedVersion: payload.expectedVersion, filename: payload.filename, createLineNumbers: [2, 3], skipLineNumbers: [] });
-    expect(receipt.items!.map(row => row.credentialRecipient)).toEqual([{ id: id('teacher'), name: id('teacher') }, { id: id('teacher'), name: id('teacher') }]);
+    expect(receipt.items!).toMatchObject([
+      { credentialRecipient: null, credentialAvailable: false, credentialState: 'pending' },
+      { credentialRecipient: null, credentialAvailable: false, credentialState: 'pending' },
+    ]);
     expect(new Set(batch.rows.map(row => row.platformUserId)).size).toBe(2);
     expect(new Set(batch.rows.map(row => row.identityOperationId)).size).toBe(2);
     expect(await scoped(() => db.identityAccountOperation.count({ where: { actorUserId: id('teacher') } }))).toBe(2);
@@ -316,8 +276,21 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     const facts = await Promise.all(stored.rows.map(row => scoped(() => db.platformUser.findUniqueOrThrow({ where: { id: row.platformUserId! } }))));
     await Promise.all([run(), run()]); await retry(); await drain();
     expect(createCount()).toBe(2);
+    const selection = { operationIds: stored.rows.map(row => row.identityOperationId!) };
+    const saved = await imports.passwordRecords(request(), id('batch'), selection, id('space-a'));
+    const reupload = { ...await input(['学员甲', '学员乙', '补建学员'], 'NewlyImported!123'), operationId: id('reupload'), createLineNumbers: [4], skipLineNumbers: [2, 3] };
+    await imports.confirm(request(), id('class'), reupload, id('space-a')); await drain();
+    const reuploaded = await detail('teacher', reupload.operationId);
+    expect(reuploaded.summary).toMatchObject({ skipped: 2, created: 1, failed: 0 });
+    expect(reuploaded.items!).toMatchObject([
+      { username: '学员甲', status: 'skipped', errorCode: 'ALREADY_ENROLLED' },
+      { username: '学员乙', status: 'skipped', errorCode: 'ALREADY_ENROLLED' },
+      { username: '补建学员', status: 'completed' },
+    ]);
+    expect(createCount()).toBe(3);
     const after = await Promise.all(facts.map(user => scoped(() => db.platformUser.findUniqueOrThrow({ where: { id: user.id } }))));
-    expect(after.map(user => [user.id, user.oidcIssuer, user.oidcSubject, user.loginUsername, user.cloudWorkspaceId])).toEqual(facts.map(user => [user.id, user.oidcIssuer, user.oidcSubject, user.loginUsername, user.cloudWorkspaceId]));
+    expect(after).toEqual(facts);
+    await expect(imports.passwordRecords(request(), id('batch'), selection, id('space-a'))).resolves.toEqual(saved);
   });
 
   it('permits only one external create under concurrent workers and repeated original-operation retry', async () => {
@@ -457,7 +430,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     expect(createdInputs[1].credentials[0].value).toBe('CorrectedPolicy!123');
   });
 
-  it('renews expired queued credentials for the recovery recipient without changing the original actor or target', async () => {
+  it('renews expired execution material for the same import operation and preserves the original actor and target', async () => {
     await confirm(['排队过期']);
     const row = (await storedBatch()).rows[0];
     const accepted = await operation(row.identityOperationId!);
@@ -474,20 +447,29 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     const recoveredReceipt = await detail('admin');
     expect(recoveredReceipt.initiator).toEqual({ id: id('teacher'), name: id('teacher') });
     expect(recoveredReceipt.items![0].credentialRecipient).toEqual({ id: id('admin'), name: id('admin') });
-    await expect(imports.credentials(request(), id('batch'), { operationIds: [accepted.id] }, id('space-a'))).rejects.toThrow();
-    expect(Buffer.isBuffer(await imports.credentials(request('admin'), id('batch'), { operationIds: [accepted.id] }, id('space-a')))).toBe(true);
+    const selection = { operationIds: [accepted.id] };
+    const saved = await imports.passwordRecords(request('admin'), id('batch'), selection, id('space-a'));
+    expect(saved.items).toMatchObject([{ password: 'RecoveredQueued!123' }]);
+    await expect(imports.passwordRecords(request(), id('batch'), selection, id('space-a'))).resolves.toEqual(saved);
   });
 
-  it('keeps a co-teacher able to inspect progress while forbidding other recipients from claiming old secrets', async () => {
-    await confirm(['本人接收']); await drain();
+  it('allows D39 current co-teachers and administrators to read the saved password and denies the unrelated teacher', async () => {
+    await confirm(['已保存密码'], 'CurrentSavedPassword!123'); await drain();
     const row = (await storedBatch()).rows[0];
+    const op = await operation(row.identityOperationId!);
+    const selection = { operationIds: [op.id] };
     expect((await detail('copartner')).summary.created).toBe(1);
-    for (const actor of ['copartner', 'admin']) await expect(imports.credentials(request(actor), id('batch'), { operationIds: [row.identityOperationId!] }, id('space-a'))).rejects.toThrow();
-    expect((await operation(row.identityOperationId!)).credentialClaimedAt).toBeNull();
-    expect((await operation(row.identityOperationId!)).actorUserId).toBe(id('teacher'));
+    const saved = await imports.passwordRecords(request(), id('batch'), selection, id('space-a'));
+    expect(saved.items).toMatchObject([{ password: 'CurrentSavedPassword!123' }]);
+    for (const actor of ['copartner', 'admin']) {
+      await expect(imports.passwordRecords(request(actor), id('batch'), selection, id('space-a'))).resolves.toEqual(saved);
+    }
+    await expect(imports.passwordRecords(request('outsider'), id('batch'), selection, id('space-a'))).rejects.toThrow();
+    expect(await operation(op.id)).toEqual(op);
+    expect(op.actorUserId).toBe(id('teacher'));
   });
 
-  it.each(['promotion', 'disabled', 'version', 'expired', 'directory-protected', 'moved-class'] as const)('rejects the entire claim when a selected learner becomes %s', async change => {
+  it.each(['promotion', 'disabled', 'cleared', 'directory-protected', 'moved-class'] as const)('rejects the entire password export when a selected learner becomes %s', async change => {
     await confirm(); await drain();
     const rows = (await storedBatch()).rows;
     const victim = rows[1];
@@ -495,8 +477,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     await scoped(async () => {
       if (change === 'promotion') await db.userRoleAssignment.create({ data: { id: randomUUID(), userId: victim.platformUserId!, roleId: 'role-platform-admin', scopeType: 'platform', scopeId: '' } });
       if (change === 'disabled') await db.platformUser.update({ where: { id: victim.platformUserId! }, data: { status: 'disabled' } });
-      if (change === 'version') await db.platformUser.update({ where: { id: victim.platformUserId! }, data: { credentialVersion: { increment: 1 } } });
-      if (change === 'expired') await db.identityAccountOperation.update({ where: { id: op.id }, data: { credentialExpiresAt: new Date(1) } });
+      if (change === 'cleared') await db.identityAccountOperation.update({ where: { id: op.id }, data: { savedEncryptedCredential: null } });
       if (change === 'directory-protected') identities.get(op.externalSubject!)!.serviceAccountClientId = 'protected-service';
       if (change === 'moved-class') {
         await db.teachingClass.create({ data: { id: id('moved-class'), name: '转入班', cloudWorkspaceId: id('space-a'), createdByUserId: id('teacher'), expiresAt: new Date('2099-01-01'), teachers: { create: { userId: id('teacher') } } } });
@@ -505,16 +486,14 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
         await classes.transferLearner(request().adminUser, source.id, victim.platformUserId!, { targetClassId: target.id, expectedVersion: source.lifecycleVersion, targetExpectedVersion: target.lifecycleVersion }, id('space-a'), request());
       }
     });
-    const beforeClaim = await Promise.all(rows.map(row => operation(row.identityOperationId!)));
-    await expect(imports.credentials(request(), id('batch'), { operationIds: rows.map(row => row.identityOperationId!) }, id('space-a'))).rejects.toThrow();
-    for (const before of beforeClaim) {
-      const current = await operation(before.id);
-      expect(current.credentialClaimedAt).toBe(before.credentialClaimedAt);
-      expect(current.encryptedCredential).toBe(before.encryptedCredential);
-    }
+    const beforeRead = await Promise.all(rows.map(row => operation(row.identityOperationId!)));
+    await expect(imports.credentials(request(), id('batch'), { operationIds: rows.map(row => row.identityOperationId!) }, id('space-a'))).rejects.toMatchObject({
+      response: { code: 'PASSWORD_SELECTION_CHANGED', invalidRowIds: [victim.id] },
+    });
+    for (const before of beforeRead) expect(await operation(before.id)).toEqual(before);
   });
 
-  it('consumes all selected credentials once, preserves formula-leading Unicode passwords as XLSX text, and survives a lost response as claimed', async () => {
+  it('repeats download of the exact selected passwords and writes formula-leading Unicode passwords as XLSX text', async () => {
     const password = '=中文🔐  +密碼123!';
     await confirm(['中文甲', '中文乙'], password); await drain();
     const rows = (await storedBatch()).rows;
@@ -540,8 +519,9 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     expect(entries['xl/worksheets/sheet1.xml']).toContain(password);
     expect(entries['xl/worksheets/sheet1.xml']).not.toMatch(/<f[ >]/);
     const after = await detail();
-    expect(after.items!.map(row => row.credentialState)).toEqual(['claimed', 'claimed']);
-    await expect(imports.credentials(request(), id('batch'), { operationIds: rows.map(row => row.identityOperationId!) }, id('space-a'))).rejects.toThrow();
+    expect(after.items!.map(row => row.credentialState)).toEqual(['available', 'available']);
+    const repeated = await imports.credentials(request(), id('batch'), { operationIds: rows.map(row => row.identityOperationId!) }, id('space-a'));
+    expect(repeated).toEqual(file);
     expect(createdInputs).toHaveLength(2);
   });
 
@@ -636,7 +616,8 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     expect(final.state).toBe('completed');
     expect([final.externalSubject, final.actorUserId, final.targetUserId]).toEqual([interrupted.externalSubject, id('teacher'), interrupted.targetUserId]);
     expect(final.requestData).toMatchObject({ recoveryActorUserId: id('admin'), credentialActorUserId: id('teacher') });
-    await expect(imports.credentials(request('admin'), id('batch'), { operationIds: [final.id] }, id('space-a'))).rejects.toThrow();
+    await expect(imports.passwordRecords(request('admin'), id('batch'), { operationIds: [final.id] }, id('space-a')))
+      .resolves.toMatchObject({ items: [{ password: createdInputs[0].credentials[0].value }] });
     expect(createCount()).toBe(1);
   });
 
@@ -665,7 +646,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
   });
 
 
-  it('returns HTTP202 before execution and serves protected progress, CSV and one-time XLSX with no-store', async () => {
+  it('returns HTTP202 before execution and serves protected progress, CSV and repeatable XLSX with no-store', async () => {
     const payload = await input(['HTTP学员'], 'HttpSecret!123');
     const auth = { authorization: 'Bearer teacher.fixture.signature', 'x-cloud-workspace-id': id('space-a') };
     const response = await http(app.getHttpServer()).post(`/admin/teaching/classes/${id('class')}/imports`).set(auth).send(payload);
@@ -692,8 +673,10 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     expect(credentials.headers['cache-control']).toBe('no-store');
     expect(credentials.headers['content-type']).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const repeated = await http(app.getHttpServer()).post(`/admin/teaching/imports/${id('batch')}/credentials`).set(auth).send({ operationIds });
-    expect(repeated.status).toBe(409);
+    expect(repeated.status).toBe(200);
     expect(repeated.headers['cache-control']).toBe('no-store');
+    expect(repeated.headers['content-length']).toBe(credentials.headers['content-length']);
+    expect(createCount()).toBe(1);
   });
 
 
@@ -985,7 +968,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     expect([before.targetUserId, before.externalSubject]).toEqual([(await operation(before.id)).targetUserId, (await operation(before.id)).externalSubject]);
   });
 
-  it('leaves every selected secret unconsumed when real XLSX generation fails', async () => {
+  it('retries XLSX generation as a read and preserves every selected saved password', async () => {
     await confirm(); await drain();
     const rows = (await storedBatch()).rows;
     const before = await Promise.all(rows.map(row => operation(row.identityOperationId!)));
@@ -995,268 +978,79 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     } finally {
       failedArtifact.mockRestore();
     }
-    for (const original of before) {
-      const current = await operation(original.id);
-      expect(current.credentialClaimedAt).toBeNull();
-      expect(current.encryptedCredential).toBe(original.encryptedCredential);
-    }
-  });
-
-  it.each(['directory', 'workbook'] as const)('rechecks expiry after a slow %s phase before atomically consuming credentials', async phase => {
-    await confirm(['领取中到期']); await drain();
-    const selectedRow = (await storedBatch()).rows[0];
-    const op = await operation(selectedRow.identityOperationId!);
-    const expiry = op.credentialExpiresAt!.getTime();
-    jest.useFakeTimers({ now: expiry - 1000, doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
-    const originalWorkbook = workbook.textWorkbook;
-    let generated: jest.SpyInstance | undefined;
-    if (phase === 'directory') onIdentityRead = async () => { jest.setSystemTime(expiry + 1000); };
-    else generated = jest.spyOn(workbook, 'textWorkbook').mockImplementationOnce(cells => { jest.setSystemTime(expiry + 1000); return originalWorkbook(cells); });
-    try {
-      const error = await imports.credentials(request(), id('batch'), { operationIds: [op.id] }, id('space-a')).catch(value => value);
-      expect(error).toBeInstanceOf(HttpException);
-      expect(error.getResponse()).toMatchObject({ code: 'CREDENTIAL_SELECTION_CHANGED', invalidRowIds: [selectedRow.id] });
-      expect(JSON.stringify(error.getResponse())).not.toContain(op.externalSubject!);
-    } finally {
-      generated?.mockRestore(); jest.useRealTimers(); onIdentityRead = undefined;
-    }
-    const current = await operation(op.id);
-    expect(current.credentialClaimedAt).toBeNull();
-    expect(current.encryptedCredential).toBe(op.encryptedCredential);
-  });
-
-
-  it('starts the delivery TTL on actual completion and never extends it by refreshing the batch', async () => {
-    const configuredTtl = process.env.IDENTITY_CREDENTIAL_TTL_SECONDS;
-    const startedAt = Date.now();
-    process.env.IDENTITY_CREDENTIAL_TTL_SECONDS = '60';
-    jest.useFakeTimers({ now: startedAt, doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
-    try {
-      await confirm(['完成起算窗口']);
-      createMode = 'hold';
-      const entered = new Promise<void>(resolve => { enteredCreate = resolve; });
-      const executing = run(); await entered;
-      jest.setSystemTime(startedAt + 55000);
-      createMode = 'normal'; heldResponse!.statusCode = 201; heldResponse!.end('{}');
-      await executing;
-      const row = (await storedBatch()).rows[0];
-      const complete = await operation(row.identityOperationId!);
-      expect(complete.state).toBe('completed');
-      expect(complete.credentialExpiresAt!.getTime()).toBeGreaterThanOrEqual(startedAt + 114000);
-      expect(complete.credentialExpiresAt!.getTime()).toBeLessThanOrEqual(startedAt + 116000);
-      await detail();
-      jest.setSystemTime(startedAt + 65000);
-      expect((await detail()).items![0].credentialAvailable).toBe(true);
-      expect((await operation(complete.id)).credentialExpiresAt).toEqual(complete.credentialExpiresAt);
-      expect(createCount()).toBe(1);
-    } finally {
-      jest.useRealTimers();
-      if (configuredTtl === undefined) delete process.env.IDENTITY_CREDENTIAL_TTL_SECONDS;
-      else process.env.IDENTITY_CREDENTIAL_TTL_SECONDS = configuredTtl;
-    }
-  });
-
-
-  it('durably accepts one recovery for duplicate confirmations and parallel workers without replaying original creates', async () => {
-    const rows = await expireCreatedCredentials();
-    const oldCreates = await Promise.all(rows.map(row => operation(row.identityOperationId!)));
-    const beforeUsers = await scoped(() => db.platformUser.findMany({ where: { id: { in: rows.map(row => row.platformUserId!) } } }));
-    const payload = await recoveryInput();
-    const accepted = await Promise.all([recovery.create(request(), id('batch'), payload, id('space-a')), recovery.create(request(), id('batch'), payload, id('space-a'))]);
-    expect(accepted.map(value => value.id)).toEqual([id('recovery'), id('recovery')]);
-    expect(passwordWrites).toHaveLength(0);
-    expect(await scoped(() => db.importCredentialRecovery.count({ where: { batchId: id('batch') } }))).toBe(1);
-    expect(await scoped(() => db.importCredentialRecoveryRow.count({ where: { recoveryId: id('recovery') } }))).toBe(2);
-    const preparedUsers = await scoped(() => db.platformUser.findMany({ where: { id: { in: beforeUsers.map(user => user.id) } }, orderBy: { id: 'asc' } }));
-    expect(preparedUsers.map(user => [user.id, user.credentialVersion, user.identitySyncVersion, user.accessBlockReasons])).toEqual([...beforeUsers].sort((a,b) => a.id.localeCompare(b.id)).map(user => [user.id, user.credentialVersion, user.identitySyncVersion, user.accessBlockReasons]));
-    const another = new TeachingImportsWorkerService(db, accounts, module.get(TeachingLearnerLifecycleService));
-    await Promise.all([run(), scoped(() => another.runOnce())]); await drain();
-    const completed = await recoveryDetail();
-    expect(completed.summary).toMatchObject({ total: 2, completed: 2, pending: 0, failed: 0, unknown: 0 });
-    expect(passwordWrites).toHaveLength(2);
-    expect(new Set(passwordWrites.map(write => write.password)).size).toBe(2);
+    const selected = { operationIds: before.map(op => op.id) };
+    const retried = await imports.credentials(request(), id('batch'), selected, id('space-a'));
+    expect(Buffer.isBuffer(retried)).toBe(true);
+    const saved = await imports.passwordRecords(request(), id('batch'), selected, id('space-a'));
+    expect(saved.items).toHaveLength(before.length);
+    const directoryPasswords = new Map(createdInputs.map(input => [input.username, input.credentials[0].value]));
+    for (const item of saved.items) expect(item.password).toBe(directoryPasswords.get(learnerTechnicalUsername(item.userId)));
+    for (const original of before) expect(await operation(original.id)).toEqual(original);
     expect(createCount()).toBe(2);
-    for (const original of oldCreates) expect(await operation(original.id)).toEqual(original);
-    expect((await detail()).summary.created).toBe(2);
-    for (const user of beforeUsers) {
-      const current = await scoped(() => db.platformUser.findUniqueOrThrow({ where: { id: user.id } }));
-      expect([current.id, current.oidcIssuer, current.oidcSubject, current.cloudWorkspaceId]).toEqual([user.id, user.oidcIssuer, user.oidcSubject, user.cloudWorkspaceId]);
-    }
-    await recovery.retry(request(), id('batch'), id('recovery'), {}, id('space-a')); await drain();
-    expect(passwordWrites).toHaveLength(2);
-    expect(Buffer.isBuffer(await imports.credentials(request(), id('batch'), { operationIds: completed.items!.map(item => item.operationId) }, id('space-a')))).toBe(true);
   });
 
-  it('requires explicit replacement confirmation and reports external password changes as unobservable', async () => {
-    await expireCreatedCredentials(['明确覆盖']);
-    const candidates = await recovery.candidates(request(), id('batch'), { mode: 'expired_unclaimed' }, id('space-a'));
-    expect(candidates.externalPasswordChanges).toBe('not_observable');
-    expect(candidates.items[0]).toMatchObject({ eligible: true, externalPasswordChanges: 'not_observable' });
-    const payload = await recoveryInput();
-    await expect(recovery.create(request(), id('batch'), { ...payload, confirmPasswordReplacement: false }, id('space-a'))).rejects.toThrow();
-    expect(await scoped(() => db.importCredentialRecovery.count({ where: { batchId: id('batch') } }))).toBe(0);
-    expect(passwordWrites).toHaveLength(0);
-  });
-
-  it('allows reset-only recovery and delivery while retaining create-only denial for reset operations', async () => {
-    await expireCreatedCredentials(['独立重设权限']);
-    await teacherPermissions(['module.teaching.access', 'teaching.class.read', 'teaching.class.manage', 'teaching.learner.reset_password']);
-    const authorizedBatch = await detail();
-    expect(authorizedBatch.credentialRecoveryAllowed).toBe(true);
-    expect(authorizedBatch.allowedActions.stop).toBe(false);
-    expect(authorizedBatch.items!.every(row => !row.allowedActions.retry && !row.allowedActions.renewCredential)).toBe(true);
-    await expect(imports.stop(request(), id('batch'), { expectedRevision: authorizedBatch.revision }, id('space-a'))).rejects.toThrow();
-    const payload = await recoveryInput();
-    expect(payload.items).toHaveLength(1);
-    await expect(imports.confirm(request(), id('class'), { ...await input(['无创建权限']), operationId: id('forbidden-new-batch') }, id('space-a'))).rejects.toThrow();
-    await recovery.create(request(), id('batch'), payload, id('space-a'));
-    expect((await recovery.stop(request(), id('batch'), id('recovery'), id('space-a'))).summary.stopped).toBe(1);
-    const replacementId = id('reset-only-replacement');
-    await recovery.create(request(), id('batch'), await recoveryInput('teacher', 'expired_unclaimed', replacementId), id('space-a')); await drain();
-    const result = await recoveryDetail('teacher', replacementId);
-    expect(result.summary.completed).toBe(1);
-    expect(Buffer.isBuffer(await imports.credentials(request(), id('batch'), { operationIds: result.items!.map(item => item.operationId) }, id('space-a')))).toBe(true);
+  it('keeps completed passwords readable after the execution material deadline without renewing the operation', async () => {
+    await confirm(['完成后可读'], 'NoReadDeadline!123'); await drain();
+    const row = (await storedBatch()).rows[0];
+    const complete = await operation(row.identityOperationId!);
+    expect(complete.credentialMaterialExpiresAt).toBeInstanceOf(Date);
+    const future = complete.credentialMaterialExpiresAt!.getTime() + 1;
+    jest.useFakeTimers({ now: future, doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const selected = { operationIds: [complete.id] };
+    try {
+      expect((await detail()).items![0]).toMatchObject({ credentialAvailable: true, credentialExpiresAt: null });
+      const saved = await imports.passwordRecords(request(), id('batch'), selected, id('space-a'));
+      expect(saved.items).toMatchObject([{ password: 'NoReadDeadline!123' }]);
+      await expect(imports.passwordRecords(request(), id('batch'), selected, id('space-a'))).resolves.toEqual(saved);
+    } finally { jest.useRealTimers(); }
+    expect(await operation(complete.id)).toEqual(complete);
     expect(createCount()).toBe(1);
   });
 
-  it('rejects recovery candidates and writes for a creator lacking independent password-reset permission', async () => {
-    await expireCreatedCredentials(['仅建号']);
-    await teacherPermissions(['module.teaching.access', 'teaching.class.read', 'teaching.class.manage', 'iam.user.create_learner']);
-    expect((await detail()).credentialRecoveryAllowed).toBe(false);
-    await expect(recovery.candidates(request(), id('batch'), { mode: 'expired_unclaimed' }, id('space-a'))).rejects.toThrow();
-    const adminPayload = await recoveryInput('admin');
-    await expect(recovery.create(request(), id('batch'), adminPayload, id('space-a'))).rejects.toThrow();
-    expect(passwordWrites).toHaveLength(0);
-  });
+  it('rejects new legacy recovery requests and serves existing history with its original authorization', async () => {
+    await confirm(['旧恢复历史'], 'HistoricalPassword!123'); await drain();
+    const row = (await storedBatch()).rows[0];
+    const original = await operation(row.identityOperationId!);
+    const payload = { operationId: id('new-recovery'), mode: 'delivery_lost' as const, confirmPasswordReplacement: true,
+      items: [{ rowId: row.id, sourceOperationId: original.id, expectedCredentialVersion: original.credentialVersion!, expectedIdentityVersion: 0 }] };
+    for (const attempted of [recovery.candidates(request(), id('batch'), { mode: 'delivery_lost' }, id('space-a')),
+      recovery.create(request(), id('batch'), payload, id('space-a'))]) {
+      await expect(attempted).rejects.toMatchObject({ status: 410, response: { code: 'CREDENTIAL_RECOVERY_REMOVED' } });
+    }
+    expect(await scoped(() => db.importCredentialRecovery.count({ where: { batchId: id('batch') } }))).toBe(0);
 
-  it('delivers recovered secrets only to the new authorized recipient while retaining the original creation actor', async () => {
-    const rows = await expireCreatedCredentials(['新接收人']);
-    const payload = await recoveryInput('copartner');
-    await recovery.create(request('copartner'), id('batch'), payload, id('space-a')); await drain();
-    const result = await recoveryDetail('copartner');
-    expect(result.recipient?.id).toBe(id('copartner'));
-    expect(result.items![0].credentialRecipient.id).toBe(id('copartner'));
-    expect((await operation(rows[0].identityOperationId!)).actorUserId).toBe(id('teacher'));
-    expect((await detail()).initiator.id).toBe(id('teacher'));
-    await expect(imports.credentials(request(), id('batch'), { operationIds: result.items!.map(item => item.operationId) }, id('space-a'))).rejects.toThrow();
-    expect(Buffer.isBuffer(await imports.credentials(request('copartner'), id('batch'), { operationIds: result.items!.map(item => item.operationId) }, id('space-a')))).toBe(true);
-  });
-
-  it('keeps claimed and platform-known password changes outside default expired recovery selections', async () => {
-    await confirm(); await drain();
-    const rows = (await storedBatch()).rows;
-    await imports.credentials(request(), id('batch'), { operationIds: [rows[0].identityOperationId!] }, id('space-a'));
-    await scoped(() => db.platformUser.update({ where: { id: rows[1].platformUserId! }, data: { credentialVersion: { increment: 1 } } }));
-    const defaults = await recovery.candidates(request(), id('batch'), { mode: 'expired_unclaimed' }, id('space-a'));
-    expect(defaults.items.filter(item => item.eligible)).toHaveLength(0);
-    const changed = defaults.items.find(item => item.rowId === rows[1].id);
-    expect(changed?.reasonCode).toBe('KNOWN_PASSWORD_CHANGED');
-    const lost = await recovery.candidates(request(), id('batch'), { mode: 'delivery_lost' }, id('space-a'));
-    expect(lost.items.filter(item => item.eligible).map(item => item.rowId)).toEqual([rows[0].id]);
-    const payload = await recoveryInput('teacher', 'delivery_lost');
-    await recovery.create(request(), id('batch'), payload, id('space-a')); await drain();
-    expect((await recoveryDetail()).summary.completed).toBe(1);
-    expect(passwordWrites).toHaveLength(1);
-    expect(passwordWrites[0].subject).toBe((await operation(rows[0].identityOperationId!)).externalSubject);
-  });
-
-  it.each(['promotion', 'disabled', 'moved'] as const)('rejects the whole recovery selection after a target becomes %s', async change => {
-    const rows = await expireCreatedCredentials();
-    const payload = await recoveryInput();
-    const victim = rows[1];
+    const recoveryId = id('historical-recovery');
+    const resetId = id('historical-reset');
     await scoped(async () => {
-      if (change === 'promotion') await db.userRoleAssignment.create({ data: { id: randomUUID(), userId: victim.platformUserId!, roleId: 'role-platform-admin', scopeType: 'platform', scopeId: '' } });
-      if (change === 'disabled') await db.platformUser.update({ where: { id: victim.platformUserId! }, data: { status: 'disabled', accessBlockReasons: ['manual_disabled'] } });
-      if (change === 'moved') {
-        await db.teachingClass.create({ data: { id: id('recovery-transfer-class'), name: '转入班', cloudWorkspaceId: id('space-a'), createdByUserId: id('teacher'), expiresAt: new Date('2099-01-01'), teachers: { create: { userId: id('teacher') } } } });
-        const source = await db.teachingClass.findUniqueOrThrow({ where: { id: id('class') } });
-        const target = await db.teachingClass.findUniqueOrThrow({ where: { id: id('recovery-transfer-class') } });
-        await classes.transferLearner(request().adminUser, source.id, victim.platformUserId!, { targetClassId: target.id, expectedVersion: source.lifecycleVersion, targetExpectedVersion: target.lifecycleVersion }, id('space-a'), request());
-      }
+      await db.identityAccountOperation.create({ data: { id: resetId, actorUserId: id('teacher'), targetUserId: original.targetUserId,
+        type: 'learner_password', state: 'failed', stage: 'failed', issuer: issuer(), externalSubject: original.externalSubject,
+        requestHash: 'historical-reset', requestData: { classId: id('class') }, errorCode: 'directory_rejected' } });
+      await db.importCredentialRecovery.create({ data: { id: recoveryId, batchId: id('batch'), actorUserId: id('teacher'), requestHash: 'historical',
+        rows: { create: { operationId: resetId, importRowId: row.id } } } });
     });
-    const error = await recovery.create(request(), id('batch'), payload, id('space-a')).catch(value => value);
-    expect(error).toBeInstanceOf(HttpException);
-    expect(error.getResponse()).toMatchObject({ invalidRowIds: expect.arrayContaining([victim.id]) });
-    expect(await scoped(() => db.importCredentialRecovery.count({ where: { batchId: id('batch') } }))).toBe(0);
-    expect(await scoped(() => db.identityAccountOperation.count({ where: { actorUserId: id('teacher'), type: 'learner_password' } }))).toBe(0);
-    expect(passwordWrites).toHaveLength(0);
+    const auth = { authorization: 'Bearer teacher.fixture.signature', 'x-cloud-workspace-id': id('space-a') };
+    const history = `/admin/teaching/imports/${id('batch')}/credential-recoveries`;
+    await http(app.getHttpServer()).get(`/admin/teaching/imports/${id('batch')}/credential-recovery-candidates`).set(auth).expect(404);
+    await http(app.getHttpServer()).post(history).set(auth).send(payload).expect(404);
+    const list = await http(app.getHttpServer()).get(history).set(auth).expect(200).expect('Cache-Control', 'no-store');
+    expect(list.body.items).toHaveLength(1);
+    expect(list.body.items[0]).toMatchObject({ id: recoveryId, actorUserId: id('teacher'), summary: { total: 1, failed: 1 } });
+    const receipt = await http(app.getHttpServer()).get(`${history}/${recoveryId}`).set(auth).expect(200).expect('Cache-Control', 'no-store');
+    expect(receipt.body.items).toMatchObject([{ rowId: row.id, operationId: resetId, status: 'failed', errorCode: 'directory_rejected' }]);
+    expect(JSON.stringify(receipt.body)).not.toContain('HistoricalPassword!123');
+    const outsider = { ...auth, authorization: 'Bearer outsider.fixture.signature' };
+    await http(app.getHttpServer()).get(`${history}/${recoveryId}`).set(outsider).expect(404);
+    await scoped(() => db.identityAccountOperation.update({ where: { id: resetId }, data: { state: 'preparing', stage: 'awaiting_validation', errorCode: null } }));
+    await http(app.getHttpServer()).post(`${history}/${recoveryId}/stop`).set(outsider).expect(404);
+    expect(await operation(resetId)).toMatchObject({ state: 'preparing', stage: 'awaiting_validation' });
+    const stopped = await http(app.getHttpServer()).post(`${history}/${recoveryId}/stop`).set(auth).expect(201).expect('Cache-Control', 'no-store');
+    expect(stopped.body).toMatchObject({ id: recoveryId, status: 'stopped', summary: { stopped: 1 } });
+    const retryReceipt = await http(app.getHttpServer()).post(`${history}/${recoveryId}/retry`).set(auth).send({}).expect(201).expect('Cache-Control', 'no-store');
+    expect(retryReceipt.body).toMatchObject({ id: recoveryId, status: 'stopped', summary: { stopped: 1 } });
+    expect(await operation(resetId)).toMatchObject({ state: 'superseded', stage: 'recovery_stopped' });
+    expect(await operation(original.id)).toEqual(original);
+    expect(directoryCalls.filter(call => call.method === 'PUT')).toHaveLength(0);
   });
-
-
-  it('keeps completed recovery results, exposes partial known failure and unknown outcome, and never blindly repeats either PUT', async () => {
-    const rows = await expireCreatedCredentials(['成功恢复', '策略拒绝恢复', '未知恢复']);
-    const originals = await Promise.all(rows.map(row => operation(row.identityOperationId!)));
-    resetModes.set(originals[1].externalSubject!, 'reject');
-    resetModes.set(originals[2].externalSubject!, 'disconnect');
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    await drain();
-    const result = await recoveryDetail();
-    expect(result.summary).toMatchObject({ completed: 1, failed: 1, unknown: 1 });
-    expect(passwordWrites).toHaveLength(3);
-    expect((await detail()).summary.created).toBe(3);
-    await recovery.retry(request(), id('batch'), id('recovery'), {}, id('space-a'));
-    const freshWorker = new TeachingImportsWorkerService(db, accounts, module.get(TeachingLearnerLifecycleService));
-    await scoped(() => freshWorker.runOnce()); await drain();
-    expect(passwordWrites).toHaveLength(3);
-    const successful = result.items!.find(item => item.status === 'completed')!;
-    expect(Buffer.isBuffer(await imports.credentials(request(), id('batch'), { operationIds: [successful.operationId] }, id('space-a')))).toBe(true);
-    const knownRetry = await recoveryInput('teacher', 'expired_unclaimed', id('known-failure-recovery'));
-    expect(knownRetry.items.map(item => item.rowId)).toEqual([rows[1].id]);
-    resetModes.set(originals[1].externalSubject!, 'normal');
-    await recovery.create(request(), id('batch'), knownRetry, id('space-a')); await drain();
-    expect((await recoveryDetail('teacher', id('known-failure-recovery'))).summary.completed).toBe(1);
-    expect(passwordWrites).toHaveLength(4);
-    expect(passwordWrites.filter(write => write.subject === originals[2].externalSubject)).toHaveLength(1);
-    for (const original of originals) expect((await operation(original.id)).state).toBe('completed');
-    expect(createCount()).toBe(3);
-  });
-
-  it('resumes session revocation after password_updated without a second directory PUT', async () => {
-    const rows = await expireCreatedCredentials(['只续撤销会话']);
-    const subject = (await operation(rows[0].identityOperationId!)).externalSubject!;
-    logoutFailures.add(subject);
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a')); await run();
-    const interrupted = (await recoveryDetail()).items![0];
-    expect(interrupted.stage).toBe('password_updated');
-    expect(passwordWrites).toHaveLength(1);
-    const beforeNewMember = await scoped(() => db.teachingClass.findUniqueOrThrow({ where: { id: id('class') } }));
-    await accounts.create(request(), id('class'), { operationId: id('normal-classmate-before-retry'), username: '重试前新增同学', expectedVersion: beforeNewMember.lifecycleVersion }, id('space-a'));
-    expect((await scoped(() => db.teachingClass.findUniqueOrThrow({ where: { id: id('class') } }))).lifecycleVersion).toBeGreaterThan(beforeNewMember.lifecycleVersion);
-    logoutFailures.delete(subject);
-    await recovery.retry(request(), id('batch'), id('recovery'), {}, id('space-a'));
-    const freshWorker = new TeachingImportsWorkerService(db, accounts, module.get(TeachingLearnerLifecycleService));
-    await scoped(() => freshWorker.runOnce()); await drain();
-    expect((await recoveryDetail()).summary.completed).toBe(1);
-    expect(passwordWrites).toHaveLength(1);
-    expect(createCount()).toBe(2);
-  });
-
-  it('retains a late confirmed password_updated receipt while fencing the old execution and lets a new worker finish without PUT replay', async () => {
-    const rows = await expireCreatedCredentials(['改密迟到回执']);
-    const subject = (await operation(rows[0].identityOperationId!)).externalSubject!;
-    resetModes.set(subject, 'hold');
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const entered = new Promise<void>(resolve => { enteredReset = resolve; });
-    const running = run(); await entered;
-    const row = await scoped(() => db.importCredentialRecoveryRow.findFirstOrThrow({ where: { recoveryId: id('recovery') } }));
-    const active = await operation(row.operationId);
-    try {
-      await scoped(() => db.identityAccountOperation.update({ where: { id: active.id }, data: { executionToken: 'newer-reset-execution', leaseExpiresAt: new Date(1) } }));
-    } finally {
-      resetModes.set(subject, 'normal'); heldResetResponse!.statusCode = 204; heldResetResponse!.end();
-    }
-    await running;
-    const fenced = await operation(active.id);
-    expect(fenced.executionToken).toBe('newer-reset-execution');
-    expect(fenced.stage).toBe('password_updated');
-    const freshWorker = new TeachingImportsWorkerService(db, accounts, module.get(TeachingLearnerLifecycleService));
-    await scoped(() => freshWorker.runOnce()); await drain();
-    expect((await recoveryDetail()).summary.completed).toBe(1);
-    expect(passwordWrites).toHaveLength(1);
-    expect(passwordWrites[0].subject).toBe(subject);
-    expect(createCount()).toBe(1);
-  });
-
 
   it('does not execute expired creation material or revive it by refreshing a queued row', async () => {
     await confirm(['过期执行材料']);
@@ -1270,7 +1064,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     expect(await scoped(() => db.platformUser.findUnique({ where: { id: row.platformUserId! } }))).toBeNull();
   });
 
-  it('preserves a late created identity but clears expired material instead of inventing a fresh delivery window', async () => {
+  it('keeps a late confirmed create and its saved password after the original execution material expires', async () => {
     const configuredTtl = process.env.IDENTITY_CREDENTIAL_TTL_SECONDS;
     const startedAt = Date.now();
     process.env.IDENTITY_CREDENTIAL_TTL_SECONDS = '60';
@@ -1287,7 +1081,10 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
       expect(op.externalSubject).toBeTruthy();
       expect(op.credentialReadyAt).toBeNull();
       expect(op.encryptedCredential).toBeNull();
-      expect((await detail()).items![0].credentialAvailable).toBe(false);
+      expect(op.savedEncryptedCredential).toBeTruthy();
+      expect((await detail()).items![0].credentialAvailable).toBe(true);
+      await expect(imports.passwordRecords(request(), id('batch'), { operationIds: [op.id] }, id('space-a')))
+        .resolves.toMatchObject({ items: [{ password: createdInputs[0].credentials[0].value }] });
       expect(createCount()).toBe(1);
     } finally {
       jest.useRealTimers();
@@ -1296,167 +1093,7 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     }
   });
 
-  it('requires explicit material regeneration before resuming an expired unstarted recovery without changing its target', async () => {
-    await expireCreatedCredentials(['恢复材料到期']);
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const child = (await recoveryDetail()).items![0];
-    const initial = await operation(child.operationId);
-    await scoped(() => db.identityAccountOperation.update({ where: { id: initial.id }, data: { credentialMaterialExpiresAt: new Date(1), credentialExpiresAt: new Date(1), encryptedCredential: null } }));
-    await run();
-    expect(passwordWrites).toHaveLength(0);
-    expect((await operation(initial.id)).stage).toBe('awaiting_validation');
-    await recovery.retry(request(), id('batch'), id('recovery'), {}, id('space-a')); await drain();
-    expect(passwordWrites).toHaveLength(0);
-    await recovery.retry(request('admin'), id('batch'), id('recovery'), { regenerateExpiredMaterial: true }, id('space-a')); await drain();
-    const completed = await operation(initial.id);
-    expect(completed.state).toBe('completed');
-    expect([completed.id, completed.targetUserId, completed.externalSubject]).toEqual([initial.id, initial.targetUserId, initial.externalSubject]);
-    expect(passwordWrites).toHaveLength(1);
-    expect(createCount()).toBe(1);
-    expect(completed.actorUserId).toBe(id('teacher'));
-    expect(completed.requestData).toMatchObject({ credentialActorUserId: id('admin'), recoveryActorUserId: id('admin') });
-    const task = await recoveryDetail('admin');
-    expect(task.initiator.id).toBe(id('teacher'));
-    expect(task.recipient?.id).toBe(id('admin'));
-    await expect(imports.credentials(request(), id('batch'), { operationIds: [completed.id] }, id('space-a'))).rejects.toThrow();
-    expect(Buffer.isBuffer(await imports.credentials(request('admin'), id('batch'), { operationIds: [completed.id] }, id('space-a')))).toBe(true);
-  });
-
-  it('keeps preparing accounts usable, permits an administrator to stop after actor revocation, and releases targets for a new recovery', async () => {
-    const rows = await expireCreatedCredentials();
-    const before = await scoped(() => db.platformUser.findMany({ where: { id: { in: rows.map(row => row.platformUserId!) } }, orderBy: { id: 'asc' } }));
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const preparing = await scoped(() => db.platformUser.findMany({ where: { id: { in: before.map(user => user.id) } }, orderBy: { id: 'asc' } }));
-    expect(preparing.map(user => [user.status, user.accessBlockReasons, user.identityActiveOperationId, user.identitySyncVersion, user.credentialVersion])).toEqual(before.map(user => [user.status, user.accessBlockReasons, user.identityActiveOperationId, user.identitySyncVersion, user.credentialVersion]));
-    const child = (await recoveryDetail()).items![0];
-    const receipt = await module.get(TeachingLearnerLifecycleService).operation(request(), child.operationId, id('space-a'));
-    expect(receipt.message).not.toMatch(/已冻结|已停用/);
-    await scoped(() => db.userRoleAssignment.update({ where: { id: id('grant-teacher') }, data: { status: 'revoked' } }));
-    await expect(recovery.stop(request(), id('batch'), id('recovery'), id('space-a'))).rejects.toThrow();
-    await recovery.stop(request('admin'), id('batch'), id('recovery'), id('space-a'));
-    const stopped = await recovery.stop(request('admin'), id('batch'), id('recovery'), id('space-a'));
-    expect(stopped.summary.stopped).toBe(2);
-    await drain(); expect(passwordWrites).toHaveLength(0);
-    const replacement = await recoveryInput('admin', 'expired_unclaimed', id('replacement-recovery'));
-    expect(replacement.items).toHaveLength(2);
-    await recovery.create(request('admin'), id('batch'), replacement, id('space-a')); await drain();
-    expect((await recoveryDetail('admin', id('replacement-recovery'))).summary.completed).toBe(2);
-    expect((await detail('admin')).summary.created).toBe(2);
-  });
-
-  it('does not call an unknown password reset cancelled or release its target when stopping a recovery', async () => {
-    const rows = await expireCreatedCredentials(['未知不可取消']);
-    const subject = (await operation(rows[0].identityOperationId!)).externalSubject!;
-    resetModes.set(subject, 'disconnect');
-    const payload = await recoveryInput();
-    await recovery.create(request(), id('batch'), payload, id('space-a')); await run();
-    const unknown = (await recoveryDetail()).items![0];
-    expect(unknown.status).toBe('identity_unconfirmed');
-    const stopped = await recovery.stop(request(), id('batch'), id('recovery'), id('space-a'));
-    expect(stopped.summary).toMatchObject({ unknown: 1, stopped: 0 });
-    expect((await operation(unknown.operationId)).state).toBe('identity_unconfirmed');
-    await expect(recovery.create(request(), id('batch'), { ...payload, operationId: id('forbidden-replacement') }, id('space-a'))).rejects.toThrow();
-    await drain(); expect(passwordWrites).toHaveLength(1);
-    expect((await detail()).summary.created).toBe(1);
-  });
-
-  it('preserves an inflight reset while stopping only safe unstarted recovery rows', async () => {
-    const rows = await expireCreatedCredentials(['在途不能假停']);
-    const subject = (await operation(rows[0].identityOperationId!)).externalSubject!;
-    resetModes.set(subject, 'hold');
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const entered = new Promise<void>(resolve => { enteredReset = resolve; });
-    const running = run(); await entered;
-    const stopping = recovery.stop(request(), id('batch'), id('recovery'), id('space-a'));
-    resetModes.set(subject, 'normal'); heldResetResponse!.statusCode = 204; heldResetResponse!.end();
-    await stopping; await running; await drain();
-    const result = await recoveryDetail();
-    expect(result.summary).toMatchObject({ completed: 1, stopped: 0 });
-    expect(passwordWrites).toHaveLength(1);
-    expect((await detail()).summary.created).toBe(1);
-  });
-
-  it('enforces reset permission again at both batch and single-operation secret delivery', async () => {
-    await expireCreatedCredentials(['领取再查权限']);
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a')); await drain();
-    const reset = (await recoveryDetail()).items![0];
-    await teacherPermissions(['module.teaching.access', 'teaching.class.read', 'teaching.class.manage', 'iam.user.create_learner']);
-    await expect(imports.credentials(request(), id('batch'), { operationIds: [reset.operationId] }, id('space-a'))).rejects.toThrow();
-    await expect(module.get(TeachingLearnerLifecycleService).credential(request(), reset.operationId, id('space-a'))).rejects.toThrow();
-    expect((await operation(reset.operationId)).credentialClaimedAt).toBeNull();
-  });
-
-  it('rejects an old create operation through both secret entry points while a newer recovery is preparing', async () => {
-    await confirm(['旧入口不能绕计划']); await drain();
-    const row = (await storedBatch()).rows[0];
-    const original = await operation(row.identityOperationId!);
-    await scoped(() => db.identityAccountOperation.update({ where: { id: original.id }, data: { credentialExpiresAt: new Date(1) } }));
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    // Restore the exact old envelope deadline to prove latest-operation checks independently of TTL rejection.
-    await scoped(() => db.identityAccountOperation.update({ where: { id: original.id }, data: { credentialExpiresAt: original.credentialExpiresAt } }));
-    await expect(imports.credentials(request(), id('batch'), { operationIds: [original.id] }, id('space-a'))).rejects.toThrow();
-    await expect(accounts.credential(request(), original.id, id('space-a'))).rejects.toThrow();
-    expect((await operation(original.id)).credentialClaimedAt).toBeNull();
-    expect(passwordWrites).toHaveLength(0);
-  });
-
-
-  it('starts reset delivery TTL on actual completion while keeping preparation material bounded and refresh read-only', async () => {
-    const rows = await expireCreatedCredentials(['恢复完成起算']);
-    const subject = (await operation(rows[0].identityOperationId!)).externalSubject!;
-    const configuredTtl = process.env.IDENTITY_CREDENTIAL_TTL_SECONDS;
-    const startedAt = Date.now();
-    process.env.IDENTITY_CREDENTIAL_TTL_SECONDS = '60';
-    jest.useFakeTimers({ now: startedAt, doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
-    try {
-      await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-      resetModes.set(subject, 'hold');
-      const entered = new Promise<void>(resolve => { enteredReset = resolve; });
-      const executing = run(); await entered;
-      jest.setSystemTime(startedAt + 55000);
-      resetModes.set(subject, 'normal'); heldResetResponse!.statusCode = 204; heldResetResponse!.end(); await executing;
-      const child = (await recoveryDetail()).items![0];
-      const complete = await operation(child.operationId);
-      expect(complete.state).toBe('completed');
-      expect(complete.credentialMaterialExpiresAt!.getTime()).toBeLessThanOrEqual(startedAt + 61000);
-      expect(complete.credentialReadyAt!.getTime()).toBe(startedAt + 55000);
-      expect(complete.credentialExpiresAt!.getTime()).toBe(startedAt + 115000);
-      jest.setSystemTime(startedAt + 65000);
-      expect((await recoveryDetail()).items![0].credentialAvailable).toBe(true);
-      expect((await operation(complete.id)).credentialExpiresAt).toEqual(complete.credentialExpiresAt);
-      expect(passwordWrites).toHaveLength(1);
-    } finally {
-      jest.useRealTimers();
-      if (configuredTtl === undefined) delete process.env.IDENTITY_CREDENTIAL_TTL_SECONDS;
-      else process.env.IDENTITY_CREDENTIAL_TTL_SECONDS = configuredTtl;
-    }
-  });
-
-  it('returns a durable HTTP recovery receipt before PUT and protects every recovery route with no-store', async () => {
-    await expireCreatedCredentials(['HTTP恢复']);
-    const auth = { authorization: 'Bearer teacher.fixture.signature', 'x-cloud-workspace-id': id('space-a') };
-    const candidates = await http(app.getHttpServer()).get(`/admin/teaching/imports/${id('batch')}/credential-recovery-candidates`).set(auth);
-    expect(candidates.status).toBe(200);
-    expect(candidates.headers['cache-control']).toBe('no-store');
-    const accepted = await http(app.getHttpServer()).post(`/admin/teaching/imports/${id('batch')}/credential-recoveries`).set(auth).send(await recoveryInput());
-    expect(accepted.status).toBe(202);
-    expect(accepted.headers['cache-control']).toBe('no-store');
-    expect(passwordWrites).toHaveLength(0);
-    const listed = await http(app.getHttpServer()).get(`/admin/teaching/imports/${id('batch')}/credential-recoveries`).set(auth);
-    expect(listed.status).toBe(200);
-    expect(listed.headers['cache-control']).toBe('no-store');
-    expect(listed.body.items[0].id).toBe(id('recovery'));
-    await drain();
-    const completed = await http(app.getHttpServer()).get(`/admin/teaching/imports/${id('batch')}/credential-recoveries/${id('recovery')}`).set(auth);
-    expect(completed.status).toBe(200);
-    expect(completed.headers['cache-control']).toBe('no-store');
-    expect(completed.body.summary.completed).toBe(1);
-    expect(JSON.stringify(completed.body)).not.toContain(passwordWrites[0].password);
-    expect((await detail()).summary.created).toBe(1);
-  });
-
-
-  it('rolls back a slow claim when the current recipient is disabled in the directory before final consumption', async () => {
+  it('fails a slow saved-password export if the requesting teacher is disabled during validation', async () => {
     await confirm(['领取时接收人停用']); await drain();
     const row = (await storedBatch()).rows[0];
     const original = await operation(row.identityOperationId!);
@@ -1465,82 +1102,32 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     const current = await operation(original.id);
     expect(current.credentialClaimedAt).toBeNull();
     expect(current.encryptedCredential).toBe(original.encryptedCredential);
-    expect(passwordWrites).toHaveLength(0);
+    expect(directoryCalls.filter(call => call.method === 'PUT')).toHaveLength(0);
   });
 
 
-  it('rolls back consumption and the real claim audit when its SQL completes after the delivery deadline', async () => {
-    await confirm(['审计跨领取截止']); await drain();
+  it('rolls back a failing export audit and allows the same saved password to be exported again', async () => {
+    await confirm(['下载审计失败']); await drain();
     const row = (await storedBatch()).rows[0];
     const op = await operation(row.identityOperationId!);
-    const expiry = op.credentialExpiresAt!.getTime();
-    jest.useFakeTimers({ now: expiry - 1000, doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
-    const originalAudit = audit.recordPlatformAudit;
-    let auditCompleted = false;
-    const slowAudit = jest.spyOn(audit, 'recordPlatformAudit').mockImplementation((...args) => {
-      const written = originalAudit(...args);
-      if (args[2] !== 'teaching_import_credentials_claim') return written;
-      // The caller only awaits this client. Advance after the real transactional INSERT resolves.
-      return written.then(value => { auditCompleted = true; jest.setSystemTime(expiry + 1000); return value; }) as ReturnType<typeof originalAudit>;
-    });
+    const selected = { operationIds: [op.id] };
+    const action = 'teaching_import_passwords_download';
+    const trigger = id('reject_export_audit').replace(/-/g, '_');
+    await scoped(() => db.$executeRawUnsafe(`CREATE FUNCTION "${trigger}"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'controlled export audit failure'; END; $$`));
     try {
-      const error = await imports.credentials(request(), id('batch'), { operationIds: [op.id] }, id('space-a')).catch(value => value);
-      expect(auditCompleted).toBe(true);
-      expect(error).toBeInstanceOf(HttpException);
-      expect(error.getResponse()).toMatchObject({ code: 'CREDENTIAL_SELECTION_CHANGED', invalidRowIds: [row.id] });
+      await scoped(() => db.$executeRawUnsafe(`CREATE CONSTRAINT TRIGGER "${trigger}" AFTER INSERT ON "PlatformAuditEvent"
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.action = '${action}') EXECUTE FUNCTION "${trigger}"()`));
+      await expect(imports.credentials(request(), id('batch'), selected, id('space-a'))).rejects.toThrow('controlled export audit failure');
     } finally {
-      slowAudit.mockRestore(); jest.useRealTimers();
+      await scoped(() => db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${trigger}" ON "PlatformAuditEvent"`));
+      await scoped(() => db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${trigger}"()`));
     }
-    expect((await operation(op.id)).credentialClaimedAt).toBeNull();
-    expect((await operation(op.id)).encryptedCredential).toBe(op.encryptedCredential);
-    expect(await scoped(() => db.platformAuditEvent.count({ where: { actorUserId: id('teacher'), action: 'teaching_import_credentials_claim' } }))).toBe(0);
-  });
-
-  it('explicitly regenerates expired prepared-intent material and performs exactly one reset on the original target', async () => {
-    await expireCreatedCredentials(['已准备材料过期']);
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const child = (await recoveryDetail()).items![0];
-    const lifecycle = module.get(TeachingLearnerLifecycleService);
-    expect(await lifecycle.prepareRecovery(request(), child.operationId, id('space-a'))).toBe(true);
-    const prepared = await operation(child.operationId);
-    expect(prepared.stage).toBe('intent');
-    expect(prepared.state).toBe('queued');
-    await scoped(() => db.identityAccountOperation.update({ where: { id: prepared.id }, data: { credentialMaterialExpiresAt: new Date(1) } }));
-    await run();
-    const expired = await operation(prepared.id);
-    expect(expired).toMatchObject({ state: 'pending', stage: 'intent', errorCode: 'CREDENTIAL_MATERIAL_EXPIRED' });
-    expect(passwordWrites).toHaveLength(0);
-    expect(directoryCalls.some(call => call.path.endsWith('/logout'))).toBe(false);
-    const stopped = await recovery.stop(request(), id('batch'), id('recovery'), id('space-a'));
-    expect(stopped.summary.stopped).toBe(0);
-    expect((await operation(prepared.id)).state).toBe('pending');
-    await recovery.retry(request(), id('batch'), id('recovery'), { regenerateExpiredMaterial: true }, id('space-a'));
-    await drain();
-    const completed = await operation(prepared.id);
-    expect(completed.state).toBe('completed');
-    expect([completed.id, completed.targetUserId, completed.issuer, completed.externalSubject, completed.credentialVersion]).toEqual([prepared.id, prepared.targetUserId, prepared.issuer, prepared.externalSubject, prepared.credentialVersion]);
-    expect(passwordWrites).toHaveLength(1);
-    expect(passwordWrites[0].subject).toBe(prepared.externalSubject);
+    const exportAudits = () => scoped(() => db.platformAuditEvent.count({ where: { actorUserId: id('teacher'), action } }));
+    expect(await exportAudits()).toBe(0);
+    expect(await operation(op.id)).toEqual(op);
+    expect(Buffer.isBuffer(await imports.credentials(request(), id('batch'), selected, id('space-a')))).toBe(true);
+    expect(await exportAudits()).toBe(1);
     expect(createCount()).toBe(1);
-    expect((await detail()).summary.created).toBe(1);
-  });
-
-  it('does not PUT or logout when a target directory read crosses the prepared reset material deadline', async () => {
-    await expireCreatedCredentials(['目录慢读跨材料期限']);
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const child = (await recoveryDetail()).items![0];
-    const lifecycle = module.get(TeachingLearnerLifecycleService);
-    expect(await lifecycle.prepareRecovery(request(), child.operationId, id('space-a'))).toBe(true);
-    const prepared = await operation(child.operationId);
-    const deadline = prepared.credentialMaterialExpiresAt!.getTime();
-    jest.useFakeTimers({ now: deadline - 1000, doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
-    onIdentityRead = async () => { jest.setSystemTime(deadline + 1000); };
-    try { await run(); }
-    finally { jest.useRealTimers(); onIdentityRead = undefined; }
-    expect(await operation(prepared.id)).toMatchObject({ state: 'pending', stage: 'intent', errorCode: 'CREDENTIAL_MATERIAL_EXPIRED', externalSubject: prepared.externalSubject });
-    expect(passwordWrites).toHaveLength(0);
-    expect(directoryCalls.some(call => call.path.endsWith('/logout'))).toBe(false);
-    expect((await detail()).summary.created).toBe(1);
   });
 
   it('does not POST when reading the current creation policy crosses its execution material deadline', async () => {
@@ -1557,86 +1144,4 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     expect((await operation(op.id)).state).not.toBe('identity_unconfirmed');
     expect(await scoped(() => db.platformUser.findUnique({ where: { id: row.platformUserId! } }))).toBeNull();
   });
-
-
-  it('completes an active reset after a normal unrelated classmate enrolls and keeps an earlier completed secret available', async () => {
-    const rows = await expireCreatedCredentials(['先完成学员', '在途改密学员']);
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const links = await scoped(() => db.importCredentialRecoveryRow.findMany({ where: { recoveryId: id('recovery') }, include: { operation: true } }));
-    const first = links.find(link => link.operation.targetUserId === rows[0].platformUserId)!.operation;
-    const second = links.find(link => link.operation.targetUserId === rows[1].platformUserId)!.operation;
-    const lifecycle = module.get(TeachingLearnerLifecycleService);
-    expect(await lifecycle.prepareRecovery(request(), first.id, id('space-a'))).toBe(true);
-    await lifecycle.execute(request(), first.id, id('space-a'));
-    const completedFirst = await operation(first.id);
-    expect(completedFirst.state).toBe('completed');
-    const newBatchId = id('unrelated-classmate-batch');
-    await imports.confirm(request(), id('class'), { ...await input(['无关新增同学']), operationId: newBatchId }, id('space-a'));
-    const newcomer = (await storedBatch(newBatchId)).rows[0];
-    holdIdentityUsername = learnerTechnicalUsername(newcomer.platformUserId!);
-    const identityEntered = new Promise<void>(resolve => { enteredIdentityRead = resolve; });
-    const creatingNewcomer = accounts.execute(request(), newcomer.identityOperationId!, id('space-a'));
-    await identityEntered;
-    expect(await lifecycle.prepareRecovery(request(), second.id, id('space-a'))).toBe(true);
-    const prepared = await operation(second.id);
-    const originalClass = await scoped(() => db.teachingClass.findUniqueOrThrow({ where: { id: id('class') } }));
-    const originalEnrollment = await scoped(() => db.classEnrollment.findFirstOrThrow({ where: { userId: second.targetUserId, removedAt: null } }));
-    const originalUser = await scoped(() => db.platformUser.findUniqueOrThrow({ where: { id: second.targetUserId } }));
-    resetModes.set(second.externalSubject!, 'hold');
-    const resetEntered = new Promise<void>(resolve => { enteredReset = resolve; });
-    const resetting = lifecycle.execute(request(), second.id, id('space-a'));
-    await resetEntered;
-    try {
-      heldIdentityResponse!.statusCode = 200; heldIdentityResponse!.end(JSON.stringify(heldIdentityBody));
-      await waitForAuthorizationWaiter('UserRoleAssignment', 'ShareRowExclusiveLock');
-    } finally {
-      resetModes.set(second.externalSubject!, 'normal'); heldResetResponse!.statusCode = 204; heldResetResponse!.end();
-      if (!heldIdentityResponse!.writableEnded) { heldIdentityResponse!.statusCode = 200; heldIdentityResponse!.end(JSON.stringify(heldIdentityBody)); }
-    }
-    await Promise.all([creatingNewcomer, resetting]);
-    expect((await operation(newcomer.identityOperationId!)).state).toBe('completed');
-    expect((await operation(second.id)).state).toBe('completed');
-    expect((await recoveryDetail()).summary.completed).toBe(2);
-    expect((await scoped(() => db.teachingClass.findUniqueOrThrow({ where: { id: id('class') } }))).lifecycleVersion).toBeGreaterThan(originalClass.lifecycleVersion);
-    const currentEnrollment = await scoped(() => db.classEnrollment.findFirstOrThrow({ where: { userId: second.targetUserId, removedAt: null } }));
-    const currentUser = await scoped(() => db.platformUser.findUniqueOrThrow({ where: { id: second.targetUserId } }));
-    expect([currentEnrollment.id, currentEnrollment.classId, currentEnrollment.aliasVersion]).toEqual([originalEnrollment.id, originalEnrollment.classId, originalEnrollment.aliasVersion]);
-    expect([currentUser.id, currentUser.oidcIssuer, currentUser.oidcSubject, currentUser.identitySyncVersion, currentUser.credentialVersion]).toEqual([originalUser.id, originalUser.oidcIssuer, originalUser.oidcSubject, originalUser.identitySyncVersion, originalUser.credentialVersion]);
-    expect((await operation(second.id)).accountVersion).toBe(prepared.accountVersion);
-    expect(await operation(first.id)).toEqual(completedFirst);
-    expect(passwordWrites).toHaveLength(2);
-    expect(createCount()).toBe(3);
-    expect((await detail()).summary.created).toBe(2);
-    expect((await detail()).summary.credentialAvailable).toBe(2);
-    expect(Buffer.isBuffer(await imports.credentials(request(), id('batch'), { operationIds: [first.id, second.id] }, id('space-a')))).toBe(true);
-  });
-
-  it.each(['expiry', 'actor_revocation'] as const)('still refuses reset completion when a real %s mutation commits after PUT', async change => {
-    const rows = await expireCreatedCredentials(['真实政策变化']);
-    await recovery.create(request(), id('batch'), await recoveryInput(), id('space-a'));
-    const reset = (await recoveryDetail()).items![0];
-    const original = await operation(reset.operationId);
-    resetModes.set(original.externalSubject!, 'hold');
-    const entered = new Promise<void>(resolve => { enteredReset = resolve; });
-    const running = run(); await entered;
-    const policyChanged = scoped(async () => {
-      if (change === 'expiry') await db.teachingClass.update({ where: { id: id('class') }, data: { expiresAt: new Date(1) } });
-      else await db.userRoleAssignment.update({ where: { id: id('grant-teacher') }, data: { status: 'revoked' } });
-    });
-    try {
-      await waitForAuthorizationWaiter(change === 'expiry' ? 'TeachingClass' : 'UserRoleAssignment', 'RowExclusiveLock');
-    } finally {
-      resetModes.set(original.externalSubject!, 'normal'); heldResetResponse!.statusCode = 204; heldResetResponse!.end();
-    }
-    await policyChanged; await running;
-    const current = await operation(original.id);
-    expect(current.state).not.toBe('completed');
-    expect(current.stage).toBe('password_updated');
-    expect(current.externalSubject).toBe(original.externalSubject);
-    expect(passwordWrites).toHaveLength(1);
-    expect(directoryCalls.some(call => call.path.endsWith('/logout'))).toBe(false);
-    await drain(); expect(passwordWrites).toHaveLength(1);
-    expect((await operation(rows[0].identityOperationId!)).state).toBe('completed');
-  });
-
 });

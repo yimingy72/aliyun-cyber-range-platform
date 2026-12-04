@@ -109,7 +109,18 @@ describe('Tencent signed official billing pipeline', () => {
     });
   });
 
-  it.each(['0.0000000000000000001', '0.123456789123456789', '100000000000', '99999999999.123456789'])('retains prior bills when a component exceeds the persisted/display precision: %s', async cost => {
+  it.each(['0.123456789123456789', '99999999999.123456789'])('preserves the exact supported amount %s', async cost => {
+    const repository = createMemoryAdminRepository();
+    await runInCloudWorkspace(scope, async () => {
+      await createTencentBillingProof(repository);
+      fetchMock.mockImplementation(async () => signedTencentBillingResponse([tencentBill({ ComponentSet: [{ RealCost: cost }] })]));
+      await expect(tencentBillingSync(repository).syncRange(WINDOW)).resolves.toMatchObject({ syncedDays: 1, importedLineItems: 1 });
+      expect(await repository.listBillingLineItems()).toMatchObject([{ pretaxAmountExact: cost }]);
+      await expect(new BillingService(repository).getSummary(WINDOW)).resolves.toMatchObject({ totalPretaxAmountExact: cost });
+    });
+  });
+
+  it.each(['0.0000000000000000001', '0.1234567891234567891', '100000000000'])('retains prior bills when a component exceeds ledger precision: %s', async cost => {
     const repository = createMemoryAdminRepository();
     await runInCloudWorkspace(scope, async () => {
       await createTencentBillingProof(repository);

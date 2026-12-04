@@ -138,18 +138,18 @@ describe('Range instance draft API', () => {
     process.env.ADMIN_PASSWORD = 'change-me';
     process.env.ADMIN_TOKEN = 'dev-admin-token';
 
+    repository = createMemoryAdminRepository();
     const moduleRef = await overrideTestOidc(Test.createTestingModule({
       imports: [AppModule],
-    }))
+    }), repository)
       .overrideProvider(ADMIN_REPOSITORY)
-      .useValue(createMemoryAdminRepository())
+      .useValue(repository)
       .compile();
 
     app = moduleRef.createNestApplication();
     configureApp(app);
     await app.init();
 
-    repository = app.get(ADMIN_REPOSITORY);
     await repository.upsertImageSnapshots({ provider: 'alibaba_cloud', accountUid: null, regionId: 'cn-hangzhou', scope: 'public',
       snapshots: [{ imageId: 'img-entry', sourceImageName: 'Draft fixture image', status: 'Available', isAvailable: true, lastSyncedAt: new Date() }],
     });

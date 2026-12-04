@@ -1,3 +1,5 @@
+import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { assertAuthorizationManagers } from '../src/authorization/authorization-invariants';
 import { PRESET_ROLES, customizablePermissions } from '../src/authorization/permission-catalog';
 import {
   assertCanRevoke,
@@ -79,6 +81,32 @@ describe('platform access decisions', () => {
     const revoked = grant({ id: 'old', userId: 'other', roleKey: 'platform_admin', scopeType: 'platform', scopeId: '', status: 'revoked' });
     expect(assertCanRevoke([...grants, revoked], 'only-admin').ok).toBe(false);
     expect(assertCanRevoke([...grants, grant({ id: 'second', userId: 'other', roleKey: 'platform_admin', scopeType: 'platform', scopeId: '' })], 'only-admin').ok).toBe(true);
+  });
+
+  it('counts a verified staff administrator and excludes an otherwise active class-managed administrator', async () => {
+    const issuer = 'https://fixture.example/realms/platform';
+    const env = jest.replaceProperty(process, 'env', { ...process.env, OIDC_ISSUER: issuer, PLATFORM_RBAC_MODE: 'enforce' });
+    const account = { status: 'active', oidcIssuer: issuer, oidcSubject: 'subject', accessBlockReasons: [], cloudWorkspaceId: 'space-a' };
+    const candidates = [{
+      ...account, id: 'mixed-admin', lifecycleType: 'class_managed',
+      classEnrollments: [{ normalizedUsername: 'mixed-admin', class: {
+        expiresAt: new Date(Date.now() + 60_000), cloudWorkspaceId: 'space-a', cloudWorkspace: { accountUid: 'fixture-account' },
+      } }],
+    }];
+    const findMany = jest.fn(async ({ where }: { where: Prisma.PlatformUserWhereInput }) =>
+      candidates.filter(user => where.lifecycleType === undefined || where.lifecycleType === user.lifecycleType));
+    const tx = { platformUser: { findMany }, identityProvisioning: { findMany: async () => [] },
+      teachingClass: { findMany: async () => [] } } as unknown as Prisma.TransactionClient;
+    try {
+      await expect(assertAuthorizationManagers(tx, true, [])).rejects.toThrow('必须保留至少一位有效的平台管理员');
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+        lifecycleType: 'staff', roleAssignments: { some: { status: 'active', scopeType: 'platform', scopeId: '', role: { key: 'platform_admin' } } },
+      } }));
+      candidates.push({ ...account, id: 'staff-admin', lifecycleType: 'staff', classEnrollments: [] });
+      await expect(assertAuthorizationManagers(tx, true, [])).resolves.toEqual([]);
+    } finally {
+      env.restore();
+    }
   });
 
   it('maps legacy accounts without changing their home workspace or adding teacher access', () => {

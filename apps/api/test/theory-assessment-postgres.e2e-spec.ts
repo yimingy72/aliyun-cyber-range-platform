@@ -75,7 +75,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
 
   beforeAll(async () => {
     const url = new URL(databaseUrl!);
-    if (url.hostname !== '127.0.0.1' || !/^\/theory_assessment(?:_v[23])?_test$/.test(url.pathname)) throw new Error('Requires dedicated loopback PostgreSQL');
+    if (!['127.0.0.1', 'teaching-ci-postgres'].includes(url.hostname) || !/^\/theory_assessment(?:_v[23])?_test$/.test(url.pathname)) throw new Error('Requires dedicated isolated PostgreSQL');
     process.env.PLATFORM_RBAC_MODE = 'enforce';
     process.env.OIDC_ISSUER = issuer;
     attachmentRoot = await mkdtemp(join(tmpdir(), 'teaching-attachments-'));
@@ -354,18 +354,21 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
   });
 
   it('freezes an authorized practical image for teaching, rechecks its original source, and scores image-only work', async () => {
-    const workspaceId = id('workspace'), accountUid = id('account'), regionId = 'cn-hangzhou';
+    const workspaceId = id('workspace'), accountUid = id('account'), regionId = 'cn-hangzhou', secondRegionId = 'cn-beijing';
+    const accessKeyId = 'fixture-teaching-access-key', accessKeySecret = 'fixture-teaching-secret';
     const actor = 'teacher', list = `${teacherApi}/image-candidates`, questions = `${teacherApi}/questions`;
     await scoped(async () => {
-      await db.cloudAccountContext.create({ data: { id:id('context'), cloudWorkspaceId:workspaceId, displayName:'教学配置',
-        accountUid, provider:'alibaba_cloud', regionId, zoneId:'cn-hangzhou-i', status:'ready', accessKeyId:'test', accessKeySecret:'test', imageImportBucket:'' } });
+      await db.cloudAccountContext.createMany({ data: [regionId, secondRegionId].map(sourceRegion => ({
+        id: id(`context-${sourceRegion}`), cloudWorkspaceId: workspaceId, displayName: '教学配置', accountUid,
+        provider: 'alibaba_cloud', regionId: sourceRegion, zoneId: `${sourceRegion}-i`, status: 'ready', accessKeyId, accessKeySecret, imageImportBucket: '',
+      })) });
       for (const [name, visible, enabled, sourceAvailable] of [ ['a',true,true,true], ['b',true,true,true], ['private',false,true,true],
         ['disabled',true,false,true], ['missing',true,true,false], ['binding',true,true,true] ] as const) {
-        const imageId=id('cloud-'+name), displayName='教学镜像'+name;
+        const imageId=id('cloud-'+name), displayName='教学镜像'+name, sourceRegion = name === 'b' ? secondRegionId : regionId;
         const snapshot=await db.cloudImageSnapshot.create({data:{cloudWorkspaceId:workspaceId,accountUid,accountScopeKey:accountUid,
-          regionId,scope:'custom',imageId,sourceImageName:displayName,status:'Available',isAvailable:sourceAvailable,lastSyncedAt:new Date()}});
+          regionId:sourceRegion,scope:'custom',imageId,sourceImageName:displayName,status:'Available',isAvailable:sourceAvailable,lastSyncedAt:new Date()}});
         await db.platformImageAsset.create({data:{id:id('asset-'+name),cloudWorkspaceId:workspaceId,accountUid,accountScopeKey:accountUid,
-          regionId,sourceScope:name==='binding'?'public':'custom',sourceSnapshotId:snapshot.id,imageId,displayName,visibility:visible?'platform':'private',enabled}});
+          regionId:sourceRegion,sourceScope:name==='binding'?'public':'custom',sourceSnapshotId:snapshot.id,imageId,displayName,visibility:visible?'platform':'private',enabled}});
       }
     });
     await scoped(async () => {
@@ -375,8 +378,9 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
       await db.platformImageAsset.create({data:{...metadata,id:id('asset-foreign'),sourceScope:'custom',sourceSnapshotId:snapshot.id,displayName:'教学镜像外',visibility:'platform'}});
       await db.cloudAccountContext.create({data:{cloudWorkspaceId:foreign.id,provider:'alibaba_cloud',accountUid:foreign.accountUid!,regionId,displayName:'另一个空间',zoneId:'cn-hangzhou-i',status:'ready',accessKeyId:'test',accessKeySecret:'test',imageImportBucket:''}});
     });
-    expect((await request('get',list,actor).query({page:2,pageSize:1,search:'教学镜像'}).expect(200)).body)
-      .toEqual({page:2,pageSize:1,total:2,items:[{id:id('asset-b'),name:'教学镜像b'}]});
+    const candidates = (await request('get',list,actor).query({page:2,pageSize:1,search:'教学镜像'}).expect(200)).body;
+    const secondImage = { id: id('asset-b'), name: '教学镜像b', regionId: secondRegionId };
+    expect(candidates).toEqual({ page: 2, pageSize: 1, total: 2, items: [secondImage] });
     await request('get',list,actor).set('x-cloud-workspace-id',id('wrong-space')).expect(403);
     await scoped(() => db.platformRolePermission.createMany({ data: ['teaching.question.manage', 'teaching.question.read'].map(permission => ({roleId:id('grade-role'),permission})) }));
     await request('get',list,'grader').expect(403);
@@ -384,7 +388,9 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
       subquestions:[{id:'one',prompt:'编号',points:3,answers:['Hello']}]};
     await request('post',questions,'grader').send(input).expect(403);
     const question=(await request('post',questions,actor).send(input).expect(201)).body;
-    expect(question).toMatchObject({image:{id:id('asset-a'),name:'教学镜像a'},ports:[8080,443],readiness:'ready'});
+    const firstImage = { id: id('asset-a'), name: '教学镜像a', regionId };
+    expect(question).toMatchObject({ ports: [8080,443], readiness: 'ready' });
+    expect(question.image).toEqual(firstImage);
     const invalid=(imageAssetId:string)=>request('post',questions,actor).send({...input,imageAssetId});
     for (const key of ['private','disabled','missing','binding','foreign','unknown']) await invalid(id('asset-'+key)).expect(409);
     await request('post',questions,actor).send({...input,ports:[0,65536]}).expect(400);
@@ -405,7 +411,13 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     const attachment=(await request('post',`${teacherApi}/attachments`,actor).attach('file',Buffer.from('note'),'instructions.txt').expect(201)).body;
     const mixed=(await request('patch',`${questions}/${question.id}`,actor).send({...input,imageAssetId:id('asset-b'),ports:[9000],
       attachmentIds:[attachment.id],expectedVersion:question.version}).expect(200)).body;
-    expect(mixed).toMatchObject({image:{id:id('asset-b')},ports:[9000],attachments:[attachment]});
+    expect(mixed).toMatchObject({ ports: [9000], attachments: [attachment] });
+    const questionDetail = (await request('get', `${questions}/${question.id}`, actor).expect(200)).body;
+    expect(questionDetail.image).toEqual(secondImage);
+    const teacherPayloads = JSON.stringify([candidates, questionDetail, question, mixed, copied]);
+    for (const secret of ['accessKeyId', 'accessKeySecret', accessKeyId, accessKeySecret, 'cloudAccountContextId', accountUid]) {
+      expect(teacherPayloads).not.toContain(secret);
+    }
     const task=(await request('post',`${taskPath(draft.id)}/publish`,actor).send({expectedRevision:1}).expect(200)).body;
     expect(task).toMatchObject({hasEnvironmentQuestions:true,environmentLimit:3});
     const beforeStart=(await request('get',learningTask(task.id),'first').expect(200)).body;
@@ -1310,7 +1322,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
       .expect(response => expect(response.body).toMatchObject({ state: 'interrupted', endReason: 'eligibility_revoked', questions: [] }));
   });
 
-  it('reuses content visibility when a co-teacher publishes a fixed version', async () => {
+  it('synchronizes a private revision for the original qualified publisher while preserving fixed rounds', async () => {
     const input = (paperVersionId: string) => ({ operationId: randomUUID(), classId: id('class'), paperVersionId, title: '共管考核',
       opensAt: later(-60000).toISOString(), closesAt: later(7200000).toISOString() });
     const draft = (await request('post', `${teacherApi}/tasks`, 'teacher').send(input(id('paper-v1'))).expect(201)).body;
@@ -1333,9 +1345,32 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     await request('post', `${taskPath(publicDraft.id)}/publish`, 'other-teacher').send({ expectedRevision: 1 }).expect(200)
       .expect(response => expect(response.body).toMatchObject({ paperVersionId: id('paper-v2-public'), paperTitle: '固定公开旧卷', participantCount: 2 }));
     const second = (await request('post', `${teacherApi}/tasks`, 'other-teacher').send(input(id('paper-v2-public'))).expect(201)).body;
-    await scoped(() => db.theoryPaper.update({ where: { id: id('paper') }, data: { visibility: 'private' } }));
+    const publishedByOwner = (await request('post', `${teacherApi}/tasks`, 'other-teacher').send(input(id('paper-v2-public'))).expect(201)).body;
+    await request('post', `${taskPath(publishedByOwner.id)}/publish`, 'teacher').send({ expectedRevision: 1 }).expect(200);
+    const originalRound = (await start(publishedByOwner.id).expect(200)).body;
+    expect(originalRound.questions).toHaveLength(3);
+
+    const hidden = (await request('patch', `${teacherApi}/papers/${id('paper')}/visibility`, 'teacher')
+      .send({ expectedVersion: 3, visibility: 'private' }).expect(200)).body;
     await request('post', `${taskPath(second.id)}/publish`, 'other-teacher').send({ expectedRevision: 1 }).expect(404);
-    await start(publicDraft.id).expect(200).expect(response => expect(response.body.questions).toHaveLength(3));
+    const revision = (await request('patch', `${teacherApi}/papers/${id('paper')}`, 'teacher').send({
+      expectedVersion: hidden.version, title: '共管任务私有新版', items: [{ questionVersionId: id('version-1'), points: 6 }],
+    }).expect(200)).body;
+    await request('get', taskPath(publishedByOwner.id), 'teacher').expect(200).expect(({ body }) => {
+      expect(body).toMatchObject({ paperVersionId: revision.versionId, paperTitle: revision.title, revision: 3, totalPoints: 6 });
+    });
+    await request('get', taskPath(publicDraft.id), 'teacher').expect(200).expect(({ body }) => {
+      expect(body).toMatchObject({ paperVersionId: id('paper-v2-public'), paperTitle: '固定公开旧卷', revision: 2 });
+    });
+    await request('get', attemptPath(originalRound.id), 'first').expect(200).expect(({ body }) => {
+      expect(body.questions).toEqual(originalRound.questions);
+      expect(body.totalPoints).toBe(10);
+    });
+    await start(publishedByOwner.id, 'second').expect(200).expect(({ body }) => {
+      expect(body.questions).toHaveLength(1);
+      expect(body.totalPoints).toBe(6);
+    });
+    await start(publicDraft.id).expect(200).expect(({ body }) => expect(body.questions).toHaveLength(3));
   });
 
   it('collects saved answers when ordinary expiry has already disabled the learner account', async () => {
@@ -1476,21 +1511,42 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     await edit('other-teacher', { expectedRevision: task.revision + 1, closesAt }).expect(404);
     await edit('teacher', { expectedRevision: task.revision, closesAt }).expect(409);
     await edit('teacher', { expectedRevision: task.revision + 1, closesAt, maxAttempts: 3, environmentLimit: 2 }).expect(200);
-    await edit('teacher', { expectedRevision: task.revision + 2, closesAt: later(600_000).toISOString() }).expect(200);
+    const settings = (await edit('teacher', { expectedRevision: task.revision + 2, closesAt: later(600_000).toISOString() }).expect(200)).body;
     await request('get', attemptPath(first.id), 'first').expect(200).expect(r => expect(r.body).toMatchObject({
       deadline: closesAt, environmentLimit: 2,
     }));
-    await request('post', `${attemptPath(first.id)}/submit`, 'first').send({ expectedRevision: 2 }).expect(200);
+    const submitted = (await request('post', `${attemptPath(first.id)}/submit`, 'first').send({ expectedRevision: 2 }).expect(200)).body;
     await request('get', `${taskPath(task.id)}/results/${first.id}`, 'teacher').expect(200).expect(r => expect(r.body).toMatchObject({
       score: 2.25, totalPoints: 10,
     }));
     await request('get', `${taskPath(task.id)}/graded-roster`, 'teacher').query({ search: 'first' }).expect(200)
       .expect(response => expect(response.body.items[0].grade).toMatchObject({ attemptId: first.id, score: 2.25, totalPoints: 10 }));
-    await start(task.id, 'second').expect(200).expect(r => {
-      expect(r.body.totalPoints).toBe(8.5);
-      expect(r.body.questions[0].stem).toBe('新题干');
-      expect(r.body.deadline > closesAt).toBe(true);
-    });
+    const second = (await start(task.id, 'second').expect(200)).body;
+    expect(second.totalPoints).toBe(8.5);
+    expect(second.questions[0].stem).toBe('新题干');
+    expect(second.deadline > closesAt).toBe(true);
+
+    const savedAt = new Date(new Date(second.startedAt).getTime() + 120_000);
+    jest.useFakeTimers({ now: savedAt, doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    try {
+      const questionId = second.questions[0].id;
+      const answer = (await request('put', `${attemptPath(second.id)}/answers/${questionId}`, 'second')
+        .send({ expectedRevision: second.revision, selectedOptionIds: ['wrong'] }).expect(200)).body.answers[0];
+      expect(answer).toEqual({ questionId, savedAt: savedAt.toISOString(), selectedOptionIds: ['wrong'] });
+      const shortenedAt = new Date(savedAt.getTime() + 1_000);
+      jest.setSystemTime(shortenedAt);
+      await edit('teacher', { expectedRevision: settings.revision, durationMinutes: 1 }).expect(200);
+      await request('get', attemptPath(second.id), 'second').expect(200).expect(({ body }) => {
+        expect(body).toMatchObject({ state: 'auto_submitted', endReason: 'deadline', deadline: shortenedAt.toISOString(), endedAt: shortenedAt.toISOString() });
+        expect(body.answers).toEqual([answer]);
+      });
+      await request('get', `${taskPath(task.id)}/results/${second.id}`, 'teacher').expect(200)
+        .expect(({ body }) => expect(body).toMatchObject({ score: 5, totalPoints: 8.5 }));
+      await request('get', attemptPath(first.id), 'first').expect(200).expect(({ body }) => {
+        expect(body).toMatchObject({ state: 'submitted', endedAt: submitted.endedAt, deadline: submitted.deadline });
+        expect(body.answers).toEqual(submitted.answers);
+      });
+    } finally { jest.useRealTimers(); }
   });
 
   it('atomically abandons and immediately restarts only the intended practice round', async () => {
@@ -1539,6 +1595,15 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     expect(await scoped(() => db.provisionJob.findUnique({ where: { id: jobId! } })))
       .toMatchObject({ rangeInstanceId: environment.id, jobType: 'destroy' });
     await request('get', `${learnerApi}/records/${first.id}`, 'first').expect(404);
+    jest.useFakeTimers({ now: new Date(practice.closesAt), doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    try {
+      const atClose = { operationId: randomUUID(), attemptId: a.body.id, expectedRevision: a.body.revision };
+      const settled = (await restart('first', atClose).expect(200)).body;
+      expect(settled).toMatchObject({ id: a.body.id, state: 'auto_submitted', number: 2, endedAt: practice.closesAt });
+      const replay = (await restart('first', atClose).expect(200)).body;
+      expect(replay).toEqual(settled);
+      expect(await scoped(() => db.theoryAssessmentAttempt.count({ where: { taskId: practice.id, userId: id('first') } }))).toBe(2);
+    } finally { jest.useRealTimers(); }
     const exam = await createTask();
     const examRound = (await start(exam.id).expect(200)).body;
     await request('post', `${learningTask(exam.id)}/attempts/restart`, 'first').send({

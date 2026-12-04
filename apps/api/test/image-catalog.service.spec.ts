@@ -110,10 +110,12 @@ describe('ImageCatalogService import operation guard', () => {
     await expect(service.updatePlatformAsset('asset-1', { visibility: 'platform' }, OWNER)).rejects.toThrow('正在导入');
 
     expect(adminRepositoryMock.hasActiveImageImportForArtifact).toHaveBeenCalledWith({
+      regionId: 'cn-hangzhou',
       platformImageAssetId: 'asset-1',
       sourceSnapshotId: 'snapshot-1',
       imageId: 'm-importing-image',
     });
+    expect(adminRepositoryMock.updatePlatformImageAsset).not.toHaveBeenCalled();
     expect(adminRepositoryMock.setPlatformImageAssetEnabled).not.toHaveBeenCalled();
   });
 

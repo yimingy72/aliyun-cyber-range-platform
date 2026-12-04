@@ -120,7 +120,7 @@ describe('Admin billing', () => {
 
     const moduleRef = await overrideTestOidc(Test.createTestingModule({
       imports: [AppModule],
-    }))
+    }), repository)
       .overrideProvider(ADMIN_REPOSITORY)
       .useValue(repository)
       .overrideProvider(SystemConfigService)

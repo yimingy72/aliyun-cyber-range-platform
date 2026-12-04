@@ -76,7 +76,8 @@ describe('save runtime draft as new private template', () => {
    for (const forbidden of ['Runtime-Password', 'Legacy-Password', 'vpc-original', 'i-original', 'runtimeCredentials', 'workspaceDir', 'customPassword', 'TopLevel-Runtime', 'i-annotated', 'eni-annotated']) expect(JSON.stringify(copy)).not.toContain(forbidden);
    expect(await f.repository.getRangeTemplateById(f.source.id)).toEqual(original);
    expect(await f.repository.getRangeInstanceById(f.instance.id)).toEqual(before);
-   expect(f.worker.dispatch).not.toHaveBeenCalled(); expect(f.system.getExecutionAccountContext).toHaveBeenCalledWith();
+   expect(f.worker.dispatch).not.toHaveBeenCalled();
+   expect(f.system.getExecutionAccountContext).toHaveBeenCalledWith({ cloudAccountContextId: scope.cloudAccountContextId });
   });
  });
  it('keeps saved visual regions when copying the instance draft into a private template', async () => {

@@ -595,6 +595,9 @@ describe('Admin image catalog APIs', () => {
     global.fetch = jest.fn().mockImplementation(async (input) => {
       const url = String(input);
 
+      if (url.includes('Action=DescribeRegions')) {
+        return createJsonResponse({ Regions: { Region: [{ RegionId: 'cn-hangzhou' }] } });
+      }
       if (url.includes('Action=DescribeImages') && url.includes('ImageOwnerAlias=self')) {
         return createJsonResponse({
           Images: {
@@ -637,6 +640,7 @@ describe('Admin image catalog APIs', () => {
         }),
       ],
       catalogItems: [],
+      sync: { syncedRegions: ['cn-hangzhou'], failedRegions: [] },
     });
   });
 

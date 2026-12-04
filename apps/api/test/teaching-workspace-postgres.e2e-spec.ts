@@ -14,12 +14,12 @@ import { PlatformAccessService } from '../src/authorization/platform-access.serv
 import { PrismaService } from '../src/database/prisma.service';
 import { IdentityImportController } from '../src/identity/identity-import.controller';
 import { IdentityImportService } from '../src/identity/identity-import.service';
-import { IdentityDirectoryTimeout, KeycloakAccountProvisioner } from '../src/identity/keycloak-account-provisioner';
+import { KeycloakAccountProvisioner } from '../src/identity/keycloak-account-provisioner';
 import { OperationControlService } from '../src/operations/operation-control.service';
 import { TeachingController } from '../src/teaching/teaching.controller';
 import { TeachingClassService } from '../src/teaching/teaching-class.service';
 
-const url = process.env.M01_WORKSPACE_TEST_DATABASE_URL ?? process.env.RBAC_TEST_DATABASE_URL;
+const url = process.env.M01_WORKSPACE_TEST_DATABASE_URL;
 const isolated = url ? describe : describe.skip;
 @Controller('admin/scenarios')
 @UseGuards(AdminAuthGuard)
@@ -192,7 +192,7 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
     await endpoint('teacher', 'get', '/admin/scenarios', spaceA).expect(403);
     await endpoint('member-only', 'get', '/admin/cloud-workspaces').expect(403);
     const learner = await endpoint('learner', 'get', '/admin/session').expect(200);
-    expect(learner.body).toMatchObject({ workspaceOptional: true, modules: [] });
+    expect(learner.body).toMatchObject({ workspaceOptional: true, modules: ['assessment'] });
     await endpoint('learner', 'get', '/admin/cloud-workspaces').expect(403);
     const empty = await endpoint('unbound-teacher', 'get', '/admin/cloud-workspaces/current').expect(200);
     expect(empty.body).toBeNull();
@@ -206,51 +206,46 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
     expect(await db.classEnrollment.count({ where: { classId: classA, userId: id('foreign-learner') } })).toBe(0);
     const preview = await imports.preview(actor('teacher'), 'learners.csv', csv(id('foreign-learner')), spaceA);
     expect(preview.rows[0]).toMatchObject({ action: 'create', platformUserId: null, revealRoles: null });
-    directory.findByUsername.mockResolvedValue({ id: 'unclaimed-directory-subject', enabled: true });
-    const result = await imports.confirm(actor('teacher'), 'learners.csv', csv(id('unclaimed')), spaceA);
-    expect(result.rows[0]).toMatchObject({ status: 'failed', errorCode: 'identity_conflict' });
-    expect(await runInSystemCloudWorkspaceScope(() => db.platformUser.count({ where: { loginUsername: id('unclaimed') } }))).toBe(0);
+    const unclaimed = id('unclaimed');
+    const retired = await endpoint('teacher', 'post', '/admin/identity/imports', spaceA)
+      .send({ contentBase64: csv(unclaimed).toString('base64') }).expect(409);
+    expect(retired.body.code).toBe('LEGACY_IMPORT_READ_ONLY');
+    expect(await runInSystemCloudWorkspaceScope(() => db.platformUser.count({ where: { loginUsername: unclaimed } }))).toBe(0);
+    expect(directory.findByUsername).not.toHaveBeenCalled();
     expect(directory.createUser).not.toHaveBeenCalled();
   });
 
-  it('freezes import scope, rejects legacy batches, and blocks retry and export after unbinding', async () => {
-    const result = await imports.confirm(actor('teacher'), 'learners.csv', csv(id('new-student')), spaceA);
-    expect(result.rows[0].status).toBe('completed'); expect(result.credentials).toHaveLength(1);
-    expect((await db.importBatch.findUniqueOrThrow({ where: { id: result.batchId } })).cloudWorkspaceId).toBe(spaceA);
-    const user = await runInSystemCloudWorkspaceScope(() => db.platformUser.findUniqueOrThrow({ where: { id: result.rows[0].platformUserId! } }));
-    expect(user.cloudWorkspaceId).toBe(spaceA); expect(user.oidcSubject).toBe(`subject-${user.loginUsername}`);
-    await endpoint('teacher', 'get', `/admin/identity/imports/${result.batchId}/result`, spaceA).expect(200);
-    await endpoint('teacher', 'get', `/admin/identity/imports/${result.batchId}/result`, spaceB).expect(403);
-    await db.importBatch.create({ data: { id: id('legacy-batch'), actorUserId: id('teacher') } });
-    await endpoint('teacher', 'get', `/admin/identity/imports/${id('legacy-batch')}/result`, spaceA).expect(403);
+  it('reads legacy import history only in its original workspace and while the teacher manages its class', async () => {
+    const batchId = id('legacy-batch');
+    const row = await db.importRow.create({ data: {
+      id: id('legacy-row'), operationKey: id('legacy-key'), lineNumber: 2, username: id('learner'), displayName: '已有学员',
+      classId: classA, platformUserId: id('learner'), action: 'reuse', status: 'completed',
+      batch: { create: { id: batchId, identityVersion: 1, actorUserId: id('teacher'), cloudWorkspaceId: spaceA } },
+    } });
+    const resultPath = `/admin/identity/imports/${batchId}/result`;
+    const retry = await endpoint('teacher', 'post', `/admin/identity/imports/${batchId}/rows/${row.operationKey}/retry`, spaceA).expect(409);
+    expect(retry.body.code).toBe('LEGACY_IMPORT_READ_ONLY');
+    const result = await endpoint('teacher', 'get', resultPath, spaceA).expect(200);
+    expect(result.text).toContain(`"${row.username}","reuse","completed"`);
+    await endpoint('teacher', 'get', resultPath, spaceB).expect(403);
+    await db.importBatch.create({ data: { id: id('unscoped-batch'), actorUserId: id('teacher') } });
+    await endpoint('teacher', 'get', `/admin/identity/imports/${id('unscoped-batch')}/result`, spaceA).expect(403);
     await endpoint('admin', 'delete', `/admin/teaching/classes/${classA}/teachers/${id('teacher')}`, spaceA).expect(200);
-    await endpoint('teacher', 'get', `/admin/identity/imports/${result.batchId}/result`, spaceA).expect(403);
-    await endpoint('teacher', 'post', `/admin/identity/imports/${result.batchId}/rows/${result.rows[0].operationKey}/retry`, spaceA).expect(403);
+    await endpoint('teacher', 'get', resultPath, spaceA).expect(403);
+    expect(await db.importRow.findUnique({ where: { id: row.id } })).toEqual(row);
+    expect(directory.createUser).not.toHaveBeenCalled();
   });
 
-  it('matches the stable preview user and issuer/subject and never reactivates a revoked learner role', async () => {
-    directory.findByUsername.mockResolvedValue({ id: 'wrong-subject', enabled: true });
-    const failed = await imports.confirm(actor('teacher'), 'learners.csv', csv(id('learner')), spaceA);
-    expect(failed.rows[0]).toMatchObject({ platformUserId: id('learner'), status: 'failed', errorCode: 'identity_conflict' });
-    expect((await runInSystemCloudWorkspaceScope(() => db.platformUser.findUniqueOrThrow({ where: { id: id('learner') } }))).oidcSubject).toBe(`subject-${id('learner')}`);
-    await db.userRoleAssignment.update({ where: { id: id('grant-learner-role-learner') }, data: { status: 'revoked' } });
-    directory.findByUsername.mockResolvedValue({ id: `subject-${id('learner')}`, enabled: true });
-    await imports.retry(actor('teacher'), failed.batchId, failed.rows[0].operationKey, spaceA);
-    expect((await db.userRoleAssignment.findUniqueOrThrow({ where: { id: id('grant-learner-role-learner') } })).status).toBe('revoked');
-  });
-
-  it('rechecks teacher authorization in the locked transaction after an external directory call', async () => {
-    let entered!: () => void; let resume!: () => void;
-    const started = new Promise<void>(resolve => { entered = resolve; }); const hold = new Promise<void>(resolve => { resume = resolve; });
-    directory.createUser.mockImplementation(async () => { entered(); await hold; return { id: id('created-external-subject') }; });
-    const pending = imports.confirm(actor('teacher'), 'learners.csv', csv(id('revoked-during-directory')), spaceA);
-    const rejected = expect(pending).rejects.toThrow('教学管理权限');
-    await started;
-    try { await authorization.revoke(authRequest(), id('grant-teacher-role-teacher')); }
-    finally { resume(); }
-    await rejected;
-    expect(await runInSystemCloudWorkspaceScope(() => db.platformUser.count({ where: { loginUsername: id('revoked-during-directory') } }))).toBe(0);
-    expect(await db.classEnrollment.count({ where: { classId: classA } })).toBe(1);
+  it('previews the stable learner without changing the original subject or reviving a revoked role', async () => {
+    const grantId = id('grant-learner-role-learner');
+    await db.userRoleAssignment.update({ where: { id: grantId }, data: { status: 'revoked' } });
+    const preview = await imports.preview(actor('teacher'), 'learners.csv', csv(id('learner')), spaceA);
+    expect(preview.rows[0]).toMatchObject({ platformUserId: id('learner'), classId: classA, action: 'reuse' });
+    const learner = await runInSystemCloudWorkspaceScope(() => db.platformUser.findUniqueOrThrow({ where: { id: id('learner') } }));
+    expect(learner.oidcSubject).toBe(`subject-${id('learner')}`);
+    expect((await db.userRoleAssignment.findUniqueOrThrow({ where: { id: grantId } })).status).toBe('revoked');
+    expect(directory.findByUsername).not.toHaveBeenCalled();
+    expect(directory.createUser).not.toHaveBeenCalled();
   });
 
   it('prevents cloud workspace archiving while a teaching class references it and rejects writes to archived spaces', async () => {
@@ -322,26 +317,5 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
     await endpoint('teacher', 'post', `/admin/teaching/classes/${classA}/learners`).send({ userId: id('learner') }).expect(404);
     const preview = await imports.preview(actor('teacher'), 'learners.csv', csv(id('learner')));
     expect(preview.rows[0]).toMatchObject({ action: 'create' });
-  });
-
-  it('creates distinct internal usernames for learners with identical display names', async () => {
-    const result = await imports.confirm(actor('teacher'), 'learners.csv', Buffer.from(`username,displayName,studentNo,className\n${id('same-name-a')},同名,,一班\n${id('same-name-b')},同名,,一班`));
-    expect(result.rows.map(row => row.status)).toEqual(['completed', 'completed']);
-    const users = await runInSystemCloudWorkspaceScope(() => db.platformUser.findMany({ where: { id: { in: result.rows.map(row => row.platformUserId!) } } }));
-    expect(users.map(user => user.displayName)).toEqual(['同名', '同名']);
-    expect(new Set(users.map(user => user.username)).size).toBe(2);
-    expect(users.every(user => user.cloudWorkspaceId === spaceA)).toBe(true);
-  });
-
-  it('does not freeze reused accounts on directory timeout and ignores late pending callbacks after completion', async () => {
-    directory.findByUsername.mockRejectedValueOnce(new IdentityDirectoryTimeout('fixture timeout'));
-    const reused = await imports.confirm(actor('teacher'), 'learners.csv', csv(id('learner')));
-    expect(reused.rows[0]).toMatchObject({ status: 'pending', errorCode: 'identity_unconfirmed' });
-    expect(await db.identityProvisioning.count({ where: { platformUserId: id('learner'), NOT: { phase: 'completed' } } })).toBe(0);
-    const created = await imports.confirm(actor('teacher'), 'learners.csv', csv(id('late-pending')));
-    expect(created.rows[0].status).toBe('completed');
-    await (imports as any).pending(created.rows[0], 'identity_unconfirmed');
-    expect((await db.importRow.findUniqueOrThrow({ where: { id: created.rows[0].id } })).status).toBe('completed');
-    expect((await db.identityProvisioning.findUniqueOrThrow({ where: { operationKey: created.rows[0].operationKey } })).phase).toBe('completed');
   });
 });

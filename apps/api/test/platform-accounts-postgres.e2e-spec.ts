@@ -14,6 +14,7 @@ import { PlatformAccountsController, TeachingTeachersController } from '../src/i
 import { TeachingClassService } from '../src/teaching/teaching-class.service';
 import { TeachingController } from '../src/teaching/teaching.controller';
 import { PlatformAccountsService } from '../src/identity/platform-accounts.service';
+import { encryptIdentityCredential } from '../src/identity/identity-credential';
 import { IdentityDirectoryTimeout, KeycloakAccountProvisioner } from '../src/identity/keycloak-account-provisioner';
 
 const databaseUrl = process.env.M02_IDENTITY_TEST_DATABASE_URL;
@@ -45,7 +46,7 @@ suite('M02 actual PostgreSQL account intents, HTTP authorization and directory r
 
   beforeAll(async () => {
     const parsed = new URL(databaseUrl!);
-    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres'].includes(parsed.hostname)) throw new Error('M02 tests require the isolated local PostgreSQL container');
+    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres', 'teaching-ci-postgres'].includes(parsed.hostname)) throw new Error('M02 tests require the isolated local PostgreSQL container');
     process.env.PLATFORM_RBAC_MODE = 'enforce'; process.env.OIDC_ISSUER = issuer;
     process.env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY = 'ab'.repeat(32);
     db = new PrismaService({ datasources: { db: { url: databaseUrl! } } });
@@ -232,7 +233,7 @@ suite('M02 actual PostgreSQL account intents, HTTP authorization and directory r
     await expect(accounts.listTeachers(manager, {})).rejects.toMatchObject({ status: 403 });
   });
 
-  it('creates once under concurrent retries, separates credential receipt and rejects changed payload', async () => {
+  it('creates once under concurrent retries, serves repeat password reads and rejects changed payload', async () => {
     const payload = input({ password: 'OnlyTheDirectorySetsPolicy!' });
     const results = await Promise.all([accounts.create(req(), payload), accounts.create(req(), payload)]);
     const result = await accounts.operation(req(), payload.operationId);
@@ -241,9 +242,10 @@ suite('M02 actual PostgreSQL account intents, HTTP authorization and directory r
     expect(JSON.stringify(results)).not.toContain('OnlyTheDirectorySetsPolicy!');
     expect(JSON.stringify(await accounts.detail(req(), result.userId))).not.toMatch(/OnlyTheDirectory|encryptedCredential|requestHash|requestData|passwordHash/);
     expect(JSON.stringify(await accounts.audit(req()))).not.toMatch(/OnlyTheDirectory|encryptedCredential|requestHash/);
-    const claims = await Promise.allSettled([accounts.credential(req(), payload.operationId), accounts.credential(req(), payload.operationId)]);
-    expect(claims.filter(value => value.status === 'fulfilled')).toHaveLength(1);
-    expect((claims.find(value => value.status === 'fulfilled') as PromiseFulfilledResult<unknown>).value).toMatchObject({ username: payload.username, password: 'OnlyTheDirectorySetsPolicy!' });
+    const [saved, repeated] = await Promise.all([accounts.credential(req(), payload.operationId), accounts.credential(req(), payload.operationId)]);
+    expect(saved).toMatchObject({ username: payload.username, password: 'OnlyTheDirectorySetsPolicy!', passwordMeaning: 'platform_last_set' });
+    expect(repeated).toEqual(saved);
+    expect(directory.createUser).toHaveBeenCalledTimes(1);
     await expect(accounts.create(req(), { ...payload, displayName: '变更姓名' })).rejects.toThrow('不同请求');
   });
 
@@ -283,7 +285,7 @@ suite('M02 actual PostgreSQL account intents, HTTP authorization and directory r
     expect(await db.platformUser.count({ where: { id: saved.targetUserId } })).toBe(0);
     expect((await accounts.retry(req('admin-b'), saved.id)).status).toBe('completed');
     expect(directory.createUser).toHaveBeenCalledTimes(1);
-    await expect(accounts.credential(req('admin-b'), saved.id)).rejects.toThrow('发起本次');
+    await expect(accounts.credential(req('admin-b'), saved.id)).rejects.toMatchObject({ status: 403, response: { code: 'PASSWORD_READ_FORBIDDEN' } });
   });
 
   it('detects changed role snapshots, requires a new preview and never broadens ownership', async () => {
@@ -370,27 +372,29 @@ suite('M02 actual PostgreSQL account intents, HTTP authorization and directory r
     directory.logout.mockRejectedValueOnce(new Error('logout offline'));
     const reset = await accounts.password(req(), created.userId, { operationId: id('reset'), password: 'NewDirectoryPolicy!123' });
     expect(reset.status).toBe('pending'); expect(reset.credentialAvailable).toBe(false);
-    await expect(accounts.credential(req(), created.id)).rejects.toThrow('失效');
-    await expect(accounts.credential(req(), reset.id)).rejects.toThrow('失效');
+    await expect(accounts.credential(req(), created.id)).rejects.toMatchObject({ response: { code: 'PASSWORD_OPERATION_PENDING' } });
+    await expect(accounts.credential(req(), reset.id)).rejects.toMatchObject({ response: { code: 'PASSWORD_OPERATION_PENDING' } });
     expect((await accounts.retry(req(), reset.id)).status).toBe('completed');
+    await expect(accounts.credential(req(), created.id)).rejects.toMatchObject({ response: { code: 'PASSWORD_RECORD_UNAVAILABLE' } });
     expect(directory.resetPassword).toHaveBeenCalledTimes(1);
     expect(await accounts.credential(req(), reset.id)).toMatchObject({ password: 'NewDirectoryPolicy!123' });
     directory.resetPassword.mockRejectedValueOnce(new BadRequestException('policy'));
     const denied = await accounts.password(req(), created.userId, { operationId: id('policy-reset'), password: 'weak' });
     expect(denied.status).toBe('failed');
+    await expect(accounts.credential(req(), reset.id)).resolves.toMatchObject({ password: 'NewDirectoryPolicy!123' });
     expect((await db.platformUser.findUniqueOrThrow({ where: { id: created.userId } })).accessBlockReasons).not.toContain('password_reset_pending');
     expect((await accounts.password(req(), created.userId, { operationId: id('after-policy'), password: 'Next!123' })).status).toBe('completed');
   });
 
-  it('expires credentials without extending TTL, refuses self administration and needs no key for status/adopt', async () => {
+  it('keeps the saved value after execution material expires, refuses self administration and needs no key to disable', async () => {
     await expect(accounts.password(req(), id('admin-a'), { operationId: id('self-password') })).rejects.toThrow('个人账号');
     await expect(accounts.setStatus(req(), id('admin-a'), { operationId: id('self-disable'), status: 'disabled' })).rejects.toThrow('另一位');
     expect(await db.identityAccountOperation.count({ where: { id: { in: [id('self-password'), id('self-disable')] } } })).toBe(0);
-    const created = await accounts.create(req(), input());
+    const created = await accounts.create(req(), input({ password: 'SavedEmployeePassword!123' }));
     await db.identityAccountOperation.update({ where: { id: created.id }, data: { credentialExpiresAt: new Date(0) } });
     await accounts.cleanupExpiredCredentials();
     expect((await db.identityAccountOperation.findUniqueOrThrow({ where: { id: created.id } })).encryptedCredential).toBeNull();
-    await expect(accounts.credential(req(), created.id)).rejects.toThrow('失效');
+    await expect(accounts.credential(req(), created.id)).resolves.toMatchObject({ password: 'SavedEmployeePassword!123' });
     delete process.env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY;
     try {
       await expect(accounts.create(req(), input({ operationId: id('no-key'), username: id('no-key-user') }))).rejects.toThrow('未配置');
@@ -418,23 +422,33 @@ suite('M02 actual PostgreSQL account intents, HTTP authorization and directory r
     expect(account.identityActiveOperationId).toBeNull(); expect(account.status).toBe('disabled');
     expect((await accounts.operation(req(), id('new-disable'))).status).toBe('completed');
     expect((await accounts.operation(req(), id('slow-reset'))).status).toBe(outcome === 'policy_failure' ? 'failed' : 'superseded');
-    await expect(accounts.credential(req(), id('slow-reset'))).rejects.toThrow('失效');
+    await expect(accounts.credential(req(), id('slow-reset'))).rejects.toMatchObject({ response: { code: 'PASSWORD_RECORD_UNAVAILABLE' } });
   });
 
-  it('binds credential AAD to stored expiry and removes expired unclaimed ciphertext without touching fresh receipts', async () => {
-    const first = await accounts.create(req(), input());
-    const op = await db.identityAccountOperation.findUniqueOrThrow({ where: { id: first.id } });
-    await db.identityAccountOperation.update({ where: { id: first.id }, data: { credentialExpiresAt: new Date(op.credentialExpiresAt!.getTime() + 1_000) } });
-    await expect(accounts.credential(req(), first.id)).rejects.toThrow('不可读取');
-    await db.identityAccountOperation.update({ where: { id: first.id }, data: { credentialExpiresAt: op.credentialExpiresAt } });
-    expect((await accounts.credential(req(), first.id)).password).toBeTruthy();
-    const second = await accounts.password(req(), first.userId, { operationId: id('ttl-reset') });
-    await db.identityAccountOperation.update({ where: { id: second.id }, data: { credentialExpiresAt: new Date(0) } });
-    const third = await accounts.create(req(), input({ operationId: id('fresh'), username: id('fresh-user') }));
+  it('authenticates legacy ciphertext with its original deadline and migrates only the still readable value', async () => {
+    const password = 'LegacyStaffPassword!123';
+    const expiresAt = new Date(Date.now() + 60_000);
+    const legacyCreate = async (name: string, deadline: Date) => {
+      const created = await accounts.create(req(), input({ operationId: id(name), username: id(`${name}-user`), password }));
+      const operation = await db.identityAccountOperation.findUniqueOrThrow({ where: { id: created.id } });
+      const encryptedCredential = encryptIdentityCredential(JSON.stringify({ operationId: operation.id, userId: created.userId,
+        purpose: 'create', version: operation.credentialVersion, expiresAt: deadline.toISOString() }), password);
+      return db.identityAccountOperation.update({ where: { id: operation.id }, data: {
+        encryptedCredential, credentialExpiresAt: deadline, savedEncryptedCredential: null, passwordSetAt: null,
+      } });
+    };
+    const legacy = await legacyCreate('legacy-receipt', expiresAt);
+    await db.identityAccountOperation.update({ where: { id: legacy.id }, data: { credentialExpiresAt: new Date(expiresAt.getTime() + 1_000) } });
+    await expect(accounts.credential(req(), legacy.id)).rejects.toMatchObject({ response: { code: 'PASSWORD_RECORD_UNREADABLE' } });
+    await db.identityAccountOperation.update({ where: { id: legacy.id }, data: { credentialExpiresAt: expiresAt } });
+    const expired = await legacyCreate('expired-receipt', new Date(0));
     await accounts.cleanupExpiredCredentials();
-    expect((await db.identityAccountOperation.findUniqueOrThrow({ where: { id: second.id } })).encryptedCredential).toBeNull();
-    expect((await db.identityAccountOperation.findUniqueOrThrow({ where: { id: third.id } })).encryptedCredential).toBeTruthy();
-    await expect(accounts.credential(req(), second.id)).rejects.toThrow('失效');
+    const converted = await db.identityAccountOperation.findUniqueOrThrow({ where: { id: legacy.id } });
+    expect(converted.encryptedCredential).toBeNull();
+    expect(converted.savedEncryptedCredential).toBeTruthy();
+    expect(await db.identityAccountOperation.findUniqueOrThrow({ where: { id: expired.id } })).toMatchObject({ encryptedCredential: null, savedEncryptedCredential: null });
+    await expect(accounts.credential(req(), legacy.id)).resolves.toMatchObject({ password, passwordSetAt: null });
+    await expect(accounts.credential(req(), expired.id)).rejects.toMatchObject({ response: { code: 'PASSWORD_RECORD_UNAVAILABLE' } });
   });
 
   it('rejects an old reconciliation version and concurrent reconcile cannot replace the stable target', async () => {

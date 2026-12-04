@@ -67,7 +67,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     }));
   }
   beforeAll(async () => {
-    if (!url || new URL(url).hostname !== '127.0.0.1' || new URL(url).pathname !== '/teaching_instances_test')
+    if (!url || !['127.0.0.1', 'teaching-ci-postgres'].includes(new URL(url).hostname) || new URL(url).pathname !== '/teaching_instances_test')
       throw new Error('Requires dedicated local database');
     process.env.OIDC_ISSUER = issuer;
     process.env.PLATFORM_RBAC_MODE = 'enforce';
@@ -758,8 +758,9 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     const where = { id: id('a') };
     const binding = { classId: query.classId, userId: id('teacher') };
     const fixture = '=example-only+"123"';
-    const original = await scoped(() => db.rangeInstance.findUniqueOrThrow({ where, select: { runtimeCredentials: true } }));
-    await scoped(() => db.rangeInstance.update({ where, data: { runtimeCredentials: {
+    const learnerGrant = { id: id('grant-learner') };
+    const original = await scoped(() => db.rangeInstance.findUniqueOrThrow({ where, select: { runtimeCredentials: true, expiresAt: true } }));
+    await scoped(() => db.rangeInstance.update({ where, data: { expiresAt: at(30), runtimeCredentials: {
       main: { username: 'fixture-login', password: fixture }, absent: { username: 'unused', password: 'unbound-fixture' },
     } } }));
     try {
@@ -771,6 +772,19 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
         action: 'teaching_instance_credentials_export', targetId: query.taskId, actorUserId: binding.userId,
       } }));
       expect(audit.changes).toEqual({ classId: query.classId, mode: 'single', count: 1 });
+      await scoped(() => db.userRoleAssignment.update({ where: learnerGrant, data: { status: 'revoked' } }));
+      try {
+        await expect(service.exportTaskList(request('teacher'), 'single', query)).resolves.toContain('教学实例a');
+        await expect(service.exportTaskCredentials(request('teacher'), 'single', query)).rejects.toMatchObject({
+          status: 409, response: { message: '当前筛选范围内暂无可导出的靶机凭据。' },
+        });
+        expect(await scoped(() => db.platformAuditEvent.count({ where: {
+          action: audit.action, targetId: query.taskId, actorUserId: binding.userId,
+        } }))).toBe(1);
+      } finally {
+        await scoped(() => db.userRoleAssignment.update({ where: learnerGrant, data: { status: 'active' } }));
+      }
+      expect(await service.exportTaskCredentials(request('teacher'), 'single', query)).toEqual(workbook);
       await expect(service.exportTaskCredentials(request('other-teacher'), 'single', query)).rejects.toMatchObject({ status: 404 });
       await expect(service.exportTaskCredentials(request('learner'), 'single', query)).rejects.toMatchObject({ status: 403 });
       await expect(service.exportTaskCredentials(request('teacher'), 'single', { ...query, view: 'history' })).rejects.toMatchObject({ status: 400 });
@@ -796,7 +810,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     } finally {
       await scoped(async () => {
         await db.classTeacher.upsert({ where: { classId_userId: binding }, create: binding, update: {} });
-        await db.rangeInstance.update({ where, data: { runtimeCredentials: original.runtimeCredentials ?? Prisma.DbNull } });
+        await db.rangeInstance.update({ where, data: { runtimeCredentials: original.runtimeCredentials ?? Prisma.DbNull, expiresAt: original.expiresAt } });
         await db.userRoleAssignment.updateMany({ where: { userId: id('collaborator'), roleId: 'role-teacher' }, data: { status: 'active' } });
         const roleIds = [id('export-reader'), id('export-exporter')];
         await db.userRoleAssignment.deleteMany({ where: { roleId: { in: roleIds } } });

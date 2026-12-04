@@ -74,7 +74,7 @@ const databaseUrl = process.env.R05_TEST_DATABASE_URL;
       scopeType: 'workspace', scopeId: id(workspace) } });
   };
   beforeAll(async () => {
-    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('R0.5 requires isolated local PostgreSQL');
+    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres', 'teaching-ci-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('R0.5 requires isolated local PostgreSQL');
     process.env.PLATFORM_RBAC_MODE = 'enforce'; process.env.OIDC_ISSUER = issuer;
     process.env.PLATFORM_AUTH_MODE = 'keycloak'; process.env.OIDC_UNIFIED_CLIENT_ID = 'cyber-range';
     db = new PrismaService({ datasources: { db: { url: databaseUrl! } } });

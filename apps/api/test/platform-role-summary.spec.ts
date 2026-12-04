@@ -39,23 +39,20 @@ describe('session role display', () => {
       { id: 'teacher', name: '老师' },
     ]);
     expect(session.modules).toEqual(['workbench', 'range', 'teaching']);
+    const teacherPermissions = [
+      'module.workbench.access', 'module.teaching.access', 'account.self.read', 'iam.user.create_learner',
+      'teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.password.read', 'teaching.learner.reset_password', 'teaching.learner.delete',
+      'teaching.class.manage', 'teaching.class.read', 'teaching.question.read', 'teaching.question.manage',
+      'teaching.image.use', 'teaching.template.use', 'teaching.paper.read', 'teaching.paper.manage',
+      'teaching.instance.read', 'teaching.instance.reboot', 'teaching.instance.power', 'teaching.instance.node_power',
+      'teaching.instance.release', 'teaching.instance.schedule', 'teaching.instance.expiry',
+      'teaching.task.read', 'teaching.task.manage', 'teaching.grade.read', 'teaching.grade.publish',
+      'teaching.instance.read_credentials', 'teaching.instance.open_vnc', 'teaching.instance.export_credentials',
+      'teaching.instance.topology_read', 'teaching.instance.node_reset', 'teaching.instance.rebuild', 'teaching.instance.topology_write',
+    ];
     expect(session.permissionGrants).toEqual([
-      { scopeType: 'platform', scopeId: '', permissions: [
-        'module.workbench.access', 'module.teaching.access', 'account.self.read', 'iam.user.create_learner',
-        'teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.password.read', 'teaching.learner.reset_password', 'teaching.learner.delete',
-        'teaching.class.manage', 'teaching.class.read', 'teaching.question.read', 'teaching.question.manage',
-        'teaching.paper.read', 'teaching.paper.manage',
-        'teaching.instance.read', 'teaching.instance.reboot', 'teaching.instance.power', 'teaching.instance.release',
-        'teaching.task.read', 'teaching.task.manage', 'teaching.grade.read', 'teaching.grade.publish',
-      ] },
-      { scopeType: 'class', scopeId: 'class-a', permissions: [
-        'module.workbench.access', 'module.teaching.access', 'account.self.read', 'iam.user.create_learner',
-        'teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.password.read', 'teaching.learner.reset_password', 'teaching.learner.delete',
-        'teaching.class.manage', 'teaching.class.read', 'teaching.question.read', 'teaching.question.manage',
-        'teaching.paper.read', 'teaching.paper.manage',
-        'teaching.instance.read', 'teaching.instance.reboot', 'teaching.instance.power', 'teaching.instance.release',
-        'teaching.task.read', 'teaching.task.manage', 'teaching.grade.read', 'teaching.grade.publish',
-      ] },
+      { scopeType: 'platform', scopeId: '', permissions: teacherPermissions },
+      { scopeType: 'class', scopeId: 'class-a', permissions: teacherPermissions },
       expect.objectContaining({ scopeType: 'workspace', scopeId: 'A', permissions: expect.arrayContaining(['range.instance.read']) }),
       { scopeType: 'class', scopeId: 'class-a', permissions: ['teaching.class.read'] },
       { scopeType: 'workspace', scopeId: 'A', permissions: ['range.instance.read'] },

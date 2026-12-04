@@ -73,11 +73,13 @@ describe('R0.5 original resource list creator context', () => {
 
   it('removes range batch targets when creator, exact ID or lifecycle view hides a member', async () => {
     const repo = createMemoryAdminRepository();
-    const createBatch = async (number: number, otherCreator = actor.id, otherStatus: 'running' | 'destroyed' = 'running') => {
+    const createBatch = async (number: number, otherCreator = actor.id, otherStatus: 'running' | 'destroyed' = 'running', teachingMember = false) => {
       const members = [];
       for (let index = 1; index <= 2; index += 1) {
         const record = await repo.createRangeInstance({ name: `Range batch ${number}-${index}`, instanceMode: 'range', ownerUserId: actor.id,
-          creatorUserId: index === 1 ? actor.id : otherCreator, status: index === 1 ? 'running' : otherStatus });
+          creatorUserId: index === 1 ? actor.id : otherCreator, status: index === 1 ? 'running' : otherStatus,
+          ...(index === 2 && teachingMember ? { teachingAttemptId: 'attempt', teachingPaperItemId: 'item' } : {}),
+        });
         const operation = await repo.createIdempotentOperation({ actorUserId: actor.id, toolName: 'web_range_instance_launch',
           idempotencyKey: `6c305d42-78f1-4f81-bdef-040c31f4450${number}-${index}`, argumentsHash: 'fixture', operationId: `batch-${number}-${index}` });
         await repo.updateIdempotentOperation(operation.id, { status: 'succeeded', result: { id: record.id } });
@@ -89,11 +91,7 @@ describe('R0.5 original resource list creator context', () => {
     const exact = await createBatch(2);
     const lifecycle = await createBatch(3, actor.id, 'destroyed');
     const complete = await createBatch(4);
-    const sourceMixed = await createBatch(5);
-    const persisted = await repo.listRangeInstances();
-    jest.spyOn(repo, 'listRangeInstances').mockResolvedValue(persisted.map(instance => instance.id === sourceMixed[1].id
-      ? { ...instance, teachingAttemptId: 'attempt', teachingPaperItemId: 'item' }
-      : instance));
+    const sourceMixed = await createBatch(5, actor.id, 'running', true);
     const service = new RangeInstancesService(repo, {} as never, {} as never, {} as never, {} as never);
     const created = await service.list(actor, 'active', undefined, { creator: 'me' });
     expect(created.find(row => row.id === mixed[0].id)?.launchBatch).toBeNull();

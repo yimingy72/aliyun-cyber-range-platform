@@ -26,7 +26,7 @@ import { TeachingLearnerPasswordResetsController } from '../src/teaching/teachin
 import { TeachingLearnerPasswordResetsService } from '../src/teaching/teaching-learner-password-resets.service';
 
 jest.setTimeout(60000);
-const databaseUrl = process.env.UI01_BULK_TEST_DATABASE_URL ?? process.env.UI01_TEST_DATABASE_URL;
+const databaseUrl = process.env.UI01_BULK_TEST_DATABASE_URL;
 (databaseUrl ? describe : describe.skip)('UI01 active bulk password reset against dedicated PostgreSQL and HTTP directory faults', () => {
   let db: PrismaService;
   let module: TestingModule;
@@ -90,7 +90,7 @@ const databaseUrl = process.env.UI01_BULK_TEST_DATABASE_URL ?? process.env.UI01_
 
   beforeAll(async () => {
     const url = new URL(databaseUrl!);
-    if (url.pathname !== '/ui01_bulk_password_test' || !['localhost', '127.0.0.1', '::1', 'r12-postgres'].includes(url.hostname)) {
+    if (url.pathname !== '/ui01_bulk_password_test' || !['localhost', '127.0.0.1', '::1', 'r12-postgres', 'teaching-ci-postgres'].includes(url.hostname)) {
       throw new Error('Bulk integration requires its dedicated local ui01_bulk_password_test database');
     }
     server = createServer(async (req, res) => {

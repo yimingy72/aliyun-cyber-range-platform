@@ -51,6 +51,25 @@ function createLaunchFixture() {
 }
 
 describe('SingleInstancesService', () => {
+  it('returns private credentials to the authorized owner and hides class credentials at generic entry points', async () => {
+    const f = createLaunchFixture();
+    const caller = { ...f.actor, rbacMode: 'enforce' as const, permissions: ['range.credentials.read'] };
+    const runtimeCredentials = { host: { username: 'root', password: 'SyntheticPassword123!' } };
+    const accessEntry = { hostRole: 'host', publicIp: '203.0.113.10', privateIp: '10.0.0.10', ssh: 'ssh root@203.0.113.10' };
+    const single = { instanceMode: 'single' as const, status: 'running' as const, ownerUserId: caller.id, runtimeCredentials, accessEntry };
+    const privateInstance = await f.repository.createRangeInstance({ ...single, name: 'Private instance' });
+    const classInstance = await f.repository.createRangeInstance({ ...single, name: 'Class instance',
+      teachingAttemptId: 'fixture-attempt', teachingPaperItemId: 'fixture-item' });
+
+    await expect(f.service.getAccessById(privateInstance.id, caller)).resolves.toEqual({ id: privateInstance.id, runtimeCredentials, accessEntry });
+    await expect(f.service.getAccessById(classInstance.id, caller)).rejects.toThrow('班级或来源不明的实例不能从通用入口读取凭据');
+    const { standaloneInstances } = await f.service.list(caller);
+    expect(standaloneInstances.find(row => row.id === privateInstance.id)).toMatchObject({ source: 'private', runtimeCredentials, accessEntry });
+    expect(standaloneInstances.find(row => row.id === classInstance.id)).toMatchObject({
+      source: 'class', runtimeCredentials: null, accessEntry: { publicIp: accessEntry.publicIp, ssh: null },
+    });
+  });
+
   it('defaults Alibaba disks to their real image size and rejects an explicit smaller disk before network creation', async () => {
     const f = createLaunchFixture();
     jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockResolvedValue({ imageId: f.image.imageId, minimumSystemDiskSize: 64, requestId: 'image-request' });

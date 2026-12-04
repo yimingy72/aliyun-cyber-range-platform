@@ -69,7 +69,7 @@ const url = process.env.M03_TEST_DATABASE_URL;
     const current=await classes.get(actor(),id('one'));
     await expect(classes.update(actor(),id('one'),{expiresAt:new Date(1).toISOString(),expectedVersion:current.lifecycleVersion})).rejects.toThrow('预览');
     const impact=await classes.expiryImpact(actor(),id('one'),new Date(1).toISOString());
-    expect(impact).toMatchObject({affectedLearnerCount:1,taskIntegration:'not_implemented'});
+    expect(impact).toMatchObject({affectedLearnerCount:1,taskIntegration:'available',openTaskCount:0,scheduledTaskCount:0,runningInstanceCount:0});
     const changed=await classes.update(actor(),id('one'),{expiresAt:new Date(1).toISOString(),expectedVersion:current.lifecycleVersion,impactToken:impact.impactToken,confirmImpact:true});
     expect(changed.lifecycleVersion).toBe(current.lifecycleVersion+1);
     await expect(classes.update(actor(),id('one'),{name:'stale',expectedVersion:current.lifecycleVersion})).rejects.toThrow('变化');
@@ -154,13 +154,13 @@ const url = process.env.M03_TEST_DATABASE_URL;
     const affected=await scope(()=>db.$transaction(tx=>assertAuthorizationManagers(tx,false,[id('teacher'),id('teacher2')],true)));
     expect(affected.map(c=>c.id)).toContain(id('one'));expect((await db.teachingClass.findUniqueOrThrow({where:{id:id('one')}})).takeoverRequired).toBe(true);
   });
-  it('creates a learner once, delivers credentials once, and rejects a same-class alias conflict', async () => {
+  it('creates a learner once, permits repeat password reads, and rejects a same-class alias conflict', async () => {
     const target=await classes.get(actor(),id('one'));const operationId=randomUUID();
     const input={operationId,username:'new-user',displayName:'新学员',password:'M03-Test-Password-123!',expectedVersion:target.lifecycleVersion};
     const created=await learners.create(request(),id('one'),input);expect(created.state).toBe('completed');expect(created.credentialAvailable).toBe(true);
     const replay=await learners.create(request(),id('one'),input);expect(replay.userId).toBe(created.userId);expect(directory.createUser).toHaveBeenCalledTimes(1);
     const credential=await learners.credential(request(),operationId);expect(credential.password).toBe(input.password);expect(credential.username).toBe('new-user');
-    await expect(learners.credential(request(),operationId)).rejects.toThrow('凭据');
+    await expect(learners.credential(request(),operationId)).resolves.toEqual(credential);
     const row=await scope(()=>db.platformUser.findUniqueOrThrow({where:{id:created.userId},include:accountAccessInclude}));expect(row.lifecycleType).toBe('class_managed');expect(row.cloudWorkspaceId).toBe(id('space-a'));expect(row.loginUsername).toBe(`learner-${row.id}`);
     await expect(learners.create(request(),id('one'),{...input,operationId:randomUUID(),expectedVersion:(await classes.get(actor(),id('one'))).lifecycleVersion})).rejects.toThrow('同名');
   });
@@ -201,27 +201,40 @@ const url = process.env.M03_TEST_DATABASE_URL;
     expect(reconciled.state).toBe('completed');expect(reconciled.credentialAvailable).toBe(false);expect(directory.createUser).toHaveBeenCalledTimes(1);
     expect((await classes.learnerDetail(actor(),result.userId)).email).toBe('learner@example.test');
   });
-  it('refuses initial credential delivery after the directory identity becomes protected', async () => {
+  it('refuses saved-password reads after the directory identity becomes protected', async () => {
     const target = await classes.get(actor(), id('one')), operationId = randomUUID();
     const created = await learners.create(request(), id('one'), { operationId, username: 'protected-after-create', password: 'OriginalPassword!123', expectedVersion: target.lifecycleVersion });
     const stored = await scope(() => db.identityAccountOperation.findUniqueOrThrow({ where: { id: operationId } }));
     identities.get(stored.externalSubject!)!.protectedIdentity = true;
-    await expect(learners.credential(request(), operationId)).rejects.toThrow('目标身份已变化');
+    await expect(learners.credential(request(), operationId)).rejects.toMatchObject({ status: 409, response: { code: 'PASSWORD_RECORD_UNAVAILABLE' } });
     const refused = await scope(() => db.identityAccountOperation.findUniqueOrThrow({ where: { id: operationId } }));
-    expect(refused.credentialClaimedAt).toBeNull(); expect(refused.encryptedCredential).toBe(stored.encryptedCredential);
+    expect(stored.savedEncryptedCredential).toBeTruthy();
+    expect(refused).toEqual(stored);
     expect(created.state).toBe('completed');
   });
-  it('serializes concurrent learner requests and preserves actor-bound credential delivery', async () => {
+  it('serializes concurrent learner creation and allows repeatable reads by current managing teachers', async () => {
     const target=await classes.get(actor(),id('one')),operationId=randomUUID();
     const input={operationId,username:'concurrent',displayName:'并发学员',expectedVersion:target.lifecycleVersion};
     await Promise.all([learners.create(request(),id('one'),input),learners.create(request(),id('one'),input)]);
     expect(directory.createUser).toHaveBeenCalledTimes(1);
-    await expect(learners.credential(request('teacher2'),operationId)).rejects.toThrow('凭据');
-    const results=await Promise.allSettled([learners.credential(request(),operationId),learners.credential(request(),operationId)]);
-    expect(results.filter(item=>item.status==='fulfilled')).toHaveLength(1);
+    const [creator, coTeacher] = await Promise.all([learners.credential(request(), operationId), learners.credential(request('teacher2'), operationId)]);
+    expect(creator).toMatchObject({ operationId, username: 'concurrent', password: expect.any(String) });
+    expect(coTeacher).toEqual(creator);
+    await expect(learners.credential(request('teacher-b'), operationId)).rejects.toMatchObject({ status: 404 });
+    expect(directory.createUser).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps an unassigned freeze stable across sweeps and provides a visible recovery entry', async () => {
+  it('protects an enrolled platform administrator and keeps ordinary learner removal stable across sweeps', async () => {
+    const protectedGrant = id('class-managed-admin');
+    await scope(() => db.userRoleAssignment.create({ data: {
+      id: protectedGrant, userId: id('learner'), roleId: 'role-platform-admin', scopeType: 'platform', scopeId: '',
+    } }));
+    await expect(classes.removeLearner(actor(), id('one'), id('learner'))).rejects.toMatchObject({
+      status: 409, response: { message: '班级中有平台管理员账号，请先由平台管理员交接角色。' },
+    });
+    expect(await db.classEnrollment.findUniqueOrThrow({ where: { id: id('enrollment') } })).toMatchObject({ removedAt: null });
+    expect(await db.classIdentityOperation.count({ where: { userId: id('learner') } })).toBe(0);
+    await scope(() => db.userRoleAssignment.update({ where: { id: protectedGrant }, data: { status: 'revoked' } }));
     await classes.removeLearner(actor(), id('one'), id('learner'));
     await worker.runOnce();
     const first = await read();
@@ -260,7 +273,7 @@ const url = process.env.M03_TEST_DATABASE_URL;
     await worker.runOnce();
     expect(accountAccessIssue(await read())).toBeNull();
   });
-  it('finds durable create receipts after reopening and invalidates their credentials on transfer', async () => {
+  it('finds durable create receipts after reopening and denies reads through the old class after transfer', async () => {
     const target = await classes.get(actor(), id('one'));
     const receipt = await learners.create(request(), id('one'), { operationId: randomUUID(), username: 'reopen', displayName: '可重新打开', expectedVersion: target.lifecycleVersion });
     const reopened = await learners.list(request(), {});
@@ -268,7 +281,7 @@ const url = process.env.M03_TEST_DATABASE_URL;
     await expect(learners.list(request('teacher-b'), { scope: 'all' })).rejects.toThrow();
     const source = await classes.get(actor(), id('one')), next = await classes.get(actor(), id('two'));
     await classes.transferLearner(actor(), id('one'), receipt.userId, { targetClassId: id('two'), expectedVersion: source.lifecycleVersion, targetExpectedVersion: next.lifecycleVersion });
-    await expect(learners.credential(request(), receipt.id)).rejects.toThrow('凭据');
+    await expect(learners.credential(request(), receipt.id)).rejects.toMatchObject({ status: 404 });
   });
   it('stops directory writes after a worker loses its execution token', async () => {
     await updateExpiry(id('one'), new Date(1).toISOString());

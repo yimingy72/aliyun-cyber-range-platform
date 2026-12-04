@@ -7,7 +7,7 @@ import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
 import { PrismaService } from '../src/database/prisma.service';
 import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
 
-const databaseUrl = process.env.R05_TEST_DATABASE_URL;
+const databaseUrl = process.env.R05_ASYNC_PROVENANCE_TEST_DATABASE_URL;
 const tags = (values: Record<string, string>) => ({ Tag: Object.entries(values).map(([TagKey, TagValue]) => ({ TagKey, TagValue })) });
 
 (databaseUrl ? describe : describe.skip)('R0.5 persisted async creator write chains against PostgreSQL and cloud substitutes', () => {

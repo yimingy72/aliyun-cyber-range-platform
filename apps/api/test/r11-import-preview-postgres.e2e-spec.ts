@@ -57,7 +57,7 @@ const databaseUrl = process.env.R11_TEST_DATABASE_URL;
     upload({ filename: 'students.csv', contentBase64: Buffer.from(csv).toString('base64') }, actor, className, workspace);
 
   beforeAll(async () => {
-    if (!['localhost','127.0.0.1','::1','m02-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('Requires isolated local PostgreSQL');
+    if (!['localhost','127.0.0.1','::1','m02-postgres', 'teaching-ci-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('Requires isolated local PostgreSQL');
     process.env.PLATFORM_RBAC_MODE = 'enforce';
     process.env.PLATFORM_AUTH_MODE = 'keycloak';
     process.env.OIDC_ISSUER = issuer;

@@ -511,7 +511,15 @@ describe('single-instance OpenTofu batch execution', () => {
     };
     await test.service.executeCreateBatch(test.items, test.lease);
     expect(test.instances[0].status).toBe('create_failed'); expect(test.cloud.size).toBe(0);
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
+    const instance = test.instances[0];
+    const now = new Date();
+    const retry = { instance, job: { ...test.items[0].job, id: 'retry-1', jobType: 'retry', status: 'running',
+      startedAt: now, finishedAt: null, createdAt: now, updatedAt: now, errorSummary: null, retryCount: 1,
+      topologySnapshot: { operation: 'create', draftRevision: 0, topologyGraph: {}, topologySpec: {}, scenarioTemplateSpec: {},
+        compiledProvisionSpec: {}, compiledSpec: {}, templateModulePath: 'infra/opentofu/modules/alicloud-single-instance-batch' },
+    } satisfies ProvisionJobRecord };
+    test.jobs.set(retry.job.id, retry.job);
+    Object.assign(instance, { lastJobId: retry.job.id, status: 'creating' });
     test.onApply = async () => { await test.createMember('member-1', { nativeId: 'i-retrymember1', diskId: 'd-retrymember1' }); test.onApply = undefined; };
     await test.service.executeCreateBatch([retry], test.lease);
     expect(test.instances[0].status).toBe('running');

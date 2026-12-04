@@ -5,7 +5,7 @@ import type { Prisma } from '@aliyun-cyber-range/database';
 import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
 import { PrismaService } from '../src/database/prisma.service';
 
-const databaseUrl = process.env.R05_TEST_DATABASE_URL;
+const databaseUrl = process.env.R05_CREATOR_PROVENANCE_TEST_DATABASE_URL;
 const models = ['PlatformImageAsset', 'RangeTemplate', 'RangeInstance', 'ImageImportJob', 'PackedImageArtifact', 'SingleInstanceBatch'] as const;
 type Model = typeof models[number];
 const createdAt = new Date('2026-07-01T00:00:00.000Z');

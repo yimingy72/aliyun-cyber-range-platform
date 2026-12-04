@@ -44,7 +44,7 @@ const question: TheoryQuestionInput = {
 
   beforeAll(async () => {
     const url = new URL(databaseUrl!);
-    if (url.pathname !== '/theory_content_test' || !['localhost', '127.0.0.1', 'theory-content-postgres'].includes(url.hostname)) {
+    if (url.pathname !== '/theory_content_test' || !['localhost', '127.0.0.1', 'theory-content-postgres', 'teaching-ci-postgres'].includes(url.hostname)) {
       throw new Error('Theory content tests require their dedicated isolated database');
     }
     Object.assign(process.env, { PLATFORM_RBAC_MODE: 'enforce', PLATFORM_AUTH_MODE: 'keycloak', OIDC_ISSUER: issuer, OIDC_UNIFIED_CLIENT_ID: 'cyber-range' });

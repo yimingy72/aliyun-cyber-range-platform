@@ -16,6 +16,7 @@ if (url) {
 }
 const describeDb = url ? describe : describe.skip;
 const DAY = '2026-10-01';
+const billingOwners = [['owner-a', 'alice'], ['owner-b', 'bob']] as const;
 
 describeDb('billing atomic replacement in isolated PostgreSQL', () => {
   const prisma = new PrismaService({ datasources: { db: { url } } });
@@ -35,7 +36,7 @@ describeDb('billing atomic replacement in isolated PostgreSQL', () => {
     await prisma.provisionJob.deleteMany();
     await prisma.rangeInstance.deleteMany();
     await prisma.singleInstanceBatch.deleteMany();
-    await prisma.platformUser.deleteMany();
+    await prisma.platformUser.deleteMany({ where: { id: { in: billingOwners.map(([id]) => id) } } });
   });
 
   it.each(['alibaba_cloud', 'tencent_cloud'] as const)('preserves historical rows and unknown UID while replacing only the current %s partition', async cloudProvider => {
@@ -119,7 +120,7 @@ describeDb('billing atomic replacement in isolated PostgreSQL', () => {
   });
 
   it('keeps separate platform users, batch/range/source-job ownership and mixed currencies correct', async () => {
-    for (const [id, username] of [['owner-a', 'alice'], ['owner-b', 'bob']] as const) {
+    for (const [id, username] of billingOwners) {
       await prisma.platformUser.create({ data: { id, username, loginUsername: username, cloudWorkspaceId: 'legacy-unbound', passwordHash: 'fixture-not-a-credential', role: 'user' } });
     }
     const batch = await prisma.singleInstanceBatch.create({ data: { name: 'fixture-batch', ownerUserId: 'owner-a', platformImageAssetId: 'fixture-image', imageId: 'fixture-cloud-image', imageDisplayName: 'fixture', cpu: 1, memory: 1, systemDiskSize: 40, quantity: 1 } });

@@ -20,7 +20,7 @@ import { IdentityImportService } from '../src/identity/identity-import.service';
 import { KeycloakAccountProvisioner } from '../src/identity/keycloak-account-provisioner';
 import { TeachingClassService } from '../src/teaching/teaching-class.service';
 
-const databaseUrl = process.env.M01_IDENTITY_TEST_DATABASE_URL ?? process.env.M01_WORKSPACE_TEST_DATABASE_URL;
+const databaseUrl = process.env.M01_IDENTITY_TEST_DATABASE_URL;
 const isolated = databaseUrl ? describe : describe.skip;
 
 @Controller('admin/ranges')

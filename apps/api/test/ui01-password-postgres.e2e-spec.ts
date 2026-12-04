@@ -98,7 +98,7 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
 
   beforeAll(async () => {
     if (new URL(databaseUrl!).pathname !== '/ui01_password_test') throw new Error('UI01 tests require their dedicated database');
-    if (!['localhost', '127.0.0.1', '::1', 'r12-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('Requires isolated local R1.2 PostgreSQL');
+    if (!['localhost', '127.0.0.1', '::1', 'r12-postgres', 'teaching-ci-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('Requires isolated local R1.2 PostgreSQL');
     server = createServer(async (req, res) => {
       const path = req.url!;
       directoryCalls.push({ method: req.method!, path });

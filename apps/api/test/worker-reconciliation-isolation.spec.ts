@@ -1,4 +1,5 @@
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
+import { ProvisionQueueWakeup } from '../src/provisioning/provision-queue-wakeup';
 import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
 
 function gate() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
@@ -16,21 +17,21 @@ afterEach(() => {
 describe('reconciliation cannot block expiry scheduling', () => {
   it('scans expiry and dispatches again while the startup cloud read is still unresolved', async () => {
     jest.useFakeTimers({ now: new Date('2026-10-12T00:00:00Z') });
-    const worker = fixture(), cloud = gate(), stop = new Error('stop fixture loop');
+    const worker = fixture(), cloud = gate();
+    jest.spyOn(ProvisionQueueWakeup.prototype, 'listen').mockImplementation(() => {});
     jest.spyOn(worker, 'recoverInterruptedJobs').mockResolvedValue(0);
     const expiry = jest.spyOn(worker, 'processExpiredInstances').mockResolvedValue(undefined);
-    jest.spyOn(worker, 'reconcilePlatformResources').mockImplementation(async () => { await cloud.promise; return undefined as never; });
-    const dispatch = jest.spyOn(worker as any, 'startEligiblePendingJobs').mockResolvedValueOnce(0).mockRejectedValue(stop);
-    let failure: unknown;
-    const loop = worker.runLoop().catch(error => { failure = error; });
+    const reconcile = jest.spyOn(worker, 'reconcilePlatformResources').mockImplementation(async () => { await cloud.promise; return undefined as never; });
+    const dispatch = jest.spyOn(worker as any, 'startEligiblePendingJobs').mockResolvedValue(0);
+    const loop = worker.runLoop();
     try {
       await jest.advanceTimersByTimeAsync(1_000);
       expect(expiry).toHaveBeenCalledTimes(2);
       expect(dispatch).toHaveBeenCalledTimes(2);
-      expect(failure).toBe(stop);
+      expect(reconcile).toHaveBeenCalledTimes(1);
     } finally {
+      worker.onModuleDestroy();
       cloud.resolve();
-      await jest.advanceTimersByTimeAsync(1_000);
       await loop;
       await (worker as any).resourceReconciliationTask;
     }

@@ -269,8 +269,8 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const describeCount = cloudCalls.filter(call => call.action === 'DescribeInstances').length;
     const actualFacts = await service.getById(a.id, alice);
     expect(cloudCalls.filter(call => call.action === 'DescribeInstances')).toHaveLength(describeCount + 1);
-    expect(actualFacts.nodeBillingTags!['dmz-entry']).toMatchObject({ PlatformUserId: alice.id, RangeInstanceId: a.id, PlatformScope: 'user' });
-    expect(JSON.stringify(actualFacts.nodeBillingTags).includes('ignored-secret-tag')).toBe(false);
+    expect(actualFacts).toMatchObject({ nodeBillingTags: { 'dmz-entry': { PlatformUserId: alice.id, RangeInstanceId: a.id, PlatformScope: 'user' } } });
+    expect(JSON.stringify(actualFacts)).not.toContain('ignored-secret-tag');
     const workspaceScope = { cloudWorkspaceId: a.cloudWorkspaceId!, provider: 'alibaba_cloud' as const, accountUid: a.resourceSummary?.executionContext?.cloudAccountUid ?? null };
     const aliceRows = await runInCloudWorkspace(workspaceScope, () => service.list(alice));
     const bobRows = await runInCloudWorkspace(workspaceScope, () => service.list(bob));
@@ -477,7 +477,7 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const { a } = await launchBoth();
     const saved = await service.saveDraft(a.id, draftInput(compile(graph(), { publicEntryProtocols: [{ protocol: 'http', port: 8080 }] })), alice);
     const job = await service.applyDraft(a.id, { expectedDraftRevision: saved.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: saved.draftRevision! }, alice)).previewToken }, alice); await workers[0].process(job.id);
-    expect((await service.getById(a.id, alice)).runtimeTopologySpec).toMatchObject({ publicEntry: { protocols: [{ protocol: 'http', port: 8080 }] } });
+    expect(await service.getById(a.id, alice)).toMatchObject({ runtimeTopologySpec: { publicEntry: { protocols: [{ protocol: 'http', port: 8080 }] } } });
     const snapshot = await repository.getImageSnapshotById(asset.sourceSnapshotId);
     await prisma.cloudImageSnapshot.update({ where: { id: snapshot!.id }, data: { osType: 'windows' } });
     const next = await service.saveDraft(a.id, draftInput(compile(graph()), (await repository.getRangeInstanceById(a.id))!.draftRevision!), alice);

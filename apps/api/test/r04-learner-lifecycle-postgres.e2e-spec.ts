@@ -75,7 +75,7 @@ const databaseUrl = process.env.R04_TEST_DATABASE_URL;
   const action = async (name: string, status: 'active' | 'disabled') => lifecycle.status(request(), id('learner'), { ...await input(name), status });
 
   beforeAll(async () => {
-    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres', 'r12-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('R0.4 requires the isolated local PostgreSQL container');
+    if (!['localhost', '127.0.0.1', '::1', 'm02-postgres', 'r12-postgres', 'teaching-ci-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('R0.4 requires the isolated local PostgreSQL container');
     process.env.PLATFORM_RBAC_MODE = 'enforce';
     process.env.OIDC_ISSUER = issuer;
     process.env.PLATFORM_AUTH_MODE = 'keycloak';
