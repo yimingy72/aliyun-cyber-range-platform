@@ -581,6 +581,10 @@ resource "alicloud_nat_gateway" "gateways" {
     zone_key             = each.value.zone_key
     PlatformResourceType = "nat_gateway"
   })
+
+  # Alibaba Cloud assigns the gateway an available address from its vSwitch.
+  # Claim all configured ECS and ENI addresses before that allocation.
+  depends_on = [alicloud_instance.hosts, alicloud_network_interface.secondary]
 }
 
 resource "alicloud_eip_address" "addresses" {

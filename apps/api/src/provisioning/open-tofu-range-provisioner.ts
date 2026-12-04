@@ -2520,7 +2520,7 @@ function addResourceId(values: Record<string, string>, address: string, id: stri
 
 const HOST_NETWORK_PREPARATION_TYPES = new Set([
   'alicloud_vpc','alicloud_vpc_ipv4_cidr_block','alicloud_vswitch','alicloud_security_group','alicloud_security_group_rule',
-  'alicloud_network_acl','alicloud_network_interface','alicloud_nat_gateway','alicloud_eip_address',
+  'alicloud_network_acl','alicloud_network_interface','alicloud_eip_address',
   'tencentcloud_vpc','tencentcloud_subnet','tencentcloud_security_group','tencentcloud_security_group_rule_set',
   'tencentcloud_vpc_acl','tencentcloud_vpc_acl_attachment','tencentcloud_eni','tencentcloud_nat_gateway','tencentcloud_eip',
   'tencentcloud_route_table','tencentcloud_route_table_association',
