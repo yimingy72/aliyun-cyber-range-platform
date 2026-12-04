@@ -5,7 +5,9 @@ const plan = rows.find(row => row.type === 'test_plan' && row['@testrun'] === 'k
 assert(plan && !plan.errored, 'Port-only update requires a complete prior-state OpenTofu plan');
 const nats = plan.resource_changes.filter(row => row.type === 'tencentcloud_nat_gateway');
 assert.equal(nats.length, 1);
-assert.deepEqual(nats[0].change.actions, ['update'], 'Mutable job tags must not replace the existing standard NAT');
+assert.deepEqual(nats[0].change.actions, ['no-op'], 'A port-only update must preserve the deployed NAT');
+assert.equal(nats[0].change.before.tags.PlatformCreateJobId, 'job-fixture');
+assert.equal(nats[0].change.after.tags.PlatformCreateJobId, nats[0].change.before.tags.PlatformCreateJobId);
 assert.deepEqual(nats[0].change.replace_paths ?? [], []);
 assert.equal(nats[0].change.before.id, nats[0].change.after.id);
 assert.equal(nats[0].change.after.subnet_id, '');
