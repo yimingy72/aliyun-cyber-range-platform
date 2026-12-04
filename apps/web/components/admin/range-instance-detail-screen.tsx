@@ -786,7 +786,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const allowedOwner = detail?.readOnly !== true && (session.profile?.rbacMode !== 'enforce' || session.profile.isPlatformManager === true
     || (detail?.ownerUserId ? detail.ownerUserId === session.profile.id : !permitted('range.orchestration.read_all')));
   const canReadJobs = allowedOwner && permitted('range.job.read');
-  const canReadCredentials = allowedOwner && permitted('range.credentials.read');
+  const canReadCredentials = allowedOwner && detail?.source !== 'class' && detail?.source !== 'unknown' && permitted('range.credentials.read');
   const canWriteOrchestration = allowedOwner && permitted('range.orchestration.write');
   const canControlOrchestration = allowedOwner && permitted('range.orchestration.control');
   const canControlDelegated = detail?.readOnly && !workspace?.isReadOnly && detail.status === 'running' && (detail.source === 'private' || detail.source === 'class')

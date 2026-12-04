@@ -15,7 +15,7 @@ import { TeachingClassService } from './teaching-class.service';
 import type { AttachmentSummary, PracticalSubquestion, TheoryChoice, TheoryCopyInput, TheoryListQuery, TheoryPage, TheoryPaperDetail, TheoryPaperInput, TheoryPaperRow,
   TheoryQuestionDetail, TheoryQuestionInput, TheoryQuestionRow, TheoryVisibility, TheoryVisibilityInput } from './theory-content-contract';
 import { attachmentSelect, checkedAttachment, type AttachmentUpload } from './practical-attachment';
-import { attachmentObject, attachmentStorage, objectSelect, readAttachmentObject, requireAttachmentObject, writeAttachmentObject } from './practical-attachment-store';
+import { attachmentObject, attachmentStorage, objectSelect, readAttachmentObject, withVerifiedAttachmentObjects, type CheckAttachmentObjects, writeAttachmentObject } from './practical-attachment-store';
 import { frozenTeachingImage, listTeachingImages, requireFrozenTeachingImages, requireTeachingImageSource } from './teaching-image-source';
 import { searchLibrary } from './teaching-library-search';
 import { contentCopyTitle, contentListQuery, contentVersionId, contentVisibility, contentVisibilityChange, expectContentVersion, maxPaperQuestions, newPaperVersion,
@@ -233,7 +233,7 @@ export class TeachingTheoryContentService {
     };
     const file = values.type === 'practical' ? input.teacherWpFile : undefined;
     const wpUpload = file && await this.storeQuestionWp(file.name, values.teacherWp, context);
-    return this.write(async tx => {
+    return this.write(async (tx, checkObjects) => {
       const { scope, current, visibility } = await context(tx);
       if (current && input.learnerExplanation === undefined) values.learnerExplanation = current.version.learnerExplanation;
       let teacherWpObjectId: string | null = null;
@@ -250,7 +250,7 @@ export class TeachingTheoryContentService {
         values.teacherWp = current.version.teacherWp;
         teacherWpObjectId = current.version.teacherWpObjectId;
       }
-      return this.appendQuestion(request, scope, tx, { ...values, teacherWpObjectId }, visibility, current);
+      return this.appendQuestion(request, scope, tx, { ...values, teacherWpObjectId }, visibility, current, checkObjects);
     });
   }
 
@@ -266,7 +266,7 @@ export class TeachingTheoryContentService {
 
   setQuestionVisibility(request: AuthenticatedPlatformRequest, id: string, input: TheoryVisibilityInput) {
     const visibility = contentVisibilityChange(input?.visibility);
-    return this.write(async tx => {
+    return this.write(async (tx, checkObjects) => {
       const scope = await this.resolveScope(request, 'teaching.question.manage', tx, true);
       const { root, version } = await this.loadQuestion(scope, id, undefined, tx);
       this.assertAuthor(scope, root);
@@ -285,7 +285,7 @@ export class TeachingTheoryContentService {
       if (version.type === 'practical' && visibility === 'public') {
         const ids = attachmentSummaries(attachments).map(file => file.id);
         if (!imageSource && !templateSource && !ids.length) throw new BadRequestException('请选择实操环境或上传至少一份题目附件。');
-        await this.verifyQuestionAttachments(tx, scope, ids, version);
+        await this.verifyQuestionAttachments(tx, scope, ids, checkObjects, version);
       }
       if (imageSource && visibility === 'public') {
         await this.resolveScope(request, 'teaching.image.use', tx, true, scope.workspaceId);
@@ -307,7 +307,7 @@ export class TeachingTheoryContentService {
   }
 
   copyQuestion(request: AuthenticatedPlatformRequest, id: string, input: TheoryCopyInput = {}) {
-    return this.write(async tx => {
+    return this.write(async (tx, checkObjects) => {
       const scope = await this.resolveScope(request, ['teaching.question.manage', 'teaching.question.read'], tx, true);
       const { version } = await this.loadQuestion(scope, id, input?.versionId, tx);
       const values = newQuestionVersion({
@@ -315,7 +315,7 @@ export class TeachingTheoryContentService {
         options: version.options as TheoryChoice[], defaultPoints: version.defaultPoints.toNumber(), subquestions: practicalQuestions(version.subquestions),
         attachmentIds: attachmentSummaries(version.attachments).map(file => file.id),
       });
-      return this.appendQuestion(request, scope, tx, { ...values, teacherWpObjectId: version.teacherWpObjectId }, 'private', null, version);
+      return this.appendQuestion(request, scope, tx, { ...values, teacherWpObjectId: version.teacherWpObjectId }, 'private', null, checkObjects, version);
     });
   }
 
@@ -363,7 +363,7 @@ export class TeachingTheoryContentService {
 
   savePaper(request: AuthenticatedPlatformRequest, input: TheoryPaperInput, id?: string) {
     const values = newPaperVersion(input);
-    return this.write(async tx => {
+    return this.write(async (tx, checkObjects) => {
       const scope = await this.resolveScope(request, ['teaching.paper.manage', 'teaching.question.read'], tx, true);
       const current = id ? await this.loadPaper(scope, id, undefined, tx) : null;
       const visibility = current?.root.visibility ?? contentVisibility(input.visibility, 'private');
@@ -371,7 +371,7 @@ export class TeachingTheoryContentService {
         this.assertAuthor(scope, current.root);
         expectContentVersion(input.expectedVersion, current.version.version);
       }
-      return this.appendPaper(request, scope, tx, values, visibility, current);
+      return this.appendPaper(request, scope, tx, values, visibility, current, checkObjects);
     });
   }
 
@@ -400,7 +400,7 @@ export class TeachingTheoryContentService {
   }
 
   copyPaper(request: AuthenticatedPlatformRequest, id: string, input: TheoryCopyInput = {}) {
-    return this.write(async tx => {
+    return this.write(async (tx, checkObjects) => {
       const scope = await this.resolveScope(request, ['teaching.paper.manage', 'teaching.paper.read', 'teaching.question.read'], tx, true);
       const { version } = await this.loadPaper(scope, id, input?.versionId, tx);
       return this.appendPaper(request, scope, tx, {
@@ -408,7 +408,7 @@ export class TeachingTheoryContentService {
         items: version.items.map(item => ({ questionVersionId: item.questionVersionId,
           points: item.questionVersion.type === 'practical' ? undefined : item.points,
           subquestionPoints: item.questionVersion.type === 'practical' ? item.subquestionPoints as Record<string, number> : undefined })),
-      }, 'private', null, version.id);
+      }, 'private', null, checkObjects, version.id);
     });
   }
 
@@ -460,7 +460,7 @@ export class TeachingTheoryContentService {
   }
 
   async getPublishablePaperVersion(request: AuthenticatedPlatformRequest, paperVersionId: string, workspaceId: string, classId: string,
-    tx: Prisma.TransactionClient, requireReady = false) {
+    tx: Prisma.TransactionClient, checkObjects?: CheckAttachmentObjects) {
     await this.classes.manageable(request.adminUser, classId, workspaceId, 'teaching.paper.read', tx);
     const scope = await this.resolveScope(request, 'teaching.paper.read', tx, false, workspaceId, classId);
     const version = await tx.theoryPaperVersion.findUnique({ where: { id: paperVersionId }, include: { paper: true, items: orderedItems } });
@@ -468,7 +468,7 @@ export class TeachingTheoryContentService {
     if (!version.items.length) throw new ConflictException('试卷没有可发布的题目。');
     for (const item of version.items) this.assertQuestionReference(scope, version.visibility, item.questionVersion, version.paper.createdByUserId);
     await this.verifyPaperSources(request, tx, workspaceId, version.items, classId);
-    if (requireReady) await this.verifyPracticalReadiness(tx, workspaceId, version.items);
+    if (checkObjects) await this.verifyPracticalReadiness(tx, workspaceId, version.items, checkObjects);
     return version;
   }
 
@@ -492,7 +492,7 @@ export class TeachingTheoryContentService {
     }
   }
 
-  private async verifyPracticalReadiness(tx: Prisma.TransactionClient, workspaceId: string, items: PaperVersionWithItems['items']) {
+  private async verifyPracticalReadiness(tx: Prisma.TransactionClient, workspaceId: string, items: PaperVersionWithItems['items'], checkObjects: CheckAttachmentObjects) {
     const unavailable = items.filter(item => item.questionVersion.type === 'practical' && !item.questionVersion.imageSource
       && !item.questionVersion.templateSource && !attachmentSummaries(item.questionVersion.attachments).length);
     if (unavailable.length) throw new ConflictException({
@@ -501,23 +501,19 @@ export class TeachingTheoryContentService {
     });
     const ids = [...new Set(items.flatMap(item => attachmentSummaries(item.questionVersion.attachments).map(file => file.id)))];
     if (!ids.length) return;
-    const storage = attachmentStorage();
     const files = await tx.teachingQuestionAttachment.findMany({ where: { id: { in: ids }, cloudWorkspaceId: workspaceId,
       linkedAt: { not: null }, verifiedAt: { not: null } }, select: { size: true, ...objectSelect } });
     if (files.length !== ids.length) throw new ConflictException('试卷的实操附件不可用，请核对题目版本。');
-    for (let cursor = 0; cursor < files.length; cursor += 12) {
-      await Promise.all(files.slice(cursor, cursor + 12).map(file => requireAttachmentObject(file, storage)));
-    }
+    checkObjects(files);
   }
 
   private async syncPublishedTasks(request: AuthenticatedPlatformRequest, scope: ContentAccess, tx: Prisma.TransactionClient,
-    version: PaperVersionWithItems, ownerId: string) {
+    version: PaperVersionWithItems, ownerId: string, checkObjects: CheckAttachmentObjects) {
     // Content writes hold the exclusive authorization lock shared by task and attempt writers.
     const now = new Date();
     const where: Prisma.TheoryAssessmentTaskWhereInput = {
       paperVersion: { paperId: version.paperId }, publishedAt: { not: null }, closesAt: { gt: now },
       class: { cloudWorkspaceId: scope.workspaceId, deletedAt: null },
-      ...(version.visibility === 'private' ? { OR: [{ createdByUserId: ownerId }, { paperVersion: { visibility: 'private' } }] } : {}),
     };
     const tasks = await tx.theoryAssessmentTask.findMany({ where, select: {
       id: true, classId: true, revision: true, class: { select: { teachers: { select: { userId: true } } } },
@@ -536,15 +532,13 @@ export class TeachingTheoryContentService {
       const granted = new Set(task.paperVersion.items.map(item => sourceKey(item.questionVersion)));
       return { task, introduced: materials.filter(entry => !granted.has(entry.key)) };
     });
-    const introduced = [...new Set(candidates.flatMap(item => item.introduced.map(entry => entry.item)))];
-    await this.verifyPaperSources(request, tx, scope.workspaceId, introduced);
-    await this.verifyPracticalReadiness(tx, scope.workspaceId, version.items);
     const restricted = candidates.filter(entry => entry.introduced.length || version.visibility === 'private');
     const events = restricted.length ? await tx.platformAuditEvent.findMany({ where: { targetType: 'theory_assessment', action: 'theory_assessment_publish',
       targetId: { in: restricted.map(entry => entry.task.id) } }, select: { targetId: true, actorUserId: true }, orderBy: { createdAt: 'asc' } }) : [];
     const publishers = new Map(events.map(event => [event.targetId, event.actorUserId]));
     const permissions = new Map<string, Awaited<ReturnType<PlatformAccessService['teachingScope']>>>();
     const allowed = [];
+    const introduced = new Set<PaperVersionWithItems['items'][number]>();
     for (const { task, introduced: additions } of candidates) {
       if (additions.length || version.visibility === 'private') {
         const publisher = publishers.get(task.id);
@@ -557,8 +551,11 @@ export class TeachingTheoryContentService {
           || additions.some(({ item }) => !access!.allows(item.questionVersion.imageSource ? 'teaching.image.use' : 'teaching.template.use', task.classId))) continue;
       }
       allowed.push(task);
+      for (const { item } of additions) introduced.add(item);
     }
     if (!allowed.length) return;
+    await this.verifyPaperSources(request, tx, scope.workspaceId, [...introduced]);
+    await this.verifyPracticalReadiness(tx, scope.workspaceId, version.items, checkObjects);
     const paper = assessmentPaperSnapshot(version);
     for (const task of allowed) await pinLegacyAttemptPapers(tx, task.id, task.revision);
     await tx.theoryAssessmentTask.updateMany({
@@ -583,15 +580,14 @@ export class TeachingTheoryContentService {
     return { root, version };
   }
 
-  private async verifyQuestionAttachments(tx: Prisma.TransactionClient, scope: ContentAccess, attachmentIds: string[], previous?: TheoryQuestionVersion) {
+  private async verifyQuestionAttachments(tx: Prisma.TransactionClient, scope: ContentAccess, attachmentIds: string[], checkObjects: CheckAttachmentObjects, previous?: TheoryQuestionVersion) {
     if (!attachmentIds.length) return [];
     const existing = attachmentSummaries(previous?.attachments).map(file => file.id);
     const where = { id: { in: attachmentIds }, cloudWorkspaceId: scope.workspaceId, verifiedAt: { not: null },
       OR: [{ uploadedByUserId: scope.actorId }, { id: { in: existing }, linkedAt: { not: null } }] };
     const files = await tx.teachingQuestionAttachment.findMany({ where, select: { ...attachmentSelect, ...objectSelect } });
     if (files.length !== attachmentIds.length) throw new NotFoundException('部分附件不存在或无权引用。');
-    const storage = attachmentStorage();
-    await Promise.all(files.map(file => requireAttachmentObject(file, storage)));
+    checkObjects(files);
     const attachments = attachmentIds.map(id => {
       const file = files.find(file => file.id === id)!;
       return { id: file.id, name: file.name, size: file.size };
@@ -602,7 +598,7 @@ export class TeachingTheoryContentService {
 
   private async appendQuestion(request: AuthenticatedPlatformRequest, scope: ContentAccess, tx: Prisma.TransactionClient,
     values: ReturnType<typeof newQuestionVersion> & { teacherWpObjectId: string | null }, visibility: TheoryVisibility,
-    current: { root: ContentRoot; version: TheoryQuestionVersion } | null, source?: TheoryQuestionVersion) {
+    current: { root: ContentRoot; version: TheoryQuestionVersion } | null, checkObjects: CheckAttachmentObjects, source?: TheoryQuestionVersion) {
     const { attachmentIds, imageAssetId, reselectImage, ports, templateVersionId, visibleNodes, ...content } = values;
     const previous = source ?? current?.version;
     const frozen = frozenTeachingImage(previous?.imageSource);
@@ -628,7 +624,7 @@ export class TeachingTheoryContentService {
     if (values.type === 'practical' && !imageSource && !templateSource && !attachmentIds.length) {
       throw new BadRequestException('请选择实操环境或上传至少一份题目附件。');
     }
-    const attachments = await this.verifyQuestionAttachments(tx, scope, attachmentIds, previous);
+    const attachments = await this.verifyQuestionAttachments(tx, scope, attachmentIds, checkObjects, previous);
     const root = current?.root ?? await tx.theoryQuestion.create({ data: { cloudWorkspaceId: scope.workspaceId, createdByUserId: scope.actorId, visibility } });
     const version = await tx.theoryQuestionVersion.create({ data: { ...content, attachments, visibleNodes: savedNodes, ...(templateSource ? {templateSource} : {}), ...(imageSource ? { imageSource } : {}), ports: savedPorts, questionId: root.id, visibility, version: (current?.version.version ?? 0) + 1 } });
     const saved = await tx.theoryQuestion.update({ where: { id: root.id }, data: { visibility, currentVersionId: version.id }, include: questionList });
@@ -641,7 +637,7 @@ export class TeachingTheoryContentService {
 
   private async appendPaper(request: AuthenticatedPlatformRequest, scope: ContentAccess, tx: Prisma.TransactionClient,
     values: { title: string; description: string; items: PaperEntries }, visibility: TheoryVisibility,
-    current: { root: ContentRoot; version: PaperVersionWithItems } | null, sourceVersionId?: string) {
+    current: { root: ContentRoot; version: PaperVersionWithItems } | null, checkObjects: CheckAttachmentObjects, sourceVersionId?: string) {
     const versionIds = values.items.map(item => item.questionVersionId);
     if (new Set(versionIds).size !== versionIds.length) throw new BadRequestException('同一题目只可入卷一次。');
     const versions = await tx.theoryQuestionVersion.findMany({
@@ -677,7 +673,7 @@ export class TeachingTheoryContentService {
       practicalQuestionCount: practicalItems.length, practicalPoints, items: { createMany: { data: items.map(({ practical, ...item }) => item) } } },
       include: { items: orderedItems } });
     const saved = await tx.theoryPaper.update({ where: { id: root.id }, data: { visibility, currentVersionId: version.id }, include: paperList });
-    if (current) await this.syncPublishedTasks(request, scope, tx, version, ownerId);
+    if (current) await this.syncPublishedTasks(request, scope, tx, version, ownerId, checkObjects);
     await recordPlatformAudit(tx, request, current ? 'teaching_paper_update' : sourceVersionId ? 'teaching_paper_copy' : 'teaching_paper_create',
       root.id, { versionId: version.id, visibility, ...(sourceVersionId ? { sourceVersionId } : {}) }, 'theory_paper');
     const used = Boolean(current && (await this.papersWithUnfinishedTasks([root.id], tx)).has(root.id));
@@ -744,11 +740,11 @@ export class TeachingTheoryContentService {
     return [canManage, (row: ContentRoot) => canManage && (scope.platformAdmin || row.createdByUserId === scope.actorId)] as const;
   }
 
-  private write<Result>(run: (tx: Prisma.TransactionClient) => Promise<Result>) {
-    return runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
+  private write<Result>(run: (tx: Prisma.TransactionClient, check: CheckAttachmentObjects) => Promise<Result>) {
+    return withVerifiedAttachmentObjects(check => runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
       await lockAuthorization(tx);
-      return run(tx);
-    }));
+      return run(tx, check);
+    })));
   }
 }
 
@@ -808,7 +804,7 @@ function questionRow(root: ContentRoot, version: NonNullable<QuestionRoot['curre
 function teacherImageView(version: TheoryQuestionVersion) {
   const source = frozenTeachingImage(version.imageSource);
   const template=frozenTeachingTemplate(version.templateSource);
-  return { template: template ? teacherTemplate(template) : null, visibleNodes: checkedVisibleNodes(version.visibleNodes ?? [],template), image: source ? { id: source.assetId, name: source.name } : null, ports: version.ports ?? [] };
+  return { template: template ? teacherTemplate(template) : null, visibleNodes: checkedVisibleNodes(version.visibleNodes ?? [],template), image: source ? { id: source.assetId, name: source.name, regionId: source.regionId } : null, ports: version.ports ?? [] };
 }
 
 function questionDetail(root: ContentRoot, version: TheoryQuestionVersion, actions: TheoryQuestionRow['allowedActions'], teacherWpFilename: string | null = null): TheoryQuestionDetail {

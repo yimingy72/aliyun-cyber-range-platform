@@ -192,7 +192,17 @@ export function assertApprovedRangeUpdatePlan(input: { plan: unknown; state: Wor
     const creates = actions.includes('create'), deletes = actions.includes('delete');
     if (old && (!object(resource.change.before) || resource.change.before.id !== old.attributes.id)) rejected('plan native identity differs from the persisted state');
     if (old?.attributes.tags !== undefined && !ownedTags(resource.change.before?.tags, account, input.rangeInstanceId, input.billingTags)) rejected('plan resource belongs to another account or owner');
-    if (creates && ['alicloud_vswitch','alicloud_instance','alicloud_security_group','alicloud_network_interface','alicloud_network_acl','alicloud_nat_gateway','alicloud_eip_address','tencentcloud_subnet','tencentcloud_instance','tencentcloud_security_group','tencentcloud_eni','tencentcloud_vpc_acl','tencentcloud_nat_gateway','tencentcloud_eip','tencentcloud_route_table'].includes(resource.type) && !ownedTags(resource.change.after?.tags, account, input.rangeInstanceId, input.billingTags)) rejected('new cloud resource attribution is incomplete');
+    if (creates && ['alicloud_vswitch','alicloud_instance','alicloud_security_group','alicloud_network_interface','alicloud_network_acl','alicloud_nat_gateway','alicloud_eip_address','tencentcloud_subnet','tencentcloud_instance','tencentcloud_security_group','tencentcloud_eni','tencentcloud_vpc_acl','tencentcloud_nat_gateway','tencentcloud_eip','tencentcloud_route_table'].includes(resource.type)) {
+      const tags = resource.change.after?.tags;
+      if (!ownedTags(tags, account, input.rangeInstanceId, input.billingTags)
+        || input.billingTags?.PlatformCreateJobId && tags.PlatformCreateJobId !== input.billingTags.PlatformCreateJobId)
+        rejected('new cloud resource attribution is incomplete');
+    }
+    if (old && actions.includes('update') && object(resource.change.before?.tags)) {
+      const { before, after, after_unknown } = resource.change;
+      if (['PlatformCreateJobId', 'BillingStartAt'].some(key => before.tags[key] !== after?.tags?.[key]
+        || after_unknown?.tags === true || after_unknown?.tags?.[key])) rejected('existing resource billing origin would change');
+    }
     if (!old && object(resource.change.before) || old && !original.has(resource.address)) rejected('plan resource is outside the original owned topology');
     if (actions.length > 1 && !(creates && deletes && ['rule','acl','dnat','snat'].includes(definition.kind))) rejected('replacement of existing cloud infrastructure is forbidden');
     if (creates && old && !deletes || deletes && !old || !deletes && !target || deletes && !creates && target) rejected('plan action does not match the desired topology');

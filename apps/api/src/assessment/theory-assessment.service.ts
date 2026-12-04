@@ -2,22 +2,19 @@ import { availablePublishedTemplateQuestions } from '../teaching/teaching-templa
 import { availableTeachingImageQuestions } from '../teaching/teaching-image-source';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
+import { readLearnerParticipation } from './learner-participation';
 import { Prisma, type TheoryAssessmentTask, type TheoryTaskKind } from '@aliyun-cyber-range/database/generated/client';
-import { hasCurrentOidcIdentity } from '../authorization/authorization-invariants';
 import { hasPermission, hasTeachingPermission } from '../authorization/platform-access';
 import { PlatformAccessService } from '../authorization/platform-access.service';
-import { effectivePermissions, type PermissionKey, platformRbacMode } from '../authorization/permission-catalog';
+import { type PermissionKey, platformRbacMode } from '../authorization/permission-catalog';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { PrismaService } from '../database/prisma.service';
-import { provisioningBlocksAccess } from '../identity/import-policy';
-import { isClassBlock } from '../teaching/class-lifecycle-policy';
 import { calendarTimeZone } from '../teaching/teaching-calendar-time-zone';
 import { TeachingClassService } from '../teaching/teaching-class.service';
 import { attachmentSelect } from '../teaching/practical-attachment';
-import { objectSelect, readAttachmentObject } from '../teaching/practical-attachment-store';
+import { objectSelect, readAttachmentObject, type CheckAttachmentObjects, withVerifiedAttachmentObjects } from '../teaching/practical-attachment-store';
 import { isPracticalAnswer, maxPaperQuestions } from '../teaching/theory-content-input';
 import { assessmentPaperSnapshot, TeachingTheoryContentService } from '../teaching/teaching-theory-content.service';
 import { storeAttemptPaper } from './assessment-paper-snapshot';
@@ -364,8 +361,8 @@ export class TheoryAssessmentService {
     throw new NotFoundException('未找到考核。');
   }
 
-  private async paper(tx: Tx, request: Request, workspaceId: string, classId: string, paperVersionId: string, requireReady = false) {
-    const version = await this.content.getPublishablePaperVersion(request, paperVersionId, workspaceId, classId, tx, requireReady);
+  private async paper(tx: Tx, request: Request, workspaceId: string, classId: string, paperVersionId: string, checkObjects?: CheckAttachmentObjects) {
+    const version = await this.content.getPublishablePaperVersion(request, paperVersionId, workspaceId, classId, tx, checkObjects);
     return assessmentPaperSnapshot(version);
   }
 
@@ -436,11 +433,14 @@ export class TheoryAssessmentService {
         ...values, ...paper, className: target.name, revision: { increment: 1 },
       } });
       if (task.publishedAt && (values.closesAt < task.closesAt || values.durationMinutes !== task.durationMinutes && values.durationMinutes !== null)) {
-        await tx.$executeRaw`
-          UPDATE "TheoryAssessmentAttempt"
-          SET deadline = LEAST(deadline, ${values.closesAt}, "startedAt" + ${values.durationMinutes}::integer * interval '1 minute')
-          WHERE "taskId" = ${task.id} AND state = 'in_progress'
-            AND deadline > LEAST(${values.closesAt}, "startedAt" + ${values.durationMinutes}::integer * interval '1 minute')`;
+        // Wait for in-flight answer saves before fixing the effective time of the change.
+        await tx.$queryRaw`SELECT id FROM "TheoryAssessmentAttempt" WHERE "taskId" = ${task.id}
+          AND state = 'in_progress' ORDER BY id FOR UPDATE`;
+        const effectiveAt = new Date();
+        const cutoff = Prisma.sql`GREATEST(${effectiveAt}::timestamp, LEAST(${values.closesAt}::timestamp,
+          "startedAt" + ${values.durationMinutes}::integer * interval '1 minute'))`;
+        await tx.$executeRaw`UPDATE "TheoryAssessmentAttempt" SET deadline = ${cutoff}
+          WHERE "taskId" = ${task.id} AND state = 'in_progress' AND deadline > ${cutoff}`;
       }
       await recordPlatformAudit(tx, request, task.publishedAt ? 'theory_assessment_update_published' : 'theory_assessment_update_draft', task.id, {
         fromRevision: task.revision, revision: updated.revision, paperVersionId: updated.paperVersionId,
@@ -595,7 +595,7 @@ export class TheoryAssessmentService {
         user: { lifecycleType: 'class_managed', status: 'active' } },
       select: { userId: true, username: true },
     });
-    const learners = await this.learners(tx, members.map(member => member.userId), now);
+    const learners = await readLearnerParticipation(tx, members.map(member => member.userId), now);
     return members.filter(member => {
       const learner = learners.get(member.userId);
       return learner && !learner.issue && learner.current?.classId === classId;
@@ -671,7 +671,7 @@ export class TheoryAssessmentService {
 
   async publish(request: Request, taskId: string, expected: unknown) {
     const revision = boundedInteger(expected, 2147483647, '任务版本无效。');
-    return this.transaction(async tx => {
+    return withVerifiedAttachmentObjects(check => this.transaction(async tx => {
       const task = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
       const now = new Date();
       if (task.publishedAt && task.revision === revision + 1) return taskView(task, now, task._count.participants);
@@ -681,7 +681,7 @@ export class TheoryAssessmentService {
       if (task.closesAt <= now || !expiresAt || expiresAt <= now || expiresAt <= task.opensAt) {
         throw new ConflictException('考核窗口或班级有效期已变化。');
       }
-      const paper = await this.paper(tx, request, target.cloudWorkspaceId!, task.classId, task.paperVersionId, true);
+      const paper = await this.paper(tx, request, target.cloudWorkspaceId!, task.classId, task.paperVersionId, check);
       const participants = (await this.eligibleParticipants(tx, task.classId, now)).map(member => ({ taskId, ...member }));
       if (!participants.length) throw new ConflictException('当前班级没有符合参加资格的学员。');
       if (task.kind === 'assessment') await tx.theoryAssessmentParticipant.createMany({ data: participants });
@@ -692,34 +692,12 @@ export class TheoryAssessmentService {
         participants: participants.length, scoringVersion: paper.scoringVersion,
       }, 'theory_assessment');
       return taskView(published, now, task.kind === 'assessment' ? participants.length : 0, task.kind === 'practice' ? participants.length : null);
-    });
-  }
-
-  private async learners(tx: Tx, userIds: string[], now: Date) {
-    const [users, pending] = await Promise.all([
-      tx.platformUser.findMany({ where: { id: { in: userIds } }, include: {
-        ...accountAccessInclude, roleAssignments: { where: { status: 'active', scopeType: 'platform' }, include: { role: { include: { permissions: true } } } },
-      } }),
-      tx.identityProvisioning.findMany({ where: { platformUserId: { in: userIds }, NOT: { phase: 'completed' } },
-        select: { platformUserId: true, phase: true } }),
-    ]);
-    const blocked = new Set(pending.filter(row => provisioningBlocksAccess(row.phase)).map(row => row.platformUserId));
-    return new Map(users.map(user => {
-      const current = user.classEnrollments[0];
-      const permissions = new Set(user.roleAssignments.flatMap(row => effectivePermissions(row.role.key, row.role.permissions.map(item => item.permission))));
-      const identityValid = user.lifecycleType === 'class_managed' && hasCurrentOidcIdentity(user);
-      const participationAllowed = permissions.has('module.assessment.access') && permissions.has('learning.task.participate') && !blocked.has(user.id);
-      const issue = !identityValid ? 'identity_unavailable' : !participationAllowed ? 'participation_unavailable' : accountAccessIssue(user, now);
-      const classOwnedExpiry = identityValid && participationAllowed && user.accessBlockReasons.every(isClassBlock)
-        && (user.status === 'active' || Boolean(user.classDisabledByOperationId && !user.identityDisabledByOperationId))
-        && accountAccessIssue({ ...user, status: 'active', accessBlockReasons: [] }, now) === 'class_expired';
-      return [user.id, { issue, current, classOwnedExpiry }] as const;
     }));
   }
 
   private async learnerAccess(tx: Tx, request: Request, now: Date) {
     const userId = request.adminUser.id;
-    const learner = (await this.learners(tx, [userId], now)).get(userId);
+    const learner = (await readLearnerParticipation(tx, [userId], now)).get(userId);
     if (!learner || learner.issue || !learner.current?.class.expiresAt) throw new ForbiddenException('当前账号或班级无有效考核资格。');
     return { ...learner.current.class, username: learner.current.username };
   }
@@ -832,21 +810,22 @@ export class TheoryAssessmentService {
         }
       }
       const seat = await this.participant(tx, taskId, userId, true);
-      const now = new Date();
-      if (!current.expiresAt || current.expiresAt <= now) throw new ForbiddenException('当前班级已到期。');
       if (seat.revokedAt || originalClass.deletedAt) throw new ConflictException('该任务资格已失效。');
       const previous = await tx.theoryAssessmentStartRequest.findUnique({ where: { taskId_userId_operationId: { taskId, userId, operationId } } });
-      if (previous) {
-        if (previous.replacesAttemptId !== (restart?.attemptId ?? null)) throw new ConflictException('请求编号已用于另一轮作答。');
-        await this.lockAttempt(tx, previous.attemptId);
-        return attemptView(tx, await this.settle(tx, await this.readAttempt(tx, previous.attemptId), now), now);
-      }
       const active = seat.attempts[0];
-      if (restart && active?.id !== restart.attemptId) throw new ConflictException('当前练习已变化，请刷新后继续。');
-      if (active) {
-        await this.lockAttempt(tx, active.id);
-        const refreshed = await this.settle(tx, await this.readAttempt(tx, active.id), now);
-        if (restart) {
+      if (previous && previous.replacesAttemptId !== (restart?.attemptId ?? null)) throw new ConflictException('请求编号已用于另一轮作答。');
+      if (!previous && restart && active?.id !== restart.attemptId) throw new ConflictException('当前练习已变化，请刷新后继续。');
+      const attemptId = previous?.attemptId ?? active?.id;
+      if (attemptId) await this.lockAttempt(tx, attemptId);
+      const now = new Date();
+      if (attemptId) {
+        const refreshed = await this.settle(tx, await this.readAttempt(tx, attemptId), now);
+        if (previous) return attemptView(tx, refreshed, now);
+        if (restart && refreshed.state === 'auto_submitted' && (taskPhase(task, now) !== 'open' || !current.expiresAt || current.expiresAt <= now)) {
+          await tx.theoryAssessmentStartRequest.create({ data: { taskId, userId, operationId, attemptId, replacesAttemptId: restart.attemptId } });
+          return attemptView(tx, refreshed, now);
+        }
+        if (restart && refreshed.state !== 'auto_submitted') {
           if (taskPhase(task, now) !== 'open' || refreshed.state !== 'in_progress' || refreshed.revision !== restart.revision) {
             throw new ConflictException('当前练习已变化，请刷新后继续。');
           }
@@ -858,6 +837,7 @@ export class TheoryAssessmentService {
           return attemptView(tx, refreshed, now);
         }
       }
+      if (!current.expiresAt || current.expiresAt <= now) throw new ForbiddenException('当前班级已到期。');
       if (taskPhase(task, now) !== 'open') throw new ConflictException('当前时间不在任务开放窗口内。');
       if (task.maxAttempts !== null && seat._count.attempts >= task.maxAttempts) throw new ConflictException('已用完本考核的作答次数。');
       const durationDeadline = task.durationMinutes === null ? Infinity : now.getTime() + task.durationMinutes * 60000;
@@ -872,7 +852,7 @@ export class TheoryAssessmentService {
   }
 
   private async settle(tx: Tx, attempt: Attempt, now: Date,
-    bulk?: { learners: Awaited<ReturnType<TheoryAssessmentService['learners']>>;
+    bulk?: { learners: Awaited<ReturnType<typeof readLearnerParticipation>>;
       classes: Map<string, { id: string; deletedAt: Date | null; cloudWorkspaceId: string | null }> }) {
     if (attempt.state !== 'in_progress') return attempt;
     const { revokedAt, task } = attempt.participant;
@@ -880,7 +860,7 @@ export class TheoryAssessmentService {
       return this.finalize(tx, attempt, 'interrupted', attempt.endReason, attempt.deadline);
     }
     if (revokedAt) return this.finalize(tx, attempt, 'interrupted', 'eligibility_revoked', now);
-    const learner = (bulk?.learners ?? await this.learners(tx, [attempt.userId], now)).get(attempt.userId);
+    const learner = (bulk?.learners ?? await readLearnerParticipation(tx, [attempt.userId], now)).get(attempt.userId);
     const target = bulk ? bulk.classes.get(task.classId) : await tx.teachingClass.findUnique({ where: { id: task.classId } });
     if (!target || target.deletedAt || !learner?.current || learner.current.class.cloudWorkspaceId !== target.cloudWorkspaceId) {
       return this.finalize(tx, attempt, 'interrupted', 'class_unavailable', now);
@@ -1146,7 +1126,7 @@ export class TheoryAssessmentService {
       const attempts = await tx.theoryAssessmentAttempt.findMany({ where: { id: { in: locked.map(row => row.id) } }, include: attemptInclude });
       const now = new Date();
       const [learners, originalClasses] = await Promise.all([
-        this.learners(tx, [...new Set(attempts.map(attempt => attempt.userId))], now),
+        readLearnerParticipation(tx, [...new Set(attempts.map(attempt => attempt.userId))], now),
         tx.teachingClass.findMany({ where: { id: { in: [...new Set(attempts.map(attempt => attempt.participant.task.classId))] } },
           select: { id: true, deletedAt: true, cloudWorkspaceId: true } }),
       ]);

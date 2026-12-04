@@ -2030,6 +2030,17 @@ export function createMemoryAdminRepository(): AdminRepository {
     async listBillingLedgerResources(filter = {}) {
       return cloneList(billingLedgerResources.filter(item => filter.rangeInstanceId === undefined || item.rangeInstanceId === filter.rangeInstanceId));
     },
+    async reopenObservedBillingLedger(expected, observedAt) {
+      const row = billingLedgerResources.find(item => item.id === expected.id);
+      if (!row?.releasedAt || row.releasedAt > observedAt || row.updatedAt > observedAt
+        || row.releasedAt.getTime() !== expected.releasedAt?.getTime() || row.updatedAt.getTime() !== expected.updatedAt.getTime()
+        || !row.sourceProvisionJobId || !row.rangeInstanceId || !row.cloudAccountUid
+        || row.sourceProvisionJobId !== expected.sourceProvisionJobId || row.ownerUserId !== expected.ownerUserId
+        || row.cloudWorkspaceId !== expected.cloudWorkspaceId || row.cloudAccountUid !== expected.cloudAccountUid) return false;
+      row.releasedAt = null;
+      row.updatedAt = now();
+      return true;
+    },
     async endOssBillingBinding(expected, endedAt) {
       const proof = expected.tagsSnapshot.aliyunOssDedicatedBilling as Record<string, unknown> | undefined;
       const namespace = getCurrentCloudWorkspaceId();

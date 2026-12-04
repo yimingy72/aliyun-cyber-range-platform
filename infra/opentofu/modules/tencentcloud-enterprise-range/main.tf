@@ -15,6 +15,10 @@ resource "tencentcloud_vpc" "range" {
   assistant_cidrs = var.secondary_vpc_cidrs
   is_multicast    = false
   tags            = var.tags
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_subnet" "zones" {
   for_each          = local.zones
@@ -23,12 +27,20 @@ resource "tencentcloud_subnet" "zones" {
   cidr_block        = each.value.cidr
   availability_zone = var.zone_id
   tags              = var.tags
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_security_group" "nics" {
   for_each    = local.nics
   name        = substr("${var.resource_name_prefix}-${each.key}", 0, 60)
   description = "Range NIC ${each.key}"
   tags        = var.tags
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_security_group_rule_set" "nics" {
   for_each          = local.nics
@@ -95,7 +107,7 @@ resource "tencentcloud_instance" "hosts" {
   lifecycle {
     # Private CVMs have no direct public IP or bandwidth. Tencent reads this
     # unused billing field back as empty; preserve that value during updates.
-    ignore_changes = [internet_charge_type, action_timer_terminate_at]
+    ignore_changes = [internet_charge_type, action_timer_terminate_at, tags["PlatformCreateJobId"], tags["BillingStartAt"]]
   }
 }
 resource "tencentcloud_eni" "secondary" {
@@ -113,6 +125,10 @@ resource "tencentcloud_eni" "secondary" {
   }
   tags       = merge(var.tags, { PlatformHostKey = each.value.host_key, PlatformNicKey = each.key })
   depends_on = [tencentcloud_security_group_rule_set.nics]
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_eni_attachment" "secondary" {
   for_each    = local.secondary_nics
@@ -143,6 +159,10 @@ resource "tencentcloud_vpc_acl" "zones" {
   ingress  = [for key in sort([for acl in var.acls : format("%03d:%s", acl.priority, acl.key) if acl.zone_key == each.key && acl.direction == "inbound"]) : one([for acl in var.acls : "${acl.action}#${acl.cidr_block}#${acl.port}#${acl.protocol}#${acl.description}" if acl.zone_key == each.key && acl.direction == "inbound" && format("%03d:%s", acl.priority, acl.key) == key])]
   egress   = [for key in sort([for acl in var.acls : format("%03d:%s", acl.priority, acl.key) if acl.zone_key == each.key && acl.direction == "outbound"]) : one([for acl in var.acls : "${acl.action}#${acl.cidr_block}#${acl.port}#${acl.protocol}#${acl.description}" if acl.zone_key == each.key && acl.direction == "outbound" && format("%03d:%s", acl.priority, acl.key) == key])]
   tags     = var.tags
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_vpc_acl_attachment" "zones" {
   for_each  = local.acl_zones
@@ -156,6 +176,10 @@ resource "tencentcloud_eip" "range" {
   internet_charge_type       = "TRAFFIC_POSTPAID_BY_HOUR"
   internet_max_bandwidth_out = each.value.bandwidth
   tags                       = merge(var.tags, { CreationIntentId = each.value.creation_intent_id, PlatformResourceType = "eip" })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_nat_gateway" "shared" {
   for_each = local.nats
@@ -167,12 +191,20 @@ resource "tencentcloud_nat_gateway" "shared" {
   max_concurrent      = 2000000
   assigned_eip_set    = [for key, eip in local.eips : tencentcloud_eip.range[key].public_ip if eip.nat_key == each.key]
   tags                = merge(var.tags, { CreationIntentId = each.value.creation_intent_id, PlatformResourceType = "nat_gateway" })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_route_table" "zones" {
   for_each = local.zones
   vpc_id   = tencentcloud_vpc.range.id
   name     = substr("${var.resource_name_prefix}-${each.key}-routes", 0, 60)
   tags     = var.tags
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 resource "tencentcloud_route_table_association" "zones" {
   for_each       = local.zones

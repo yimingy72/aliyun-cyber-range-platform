@@ -28,10 +28,10 @@ function eligible(workspaceId: string | Prisma.Sql) {
       AND a."accountScopeKey"=btrim(a."accountUid") AND a."accountScopeKey"<>'' AND a."imageId"<>'' AND a."regionId"<>'' AND s.scope<>''`;
 }
 export async function listTeachingImages(tx: Prisma.TransactionClient, workspaceId: string, page: number, pageSize: number, search?: string | null) {
-  const [result] = await tx.$queryRaw<{items:{id:string;name:string}[];total:number}[]>(Prisma.sql`WITH eligible AS (
-    SELECT a.id, a."displayName" AS name ${eligible(workspaceId)} ${search ? Prisma.sql`AND strpos(lower(a."displayName"), lower(${search}))>0` : Prisma.empty}),
-    paged AS (SELECT * FROM eligible ORDER BY name,id LIMIT ${pageSize} OFFSET ${(page-1)*pageSize})
-    SELECT (SELECT count(*)::int FROM eligible) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(paged) ORDER BY name,id) FROM paged),'[]'::jsonb) AS items`);
+  const [result] = await tx.$queryRaw<{items:{id:string;name:string;regionId:string}[];total:number}[]>(Prisma.sql`WITH eligible AS (
+    SELECT a.id, a."displayName" AS name, a."regionId" ${eligible(workspaceId)} ${search ? Prisma.sql`AND (strpos(lower(a."displayName"), lower(${search}))>0 OR strpos(lower(a."regionId"), lower(${search}))>0)` : Prisma.empty}),
+    paged AS (SELECT * FROM eligible ORDER BY name,"regionId",id LIMIT ${pageSize} OFFSET ${(page-1)*pageSize})
+    SELECT (SELECT count(*)::int FROM eligible) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(paged) ORDER BY name,"regionId",id) FROM paged),'[]'::jsonb) AS items`);
   return { ...result, page, pageSize };
 }
 function sourceRows(workspaceId: string | Prisma.Sql) {

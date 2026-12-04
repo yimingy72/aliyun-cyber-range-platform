@@ -4,6 +4,7 @@ import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { useId, useRef, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { cloudRegionLabel } from '@/lib/cloud-region-label';
 import { Input } from '@/components/ui/input';
 import { AdminDialog } from '../shared/admin-dialog';
 import { contentApi, type TeachingImage, type TeachingTemplate, type TeachingTemplateVersion } from './content-model';
@@ -53,6 +54,7 @@ export function PracticalSourceField(props: Props) {
         <span className={styles.sourceSelection}>
           {source && <span>{props.image ? '平台镜像' : '平台编排拓扑'}</span>}
           <span className="truncate" title={source?.name}>{source?.name ?? '选择平台镜像或编排拓扑'}</span>
+          {props.image?.regionId && <span title={props.image.regionId}>{cloudRegionLabel(props.image.regionId)}</span>}
         </span>
         <ChevronDown aria-hidden="true" className="shrink-0" />
       </Button>
@@ -174,7 +176,8 @@ function SourceDialog({
             id={item => 'versionId' in item ? item.versionId : item.id}
             columns={[
               { id: 'name', label: '名称', width: 'auto', minWidth: '10rem', priority: 'primary' },
-              ...(kind === 'template' ? [{ id: 'publishedAt', label: '发布时间', width: '10.5rem', priority: 'primary' as const }] : []),
+              kind === 'template' ? { id: 'publishedAt', label: '发布时间', width: '10.5rem', priority: 'primary' }
+                : { id: 'region', label: '区域', width: '9rem', priority: 'primary' },
             ]}
             cell={(item, column) => {
               if ('versionId' in item) {
@@ -192,7 +195,8 @@ function SourceDialog({
                   <span>{item.name}</span>{item.version && <span>{item.version}</span>}
                 </button>;
               }
-              return <button type="button" className={styles.sourceCandidate} title={item.name} aria-pressed={draft.image?.id === item.id}
+              if (column === 'region') return <span title={item.regionId}>{cloudRegionLabel(item.regionId)}</span>;
+              return <button type="button" className={styles.sourceCandidate} title={item.name} aria-label={[item.name, item.regionId && cloudRegionLabel(item.regionId)].filter(Boolean).join(' ')} aria-pressed={draft.image?.id === item.id}
                 onClick={() => {
                   selectCandidate(null);
                   setPickedImage(true);
@@ -208,6 +212,7 @@ function SourceDialog({
           {!candidate && !draft.image && !shown && <p>选择资源后，可设置学员题面显示的端口和节点。</p>}
           {(draft.image || shown) && <div className={styles.sourceDetailsTitle}>
             <strong>{draft.image?.name ?? shown?.name}</strong>
+            {draft.image?.regionId && <span title={draft.image.regionId}>{cloudRegionLabel(draft.image.regionId)}</span>}
             {canClear && <Button type="button" size="sm" variant="ghost" onClick={() => {
               selectCandidate(null);
               setDraft({ image: null, template: null, ports: '', visibleNodes: [] });

@@ -9,6 +9,13 @@ export async function lockAuthorization(tx: Prisma.TransactionClient) {
   await tx.$executeRaw`LOCK TABLE "UserRoleAssignment", "PlatformUser", "PlatformRole", "WorkspaceMembership", "CloudWorkspace", "ClassTeacher", "TeachingClass", "ClassEnrollment" IN SHARE ROW EXCLUSIVE MODE`;
 }
 
+export async function protectClassManagedAdministrators(tx: Prisma.TransactionClient, userIds: string[]) {
+  if (userIds.length && await tx.userRoleAssignment.findFirst({ where: { userId: { in: userIds },
+    status: 'active', scopeType: 'platform', scopeId: '', role: { key: 'platform_admin' } }, select: { id: true } })) {
+    throw new ConflictException('班级中有平台管理员账号，请先由平台管理员交接角色。');
+  }
+}
+
 export async function assertNoPendingLearnerIdentityOperations(tx: Prisma.TransactionClient, userIds: string[]) {
   if (!userIds.length) return;
   const pending = await tx.identityAccountOperation.count({ where: { targetUserId: { in: userIds },
@@ -21,7 +28,7 @@ export async function assertAuthorizationManagers(tx: Prisma.TransactionClient, 
   const pending = await tx.identityProvisioning.findMany({ where: { NOT: { phase: 'completed' }, platformUserId: { not: null } }, select: { platformUserId: true, phase: true } });
   const unfinished = new Set(pending.filter(row => provisioningBlocksAccess(row.phase)).map(row => row.platformUserId));
   if (requireAdmin) {
-    const admins = await tx.platformUser.findMany({ where: { roleAssignments: { some: { status: 'active', scopeType: 'platform', role: { key: 'platform_admin' } } } }, include: accountAccessInclude });
+    const admins = await tx.platformUser.findMany({ where: { lifecycleType: 'staff', roleAssignments: { some: { status: 'active', scopeType: 'platform', scopeId: '', role: { key: 'platform_admin' } } } }, include: accountAccessInclude });
     if (!admins.some(user => hasCurrentOidcIdentity(user) && !accountAccessIssue(user) && !unfinished.has(user.id))) throw new ConflictException('必须保留至少一位有效的平台管理员。');
   }
   const classes = await tx.teachingClass.findMany({ where: { deletedAt: null, cloudWorkspaceId: { not: null }, teachers: { some: { userId: { in: affectedUserIds } } } },

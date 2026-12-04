@@ -27,7 +27,7 @@ import { RangeInstanceNodeActionsService } from './range-instance-node-actions.s
 import { SingleInstanceBatchExecutionService } from './single-instance-batch-execution.service';
 import { SingleInstanceNetworkService } from './single-instance-network.service';
 import { assertTencentImagesAvailable } from '../provisioning/tencent-cloud-zone-instance-scheduler';
-import { assertPlatformExpirationSupportsCloudDeadline } from '../provisioning/cloud-release-deadlines';
+import { assertPlatformExpirationSupportsCloudDeadline, hasSingleInstanceLaunchWindow } from '../provisioning/cloud-release-deadlines';
 import { SystemConfigService, type InstanceTypeAvailabilitySnapshot, type SystemCloudAccountContext } from './system-config.service';
 import { isPowerJob, publicPowerControl } from './instance-power-types';
 import type { LaunchSingleInstanceDto } from './dto/single-instance.dto';
@@ -130,7 +130,8 @@ export class SingleInstancesService {
       this.teaching?.workspaceSingleActions(actor, managedIds),
     ]);
     return (row: RangeInstanceRecord) => ({
-      ...toSingleInstanceListItem(row, this.isForeignRead(row, actor)),
+      ...toSingleInstanceListItem(row, this.isForeignRead(row, actor),
+        actor.rbacMode !== 'enforce' || actor.isPlatformManager === true || !!actor.permissions?.includes('range.credentials.read')),
       teachingContext: contexts.get(row.id) ?? null, teachingPowerAction: powerActions.get(row.id) ?? null,
       ...managed?.get(row.id),
     });
@@ -246,6 +247,7 @@ export class SingleInstancesService {
 
   async getAccessById(id: string, currentUser: SessionUserProfile) {
     const instance = await this.requireSingleInstance(id, currentUser);
+    assertPrivateInstanceUse(instance, '从通用入口读取凭据');
     return {
       id: instance.id,
       runtimeCredentials: instance.runtimeCredentials,
@@ -341,7 +343,7 @@ export class SingleInstancesService {
     try { assertPlatformExpirationSupportsCloudDeadline(accountContext.provider, input.expiresAt); }
     catch (error) { throw new ConflictException(error instanceof Error ? error.message : '云端截止时间不可用。'); }
     if (!accountContext.accountUid || !accountContext.cloudAccountContextId) throw new ConflictException('创建实例前必须配置并验证云账号。');
-    if (accountContext.provider === 'tencent_cloud' && new Date(input.expiresAt).getTime() - Date.now() <= 10 * 60_000) throw new ConflictException('腾讯云定时销毁需至少预留十分钟，请延长实例到期时间。');
+    if (!hasSingleInstanceLaunchWindow(accountContext.provider, new Date(input.expiresAt))) throw new ConflictException('腾讯云定时销毁需至少预留十分钟，请延长实例到期时间。');
     const launchImage = target?.image ?? await this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching);
     const password = input.password?.trim();
     if (password && accountContext.provider === 'alibaba_cloud') {
@@ -500,7 +502,7 @@ export class SingleInstancesService {
   private assertTeachingLaunchDeadline(account: SystemCloudAccountContext, expiresAt: Date) {
     this.assertFutureInstanceExpiration(expiresAt.toISOString());
     assertPlatformExpirationSupportsCloudDeadline(account.provider, expiresAt.toISOString());
-    if (account.provider === 'tencent_cloud' && expiresAt.valueOf() - Date.now() <= 10 * 60_000)
+    if (!hasSingleInstanceLaunchWindow(account.provider, expiresAt))
       throw new ConflictException('剩余作答时间不足以开启环境。');
   }
 
@@ -783,7 +785,9 @@ function isSingleInstanceHistoryStatus(status: string) {
   return status === 'destroyed' || status === 'create_failed';
 }
 
-function toSingleInstanceListItem(instance: RangeInstanceRecord, readOnly = false) {
+function toSingleInstanceListItem(instance: RangeInstanceRecord, readOnly = false, canReadCredentials = false) {
+  const source = instanceListSource(instance);
+  const showCredentials = !readOnly && canReadCredentials && source === 'private';
   const power = instance.powerControl;
   return {
     id: instance.id,
@@ -792,7 +796,7 @@ function toSingleInstanceListItem(instance: RangeInstanceRecord, readOnly = fals
     creatorUserId: instance.creatorUserId ?? null,
     ownerUserId: instance.ownerUserId,
     instanceMode: instance.instanceMode,
-    source: instanceListSource(instance),
+    source,
     singleInstanceBatchId: instance.singleInstanceBatchId ?? null,
     ...(readOnly ? { readOnly: true as const } : {}),
     singleInstanceConfig: !readOnly && instance.singleInstanceConfig
@@ -813,7 +817,7 @@ function toSingleInstanceListItem(instance: RangeInstanceRecord, readOnly = fals
           cloudReleaseDeadline: instance.singleInstanceConfig.cloudReleaseDeadline ?? null,
         }
       : null,
-    runtimeCredentials: readOnly ? null : instance.runtimeCredentials,
+    runtimeCredentials: showCredentials ? instance.runtimeCredentials : null,
     status: instance.status,
     createdAt: instance.createdAt,
     expiresAt: instance.expiresAt,
@@ -822,7 +826,7 @@ function toSingleInstanceListItem(instance: RangeInstanceRecord, readOnly = fals
           hostRole: instance.accessEntry.hostRole,
           publicIp: instance.accessEntry.publicIp,
           privateIp: instance.accessEntry.privateIp,
-          ssh: instance.accessEntry.ssh,
+          ssh: showCredentials ? instance.accessEntry.ssh : null,
         }
       : null,
     resourceSummary: !readOnly && instance.resourceSummary

@@ -16,7 +16,7 @@ export type Subquestion = { id: string; prompt: string; points: number; answers:
 export type TeachingTemplateVersion = { id: string; versionId: string; name: string; version?: string; publishedAt?: string | null };
 export type TeachingTemplate = TeachingTemplateVersion & { nodes: { key: string; name: string }[] };
 export type TeachingNodePorts = { key: string; ports?: number[] };
-export type TeachingImage = { id: string; name: string };
+export type TeachingImage = { id: string; name: string; regionId?: string };
 export type Attachment = { id: string; name: string; size: number };
 export type QuestionRow = ContentRow & {
   type: 'single_choice' | 'multiple_choice' | 'true_false' | 'practical';

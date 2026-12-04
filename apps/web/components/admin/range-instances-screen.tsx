@@ -256,6 +256,9 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   const authorizationSuffix = rangeListPermissionSuffix(session.profile, workspace?.id);
   const canReadAll = session.profile?.rbacMode === 'enforce' && canUseRangePermission(session.profile, 'range.orchestration.read_all', permissionContext);
   const isManager = session.profile?.rbacMode === 'enforce' ? session.profile.isPlatformManager === true : session.profile?.role === 'admin';
+  function canExportCredentials(instance: RangeInstance) {
+    return canReadCredentials && canUseFullInstance(instance) && instance.source !== 'class' && instance.source !== 'unknown';
+  }
   function canUseFullInstance(instance: RangeInstance) {
     if (instance.readOnly || (instance.source === 'class' || instance.source === 'unknown') && !isManager) return false;
     return session.profile?.rbacMode !== 'enforce' || session.profile.isPlatformManager === true || instance.ownerUserId === session.profile.id;
@@ -660,7 +663,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   }
 
   async function exportInstances() {
-    if (!session.token || !canReadInstances || !exportTarget || !exportTarget.instances.every(canUseFullInstance) || exportPendingRef.current || includeCredentials && !canReadCredentials) return;
+    if (!session.token || !canReadInstances || !exportTarget || !exportTarget.instances.every(canUseFullInstance) || exportPendingRef.current || includeCredentials && !exportTarget.instances.every(canExportCredentials)) return;
     const context = actionContextRef.current, target = exportTarget;
     const marker = crypto.randomUUID(); exportPendingRef.current = marker;
     setExportPending(true); setExportError(null);
@@ -1078,7 +1081,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
         footer={<><Button disabled={exportPending} onClick={() => setExportTarget(null)} type="button" variant="outline">取消</Button>
           <Button disabled={exportPending} onClick={() => void exportInstances()} type="button">{exportPending ? '正在导出…' : '导出 CSV'}</Button></>}>
         <p className="text-sm text-muted-foreground">包含批次、实例、节点、镜像、私网 IP、公网入口、端口映射和到期时间。不会修改云资源。</p>
-        {canReadCredentials && exportTarget.instances.every(canUseFullInstance) ? <label className="mt-4 flex items-start gap-2 text-sm">
+        {exportTarget.instances.every(canExportCredentials) ? <label className="mt-4 flex items-start gap-2 text-sm">
           <Checkbox checked={includeCredentials} disabled={exportPending} onCheckedChange={checked => setIncludeCredentials(checked === true)} />
           包含节点登录账号和密码（敏感）
         </label> : null}

@@ -136,7 +136,7 @@ export class RangeInstancesService {
 
     const readAllAllowed = hasWorkspaceInstanceReadAll(currentUser, 'range');
     const isManager = canAccessAllInstanceOwners(currentUser);
-    if (currentUser && !isManager && (instance.ownerUserId !== currentUser.id || isTeachingRange(instance)) && instance.instanceMode === 'range' && readAllAllowed) {
+    if (currentUser && !isManager && (instance.ownerUserId !== currentUser.id || instanceListSource(instance) !== 'private') && instance.instanceMode === 'range' && readAllAllowed) {
       const contexts = await instanceTeachingContexts(this.adminRepository, [instance], true);
       return {
         ...await this.withCreatorUsername(toRangeInstanceListItem(instance, new Map())),
@@ -170,9 +170,13 @@ export class RangeInstancesService {
 
     const { teachingAttemptId, teachingPaperItemId, ...detail } = hydrated;
     const contexts = await instanceTeachingContexts(this.adminRepository, [instance], isManager || readAllAllowed);
+    const source = instanceListSource({ teachingAttemptId, teachingPaperItemId });
+    const canReadCredentials = source === 'private' && (currentUser?.rbacMode !== 'enforce' || isManager || !!currentUser.permissions?.includes('range.credentials.read'));
     return {
       ...await this.withCreatorUsername(detail),
-      source: instanceListSource({ teachingAttemptId, teachingPaperItemId }),
+      runtimeCredentials: canReadCredentials ? detail.runtimeCredentials : null,
+      accessEntry: canReadCredentials ? detail.accessEntry : null,
+      source,
       teachingContext: contexts.get(instance.id) ?? null,
       powerControl: publicPowerControl(hydrated.powerControl),
       resourceSummary: hydrated.resourceSummary ? { ...hydrated.resourceSummary, dnsVerification: undefined } : hydrated.resourceSummary,
@@ -197,6 +201,7 @@ export class RangeInstancesService {
       this.assertInstanceOwnerOrAdmin(instance, currentUser);
     }
 
+    assertPrivateInstanceUse(instance, '从通用入口读取凭据');
     return {
       id: instance.id,
       runtimeCredentials: instance.runtimeCredentials ?? null,
@@ -1131,7 +1136,7 @@ export class RangeInstancesService {
       return;
     }
 
-    if (instance.ownerUserId === currentUser.id && !isTeachingRange(instance)) {
+    if (instance.ownerUserId === currentUser.id && instanceListSource(instance) === 'private') {
       return;
     }
 

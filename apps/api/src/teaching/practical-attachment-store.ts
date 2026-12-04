@@ -1,4 +1,4 @@
-import { BadGatewayException, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -39,6 +39,40 @@ export function attachmentObject(storage: Storage, workspaceId: string, actorId:
   const ownerAndFile = sha256(JSON.stringify([actorId, name, digest]));
   return { objectKey: `training/${storage.environment}/${purpose}/${sha256(workspaceId).slice(0, 32)}/${ownerAndFile}`,
     size: bytes.length, sha256: digest };
+}
+
+export type CheckAttachmentObjects = (files: readonly ObjectReference[]) => void;
+
+class AttachmentVerificationNeeded extends Error {
+  constructor(readonly files: readonly ObjectReference[]) { super('Attachment objects require verification'); }
+}
+
+// Only database work belongs in the callback. If it encounters files, its transaction rolls back
+// before storage I/O. The commit pass rechecks authorization and the exact immutable object identities.
+export async function withVerifiedAttachmentObjects<T>(transaction: (check: CheckAttachmentObjects) => Promise<T>): Promise<T> {
+  let files: readonly ObjectReference[];
+  try {
+    return await transaction(wanted => { if (wanted.length) throw new AttachmentVerificationNeeded(wanted); });
+  } catch (error) {
+    if (!(error instanceof AttachmentVerificationNeeded)) throw error;
+    files = error.files;
+  }
+  const identity = (file: ObjectReference) => JSON.stringify([file.objectKey, file.sha256, file.size]);
+  const proofs = new Map<string, PromiseSettledResult<void>>();
+  let storage: Storage | undefined;
+  for (let i = 0; i < files.length; i += 12) {
+    const batch = files.slice(i, i + 12);
+    const results = await Promise.allSettled(batch.map(async file => requireAttachmentObject(file, storage ??= attachmentStorage())));
+    batch.forEach((file, index) => proofs.set(identity(file), results[index]));
+  }
+  // A concurrent publication may already have committed. Only require proofs still used by this transaction.
+  return transaction(wanted => {
+    for (const file of wanted) {
+      const result = proofs.get(identity(file));
+      if (!result) throw new ConflictException('附件已变化，请刷新后重试。');
+      if (result.status === 'rejected') throw result.reason;
+    }
+  });
 }
 
 export async function writeAttachmentObject(storage: Storage, reference: ObjectReference, bytes: Buffer) {

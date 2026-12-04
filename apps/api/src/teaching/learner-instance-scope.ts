@@ -1,28 +1,19 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
+import { readLearnerParticipation } from '../assessment/learner-participation';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { assessmentPaperSelect } from '../assessment/assessment-paper-snapshot';
-import { hasCurrentOidcIdentity } from '../authorization/authorization-invariants';
-import { effectivePermissions } from '../authorization/permission-catalog';
-import { provisioningBlocksAccess } from '../identity/import-policy';
 import { frozenTeachingTemplate } from './teaching-template-source';
 
 export type LearnerInstanceTarget = { attemptId: string; paperItemId: string };
 
 export async function resolveLearnerInstanceTarget(tx: Prisma.TransactionClient, userId: string, workspace: string | undefined, target: LearnerInstanceTarget) {
-  const learner = await tx.platformUser.findUnique({ where: { id: userId }, include: { ...accountAccessInclude,
-    roleAssignments: { where: { status: 'active', scopeType: 'platform', scopeId: '' }, include: { role: { include: { permissions: true } } } },
-  } });
-  if (!learner || learner.lifecycleType !== 'class_managed' || !learner.cloudWorkspaceId || accountAccessIssue(learner) || !hasCurrentOidcIdentity(learner)
-    || workspace !== undefined && workspace !== learner.cloudWorkspaceId) throw new ForbiddenException('当前账号或班级无有效学习资格。');
-  const permissions = new Set(learner.roleAssignments.flatMap(({ role }) =>
-    effectivePermissions(role.key, role.permissions.map(p => p.permission))));
-  const pending = await tx.identityProvisioning.findMany({ where: { platformUserId: userId, NOT: { phase: 'completed' } }, select: { phase: true } });
-  if (!permissions.has('module.assessment.access') || !permissions.has('learning.task.participate') || pending.some(row => provisioningBlocksAccess(row.phase)))
-    throw new ForbiddenException('当前账号无有效学习资格。');
-  const enrollment = learner.classEnrollments[0];
+  const learner = (await readLearnerParticipation(tx, [userId], new Date())).get(userId);
+  const enrollment = learner?.current;
+  const workspaceId = enrollment?.class.cloudWorkspaceId;
+  if (!learner || learner.issue || !enrollment || !workspaceId || workspace !== undefined && workspace !== workspaceId)
+    throw new ForbiddenException('当前账号或班级无有效学习资格。');
   const attempt = await tx.theoryAssessmentAttempt.findFirst({ where: { id: target.attemptId, userId, state: 'in_progress', environmentCloseRequestedAt: null, participant: {
-    revokedAt: null, task: { publishedAt: { not: null }, class: { cloudWorkspaceId: learner.cloudWorkspaceId, deletedAt: null },
+    revokedAt: null, task: { publishedAt: { not: null }, class: { cloudWorkspaceId: workspaceId, deletedAt: null },
       OR: [{ kind: 'assessment' }, ...(enrollment.username ? [{ kind: 'practice' as const, classId: enrollment.classId }] : [])] },
   } }, select: { taskId: true, startedAt: true, deadline: true, paperSnapshot: { select: assessmentPaperSelect }, participant: { select: { task: { select: {
     opensAt: true, closesAt: true, ...assessmentPaperSelect, environmentLimit: true, classId: true,
@@ -40,7 +31,7 @@ export async function resolveLearnerInstanceTarget(tx: Prisma.TransactionClient,
     || now >= deadline
     || !question)
     throw new NotFoundException('未找到可操作的实操题环境。');
-  return { userId, workspaceId: learner.cloudWorkspaceId, target, taskId: attempt.taskId, paperVersionId: paper.paperVersionId,
+  return { userId, workspaceId, target, taskId: attempt.taskId, paperVersionId: paper.paperVersionId,
     classId: task.classId, environmentLimit: task.environmentLimit, question: question as Prisma.JsonObject,
     deadline: new Date(deadline) };
 }

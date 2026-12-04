@@ -124,14 +124,15 @@ it('keeps attachments and validates the display ports when changing the approved
   const original = { ...question, type: 'practical' as const, image: { id: 'old', name: '原镜像' }, ports: [80],
     subquestions: [{ id: 'a', prompt: '小题', points: 5, answers: ['A'] }], attachments: [{ id: 'student-file', name: '资料.txt', size: 4 }] };
   request.mockImplementation(async path => path.includes('/image-candidates?')
-    ? { items: [{ id: 'new', name: '教学用镜像' }], page: 1, pageSize: 10, total: 1 } : original);
+    ? { items: [{ id: 'east', name: '教学用镜像', regionId: 'cn-hangzhou' },
+      { id: 'new', name: '教学用镜像', regionId: 'cn-beijing' }], page: 1, pageSize: 10, total: 2 } : original);
   render(<QuestionForm question={original} back="/admin/teaching/questions" onSaved={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: '选择实操环境' }));
-  fireEvent.click(await screen.findByRole('button', { name: '教学用镜像' }));
+  fireEvent.click(await screen.findByRole('button', { name: '教学用镜像 杭州' }));
   fireEvent.click(screen.getByRole('button', {name:'取消'}));
   expect(screen.getByText('原镜像')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', {name:'选择实操环境'}));
-  fireEvent.click(await screen.findByRole('button', {name:'教学用镜像'}));
+  fireEvent.click(await screen.findByRole('button', {name:'教学用镜像 北京'}));
   const ports = screen.getByLabelText('题面展示端口');
   fireEvent.change(ports, { target: { value: '80，80' } });
   fireEvent.click(screen.getByRole('button', {name:'确认选择'}));

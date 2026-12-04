@@ -9,7 +9,7 @@ import { isClassBlock } from './class-lifecycle-policy';
 import { normalizeLearnerUsername } from '../identity/learner-identity';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
-import { lockAuthorization, assertAuthorizationManagers, assertNoPendingLearnerIdentityOperations } from '../authorization/authorization-invariants';
+import { lockAuthorization, assertAuthorizationManagers, assertNoPendingLearnerIdentityOperations, protectClassManagedAdministrators } from '../authorization/authorization-invariants';
 import { hasPermission, isPlatformAdmin } from '../authorization/platform-access';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { platformRbacMode, type PermissionKey } from '../authorization/permission-catalog';
@@ -165,6 +165,7 @@ export class TeachingClassService {
       if (input.name === undefined && input.expiresAt === undefined) throw new BadRequestException('请提供需要修改的班级资料。');
       const expiry = input.expiresAt === undefined ? undefined : classExpiry(input.expiresAt, false);
       if (expiry && (!snapshot.expiresAt || expiry < new Date(snapshot.expiresAt))) {
+        await protectClassManagedAdministrators(tx, snapshot.activeLearnerIds);
         const impact = await this.impact(tx, snapshot, expiry);
         if (input.confirmImpact !== true || input.impactToken !== impact.impactToken) throw new ConflictException('缩短期限前请重新预览并确认受影响学员。');
       }
@@ -240,6 +241,7 @@ export class TeachingClassService {
       const decision = deleteClass({ ...classRow, openTaskCount: upcoming && upcoming.opensAt <= now ? 1 : 0,
         scheduledTaskCount: upcoming && upcoming.opensAt > now ? 1 : 0 }, actor.id, platformAdmin);
       if (!decision.ok) rejectClass(decision.code);
+      await protectClassManagedAdministrators(tx, classRow.activeLearnerIds);
       await assertNoPendingLearnerIdentityOperations(tx, classRow.activeLearnerIds);
       const pendingConfirmations = await tx.importBatch.findMany({ where: { classId: id, identityVersion: 2, confirmationState: 'validating' }, select: { id: true } });
       if (pendingConfirmations.length) throw new ConflictException({ code: 'CLASS_IMPORT_PENDING', message: '班级有正在确认的学员导入，请先恢复或停止原确认。', batchIds: pendingConfirmations.map(batch => batch.id) });
@@ -374,6 +376,7 @@ export class TeachingClassService {
     return this.mutate(actor, classId, workspaceId, async (tx, classRow) => {
       if (!classRow.activeLearnerIds.includes(learnerId)) throw new NotFoundException('学员不在当前班级中。');
       await assertNoPendingLearnerIdentityOperations(tx, [learnerId]);
+      await protectClassManagedAdministrators(tx, [learnerId]);
       const removed = await tx.classEnrollment.updateMany({ where: { classId, userId: learnerId, removedAt: null }, data: { removedAt: new Date() } });
       if (!removed.count) throw new NotFoundException('学员不在当前班级中。');
       await tx.platformUser.update({ where: { id: learnerId }, data: { lifecycleVersion: { increment: 1 } } });

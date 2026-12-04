@@ -91,7 +91,7 @@ export type TheoryQuestionDetail = TheoryQuestionRow & {
   attachments?: AttachmentSummary[];
   template?: TeacherTemplate | null;
   visibleNodes?: TemplateNodeInput[];
-  image?: { id: string; name: string } | null;
+  image?: { id: string; name: string; regionId: string } | null;
   ports?: number[];
   teacherWp?: string;
   teacherWpFilename?: string | null;
@@ -124,7 +124,7 @@ export type TheoryPaperDetail = TheoryPaperRow & {
       attachments?: AttachmentSummary[];
   template?: TeacherTemplate | null;
   visibleNodes?: TemplateNodeInput[];
-  image?: { id: string; name: string } | null;
+  image?: { id: string; name: string; regionId: string } | null;
   ports?: number[];
     };
   }[];

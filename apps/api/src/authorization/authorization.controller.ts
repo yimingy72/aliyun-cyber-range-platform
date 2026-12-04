@@ -243,6 +243,7 @@ export class AuthorizationController {
       const workspaceId = await assertCurrentDirectoryTarget(tx, request, userId);
       await assertNoPendingLearnerIdentityOperations(tx, [userId]);
       if (user.status !== 'active') throw new NotFoundException('账号不存在。');
+      if (role.key === 'platform_admin' && user.lifecycleType !== 'staff') throw new ConflictException('平台管理员须使用职工账号。');
       if (role.key === 'learner' && user.lifecycleType !== 'class_managed') throw new ConflictException('职工或待核验账号不能通过授予学员角色转换生命周期，请从班级身份核验流程处理。');
       if (scopeType === 'workspace') {
         if (workspaceId && scopeId !== workspaceId) throw new NotFoundException('当前范围内工作空间不存在。');

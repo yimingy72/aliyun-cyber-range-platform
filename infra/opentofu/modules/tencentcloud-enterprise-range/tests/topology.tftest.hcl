@@ -124,7 +124,11 @@ run "keeps_regional_nat_after_dnat_port_only_update" {
   }
   assert {
     condition     = tencentcloud_instance.hosts["entry"].id == "ins-fixture" && tencentcloud_instance.hosts["entry"].availability_zone == "ap-shanghai-2" && tencentcloud_dnat.entry["http"].elastic_port == "18081" && tencentcloud_nat_gateway.shared["shared"].tags["CreationIntentId"] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    error_message = "Only the entry port and mutable job tags may change; frozen CVM zone and NAT recovery intent must stay."
+    error_message = "The entry port may change while the frozen CVM zone and NAT recovery intent stay intact."
+  }
+  assert {
+    condition     = tencentcloud_instance.hosts["entry"].tags["PlatformCreateJobId"] == "job-fixture" && tencentcloud_nat_gateway.shared["shared"].tags["PlatformCreateJobId"] == "job-fixture"
+    error_message = "Updating a topology must retain the original creation job on deployed resources."
   }
 }
 run "rejects_cross_region_zone" {

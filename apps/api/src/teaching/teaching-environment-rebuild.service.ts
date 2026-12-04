@@ -7,6 +7,7 @@ import { PrismaService } from '../database/prisma.service';
 import { LearnerEnvironmentService } from './learner-environment.service';
 import { TeachingClassService } from './teaching-class.service';
 import { enqueueTeachingInstanceDestroy, verifiedTeachingRelease } from './teaching-instance-destroy';
+import { hasSingleInstanceLaunchWindow } from '../provisioning/cloud-release-deadlines';
 import { TeachingMaintenanceAccess } from './teaching-maintenance-access';
 
 function receipt(row: TeachingEnvironmentRebuild) {
@@ -49,6 +50,8 @@ export class TeachingEnvironmentRebuildService {
       const current = await tx.rangeInstance.findUnique({ where: { id }, select: { updatedAt: true, status: true, lastJobId: true } });
       if (current?.updatedAt.toISOString() !== version || current.status !== 'running' || current.lastJobId !== row.lastJobId)
         throw new ConflictException('实例状态已变化，请重新核对。');
+      if (mode === 'single' && !hasSingleInstanceLaunchWindow(row.cloudProvider, new Date(scope.deadline)))
+        throw new ConflictException('剩余作答时间不足以重建实例，原实例仍可使用。');
       const job = await enqueueTeachingInstanceDestroy(tx, row, request.adminUser.id);
       const operation = await tx.teachingEnvironmentRebuild.create({ data: { cloudWorkspaceId: scope.workspaceId, classId: scope.classId,
         taskId: eligible.taskId, attemptId: scope.attemptId, paperItemId: scope.paperItemId, learnerId: scope.learnerId,

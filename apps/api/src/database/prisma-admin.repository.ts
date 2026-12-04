@@ -2866,6 +2866,20 @@ export class PrismaAdminRepository implements AdminRepository {
     }) as Promise<BillingLedgerResourceRecord[]>;
   }
 
+  async reopenObservedBillingLedger(expected: BillingLedgerResourceRecord, observedAt: Date): Promise<boolean> {
+    const workspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
+    if (!expected.releasedAt || expected.releasedAt > observedAt || expected.updatedAt > observedAt
+      || !expected.sourceProvisionJobId || !expected.rangeInstanceId || !expected.cloudAccountUid
+      || (expected.cloudWorkspaceId ?? 'legacy-unbound') !== workspaceId) return false;
+    const { count } = await this.prisma.billingLedgerResource.updateMany({ where: {
+      id: expected.id, cloudWorkspaceId: workspaceId, cloudProvider: expected.cloudProvider, cloudAccountUid: expected.cloudAccountUid,
+      regionId: expected.regionId, cloudResourceType: expected.cloudResourceType, cloudResourceId: expected.cloudResourceId,
+      rangeInstanceId: expected.rangeInstanceId, singleInstanceBatchId: expected.singleInstanceBatchId, sourceProvisionJobId: expected.sourceProvisionJobId,
+      ownerUserId: expected.ownerUserId, billingScope: expected.billingScope, updatedAt: expected.updatedAt, releasedAt: expected.releasedAt,
+    }, data: { releasedAt: null } });
+    return count === 1;
+  }
+
   async endOssBillingBinding(expected: BillingLedgerResourceRecord, endedAt: Date): Promise<boolean> {
     const proof = expected.tagsSnapshot.aliyunOssDedicatedBilling as Record<string, unknown> | undefined;
     const cloudWorkspaceId = getCurrentCloudWorkspaceId();

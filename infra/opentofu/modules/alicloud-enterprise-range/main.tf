@@ -369,6 +369,10 @@ resource "alicloud_vpc" "range" {
   tags = merge(local.common_tags, {
     PlatformResourceType = "vpc"
   })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_vpc_ipv4_cidr_block" "secondary" {
@@ -391,6 +395,10 @@ resource "alicloud_vswitch" "zones" {
     purpose              = each.value.purpose
     PlatformResourceType = "vswitch"
   })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_network_acl" "zone_acls" {
@@ -436,6 +444,10 @@ resource "alicloud_network_acl" "zone_acls" {
     acl_rule_count       = tostring(length(each.value.rules))
     PlatformResourceType = "network_acl"
   })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_security_group" "hosts" {
@@ -448,6 +460,10 @@ resource "alicloud_security_group" "hosts" {
     host_key             = each.key
     PlatformResourceType = "security_group"
   })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_security_group_rule" "compiled_rules" {
@@ -478,6 +494,10 @@ resource "alicloud_security_group" "network_interfaces" {
     PlatformResourceType = "security_group"
     PlatformHostKey      = each.value.host_key
   })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_security_group_rule" "secondary_host_rules" {
@@ -531,7 +551,7 @@ resource "alicloud_instance" "hosts" {
   })
 
   lifecycle {
-    ignore_changes = [auto_release_time]
+    ignore_changes = [auto_release_time, tags["PlatformCreateJobId"], tags["BillingStartAt"]]
   }
 }
 
@@ -559,6 +579,10 @@ resource "alicloud_network_interface" "secondary" {
     PlatformResourceType = "network_interface"
     PlatformHostKey      = each.value.host_key
   })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_network_interface_attachment" "secondary" {
@@ -585,6 +609,10 @@ resource "alicloud_nat_gateway" "gateways" {
   # Alibaba Cloud assigns the gateway an available address from its vSwitch.
   # Claim all configured ECS and ENI addresses before that allocation.
   depends_on = [alicloud_instance.hosts, alicloud_network_interface.secondary]
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_eip_address" "addresses" {
@@ -600,6 +628,10 @@ resource "alicloud_eip_address" "addresses" {
     bind_target_key      = each.value.bind_target_key
     PlatformResourceType = "eip"
   })
+
+  lifecycle {
+    ignore_changes = [tags["PlatformCreateJobId"], tags["BillingStartAt"]]
+  }
 }
 
 resource "alicloud_eip_association" "host_targets" {

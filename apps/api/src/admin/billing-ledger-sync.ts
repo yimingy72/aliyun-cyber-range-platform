@@ -16,6 +16,7 @@ type SyncRangeInstanceBillingLedgerInput = {
   cloudAccountUid?: string | null;
   resourceSummary: RangeResourceSummary | null;
   previousResourceSummary?: RangeResourceSummary | null;
+  verifiedPresentAt?: Date;
   sourceProvisionJobId?: string | null;
   billingStartAt: Date;
   onOwnershipConflict?: (spec: LedgerSpec) => Promise<void>;
@@ -223,6 +224,10 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
     }
 
     if (!await checkLedgerOwnership(existing, input)) continue;
+    if (input.verifiedPresentAt && existing.releasedAt && incomingLaunch && existing.sourceProvisionJobId === incomingLaunch.id
+      && existing.cloudAccountUid === input.cloudAccountUid && (spec.cloudResourceType === 'ecs' || spec.cloudResourceType === 'disk')) {
+      await input.repository.reopenObservedBillingLedger(existing, input.verifiedPresentAt);
+    }
     const backfillUid = !existing.cloudAccountUid && input.cloudAccountUid;
     if (input.instance.cloudProvider === 'alibaba_cloud' && existing.sourceProvisionJobId === null
       && incomingLaunch && birthKeys.has(ledgerKey(spec))) {

@@ -63,6 +63,7 @@ export class RangeInstanceNodeActionsService {
     if (currentUser && !canAccessAllInstanceOwners(currentUser) && (instance.ownerUserId !== currentUser.id || isTeachingRange(instance))) {
       throw new ForbiddenException('Range instance access denied');
     }
+    if (action === 'open-vnc') assertPrivateInstanceUse(instance, '从通用入口打开控制台');
     if (action === 'reboot' && instance.instanceMode === 'single') assertPrivateInstanceUse(instance, '从通用入口重启');
     if (action === 'pack-image') assertPrivateInstanceUse(instance, '打包镜像');
     if (!['alibaba_cloud', 'tencent_cloud'].includes(instance.cloudProvider)) throw new ConflictException('该云厂商的节点控制与镜像打包尚未开放。');

@@ -576,10 +576,13 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   function ownsInstance(instance: RangeInstance) {
     return !instance.readOnly && (session.profile?.rbacMode !== 'enforce' || session.profile.isPlatformManager === true || instance.ownerUserId === session.profile.id);
   }
+  function canReadPrivateCredentials(instance: RangeInstance) {
+    return canReadCredentials && ownsInstance(instance) && instance.source !== 'class' && instance.source !== 'unknown';
+  }
   function canUseInstanceAction(instance: RangeInstance, action: MenuAction) {
     if (!canReadInstances || !ownsInstance(instance) || workspace?.isReadOnly || !getAvailableActions(instance.status).includes(action)) return false;
     if (instance.powerControl?.phase || instance.powerControl && instance.powerControl.state !== 'running' && action !== 'destroy') return false;
-    if (action === 'open-vnc') return canReadCredentials;
+    if (action === 'open-vnc') return canReadPrivateCredentials(instance);
     if (action === 'pack-image') return canPackImages && instance.source !== 'class' && instance.source !== 'unknown';
     if (action === 'reboot' && (instance.source === 'class' || instance.source === 'unknown')) return false;
     return action === 'destroy' ? canDestroyInstances : canControlInstances;
@@ -1481,7 +1484,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   }
 
   async function handleCopyPassword(instance: RangeInstance) {
-    if (!canReadCredentials || !ownsInstance(instance)) return;
+    if (!canReadPrivateCredentials(instance)) return;
     const credential = readPrimaryCredential(instance);
 
     if (!credential) {
@@ -1548,7 +1551,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     exportBatchInstancesCsv(
       name,
       rows.map((instance) => {
-        const credential = canReadCredentials && ownsInstance(instance) ? readPrimaryCredential(instance) : null;
+        const credential = canReadPrivateCredentials(instance) ? readPrimaryCredential(instance) : null;
 
         return {
           name: instance.name?.trim() || instance.id,
@@ -1619,7 +1622,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   }, [instanceId, batchGroups, expandedBatchIds, pagedInstances]);
 
   function renderCredentials(instance: RangeInstance) {
-    if (!canReadCredentials || !ownsInstance(instance)) return <span className="text-muted-foreground">未授权</span>;
+    if (!canReadPrivateCredentials(instance)) return <span className="text-muted-foreground">未授权</span>;
     if (!readPrimaryCredential(instance)) return <span className="text-muted-foreground">暂无</span>;
     const isCopied = copiedPasswordInstanceId === instance.id;
 
