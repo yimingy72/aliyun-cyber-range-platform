@@ -212,9 +212,15 @@ it('exports the task and filters through an authenticated download independently
   window.history.replaceState(null, '', '/admin/teaching/instances?classId=A&taskId=task-a&search=练习&page=2');
   const exports: string[] = [];
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  const urls: string[] = [];
+  const revoke = vi.fn<(url: string) => void>();
   vi.stubGlobal('URL', class extends URL {
-    static createObjectURL() { return 'blob:fixture'; }
-    static revokeObjectURL() {}
+    static createObjectURL() {
+      const url = `blob:teaching-export-${urls.length + 1}`;
+      urls.push(url);
+      return url;
+    }
+    static revokeObjectURL = revoke;
   });
   vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
     const url = new URL(input);
@@ -237,7 +243,11 @@ it('exports the task and filters through an authenticated download independently
     fireEvent.click(await screen.findByRole('button', { name: '导出靶机凭据' }));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(2));
     expect(exports).toEqual(['/admin/teaching/instances/single/task-export', '/admin/teaching/instances/single/task-credentials.xlsx']);
-  } finally { click.mockRestore(); }
+    expect(urls).toHaveLength(2);
+  } finally {
+    click.mockRestore();
+    await waitFor(() => expect(revoke.mock.calls.map(([url]) => url)).toEqual(urls), { timeout: 3000 });
+  }
 });
 
 it('previews the selected task environments and leaves an ineligible row out of bulk release', async () => {
