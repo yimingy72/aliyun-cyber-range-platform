@@ -186,6 +186,61 @@ function selectTemplateView(view: 'mine' | 'platform') {
 }
 
 describe('TemplatesScreen', () => {
+  it('keeps missing creators distinct from real users in display, filters and ownership', async () => {
+    sessionState.profile = { id: 'viewer', username: 'admin', role: 'user' };
+    window.history.replaceState(null, '', '/admin/scenarios?view=platform');
+    const templates = [null, undefined, '', ' \t\n\u3000 ', 'admin', ' alice '].map((createdBy, index) => ({
+      ...bootstrapPayload.rangeTemplates[0],
+      id: `creator-template-${index}`,
+      name: `创建人回归拓扑 ${index}`,
+      createdBy,
+      ownerUserId: 'other-owner',
+      canManage: false,
+    }));
+    const ownedTemplate = { ...bootstrapPayload.rangeTemplates[1], createdBy: null, ownerUserId: 'viewer', canManage: true };
+    fetchRangeTemplatesMock.mockImplementation(async (_url, _token, view) => view === 'mine' ? [ownedTemplate] : templates);
+
+    render(<TemplatesScreen />);
+    await screen.findByText(templates[5]!.name);
+    const table = screen.getByRole('table', { name: '靶场列表' });
+    expect(Array.from(table.querySelectorAll('tbody td[data-column-id="creator"]'), cell => cell.textContent))
+      .toEqual(['未记录', '未记录', '未记录', '未记录', 'admin', 'alice']);
+    expect(within(table).queryByRole('button', { name: '进入编排' })).toBeNull();
+    openTemplateActionMenu(screen.getByRole('row', { name: /创建人回归拓扑 0/ }));
+    expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '发布到平台' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '回退为私有' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '删除模板' })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+
+    const creatorFilter = screen.getByRole('combobox', { name: '按创建人筛选' });
+    fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('option').map(option => option.textContent))
+      .toEqual(['全部创建人', ...['未记录', 'admin', 'alice'].sort((left, right) => left.localeCompare(right, 'zh-CN'))]);
+    fireEvent.click(screen.getByRole('option', { name: 'admin' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByText(templates[4]!.name)).toBeTruthy();
+
+    fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: '未记录' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(5);
+    for (const template of templates.slice(0, 4)) {
+      expect(within(table).getByText(template.name)).toBeTruthy();
+    }
+
+    fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: 'alice' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByText(templates[5]!.name)).toBeTruthy();
+
+    selectTemplateView('mine');
+    const ownedRow = await screen.findByRole('row', { name: /办公网横向移动靶场/ });
+    expect(fetchRangeTemplatesMock).toHaveBeenLastCalledWith('http://localhost:3001', 'dev-admin-token', 'mine');
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(ownedRow).getByText('未记录')).toBeTruthy();
+    expect(within(ownedRow).getByRole('button', { name: '进入编排' })).toBeTruthy();
+  });
+
   it('opens the original detail with filters and page for a public-only scoped reader', async () => {
     sessionState.profile = { id: 'reader', username: 'reader', role: 'admin', rbacMode: 'enforce', modules: ['range'], cloudWorkspaceId: 'space-a', permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.image.read', 'range.template.read'] }] };
     window.history.replaceState(null, '', '/admin/scenarios?view=mine&search=公开&page=2');
@@ -374,7 +429,7 @@ describe('TemplatesScreen', () => {
     expect(screen.queryByText('已发布 1')).toBeNull();
     expect(screen.queryByText('私有 1')).toBeNull();
     expect(screen.queryByText('总节点 5')).toBeNull();
-    expect(screen.getAllByText('admin').length).toBeGreaterThan(0);
+    expect(within(table).getAllByText('未记录')).toHaveLength(2);
     expect(screen.queryByText('已发布 v1.0.0')).toBeNull();
 
     const publishedRow = screen.getByRole('row', { name: /企业攻防靶场/ });

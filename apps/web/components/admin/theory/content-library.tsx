@@ -81,6 +81,7 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
   const title = papers ? '试卷管理' : '题库管理';
   const noun = papers ? '试卷' : '题目';
   const canRead = api.allowed(papers ? 'teaching.paper.read' : 'teaching.question.read');
+  const canManagePapers = papers && canRead && api.writableWorkspace && api.allowed('teaching.paper.manage');
   const storageKey = `teaching-catalog-views:${resource}`;
   const [history, setHistory] = useState(() => readHistory(storageKey, api.source));
   const { pageSize: preferredSize, setPageSize } = useAdminPageSize();
@@ -136,6 +137,13 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
   const mutation = useTheoryMutation();
   const [notice, setNotice] = useState<string | null>(null);
   const [remove, setRemove] = useState<Row | null>(null);
+  const paperToRemove = canManagePapers && remove && !background && !list.error
+    ? list.data?.items.find(row => row.id === remove.id && row.version === remove.version && row.versionId === remove.versionId
+      && row.allowedActions.edit === remove.allowedActions.edit && row.allowedActions.delete === remove.allowedActions.delete)
+    : undefined;
+  useEffect(() => {
+    if (papers && remove && !paperToRemove) setRemove(null);
+  }, [papers, remove, paperToRemove]);
   const [naming, setNaming] = useState(false);
   const [creatingQuestion, setCreatingQuestion] = useState(false);
   const createFromLink = !background && !papers && current.get('create') === '1';
@@ -186,7 +194,7 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
     const canCopy = !mine && canCreate && row.allowedActions.copy;
     const menuCopy = canCopy && (canEdit || canCreateTask);
     const deleteReason = '题目已被试卷引用';
-    const paperDeleteEntry = papers && (row.allowedActions.edit || row.allowedActions.delete);
+    const paperDeleteEntry = canManagePapers && (row.allowedActions.edit || row.allowedActions.delete);
     if (!canEdit && !canCopy && !canCreateTask && !paperDeleteEntry) return <span aria-label="无可用操作">—</span>;
     return <div className={layout.actions}>
       {canEdit && <Button asChild size="sm" variant="outline"><AdminRouteLink scroll={false} href={itemUrl(row.id)}
@@ -290,7 +298,7 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
     }} onConfirm={name => {
       setNaming(false); router.push(`${path}/new?${new URLSearchParams({ title: name, returnTo: href })}`, { scroll: false });
     }} />}
-    {papers && remove && <PaperDeleteDialog key={remove.id} id={remove.id} onClose={() => { setRemove(null); list.retry(); }}
+    {paperToRemove && <PaperDeleteDialog key={paperToRemove.id} id={paperToRemove.id} onClose={() => { setRemove(null); list.retry(); }}
       onDeleted={title => { setRemove(null); list.retry(); setNotice(`已删除“${title}”。`); }} />}
     <ConfirmActionDialog open={!papers && !!remove} title={`删除${noun}`} description={`确认删除“${remove?.title ?? ''}”？`} confirmLabel="确认删除" pending={mutation.busy}
       onOpenChange={open => { if (!open) setRemove(null); }} onConfirm={() => {

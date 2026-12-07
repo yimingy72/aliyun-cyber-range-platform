@@ -40,7 +40,7 @@ export const reason = (error: unknown) => (error instanceof Error ? error.messag
 export type PageData<T> = { items: T[]; total: number; page: number; pageSize: number };
 
 export function useTheoryRequest(learner = false) {
-  const { session, workspace, source, profile } = useTeachingWorkspaceScope();
+  const { session, workspace, source, profile, writableWorkspace } = useTeachingWorkspaceScope();
   const token = session.token;
   const workspaceId = learner ? null : workspace?.id;
   const cache = useAdminScreenCache();
@@ -87,7 +87,7 @@ export function useTheoryRequest(learner = false) {
     if (path.endsWith('/new') && (workspace?.isReadOnly || workspace?.id === 'legacy-unbound')) return false;
     return canAccessAdminPath(profile, path, { workspaceId: workspace?.id });
   };
-  return { request, downloadAttachment, source, profile, allowed, canOpen };
+  return { request, downloadAttachment, source, profile, allowed, canOpen, writableWorkspace };
 }
 
 export function useTheoryDirectory<T>(request: ReturnType<typeof useTheoryRequest>['request'], path: string | null, retainDefaultView: boolean,

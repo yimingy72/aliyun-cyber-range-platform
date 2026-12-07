@@ -147,7 +147,7 @@ MCP_PUBLIC_URL=https://203.0.113.10/mcp
 
 镜像直传由浏览器完成，因此 Bucket 管理员还需要自行配置允许平台 Web 来源执行 `PUT` 的 CORS，并为当前凭据授予上传、查询和清理临时对象所需的权限。
 
-腾讯云导入使用平台新建的私有专属 COS Bucket，按冻结账号、APPID、地域及创建来源核验，不复用现有混用桶。临时对象与空闲桶逐项确认消失后释放台账；打包镜像及其依赖快照保留期间仍可能计费。详细边界见 [腾讯云镜像生命周期](docs/operations/tencent-image-lifecycle.md)。
+腾讯云导入使用平台新建的私有专属 COS Bucket，按冻结账号、APPID、地域及创建来源核验，不复用现有混用桶。临时对象与空闲桶逐项确认消失后释放台账；打包镜像及其依赖快照保留期间仍可能计费。
 
 ### 墨攻镜像中心
 
@@ -165,7 +165,7 @@ OPENCLI_PROFILE=<已登录的profile> node scripts/dev/mogong-sync-connector.mjs
 
 ### ACR 容器镜像
 
-阿里云管理员可在「镜像中心 → 云上镜像来源 → ACR 容器镜像」同步当前账号的企业版实例、仓库和标签。查询访问 `ListInstanceRegion`、`ListInstance`、`ListInstanceEndpoint`、`ListRepository` 和 `ListRepoTag`，对应的 RAM 权限见[镜像中心操作说明](skills/references/products/image-center.md)。同步失败时会显示原因并保留上次完整目录，API 重启后需重新同步。
+阿里云管理员可在「镜像中心 → 云上镜像来源 → ACR 容器镜像」同步当前账号的企业版实例、仓库和标签。查询访问 `ListInstanceRegion`、`ListInstance`、`ListInstanceEndpoint`、`ListRepository` 和 `ListRepoTag`，RAM 权限至少包括 `cr:ListInstance`、`cr:ListInstanceEndpoint`、`cr:ListRepository`、`cr:ListRepositoryTag`。同步失败时会显示原因并保留上次完整目录，API 重启后需重新同步。
 
 平台镜像可按虚拟机、容器筛选。容器按 ACR 域名、仓库和标签或摘要对照；缺仓库域名的唯一候选仍需核对。同步只读取镜像目录，不拉取镜像或改写既有资产。
 
@@ -179,15 +179,9 @@ MCP 服务使用 Streamable HTTP：`POST /mcp`，健康检查为 `GET /healthz`�
 
 | 文档 | 定位 |
 | --- | --- |
-| [PRODUCT.md](PRODUCT.md) | 产品定位、体验原则与当前交付快照 |
-| [产品规划与系统能力说明](docs/product/2026-07-08-综合靶场平台-产品规划与系统能力说明.md) | **当前能力完成度与模块看板**（以代码为准） |
-| [统一培训平台开发计划 v4](docs/product/2026-11-11-unified-training-platform-plan.md) | **待审核**：按 M00～M11 分模块实施；包含详细规格、待定业务规则和真实开发进度 |
-| [DESIGN.md](DESIGN.md) | 后台 UI 设计规范 |
 | [MCP 客户端接入手册](docs/product/2026-07-15-MCP客户端接入示例.md) | MCP 连接唯一详细手册 |
 | [MCP 服务开发说明](apps/mcp/README.md) | MCP 服务开发与 smoke |
 | [当前系统部署说明](deploy/current-system/README.md) | 部署交接 |
-| [历史设计快照](docs/superpowers/specs/) | 当时决策上下文，**不是**当前完成度事实源 |
-| [历史实施计划](docs/superpowers/plans/) | 当时排期上下文，可能落后于实现 |
 
 ## 安全与运行边界
 

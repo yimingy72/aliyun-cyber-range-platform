@@ -9,6 +9,8 @@ import { TeacherTasks } from './teacher-tasks';
 const mocks = vi.hoisted(() => ({
   grants: [] as string[],
   classes: [] as { scopeType: 'class'; scopeId: string; permissions: string[] }[],
+  workspaceId: 'space',
+  readOnly: false,
   query: '',
   push: vi.fn(),
   replace: vi.fn(),
@@ -22,19 +24,20 @@ vi.mock('../use-admin-session', () => ({
 }));
 vi.mock('../teaching-workspace-scope', () => ({
   useTeachingWorkspaceScope: () => ({
-    source: mocks.grants.join(','),
+    source: JSON.stringify([mocks.workspaceId, mocks.grants, mocks.classes]),
     profile: {
       rbacMode: 'enforce',
-      cloudWorkspaceId: 'space',
+      cloudWorkspaceId: mocks.workspaceId,
       currentClass: { expiresAt: '2030-04-01T12:06:30Z' },
       modules: ['teaching', 'workbench'],
       permissionGrants: [
-        { scopeType: 'workspace', scopeId: 'space', permissions: ['module.teaching.access', ...mocks.grants] },
+        { scopeType: 'workspace', scopeId: mocks.workspaceId, permissions: ['module.teaching.access', ...mocks.grants] },
         ...mocks.classes,
       ],
     },
     session: { token: 'test-session' },
-    workspace: { id: 'space' },
+    workspace: { id: mocks.workspaceId, isReadOnly: mocks.readOnly },
+    writableWorkspace: !mocks.readOnly,
   }),
 }));
 const now = new Date().toISOString();
@@ -112,6 +115,8 @@ beforeEach(() => {
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = vi.fn();
   mocks.grants = [];
   mocks.classes = [];
+  mocks.workspaceId = 'space';
+  mocks.readOnly = false;
   mocks.query = '';
   mocks.push.mockClear();
   mocks.replace.mockClear();
@@ -120,6 +125,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.platformTheme;
   window.history.replaceState(null, '', '/');
   vi.unstubAllGlobals();
 });
@@ -253,6 +259,81 @@ it('checks references after clicking Delete and only removes a paper after a fre
   await screen.findByText('我的试卷暂无试卷。');
   expect(deleted).toBe(true);
 });
+
+it.each(['cel', 'data-dense'])('cancels paper deletion from the row menu and restores its trigger in %s', async theme => {
+  document.documentElement.dataset.platformTheme = theme;
+  mocks.grants = ['teaching.paper.manage', 'teaching.paper.read', 'teaching.question.read'];
+  mocks.query = 'view=mine-papers';
+  const paper = { ...row, id: 'p1', title: '课堂卷', totalPoints: 3, questionCount: 1 };
+  const calls = respond(path => {
+    if (path.includes('/papers?')) return page([paper]);
+    if (path.endsWith('/papers/p1/delete-preview')) return {
+      title: paper.title, version: 1, hasHistory: false, canDelete: true, tasks: [],
+    };
+  });
+  render(<ContentLibrary resource="papers" />);
+  const table = within(await screen.findByRole('table', { name: '试卷列表' }));
+  const trigger = await table.findByRole('button', { name: '更多操作 课堂卷' });
+  expect(table.queryByRole('button', { name: '删除' })).toBeNull();
+  act(() => trigger.focus());
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '删除试卷' }));
+  await dialog.findByText('确认删除“课堂卷”？');
+  fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除试卷' })).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  expect(calls.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+  expect(table.getByRole('button', { name: '更多操作 课堂卷' })).toBe(trigger);
+});
+
+it.each(['workspace', 'read permission', 'manage permission', 'read-only workspace', 'list target'] as const)(
+  'invalidates an open paper deletion after changing the %s', async change => {
+    mocks.grants = ['teaching.paper.manage', 'teaching.paper.read'];
+    mocks.query = 'view=mine-papers';
+    const paper = { ...row, id: 'p1', title: '课堂卷', totalPoints: 3, questionCount: 1 };
+    const calls = respond((path, method, _body, init) => {
+      if (path.includes('/papers?')) {
+        const sameWorkspace = new Headers(init.headers).get('x-cloud-workspace-id') === 'space';
+        return page(sameWorkspace && !path.includes('q=') ? [paper] : []);
+      }
+      if (path.endsWith('/papers/p1/delete-preview')) return {
+        title: paper.title, version: paper.version, hasHistory: false, canDelete: true, tasks: [],
+      };
+      if (method === 'DELETE') return { deleted: true, id: paper.id };
+    });
+    const view = render(<ContentLibrary resource="papers" />);
+    fireEvent.keyDown(await screen.findByRole('button', { name: '更多操作 课堂卷' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
+    const dialog = within(await screen.findByRole('dialog', { name: '删除试卷' }));
+    const confirm = await dialog.findByRole('button', { name: '确认删除' });
+    expect(dialog.getByText('确认删除“课堂卷”？')).toBeTruthy();
+
+    if (change === 'workspace') mocks.workspaceId = 'other-space';
+    if (change === 'read permission') mocks.grants = ['teaching.paper.manage'];
+    if (change === 'manage permission') mocks.grants = ['teaching.paper.read'];
+    if (change === 'read-only workspace') mocks.readOnly = true;
+    if (change === 'list target') mocks.query = 'view=mine-papers&search=另一卷';
+    view.rerender(<ContentLibrary resource="papers" />);
+    const staleConfirmation = screen.queryByText('确认删除“课堂卷”？');
+    await act(async () => { fireEvent.click(confirm); });
+
+    expect(calls.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([]);
+    expect(staleConfirmation).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '删除试卷' })).toBeNull();
+    if (change === 'workspace' || change === 'read permission' || change === 'list target') {
+      expect(screen.queryByText(paper.title)).toBeNull();
+    }
+
+    mocks.workspaceId = 'space';
+    mocks.grants = ['teaching.paper.manage', 'teaching.paper.read'];
+    mocks.readOnly = false;
+    mocks.query = 'view=mine-papers';
+    view.rerender(<ContentLibrary resource="papers" />);
+    await screen.findByRole('button', { name: '更多操作 课堂卷' });
+    expect(screen.queryByRole('dialog', { name: '删除试卷' })).toBeNull();
+  },
+);
 
 it.each([true,false])('only offers the paper builder when the required class permissions overlap: %s',async together=>{
   mocks.classes=[

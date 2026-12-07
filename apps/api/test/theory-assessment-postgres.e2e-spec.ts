@@ -174,6 +174,43 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
   const publishScores = (taskId: string, expectedRevision: number, user = 'teacher') =>
     request('post', `${taskPath(taskId)}/publish-results`, user).send({ expectedRevision });
 
+  it.each([
+    ['opensAt', '2100-02-29T00:15+14:00'],
+    ['closesAt', '2100-02-30T23:45:00.123-12:00'],
+    ['opensAt', '2104-02-30T08:00:00Z'],
+    ['closesAt', '2104-04-31T08:00:00+08:00'],
+  ] as const)('rejects nonexistent calendar dates in assessment %s on creation and update (%s)', async (field, value) => {
+    await scoped(() => db.teachingClass.update({ where: { id: id('class') }, data: { expiresAt: new Date('2105-01-01T00:00:00Z') } }));
+    const input = { kind: 'assessment', classId: id('class'), paperVersionId: id('paper-v1'), title: '考核日期校验',
+      opensAt: '2100-01-01T00:00:00Z', closesAt: '2104-12-31T00:00:00Z' };
+    const draft = (await request('post', `${teacherApi}/tasks`, 'teacher').send({ ...input, operationId: randomUUID() }).expect(201)).body;
+    const created = await request('post', `${teacherApi}/tasks`, 'teacher').send({ ...input, operationId: randomUUID(), [field]: value });
+    const updated = await request('patch', taskPath(draft.id), 'teacher').send({ expectedRevision: 1, [field]: value });
+    expect([created.status, updated.status]).toEqual([400, 400]);
+    for (const response of [created, updated]) expect(response.body.message).toBe('请提供带时区的有效日期。');
+    expect(await scoped(() => db.theoryAssessmentTask.count({ where: { classId: id('class') } }))).toBe(1);
+    expect(await scoped(() => db.theoryAssessmentTask.findUniqueOrThrow({ where: { id: draft.id } }))).toMatchObject({
+      revision: 1, opensAt: new Date(input.opensAt), closesAt: new Date(input.closesAt),
+    });
+  });
+
+  it.each([
+    ['2104-02-29T00:15+14:00', '2104-02-29T23:45:00.123-12:00'],
+    ['2104-02-29T12:00:00Z', '2104-02-29T24:00Z'],
+    ['2104-02-29T00:15:00.1+08:00', '2104-02-29T23:45:00.12-05:30'],
+  ])('preserves valid assessment timestamps on creation and update (%s, %s)', async (opensAt, closesAt) => {
+    await scoped(() => db.teachingClass.update({ where: { id: id('class') }, data: { expiresAt: new Date('2105-01-01T00:00:00Z') } }));
+    const expected = { opensAt: new Date(opensAt).toISOString(), closesAt: new Date(closesAt).toISOString() };
+    const draft = (await request('post', `${teacherApi}/tasks`, 'teacher').send({ operationId: randomUUID(), kind: 'assessment',
+      classId: id('class'), paperVersionId: id('paper-v1'), title: '合法考核日期', opensAt, closesAt }).expect(201)).body;
+    expect(draft).toMatchObject(expected);
+    await request('patch', taskPath(draft.id), 'teacher').send({ expectedRevision: 1, opensAt, closesAt }).expect(200)
+      .expect(response => expect(response.body).toMatchObject({ ...expected, revision: 2 }));
+    expect(await scoped(() => db.theoryAssessmentTask.findUniqueOrThrow({ where: { id: draft.id } }))).toMatchObject({
+      revision: 2, opensAt: new Date(opensAt), closesAt: new Date(closesAt),
+    });
+  });
+
   it('preserves the creation receipt and propagates the revised environment limit after publication', async () => {
     const draft = { operationId: randomUUID(), classId: id('class'), paperVersionId: id('paper-v1'),
       title: '并发实操题数', opensAt: later(-60000).toISOString(), closesAt: later(7200000).toISOString() };
@@ -1406,6 +1443,17 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
       .expect(response => expect(response.body).toMatchObject({ scoreStatus: 'failed', score: null }));
     await request('get', learningTask(task.id), 'first').expect(200).expect(response =>
       expect(response.body.resultStatus).toBe('needs_review'));
+    await request('get', attemptPath(attempt.id), 'first').expect(200).expect(({ body }) => {
+      expect(body).toMatchObject({ state: 'submitted', scoreStatus: 'needs_review', questions: [] });
+      expect(body).not.toHaveProperty('score');
+    });
+    await request('post', `${attemptPath(attempt.id)}/submit`, 'first').send({ expectedRevision: 2 }).expect(200)
+      .expect(({ body }) => {
+        expect(body.revision).toBe(receipt.revision);
+        expect(body.scoreStatus).toBe('needs_review');
+        expect(body).not.toHaveProperty('score');
+      });
+    expect(await scoped(() => db.theoryAssessmentResult.count({ where: { attemptId: attempt.id } }))).toBe(1);
     await request('get', `${learnerApi}/records`, 'first').expect(200).expect(response =>
       expect(response.body).toMatchObject({ total: 0, nextCheckAt: null }));
   });

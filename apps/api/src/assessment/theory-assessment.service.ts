@@ -77,7 +77,10 @@ function boundedInteger(value: unknown, max: number, message: string) {
 
 function dateTime(value: unknown) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(?:\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(value)
-    || !Number.isFinite(Date.parse(value))) throw new BadRequestException('请提供带时区的有效日期。');
+    || !Number.isFinite(Date.parse(value))
+    || new Date(`${value.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) !== value.slice(0, 10)) {
+    throw new BadRequestException('请提供带时区的有效日期。');
+  }
   return new Date(value);
 }
 

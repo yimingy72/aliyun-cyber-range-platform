@@ -89,7 +89,7 @@ const ecsNodeSchema = z.object({
   privateIp: identifier.describe('Must equal the first NIC privateIp.'),
   exposePublic: z.boolean().optional().default(false),
   image: identifier.describe('Human-readable image displayName copied from the selected platform image asset. It is not the image identity.'),
-  platformImageAssetId: identifier.describe('The unique enabled platform image asset selected by the conversion Skill.'),
+  platformImageAssetId: identifier.describe('The unique enabled platform image asset selected for this host.'),
   imageId: identifier.describe('The current cloud provider imageId resolved from platformImageAssetId.'),
   imageStrategy: fixedImageStrategySchema,
   instanceTypeStrategy: autoInstanceTypeStrategySchema,
@@ -164,7 +164,7 @@ export const templateUpdateInputSchema = templateWriteSchema.extend({
 export const templateCloneInputSchema = templateWriteSchema;
 export const templateDetectAndSaveInputSchema = templateWriteSchema.extend({
   expectedRevision: z.number().int().min(1).describe('调用者编辑拓扑时读取的准确模板 revision；旧版本不得覆盖当前拓扑。'),
-  topologyGraph: topologyGraphSchema.describe('待保存的完整拓扑图。必须由设计转换 Skill 产出，且包含 Router、交换机、ECS、NIC 与实际连线。'),
+  topologyGraph: topologyGraphSchema.describe('待保存的完整拓扑图，包含 Router、交换机、ECS、NIC 与实际连线。'),
   ...templateTopologyMetadataSchema.shape,
 }).strict();
 export const templateLifecycleInputSchema = templateWriteSchema;

@@ -423,6 +423,56 @@ afterEach(() => {
 });
 
 describe('ImageCenterScreen', () => {
+  it('keeps missing creators distinct from real users in display, filters and ownership', async () => {
+    sessionState.profile = { id: 'viewer', username: 'admin', role: 'user' };
+    const assets = [null, undefined, '', ' \t\n\u3000 ', 'admin', ' alice '].map((createdBy, index) => createPlatformImageAsset({
+      id: `creator-image-${index}`,
+      imageId: `m-creator-${index}`,
+      displayName: `创建人回归镜像 ${index}`,
+      createdBy,
+      ownerUserId: 'other-owner',
+      visibility: 'platform',
+      canManage: false,
+    }));
+    const ownedAsset = { ...myImagesPayload.items[0]!, createdBy: null, ownerUserId: 'viewer', canManage: true };
+    fetchPlatformImagesMock.mockImplementation(async (_url, _token, view) => ({ items: view === 'mine' ? [ownedAsset] : assets }));
+
+    render(<ImageCenterScreen />);
+    await screen.findByText(assets[5]!.displayName);
+    const table = screen.getByRole('table', { name: '平台镜像' });
+    expect(Array.from(table.querySelectorAll('tbody td[data-column-id="createdBy"]'), cell => cell.textContent))
+      .toEqual(['未记录', '未记录', '未记录', '未记录', 'admin', 'alice']);
+    expect(within(table).queryByRole('button', { name: '更多操作' })).toBeNull();
+
+    const creatorFilter = screen.getByRole('combobox', { name: '按创建人筛选' });
+    fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('option').map(option => option.textContent))
+      .toEqual(['全部创建人', ...['未记录', 'admin', 'alice'].sort((left, right) => left.localeCompare(right, 'zh-CN'))]);
+    fireEvent.click(screen.getByRole('option', { name: 'admin' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByText(assets[4]!.displayName)).toBeTruthy();
+
+    fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: '未记录' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(5);
+    for (const asset of assets.slice(0, 4)) {
+      expect(within(table).getByText(asset.displayName)).toBeTruthy();
+    }
+
+    fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: 'alice' }));
+    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getByText(assets[5]!.displayName)).toBeTruthy();
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: '我的镜像' }), { button: 0, ctrlKey: false });
+    const ownedRow = (await screen.findByText(ownedAsset.displayName)).closest('tr')!;
+    expect(fetchPlatformImagesMock).toHaveBeenLastCalledWith('http://localhost:3001', 'dev-admin-token', 'mine');
+    expect(within(screen.getByRole('table', { name: '我的镜像' })).getAllByRole('row')).toHaveLength(2);
+    expect(screen.queryByText(assets[0]!.displayName)).toBeNull();
+    expect(within(ownedRow).getByText('未记录')).toBeTruthy();
+    expect(within(ownedRow).getByRole('button', { name: '更多操作' })).toBeTruthy();
+  });
+
   it('keeps platform moderation for a created image owned by another user', async () => {
     window.history.replaceState(null, '', '/admin/image-center?view=mine&creator=me');
     const asset = createPlatformImageAsset({ id: 'created-for-other', imageId: 'm-created-for-other', displayName: '代建公开镜像',

@@ -209,6 +209,7 @@ docker run --rm --network "$CI_NETWORK" --env-file "$CONTEXT_DIR/teaching-postgr
       DATABASE_URL="$fixture_db_url" pnpm --filter @aliyun-cyber-range/database prisma:migrate:deploy
     done
     pnpm --filter @aliyun-cyber-range/api build
+    pnpm lint:invariants
     pnpm test
     NODE_ENV=production pnpm build
     pnpm --filter @aliyun-cyber-range/web typecheck

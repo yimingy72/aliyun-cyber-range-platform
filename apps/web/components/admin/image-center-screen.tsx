@@ -308,7 +308,7 @@ function matchesPlatformAssetSearch(asset: PlatformImageAsset, normalizedKeyword
 }
 
 function getPlatformAssetCreator(asset: PlatformImageAsset) {
-  return asset.createdBy?.trim() || 'admin';
+  return asset.createdBy?.trim() || '未记录';
 }
 
 function buildCollectedImageIdSet(items: PlatformImageAsset[]) {

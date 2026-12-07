@@ -15,7 +15,7 @@
 ## 认证和授权
 
 - 新建部署的 [领域配置](../../infra/keycloak-unified/realm-cyber-range.json) 只含一个靶场客户端 `cyber-range`。Keycloak 自带客户端保留。Web 在服务端交换带 PKCE 的授权码；MCP 由靶场网关接受公开客户端注册、处理浏览器同意，再向同一 Keycloak 客户端交换授权码。Codex 的客户端注册存在靶场数据库，不占用 Keycloak 客户端。密钥不放入网页构建变量、MCP 客户端配置或浏览器。
-- Keycloak 通过可选范围 `web-access`、`mcp-access` 分别签发受众为 `cyber-range-web`、`cyber-range-mcp` 的令牌。MCP Agent 拿到的仅是网关凭据；其上游令牌加密保存在数据库。网关核验受众、签名及活动会话后给 API 发短时内部凭据，原始 Keycloak 令牌和 Agent 凭据都不转发。API 在每次请求时重新确认 Keycloak 账号、角色和工作空间，再按[产品权限清单](../product/platform-permissions.md)执行业务检查。
+- Keycloak 通过可选范围 `web-access`、`mcp-access` 分别签发受众为 `cyber-range-web`、`cyber-range-mcp` 的令牌。MCP Agent 拿到的仅是网关凭据；其上游令牌加密保存在数据库。网关核验受众、签名及活动会话后给 API 发短时内部凭据，原始 Keycloak 令牌和 Agent 凭据都不转发。API 在每次请求时重新确认 Keycloak 账号、角色和工作空间，再按[权限目录](../../apps/api/src/authorization/permission-catalog.ts)执行业务检查。
 - 日常维护在 Keycloak 的 `cyber-range` 领域完成：创建账号并设置初始密码，分配同名客户端的 `user` 或 `admin` 角色。普通用户再加入一个已映射的工作空间群组；管理员可选择全部工作空间，不依赖群组分配。应用配置 `OIDC_WORKSPACE_GROUP_MAP` 将**群组 UUID** 映射到业务工作空间 ID；组名不是授权凭据。未加入有效群组或同时命中多个工作空间时拒绝。已有业务用户必须匹配其原空间；确需换绑的历史账号，先制定显式的数据归属迁移，不通过换组迁移历史。
 - `cyber-range` 客户端只定义 `user` 和 `admin`。客户端 `admin` 直接拥有平台级管理能力，包括跨空间选择、账号绑定与资源告警；不再需要 `platform-operator` 或存量超管标记。普通用户仍须且只能匹配一个工作空间群组。提升或降级现有用户不重写其内部 ID、原工作空间和资源归属；有效权限每次从 Keycloak 获取。后台巡检也实时核验指定管理员，撤权后不再按旧标记继续扫描；已受理的异步作业不因撤权被重放或自动取消。
 - 靶场数据库保留业务用户及其内部 ID，用经过验证的 `(issuer, subject)` 绑定身份。新用户首次获准进入时创建业务记录，不设本地密码，也不按显示名匹配旧账号。Keycloak 只读服务账号只查用户、角色和组，不再负责创建、密码重置或同步状态。统一模式不注册旧用户管理接口和同步服务，Web 隐藏并拒绝旧页面，MCP 不公开用户管理工具。账单仍用管理员可见的本工作空间只读成员清单。
