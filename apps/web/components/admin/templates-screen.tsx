@@ -204,7 +204,7 @@ function removeScenario(items: Scenario[], scenarioId: string) {
 }
 
 function templateCreator(template: Scenario) {
-  return template.createdBy?.trim() || 'admin';
+  return template.createdBy?.trim() || '未记录';
 }
 
 export function TemplatesScreen(props: TemplatesScreenProps) {
