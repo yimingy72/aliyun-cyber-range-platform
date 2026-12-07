@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import parse_qsl
 
 import oss2
 from objects import Cloud
@@ -19,29 +18,6 @@ class Bucket:
 
     def __init__(self):
         self.objects = {}
-        self.owned = "123"
-        self.policy = {"Statement": []}
-
-    def get_bucket_info(self):
-        return SimpleNamespace(
-            owner=SimpleNamespace(id=self.owned),
-            name=self.bucket_name,
-            location="oss-" + self.region,
-            acl=SimpleNamespace(grant="private"),
-        )
-
-    def get_bucket_policy(self):
-        return SimpleNamespace(policy=json.dumps(self.policy))
-
-    def get_object_acl(self, key):
-        return SimpleNamespace(acl=self.objects[key][1]["x-oss-object-acl"])
-
-    def get_object_tagging(self, key):
-        return SimpleNamespace(
-            tag_set=SimpleNamespace(
-                tagging_rule=dict(parse_qsl(self.objects[key][1]["x-oss-tagging"]))
-            )
-        )
 
     def get_object(self, key):
         if key not in self.objects:
@@ -111,16 +87,6 @@ class TransferTest(unittest.TestCase):
             )
             self.assertRaises(ValueError, target.download, record, root / "corrupt.zip")
             self.assertFalse((root / "corrupt.zip").exists())
-            bucket.policy = {
-                "Statement": [
-                    {
-                        "Effect": "Allow",
-                        "Principal": "*",
-                        "Resource": "acs:oss:*:*:training-fixture/platform-recovery-keys/*",
-                    }
-                ]
-            }
-            self.assertRaises(ValueError, source.destination)
 
 
 if __name__ == "__main__":

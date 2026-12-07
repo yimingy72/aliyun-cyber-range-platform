@@ -52,6 +52,15 @@ export type CloudAccountContextView = Omit<CloudAccountContextCredentials, 'acce
   updatedAt: Date;
 };
 
+export function configuredOssContext<T extends { id: string; imageImportBucket: string; bucketStatus: string }>(
+  contexts: readonly T[], activeId?: string | null,
+): T | undefined {
+  const configured = contexts.filter(row => row.imageImportBucket);
+  const ready = configured.filter(row => row.bucketStatus === 'ready');
+  const candidates = ready.length ? ready : configured;
+  return candidates.find(row => row.id === activeId) ?? (candidates.length === 1 ? candidates[0] : undefined);
+}
+
 type SaveCloudConfigInput = {
   provider?: 'alibaba_cloud' | 'tencent_cloud';
   defaultRegion: string;

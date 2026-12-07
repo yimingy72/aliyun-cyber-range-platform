@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, ServiceUnavailable
 import { request as http } from 'node:http';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
-import { CloudAccountContextsService } from './cloud-account-contexts.service';
+import { CloudAccountContextsService, configuredOssContext } from './cloud-account-contexts.service';
 
 export type BackupState = { state: 'idle' | 'checking' | 'saving' | 'restoring' | 'saved' | 'restored' | 'empty' | 'existing' | 'failed'; message: string; updatedAt?: string };
 const states = new Set(['idle', 'checking', 'saving', 'restoring', 'saved', 'restored', 'empty', 'existing', 'failed']);
@@ -18,9 +18,8 @@ export class PlatformBackupService {
         select: { accountUid: true, activeCloudAccountContextId: true, cloudAccountContextRows: { where: { status: 'ready' }, select: { id: true, regionId: true, imageImportBucket: true, bucketStatus: true } } } });
       if (!space?.accountUid || !space.cloudAccountContextRows.length) throw new BadRequestException('请先绑定并验证阿里云账号。');
       if (action === 'status') return this.call({ action, accountUid: space.accountUid });
-      const configured = space.cloudAccountContextRows.filter(c => c.bucketStatus === 'ready' && c.imageImportBucket);
-      const row = configured.find(c => c.id === space.activeCloudAccountContextId) ?? (configured.length === 1 ? configured[0] : undefined);
-      if (action === 'backup' && !row) throw new BadRequestException('请在该账号的基础配置中指定已验证的私有 OSS 存储桶。');
+      const row = configuredOssContext(space.cloudAccountContextRows, space.activeCloudAccountContextId);
+      if (action === 'backup' && !row) throw new BadRequestException('请在该账号的基础配置中指定 OSS 存储桶。');
       const context = await this.accounts.getCredentials((row ?? space.cloudAccountContextRows.find(c => c.id === space.activeCloudAccountContextId) ?? space.cloudAccountContextRows[0]).id, { requireReady: true });
       if (context.accountUid !== space.accountUid || context.provider !== 'alibaba_cloud' || context.cloudWorkspaceId !== workspaceId) throw new ForbiddenException();
       return this.call({ action, actorId: actor.id, accountUid: space.accountUid, regionId: context.regionId, bucket: row?.imageImportBucket,

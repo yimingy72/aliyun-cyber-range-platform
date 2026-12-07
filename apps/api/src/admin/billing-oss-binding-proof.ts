@@ -93,44 +93,16 @@ function element(xml: string, name: string) {
   return matches[0][1].trim();
 }
 
-function bucketRequest(context: SystemCloudAccountContext, bucketName: string, resource: 'bucketInfo' | 'policy') {
-  const date = new Date().toUTCString();
-  const signature = createHmac('sha1', context.accessKeySecret).update(`GET\n\n\n${date}\n/${bucketName}/?${resource}`).digest('base64');
-  return fetch(`https://${bucketName}.oss-${context.defaultRegion}.aliyuncs.com/?${resource}`, {
-    method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30_000),
-    headers: { Date: date, Authorization: `OSS ${context.accessKeyId}:${signature}` },
-  });
-}
-
-async function requirePrivatePrefix(context: SystemCloudAccountContext, bucket: string, prefix: string) {
-  const res = await bucketRequest(context, bucket, 'policy');
-  const body = await res.text();
-  if (res.status === 404 && /<Code>NoSuch(?:Bucket)?Policy<\/Code>/.test(body)) return;
-  if (!res.ok || body.length > 65_536) throw new Error('OSS_BUCKET_POLICY_UNAVAILABLE');
-  const policy = JSON.parse(body);
-  if (!policy.Statement) throw new Error('OSS_BUCKET_POLICY_INVALID');
-  const list = <T>(value: T | T[]): T[] => Array.isArray(value) ? value : [value];
-  for (const statement of list(policy.Statement)) {
-    if (statement.Effect !== 'Allow') continue;
-    const overlaps = list(statement.Resource ?? '*').some((resource: string) => {
-      const root = resource.split(':').at(-1)!.split(/[*?$]/, 1)[0];
-      const target = `${bucket}/${prefix}`;
-      return root.startsWith(target) || target.startsWith(root);
-    });
-    if (!overlaps) continue;
-    const owners = list(statement.Principal?.ACS ?? statement.Principal ?? '*');
-    if (!owners.length || !owners.every((p: unknown) => typeof p === 'string'
-      && (p === context.accountUid || new RegExp(`^acs:ram::${context.accountUid}:[^*?]+$`).test(p)))) {
-      throw new Error('OSS_BUCKET_POLICY_NOT_PRIVATE');
-    }
-  }
-}
-
-export async function readAliyunOssBucketIdentity(context: SystemCloudAccountContext, bucketName: string, privatePrefix?: string): Promise<AliyunOssBucketIdentity> {
+export async function readAliyunOssBucketIdentity(context: SystemCloudAccountContext, bucketName: string): Promise<AliyunOssBucketIdentity> {
   if (context.provider !== 'alibaba_cloud' || !context.accountUidResolved || !context.accountUid || !/^\d+$/.test(context.accountUid)
     || !OSS_BUCKET_NAME_PATTERN.test(bucketName) || !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(context.defaultRegion)
     || !context.accessKeyId || !context.accessKeySecret) throw new Error('OSS_BUCKET_CONTEXT_INVALID');
-  const response = await bucketRequest(context, bucketName, 'bucketInfo');
+  const date = new Date().toUTCString();
+  const signature = createHmac('sha1', context.accessKeySecret).update(`GET\n\n\n${date}\n/${bucketName}/?bucketInfo`).digest('base64');
+  const response = await fetch(`https://${bucketName}.oss-${context.defaultRegion}.aliyuncs.com/?bucketInfo`, {
+    method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30_000),
+    headers: { Date: date, Authorization: `OSS ${context.accessKeyId}:${signature}` },
+  });
   if (!response.ok) throw new Error(`OSS_BUCKET_VERIFY_HTTP_${response.status}`);
   const xml = await response.text();
   const officialRequestId = response.headers.get('x-oss-request-id');
@@ -139,7 +111,6 @@ export async function readAliyunOssBucketIdentity(context: SystemCloudAccountCon
   const bucket = /<Bucket>([\s\S]*?)<\/Bucket>/.exec(xml)?.[1];
   const owner = bucket && /<Owner>([\s\S]*?)<\/Owner>/.exec(bucket)?.[1];
   if (!bucket || !owner) throw new Error('OSS_BUCKET_IDENTITY_INVALID');
-  if (privatePrefix && element(bucket, 'Grant') !== 'private') throw new Error('OSS_BUCKET_ACL_NOT_PRIVATE');
   const name = element(bucket, 'Name');
   const regionId = element(bucket, 'Location').replace(/^oss-/, '');
   const ownerUid = element(owner, 'ID');
@@ -147,7 +118,6 @@ export async function readAliyunOssBucketIdentity(context: SystemCloudAccountCon
   const created = Date.parse(createdText);
   if (name !== bucketName || regionId !== context.defaultRegion || ownerUid !== context.accountUid
     || !Number.isFinite(created) || created > Date.now()) throw new Error('OSS_BUCKET_IDENTITY_MISMATCH');
-  if (privatePrefix) await requirePrivatePrefix(context, bucketName, privatePrefix);
   return { bucketName: name, regionId, ownerUid, bucketCreatedAt: new Date(created).toISOString(), officialRequestId, verifiedAt: new Date().toISOString() };
 }
 

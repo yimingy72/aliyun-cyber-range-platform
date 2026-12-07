@@ -162,8 +162,10 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   if (!canBind) return <p className="admin-empty">当前账号无权访问基础配置。</p>;
   const visible = workspaces.filter(workspace => workspace.provider === provider);
   const backupSpace = backupTarget && workspaces.find(item => item.id === backupTarget.id && item.provider === 'alibaba_cloud');
-  const readyBuckets = backupSpace?.contexts.filter(c => c.bucketStatus === 'ready' && c.imageImportBucket) ?? [];
-  const backupBucket = readyBuckets.find(c => c.id === backupSpace?.activeCloudAccountContextId) ?? (readyBuckets.length === 1 ? readyBuckets[0] : undefined);
+  const configuredBuckets = backupSpace?.contexts.filter(c => c.status === 'ready' && c.imageImportBucket) ?? [];
+  const readyBuckets = configuredBuckets.filter(c => c.bucketStatus === 'ready');
+  const candidates = readyBuckets.length ? readyBuckets : configuredBuckets;
+  const backupBucket = candidates.find(c => c.id === backupSpace?.activeCloudAccountContextId) ?? (candidates.length === 1 ? candidates[0] : undefined);
   const isBusy = isSaving || isDeleting || current?.isSwitching === true;
 
   const providerTabs = <Tabs value={provider} onValueChange={changeProvider}><TabsList aria-label="云厂商" variant="line"><TabsTrigger disabled={isBusy} value="alibaba_cloud">阿里云</TabsTrigger><TabsTrigger disabled={isBusy} value="tencent_cloud">腾讯云</TabsTrigger></TabsList></Tabs>;

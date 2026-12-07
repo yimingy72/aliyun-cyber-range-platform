@@ -58,16 +58,13 @@ class ReceiptAuthority:
                 if err.status != 409:
                     raise
             obj = bucket.get_object(path)
-        if obj.content_length != 32 or obj.headers.get(
-            "x-oss-server-side-encryption"
-        ) not in (
-            "AES256",
-            "KMS",
-        ):
+        encryption = obj.headers.get("x-oss-server-side-encryption")
+        if obj.content_length != 32 or encryption not in ("AES256", "KMS"):
             raise ValueError("恢复密钥对象校验失败")
-        acl = bucket.get_object_acl(path)
-        if acl.acl != "private":
-            raise ValueError("恢复密钥访问权限不匹配")
+        self.storage_headers = {**storage_headers, "x-oss-server-side-encryption": encryption}
+        kms_key = obj.headers.get("x-oss-server-side-encryption-key-id")
+        if encryption == "KMS" and kms_key:
+            self.storage_headers["x-oss-server-side-encryption-key-id"] = kms_key
         self.installation = obj.headers.get("x-oss-meta-platform-installation", "")
         if (
             not re.fullmatch("[a-f0-9]{32}", self.installation)
