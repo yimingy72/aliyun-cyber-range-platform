@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearAdminSession, writeAdminSession } from './admin-auth-storage';
 import { setCloudWorkspaceSelection, workspaceStorageKey } from './cloud-workspace-selection';
-import { completeImageImport, deleteCloudAccount, fetchCloudWorkspaces, fetchPlatformImages, launchRangeInstance, launchSingleInstances, saveCloudAccount, switchCloudWorkspace } from './admin-api';
+import { completeImageImport, deleteCloudAccount, fetchCloudWorkspaces, fetchPlatformImages, launchRangeInstance, launchSingleInstances, platformBackup, saveCloudAccount, switchCloudWorkspace } from './admin-api';
 
 describe('workspace-scoped Web API and local drafts', () => {
   beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); clearAdminSession(); writeAdminSession({ token: 'token', profile: { id: 'root', username: 'admin', role: 'admin' } }); setCloudWorkspaceSelection('root', 'ali'); });
@@ -16,6 +16,12 @@ describe('workspace-scoped Web API and local drafts', () => {
     const request = vi.fn().mockImplementation(async () => new Response('{}')); vi.stubGlobal('fetch', request);
     setCloudWorkspaceSelection('root', 'tencent'); await completeImageImport('https://fixture.invalid', 'token', 'old-job', 'ali');
     expect(request.mock.calls[0]![1].headers['x-cloud-workspace-id']).toBe('ali');
+  });
+  it('detects a backup in the account opened from settings', async () => {
+    const request = vi.fn().mockResolvedValue(new Response('{}')); vi.stubGlobal('fetch', request);
+    await platformBackup('https://fixture.invalid', 'token', 'new-account', 'discover');
+    expect(request).toHaveBeenCalledWith('https://fixture.invalid/admin/cloud-contexts/new-account/backup/discover',
+      expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'x-cloud-workspace-id': 'new-account' }) }));
   });
   it('namespaces drafts by both identity and workspace and does not mix an existing edit target with the selected account', async () => {
     const first = workspaceStorageKey('template-editor:new-template');

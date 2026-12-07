@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import uuid
+from pathlib import Path
 
 import oss2
 from receipt import ReceiptAuthority
@@ -93,25 +94,43 @@ class Cloud:
         return {**data, "bucket": bucket.bucket_name, "region": region}
 
     def discover(self):
+        locations = Path(__file__).with_name("platform-backup-locations.json")
+        denied = 0
+        if locations.is_file():
+            account = hashlib.sha256(self.uid.encode("ascii")).hexdigest()
+            location = json.loads(locations.read_bytes()).get(account)
+            if location:
+                region = location["region"]
+                try:
+                    record = self.latest(self.bucket(location["bucket"], region), region)
+                except oss2.exceptions.AccessDenied:
+                    denied += 1
+                else:
+                    if record:
+                        return record
         service = oss2.Service(
             self.auth,
             "https://oss-" + self.region + ".aliyuncs.com",
             region=self.region,
         )
         found = []
-        denied = 0
-        for entry in oss2.BucketIterator(service):
-            region = entry.location.removeprefix("oss-")
-            if not REGION.fullmatch(region):
-                continue
-            bucket = self.bucket(entry.name, region)
-            try:
-                hit = self.latest(bucket, region)
-            except oss2.exceptions.AccessDenied:
-                denied += 1
-                continue
-            if hit:
-                found.append(hit)
+        try:
+            for entry in oss2.BucketIterator(service):
+                region = entry.location.removeprefix("oss-")
+                if not REGION.fullmatch(region):
+                    continue
+                bucket = self.bucket(entry.name, region)
+                try:
+                    hit = self.latest(bucket, region)
+                except oss2.exceptions.AccessDenied:
+                    denied += 1
+                    continue
+                if hit:
+                    found.append(hit)
+        except oss2.exceptions.AccessDenied:
+            raise ValueError(
+                "无法列出账号下的存储桶，请在基础配置中指定原备份桶后重新检测"
+            ) from None
         if len(found) > 1:
             raise ValueError(
                 "此账号有多个存储桶保存了平台备份，请在基础配置中指定要导入的桶"
