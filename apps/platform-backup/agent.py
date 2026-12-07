@@ -115,7 +115,7 @@ class Jobs:
             self.set(
                 uid,
                 "failed",
-                "OSS 操作失败，请核对存储桶区域、私有访问策略和备份目录权限。",
+                "OSS 文件读写失败，请核对存储桶区域和备份目录的访问权限。",
             )
         except psycopg.errors.LockNotAvailable:
             self.set(uid, "failed", "平台正在写入，请在操作结束后重试。")

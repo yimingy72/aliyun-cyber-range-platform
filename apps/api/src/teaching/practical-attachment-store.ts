@@ -10,7 +10,7 @@ export type Storage =
 export const objectSelect = { cloudWorkspaceId: true, objectKey: true, sha256: true } as const;
 
 const namespacePattern = /^[a-z0-9][a-z0-9-]{0,30}$/;
-const keyPattern = /^training\/[a-z0-9][a-z0-9-]{0,30}\/(?:question-attachments|teacher-wp)\/[a-f0-9]{32}\/(?:[0-9]{1,32}\.[a-z0-9-]{2,40}\.[a-z0-9-]{3,63}\.\d{1,15}\/)?[a-f0-9]{64}$/;
+const keyPattern = /^training\/[a-z0-9][a-z0-9-]{0,30}\/(?:question-attachments|teacher-wp)\/[a-f0-9]{32}\/(?:[0-9]{1,32}\.[a-z0-9-]{2,40}\.[a-z0-9-]{3,63}(?:\.\d{1,15})?\/)?[a-f0-9]{64}$/;
 
 export function attachmentStorage(): Storage {
   const environment = process.env.TEACHING_ATTACHMENT_ENVIRONMENT;

@@ -20,7 +20,7 @@ KEYS = (
     "OIDC_UNIFIED_CLIENT_UUID",
 )
 ATTACHMENT = re.compile(
-    r"training/([a-z0-9][a-z0-9-]{0,30})/(question-attachments|teacher-wp)/([0-9a-f]{32})/(?:(\d{1,32})\.([a-z0-9-]+)\.([a-z0-9-]+)\.(\d+)/)?[a-f0-9]{64}"
+    r"training/([a-z0-9][a-z0-9-]{0,30})/(question-attachments|teacher-wp)/([0-9a-f]{32})/(?:(\d{1,32})\.([a-z0-9-]+)\.([a-z0-9-]+)(?:\.\d{1,15})?/)?[a-f0-9]{64}"
 )
 
 
@@ -151,16 +151,6 @@ def save_attachments(files, contexts, env, restored, dest):
                     )
                 )
                 obj = cloud.bucket(bucket, region)
-                info = cloud.verify_private(obj)
-                import datetime as dt
-
-                if int(
-                    dt.datetime.fromisoformat(
-                        info.creation_date.replace("Z", "+00:00")
-                    ).timestamp()
-                    * 1000
-                ) != int(match[7]):
-                    raise ValueError("教学文件所用的原存储桶已变化")
             elif env.get("TEACHING_ATTACHMENT_STORAGE") == "local-preview":
                 root = Path(env["TEACHING_ATTACHMENT_LOCAL_ROOT"])
                 shutil.copyfile(root / key, copy)

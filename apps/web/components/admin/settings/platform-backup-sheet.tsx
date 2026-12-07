@@ -46,7 +46,7 @@ export function PlatformBackupSheet({ apiBaseUrl, token, workspaceId, name, buck
     description="备份包含整个平台的业务数据、登录身份、教学文件和靶机状态。新安装绑定同一阿里云账号后会检测并导入备份。"
     footer={<><Button variant="outline" disabled={busy} onClick={() => void submit('discover')}>检测备份</Button>
       <Button disabled={busy || !bucket} onClick={() => void submit('backup')}>备份到 OSS</Button></>}>
-    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm"><dt>阿里云账号</dt><dd>{name}</dd><dt>存储桶</dt><dd className="break-all font-mono">{bucket || '请先配置私有存储桶'}</dd></dl>
+    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm"><dt>阿里云账号</dt><dd>{name}</dd><dt>存储桶</dt><dd className="break-all font-mono">{bucket || '请先指定存储桶'}</dd></dl>
     {error || status?.state === 'failed' ? <AdminNotice tone="error">{error || status?.message}</AdminNotice> :
       status && status.state !== 'idle' ? <p role="status" className="mt-3 text-sm">{status.message}</p> : null}
   </RangeConfigSheet>;

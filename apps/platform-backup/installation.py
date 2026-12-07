@@ -166,7 +166,6 @@ class Installation:
         return result
 
     def backup(self, cloud):
-        bucket = cloud.destination()
         imported = self.runtime / "imported.json"
         lineage = (
             json.loads(imported.read_text())["installation"]
@@ -175,7 +174,6 @@ class Installation:
         )
         if (self.runtime / "business" / "cloud-hold.json").exists():
             raise ValueError("请在原服务器退出运行、完成接管后备份")
-        cloud.authority(bucket, create=True, installation=lineage)
         rows = self.services()
         env, keys, workspaces, catalogue = self.storage(rows)
         with tempfile.TemporaryDirectory(dir=self.private) as temp:
