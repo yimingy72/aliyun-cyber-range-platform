@@ -85,6 +85,18 @@ def release_identity(conn, tables):
     ]
 
 
+def postgres_keycloak_history(conn):
+    # Keycloak marks this Oracle-only change as ran on PostgreSQL and accepts any checksum for it.
+    return conn.execute("""
+        SELECT filename, author, id,
+               CASE WHEN filename = 'META-INF/jpa-changelog-2.5.0.xml'
+                          AND author = 'hmlnarik@redhat.com'
+                          AND id = '2.5.0-unicode-oracle' AND exectype = 'MARK_RAN'
+                    THEN 'skipped-oracle' ELSE md5sum END
+        FROM public.databasechangelog ORDER BY filename, author, id
+    """).fetchall()
+
+
 def write_database(conn, folder, tables, sequences=None):
     folder.mkdir()
     meta = {
@@ -163,15 +175,27 @@ def restore_schema(dsn, staging_dsn, section):
 
 def stage_database(dsn, folder, marker, *, defer_constraints=False):
     meta = json.loads((folder / "database.json").read_text())
+    expected_history = None
     with connect(dsn) as local:
         tables = catalogue(local)
         if (
             meta["tables"] != tables
-            or meta.get("release") != release_identity(local, tables)
             or meta["schema"] != schema_hash(tables)
             or set(meta["sequences"]) != set(sequence_values(local))
         ):
             raise ValueError("备份与本机数据库结构不同，请安装对应版本后导入")
+        release = release_identity(local, tables)
+        archived_release = meta.get("release")
+        if archived_release != release:
+            if (
+                folder.name != "identity"
+                or "databasechangelog" not in tables
+                or not isinstance(archived_release, list)
+                or len(archived_release) != 2
+                or archived_release[0] != release[0]
+            ):
+                raise ValueError("备份与本机数据库迁移版本不同，请安装对应版本后导入")
+            expected_history = postgres_keycloak_history(local)
         old = local.info.dbname
     admin = make_conninfo(dsn, dbname="postgres")
     suffix = marker + "_" + hashlib.sha256(old.encode()).hexdigest()[:8]
@@ -199,6 +223,11 @@ def stage_database(dsn, folder, marker, *, defer_constraints=False):
                 ):
                     while chunk := src.read(1024 * 1024):
                         stream.write(chunk)
+            if expected_history is not None and (
+                release_identity(target, tables) != archived_release
+                or postgres_keycloak_history(target) != expected_history
+            ):
+                raise ValueError("备份与本机身份库迁移记录不同，请安装对应版本后导入")
             for name, (value, called) in meta["sequences"].items():
                 target.execute(
                     "SELECT setval(%s::regclass,%s,%s)",

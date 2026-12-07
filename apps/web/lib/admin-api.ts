@@ -188,7 +188,7 @@ export type PlatformBackupStatus = { state: 'idle' | 'checking' | 'saving' | 're
 export async function platformBackup(apiBaseUrl: string, token: string, workspaceId: string, action: 'status' | 'backup' | 'discover') {
   const path = `/admin/cloud-contexts/${encodeURIComponent(workspaceId)}/backup`;
   return readJson<PlatformBackupStatus>(await fetch(`${apiBaseUrl}${path}${action === 'status' ? '' : '/' + action}`, {
-    method: action === 'status' ? 'GET' : 'POST', headers: createAdminHeaders(token), cache: 'no-store',
+    method: action === 'status' ? 'GET' : 'POST', headers: createAdminHeaders(token, workspaceId), cache: 'no-store',
   }));
 }
 

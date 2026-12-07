@@ -8,6 +8,10 @@ source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 install -d -m 0755 "$base" /var/lib/cyber-range-backup/runtime/business
 install -d -m 0700 /var/lib/cyber-range-backup/private
 for file in agent.py database.py objects.py installation.py bundle.py receipt.py first_admin.py requirements.txt; do install -m 0644 "$source_dir/$file" "$base/$file"; done
+locations=${2:-"$source_dir/../../deploy/current-system/platform-backup-locations.json"}
+if [ -f "$locations" ]; then
+    install -m 0644 "$locations" "$base/platform-backup-locations.json"
+fi
 python3 -m venv "$base/venv"
 "$base/venv/bin/pip" --disable-pip-version-check install -r "$base/requirements.txt"
 cat >/etc/systemd/system/cyber-range-platform-backup.service <<EOF
