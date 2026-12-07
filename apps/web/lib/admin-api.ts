@@ -180,15 +180,17 @@ export async function switchCloudWorkspace(apiBaseUrl: string, token: string, wo
 }
 
 export async function saveCloudAccount(apiBaseUrl: string, token: string, input: SaveCloudAccountInput) {
-  return readJson<CloudAccountContext & { backup?: PlatformBackupStatus }>(await fetch(`${apiBaseUrl}/admin/cloud-contexts`, { method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify(input) }));
+  return readJson<CloudAccountContext>(await fetch(`${apiBaseUrl}/admin/cloud-contexts`, { method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify(input) }));
 }
 
-export type PlatformBackupStatus = { state: 'idle' | 'checking' | 'saving' | 'restoring' | 'saved' | 'restored' | 'empty' | 'existing' | 'failed'; message: string; updatedAt?: string };
+export type PlatformBackupLocation = { bucket: string; regionId: string };
+export type PlatformBackupStatus = { state: 'idle' | 'checking' | 'saving' | 'restoring' | 'saved' | 'restored' | 'empty' | 'existing' | 'failed'; message: string; location: PlatformBackupLocation | null; updatedAt?: string };
 
-export async function platformBackup(apiBaseUrl: string, token: string, workspaceId: string, action: 'status' | 'backup' | 'discover') {
+export async function platformBackup(apiBaseUrl: string, token: string, workspaceId: string, action: 'status' | 'backup' | 'discover' | 'bind', location?: PlatformBackupLocation) {
   const path = `/admin/cloud-contexts/${encodeURIComponent(workspaceId)}/backup`;
   return readJson<PlatformBackupStatus>(await fetch(`${apiBaseUrl}${path}${action === 'status' ? '' : '/' + action}`, {
     method: action === 'status' ? 'GET' : 'POST', headers: createAdminHeaders(token, workspaceId), cache: 'no-store',
+    ...(action === 'bind' && { body: JSON.stringify(location) }),
   }));
 }
 

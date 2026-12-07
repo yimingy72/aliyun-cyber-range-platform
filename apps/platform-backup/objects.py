@@ -4,7 +4,6 @@ import hashlib
 import json
 import re
 import uuid
-from pathlib import Path
 
 import oss2
 from receipt import ReceiptAuthority
@@ -65,20 +64,14 @@ class Cloud:
         return self.bucket(self.default_bucket, self.region)
 
     def latest(self, bucket, region):
-        try:
-            rows = oss2.ObjectIterator(bucket, prefix=self.prefix + "commits/")
-            entries = [
-                obj
-                for obj in rows
-                if re.fullmatch(
-                    re.escape(self.prefix) + r"commits/[0-9a-f]{32}\.json", obj.key
-                )
-            ]
-        except oss2.exceptions.NoSuchBucket:
+        rows = oss2.ObjectIterator(bucket, prefix=self.prefix + "commits/")
+        entries = (
+            obj for obj in rows
+            if re.fullmatch(re.escape(self.prefix) + r"commits/[0-9a-f]{32}\.json", obj.key)
+        )
+        latest = max(entries, key=lambda obj: (obj.last_modified, obj.key), default=None)
+        if latest is None:
             return None
-        if not entries:
-            return None
-        latest = max(entries, key=lambda obj: (obj.last_modified, obj.key))
         obj = bucket.get_object(latest.key)
         if obj.content_length > 8192 or obj.headers.get(
             "x-oss-server-side-encryption"
@@ -92,52 +85,6 @@ class Cloud:
         self.validate(data, latest.key.rsplit("/", 1)[1][:-5])
         self.authority(bucket).verify(data)
         return {**data, "bucket": bucket.bucket_name, "region": region}
-
-    def discover(self):
-        locations = Path(__file__).with_name("platform-backup-locations.json")
-        denied = 0
-        if locations.is_file():
-            account = hashlib.sha256(self.uid.encode("ascii")).hexdigest()
-            location = json.loads(locations.read_bytes()).get(account)
-            if location:
-                region = location["region"]
-                try:
-                    record = self.latest(self.bucket(location["bucket"], region), region)
-                except oss2.exceptions.AccessDenied:
-                    denied += 1
-                else:
-                    if record:
-                        return record
-        service = oss2.Service(
-            self.auth,
-            "https://oss-" + self.region + ".aliyuncs.com",
-            region=self.region,
-        )
-        found = []
-        try:
-            for entry in oss2.BucketIterator(service):
-                region = entry.location.removeprefix("oss-")
-                if not REGION.fullmatch(region):
-                    continue
-                bucket = self.bucket(entry.name, region)
-                try:
-                    hit = self.latest(bucket, region)
-                except oss2.exceptions.AccessDenied:
-                    denied += 1
-                    continue
-                if hit:
-                    found.append(hit)
-        except oss2.exceptions.AccessDenied:
-            raise ValueError(
-                "无法列出账号下的存储桶，请在基础配置中指定原备份桶后重新检测"
-            ) from None
-        if len(found) > 1:
-            raise ValueError(
-                "此账号有多个存储桶保存了平台备份，请在基础配置中指定要导入的桶"
-            )
-        if not found and denied:
-            raise ValueError("部分存储桶无法读取，请指定原备份桶并检查恢复目录权限")
-        return found[0] if found else None
 
     def validate(self, item, expected):
         if (

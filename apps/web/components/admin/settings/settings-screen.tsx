@@ -25,7 +25,6 @@ import { TableLoadingState } from '../shared/table-loading-state';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
 import { RangeConfigSheet } from '../range-config-sheet';
 import { PlatformBackupSheet } from './platform-backup-sheet';
-import type { PlatformBackupStatus } from '@/lib/admin-api';
 
 const columns: readonly AdminDataColumn[] = [
   { id: 'account', label: '云账号', priority: 'primary' },
@@ -47,7 +46,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   const [form, setForm] = useState(emptyForm);
   const [editing, setEditing] = useState<CloudWorkspaceView | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [backupTarget, setBackupTarget] = useState<{ id: string; initial?: PlatformBackupStatus } | null>(null);
+  const [backupTarget, setBackupTarget] = useState<string | null>(null);
   const [bucketTarget, setBucketTarget] = useState<{ workspaceId: string; name: string } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -71,7 +70,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     if (!isPageActive || !canBind) {
-      setBucketTarget(null);
+      setBucketTarget(null); setBackupTarget(null);
       setShowForm(false); setEditing(null); setForm(emptyForm); setActionError(null);
     }
     if (!isPageActive) setSuccess(null);
@@ -122,7 +121,6 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
       if (!alive.current || sourceRef.current !== requestSource) return;
       setForm(emptyForm); setEditing(null); setShowForm(false); setRefresh(value => value + 1);
       setSuccess('账号已保存。');
-      if (result.backup && result.backup.state !== 'empty') setBackupTarget({ id: result.cloudWorkspaceId, initial: result.backup });
     } catch (failure) {
       if (!alive.current || sourceRef.current !== requestSource) return;
       if (isUnauthorizedAdminError(failure)) { session.logout(); router.replace('/admin/login'); }
@@ -161,11 +159,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   if (!session.isReady || !session.token) return null;
   if (!canBind) return <p className="admin-empty">当前账号无权访问基础配置。</p>;
   const visible = workspaces.filter(workspace => workspace.provider === provider);
-  const backupSpace = backupTarget && workspaces.find(item => item.id === backupTarget.id && item.provider === 'alibaba_cloud');
-  const configuredBuckets = backupSpace?.contexts.filter(c => c.status === 'ready' && c.imageImportBucket) ?? [];
-  const readyBuckets = configuredBuckets.filter(c => c.bucketStatus === 'ready');
-  const candidates = readyBuckets.length ? readyBuckets : configuredBuckets;
-  const backupBucket = candidates.find(c => c.id === backupSpace?.activeCloudAccountContextId) ?? (candidates.length === 1 ? candidates[0] : undefined);
+  const backupSpace = workspaces.find(item => item.id === backupTarget && item.provider === 'alibaba_cloud');
   const isBusy = isSaving || isDeleting || current?.isSwitching === true;
 
   const providerTabs = <Tabs value={provider} onValueChange={changeProvider}><TabsList aria-label="云厂商" variant="line"><TabsTrigger disabled={isBusy} value="alibaba_cloud">阿里云</TabsTrigger><TabsTrigger disabled={isBusy} value="tencent_cloud">腾讯云</TabsTrigger></TabsList></Tabs>;
@@ -201,7 +195,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
                   <DropdownMenuItem onSelect={() => edit(workspace)}>编辑配置</DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </>}
-                {provider === 'alibaba_cloud' && <DropdownMenuItem onSelect={() => setBackupTarget({ id: workspace.id })}>平台数据备份</DropdownMenuItem>}
+                {provider === 'alibaba_cloud' && <DropdownMenuItem onSelect={() => setBackupTarget(workspace.id)}>平台数据备份</DropdownMenuItem>}
                 {selected && provider === 'alibaba_cloud' && context?.status === 'ready' && <DropdownMenuItem onSelect={() => setBucketTarget({ workspaceId: workspace.id, name: context.imageImportBucket })}>镜像导入存储桶</DropdownMenuItem>}
                 <DropdownMenuItem disabled={selected} variant="destructive" onSelect={() => { setDeleting(workspace); setActionError(null); setSuccess(null); }}>删除账号{selected ? '（先切换到其他账号）' : ''}</DropdownMenuItem>
               </DropdownMenuContent>
@@ -211,7 +205,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
       })}
     </AdminDataTable></div>
     {backupSpace && session.token && isPageActive && <PlatformBackupSheet key={`${source}:${backupSpace.id}`} apiBaseUrl={apiBaseUrl} token={session.token}
-      workspaceId={backupSpace.id} name={backupSpace.displayName} bucket={backupBucket?.imageImportBucket} initial={backupTarget?.initial} onClose={() => setBackupTarget(null)} />}
+      workspaceId={backupSpace.id} name={backupSpace.displayName} onClose={() => setBackupTarget(null)} />}
     {bucketTarget && current?.workspace?.id === bucketTarget.workspaceId && session.token && isPageActive && <ImportBucketForm key={`${source}:${bucketTarget.workspaceId}`} initial={bucketTarget.name}
       onClose={() => setBucketTarget(null)} onSave={async name => {
         await saveCloudConfig(apiBaseUrl, session.token!, { imageImportBucket: name }, bucketTarget.workspaceId);
