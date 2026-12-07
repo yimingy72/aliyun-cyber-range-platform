@@ -317,7 +317,7 @@ def require_seed_data(platform, uid):
         platform,
         "OperationAuditEvent",
         sql.SQL(
-            """"toolName" NOT IN ('cloud_account_bind','platform_backup_bind','platform_backup_discover','cloud_config_update')"""
+            """"toolName" NOT IN ('cloud_account_bind','platform_backup_bind','platform_backup_discover','platform_backup_backup','cloud_config_update')"""
         ),
     ):
         raise ValueError("当前服务器已有业务操作记录")
