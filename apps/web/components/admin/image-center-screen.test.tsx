@@ -448,7 +448,7 @@ describe('ImageCenterScreen', () => {
     fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
     expect(screen.getAllByRole('option').map(option => option.textContent))
       .toEqual(['全部创建人', ...['未记录', 'admin', 'alice'].sort((left, right) => left.localeCompare(right, 'zh-CN'))]);
-    fireEvent.click(screen.getByRole('option', { name: 'admin', exact: true }));
+    fireEvent.click(screen.getByRole('option', { name: 'admin' }));
     expect(within(table).getAllByRole('row')).toHaveLength(2);
     expect(within(table).getByText(assets[4]!.displayName)).toBeTruthy();
 
@@ -460,7 +460,7 @@ describe('ImageCenterScreen', () => {
     }
 
     fireEvent.keyDown(creatorFilter, { key: 'ArrowDown' });
-    fireEvent.click(screen.getByRole('option', { name: 'alice', exact: true }));
+    fireEvent.click(screen.getByRole('option', { name: 'alice' }));
     expect(within(table).getAllByRole('row')).toHaveLength(2);
     expect(within(table).getByText(assets[5]!.displayName)).toBeTruthy();
 
