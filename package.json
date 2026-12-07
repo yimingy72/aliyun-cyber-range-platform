@@ -5,8 +5,9 @@
   "scripts": {
     "dev": "pnpm --parallel --stream --filter @aliyun-cyber-range/api --filter @aliyun-cyber-range/web dev",
     "build": "pnpm -r build",
+    "lint:invariants": "node scripts/ci/check-repo-invariants.mjs",
     "test": "pnpm --workspace-concurrency=1 -r test && node --test test/*.test.mjs",
-    "verify:bootstrap": "pnpm test && pnpm build && pnpm iac:validate && docker compose config",
+    "verify:bootstrap": "pnpm lint:invariants && pnpm test && pnpm build && pnpm iac:validate && docker compose config",
     "provider:download": "sh scripts/dev/download-alicloud-provider.sh",
     "provider:build": "sh scripts/provider/alicloud-fast-wait/build.sh",
     "iac:validate": "bash scripts/dev/validate-opentofu-example.sh",

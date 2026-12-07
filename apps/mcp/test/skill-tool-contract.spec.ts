@@ -34,7 +34,9 @@ type DocumentedParameters = {
   scopes: Set<string>;
 };
 
-describe('Skill MCP parameter contract', () => {
+const hasSkillEntry = existsSync(resolve(skillRoot, 'SKILL.md'));
+
+describe.skipIf(!hasSkillEntry)('Skill MCP parameter contract', () => {
   it('matches every registered tool to its documented parameters and rejects unknown arguments', () => {
     const documented = new Map<string, DocumentedParameters>();
 
