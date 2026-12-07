@@ -71,3 +71,20 @@ test('flags broken doc links and AGENTS.md budget/stale directives when checkDoc
   assert.ok(errors.some((e) => e.includes('[agents-stale-directive]')));
   assert.ok(errors.some((e) => e.includes('[broken-doc-link]')));
 });
+
+test('resolves angle-wrapped links, spaces and route groups without false missing targets', () => {
+  const errors = withTempRepo({
+    'README.md': '[route](<apps/web/app/(admin-auth)/login/page.tsx>)\n[guide](<docs/Run Book.md#steps>)\n[plain](docs/(ops)/guide.md)\n',
+    'apps/web/app/(admin-auth)/login/page.tsx': 'export const page = true;',
+    'docs/Run Book.md': '# Steps',
+    'docs/(ops)/guide.md': '# Guide',
+  }, (root) => checkRepoInvariants(root, { checkDocs: true }));
+  assert.deepEqual(errors, []);
+});
+
+test('still rejects missing angle-wrapped and parenthesized local links', () => {
+  const errors = withTempRepo({
+    'README.md': '[missing](<docs/No Guide.md>)\n[route](apps/web/app/(missing)/page.tsx)',
+  }, (root) => checkRepoInvariants(root, { checkDocs: true }));
+  assert.equal(errors.filter(error => error.includes('[broken-doc-link]')).length, 2);
+});

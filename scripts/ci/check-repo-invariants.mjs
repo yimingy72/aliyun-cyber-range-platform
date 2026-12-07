@@ -145,9 +145,9 @@ function checkDocHygiene(rootDir, errors, maxAgentsBytes) {
     const content = readFileSync(file, 'utf8')
       .replace(/```[\s\S]*?```/g, '')
       .replace(/<!--[\s\S]*?-->/g, '');
-    for (const match of content.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
-      const rawTarget = match[1];
-      if (!rawTarget || /^(?:https?:|mailto:|#)/.test(rawTarget)) continue;
+    for (const match of content.matchAll(/\[[^\]]*\]\((?:<([^>]+)>|((?:[^()\s]|\([^()\r\n]*\))+))(?:\s+["'][^"']*["'])?\)/g)) {
+      const rawTarget = match[1] ?? match[2];
+      if (!rawTarget || /^(?:[a-z][a-z\d+.-]*:|#)/i.test(rawTarget)) continue;
       const targetPath = rawTarget.split('#')[0];
       if (!targetPath) continue;
       const resolved = resolve(dirname(file), targetPath);

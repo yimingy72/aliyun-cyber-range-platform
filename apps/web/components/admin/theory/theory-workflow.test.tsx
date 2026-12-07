@@ -120,6 +120,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.platformTheme;
   window.history.replaceState(null, '', '/');
   vi.unstubAllGlobals();
 });
@@ -252,6 +253,33 @@ it('checks references after clicking Delete and only removes a paper after a fre
   fireEvent.click(allowed.getByRole('button', { name: '确认删除' }));
   await screen.findByText('我的试卷暂无试卷。');
   expect(deleted).toBe(true);
+});
+
+it.each(['cel', 'data-dense'])('cancels paper deletion from the row menu and restores its trigger in %s', async theme => {
+  document.documentElement.dataset.platformTheme = theme;
+  mocks.grants = ['teaching.paper.manage', 'teaching.paper.read', 'teaching.question.read'];
+  mocks.query = 'view=mine-papers';
+  const paper = { ...row, id: 'p1', title: '课堂卷', totalPoints: 3, questionCount: 1 };
+  const calls = respond(path => {
+    if (path.includes('/papers?')) return page([paper]);
+    if (path.endsWith('/papers/p1/delete-preview')) return {
+      title: paper.title, version: 1, hasHistory: false, canDelete: true, tasks: [],
+    };
+  });
+  render(<ContentLibrary resource="papers" />);
+  const table = within(await screen.findByRole('table', { name: '试卷列表' }));
+  const trigger = await table.findByRole('button', { name: '更多操作 课堂卷' });
+  expect(table.queryByRole('button', { name: '删除' })).toBeNull();
+  act(() => trigger.focus());
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '删除试卷' }));
+  await dialog.findByText('确认删除“课堂卷”？');
+  fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除试卷' })).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  expect(calls.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+  expect(table.getByRole('button', { name: '更多操作 课堂卷' })).toBe(trigger);
 });
 
 it.each([true,false])('only offers the paper builder when the required class permissions overlap: %s',async together=>{

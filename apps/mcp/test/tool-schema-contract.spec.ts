@@ -27,6 +27,19 @@ describe('MCP runtime tool schema contracts (independent of markdown skill prose
   it('rejects platform-managed internal fields on range_template_create', () => {
     const createTool = tools.find((tool) => tool.name === 'range_template_create');
     expect(createTool).toBeDefined();
+    const input = {
+      name: 'Fixture',
+      topologyGraph: {
+        schemaVersion: '2.0.0',
+        nodes: [
+          { id: 'router', kind: 'router', label: 'Router' },
+          { id: 'switch', kind: 'switch', label: 'Switch', zoneKey: 'zone-a', cidr: '10.0.1.0/24', purpose: 'lab',
+            aclRules: [], nat: { snatEnabled: false, dnatMappings: [] } },
+        ],
+        edges: [{ id: 'edge', fromNodeId: 'router', toNodeId: 'switch', relationType: 'manual' }],
+      },
+    };
+    expect(createTool!.inputSchema.safeParse(input).success).toBe(true);
 
     for (const forbiddenField of [
       'slug',
@@ -38,11 +51,15 @@ describe('MCP runtime tool schema contracts (independent of markdown skill prose
       'defaultZoneId',
     ]) {
       const parsed = createTool!.inputSchema.safeParse({
-        name: 'Fixture',
-        topologyGraph: { schemaVersion: '2.0.0', nodes: [], edges: [] },
+        ...input,
         [forbiddenField]: 'forbidden',
       });
       expect(parsed.success, `range_template_create must reject ${forbiddenField}`).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues, `${forbiddenField} must be rejected as an unknown key`).toEqual(expect.arrayContaining([
+          expect.objectContaining({ code: 'unrecognized_keys', keys: expect.arrayContaining([forbiddenField]) }),
+        ]));
+      }
     }
   });
 });

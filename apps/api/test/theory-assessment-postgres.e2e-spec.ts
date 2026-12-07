@@ -1406,6 +1406,17 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
       .expect(response => expect(response.body).toMatchObject({ scoreStatus: 'failed', score: null }));
     await request('get', learningTask(task.id), 'first').expect(200).expect(response =>
       expect(response.body.resultStatus).toBe('needs_review'));
+    await request('get', attemptPath(attempt.id), 'first').expect(200).expect(({ body }) => {
+      expect(body).toMatchObject({ state: 'submitted', scoreStatus: 'needs_review', questions: [] });
+      expect(body).not.toHaveProperty('score');
+    });
+    await request('post', `${attemptPath(attempt.id)}/submit`, 'first').send({ expectedRevision: 2 }).expect(200)
+      .expect(({ body }) => {
+        expect(body.revision).toBe(receipt.revision);
+        expect(body.scoreStatus).toBe('needs_review');
+        expect(body).not.toHaveProperty('score');
+      });
+    expect(await scoped(() => db.theoryAssessmentResult.count({ where: { attemptId: attempt.id } }))).toBe(1);
     await request('get', `${learnerApi}/records`, 'first').expect(200).expect(response =>
       expect(response.body).toMatchObject({ total: 0, nextCheckAt: null }));
   });

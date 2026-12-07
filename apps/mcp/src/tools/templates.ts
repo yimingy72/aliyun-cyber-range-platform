@@ -81,7 +81,7 @@ export const templateTools: ToolDefinition[] = [
   {
     name: 'range_template_create',
     title: '创建靶场模板',
-    description: '根据设计转换 Skill 产出的完整 topologyGraph 创建并保存靶场模板。平台固定创建 10.0.0.0/16 主 VPC，并附加 172.16.0.0/16、192.168.0.0/16；交换机必须落在这三段内。转换必须将镜像显示名解析为 platformImageAssetId 与 imageId；image 填显示名，imageId 与 imageStrategy.imageId 填当前云厂商的准确镜像 ID。ECS 顶层 privateIp 必须与第一张 NIC 一致；端口全开统一填写 1/65535，平台会按当前云厂商转换端口范围。交换机 DNAT 可为空，或按不同公网端口映射到多台 ECS；每个目标必须有该交换机上的网卡。公网入口由实际 DNAT 派生，无需设置 exposePublic。默认地域和可用区由后端基础配置注入，调用方不得查询或传入。仅传名称、描述和拓扑；slug、云厂商、IaC、模块路径及其他派生元数据由平台管理。MCP 会重新编译拓扑，调用方不得传 topologySpec、scenarioTemplateSpec、compiledProvisionSpec 或 compiledSpec。',
+    description: '根据完整 topologyGraph 创建并保存靶场模板。平台固定创建 10.0.0.0/16 主 VPC，并附加 172.16.0.0/16、192.168.0.0/16；交换机必须落在这三段内。转换必须将镜像显示名解析为 platformImageAssetId 与 imageId；image 填显示名，imageId 与 imageStrategy.imageId 填当前云厂商的准确镜像 ID。ECS 顶层 privateIp 必须与第一张 NIC 一致；端口全开统一填写 1/65535，平台会按当前云厂商转换端口范围。交换机 DNAT 可为空，或按不同公网端口映射到多台 ECS；每个目标必须有该交换机上的网卡。公网入口由实际 DNAT 派生，无需设置 exposePublic。默认地域和可用区由后端基础配置注入，调用方不得查询或传入。仅传名称、描述和拓扑；slug、云厂商、IaC、模块路径及其他派生元数据由平台管理。MCP 会重新编译拓扑，调用方不得传 topologySpec、scenarioTemplateSpec、compiledProvisionSpec 或 compiledSpec。',
     requiredScopes: ['templates:write'],
     inputSchema: templateCreateInputSchema,
     outputSchema: resourceOutputSchema,
@@ -137,7 +137,7 @@ export const templateTools: ToolDefinition[] = [
   {
     name: 'range_template_topology_detect_and_save',
     title: '检测并保存拓扑',
-    description: '对应平台“检测并保存”。将设计转换 Skill 产出的完整 topologyGraph 与当前模板元数据合并后编译、校验；仅在全部通过时保存。此操作不会发布到平台。',
+    description: '对应平台“检测并保存”。将完整 topologyGraph 与当前模板元数据合并后编译、校验；仅在全部通过时保存。此操作不会发布到平台。',
     requiredScopes: ['templates:write'],
     inputSchema: templateDetectAndSaveInputSchema,
     outputSchema: resultOutputSchema(

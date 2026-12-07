@@ -131,7 +131,7 @@ export const rangeSaveAsTemplateInputSchema = z.strictObject({
 export const rangeTopologyChangeInputSchema = z.strictObject({
   rangeInstanceId: identifier,
   expectedDraftRevision: z.number().int().min(0).describe('调用者编辑时读取的草稿版本；首次草稿可为 0。版本已变化时拒绝覆盖。'),
-  topologyGraph: topologyGraphSchema.describe('完整的实例拓扑图。由实例编排转换 Skill 生成；MCP 会自行编译运行规格，不能传派生字段。'),
+  topologyGraph: topologyGraphSchema.describe('完整的实例拓扑图。MCP 会自行编译运行规格，不能传派生字段。'),
   publicEntryProtocols: z.array(z.strictObject({ protocol: identifier, port: z.number().int().min(1).max(65535) })).min(1).optional(),
 });
 export const rangeSyncTemplateInputSchema = operationSchema.extend({

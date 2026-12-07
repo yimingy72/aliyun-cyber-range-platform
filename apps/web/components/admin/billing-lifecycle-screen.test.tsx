@@ -70,6 +70,26 @@ beforeEach(() => {
 afterEach(() => { clearBillingReadCache(); cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 describe('lifecycle billing interactions', () => {
+  it.each(['cel', 'data-dense'])('aligns billed amounts and row actions with their headers in %s', async theme => {
+    document.documentElement.dataset.platformTheme = theme;
+    try {
+      routeList(() => json(entries([entry({ amounts: [{ currency: 'CNY', pretaxAmount: 12.4 }] })])));
+      render(<BillingScreen />);
+      await screen.findByRole('button', { name: '查看 无账单靶机 账单详情' });
+      const table = screen.getByRole('table', { name: '实例与平台资产账目' });
+      for (const cell of table.querySelectorAll('[data-column-id="amount"]')) {
+        expect(cell.getAttribute('data-align')).toBe('right');
+        expect(cell.className).toContain('text-right');
+      }
+      expect(table.querySelectorAll('[data-column-id="amount"]')).toHaveLength(2);
+      const actionHeader = within(table).getByRole('columnheader', { name: '操作' });
+      expect(actionHeader.className).not.toContain('text-right');
+      expect(row('无账单靶机').querySelector('[data-column-id="action"]')?.className).not.toContain('text-right');
+    } finally {
+      delete document.documentElement.dataset.platformTheme;
+    }
+  });
+
   it('loads resource alerts only on request and preserves the current billing filters on return', async () => {
     mocks.isPlatformManager = true;
     routeList(url => url.pathname === '/admin/resource-alerts' ? json([])

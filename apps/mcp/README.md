@@ -2,7 +2,7 @@
 
 `apps/mcp` 为阿里云、腾讯云综合靶场平台提供 Streamable HTTP MCP。入站使用 OIDC access token，下游通过 Token Exchange 保持同一用户身份；不使用静态 Bearer 或共用平台 API token。
 
-客户端接入与排错见 [MCP 客户端接入手册](../../docs/product/2026-07-15-MCP客户端接入示例.md)。产品操作和完整参数表维护在 [项目 Skill](../../skills/SKILL.md)；当前会话的 `tools/list` 与 schema 优先于静态文档。
+客户端接入与排错见 [MCP 客户端接入手册](../../docs/product/2026-07-15-MCP客户端接入示例.md)。产品操作和参数通过当前会话的 `tools/list` 与 schema 查询。
 
 ## 服务端点
 
