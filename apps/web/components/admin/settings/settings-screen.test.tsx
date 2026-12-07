@@ -3,9 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CloudWorkspaceView } from '@/lib/admin-types';
 
-const { list, save, remove, select, replace, logout, state } = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), remove: vi.fn(), select: vi.fn(), replace: vi.fn(), logout: vi.fn(), state: { manager: true, sessionManager: true, active: true, workspaceId: 'ali' } }));
+const { list, save, backup, remove, select, replace, logout, state } = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), backup: vi.fn(), remove: vi.fn(), select: vi.fn(), replace: vi.fn(), logout: vi.fn(), state: { manager: true, sessionManager: true, active: true, workspaceId: 'ali' } }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
-vi.mock('@/lib/admin-api', async () => ({ ...await vi.importActual<typeof import('@/lib/admin-api')>('@/lib/admin-api'), fetchCloudWorkspaces: list, saveCloudAccount: save, deleteCloudAccount: remove }));
+vi.mock('@/lib/admin-api', async () => ({ ...await vi.importActual<typeof import('@/lib/admin-api')>('@/lib/admin-api'), fetchCloudWorkspaces: list, saveCloudAccount: save, platformBackup: backup, deleteCloudAccount: remove }));
 vi.mock('../use-admin-session', () => ({ useAdminSession: () => ({ token: 'fixture-token', profile: { id: 'root', username: 'admin', role: 'admin', isPlatformManager: state.sessionManager }, isAdmin: true, isReady: true, logout }) }));
 vi.mock('../cloud-workspace-provider', () => ({ cloudProviderLabel: (provider: string) => provider === 'tencent_cloud' ? '腾讯云' : '阿里云', useCloudWorkspace: () => ({ workspace: state.workspaceId === 'legacy-unbound' ? legacy : ali, profile: { id: 'root', username: 'admin', role: 'admin', isPlatformManager: state.manager }, isReady: true, isSwitching: false, refreshCurrent: async () => undefined, switchTo: select }) }));
 vi.mock('../admin-page-cache', () => ({ useAdminRouteIsActive: () => state.active }));
@@ -46,6 +46,23 @@ function expectCredentialsOnly(dialog: HTMLElement, idLabel: string, secretLabel
 describe('settings cloud workspaces', () => {
   beforeEach(() => { vi.clearAllMocks(); state.manager = true; state.sessionManager = true; state.active = true; state.workspaceId = 'ali'; list.mockResolvedValue([ali, tencent]); save.mockResolvedValue(tencent.contexts[0]); select.mockResolvedValue(undefined); remove.mockResolvedValue({ id: tencent.id, provider: tencent.provider, accountUid: tencent.accountUid, displayName: tencent.displayName, deletedAt: '2026-10-10T00:00:00Z', retainedData: true }); });
   afterEach(cleanup);
+  it('requires an explicit backup bucket even when the account already has an image import bucket', async () => {
+    const location = { bucket: 'teaching-backup', regionId: 'cn-beijing' };
+    backup.mockResolvedValueOnce({ state: 'idle', message: '', location: null })
+      .mockResolvedValue({ state: 'empty', message: '此桶中尚无该账号的完整平台备份。', location });
+    render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />);
+    await openMore(ali.displayName);
+    fireEvent.click(screen.getByRole('menuitem', { name: '平台数据备份' }));
+    const field = await screen.findByLabelText('备份桶名称') as HTMLInputElement;
+    expect(field.value).toBe('');
+    expect(screen.queryByRole('button', { name: '备份到 OSS' })).toBeNull();
+    fireEvent.change(field, { target: { value: location.bucket } });
+    fireEvent.change(screen.getByLabelText('桶所在地域'), { target: { value: location.regionId } });
+    fireEvent.click(screen.getByRole('button', { name: '绑定并检测备份' }));
+    expect(await screen.findByText(location.bucket)).toBeTruthy();
+    expect(backup).toHaveBeenCalledWith('https://fixture.invalid', 'fixture-token', ali.id, 'bind', location);
+    expect(screen.getByRole('button', { name: '备份到 OSS' })).toBeTruthy();
+  });
   it('filters providers without switching data and keeps image queries out of settings', async () => {
     render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />);
     await screen.findByText('111');

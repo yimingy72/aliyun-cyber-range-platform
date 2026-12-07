@@ -12,7 +12,7 @@ import threading
 import oss2
 import psycopg
 from installation import Existing, Installation, atomic_json
-from objects import Cloud
+from objects import Cloud, NAME, REGION
 
 
 def now():
@@ -28,18 +28,20 @@ class Jobs:
         self.states = json.loads(self.file.read_text()) if self.file.exists() else {}
         for uid, state in list(self.states.items()):
             if state["state"] in ("checking", "saving", "restoring"):
-                self.set(uid, "failed", "上次操作中断，可重新检测或备份。")
+                self.set(uid, "failed", "上次操作中断，可重新检测或备份。", state.get("location"))
         journal = installation.private / "cutover.json"
         if journal.exists():
             cut = json.loads(journal.read_text())
             self.install.finish(cut)
-            self.set(cut["uid"], "restored", "平台数据已导入，请用原平台账号重新登录。")
+            location = self.states.get(cut["uid"], {}).get("location")
+            self.set(cut["uid"], "restored", "平台数据已导入，请用原平台账号重新登录。", location)
 
-    def set(self, uid, state, message):
+    def set(self, uid, state, message, location):
         with self.lock:
-            result = {"state": state, "message": message, "updatedAt": now()}
-            self.states[uid] = result
-            atomic_json(self.file, self.states)
+            result = {"state": state, "message": message, "updatedAt": now(), "location": location}
+            updated = {**self.states, uid: result}
+            atomic_json(self.file, updated)
+            self.states = updated
             return result
 
     def accept(self, input):
@@ -48,82 +50,82 @@ class Jobs:
         if (
             not isinstance(uid, str)
             or not re.fullmatch("[0-9]{1,32}", uid)
-            or action not in ("status", "discover", "backup")
+            or action not in ("status", "bind", "discover", "backup")
         ):
             raise ValueError("操作无效")
         if action == "status":
-            return self.states.get(uid, {"state": "idle", "message": ""})
-        if (self.install.private / "cutover.json").exists():
-            return {
-                "state": "failed",
-                "message": "本机上次导入还在切换，需先恢复备份服务。",
-            }
-        cloud = Cloud(input)
+            return {"state": "idle", "message": "", "location": None, **self.states.get(uid, {})}
         if not self.busy.acquire(blocking=False):
-            current = self.states.get(uid)
-            if current and current["state"] in ("saving", "checking", "restoring"):
-                return current
-            return {"state": "failed", "message": "已有其他备份或恢复作业正在执行。"}
-        state = self.set(
-            uid,
-            "saving" if action == "backup" else "checking",
-            "正在备份平台数据。"
-            if action == "backup"
-            else "正在检测 OSS 中的平台备份。",
-        )
-        threading.Thread(
-            target=self.work, args=(uid, action, input, cloud), daemon=False
-        ).start()
-        return state
+            raise Busy("已有备份或恢复作业正在执行，请在结束后重试。")
+        try:
+            if (self.install.private / "cutover.json").exists():
+                raise Busy("上次导入正在切换，请先恢复本机备份服务。")
+            location = self.states.get(uid, {}).get("location")
+            if action == "bind":
+                name, region = input.get("bucket"), input.get("regionId")
+                if not isinstance(name, str) or not NAME.fullmatch(name):
+                    raise ValueError("请输入有效的 OSS 存储桶名称。")
+                if not isinstance(region, str) or len(region) > 64 or not REGION.fullmatch(region):
+                    raise ValueError("请输入有效的 OSS 桶地域。")
+                location = {"bucket": name, "regionId": region}
+            if not location:
+                raise ValueError("请先绑定备份存储桶。")
+            account = {**input, **location}
+            cloud = Cloud(account)
+            saving = action == "backup"
+            state = self.set(uid, "saving" if saving else "checking",
+                             "正在备份平台数据。" if saving else "正在检测所绑定桶中的平台备份。", location)
+            threading.Thread(target=self.work, args=(uid, action, account, cloud, location), daemon=False).start()
+            return state
+        except BaseException:
+            self.busy.release()
+            raise
 
-    def work(self, uid, action, account, cloud):
+    def work(self, uid, action, account, cloud, location):
+        def progress(state, message):
+            return self.set(uid, state, message, location)
+
         try:
             if action == "backup":
                 meta = self.install.backup(cloud)
-                self.set(
-                    uid,
+                progress(
                     "saved",
                     f"备份已保存至 {meta['bucket']}，共 {meta['size']:,} 字节。",
                 )
             else:
-                # On a retry with an explicit destination, a restricted RAM user only needs this bucket.
-                record = (
-                    cloud.latest(cloud.destination(), cloud.region)
-                    if cloud.default_bucket
-                    else cloud.discover()
-                )
+                record = cloud.latest(cloud.destination(), cloud.region)
                 if not record:
-                    self.set(uid, "empty", "此账号下尚未发现完整的平台备份。")
+                    progress("empty", "此桶中尚无该账号的完整平台备份。")
                     return
                 imported = self.install.runtime / "imported.json"
                 if (
                     imported.is_file()
                     and json.loads(imported.read_text()).get("id") == record["id"]
                 ):
-                    self.set(uid, "restored", "本机已导入这份备份。")
+                    progress("restored", "本机已导入这份备份。")
                     return
                 self.install.restore(
                     cloud,
                     record,
                     account,
-                    lambda state, message: self.set(uid, state, message),
+                    progress,
                 )
-                self.set(uid, "restored", "平台数据已导入。请用原平台账号重新登录。")
+                progress("restored", "平台数据已导入。请用原平台账号重新登录。")
         except Existing:
-            self.set(uid, "existing", "已找到备份。本机已有平台数据，已保留当前内容。")
+            progress("existing", "已找到备份。本机已有平台数据，已保留当前内容。")
+        except oss2.exceptions.NoSuchBucket:
+            progress("failed", "找不到绑定的 OSS 存储桶，请核对桶名和地域。")
         except (oss2.exceptions.ServerError, oss2.exceptions.RequestError):
-            self.set(
-                uid,
+            progress(
                 "failed",
                 "OSS 文件读写失败，请核对存储桶区域和备份目录的访问权限。",
             )
         except psycopg.errors.LockNotAvailable:
-            self.set(uid, "failed", "平台正在写入，请在操作结束后重试。")
+            progress("failed", "平台正在写入，请在操作结束后重试。")
         except ValueError as err:
             # Never forward SDK details, connection strings, paths or database contents.
             message = str(err)
-            self.set(
-                uid,
+            progress(
                 "failed",
                 message
                 if re.fullmatch(r"[\u3000-\u9fffA-Za-z 。，、]{1,110}", message)
@@ -131,9 +133,13 @@ class Jobs:
             )
         except Exception as err:
             print("platform backup operation failed:", type(err).__name__, flush=True)
-            self.set(uid, "failed", "平台数据操作未完成，请查看本机备份服务状态。")
+            progress("failed", "平台数据操作未完成，请查看本机备份服务状态。")
         finally:
             self.busy.release()
+
+
+class Busy(Exception):
+    pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -147,8 +153,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             state = self.server.jobs.accept(json.loads(self.rfile.read(size)))
             code = 200
-        except (ValueError, KeyError, TypeError):
-            state = {}
+        except Busy as err:
+            state = {"message": str(err)}
+            code = 409
+        except (ValueError, KeyError, TypeError) as err:
+            message = str(err)
+            state = {"message": message if re.fullmatch(r"[\u3000-\u9fffA-Za-z 。，、]{1,80}", message) else "备份请求无效。"}
             code = 400
         body = json.dumps(state, ensure_ascii=False).encode()
         self.send_response(code)
