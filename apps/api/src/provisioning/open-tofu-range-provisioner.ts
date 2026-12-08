@@ -396,7 +396,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
               assertNetworkPreparationPlan(networkPlan, planned);
               await input.onApplyStart?.();
               const beforeState = input.onResourceCreated ? await readWorkspaceState(workspace.workspaceDir) : null;
-              await recordApplyPlan(workspace.workspaceDir, networkPlan, input.billingTags?.PlatformCreateJobId);
+              await recordApplyPlan(workspace.workspaceDir, networkPlan, input.billingTags?.PlatformCreateJobId, 'targeted');
               const command = await this.applyWithCreationReceipts(input, workspace, networkPlanPath, networkPlan, beforeState);
               await completeApply(workspace.workspaceDir);
               return { result: command, message: 'New host network resources are ready.', stdoutExcerpt: command.stdout, stderrExcerpt: command.stderr };
