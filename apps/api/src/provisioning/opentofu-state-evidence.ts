@@ -7,7 +7,17 @@ const RECOVERY_REQUIRED = 'OpenTofu state recovery is required before proceeding
 
 type StateInstance = { address: string; type: string; module?: string; attributes: Record<string, unknown>; tainted: boolean };
 export type WorkspaceState = { lineage: string; serial: number; instances: StateInstance[] };
-export type ApplyEvidence = { submittedAt?: string; sourceProvisionJobId?: string; version: 1; addresses: string[]; createAddresses: string[]; priorLineage: string | null; priorSerial?: number | null; priorIds: Record<string, string> };
+export type ApplyEvidence = {
+  submittedAt?: string;
+  sourceProvisionJobId?: string;
+  version: 1;
+  addresses: string[];
+  createAddresses: string[];
+  priorLineage: string | null;
+  priorSerial?: number | null;
+  priorIds: Record<string, string>;
+  preservedIds?: Record<string, string>;
+};
 
 export async function fileExists(file: string) {
   try { await fs.stat(file); return true; } catch (error) {
@@ -63,17 +73,24 @@ async function readEvidence(dir: string, file = APPLY_PENDING_FILE): Promise<App
         !Object.entries(value.priorIds).every(([key, id]) => value.createAddresses.includes(key) && typeof id === 'string' && id.length > 0) ||
         !(value.priorLineage === null || typeof value.priorLineage === 'string' && Boolean(value.priorLineage.trim()))
         || value.priorSerial !== undefined && value.priorSerial !== null && (!Number.isSafeInteger(value.priorSerial) || value.priorSerial < 0 || value.priorLineage === null)) return 'unknown';
+    if (value.preservedIds !== undefined &&
+        (!value.preservedIds || typeof value.preservedIds !== 'object' || Array.isArray(value.preservedIds) ||
+          !Object.entries(value.preservedIds).every(([address, id]) => value.addresses.includes(address) &&
+            !value.createAddresses.includes(address) && typeof id === 'string' && id.trim()))) return 'unknown';
     return value;
   } catch { return 'unknown'; }
 }
 
 function stateCoversPlan(state: WorkspaceState | null, evidence: ApplyEvidence) {
-  const addresses = state?.instances.map(instance => instance.address) ?? [];
-  return Boolean(state && (!evidence.priorLineage || evidence.priorLineage === state.lineage) &&
-    (evidence.priorSerial == null || state.serial >= evidence.priorSerial) &&
-    !state.instances.some(instance => instance.tainted) && new Set(addresses).size === addresses.length &&
-    evidence.addresses.length === addresses.length && evidence.addresses.every(address => addresses.includes(address)) &&
-    Object.entries(evidence.priorIds).every(([address, id]) => state.instances.find(instance => instance.address === address)?.attributes.id !== id));
+  if (!state || (evidence.priorLineage && evidence.priorLineage !== state.lineage) ||
+      (evidence.priorSerial != null && state.serial < evidence.priorSerial) ||
+      state.instances.some(instance => instance.tainted)) return false;
+  const resourceIds = new Map(state.instances.map(instance => [instance.address, instance.attributes.id]));
+  return resourceIds.size === state.instances.length &&
+    resourceIds.size === evidence.addresses.length &&
+    evidence.addresses.every(address => resourceIds.has(address)) &&
+    Object.entries(evidence.priorIds).every(([address, id]) => resourceIds.get(address) !== id) &&
+    Object.entries(evidence.preservedIds ?? {}).every(([address, id]) => resourceIds.get(address) === id);
 }
 
 export async function hasUnresolvedApply(dir: string, state: WorkspaceState | null) {
@@ -96,7 +113,7 @@ export async function assertWorkspaceCanApply(dir: string, requireState = false)
   return state;
 }
 
-export async function recordApplyPlan(dir: string, plan: unknown, sourceProvisionJobId?: string) {
+export async function recordApplyPlan(dir: string, plan: unknown, sourceProvisionJobId?: string, scope: 'full' | 'targeted' = 'full') {
   const value = plan as any;
   const addresses: string[] = [];
   const collect = (module: any) => {
@@ -120,8 +137,26 @@ export async function recordApplyPlan(dir: string, plan: unknown, sourceProvisio
     }
   }
   const state = await assertWorkspaceCanApply(dir);
-  const priorIds = Object.fromEntries((state?.instances ?? []).filter(instance => createAddresses.includes(instance.address)).map(instance => [instance.address, instance.attributes.id as string]));
-  const evidence: ApplyEvidence = { submittedAt: new Date().toISOString(), ...(sourceProvisionJobId ? { sourceProvisionJobId } : {}), version: 1, addresses, createAddresses, priorLineage: state?.lineage ?? null, priorSerial: state?.serial ?? null, priorIds };
+  const existingResources = state?.instances ?? [];
+  const creates = new Set(createAddresses);
+  const priorIds = Object.fromEntries(existingResources.filter(instance => creates.has(instance.address))
+    .map(instance => [instance.address, instance.attributes.id as string]));
+  const evidence: ApplyEvidence = {
+    submittedAt: new Date().toISOString(),
+    ...(sourceProvisionJobId ? { sourceProvisionJobId } : {}),
+    version: 1,
+    addresses,
+    createAddresses,
+    priorLineage: state?.lineage ?? null,
+    priorSerial: state?.serial ?? null,
+    priorIds,
+  };
+  if (scope === 'targeted') {
+    // Targeted network plans omit existing resources that must survive the apply.
+    evidence.addresses = [...new Set([...addresses, ...existingResources.map(instance => instance.address)])];
+    evidence.preservedIds = Object.fromEntries(existingResources.filter(instance => !creates.has(instance.address))
+      .map(instance => [instance.address, instance.attributes.id as string]));
+  }
   await fs.writeFile(path.join(dir, APPLY_PENDING_FILE), JSON.stringify(evidence), { mode: 0o600 });
 }
 

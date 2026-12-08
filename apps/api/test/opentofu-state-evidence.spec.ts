@@ -122,6 +122,64 @@ describe('persisted apply evidence', () => {
     await runner.destroy(options);
     await expect(assertDestroyComplete(dir, prior, false)).resolves.toBeUndefined();
   }, 30000);
+
+  it('completes a targeted network apply with existing resources outside the plan, then verifies the full apply', async () => {
+    const main = path.join(dir, 'main.tf');
+    const existing = 'resource "terraform_data" "existing" { input = "existing host" }\n';
+    await fs.writeFile(main, existing);
+    const runner = new OpenTofuRunner();
+    const options = { workspaceDir: dir, planFilePath: path.join(dir, 'plan') };
+    await runner.init(options);
+    await runner.plan(options);
+    await recordApplyPlan(dir, await runner.showPlan(options));
+    await runner.apply(options);
+    await completeApply(dir);
+    const before = (await readWorkspaceState(dir, true))!;
+
+    await fs.writeFile(main, `${existing}
+resource "terraform_data" "network" { input = "new network" }
+resource "terraform_data" "host" { input = terraform_data.network.id }
+`);
+    await runner.plan({ ...options, targets: ['terraform_data.network'] });
+    const networkPlan = await runner.showPlan<{ planned_values: { root_module: { resources: { address: string }[] } } }>(options);
+    expect(networkPlan.planned_values.root_module.resources.map(item => item.address))
+      .toEqual(['terraform_data.network']);
+    await recordApplyPlan(dir, networkPlan, 'update-job', 'targeted');
+    await runner.apply(options);
+    await completeApply(dir);
+    const withNetwork = (await assertWorkspaceCanApply(dir, true))!;
+    expect(withNetwork.instances.map(item => item.address).sort())
+      .toEqual(['terraform_data.existing', 'terraform_data.network']);
+    expect(withNetwork.instances.find(item => item.address === 'terraform_data.existing')?.attributes.id)
+      .toBe(before.instances[0].attributes.id);
+
+    await runner.plan(options);
+    await recordApplyPlan(dir, await runner.showPlan(options), 'update-job');
+    await runner.apply(options);
+    await completeApply(dir);
+    expect((await assertWorkspaceCanApply(dir, true))!.instances.map(item => item.address).sort())
+      .toEqual(['terraform_data.existing', 'terraform_data.host', 'terraform_data.network']);
+  }, 30000);
+
+  it('retains recovery evidence when a targeted apply changes the identity of a resource outside its plan', async () => {
+    const plan = {
+      planned_values: { root_module: { resources: [{ mode: 'managed', address: 'terraform_data.network' }] } },
+      resource_changes: [{ mode: 'managed', address: 'terraform_data.network', change: { actions: ['create'] } }],
+    };
+    await write(dir, fixtureState);
+    await recordApplyPlan(dir, plan, 'update-job', 'targeted');
+    const state = structuredClone(fixtureState);
+    state.serial += 1;
+    state.resources.push({
+      mode: 'managed', type: 'terraform_data', name: 'network', instances: [{ attributes: { id: 'network-id' } }],
+    });
+    state.resources[0].instances[0].attributes.id = 'unexpected-fixture-id';
+    await write(dir, state);
+
+    await expect(completeApply(dir)).rejects.toThrow('recovery is required');
+    expect(await hasUnresolvedApply(dir, await readWorkspaceState(dir, true))).toBe(true);
+  });
+
   it('blocks blind retry after a real failed provisioner, destroys tracked local resources and retains uncertainty', async () => {
     await fs.writeFile(path.join(dir, 'main.tf'), `resource "terraform_data" "broken" {
   provisioner "local-exec" { command = "exit 1" }
