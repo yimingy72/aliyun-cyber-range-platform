@@ -15,7 +15,6 @@ import { AdminActionNotice } from '../shared/admin-action-notice';
 import { AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
 import { AdminPageHeader } from '../shared/admin-page-header';
 import { AdminPaginatedList } from '../shared/admin-paginated-list';
-import { AdminWorkbenchControls } from '../shared/admin-workbench-controls';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
 import { contentApi, kindName, questionDisplayText, visibilityChoices, type PaperRow, type QuestionRow } from './content-model';
 import { PaperNameDialog } from './paper-name-dialog';
@@ -179,6 +178,13 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
   const itemUrl = (id: string) => `${path}/${encodeURIComponent(id)}?${new URLSearchParams({ returnTo: href })}`;
   const canCreate = canRead && api.canOpen(`${path}/new`);
   const canCreateTask = papers && api.canOpen(`${tasksPath}/new`);
+  const questionToRemove = !papers && canCreate && remove && !background && !list.error
+    ? list.data?.items.find(row => row.id === remove.id && row.version === remove.version && row.versionId === remove.versionId
+      && row.allowedActions.edit && row.allowedActions.delete)
+    : undefined;
+  useEffect(() => {
+    if (!papers && remove && !questionToRemove) setRemove(null);
+  }, [papers, remove, questionToRemove]);
   function copy(row: Row) {
     void mutation.run(() => api.request<{ id: string }>(`${contentApi}/${resource}/${encodeURIComponent(row.id)}/copy`, 'POST', { versionId: row.versionId }),
       saved => router.push(`${path}/${encodeURIComponent(saved.id)}?${new URLSearchParams({ returnTo: `${path}?view=mine-${resource}` })}`));
@@ -216,10 +222,26 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
       </DropdownMenuContent></DropdownMenu>}
     </div>;
   }
-  return <div data-paper-directory={papers || undefined} className={`admin-screen admin-pagination-screen ${layout.catalog}`}><section className="admin-workbench-surface admin-pagination-surface">
+  return <div data-paper-directory={papers || undefined} className={`admin-screen admin-pagination-screen ${layout.catalog}`}><Tabs asChild className="gap-0" value={scope} onValueChange={value => {
+    const target = value === 'mine' ? 'mine' : 'platform';
+    navigate(new URLSearchParams(history[target] ?? `view=${target}-${resource}`));
+  }}><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title={title}
       description={papers ? '查看平台和自己的试卷，核对题量与总分。' : '按题型和标签查找理论题与实操题。'}
-      filters={canRead && <form role="search" className="relative w-52 max-w-full" onSubmit={event => {
+      filters={canRead && <>
+        <TabsList variant="line" aria-label={`${title}范围`}>
+          <TabsTrigger value="platform">{papers ? '平台试卷' : '平台题库'}</TabsTrigger>
+          <TabsTrigger value="mine">{papers ? '我的试卷' : '我的题库'}</TabsTrigger>
+        </TabsList>
+        {!papers && <QuestionCategories value={category} onChange={value => {
+          if (value === category) return;
+          const next = new URLSearchParams(committed);
+          if (value === 'practical') next.set('category', value); else next.delete('category');
+          next.delete('type');
+          next.delete('page');
+          navigate(next);
+        }} />}
+        <form role="search" className={layout.catalogSearch} onSubmit={event => {
         event.preventDefault();
         if (changingView) return;
         const search = String(new FormData(event.currentTarget).get('keyword') ?? '').trim();
@@ -232,35 +254,19 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
         <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input ref={searchBox} key={committed} name="keyword" className="pl-8" type="search" maxLength={160} enterKeyHint="search" aria-label={`搜索${noun}`} defaultValue={initialSearch} disabled={changingView}
           placeholder={papers ? '搜索卷名、题数、分值' : category === 'theory' ? '搜索题干、题型、标签' : '搜索题名、标签'} />
-      </form>}
+      </form></>}
       action={canCreate && (papers ? <Button ref={createButton} size="sm" onClick={event => { opener.current = event.currentTarget; setNaming(true); }}><Plus aria-hidden="true" />创建试卷</Button>
         : <Button ref={createButton} id="teaching-library-create-question" size="sm" onClick={() => setCreatingQuestion(true)}><Plus aria-hidden="true" />新建{category === 'theory' ? '理论题' : '实操题'}</Button>)} />
-    {canRead ? <Tabs className="min-h-0 flex-1 gap-2" value={scope} onValueChange={value => {
-      const target = value === 'mine' ? 'mine' : 'platform';
-      navigate(new URLSearchParams(history[target] ?? `view=${target}-${resource}`));
-    }}>
-      <AdminWorkbenchControls filtersAtStart views={<TabsList variant="line" aria-label={`${title}范围`}>
-        <TabsTrigger value="platform">{papers ? '平台试卷' : '平台题库'}</TabsTrigger>
-        <TabsTrigger value="mine">{papers ? '我的试卷' : '我的题库'}</TabsTrigger>
-      </TabsList>} filters={!papers && <div className={layout.filterGroup}>
-        <QuestionCategories value={category} onChange={value => {
-          if (value === category) return;
-          const next = new URLSearchParams(committed);
-          if (value === 'practical') next.set('category', value); else next.delete('category');
-          next.delete('type');
-          next.delete('page');
-          navigate(next);
-        }} />
-      </div>} />
+    {canRead ? <>
       <ErrorMessage message={mutation.error} />
-      <TabsContent value={scope} className="admin-list-toolbar-panel flex min-h-0 flex-1 flex-col">
+      <TabsContent value={scope} className="admin-list-toolbar-panel mt-2 flex min-h-0 flex-1 flex-col">
         <AdminPaginatedList footer={<AdminPaginationControls label={`${noun}分页`} pageSize={size} pagination={pagination} isTotalKnown={Boolean(list.data)} isPending={!list.data && !list.error}
           onPageSizeChange={value => { setPageSize(value); const next = new URLSearchParams(committed); next.set('pageSize', String(value)); next.delete('page'); navigate(next); }}
           onPageSelect={value => { const next = new URLSearchParams(committed); next.set('page', String(value)); navigate(next); }} />}>
           <RecordsTable label={papers ? '试卷列表' : category === 'theory' ? '理论题目' : '实操题目'} columns={listColumns(resource, mine, category === 'practical')} rows={list.data?.items} error={list.error} retry={list.retry}
             empty={keyword || filters.size ? '没有符合条件的内容。' : `${mine ? '我的' : '平台'}${papers ? '试卷' : '题库'}暂无${papers ? '试卷' : category === 'theory' ? '理论题' : '实操题'}。`} id={row => row.id} cell={(row, key) => {
               if (key === 'title') {
-                if ('type' in row && row.type !== 'practical') return <span className="block truncate font-semibold">{questionDisplayText(row)}</span>;
+                if ('type' in row && row.type !== 'practical') return <AdminDataTableText className="font-semibold" tooltipContent={questionDisplayText(row)}>{questionDisplayText(row)}</AdminDataTableText>;
                 return <AdminDataTableText tooltipContent={row.title}><AdminRouteLink scroll={false} className={styles.rowTitle} href={itemUrl(row.id)}
                   onClick={event => { opener.current = event.currentTarget; }}>{row.title}</AdminRouteLink></AdminDataTableText>;
               }
@@ -279,7 +285,7 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
             }} />
         </AdminPaginatedList>
       </TabsContent>
-    </Tabs> : <p className="p-3 text-sm text-muted-foreground">当前账号没有{noun}读取权限。</p>}
+    </> : <p className="p-3 text-sm text-muted-foreground">当前账号没有{noun}读取权限。</p>}
     {(creatingQuestion || createFromLink) && canCreate && <QuestionForm category={category} back={href} onDismiss={() => {
       setCreatingQuestion(false);
       if (createFromLink) navigate(new URLSearchParams(committed));
@@ -300,11 +306,11 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
     }} />}
     {paperToRemove && <PaperDeleteDialog key={paperToRemove.id} id={paperToRemove.id} onClose={() => { setRemove(null); list.retry(); }}
       onDeleted={title => { setRemove(null); list.retry(); setNotice(`已删除“${title}”。`); }} />}
-    <ConfirmActionDialog open={!papers && !!remove} title={`删除${noun}`} description={`确认删除“${remove?.title ?? ''}”？`} confirmLabel="确认删除" pending={mutation.busy}
+    <ConfirmActionDialog open={Boolean(questionToRemove)} title={`删除${noun}`} description={`确认删除“${questionToRemove?.title ?? ''}”？`} confirmLabel="确认删除" pending={mutation.busy}
       onOpenChange={open => { if (!open) setRemove(null); }} onConfirm={() => {
-        if (remove) void mutation.run(() => api.request(`${contentApi}/${resource}/${encodeURIComponent(remove.id)}?expectedVersion=${remove.version}`, 'DELETE')
-          .finally(() => { setRemove(null); list.retry(); }), () => setNotice(`已删除“${remove.title}”。`));
+        if (questionToRemove) void mutation.run(() => api.request(`${contentApi}/${resource}/${encodeURIComponent(questionToRemove.id)}?expectedVersion=${questionToRemove.version}`, 'DELETE')
+          .finally(() => { setRemove(null); list.retry(); }), () => setNotice(`已删除“${questionToRemove.title}”。`));
       }} />
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
-  </section></div>;
+  </section></Tabs></div>;
 }

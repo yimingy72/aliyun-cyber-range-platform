@@ -1,0 +1,15 @@
+.recordFacts { display: grid; gap: 8px; padding-block: 12px; border-block-end: 1px solid var(--border); font-size: .8125rem; }
+.recordFacts > div { display: grid; grid-template-columns: 5rem minmax(0,1fr); gap: 12px; }
+.recordFacts dt { color: var(--muted-foreground); }
+.recordFacts dd { overflow-wrap: anywhere; }
+.taskFilters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.taskFilters > form { flex: 1 1 13.5rem; max-width: 25rem; min-width: 0; }
+.taskFilters > [role='combobox'] { width: fit-content; min-width: 6.25rem; }
+.learnerBrief { width: min(100%, 66rem); min-width: 0; }
+.recordScore { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; margin-block-end: 4px; overflow-wrap: anywhere; }
+.recordScore strong { font-size: 1.25rem; }
+@media (max-width: 560px) {
+  .taskFilters > form { flex-basis: 100%; max-width: none; }
+  :global(html[data-platform-theme]) .learnerBrief > dl { grid-template-columns: minmax(0,1fr); }
+  :global(html[data-platform-theme]) .learnerBrief > dl > div + div { border-inline-start: 0; border-block-start: 1px solid var(--border); }
+}

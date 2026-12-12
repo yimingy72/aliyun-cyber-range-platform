@@ -295,6 +295,10 @@ describe('AdminWorkspaceShell', () => {
       '/admin/scenarios',
     );
     expect(within(navigationDialog).queryByRole('link', { name: /基础配置/i })).toBeNull();
+    const modules = within(navigationDialog).getByRole('navigation', { name: '业务模块' });
+    expect(within(modules).getByRole('link', { name: '工作台' }).getAttribute('href')).toBe('/admin/workbench');
+    expect(within(modules).getByRole('link', { name: '靶场管理' }).getAttribute('aria-current')).toBe('page');
+    expect(within(modules).queryByRole('link', { name: '教学管理' })).toBeNull();
   });
 
   it('marks a different destination as pending until the pathname reaches it', async () => {

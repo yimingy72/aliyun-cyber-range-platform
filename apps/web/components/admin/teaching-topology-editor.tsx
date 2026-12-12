@@ -96,7 +96,7 @@ function Edit({ initial, endpoint, request, onClose }: { initial: DraftView; end
     <RangeInstanceTopologyWorkspace nodes={graph.nodes} edges={graph.edges} regions={graph.regions} editable layoutOnly selection={selection}
       onSelectionChange={setSelection} onRegionsChange={regions => change({ ...graph, regions })} onUndo={() => step(true)} onRedo={() => step(false)}
       onLayoutAll={() => change({ ...graph, nodes: layoutTopology(graph.nodes, graph.edges) })}
-      onPositionsCommit={positions => { const moved = new Map(positions.map(item => [item.id, item.position])); change({ ...graph, nodes: graph.nodes.map(item => moved.has(item.id) ? { ...item, position: moved.get(item.id) } : item) }); }} />
+      onPositionsCommit={(positions, regions) => { const moved = new Map(positions.map(item => [item.id, item.position])); change({ ...graph, ...(regions ? { regions } : {}), nodes: graph.nodes.map(item => moved.has(item.id) ? { ...item, position: moved.get(item.id) } : item) }); }} />
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {error && !confirm && <AdminNotice tone="error">{error}</AdminNotice>}
     {adding && <AdminDialog open size="compact" title="添加运行主机" onOpenChange={setAdding} footer={<><Button variant="outline" onClick={() => setAdding(false)}>取消</Button><Button disabled={!hostName.trim() || !ip.trim() || !sourceId} onClick={addHost}>加入草稿</Button></>}>

@@ -1,18 +1,13 @@
-.filterGroup, .actions, .answerOption {
+.actions, .answerOption {
   display: flex;
   align-items: center;
   gap: .5rem;
 }
-.filterGroup {
-  gap: .75rem;
-  flex-wrap: wrap;
-}
-.filterGroup [role='group'] {
-  padding-inline-start: .75rem;
-  border-inline-start: 1px solid var(--border);
-}
 .actions { gap: .25rem; white-space: nowrap; }
 .catalog .actions [data-platform-button]:not([data-size^='icon']) { padding-inline: .48rem; }
+.catalogSearch { position: relative; width: 13rem; max-width: 100%; min-width: 0; }
+.catalog :global(.admin-page-header-tools) { gap: 8px 12px; }
+.catalog :global(.admin-page-header-tools) [data-slot='tabs-trigger']::after { display: none; }
 .questionForm { display: grid; gap: 1rem; min-width: 0; }
 .questionForm > label:first-of-type input { font-weight: 600; }
 .questionForm > label textarea { min-height: 5.5rem; line-height: 1.55; }
@@ -89,6 +84,8 @@
 .sourceNodes label { display: flex; min-width: 0; align-items: baseline; gap: 6px; }
 .sourceNodes label input { flex: none; accent-color: var(--primary); }
 @media (max-width: 780px) {
+  .theoryMetadata { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .theoryMetadata > :last-child { grid-column: 1 / -1; }
   .practicalMetadata { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .resourceField { grid-column: 1 / -1; grid-row: 1; }
   .sourceLayout { grid-template-columns: minmax(0,1fr); }

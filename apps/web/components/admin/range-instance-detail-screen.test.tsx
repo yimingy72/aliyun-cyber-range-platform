@@ -1963,13 +1963,13 @@ describe('RangeInstanceDetailScreen', () => {
     expect(row.textContent).not.toContain('2222');
   });
 
-  it('leaves the body blank while the initial detail request is pending', () => {
+  it('shows the shared loading status while the initial detail request is pending', () => {
     fetchRangeInstanceDetailMock.mockReset();
     fetchRangeInstanceDetailMock.mockReturnValue(new Promise(() => {}));
     render(<RangeInstanceDetailScreen rangeId="range-1" />);
     const status = screen.getByRole('status', { name: '正在加载实例详情' });
     expect(status.getAttribute('aria-busy')).toBe('true');
-    expect(status.classList.contains('sr-only')).toBe(true);
+    expect(status.classList.contains('admin-route-placeholder')).toBe(true);
     expect(screen.queryByTestId('table-loading-row')).toBeNull();
   });
 

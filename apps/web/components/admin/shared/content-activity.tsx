@@ -11,5 +11,5 @@ export function ContentActivity({ label = '正在加载内容' }: { label?: stri
 export function AdminRoutePlaceholder({ label }: { label?: string } = {}) {
   const title = useContext(AdminRouteTitleContext);
   const message = label ?? (title ? `正在打开${title}` : '正在打开页面');
-  return <span className="sr-only" data-load-pending="" role="status" aria-busy="true" aria-label={message}>{message}</span>;
+  return <div className="admin-route-placeholder" data-load-pending="" role="status" aria-busy="true" aria-label={message}>{message}</div>;
 }

@@ -312,6 +312,11 @@ describe('BillingScreen', () => {
         expect.objectContaining({ userId: 'user-1' }),
       );
     });
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    await waitFor(() => expect(fetchBillingUserGroupsMock).toHaveBeenLastCalledWith(
+      'http://localhost:3001', 'dev-admin-token', expect.objectContaining({ userId: undefined, page: 1 }),
+    ));
+    expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
   });
 
   it('keeps the fee detail workspace present while launch groups are loading', async () => {

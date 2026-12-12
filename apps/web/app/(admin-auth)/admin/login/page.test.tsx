@@ -88,6 +88,8 @@ describe('AdminLoginPage', () => {
   it('redirects to the Keycloak authorization endpoint with PKCE as soon as the page loads', async () => {
     vi.stubEnv('NEXT_PUBLIC_PLATFORM_AUTH_MODE', 'legacy');
     render(<AdminLoginPage />);
+    expect(screen.getByRole('status').textContent).toContain('正在连接登录服务');
+    expect(screen.getByRole('status').getAttribute('aria-busy')).toBe('true');
     await waitFor(() => {
       expect(navigate).toHaveBeenCalledTimes(1);
     });

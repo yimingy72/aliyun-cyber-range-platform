@@ -2302,6 +2302,24 @@ describe('ImageCenterScreen', () => {
       clock.mockRestore();
     }
   });
+  it('keeps a blank rename draft open with validation and restores the row menu focus', async () => {
+    const asset = createPlatformImageAsset({ id: 'rename-validation', imageId: 'fixture-rename-validation', displayName: '名称校验镜像', ownerUserId: 'admin-user', visibility: 'platform' });
+    fetchPlatformImagesMock.mockResolvedValue({ items: [asset] });
+    render(<ImageCenterScreen />);
+    const row = (await screen.findByText('名称校验镜像')).closest('tr')!;
+    const more = within(row).getByRole('button', { name: '更多操作' });
+    fireEvent.keyDown(more, { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('menuitem', { name: '重命名' }));
+    const dialog = screen.getByRole('dialog', { name: '编辑镜像名称' });
+    fireEvent.change(within(dialog).getByLabelText('镜像名'), { target: { value: '   ' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存信息' }));
+    expect(within(dialog).getByRole('alert').textContent).toBe('请输入镜像名。');
+    expect(renamePlatformImageMock).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消编辑' }));
+    await waitFor(() => expect(document.activeElement).toBe(more));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it.each([['rename', false], ['retract', false], ['retract', true]] as const)('audit-ui: discards an old platform list after %s (failed read: %s) and finishes refreshing', async (action, failedRead) => {
     const asset = createPlatformImageAsset({ id: 'platform-image-1', imageId: 'm-custom-001', displayName: 'Original asset', visibility: 'platform', ownerUserId: 'admin-user' });
     let resolveOldList!: (value: PlatformImageAssetListPayload) => void;

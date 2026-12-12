@@ -222,6 +222,9 @@
     flex-wrap: wrap;
   }
   .paperDialog > :global(.admin-dialog-header) > div > div {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
     flex-wrap: wrap;
   }
 }

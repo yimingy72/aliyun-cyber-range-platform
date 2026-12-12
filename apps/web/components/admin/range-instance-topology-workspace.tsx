@@ -37,7 +37,7 @@ type RangeInstanceTopologyWorkspaceProps = {
   onDeleteSelection?: () => void;
   onLayoutAll?: () => void;
   onNodeActivate?: (nodeId: string) => void;
-  onPositionsCommit?: (positions: NodePositionCommit[]) => void;
+  onPositionsCommit?: (positions: NodePositionCommit[], regions?: TopologyRegion[]) => void;
   onRedo?: () => void;
   onSelectionChange?: (selection: TopologySelection) => void;
   onUndo?: () => void;
@@ -111,8 +111,8 @@ export function RangeInstanceTopologyWorkspace({
     onSelectNode?.(nodeId);
   }
 
-  function handlePositionsCommit(positions: NodePositionCommit[]) {
-    onPositionsCommit?.(positions);
+  function handlePositionsCommit(positions: NodePositionCommit[], nextRegions?: TopologyRegion[]) {
+    onPositionsCommit?.(positions, nextRegions);
     positions.forEach(({ id, position }) => onMoveNode?.(id, position));
   }
 

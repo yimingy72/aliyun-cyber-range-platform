@@ -300,15 +300,16 @@ function readTemplateTopologyGraph(template: RangeTemplate | null) {
 function readPersistedTopologyGraphSignature(template: RangeTemplate | null) {
   const topologyGraph = readTemplateTopologyGraph(template);
 
-  return readGraphSignature(
-    topologyGraph && Array.isArray((topologyGraph as { nodes?: unknown }).nodes)
+  // Keep the cache identity compatible with drafts written by earlier editors.
+  return JSON.stringify({
+    nodes: topologyGraph && Array.isArray((topologyGraph as { nodes?: unknown }).nodes)
       ? readNodesFromRawTopologyGraph(topologyGraph)
       : [],
-    topologyGraph && Array.isArray((topologyGraph as { edges?: unknown }).edges)
+    edges: topologyGraph && Array.isArray((topologyGraph as { edges?: unknown }).edges)
       ? readEdgesFromRawTopologyGraph(topologyGraph)
       : [],
-    topologyGraph?.regions,
-  );
+    ...topologyRegionFields(topologyGraph?.regions),
+  });
 }
 
 function readResolvedTopologyGraph(template: RangeTemplate | null, fallbackTemplateId?: string) {
@@ -324,7 +325,10 @@ function readResolvedTopologyGraph(template: RangeTemplate | null, fallbackTempl
 }
 
 function readGraphSignature(nodes: TemplateNode[], edges: TemplateEdge[], regions?: unknown) {
-  return JSON.stringify({ nodes, edges, ...topologyRegionFields(regions) });
+  return JSON.stringify({ nodes, edges, ...topologyRegionFields(regions) }, (_key, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
+  });
 }
 
 function readNodesFromRawTopologyGraph(topologyGraph: Record<string, unknown>) {
@@ -1208,7 +1212,7 @@ function TemplateEditorScreenContent({
     historyRef.current = createTopologyHistory({ nodes, edges, viewport, ...topologyRegionFields(regions) });
   }
 
-  const [, setHistoryState] = useState<TopologyHistory>(historyRef.current);
+  const [history, setHistoryState] = useState<TopologyHistory>(historyRef.current);
 
   function currentProvider() { return templateProvider(template ?? providedTemplate, workspace?.provider); }
 
@@ -1575,6 +1579,7 @@ function TemplateEditorScreenContent({
 
   function commitSnapshot(next: TopologySnapshot, message: string) {
     const nextHistory = pushTopologySnapshot(historyRef.current!, next);
+    if (nextHistory === historyRef.current) return;
     historyRef.current = nextHistory;
     setHistoryState(nextHistory);
     setNodes(next.nodes);
@@ -1833,7 +1838,7 @@ function TemplateEditorScreenContent({
     setIsPropertyPanelOpen(false);
   }
 
-  function handlePositionsCommit(positions: Array<{ id: string; position: { x: number; y: number } }>) {
+  function handlePositionsCommit(positions: Array<{ id: string; position: { x: number; y: number } }>, nextRegions?: TopologyRegion[]) {
     if (!canEdit || isSubmitting) {
       return;
     }
@@ -1843,13 +1848,15 @@ function TemplateEditorScreenContent({
         .filter(({ position }) => Number.isFinite(position.x) && Number.isFinite(position.y))
         .map(({ id, position }) => [id, position]),
     );
-    const nextNodes = nodes.map((node) =>
-      positionsById.has(node.id)
-        ? { ...node, position: positionsById.get(node.id)! }
-        : node,
-    );
+    const nextNodes = nodes.map((node) => {
+      const position = positionsById.get(node.id);
+      return position && (node.position?.x !== position.x || node.position?.y !== position.y)
+        ? { ...node, position }
+        : node;
+    });
+    if (nextNodes.every((node, index) => node === nodes[index]) && !nextRegions) return;
 
-    commitSnapshot({ nodes: nextNodes, edges, viewport }, '已移动选中节点。');
+    commitSnapshot({ nodes: nextNodes, edges, viewport, ...(nextRegions ? { regions: nextRegions } : {}) }, '已移动选中节点。');
   }
 
   function handleViewportCommit(nextViewport: TopologyViewport) {
@@ -2113,6 +2120,9 @@ function TemplateEditorScreenContent({
       <div className="template-editor-grid">
         <TopologyFlowCanvas
           mode={canEdit ? 'edit' : 'readonly'}
+          editingDisabled={isSubmitting}
+          canUndo={history.past.length > 0}
+          canRedo={history.future.length > 0}
           nodes={nodes}
           edges={edges}
           regions={regions}
@@ -2132,7 +2142,7 @@ function TemplateEditorScreenContent({
         />
         {selectedNode && isPropertyPanelOpen ? (
           <TemplatePropertyPanel
-            readOnly={!canEdit}
+            readOnly={!canEdit || isSubmitting}
             selectedNode={selectedNode}
             allNodes={nodes}
             platformImageAssets={platformImageAssets}

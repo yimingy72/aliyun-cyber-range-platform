@@ -17,14 +17,15 @@ describe('TopologyFlowResourceRail', () => {
     const openButton = screen.getByRole('button', { name: '打开资源面板' });
     expect(openButton.getAttribute('title')).toBe('打开资源面板');
     expect(openButton.getAttribute('aria-expanded')).toBe('false');
-    expect(openButton.getAttribute('aria-controls')).toBe('topology-resource-palette');
+    const paletteId = openButton.getAttribute('aria-controls');
+    expect(paletteId).toMatch(/^topology-resource-palette-/);
     expect(screen.queryByTestId('topology-resource-palette')).toBeNull();
 
     fireEvent.click(openButton);
 
     expect(screen.getByTestId('topology-resource-rail').getAttribute('data-expanded')).toBe('true');
     const palette = screen.getByTestId('topology-resource-palette');
-    expect(palette.getAttribute('id')).toBe('topology-resource-palette');
+    expect(palette.getAttribute('id')).toBe(paletteId);
     expect(screen.getByRole('button', { name: '关闭资源面板' }).getAttribute('title')).toBe('关闭资源面板');
     expect(screen.getByRole('button', { name: '关闭资源面板' }).getAttribute('aria-expanded')).toBe('true');
 
@@ -99,7 +100,16 @@ describe('TopologyFlowResourceRail', () => {
     const ecsButton = screen.getByRole('button', { name: /ECS 主机/ });
     const descriptionId = ecsButton.getAttribute('aria-describedby');
 
-    expect(descriptionId).toBe('topology-resource-description-ecs');
+    expect(descriptionId).toContain('topology-resource-palette-');
     expect(document.getElementById(descriptionId ?? '')?.textContent).toBe('虚拟计算节点');
+  });
+
+  it('gives cached editor instances independent palette and description IDs', () => {
+    render(<><TopologyFlowResourceRail initialExpanded onAddNode={vi.fn()} /><TopologyFlowResourceRail initialExpanded onAddNode={vi.fn()} /></>);
+    const buttons = screen.getAllByRole('button', { name: '关闭资源面板' });
+    expect(new Set(buttons.map(button => button.getAttribute('aria-controls'))).size).toBe(2);
+    const descriptions = screen.getAllByRole('button', { name: 'ECS 主机' }).map(button => button.getAttribute('aria-describedby'));
+    expect(new Set(descriptions).size).toBe(2);
+    descriptions.forEach(id => expect(document.getElementById(id!)?.textContent).toBe('虚拟计算节点'));
   });
 });

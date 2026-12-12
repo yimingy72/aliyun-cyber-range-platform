@@ -8,8 +8,6 @@ import { Box, Network, Router, Server, X, type LucideIcon } from 'lucide-react';
 export const topologyResourceKinds = ['router', 'switch', 'ecs'] as const;
 export type TopologyResourceKind = (typeof topologyResourceKinds)[number];
 
-const resourcePaletteId = 'topology-resource-palette';
-
 type ResourceEntry = {
   kind: TopologyResourceKind;
   label: string;
@@ -52,6 +50,7 @@ export function TopologyFlowResourceRail({
   onDragStart,
 }: TopologyFlowResourceRailProps) {
   const [expanded, setExpanded] = React.useState(initialExpanded);
+  const resourcePaletteId = `topology-resource-palette-${React.useId()}`;
 
   function handleDragStart(event: React.DragEvent<HTMLButtonElement>, kind: TopologyResourceKind) {
     if (disabled) {
@@ -89,7 +88,7 @@ export function TopologyFlowResourceRail({
           {resourceEntries.map(({ kind, label, description, Icon }) => (
             <Button variant="ghost"
               aria-label={label}
-              aria-describedby={`topology-resource-description-${kind}`}
+              aria-describedby={`${resourcePaletteId}-${kind}`}
               className="topology-resource-entry"
               data-kind={kind}
               data-testid="topology-resource-entry"
@@ -107,7 +106,7 @@ export function TopologyFlowResourceRail({
               <Icon aria-hidden="true" />
               <span>
                 <strong>{label}</strong>
-                <small id={`topology-resource-description-${kind}`}>{description}</small>
+                <small id={`${resourcePaletteId}-${kind}`}>{description}</small>
               </span>
             </Button>
           ))}

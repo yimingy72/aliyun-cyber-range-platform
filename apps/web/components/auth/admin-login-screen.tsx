@@ -44,8 +44,6 @@ export function AdminLoginScreen({ oidcIssuer, oidcClientId }: AdminLoginScreenP
     return () => { active = false; };
   }, [attempt, oidcClientId, oidcIssuer]);
 
-  if (!failed) return null;
-
   return (
     <main className="admin-login-shell">
       <div className="admin-login-layout">
@@ -55,8 +53,10 @@ export function AdminLoginScreen({ oidcIssuer, oidcClientId }: AdminLoginScreenP
             <p className="admin-login-description">使用平台账号登录。</p>
           </header>
           <div className="admin-login-form">
-            <AdminNotice tone="error">登录暂不可用，请重试。</AdminNotice>
-            <Button onClick={() => { setFailed(false); setAttempt(next => next + 1); }}>重试</Button>
+            {failed ? <>
+              <AdminNotice tone="error">登录暂不可用，请重试。</AdminNotice>
+              <Button onClick={() => { setFailed(false); setAttempt(next => next + 1); }}>重试</Button>
+            </> : <p className="text-sm text-muted-foreground" role="status" aria-busy="true">正在连接登录服务…</p>}
           </div>
         </section>
       </div>

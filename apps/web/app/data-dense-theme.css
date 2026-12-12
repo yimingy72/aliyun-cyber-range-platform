@@ -364,6 +364,12 @@ html[data-platform-theme='data-dense'] {
   & [role='listbox'] [role='option'][data-platform-button] { height: auto; min-height: 26px; }
   & :is([data-slot='select-item'], [data-slot^='dropdown-menu-'][role^='menuitem']) { min-height: 24px; padding-block: 2px; font-size: 12px; }
   & :is([data-slot='dialog-header'], [data-slot='dialog-footer'], [data-slot='sheet-header'], [data-slot='sheet-footer']) { gap: 8px; padding: 8px 12px; }
+  & .admin-dialog-content > [data-slot='dialog-header'] {
+    min-height: 40px;
+    justify-content: center;
+    padding-inline-end: 48px;
+  }
+  & .admin-dialog-content > [data-slot='dialog-close'] { top: 6px; right: 12px; }
   & :is([data-slot='dialog-title'], [data-slot='sheet-title']) { font-size: 14px; }
   & :is([data-slot='dialog-description'], [data-slot='sheet-description']) { font-size: 12px; }
   & .admin-login-title { font-size: 16px; font-weight: 650; }

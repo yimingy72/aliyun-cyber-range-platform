@@ -805,6 +805,7 @@ html[data-platform-theme] .admin-workspace[data-navigation='empty'] {
   min-height: 0;
   height: 100%;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   background: #f5f7fb;
   overflow: hidden;
@@ -1259,7 +1260,7 @@ html[data-platform-theme] .admin-workspace[data-navigation='empty'] {
 }
 .admin-page-header-tools > * { max-width: 100%; }
 
-html[data-platform-theme] .admin-page-header-tools [data-slot="tabs-list"] {
+html[data-platform-theme] .admin-page-header-tools :is([data-slot="tabs-list"], .admin-view-links) {
   width: fit-content;
   max-width: 100%;
   min-height: 0;
@@ -1271,7 +1272,7 @@ html[data-platform-theme] .admin-page-header-tools [data-slot="tabs-list"] {
   border: 0;
   background: transparent;
 }
-html[data-platform-theme] .admin-page-header-tools [data-slot="tabs-trigger"] {
+html[data-platform-theme] .admin-page-header-tools :is([data-slot="tabs-trigger"], .admin-view-links > a) {
   flex: none;
   gap: 5px;
   height: 28px;
@@ -1280,11 +1281,11 @@ html[data-platform-theme] .admin-page-header-tools [data-slot="tabs-trigger"] {
   font-size: 13px;
   font-weight: 600;
 }
-html[data-platform-theme] .admin-page-header-tools [data-slot="tabs-trigger"]:hover {
+html[data-platform-theme] .admin-page-header-tools :is([data-slot="tabs-trigger"], .admin-view-links > a):hover {
   background: color-mix(in srgb, var(--foreground) 7%, transparent);
   color: var(--foreground);
 }
-html[data-platform-theme] .admin-page-header-tools [data-slot="tabs-list"] [data-slot="tabs-trigger"][data-state="active"] {
+html[data-platform-theme] .admin-page-header-tools :is([data-slot="tabs-list"] [data-slot="tabs-trigger"][data-state="active"], .admin-view-links > [aria-current="page"]) {
   background: var(--accent);
   color: var(--accent-foreground);
   box-shadow: inset 0 -2px currentColor;
@@ -3576,6 +3577,14 @@ button.admin-page-header-metric[aria-pressed="true"] {
 @media (max-width: 640px) {
   .admin-workbench-surface {
     padding: 12px;
+  }
+
+  [data-slot="admin-page-header"]:has(> .admin-page-header-tools) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-slot="admin-page-header"] > [data-slot="admin-page-header-actions"] {
+    margin-inline-start: 0;
   }
 }
 
