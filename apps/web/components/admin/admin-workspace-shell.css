@@ -194,7 +194,59 @@ html[data-platform-theme] :is(.admin-module-nav a, [data-slot='admin-navigation-
 }
 .admin-topbar-clock span { font-family: var(--font-mono, monospace); }
 
+.admin-topbar,
+.admin-topbar > div,
+.admin-topbar-meta > [aria-label='当前登录用户'] {
+  min-width: 0;
+}
+
+html[data-platform-theme] .admin-workspace .admin-topbar-meta {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.admin-mobile-module-nav {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.admin-mobile-module-nav a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+
+.admin-mobile-module-nav a:is([aria-current='page'], :hover, :focus-visible) {
+  border-color: var(--border);
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.admin-mobile-module-nav a:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+
+@media (max-width: 1279px) {
+  .admin-topbar-clock { display: none; }
+}
+
 .admin-main-content[data-route-pending] > .admin-content-transition { display: none; }
+
+.admin-route-placeholder {
+  min-width: 0;
+  padding: 24px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
 
 :where(button, [role='dialog'], [role='alertdialog'], [role='listbox'], [role='menu']) .admin-content-activity {
   display: inline-block;

@@ -18,6 +18,39 @@ function crossing(a: RoutePoint, b: RoutePoint, c: RoutePoint, d: RoutePoint) {
   return false;
 }
 
+type RoutedSegment = [RoutePoint, RoutePoint];
+
+function segmentLowerBound(segments: RoutedSegment[], axis: 'x' | 'y', coordinate: number) {
+  let low = 0;
+  let high = segments.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (segments[middle]![0][axis] < coordinate) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function crossingsInRange(a: RoutePoint, b: RoutePoint, segments: RoutedSegment[], axis: 'x' | 'y', min: number, max: number) {
+  let count = 0;
+  for (let index = segmentLowerBound(segments, axis, min); index < segments.length; index += 1) {
+    const [start, end] = segments[index]!;
+    if (start[axis] > max) break;
+    if (crossing(a, b, start, end)) count += 1;
+  }
+  return count;
+}
+
+function routedCrossings(a: RoutePoint, b: RoutePoint, horizontal: RoutedSegment[], vertical: RoutedSegment[]) {
+  // Perpendicular segments must lie within this segment's inclusive coordinate range.
+  // Parallel segments can only overlap on the same line. Keep the exact crossing predicate.
+  return a.x === b.x
+    ? crossingsInRange(a, b, horizontal, 'y', Math.min(a.y, b.y), Math.max(a.y, b.y))
+      + crossingsInRange(a, b, vertical, 'x', a.x, a.x)
+    : crossingsInRange(a, b, vertical, 'x', Math.min(a.x, b.x), Math.max(a.x, b.x))
+      + crossingsInRange(a, b, horizontal, 'y', a.y, a.y);
+}
+
 const stub = (point: RoutePoint, side: PortSide): RoutePoint => ({
   x: point.x + (side === 'right' ? 20 : side === 'left' ? -20 : 0),
   y: point.y + (side === 'bottom' ? 20 : side === 'top' ? -20 : 0),
@@ -65,7 +98,8 @@ function simplify(points: RoutePoint[]) {
 /** Orthogonal, obstacle-aware routes; crossings are a soft cost, never a claim of planarity. */
 export function routeTopologyConnections(boxes: RouteBox[], connections: RouteConnection[]) {
   const result = new Map<string, RoutePoint[]>();
-  const routedSegments: Array<[RoutePoint, RoutePoint]> = [];
+  const horizontalSegments: RoutedSegment[] = [];
+  const verticalSegments: RoutedSegment[] = [];
   const sorted = [...connections].sort((a, b) => distance(a.source, a.target) - distance(b.source, b.target) || a.id.localeCompare(b.id));
   const baseXs = boxes.flatMap(box => [box.x - 20, box.x + box.width + 20]);
   const baseYs = boxes.flatMap(box => [box.y - 20, box.y + box.height + 20]);
@@ -79,6 +113,7 @@ export function routeTopologyConnections(boxes: RouteBox[], connections: RouteCo
     const encode = (x: number, y: number, direction: number) => (y * xs.length + x) * 3 + direction;
     const startKey = encode(xs.indexOf(start.x), ys.indexOf(start.y), 0);
     const queue = new SearchQueue(), costs = new Map([[startKey, 0]]), parents = new Map<number, number>();
+    const segmentCosts = new Map<number, number>();
     queue.push({ key: startKey, cost: 0, priority: distance(start, end) });
     let found: number | undefined, explored = 0;
     while (explored++ < 20_000) {
@@ -90,9 +125,16 @@ export function routeTopologyConnections(boxes: RouteBox[], connections: RouteCo
         const nx = x + dx!, ny = y + dy!;
         if (nx < 0 || nx >= xs.length || ny < 0 || ny >= ys.length) continue;
         const next = { x: xs[nx]!, y: ys[ny]! };
-        if (boxes.some(box => segmentHitsBox(point, next, box, 8))) continue;
-        const crossings = routedSegments.filter(([a, b]) => crossing(point, next, a, b)).length;
-        const cost = current.cost + distance(point, next) + (current.key % 3 && current.key % 3 !== direction ? 28 : 0) + crossings * 160;
+        // Heading states and reverse visits share the same obstacle and crossing cost.
+        const segmentKey = Math.min(cell, ny * xs.length + nx) * 2 + (dx === 0 ? 1 : 0);
+        let segmentCost = segmentCosts.get(segmentKey);
+        if (segmentCost === undefined) {
+          segmentCost = boxes.some(box => segmentHitsBox(point, next, box, 8)) ? -1
+            : routedCrossings(point, next, horizontalSegments, verticalSegments) * 160;
+          segmentCosts.set(segmentKey, segmentCost);
+        }
+        if (segmentCost < 0) continue;
+        const cost = current.cost + distance(point, next) + (current.key % 3 && current.key % 3 !== direction ? 28 : 0) + segmentCost;
         const key = encode(nx, ny, direction!);
         if (cost >= (costs.get(key) ?? Infinity)) continue;
         costs.set(key, cost); parents.set(key, current.key); queue.push({ key, cost, priority: cost + distance(next, end) });
@@ -103,7 +145,12 @@ export function routeTopologyConnections(boxes: RouteBox[], connections: RouteCo
     for (let key: number | undefined = found; key !== undefined; key = parents.get(key)) reverse.push(at(key));
     const points = simplify([connection.source, ...reverse.reverse(), connection.target]);
     result.set(connection.id, points);
-    points.slice(1).forEach((point, index) => routedSegments.push([points[index]!, point]));
+    points.slice(1).forEach((point, index) => {
+      const segment: RoutedSegment = [points[index]!, point];
+      const axis = segment[0].y === point.y ? 'y' : 'x';
+      const segments = axis === 'y' ? horizontalSegments : verticalSegments;
+      segments.splice(segmentLowerBound(segments, axis, segment[0][axis]), 0, segment);
+    });
   }
   return result;
 }

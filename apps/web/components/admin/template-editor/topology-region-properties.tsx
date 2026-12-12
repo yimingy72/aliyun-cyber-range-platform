@@ -66,7 +66,8 @@ export function TopologyRegionProperties({ region, editable, onChange, onRemove,
           </label>
         ))}</div>}
         <p className="text-xs text-muted-foreground">
-          {manual ? '画布标注不改变节点或网络配置。' : '区域范围跟随当前网段；这里只调整显示样式。'}
+          {manual ? '拖动标题可同步移动完全位于区域内的节点。拖动右下角可调整标注范围。'
+            : '拖动标题可同步移动区内节点。跨区主机可在独立区域中调整。'}
         </p>
         {editable && (manual || region.styled) && (
           <Button size="sm" variant={manual ? 'destructive' : 'outline'} type="button" onClick={onRemove}>

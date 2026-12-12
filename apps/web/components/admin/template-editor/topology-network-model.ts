@@ -85,6 +85,7 @@ export function readNetworkRegions(nodes: TemplateNode[], edges: TemplateEdge[])
     for (const [id, other] of boxesById) {
       if (!ids.has(id) && other.x < x + width && other.x + other.width > x && other.y < y + height && other.y + other.height > y) return [];
     }
-    return [{ id: group.id, title: group.title, description: group.description, color: group.color, x, y, width, height }];
+    return [{ id: group.id, title: group.title, description: group.description, color: group.color, x, y, width, height,
+      nodeIds: group.nodes.map(node => node.id) }];
   });
 }

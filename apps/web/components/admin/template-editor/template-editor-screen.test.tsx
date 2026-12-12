@@ -20,6 +20,7 @@ function TopologyFlowCanvasMock({
   mode,
   edges,
   nodes,
+  regions = [],
   onAddNode,
   onConnect,
   onDeleteSelection,
@@ -66,7 +67,7 @@ function TopologyFlowCanvasMock({
   }
 
   return (
-    <section data-testid="topology-flow-canvas" data-mode={mode} data-viewport={JSON.stringify(viewport)}>
+    <section data-testid="topology-flow-canvas" data-mode={mode} data-viewport={JSON.stringify(viewport)} data-regions={JSON.stringify(regions)}>
       <button onClick={() => onAddNode('router')} type="button">路由器 router</button>
       <button onClick={() => onAddNode('switch')} type="button">交换机 switch</button>
       <button onClick={() => onAddNode('ecs')} type="button">虚拟主机 virtual client</button>
@@ -126,6 +127,11 @@ function TopologyFlowCanvasMock({
       <button onClick={() => onLayoutAll()} type="button">flow layout all</button>
       <button onClick={onUndo} type="button">flow undo</button>
       <button onClick={onRedo} type="button">flow redo</button>
+      <button onClick={() => onPositionsCommit(nodes.map(node => ({ id: node.id, position: {
+        x: (node.position?.x ?? 0) + 48, y: (node.position?.y ?? 0) + 32,
+      } })), regions.map(region => region.kind === 'manual' ? { ...region, x: region.x + 48, y: region.y + 32 } : region))} type="button">
+        flow move manual region
+      </button>
       <button
         onClick={() => {
           setPendingNodeId(null);
@@ -2818,6 +2824,90 @@ describe('TemplateEditorScreen', () => {
       ],
     },
   };
+
+  it('leaves a viewed cached graph clean when nested object keys have a different order', () => {
+    const serverGraph = savedTopologyFixture.topologyGraph;
+    window.localStorage.setItem('template-editor:topology-cache:saved-template:7', JSON.stringify({
+      persistedGraphSignature: JSON.stringify({ nodes: serverGraph.nodes, edges: serverGraph.edges }),
+      topologyGraph: {
+        ...serverGraph,
+        nodes: serverGraph.nodes.map(node => node.kind === 'ecs' ? {
+          ...node,
+          nics: node.nics!.map(nic => Object.fromEntries(Object.entries(nic).reverse())),
+        } : node),
+      },
+    }));
+    render(<TemplateEditorScreen template={savedTopologyFixture} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'flow commit viewport' }));
+    fireEvent.click(screen.getByRole('button', { name: 'flow select multiple nodes' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios');
+  });
+
+  it('permits leaving after undoing to the opened graph and protects redone changes', () => {
+    render(<TemplateEditorScreen template={savedTopologyFixture} />);
+    fireEvent.click(screen.getByRole('button', { name: 'flow commit positions' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.getByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: 'flow undo' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'flow redo' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.getByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    expect(pushMock).toHaveBeenCalledOnce();
+  });
+
+  it('keeps failed saves protected, allows continued editing, and clears protection after a successful retry', async () => {
+    validateAndSaveRangeTemplateMock.mockRejectedValueOnce(new Error('本地模拟保存失败'));
+    validateAndSaveRangeTemplateMock.mockImplementationOnce(async (_url, _token, _id, payload) => ({
+      ...savedTopologyFixture, revision: 8, topologyGraph: payload.topologyGraph,
+    }));
+    render(<TemplateEditorScreen template={savedTopologyFixture} />);
+    fireEvent.click(screen.getByRole('button', { name: 'flow commit positions' }));
+    fireEvent.click(screen.getByRole('button', { name: '检测与保存' }));
+    await screen.findByText(/本地模拟保存失败/);
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.getByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: /业务主机/ }));
+    fireEvent.change(await screen.findByLabelText('主机名'), { target: { value: 'after-cancel' } });
+    fireEvent.click(screen.getByRole('button', { name: '检测与保存' }));
+    await screen.findByText('拓扑检测通过，已保存');
+    expect(validateAndSaveRangeTemplateMock.mock.calls[1]![3].topologyGraph.nodes.find((node: TemplateNode) => node.id === 'host').hostName).toBe('after-cancel');
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios');
+  });
+
+  it('undoes a manual region and its nodes in one step and saves the redone geometry', async () => {
+    const region = { kind: 'manual', id: 'manual-zone', title: '业务区域', color: '#2765a8', borderStyle: 'solid', fill: 'tint',
+      x: 0, y: 0, width: 1200, height: 800 };
+    validateAndSaveRangeTemplateMock.mockImplementationOnce(async (_url, _token, _id, payload) => ({
+      ...savedTopologyFixture, revision: 8, topologyGraph: payload.topologyGraph,
+    }));
+    render(<TemplateEditorScreen template={{ ...savedTopologyFixture, topologyGraph: { ...savedTopologyFixture.topologyGraph, regions: [region] } }} />);
+    const canvas = screen.getByTestId('topology-flow-canvas');
+    const node = screen.getByRole('button', { name: /业务主机/ });
+    const before = { x: Number(node.getAttribute('data-world-x')), y: Number(node.getAttribute('data-world-y')) };
+    fireEvent.click(screen.getByRole('button', { name: 'flow move manual region' }));
+    expect(JSON.parse(canvas.getAttribute('data-regions')!)[0]).toEqual({ ...region, x: 48, y: 32 });
+    expect(Number(node.getAttribute('data-world-x'))).toBe(before.x + 48);
+    fireEvent.click(screen.getByRole('button', { name: 'flow undo' }));
+    expect(JSON.parse(canvas.getAttribute('data-regions')!)[0]).toEqual(region);
+    expect(Number(node.getAttribute('data-world-x'))).toBe(before.x);
+    fireEvent.click(screen.getByRole('button', { name: 'flow redo' }));
+    fireEvent.click(screen.getByRole('button', { name: '检测与保存' }));
+    await screen.findByText('拓扑检测通过，已保存');
+    const payload = validateAndSaveRangeTemplateMock.mock.calls[0]![3].topologyGraph;
+    expect(payload.regions).toEqual([{ ...region, x: 48, y: 32 }]);
+    expect(payload.nodes.find((node: TemplateNode) => node.id === 'host').position).toEqual({ x: before.x + 48, y: before.y + 32 });
+  });
 
   it('publishes a saved server graph despite editor defaults added when opening it', async () => {
     shareRangeTemplateMock.mockResolvedValue({ ...savedTopologyFixture, status: 'published', revision: 8 });

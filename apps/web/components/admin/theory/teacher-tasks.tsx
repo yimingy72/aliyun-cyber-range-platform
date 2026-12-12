@@ -129,7 +129,8 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
   const calendar = scheduleKeys.some(key => listParams.has(key));
   const grade =
     !calendar && api.allowed('teaching.grade.read') && (listParams.get('view') === 'grades' || !api.allowed('teaching.task.read'));
-  const page = Math.max(1, Number(params.get('page')) || 1);
+  const requestedPage = Number(params.get('page'));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const query = new URLSearchParams({ page: String(page), pageSize: '20', search: params.get('search') ?? '' });
   for (const key of ['classId', 'kind', 'category', ...scheduleKeys]) {
     const value = listParams.get(key);
@@ -138,7 +139,8 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
   const back = calendar && api.canOpen(workbenchPath) ? listParams.get('returnTo') : null;
   const defaultDirectory = !grade && !calendar && page === 1 && !listParams.get('classId')
     && !listParams.get('kind') && !listParams.get('category') && !query.get('search');
-  const list = useTheoryDirectory<PageData<Task>>(api.request, `${contentApi}/${grade ? 'grades/tasks' : 'tasks'}?${query}`, defaultDirectory);
+  const canRead = api.allowed(grade ? 'teaching.grade.read' : 'teaching.task.read');
+  const list = useTheoryDirectory<PageData<Task>>(api.request, canRead ? `${contentApi}/${grade ? 'grades/tasks' : 'tasks'}?${query}` : null, defaultDirectory);
   function setQuery(values: Record<string, string>) {
     const next = new URLSearchParams(listParams);
     next.delete('page');
@@ -188,10 +190,10 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
       <RecordsTable
         label="班级任务列表"
         scrollKey={listHref}
-        footer={<Paging label="教学任务分页" page={page} total={list.data?.total} isPending={!list.data && !list.error}
-          onPageSelect={value => setQuery({ page: String(value) })} />}
+        footer={canRead ? <Paging label="教学任务分页" page={page} total={list.data?.total} isPending={!list.data && !list.error}
+          onPageSelect={value => setQuery({ page: String(value) })} /> : undefined}
         rows={list.data?.items}
-        error={list.error}
+        error={canRead ? list.error : '当前账号没有任务读取权限。'}
         retry={list.retry}
         id={(row) => row.id}
         empty={calendar || ['search', 'classId', 'kind', 'category'].some(key => listParams.has(key)) ? '没有符合条件的任务。' : grade ? '暂无可查看成绩的任务。' : '暂无班级任务。'}

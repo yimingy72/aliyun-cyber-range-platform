@@ -3,6 +3,7 @@
 import { memo, useEffect, useState, type ComponentType } from 'react';
 
 import { AdminRoutePlaceholder } from './content-activity';
+import { AsyncContentState } from './async-content-state';
 
 export function deferAdminScreen<Props extends object>(load: () => Promise<ComponentType<Props>>, renderLoading = AdminRoutePlaceholder) {
   let resolved: ComponentType<Props> | null = null;
@@ -18,14 +19,16 @@ export function deferAdminScreen<Props extends object>(load: () => Promise<Compo
     const [failure, setFailure] = useState<{ error: unknown } | null>(null);
 
     useEffect(() => {
-      if (Screen) return;
+      if (Screen || failure) return;
       let current = true;
       // Show the ready screen immediately; the shell already provides the loading frame.
       void preload().then(component => { if (current) setScreen(() => component); }, error => { if (current) setFailure({ error }); });
       return () => { current = false; };
-    }, [Screen]);
+    }, [Screen, failure]);
 
-    if (failure) throw failure.error;
+    if (failure) return <div className="admin-workbench-surface">
+      <AsyncContentState variant="error" title="页面加载失败" description="无法加载页面资源，请检查网络后重试。" onRetry={() => setFailure(null)} />
+    </div>;
     const Loading = renderLoading;
     return Screen ? <Screen {...props} /> : <Loading />;
   }

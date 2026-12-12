@@ -64,7 +64,7 @@ function BillingRangeFilter({range,onChange}:{range:BillingRange;onChange:(range
         <ChevronDown aria-hidden="true" className="ml-auto size-3"/>
       </Button>
     </PopoverTrigger>
-    <PopoverContent aria-label="设置账期" className="w-80">
+    <PopoverContent aria-label="设置账期" className="w-[min(22rem,calc(100vw-24px))]">
       <div className="grid grid-cols-2 gap-2">
         <div className="grid min-w-0 gap-1.5"><span className="text-xs text-muted-foreground">开始日期</span><DateTimePicker aria-label="开始账期" includeTime={false} required value={draft.startAt} onValueChange={value=>setDraft(previous=>({...previous,startAt:value}))}/></div>
         <div className="grid min-w-0 gap-1.5"><span className="text-xs text-muted-foreground">结束日期</span><DateTimePicker aria-label="结束账期" includeTime={false} required value={draft.endAt} onValueChange={value=>setDraft(previous=>({...previous,endAt:value}))}/></div>
@@ -205,12 +205,13 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
           <span className="shrink-0 text-xs text-muted-foreground" title="仅统计当前筛选范围内已确认归属的官方费用">已出账合计</span>
           <strong className="min-w-0 max-w-72 text-sm font-semibold [overflow-wrap:anywhere] [&_span]:whitespace-normal"><BillingAmounts amounts={result?.filteredAmounts??[]}/></strong>
         </div>;
-  const billingActions = <div className="flex shrink-0 items-center gap-1.5">
+  const billingActions = <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
           {resourceAction}
           <DropdownMenu><DropdownMenuTrigger asChild><Button type="button" size="sm" variant="outline" className="px-2 sm:px-3" disabled={exporting||!validRange}><Download aria-hidden="true" className="hidden size-3.5 sm:block"/>{exporting?'正在导出':'导出账单'}<ChevronDown aria-hidden="true" className="size-3"/></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={()=>void exportCsv('users')}>导出用户汇总</DropdownMenuItem><DropdownMenuItem disabled={!userId||view!=='user'} onSelect={()=>void exportCsv('user')}>导出当前用户明细</DropdownMenuItem><DropdownMenuItem onSelect={()=>void exportCsv('platform')}>导出平台费用</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
           <Button type="button" size="sm" variant="outline" className="px-2 sm:px-3" title={syncDescription} aria-description={syncDescription} disabled={loading||!validRange} onClick={refresh}><RefreshCw aria-hidden="true" className={loading?'hidden size-3.5 animate-spin sm:block':'hidden size-3.5 sm:block'}/>刷新</Button>
         </div>;
   const billingViews = <div data-cel-view-buttons="" aria-label="费用明细视图" role="group" className="inline-flex justify-self-start rounded-md bg-muted p-0.5">{(['user','platform'] as const).map(value=><Button key={value} type="button" variant="ghost" size="sm" aria-pressed={view===value} className={`rounded px-1.5 text-xs sm:px-3 ${view===value?'bg-background shadow-sm':'text-muted-foreground'}`} onClick={()=>{if(view!==value){closeDetail();setView(value);setPage(1);}}}>{value==='user'?'用户明细':'平台费用'}</Button>)}</div>;
+  const defaultRange=getDefaultRange();
   const billingFilters = <>
         <AdminSelectField ariaLabel="筛选用户" className="h-8 w-full min-w-0 sm:w-28" disabled={view==='platform'} emptyOptionLabel={view==='platform'?'平台公共':'全部用户'} options={users.map(user=>({label:user.username,value:user.id}))} value={view==='user'?userId:''} onValueChange={value=>{closeDetail();setUserId(value);setPage(1);}}/>
         <BillingRangeFilter range={range} onChange={updateRange}/>
@@ -225,6 +226,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
             </DropdownMenuRadioItem>)}</DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+        {(view==='user'&&userId||billStatus||range.startAt!==defaultRange.startAt||range.endAt!==defaultRange.endAt)?<Button type="button" size="sm" variant="ghost" onClick={()=>{setUserId('');setBillStatus('');updateRange(defaultRange);}}>清除筛选</Button>:null}
         {usersError?<Button variant="ghost" size="sm" type="button" className="col-span-full justify-self-start" onClick={()=>setUsersAttempt(value=>value+1)}>重试用户列表</Button>:null}
       </>;
   return <div ref={screen} className="admin-screen admin-pagination-screen relative" data-testid="billing-lifecycle-screen">

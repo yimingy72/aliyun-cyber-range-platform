@@ -1,22 +1,28 @@
 'use client';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Check, ChevronLeft, ChevronRight, CircleDot, Pencil } from 'lucide-react';
+import { Bookmark, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { AdminApiError } from '@/lib/admin-api';
-import { AdminConfirmationDialog } from '../shared/admin-dialog';
+import { adminClockFormatter } from '@/lib/admin-screen';
+import { AdminConfirmationDialog, AdminDialog } from '../shared/admin-dialog';
+import { AdminNotice } from '../shared/admin-notice';
 import { useUnsavedChanges } from '../use-unsaved-changes';
 import { LearnerQuestionInstances } from './learner-question-instances';
 import { pageNumber, useResultRefresh } from './learner-task-navigation';
 import { useAnswerSubmission } from './use-answer-submission';
+import { LearnerAnswerCard } from './learner-answer-card';
 import { ErrorMessage, PageLink, useTheoryMutation, useTheoryRequest, WorkPage } from './workspace';
 import { learningApi, stateName, taskKindLabel, type Attempt } from './assessment-model';
-import { kinds } from './content-model';
+import { kindName } from './content-model';
 import { TaskStatus } from './assessment-presentation';
-import styles from './workspace.module.css';
+import workspaceStyles from './workspace.module.css';
+import answerStyles from './learner-answer-room.module.css';
+
+const styles = { ...workspaceStyles, ...answerStyles };
 
 function AnswerClock({ duration, onExpire }: { duration: number; onExpire: () => void }) {
   const [seconds, setSeconds] = useState(() => Math.ceil(Math.max(0, duration) / 1000));
@@ -43,31 +49,53 @@ function AnswerClock({ duration, onExpire }: { duration: number; onExpire: () =>
   </header>;
 }
 
-export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, earlierRecords }: {
+export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, earlierRecords, refreshError, retryRefresh }: {
   initial: Attempt;
   earlierRecords: boolean;
   closesAt: string;
   reload: () => void;
   returnTo: string;
   recordsPath: string;
+  refreshError?: string;
+  retryRefresh?: () => void;
 }) {
   const api = useTheoryRequest(true);
   const label = taskKindLabel(initial.kind);
   const query = useSearchParams();
   const [active, setActive] = useState(() => Math.min(pageNumber(query.get('item')), Math.max(1, initial.questions.length)) - 1);
   const heading = useRef<HTMLHeadingElement>(null);
-  function openQuestion(index: number) {
-    if (index === active) return;
+  const questionStart = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const cardId = useId();
+  const [cardOpen, setCardOpen] = useState(false);
+  const [marked, setMarked] = useState(new Set<string>());
+  const storageScope = api.profile?.id ?? api.source;
+  const markStorageKey = `learner-answer-review:${storageScope}:${initial.id}`;
+  useEffect(() => {
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(markStorageKey) ?? '[]');
+      if (Array.isArray(stored)) setMarked(new Set(stored.filter(id => initial.questions.some(question => question.id === id))));
+    } catch {
+      // Marking questions remains available when browser storage is blocked.
+    }
+  }, [markStorageKey]);
+  const closeCard = useCallback(() => {
+    setCardOpen(false);
+    requestAnimationFrame(() => document.getElementById(`${cardId}-toggle`)?.focus());
+  }, [cardId]);
+  const openQuestion = useCallback((index: number) => {
+    setCardOpen(false);
     setActive(index);
     const url = new URL(window.location.href);
     url.searchParams.set('item', String(index + 1));
     window.history.replaceState(window.history.state, '', url);
     requestAnimationFrame(() => {
-      heading.current?.scrollIntoView({ block: 'nearest' });
+      questionStart.current?.scrollIntoView({ block: 'start' });
       heading.current?.focus({ preventScroll: true });
     });
-  }
+  }, []);
   const [confirm, setConfirm] = useState(false);
+  const submitCancel = useRef<HTMLButtonElement>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const restartReceipt = useRef<{ operationId: string; expectedRevision: number } | null>(null);
   const [forbidden, setForbidden] = useState(false);
@@ -75,8 +103,26 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   const checkedDeadline = useRef('');
   const mutation = useTheoryMutation();
   const router = useAdminRouter();
-  const submission = useAnswerSubmission(initial, api.request, () => setForbidden(true));
+  const submission = useAnswerSubmission(initial, api.request, () => setForbidden(true), storageScope);
   const { attempt, setAttempt, drafts, answers, pending, failure } = submission;
+  useLayoutEffect(() => {
+    const element = toolbar.current;
+    if (!element) return;
+    const updateHeight = () => {
+      element.parentElement?.style.setProperty('--answer-toolbar-height', `${element.offsetHeight}px`);
+      const scrollContainer = element.closest('.admin-main-content');
+      if (scrollContainer) element.parentElement?.style.setProperty('--answer-scroll-padding', getComputedStyle(scrollContainer).paddingBlockStart);
+    };
+    updateHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [attempt.state]);
+  useEffect(() => {
+    if (attempt.state === 'in_progress') return;
+    try { sessionStorage.removeItem(markStorageKey); } catch { /* The finished result remains accessible. */ }
+  }, [attempt.state, markStorageKey]);
   const duration = Date.parse(attempt.deadline) - Date.parse(attempt.serverNow);
   const clockKey = `${attempt.id}/${attempt.deadline}/${attempt.serverNow}`;
   const onExpire = useCallback(() => setExpiredClock(clockKey), [clockKey]);
@@ -85,7 +131,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   const hasDraft = drafts.size > 0;
   const leave = useUnsavedChanges({
     when: () => hasDraft && !readOnly,
-    onClose: () => router.push(returnTo),
+    onClose: () => { submission.discardDrafts(); router.push(returnTo); },
     pending: mutation.busy || !!pending,
   });
   useEffect(() => {
@@ -101,22 +147,32 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   const isPractice = attempt.kind === 'practice';
   const instant = isPractice && ['single_choice', 'true_false'].includes(question?.type);
   const locked = readOnly || mutation.busy || !!pending;
-  const progress = useMemo(() => attempt.questions.map((entry, index) => {
-    const ids = entry.subquestions?.length ? entry.subquestions.map(item => item.id) : [entry.id];
-    const count = ids.filter(id => answers.has(id)).length;
-    return { entry, index, count, complete: count === ids.length, dirty: ids.some(id => drafts.has(id)) };
-  }), [attempt.questions, answers, drafts]);
+  // Draft text changes frequently. The answer card only depends on draft membership.
+  const draftIds = JSON.stringify([...drafts.keys()].sort());
+  const progress = useMemo(() => {
+    const dirtyIds = new Set<string>(JSON.parse(draftIds));
+    return attempt.questions.map((entry, index) => {
+      const ids = entry.subquestions?.length ? entry.subquestions.map(item => item.id) : [entry.id];
+      const count = ids.filter(id => answers.has(id)).length;
+      return { entry, index, count, complete: count === ids.length, dirty: ids.some(id => dirtyIds.has(id)) };
+    });
+  }, [attempt.questions, answers, draftIds]);
   const answered = progress.filter(state => state.complete).length;
   const partial = progress.filter(state => state.count > 0 && !state.complete).length;
-  const groups = useMemo(() => [...kinds, ['practical', '实操题'] as const]
-    .map(([type, name]) => ({ type, name, questions: progress.filter(({ entry }) => entry.type === type) }))
-    .filter(group => group.questions.length > 0), [progress]);
+  function toggleReview() {
+    if (!question) return;
+    const next = new Set(marked);
+    if (next.has(question.id)) next.delete(question.id);
+    else next.add(question.id);
+    setMarked(next);
+    try { sessionStorage.setItem(markStorageKey, JSON.stringify([...next])); } catch { /* Keep the in-memory mark. */ }
+  }
   function answerState(id: string) {
     const saved = answers.get(id);
-    if (pending === id) return '正在核对…';
+    if (pending === id) return '正在提交并核对…';
     if (failure?.id === id) return '提交待核对';
-    if (!saved) return null;
     if (drafts.has(id)) return '已修改，未提交';
+    if (!saved) return null;
     if (isPractice && typeof saved.correct === 'boolean') return saved.correct ? '已提交 · 正确' : '已提交 · 错误';
     return '已提交';
   }
@@ -124,14 +180,17 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
     const value = drafts.get(id);
     const feedback = isPractice && !drafts.has(id) ? answers.get(id)?.correct : undefined;
     const status = answerState(id);
+    const savedAt = !drafts.has(id) && answers.get(id)?.savedAt;
     return <div className={styles.answerControls}>
-      <span role="status" data-correct={feedback} className={status ? styles.verdict : 'sr-only'}>{status}</span>
+      <span role="status" data-correct={feedback} className={status ? styles.verdict : 'sr-only'}>{status}
+        {savedAt && Number.isFinite(Date.parse(savedAt)) && <time className={styles.savedTime} dateTime={savedAt}>{adminClockFormatter.format(new Date(savedAt))}</time>}
+      </span>
       {drafts.has(id) && !failure && <Button variant="ghost" size="sm" disabled={locked} onClick={() => {
         const saved = answers.get(id);
         submission.edit(id, typeof value === 'string' ? saved?.textAnswer ?? '' : saved?.selectedOptionIds ?? []);
       }}>撤销修改</Button>}
       {explicit && <Button size="sm" disabled={locked || !!failure || value === undefined || !value.length}
-        onClick={() => void submission.send(id, value)}>{label}</Button>}
+        onClick={() => void submission.send(id, value)}>{pending === id ? '正在提交…' : label}</Button>}
     </div>;
   }
   const file = useTheoryMutation();
@@ -144,14 +203,17 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
     void mutation.run(
       async () => {
         try {
-          return await api.request<Attempt>(path, method, body);
+          const next = await api.request<Attempt>(path, method, body);
+          if (next.state === 'in_progress') throw new Error('交卷结果尚未确认，请刷新作答状态后核对。');
+          return next;
         } catch (failure) {
           if (failure instanceof AdminApiError && [401, 403, 404].includes(failure.status)) setForbidden(true);
           throw failure;
         }
       },
       (next) => {
-        setAttempt(next);
+        const confirmed = setAttempt(next);
+        if (confirmed.state === 'in_progress') throw new Error('交卷结果尚未确认，请刷新作答状态后核对。');
         setConfirm(false);
       },
     );
@@ -171,6 +233,8 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
       }
     }, next => {
       if (next.id === attempt.id || next.taskId !== attempt.taskId) throw new Error('新一轮作答尚未确认。');
+      submission.discardDrafts();
+      try { sessionStorage.removeItem(markStorageKey); } catch { /* The new round has its own review state. */ }
       const url = new URL(window.location.href);
       url.searchParams.set('attempt', next.id);
       url.searchParams.delete('item');
@@ -201,7 +265,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   return (
     <WorkPage
       title={attempt.taskTitle}
-      description="通过题号切换题目，查看各题提交进度。"
+      description="逐题提交答案，可标记题目稍后回看。"
       actions={<>
         {earlierRecords && <PageLink href={recordsPath}>查看已交成绩</PageLink>}
         {isPractice && <Button id="restart-practice" variant="outline" disabled={locked}
@@ -211,19 +275,41 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         </Button>
       </>}
     >
-      <div className={styles.answerRoom}>
+      <div className={styles.examWorkspace}>
+        <div ref={toolbar} className={styles.answerToolbar} aria-label="作答进度与交卷">
+          <AnswerClock duration={duration} onExpire={onExpire} />
+          <div className={styles.saveSummary}>
+            <strong>已提交 {answered} / {attempt.questions.length} 题</strong>
+            <span role="status" data-dirty={hasDraft || undefined}>{expired ? '时间已到，正在核对交卷状态' : pending ? '正在提交答案…' : failure ? '有提交结果待核对' : hasDraft
+              ? `${submission.restoredDrafts ? '已恢复本页修改，' : ''}${drafts.size} 项修改未提交` : '已提交答案已同步'}</span>
+          </div>
+          <div className={styles.toolbarActions}>
+            <Button id={`${cardId}-toggle`} className={styles.cardToggle} variant="outline" size="sm" aria-expanded={cardOpen} aria-controls={cardId}
+              onClick={() => setCardOpen(value => !value)}>答题卡</Button>
+            <Button id="learner-submit-attempt" size="sm" disabled={!!failure || locked} onClick={() => setConfirm(true)}>交卷</Button>
+          </div>
+        </div>
+        <div className={styles.answerRoom}>
+        <LearnerAnswerCard id={cardId} progress={progress} active={active} marked={marked} open={cardOpen} onOpenQuestion={openQuestion} onClose={closeCard} />
         <section className={styles.questionPanel} aria-label="题目作答">
+          {refreshError && <AdminNotice tone="warning" actions={<Button size="sm" variant="outline" onClick={retryRefresh}>重试同步</Button>}>状态暂未同步，正在重试。{refreshError}</AdminNotice>}
           {question && (
             <>
-              <div className={styles.questionHeading}>
+              <div ref={questionStart} className={styles.questionHeading}>
+                <div className={styles.questionContext}>
+                  <span>第 {active + 1} / {attempt.questions.length} 题 · {kindName(question.type)} · {question.points} 分</span>
+                  <Button size="sm" variant="ghost" aria-pressed={marked.has(question.id)} onClick={toggleReview}>
+                    <Bookmark aria-hidden="true" fill={marked.has(question.id) ? 'currentColor' : 'none'} />{marked.has(question.id) ? '已标记回看' : '标记回看'}
+                  </Button>
+                </div>
                 <h2 ref={heading} tabIndex={-1}>{question.stem}</h2>
               </div>
-              {question.attachments?.length ? <div className={styles.actions} aria-label="题目附件">
+              {question.attachments?.length ? <div className={styles.attachments} aria-label="题目附件">
                 {question.attachments.map(attachment => (
                   <Button key={attachment.id} size="sm" variant="outline" disabled={readOnly || file.busy} onClick={() => {
                     const path = `${address}/questions/${encodeURIComponent(question.id)}/attachments/${encodeURIComponent(attachment.id)}`;
                     void file.run(() => api.downloadAttachment(path, attachment.name), () => {});
-                  }}>下载 {attachment.name}</Button>
+                  }}><span>{file.busy ? '正在下载…' : '下载'} {attachment.name}</span></Button>
                 ))}
               </div> : null}
               <ErrorMessage message={file.error} />
@@ -268,53 +354,41 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
             </nav>}
           </div>}
         </section>
-        <aside className={styles.answerCard} aria-label="答题卡">
-          <AnswerClock duration={duration} onExpire={onExpire} />
-          <div className={styles.cardCount} role="status">
-            <span><Check aria-hidden="true" />已提交</span>
-            <strong className={styles.number}>{answered} / {attempt.questions.length}</strong>
-          </div>
-          <nav className={styles.cardGroups} aria-label="题号">
-            {groups.map(({ type, name, questions }) => (
-              <section key={type} aria-label={name}>
-                {groups.length > 1 && <h3>{name}</h3>}
-                <div className={styles.cardKeys}>{questions.map(state => {
-                  const { entry, index } = state;
-                  const status = state.complete ? '已提交' : state.count ? '部分已提交' : '未提交';
-                  const description = state.dirty ? `${status}，有未提交修改` : status;
-                  return <button type="button" key={entry.id} aria-current={index === active ? 'step' : undefined} title={description}
-                    data-progress={state.complete ? 'complete' : state.count ? 'partial' : 'empty'}
-                    aria-label={`第 ${index + 1} 题，${description}`} onClick={() => openQuestion(index)}>
-                    {index + 1}
-                    {state.complete ? <Check className={styles.cardMark} aria-hidden="true" />
-                      : state.count ? <CircleDot className={styles.cardMark} aria-hidden="true" /> : null}
-                    {state.dirty && <Pencil className={styles.cardEdit} aria-hidden="true" />}
-                  </button>;
-                })}</div>
-              </section>
-            ))}
-          </nav>
-          <footer className={styles.cardFooter}>
-            {groups.some(group => group.type === 'practical') && <div className={styles.cardLegend}>
-              <CircleDot aria-hidden="true" />部分提交
-            </div>}
-            <Button disabled={!!failure || locked} onClick={() => setConfirm(true)}>交卷</Button>
-          </footer>
-        </aside>
+        </div>
       </div>
-      <AdminConfirmationDialog
+      <AdminDialog
         open={confirm && !readOnly}
         title="确认交卷"
+        className={styles.submitDialog}
         pending={mutation.busy}
-        description={
-          mutation.error ||
-          `已完整提交 ${answered} 题，部分提交 ${partial} 题，未提交 ${attempt.questions.length - answered - partial} 题。${hasDraft ? `还有 ${drafts.size} 项修改未提交。仅用已提交答案交卷将舍弃这些修改。` : '交卷后本轮答案冻结。'}`
-        }
-        cancelLabel={hasDraft ? '返回作答' : '取消'}
-        confirmLabel={hasDraft ? '仅用已提交答案交卷' : '确认交卷'}
+        size="compact"
+        initialFocusRef={submitCancel}
+        returnFocusId="learner-submit-attempt"
         onOpenChange={setConfirm}
-        onConfirm={() => write(`${address}/submit`, 'POST', { expectedRevision: attempt.revision })}
-      />
+        footer={<>
+          <Button ref={submitCancel} variant="outline" disabled={mutation.busy} onClick={() => setConfirm(false)}>{hasDraft ? '返回作答' : '取消'}</Button>
+          <Button variant="destructive" disabled={locked || !!failure} onClick={() => write(`${address}/submit`, 'POST', { expectedRevision: attempt.revision })}>
+            {mutation.busy ? '正在交卷…' : hasDraft ? '仅用已提交答案交卷' : '确认交卷'}
+          </Button>
+        </>}
+      >
+        <div className={styles.submitSummary}>
+          <p>已完整提交 {answered} 题，部分提交 {partial} 题，未提交 {attempt.questions.length - answered - partial} 题。</p>
+          {hasDraft ? <p className={styles.submitWarning}>还有 {drafts.size} 项修改未提交。仅用已提交答案交卷将舍弃这些修改。</p> : <p>交卷后本轮答案冻结。</p>}
+          {(hasDraft || answered < attempt.questions.length) && <Button variant="outline" disabled={mutation.busy} onClick={() => {
+            const next = progress.find(item => item.dirty || !item.complete);
+            setConfirm(false);
+            if (next) openQuestion(next.index);
+          }}>检查未提交题目</Button>}
+          {marked.size > 0 && <Button variant="ghost" disabled={mutation.busy} onClick={() => {
+            const next = progress.find(item => marked.has(item.entry.id));
+            setConfirm(false);
+            if (next) openQuestion(next.index);
+          }}>回看已标记的 {marked.size} 题</Button>}
+          <ErrorMessage message={mutation.error} />
+          {mutation.error && <Button variant="outline" disabled={mutation.busy} onClick={reload}>刷新交卷状态</Button>}
+        </div>
+      </AdminDialog>
       <AdminConfirmationDialog
         open={confirmRestart && !readOnly}
         title="放弃本轮并重新练习？"

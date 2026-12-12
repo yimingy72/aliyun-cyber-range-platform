@@ -125,6 +125,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  for (const key of Object.keys(sessionStorage)) if (key.startsWith('learner-answer-')) sessionStorage.removeItem(key);
   delete document.documentElement.dataset.platformTheme;
   window.history.replaceState(null, '', '/');
   vi.unstubAllGlobals();
@@ -143,7 +144,36 @@ it('lands a question-only reader in the question pool without fetching papers or
   expect(screen.getByLabelText('无可用操作')).toBeTruthy();
   expect(screen.queryByRole('tab', { name: '平台试卷' })).toBeNull();
   expect(screen.queryByText('新建理论题')).toBeNull();
+  expect(screen.getByRole('tab', { name: '平台题库' }).closest('[data-slot="admin-page-header"]')).toBeTruthy();
   expect(calls).toHaveBeenCalledTimes(1);
+});
+
+it('normalizes an invalid task page and avoids reading tasks after losing its permission', async () => {
+  mocks.grants = ['teaching.task.read'];
+  mocks.query = 'page=1.5';
+  const calls = respond(path => path.includes('/tasks?') ? page([]) : undefined);
+  const view = render(<TeacherTasks />);
+  await screen.findByText('暂无班级任务。');
+  expect(new URL(calls.mock.calls[0][0]).searchParams.get('page')).toBe('1');
+  mocks.grants = [];
+  view.rerender(<TeacherTasks />);
+  expect(screen.getByText('当前账号没有任务读取权限。')).toBeTruthy();
+  expect(screen.queryByRole('group', { name: '教学任务分页' })).toBeNull();
+  await act(async () => {});
+  expect(calls).toHaveBeenCalledTimes(1);
+});
+
+it('dismisses question deletion when the filtered list target changes', async () => {
+  mocks.grants = ['teaching.question.read', 'teaching.question.manage'];
+  mocks.query = 'view=mine-questions';
+  const calls = respond(path => path.includes('/questions?') ? page(path.includes('q=') ? [] : [row]) : undefined);
+  const view = render(<ContentLibrary resource="questions" />);
+  fireEvent.click(await screen.findByRole('button', { name: '删除' }));
+  expect(screen.getByRole('dialog', { name: '删除题目' })).toBeTruthy();
+  mocks.query = 'view=mine-questions&search=其他题目';
+  view.rerender(<ContentLibrary resource="questions" />);
+  expect(screen.queryByRole('dialog', { name: '删除题目' })).toBeNull();
+  expect(calls.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
 });
 
 it('remembers the committed page and search for each library tab and restarts a new search on page one', async () => {
@@ -625,7 +655,7 @@ it('opens the existing learner round, requires a saved answer before submission,
   const answerRoom = within(await screen.findByRole('region', { name: '题目作答' }));
   expect(answerRoom.getByRole('heading', { name: attempt.questions[0].stem })).toBeTruthy();
   expect(answerRoom.queryByText(attempt.questions[0].title)).toBeNull();
-  expect(answerRoom.queryByText(/第 1 \/ 1 题|^3 分$/)).toBeNull();
+  expect(answerRoom.getByText('第 1 / 1 题 · 单选题 · 3 分')).toBeTruthy();
   expect(answerRoom.queryByText('未提交')).toBeNull();
   expect(screen.getByRole('timer', { name: '剩余时间' })).toBeTruthy();
   expect(screen.queryByRole('heading', { name: '答题卡' })).toBeNull();

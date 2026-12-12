@@ -95,14 +95,15 @@ import { AdminListToolbar, AdminListViewTabs } from './shared/admin-list-toolbar
 import { AdminDialog, AdminConfirmationDialog, type AdminDialogSize } from './shared/admin-dialog';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { TableLoadingState } from './shared/table-loading-state';
-import { AcrImageCatalogView } from './acr-image-catalog';
-import { MogongImageCatalogView } from './mogong-image-catalog';
+import { deferAdminScreen } from './shared/defer-admin-screen';
 import { useAdminSession } from './use-admin-session';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { cloudProviderLabel } from './cloud-workspace-provider';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
+const AcrImageCatalogView = deferAdminScreen(() => import('./acr-image-catalog').then(module => module.AcrImageCatalogView));
+const MogongImageCatalogView = deferAdminScreen(() => import('./mogong-image-catalog').then(module => module.MogongImageCatalogView));
 
 type ImageCenterScreenProps = {
   apiBaseUrl?: string;
@@ -1452,6 +1453,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
 
   function openRenameDialog(asset: PlatformImageAsset) {
     if (!canWriteImages || !canManageAsset(asset)) return;
+    setActionErrorMessage('');
     setRenamingAsset(asset);
     setRenameDraft(asset.displayName);
   }
@@ -1459,6 +1461,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   function closeRenameDialog() {
     setRenamingAsset(null);
     setRenameDraft('');
+    setActionErrorMessage('');
   }
 
   async function createPlatformImageTagForAsset(name: string) {
@@ -1556,7 +1559,11 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     }
 
     const nextDisplayName = renameDraft.trim();
-    if (!nextDisplayName || nextDisplayName === renamingAsset.displayName) {
+    if (!nextDisplayName) {
+      setActionErrorMessage('请输入镜像名。');
+      return;
+    }
+    if (nextDisplayName === renamingAsset.displayName) {
       closeRenameDialog();
       return;
     }
@@ -1890,7 +1897,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                   {!isImportingAsset ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button aria-label="更多操作" disabled={isPending || !canCheckImportStatus} size="icon-sm" type="button" variant="ghost">
+                        <Button id={`platform-image-actions-${asset.id}`} aria-label="更多操作" disabled={isPending || !canCheckImportStatus} size="icon-sm" type="button" variant="ghost">
                           <MoreHorizontal aria-hidden="true" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -2624,6 +2631,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           ) : null}
 
           {renamingAsset ? <ImageRenameDialog name={renameDraft} onChange={setRenameDraft}
+            returnFocusId={`platform-image-actions-${renamingAsset.id}`}
             pending={pendingActionKeys.includes(`rename:platform:${renamingAsset.id}`)} error={actionErrorMessage}
             onClose={closeRenameDialog} onSave={() => void handleRenamePlatformAsset()} /> : null}
 

@@ -2105,7 +2105,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     commitTopologySnapshot({ ...next, viewport: topologyViewport }, '已更新节点属性。');
   }
 
-  function handlePositionsCommit(positions: Array<{ id: string; position: { x: number; y: number } }>) {
+  function handlePositionsCommit(positions: Array<{ id: string; position: { x: number; y: number } }>, regions?: TopologyRegion[]) {
     if (!canEditTopology) {
       return;
     }
@@ -2119,7 +2119,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       positionsById.has(node.id) ? { ...node, position: positionsById.get(node.id)! } : node,
     );
 
-    commitTopologySnapshot({ nodes: nextNodes, edges: topologyEdges, viewport: topologyViewport }, '已更新节点位置。');
+    commitTopologySnapshot({ nodes: nextNodes, edges: topologyEdges, viewport: topologyViewport, ...(regions ? { regions } : {}) }, '已更新节点位置。');
   }
 
   function handleViewportCommit(viewport: TopologyViewport) {

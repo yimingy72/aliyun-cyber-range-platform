@@ -11,6 +11,7 @@ import { Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DateTimePicker, parseLocalDate } from '@/components/ui/date-time-picker';
 import { Input } from '@/components/ui/input';
+import { AdminNotice } from '../shared/admin-notice';
 import { AdminDialog } from '../shared/admin-dialog';
 import { AdminDataTableText } from '../shared/admin-data-table';
 import { TeachingConfigSheet } from '../teaching-config-sheet';
@@ -32,7 +33,11 @@ import {
 } from './workspace';
 import { assessmentCategory, environmentLimitLabel, learningApi, stateName, taskKindLabel, type Attempt, type LearnerTask, type PublishedRecord, type TaskKind } from './assessment-model';
 import { TaskStatus, TaskWindow } from './assessment-presentation';
-import styles from './workspace.module.css';
+import { useLearnerTaskRead } from './use-learner-task-read';
+import workspaceStyles from './workspace.module.css';
+import learnerStyles from './learner-assessment.module.css';
+
+const styles = { ...workspaceStyles, ...learnerStyles };
 
 const AnswerRoom = deferAdminScreen(() => import('./learner-answer-room').then(module => module.AnswerRoom));
 
@@ -164,13 +169,13 @@ function MyTasks({ kind }: { kind: TaskKind }) {
         id={(row) => row.id}
         empty={filtered ? `没有符合筛选条件的${label}。` : `暂无已发布给你的${label}。`}
         columns={[
-          { id: 'title', label, width: 'auto', minWidth: '10rem', priority: 'primary' },
+          { id: 'title', label, width: 'auto', minWidth: '8rem', priority: 'primary' },
           { id: 'class', label: '班级', width: '7.5rem', priority: 'detail' },
-          { id: 'category', label: '题目构成', width: '5.75rem', priority: 'primary' },
-          { id: 'window', label: '开放时段', width: '13rem', minWidth: '12rem', priority: 'primary' },
+          { id: 'category', label: '题目构成', width: '5.75rem', priority: 'tertiary' },
+          { id: 'window', label: '开放时段', width: '13rem', minWidth: '12rem', priority: 'secondary' },
           { id: 'state', label: '状态', width: '5.5rem', priority: 'primary' },
-          { id: 'attempt', label: kind === 'practice' ? '已练次数' : '已用次数', width: '4.75rem', priority: 'primary', align: 'right' },
-          { id: 'result', label: '成绩', width: '6rem', priority: 'primary' },
+          { id: 'attempt', label: kind === 'practice' ? '已练次数' : '已用次数', width: '4.75rem', priority: 'tertiary', align: 'right' },
+          { id: 'result', label: '成绩', width: '6rem', priority: 'secondary' },
           { id: 'actions', label: '操作', width: '6.25rem', priority: 'primary' },
         ]}
         cell={(row, key) => {
@@ -240,11 +245,11 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
         columns={[
           { id: 'title', label: '任务', width: 'auto', minWidth: '12rem', priority: 'primary' },
           { id: 'class', label: '班级', width: '8rem', priority: 'detail' },
-          ...(!kind && !taskId ? [{ id: 'kind', label: '类型', width: '4.5rem', priority: 'primary' as const }] : []),
-          { id: 'number', label: '轮次', width: '4rem', priority: 'primary', align: 'right' },
+          ...(!kind && !taskId ? [{ id: 'kind', label: '类型', width: '4.5rem', priority: 'secondary' as const }] : []),
+          { id: 'number', label: '轮次', width: '4rem', priority: 'secondary', align: 'right' },
           { id: 'score', label: '本轮得分', width: '6rem', priority: 'primary', align: 'right' },
-          { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '9rem', priority: 'primary', align: 'right' },
-          { id: 'endedAt', label: '交卷时间', width: '11rem', priority: 'primary', align: 'right' },
+          { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '9rem', priority: 'secondary', align: 'right' },
+          { id: 'endedAt', label: '交卷时间', width: '11rem', priority: 'tertiary', align: 'right' },
         ]}
         cell={(row, key) => {
           if (key === 'title')
@@ -272,6 +277,12 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
       {record && (
         <TeachingConfigSheet title={`${record.taskTitle} · 第 ${record.number} 轮`} returnFocusId={`assessment-record-${record.attemptId}`} onClose={() => setSelected(null)}>
           <p className={styles.recordScore}>本轮得分 <strong className={styles.number}>{record.score} / {record.totalPoints}</strong></p>
+          <dl className={styles.recordFacts}>
+            <div><dt>任务类型</dt><dd>{taskKindLabel(record.kind)}</dd></div>
+            <div><dt>班级</dt><dd>{record.className}</dd></div>
+            <div><dt>交卷时间</dt><dd>{dateLabel(record.endedAt)}</dd></div>
+            <div><dt>{record.kind === 'practice' ? '当前成绩' : '最终成绩'}</dt><dd>{record.aggregateScore === null ? '待核算' : `${record.aggregateScore}（${record.aggregation === 'highest' ? '最高一次' : '最后一次'}）`}</dd></div>
+          </dl>
           {needsDetail && !verified && (detail.error || detail.data
             ? <ErrorMessage message={detail.error ?? '无法核对本轮成绩明细。'} retry={detail.retry} />
             : <ContentActivity label="正在读取本轮解析" />)}
@@ -291,7 +302,7 @@ function TaskEntry({ id }: { id: string }) {
   const params = useSearchParams();
   const origin = taskListLocation(params, true);
   const address = `${learningApi}/tasks/${encodeURIComponent(id)}`;
-  const task = useTheoryRead<LearnerTask>(api.request, address, true);
+  const task = useLearnerTaskRead<LearnerTask>(api.request, address);
   const mutation = useTheoryMutation();
   const [confirmStart, setConfirmStart] = useState(false);
   const requestedAttemptId = params.get('attempt');
@@ -299,10 +310,9 @@ function TaskEntry({ id }: { id: string }) {
   useEffect(() => {
     if (attemptId) void AnswerRoom.preload().catch(() => undefined);
   }, [attemptId]);
-  const attempt = useTheoryRead<Attempt>(
+  const attempt = useLearnerTaskRead<Attempt>(
     api.request,
     (requestedAttemptId || task.data) && attemptId ? `${learningApi}/attempts/${encodeURIComponent(attemptId)}` : null,
-    true,
   );
   const operation = useRef<string | null>(null);
   const row = task.data;
@@ -332,6 +342,7 @@ function TaskEntry({ id }: { id: string }) {
       : null);
   if (!task.error && !attempt.error && row && attemptId && attempt.data?.taskId === id && attempt.data.id === attemptId)
     return <AnswerRoom key={`${api.source}:${attemptId}`} initial={attempt.data} earlierRecords={kind === 'practice' && row.resultStatus === 'available'} closesAt={row.closesAt} reload={attempt.retry}
+      refreshError={task.refreshError || attempt.refreshError} retryRefresh={() => { task.retry(); attempt.retry(); }}
       returnTo={listHref(origin, attempt.data.kind)} recordsPath={recordsHref(id, origin, attempt.data.kind)} />;
   function start() {
     operation.current ??= crypto.randomUUID();
@@ -369,6 +380,7 @@ function TaskEntry({ id }: { id: string }) {
               <div><h2>开放时间</h2><TaskWindow opensAt={row.opensAt} closesAt={row.closesAt} /></div>
               <TaskStatus state={row.phase} />
             </div>
+            {task.refreshError && <AdminNotice tone="warning" actions={<Button size="sm" variant="outline" onClick={task.retry}>重试</Button>}>任务安排暂未更新，正在重试。{task.refreshError}</AdminNotice>}
             <dl className={styles.taskFacts}>
               <div><dt>班级</dt><dd>{row.className}</dd></div>
               <div><dt>卷面</dt><dd>{row.questionCount} 题 · {row.totalPoints} 分</dd><dd className={styles.factDetail}>{assessmentCategory(row.category)}</dd></div>
@@ -394,7 +406,8 @@ function TaskEntry({ id }: { id: string }) {
               {row.resultStatus === 'available' && <PageLink href={recordsHref(row.id, origin, kind)}>查看本场成绩</PageLink>}
             </div>}
           </section>
-          {!confirmStart && <ErrorMessage message={mutation.error} retry={task.retry} />}
+          {!confirmStart && <ErrorMessage message={mutation.error} />}
+          {!confirmStart && mutation.error && <Button variant="outline" disabled={mutation.busy} onClick={start}>重试进入</Button>}
           {confirmStart && <AdminDialog open title="开始考核" size="compact" returnFocusId="learner-task-start"
             pending={mutation.busy} onOpenChange={setConfirmStart} footer={<>
               <Button variant="outline" disabled={mutation.busy} onClick={() => setConfirmStart(false)}>取消</Button>

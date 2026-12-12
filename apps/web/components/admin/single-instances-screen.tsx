@@ -40,7 +40,6 @@ import { canUseRangePermission } from '@/lib/admin-modules';
 import { cloudExpiryError, instanceTypeLookupError, minimumSystemDiskSize, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { RangeActionHint } from './range-action-hint';
-import { PackedImageTasksDialog } from './packed-image-tasks-dialog';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
 import { TeachingInstanceReboot } from './teaching-instance-reboot';
 import { instancePowerStatus, POWER_STATUS_LABELS } from '@/lib/instance-power-state';
@@ -88,6 +87,7 @@ import { Button } from '@/components/ui/button';
 import { TableRow } from '@/components/ui/table';
 
 const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').then(module => module.TeachingInstancePower));
+const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
 
 type SingleInstancesScreenProps = {
   apiBaseUrl?: string;

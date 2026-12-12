@@ -41,6 +41,7 @@ import { useAdminRouteIsActive } from './admin-page-cache';
 import { useAdminSession } from './use-admin-session';
 import { downloadCsv, formatMoney, getDefaultRange } from './billing-workbench-utils';
 import { BillingPendingResources, formatBillingResourceType as formatResourceType } from './billing-pending-resources';
+import styles from './teaching-billing.module.css';
 
 type BillingScreenProps = {
   apiBaseUrl?: string;
@@ -541,13 +542,15 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
     });
   };
 
+  const defaultRange = getDefaultRange();
   return (
-    <div className="admin-screen admin-workbench-screen admin-pagination-screen billing-screen gap-3 max-lg:h-auto! max-lg:min-h-full!">
+    <div className="admin-screen admin-workbench-screen admin-pagination-screen billing-screen w-full min-w-0 max-w-full gap-3 max-lg:h-auto! max-lg:min-h-full!">
       <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface max-lg:flex-none! max-lg:overflow-visible!">
         <AdminPageHeader
           action={
-            <>
-              {resourceAction}
+            <div className={styles.legacyActions}>
+              <div className={styles.legacyLinks}>{resourceAction}</div>
+              <div className={styles.legacyOperations}>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button type="button" variant="outline">
@@ -568,7 +571,8 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                 <RefreshCw aria-hidden="true" className={isSyncing ? 'animate-spin' : undefined} />
                 {isSyncing ? '正在同步...' : '立即同步'}
               </Button>
-            </>
+              </div>
+            </div>
           }
           description="仅统计平台创建资源的应付费用。账单可能因延迟出账、退款或调账继续变化。"
           title="账单费用"
@@ -582,21 +586,21 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
         <dl
           aria-busy={isRefreshingOverview || undefined}
           aria-label="账单概览"
-          className="mt-4 flex flex-wrap items-stretch gap-y-3 border-l border-border"
+          className={styles.legacySummary}
         >
-          <div className="grid min-w-36 gap-1 border-r border-border px-4">
+          <div>
             <dt className="text-xs font-medium text-muted-foreground">平台已归属费用</dt>
             <dd className="text-base font-semibold tabular-nums text-foreground">
               {hasPlatformBillingScope ? summary.currencyTotals?.length ? summary.currencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.totalPretaxAmountExact ?? item.totalPretaxAmount, item.currency)}</span>) : formatMoney(summary.totalPretaxAmountExact ?? summary.totalPretaxAmount, summary.currency ?? 'CNY') : summary ? '范围待确认' : isLoading ? null : '未知'}
             </dd>
           </div>
-          <div className="grid min-w-36 gap-1 border-r border-border px-4">
+          <div>
             <dt className="text-xs font-medium text-muted-foreground">平台公共费用</dt>
             <dd className="text-base font-semibold tabular-nums text-foreground">
               {hasPlatformBillingScope ? summary.currencyTotals?.length ? summary.currencyTotals.map(item => <span className="block" key={item.currency}>{formatMoney(item.platformPretaxAmountExact ?? item.platformPretaxAmount, item.currency)}</span>) : formatMoney(summary.platformPretaxAmountExact ?? summary.platformPretaxAmount, summary.currency ?? 'CNY') : summary ? '范围待确认' : isLoading ? null : '未知'}
             </dd>
           </div>
-          <div className="grid min-w-36 gap-1 border-r border-border px-4">
+          <div>
             <dt className="text-xs font-medium text-muted-foreground">平台待分配费用</dt>
             <dd className="text-base font-semibold tabular-nums text-foreground">
               {hasPlatformBillingScope && summary.unallocatedCurrencyTotals
@@ -606,7 +610,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                 : summary && !hasPlatformBillingScope ? '范围待确认' : isLoading && !summary ? null : '未知'}
             </dd>
           </div>
-          <div className="grid min-w-36 gap-1 px-4">
+          <div>
             <dt className="text-xs font-medium text-muted-foreground">资源费用明细待补齐</dt>
             <dd className="text-base font-semibold tabular-nums text-foreground">
               {hasPlatformBillingScope && typeof summary.resourcesWithoutBillCount === 'number' ? summary.resourcesWithoutBillCount > 0 ? (
@@ -689,7 +693,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
               <p className="mt-1 text-sm text-muted-foreground">按每次开通任务展开关联资源的费用。</p>
             </div>
 
-            <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-end gap-x-3 gap-y-2">
               <div className="grid gap-1">
                 <span className="text-xs font-medium text-muted-foreground">查看</span>
                 <div aria-label="费用明细视图" className="inline-flex w-fit rounded-lg bg-muted p-0.5" role="group">
@@ -733,25 +737,25 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                 />
               </label>
 
-              <div className="grid gap-1">
+              <div className="grid min-w-0 max-w-full gap-1">
                 <span className="text-xs font-medium text-muted-foreground">账期</span>
-                <div className="flex items-center gap-1.5">
-                  <label>
+                <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
+                  <label className="min-w-0">
                     <span className="sr-only">开始账期</span>
                     <DateTimePicker
                       aria-label="开始账期"
-                      className="w-36"
+                      className="w-full min-w-0 sm:w-36"
                       includeTime={false}
                       onValueChange={(value) => updateRange({ ...range, startAt: value })}
                       value={range.startAt}
                     />
                   </label>
                   <span className="text-xs text-muted-foreground">至</span>
-                  <label>
+                  <label className="min-w-0">
                     <span className="sr-only">结束账期</span>
                     <DateTimePicker
                       aria-label="结束账期"
-                      className="w-36"
+                      className="w-full min-w-0 sm:w-36"
                       includeTime={false}
                       onValueChange={(value) => updateRange({ ...range, endAt: value })}
                       value={range.endAt}
@@ -759,6 +763,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                   </label>
                 </div>
               </div>
+              {(selectedUserId || range.startAt !== defaultRange.startAt || range.endAt !== defaultRange.endAt) && <Button type="button" variant="ghost" size="sm" onClick={() => { setSelectedUserId(''); updateRange(defaultRange); }}>清除筛选</Button>}
             </div>
           </div>
 

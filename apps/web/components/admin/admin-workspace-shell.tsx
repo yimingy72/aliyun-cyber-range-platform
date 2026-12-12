@@ -600,7 +600,8 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
                 </Button>
               </SheetTrigger>
               <SheetContent
-                className="data-[side=left]:w-[min(19rem,calc(100vw-2rem))] p-0"
+                aria-describedby={undefined}
+                className="data-[side=left]:w-[min(19rem,calc(100vw-2rem))] overflow-y-auto p-0"
                 data-area-tone={navigationTone}
                 side="left"
               >
@@ -609,6 +610,15 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
                     <PlatformBrand compact />
                   </SheetTitle>
                 </SheetHeader>
+                <nav aria-label="业务模块" className="admin-mobile-module-nav">
+                  {availableModuleLinks.map(link => {
+                    const Icon = MODULE_ICONS[link.module];
+                    return <Link key={link.module} href={link.href} data-area-tone={moduleTones[link.module]}
+                      aria-current={currentModule === link.module ? 'page' : undefined} prefetch={false} scroll={false}>
+                      <Icon aria-hidden="true" className="size-[18px] shrink-0" />{link.label}
+                    </Link>;
+                  })}
+                </nav>
                 <AdminNavigation
                   className="px-3 py-4"
                   items={visibleNavigationItems}

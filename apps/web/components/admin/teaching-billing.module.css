@@ -1,0 +1,55 @@
+.screen { min-width: 0; }
+.views { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.filters { display: grid; gap: 10px; min-width: 0; padding-block: 12px; }
+.primaryFilters, .advancedFilters { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(13rem, 1fr) auto; gap: 10px 12px; align-items: end; min-width: 0; }
+.filters label, .filterField { display: grid; align-content: start; min-width: 0; gap: 5px; font-size: 12px; }
+.filters label > span:first-child, .fieldLabel { color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
+.filters [data-slot='select-trigger'] { width: 100%; min-width: 0; }
+.cycle { display: flex; align-items: end; gap: 6px; min-width: 0; }
+.cycle label { flex: 1; }
+.cycle input { min-width: 0; width: 100%; font-variant-numeric: tabular-nums; }
+.monthInput { position: relative; display: block; min-width: 0; }
+.monthInput[data-empty='true']:not(:focus-within) input::-webkit-datetime-edit { color: transparent; }
+.monthPlaceholder { position: absolute; inset-inline: 12px 32px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--muted-foreground); }
+.monthInput:focus-within .monthPlaceholder { visibility: hidden; }
+.advancedFilters { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-block-start: 10px; border-block-start: 1px solid var(--border); }
+.advancedFilters[hidden] { display: none; }
+.conditions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.conditions button { max-width: min(100%, 22rem); height: auto; min-height: 28px; }
+.conditions svg { width: 12px; height: 12px; }
+.updated { margin-block: 0 6px; color: var(--muted-foreground); font-size: 12px; }
+.updated time { font-variant-numeric: tabular-nums; }
+.optionTrigger { width: 100%; min-width: 0; justify-content: space-between; font-weight: 400; }
+.optionPopover { width: min(22rem, calc(100vw - 24px)); display: grid; gap: 8px; }
+.optionSearch { width: 100%; }
+.optionSearch :global(.admin-list-search) { width: 100%; }
+.optionList { display: grid; max-height: min(18rem, 45dvh); overflow-y: auto; gap: 2px; }
+.optionList button { justify-content: flex-start; min-width: 0; }
+.optionLabel { display: grid; min-width: 0; gap: 2px; text-align: start; }
+.optionLabel > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.optionLabel small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); font-size: 12px; }
+.optionEmpty { padding: 12px 8px; color: var(--muted-foreground); font-size: 13px; }
+.money { display: inline-grid; grid-template-columns: auto minmax(0, max-content); gap: 6px; width: max-content; max-width: 100%; white-space: nowrap; font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
+.currency { color: var(--muted-foreground); }
+.amount { padding-inline-end: var(--decimal-padding, 0ch); text-align: end; }
+.statuses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 4px; }
+.statuses [data-slot='badge'] { width: fit-content; white-space: normal; overflow-wrap: anywhere; font-size: 12px; font-variant-numeric: tabular-nums; }
+.secondary { color: var(--muted-foreground); font-size: 12px; }
+.legacySummary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 0; margin-block-start: 16px; }
+.legacySummary > div { display: grid; align-content: start; min-width: 0; gap: 4px; padding-inline: 16px; overflow-wrap: anywhere; }
+.legacySummary > div:not(:last-child) { border-inline-end: 1px solid var(--border); }
+.legacyActions, .legacyLinks, .legacyOperations { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.legacyLinks:empty { display: none; }
+@media (max-width: 1100px) {
+  .primaryFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .primaryFilters > button { justify-self: start; }
+}
+@media (max-width: 600px) {
+  .primaryFilters, .advancedFilters { grid-template-columns: minmax(0, 1fr); }
+  .filters { padding-block: 10px; }
+  .legacySummary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .legacySummary > div:nth-child(2n) { border-inline-end: 0; }
+  :global(.billing-screen [data-slot='admin-page-header-actions']):has(> .legacyActions) { width: 100%; }
+  .legacyActions { display: grid; width: 100%; }
+  .legacyLinks > *, .legacyOperations > * { flex: 1; }
+}

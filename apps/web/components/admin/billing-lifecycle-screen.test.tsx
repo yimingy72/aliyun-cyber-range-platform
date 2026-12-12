@@ -327,6 +327,10 @@ describe('lifecycle billing interactions', () => {
     fireEvent.click(screen.getByRole('button',{name:'应用账期'}));
     await waitFor(() => expect(new URL(String(calls('/admin/billing/entries').at(-1)![0])).searchParams.get('endAt')).toBe('2026-09-30'));
     expect(calls('/admin/billing/entries')).toHaveLength(count+1);
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^账期：/ }).getAttribute('aria-label')).not.toContain('2026-09-30'));
+    expect(calls('/admin/billing/entries').length).toBeLessThanOrEqual(count+2);
+    expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
   });
 
   it('ignores late list responses from older users and older pages', async () => {
