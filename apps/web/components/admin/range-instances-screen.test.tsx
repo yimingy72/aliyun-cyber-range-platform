@@ -297,16 +297,15 @@ describe('RangeInstancesScreen', () => {
     expect(screen.getByText('失败靶场 03')).toBeTruthy();
     expect(screen.getByText('创建失败')).toBeTruthy();
     expect(screen.queryByText('已回收实例')).toBeNull();
-    expect(screen.getByText('创建时间')).toBeTruthy();
-    expect(screen.getByText('结束时间')).toBeTruthy();
+    expect(screen.getByText('起止时间')).toBeTruthy();
     expect(screen.getByText('持续时长')).toBeTruthy();
     expect(screen.getByText('操作')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '查看详情' })).toHaveLength(2);
 
     const historyTable = screen.getByRole('table', { name: '编排实例历史' });
-    expect(historyTable.querySelectorAll('thead th')).toHaveLength(9);
+    expect(historyTable.querySelectorAll('thead th')).toHaveLength(8);
     expect(Array.from(historyTable.querySelectorAll('thead th')).map((cell) => cell.textContent)).toContain('状态');
-    expect(screen.getByText('红队靶场 02').closest('tr')?.querySelectorAll('td')).toHaveLength(9);
+    expect(screen.getByText('红队靶场 02').closest('tr')?.querySelectorAll('td')).toHaveLength(8);
   });
 
   it('navigates to the standalone detail workbench when clicking 查看详情', async () => {

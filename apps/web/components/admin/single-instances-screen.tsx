@@ -95,32 +95,28 @@ type SingleInstancesScreenProps = {
 type ListMode = 'active' | 'history';
 
 const instanceIdentity = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6rem)' },
-] as const;
-
-const instanceResources = [
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
-  { id: 'specification', label: '数量 / 规格', priority: 'tertiary', width: '6rem' },
-  { id: 'image', label: '镜像', priority: 'tertiary', width: 'auto', minWidth: '6rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '10rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 5.75rem)' },
 ] as const;
 
 const activeInstanceColumns: readonly AdminDataColumn[] = [
-  ...instanceIdentity,
-  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '10rem' },
-  ...instanceResources,
-  { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '8rem' },
-  { id: 'created-at', label: '创建信息', priority: 'detail', width: '10rem' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11.5rem)' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '9.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 5.5rem)' },
+  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '9.75rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.75rem' },
+  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(7rem, 9.5cqw, 15rem)', minWidth: '7rem' },
+  { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '10.75rem' },
+  { id: 'created-at', label: '创建信息', priority: 'detail', width: '9.75rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
 ];
 
 const historyInstanceColumns: readonly AdminDataColumn[] = [
   ...instanceIdentity,
-  { id: 'ended-at', label: '结束时间', priority: 'secondary', width: '10rem' },
-  { id: 'started-at', label: '开启时间', priority: 'detail', width: '10rem' },
+  { id: 'time-range', label: '起止时间', priority: 'secondary', width: '11rem' },
   { id: 'duration', label: '运行时长', priority: 'detail', width: '7.5rem' },
-  ...instanceResources,
-  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.25rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '9rem' },
+  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(8rem, 11cqw, 16rem)', minWidth: '8rem' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '6.5rem' },
   { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 6.5rem)' },
 ];
 
@@ -1629,7 +1625,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     const isCopied = copiedPasswordInstanceId === instance.id;
 
     return (
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1">
         <AdminDataTableText
           className="flex-1 text-muted-foreground"
           tooltipContent={
@@ -1892,8 +1888,26 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     const history = listMode === 'history';
                     const renderCreatedInfo = (createdAt?: string | null, createdBy?: string | null) => (
                       <div className={styles.stackedMeta}>
-                        <span>{formatDateTime(createdAt)}</span>
+                        <span className={styles.stackedPrimary}>{formatDateTime(createdAt)}</span>
                         <span className={styles.stackedSub}>{createdBy?.trim() || '暂无'}</span>
+                      </div>
+                    );
+                    const renderImageSpec = (imageLabel: string, specLabel: string) => (
+                      <div className={styles.stackedMeta}>
+                        <AdminDataTableText className={styles.stackedPrimary}>{imageLabel}</AdminDataTableText>
+                        <span className={styles.stackedSub}>{specLabel}</span>
+                      </div>
+                    );
+                    const renderTimeRange = (startAt?: string | null, endNode?: React.ReactNode) => (
+                      <div className={styles.stackedMeta}>
+                        <span className={styles.timeRangeLine}>
+                          <span className={styles.timeRangeTag}>起</span>
+                          <span>{formatDateTime(startAt)}</span>
+                        </span>
+                        <span className={styles.timeRangeLine}>
+                          <span className={styles.timeRangeTag}>止</span>
+                          <span>{endNode}</span>
+                        </span>
                       </div>
                     );
                     const renderRow = (instance: RangeInstance, indented = false) => {
@@ -1904,26 +1918,26 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                         className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined} indented={indented}
                         data-row-kind={indented ? 'member' : undefined} data-state={instance.id === instanceId ? 'selected' : undefined}
                         data-home-instance-id={instance.id} tabIndex={instance.id === instanceId ? -1 : undefined}
-                        summaryColumn={history ? canReadJobs && endedAt ? 'ended-at' : 'started-at' : instance.expiresAt ? 'expires-at' : 'created-at'}
+                        summaryColumn={history ? 'time-range' : instance.expiresAt ? 'expires-at' : 'created-at'}
                         inlineColumns={history
-                          ? (indented ? ['public-ip', 'duration', 'ended-at'] : ['duration', 'created-by'])
+                          ? (indented ? ['public-ip', 'duration'] : ['duration', 'created-by'])
                           : (indented ? ['public-ip', 'credentials', 'expires-at'] : ['created-at'])}
                         fields={{
                           name: <>
-                            {!history && canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold admin-list-link"
-                              title={`连接靶机 · ${name}`} aria-label={`连接靶机 ${name}`} onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>{name}</button>
-                              : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>}
+                            <div className={styles.rangeNamePrimary}>
+                              {!history && canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold admin-list-link"
+                                title={`连接靶机 · ${name}`} aria-label={`连接靶机 ${name}`} onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>{name}</button>
+                                : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>}
+                            </div>
                             <InstanceTeachingContext instance={instance} />
                           </>,
-                          status: <InstancePowerBadge instance={instance} />,
-                          image: getImageLabel(instance),
-                          specification: getSpecLabel(instance),
+                          status: <div className={styles.rangeStatusCell}><InstancePowerBadge instance={instance} /></div>,
+                          image: renderImageSpec(getImageLabel(instance), getSpecLabel(instance)),
                           'public-ip': getPublicIp(instance),
                           'created-by': instance.createdBy?.trim() || (history ? '未记录' : '暂无'),
-                          'started-at': formatDateTime(startedAt),
-                          'ended-at': canReadJobs ? formatDateTime(endedAt) : historyJobUnavailable,
+                          'time-range': renderTimeRange(startedAt, canReadJobs ? formatDateTime(endedAt) : historyJobUnavailable),
                           duration: canReadJobs ? formatDuration(startedAt, endedAt) : historyJobUnavailable,
-                          'created-at': history ? formatDateTime(instance.createdAt) : renderCreatedInfo(instance.createdAt, instance.createdBy),
+                          'created-at': renderCreatedInfo(instance.createdAt, instance.createdBy),
                           'expires-at': formatDateTime(instance.expiresAt),
                           credentials: !history && renderCredentials(instance),
                           actions: history ? renderHistoryActions(instance) : renderInstanceActions(instance, actions),
@@ -1940,13 +1954,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                             <React.Fragment key={group.batch.id}>
                               <InstanceListRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch"
                                 name={group.batch.name} columns={columns} visibleColumns={visibleColumns}
-                                summaryColumn={history ? canReadJobs ? 'ended-at' : 'started-at' : 'expires-at'}
+                                summaryColumn={history ? 'time-range' : 'expires-at'}
                                 inlineColumns={history ? ['duration', 'created-by'] : ['created-at']}
                                 fields={{
-                                  name: <div className="flex min-w-0 items-center gap-1">
+                                  name: <div className={`${styles.rangeNamePrimary} gap-1`}>
                                     <Button
                                       aria-expanded={isExpanded}
                                       aria-label={`${isExpanded ? '收起' : '展开'}批次 ${group.batch.name}`}
+                                      className="shrink-0"
                                       onClick={() =>
                                         setExpandedBatchIds((current) =>
                                           current.includes(group.batch.id)
@@ -1962,13 +1977,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                     </Button>
                                     <AdminDataTableText className="font-semibold">{group.batch.name}</AdminDataTableText>
                                   </div>,
-                                  image: group.batch.imageDisplayName,
-                                  status: <span className="text-xs whitespace-normal">{formatBatchSummary(group.instances)}</span>,
-                                  'created-at': history ? formatDateTime(group.batch.createdAt) : renderCreatedInfo(group.batch.createdAt, group.batch.createdBy),
-                                  'started-at': formatDateTime(group.batch.createdAt),
-                                  specification: getBatchQuantityLabel(group),
+                                  image: renderImageSpec(group.batch.imageDisplayName, getBatchQuantityLabel(group)),
+                                  status: <div className={styles.rangeStatusCell}><span className={styles.rangeBatchStatus}>{formatBatchSummary(group.instances)}</span></div>,
+                                  'created-at': renderCreatedInfo(group.batch.createdAt, group.batch.createdBy),
                                   'public-ip': getBatchPublicIp(group),
-                                  'ended-at': canReadJobs ? formatDateTime(group.batch.expiresAt) : historyJobUnavailable,
+                                  'time-range': renderTimeRange(group.batch.createdAt, canReadJobs ? formatDateTime(group.batch.expiresAt) : historyJobUnavailable),
                                   duration: canReadJobs ? formatDuration(group.batch.createdAt, group.batch.expiresAt) : historyJobUnavailable,
                                   'created-by': group.batch.createdBy?.trim() || '未记录',
                                   credentials: '批次内实例',

@@ -250,11 +250,23 @@ function resolveColumnRequiredWidthPx(
 
   if (isDataDense) {
     if (column.id === 'actions' || column.id === 'action') return basePx;
+    if (column.id === 'timeRange' || column.id === 'time-range') {
+      return Math.max(11 * context.rootFontSize, basePx * 0.83);
+    }
     if (/(?:At|-at)$/.test(column.id) || column.id === 'created' || column.id === 'expiry') {
-      return Math.max(10 * context.rootFontSize, basePx * 0.83);
+      return Math.max(9.75 * context.rootFontSize, basePx * 0.83);
+    }
+    if (column.id === 'credentials') {
+      return Math.max(10.75 * context.rootFontSize, basePx * 0.83);
+    }
+    if (column.id === 'public-ip' || column.id === 'dnatPublicIp') {
+      return Math.max(8.75 * context.rootFontSize, basePx * 0.83);
     }
     if (column.id === 'duration') {
       return Math.max(7.5 * context.rootFontSize, basePx * 0.83);
+    }
+    if (column.id === 'createdBy' || column.id === 'created-by') {
+      return Math.max(6.25 * context.rootFontSize, basePx * 0.83);
     }
     return basePx * 0.83;
   }
@@ -361,14 +373,25 @@ function observeOverflow(element: HTMLElement, measure: () => void) {
   };
 }
 
-// The scroll frame and the fixed table must budget the same amount for each visible column.
+function rangeColumnFloor(column: AdminDataColumn): string | null {
+  if (column.id === 'timeRange' || column.id === 'time-range') return '11rem';
+  if (/(?:At|-at)$/.test(column.id) || column.id === 'created') return '9.75rem';
+  if (column.id === 'credentials') return '10.75rem';
+  if (column.id === 'public-ip' || column.id === 'dnatPublicIp') return '8.75rem';
+  if (column.id === 'duration') return '7.5rem';
+  if (column.id === 'createdBy' || column.id === 'created-by') return '6.25rem';
+  if (column.id === 'name') return '10rem';
+  return null;
+}
+
 function rangeColumnWidth(column: AdminDataColumn, width: string) {
   if (column.id === 'actions' || column.id === 'action') return column.minWidth ?? ADMIN_TABLE_WIDTHS.rangeActions;
   if (width === 'auto') return width;
   const scaled = `calc(${width} * var(--range-column-scale, 1))`;
-  if (/(?:At|-at)$/.test(column.id) || column.id === 'created') return `max(10rem, ${scaled})`;
-  if (column.id === 'duration') return `max(7.5rem, ${scaled})`;
-  return scaled;
+  const floor = rangeColumnFloor(column);
+  if (!floor) return scaled;
+  // Never scale below the semantic readability floor, and never exceed the column's own base width.
+  return column.id === 'name' ? `min(${width}, max(${floor}, ${scaled}))` : `max(${floor}, ${scaled})`;
 }
 
 export function AdminDataTable({ label, columns, children, contentVersion, isRefreshing = false, rangeDirectory = false }: AdminDataTableProps) {

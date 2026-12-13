@@ -190,7 +190,7 @@ describe('SingleInstancesScreen list states', () => {
     expect(createButton.closest('[data-slot="admin-page-header-actions"]')).toBeTruthy();
     expect(await screen.findByRole('tab', { name: '实例历史', selected: true })).toBeTruthy();
     expect(screen.getByRole('table', { name: '实例历史' })).toBeTruthy();
-    expect(screen.getByText('结束时间')).toBeTruthy();
+    expect(screen.getByText('起止时间')).toBeTruthy();
     expect(screen.getByRole('status', { name: '正在加载实例历史' })).toBeTruthy();
     expect(fetchSingleInstancesMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', { view: 'history', historyJobs: true });
     expect(replaceStateSpy).not.toHaveBeenCalled();
@@ -219,11 +219,12 @@ describe('SingleInstancesScreen list states', () => {
     const cellFor = (header: string) => batchCells[headers.indexOf(header)]?.textContent?.trim();
 
     expect(batchCells).toHaveLength(headers.length);
-    expect(cellFor('数量 / 规格')).toBe('1 台');
+    expect(cellFor('镜像 / 规格')).toContain('Ubuntu 24.04 LTS');
+    expect(cellFor('镜像 / 规格')).toContain('1 台');
     expect(cellFor('公网 IP')).toBe('47.1.2.3');
     expect(cellFor('状态')).toBe('1 已销毁');
-    expect(cellFor('开启时间')).toBe(formatAdminDateTime(historyBatch.batch.createdAt));
-    expect(cellFor('结束时间')).toBe(formatAdminDateTime(historyBatch.batch.expiresAt));
+    expect(cellFor('起止时间')).toContain(formatAdminDateTime(historyBatch.batch.createdAt));
+    expect(cellFor('起止时间')).toContain(formatAdminDateTime(historyBatch.batch.expiresAt));
     expect(cellFor('运行时长')).toContain('3 小时');
     expect(cellFor('创建人')).toBe('admin');
   });
@@ -260,10 +261,30 @@ describe('SingleInstancesScreen list states', () => {
     fetchSingleInstancesMock.mockResolvedValue([activeInstance]);
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
     const row = (await screen.findByText('web-lab-01')).closest('tr')!;
-    expect(row.cells).toHaveLength(9);
+    expect(row.cells).toHaveLength(8);
     expect(row.querySelector('[data-instance-details]')).toBeNull();
+    expect(screen.getByRole('columnheader', { name: '镜像 / 规格' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '创建信息' })).toBeTruthy();
     expect(row.textContent).toContain('admin');
+  });
+
+  it('does not duplicate batch-level created-at inline onto member rows when member fields are already visible at 1280px', async () => {
+    document.documentElement.dataset.platformTheme = 'cel';
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(999);
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [{
+        ...historyBatch,
+        batch: { ...historyBatch.batch, id: 'active-batch-1', name: 'active-batch' },
+        instances: [{ ...activeInstance, id: 'member-1', name: 'active-batch-1' }],
+      }],
+      standaloneInstances: [],
+    });
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    fireEvent.click(await screen.findByRole('button', { name: '展开批次 active-batch' }));
+    const memberRow = screen.getByText('active-batch-1').closest('tr')!;
+    expect(memberRow.dataset.rowKind).toBe('member');
+    expect(memberRow.querySelector('[data-instance-details]')).toBeNull();
+    expect(memberRow.querySelector('[data-instance-inline-meta]')).toBeNull();
   });
 
   it('renders an active-list error inside the table body and retries in place', async () => {
@@ -277,7 +298,7 @@ describe('SingleInstancesScreen list states', () => {
     const table = screen.getByRole('table', { name: '实例列表' });
 
     expect(table).toBeTruthy();
-    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe('var(--instance-actions-width, 11.5rem)');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe('var(--instance-actions-width, 11rem)');
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
 
     expect(await screen.findByText('web-lab-01')).toBeTruthy();

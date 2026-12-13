@@ -262,16 +262,15 @@ describe('AdminDataTable', () => {
     }
   });
 
-  it('shows detail columns whenever actual scaled column widths fit inside 1440px desktop containers', () => {
+  it('shows detail columns whenever actual scaled column widths fit inside 1440px desktop containers and enforces readability floors', () => {
     const columns = [
-      { id: 'name', label: '名称', priority: 'primary' as const, width: 'auto', minWidth: '6rem' },
+      { id: 'name', label: '名称', priority: 'primary' as const, width: 'auto', minWidth: '11.5rem' },
       { id: 'status', label: '状态', priority: 'primary' as const, width: '6.5rem' },
-      { id: 'endedAt', label: '结束时间', priority: 'secondary' as const, width: '10rem' },
-      { id: 'createdAt', label: '创建时间', priority: 'tertiary' as const, width: '10rem' },
-      { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary' as const, width: '9.5rem' },
-      { id: 'template', label: '所属靶场', priority: 'tertiary' as const, width: 'auto', minWidth: '6.5rem' },
+      { id: 'timeRange', label: '起止时间', priority: 'secondary' as const, width: '11rem' },
+      { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary' as const, width: '9rem' },
+      { id: 'template', label: '所属靶场', priority: 'tertiary' as const, width: 'auto', minWidth: '8rem' },
       { id: 'duration', label: '持续时长', priority: 'detail' as const, width: '7.5rem' },
-      { id: 'createdBy', label: '创建人', priority: 'detail' as const, width: '5.5rem' },
+      { id: 'createdBy', label: '创建人', priority: 'detail' as const, width: '6.5rem' },
       { id: 'actions', label: '操作', priority: 'primary' as const, minWidth: '9rem' },
     ];
     document.documentElement.dataset.platformTheme = 'cel';
@@ -282,24 +281,30 @@ describe('AdminDataTable', () => {
     </div>);
     const frame = screen.getByRole('table').closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
     const viewport = frame.parentElement!;
-    expect(frame.style.getPropertyValue('--admin-table-min-detail')).toContain('max(7.5rem');
+    const detailMin = frame.style.getPropertyValue('--admin-table-min-detail');
+    expect(detailMin).toContain('min(11.5rem, max(10rem');
+    expect(detailMin).toContain('max(11rem');
+    expect(detailMin).toContain('max(8.75rem');
+    expect(detailMin).toContain('max(7.5rem');
+    expect(detailMin).toContain('max(6.25rem');
 
     Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1159 });
     act(() => ResizeObserverMock.notify(viewport));
     expect(frame.dataset.columnLevel).toBe('detail');
-    expect(screen.getByRole('cell').textContent).toBe('9');
+    expect(screen.getByRole('cell').textContent).toBe('8');
 
-    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1043 });
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 999 });
     act(() => ResizeObserverMock.notify(viewport));
     expect(frame.dataset.columnLevel).toBe('tertiary');
-    expect(screen.getByRole('cell').textContent).toBe('7');
+    expect(screen.getByRole('cell').textContent).toBe('6');
 
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1043 });
     act(() => {
       document.documentElement.dataset.platformTheme = 'data-dense';
       ResizeObserverMock.notify(viewport);
     });
     expect(frame.dataset.columnLevel).toBe('detail');
-    expect(screen.getByRole('cell').textContent).toBe('9');
+    expect(screen.getByRole('cell').textContent).toBe('8');
     delete document.documentElement.dataset.platformTheme;
   });
 

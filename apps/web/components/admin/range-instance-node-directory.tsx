@@ -62,11 +62,11 @@ type RangeInstanceNodeDirectoryProps = {
 };
 
 const COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 7rem)' },
-  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '11rem' },
-  { id: 'account', label: '账号信息', priority: 'secondary', width: '10.5rem' },
-  { id: 'image', label: '镜像信息', priority: 'tertiary', width: 'auto', minWidth: '7rem' },
+  { id: 'name', label: '实例名', priority: 'primary', width: 'clamp(8.5rem, 17cqw, 13.5rem)', minWidth: '8.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.5rem)' },
+  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '10.25rem' },
+  { id: 'account', label: '账号信息', priority: 'secondary', width: '9.5rem' },
+  { id: 'image', label: '镜像信息', priority: 'tertiary', width: 'auto', minWidth: '9.5rem' },
   { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
 ];
 

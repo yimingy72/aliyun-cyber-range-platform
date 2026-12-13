@@ -668,7 +668,8 @@ describe('SingleInstancesScreen', () => {
     const batchRow = (await screen.findByText('history-batch-summary')).closest('tr')!;
     const headers = Array.from(batchRow.closest('table')!.tHead!.rows[0].cells, cell => cell.textContent);
     const value = (row: HTMLTableRowElement, label: string) => row.cells[headers.indexOf(label)]?.textContent;
-    expect(value(batchRow, '数量 / 规格')).toBe(`${quantity} 台`);
+    expect(value(batchRow, '镜像 / 规格')).toContain(`${quantity} 台`);
+    expect(value(batchRow, '镜像 / 规格')).not.toContain('2 核 / 4 G');
     expect(value(batchRow, '公网 IP')).toBe(expectedIp);
     expect(value(batchRow, '状态')).toContain(`${quantity} 已销毁`);
     expect(within(batchRow).queryByText('批次实例')).toBeNull();
@@ -677,7 +678,7 @@ describe('SingleInstancesScreen', () => {
     const firstMemberRow = (await screen.findByText('summary-member-1')).closest('tr')!;
     expect(within(firstMemberRow).getByText('2 核 / 4 G')).toBeTruthy();
     expect(value(firstMemberRow, '公网 IP')).toBe(expectedIp);
-    expect(value(batchRow, '数量 / 规格')).toBe(`${quantity} 台`);
+    expect(value(batchRow, '镜像 / 规格')).toContain(`${quantity} 台`);
   });
 
   it('portals batch child actions outside the clipped table', async () => {

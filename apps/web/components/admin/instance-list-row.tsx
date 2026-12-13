@@ -17,9 +17,15 @@ type InstanceListRowProps = ComponentProps<typeof TableRow> & {
 function shortColumnLabel(label: string) {
   return label
     .replace(/（.*?）$/, '')
-    .replace(/时间$/, '')
+    .replace(/^公网\s*IP$/, 'IP')
+    .replace(/^IP\s*地址$/, 'IP')
+    .replace(/^镜像信息$/, '镜像')
+    .replace(/^创建信息$/, '创建')
+    .replace(/^所属靶场$/, '靶场')
+    .replace(/^起止时间$/, '起止')
     .replace(/^(?:持续|运行)时长$/, '时长')
-    .replace(/^账号\s*\/\s*密码$/, '账号');
+    .replace(/^账号\s*\/\s*密码$/, '账号')
+    .replace(/时间$/, '');
 }
 
 export function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, inlineColumns, indented, ...row }: InstanceListRowProps) {
@@ -31,18 +37,14 @@ export function InstanceListRow({ columns, visibleColumns, fields, name, summary
   let details: AdminDataColumn[] = [];
 
   if (indented) {
-    const preferredOrder = [
-      ...(inlineColumns ?? []),
-      ...(summaryColumn ? [summaryColumn] : []),
-    ];
+    const preferredOrder = inlineColumns !== undefined
+      ? inlineColumns
+      : (summaryColumn ? [summaryColumn] : hidden.map(column => column.id));
     const picked: AdminDataColumn[] = [];
     for (const id of preferredOrder) {
       const match = hidden.find(column => column.id === id);
       if (match && !picked.includes(match)) picked.push(match);
       if (picked.length >= 2) break;
-    }
-    if (picked.length === 0) {
-      picked.push(...hidden.slice(0, 2));
     }
     inlineList = picked;
   } else {

@@ -149,7 +149,7 @@ describe('RangeInstancesScreen list states', () => {
     render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
 
     expect((await screen.findByRole('tab', { name: '实例历史' })).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('columnheader', { name: '结束时间' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '起止时间' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     const actions = screen.getByRole('table', { name: '编排实例历史' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
     const historyWidth = 'var(--instance-actions-width, 9rem)';
@@ -187,9 +187,9 @@ describe('RangeInstancesScreen list states', () => {
 
   it.each([
     [345, ['name', 'status', 'actions'], true],
-    [720, ['name', 'status', 'endedAt', 'dnatPublicIp', 'actions'], true],
-    [992, ['name', 'status', 'endedAt', 'createdAt', 'dnatPublicIp', 'template', 'actions'], false],
-    [1159, ['name', 'status', 'endedAt', 'createdAt', 'dnatPublicIp', 'template', 'duration', 'createdBy', 'actions'], false],
+    [767, ['name', 'status', 'timeRange', 'dnatPublicIp', 'actions'], true],
+    [992, ['name', 'status', 'timeRange', 'dnatPublicIp', 'template', 'actions'], false],
+    [1159, ['name', 'status', 'timeRange', 'dnatPublicIp', 'template', 'duration', 'createdBy', 'actions'], false],
   ] as const)('restores range history fields at a container width of %i without redundant toggles', async (width, visible, expectsToggle) => {
     document.documentElement.dataset.platformTheme = 'cel';
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(width);
