@@ -3,7 +3,7 @@ import { WorkspaceAttachmentStorage } from './workspace-attachment-storage';
 import { checkedVisibleNodes, frozenTeachingTemplate, listTeachingTemplates, requireFrozenTeachingTemplates, requireTeachingTemplateSource, teacherTemplate } from './teaching-template-source';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, type TheoryQuestionVersion } from '@aliyun-cyber-range/database/generated/client';
-import { pinLegacyAttemptPapers } from '../assessment/assessment-paper-snapshot';
+import { pinLegacyAttemptPapersBatch, storeAttemptPapers } from '../assessment/assessment-paper-snapshot';
 import { checkPaper, practicalScoringVersion, theoryScoringVersion, type FrozenQuestion } from '../assessment/theory-assessment-paper';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
@@ -564,11 +564,13 @@ export class TeachingTheoryContentService {
     await this.verifyPaperSources(request, tx, scope.workspaceId, [...introduced]);
     await this.verifyPracticalReadiness(tx, scope.workspaceId, version.items, checkObjects);
     const paper = assessmentPaperSnapshot(version);
-    for (const task of allowed) await pinLegacyAttemptPapers(tx, task.id, task.revision);
+    await pinLegacyAttemptPapersBatch(tx, allowed);
+    const allowedIds = allowed.map(task => task.id);
     await tx.theoryAssessmentTask.updateMany({
-      where: { id: { in: allowed.map(task => task.id) } },
+      where: { id: { in: allowedIds } },
       data: { ...paper, paperVersionId: version.id, revision: { increment: 1 } },
     });
+    await storeAttemptPapers(tx, allowedIds);
   }
 
   private async loadQuestion(scope: ContentAccess, id: string, versionId: string | undefined, tx: Prisma.TransactionClient) {

@@ -1686,6 +1686,8 @@ model TheoryAssessmentTask {
   @@unique([createdByUserId, operationId])
   @@index([classId, createdAt, id])
   @@index([paperVersionId, closesAt])
+  @@index([closesAt, publishedAt])
+  @@index([classId, closesAt, opensAt])
 }
 
 model TheoryAssessmentPaperSnapshot {
@@ -1714,6 +1716,7 @@ model TheoryAssessmentParticipant {
 
   @@id([taskId, userId])
   @@index([userId, taskId])
+  @@index([taskId, username, userId])
 }
 
 model TheoryAssessmentAttempt {
@@ -1742,6 +1745,9 @@ model TheoryAssessmentAttempt {
   @@index([environmentCloseRequestedAt])
   @@index([userId, state])
   @@index([taskId, paperRevision])
+  @@index([taskId, state, id])
+  @@index([taskId, startedAt, id])
+  @@index([userId, state, endedAt, id])
 }
 
 model TheoryAssessmentStartRequest {

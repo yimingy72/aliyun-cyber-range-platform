@@ -556,6 +556,62 @@ export class TeachingClassService {
     });
   }
 
+  async authorizeClassAccess(
+    actor: AccessActor,
+    id: string,
+    workspaceId: string | undefined,
+    permissions: readonly PermissionKey[],
+    db: Prisma.TransactionClient = this.prisma,
+    write = false,
+  ) {
+    return runInSystemCloudWorkspaceScope(async () => {
+      const row = await db.teachingClass.findUnique({
+        where: { id },
+        select: {
+          id: true, name: true, code: true, expiresAt: true, cloudWorkspaceId: true, deletedAt: true,
+          teachers: { where: { userId: actor.id }, select: { userId: true } },
+        },
+      });
+      if (!row || row.deletedAt || !row.cloudWorkspaceId) throw new NotFoundException('班级不存在，请选择其所属云空间。');
+      if (workspaceId !== undefined && (!workspaceId.trim() || workspaceId.length > 192)) throw new BadRequestException('云空间标识无效。');
+      const scope = await this.access.teachingScope(actor, row.cloudWorkspaceId, db);
+      let resolvedWorkspaceId: string;
+      if (scope.platformAdmin) {
+        if (!workspaceId) throw new BadRequestException('请先选择云空间。');
+        resolvedWorkspaceId = workspaceId.trim();
+      } else {
+        if (scope.userStatus !== 'active' || !scope.userWorkspaceId || (workspaceId !== undefined && workspaceId.trim() !== scope.userWorkspaceId)) {
+          throw new ForbiddenException('当前账号尚未绑定业务空间或无权访问该空间。');
+        }
+        resolvedWorkspaceId = scope.userWorkspaceId;
+      }
+      const workspace = await db.cloudWorkspace.findUnique({
+        where: { id: resolvedWorkspaceId },
+        select: { id: true, archivedAt: true, isReadOnly: true, accountUid: true },
+      });
+      if (!workspace || workspace.archivedAt) throw new NotFoundException('云空间不存在或已归档。');
+      if (write && (workspace.isReadOnly || !workspace.accountUid)) {
+        throw new ForbiddenException('当前云空间为只读或尚未确认，不能写入教学数据。');
+      }
+      if (row.cloudWorkspaceId !== workspace.id) throw new NotFoundException('班级不存在，请选择其所属云空间。');
+      const hasAny = permissions.some(permission => scope.allows(permission, id));
+      const canManage = scope.workspaceWide || scope.platformAdmin || row.teachers.length > 0;
+      if (!hasAny || !canManage || !scope.allows('module.teaching.access', id)) {
+        throw new NotFoundException('班级不存在。');
+      }
+      return {
+        target: {
+          id: row.id,
+          name: row.name,
+          code: row.code,
+          expiresAt: row.expiresAt?.toISOString() ?? null,
+          cloudWorkspaceId: row.cloudWorkspaceId,
+        },
+        allows: scope.allows,
+      };
+    });
+  }
+
   async manageable(actor: AccessActor, id: string, workspaceId: string | undefined, permission: PermissionKey = 'teaching.class.manage', db: Prisma.TransactionClient = this.prisma, write = false) {
     return runInSystemCloudWorkspaceScope(async () => {
       const row = await db.teachingClass.findUnique({ where: { id }, include: classInclude });
