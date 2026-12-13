@@ -9,13 +9,20 @@ import { describeTencentInstances, describeTencentResourceInventory, readTencent
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, findExistingInventoryDiskIds, inventoryDiskIds } from './instance-disk-inventory';
 import { readProvenSingleInstanceIds } from './single-instance-resource-origin';
 import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate } from '../provisioning/cloud-release-deadlines';
+import {
+  adaptivePollDelayMs,
+  isAliyunReadThrottlingCode,
+  retryReadOnlyCloudRequest,
+  runWithBoundedConcurrency,
+} from '../provisioning/provision-perf.utils';
 const ALICLOUD_ECS_API_VERSION = '2014-05-26';
 const ALICLOUD_SIGNATURE_METHOD = 'HMAC-SHA1';
 const ALICLOUD_SIGNATURE_VERSION = '1.0';
 const DEFAULT_SYSTEM_DISK_CATEGORY = 'cloud_essd';
 const DEFAULT_INTERNET_MAX_BANDWIDTH_OUT = 10;
-const DESCRIBE_INSTANCE_ATTEMPTS = 30;
-const DESCRIBE_INSTANCE_INTERVAL_MS = 2000;
+const DESCRIBE_INSTANCE_ATTEMPTS = 33;
+const DESCRIBE_INSTANCE_POLL_SCHEDULE_MS = [300, 500, 800, 1_200, 1_600, 2_000] as const;
+const DISK_INVENTORY_CONCURRENCY = 4;
 const CREATE_ITEM_CONCURRENCY = 10;
 const DESCRIBE_BATCH_WINDOW_MS = 5;
 const DESCRIBE_BATCH_MAX_IDS = 100;
@@ -358,21 +365,28 @@ export class SingleInstanceBatchExecutionService {
       ...(item.instance.singleInstanceBatchId ? { SingleInstanceBatchId: item.instance.singleInstanceBatchId } : {}),
       ...(item.instance.singleInstanceConfig?.executionBackend === 'opentofu'
         ? { CloudAccountUid: account.accountUid!, CloudAccountContextId: account.cloudAccountContextId! } : {}) };
-    const inventories = [];
-    for (const [hostKey, instanceId] of Object.entries(summary.hostIds ?? {})) {
+    const knownSystemDiskIds = Object.values(summary.systemDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id));
+    const knownDataDiskIds = Object.values(summary.dataDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id));
+    const inventoriedHostIds = new Set(Object.values(summary.diskInventoryHostIds ?? {}));
+    const hostEntries = Object.entries(summary.hostIds ?? {});
+    const hostInventories = await runWithBoundedConcurrency(hostEntries, DISK_INVENTORY_CONCURRENCY, async ([hostKey, instanceId]) => {
       await this.assertCurrent(item);
       const disks = account.provider === 'tencent_cloud'
         ? await readTencentAttachedDiskInventory(account, instanceId, {
-          systemDiskIds: Object.values(summary.systemDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-          dataDiskIds: Object.values(summary.dataDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-          previouslyInventoried: Object.values(summary.diskInventoryHostIds ?? {}).includes(instanceId) }, expectedTags)
+          systemDiskIds: knownSystemDiskIds,
+          dataDiskIds: knownDataDiskIds,
+          previouslyInventoried: inventoriedHostIds.has(instanceId) }, expectedTags)
         : await readAttachedDiskInventory({ rpc: (action, parameters) => this.performAliyunRpcRequest({
         accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action, parameters }),
-        instanceId, knownSystemDiskIds: Object.values(summary.systemDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-        knownDataDiskIds: Object.values(summary.dataDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-        previouslyInventoried: Object.values(summary.diskInventoryHostIds ?? {}).includes(instanceId), expectedTags,
+        instanceId, knownSystemDiskIds,
+        knownDataDiskIds,
+        previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags,
         optionalExpectedTags: { CloudAccountUid: account.accountUid!, CloudAccountContextId: account.cloudAccountContextId! } });
       await assertLease();
+      return { hostKey, instanceId, disks };
+    });
+    const inventories = [];
+    for (const { hostKey, instanceId, disks } of hostInventories) {
       summary = mergeDiskInventory(summary, hostKey, disks, instanceId);
       inventories.push(disks);
     }
@@ -556,7 +570,7 @@ export class SingleInstanceBatchExecutionService {
       if (ids.length)
         return ids;
       if (attempt < DESCRIBE_INSTANCE_ATTEMPTS - 1)
-        await sleep(DESCRIBE_INSTANCE_INTERVAL_MS);
+        await sleep(adaptivePollDelayMs(attempt, DESCRIBE_INSTANCE_POLL_SCHEDULE_MS));
     }
     throw new Error('Created ECS instance has no visible system disk');
   }
@@ -666,7 +680,7 @@ export class SingleInstanceBatchExecutionService {
         }
       }
       if (attempt < DESCRIBE_INSTANCE_ATTEMPTS - 1) {
-        await sleep(DESCRIBE_INSTANCE_INTERVAL_MS);
+        await sleep(adaptivePollDelayMs(attempt, DESCRIBE_INSTANCE_POLL_SCHEDULE_MS));
       }
     }
     if (lastVisibleDetails.length >= input.instanceIds.length) {
@@ -919,67 +933,85 @@ export class SingleInstanceBatchExecutionService {
     method?: 'GET' | 'POST';
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
-    const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-    const method = input.method ?? 'GET';
-    const signedQuery = signAliyunRpcRequest({
-      Action: input.action,
-      AccessKeyId: input.accessKeyId,
-      Format: 'JSON',
-      RegionId: input.regionId,
-      SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-      SignatureNonce: randomUUID(),
-      SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-      Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-      Version: ALICLOUD_ECS_API_VERSION,
-      ...(input.parameters ?? {}),
-    }, input.accessKeySecret, method);
-    let response: Response;
-    try {
-      response = await fetch(method === 'GET' ? `${endpoint}?${signedQuery}` : endpoint, {
-        method,
-        headers: {
-          Accept: 'application/json',
+    const execute = async (): Promise<ResponsePayload> => {
+      const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
+      const method = input.method ?? 'GET';
+      const signedQuery = signAliyunRpcRequest({
+        Action: input.action,
+        AccessKeyId: input.accessKeyId,
+        Format: 'JSON',
+        RegionId: input.regionId,
+        SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
+        SignatureNonce: randomUUID(),
+        SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
+        Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        Version: ALICLOUD_ECS_API_VERSION,
+        ...(input.parameters ?? {}),
+      }, input.accessKeySecret, method);
+      let response: Response;
+      try {
+        response = await fetch(method === 'GET' ? `${endpoint}?${signedQuery}` : endpoint, {
+          method,
+          headers: {
+            Accept: 'application/json',
+            ...(method === 'POST'
+              ? {
+                'Content-Type': 'application/x-www-form-urlencoded',
+              }
+              : {}),
+          },
+          signal: AbortSignal.timeout(30_000),
+          redirect: 'error',
           ...(method === 'POST'
             ? {
-              'Content-Type': 'application/x-www-form-urlencoded',
+              body: signedQuery,
             }
             : {}),
-        },
-        signal: AbortSignal.timeout(30_000),
-        redirect: 'error',
-        ...(method === 'POST'
-          ? {
-            body: signedQuery,
-          }
-          : {}),
-      });
-    } catch (error) {
-      throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
-    }
-    const sensitiveValues = [input.accessKeyId, input.accessKeySecret];
-    if (!response.ok) {
-      const code = await readAliyunErrorCode(response, sensitiveValues);
-      throw new Error(`Aliyun ${input.action} request failed with status ${response.status}${code ? ` (${code})` : ''}`);
-    }
-    let payload: ResponsePayload & {
-      Code?: string;
-    };
-    try {
-      payload = await response.json() as ResponsePayload & {
+        });
+      } catch (error) {
+        throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
+      }
+      const sensitiveValues = [input.accessKeyId, input.accessKeySecret];
+      if (!response.ok) {
+        const code = await readAliyunErrorCode(response, sensitiveValues);
+        const error = new Error(`Aliyun ${input.action} request failed with status ${response.status}${code ? ` (${code})` : ''}`);
+        if (method === 'GET' && input.action.startsWith('Describe') && isAliyunReadThrottlingCode(code, response.status)) {
+          throw new RetryableNativeAliyunReadError(error.message);
+        }
+        throw error;
+      }
+      let payload: ResponsePayload & {
         Code?: string;
       };
-    } catch (error) {
-      if (isAliyunRequestTimeout(error)) {
-        throw new Error(`Aliyun ${input.action} request timed out`);
+      try {
+        payload = await response.json() as ResponsePayload & {
+          Code?: string;
+        };
+      } catch (error) {
+        if (isAliyunRequestTimeout(error)) {
+          throw new Error(`Aliyun ${input.action} request timed out`);
+        }
+        // The parse error itself can echo response bytes; never surface it.
+        throw new Error(`Aliyun ${input.action} returned an invalid response`);
       }
-      // The parse error itself can echo response bytes; never surface it.
-      throw new Error(`Aliyun ${input.action} returned an invalid response`);
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+        throw new Error(`Aliyun ${input.action} returned an invalid response`);
+      if (payload.Code !== undefined) {
+        const sanitizedCode = sanitizeAliyunErrorCode(payload.Code, sensitiveValues);
+        const error = new Error(`Aliyun ${input.action} rejected: ${sanitizedCode ?? 'UNCLASSIFIED'}`);
+        if (method === 'GET' && input.action.startsWith('Describe') && isAliyunReadThrottlingCode(sanitizedCode)) {
+          throw new RetryableNativeAliyunReadError(error.message);
+        }
+        throw error;
+      }
+      return payload;
+    };
+    if ((input.method ?? 'GET') !== 'GET' || !input.action.startsWith('Describe')) {
+      return execute();
     }
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
-      throw new Error(`Aliyun ${input.action} returned an invalid response`);
-    if (payload.Code !== undefined)
-      throw new Error(`Aliyun ${input.action} rejected: ${sanitizeAliyunErrorCode(payload.Code, sensitiveValues) ?? 'UNCLASSIFIED'}`);
-    return payload;
+    return retryReadOnlyCloudRequest(execute, {
+      isRetryable: (error) => error instanceof RetryableNativeAliyunReadError,
+    });
   }
 }
 
@@ -1000,6 +1032,8 @@ async function readAliyunErrorCode(response: Response, sensitiveValues: readonly
   return sanitizeAliyunErrorCode((payload as { Code?: unknown }).Code, sensitiveValues);
 }
 class LostSingleInstanceClaimError extends Error {
+}
+class RetryableNativeAliyunReadError extends Error {
 }
 function singleExecutionGroupKey(instance: RangeInstanceRecord) {
   const config = instance.singleInstanceConfig;

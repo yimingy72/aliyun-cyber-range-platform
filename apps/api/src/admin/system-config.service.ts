@@ -273,7 +273,11 @@ export class SystemConfigService {
       };
     }
 
-    const availableInstanceTypeIds = new Set(await this.describeAvailableInstanceTypeIds(accountContext));
+    const [availableIds, instanceTypes] = await Promise.all([
+      this.describeAvailableInstanceTypeIds(accountContext),
+      this.describeInstanceTypes(accountContext),
+    ]);
+    const availableInstanceTypeIds = new Set(availableIds);
 
     if (availableInstanceTypeIds.size === 0) {
       return {
@@ -287,7 +291,6 @@ export class SystemConfigService {
       };
     }
 
-    const instanceTypes = await this.describeInstanceTypes(accountContext);
     const matches = instanceTypes.filter((item) => {
       if (!availableInstanceTypeIds.has(item.instanceTypeId)) {
         return false;

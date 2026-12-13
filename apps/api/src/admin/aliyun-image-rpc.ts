@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BadGatewayException } from '@nestjs/common';
 import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';
+import { isAliyunReadThrottlingCode, retryReadOnlyCloudRequest } from '../provisioning/provision-perf.utils';
 
 export type ImageCredentials = { provider?: string; accessKeyId: string; accessKeySecret: string; regionId: string };
 export class AliyunImageRpcError extends BadGatewayException {
@@ -17,22 +18,31 @@ export async function imageRpc<T>(credentials: ImageCredentials, action: string,
   if (credentials.provider !== undefined && credentials.provider !== 'alibaba_cloud') {
     throw new BadGatewayException('当前镜像操作尚未适配该云厂商。');
   }
-  const query = signAliyunRpcQuery({ Action: action, AccessKeyId: credentials.accessKeyId, Format: 'JSON',
-    ...(action === 'DescribeRegions' ? {} : { RegionId: credentials.regionId }),
-    SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0',
-    Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), Version: '2014-05-26', ...parameters }, credentials.accessKeySecret);
-  let response: Response;
-  try { response = await fetch(`https://ecs.${credentials.regionId}.aliyuncs.com/?${query}`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30_000) }); }
-  catch { throw new BadGatewayException(`Aliyun ${action} unavailable`); }
-  let body: Record<string, unknown>;
-  try { body = await response.json() as Record<string, unknown>; } catch { throw new BadGatewayException(`Aliyun ${action} returned invalid JSON`); }
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !response.ok || (body.Success !== undefined && body.Success !== true) || (body.Code !== undefined && body.Code !== 'Success')) {
-    const id = body?.RequestId;
-    const requestId = typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(id)
-      && ![credentials.accessKeyId, credentials.accessKeySecret].filter(Boolean).some(secret => id.includes(secret)) ? id : undefined;
-    throw new AliyunImageRpcError(action, sanitizeAliyunErrorCode(body?.Code, [credentials.accessKeyId, credentials.accessKeySecret]), response.status, requestId);
+  const execute = async (): Promise<T> => {
+    const query = signAliyunRpcQuery({ Action: action, AccessKeyId: credentials.accessKeyId, Format: 'JSON',
+      ...(action === 'DescribeRegions' ? {} : { RegionId: credentials.regionId }),
+      SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0',
+      Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), Version: '2014-05-26', ...parameters }, credentials.accessKeySecret);
+    let response: Response;
+    try { response = await fetch(`https://ecs.${credentials.regionId}.aliyuncs.com/?${query}`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30_000) }); }
+    catch { throw new BadGatewayException(`Aliyun ${action} unavailable`); }
+    let body: Record<string, unknown>;
+    try { body = await response.json() as Record<string, unknown>; } catch { throw new BadGatewayException(`Aliyun ${action} returned invalid JSON`); }
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !response.ok || (body.Success !== undefined && body.Success !== true) || (body.Code !== undefined && body.Code !== 'Success')) {
+      const id = body?.RequestId;
+      const requestId = typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(id)
+        && ![credentials.accessKeyId, credentials.accessKeySecret].filter(Boolean).some(secret => id.includes(secret)) ? id : undefined;
+      throw new AliyunImageRpcError(action, sanitizeAliyunErrorCode(body?.Code, [credentials.accessKeyId, credentials.accessKeySecret]), response.status, requestId);
+    }
+    return body as T;
+  };
+  if (!action.startsWith('Describe')) {
+    return execute();
   }
-  return body as T;
+  return retryReadOnlyCloudRequest(execute, {
+    isRetryable: (error) =>
+      error instanceof AliyunImageRpcError && isAliyunReadThrottlingCode(error.cloudCode, error.cloudStatus),
+  });
 }
 
 export function cloudItems<T>(body: unknown, container: string, item: string): T[] {

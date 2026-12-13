@@ -9,6 +9,11 @@ import { readAliyunImageSystemDisk } from '../admin/aliyun-image-capacity';
 import { assertApprovedRangeUpdatePlan, assertRangeStateOwnership, assertRangeStateMatchesInventory, preserveDeployedRangeHostFacts } from './range-update-plan-safety';
 import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, verifyCloudReleaseDeadlines, assertPlatformExpirationSupportsCloudDeadline } from './cloud-release-deadlines';
 import { aliyunRangeHostAddress, createRangeResourceReceiptObserver } from './range-resource-creation-receipts';
+import {
+  isAliyunReadThrottlingCode,
+  retryReadOnlyCloudRequest,
+  runWithBoundedConcurrency,
+} from './provision-perf.utils';
 
 import {
   OpenTofuRunner,
@@ -72,6 +77,8 @@ type OpenTofuProvisionerEnv = Partial<
     | 'OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT'
     | 'RANGE_PROVISIONER_MODE'
     | 'OPENTOFU_BINARY'
+    | 'OPENTOFU_PARALLELISM'
+    | 'OPENTOFU_RANGE_PARALLELISM'
     | 'OPENTOFU_WORKSPACES_ROOT'
     | 'PATH'
     | 'TF_CLI_CONFIG_FILE'
@@ -287,10 +294,19 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       env: this.env,
     });
     this.enableZoneScheduling = options.enableZoneScheduling ?? true;
+    const configuredRangeParallelism = Number(
+      this.env.OPENTOFU_RANGE_PARALLELISM?.trim() || this.env.OPENTOFU_PARALLELISM?.trim() || 16,
+    );
+    const rangeParallelism = Number.isSafeInteger(configuredRangeParallelism)
+      && configuredRangeParallelism >= 1
+      && configuredRangeParallelism <= 32
+      ? configuredRangeParallelism
+      : 16;
     this.runner =
       options.runner ??
       new OpenTofuRunner({
         binaryPath: this.env.OPENTOFU_BINARY || 'tofu',
+        parallelism: rangeParallelism,
       });
     this.availableInstanceTypeResolver =
       options.availableInstanceTypeResolver ?? resolveAvailableAliyunInstanceType;
@@ -355,6 +371,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         stderrExcerpt: command.stderr,
       };
     });
+    const isFreshCreate = !workspace.priorState;
     await runProvisionStep(input.reportStep, 'tofu_plan', async () => {
       const command = await this.runner.plan({
         workspaceDir: workspace.workspaceDir,
@@ -362,6 +379,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         env: workspace.runnerEnv,
         planFilePath: workspace.planFilePath,
         varsFilePath: workspace.varsFilePath,
+        ...(isFreshCreate ? { refresh: false } : {}),
       });
 
       return {
@@ -391,7 +409,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
             await runProvisionStep(input.reportStep, 'prepare_host_network', async () => {
               const networkPlanPath = path.join(workspace.workspaceDir, 'host-network.tfplan');
               await this.runner.plan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv,
-                planFilePath: networkPlanPath, varsFilePath: workspace.varsFilePath, targets });
+                planFilePath: networkPlanPath, varsFilePath: workspace.varsFilePath, targets,
+                ...(!originalState ? { refresh: false } : {}) });
               const networkPlan = await this.runner.showPlan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv, planFilePath: networkPlanPath });
               assertNetworkPreparationPlan(networkPlan, planned);
               await input.onApplyStart?.();
@@ -413,8 +432,10 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
             } else host.auto_release_time = deadline.cloudReleaseAt;
           }
           await fs.writeFile(workspace.varsFilePath, `${JSON.stringify(variables, null, 2)}\n`, { mode: 0o600 });
+          // On a fresh create, network-apply just wrote exact state seconds ago; skip redundant cloud refresh of all network resources.
           await this.runner.plan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv,
-            planFilePath: workspace.planFilePath, varsFilePath: workspace.varsFilePath });
+            planFilePath: workspace.planFilePath, varsFilePath: workspace.varsFilePath,
+            ...(!originalState ? { refresh: false } : {}) });
           planned = await this.runner.showPlan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv, planFilePath: workspace.planFilePath });
           if (originalState?.instances.some(resource => ['alicloud_instance','tencentcloud_instance'].includes(resource.type))) {
             const preparedState = (await readWorkspaceState(workspace.workspaceDir, true))!;
@@ -1209,33 +1230,101 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       (host) => (host.networkInterfaceCount ?? 1) > 2,
     );
 
-    if (
-      hostInstanceTypeRequests.length > 0 && (requiresMultiNicCapacityScheduling ||
-      hostInstanceTypeRequests.some(host => host.exactResources) ||
-      (this.enableZoneScheduling &&
-        (!requestedInstanceType || requestedInstanceType.toLowerCase() === 'auto')))
-    ) {
-      const zoneSelection = await selectZoneAndHostInstanceTypes({
-        regionId: runtimeConfig.defaultRegion,
-        defaultZoneId: zoneId,
-        ...(systemDiskCategory ? { systemDiskCategory } : {}),
-        hostRequests: hostInstanceTypeRequests,
-        account: {
-          accessKeyId: runtimeConfig.accessKeyId,
-          accessKeySecret: runtimeConfig.accessKeySecret,
-        },
-      });
-      if (options.priorState && zoneSelection.selectedZoneId !== zoneId) throw new Error('No compatible new-host instance type is available in the original deployed zone; existing hosts were preserved');
-      zoneId = zoneSelection.selectedZoneId;
-      attemptedZones = zoneSelection.attemptedZones;
-      hostInstanceTypes = zoneSelection.hostInstanceTypes;
+    const hostImageIds = resolveFinalHostImageIds({
+      hostProvisioningHints,
+      hostKeys: plan.hostDefinitions.map((host) => host.key),
+      preferredHostKey: plan.entryHostKey,
+    });
+    for (const host of options.priorVariables?.hosts ?? []) if (deployedKeys.has(host.key) && hostImageIds) hostImageIds[host.key] = host.image_id ?? options.priorVariables!.image_id;
+    const preResolvedImageId =
+      hostImageIds?.[plan.entryHostKey] ??
+      Object.values(hostImageIds ?? {})[0] ??
+      options.priorVariables?.image_id ??
+      null;
+
+    const schedulePromise = (async () => {
+      if (
+        hostInstanceTypeRequests.length > 0 && (requiresMultiNicCapacityScheduling ||
+        hostInstanceTypeRequests.some(host => host.exactResources) ||
+        (this.enableZoneScheduling &&
+          (!requestedInstanceType || requestedInstanceType.toLowerCase() === 'auto')))
+      ) {
+        const zoneSelection = await selectZoneAndHostInstanceTypes({
+          regionId: runtimeConfig.defaultRegion,
+          defaultZoneId: zoneId,
+          ...(systemDiskCategory ? { systemDiskCategory } : {}),
+          hostRequests: hostInstanceTypeRequests,
+          account: {
+            accessKeyId: runtimeConfig.accessKeyId,
+            accessKeySecret: runtimeConfig.accessKeySecret,
+          },
+        });
+        if (options.priorState && zoneSelection.selectedZoneId !== zoneId) throw new Error('No compatible new-host instance type is available in the original deployed zone; existing hosts were preserved');
+        return {
+          zoneId: zoneSelection.selectedZoneId,
+          attemptedZones: zoneSelection.attemptedZones,
+          hostInstanceTypes: zoneSelection.hostInstanceTypes,
+        };
+      }
+      return {
+        zoneId,
+        attemptedZones: [] as ProvisioningAttemptedZoneSummary[],
+        hostInstanceTypes: await this.resolveHostInstanceTypes({
+          plan: newPlan,
+          hostProvisioningHints,
+          runtimeConfig: { ...runtimeConfig, defaultZoneId: zoneId },
+        }),
+      };
+    })();
+
+    const resolveImageMetadata = async (resolvedImageId: string) => {
+      const uniqueNewImageIds = options.requireRuntimePasswords
+        ? [...new Set(newPlan.hostDefinitions.map((host) => hostImageIds?.[host.key] ?? resolvedImageId))]
+        : [];
+      const [windowsDnsImages, diskCapacities] = await Promise.all([
+        options.requireRuntimePasswords
+          ? resolveAliyunWindowsDnsHostImages({
+              hosts: newPlan.hostDefinitions,
+              hostImageIds: hostImageIds ?? {},
+              fallbackImageId: resolvedImageId,
+              runtimeConfig,
+              skipImageOsCheck: this.env.ALICLOUD_DNS_SKIP_IMAGE_OS_CHECK === 'true',
+            })
+          : Promise.resolve(undefined),
+        options.requireRuntimePasswords
+          ? runWithBoundedConcurrency(uniqueNewImageIds, 4, async (selectedImageId) => [
+              selectedImageId,
+              (await readAliyunImageSystemDisk(runtimeConfig, selectedImageId)).minimumSystemDiskSize,
+            ] as const)
+          : Promise.resolve([] as Array<readonly [string, number]>),
+      ]);
+      return {
+        imageId: resolvedImageId,
+        windowsDnsImages,
+        capacities: new Map<string, number>(diskCapacities),
+      };
+    };
+
+    // When host images are explicitly frozen (all modern templates), overlap zone scheduling with image metadata checks.
+    let scheduleResult: Awaited<typeof schedulePromise>;
+    let imageMetadata: Awaited<ReturnType<typeof resolveImageMetadata>>;
+    if (preResolvedImageId) {
+      const [scheduleOutcome, imageMetadataOutcome] = await Promise.allSettled([
+        schedulePromise,
+        resolveImageMetadata(preResolvedImageId),
+      ]);
+      if (scheduleOutcome.status === 'rejected') throw scheduleOutcome.reason;
+      if (imageMetadataOutcome.status === 'rejected') throw imageMetadataOutcome.reason;
+      scheduleResult = scheduleOutcome.value;
+      imageMetadata = imageMetadataOutcome.value;
     } else {
-      hostInstanceTypes = await this.resolveHostInstanceTypes({
-        plan: newPlan,
-        hostProvisioningHints,
-        runtimeConfig: { ...runtimeConfig, defaultZoneId: zoneId },
-      });
+      scheduleResult = await schedulePromise;
+      const resolvedImageId = await this.resolveImageId(runtimeConfig);
+      imageMetadata = await resolveImageMetadata(resolvedImageId);
     }
+    zoneId = scheduleResult.zoneId;
+    attemptedZones = scheduleResult.attemptedZones;
+    hostInstanceTypes = scheduleResult.hostInstanceTypes;
     for (const host of options.priorVariables?.hosts ?? []) if (deployedKeys.has(host.key)) hostInstanceTypes[host.key] = host.instance_type ?? options.priorVariables!.instance_type;
 
     const preferredHostInstanceType =
@@ -1243,19 +1332,12 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     const instanceType = preferredHostInstanceType
       ? preferredHostInstanceType
       : options.priorVariables?.instance_type ?? await this.resolveInstanceType({ ...runtimeConfig, defaultZoneId: zoneId });
-    const hostImageIds = resolveFinalHostImageIds({
-      hostProvisioningHints,
-      hostKeys: plan.hostDefinitions.map((host) => host.key),
-      preferredHostKey: plan.entryHostKey,
-    });
-    for (const host of options.priorVariables?.hosts ?? []) if (deployedKeys.has(host.key) && hostImageIds) hostImageIds[host.key] = host.image_id ?? options.priorVariables!.image_id;
-    const imageId =
-      hostImageIds?.[plan.entryHostKey] ??
-      Object.values(hostImageIds ?? {})[0] ??
-      options.priorVariables?.image_id ?? (await this.resolveImageId(runtimeConfig));
+    const imageId = imageMetadata.imageId;
     const hostWindows = options.requireRuntimePasswords
-      ? { ...Object.fromEntries(plan.hostDefinitions.filter(host => deployedKeys.has(host.key) && host.dns).map(host => [host.key, true])), ...await resolveAliyunWindowsDnsHostImages({ hosts: newPlan.hostDefinitions, hostImageIds: hostImageIds ?? {}, fallbackImageId: imageId, runtimeConfig,
-        skipImageOsCheck: this.env.ALICLOUD_DNS_SKIP_IMAGE_OS_CHECK === 'true' }) }
+      ? {
+          ...Object.fromEntries(plan.hostDefinitions.filter(host => deployedKeys.has(host.key) && host.dns).map(host => [host.key, true])),
+          ...imageMetadata.windowsDnsImages,
+        }
       : undefined;
     const hostPasswords = Object.fromEntries(
       plan.hostDefinitions.map((host) => [
@@ -1270,12 +1352,10 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       : DESTROY_PLACEHOLDER_PASSWORD;
     const hostSystemDiskSizes: Record<string, number> = {};
     if (options.requireRuntimePasswords) {
-      const capacities = new Map<string, number>();
+      const capacities = imageMetadata.capacities;
+      const defaultSize = Number(this.env.OPENTOFU_SYSTEM_DISK_SIZE ?? 40);
       for (const host of newPlan.hostDefinitions) {
         const selectedImageId = hostImageIds?.[host.key] ?? imageId;
-        if (!capacities.has(selectedImageId)) capacities.set(selectedImageId,
-          (await readAliyunImageSystemDisk(runtimeConfig, selectedImageId)).minimumSystemDiskSize);
-        const defaultSize = Number(this.env.OPENTOFU_SYSTEM_DISK_SIZE ?? 40);
         if (capacities.get(selectedImageId)! > defaultSize) hostSystemDiskSizes[host.key] = capacities.get(selectedImageId)!;
       }
     }
@@ -1637,13 +1717,21 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     const hints = buildHostInstanceResolutionHints(input.compiledProvisionSpec,input.compiledSpec,input.topologyGraph);
     const deployedKeys = new Set(options.priorState?.instances.filter(resource => resource.type === 'tencentcloud_instance').map(resource => resourceInstanceKey(resource.address)) ?? []);
     const addedHosts = plan.hostDefinitions.filter(host => !deployedKeys.has(host.key));
-    const types = addedHosts.length ? await selectTencentHostInstanceTypes(account,addedHosts.map(host => {
-      const hint = hints.get(host.key);
-      const policy = resolveHostInstanceTypePolicy({ runtimeHint: hint, runtimeSelections: plan.runtimeSelections.instanceTypePolicies });
-      return { key: host.key, cpu: hint?.requestedCpu, memory: hint?.requestedMemoryGiB, instanceType: policy.fixedInstanceType, preferredInstanceTypes: policy.preferredInstanceTypes, strictPreferredInstanceTypes: policy.strictPreferredInstanceTypes };
-    })) : {};
     const images = Object.fromEntries(plan.hostDefinitions.map(host => [host.key,hints.get(host.key)?.finalImageId ?? '']));
-    const imageMetadata = addedHosts.length ? await assertTencentImagesAvailable(account,addedHosts.map(host => images[host.key])) : {};
+    const [typesResult, imageMetadataResult] = addedHosts.length
+      ? await Promise.allSettled([
+          selectTencentHostInstanceTypes(account, addedHosts.map(host => {
+            const hint = hints.get(host.key);
+            const policy = resolveHostInstanceTypePolicy({ runtimeHint: hint, runtimeSelections: plan.runtimeSelections.instanceTypePolicies });
+            return { key: host.key, cpu: hint?.requestedCpu, memory: hint?.requestedMemoryGiB, instanceType: policy.fixedInstanceType, preferredInstanceTypes: policy.preferredInstanceTypes, strictPreferredInstanceTypes: policy.strictPreferredInstanceTypes };
+          })),
+          assertTencentImagesAvailable(account, addedHosts.map(host => images[host.key])),
+        ])
+      : [{ status: 'fulfilled' as const, value: {} }, { status: 'fulfilled' as const, value: {} }];
+    if (typesResult.status === 'rejected') throw typesResult.reason;
+    if (imageMetadataResult.status === 'rejected') throw imageMetadataResult.reason;
+    const types = typesResult.value as Record<string, { instanceType: string; cpu: number }>;
+    const imageMetadata = imageMetadataResult.value as Record<string, { minimumSystemDiskSize: number; architecture: string; isWindows?: boolean; windowsUserDataSupported?: boolean }>;
     for (const old of options.priorVariables?.hosts ?? []) if (deployedKeys.has(old.key) && plan.hostDefinitions.some(host => host.key === old.key)) {
       images[old.key] = old.image_id;
       const cpu = hints.get(old.key)?.requestedCpu;
@@ -1742,23 +1830,17 @@ export async function resolveAliyunWindowsDnsHostImages(input: {
 }): Promise<Record<string, boolean> | undefined> {
   const hosts = input.hosts.filter(host => host.dns);
   if (!hosts.length) return undefined;
-  const windowsByImage = new Map<string, boolean>();
-  const result: Record<string, boolean> = {};
-  for (const host of hosts) {
-    const imageId = input.hostImageIds[host.key] ?? input.fallbackImageId;
-    if (!windowsByImage.has(imageId)) {
-      const payload = await performAliyunRpcRequest({ accessKeyId: input.runtimeConfig.accessKeyId, accessKeySecret: input.runtimeConfig.accessKeySecret, regionId: input.runtimeConfig.defaultRegion, action: 'DescribeImages', parameters: { ImageId: imageId, PageSize: '100', PageNumber: '1' } }) as { TotalCount?: unknown; Images?: { Image?: Array<{ ImageId?: unknown; Status?: unknown; OSType?: unknown; Platform?: unknown }> } };
-      const images = payload?.Images?.Image;
-      if (payload?.TotalCount !== 1 || !Array.isArray(images) || images.length !== 1 || images[0]?.ImageId !== imageId || images[0]?.Status !== 'Available')
-        throw new Error(input.skipImageOsCheck ? 'Alibaba host DNS requires an available image' : 'Alibaba host DNS requires an available officially identified Windows image');
-      // Temporary compatibility for Windows images imported with incorrect Alibaba OS metadata.
-      if (!input.skipImageOsCheck && (images[0].OSType !== 'windows' || (images[0].Platform !== undefined && (typeof images[0].Platform !== 'string' || !/^(?:Microsoft\s+)?Windows\b/i.test(images[0].Platform)))))
-        throw new Error('Alibaba host DNS requires an available officially identified Windows image');
-      windowsByImage.set(imageId, true);
-    }
-    result[host.key] = true;
-  }
-  return result;
+  const uniqueImageIds = [...new Set(hosts.map(host => input.hostImageIds[host.key] ?? input.fallbackImageId))];
+  await runWithBoundedConcurrency(uniqueImageIds, 4, async (imageId) => {
+    const payload = await performAliyunRpcRequest({ accessKeyId: input.runtimeConfig.accessKeyId, accessKeySecret: input.runtimeConfig.accessKeySecret, regionId: input.runtimeConfig.defaultRegion, action: 'DescribeImages', parameters: { ImageId: imageId, PageSize: '100', PageNumber: '1' } }) as { TotalCount?: unknown; Images?: { Image?: Array<{ ImageId?: unknown; Status?: unknown; OSType?: unknown; Platform?: unknown }> } };
+    const images = payload?.Images?.Image;
+    if (payload?.TotalCount !== 1 || !Array.isArray(images) || images.length !== 1 || images[0]?.ImageId !== imageId || images[0]?.Status !== 'Available')
+      throw new Error(input.skipImageOsCheck ? 'Alibaba host DNS requires an available image' : 'Alibaba host DNS requires an available officially identified Windows image');
+    // Temporary compatibility for Windows images imported with incorrect Alibaba OS metadata.
+    if (!input.skipImageOsCheck && (images[0].OSType !== 'windows' || (images[0].Platform !== undefined && (typeof images[0].Platform !== 'string' || !/^(?:Microsoft\s+)?Windows\b/i.test(images[0].Platform)))))
+      throw new Error('Alibaba host DNS requires an available officially identified Windows image');
+  });
+  return Object.fromEntries(hosts.map(host => [host.key, true]));
 }
 
 async function assertDirectoryExists(targetPath: string, message: string) {
@@ -2175,6 +2257,12 @@ async function resolveAvailableAliyunImageId(
   return selectedImageId;
 }
 
+class RetryableProvisionerReadError extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 async function performAliyunRpcRequest(input: {
   accessKeyId: string;
   accessKeySecret: string;
@@ -2182,58 +2270,72 @@ async function performAliyunRpcRequest(input: {
   action: string;
   parameters?: Record<string, string>;
 }) {
-  const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-  const query = signAliyunRpcQuery(
-    {
-      Action: input.action,
-      AccessKeyId: input.accessKeyId,
-      Format: ALICLOUD_RPC_FORMAT,
-      RegionId: input.regionId,
-      SignatureMethod: ALICLOUD_RPC_SIGNATURE_METHOD,
-      SignatureNonce: randomUUID(),
-      SignatureVersion: ALICLOUD_RPC_SIGNATURE_VERSION,
-      Timestamp: formatAliyunTimestamp(new Date()),
-      Version: ALICLOUD_RPC_API_VERSION,
-      ...(input.parameters ?? {}),
-    },
-    input.accessKeySecret,
-  );
-
-  let response: Response;
-  try {
-    response = await fetch(`${endpoint}?${query}`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(30_000),
-      redirect: 'error',
-      headers: {
-        Accept: 'application/json',
+  const execute = async () => {
+    const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
+    const query = signAliyunRpcQuery(
+      {
+        Action: input.action,
+        AccessKeyId: input.accessKeyId,
+        Format: ALICLOUD_RPC_FORMAT,
+        RegionId: input.regionId,
+        SignatureMethod: ALICLOUD_RPC_SIGNATURE_METHOD,
+        SignatureNonce: randomUUID(),
+        SignatureVersion: ALICLOUD_RPC_SIGNATURE_VERSION,
+        Timestamp: formatAliyunTimestamp(new Date()),
+        Version: ALICLOUD_RPC_API_VERSION,
+        ...(input.parameters ?? {}),
       },
-    });
-  } catch (error) {
-    throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
-  }
+      input.accessKeySecret,
+    );
 
-  let payload: unknown = null;
+    let response: Response;
+    try {
+      response = await fetch(`${endpoint}?${query}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(30_000),
+        redirect: 'error',
+        headers: {
+          Accept: 'application/json',
+        },
+      });
+    } catch (error) {
+      throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
+    }
 
-  try {
-    payload = await response.json();
-  } catch (error) {
-    if (isAliyunRequestTimeout(error)) throw new Error(`Aliyun ${input.action} request timed out`);
-    payload = null;
-  }
+    let payload: unknown = null;
 
-  if (!response.ok) {
-    const code = sanitizeAliyunErrorCode((payload as { Code?: unknown } | null)?.Code, [input.accessKeyId, input.accessKeySecret]);
-    throw new Error(`${input.action} failed: ${code ?? `HTTP_${response.status}`} (status ${response.status})`);
-  }
+    try {
+      payload = await response.json();
+    } catch (error) {
+      if (isAliyunRequestTimeout(error)) throw new Error(`Aliyun ${input.action} request timed out`);
+      payload = null;
+    }
 
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(`Aliyun ${input.action} returned an invalid response`);
-  if ('Code' in payload && (payload as { Code?: unknown }).Code !== 'Success') {
-    const code = sanitizeAliyunErrorCode((payload as { Code?: unknown }).Code, [input.accessKeyId, input.accessKeySecret]);
-    throw new Error(`${input.action} failed: ${code ?? 'UNCLASSIFIED'}`);
-  }
+    if (!response.ok) {
+      const code = sanitizeAliyunErrorCode((payload as { Code?: unknown } | null)?.Code, [input.accessKeyId, input.accessKeySecret]);
+      const message = `${input.action} failed: ${code ?? `HTTP_${response.status}`} (status ${response.status})`;
+      if (input.action.startsWith('Describe') && isAliyunReadThrottlingCode(code, response.status)) {
+        throw new RetryableProvisionerReadError(message);
+      }
+      throw new Error(message);
+    }
 
-  return payload;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(`Aliyun ${input.action} returned an invalid response`);
+    if ('Code' in payload && (payload as { Code?: unknown }).Code !== 'Success') {
+      const code = sanitizeAliyunErrorCode((payload as { Code?: unknown }).Code, [input.accessKeyId, input.accessKeySecret]);
+      const message = `${input.action} failed: ${code ?? 'UNCLASSIFIED'}`;
+      if (input.action.startsWith('Describe') && isAliyunReadThrottlingCode(code)) {
+        throw new RetryableProvisionerReadError(message);
+      }
+      throw new Error(message);
+    }
+
+    return payload;
+  };
+  if (!input.action.startsWith('Describe')) return execute();
+  return retryReadOnlyCloudRequest(execute, {
+    isRetryable: (error) => error instanceof RetryableProvisionerReadError,
+  });
 }
 
 function signAliyunRpcQuery(parameters: Record<string, string>, accessKeySecret: string) {

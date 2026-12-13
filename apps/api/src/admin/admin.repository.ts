@@ -1327,6 +1327,11 @@ export interface AdminRepository {
   unshareRangeTemplate(id: string, expectedRevision: number): Promise<RangeTemplateRecord>;
   deleteRangeTemplate(id: string, expectedRevision?: number): Promise<void>;
   createSingleInstanceBatch(input: CreateSingleInstanceBatchInput): Promise<SingleInstanceBatchRecord>;
+  createSingleInstanceBatchMembers?(input: {
+    batchId: string;
+    members: CreateRangeInstanceInput[];
+    triggeredBy: string;
+  }): Promise<RangeInstanceRecord[]>;
   getSingleInstanceBatchById(id: string): Promise<SingleInstanceBatchRecord | null>;
   getSingleInstanceBatchWithInstancesById(id: string): Promise<SingleInstanceBatchWithInstancesRecord | null>;
   listSingleInstanceBatchNames(ids: string[]): Promise<Pick<SingleInstanceBatchRecord, 'id' | 'name'>[]>;
