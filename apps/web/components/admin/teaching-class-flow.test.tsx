@@ -53,9 +53,11 @@ describe('R0.3 class workflow', () => {
   });
 
   it('sends URL filters and pagination to the service and links back to that list', async () => {
+    localStorage.setItem('admin-page-size', '100');
     render(<TeachingClassesScreen initialQuery="search=中文&status=active&page=2&pageSize=20" />);
     const name = await screen.findByRole('link', { name: '中文培训班' });
     expect(mocks.page.mock.calls[0][2]).toMatchObject({ search: '中文', status: 'active', page: 2, pageSize: 20 });
+    expect(mocks.page).toHaveBeenCalledTimes(1);
     const href = new URL(name.getAttribute('href')!, 'https://platform.test');
     expect(href.searchParams.get('returnTo')).toBe('/admin/teaching/classes?search=%E4%B8%AD%E6%96%87&status=active&page=2&pageSize=20');
     expect(window.history.state.marker).toBe('retained');
@@ -100,6 +102,20 @@ describe('R0.3 class workflow', () => {
     expect(sessionStorage.getItem('teaching-class-create:teacher:space-a')).toBeNull();
   });
 
+  it('waits for the directory before showing the saved 100-row page size', async () => {
+    localStorage.setItem('admin-page-size', '100');
+    let finish!: (value: unknown) => void;
+    mocks.page.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<TeachingClassesScreen />);
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('status', { name: '正在加载班级' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: '班级分页' })).toBeNull();
+    expect(screen.queryByText(/条\/页/)).toBeNull();
+    await act(async () => finish({ items: [classRow], total: 107, page: 1, pageSize: 100 }));
+    expect(screen.getByText('100 条/页')).toBeTruthy();
+    expect(screen.getByRole('link', { name: '下一页' })).toBeTruthy();
+  });
+
   it('keeps a requested next page while the prior page is being replaced', async () => {
     render(<TeachingClassesScreen />);
     await screen.findByRole('link', { name: '中文培训班' });
@@ -126,7 +142,7 @@ describe('R0.3 class workflow', () => {
     expect(error.closest('tbody')).toBeTruthy();
     expect(screen.getByText('总数暂不可用')).toBeTruthy();
     expect(screen.queryByText(/共 0 条/)).toBeNull();
-    expect(screen.getByRole('button', { name: '跳转' })).toHaveProperty('disabled', true);
+    expect(screen.queryByRole('button', { name: '跳转' })).toBeNull();
     expect(screen.getByRole('columnheader', { name: '班级名称' })).toBe(header);
     expect(screen.getByRole('searchbox', { name: '搜索班级' })).toBe(search);
     expect(screen.queryByRole('link', { name: '中文培训班' })).toBeNull();
@@ -136,6 +152,7 @@ describe('R0.3 class workflow', () => {
     mocks.page.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
     await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole('group', { name: '班级分页' })).toBeNull();
     expect(screen.queryByText(/共 0 条/)).toBeNull();
     expect(screen.queryByRole('link', { name: '中文培训班' })).toBeNull();
     expect(screen.queryByRole('link', { name: '学员管理' })).toBeNull();

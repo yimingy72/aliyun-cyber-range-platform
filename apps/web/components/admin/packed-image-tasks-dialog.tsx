@@ -136,6 +136,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
   const normalizedSearch = search.trim().toLowerCase();
   const visibleTasks = loadedScope === scope ? tasks : [];
   const filtered = visibleTasks.filter(task => `${task.displayName} ${task.sourceName} ${task.sourceHostKey} ${task.id} ${task.imageId ?? ''}`.toLowerCase().includes(normalizedSearch));
+  const showCount = loadedScope === scope && (filtered.length > 0 || (!loading && !error));
   const pagination = getPagination(filtered.length, page, pageSize);
   const selected = visibleTasks.find(task => task.id === selectedId);
   const initialMissing = initialTaskId && !loading && !error && !tasks.some(task => task.id === initialTaskId);
@@ -145,7 +146,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
       <div className="flex flex-wrap items-center justify-between gap-2">
         {selected ? <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedId(null)}><ArrowLeft aria-hidden="true" />返回导出记录</Button>
           : <Input aria-label="搜索导出记录" placeholder="镜像、来源或任务 ID" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} className="min-w-0 max-w-sm flex-1" />}
-        {!selected ? <span className="sr-only" role="status">共 {filtered.length} 项</span> : null}
+        {!selected && showCount ? <span className="sr-only" role="status">共 {filtered.length} 项</span> : null}
         <Button type="button" variant="outline" size="sm" disabled={loading || Boolean(pendingId)} onClick={() => setAttempt(value => value + 1)}><RefreshCw aria-hidden="true" />{loading ? '刷新中…' : '刷新'}</Button>
       </div>
       {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
@@ -218,7 +219,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
           </>}
         </AdminDataTable>
       </div>
-      <AdminPaginationControls label="镜像导出分页" pageSize={pageSize} pagination={pagination} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} />
+      {showCount && <AdminPaginationControls label="镜像导出分页" pageSize={pageSize} pagination={pagination} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} />}
       </>}
     </div>
   </AdminDialog>;

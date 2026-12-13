@@ -867,7 +867,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
         <div className="billing-users-panel-header flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-3">
           <div>
             <h2 className="font-heading text-base font-semibold text-foreground">用户账单</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">{usersResult.total} 位用户</p>
+            {hasOverviewSnapshot && <p className="mt-0.5 text-xs text-muted-foreground">{usersResult.total} 位用户</p>}
           </div>
         </div>
 

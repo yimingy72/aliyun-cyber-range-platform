@@ -66,7 +66,7 @@ function TeachingClassesContent({ context, initialQuery, routeReady }: { context
   const [teacherFilterOpened, setTeacherFilterOpened] = useState(false);
   const [page, setPage] = useState(Math.max(1, Math.min(100000, Math.floor(Number(query.get('page')) || 1))));
   const [attempt, setAttempt] = useState(0);
-  const { pageSize, setPageSize } = useAdminPageSize();
+  const { pageSize, setPageSize } = useAdminPageSize(Number(query.get('pageSize')));
   useEffect(() => { const size = Number(query.get('pageSize')); if ([20, 50, 100].includes(size)) setPageSize(size); }, [query, setPageSize]);
   useEffect(() => {
     const restoreQuery = () => {

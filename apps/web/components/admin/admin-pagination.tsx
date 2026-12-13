@@ -118,17 +118,19 @@ export function AdminPaginationControls({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [jumpPageValue, setJumpPageValue] = useState(String(pagination.page));
-  const showNavigation = !isTotalKnown || isPending || pagination.totalPages > 1;
-  const countOnly = !showNavigation && (!onPageSizeChange || pagination.totalItems <= ADMIN_PAGE_SIZE_OPTIONS[0]);
+  const showNavigation = isTotalKnown && pagination.totalPages > 1;
+  const countOnly = !isTotalKnown || (!showNavigation && (!onPageSizeChange || pagination.totalItems <= ADMIN_PAGE_SIZE_OPTIONS[0]));
   const controlsDisabled = disabled || !isTotalKnown;
   const previousDisabled = controlsDisabled || pagination.page <= 1;
   const nextDisabled = controlsDisabled || pagination.page >= pagination.totalPages;
-  const visiblePages = buildVisiblePages(pagination.totalPages, pagination.page);
   useLayoutEffect(() => {
     setJumpPageValue(String(pagination.page));
     const body = root.current?.closest('.admin-paginated-list')?.querySelector('.admin-paginated-list-body');
     if (body) body.scrollTop = 0;
-  }, [label, pageSize, pagination.page]);
+  }, [label, pageSize, pagination.page, isTotalKnown]);
+  if ((!isTotalKnown && isPending) || (navigationOnly && !showNavigation)) return null;
+
+  const visiblePages = buildVisiblePages(pagination.totalPages, pagination.page);
   function selectPage(value: number) {
     if (controlsDisabled) return;
     const page = getPagination(pagination.totalPages, value, 1).page;
@@ -142,7 +144,7 @@ export function AdminPaginationControls({
     selectPage(page);
   }
   let summary: React.ReactNode = `共 ${pagination.totalItems} 条`;
-  if (!isTotalKnown) summary = isPending ? <ContentActivity label="正在加载列表" /> : unknownLabel;
+  if (!isTotalKnown) summary = unknownLabel;
   else if (isPending) summary = <ContentActivity label={`正在加载第 ${pagination.page} 页，共 ${pagination.totalItems} 条`} />;
   else if (pagination.totalPages > 1) summary = `${pagination.itemStart}–${pagination.itemEnd} 条，${summary}`;
 

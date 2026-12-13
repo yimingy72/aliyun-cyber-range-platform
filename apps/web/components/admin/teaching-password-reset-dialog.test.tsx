@@ -32,6 +32,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('active learner batch password resets', () => {
+  it('does not show the previous page while loading or retrying a failed result page', async () => {
+    const first = { ...batch, total: 26 };
+    const second = { ...first, page: 2, items: [{ ...row, id: 'op-b', username: '学员乙' }] };
+    mocks.fetch.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('第二页暂不可用')).mockResolvedValueOnce(second);
+    show({ initialBatchId: first.id });
+    fireEvent.click(await screen.findByRole('link', { name: '下一页' }));
+    expect(screen.queryByRole('group', { name: '批量重置结果分页' })).toBeNull();
+    await screen.findByText('第二页暂不可用');
+    expect(screen.queryByText('学员甲')).toBeNull();
+    expect(screen.queryByRole('link', { name: '第 2 页' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
+    await screen.findByText('学员乙');
+    expect(screen.getByRole('link', { name: '第 2 页' }).getAttribute('aria-current')).toBe('page');
+    expect(mocks.fetch.mock.calls.map(call => call[3].page)).toEqual([1, 2, 2]);
+  });
+
   it('confirms the exact identities, current classes, replacement and logout before submitting frozen versions', async () => {
     const accepted = vi.fn(); show({ onAccepted: accepted });
     expect(within(screen.getByRole('table', { name: '确认重置名单' })).getByText('学员甲')).toBeTruthy();
