@@ -873,16 +873,16 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     const canOpenDetail = canViewDetail(instance);
                     const name = getInstanceDisplayName(instance);
                     const detailName = canOpenDetail ? <button id={`range-name-${instance.id}`} data-detail-opener="" type="button" title={name}
-                      className="block max-w-full truncate text-left font-semibold admin-list-link"
-                      onClick={() => handleViewDetail(instance)}>{name}</button> : <AdminDataTableText>{name}</AdminDataTableText>;
+                      className="block max-w-full cursor-pointer truncate text-left font-semibold admin-list-link"
+                      onClick={() => handleViewDetail(instance)}>{name}</button> : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>;
                     const detailAction = canOpenDetail ? (
                       <Button id={`range-detail-${instance.id}`} data-detail-opener="" onMouseEnter={() => prefetchDetail(instance)} onFocus={() => prefetchDetail(instance)} onClick={() => handleViewDetail(instance)} size="sm" type="button" variant="outline">查看详情</Button>
                     ) : <span className="text-xs text-muted-foreground">仅列表可见</span>;
 
                     const fields = {
-                      name: <>{detailName}<InstanceTeachingContext instance={instance} /></>,
+                      name: <><div className={styles.rangeNamePrimary}>{detailName}</div><InstanceTeachingContext instance={instance} /></>,
                       template: getInstanceTemplateLabel(instance),
-                      status: <InstancePowerBadge instance={instance} />,
+                      status: <div className={styles.rangeStatusCell}><InstancePowerBadge instance={instance} /></div>,
                       createdAt: getInstanceCreatedAt(instance),
                       dnatPublicIp: instance.dnatPublicIp?.trim() || '暂无',
                       createdBy: instance.createdBy?.trim() || '未记录',
@@ -893,12 +893,14 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
 
                       return (
                         <InstanceListRow key={instance.id} name={name} indented={indented} columns={tableColumns}
+                          className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined}
+                          data-row-kind={indented ? 'member' : undefined}
                           visibleColumns={visibleColumns} summaryColumn={canReadJobs && endedAt ? 'endedAt' : 'createdAt'}
                           fields={{
                             ...fields,
                             endedAt: canReadJobs ? getEndedAtLabel(recentJob) : historyJobUnavailable,
                             duration: canReadJobs ? getDurationLabel(instance.createdAt, endedAt) : historyJobUnavailable,
-                            actions: <div className="flex justify-start gap-1" data-slot="range-history-detail-action">
+                            actions: <div className="flex items-center justify-start gap-1" data-slot="range-history-detail-action">
                               {detailAction}
                               {fullAccess && <Button aria-label={`导出靶场信息 ${getInstanceDisplayName(instance)}`} onClick={() => openInstanceExport(instance)} size="sm" type="button" variant="outline">导出</Button>}
                             </div>,
@@ -914,6 +916,8 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
 
                     return (
                       <InstanceListRow key={instance.id} name={name} indented={indented} columns={tableColumns}
+                        className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined}
+                        data-row-kind={indented ? 'member' : undefined}
                         visibleColumns={visibleColumns} summaryColumn="createdAt" fields={{
                           ...fields,
                           actions: <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="range-instance-actions">
@@ -942,21 +946,41 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     const closeable = group.instances.some(instance => canDestroyInstance(instance) && !readRangeRecoveryIntent(recoveryScopeFor(instance.id)));
                     const fullBatchAccess = group.instances.every(canUseFullInstance);
                     const busy = rangeBatchBusy(group.instances);
+                    const batchStatusText = rangeBatchStatus(group.instances);
+                    const batchStatusParts = batchStatusText.split(' / ');
                     const header = <InstanceListRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch" key={group.id}
                       name={group.name} columns={tableColumns} visibleColumns={visibleColumns}
                       summaryColumn={listMode === 'history' && canReadJobs && endedAt ? 'endedAt' : 'createdAt'} fields={{
-                        name: <div className="flex min-w-0 items-center gap-1">
-                          <Button aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}批次 ${group.name}`} onClick={() => setExpandedBatches(current =>
-                            expanded ? current.filter(id => id !== group.id) : [...current, group.id])} size="icon-xs" type="button" variant="ghost">
-                            {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-                          </Button>
-                          <div className="min-w-0"><strong className="block truncate" title={group.name}>{group.name}</strong>
-                            <span className="text-xs whitespace-normal text-muted-foreground">{group.instances.length === group.quantity ? `${group.quantity} 套` : `当前 ${group.instances.length} 套 / 批次 ${group.quantity} 套`}</span>
+                        name: <>
+                          <div className={`${styles.rangeNamePrimary} gap-1`}>
+                            <Button aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}批次 ${group.name}`} className="shrink-0" onClick={() => setExpandedBatches(current =>
+                              expanded ? current.filter(id => id !== group.id) : [...current, group.id])} size="icon-xs" type="button" variant="ghost">
+                              {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                            </Button>
+                            <AdminDataTableText asChild className="font-semibold"><strong title={group.name}>{group.name}</strong></AdminDataTableText>
                           </div>
-                        </div>,
+                          <span className={styles.rangeBatchMeta}>
+                            {group.instances.length === group.quantity ? `${group.quantity} 套` : (
+                              <>
+                                <span className={styles.rangeBatchMetaItem}>当前 {group.instances.length} 套 /</span>
+                                <span className={styles.rangeBatchMetaItem}>批次 {group.quantity} 套</span>
+                              </>
+                            )}
+                          </span>
+                        </>,
                         createdBy: first.createdBy?.trim() || '未记录',
                         template: getInstanceTemplateLabel(first),
-                        status: <span className="text-xs whitespace-normal">{rangeBatchStatus(group.instances)}</span>,
+                        status: <div className={styles.rangeStatusCell}>
+                          {batchStatusParts.length > 1 ? (
+                            <span className={styles.rangeBatchStatus}>
+                              {batchStatusParts.map((part, index) => (
+                                <span key={part} className={styles.rangeBatchStatusItem}>
+                                  {part}{index < batchStatusParts.length - 1 ? ' /' : ''}
+                                </span>
+                              ))}
+                            </span>
+                          ) : <span className={styles.rangeBatchStatus}>{batchStatusText}</span>}
+                        </div>,
                         dnatPublicIp: <span title={publicIps.join('、')}>{publicIps.length ? `${publicIps.length} 个公网入口` : '暂无'}</span>,
                         createdAt: getInstanceCreatedAt(first),
                         endedAt: canReadJobs ? formatAdminDateTime(endedAt) : historyJobUnavailable,

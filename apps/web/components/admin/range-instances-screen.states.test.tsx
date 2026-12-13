@@ -207,6 +207,70 @@ describe('RangeInstancesScreen list states', () => {
     expect(screen.getAllByText('192.0.2.1')).toHaveLength(1);
   });
 
+  it.each(['cel', 'data-dense'])('aligns history name and status cells across batch, member, and standalone rows in %s', async theme => {
+    document.documentElement.dataset.platformTheme = theme;
+    searchParamsState.value = 'view=history';
+    fetchRangeInstancesMock.mockResolvedValue([
+      {
+        id: 'batch-1',
+        name: '演练批次-1',
+        status: 'destroyed',
+        templateNameSnapshot: '企业攻防靶场',
+        createdAt: '2026-07-22T08:00:00.000Z',
+        launchBatch: { id: 'rb-1', name: '演练批次', index: 1, quantity: 2 },
+      },
+      {
+        id: 'batch-2',
+        name: '演练批次-2',
+        status: 'create_failed',
+        templateNameSnapshot: '企业攻防靶场',
+        createdAt: '2026-07-22T08:00:00.000Z',
+        launchBatch: { id: 'rb-1', name: '演练批次', index: 2, quantity: 2 },
+      },
+      {
+        id: 'batch-partial-1',
+        name: '教学批次-1',
+        status: 'destroyed',
+        templateNameSnapshot: '企业攻防靶场',
+        createdAt: '2026-07-21T10:00:00.000Z',
+        launchBatch: { id: 'rb-2', name: '教学批次', index: 1, quantity: 3 },
+      },
+      {
+        id: 'solo-1',
+        name: '独立历史靶场',
+        status: 'destroyed',
+        templateNameSnapshot: '企业攻防靶场',
+        createdAt: '2026-07-21T08:00:00.000Z',
+      },
+    ]);
+    fetchProvisionJobsMock.mockResolvedValue([]);
+
+    render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    const batchTitle = await screen.findByText('演练批次', { selector: 'strong' });
+    expect(batchTitle.getAttribute('data-slot')).toBe('admin-data-table-text');
+    const batchRow = batchTitle.closest('tr')!;
+    expect(batchRow.dataset.rowKind).toBe('batch');
+    const batchNameCell = batchRow.querySelector<HTMLTableCellElement>('td[data-column-id="name"]')!;
+    const batchStatusCell = batchRow.querySelector<HTMLTableCellElement>('td[data-column-id="status"]')!;
+    expect(batchNameCell.children.length).toBeGreaterThanOrEqual(2);
+    expect(batchNameCell.textContent).toContain('2 套');
+    expect(Array.from(batchStatusCell.querySelectorAll('span > span'), node => node.textContent)).toEqual(['1 已销毁 /', '1 创建失败']);
+
+    const partialBatchRow = screen.getByText('教学批次', { selector: 'strong' }).closest('tr')!;
+    const partialMetaCell = partialBatchRow.querySelector<HTMLTableCellElement>('td[data-column-id="name"]')!;
+    expect(Array.from(partialMetaCell.querySelectorAll(':scope > span > span'), node => node.textContent)).toEqual(['当前 1 套 /', '批次 3 套']);
+
+    fireEvent.click(screen.getByRole('button', { name: '展开批次 演练批次' }));
+    const memberRow = screen.getByText('演练批次-1').closest('tr')!;
+    expect(memberRow.dataset.rowKind).toBe('member');
+    expect(memberRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe('已销毁');
+
+    const soloRow = screen.getByText('独立历史靶场').closest('tr')!;
+    expect(soloRow.querySelector('td[data-column-id="name"] button[data-detail-opener]')).toBeTruthy();
+    expect(soloRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe('已销毁');
+  });
+
   it('writes the selected list view to the URL', async () => {
     fetchRangeInstancesMock.mockResolvedValue([]);
     fetchProvisionJobsMock.mockResolvedValue([]);
