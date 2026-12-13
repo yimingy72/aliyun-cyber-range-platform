@@ -31,7 +31,7 @@
     width: 100%;
   }
   .list tr :is(th, td)[data-column-id], .alerts tr :is(th, td)[data-column-id] {
-    height: auto;
+    height: auto !important;
     min-width: 0;
     padding: 6px 8px;
     border: 0;
@@ -51,8 +51,22 @@
   .summary td[data-column-id='envs']::before { content: '环境数 '; }
   .summary td:is([data-column-id='tasks'], [data-column-id='envs']) [data-slot='admin-data-table-text'] { display: inline; }
   .summary td[data-column-id='actions'], .entries td[data-column-id='action'] { grid-column: 2; }
-  .entries td[data-column-id='status'] { grid-area: 2 / 1; }
-  .entries td[data-column-id='action'] { grid-row: 2; text-align: right; }
+  .entries td[data-column-id='creator'] {
+    grid-area: 2 / 1 / auto / -1;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding-top: 0;
+    font-size: 12px;
+  }
+  .entries td[data-column-id='creator']::before {
+    content: '创建人';
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  .entries td[data-column-id='creator'] [data-slot='admin-data-table-text'] { min-width: 0; }
+  .entries td[data-column-id='status'] { grid-area: 3 / 1; }
+  .entries td[data-column-id='action'] { grid-row: 3; text-align: right; }
   .entries td[data-column-id='type'] { grid-column: 1 / -1; }
   .items td[data-column-id='status'], .items td[data-column-id='resource'] { text-align: right; }
   .items td [data-slot='admin-data-table-text'] { white-space: normal; overflow-wrap: anywhere; }

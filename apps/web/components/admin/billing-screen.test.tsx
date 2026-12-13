@@ -207,6 +207,8 @@ describe('BillingScreen', () => {
         kind: 'single_launch',
         title: '开启靶场实例',
         completedAt: '2026-07-16T03:04:05.000Z',
+        ownerUserId: null,
+        ownerUsername: null,
         instance: { id: 'single-1', name: 'single-lab', batchId: 'batch-single' },
       },
     ]);
@@ -231,7 +233,11 @@ describe('BillingScreen', () => {
     const rangeGroupButtons = await screen.findAllByRole('button', { name: /编排实例/ });
     expect(rangeGroupButtons).toHaveLength(1);
     expect(rangeGroupButtons[0]?.textContent).toContain('CNY');
-    expect(screen.getByRole('button', { name: /单实例/ })).toBeTruthy();
+    expect(rangeGroupButtons[0]?.querySelector('[data-slot="billing-group-primary"]')?.textContent).not.toContain('alice');
+    expect(rangeGroupButtons[0]?.querySelector('[data-slot="billing-group-creator"]')?.textContent).toContain('alice');
+    const singleGroupButton = screen.getByRole('button', { name: /单实例/ });
+    expect(singleGroupButton.querySelector('[data-slot="billing-group-primary"]')?.textContent).not.toContain('alice');
+    expect(singleGroupButton.querySelector('[data-slot="billing-group-creator"]')?.textContent).toContain('—');
     expect(screen.queryByText('开启编排实例')).toBeNull();
     expect(screen.getByText(/02:03:42/)).toBeTruthy();
     expect(screen.getByText('账期')).toBeTruthy();
@@ -299,6 +305,9 @@ describe('BillingScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: '平台费用明细' }));
 
     await screen.findByText('未关联平台启动的费用');
+    const platformGroupButton = screen.getByRole('button', { name: /未关联平台启动的费用/ });
+    expect(platformGroupButton.querySelector('[data-slot="billing-group-primary"]')?.textContent).not.toContain('平台公共');
+    expect(platformGroupButton.querySelector('[data-slot="billing-group-creator"]')?.textContent).toContain('平台公共');
     expect(fetchPlatformBillingGroupsMock).toHaveBeenCalled();
     expect(screen.getByRole('combobox', { name: '筛选用户' }).hasAttribute('disabled')).toBe(true);
 

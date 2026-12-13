@@ -33,9 +33,10 @@ import { useAdminSession } from './use-admin-session';
 import ledger from './billing-tables.module.css';
 
 const columns:readonly AdminDataColumn[]=[
-  {id:'name',label:'账目',priority:'primary',width:'auto',minWidth:'12.5rem'},
-  {id:'type',label:'类型',priority:'secondary',width:'8rem'},
-  {id:'amount',label:'已出账金额',priority:'primary',width:'clamp(11rem, 19cqi, 17rem)',minWidth:'11rem',align:'right'},
+  {id:'name',label:'账目',priority:'primary',width:'auto',minWidth:'10rem'},
+  {id:'creator',label:'创建人',priority:'primary',width:'clamp(7rem, 11cqi, 10rem)',minWidth:'7rem'},
+  {id:'type',label:'类型',priority:'secondary',width:'6.75rem'},
+  {id:'amount',label:'已出账金额',priority:'primary',width:'clamp(10rem, 17cqi, 15rem)',minWidth:'10rem',align:'right'},
   {id:'status',label:'出账状态',priority:'primary',width: ADMIN_TABLE_WIDTHS.status},
   {id:'created',label:'创建时间',priority:'tertiary',width: ADMIN_TABLE_WIDTHS.dateTime},
   {id:'action',label:'操作',priority:'primary',width:'6.5rem',minWidth:'6.5rem'},
@@ -183,14 +184,18 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
     const isExpanded=batch&&expanded.has(entry.id);
     const activate=()=>batch?toggle(entry.id):setSelectedEntry(entry);
     const kind=batch?entry.kind==='range'?'编排批次':'实例批次':kinds[entry.kind];
+    const isPlatformEntry=view==='platform'||entry.kind==='platform_image'||entry.kind==='platform_bucket'||entry.kind==='platform_import';
+    const creator=entry.ownerUsername?.trim()||entry.ownerUserId?.trim()||(isPlatformEntry?'平台公共':'');
+    const subtext=batch?`${entry.members?.length} 个实例`:entry.sourceInstanceName??uses[entry.lifecycleStatus];
     const created=formatAdminDateTime(entry.createdAt);
     const metadata=[!visibleColumns.some(column=>column.id==='type')&&kind,!visibleColumns.some(column=>column.id==='created')&&created].filter(Boolean).join(' · ');
     const values:Record<string,ReactNode>={
       name:<div className={`grid min-w-0 gap-1 ${child?'pl-6':''}`}>
         <AdminDataTableText className="font-medium">{entry.name}</AdminDataTableText>
-        <span className="truncate text-xs text-muted-foreground">{[entry.ownerUsername??(entry.ownerUserId?entry.ownerUserId:'平台公共'),batch?`${entry.members?.length} 个实例`:entry.sourceInstanceName??uses[entry.lifecycleStatus]].filter(Boolean).join(' · ')}</span>
+        {subtext&&<span className="truncate text-xs text-muted-foreground">{subtext}</span>}
         {metadata&&<span className="whitespace-normal text-xs text-muted-foreground">{metadata}</span>}
       </div>,
+      creator:creator||<span className="text-muted-foreground">—</span>,
       type:kind,
       status:<BillingDocumentBadge entry={entry}/>,
       amount:<span className={batch?'font-semibold':'font-medium'}><BillingAmounts amounts={entry.amounts}/></span>,
