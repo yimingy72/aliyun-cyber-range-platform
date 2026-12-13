@@ -235,9 +235,11 @@ describe('M03 persisted management recovery', () => {
     render(<TeachingLearnerOperationsDialog token="token" workspaceId="space-a" isPlatformAdmin={false} onClose={close} onSelect={selected} />);
     await screen.findByRole('button', { name: '查看记录' });
     fireEvent.click(screen.getByRole('link', { name: '下一页' }));
+    expect(screen.queryByRole('group', { name: '学员账号操作记录分页' })).toBeNull();
     await screen.findByText('第二页暂不可用。');
     expect(screen.queryByRole('button', { name: '查看记录' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
+    expect(screen.queryByRole('group', { name: '学员账号操作记录分页' })).toBeNull();
     await screen.findByText('第二页学员');
     expect(mocks.operations.mock.calls.map(call => call[2])).toEqual([1, 2, 2]);
     fireEvent.click(screen.getByRole('button', { name: '查看记录' }));

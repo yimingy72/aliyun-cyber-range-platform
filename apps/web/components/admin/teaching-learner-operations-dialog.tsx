@@ -71,6 +71,6 @@ export function TeachingLearnerOperationsDialog({ token, workspaceId, isPlatform
       {column.id === 'actions' ? <Button size="sm" variant="outline" onClick={() => onSelect(operation)}>查看记录</Button> : null}
     </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={tableColumns} variant="empty" title="暂无账号操作记录" />}</AdminDataTable>
     <FixedPagePagination label="学员账号操作记录分页" page={page} pageSize={data?.pageSize ?? 25}
-      total={error ? undefined : data?.total} isPending={loading} onPageSelect={setPage} />
+      total={loading || error ? undefined : data?.total} isPending={loading} onPageSelect={next => { setLoading(true); setPage(next); }} />
   </AdminDialog>;
 }

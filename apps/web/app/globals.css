@@ -1396,7 +1396,7 @@ button.admin-page-header-metric[aria-pressed="true"] {
   max-height: 70dvh;
 }
 
-:root[data-platform-theme] .admin-paginated-list:has(> .admin-paginated-list-footer > [data-single-page]) {
+:root[data-platform-theme] .admin-paginated-list:has(> .admin-paginated-list-footer:empty, > .admin-paginated-list-footer > [data-single-page]) {
   flex: 0 1 auto;
   grid-template-rows: minmax(0, auto) auto;
   align-content: start;
@@ -1531,6 +1531,14 @@ button.admin-page-header-metric[aria-pressed="true"] {
 
 .admin-paginated-list-footer {
   min-width: 0;
+}
+
+.admin-paginated-list-footer:empty {
+  display: none;
+}
+
+.admin-main-content[inert][aria-busy='true'] .admin-pagination {
+  visibility: hidden;
 }
 
 .single-instance-screen .admin-workbench-panel {

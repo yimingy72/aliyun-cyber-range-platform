@@ -301,11 +301,12 @@ describe('UI04 retained import read states', () => {
     expect(screen.queryByRole('link', { name: '查看进度' })).toBeNull();
     expect(screen.getByText('总数暂不可用')).toBeTruthy();
     expect(screen.queryByText(/共 0 条|共 26 条|第 1 \/ 1 页/)).toBeNull();
-    expect(screen.getByRole('link', { name: '下一页' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.queryByRole('link', { name: '下一页' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('link', { name: '查看进度' })).toBeNull();
     expect(screen.getByLabelText('正在加载导入记录')).toBeTruthy();
+    expect(screen.queryByRole('group', { name: '导入记录分页' })).toBeNull();
     expect(table.querySelector('thead')).toBe(header);
     await act(async () => complete({ items: [batch], total: 26, page: 1, pageSize: 25 }));
     await screen.findByRole('link', { name: '查看进度' });

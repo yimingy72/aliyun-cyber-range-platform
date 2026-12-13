@@ -346,12 +346,13 @@ describe('platform account and role safety flows', () => {
       loader.mockImplementation(async (_base, _token, { page, pageSize }) => ({ items, total: 21, page, pageSize }));
     }
     render(<><PlatformAccountsScreen /><AuthorizationRolesScreen /><PlatformAuditScreen /></>);
+    for (const { label } of lists) expect(screen.queryByLabelText(label)).toBeNull();
     for (const { label, loader } of lists) {
-      const pagination = within(screen.getByLabelText(label));
+      const pagination = within(await screen.findByLabelText(label));
       await pagination.findByText('1–20 条，共 21 条');
       const navigation = within(pagination.getByRole('navigation', { name: `${label}导航` }));
       fireEvent.click(navigation.getByRole('link', { name: '下一页' }));
-      await pagination.findByText('21–21 条，共 21 条');
+      await waitFor(() => expect(within(screen.getByLabelText(label)).getByText('21–21 条，共 21 条')).toBeTruthy());
       expect(loader).toHaveBeenLastCalledWith(expect.any(String), 'token', expect.objectContaining({ page: 2, pageSize: 20 }), expect.any(AbortSignal));
     }
   });

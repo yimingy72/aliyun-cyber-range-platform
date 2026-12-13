@@ -90,11 +90,22 @@ describe('Original packed-image task workflow', () => {
       api.list.mockReturnValueOnce(new Promise<PackedImageTask[]>(resolve => { finish = resolve; }));
       render(<PackedImageTasksDialog {...props} initialTaskId={null} />);
       expect(screen.getByTestId('table-loading-row').querySelector('td')?.colSpan).toBe(2);
+      expect(screen.queryByRole('group', { name: '镜像导出分页' })).toBeNull();
+      expect(screen.queryByText('共 0 项')).toBeNull();
       await act(async () => finish([]));
       expect(screen.getByText('暂无导出记录。').closest('td')?.colSpan).toBe(2);
+      expect(screen.getByText('共 0 项')).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('does not announce a zero count when the first export request fails', async () => {
+    api.list.mockRejectedValueOnce(new Error('请求失败'));
+    render(<PackedImageTasksDialog {...props} initialTaskId={null} />);
+    await screen.findByText('记录暂不可读，请刷新重试。');
+    expect(screen.queryByText('共 0 项')).toBeNull();
+    expect(screen.queryByRole('group', { name: '镜像导出分页' })).toBeNull();
   });
 
   it('keeps pagination clamped and searches by exact task or image identifiers', async () => {

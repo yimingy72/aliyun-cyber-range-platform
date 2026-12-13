@@ -335,6 +335,8 @@ describe('BillingScreen', () => {
 
     render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
 
+    expect(screen.queryByText('0 位用户')).toBeNull();
+    expect(await screen.findByText('0 位用户')).toBeTruthy();
     const detailWorkspace = await screen.findByRole('region', { name: '费用明细' });
 
     expect(detailWorkspace.getAttribute('aria-busy')).toBe('true');
