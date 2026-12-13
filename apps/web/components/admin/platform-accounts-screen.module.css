@@ -10,7 +10,19 @@
 .screen :global([aria-label='筛选账号状态']) { width: 7.5rem; }
 .screen :global([aria-label='筛选角色']) { width: 12.5rem; }
 .screen :global([aria-label='筛选班级']) { width: 16rem; max-width: 100%; }
-.screen :global([aria-label='筛选班级'] [data-slot='select-value']) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.screen :global(.cel-workbench-heading [data-slot='select-value']) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.options { width: var(--radix-select-trigger-width); overflow-wrap: anywhere; }
+.options :global([data-position='popper']) { min-width: 0; }
+
+@media (max-width: 40rem) {
+  .screen :global(.cel-workbench-heading > :has(> .admin-list-search)) {
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr);
+    width: 100%;
+  }
+  .screen :global(.admin-list-search) { grid-column: 1 / -1; width: 100%; }
+  .screen :global(.cel-workbench-heading [data-slot='select-trigger']) { min-width: 0; width: 100%; }
+}
 
 /* Keep the account columns at their declared widths in the compact theme. */
 :global(:root[data-platform-theme]) .screen :global(col[data-dense-column]) {

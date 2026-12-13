@@ -109,6 +109,8 @@ describe('R1.2 durable import pages', () => {
   });
   it('repeats optional password downloads for the exact selection independently of ordinary results', async () => {
     render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
+    expect(screen.queryByRole('button', { name: '下载账号密码' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /查看账号密码/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '下载普通结果' }));
     await waitFor(() => expect(mocks.download).toHaveBeenCalledWith(expect.any(String), 'token', 'batch-a', null, expect.any(Object)));
     await waitFor(() => expect((screen.getByRole('checkbox', { name: '选择第 2 行账号密码' }) as HTMLButtonElement).disabled).toBe(false));
@@ -120,6 +122,10 @@ describe('R1.2 durable import pages', () => {
     fireEvent.click(screen.getByRole('button', { name: '下载账号密码' }));
     await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(3));
     expect(mocks.download.mock.calls[2][3]).toEqual(['op-a']);
+    const selected = await screen.findByRole('checkbox', { name: '选择第 2 行账号密码' });
+    expect(selected.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(selected);
+    expect(screen.queryByRole('button', { name: '下载账号密码' })).toBeNull();
   });
   it('clears old results immediately when identity and authorization context changes', async () => {
     const view = render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');

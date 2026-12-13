@@ -3,12 +3,13 @@
 import './template-editor/topology-workbench.css';
 import type { XYPosition } from '@xyflow/react';
 import type { TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 import { TopologyFlowCanvas } from './template-editor/topology-flow-canvas';
 import type { TopologyResourceKind } from './template-editor/topology-flow-resource-rail';
 import type { TemplateEdge } from './template-editor/template-editor-screen';
 import { TemplatePropertyPanel } from './template-editor/template-property-panel';
+import { NodePropertyTrigger, useNodePropertyPanel } from './template-editor/topology-property-panel-shell';
 import type { TopologySelection, TopologyViewport } from './template-editor/topology-flow-types';
 import type { InstanceTypeAvailabilitySnapshot, PlatformImageAsset } from '../../lib/admin-types';
 import type { TemplateNode } from '../../lib/scenario-graph';
@@ -97,8 +98,11 @@ export function RangeInstanceTopologyWorkspace({
   );
   const selectedNode = effectiveSelection.regionKey ? null
     : nodes.find((node) => node.id === effectiveSelection.nodeIds[0]) ?? legacySelectedNode;
-  const [isPropertyPanelOpen, setIsPropertyPanelOpen] = useState(true);
-  useEffect(() => { setIsPropertyPanelOpen(Boolean(selectedNode)); }, [selectedNode?.id]);
+  const panel = useNodePropertyPanel();
+  useEffect(() => {
+    if (selectedNode) panel.openOnSelection();
+    else panel.setOpen(false);
+  }, [selectedNode?.id]);
 
   function handleSelectionChange(nextSelection: TopologySelection) {
     onSelectionChange?.(nextSelection);
@@ -106,7 +110,8 @@ export function RangeInstanceTopologyWorkspace({
   }
 
   function handleNodeActivate(nodeId: string) {
-    setIsPropertyPanelOpen(current => nodeId === selectedNode?.id ? !current : true);
+    if (nodeId === selectedNode?.id) panel.setOpen(current => !current);
+    else panel.openOnSelection();
     onNodeActivate?.(nodeId);
     onSelectNode?.(nodeId);
   }
@@ -139,7 +144,8 @@ export function RangeInstanceTopologyWorkspace({
         viewport={viewport}
       />
 
-      {selectedNode && isPropertyPanelOpen ? <TemplatePropertyPanel
+      {selectedNode && panel.mobile && !panel.open && <NodePropertyTrigger label={selectedNode.label} onOpen={() => panel.setOpen(true)} />}
+      {selectedNode && panel.open ? <TemplatePropertyPanel
         allNodes={nodes}
         instanceTypeAvailability={instanceTypeAvailability}
         linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
@@ -149,7 +155,7 @@ export function RangeInstanceTopologyWorkspace({
         runtimeNodeStatus={runtimeNodeStatus}
         runtimeExistingNode={Boolean(selectedNode && deployedNodeIds.includes(selectedNode.id))}
         selectedNode={selectedNode}
-        onClose={() => setIsPropertyPanelOpen(false)}
+        onClose={() => panel.setOpen(false)}
       /> : null}
     </section>
   );

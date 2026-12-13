@@ -19,13 +19,17 @@ import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminData
 import { AdminNotice } from './shared/admin-notice';
 import { TableLoadingState } from './shared/table-loading-state';
 import { teachingErrorMessage } from './teaching-workspace-scope';
+import styles from './teaching-lists.module.css';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'selected', label: '选择', priority: 'primary', width: '3.5rem' },
-  { id: 'username', label: '用户名', priority: 'primary', minWidth: '8rem' },
-  { id: 'class', label: '当前班级', priority: 'primary', minWidth: '8rem' },
-  { id: 'result', label: '重置结果', priority: 'primary', minWidth: '12rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' },
+  { id: 'selected', label: '选择', priority: 'primary', width: '3rem' },
+  { id: 'username', label: '用户名', priority: 'primary', width: 'auto', minWidth: '4.5rem' },
+  { id: 'class', label: '当前班级', priority: 'secondary', width: 'auto', minWidth: '7rem' },
+  { id: 'result', label: '重置结果', priority: 'primary', width: 'auto', minWidth: '5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '6.25rem' },
+];
+const confirmationColumns: readonly AdminDataColumn[] = [
+  columns[1], { ...columns[2], priority: 'primary' },
 ];
 
 export function TeachingPasswordResetDialog({ learners = [], initialBatchId, actorId, token, workspaceId, isPlatformAdmin, returnTo, onClose, onAccepted, onRevoked }: {
@@ -157,8 +161,8 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
       {error && (!batchId || batch) ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       {!batchId && !revoked ? <>
         <p className="text-sm">共 {learners.length} 名学员，每人生成独立随机密码。成功后可按权限查看、复制或下载。</p>
-        <div className="admin-table-scroll max-h-64" role="region" aria-label="所选学员" tabIndex={0}><AdminDataTable label="确认重置名单" columns={columns.filter(column => ['username', 'class'].includes(column.id))}>{tableColumns => learners.map(learner => <TableRow key={learner.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
-          {column.id === 'username' ? <span className="break-all">{learner.username}</span> : learner.classes.find(item => item.current !== false && !item.removedAt)?.name || '待分班'}
+        <div className={`admin-table-scroll max-h-64 ${styles.list}`} role="region" aria-label="所选学员" tabIndex={0}><AdminDataTable label="确认重置名单" columns={confirmationColumns}>{tableColumns => learners.map(learner => <TableRow key={learner.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
+          <span className="whitespace-normal wrap-anywhere">{column.id === 'username' ? learner.username : learner.classes.find(item => item.current !== false && !item.removedAt)?.name || '待分班'}</span>
         </AdminDataTableCell>)}</TableRow>)}</AdminDataTable></div>
         {unaccepted ? <AdminNotice tone="warning">本次未受理，未修改任何密码。账号状态或权限已变化，请关闭并重新加载名单后选择。
           <ul className="mt-2 grid gap-1">{rejections.map(item => <li key={item.userId}>{learners.find(learner => learner.id === item.userId)?.username || item.userId} · {item.message}</li>)}</ul>
@@ -175,14 +179,16 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
           {batch ? <span className="text-sm" role="status">当前可见 {batch.total} 人 · 成功 {batch.summary.completed} · 失败 {batch.summary.failed} · 待核验 {batch.summary.pending + batch.summary.identityUnconfirmed} · 排队 {batch.summary.queued} · 执行中 {batch.summary.running}</span> : null}
         </div> : null}
         {batch?.hasUnavailableItems ? <AdminNotice tone="warning">部分学员已超出当前管理范围，以下仅展示当前可见结果。请按当前班级和权限核验。</AdminNotice> : null}
-        <AdminDataTable label="批量重置逐人结果" columns={columns}>{tableColumns => loading ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在查询原批次" /> : batch?.items.length ? batch.items.map(item => <TableRow key={item.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
+        <div className={`admin-table-scroll max-h-[50dvh] ${styles.list}`} role="region" aria-label="重置结果列表" tabIndex={0}>
+        <AdminDataTable label="批量重置逐人结果" columns={columns}>{(tableColumns, visible) => loading ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在查询原批次" /> : batch?.items.length ? batch.items.map(item => <TableRow key={item.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id} className="whitespace-normal wrap-anywhere">
           {column.id === 'selected' ? <Checkbox aria-label={`选择${item.username || '学员'}的保存密码`} disabled={!item.allowedActions.viewPassword || loading}
             checked={selected.includes(item.id)} onCheckedChange={value => { setPasswordsOpen(false); setSelected(ids => value === true ? [...ids, item.id] : ids.filter(id => id !== item.id)); }} /> : null}
-          {column.id === 'username' ? <span className="block truncate" title={item.username}>{item.username || '用户名未记录'}</span> : null}
-          {column.id === 'class' ? <span className="block truncate" title={item.className}>{item.className || '待分班'}</span> : null}
+          {column.id === 'username' ? <span className="block">{item.username || '用户名未记录'}</span> : null}
+          {column.id === (visible.length < tableColumns.length ? 'username' : 'class') ? <span className="block text-xs text-muted-foreground">{item.className || '待分班'}</span> : null}
           {column.id === 'result' ? <div className="grid gap-1"><span className={`admin-pill admin-pill-${item.state === 'completed' ? 'success' : item.state === 'failed' || item.state === 'superseded' ? 'danger' : 'warning'}`}>{({ completed: '成功', failed: '失败', superseded: '已结束', preparing: '排队中', queued: '排队中', running: '执行中' } as Record<string, string>)[item.state] || '待核验'}</span>{item.state !== 'completed' ? <span className="whitespace-normal break-words text-xs">{item.message}</span> : !item.allowedActions.viewPassword && item.credentialState !== 'forbidden' ? <span className="whitespace-normal break-words text-xs">本次记录当前不可查看，请到学员详情核对最新保存值。</span> : null}</div> : null}
           {column.id === 'actions' ? item.allowedActions.viewPassword ? <Button size="sm" variant="outline" disabled={loading} onClick={() => { setSelected([item.id]); setPasswordsOpen(true); }}>查看密码</Button> : item.state === 'completed' ? item.credentialState === 'forbidden' ? <span className="text-xs text-muted-foreground">无密码查看权限</span> : <AdminRouteLink className="text-primary hover:underline" href={teachingLearnerHref(item.userId, returnTo ?? '/admin/teaching/learners')}>学员详情</AdminRouteLink> : item.allowedActions.retry || item.allowedActions.reconcile || item.allowedActions.regenerateCredential ? <Button size="sm" variant="outline" disabled={loading} onClick={() => { setSelected([]); setPasswordsOpen(false); setOperation(item); }}>{item.requiresReview ? '核验' : '处理'}</Button> : <span className="text-muted-foreground">—</span> : null}
         </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={tableColumns} variant={error ? 'error' : 'empty'} title={error ? '批次查询失败' : '当前无可见结果'} description={error || '请重新核验当前账号的班级和管理权限。'} onRetry={revoked ? undefined : () => setRefresh(value => value + 1)} />}</AdminDataTable>
+        </div>
         {batch ? <>
           <FixedPagePagination label="批量重置结果分页" page={page} pageSize={batch.pageSize} total={loading ? undefined : batch.total}
             isPending={loading} onPageSelect={next => { setBatch(null); setLoading(true); setPage(next); }} />

@@ -399,14 +399,13 @@ describe('TopologyFlowCanvas', () => {
     expect(styles).toMatch(
       /\.topology-flow-mini-map\s*\{[\s\S]*?width:\s*120px;[\s\S]*?height:\s*80px;/,
     );
-    expect(styles).toContain('--topology-property-height');
     expect(styles).toContain('--topology-toolbar-clearance');
-    expect(styles).toContain('.template-editor-grid:has(.topology-flow-workbench):has(.template-property-panel) .react-flow__panel.bottom');
+    expect(styles).toContain('grid-template-columns: minmax(0, 1fr) 324px');
     expect(styles).not.toContain('data-focus-mode');
     expect(styles).not.toContain('.topology-flow-workbench:fullscreen');
-    expect(styles).toMatch(
-      /@media \(max-width: 1180px\)\s*\{[\s\S]*?\.template-editor-grid:has\(\.topology-flow-workbench\) > \.template-property-panel\s*\{[\s\S]*?bottom:\s*0;/,
-    );
+    const narrowGrid = getAtRuleBlock(styles, '@media (max-width: 960px)');
+    expect(narrowGrid).toContain('grid-template-rows: minmax(0, 1fr) min(42%, 320px)');
+    expect(narrowGrid).toContain('grid-area: 2 / 1');
   });
 
   it('仅在视口动作结束后提交视口，并把有效连线交给编辑器', () => {
@@ -1117,6 +1116,33 @@ describe('TopologyFlowCanvas', () => {
 
     rerender(<TopologyFlowCanvas {...canvasProps} viewport={null} />);
     await waitFor(() => expect(flowState.fitView).toHaveBeenCalled());
+  });
+
+  it('属性区缩小画布后让选中节点留在视口，不写入草稿视口', () => {
+    let resizeCanvas = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private update: () => void) {}
+      observe(element: HTMLElement) {
+        if (element.classList.contains('topology-flow-canvas')) resizeCanvas = this.update;
+      }
+      disconnect() {}
+    });
+    const transform = { userSelectionRect: null, transform: [-80, 40, 1.2] };
+    flowState.store.getState.mockReturnValue(transform);
+    const props = createCanvasProps();
+    render(<TopologyFlowCanvas {...props} selection={{ nodeIds: ['ecs-1'], edgeIds: [] }} />);
+    const canvas = screen.getByTestId('topology-flow-canvas');
+    Object.defineProperties(canvas, { clientWidth: { value: 340 }, clientHeight: { value: 250 } });
+    resizeCanvas();
+    expect(flowState.setViewport).toHaveBeenCalledOnce();
+    const adapted = flowState.setViewport.mock.calls[0]![0];
+    const node = flowState.props?.nodes.find((item: { id: string }) => item.id === 'ecs-1');
+    expect(adapted.zoom).toBe(1.2);
+    expect(adapted.x + (node.position.x + node.style.width) * adapted.zoom).toBeLessThanOrEqual(340);
+    expect(adapted.y + (node.position.y + node.style.height) * adapted.zoom).toBeLessThanOrEqual(250);
+    flowState.props?.onMoveEnd(null, adapted);
+    expect(props.onViewportCommit).not.toHaveBeenCalled();
+    expect(props.onPositionsCommit).not.toHaveBeenCalled();
   });
 
   it('点击资源时将画布容器中心转换为世界坐标', () => {

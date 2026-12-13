@@ -46,6 +46,16 @@ function expectCredentialsOnly(dialog: HTMLElement, idLabel: string, secretLabel
 describe('settings cloud workspaces', () => {
   beforeEach(() => { vi.clearAllMocks(); state.manager = true; state.sessionManager = true; state.active = true; state.workspaceId = 'ali'; list.mockResolvedValue([ali, tencent]); save.mockResolvedValue(tencent.contexts[0]); select.mockResolvedValue(undefined); remove.mockResolvedValue({ id: tencent.id, provider: tencent.provider, accountUid: tencent.accountUid, displayName: tencent.displayName, deletedAt: '2026-10-10T00:00:00Z', retainedData: true }); });
   afterEach(cleanup);
+  it('opens the short bucket form in a compact dialog and restores focus on cancel', async () => {
+    render(<SettingsScreen />);
+    await openMore(ali.displayName);
+    fireEvent.click(screen.getByRole('menuitem', { name: '镜像导入存储桶' }));
+    const dialog = await screen.findByRole('dialog', { name: '镜像导入存储桶' });
+    expect(dialog.classList.contains('admin-dialog-size-compact')).toBe(true);
+    expect(within(dialog).getByLabelText('OSS Bucket 名称')).toHaveProperty('value', 'owned-bucket');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: `账号“${ali.displayName}”的更多操作` })));
+  });
   it('requires an explicit backup bucket even when the account already has an image import bucket', async () => {
     const location = { bucket: 'teaching-backup', regionId: 'cn-beijing' };
     backup.mockResolvedValueOnce({ state: 'idle', message: '', location: null })
@@ -54,6 +64,7 @@ describe('settings cloud workspaces', () => {
     await openMore(ali.displayName);
     fireEvent.click(screen.getByRole('menuitem', { name: '平台数据备份' }));
     const field = await screen.findByLabelText('备份桶名称') as HTMLInputElement;
+    expect(field.closest('[data-slot="sheet-content"]')).toBeTruthy();
     expect(field.value).toBe('');
     expect(screen.queryByRole('button', { name: '备份到 OSS' })).toBeNull();
     fireEvent.change(field, { target: { value: location.bucket } });

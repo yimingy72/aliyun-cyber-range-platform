@@ -1,0 +1,63 @@
+:global(:root[data-platform-theme]) .list :global(col[data-dense-column]) {
+  width: var(--admin-column-width) !important;
+}
+
+.list :global(:is(th,td):is([data-column-id="selected"], [data-column-id="selection"])) {
+  text-align: center;
+  padding-inline: 0.25rem;
+}
+
+.list :global(:is(th,td) > [role="checkbox"]) {
+  margin-inline: auto;
+}
+
+.list :global([data-column-id="actions"] > div) {
+  flex-wrap: wrap;
+}
+
+@container (width < 62rem) {
+  .results :global(col[data-dense-column="actions"]) {
+    --admin-column-width: 12.75rem !important;
+  }
+
+  .results :global(td[data-column-id="actions"] [data-platform-button]) {
+    height: auto;
+    max-width: 100%;
+    min-width: 0;
+    white-space: normal;
+    padding-inline: 0.375rem;
+  }
+}
+
+@container (width < 45rem) {
+  .list :global(:is(td,th)[data-column-id]) {
+    padding-inline: 0.375rem;
+  }
+
+  .list :global(.admin-pill) {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .roster :global(col[data-dense-column="actions"]) {
+    --admin-column-width: 5.75rem !important;
+  }
+
+  .results :global(col[data-dense-column="actions"]) {
+    --admin-column-width: 6.25rem !important;
+  }
+
+  .results :global(col[data-dense-column="result"]) {
+    --admin-column-width: 30% !important;
+  }
+
+  .results :global(td[data-column-id="actions"] [data-platform-button]) {
+    font-size: 0.75rem;
+    padding-inline: 0.25rem;
+  }
+
+  .roster :global(td[data-column-id="actions"] > div) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

@@ -29,40 +29,37 @@ import { TeacherWorkbenchModules, TeacherWorkbenchSchedule, WorkbenchModuleCard,
 import { WorkbenchInstanceActions, WorkbenchMaterialActions, workbenchImageHref, workbenchTemplateHref } from './workbench-resource-actions';
 
 const changedWorkspaceMessage = '当前管理范围已变更，请在基础配置核对后重试。';
+const instanceName = { id: 'name', label: '实例名称', priority: 'primary', width: 'auto', minWidth: '9rem' } as const;
+const instanceKind = { id: 'kind', label: '类型', priority: 'secondary', width: '5.75rem' } as const;
+const createdAt = { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '10.5rem' } as const;
+const expiry = { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '10.5rem' } as const;
+const actions = { id: 'actions', label: '操作', priority: 'primary', width: '9.5rem' } as const;
 const instanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名称', priority: 'primary', minWidth: '10rem' },
-  { id: 'kind', label: '类型', priority: 'primary', width: '5rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'primary', width: '10rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '7rem' },
-  { id: 'expiresAt', label: '使用截止', priority: 'primary', width: '10rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '5rem' },
+  instanceName, instanceKind, { ...createdAt, priority: 'tertiary' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '7rem' },
+  { ...expiry, label: '使用截止' }, { ...actions, width: '5.5rem' },
 ];
 const materialColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '名称', priority: 'primary', minWidth: '13rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'primary', width: '10rem' },
+  { id: 'name', label: '名称', priority: 'primary', width: 'auto', minWidth: '10rem' },
+  createdAt,
   { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
 ];
 const managedInstanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名称', priority: 'primary', width: '25%', minWidth: '12rem' },
-  { id: 'kind', label: '类型', priority: 'primary', width: '12%', minWidth: '5rem' },
-  { id: 'createdBy', label: '创建人', priority: 'primary', width: '15%', minWidth: '6.5rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'primary', align: 'left', width: '9rem' },
-  { id: 'expiresAt', label: '回收时间', priority: 'primary', align: 'left', width: '9rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
+  instanceName, instanceKind,
+  { id: 'createdBy', label: '创建人', priority: 'secondary', width: 'auto', minWidth: '8rem' },
+  { ...createdAt, priority: 'tertiary' }, { ...expiry, label: '回收时间' }, actions,
 ];
 const managedMaterialColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '名称', priority: 'primary', width: '24%', minWidth: '10rem' },
-  { id: 'description', label: '简介', priority: 'primary', width: '28%', minWidth: '12rem' },
-  { id: 'createdBy', label: '创建人', priority: 'primary', width: '13%', minWidth: '6.5rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'primary', align: 'left', width: '9rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
+  { id: 'name', label: '名称', priority: 'primary', width: 'auto', minWidth: '9rem' },
+  { id: 'description', label: '简介', priority: 'secondary', width: 'auto', minWidth: '9rem' },
+  { id: 'createdBy', label: '创建人', priority: 'secondary', width: 'clamp(7rem, 12cqi, 10rem)', minWidth: '7rem' },
+  createdAt, actions,
 ];
 const classColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '班级名称', priority: 'primary', minWidth: '12rem' },
-  { id: 'learners', label: '学员数', priority: 'primary', width: '5rem', align: 'right' },
-  { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
-  { id: 'expiresAt', label: '到期时间', priority: 'primary', width: '10rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '10rem' },
+  { id: 'name', label: '班级名称', priority: 'primary', width: 'auto', minWidth: '9rem' },
+  { id: 'learners', label: '学员数', priority: 'secondary', width: '5rem', align: 'right' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '6rem' },
+  expiry, actions,
 ];
 
 function dateTime(value: string | null) {
@@ -246,12 +243,18 @@ function WorkbenchHomeContent() {
     actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href={rangeEntry.href}>靶场管理</AdminRouteLink></Button>}>
     <AdminPaginatedList footer={pagination.totalPages > 1 && <AdminPaginationControls navigationOnly label="实例分页" pageSize={WORKBENCH_INSTANCE_PAGE_SIZE}
       pagination={pagination} isPending={!activePage && !instanceError} isTotalKnown={total !== null} onPageSelect={selectInstancePage} />}>
-      <AdminDataTable label="实例管理" columns={managedInstanceColumns} isRefreshing={!activePage && !instanceError}>{columns =>
+      <AdminDataTable label="实例管理" columns={managedInstanceColumns} isRefreshing={!activePage && !instanceError}>{(_, columns) =>
         !activePage?.items.length || instanceError ? <SectionState section={activePage} columns={columns} error={instanceError}
           empty="暂无运行中的实例。" reload={retryInstances} canOpenSettings={accessible('/admin/workbench/settings')} /> : activePage.items.map(row => {
           const href = resourceHref(row, returnTo, false, true);
           return <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
-            {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={href}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
+            {column.id === 'name' ? <>
+              <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={href}>{row.name}</AdminRouteLink></AdminDataTableText>
+              {!columns.includes(instanceKind) && <div className={styles.rowDetails}>
+                <AdminDataTableText>{row.instanceMode === 'range' ? '编排实例' : '实例'} · {row.createdBy}</AdminDataTableText>
+                回收 {dateTime(row.expiresAt)}
+              </div>}
+            </> : null}
             {column.id === 'kind' ? row.instanceMode === 'range' ? '编排实例' : '实例' : null}
             {column.id === 'createdBy' ? <AdminDataTableText>{row.createdBy}</AdminDataTableText> : null}
             {column.id === 'createdAt' || column.id === 'expiresAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row[column.id])}</span> : null}
@@ -274,12 +277,18 @@ function WorkbenchHomeContent() {
       return column;
     });
     return <HomeSection title={title} actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href={path}>{title}</AdminRouteLink></Button>}>
-      <AdminDataTable label={title} columns={columns} isRefreshing={isRefreshing}>{visible => !section?.items.length || resourceError || section.error
+      <AdminDataTable label={title} columns={columns} isRefreshing={isRefreshing}>{(_, visible) => !section?.items.length || resourceError || section.error
         ? <SectionState section={section} columns={visible} error={resourceError} reload={retry} empty={template ? '暂无可用拓扑。' : '暂无可用镜像。'}
           canOpenSettings={accessible('/admin/workbench/settings')} />
         : section.items.map(row => <TableRow key={row.id}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
-          {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={'status' in row
-            ? workbenchTemplateHref(row, returnTo) : workbenchImageHref(row, returnTo)}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
+          {column.id === 'name' ? <>
+            <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={'status' in row
+              ? workbenchTemplateHref(row, returnTo) : workbenchImageHref(row, returnTo)}>{row.name}</AdminRouteLink></AdminDataTableText>
+            {!visible.includes(createdAt) && <div className={styles.rowDetails}>
+              <AdminDataTableText>{row.createdBy || '未记录'}</AdminDataTableText>
+              {dateTime(row.createdAt)}
+            </div>}
+          </> : null}
           {column.id === 'description' ? <AdminDataTableText>{row.description?.trim() || '—'}</AdminDataTableText> : null}
           {column.id === 'createdBy' ? <AdminDataTableText>{row.createdBy || '未记录'}</AdminDataTableText> : null}
           {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
@@ -295,12 +304,18 @@ function WorkbenchHomeContent() {
   function renderInstances(section: WorkbenchSection<WorkbenchInstance> | null | undefined, personal: boolean) {
     const failure = personal ? personalInstances.error : resourceError;
     const reloadSection = personal ? () => { void personalInstances.reload(); } : retry;
-    return <AdminDataTable label={personal ? '我创建的实例' : '管理范围内需处理'} columns={instanceColumns} isRefreshing={isRefreshing}>{columns => !section?.items.length || failure || section.error
+    return <AdminDataTable label={personal ? '我创建的实例' : '管理范围内需处理'} columns={instanceColumns} isRefreshing={isRefreshing}>{(_, columns) => !section?.items.length || failure || section.error
       ? <SectionState section={section} columns={columns} error={failure} reload={reloadSection}
         empty={personal ? (instanceView === 'running' ? '暂无运行中的实例。' : '暂无当前实例。') : '暂无需要处理的实例。'}
         canOpenSettings={accessible('/admin/workbench/settings')} />
       : section.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column} className={column.id === 'status' ? '[&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:whitespace-normal' : undefined}>
-        {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={resourceHref(row, returnTo, personal, isPlatformManager)}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
+        {column.id === 'name' ? <>
+          <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={resourceHref(row, returnTo, personal, isPlatformManager)}>{row.name}</AdminRouteLink></AdminDataTableText>
+          {!columns.includes(instanceKind) && <div className={styles.rowDetails}>
+            <div>{row.instanceMode === 'range' ? '编排实例' : '单实例'} <StatusBadge status={instanceStatus(row)} /></div>
+            截止 {dateTime(row.expiresAt)}
+          </div>}
+        </> : null}
         {column.id === 'kind' ? row.instanceMode === 'range' ? '编排实例' : '单实例' : null}
         {column.id === 'createdAt' || column.id === 'expiresAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row[column.id])}</span> : null}
         {column.id === 'status' ? <StatusBadge status={instanceStatus(row)} /> : null}
@@ -323,29 +338,35 @@ function WorkbenchHomeContent() {
     {capabilities.personalImages ? renderManagedMaterials('images', data?.images) : null}
   </> : capabilities.personalTemplates || capabilities.personalImages ? <div className={styles.materials}>
     {capabilities.personalTemplates ? <HomeSection title="最近创建的场景拓扑" actions={<Button asChild size="sm" variant="ghost"><AdminRouteLink href={`/admin/scenarios?view=mine&creator=me&returnTo=${encodeURIComponent(returnTo)}`}>全部拓扑</AdminRouteLink></Button>}>
-      <AdminDataTable label="最近创建的场景拓扑" columns={materialColumns} isRefreshing={isRefreshing}>{columns => !data?.templates?.items.length || error || data.templates.error
+      <AdminDataTable label="最近创建的场景拓扑" columns={materialColumns} isRefreshing={isRefreshing}>{(_, columns) => !data?.templates?.items.length || error || data.templates.error
         ? <SectionState section={data?.templates} columns={columns} error={error} reload={retry} empty="暂无拓扑创建记录。" />
         : data.templates.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
           {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={`/admin/scenarios/${encodeURIComponent(row.id)}?returnTo=${encodeURIComponent(returnTo)}`}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
+          {column.id === 'name' && !columns.includes(createdAt) && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
           {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
           {column.id === 'status' ? <StatusBadge status={row.status} /> : null}
         </AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
     </HomeSection> : null}
     {capabilities.personalImages ? <HomeSection title="最近创建的镜像" actions={<Button asChild size="sm" variant="ghost"><AdminRouteLink href={`/admin/image-center?view=mine&creator=me&returnTo=${encodeURIComponent(returnTo)}`}>全部镜像</AdminRouteLink></Button>}>
-      <AdminDataTable label="最近创建的镜像" columns={materialColumns} isRefreshing={isRefreshing}>{columns => !data?.images?.items.length || error || data.images.error
+      <AdminDataTable label="最近创建的镜像" columns={materialColumns} isRefreshing={isRefreshing}>{(_, columns) => !data?.images?.items.length || error || data.images.error
         ? <SectionState section={data?.images} columns={columns} error={error} reload={retry} empty="暂无镜像创建记录。" canOpenSettings={accessible('/admin/workbench/settings')} />
         : data.images.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
           {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={`/admin/image-center?view=mine&creator=me&assetId=${encodeURIComponent(row.id)}&returnTo=${encodeURIComponent(returnTo)}`}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
+          {column.id === 'name' && !columns.includes(createdAt) && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
           {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
           {column.id === 'status' ? <StatusBadge status={!row.enabled ? 'disabled' : row.visibility === 'platform' ? 'published' : 'private'} /> : null}
         </AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
     </HomeSection> : null}
   </div> : null;
   const classes = showClasses ? <HomeSection title="我的班级" actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href="/admin/teaching/classes">全部班级</AdminRouteLink></Button>}>
-        <AdminDataTable label="我的班级" columns={classColumns} isRefreshing={isRefreshing}>{columns => !data?.classes?.items.length || resourceError || data.classes.error
+        <AdminDataTable label="我的班级" columns={classColumns} isRefreshing={isRefreshing}>{(_, columns) => !data?.classes?.items.length || resourceError || data.classes.error
           ? <SectionState section={data?.classes} columns={columns} error={resourceError} reload={retry} empty="还没有绑定的班级。" />
           : data.classes.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
             {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={teachingClassHref(row.id, returnTo)}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
+            {column.id === 'name' && !columns.includes(expiry) && <div className={styles.rowDetails}>
+              <div>{row.learnerCount} 名学员 · {row.status === 'active' ? '有效' : row.status === 'expired' ? '已到期' : '待确认'}</div>
+              到期 {dateTime(row.expiresAt)}
+            </div>}
             {column.id === 'learners' ? <span className="font-mono tabular-nums">{row.learnerCount}</span> : null}
             {column.id === 'status' ? <span className={`admin-pill admin-pill-${row.status === 'active' ? 'success' : 'warning'}`}>{row.status === 'active' ? '有效' : row.status === 'expired' ? '已到期' : '待确认'}</span> : null}
             {column.id === 'expiresAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.expiresAt)}</span> : null}

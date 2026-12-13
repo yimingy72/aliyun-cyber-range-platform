@@ -13,6 +13,7 @@ import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 import { useInstanceDialogPolling } from './use-instance-dialog-polling';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
+import styles from './instance-list.module.css';
 
 export type InstancePowerMode = 'stop' | 'schedule' | 'schedule-resume' | 'resume' | 'manage';
 export type InstancePowerDialogProps = {
@@ -124,24 +125,24 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
       footer={<><Button variant="outline" type="button" disabled={pending} onClick={onClose}>关闭</Button>
         {mode !== 'manage' ? preview ? <Button type="button" disabled={pending || !confirmed || uncertain} onClick={() => void act(submit)}>{pending ? '提交中…' : scheduling ? '确认保存预约' : mode === 'resume' ? '确认恢复开机' : '确认节省停机'}</Button>
           : <Button type="button" disabled={pending || scheduling && !date} onClick={() => void act(prepare)}>{pending ? '核验中…' : '核对目标与影响'}</Button> : null}</>}>
-      <div className="space-y-4">
+      <div className="space-y-4 [overflow-wrap:anywhere]">
         {(error || readError) ? <AdminNotice tone="error">{error || readError}</AdminNotice> : null}
         {notice ? <AdminNotice tone="info">{notice}</AdminNotice> : null}
         {uncertain ? <div className="space-y-2 text-sm"><p>提交结果尚需核对，请先查看原任务，不要新建重复请求。</p><Button variant="outline" type="button" onClick={() => { setMode('manage'); setAttempt(value => value + 1); }}>查询原任务</Button></div> : null}
         {scheduling ? <label className="block space-y-2"><span className="text-sm font-medium">一次性预约时间 · 北京时间</span><DateTimePicker aria-label={`${actionLabel}预约时间`} value={date} disabled={pending} onValueChange={value => { setDate(value); setPreview(null); setConfirmed(false); }} /><p className="text-xs text-muted-foreground">支持修改、取消。到点遇到其他任务会等待最多 5 分钟；错过窗口会标记未执行，不会无限延后补发。</p></label> : null}
-        <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">{(preview?.warnings ?? (resuming ? [] : view?.warnings) ?? []).map(warning => <li key={warning}>{warning}</li>)}</ul>
+        <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground empty:hidden">{(preview?.warnings ?? (resuming ? [] : view?.warnings) ?? []).map(warning => <li key={warning}>{warning}</li>)}</ul>
         {preview ? <section aria-label="启停操作确认清单" className="space-y-3 border-t pt-3">
           <h3 className="font-semibold">将处理 {preview.plans.length} 个实例 / {preview.plans.reduce((count, plan) => count + plan.hosts.length, 0)} 台 ECS</h3>
           {preview.scheduledAt ? <p>预约执行：{time(preview.scheduledAt)}</p> : null}
           {preview.replacingSchedule ? <p className="text-sm">本次将替换所列实例已有的未来预约，不新增第二份预约。</p> : null}
           <div className="admin-table-scroll max-h-64" role="region" aria-label="实例启停影响清单" tabIndex={0}>
-            <Table className="w-full table-fixed">
+            <Table className={`w-full table-fixed ${styles.dialogTable}`}>
               <colgroup><col/>{!scheduleOnly && <col style={{width:'26%'}}/>}<col style={{width:ADMIN_TABLE_WIDTHS.status}}/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/></colgroup>
               <TableHeader><TableRow><TableHead>实例 / 节点</TableHead>{!scheduleOnly && <TableHead>原云主机 ID</TableHead>}<TableHead>当前启停</TableHead><TableHead>原到期时间</TableHead></TableRow></TableHeader>
               <TableBody>{preview.plans.flatMap(plan => plan.hosts.map(host => <TableRow key={plan.instanceId + host.nodeId}>
-                <TableCell className="whitespace-normal break-all">{plan.instanceName} / {host.name}</TableCell>
-                {!scheduleOnly && <TableCell className="whitespace-normal break-all font-mono">{host.instanceId}</TableCell>}
-                <TableCell>{hostPowerLabel(host)}</TableCell><TableCell className="font-mono tabular-nums">{time(plan.expiresAt)}</TableCell>
+                <TableCell data-label="实例 / 节点">{plan.instanceName} / {host.name}</TableCell>
+                {!scheduleOnly && <TableCell data-label="原云主机 ID" className="font-mono">{host.instanceId}</TableCell>}
+                <TableCell data-label="当前启停">{hostPowerLabel(host)}</TableCell><TableCell data-label="原到期时间" className="font-mono tabular-nums">{time(plan.expiresAt)}</TableCell>
               </TableRow>))}</TableBody>
             </Table>
           </div>
@@ -152,9 +153,9 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
           <div className="flex flex-wrap gap-2">{allowSchedule && <Button type="button" variant="outline" disabled={pending} onClick={() => switchMode(scheduleResume ? 'schedule-resume' : 'schedule')}>新建 / 修改预约</Button>}{!scheduleOnly && <Button type="button" variant="outline" disabled={pending} onClick={() => switchMode('resume')}>恢复开机</Button>}
             {allowSchedule && schedules.length ? <Button type="button" variant="outline" disabled={pending} onClick={() => setCancelSelection(schedules)}>取消所列预约（{schedules.length} 项）</Button> : null}
             <Button type="button" variant="outline" disabled={pending} onClick={() => setAttempt(value => value + 1)}>刷新状态</Button></div>
-          {!view ? <ContentActivity label="正在读取启停任务" /> : <div className="admin-table-scroll max-h-56" role="region" aria-label="实例启停状态列表" tabIndex={0}><Table className="min-w-[38rem] table-fixed"><colgroup><col/><col style={{width:'12rem'}}/><col style={{width:'14rem'}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>启停状态</TableHead><TableHead>预约</TableHead></TableRow></TableHeader><TableBody>{view.instances.map(instance => <TableRow key={instance.id}>
-            <TableCell className="whitespace-normal">{instance.name}</TableCell><TableCell className="whitespace-normal">{instancePowerLabel(instance.powerControl) ?? '未记录节省停机'}{instance.powerControl?.error ? <p className="text-destructive">{instance.powerControl.error}</p> : null}</TableCell>
-            <TableCell className="whitespace-normal">{instance.powerControl?.schedule ? <>{instance.powerControl.schedule.action === 'resume' ? '恢复开机' : '节省停机'} · {SCHEDULE[instance.powerControl.schedule.status]} · {time(instance.powerControl.schedule.at)}<p>{instance.powerControl.schedule.message}</p></> : '无预约'}</TableCell></TableRow>)}</TableBody></Table></div>}
+          {!view ? <ContentActivity label="正在读取启停任务" /> : <div className="admin-table-scroll max-h-56" role="region" aria-label="实例启停状态列表" tabIndex={0}><Table className={`table-fixed ${styles.dialogTable}`}><colgroup><col/><col style={{width:'28%'}}/><col style={{width:'40%'}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>启停状态</TableHead><TableHead>预约</TableHead></TableRow></TableHeader><TableBody>{view.instances.map(instance => <TableRow key={instance.id}>
+            <TableCell data-label="实例">{instance.name}</TableCell><TableCell data-label="启停状态"><div>{instancePowerLabel(instance.powerControl) ?? '未记录节省停机'}{instance.powerControl?.error ? <p className="text-destructive">{instance.powerControl.error}</p> : null}</div></TableCell>
+            <TableCell data-label="预约"><div>{instance.powerControl?.schedule ? <>{instance.powerControl.schedule.action === 'resume' ? '恢复开机' : '节省停机'} · {SCHEDULE[instance.powerControl.schedule.status]} · {time(instance.powerControl.schedule.at)}<p>{instance.powerControl.schedule.message}</p></> : '无预约'}</div></TableCell></TableRow>)}</TableBody></Table></div>}
           {!scheduleOnly && <section className="space-y-3" aria-label="启停任务记录"><h3 className="font-semibold">原任务及逐台核验记录</h3>
             {view && !view.jobs.length ? <p className="text-sm text-muted-foreground">尚无执行任务。未来预约会在到点时进入队列，服务重启不会丢失预约。</p> : null}
             {view?.jobs.slice(0, 20).map(job => <details key={job.id} className="border-t pt-2"><summary className="cursor-pointer text-sm">{job.action === 'economical_stop' ? '节省停机' : '恢复开机'} · {JOB[job.status] ?? job.status} · {time(job.createdAt)}</summary>

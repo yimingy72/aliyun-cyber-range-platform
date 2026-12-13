@@ -1,7 +1,15 @@
-.screen { min-width: 0; }
+.screen { min-width: 0; container: billing-filters / inline-size; }
 .views { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
-.filters { display: grid; gap: 10px; min-width: 0; padding-block: 12px; }
-.primaryFilters, .advancedFilters { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(13rem, 1fr) auto; gap: 10px 12px; align-items: end; min-width: 0; }
+.filters {
+  display: grid;
+  grid-template-columns: minmax(9rem, 17rem) clamp(7.5rem, 18cqi, 9.5rem) clamp(15rem, 30cqi, 16rem) max-content;
+  gap: 10px 12px;
+  justify-content: start;
+  padding-block: 12px;
+  min-width: 0;
+}
+.filters > div { grid-column: 1 / -1; min-width: 0; }
+.primaryFilters, .advancedFilters { display: grid; grid-template-columns: subgrid; row-gap: 8px; align-items: end; }
 .filters label, .filterField { display: grid; align-content: start; min-width: 0; gap: 5px; font-size: 12px; }
 .filters label > span:first-child, .fieldLabel { color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
 .filters [data-slot='select-trigger'] { width: 100%; min-width: 0; }
@@ -12,7 +20,7 @@
 .monthInput[data-empty='true']:not(:focus-within) input::-webkit-datetime-edit { color: transparent; }
 .monthPlaceholder { position: absolute; inset-inline: 12px 32px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--muted-foreground); }
 .monthInput:focus-within .monthPlaceholder { visibility: hidden; }
-.advancedFilters { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-block-start: 10px; border-block-start: 1px solid var(--border); }
+.advancedFilters { padding-block-start: 10px; border-block-start: 1px solid var(--border); }
 .advancedFilters[hidden] { display: none; }
 .conditions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .conditions button { max-width: min(100%, 22rem); height: auto; min-height: 28px; }
@@ -26,13 +34,14 @@
 .optionList { display: grid; max-height: min(18rem, 45dvh); overflow-y: auto; gap: 2px; }
 .optionList button { justify-content: flex-start; min-width: 0; }
 .optionLabel { display: grid; min-width: 0; gap: 2px; text-align: start; }
-.optionLabel > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.optionLabel small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); font-size: 12px; }
+.optionList button:has(.optionLabel) { height: auto; padding-block: 6px; }
+.optionLabel > span, .optionLabel small { white-space: normal; overflow-wrap: anywhere; }
+.optionLabel small { color: var(--muted-foreground); font-size: 12px; }
 .optionEmpty { padding: 12px 8px; color: var(--muted-foreground); font-size: 13px; }
 .money { display: inline-grid; grid-template-columns: auto minmax(0, max-content); gap: 6px; width: max-content; max-width: 100%; white-space: nowrap; font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
 .currency { color: var(--muted-foreground); }
-.amount { padding-inline-end: var(--decimal-padding, 0ch); text-align: end; }
-.statuses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 4px; }
+.money .amount { padding-inline-end: min(var(--decimal-padding, 0ch), 3ch); text-align: end; white-space: normal; overflow-wrap: anywhere; }
+.statuses { display: flex; flex-wrap: wrap; align-items: start; gap: 4px; }
 .statuses [data-slot='badge'] { width: fit-content; white-space: normal; overflow-wrap: anywhere; font-size: 12px; font-variant-numeric: tabular-nums; }
 .secondary { color: var(--muted-foreground); font-size: 12px; }
 .legacySummary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 0; margin-block-start: 16px; }
@@ -40,13 +49,25 @@
 .legacySummary > div:not(:last-child) { border-inline-end: 1px solid var(--border); }
 .legacyActions, .legacyLinks, .legacyOperations { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .legacyLinks:empty { display: none; }
-@media (max-width: 1100px) {
-  .primaryFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container billing-filters (width < 45rem) {
+  .filters { grid-template-columns: minmax(0, 17rem) minmax(0, 12rem); gap: 8px; }
   .primaryFilters > button { justify-self: start; }
 }
+@container billing-filters (max-width: 31rem) {
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cycle, .advancedFilters > :last-child { grid-column: 1 / -1; }
+  .primaryFilters :is(button, input), .advancedFilters button { min-height: 34px; }
+}
 @media (max-width: 600px) {
-  .primaryFilters, .advancedFilters { grid-template-columns: minmax(0, 1fr); }
-  .filters { padding-block: 10px; }
+  .filters { padding-block: 8px; gap: 8px; }
+  .screen [data-slot='admin-page-header']:has(.views) { grid-template-columns: 1fr fit-content(58%); gap: 6px 8px; }
+  .screen [data-slot='admin-page-header']:has(.views) > :global(.admin-page-header-copy) { grid-column: 1; grid-row: 1; }
+  .screen [data-slot='admin-page-header']:has(.views) > [data-slot='admin-page-header-actions'] { grid-column: 2; grid-row: 1; justify-content: end; }
+  .screen :global(.admin-page-header-tools):has(.views) { grid-column: 1 / -1; grid-row: 2; }
+  .money { display: block; white-space: normal; }
+  .currency { margin-inline-end: 5px; }
+  .money .amount { display: inline; padding-inline-end: 0; }
+  .optionList .optionLabel { line-height: 1.45; }
   .legacySummary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .legacySummary > div:nth-child(2n) { border-inline-end: 0; }
   :global(.billing-screen [data-slot='admin-page-header-actions']):has(> .legacyActions) { width: 100%; }

@@ -49,9 +49,9 @@ export function PracticalSubquestions({
           <div key={sub.id} className={styles.flagItem}>
             {sub.prompt && sub.prompt !== label && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{sub.prompt}</p>}
             <div className={styles.flagColumns}>
-              <label htmlFor={`flag-${sub.id}`} className="text-sm">
-                {label}
-              </label>
+              <div className="text-sm">
+                <label htmlFor={`flag-${sub.id}`}>{label}</label> <span className={styles.compactLabel} aria-hidden="true">正确答案</span>
+              </div>
               <Textarea
                 id={`flag-${sub.id}`}
                 className="font-mono"
@@ -61,6 +61,7 @@ export function PracticalSubquestions({
                 value={sub.answers[0]}
                 onChange={(event) => update(sub.id, { answers: [event.target.value, ...sub.answers.slice(1)] })}
               />
+              <span className={styles.compactLabel} aria-hidden="true">分值</span>
               <Input
                 id={`flag-points-${sub.id}`}
                 aria-label={`${label} 分数`}

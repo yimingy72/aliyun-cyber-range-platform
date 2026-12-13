@@ -175,8 +175,8 @@ function SourceDialog({
               isPending={!list.data && !list.error} onPageSelect={setPage} />}
             id={item => 'versionId' in item ? item.versionId : item.id}
             columns={[
-              { id: 'name', label: '名称', width: 'auto', minWidth: '10rem', priority: 'primary' },
-              kind === 'template' ? { id: 'publishedAt', label: '发布时间', width: '10.5rem', priority: 'primary' }
+              { id: 'name', label: '名称', width: 'auto', minWidth: '8rem', priority: 'primary' },
+              kind === 'template' ? { id: 'publishedAt', label: '发布时间', width: '10.5rem', minWidth: '9rem', priority: 'primary' }
                 : { id: 'region', label: '区域', width: '9rem', priority: 'primary' },
             ]}
             cell={(item, column) => {

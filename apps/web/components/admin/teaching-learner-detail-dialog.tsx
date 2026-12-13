@@ -4,7 +4,7 @@ import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { TeachingClassSelect } from './teaching-class-select';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import type { AdminProfile } from '@/lib/admin-types';
@@ -86,14 +86,25 @@ export function TeachingLearnerDetailDialog({ learner, classes, token, profile, 
   }
   const accountDialog = accountAction && detail ? <TeachingLearnerAccountDialog key={`${profile?.id}:${workspaceId}:${detail.id}:${accountAction}`} learner={detail} action={accountAction} actorId={profile?.id} token={token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} onClose={() => { setAccountAction(null); if (deleteReceipt) setDetail(null); else void load(); }} onChanged={result => { onChanged(); onNotice(result.message, result.state === 'completed' ? 'success' : result.state === 'failed' ? 'error' : 'warning'); if (result.type === 'learner_delete') setDeleteReceipt(result); }} onRevoked={() => { setDetail(null); setPending(null); setUsername(''); setTargetId(''); setError('账号管理范围已变化，请重新加载学员详情。'); }} /> : null;
   const content = <>
-    <div className="grid gap-5">
+    <div className="grid min-w-0 grid-cols-1 gap-5 wrap-anywhere">
       {error ? <AdminNotice tone="error" actions={<Button variant="outline" disabled={busy} onClick={() => void load()}>重新加载</Button>}>{error}</AdminNotice> : null}
       <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm"><dt className="text-muted-foreground">用户名</dt><dd>{row.username || '—'}</dd>{row.displayName && row.displayName !== row.username ? <><dt className="text-muted-foreground">显示名</dt><dd>{row.displayName}</dd></> : null}<dt className="text-muted-foreground">当前班级</dt><dd>{sourceClass?.name || currentClass?.name || (hasCurrentClass ? '班级资料暂不可用' : '待分班')}</dd><dt className="text-muted-foreground">到期时间</dt><dd className="font-mono text-xs">{localDateTime(detail?.expiresAt ?? sourceClass?.expiresAt ?? null) || '等待分班'}</dd><dt className="text-muted-foreground">账号状态</dt><dd><span className={`admin-pill admin-pill-${learnerAccountState(row) === 'active' ? 'success' : 'warning'}`}>{learnerStateLabel(row)}</span></dd></dl>
       {row.accessBlockReasons?.length ? <AdminNotice tone="warning"><div className="grid gap-1"><strong>当前访问受限</strong>{row.accessBlockReasons.map(reason => <span key={reason}>{learnerBlockLabel(reason)}</span>)}<span>班级延期仅解除班级到期原因，不会解除人工或外部停用。</span></div></AdminNotice> : null}
       {Array.isArray(row.sync) && row.sync.length ? <AdminNotice tone={row.syncSummary?.failed ? 'error' : 'info'}><div className="grid gap-1"><span>身份同步{row.syncSummary?.failed ? '存在失败' : row.syncSummary?.pending ? '处理中' : '已完成'}</span>{row.sync.slice(0, 3).map(item => <span className="text-xs" key={item.id}>{syncLabel(item)}</span>)}</div></AdminNotice> : row.sync && !Array.isArray(row.sync) ? <AdminNotice tone={row.sync.status === 'failed' ? 'error' : 'info'}>{row.sync.message || `身份同步：${row.sync.status}`}</AdminNotice> : null}
       {detail && !error && !accountAction ? <AccountPasswordRecord key={`${detail.id}:${detail.currentClassId ?? currentClass?.id ?? ''}:${detail.username}:${token}:${workspaceId}:${writable}`} kind="learner" id={detail.id} token={token} workspaceId={workspaceId} onDenied={failure => { setDetail(null); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }} /> : null}
       {detail && writable ? <section aria-label="学员账号管理" className="grid gap-3 border-t border-border pt-4"><h3 className="text-sm font-semibold">登录账号</h3><TeachingLearnerAccountButtons learner={detail} disabled={busy} onAction={setAccountAction} /></section> : null}
-      <section aria-label="学员班级管理" className="grid gap-3 border-t border-border pt-4"><div><h3 className="text-sm font-semibold">{hasCurrentClass ? '调班' : '恢复班级关系'}</h3><p className="mt-1 text-xs text-muted-foreground">保留唯一账号、密码和历史记录；目标班级中的用户名必须唯一。</p></div><div className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"><AdminFormField label="目标班级"><Select disabled={busy || !detail || !writable || !targetClasses.length} value={targetId} onValueChange={setTargetId}><SelectTrigger aria-label="调班目标班级"><SelectValue placeholder="请选择可管理的班级" /></SelectTrigger><SelectContent>{targetClasses.map(item => <SelectItem key={item.id} value={item.id}>{item.name}（{item.code}）</SelectItem>)}</SelectContent></Select></AdminFormField><AdminFormField htmlFor="transfer-username" label="目标班级用户名"><Input id="transfer-username" aria-label="目标班级用户名" disabled={busy || !detail || !writable} maxLength={64} value={username} onChange={event => setUsername(event.target.value)} /></AdminFormField><Button disabled={busy || !(hasCurrentClass ? canTransfer : canRestore)} onClick={() => setPending(hasCurrentClass ? 'transfer' : 'restore')}>{hasCurrentClass ? '预览调班' : '恢复到班级'}</Button></div>{target ? <p className="text-xs text-muted-foreground">目标班级有效至 <span className="font-mono">{localDateTime(target.expiresAt)}</span>。</p> : null}</section>
+      <section aria-label="学员班级管理" className="@container grid min-w-0 grid-cols-1 gap-3 border-t border-border pt-4">
+        <div><h3 className="text-sm font-semibold">{hasCurrentClass ? '调班' : '恢复班级关系'}</h3><p className="mt-1 text-xs text-muted-foreground">保留唯一账号、密码和历史记录；目标班级中的用户名必须唯一。</p></div>
+        <div className="grid grid-cols-1 items-end gap-3 @min-[36rem]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_auto]">
+          <AdminFormField label="目标班级">
+            <TeachingClassSelect label="调班目标班级" classes={targetClasses} value={targetId} onValueChange={setTargetId}
+              placeholder="请选择可管理的班级" disabled={busy || !detail || !writable || !targetClasses.length} />
+          </AdminFormField>
+          <AdminFormField htmlFor="transfer-username" label="目标班级用户名"><Input id="transfer-username" aria-label="目标班级用户名" disabled={busy || !detail || !writable} maxLength={64} value={username} onChange={event => setUsername(event.target.value)} /></AdminFormField>
+          <Button disabled={busy || !(hasCurrentClass ? canTransfer : canRestore)} onClick={() => setPending(hasCurrentClass ? 'transfer' : 'restore')}>{hasCurrentClass ? '预览调班' : '恢复到班级'}</Button>
+        </div>
+        {target ? <p className="text-xs text-muted-foreground">目标班级有效至 <span className="font-mono">{localDateTime(target.expiresAt)}</span>。</p> : null}
+      </section>
       <details className="border-t border-border pt-4"><summary className="cursor-pointer text-sm text-muted-foreground">账号标识</summary><p className="mt-2 break-all font-mono text-xs">{row.id}</p></details>
       {sourceClass ? <section className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4"><div><h3 className="text-sm font-semibold">移出当前班级</h3><p className="mt-1 text-xs text-muted-foreground">解除当前关系，保留账号与历史；学员将无法通过该班级登录。</p></div><Button variant="destructive" disabled={busy || !detail || !canManageSource} onClick={() => setPending('remove')}>移出班级</Button></section> : null}
     </div>

@@ -13,17 +13,18 @@ import { isUnauthorizedAdminError } from '../../lib/admin-screen';
 import { useAdminScreenCache } from '../../lib/admin-screen-cache';
 import type { PlatformContainerImage, PlatformImageAsset } from '../../lib/admin-types';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
-import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
+import { ImageTableName, imageIdColumn, imageNameColumn, imageTypeColumn } from './image-table-name';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminSelectField } from './shared/admin-select-field';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '镜像名', priority: 'primary', width: ADMIN_TABLE_WIDTHS.imageName },
-  { id: 'type', label: '镜像类型', priority: 'primary', width: '6rem' },
-  { id: 'imageId', label: '阿里云镜像 ID', priority: 'secondary', minWidth: ADMIN_TABLE_WIDTHS.identifier },
-  { id: 'creator', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
-  { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
+  imageNameColumn,
+  imageTypeColumn,
+  { ...imageIdColumn, label: '阿里云镜像 ID' },
+  { id: 'creator', label: '创建人', priority: 'tertiary', width: '11rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: '8.5rem' },
 ];
 
 type MogongImage = MogongImageCatalog['items'][number];
@@ -201,7 +202,7 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
       {error && catalog ? <AdminNotice tone="error" className="mb-3">{error}</AdminNotice> : null}
       <AdminActionNotice message={syncNotice || null} onDismiss={() => setSyncNotice('')} />
       <AdminDataTable rangeDirectory columns={columns} label="墨攻镜像中心">
-        {(visibleColumns) => {
+        {(visibleColumns, displayed) => {
           if (loading) return <TableLoadingState columnCount={visibleColumns.length} label="正在加载墨攻镜像" rowCount={5} />;
           if (!catalog) return <AdminDataTableState columns={visibleColumns} description={error} onRetry={() => setAttempt((value) => value + 1)} title="无法加载墨攻镜像" variant="error" />;
           if (!items.length) return <AdminDataTableState columns={visibleColumns} description={normalizedSearch || typeFilter || creatorFilter ? '请调整搜索词、镜像类型或创建人。' : '同步墨攻镜像后重试。'} title="没有匹配的墨攻镜像" variant="empty" />;
@@ -209,11 +210,15 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
             const isCollected = item.type === 'docker' ? collectedContainerIds.has(item.id) : Boolean(item.imageId && collectedIds.has(item.imageId));
             const status = imageStatus(item, isCollected, Boolean(item.imageId && privateIds.has(item.imageId)), catalog.containersCollectable);
             const canCollect = status === '可收录' || status === '引用待核验';
+            const type = item.type === 'docker' ? '容器' : item.type === 'vm' ? '虚拟机' : '其他';
             const [nameColumn, typeColumn, imageIdColumn, creatorColumn, actionColumn] = visibleColumns;
             return (
               <TableRow key={item.id}>
-                <AdminDataTableCell column={nameColumn!}><AdminDataTableText>{item.name}</AdminDataTableText></AdminDataTableCell>
-                <AdminDataTableCell column={typeColumn!}>{item.type === 'docker' ? '容器' : item.type === 'vm' ? '虚拟机' : '其他'}</AdminDataTableCell>
+                <AdminDataTableCell column={nameColumn!}>
+                  <ImageTableName name={item.name} summary={displayed.includes(imageTypeColumn) ? undefined : `${type} · ${item.creator || '—'}`}
+                    details={{ 镜像类型: type, '阿里云镜像 ID': item.imageId || '—', 创建人: item.creator || '—', 状态: status }} />
+                </AdminDataTableCell>
+                <AdminDataTableCell column={typeColumn!}>{type}</AdminDataTableCell>
                 <AdminDataTableCell className="font-mono text-xs text-muted-foreground" column={imageIdColumn!}>{item.imageId || '—'}</AdminDataTableCell>
                 <AdminDataTableCell column={creatorColumn!}>{item.creator || '—'}</AdminDataTableCell>
                 <AdminDataTableCell column={actionColumn!}>
@@ -222,7 +227,7 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
                       onClick={() => void handleCollect(item)} size="sm" type="button" variant="outline" title={status === '引用待核验' ? status : undefined}>
                       {status === '已收录' ? '已收录' : '收录到平台'}
                     </Button>
-                  ) : <span className="text-xs text-muted-foreground">{status}</span>}
+                  ) : <span className="text-xs whitespace-normal text-muted-foreground">{status}</span>}
                 </AdminDataTableCell>
               </TableRow>
             );

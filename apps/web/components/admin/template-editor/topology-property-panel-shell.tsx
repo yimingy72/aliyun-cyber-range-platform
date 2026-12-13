@@ -1,9 +1,41 @@
 'use client';
 
-import type { ReactNode, Ref } from 'react';
-import { PanelRightClose } from 'lucide-react';
+import { useEffect, useState, type ReactNode, type Ref } from 'react';
+import { ChevronUp, PanelRightClose } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+
+export function useNodePropertyPanel() {
+  const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 720px)').matches));
+  const [open, setOpen] = useState(!mobile);
+  useEffect(() => {
+    const media = window.matchMedia?.('(max-width: 720px)');
+    if (!media) return;
+    const reset = () => {
+      setMobile(media.matches);
+      setOpen(!media.matches);
+    };
+    media.addEventListener('change', reset);
+    return () => media.removeEventListener('change', reset);
+  }, []);
+
+  return {
+    mobile,
+    open,
+    setOpen,
+    openOnSelection() {
+      if (!mobile) setOpen(true);
+    },
+  };
+}
+
+export function NodePropertyTrigger({ label, onOpen }: { label: string; onOpen: () => void }) {
+  return <Button type="button" variant="outline" className="topology-property-trigger" onClick={onOpen}
+    aria-expanded={false} aria-label={`展开节点属性 ${label}`}>
+    <span className="truncate">{label}</span>
+    <span className="shrink-0">节点属性</span><ChevronUp aria-hidden="true" />
+  </Button>;
+}
 
 export function TopologyPropertyPanelShell({
   children,

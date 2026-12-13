@@ -3,6 +3,7 @@
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
+import styles from './instance-list.module.css';
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -97,14 +98,14 @@ function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, d
           <DateTimePicker id="instance-expiry-time" aria-label="新回收时间（北京时间）" value={date} disabled={pending || disabled || processing}
             onValueChange={value => { initialized.current = true; setDate(value); setError(null); }} />
           <p className="text-xs text-muted-foreground">至少 30 分钟后。原回收时间不足 5 分钟、已有活动任务或启停预约时不可修改。</p></div>
-        {view ? <div className="admin-table-scroll max-h-48" role="region" aria-label="当前平台回收时间列表" tabIndex={0}><Table className="w-full table-fixed"><colgroup><col/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>当前平台回收时间</TableHead></TableRow></TableHeader>
-          <TableBody>{view.instances.map(row => <TableRow key={row.id}><TableCell className="whitespace-normal break-all">{row.name}</TableCell><TableCell className="font-mono tabular-nums">{time(row.expiresAt)}</TableCell></TableRow>)}</TableBody></Table></div> : null}
+        {view ? <div className="admin-table-scroll max-h-48" role="region" aria-label="当前平台回收时间列表" tabIndex={0}><Table className={`w-full table-fixed ${styles.dialogTable}`}><colgroup><col/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>当前平台回收时间</TableHead></TableRow></TableHeader>
+          <TableBody>{view.instances.map(row => <TableRow key={row.id}><TableCell data-label="实例">{row.name}</TableCell><TableCell data-label="当前平台回收时间" className="font-mono tabular-nums">{time(row.expiresAt)}</TableCell></TableRow>)}</TableBody></Table></div> : null}
       </> : <>
         <div className="rounded-md border bg-muted/30 p-3"><p className="text-sm text-muted-foreground">统一修改为 · 北京时间</p><p className="mt-1 font-semibold">{time(preview.expiresAt)}</p>
           <p className="mt-1 text-sm">影响 {preview.plans.length} 个实例，共 {preview.plans.reduce((sum, plan) => sum + plan.hosts.length, 0)} 台云主机</p></div>
-        <div className="admin-table-scroll max-h-48" role="region" aria-label="回收时间变更列表" tabIndex={0}><Table className="w-full table-fixed"><colgroup><col/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/><col style={{width:ADMIN_TABLE_WIDTHS.status}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>原回收时间</TableHead><TableHead>变更</TableHead></TableRow></TableHeader><TableBody>
-          {preview.plans.map(plan => <TableRow key={plan.instanceId}><TableCell className="whitespace-normal break-all">{plan.instanceName}</TableCell><TableCell className="font-mono tabular-nums">{time(plan.expiresAt)}</TableCell>
-            <TableCell className={Date.parse(plan.expiresAt) > Date.parse(preview.expiresAt) ? 'text-destructive' : ''}>{Date.parse(plan.expiresAt) > Date.parse(preview.expiresAt) ? '提前回收' : '延长使用'}</TableCell></TableRow>)}</TableBody></Table></div>
+        <div className="admin-table-scroll max-h-48" role="region" aria-label="回收时间变更列表" tabIndex={0}><Table className={`w-full table-fixed ${styles.dialogTable}`}><colgroup><col/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/><col style={{width:ADMIN_TABLE_WIDTHS.status}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>原回收时间</TableHead><TableHead>变更</TableHead></TableRow></TableHeader><TableBody>
+          {preview.plans.map(plan => <TableRow key={plan.instanceId}><TableCell data-label="实例">{plan.instanceName}</TableCell><TableCell data-label="原回收时间" className="font-mono tabular-nums">{time(plan.expiresAt)}</TableCell>
+            <TableCell data-label="变更" className={Date.parse(plan.expiresAt) > Date.parse(preview.expiresAt) ? 'text-destructive' : ''}>{Date.parse(plan.expiresAt) > Date.parse(preview.expiresAt) ? '提前回收' : '延长使用'}</TableCell></TableRow>)}</TableBody></Table></div>
         {preview.skipped.length ? <p className="text-sm text-muted-foreground">不修改：{preview.skipped.map(row => row.name + '（' + row.reason + '）').join('、')}</p> : null}
         <ul className="list-disc space-y-1 pl-5 text-sm">{preview.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
         <label className="flex items-start gap-2 text-sm"><Checkbox checked={confirmed} disabled={pending || uncertain} onCheckedChange={value => setConfirmed(value === true)} aria-label="确认回收范围和时间" />

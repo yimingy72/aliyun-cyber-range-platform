@@ -108,17 +108,31 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   useLayoutEffect(() => {
     const element = toolbar.current;
     if (!element) return;
+    const scrollContainer = element.closest('.admin-main-content');
+    const card = document.getElementById(cardId);
+    const updateCard = () => {
+      if (!card || !scrollContainer || !card.offsetWidth) return;
+      const bottom = Math.min(window.innerHeight, scrollContainer.getBoundingClientRect().bottom);
+      card.style.setProperty('--answer-card-space', `${bottom - card.getBoundingClientRect().top}px`);
+    };
     const updateHeight = () => {
       element.parentElement?.style.setProperty('--answer-toolbar-height', `${element.offsetHeight}px`);
-      const scrollContainer = element.closest('.admin-main-content');
       if (scrollContainer) element.parentElement?.style.setProperty('--answer-scroll-padding', getComputedStyle(scrollContainer).paddingBlockStart);
+      updateCard();
     };
     updateHeight();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(updateHeight);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, [attempt.state]);
+    if (scrollContainer) observer.observe(scrollContainer);
+    const pageHeader = element.parentElement?.previousElementSibling;
+    if (pageHeader) observer.observe(pageHeader);
+    scrollContainer?.addEventListener('scroll', updateCard, { passive: true });
+    return () => {
+      observer.disconnect();
+      scrollContainer?.removeEventListener('scroll', updateCard);
+    };
+  }, [attempt.state, cardId]);
   useEffect(() => {
     if (attempt.state === 'in_progress') return;
     try { sessionStorage.removeItem(markStorageKey); } catch { /* The finished result remains accessible. */ }

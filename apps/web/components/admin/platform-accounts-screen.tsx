@@ -42,15 +42,15 @@ const AccountPasswordRecord = dynamic(() => import('./account-password-record').
 
 const identityColumns: readonly AdminDataColumn[] = [
   { id: 'selection', label: '选择', priority: 'primary', width: '3rem' },
-  { id: 'name', label: '用户名', priority: 'primary', width: '31%', minWidth: '13rem' },
+  { id: 'name', label: '用户名', priority: 'primary', width: 'auto', minWidth: '8.5rem' },
 ];
-const statusColumn = { id: 'status', label: '状态', priority: 'primary', width: '14%', minWidth: '6rem' } as const;
-const actionColumn = { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '7.5rem' } as const;
+const statusColumn = { id: 'status', label: '状态', priority: 'secondary', width: '7rem' } as const;
+const actionColumn = { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' } as const;
 const platformColumns: readonly AdminDataColumn[] = [...identityColumns,
-  { id: 'roles', label: '角色', priority: 'primary', width: 'auto', minWidth: '12rem' }, statusColumn, actionColumn];
+  { id: 'roles', label: '角色', priority: 'secondary', width: 'auto', minWidth: '10rem' }, statusColumn, actionColumn];
 const learnerColumns: readonly AdminDataColumn[] = [...identityColumns,
-  { id: 'classes', label: '班级', priority: 'primary', width: 'auto', minWidth: '9rem' }, statusColumn,
-  { id: 'expiresAt', label: '到期时间', priority: 'primary', width: '12rem' }, actionColumn];
+  { id: 'classes', label: '班级', priority: 'secondary', width: 'auto', minWidth: '9rem' }, statusColumn,
+  { id: 'expiresAt', label: '到期时间', priority: 'tertiary', width: '12rem' }, actionColumn];
 const accountViews = [{ value: 'platform', label: '平台用户' }, { value: 'learners', label: '学员用户' }];
 
 export function accountSyncLabel(status?: string) {
@@ -233,19 +233,19 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
           <SelectContent><SelectItem value="all">所有状态</SelectItem><SelectItem value="active">{learnerView ? '有效' : '启用'}</SelectItem><SelectItem value="disabled">{learnerView ? '已停用' : '停用'}</SelectItem></SelectContent>
         </Select>
         {!learnerView ? <Select value={roleKey || 'all'} onValueChange={changeFilter(setRoleKey)}>
-          <SelectTrigger aria-label="筛选角色"><SelectValue placeholder="所有角色" /></SelectTrigger>
-          <SelectContent><SelectItem value="all">所有角色</SelectItem>{catalog.data?.filter(role => role.key !== 'learner').map(role => <SelectItem key={role.key} value={role.key}>{role.name}</SelectItem>)}</SelectContent>
+          <SelectTrigger aria-label="筛选角色" title={catalog.data?.find(role => role.key === roleKey)?.name}><SelectValue placeholder="所有角色" /></SelectTrigger>
+          <SelectContent position="popper" className={styles.options}><SelectItem value="all">所有角色</SelectItem>{catalog.data?.filter(role => role.key !== 'learner').map(role => <SelectItem key={role.key} value={role.key}>{role.name}</SelectItem>)}</SelectContent>
         </Select> : <Select value={classId || 'all'} onOpenChange={open => { if (open) setClassFilterOpened(true); }}
           onValueChange={changeFilter(setClassId)} disabled={!workspaceId}>
           <SelectTrigger aria-label="筛选班级" title={classes.data?.find(row => row.id === classId)?.label}><SelectValue placeholder="所有班级" /></SelectTrigger>
-          <SelectContent><SelectItem value="all">所有班级</SelectItem>
+          <SelectContent position="popper" className={styles.options}><SelectItem value="all">所有班级</SelectItem>
             {!classId && !classes.data && !classes.error ? <SelectItem value="loading" textValue="正在读取班级" disabled><ContentActivity label="正在读取班级" /></SelectItem> : null}
             {classId && !classes.data?.some(row => row.id === classId) ? <SelectItem value={classId} disabled>{classes.data ? '所选班级不可用' : <ContentActivity label="正在读取班级" />}</SelectItem> : null}
             {classes.data?.map(row => <SelectItem key={row.id} value={row.id} textValue={row.label}>{row.label}</SelectItem>)}
           </SelectContent>
         </Select>}
       </>}>
-      {selected.length ? <div className="mb-3 flex min-h-8 flex-wrap items-center gap-2" aria-label="用户批量操作"><span className="mr-2 text-xs text-muted-foreground">已选择 {selected.length} 个账号</span>
+      {selected.length ? <div className="mb-3 flex min-h-8 flex-none flex-wrap items-center gap-2" role="group" aria-label="用户批量操作"><span className="mr-2 text-xs text-muted-foreground">已选择 {selected.length} 个账号</span>
         <Button size="sm" variant="outline" disabled={!enableTargets.length} onClick={() => setBatch('active')}>批量启用</Button>
         <Button size="sm" variant="outline" disabled={!disableTargets.length} onClick={() => setBatch('disabled')}>批量停用</Button>
         {!learnerView ? <Button size="sm" variant="outline" onClick={() => setBatch('grant')}>批量授予角色</Button> : null}
@@ -254,13 +254,17 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
       <AdminPaginatedList footer={<AdminPaginationControls label={`${listLabel}分页`} pageSize={pageSize} pagination={getPagination(data?.total ?? 0, page, pageSize)}
         isTotalKnown={Boolean(data) && !error} isPending={!data && !error} onPageSelect={value => { setPage(value); resetSelection(); }}
         onPageSizeChange={value => { setPageSize(value); setPage(1); resetSelection(); }} />}>
-        <AdminDataTable label={`${listLabel}列表`} columns={learnerView ? learnerColumns : platformColumns}>{tableColumns => error ? <AdminDataTableState columns={tableColumns} title={`${listLabel}加载失败`} description={error} variant="error" onRetry={() => void reload()} />
+        <AdminDataTable label={`${listLabel}列表`} columns={learnerView ? learnerColumns : platformColumns}>{(tableColumns, visible) => error ? <AdminDataTableState columns={tableColumns} title={`${listLabel}加载失败`} description={error} variant="error" onRetry={() => void reload()} />
           : !data ? <TableLoadingState columnCount={tableColumns.length} label={`正在加载${listLabel}`} rowCount={5} />
             : data.items.length ? data.items.map(account => {
               const checked = selected.some(item => item.id === account.id);
               const username = accountDisplayUsername(account);
               const currentClass = account.classes.find(item => item.id === account.learnerLogin?.classId);
+              const affiliation = learnerView ? accountClassLabel(account)
+                : [...new Set(account.assignments.filter(item => item.status === 'active').map(item => item.role.name))].join('、') || '—';
               const state = accountStatusLabel(account);
+              const sync = state !== '待核验' && account.sync && !['synced', 'completed', 'succeeded', 'success'].includes(account.sync.status)
+                ? accountSyncLabel(account.sync.status) : null;
               const canEdit = context.writable && Boolean(catalog.data) && state !== '待核验';
               const canChangeIdentity = canEdit && account.id !== context.profile?.id;
               const target = accountTargetLabel(account);
@@ -270,15 +274,20 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
               const statusAction = account.status === 'active' ? 'disabled' : 'active';
               const canChangeStatus = canChangeIdentity && account.canChangeStatus !== false;
               const openDetail = (returnFocusId: string, action?: AccountAction) => setDetail({ id: account.id, action, returnFocusId });
-              return <TableRow key={account.id} data-state={checked ? 'selected' : undefined}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
+              return <TableRow key={account.id} data-state={checked ? 'selected' : undefined}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
                 {column.id === 'selection' ? <Checkbox aria-label={`选择账号 ${target}`} disabled={!canChangeIdentity} checked={checked} onCheckedChange={value => setSelected(current => value === true ? [...current, account] : current.filter(item => item.id !== account.id))} /> : null}
-                {column.id === 'name' && (learnerView ? <AdminDataTableText className="font-semibold">{username}</AdminDataTableText>
-                  : <AdminDataTableText asChild><button id={nameId} type="button" className="max-w-full text-left font-semibold underline-offset-4 hover:underline" onClick={() => openDetail(nameId)}>{username}</button></AdminDataTableText>)}
-                {column.id === 'roles' ? <AdminDataTableText>{[...new Set(account.assignments.filter(item => item.status === 'active').map(item => item.role.name))].join('、') || '—'}</AdminDataTableText> : null}
-                {column.id === 'classes' ? <AdminDataTableText>{accountClassLabel(account)}</AdminDataTableText> : null}
+                {column.id === 'name' && <>
+                  {learnerView ? <span className="block font-semibold whitespace-normal [overflow-wrap:anywhere]">{username}</span>
+                    : <AdminDataTableText asChild><button id={nameId} type="button" className="max-w-full text-left font-semibold underline-offset-4 hover:underline" onClick={() => openDetail(nameId)}>{username}</button></AdminDataTableText>}
+                  {!visible.includes(statusColumn) && <div className="text-xs font-normal whitespace-normal text-muted-foreground [overflow-wrap:anywhere]">
+                    {state}{sync && ` · ${sync}`} · {affiliation}
+                  </div>}
+                  {learnerView && !visible.some(item => item.id === 'expiresAt') && <div className="text-xs font-normal whitespace-normal text-muted-foreground">到期 {formatAccountTime(currentClass?.expiresAt)}</div>}
+                </>}
+                {column.id === 'roles' || column.id === 'classes' ? <AdminDataTableText>{affiliation}</AdminDataTableText> : null}
                 {column.id === 'expiresAt' ? <span className="font-mono text-xs tabular-nums">{currentClass?.expiresAt ? formatAccountTime(currentClass.expiresAt) : '—'}</span> : null}
                 {column.id === 'status' ? <div className="flex flex-col items-start gap-1.5"><span className={`admin-pill admin-pill-${state === '有效' || state === '启用' ? 'success' : state === '待核验' ? 'warning' : 'neutral'}`}>{state}</span>
-                  {state !== '待核验' && account.sync && !['synced', 'completed', 'succeeded', 'success'].includes(account.sync.status) ? <span className="text-xs text-muted-foreground">{accountSyncLabel(account.sync.status)}</span> : null}</div> : null}
+                  {sync && <span className="text-xs text-muted-foreground">{sync}</span>}</div> : null}
                 {column.id === 'actions' ? <div className="flex items-center gap-2">
                   {learnerView ? <Button id={`account-delete-${account.id}`} size="sm" variant="outline" disabled={!context.writable || workspace?.isReadOnly || !account.learnerActions?.delete}
                     aria-label={`删除 ${target}`} onClick={() => setLearnerAction({ kind: 'delete', account })}>删除</Button>

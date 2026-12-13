@@ -147,7 +147,9 @@ it('lands a question-only reader in the question pool without fetching papers or
       : undefined,
   );
   render(<ContentLibrary resource="questions" />);
-  expect(await screen.findByRole('cell', { name: '哪个是网络层协议？' })).toBeTruthy();
+  const question = within(await screen.findByRole('cell', { name: /^哪个是网络层协议？/ }));
+  expect(question.getByText('哪个是网络层协议？')).toBeTruthy();
+  expect(question.getByText('公开 · 单选题 · 3 分')).toBeTruthy();
   expect(screen.queryByRole('link', { name: /识别网络层|哪个是网络层协议/ })).toBeNull();
   expect(screen.getByLabelText('无可用操作')).toBeTruthy();
   expect(screen.queryByRole('tab', { name: '平台试卷' })).toBeNull();
@@ -213,7 +215,7 @@ it('keeps exact filters from an old library link until the teacher submits the s
     return page([row]);
   });
   render(<ContentLibrary resource="questions" />);
-  expect(await screen.findByRole('cell', { name: '识别网络层' })).toBeTruthy();
+  expect(within(await screen.findByRole('cell', { name: /^识别网络层/ })).getByText('识别网络层')).toBeTruthy();
   expect(screen.queryByRole('columnheader', { name: '知识类型' })).toBeNull();
   expect(Object.fromEntries(request!)).toMatchObject({ view: 'platform', page: '2', type: 'single_choice',
     knowledgeType: '协议基础', authorId: 'u' });
@@ -546,7 +548,10 @@ it('keeps both question categories in one paper and saves only the selected prac
   fireEvent.click(screen.getByRole('button', { name: '查看读取资料的 WP' }));
   expect(await screen.findByRole('heading', { name: '教师参考步骤' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '返回试卷' }));
-  fireEvent.change(screen.getByRole('spinbutton', { name: '读取资料小题 1 分值' }), { target: { value: '5.5' } });
+  const scoreInput = screen.getByRole('spinbutton', { name: '读取资料小题 1 分值', description: '资料中记录的数量' });
+  fireEvent.change(scoreInput, { target: { value: '0' } });
+  expect(screen.getByRole('button', { name: '应用分值' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.change(scoreInput, { target: { value: '5.5' } });
   fireEvent.click(screen.getByRole('button', { name: '应用分值' }));
   fireEvent.click(screen.getByRole('button', { name: '保存试卷' }));
   await waitFor(() => expect(submitted?.items).toEqual([
@@ -977,7 +982,11 @@ it('updates grades in the roster and opens each round with its saved question ti
   fireEvent(document, new Event('visibilitychange'));
   await roster.findByText('3 / 5');
   expect(calls.mock.calls.some(([path]) => path.includes('/results/'))).toBe(false);
-  const details = roster.getByRole('button', { name: '查看成绩详情' });
+  const details = roster.getByRole('button', { name: '查看成绩详情', description: '末轮收卷学员' });
+  const identity = within(roster.getByRole('cell', { name: /^末轮收卷学员/ }));
+  expect(identity.getByText('末轮收卷学员')).toBeTruthy();
+  expect(identity.getByText('已交卷 · 已用 2 次')).toBeTruthy();
+  expect(identity.getByText('成绩 3 / 5')).toBeTruthy();
   details.focus();
   fireEvent.click(details);
   const dialog = within(await screen.findByRole('dialog', { name: '末轮收卷学员 · 成绩详情' }));
@@ -1185,7 +1194,9 @@ it('edits the original draft and lists a named learner in the frozen roster afte
   fireEvent.change(screen.getByRole('spinbutton', { name: '最多作答次数' }), { target: { value: '3' } });
   fireEvent.click(screen.getByRole('button', { name: '更换试卷' }));
   let picker = within(await screen.findByRole('dialog', { name: '选择试卷' }));
-  fireEvent.click(await picker.findByRole('radio', { name: '选择 备用卷' }));
+  const alternate = await picker.findByRole('radio', { name: '选择 备用卷' });
+  fireEvent.click(picker.getByText('备用卷'));
+  expect(alternate).toHaveProperty('checked', true);
   fireEvent.click(picker.getByRole('button', { name: '取消' }));
   expect(screen.getByRole('spinbutton', { name: '最多作答次数' })).toHaveProperty('value', '3');
   fireEvent.click(screen.getByRole('button', { name: '更换试卷' }));

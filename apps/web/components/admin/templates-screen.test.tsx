@@ -7,7 +7,6 @@ import { readRangeLaunchBatch, saveRangeLaunchBatch } from '../../lib/range-laun
 import { AdminPageCache } from './admin-page-cache';
 import type { AdminProfile } from '../../lib/admin-types';
 import { ADMIN_PAGE_SIZE_STORAGE_KEY } from './admin-pagination';
-import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 
 Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
   configurable: true,
@@ -202,7 +201,7 @@ describe('TemplatesScreen', () => {
 
     render(<TemplatesScreen />);
     await screen.findByText(templates[5]!.name);
-    const table = screen.getByRole('table', { name: '靶场列表' });
+    const table = screen.getByRole('table', { name: '拓扑列表' });
     expect(Array.from(table.querySelectorAll('tbody td[data-column-id="creator"]'), cell => cell.textContent))
       .toEqual(['未记录', '未记录', '未记录', '未记录', 'admin', 'alice']);
     expect(within(table).queryByRole('button', { name: '进入编排' })).toBeNull();
@@ -210,7 +209,7 @@ describe('TemplatesScreen', () => {
     expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: '发布到平台' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: '回退为私有' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: '删除模板' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '删除拓扑' })).toBeNull();
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
 
     const creatorFilter = screen.getByRole('combobox', { name: '按创建人筛选' });
@@ -252,7 +251,7 @@ describe('TemplatesScreen', () => {
     expect(screen.queryByRole('button', { name: '新建拓扑' })).toBeNull();
     expect(screen.queryByRole('button', { name: '创建实例' })).toBeNull();
     expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
-    expect(screen.getByRole('table', { name: '靶场列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    expect(screen.getByRole('table', { name: '拓扑列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toContain('10.25rem');
     fireEvent.click(within(row).getByRole('button', { name: '查看拓扑' }));
     const url = new URL(pushMock.mock.calls[0][0], 'http://localhost');
     expect(url.pathname).toBe('/admin/scenarios/public-20');
@@ -273,8 +272,8 @@ describe('TemplatesScreen', () => {
     expect(within(row).getByRole('button', { name: '更多操作' }).closest('td')?.dataset.columnId).toBe('actions');
     openTemplateActionMenu(row);
     expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: '复制模板' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: '删除模板' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '复制拓扑' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '删除拓扑' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: '发布到平台' }));
     await waitFor(() => expect(shareRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', template.id, { expectedRevision: template.revision }));
     expect(updateRangeTemplateMock).not.toHaveBeenCalled();
@@ -290,10 +289,10 @@ describe('TemplatesScreen', () => {
     const row = await screen.findByRole('row', { name: /企业攻防靶场/ });
     openTemplateActionMenu(row);
     expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: '复制模板' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '复制拓扑' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: '回退为私有' })).toBeNull();
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
-    fireEvent.click(within(screen.getByRole('dialog', { name: '删除靶场' })).getByRole('button', { name: '删除模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除拓扑' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '删除拓扑' })).getByRole('button', { name: '删除拓扑' }));
     await waitFor(() => expect(deleteRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', template.id));
     expect(updateRangeTemplateMock).not.toHaveBeenCalled();
   });
@@ -308,7 +307,7 @@ describe('TemplatesScreen', () => {
     expect(within(row).queryByRole('button', { name: '进入编排' })).toBeNull();
     openTemplateActionMenu(row);
     expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
-    fireEvent.click(screen.getByRole('menuitem', { name: '复制模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '复制拓扑' }));
     await waitFor(() => expect(cloneRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', template.id, 'platform'));
   });
 
@@ -341,15 +340,15 @@ describe('TemplatesScreen', () => {
     expect(within(row).queryByRole('button', { name: '进入编排' })).toBeNull();
     expect(within(row).getByRole('button', { name: '创建实例' })).toBeTruthy();
     openTemplateActionMenu(row);
-    expect(screen.getByRole('menuitem', { name: '复制模板' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: '复制拓扑' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: '编辑信息' })).toBeNull();
     if (role === 'admin') {
-      expect(screen.getByRole('menuitem', { name: '删除模板' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: '删除拓扑' })).toBeTruthy();
       fireEvent.click(screen.getByRole('menuitem', { name: '回退为私有' }));
       await waitFor(() => expect(unshareRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', template.id, { expectedRevision: 7 }));
       await waitFor(() => expect(screen.queryByRole('row', { name: /企业攻防靶场/ })).toBeNull());
     } else {
-      expect(screen.queryByRole('menuitem', { name: '删除模板' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: '删除拓扑' })).toBeNull();
       expect(screen.queryByRole('menuitem', { name: '回退为私有' })).toBeNull();
     }
   });
@@ -387,7 +386,7 @@ describe('TemplatesScreen', () => {
     expect(await screen.findByRole('heading', { name: '编排中心', level: 1 })).toBeTruthy();
     await screen.findByText('企业攻防靶场');
 
-    expect(screen.getByRole('tablist', { name: '筛选靶场名视图' })).toBeTruthy();
+    expect(screen.getByRole('tablist', { name: '筛选拓扑名称视图' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '平台拓扑' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '我的拓扑' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '新建拓扑' })).toBeTruthy();
@@ -395,18 +394,18 @@ describe('TemplatesScreen', () => {
     expect(screen.queryByRole('button', { name: '全部编排' })).toBeNull();
     expect(screen.queryByRole('button', { name: '已发布' })).toBeNull();
     expect(screen.queryByRole('button', { name: '私有' })).toBeNull();
-    expect(screen.getByRole('searchbox', { name: '筛选靶场名' })).toBeTruthy();
+    expect(screen.getByRole('searchbox', { name: '筛选拓扑名称' })).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: '筛选靶场标识' })).toBeNull();
-    expect(screen.getByRole('table', { name: '靶场列表' })).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '靶场' })).toBeTruthy();
+    expect(screen.getByRole('table', { name: '拓扑列表' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '拓扑名称' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '创建人' })).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '靶场描述' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '拓扑描述' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '拓扑概览' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
-    const table = screen.getByRole('table', { name: '靶场列表' });
+    const table = screen.getByRole('table', { name: '拓扑列表' });
     expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="template"]')?.style.width).toBe('auto');
-    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toContain('--range-column-scale');
     expect(screen.queryByText('模板')).toBeNull();
     expect(screen.queryByText('状态与版本 / 操作')).toBeNull();
     expect(screen.queryByText('名称 / 标识 / 描述')).toBeNull();
@@ -433,14 +432,41 @@ describe('TemplatesScreen', () => {
     expect(screen.queryByText('已发布 v1.0.0')).toBeNull();
 
     const publishedRow = screen.getByRole('row', { name: /企业攻防靶场/ });
-    expect(within(publishedRow).getByText('已发布').getAttribute('data-status')).toBe('published');
+    expect(publishedRow.querySelector('[data-column-id="status"] [data-status="published"]')?.textContent).toBe('已发布');
+    const expand = within(publishedRow).getByRole('button', { name: '展开拓扑详情 企业攻防靶场' });
+    fireEvent.click(expand);
+    const details = publishedRow.nextElementSibling!;
+    expect(details.textContent).toContain('区域 2');
+    expect(details.textContent).toContain('主机 2');
+    expect(details.textContent).toContain('节点 3');
+    expect(details.textContent).toContain('创建人 未记录');
+    expect(details.textContent).toContain('暂无描述');
+    fireEvent.click(expand);
+    expect(details.isConnected).toBe(false);
 
-    const searchField = screen.getByRole('searchbox', { name: '筛选靶场名' });
+    const searchField = screen.getByRole('searchbox', { name: '筛选拓扑名称' });
 
     fireEvent.change(searchField, { target: { value: '办公网' } });
 
     expect(screen.queryByText('企业攻防靶场')).toBeNull();
     expect(screen.getByText('办公网横向移动靶场')).toBeTruthy();
+  });
+
+  it('keeps the status with the name and both actions accessible in a narrow list', async () => {
+    window.history.replaceState(null, '', '/admin/scenarios?view=platform');
+    fetchRangeTemplatesMock.mockResolvedValue(bootstrapPayload.rangeTemplates);
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(330);
+    try {
+      render(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
+      const row = await screen.findByRole('row', { name: /企业攻防靶场/ });
+      expect(row.querySelector('[data-column-id="template"] [data-status="published"]')?.textContent).toBe('已发布');
+      expect(within(row).getByRole('button', { name: '创建实例' })).toBeTruthy();
+      expect(within(row).getByRole('button', { name: '更多操作' })).toBeTruthy();
+      fireEvent.click(within(row).getByRole('button', { name: /展开拓扑详情/ }));
+      expect(row.nextElementSibling?.querySelector('td')?.colSpan).toBe(2);
+    } finally {
+      width.mockRestore();
+    }
   });
 
   it('keeps the current view columns around an in-table empty state', async () => {
@@ -451,10 +477,10 @@ describe('TemplatesScreen', () => {
     expect(await screen.findByText('暂无我的拓扑')).toBeTruthy();
     expect(screen.getByRole('tab', { name: '我的拓扑', selected: true })).toBeTruthy();
 
-    const table = screen.getByRole('table', { name: '靶场列表' });
-    expect(within(table).getByRole('columnheader', { name: '靶场' })).toBeTruthy();
+    const table = screen.getByRole('table', { name: '拓扑列表' });
+    expect(within(table).getByRole('columnheader', { name: '拓扑名称' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '创建人' })).toBeTruthy();
-    expect(within(table).getByRole('columnheader', { name: '靶场描述' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '拓扑描述' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '拓扑概览' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
@@ -475,13 +501,13 @@ describe('TemplatesScreen', () => {
 
     render(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
 
-    expect(await screen.findByRole('status', { name: '正在加载靶场列表' })).toBeTruthy();
+    expect(await screen.findByRole('status', { name: '正在加载拓扑列表' })).toBeTruthy();
 
-    const table = screen.getByRole('table', { name: '靶场列表' });
+    const table = screen.getByRole('table', { name: '拓扑列表' });
     expect(table.getAttribute('aria-busy')).toBe('true');
-    expect(within(table).getByRole('columnheader', { name: '靶场' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '拓扑名称' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '创建人' })).toBeTruthy();
-    expect(within(table).getByRole('columnheader', { name: '靶场描述' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '拓扑描述' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '拓扑概览' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
@@ -522,9 +548,9 @@ describe('TemplatesScreen', () => {
     selectTemplateView('platform');
 
     expect(await screen.findByRole('tab', { name: '平台拓扑', selected: true })).toBeTruthy();
-    expect(await screen.findByRole('status', { name: '正在加载靶场列表' })).toBeTruthy();
-    expect(screen.queryByText('当前筛选条件下没有靶场')).toBeNull();
-    expect(screen.queryByText('无法加载靶场列表')).toBeNull();
+    expect(await screen.findByRole('status', { name: '正在加载拓扑列表' })).toBeTruthy();
+    expect(screen.queryByText('当前筛选条件下没有拓扑')).toBeNull();
+    expect(screen.queryByText('无法加载拓扑列表')).toBeNull();
   });
 
   it('replaces a failed view with a table-body skeleton immediately when retrying', async () => {
@@ -542,10 +568,10 @@ describe('TemplatesScreen', () => {
     const retryButton = await screen.findByRole('button', { name: '重试加载' });
     fireEvent.click(retryButton);
 
-    expect(await screen.findByRole('status', { name: '正在加载靶场列表' })).toBeTruthy();
+    expect(await screen.findByRole('status', { name: '正在加载拓扑列表' })).toBeTruthy();
     expect(screen.getByTestId('table-loading-row')).toBeTruthy();
-    expect(screen.queryByText('无法加载靶场列表')).toBeNull();
-    expect(screen.queryByText('当前筛选条件下没有靶场')).toBeNull();
+    expect(screen.queryByText('无法加载拓扑列表')).toBeNull();
+    expect(screen.queryByText('当前筛选条件下没有拓扑')).toBeNull();
   });
 
   it('keeps table headers and full column span when an active view fails', async () => {
@@ -553,16 +579,16 @@ describe('TemplatesScreen', () => {
 
     render(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
 
-    expect(await screen.findByText('无法加载靶场列表')).toBeTruthy();
+    expect(await screen.findByText('无法加载拓扑列表')).toBeTruthy();
 
-    const table = screen.getByRole('table', { name: '靶场列表' });
-    expect(within(table).getByRole('columnheader', { name: '靶场' })).toBeTruthy();
+    const table = screen.getByRole('table', { name: '拓扑列表' });
+    expect(within(table).getByRole('columnheader', { name: '拓扑名称' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '创建人' })).toBeTruthy();
-    expect(within(table).getByRole('columnheader', { name: '靶场描述' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: '拓扑描述' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '拓扑概览' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
-    expect(screen.getByText('无法加载靶场列表').closest('td')?.getAttribute('colspan')).toBe('6');
+    expect(screen.getByText('无法加载拓扑列表').closest('td')?.getAttribute('colspan')).toBe('6');
   });
 
   it('keeps low-frequency template actions inside the action menu', async () => {
@@ -576,7 +602,7 @@ describe('TemplatesScreen', () => {
     });
 
     expect(screen.getByRole('menuitem', { name: '编辑信息' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: '删除模板' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: '删除拓扑' })).toBeTruthy();
   });
 
   it('retries the active template view after a load failure', async () => {
@@ -590,7 +616,7 @@ describe('TemplatesScreen', () => {
 
     expect(await screen.findByText('企业攻防靶场')).toBeTruthy();
     expect(fetchRangeTemplatesMock).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('table', { name: '靶场列表' }).querySelector('tbody')?.className).toContain(
+    expect(screen.getByRole('table', { name: '拓扑列表' }).querySelector('tbody')?.className).toContain(
       'admin-data-table-body-enter',
     );
   });
@@ -678,7 +704,7 @@ describe('TemplatesScreen', () => {
 
     expect(screen.getByRole('menuitem', { name: '编辑信息' })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: '发布到平台' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: '删除模板' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: '删除拓扑' })).toBeTruthy();
   });
 
   it('retains an ordinary owner in 我的拓扑 after publishing with a different OIDC subject', async () => {
@@ -722,7 +748,7 @@ describe('TemplatesScreen', () => {
     });
   });
 
-  it('clones published platform templates into 我的拓扑 only when an ordinary user chooses 复制模板', async () => {
+  it('clones published platform templates into 我的拓扑 only when an ordinary user chooses 复制拓扑', async () => {
     sessionState.profile = {
       id: 'user-bob',
       username: 'bob',
@@ -747,7 +773,7 @@ describe('TemplatesScreen', () => {
     const row = screen.getByRole('row', { name: /企业攻防靶场/ });
     expect(within(row).queryByRole('button', { name: '进入编排' })).toBeNull();
     openTemplateActionMenu(row);
-    fireEvent.click(screen.getByRole('menuitem', { name: '复制模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '复制拓扑' }));
     await waitFor(() => expect(cloneRangeTemplateMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'template-1', 'platform'));
     expect(pushMock).not.toHaveBeenCalled();
   });
@@ -765,7 +791,7 @@ describe('TemplatesScreen', () => {
 
     expect(pushMock).toHaveBeenCalledWith('/admin/scenarios/template-2?listReturnTo=%2Fadmin%2Fscenarios%3Fview%3Dmine%26page%3D1');
     expect(enterButton).toHaveProperty('disabled', true);
-    expect(within(row).getByRole('button', { name: '正在进入编排...' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '进入中…' })).toBeTruthy();
   });
 
   it('clears the pending editor action after returning to the retained list page', async () => {
@@ -786,7 +812,7 @@ describe('TemplatesScreen', () => {
     const row = screen.getByRole('row', { name: /办公网横向移动靶场/ });
 
     fireEvent.click(within(row).getByRole('button', { name: '进入编排' }));
-    expect(within(row).getByRole('button', { name: '正在进入编排...' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '进入中…' })).toBeTruthy();
 
     rerender(renderPage('/admin/scenarios/template-2'));
     rerender(renderPage('/admin/scenarios'));
@@ -822,20 +848,20 @@ describe('TemplatesScreen', () => {
     const link = '/admin/scenarios?view=mine&action=create&search=100#templates';
     window.history.replaceState(null, '', link);
     view.rerender(<TemplatesScreen />);
-    const dialog = await screen.findByRole('dialog', { name: '创建靶场' });
+    const dialog = await screen.findByRole('dialog', { name: '新建拓扑' });
     expect(`${window.location.search}${window.location.hash}`).toBe('?view=mine&search=100#templates');
     expect(screen.getByRole('tab', { name: '我的拓扑', selected: true, hidden: true })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     view.unmount();
 
     const refreshed = render(<TemplatesScreen />);
-    expect(screen.queryByRole('dialog', { name: '创建靶场' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '新建拓扑' })).toBeNull();
     expect(window.sessionStorage.getItem('template-editor:new-template')).toBeNull();
 
     window.history.replaceState(null, '', link);
     refreshed.rerender(<TemplatesScreen />);
-    const newDialog = await screen.findByRole('dialog', { name: '创建靶场' });
-    fireEvent.change(within(newDialog).getByLabelText('靶场名'), { target: { value: '首页新建拓扑' } });
+    const newDialog = await screen.findByRole('dialog', { name: '新建拓扑' });
+    fireEvent.change(within(newDialog).getByLabelText('拓扑名称'), { target: { value: '首页新建拓扑' } });
     fireEvent.click(within(newDialog).getByRole('button', { name: '创建并进入编排' }));
     expect(pushMock).toHaveBeenCalledOnce();
     expect(pushMock).toHaveBeenCalledWith('/admin/scenarios/new');
@@ -862,7 +888,7 @@ describe('TemplatesScreen', () => {
 
     render(<TemplatesScreen />);
     await waitFor(() => expect(window.location.search).toBe('?view=mine'));
-    expect(screen.queryByRole('dialog', { name: '创建靶场' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '新建拓扑' })).toBeNull();
     expect(pushMock).not.toHaveBeenCalled();
   });
 
@@ -874,12 +900,12 @@ describe('TemplatesScreen', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '新建拓扑' }));
 
-    const dialog = screen.getByRole('dialog', { name: '创建靶场' });
+    const dialog = screen.getByRole('dialog', { name: '新建拓扑' });
 
-    fireEvent.change(within(dialog).getByLabelText('靶场名'), {
+    fireEvent.change(within(dialog).getByLabelText('拓扑名称'), {
       target: { value: '企业攻防靶场 V2' },
     });
-    fireEvent.change(within(dialog).getByLabelText('靶场描述'), {
+    fireEvent.change(within(dialog).getByLabelText('拓扑描述'), {
       target: { value: '用于综合渗透训练的企业网络靶场' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: '创建并进入编排' }));
@@ -911,11 +937,11 @@ describe('TemplatesScreen', () => {
     expect(screen.queryByRole('menuitem', { name: '取消发布' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: '回退为私有' })).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑信息' }));
-    const editDialog = screen.getByRole('dialog', { name: '编辑靶场' });
+    const editDialog = screen.getByRole('dialog', { name: '编辑拓扑' });
     expect(within(editDialog).queryByLabelText('编排标识')).toBeNull();
     expect(within(editDialog).queryByLabelText('编排版本')).toBeNull();
     expect(within(editDialog).queryByText('enterprise-range 的基础信息会在这里轻量维护。')).toBeNull();
-    fireEvent.change(within(editDialog).getByLabelText('靶场描述'), {
+    fireEvent.change(within(editDialog).getByLabelText('拓扑描述'), {
       target: { value: '更新后的靶场描述' },
     });
     fireEvent.click(within(editDialog).getByRole('button', { name: '保存信息' }));
@@ -932,7 +958,7 @@ describe('TemplatesScreen', () => {
         }),
       );
     });
-    expect(screen.getByText('靶场信息已保存。')).toBeTruthy();
+    expect(screen.getByText('拓扑信息已保存。')).toBeTruthy();
 
     const privateRow = screen.getByRole('row', { name: /办公网横向移动靶场/ });
     openTemplateActionMenu(privateRow);
@@ -956,7 +982,7 @@ describe('TemplatesScreen', () => {
     openTemplateActionMenu(screen.getByRole('row', { name: /企业攻防靶场/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑信息' }));
 
-    const dialog = screen.getByRole('dialog', { name: '编辑靶场' });
+    const dialog = screen.getByRole('dialog', { name: '编辑拓扑' });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存信息' }));
 
     await waitFor(() => {
@@ -969,12 +995,12 @@ describe('TemplatesScreen', () => {
     fireEvent.pointerDown(document.body);
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭弹窗' }));
 
-    expect(screen.getByRole('dialog', { name: '编辑靶场' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '编辑拓扑' })).toBeTruthy();
 
     resolveUpdate?.(bootstrapPayload.rangeTemplates[0]!);
 
     await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: '编辑靶场' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: '编辑拓扑' })).toBeNull();
     });
   });
 
@@ -996,19 +1022,19 @@ describe('TemplatesScreen', () => {
     openTemplateActionMenu(row);
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑信息' }));
 
-    const editDialog = screen.getByRole('dialog', { name: '编辑靶场' });
-    fireEvent.change(within(editDialog).getByLabelText('靶场描述'), {
+    const editDialog = screen.getByRole('dialog', { name: '编辑拓扑' });
+    fireEvent.change(within(editDialog).getByLabelText('拓扑描述'), {
       target: { value: '更新后的靶场描述' },
     });
     fireEvent.click(within(editDialog).getByRole('button', { name: '保存信息' }));
 
     await waitFor(() => {
-      expect(screen.getByText('靶场信息已保存。')).toBeTruthy();
+      expect(screen.getByText('拓扑信息已保存。')).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: '新建拓扑' }));
 
-    expect(screen.queryByText('靶场信息已保存。')).toBeNull();
+    expect(screen.queryByText('拓扑信息已保存。')).toBeNull();
   });
 
   it('keeps status actions out of 编辑信息 dialogs', async () => {
@@ -1025,7 +1051,7 @@ describe('TemplatesScreen', () => {
     openTemplateActionMenu(draftRow);
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑信息' }));
 
-    const draftDialog = screen.getByRole('dialog', { name: '编辑靶场' });
+    const draftDialog = screen.getByRole('dialog', { name: '编辑拓扑' });
     expect(within(draftDialog).queryByLabelText('状态')).toBeNull();
     fireEvent.click(within(draftDialog).getByRole('button', { name: '取消编辑' }));
 
@@ -1034,7 +1060,7 @@ describe('TemplatesScreen', () => {
     openTemplateActionMenu(publishedRow);
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑信息' }));
 
-    const publishedDialog = screen.getByRole('dialog', { name: '编辑靶场' });
+    const publishedDialog = screen.getByRole('dialog', { name: '编辑拓扑' });
     expect(within(publishedDialog).queryByLabelText('状态')).toBeNull();
   });
 
@@ -1088,11 +1114,11 @@ describe('TemplatesScreen', () => {
     const row = screen.getByRole('row', { name: /企业攻防靶场/ });
 
     openTemplateActionMenu(row);
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除拓扑' }));
 
-    const dialog = screen.getByRole('dialog', { name: '删除靶场' });
+    const dialog = screen.getByRole('dialog', { name: '删除拓扑' });
     expect(
-      within(dialog).getByText(/如果存在未销毁实例，必须先销毁这些实例后才能删除模板；已销毁实例历史会保留。/),
+      within(dialog).getByText(/如果存在未销毁实例，必须先销毁这些实例后才能删除拓扑；已销毁实例历史会保留。/),
     ).toBeTruthy();
   });
 
@@ -1109,12 +1135,12 @@ describe('TemplatesScreen', () => {
     const row = screen.getByRole('row', { name: /企业攻防靶场/ });
 
     openTemplateActionMenu(row);
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
-    fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除拓扑' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除拓扑' }));
 
     await waitFor(() => {
       expect(
-        screen.getByText('当前模板仍有关联的未销毁实例，请先销毁这些实例后再删除模板。已销毁实例历史会继续保留。'),
+        screen.getByText('当前拓扑仍有关联的未销毁实例，请先销毁这些实例后再删除拓扑。已销毁实例历史会继续保留。'),
       ).toBeTruthy();
     });
     expect(screen.getByText('企业攻防靶场')).toBeTruthy();
@@ -1140,7 +1166,7 @@ describe('TemplatesScreen', () => {
 
     const publishedRow = screen.getByRole('row', { name: /企业攻防靶场/ });
     openTemplateActionMenu(publishedRow);
-    fireEvent.click(screen.getByRole('menuitem', { name: '复制模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '复制拓扑' }));
 
     await waitFor(() => {
       expect(cloneRangeTemplateMock).toHaveBeenCalledWith(
@@ -1398,11 +1424,11 @@ describe('TemplatesScreen', () => {
     const draftRow = screen.getByRole('row', { name: /办公网横向移动靶场/ });
 
     openTemplateActionMenu(draftRow);
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除拓扑' }));
 
-    expect(screen.getByRole('dialog', { name: '删除靶场' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '删除拓扑' })).toBeTruthy();
     expect(
-      screen.getByText(/如果存在未销毁实例，必须先销毁这些实例后才能删除模板；已销毁实例历史会保留。/),
+      screen.getByText(/如果存在未销毁实例，必须先销毁这些实例后才能删除拓扑；已销毁实例历史会保留。/),
     ).toBeTruthy();
   });
 
@@ -1422,18 +1448,18 @@ describe('TemplatesScreen', () => {
 
     await screen.findByText('办公网横向移动靶场');
     openTemplateActionMenu(screen.getByRole('row', { name: /办公网横向移动靶场/ }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
-    fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除拓扑' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除拓扑' }));
 
     await waitFor(() => {
-      expect((screen.getByRole('button', { name: '删除模板' }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole('button', { name: '删除拓扑' }) as HTMLButtonElement).disabled).toBe(true);
       expect((screen.getByRole('button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(true);
     });
 
     resolveDelete?.();
 
     await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: '删除靶场' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: '删除拓扑' })).toBeNull();
     });
   });
 
@@ -1452,11 +1478,11 @@ describe('TemplatesScreen', () => {
     const draftRow = screen.getByRole('row', { name: /办公网横向移动靶场/ });
 
     openTemplateActionMenu(draftRow);
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
-    fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除拓扑' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除拓扑' }));
 
     await waitFor(() => {
-      expect(screen.getByText('当前模板仍有关联的未销毁实例，请先销毁这些实例后再删除模板。已销毁实例历史会继续保留。')).toBeTruthy();
+      expect(screen.getByText('当前拓扑仍有关联的未销毁实例，请先销毁这些实例后再删除拓扑。已销毁实例历史会继续保留。')).toBeTruthy();
     });
   });
 
@@ -1506,12 +1532,12 @@ describe('final authoring coverage: integrated template pagination', () => {
     fetchRangeTemplatesMock.mockResolvedValue(templates);
     render(<TemplatesScreen apiBaseUrl="http://localhost:3001" />);
     await screen.findByText('Audit Alpha 001');
-    return screen.getByRole('table', { name: '靶场列表' });
+    return screen.getByRole('table', { name: '拓扑列表' });
   }
 
   it('pages 125 rows through next, previous, jump and last-page boundaries', async () => {
     const table = await renderPagedTemplates();
-    const pagination = within(screen.getByLabelText('靶场列表分页'));
+    const pagination = within(screen.getByLabelText('拓扑列表分页'));
     expect(within(table).getAllByRole('row').slice(1)).toHaveLength(20);
     expectSummary('1–20 条，共 125 条');
     expect(pagination.getByRole('link', { name: '上一页' }).getAttribute('aria-disabled')).toBe('true');
@@ -1534,7 +1560,7 @@ describe('final authoring coverage: integrated template pagination', () => {
 
   it('resets pagination when changing from 20 to 100 and 50 rows', async () => {
     const table = await renderPagedTemplates();
-    const pagination = within(screen.getByLabelText('靶场列表分页'));
+    const pagination = within(screen.getByLabelText('拓扑列表分页'));
     fireEvent.click(pagination.getByRole('link', { name: '下一页' }));
     fireEvent.keyDown(pagination.getByRole('combobox', { name: '每页条数' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: '100 条' }));
@@ -1560,21 +1586,21 @@ describe('final authoring coverage: integrated template pagination', () => {
     fireEvent.change(screen.getByRole('spinbutton', { name: '跳转到页码' }), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: '跳转' }));
     expectSummary('41–60 条，共 125 条');
-    fireEvent.change(screen.getByRole('searchbox', { name: '筛选靶场名' }), { target: { value: 'Alpha' } });
+    fireEvent.change(screen.getByRole('searchbox', { name: '筛选拓扑名称' }), { target: { value: 'Alpha' } });
     await waitFor(() => expectSummary('1–20 条，共 80 条'));
     expect(screen.getByRole('link', { name: '第 1 页' }).getAttribute('aria-current')).toBe('page');
     expect(within(table).getByText('Audit Alpha 001')).toBeTruthy();
-    fireEvent.change(screen.getByRole('searchbox', { name: '筛选靶场名' }), { target: { value: 'no matching template' } });
-    expect(screen.getByText('当前筛选条件下没有靶场')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: '筛选拓扑名称' }), { target: { value: 'no matching template' } });
+    expect(screen.getByText('当前筛选条件下没有拓扑')).toBeTruthy();
     expect(screen.queryByRole('link', { name: '下一页' })).toBeNull();
-    fireEvent.change(screen.getByRole('searchbox', { name: '筛选靶场名' }), { target: { value: '' } });
+    fireEvent.change(screen.getByRole('searchbox', { name: '筛选拓扑名称' }), { target: { value: '' } });
     await waitFor(() => expectSummary('1–20 条，共 125 条'));
     expect(fetchRangeTemplatesMock).toHaveBeenCalledTimes(1);
   });
 
   it('preserves a fast jump typed when page 2 rows first become visible', async () => {
     const table = await renderPagedTemplates();
-    const pagination = within(screen.getByLabelText('靶场列表分页'));
+    const pagination = within(screen.getByLabelText('拓扑列表分页'));
     const jumpInput = pagination.getByRole('spinbutton', { name: '跳转到页码' }) as HTMLInputElement;
     const valuesAtFirstCommit: string[] = [];
     const observer = new MutationObserver(() => {

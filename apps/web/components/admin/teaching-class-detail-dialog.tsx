@@ -27,9 +27,9 @@ import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { useUnsavedChanges } from './use-unsaved-changes';
 
 const teacherColumns: readonly AdminDataColumn[] = [
-  { id: 'teacher', label: '任课老师', priority: 'primary' },
-  { id: 'status', label: '状态', priority: 'primary', width: '8rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '8rem' },
+  { id: 'teacher', label: '任课老师', priority: 'primary', width: 'auto', minWidth: '6rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '6.75rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '6.5rem' },
 ];
 
 export function TeachingClassDetailDialog({ classRow, token, profile, workspaceId, isPlatformAdmin, writable, onClose, onChanged, onNotice, presentation = 'dialog', initiallyLoaded = false, initialTab = 'learners', returnLabel = '返回班级列表', returnFocusId }: {
@@ -142,7 +142,7 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
         <div className="flex min-w-0 flex-wrap items-end gap-2"><AdminFormField label="选择共管老师" className="w-64"><Combobox ariaLabel="共管老师" value={selectedCandidate ? `${selectedCandidate.displayName || selectedCandidate.loginUsername}（${selectedCandidate.loginUsername}）` : teacherQuery} selectedValue={selectedCandidate?.id} onValueChange={setTeacherQuery} disabled={busy || !canManage} placeholder="按姓名或用户名搜索" options={candidates.map(item => ({ value: item.id, label: `${item.displayName || item.loginUsername}（${item.loginUsername}）` }))} /></AdminFormField><Button variant="outline" disabled={busy || !canManage || !selectedCandidate} onClick={() => { if (selectedCandidate) void run(signal => bindClassTeacher(apiBaseUrl, token, row.id, selectedCandidate.id, { workspaceId, signal }), '已绑定共管老师。').then(succeeded => { if (succeeded) setTeacherQuery(''); }); }}>绑定老师</Button></div>
         {candidateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => setCandidateAttempt(value => value + 1)}>重试老师候选</Button>}>{teachingErrorMessage(candidateError, isPlatformAdmin)}</AdminNotice> : candidateLoading ? <ContentActivity label="正在查找可绑定老师" /> : null}
         <AdminDataTable label="任课老师" columns={teacherColumns}>{tableColumns => !detail && !loadError ? <TableLoadingState columnCount={tableColumns.length} rowCount={2} label="正在加载任课老师" /> : teachers.length ? teachers.map(teacher => <TableRow key={teacher.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
-          {column.id === 'teacher' ? <span>{teacher.displayName || teacher.loginUsername}</span> : null}
+          {column.id === 'teacher' ? <span className="whitespace-normal wrap-anywhere">{teacher.displayName || teacher.loginUsername}</span> : null}
           {column.id === 'status' ? <span className={`admin-pill admin-pill-${teacher.effective === false ? 'warning' : 'success'}`}>{teacher.effective === false ? '权限未生效' : '可管理'}</span> : null}
           {column.id === 'actions' ? <Button size="sm" variant="outline" disabled={busy || !canManage || teacher.effective !== false && teachers.filter(item => item.effective !== false).length <= 1} onClick={() => setPendingTeacher(teacher)}>解除绑定</Button> : null}
         </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={tableColumns} title="暂无有效老师" description="请由管理员绑定一位可管理本班的老师。" variant="empty" />}</AdminDataTable>

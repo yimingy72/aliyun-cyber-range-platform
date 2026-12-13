@@ -26,12 +26,12 @@ const RoleEditor = dynamic(() => import('./authorization-role-detail-screen').th
 const DeleteRoleDialog = dynamic(() => import('./authorization-role-delete-dialog').then(module => module.DeleteRoleDialog));
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '角色名称', priority: 'primary', width: '12rem' },
-  { id: 'type', label: '类型', priority: 'primary', width: '6rem' },
-  { id: 'description', label: '角色描述', priority: 'primary', minWidth: '12rem' },
-  { id: 'permissions', label: '权限', priority: 'primary', minWidth: '17rem' },
-  { id: 'members', label: '关联用户', priority: 'primary', width: '6rem', align: 'right' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
+  { id: 'name', label: '角色名称', priority: 'primary', width: 'auto', minWidth: '10rem' },
+  { id: 'type', label: '类型', priority: 'secondary', width: '5.5rem' },
+  { id: 'description', label: '角色描述', priority: 'tertiary', width: 'auto', minWidth: '12rem' },
+  { id: 'permissions', label: '权限', priority: 'secondary', width: 'auto', minWidth: '13rem' },
+  { id: 'members', label: '关联用户', priority: 'secondary', width: '6.5rem', align: 'right' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' },
 ];
 
 type RoleListProps = { initialSearch?: string; initialType?: string; initialPage?: number; initialPageSize?: number };
@@ -72,23 +72,29 @@ function AuthorizationRolesContent({ context, workspaceId, initialSearch = '', i
   const roleLink = (role: PlatformRole) => `/admin/workbench/roles/${encodeURIComponent(role.id)}?${new URLSearchParams({ returnTo })}`;
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title="角色权限"
-      filters={<>
+      filters={<div className="flex max-w-full items-center gap-2 [&_.admin-list-search]:min-w-0">
         <AdminListSearch debounceSearch searchLabel="搜索角色" searchPlaceholder="角色名称或说明" searchValue={search} onSearchChange={value => { setSearch(value); setPage(1); }} />
         <Select value={type} onValueChange={value => { setType(value as typeof type); setPage(1); }}>
-          <SelectTrigger aria-label="角色类型" className="w-36"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="角色类型" className="w-30 shrink-0 sm:w-36"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="all">全部角色</SelectItem><SelectItem value="preset">预置角色</SelectItem><SelectItem value="custom">自定义角色</SelectItem></SelectContent>
         </Select>
-      </>}
+      </div>}
       action={context.writable ? <Button asChild><AdminRouteLink href={`/admin/workbench/roles/new?${new URLSearchParams({ returnTo })}`}>创建角色</AdminRouteLink></Button> : <Button disabled>创建角色</Button>} />
     {!context.writable ? <AdminNotice className="mt-3" tone="info">当前环境仅供查看，尚未开放账号与角色修改。</AdminNotice> : null}
     <AdminActionNotice message={notice?.message ?? null} tone={notice?.tone} onDismiss={() => setNotice(null)} />
     {catalog.error && <AdminNotice tone="error" actions={<Button variant="outline" onClick={() => void catalog.reload()}>重试权限目录</Button>}>{catalog.error}</AdminNotice>}
     <AdminPaginatedList footer={<AdminPaginationControls label="角色分页" pageSize={pageSize} pagination={pagination} isTotalKnown={Boolean(data) && !error} isPending={!data && !error} onPageSelect={setPage}
       onPageSizeChange={value => { setPageSize(value); setPage(1); }} />}>
-      <AdminDataTable label="角色列表" columns={columns}>{tableColumns => error ? <AdminDataTableState columns={tableColumns} title="角色加载失败" description={error} variant="error" onRetry={() => void reload()} />
+      <AdminDataTable label="角色列表" columns={columns}>{(tableColumns, visible) => error ? <AdminDataTableState columns={tableColumns} title="角色加载失败" description={error} variant="error" onRetry={() => void reload()} />
         : !data ? <TableLoadingState columnCount={tableColumns.length} rowCount={4} label="正在加载角色" />
-          : data.items.length ? data.items.map(role => <TableRow key={role.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
-            {column.id === 'name' ? <AdminRouteLink className="block truncate font-semibold underline-offset-4 hover:underline" href={roleLink(role)} title={role.name}>{role.name}</AdminRouteLink> : null}
+          : data.items.length ? data.items.map(role => <TableRow key={role.id}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
+            {column.id === 'name' ? <>
+              <AdminDataTableText asChild><AdminRouteLink className="font-semibold underline-offset-4 hover:underline" href={roleLink(role)}>{role.name}</AdminRouteLink></AdminDataTableText>
+              {!visible.some(item => item.id === 'type') && <div className="text-xs font-normal whitespace-normal text-muted-foreground">
+                {role.preset ? '预置' : '自定义'} · {role.permissions.length} 项权限 · 关联用户 {role.memberCount ?? '未取得'}
+              </div>}
+              {!visible.some(item => item.id === 'description') && roleDescription(role) && <AdminDataTableText className="text-xs font-normal text-muted-foreground">{roleDescription(role)}</AdminDataTableText>}
+            </> : null}
             {column.id === 'type' ? role.preset ? '预置' : '自定义' : null}
             {column.id === 'description' ? <AdminDataTableText>{roleDescription(role) || '—'}</AdminDataTableText> : null}
             {column.id === 'permissions' ? <AdminRouteLink className="block truncate underline-offset-4 hover:underline" href={roleLink(role) + '#permissions'} aria-label={`${role.name}，查看 ${role.permissions.length} 项权限明细`}>

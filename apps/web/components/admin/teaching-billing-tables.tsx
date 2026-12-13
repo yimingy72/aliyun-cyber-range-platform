@@ -37,9 +37,11 @@ export function TeachingBillingSummaryTable({ rows, view, error, retry, target, 
   const precision = useMemo(() => Math.max(2, ...(rows ?? []).flatMap(row => row.amounts.map(item => fractionDigits(item.amount)))), [rows]);
   return <RecordsTable rangeDirectory={rangeDirectory} label={view === 'classes' ? '班级费用汇总' : '学员费用汇总'} rows={rows} error={error} retry={retry} empty="当前条件下没有费用记录。"
     id={row => JSON.stringify([row.classId, row.learnerId])} columns={[
-      { id: 'name', label: view === 'classes' ? '班级' : '学员', priority: 'primary', width: 'auto', minWidth: '12rem' },
-      column('tasks', '任务数', '4rem', 'right'), column('envs', '环境数', '4rem', 'right'),
-      column('amount', '已归属税前金额', '14.5rem', 'right'), column('status', '出账与归属', '14rem'), column('actions', '操作', '5.75rem'),
+      { id: 'name', label: view === 'classes' ? '班级' : '学员', priority: 'primary', width: 'auto', minWidth: '8rem' },
+      column('tasks', '任务数', '4.75rem', 'right'), column('envs', '环境数', '4.75rem', 'right'),
+      column('amount', '已归属税前金额', 'clamp(9rem, 18cqi, 17rem)', 'right', '9rem'),
+      column('status', '出账与归属', 'clamp(10.75rem, 24cqi, 24rem)', 'left', '10.75rem'),
+      column('actions', '操作', '7.5rem', 'right', '7.5rem'),
     ]} cell={(row, key) => {
       if (key === 'name') return view === 'classes'
         ? <AdminQueryLink href={target(row, 'learners')} aria-label={`${row.className}的学员费用`} className="font-medium admin-list-link"><Text>{row.className}</Text></AdminQueryLink>
@@ -70,9 +72,9 @@ export function TeachingBillingItemsTable({ rows, error, retry, rangeDirectory }
   }, [rows]);
   return <RecordsTable rangeDirectory={rangeDirectory} label="原费用明细" rows={items} error={error} retry={retry} empty="当前条件下没有费用明细。"
     id={row => row.key} columns={[
-      column('task', '任务 / 题目', '20%', 'left', '7.5rem'), column('instance', '环境 / 轮次', '17%', 'left', '7.5rem'),
-      column('resource', '资源 / 计费项', '17%', 'left', '8rem'), column('date', '账期 / 计费日期', '14%', 'left', '7rem'),
-      column('amount', '税前金额', '24%', 'right', '14rem'), column('status', '状态', '8%', 'left', '5rem'),
+      column('task', '任务 / 题目', 'auto', 'left', '8rem'), column('instance', '环境 / 轮次', '19%', 'left', '7rem'),
+      column('resource', '资源 / 计费项', '17%', 'left', '7rem'), column('date', '账期 / 计费日期', '8rem'),
+      column('amount', '税前金额', 'clamp(9rem, 18cqi, 17rem)', 'right', '9rem'), column('status', '状态', '6rem'),
     ]} cell={(row, key) => {
       if (key === 'task') return <><Text>{row.taskTitle ?? '—'}</Text>{row.questionTitle && <Text>{row.questionTitle}</Text>}</>;
       if (key === 'instance') return <><Text>{row.instanceName ?? '—'}</Text>{row.round !== null && <span className="text-xs text-muted-foreground">第 {row.round} 轮</span>}</>;

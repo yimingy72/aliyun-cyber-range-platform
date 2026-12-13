@@ -6,6 +6,7 @@ import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { cloudRegionLabel } from '@/lib/cloud-region-label';
 
 import { ImageRenameDialog } from './resource-metadata-dialogs';
+import { ImageTableName, imageIdColumn, imageNameColumn, imageTypeColumn } from './image-table-name';
 
 import { WorkbenchResourceContext } from './shared/workbench-resource-context';
 import { AdminNotice } from './shared/admin-notice';
@@ -88,7 +89,6 @@ import {
   AdminDataTableRevalidationNotice,
   AdminDataTableState,
   AdminDataTableText,
-  ADMIN_TABLE_WIDTHS,
   type AdminDataColumn,
 } from './shared/admin-data-table';
 import { AdminListToolbar, AdminListViewTabs } from './shared/admin-list-toolbar';
@@ -140,29 +140,29 @@ const acrMatchLabels = {
   matched: 'ACR 已匹配', candidate: 'ACR 候选待确认', ambiguous: 'ACR 有多个候选', unmatched: 'ACR 未匹配', not_checked: 'ACR 待同步',
 };
 
-const imageTagsWidth = '10rem';
-const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'primary', width: '7rem' };
+const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'secondary', width: '6rem' };
 const ASSET_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '镜像名', priority: 'primary', width: ADMIN_TABLE_WIDTHS.imageName },
-  { id: 'type', label: '镜像类型', priority: 'primary', width: '6rem' },
-  { id: 'imageId', label: '镜像 ID', priority: 'secondary', minWidth: ADMIN_TABLE_WIDTHS.identifier },
+  imageNameColumn,
+  imageTypeColumn,
+  imageIdColumn,
   regionColumn,
-  { id: 'tags', label: '标签', priority: 'tertiary', width: imageTagsWidth },
-  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
-  { id: 'createdBy', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
-  { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
+  { id: 'tags', label: '标签', priority: 'tertiary', width: 'clamp(12rem, 30cqw - 9rem, 18rem)' },
+  { id: 'status', label: '状态', priority: 'tertiary', width: '6rem' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '10rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: '9.5rem' },
 ];
 
 const PLATFORM_COLUMNS = ASSET_COLUMNS.filter(column => column.id !== 'status');
 
 const CLOUD_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '镜像名', priority: 'primary', width: ADMIN_TABLE_WIDTHS.imageNameWithoutType },
-  { id: 'imageId', label: '镜像 ID', priority: 'secondary', minWidth: ADMIN_TABLE_WIDTHS.identifier },
+  imageNameColumn,
+  imageIdColumn,
   regionColumn,
-  { id: 'os', label: '操作系统', priority: 'secondary', width: imageTagsWidth },
-  { id: 'status', label: '状态', priority: 'secondary', width: `calc(${ADMIN_TABLE_WIDTHS.status} + ${ADMIN_TABLE_WIDTHS.creator})` },
-  { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
+  { id: 'os', label: '操作系统', priority: 'tertiary', width: '12rem' },
+  { id: 'status', label: '状态', priority: 'tertiary', width: '8rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: '10.5rem' },
 ];
+const PUBLIC_IMAGE_COLUMNS = CLOUD_IMAGE_COLUMNS.map(column => column.id === 'actions' ? { ...column, minWidth: '8.5rem' } : column);
 
 function createImageImportDraft(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud'): ImageImportDialogDraft {
   return {
@@ -343,12 +343,11 @@ function ImageTagBadges({ tags }: { tags: PlatformImageTag[] }) {
   }
 
   return (
-    <span className="flex min-w-0 gap-1 overflow-hidden">
-      {tags.map((tag) => (
-        <Badge className="max-w-32 truncate" key={tag.id} variant="outline">
-          {tag.name}
-        </Badge>
-      ))}
+    <span className="flex min-w-0 items-center gap-1" title={tags.map(tag => tag.name).join('、')}>
+      <Badge className="min-w-0 shrink px-1" variant="outline">
+        <span className="truncate">{tags[0]!.name}</span>
+      </Badge>
+      {tags.length > 1 && <span className="shrink-0 text-xs">+{tags.length - 1}</span>}
     </span>
   );
 }
@@ -356,6 +355,7 @@ function ImageTagBadges({ tags }: { tags: PlatformImageTag[] }) {
 function ImageTagsDropdown({
   asset,
   availableTags,
+  compact,
   canCreateTags,
   canManage,
   onCreateTag,
@@ -363,6 +363,7 @@ function ImageTagsDropdown({
 }: {
   asset: PlatformImageAsset;
   availableTags: PlatformImageTag[];
+  compact: boolean;
   canCreateTags: boolean;
   canManage: boolean;
   onCreateTag: (name: string) => Promise<PlatformImageTag>;
@@ -442,9 +443,9 @@ function ImageTagsDropdown({
           type="button"
           variant="outline"
         >
-          <span className="min-w-0 flex-1 overflow-hidden">
+          {compact ? '编辑标签' : <span className="min-w-0 flex-1 overflow-hidden">
             <ImageTagBadges tags={asset.tags} />
-          </span>
+          </span>}
           <ChevronDown aria-hidden="true" className="shrink-0" />
         </Button>
       </DropdownMenuTrigger>
@@ -460,7 +461,7 @@ function ImageTagsDropdown({
                 onCheckedChange={(checked) => toggleTag(tag.id, checked)}
                 onSelect={(event) => event.preventDefault()}
               >
-                {tag.name}
+                <span className="min-w-0 break-all">{tag.name}</span>
               </DropdownMenuCheckboxItem>
             ))
           ) : (
@@ -1729,7 +1730,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     return Array.from(ids, value => ({ value, label: cloudRegionLabel(value) }))
       .sort((left, right) => left.label.localeCompare(right.label, 'zh-CN') || left.value.localeCompare(right.value));
   }, [showRegionFilter, activeTab, platformAssets, myAssets, publicScope, customScope, regionFilter]);
-  const regionControl = showRegionFilter && <AdminSelectField ariaLabel="按镜像区域筛选" className="w-28 max-w-full"
+  const regionControl = showRegionFilter && <AdminSelectField ariaLabel="按镜像区域筛选" className={activeTab === 'platform' || activeTab === 'mine' ? 'w-full' : 'w-28 max-w-full'}
     emptyOptionLabel="全部区域" options={regionOptions} value={regionFilter}
     onValueChange={value => { setRegionFilters(previous => ({ ...previous, [activeTab]: value })); setPage(activeTab, 1); }} />;
   const keyword = normalizeKeyword(searchName);
@@ -1826,7 +1827,11 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     items: PlatformImageAsset[],
     columns: readonly AdminDataColumn[],
     view: 'platform' | 'mine',
+    visible: readonly AdminDataColumn[],
   ) {
+    const showRegion = visible.includes(regionColumn);
+    const showTags = visible.some(column => column.id === 'tags');
+    const showStatus = visible.some(column => column.id === 'status');
     return items.map((asset) => {
       const sourceView = creator ? asset.ownerUserId === session.profile?.id ? 'mine' : 'platform' : view;
       const [nameColumn, typeColumn, imageIdColumn, region, tagsColumn] = columns;
@@ -1849,11 +1854,28 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
         importingAssetIds.has(`${asset.regionId}:${asset.imageId}`) ||
         /^Creating\b/i.test(asset.sourceSnapshotStatus?.trim() ?? '');
       const canCreate = canCreateInstances && !workspace?.isReadOnly && (!workspace || workspace.capabilities.provisioning) && canCreateInstanceFromAsset(asset);
+      const regionName = cloudRegionLabel(asset.regionId);
+      const visibility = asset.visibility === 'platform' ? '已发布' : '私有';
+      const summary = [!showRegion && '虚拟机', !showRegion && regionName, statusColumn && !showStatus && visibility].filter(Boolean).join(' · ');
+      const tags = <ImageTagsDropdown
+        asset={asset}
+        availableTags={platformImageTags}
+        compact={!showTags}
+        canCreateTags={canManageCloud && sourceView === 'platform'}
+        canManage={canManageTags}
+        onCreateTag={createPlatformImageTagForAsset}
+        onSave={savePlatformImageTags}
+      />;
 
       return (
         <TableRow key={asset.id} data-home-resource-id={asset.id} data-state={asset.id === assetId ? 'selected' : undefined} tabIndex={asset.id === assetId ? -1 : undefined}>
           <AdminDataTableCell className="font-medium" column={nameColumn!}>
-            <AdminDataTableText>{asset.displayName}</AdminDataTableText>
+            <ImageTableName name={asset.displayName} summary={summary} details={{
+              镜像类型: '虚拟机', '镜像 ID': asset.imageId, 区域: regionName, 创建人: getPlatformAssetCreator(asset),
+              标签: asset.tags.map(tag => tag.name).join('、') || '无',
+            }}>
+              {!showTags && canManageTags && tags}
+            </ImageTableName>
             {sourceView === 'mine' && isImportingAsset ? <span className="block text-xs text-muted-foreground">
               {asset.sourceSnapshotStatus ? formatCloudImageStatusText(asset.sourceSnapshotStatus, false) : '导入中'}
             </span> : null}
@@ -1862,20 +1884,11 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           <AdminDataTableCell className="font-mono text-xs text-muted-foreground" column={imageIdColumn!}>
             {asset.imageId}
           </AdminDataTableCell>
-          <AdminDataTableCell column={region!}><span title={asset.regionId}>{cloudRegionLabel(asset.regionId)}</span></AdminDataTableCell>
-          <AdminDataTableCell column={tagsColumn!}>
-            <ImageTagsDropdown
-              asset={asset}
-              availableTags={platformImageTags}
-              canCreateTags={canManageCloud && sourceView === 'platform'}
-              canManage={canManageTags}
-              onCreateTag={createPlatformImageTagForAsset}
-              onSave={savePlatformImageTags}
-            />
-          </AdminDataTableCell>
+          <AdminDataTableCell column={region!}><AdminDataTableText tooltipContent={asset.regionId}>{regionName}</AdminDataTableText></AdminDataTableCell>
+          <AdminDataTableCell column={tagsColumn!}>{showTags && tags}</AdminDataTableCell>
           {statusColumn ? <AdminDataTableCell column={statusColumn}>
             <Badge data-dense-tone={asset.visibility === 'platform' ? 'success' : undefined} variant={asset.visibility === 'platform' ? 'default' : 'secondary'}>
-              {asset.visibility === 'platform' ? '已发布' : '私有'}
+              {visibility}
             </Badge>
           </AdminDataTableCell> : null}
           <AdminDataTableCell column={createdByColumn!}>{getPlatformAssetCreator(asset)}</AdminDataTableCell>
@@ -1934,11 +1947,14 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     });
   }
 
-  function renderContainerRows(items: PlatformContainerImage[], columns: readonly AdminDataColumn[]) {
+  function renderContainerRows(items: PlatformContainerImage[], columns: readonly AdminDataColumn[], visible: readonly AdminDataColumn[]) {
     const [nameColumn, typeColumn, imageIdColumn, region, tagsColumn, createdByColumn, actionsColumn] = columns;
     return items.map((asset) => (
       <TableRow key={`container:${asset.id}`}>
-        <AdminDataTableCell className="font-medium" column={nameColumn!}><AdminDataTableText>{asset.displayName}</AdminDataTableText></AdminDataTableCell>
+        <AdminDataTableCell className="font-medium" column={nameColumn!}>
+          <ImageTableName name={asset.displayName} summary={visible.includes(imageTypeColumn) ? undefined : '容器'}
+            details={{ 镜像类型: '容器', 创建人: asset.creator || '—', 'ACR 匹配': asset.acrMatch ? acrMatchLabels[asset.acrMatch] : '—' }} />
+        </AdminDataTableCell>
         <AdminDataTableCell column={typeColumn!}><span title={asset.acrMatch ? acrMatchLabels[asset.acrMatch] : undefined}>容器</span></AdminDataTableCell>
         <AdminDataTableCell column={imageIdColumn!}>—</AdminDataTableCell>
         <AdminDataTableCell column={region!}>—</AdminDataTableCell>
@@ -1956,7 +1972,9 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     ));
   }
 
-  function renderScopeRows(scope: 'custom' | 'public', snapshots: ImageSnapshot[], columns: readonly AdminDataColumn[]) {
+  function renderScopeRows(scope: 'custom' | 'public', snapshots: ImageSnapshot[], columns: readonly AdminDataColumn[], visible: readonly AdminDataColumn[]) {
+    const showRegion = visible.includes(regionColumn);
+    const showStatus = visible.some(column => column.id === 'status');
     return snapshots.map((snapshot) => {
       const [nameColumn, imageIdColumn, region, osColumn, statusColumn, actionsColumn] = columns;
       const isCollected = collectedImageIds.has(`${snapshot.regionId}:${snapshot.imageId}`);
@@ -1964,6 +1982,9 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
       const deleteActionKey = `delete:custom:${snapshot.id}`;
       const isCollectPending = pendingActionKeys.includes(collectActionKey);
       const isDeletePending = pendingActionKeys.includes(deleteActionKey);
+      const regionName = cloudRegionLabel(snapshot.regionId);
+      const system = snapshot.platform?.trim() || snapshot.osType?.trim() || '—';
+      const status = snapshot.status === 'Deleted' && snapshot.ownedSnapshotCleanup ? '快照待回收' : formatImageStatus(snapshot);
       const isImportingSnapshot = imageImportJobs.some(
         (job) =>
           job.status === 'importing' &&
@@ -1973,17 +1994,19 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
       return (
         <TableRow key={snapshot.id}>
           <AdminDataTableCell className="font-medium" column={nameColumn!}>
-            <AdminDataTableText>{snapshot.sourceImageName}</AdminDataTableText>
+            <ImageTableName name={snapshot.sourceImageName}
+              summary={showStatus ? undefined : `${showRegion ? system : regionName} · ${status}`}
+              details={{ '镜像 ID': snapshot.imageId, 区域: regionName, 操作系统: system, 状态: status }} />
           </AdminDataTableCell>
           <AdminDataTableCell className="font-mono text-xs text-muted-foreground" column={imageIdColumn!}>
             {snapshot.imageId}
           </AdminDataTableCell>
-          <AdminDataTableCell column={region!}><span title={snapshot.regionId}>{cloudRegionLabel(snapshot.regionId)}</span></AdminDataTableCell>
+          <AdminDataTableCell column={region!}><AdminDataTableText tooltipContent={snapshot.regionId}>{regionName}</AdminDataTableText></AdminDataTableCell>
           <AdminDataTableCell column={osColumn!}>
-            <AdminDataTableText>{snapshot.platform?.trim() || snapshot.osType?.trim() || '—'}</AdminDataTableText>
+            <AdminDataTableText>{system}</AdminDataTableText>
           </AdminDataTableCell>
           <AdminDataTableCell column={statusColumn!}>
-            <Badge data-dense-tone={snapshot.isAvailable ? 'success' : /^Creating\b/i.test(snapshot.status ?? '') ? 'warning' : undefined} variant={snapshot.isAvailable ? 'default' : 'secondary'}>{snapshot.status === 'Deleted' && snapshot.ownedSnapshotCleanup ? '快照待回收' : formatImageStatus(snapshot)}</Badge>
+            <Badge data-dense-tone={snapshot.isAvailable ? 'success' : /^Creating\b/i.test(snapshot.status ?? '') ? 'warning' : undefined} variant={snapshot.isAvailable ? 'default' : 'secondary'}>{status}</Badge>
           </AdminDataTableCell>
           {actionsColumn ? <AdminDataTableCell column={actionsColumn}>
             <div className="inline-flex flex-nowrap! items-center justify-start gap-1">
@@ -2042,7 +2065,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           ? `${providerName}自定义镜像`
           : `${providerName}公共镜像`;
   const syncReport = activeTab === 'custom' ? customScope?.sync : activeTab === 'public' ? publicScope?.sync : undefined;
-  const viewColumns = activeTab === 'platform' ? PLATFORM_COLUMNS : activeTab === 'mine' ? ASSET_COLUMNS : CLOUD_IMAGE_COLUMNS;
+  const viewColumns = { platform: PLATFORM_COLUMNS, mine: ASSET_COLUMNS, custom: CLOUD_IMAGE_COLUMNS, public: PUBLIC_IMAGE_COLUMNS }[activeTab];
   const activeColumns = hasImageActions ? viewColumns : viewColumns.filter(column => column.id !== 'actions');
   const activeTabError = activeTab === 'platform' ? (!activeItemsCount && !platformPending ? platformError : '') : tabErrors[activeTab] ?? '';
   const activeRevalidationError = revalidationErrors[activeTab] ?? '';
@@ -2126,7 +2149,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   }
 
   return (
-    <Tabs className="admin-screen image-center-screen admin-pagination-screen gap-0" value={sourceView} onValueChange={changeSourceView}>
+    <Tabs className="admin-screen image-center-screen admin-pagination-screen gap-0 max-sm:[&_.admin-list-search]:w-full" value={sourceView} onValueChange={changeSourceView}>
       <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
         <AdminPageHeader title="镜像中心"
           filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />}
@@ -2142,18 +2165,21 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           searchLabel={showAcr ? '筛选 ACR 镜像' : '筛选镜像名'}
           searchPlaceholder={showAcr ? '搜索仓库、标签或地域' : '搜索镜像名、ID 或区域'}
           searchValue={searchName}
-          searchControls={<>{isCloudView ? (
-            <div className="inline-flex" data-cel-view-buttons="" role="group" aria-label="云上镜像来源切换">
-              {cloudSourceOptions.map(({ label, value }) => (
-                <Button aria-pressed={cloudSource === value} key={value} onClick={() => changeCloudSource(value)}
-                  size="sm" type="button" variant="ghost">{label}</Button>
-              ))}
-            </div>
+          searchControls={isCloudView ? (
+            <>
+              <div className="inline-flex max-w-full overflow-x-auto" data-cel-view-buttons="" role="group" aria-label="云上镜像来源切换">
+                {cloudSourceOptions.map(({ label, value }) => (
+                  <Button aria-pressed={cloudSource === value} key={value} onClick={() => changeCloudSource(value)}
+                    size="sm" type="button" variant="ghost">{label}</Button>
+                ))}
+              </div>
+              {regionControl}
+            </>
           ) : (
-            <div className={cn(session.isAdmin ? 'w-full sm:w-[22.5rem]' : 'w-full sm:w-auto',
-              (showMogong || activeTab !== 'platform') && 'cel-image-filters-fit')}>
+            <div className={cn('w-full max-w-full [&_[data-slot=select-value]]:block! [&_[data-slot=select-value]]:truncate', activeTab === 'platform' && !showMogong
+              ? showRegionFilter ? 'sm:w-[32rem]' : 'sm:w-[24rem]' : 'sm:w-[19rem]')}>
               {showMogong ? <div ref={setMogongFilterHost} /> : activeTab === 'platform' ? (
-                <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3">
+                <div className={cn('grid w-full grid-cols-2 gap-2', showRegionFilter ? 'sm:grid-cols-4' : 'sm:grid-cols-3')}>
                   <AdminSelectField ariaLabel="按镜像类型筛选" emptyOptionLabel="全部类型"
                     onValueChange={setPlatformTypeFilter} options={[{ label: '虚拟机', value: 'vm' }, { label: '容器', value: 'container' }]} value={platformTypeFilter} />
                   <AdminSelectField
@@ -2178,22 +2204,26 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                     options={platformImageTags.map((tag) => ({ label: tag.name, value: tag.id }))}
                     value={platformTagFilter}
                   />
+                  {regionControl}
                 </div>
               ) : activeTab === 'mine' ? (
-                <AdminSelectField
-                  ariaLabel="按标签筛选"
-                  className="w-full sm:w-44"
-                  emptyOptionLabel="全部标签"
-                  onValueChange={(value) => {
-                    setMyTagFilter(value);
-                    setPage('mine', 1);
-                  }}
-                  options={platformImageTags.map((tag) => ({ label: tag.name, value: tag.id }))}
-                  value={myTagFilter}
-                />
+                <div className="grid w-full grid-cols-2 gap-2">
+                  <AdminSelectField
+                    ariaLabel="按标签筛选"
+                    className="w-full"
+                    emptyOptionLabel="全部标签"
+                    onValueChange={(value) => {
+                      setMyTagFilter(value);
+                      setPage('mine', 1);
+                    }}
+                    options={platformImageTags.map((tag) => ({ label: tag.name, value: tag.id }))}
+                    value={myTagFilter}
+                  />
+                  {regionControl}
+                </div>
               ) : null}
             </div>
-          )}{regionControl}</>}
+          )}
           action={
             <div className={session.isAdmin ? 'cel-image-toolbar-actions flex w-56 flex-wrap items-center gap-2' : 'flex flex-wrap items-center gap-2'}>
               {canManageCloud && activeTab !== 'mine' ? <Button disabled={workspace?.isReadOnly || pendingActionKeys.length > 0} onClick={() => { setTagManagerError(''); setTagManagerOpen(true); }} size="sm" type="button" variant="outline">管理标签</Button> : null}
@@ -2261,6 +2291,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
               <AcrImageCatalogView apiBaseUrl={apiBaseUrl} token={session.token} search={searchName}
                 actionHost={acrActionHost} readOnly={Boolean(workspace?.isReadOnly)} logout={session.logout} onCatalogChanged={invalidateAcrMatches} />
             ) : <AdminPaginatedList
+              key={activeTab}
               className="mt-4"
               footer={
                 !isActiveTabLoading && !platformPending && !activeTabError && activeItemsCount ? (
@@ -2306,7 +2337,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       isRefreshing={isRefreshing}
                       label={activeTabTitle}
                     >
-                      {(columns) => {
+                      {(columns, visible) => {
                         const actionErrorRow = actionErrorMessage || metadataErrorMessage ? (
                           <TableRow className="hover:bg-transparent">
                             <TableCell className="px-3 py-3 text-sm text-destructive whitespace-normal" colSpan={columns.length}>
@@ -2371,8 +2402,8 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                             <>
                               {revalidationErrorRow}
                               {actionErrorRow}
-                              {renderAssetRows(pagedPlatformAssets, columns, 'platform')}
-                              {renderContainerRows(pagedPlatformContainers, columns)}
+                              {renderAssetRows(pagedPlatformAssets, columns, 'platform', visible)}
+                              {renderContainerRows(pagedPlatformContainers, columns, visible)}
                               {platformPending && <TableRow><TableCell colSpan={columns.length}>
                                 <ContentActivity label={vmPending ? '正在加载虚拟机镜像' : '正在加载容器镜像'} />
                               </TableCell></TableRow>}
@@ -2388,7 +2419,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                             <>
                               {revalidationErrorRow}
                               {actionErrorRow}
-                              {renderAssetRows(pagedMyAssets, columns, 'mine')}
+                              {renderAssetRows(pagedMyAssets, columns, 'mine', visible)}
                             </>
                           );
                         }
@@ -2398,8 +2429,8 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                             {revalidationErrorRow}
                             {actionErrorRow}
                             {activeTab === 'custom'
-                              ? renderScopeRows('custom', pagedCustomSnapshots, columns)
-                              : renderScopeRows('public', pagedPublicSnapshots, columns)}
+                              ? renderScopeRows('custom', pagedCustomSnapshots, columns, visible)
+                              : renderScopeRows('public', pagedPublicSnapshots, columns, visible)}
                           </>
                         );
                       }}

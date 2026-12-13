@@ -4,7 +4,7 @@ import type { AdminProfile, CloudWorkspaceView } from '@/lib/admin-types';
 import { AdminApiError } from '@/lib/admin-api';
 import type { ManagedLearner, TeachingClass } from '@/lib/teaching-api';
 
-const mocks = vi.hoisted(() => ({ classes: vi.fn(), learners: vi.fn(), create: vi.fn(), createLearner: vi.fn(),
+const mocks = vi.hoisted(() => ({ classes: vi.fn(), learners: vi.fn(), teachers: vi.fn(), create: vi.fn(), createLearner: vi.fn(),
   lookup: vi.fn(), add: vi.fn(), push: vi.fn(), preview: vi.fn(), confirm: vi.fn(),
   routeListeners: new Set<() => void>(),
   state: { workspace: null as CloudWorkspaceView | null, profile: null as AdminProfile | null, switching: false, sessionIdentity: null as string | null } }));
@@ -30,6 +30,7 @@ vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ isReady: true,
 vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ isReady: true, isSwitching: mocks.state.switching,
   workspace: mocks.state.workspace, profile: mocks.state.profile }), cloudProviderLabel: () => '阿里云' }));
 vi.mock('@/lib/teaching-api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/teaching-api')>(),
+  fetchTeachingTeacherAccounts: mocks.teachers,
   fetchTeachingClasses: mocks.classes, fetchTeachingCreateTeacherCandidates: async () => [{ id: 'responsible-teacher', loginUsername: 'wang', displayName: '负责老师' }], fetchTeachingClassPage: async (...args: Parameters<typeof import('@/lib/teaching-api').fetchTeachingClassPage>) => { const items = await mocks.classes(...args); return { items, total: items.length, page: args[2]?.page ?? 1, pageSize: args[2]?.pageSize ?? 20 }; },
   fetchManagedLearnerPage: async (...args: Parameters<typeof import('@/lib/teaching-api').fetchManagedLearnerPage>) => {
     const result = await mocks.learners(...args);
@@ -39,6 +40,7 @@ vi.mock('@/lib/teaching-api', async importOriginal => ({ ...await importOriginal
   previewSingleClassImport: mocks.preview, confirmAccountImport: mocks.confirm }));
 
 import { TeachingClassesScreen } from './teaching-classes-screen';
+import { TeachingTeachersScreen } from './teaching-teachers-screen';
 import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { TeachingImportScreen } from './teaching-import-screen';
 import TeachingLearnersPage from '../../app/admin/teaching/learners/page';
@@ -134,6 +136,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.platformTheme; });
 
 describe('teaching workspace isolation in real React screens', () => {
+  it('includes the first class in the complete teacher class menu', async () => {
+    mocks.state.profile = admin;
+    const classes = Array.from({ length: 4 }, (_, index) => ({ id: `class-${index}`, name: `软件工程实践${index + 1}班` }));
+    mocks.teachers.mockResolvedValueOnce({ items: [{ id: 'teacher', username: 'wang', displayName: '王老师', classes, status: 'active', actions: {} }],
+      pending: [], total: 1, page: 1, pageSize: 20 });
+    render(<TeachingTeachersScreen />);
+    fireEvent.keyDown(await screen.findByRole('button', { name: '查看王老师负责的全部 4 个班级' }), { key: 'Enter' });
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.getAllByRole('menuitem').map(link => link.textContent)).toEqual(classes.map(item => item.name));
+    expect(menu.getByRole('menuitem', { name: classes[0].name }).getAttribute('href')).toContain('/classes/class-0?');
+  });
+
   it('returns a cancelled class form to the authorized workbench date and view', async () => {
     mocks.state.profile = { ...admin, id: 'teacher', role: 'user', isPlatformManager: false, cloudWorkspaceId: spaceA.id,
       modules: ['workbench', 'teaching'], permissionGrants: [{ scopeType: 'workspace', scopeId: spaceA.id,

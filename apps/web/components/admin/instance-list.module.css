@@ -1,65 +1,195 @@
-.list [data-list-mode='history'] [data-column-id='actions'] {
-  position: sticky;
-  right: 0;
-  z-index: 1;
+.list :global(.admin-workbench-list),
+.nodes {
+  container: instances / inline-size;
 }
 
-.list [data-list-mode='history'] [data-column-id='actions']::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 1px;
-  background: var(--border);
-  pointer-events: none;
+.list :global(.cel-workbench-tools) :global(.admin-list-search) {
+  width: 16rem;
 }
 
-.list [data-list-mode='history'] td[data-column-id='actions'] {
-  background-color: var(--admin-row-surface, var(--card));
+.list :global(.cel-workbench-tools) [data-slot='select-trigger'] {
+  min-width: 0;
+  width: 7.25rem;
 }
 
-.list [data-list-mode='history'] :is([data-column-id='createdAt'], [data-column-id='endedAt']) {
+@container instances (width < 58rem) {
+  .list :global(.cel-workbench-tools),
+  .list :global(.cel-workbench-tools) > div {
+    width: 100%;
+  }
+
+  .list :global(.cel-workbench-tools) :global(.admin-list-search) {
+    flex: 1 1 16rem;
+    width: auto;
+  }
+}
+
+@container instances (width < 40rem) {
+  .list :global(.cel-workbench-tools) :global(.admin-list-search) {
+    flex-basis: 100%;
+  }
+
+  .list :global(.cel-workbench-tools) [data-slot='select-trigger'] {
+    flex: 1 0 6.5rem;
+  }
+}
+
+:is(.list, .nodes) [data-slot='table'] :is(th, td)[data-column-id] {
   padding-inline: 8px;
 }
 
-@media (min-width: 48rem) {
-  @container (44rem <= width < 80rem) {
-    .list [data-list-mode='history'] [data-range-directory] {
-      --history-scale: var(--range-column-scale, 1);
-      --history-date: max(10rem, 11.5rem * var(--history-scale));
-      --history-status: calc(7rem * var(--history-scale));
-      --history-name-width: calc((100cqw - 12rem - var(--history-status) - var(--history-date) - var(--history-ip, 0rem) - var(--history-end, 0rem)) / 2 / var(--history-scale));
-    }
+:is(.list, .nodes) [data-slot='table'] td:is([data-column-id$='At'], [data-column-id$='-at'],
+  [data-column-id='created'], [data-column-id='expiry'], [data-column-id='public-ip'], [data-column-id='dnatPublicIp']) {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+:is(.list, .nodes) td[data-column-id='status'] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:is(.list, .nodes) td[data-column-id='status'] :global(.admin-pill) {
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.list [data-slot='table'] td.member[data-column-id='name'] {
+  padding-inline-start: 1.5rem;
+}
+
+:is(.list, .nodes) [data-slot='table'] td[data-column-id='actions'] [data-platform-button]:not([data-size^='icon']) {
+  padding-inline: 6px;
+}
+
+.nodes [data-column-level='secondary'] {
+  --instance-actions-width: 8rem;
+}
+
+.nodes td[data-column-id='actions'] > div {
+  flex-wrap: wrap;
+}
+
+@container instances (width < 32rem) {
+  :is(.list, .nodes) [data-slot='admin-data-table-frame'] {
+    --instance-actions-width: 6.5rem;
+    --instance-status-width: 5.5rem;
   }
-  @container (width >= 58rem) {
-    .list [data-list-mode='history'] [data-range-directory] {
-      --history-ip: calc(10rem * var(--history-scale));
-    }
+
+  .list [data-range-directory] {
+    --instance-status-width: calc(5.5rem / var(--range-column-scale, 1));
   }
-  @container (width >= 69rem) {
-    .list [data-list-mode='history'] [data-range-directory] {
-      --history-end: var(--history-date);
-    }
+
+  :is(.list, .nodes) td[data-column-id='actions'] > div {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    white-space: normal;
   }
+
+  .list [data-slot='instance-row-actions'] svg:first-child:not(:last-child) {
+    display: none;
+  }
+
+  .list td[data-column-id='actions'] [data-platform-button] {
+    height: auto;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .nodes td[data-column-id='actions'] [data-size='icon-sm'] {
+    align-self: center;
+  }
+
+  .list [data-slot='table'] td.member[data-column-id='name'] {
+    padding-inline-start: 1rem;
+  }
+}
+
+.summary {
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: normal;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  color: var(--muted-foreground);
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  min-height: 1.625rem;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.toggle svg {
+  width: 14px;
+  height: 14px;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.5rem 1rem;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
+
+.details > div {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px;
+}
+
+.details dt {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.dialogTable td[data-label] {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 @container (width < 32rem) {
-  .list [data-list-mode='history'] [data-range-directory] {
-    --history-actions-width: 6.75rem;
-    --history-name-width: calc((100cqw - var(--history-actions-width)) / var(--range-column-scale, 1));
+  .dialogTable,
+  .dialogTable tbody,
+  .dialogTable tbody tr {
+    display: block;
+    width: 100%;
   }
 
-  .list [data-list-mode='history'] [data-slot='range-history-detail-action'] {
-    flex-direction: column;
-    align-items: stretch;
-  }
-}
-
-@media (min-width: 1024px) and (max-width: 1280px) {
-  .list :global(.cel-workbench-tools) div:has(> input[type='search']) {
-    width: clamp(8rem, 15vw, 12rem);
+  .dialogTable colgroup {
+    display: none;
   }
 
-  .list :global(.cel-workbench-tools) [aria-label='筛选实例状态'] {
-    min-width: 7rem;
+  .dialogTable thead[data-slot='table-header'] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .dialogTable tbody td[data-label] {
+    display: grid;
+    grid-template-columns: 6.25rem minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+    height: auto;
+    padding: 5px 8px;
+  }
+
+  .dialogTable td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font: 500 12px/1.4 var(--platform-font-sans);
   }
 }

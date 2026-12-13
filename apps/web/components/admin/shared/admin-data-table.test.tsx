@@ -202,16 +202,14 @@ describe('AdminDataTable', () => {
       </AdminDataTable>,
     );
 
-    expect(screen.getByRole('columnheader', { name: '镜像' }).className).toContain('hidden md:table-cell');
-    expect(screen.getByRole('columnheader', { name: '更新时间' }).className).toContain('hidden lg:table-cell');
-    expect(screen.getByRole('columnheader', { name: '详情' }).className).toContain('hidden xl:table-cell');
+    expect(screen.getByRole('columnheader', { name: '镜像' }).dataset.columnPriority).toBe('secondary');
+    expect(screen.getByRole('columnheader', { name: '更新时间' }).dataset.columnPriority).toBe('tertiary');
+    expect(screen.getByRole('columnheader', { name: '详情' }).dataset.columnPriority).toBe('detail');
     expect(screen.getByRole('columnheader', { name: '操作' }).className).toContain('text-right');
     expect(screen.getByRole('columnheader', { name: '实例名称' }).className).toContain('overflow-hidden');
     expect(screen.getByRole('columnheader', { name: '实例名称' }).className).toContain('whitespace-normal');
     const tableColumns = screen.getByRole('table', { name: '实例列表' }).querySelectorAll('col');
-    expect(tableColumns[1].className).toContain('hidden md:table-column');
-    expect(tableColumns[2].className).toContain('hidden lg:table-column');
-    expect(tableColumns[3].className).toContain('hidden xl:table-column');
+    expect(Array.from(tableColumns, column => column.dataset.columnPriority)).toEqual(columns.map(column => column.priority));
   });
 
   it('applies feature-owned column widths through the shared colgroup', () => {
@@ -239,13 +237,29 @@ describe('AdminDataTable', () => {
     expect(tableColumns[1].getAttribute('style') ?? '').toContain('width: 12rem');
   });
 
-  it('uses explicit static Tailwind utilities for responsive colgroup priorities', () => {
-    const source = readFileSync(resolve(process.cwd(), 'components/admin/shared/admin-data-table.tsx'), 'utf8');
-
-    expect(source).not.toContain('.replace(');
-    expect(source).toContain("'hidden md:table-column'");
-    expect(source).toContain("'hidden lg:table-column'");
-    expect(source).toContain("'hidden xl:table-column'");
+  it('uses the outer scrollport even when the table is wider than the available space', () => {
+    const columns = (['primary', 'secondary', 'tertiary', 'detail'] as const).map(priority => ({ id: priority, priority, label: priority }));
+    render(<div className="admin-table-scroll">
+      <AdminDataTable label="窄表" columns={columns}>{(all, visible) =>
+        <TableRow><AdminDataTableCell column={all[0]}>{visible.map(column => column.id).join('/')}</AdminDataTableCell></TableRow>
+      }</AdminDataTable>
+    </div>);
+    const frame = screen.getByRole('table').closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
+    const viewport = frame.parentElement!;
+    Object.defineProperty(frame, 'clientWidth', { value: 1540 });
+    for (const [width, level, labels] of [
+      [1360, 'detail', 'primary/secondary/tertiary/detail'],
+      [1090, 'tertiary', 'primary/secondary/tertiary'],
+      [767, 'secondary', 'primary/secondary'],
+      [340, 'primary', 'primary'],
+      [0, 'primary', 'primary'],
+      [1280, 'detail', 'primary/secondary/tertiary/detail'],
+    ] as const) {
+      Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: width });
+      act(() => ResizeObserverMock.notify(viewport));
+      expect(frame.dataset.columnLevel).toBe(level);
+      expect(screen.getByRole('cell').textContent).toBe(labels);
+    }
   });
 
   it('reserves readable space only for columns visible at each breakpoint', () => {
@@ -295,8 +309,8 @@ describe('AdminDataTable', () => {
       </AdminDataTable>,
     );
 
-    expect(screen.getByRole('cell', { name: 'Ubuntu' }).className).toContain('hidden md:table-cell');
-    expect(screen.getByRole('cell', { name: '详情' }).className).toContain('hidden xl:table-cell');
+    expect(screen.getByRole('cell', { name: 'Ubuntu' }).dataset.columnPriority).toBe('secondary');
+    expect(screen.getByRole('cell', { name: '详情' }).dataset.columnPriority).toBe('detail');
     expect(screen.getByRole('cell', { name: '更多操作' }).className).toContain('text-right');
   });
 
@@ -408,24 +422,14 @@ describe('AdminDataTable', () => {
   });
 
   it('spans only rendered headers when a breakpoint hides or restores a field in an empty table', () => {
-    const original = window.matchMedia;
-    const medium = Object.assign(new EventTarget(), { matches: true });
-    vi.stubGlobal('matchMedia', (query: string) =>
-      query === '(min-width: 48rem)' ? medium : Object.assign(new EventTarget(), { matches: false }));
-    try {
-      render(<AdminDataTable columns={instanceColumns} label="实例历史">{columns =>
-        <AdminDataTableState columns={columns} variant="empty" title="暂无实例历史" description="" />
-      }</AdminDataTable>);
-      const cell = screen.getByRole('cell');
-      expect(cell.getAttribute('colspan')).toBe('4');
-      medium.matches = false;
-      act(() => { medium.dispatchEvent(new Event('change')); });
-      expect(cell.getAttribute('colspan')).toBe('3');
-      medium.matches = true;
-      act(() => { medium.dispatchEvent(new Event('change')); });
-      expect(cell.getAttribute('colspan')).toBe('4');
-    } finally {
-      vi.stubGlobal('matchMedia', original);
+    render(<AdminDataTable columns={instanceColumns} label="实例历史">{columns =>
+      <AdminDataTableState columns={columns} variant="empty" title="暂无实例历史" description="" />
+    }</AdminDataTable>);
+    const frame = screen.getByRole('table').closest('[data-slot="admin-data-table-frame"]')!;
+    for (const [width, span] of [[720, 4], [719, 3], [760, 4]]) {
+      Object.defineProperty(frame, 'clientWidth', { configurable: true, value: width });
+      act(() => ResizeObserverMock.notify(frame));
+      expect(screen.getByRole('cell').getAttribute('colspan')).toBe(String(span));
     }
   });
 });

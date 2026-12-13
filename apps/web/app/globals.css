@@ -1425,16 +1425,14 @@ button.admin-page-header-metric[aria-pressed="true"] {
   --admin-table-min-width: var(--admin-table-min-primary);
 }
 
-@media (min-width: 768px) {
-  [data-slot='admin-data-table-frame'] { --admin-table-min-width: var(--admin-table-min-secondary); }
-}
+[data-column-level='secondary'] { --admin-table-min-width: var(--admin-table-min-secondary); }
+[data-column-level='tertiary'] { --admin-table-min-width: var(--admin-table-min-tertiary); }
+[data-column-level='detail'] { --admin-table-min-width: var(--admin-table-min-detail); }
 
-@media (min-width: 1024px) {
-  [data-slot='admin-data-table-frame'] { --admin-table-min-width: var(--admin-table-min-tertiary); }
-}
-
-@media (min-width: 1280px) {
-  [data-slot='admin-data-table-frame'] { --admin-table-min-width: var(--admin-table-min-detail); }
+[data-column-level='primary'] [data-column-priority='secondary'],
+[data-column-level]:is([data-column-level='primary'], [data-column-level='secondary']) [data-column-priority='tertiary'],
+[data-column-level]:not([data-column-level='detail']) [data-column-priority='detail'] {
+  display: none;
 }
 
 [data-slot='admin-data-table-frame'] [data-slot='table'] {
@@ -2083,6 +2081,7 @@ button.admin-page-header-metric[aria-pressed="true"] {
 }
 
 .admin-pagination {
+  container: pagination / inline-size;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2216,6 +2215,37 @@ button.admin-page-header-metric[aria-pressed="true"] {
   margin: 0;
 }
 
+@container pagination (max-width: 26rem) {
+  .admin-pagination-meta, .admin-pagination-actions {
+    width: 100%;
+    justify-content: space-between;
+    column-gap: 6px;
+  }
+  .admin-pagination-summary {
+    min-width: 0;
+  }
+  .admin-pagination-actions[data-short-list] {
+    justify-content: center;
+  }
+  .admin-pagination-actions[data-short-list] .admin-pagination-jump,
+  .admin-pagination-actions:has(.admin-pagination-jump):not([data-short-list]) li:not(:first-child, :last-child, :has([aria-current='page'])) {
+    display: none;
+  }
+  .admin-pagination-jump {
+    border: 0;
+    padding-inline-start: 0;
+  }
+}
+
+@container pagination (max-width: 17rem) {
+  .admin-pagination-actions {
+    justify-content: center;
+  }
+  .admin-pagination-actions .admin-pagination-jump {
+    display: none;
+  }
+}
+
 .billing-pending-list .admin-paginated-list-body {
   max-height: min(20rem, 45dvh);
 }
@@ -2268,6 +2298,7 @@ button.admin-page-header-metric[aria-pressed="true"] {
   width: min(34rem, calc(100vw - 2rem));
   max-width: calc(100vw - 2rem);
   max-height: calc(100dvh - 2rem);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 0;
   padding: 0;
@@ -2286,6 +2317,7 @@ button.admin-page-header-metric[aria-pressed="true"] {
 }
 
 .admin-dialog-header {
+  min-width: 0;
   gap: 6px;
   padding: 16px 48px 12px 20px;
   border-bottom: 1px solid var(--border);
@@ -2296,6 +2328,7 @@ button.admin-page-header-metric[aria-pressed="true"] {
 }
 
 .admin-dialog-body {
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   padding: 16px 20px;

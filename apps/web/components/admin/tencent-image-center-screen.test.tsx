@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CloudWorkspaceView, TencentCloudImagesInput, TencentCloudImagesPayload } from '@/lib/admin-types';
 const { images, assets } = vi.hoisted(() => ({ images: vi.fn(), assets: vi.fn() }));
@@ -12,6 +12,26 @@ function cloud() { fireEvent.mouseDown(screen.getByRole('tab', { name: '云上�
 describe('Tencent images in the image center', () => {
   beforeEach(() => { vi.clearAllMocks(); assets.mockResolvedValue({ items: [] }); images.mockImplementation(async (_url, _token, input) => result(input)); });
   afterEach(cleanup);
+  it('keeps compact cloud metadata available and resets the list when the scope changes', async () => {
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(341);
+    try {
+      render(<TencentImageCenterScreen apiBaseUrl="https://fixture.invalid" workspace={workspace} />);
+      await screen.findByText('当前没有该类型镜像');
+      cloud();
+      expect(await screen.findByText('南京 · img-fixture')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '查看镜像详情 腾讯测试镜像' }));
+      const details = await screen.findByRole('dialog', { name: '镜像详情' });
+      expect(within(details).getByText('Ubuntu')).toBeTruthy();
+      const list = () => screen.getByRole('region', { name: '列表内容，可滚动' });
+      list().scrollLeft = 175;
+      fireEvent.mouseDown(screen.getByRole('tab', { name: '腾讯云公共镜像' }));
+      await waitFor(() => expect(images).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.objectContaining({ scope: 'public' })));
+      expect(list().scrollLeft).toBe(0);
+      expect(screen.queryByRole('dialog', { name: '镜像详情' })).toBeNull();
+    } finally {
+      width.mockRestore();
+    }
+  });
   it('queries only the current workspace context and never renders credentials or an account selector', async () => {
     render(<TencentImageCenterScreen apiBaseUrl="https://fixture.invalid" workspace={workspace} />);
     await screen.findByText('当前没有该类型镜像'); cloud();

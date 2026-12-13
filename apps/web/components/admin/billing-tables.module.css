@@ -1,0 +1,68 @@
+.list, .alerts {
+  container: billing-list / inline-size;
+  min-width: 0;
+}
+
+.alerts { grid-template-columns: minmax(0, 1fr); }
+
+@media (max-width: 900px), (max-height: 680px) {
+  .page:global(.admin-pagination-screen) { height: auto; min-height: 100%; }
+  .page > :global(.admin-pagination-surface) { flex: none; overflow: visible; }
+  .page .list:global(.admin-paginated-list) { flex: none; grid-template-rows: auto auto; }
+  .page .list > :global(.admin-paginated-list-body) { max-height: max(18rem, 55dvh); }
+}
+
+@container billing-list (width < 45.5rem) {
+  .list [data-slot='admin-data-table-frame'],
+  .alerts [data-slot='admin-data-table-frame'] {
+    --admin-table-min-width: 0px;
+  }
+
+  .list :is(table, thead, tbody), .alerts :is(table, thead, tbody) {
+    display: block;
+    width: 100%;
+  }
+
+  .list colgroup, .alerts colgroup { display: none; }
+  .list tr, .alerts tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(8.5rem, 36%);
+    align-items: center;
+    width: 100%;
+  }
+  .list tr :is(th, td)[data-column-id], .alerts tr :is(th, td)[data-column-id] {
+    height: auto;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 0;
+  }
+  .list thead tr, .alerts thead tr { align-items: stretch; }
+  .list td[colspan], .alerts td[colspan] { grid-column: 1 / -1; }
+  .list tbody tr + tr, .alerts tbody tr + tr { border-top: 1px solid var(--border); }
+  .list th:not([data-column-id='name'], [data-column-id='task'], [data-column-id='amount']),
+  .alerts th:not([data-column-id='resource'], [data-column-id='action']) { display: none; }
+  .list [data-column-id='amount'] { grid-area: 1 / 2; }
+  .list td[data-column-id='amount'] span, .list td[data-column-id='name'] [data-slot='admin-data-table-text'] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .summary td[data-column-id='tasks'] { text-align: left; }
+  .summary td[data-column-id='tasks']::before { content: '任务数 '; }
+  .summary td[data-column-id='envs']::before { content: '环境数 '; }
+  .summary td:is([data-column-id='tasks'], [data-column-id='envs']) [data-slot='admin-data-table-text'] { display: inline; }
+  .summary td[data-column-id='actions'], .entries td[data-column-id='action'] { grid-column: 2; }
+  .entries td[data-column-id='status'] { grid-area: 2 / 1; }
+  .entries td[data-column-id='action'] { grid-row: 2; text-align: right; }
+  .entries td[data-column-id='type'] { grid-column: 1 / -1; }
+  .items td[data-column-id='status'], .items td[data-column-id='resource'] { text-align: right; }
+  .items td [data-slot='admin-data-table-text'] { white-space: normal; overflow-wrap: anywhere; }
+  .alerts tr { grid-template-columns: minmax(0, 1fr) 7rem; }
+  .alerts td[data-column-id='action'] { grid-area: 1 / 2; }
+  .alerts td[data-column-id='resource'] > div { flex-wrap: wrap; }
+  .alerts td[data-column-id='source'], .alerts td[data-column-id='reason'] {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .alerts td[data-column-id='source'] > div { display: inline; white-space: normal; margin-inline-end: 8px; }
+}

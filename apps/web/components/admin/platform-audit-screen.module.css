@@ -1,0 +1,30 @@
+.screen .range[data-platform-button] {
+  height: auto;
+  min-height: 2rem;
+  padding-block: 5px;
+}
+
+.screen :global(.admin-page-header-tools > .admin-list-search) {
+  min-width: min(13rem, 100%);
+}
+
+@container page-header (max-width: 43rem) {
+  .screen :global(.admin-page-header-tools) {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: 9rem minmax(0, 1fr);
+    gap: 8px;
+  }
+  .screen :global(.admin-page-header-tools > .admin-list-search),
+  .screen .range {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .screen :global(.admin-page-header-tools > [data-slot='select-trigger']) {
+    min-width: 0;
+    width: 100%;
+  }
+  .screen :global([data-slot='admin-page-header-actions']) {
+    grid-column: 1 / -1;
+  }
+}

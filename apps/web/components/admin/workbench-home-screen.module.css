@@ -10,6 +10,7 @@
   padding-inline: 13px;
 }
 .section {
+  container-type: inline-size;
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -47,11 +48,17 @@
   gap: 24px;
   min-width: 0;
 }
-.managedResources { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 1fr; }
+.managedResources { grid-template-columns: minmax(0, 1fr); }
 .managedResources > [data-full-width], .managedResources > :only-child,
 .managedResources > [data-full-width] + :last-child { grid-column: 1 / -1; }
 .managedResources > .section { display: flex; flex-direction: column; }
 .managedResources > .section > :global(.admin-paginated-list) { flex: 1; }
+.rowDetails {
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-meta);
+  font-weight: 400;
+  white-space: normal;
+}
 .state {
   padding: 20px 12px;
   white-space: normal;

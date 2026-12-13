@@ -27,6 +27,7 @@ import { TableLoadingState } from './shared/table-loading-state';
 import { TeachingConfigSheet } from './teaching-config-sheet';
 import { TeachingInstanceReboot, type RebootReceipt } from './teaching-instance-reboot';
 import styles from './teaching-instances-screen.module.css';
+import lists from './teaching-lists.module.css';
 import { TeachingInstancePower, type TeachingPowerAction } from './teaching-instance-power';
 import { teachingErrorMessage, useTeachingWorkspaceScope } from './teaching-workspace-scope';
 import { taskKindLabel, type TaskKind } from './theory/assessment-model';
@@ -57,7 +58,7 @@ const jobTypes: Record<string, string> = {
   reset: '重置', economical_stop: '节省停机', resume: '恢复开机', change_expiry: '调整期限',
 };
 const activityColumns: readonly AdminDataColumn[] = [
-  { id: 'kind', label: '作业', priority: 'primary', minWidth: '6rem' },
+  { id: 'kind', label: '作业', priority: 'primary', width: 'auto', minWidth: '6rem' },
   { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
   { id: 'created', label: '发起时间', priority: 'secondary', width: '10.5rem', align: 'right' },
   { id: 'finished', label: '完成时间', priority: 'secondary', width: '10.5rem', align: 'right' },
@@ -86,7 +87,12 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
     !jobs ? <TableLoadingState columnCount={columns.length} rowCount={2} label="正在读取作业记录" />
       : !jobs.items.length ? <AdminDataTableState columns={columns} title="暂无作业记录" variant="empty" />
         : jobs.items.map(job => <TableRow key={job.id}>
-          <AdminDataTableCell column={columns[0]}>{jobTypes[job.jobType] ?? '实例作业'}</AdminDataTableCell>
+          <AdminDataTableCell column={columns[0]}>
+            <span>{jobTypes[job.jobType] ?? '实例作业'}</span>
+            <div className="text-xs text-muted-foreground whitespace-normal @min-[45rem]:hidden">
+              发起 {dateLabel(job.createdAt)}{job.finishedAt && <div>完成 {dateLabel(job.finishedAt)}</div>}
+            </div>
+          </AdminDataTableCell>
           <AdminDataTableCell column={columns[1]}><StatusBadge status={job.status} /></AdminDataTableCell>
           <AdminDataTableCell column={columns[2]}><time className="font-mono" dateTime={job.createdAt}>{dateLabel(job.createdAt)}</time></AdminDataTableCell>
           <AdminDataTableCell column={columns[3]}>{job.finishedAt
@@ -94,7 +100,7 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
         </TableRow>)
   }</AdminDataTable>;
   const jobsPanel = readError || <>
-    {table}
+    <div className={`admin-table-scroll max-h-72 ${lists.list}`}>{table}</div>
     {jobs && jobs.total > jobs.pageSize && <AdminPaginationControls label="作业分页" pageSize={jobs.pageSize}
       pagination={getPagination(jobs.total, jobs.page, jobs.pageSize)} navigationOnly onPageSelect={setPage} />}
   </>;
@@ -120,15 +126,15 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
 
 function instanceColumns(mode: Mode): readonly AdminDataColumn[] {
   return [
-    { id: 'name', label: mode === 'single' ? '实例名称' : '编排名称', priority: 'primary', width: '15%', minWidth: '7.625rem' },
-    { id: 'className', label: '班级', priority: 'secondary', width: '9%', minWidth: '4.625rem' },
-    { id: 'username', label: '学员', priority: 'primary', width: '9%', minWidth: '4.625rem' },
-    { id: 'taskName', label: '班级任务', priority: 'secondary', width: '12%', minWidth: '6.125rem' },
-    { id: 'questionName', label: '题目', priority: 'tertiary', width: '8%', minWidth: '4.125rem' },
-    { id: 'connection', label: mode === 'single' ? 'IP 地址' : '节点数', priority: 'tertiary', width: '13.5%', minWidth: '6.875rem', align: mode === 'single' ? 'left' : 'right' },
-    { id: 'status', label: '状态', priority: 'primary', width: '9.5%', minWidth: '4.875rem' },
-    { id: 'deadline', label: '使用截止', priority: 'primary', width: '15%', minWidth: '7.625rem', align: 'right' },
-    { id: 'actions', label: '操作', priority: 'primary', width: '9%', minWidth: '4.625rem' },
+    { id: 'name', label: mode === 'single' ? '实例名称' : '编排名称', priority: 'primary', width: 'auto', minWidth: '8rem' },
+    { id: 'className', label: '班级', priority: 'tertiary', width: 'auto', minWidth: '7rem' },
+    { id: 'username', label: '学员', priority: 'secondary', width: 'auto', minWidth: '6rem' },
+    { id: 'taskName', label: '班级任务', priority: 'tertiary', width: 'auto', minWidth: '8rem' },
+    { id: 'questionName', label: '题目', priority: 'detail', width: 'auto', minWidth: '8rem' },
+    { id: 'connection', label: mode === 'single' ? 'IP 地址' : '节点数', priority: 'secondary', width: mode === 'single' ? '10rem' : '5rem', align: mode === 'single' ? 'left' : 'right' },
+    { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
+    { id: 'deadline', label: '使用截止', priority: 'secondary', width: '10.5rem', align: 'right' },
+    { id: 'actions', label: '操作', priority: 'primary', width: '5.5rem' },
   ];
 }
 const views = [{ value: 'current', label: '当前实例' }, { value: 'history', label: '历史实例' }];
@@ -353,7 +359,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
         {taskScope && <span className="px-1 text-xs font-medium text-muted-foreground">{taskScope}</span>}
         {(search || status || classId && !taskScope) && <Button type="button" size="sm" variant="ghost" onClick={clearFilters}>清除筛选</Button>}
       </>}>
-      <AdminPaginatedList className={styles.list} footer={list.data?.total !== 0 && <AdminPaginationControls label="实例分页" pageSize={pageSize}
+      <AdminPaginatedList className={`${styles.list} ${lists.list}`} footer={list.data?.total !== 0 && <AdminPaginationControls label="实例分页" pageSize={pageSize}
         pagination={getPagination(list.data?.total ?? 0, page, pageSize)} isTotalKnown={Boolean(list.data)}
         isPending={readable && !list.error && !list.data} onPageSelect={value => change({ page: String(value) })}
         onPageSizeChange={value => { setPageSize(value); change({ pageSize: String(value) }); }} />}>
@@ -363,8 +369,12 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
           : !list.data ? <TableLoadingState columnCount={shown.length} rowCount={2} label="正在加载班级实例" />
           : !list.data.items.length ? <AdminDataTableState columns={shown} title={filtered ? '没有匹配的实例' : view === 'current' ? '暂无当前实例' : '暂无历史实例'} variant="empty" />
           : list.data.items.map(row => <TableRow key={row.id}>{shown.map(column => <AdminDataTableCell key={column.id} column={column}>
-            {column.id === 'name' ? <AdminDataTableText asChild><button type="button" className="max-w-full rounded-sm text-left font-semibold underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            {column.id === 'name' ? <><AdminDataTableText asChild><button type="button" className="max-w-full rounded-sm text-left font-semibold underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
               id={`teaching-resource-${row.id}`} onClick={() => open(row)}>{row.name}</button></AdminDataTableText>
+              <div className="text-xs text-muted-foreground @min-[45rem]:hidden">
+                <span className="block truncate">学员 {row.username}</span>
+                <time className="whitespace-normal" dateTime={row.deadline}>截止 {dateLabel(row.deadline)}</time>
+              </div></>
             : column.id === 'status' ? <InstanceStatus row={row} />
             : column.id === 'connection' ? <AdminDataTableText className={styles.connection}>{(mode === 'single' ? row.ip : row.nodeCount) ?? '—'}</AdminDataTableText>
             : column.id === 'deadline' ? <AdminDataTableText asChild className="font-mono text-xs"><time dateTime={row.deadline}>{dateLabel(row.deadline)}</time></AdminDataTableText>

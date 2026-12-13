@@ -36,7 +36,7 @@ export function PaperDeleteDialog({ id, onClose, onDeleted }: {
       <Button type="button" variant="outline" disabled={mutation.busy} onClick={onClose}>{data?.canDelete ? '取消' : '关闭'}</Button>
       {data?.canDelete && <Button type="button" variant="destructive" disabled={mutation.busy} onClick={remove}>确认删除</Button>}
     </>}>
-    <div className="grid gap-3 text-sm">
+    <div className="grid gap-3 text-sm [overflow-wrap:anywhere]">
       {!data && !preview.error && <p role="status">正在检查任务引用…</p>}
       {data?.canDelete && <>
         <p>确认删除“{data.title}”？</p>

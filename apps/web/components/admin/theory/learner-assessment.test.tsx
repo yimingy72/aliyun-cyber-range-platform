@@ -8,6 +8,9 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(mocks.query),
   useRouter: () => ({ push: mocks.push, replace: vi.fn() }),
 }));
+vi.mock('../use-admin-session', () => ({
+  useAdminSession: () => ({ token: 'test-session', isReady: true }),
+}));
 vi.mock('./workspace', async () => ({
   ...await vi.importActual('./workspace'),
   useTheoryRequest: () => ({ source: 'learner', profile: { id: 'learner' }, request: mocks.request }),
@@ -31,6 +34,43 @@ beforeEach(() => {
   mocks.request.mockImplementation(async (path: string) => path.endsWith('/tasks/task') ? task : attempt);
 });
 afterEach(() => { cleanup(); sessionStorage.clear(); window.history.replaceState(null, '', '/'); });
+
+it('distinguishes same-score practice attempts in the task cell and opens the selected round', async () => {
+  mocks.query = 'kind=practice&taskId=task';
+  const items = [2, 1].map(number => ({
+    attemptId: `r${number}`, taskId: task.id, taskTitle: '同场练习', kind: 'practice', className: task.className,
+    number, score: 94, totalPoints: 100, aggregateScore: 94, aggregation: 'highest',
+    endedAt: `2026-12-13T0${number}:34:00Z`, items: [],
+  }));
+  mocks.request.mockResolvedValue({ items, total: 2, page: 1, pageSize: 20, serverNow: now });
+  render(<LearnerAssessment records />);
+  const buttons = await screen.findAllByRole('button', { name: '同场练习' });
+  expect(buttons).toHaveLength(2);
+  items.forEach(({ number, endedAt }, index) => {
+    expect(within(buttons[index]).getByText(`第 ${number} 轮`)).toBeTruthy();
+    expect(within(buttons[index]).getByText(/交卷/).getAttribute('datetime')).toBe(endedAt);
+  });
+  fireEvent.click(buttons[1]);
+  expect(await screen.findByRole('dialog', { name: '同场练习 · 第 1 轮' })).toBeTruthy();
+});
+
+it.each(['assessment', 'practice'] as const)('refreshes the filtered %s list and clears the date without changing task kind', async kind => {
+  mocks.query = 'date=2026-12-13&phase=ended';
+  const label = kind === 'practice' ? '练习' : '考核';
+  const items = [{ ...task, kind, activeAttemptId: null, phase: 'ended', resultStatus: 'available', category: 'mixed' }];
+  mocks.request.mockResolvedValue({ items, total: 1, page: 1, pageSize: 20, serverNow: now });
+  render(<LearnerAssessment kind={kind} />);
+  const result = await screen.findByRole('link', { name: '查看成绩' });
+  expect(result.closest('td')?.dataset.columnId).toBe('actions');
+  expect(result.getAttribute('href')).toContain('fromDate=2026-12-13');
+  expect(screen.getByLabelText('开放日期')).toHaveProperty('value', '2026-12-13');
+  fireEvent.click(screen.getByRole('button', { name: `刷新${label}列表` }));
+  await waitFor(() => expect(mocks.request).toHaveBeenCalledTimes(2));
+  expect(mocks.request.mock.calls[1][0]).toContain('scheduleDate=2026-12-13');
+  fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+  expect(screen.getByLabelText('开放日期')).toHaveProperty('value', '');
+  expect(window.location.pathname + window.location.search).toBe(kind === 'practice' ? '/admin/assessment/practice' : '/admin/assessment');
+});
 
 it('reveals the opened answer card above a scrolled question and keeps answer drafts when closing it', async () => {
   render(<LearnerAssessment id="task" />);

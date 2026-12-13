@@ -34,6 +34,21 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('UI02 account identification', () => {
+  it('keeps the selected learner identifiable in a narrow table and clears the action group', async () => {
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(340);
+    try {
+      render(<PlatformAccountsScreen initialQuery="view=learners" />);
+      const checkbox = await screen.findByRole('checkbox', { name: /选择账号.*攻防二班/ });
+      const name = checkbox.closest('tr')!.querySelector('[data-column-id="name"]')!;
+      expect(name.textContent).toContain('有效 · 攻防二班');
+      expect(name.textContent).toContain('到期 2099');
+      fireEvent.click(checkbox);
+      const actions = screen.getByRole('group', { name: '用户批量操作' });
+      expect(within(actions).getByRole('button', { name: '批量停用' })).toHaveProperty('disabled', false);
+      fireEvent.click(within(actions).getByRole('button', { name: '清除选择' }));
+      expect(screen.queryByRole('group', { name: '用户批量操作' })).toBeNull();
+    } finally { width.mockRestore(); }
+  });
   it('opens the staff creation link once after its catalog loads and closes on revocation', async () => {
     let finishRoles!: (roles: []) => void;
     mocks.roles.mockReturnValueOnce(new Promise(resolve => { finishRoles = resolve; }));

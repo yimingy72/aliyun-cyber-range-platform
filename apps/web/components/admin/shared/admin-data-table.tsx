@@ -1,6 +1,6 @@
 'use client';
 
-import { type ComponentProps, type CSSProperties, type ReactNode, isValidElement, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type ComponentProps, type CSSProperties, type ReactNode, isValidElement, memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Slot } from 'radix-ui';
 
 import { AsyncContentState } from '@/components/admin/shared/async-content-state';
@@ -35,7 +35,7 @@ export type AdminDataColumn = {
 interface AdminDataTableProps {
   label: string;
   columns: readonly AdminDataColumn[];
-  children: (columns: readonly AdminDataColumn[]) => ReactNode;
+  children: (columns: readonly AdminDataColumn[], visibleColumns: readonly AdminDataColumn[]) => ReactNode;
   contentVersion?: number;
   isRefreshing?: boolean;
   rangeDirectory?: boolean;
@@ -68,27 +68,28 @@ interface AdminDataTableTextProps {
   tooltipContent?: ReactNode;
 }
 
-const columnLayout = {
-  primary: { level: 0, cell: undefined, col: undefined },
-  secondary: { level: 1, cell: 'hidden md:table-cell', col: 'hidden md:table-column' },
-  tertiary: { level: 2, cell: 'hidden lg:table-cell', col: 'hidden lg:table-column' },
-  detail: { level: 3, cell: 'hidden xl:table-cell', col: 'hidden xl:table-column' },
-} as const;
-// Match the md/lg/xl queries that show the actual headers and colgroup. Row content and table width do not change visibility.
-let viewportQueries: MediaQueryList[] | undefined;
-function columnBreakpoints() {
-  return viewportQueries ??= [48, 64, 80].map(rem => window.matchMedia(`(min-width: ${rem}rem)`));
-}
-const allColumns = () => columnLayout.detail.level;
-const noSubscription = () => () => {};
-function currentColumnLevel() {
-  return typeof window.matchMedia === 'function' ? columnBreakpoints().filter(query => query.matches).length : allColumns();
-}
-function subscribeColumnLevel(update: () => void) {
-  if (typeof window.matchMedia !== 'function') return noSubscription();
-  const queries = columnBreakpoints();
-  for (const query of queries) query.addEventListener('change', update);
-  return () => { for (const query of queries) query.removeEventListener('change', update); };
+const columnBreakpoints = { primary: 0, secondary: 45, tertiary: 62, detail: 80 } as const;
+type ColumnLevel = AdminDataColumn['priority'];
+
+function useTableWidth(responsive: boolean) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [level, setLevel] = useState<ColumnLevel>('detail');
+  useLayoutEffect(() => {
+    if (!responsive || !frame.current) return;
+    const viewport = frame.current.closest<HTMLElement>('.admin-table-scroll') ?? frame.current;
+    function measure() {
+      if (!viewport.clientWidth) return;
+      const width = viewport.clientWidth / (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+      setLevel(width >= columnBreakpoints.detail ? 'detail' : width >= columnBreakpoints.tertiary ? 'tertiary'
+        : width >= columnBreakpoints.secondary ? 'secondary' : 'primary');
+    }
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [responsive]);
+  return { frame, level: responsive ? level : 'primary' as const };
 }
 
 const overflowMeasurements = new WeakMap<Element, () => void>();
@@ -120,32 +121,36 @@ function rangeColumnWidth(column: AdminDataColumn, width: string) {
 
 export function AdminDataTable({ label, columns, children, contentVersion, isRefreshing = false, rangeDirectory = false }: AdminDataTableProps) {
   const responsive = columns.some(column => column.priority !== 'primary');
-  const level = useSyncExternalStore(responsive ? subscribeColumnLevel : noSubscription, responsive ? currentColumnLevel : allColumns, allColumns);
-  const visibleColumnCount = responsive ? columns.filter(column => columnLayout[column.priority].level <= level).length : columns.length;
-  const minimumWidths = useMemo(() => Object.fromEntries(Object.entries(columnLayout).map(([priority, { level }]) => [
+  const { frame, level } = useTableWidth(responsive);
+  const visibleColumns = useMemo(() => responsive
+    ? columns.filter(column => columnBreakpoints[column.priority] <= columnBreakpoints[level])
+    : columns, [columns, level, responsive]);
+  const minimumWidths = useMemo(() => Object.fromEntries(Object.entries(columnBreakpoints).map(([priority, minimum]) => [
     `--admin-table-min-${priority}`,
-    `calc(${columns.filter(column => columnLayout[column.priority].level <= level)
+    `calc(${columns.filter(column => columnBreakpoints[column.priority] <= minimum)
       .map(column => {
-        const min = column.minWidth ?? (column.width?.endsWith('%') ? '7rem' : column.width ?? '14rem');
+        const min = column.minWidth ?? (column.width?.endsWith('%') ? '7rem' : column.width === 'auto' ? '14rem' : column.width ?? '14rem');
         return rangeDirectory ? rangeColumnWidth(column, min) : min;
       }).join(' + ') || '0px'})`,
   ])) as CSSProperties, [columns, rangeDirectory]);
   return (
     <TooltipProvider>
       <div
+        ref={frame}
         className="relative w-full overflow-hidden"
+        data-column-level={level}
         data-refreshing={isRefreshing || undefined}
         data-slot="admin-data-table-frame"
         data-range-directory={rangeDirectory || undefined}
         style={minimumWidths}
       >
         <span aria-hidden="true" className="admin-data-table-refresh-indicator" />
-        <Table aria-busy={isRefreshing || undefined} aria-label={label} className="min-w-full table-fixed" visibleColumnCount={visibleColumnCount}>
+        <Table aria-busy={isRefreshing || undefined} aria-label={label} className="min-w-full table-fixed" visibleColumnCount={visibleColumns.length}>
           <colgroup>
             {columns.map((column) => {
               const width = rangeDirectory ? rangeColumnWidth(column, column.width ?? 'auto') : column.width ?? column.minWidth;
               return <col
-                className={columnLayout[column.priority].col}
+                data-column-priority={column.priority}
                 data-dense-column={column.id}
                 data-proportional={width?.endsWith('%') || undefined}
                 key={column.id}
@@ -158,10 +163,10 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
               {columns.map((column) => (
                 <TableHead
                   data-column-id={column.id}
+                  data-column-priority={column.priority}
                   data-align={column.align}
                   className={cn(
                     'min-w-0 overflow-hidden break-words whitespace-normal',
-                    columnLayout[column.priority].cell,
                     column.align === 'right' && 'text-right',
                   )}
                   key={column.id}
@@ -175,7 +180,7 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
             className={contentVersion === undefined ? undefined : 'admin-data-table-body-enter'}
             key={contentVersion}
           >
-            {children(columns)}
+            {children(columns, visibleColumns)}
           </TableBody>
         </Table>
       </div>
@@ -245,11 +250,11 @@ export function AdminDataTableCell({ column, className, children, ...props }: Ad
   return (
     <TableCell
       data-column-id={column.id}
+      data-column-priority={column.priority}
       data-align={column.align}
       data-numeric={typeof children === 'number' || undefined}
       className={cn(
         'min-w-0 overflow-hidden px-3 whitespace-nowrap',
-        columnLayout[column.priority].cell,
         column.align === 'right' && 'text-right',
         isActionColumn && '[&>div]:flex-nowrap',
         className,

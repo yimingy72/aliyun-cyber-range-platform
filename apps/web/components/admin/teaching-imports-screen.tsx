@@ -33,24 +33,25 @@ import { AccountPasswordRecord } from './account-password-record';
 import { ImportPagination } from './teaching-import-pagination';
 import { useUnsavedChanges } from './use-unsaved-changes';
 import { useAdminData } from './use-admin-data';
+import styles from './teaching-lists.module.css';
 
 const batchLabels = { confirming: '确认核验中', rejected: '确认未受理', running: '处理中', needs_attention: '需处理', completed: '已完成', stopped: '已停止' };
 const rowLabels = { skipped: '已跳过', queued: '等待创建', running: '创建中', completed: '已创建', pending: '待重试', failed: '失败', identity_unconfirmed: '目录结果待核验', stopped: '已停止' };
 const credentialLabels = { forbidden: '当前无权查看密码', pending: '密码操作待核验', available: '可查看密码', unavailable: '无密码保存记录' };
 const batchColumns: readonly AdminDataColumn[] = [
-  { id: 'class', label: '班级', priority: 'primary', minWidth: '10rem' },
+  { id: 'class', label: '班级', priority: 'primary', width: 'auto', minWidth: '7rem' },
   { id: 'result', label: '状态', priority: 'primary', width: '7rem' },
-  { id: 'counts', label: '创建 / 跳过 / 待处理', priority: 'primary', width: '12rem' },
-  { id: 'time', label: '确认时间', priority: 'primary', width: '11.5rem' },
+  { id: 'counts', label: '创建 / 跳过 / 待处理', priority: 'secondary', width: '12rem' },
+  { id: 'time', label: '确认时间', priority: 'secondary', width: '11rem' },
   { id: 'actions', label: '操作', priority: 'primary', width: '7rem' },
 ];
 const rowColumns: readonly AdminDataColumn[] = [
   { id: 'selection', label: '选择', priority: 'primary', width: '3rem' },
-  { id: 'line', label: '行号', priority: 'primary', width: '4rem', align: 'right' },
-  { id: 'name', label: '用户名', priority: 'primary', width: '9rem' },
-  { id: 'result', label: '执行状态', priority: 'primary', width: '8rem' },
-  { id: 'message', label: '原因与密码状态', priority: 'primary', minWidth: '12rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '13rem' },
+  { id: 'line', label: '行号', priority: 'secondary', width: '4rem', align: 'right' },
+  { id: 'name', label: '用户名', priority: 'primary', width: 'auto', minWidth: '5rem' },
+  { id: 'result', label: '执行状态', priority: 'primary', width: '9rem', minWidth: '5.5rem' },
+  { id: 'message', label: '原因与密码状态', priority: 'secondary', width: 'auto', minWidth: '10rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14rem', minWidth: '6.25rem' },
 ];
 const TeachingLegacyImports = dynamic(() => import('./teaching-legacy-imports').then(module => module.TeachingLegacyImports), {
   loading: () => <ContentActivity label="正在加载历史导入记录" />,
@@ -113,12 +114,12 @@ function TeachingImportsContent({ context, params, returnTo, classId }: ReturnTy
     query.delete('page');
     window.history.replaceState(null, '', `/admin/teaching/imports${query.size ? `?${query}` : ''}`);
   }
-  return <div className="admin-screen"><section className="admin-workbench-surface">
+  return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title="导入记录" action={<Button variant="outline" onClick={() => router.push(returnTo)}>{returnTo.startsWith('/admin/teaching/classes/') ? '返回班级' : '返回学员'}</Button>} />
     <AdminWorkbenchControls title="学员导入" views={context.isPlatformAdmin ? <div className="flex gap-2"><Button size="sm" variant={legacy ? 'outline' : 'default'} onClick={() => switchView('batches')}>导入批次</Button><Button size="sm" variant={legacy ? 'default' : 'outline'} onClick={() => switchView('legacy')}>历史待核验</Button></div> : undefined} actions={!legacy ? <Button variant="outline" onClick={() => void reload()}>刷新记录</Button> : undefined} />
     {legacy ? <TeachingLegacyImports context={context} classId={classId} page={page} onPage={changePage} /> : <>
-    <AdminPaginatedList footer={<ImportPagination page={page} total={data?.total} pageSize={data?.pageSize ?? 25} loading={loading && context.canLoad && Boolean(workspaceId)} onPage={changePage} />}>
-      <AdminDataTable label="学员导入记录" columns={batchColumns}>{columns => loading && context.canLoad && workspaceId ? <TableLoadingState columnCount={columns.length} rowCount={3} label="正在加载导入记录" />
+    <AdminPaginatedList className={styles.list} footer={<ImportPagination page={page} total={data?.total} pageSize={data?.pageSize ?? 25} loading={loading && context.canLoad && Boolean(workspaceId)} onPage={changePage} />}>
+      <AdminDataTable label="学员导入记录" columns={batchColumns}>{(columns, visible) => loading && context.canLoad && workspaceId ? <TableLoadingState columnCount={columns.length} rowCount={3} label="正在加载导入记录" />
         : error ? <AdminDataTableState columns={columns} variant="error" title="导入记录加载失败" description={teachingErrorMessage(error, context.isPlatformAdmin)} onRetry={() => void reload()} />
         : !context.canLoad || !workspaceId ? <AdminDataTableState columns={columns} variant="empty" title="当前无法读取导入记录" description={context.isPlatformAdmin ? '请在工作台的「基础配置」核对账号配置。' : '请联系管理员核验账号配置。'} />
           : !data ? <TableLoadingState columnCount={columns.length} rowCount={3} label="正在加载导入记录" />
@@ -126,8 +127,13 @@ function TeachingImportsContent({ context, params, returnTo, classId }: ReturnTy
         提交结果待确认，可查询原批次。
         <div className="mt-2 flex flex-wrap gap-2">{recoveries.filter(item => !data.items.some(batch => batch.id === item.operationId)).map(item => <Button key={item.operationId} asChild size="sm" variant="outline"><AdminRouteLink href={teachingImportHref(item.operationId, returnTo, item.classId)}>核验原批次 {item.operationId.slice(0, 8)}</AdminRouteLink></Button>)}</div>
       </AdminNotice></TableCell></TableRow> : null}{data.items.length ? data.items.map(batch => <TableRow key={batch.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
-              {column.id === 'class' ? <span>{batch.class.name} <span className="font-mono text-xs text-muted-foreground">{batch.class.code}</span></span> : null}
-              {column.id === 'result' ? <span className={`admin-pill admin-pill-${batch.status === 'completed' ? 'success' : 'warning'}`}>{batchLabels[batch.status]}</span> : null}
+              {column.id === 'class' ? <div className="grid gap-1">
+                <span className="line-clamp-2 whitespace-normal wrap-anywhere" title={batch.class.name}>{batch.class.name}</span>
+                <span className="text-xs text-muted-foreground whitespace-normal wrap-anywhere">{batch.class.code}</span>
+                {visible.length < columns.length && <span className="text-xs text-muted-foreground whitespace-normal">{localDateTime(batch.confirmedAt)}</span>}
+              </div> : null}
+              {column.id === 'result' ? <><span className={`admin-pill admin-pill-${batch.status === 'completed' ? 'success' : 'warning'}`}>{batchLabels[batch.status]}</span>
+                {visible.length < columns.length && <span className="mt-1 block text-xs text-muted-foreground whitespace-normal">创建 {batch.summary.created} · 跳过 {batch.summary.skipped}<br />待处理 {batch.summary.pending + batch.summary.running + batch.summary.failed + batch.summary.unknown}</span>}</> : null}
               {column.id === 'counts' ? <span className="font-mono">{batchCounts(batch)}</span> : null}
               {column.id === 'time' ? <span className="font-mono text-xs">{localDateTime(batch.confirmedAt)}</span> : null}
               {column.id === 'actions' ? <Button asChild size="sm" variant="outline"><AdminRouteLink href={teachingImportHref(batch.id, returnTo, classId || undefined)}>查看进度</AdminRouteLink></Button> : null}
@@ -266,11 +272,13 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
       <Button variant="outline" disabled={!batch || loading || batch.confirmationState !== 'accepted' || busy || denied} onClick={() => void run(signal => download(false, signal), undefined, { readOnly: true })}>下载普通结果</Button>
       <Button variant="outline" disabled={!canAct || !batch?.allowedActions.retry} onClick={() => void run(signal => updateTeachingImport(base, session.token!, batchId, 'retry', batch!.revision, { ...options, signal }), '已提交原批次重试请求，请查看逐行结果。')}>只重试未完成项</Button>
       <Button variant="outline" disabled={!canAct || !batch?.allowedActions.stop} onClick={() => setConfirmAction('stop')}>停止未开始项</Button>
-      <Button disabled={!canReadPasswords || !(batch?.allowedActions.viewPasswords ?? batch?.allowedActions.claimCredentials) || !currentSelected.length} onClick={() => setPasswordSelection(JSON.stringify(currentSelected))}>查看账号密码（{currentSelected.length}）</Button>
-      <Button variant="outline" disabled={!canReadPasswords || !(batch?.allowedActions.viewPasswords ?? batch?.allowedActions.claimCredentials) || !currentSelected.length} onClick={() => void run(signal => download(true, signal), undefined, { keepSelection: true, readOnly: true })}>下载账号密码</Button>
+      {currentSelected.length > 0 && <>
+        <Button disabled={!canReadPasswords || !(batch?.allowedActions.viewPasswords ?? batch?.allowedActions.claimCredentials)} onClick={() => setPasswordSelection(JSON.stringify(currentSelected))}>查看账号密码（{currentSelected.length}）</Button>
+        <Button variant="outline" disabled={!canReadPasswords || !(batch?.allowedActions.viewPasswords ?? batch?.allowedActions.claimCredentials)} onClick={() => void run(signal => download(true, signal), undefined, { keepSelection: true, readOnly: true })}>下载账号密码</Button>
+      </>}
     </>} />
-    <AdminPaginatedList footer={<ImportPagination page={page} total={batch?.total} pageSize={batch?.pageSize ?? 25} loading={loading} onPage={changePage} />}>
-      <AdminDataTable label="导入逐行结果" columns={rowColumns}>{columns => <>
+    <AdminPaginatedList className={`admin-records-list ${styles.list} ${styles.results}`} footer={<ImportPagination page={page} total={batch?.total} pageSize={batch?.pageSize ?? 25} loading={loading} onPage={changePage} />}>
+      <AdminDataTable label="导入逐行结果" columns={rowColumns}>{(columns, visible) => <>
         {!loading && !error && (batch?.status === 'confirming' || batch?.status === 'rejected' || actionError) ? <TableRow><TableCell colSpan={columns.length}>
             {batch?.status === 'confirming' ? <AdminNotice className="my-3" tone="warning">
               正在核验原确认，尚未受理账号创建。请等待状态更新。确认进程中断后，可重新选择原文件继续同一编号，或停止此确认后重新预检。
@@ -293,9 +301,9 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
         : batch?.items.length ? batch.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column} className={column.id === 'message' ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
           {column.id === 'selection' ? <Checkbox aria-label={`选择第 ${row.lineNumber} 行账号密码`} checked={Boolean((row.deliveryOperationId || row.operationId) && currentSelected.includes((row.deliveryOperationId || row.operationId)!))} disabled={!canReadPasswords || !row.credentialAvailable || !(row.deliveryOperationId || row.operationId)} onCheckedChange={value => { const operationId = row.deliveryOperationId || row.operationId; setPasswordSelection(null); if (operationId) { setSelected(current => value === true ? [...current, operationId] : current.filter(id => id !== operationId)); if (value === true) selectedCredentialRows.current.set(operationId, { rowId: row.id, username: row.username, lineNumber: row.lineNumber }); else selectedCredentialRows.current.delete(operationId); } }} /> : null}
           {column.id === 'line' ? <span className="font-mono">{row.lineNumber}</span> : null}
-          {column.id === 'name' ? <span className="break-all">{row.username}</span> : null}
+          {column.id === 'name' ? <><span className="whitespace-normal wrap-anywhere">{row.username}</span>{visible.length < columns.length && <span className="block text-xs text-muted-foreground">第 {row.lineNumber} 行</span>}</> : null}
           {column.id === 'result' ? <span className={`admin-pill admin-pill-${row.status === 'completed' ? 'success' : 'warning'}`}>{rowLabels[row.status]}</span> : null}
-          {column.id === 'message' ? <div className="grid gap-1 whitespace-normal [overflow-wrap:anywhere]">{row.status === 'completed' && row.action === 'create' ? null : <span>{row.message || '—'}</span>}{row.action === 'create' ? <span className="text-xs text-muted-foreground">{credentialLabels[row.credentialState]}</span> : null}</div> : null}
+          {column.id === (visible.length < columns.length ? 'result' : 'message') ? <div className="grid gap-1 whitespace-normal wrap-anywhere">{row.status === 'completed' && row.action === 'create' ? null : <span>{row.message || '—'}</span>}{row.action === 'create' ? <span className="text-xs text-muted-foreground">{credentialLabels[row.credentialState]}</span> : null}</div> : null}
           {column.id === 'actions' ? <div className="flex flex-wrap gap-1">{row.operationId ? <Button size="sm" variant="outline" disabled={!canReadPasswords} onClick={() => void openOperation(row)}>原操作</Button> : null}{row.allowedActions.renewCredential ? <Button size="sm" variant="outline" disabled={!canAct} onClick={() => { setPassword(''); setRenewRow(row); }}>更新待建密码</Button> : null}{row.allowedActions.resetPassword ? <Button size="sm" variant="outline" disabled={!canAct} onClick={() => void openOperation(row, true)}>重置密码</Button> : null}</div> : null}
         </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={columns} variant="empty" title={batch?.status === 'confirming' ? '等待确认核验' : batch?.status === 'rejected' ? '确认未受理' : '暂无逐行结果'} description={batch?.status === 'confirming' || batch?.status === 'rejected' ? '尚未开始账号创建。' : undefined} onRetry={reload} />}</>}</AdminDataTable>
     </AdminPaginatedList>

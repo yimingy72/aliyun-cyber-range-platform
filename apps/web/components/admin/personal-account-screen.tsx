@@ -19,11 +19,11 @@ export function PersonalAccountScreen() {
   const classLoading = !profile && !workspace?.error;
   const currentClass = profile?.currentClass;
   const [passwordOpen, setPasswordOpen] = useState(false);
-  return <div className="admin-screen"><section className="admin-workbench-surface" aria-labelledby="personal-account-title">
+  return <div className="admin-screen"><section className="admin-workbench-surface max-w-2xl" aria-labelledby="personal-account-title">
     <AdminPageHeader titleId="personal-account-title" title="个人账号" action={
       <Button id="personal-account-password" onClick={() => setPasswordOpen(true)}>修改密码</Button>
     } />
-    <dl className="my-4 grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm">
+    <dl className="my-4 grid grid-cols-[5rem_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm [overflow-wrap:anywhere] sm:grid-cols-[7rem_minmax(0,1fr)]">
       <dt className="text-muted-foreground">用户名</dt><dd className="min-w-0 break-words">{profile?.username ?? (classLoading ? <ContentActivity label="正在加载账号资料" /> : '暂未获取到用户名')}</dd>
       {roleNames ? <><dt className="text-muted-foreground">平台角色</dt><dd>{roleNames}</dd></> : null}
       {classManaged ? <>

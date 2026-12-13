@@ -6,7 +6,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { TeachingClassSelect } from './teaching-class-select';
+import styles from './teaching-lists.module.css';
 import { TableRow } from '@/components/ui/table';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
@@ -25,12 +26,12 @@ import { useTeachingClassCatalog } from './use-teaching-class-catalog';
 import { useUnsavedChanges } from './use-unsaved-changes';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '新建', priority: 'primary', width: '3rem' },
-  { id: 'lineNumber', label: '行号', priority: 'primary', width: '4rem', align: 'right' },
-  { id: 'username', label: '用户名', priority: 'primary', width: '9rem' },
-  { id: 'passwordSource', label: '密码来源', priority: 'primary', width: '7rem' },
+  { id: 'selection', label: '新建', priority: 'primary', width: '3.25rem' },
+  { id: 'lineNumber', label: '行号', priority: 'secondary', width: '4rem', align: 'right' },
+  { id: 'username', label: '用户名', priority: 'primary', width: 'auto', minWidth: '7rem' },
+  { id: 'passwordSource', label: '密码来源', priority: 'secondary', width: '7rem' },
   { id: 'result', label: '处理结果', priority: 'primary', width: '8rem' },
-  { id: 'issues', label: '说明', priority: 'primary', minWidth: '13rem' },
+  { id: 'issues', label: '说明', priority: 'secondary', width: 'auto', minWidth: '10rem' },
 ];
 const outcomes = { create: ['可创建', 'success'], already_enrolled: ['已在本班', 'neutral'],
   pending: ['原开通待处理', 'warning'], review: ['待管理员核验', 'warning'], invalid: ['需修正', 'warning'] } as const;
@@ -59,8 +60,6 @@ function TeachingImportContent({ context, fixedClassId, returnTo }: {
     && row.lifecycleVersion !== undefined && row.expiresAt && Date.parse(row.expiresAt) > Date.now()
     && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id)
     && hasTeachingPermission(profile, 'iam.user.create_learner', workspaceId, row.id));
-  const classNameCounts = new Map<string, number>();
-  for (const row of classes) classNameCounts.set(row.name, (classNameCounts.get(row.name) ?? 0) + 1);
   const target = classes.find(row => row.id === (fixedClassId || selectedId)) ?? null;
   const dirty = useRef(false);
   const setDirty = useCallback((value: boolean) => { dirty.current = value; }, []);
@@ -73,12 +72,11 @@ function TeachingImportContent({ context, fixedClassId, returnTo }: {
 
   return <div className="admin-screen"><section className="admin-workbench-surface">
     <AdminPageHeader title="导入学员" description="选择班级并上传名单，核对预检结果后导入。" action={<Button variant="outline" onClick={leave.close}>{/^\/admin\/teaching\/classes\//.test(returnTo) ? '返回班级' : '返回列表'}</Button>} />
-    <AdminWorkbenchControls title="目标班级" views={fixedClassId
-      ? <span className="text-sm font-medium">{target?.name ?? (loadingCatalog ? <ContentActivity label="正在加载班级" /> : '班级不可用')}</span>
-      : <Select value={target?.id ?? ''} onValueChange={value => { setDirty(false); setSelectedId(value); }} disabled={locked || loadingCatalog || !classes.length || Boolean(catalog.error)}>
-        <SelectTrigger aria-label="导入目标班级" className="w-64"><SelectValue placeholder="请选择班级" /></SelectTrigger>
-        <SelectContent>{classes.map(row => <SelectItem key={row.id} value={row.id}>{row.name}{(classNameCounts.get(row.name) ?? 0) > 1 ? `（${row.code}）` : ''}</SelectItem>)}</SelectContent>
-      </Select>} actions={<span className="text-sm text-muted-foreground">到期时间 <span className="font-mono">{localDateTime(target?.expiresAt ?? null) || '—'}</span></span>} />
+    <AdminWorkbenchControls title="目标班级" views={<>{fixedClassId
+      ? <span className="text-sm font-medium wrap-anywhere">{target?.name ?? (loadingCatalog ? <ContentActivity label="正在加载班级" /> : '班级不可用')}</span>
+      : <TeachingClassSelect classes={classes} showCode={false} label="导入目标班级" placeholder="请选择班级" className="w-64"
+          value={target?.id ?? ''} onValueChange={value => { setDirty(false); setSelectedId(value); }} disabled={locked || loadingCatalog || !classes.length || Boolean(catalog.error)} />}
+      <span className="text-sm text-muted-foreground">到期时间 <span className="font-mono">{localDateTime(target?.expiresAt ?? null) || '—'}</span></span></>} />
     <TeachingImportForm key={`${JSON.stringify(target)}:${revision}`} context={context} target={target} catalogError={catalogError}
       loading={canLoad && loadingCatalog} onDirty={setDirty} onReload={reload} onLocked={setLocked} returnTo={returnTo} />
     {leave.confirmation}
@@ -217,7 +215,7 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
       : '将创建 — 人，跳过 — 行';
   return <>
     <form className="my-3 flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); void preflight(); }}>
-      <div className="grid min-w-72 flex-1 gap-1 text-sm">
+      <div className="grid min-w-0 max-w-md flex-[1_1_16rem] gap-1 text-sm">
         <span>导入文件</span>
         <div className="flex min-w-0 items-center gap-2">
           <Button type="button" variant="outline" disabled={!canImport} onClick={() => input.current?.click()}>选择文件</Button>
@@ -249,27 +247,36 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
             nextReader.readAsDataURL(selected);
           }} />
       </div>
-      <Button asChild variant="ghost"><a href="/templates/learner-import-v1.xlsx" download>下载模板</a></Button>
-      <Button type="submit" disabled={!canImport || !file || reading || busy}>{reading ? '正在读取文件…' : busy && !submitting ? '正在预检…' : '预检导入'}</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button asChild variant="ghost"><a href="/templates/learner-import-v1.xlsx" download>下载模板</a></Button>
+        <Button type="submit" disabled={!canImport || !file || reading || busy}>{reading ? '正在读取文件…' : busy && !submitting ? '正在预检…' : '预检导入'}</Button>
+      </div>
     </form>
     <p className="mb-3 text-xs text-muted-foreground">支持 XLSX、UTF-8 CSV，最多 500 名、1 MiB。预检不创建账号、不预留用户名，创建时仍会复核。</p>
     <AdminWorkbenchControls title="预检结果" views={<span aria-label="预检摘要" className="text-sm font-mono">共 {summary?.total ?? '—'} 行 · 可创建 {summary?.create ?? '—'} · 已在本班 {summary?.skip ?? '—'} · 原开通待处理 {summary?.pending ?? '—'} · 待管理员核验 {summary?.review ?? '—'} · 需修正 {summary?.invalid ?? '—'}</span>}
       actions={summary?.pending && target ? <Button variant="outline" onClick={() => router.push(teachingImportHref(null, returnTo, target.id))}>查看导入记录</Button> : undefined} />
-    <div ref={list}><AdminPaginatedList footer={<ImportPagination label="预检结果分页" page={page} total={!visibleError && !busy ? preview?.rows.length : undefined} pageSize={25} loading={loading || busy || reading} unknownLabel={!visibleError && !preview ? '尚未预检' : undefined} onPage={changePage} />}>
+    <div ref={list}><AdminPaginatedList className={`admin-records-list ${styles.list}`} footer={<ImportPagination label="预检结果分页" page={page} total={!visibleError && !busy ? preview?.rows.length : undefined} pageSize={25} loading={loading || busy || reading} unknownLabel={!visibleError && !preview ? '尚未预检' : undefined} onPage={changePage} />}>
       <AdminDataTable label="学员导入预检" columns={columns}>
-        {tableColumns => loading || busy ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label={loading ? '正在加载班级' : submitting ? '正在确认提交' : '正在预检文件'} />
+        {(tableColumns, visible) => loading || busy ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label={loading ? '正在加载班级' : submitting ? '正在确认提交' : '正在预检文件'} />
           : visibleError ? <AdminDataTableState columns={tableColumns} variant="error" title="预检未完成" description={`${visibleError}${unconfirmed && frozen.current ? ` 原提交编号 ${frozen.current.operationId}。提交结果尚未确认，请先核验原批次，关闭后仅保留原提交编号。` : ''}`} onRetry={unconfirmed || denied ? undefined : catalogError ? onReload : file ? () => void preflight() : undefined}
             action={denied ? <div className="grid justify-items-start gap-2"><span>班级或管理权限已变化，已清除当前文件与结果。</span><Button size="sm" variant="outline" onClick={onReload}>重新核验班级</Button></div> : unconfirmed && frozen.current ? <><Button size="sm" variant="outline" disabled={busy} onClick={() => void submitOriginal(true)}>核验原批次</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => void submitOriginal()}>重新发送原请求</Button></> : undefined} />
           : preview?.rows.length ? preview.rows.slice((page - 1) * 25, page * 25).map(row => {
             const [label, tone] = outcomes[row.outcome ?? (row.action === 'create' ? 'create' : row.action === 'skip' ? 'already_enrolled' : 'invalid')];
+            const compact = visible.length < tableColumns.length;
+            const source = row.action !== 'create' ? null : row.passwordSource === 'custom' ? '自定义密码' : '待随机生成';
+            const issues = row.issues.map(issue => issue.message).join('；');
             return <TableRow key={row.lineNumber}>
               {tableColumns.map(column => <AdminDataTableCell key={column.id} column={column} className={column.id === 'issues' ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
                 {column.id === 'selection' ? <Checkbox aria-label={`新建第 ${row.lineNumber} 行`} disabled={busy || unconfirmed || row.action !== 'create'} checked={selected.includes(row.lineNumber)} onCheckedChange={value => { setConfirmed(false); setSelected(current => value === true ? [...current, row.lineNumber] : current.filter(line => line !== row.lineNumber)); }} /> : null}
                 {column.id === 'lineNumber' ? <span className="font-mono">{row.lineNumber}</span> : null}
-                {column.id === 'username' ? row.username : null}
-                {column.id === 'passwordSource' ? row.action !== 'create' ? '—' : row.passwordSource === 'custom' ? '自定义密码' : '待随机生成' : null}
-                {column.id === 'result' ? <span className={`admin-pill admin-pill-${tone}`}>{label}</span> : null}
-                {column.id === 'issues' ? row.issues.length ? <span className="block whitespace-normal [overflow-wrap:anywhere]">{row.issues.map(issue => issue.message).join('；')}</span> : '—' : null}
+                {column.id === 'username' ? <div className="grid gap-1 whitespace-normal wrap-anywhere">
+                  <span>{row.username || '—'}</span>
+                  {compact && <span className="text-xs text-muted-foreground">第 {row.lineNumber} 行{source && ` · ${source}`}</span>}
+                </div> : null}
+                {column.id === 'passwordSource' ? source ?? '—' : null}
+                {column.id === 'result' ? <><span className={`admin-pill admin-pill-${tone}`}>{label}</span>
+                  {compact && issues && <span className="mt-1 block text-xs whitespace-normal wrap-anywhere">{issues}</span>}</> : null}
+                {column.id === 'issues' ? issues || '—' : null}
               </AdminDataTableCell>)}
             </TableRow>;
           }) : <AdminDataTableState columns={tableColumns} variant="empty" title={preview ? '文件中没有学员数据' : '等待预检'} description={!target ? '请选择有权管理的有效班级。' : preview ? '请填写模板后重新选择文件。' : '选择填写好的模板，预检后在此核对逐行结果。'} />}

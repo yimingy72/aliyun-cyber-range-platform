@@ -9,7 +9,6 @@ import { AdminApiError } from '../../lib/admin-api';
 import { ADMIN_PAGE_SIZE_STORAGE_KEY } from './admin-pagination';
 import { AdminScreenCacheProvider } from '../../lib/admin-screen-cache';
 import { AdminPageCache } from './admin-page-cache';
-import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 import type {
   AdminProfile,
   ImageCatalogItem,
@@ -568,7 +567,7 @@ describe('ImageCenterScreen', () => {
     const actionGroup = actionSlot.firstElementChild;
     const filterGroup = screen.getByTestId('admin-list-toolbar-search-controls').children.item(1);
     expect(actionGroup?.className).toContain('w-56');
-    expect(filterGroup?.className).toContain('sm:w-[22.5rem]');
+    expect(within(filterGroup as HTMLElement).getAllByRole('combobox')).toHaveLength(4);
     fireEvent.mouseDown(screen.getByRole('tab', { name: '墨攻镜像中心' }));
     expect(await screen.findByText('没有匹配的墨攻镜像')).toBeTruthy();
     expect(fetchMogongImageCatalogMock).toHaveBeenCalledTimes(1);
@@ -577,7 +576,7 @@ describe('ImageCenterScreen', () => {
     expect(actionSlot.firstElementChild).toBe(actionGroup);
     expect(actionGroup?.className).toContain('w-56');
     expect(screen.getByTestId('admin-list-toolbar-search-controls').children.item(1)).toBe(filterGroup);
-    expect(filterGroup?.className).toContain('sm:w-[22.5rem]');
+    expect(within(filterGroup as HTMLElement).getAllByRole('combobox')).toHaveLength(2);
     expect(within(actionSlot).getByRole('button', { name: '管理标签' })).toBeTruthy();
     fireEvent.click(within(actionSlot).getByRole('button', { name: '同步墨攻镜像' }));
     await waitFor(() => expect(syncMogongImagesMock).toHaveBeenCalledTimes(1));
@@ -686,6 +685,29 @@ describe('ImageCenterScreen', () => {
     expect(screen.queryByRole('tab', { name: '阿里云公共镜像' })).toBeNull();
   });
 
+  it('resets horizontal scroll on a cached source switch and keeps tags accessible in compact rows', async () => {
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(341);
+    try {
+      render(<ImageCenterScreen />);
+      const select = (name: string) => fireEvent.mouseDown(screen.getByRole('tab', { name }));
+      const list = () => screen.getByRole('region', { name: '列表内容，可滚动' });
+      await screen.findByText('Alibaba Cloud Linux 3');
+      select('我的镜像');
+      await screen.findByText('My Ubuntu 22.04');
+      select('平台镜像');
+      list().scrollLeft = 251;
+      select('我的镜像');
+      expect(list().scrollLeft).toBe(0);
+      expect(within(list()).getByText('虚拟机 · 杭州 · 私有')).toBeTruthy();
+      fireEvent.click(within(list()).getByRole('button', { name: '查看镜像详情 My Ubuntu 22.04' }));
+      const details = await screen.findByRole('dialog', { name: '镜像详情' });
+      expect(within(details).getByText('m-owned-001')).toBeTruthy();
+      expect(within(details).getByRole('button', { name: '编辑标签 My Ubuntu 22.04' })).toBeTruthy();
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it('renders 平台镜像 / 我的镜像 / 云上镜像来源 and loads all payloads', async () => {
     render(<ImageCenterScreen apiBaseUrl="http://localhost:3001" />);
 
@@ -712,8 +734,9 @@ describe('ImageCenterScreen', () => {
     for (const field of ['name', 'type', 'imageId', 'createdBy', 'actions']) {
       expect(mineWidths[field]).toBe(platformWidths[field]);
     }
-    expect(platformWidths.imageId).toBe('auto');
-    expect(platformWidths.actions).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    expect(platformWidths.name).toBe('auto');
+    expect(platformWidths.imageId).toContain('14rem');
+    expect(platformWidths.actions).toBe('9.5rem');
     expect(platformWidths).not.toHaveProperty('status');
     expect(mineWidths).toHaveProperty('status');
 
@@ -722,7 +745,7 @@ describe('ImageCenterScreen', () => {
     expect(screen.getByRole('button', { name: '同步镜像' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '同步自定义镜像' })).toBeNull();
     const cloudTable = screen.getByRole('table', { name: '阿里云自定义镜像' });
-    expect(widthsByField(cloudTable)).toMatchObject({ imageId: platformWidths.imageId, actions: platformWidths.actions });
+    expect(widthsByField(cloudTable)).toMatchObject({ imageId: platformWidths.imageId, actions: '10.5rem' });
     expect(within(cloudTable).getByRole('columnheader', { name: '操作系统' })).toBeTruthy();
     expect(await within(cloudTable).findByRole('cell', { name: 'Ubuntu 22.04' })).toBeTruthy();
     expect(within(cloudTable).queryByText(/平台：/)).toBeNull();
@@ -914,7 +937,8 @@ describe('ImageCenterScreen', () => {
       );
     });
 
-    expect(await within(imageRow).findByText('渗透测试')).toBeTruthy();
+    expect(await within(imageRow).findByTitle('关键资产、渗透测试')).toBeTruthy();
+    expect(within(imageRow).getByText('+1')).toBeTruthy();
   });
 
   it('only lets ordinary owners edit tags from 我的镜像 and does not expose tag creation', async () => {
