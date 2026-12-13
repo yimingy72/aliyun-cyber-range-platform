@@ -349,13 +349,19 @@ export class SingleInstancesService {
     if (password && accountContext.provider === 'alibaba_cloud') {
       this.assertProvidedLaunchPassword(password, await this.launchUsername(launchImage));
     }
-    const offered = await this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext);
+    const [availabilityResult, diskSizeResult] = await Promise.allSettled([
+      this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext),
+      accountContext.provider === 'alibaba_cloud'
+        ? this.resolveAliyunSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
+        : Promise.resolve(input.systemDiskSize ?? 50),
+    ]);
+    if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
+    const offered = availabilityResult.value;
     const matches = accountContext.provider === 'tencent_cloud' ? offered.matches.filter(match => match.architecture === 'X86_64') : offered.matches;
     const availability = { ...offered, matches, exactAvailable: offered.exactAvailable && matches.length > 0 };
     if (!availability.exactAvailable || !availability.matches.length) throw new ConflictException(availability.warning ?? '规格不可售');
-    const diskSize = accountContext.provider === 'alibaba_cloud'
-      ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
-      : input.systemDiskSize ?? 50;
+    if (diskSizeResult.status === 'rejected') throw diskSizeResult.reason;
+    const diskSize = diskSizeResult.value;
     const { batch, created } = await this.adminRepository.withSingleInstanceControlLock(() =>
       this.launchLocked(input, currentUserId, accountContext, availability, launchImage.imageId, diskSize, teaching));
     const withCreator = await loadCreatorDisplay(this.adminRepository, [batch, ...created]);
@@ -385,7 +391,10 @@ export class SingleInstancesService {
     }) : new Date(input.expiresAt);
     const profile = await this.singleInstanceNetworkService.ensureDefaultProfile(accountContext, teaching?.learnerId ?? currentUserId, Boolean(teaching));
     this.assertFutureInstanceExpiration(input.expiresAt);
-    const image = await this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching);
+    const [image, activeCount] = await Promise.all([
+      this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching),
+      this.adminRepository.countCurrentSingleInstances(),
+    ]);
     if (image.imageId !== checkedImageId) throw new ConflictException('镜像来源在网络准备期间发生变化，请重新提交。');
     if (accountContext.provider === 'tencent_cloud') {
       const metadata = await assertTencentImagesAvailable(accountContext,[image.imageId]);
@@ -395,7 +404,6 @@ export class SingleInstancesService {
     const sharedPassword = input.password?.trim() || null;
     if (sharedPassword && accountContext.provider === 'alibaba_cloud') this.assertProvidedLaunchPassword(sharedPassword, runtimeUsername);
     const quantity = input.quantity;
-    const activeCount = await this.adminRepository.countCurrentSingleInstances();
     const preparedMembers: CreateRangeInstanceInput[] = [];
     for (let index = 0; index < quantity; index += 1) {
       const quantityIndex = index + 1;
@@ -484,6 +492,14 @@ export class SingleInstancesService {
         ownerUserId: teaching?.learnerId ?? currentUserId,
         expiresAt,
       });
+      if (!teaching && preparedMembers.length > 1 && typeof repository.createSingleInstanceBatchMembers === 'function') {
+        const created = await repository.createSingleInstanceBatchMembers({
+          batchId: batch.id,
+          members: preparedMembers,
+          triggeredBy: currentUserId,
+        });
+        return { batch, created };
+      }
       const created: RangeInstanceRecord[] = [];
       for (const member of preparedMembers) {
         const origin = teaching ? { id: teaching.replacementId, teachingAttemptId: teaching.attemptId, teachingPaperItemId: teaching.paperItemId,

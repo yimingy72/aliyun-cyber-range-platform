@@ -2,42 +2,38 @@
 
 import { AsyncContentState } from './shared/async-content-state';
 import { AdminNotice } from './shared/admin-notice';
-import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, RefreshCw, X } from 'lucide-react';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '@/lib/admin-screen';
-import { fetchBillingEntryDetail, readCachedBillingDetail, type BillingAmount, type BillingCharge, type BillingEntry, type BillingEntryDetail, type BillingRange, type BillingRequestContext, type BillingDocumentStatus } from '@/lib/billing-lifecycle-api';
+import { fetchBillingEntryDetail, readCachedBillingDetail, type BillingCharge, type BillingEntry, type BillingEntryDetail, type BillingRange, type BillingRequestContext } from '@/lib/billing-lifecycle-api';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { ContentActivity } from './shared/content-activity';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
-import { formatMoney } from './billing-workbench-utils';
 import { formatBillingResourceType } from './billing-pending-resources';
 import { StatusBadge } from './shared/status-badge';
 import { useOverlayFocus } from './shared/use-overlay-focus';
 import { BillingDetailResize, billingDetailStyle } from './billing-detail-resize';
+import {
+  BillingAmounts,
+  BillingDocumentBadge,
+  BillingReconciliationBadge,
+  billingDocumentLabels,
+  billingReconciliationLabels,
+  canActivateBillingRow,
+  entryBillingStatus,
+} from './billing-entry-badges';
 
-export const billingDocumentLabels: Record<BillingDocumentStatus,string> = { issued:'已出账',partial:'部分出账',unissued:'未出账',not_applicable:'无需出账',pending:'待核验' };
-export const billingReconciliationLabels: Record<BillingEntry['reconciliationStatus'],string> = { current:'已出账',partial:'部分出账',waiting:'未出账',no_bill:'未出账',query_error:'待确认',source_pending:'待确认' };
-export function entryBillingStatus(entry: BillingEntry): BillingDocumentStatus {
-  return entry.billingStatus ?? (entry.amounts.length || entry.coveredByEntryId ? entry.reconciliationStatus==='current'?'issued':'partial'
-    : entry.billingNotRequired ? 'not_applicable' : ['source_pending','query_error'].includes(entry.reconciliationStatus) ? 'pending' : 'unissued');
-}
-export function BillingAmounts({amounts,emptyLabel='—'}:{amounts:BillingAmount[];emptyLabel?:string}) {
-  return amounts.length?<>{amounts.map(amount=>{const text=formatMoney(amount.pretaxAmountExact??amount.pretaxAmount,amount.currency);return <span className="block truncate tabular-nums" key={amount.currency} title={text}>{text}</span>;})}</>:<span className="text-muted-foreground">{emptyLabel}</span>;
-}
-export function BillingDocumentBadge({entry}:{entry:BillingEntry}) {
-  const status=entryBillingStatus(entry);
-  return <Badge data-dense-tone={status==='issued'?'success':status==='partial'||status==='pending'?'warning':undefined} variant={status==='issued'?'secondary':status==='partial'?'default':'outline'} title={status==='unissued'?'尚未取得可确认归属的官方费用明细':status==='not_applicable'?'已确认创建在计费资源产生前失败':status==='pending'?entry.issueMessage??'计费资源或查询结果待核验':undefined}>{billingDocumentLabels[status]}</Badge>;
-}
-export function BillingReconciliationBadge({status}:{status:BillingEntry['reconciliationStatus']}) {
-  return <Badge variant={status==='current'?'secondary':'outline'}>{billingReconciliationLabels[status]}</Badge>;
-}
-export function canActivateBillingRow(event:MouseEvent<HTMLElement>) {
-  if(event.defaultPrevented||event.target instanceof Element&&event.target.closest('button,a'))return false;
-  const selection=event.currentTarget.ownerDocument.getSelection();
-  return !selection||selection.isCollapsed||!selection.containsNode(event.currentTarget,true);
-}
+export {
+  BillingAmounts,
+  BillingDocumentBadge,
+  BillingReconciliationBadge,
+  billingDocumentLabels,
+  billingReconciliationLabels,
+  canActivateBillingRow,
+  entryBillingStatus,
+};
 const resourceLabels: Record<string,string>={issued:'已出账',covered_by_parent:'合并计费',partial:'部分出账',awaiting_query:'未出账',no_bill:'未出账',query_error:'待确认',source_pending:'待确认'};
 const chargeLabels: Record<string,string>={issued:'已出账',unissued:'未出账',unknown:'待确认',not_returned:'暂无明细'};
 const lifeLabels:Record<string,string>={creating:'创建中',active:'使用中',partially_released:'部分回收',released:'已回收',failed:'创建 / 回收失败',allocation_ended:'费用归属已结束'};

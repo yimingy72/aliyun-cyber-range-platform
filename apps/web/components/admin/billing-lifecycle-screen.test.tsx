@@ -12,6 +12,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => router }));
 vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: mocks.token, profile: { id: mocks.identity, username: mocks.identity, role: mocks.isAdmin ? 'admin' : 'user', isPlatformManager: mocks.isPlatformManager }, isReady: true, isAdmin: mocks.isAdmin, logout: mocks.logout }) }));
 vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ workspace: { id: mocks.workspaceId, isReadOnly: mocks.readOnly, capabilities: { billingSync: mocks.billingSync } }, isReady: true, isSwitching: mocks.switching }) }));
 vi.mock('./admin-page-cache', () => ({ useAdminRouteIsActive: () => mocks.active }));
+import { AdminScreenCacheProvider, type AdminScreenCacheContextValue } from '@/lib/admin-screen-cache';
 import { BillingScreen } from './billing-screen';
 import { clearBillingReadCache } from '../../lib/billing-lifecycle-api';
 
@@ -85,9 +86,49 @@ describe('lifecycle billing interactions', () => {
       const actionHeader = within(table).getByRole('columnheader', { name: '操作' });
       expect(actionHeader.className).not.toContain('text-right');
       expect(row('无账单靶机').querySelector('[data-column-id="action"]')?.className).not.toContain('text-right');
+      const headers = within(table).getAllByRole('columnheader').map(header => header.textContent?.trim());
+      expect(headers).toEqual(['账目', '创建人', '类型', '已出账金额', '出账状态', '创建时间', '操作']);
     } finally {
       delete document.documentElement.dataset.platformTheme;
     }
+  });
+
+  it('renders creator in a standalone column without repeating it under the first column and handles fallbacks', async () => {
+    const child = entry({ id: 'single:child', name: '批次子实例', ownerUserId: 'bob-id', ownerUsername: null });
+    const batchRow = entry({
+      id: 'batch:creators', name: '演练批次', rowType: 'batch', ownerUserId: 'alice-id', ownerUsername: 'alice',
+      members: [child],
+    });
+    const missingCreator = entry({ id: 'single:missing', name: '缺失创建人靶机', ownerUserId: null, ownerUsername: null });
+    const platformAsset = entry({
+      id: 'plat:img', kind: 'platform_image', name: '公共基础镜像', ownerUserId: null, ownerUsername: null,
+      sourceInstanceName: '母镜像打包机',
+    });
+    routeList(url => json(entries(
+      url.searchParams.get('view') === 'platform' ? [platformAsset] : [entry(), batchRow, missingCreator],
+    )));
+    render(<BillingScreen />);
+    await screen.findByRole('button', { name: '查看 无账单靶机 账单详情' });
+
+    const singleRow = row('无账单靶机');
+    expect(singleRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('alice');
+    expect(singleRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('alice');
+
+    const missingRow = row('缺失创建人靶机');
+    expect(missingRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('平台公共');
+    expect(missingRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('—');
+
+    fireEvent.click(screen.getByRole('button', { name: '展开批次 演练批次' }));
+    const childRow = row('批次子实例');
+    expect(childRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('bob-id');
+    expect(childRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('bob-id');
+
+    fireEvent.click(screen.getByRole('button', { name: '平台费用' }));
+    await screen.findByRole('button', { name: '查看 公共基础镜像 账单详情' });
+    const platformRow = row('公共基础镜像');
+    expect(platformRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('平台公共');
+    expect(platformRow.querySelector('[data-column-id="name"]')?.textContent).toContain('母镜像打包机');
+    expect(platformRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('平台公共');
   });
 
   it('loads resource alerts only on request and preserves the current billing filters on return', async () => {
@@ -490,5 +531,45 @@ describe('lifecycle billing interactions', () => {
     await waitFor(() => expect(mocks.logout).toHaveBeenCalled());
     expect(mocks.replace).toHaveBeenCalledWith('/admin/login');
     expect(calls('/admin/billing/summary')).toHaveLength(0);
+  });
+
+  it('shares the users: cache prefix for invalidation and refreshes users on manual refresh', async () => {
+    let userCalls = 0;
+    fetchMock.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/admin/billing/workspace-members' || url.pathname === '/admin/users') {
+        userCalls += 1;
+        return json([{ id: `u-${userCalls}`, username: `user-${userCalls}` }]);
+      }
+      return json(entries());
+    });
+    const cacheRef = { current: null as AdminScreenCacheContextValue | null };
+    const { rerender } = render(
+      <AdminScreenCacheProvider navigationCache={cacheRef}>
+        <BillingScreen />
+      </AdminScreenCacheProvider>,
+    );
+    await screen.findByRole('button', { name: '查看 无账单靶机 账单详情' });
+    await waitFor(() => expect(userCalls).toBe(1));
+
+    // Manual refresh invalidates the users: cache and reloads the user directory.
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(userCalls).toBe(2));
+
+    // Invalidating the shared 'users:' prefix (as users-screen.tsx does) forces a fresh read on reactivation.
+    cacheRef.current?.invalidate('http://localhost:3001', 'token', 'users:');
+    mocks.active = false;
+    rerender(
+      <AdminScreenCacheProvider navigationCache={cacheRef}>
+        <BillingScreen />
+      </AdminScreenCacheProvider>,
+    );
+    mocks.active = true;
+    rerender(
+      <AdminScreenCacheProvider navigationCache={cacheRef}>
+        <BillingScreen />
+      </AdminScreenCacheProvider>,
+    );
+    await waitFor(() => expect(userCalls).toBe(3));
   });
 });

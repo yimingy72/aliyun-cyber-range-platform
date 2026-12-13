@@ -5,7 +5,7 @@ import { instanceHistoryJobs } from '@/lib/instance-history';
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Download, Trash2 } from 'lucide-react';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
@@ -28,7 +28,9 @@ import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { readAdminSession } from '@/lib/admin-auth-storage';
 import { beginRangeRecoveryIntent, readRangeRecoveryIntent } from '@/lib/range-recovery-intent';
 import { groupRangeInstances, rangeBatchBusy, rangeBatchStatus, type RangeInstanceGroup } from '@/lib/range-instance-batches';
-import { downloadRangeInstancesCsv, rangeInstancesCsv, type RangeExportItem } from '@/lib/range-instance-export';
+import type { RangeExportItem } from '@/lib/range-instance-export';
+import { runWithConcurrency } from '@/lib/async-concurrency';
+import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '../../lib/admin-screen';
 import type {
@@ -103,31 +105,31 @@ type RangeListSnapshot = {
 };
 
 const RANGE_IDENTITY = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '6rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '11rem' },
   { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.5rem)' },
 ] as const;
 
 const RANGE_RESOURCES = [
-  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'secondary', width: '10.5rem' },
+  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'secondary', width: '9rem' },
   { id: 'template', label: '所属靶场', priority: 'tertiary', width: 'auto', minWidth: '8rem' },
 ] as const;
 
 const RANGE_ACTIVE_COLUMNS: readonly AdminDataColumn[] = [
   ...RANGE_IDENTITY,
-  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '10.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '10rem' },
   ...RANGE_RESOURCES,
-  { id: 'createdBy', label: '创建人', priority: 'tertiary', width: '8rem' },
+  { id: 'createdBy', label: '创建人', priority: 'tertiary', width: '6.5rem' },
   { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
 ];
 
 const RANGE_HISTORY_COLUMNS: readonly AdminDataColumn[] = [
-  ...RANGE_IDENTITY,
-  { id: 'endedAt', label: '结束时间', priority: 'secondary', width: '10.5rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '10.5rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '11.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.5rem)' },
+  { id: 'timeRange', label: '起止时间', priority: 'secondary', width: '11rem' },
   ...RANGE_RESOURCES,
-  { id: 'duration', label: '持续时长', priority: 'detail', width: '8rem' },
-  { id: 'createdBy', label: '创建人', priority: 'detail', width: '8rem' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 10rem)' },
+  { id: 'duration', label: '持续时长', priority: 'detail', width: '7.5rem' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '6.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 9rem)' },
 ];
 
 function readRangeListMode(value: string | null): RangeListMode {
@@ -462,17 +464,18 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
 
     return matchingModeInstances;
   }, [currentInstances, listMode]);
+  const deferredSearchName = useDeferredValue(searchName);
   const visibleGroups = useMemo(() =>
-    groupRangeInstances(visibleListInstances, searchName)
+    groupRangeInstances(visibleListInstances, deferredSearchName)
       .filter((group) => group.instances.some((instance) => matchesStatus(instance, statusFilter))),
-  [visibleListInstances, searchName, statusFilter]);
+  [visibleListInstances, deferredSearchName, statusFilter]);
 
   useEffect(() => {
     if (!session.token || !isPageActive || listMode !== 'active' || isSubmittingAction !== null
       || !currentInstances.some(instance => Boolean(instance.powerControl?.phase) || instance.launchBatch && ['pending_create', 'creating', 'pending_destroy', 'destroying', 'pending_update', 'updating'].includes(instance.status))) return;
     let live = true;
     const context = actionContextRef.current;
-    let timer: ReturnType<typeof setTimeout>;
+    let cancelTimer: (() => void) | undefined;
     const refresh = async () => {
       try {
         const snapshot = await reloadRangeInstanceRows(session.token!, 'active', true);
@@ -486,10 +489,10 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
         if (!live || !isCurrentAction(context)) return;
         if (isUnauthorizedAdminError(error)) { session.logout(); router.replace('/admin/login'); }
         else setListErrors(current => ({ ...current, active: '批次状态刷新失败，已保留现有记录，请稍后重试。' }));
-      } finally { if (live) timer = setTimeout(() => void refresh(), 5000); }
+      } finally { if (live) cancelTimer = scheduleVisibleTimeout(() => void refresh(), 5000); }
     };
-    timer = setTimeout(() => void refresh(), 5000);
-    return () => { live = false; clearTimeout(timer); };
+    cancelTimer = scheduleVisibleTimeout(() => void refresh(), 5000);
+    return () => { live = false; cancelTimer?.(); };
   }, [apiBaseUrl, actionScopeKey, currentInstances, isPageActive, isSubmittingAction, listMode, router, screenCache, session.token]);
 
   const activePagination = getPagination(visibleGroups.length, listPages[listMode], pageSize);
@@ -662,18 +665,36 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     const marker = crypto.randomUUID(); exportPendingRef.current = marker;
     setExportPending(true); setExportError(null);
     try {
-      const items: RangeExportItem[] = [];
-      for (const instance of target.instances) {
-        if (!isCurrentAction(context)) return;
-        const detail = await fetchRangeInstanceDetail(apiBaseUrl, session.token, instance.id);
-        if (!isCurrentAction(context)) return;
+      const token = session.token;
+      const loadExportItem = async (instance: RangeInstance): Promise<RangeExportItem> => {
+        const detail = await fetchRangeInstanceDetail(apiBaseUrl, token, instance.id);
+        if (!isCurrentAction(context)) return { detail };
         if (detail.readOnly) throw new Error('当前仅可查看实例摘要。');
         if (detail.id !== instance.id) throw new Error('返回的编排实例与导出目标不符。');
-        const access = includeCredentials ? await fetchRangeInstanceAccess(apiBaseUrl, session.token, instance.id) : undefined;
-        if (!isCurrentAction(context)) return;
+        const access = includeCredentials ? await fetchRangeInstanceAccess(apiBaseUrl, token, instance.id) : undefined;
+        if (!isCurrentAction(context)) return { detail, access };
         if (access && access.id !== instance.id) throw new Error('返回的访问数据与导出目标不符。');
-        items.push({ detail, access });
+        return { detail, access };
+      };
+      const items: RangeExportItem[] = [];
+      if (target.instances.length > 0) {
+        // Verify access/workspace scope on the first item before fanning out concurrently.
+        const first = await loadExportItem(target.instances[0]!);
+        if (!isCurrentAction(context)) return;
+        items.push(first);
+        if (target.instances.length > 1) {
+          const rest = await runWithConcurrency<RangeInstance, RangeExportItem>(
+            target.instances.slice(1),
+            4,
+            loadExportItem,
+            () => !isCurrentAction(context),
+          );
+          if (!isCurrentAction(context)) return;
+          items.push(...rest);
+        }
       }
+      const { downloadRangeInstancesCsv, rangeInstancesCsv } = await import('@/lib/range-instance-export');
+      if (!isCurrentAction(context)) return;
       downloadRangeInstancesCsv(target.name, rangeInstancesCsv(target.isBatch ? target.name : '', items, includeCredentials));
       setExportTarget(null);
     } catch (error) {
@@ -873,32 +894,50 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     const canOpenDetail = canViewDetail(instance);
                     const name = getInstanceDisplayName(instance);
                     const detailName = canOpenDetail ? <button id={`range-name-${instance.id}`} data-detail-opener="" type="button" title={name}
-                      className="block max-w-full truncate text-left font-semibold admin-list-link"
-                      onClick={() => handleViewDetail(instance)}>{name}</button> : <AdminDataTableText>{name}</AdminDataTableText>;
+                      className="block max-w-full cursor-pointer truncate text-left font-semibold admin-list-link"
+                      onClick={() => handleViewDetail(instance)}>{name}</button> : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>;
                     const detailAction = canOpenDetail ? (
                       <Button id={`range-detail-${instance.id}`} data-detail-opener="" onMouseEnter={() => prefetchDetail(instance)} onFocus={() => prefetchDetail(instance)} onClick={() => handleViewDetail(instance)} size="sm" type="button" variant="outline">查看详情</Button>
                     ) : <span className="text-xs text-muted-foreground">仅列表可见</span>;
 
                     const fields = {
-                      name: <>{detailName}<InstanceTeachingContext instance={instance} /></>,
+                      name: <><div className={styles.rangeNamePrimary}>{detailName}</div><InstanceTeachingContext instance={instance} /></>,
                       template: getInstanceTemplateLabel(instance),
-                      status: <InstancePowerBadge instance={instance} />,
+                      status: <div className={styles.rangeStatusCell}><InstancePowerBadge instance={instance} /></div>,
                       createdAt: getInstanceCreatedAt(instance),
                       dnatPublicIp: instance.dnatPublicIp?.trim() || '暂无',
                       createdBy: instance.createdBy?.trim() || '未记录',
                     };
+                    const renderTimeRange = (startLabel: string, endNode: React.ReactNode) => (
+                      <div className={styles.stackedMeta}>
+                        <span className={styles.timeRangeLine}>
+                          <span className={styles.timeRangeTag}>起</span>
+                          <span>{startLabel}</span>
+                        </span>
+                        <span className={styles.timeRangeLine}>
+                          <span className={styles.timeRangeTag}>止</span>
+                          <span>{endNode}</span>
+                        </span>
+                      </div>
+                    );
                     if (listMode === 'history') {
                       const recentJob = jobsByInstanceId.get(instance.id);
                       const endedAt = recentJob?.finishedAt ?? recentJob?.startedAt ?? null;
 
                       return (
                         <InstanceListRow key={instance.id} name={name} indented={indented} columns={tableColumns}
-                          visibleColumns={visibleColumns} summaryColumn={canReadJobs && endedAt ? 'endedAt' : 'createdAt'}
+                          className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined}
+                          data-row-kind={indented ? 'member' : undefined}
+                          visibleColumns={visibleColumns} summaryColumn="timeRange"
+                          inlineColumns={indented ? ['dnatPublicIp', 'duration'] : ['duration', 'createdBy']}
                           fields={{
                             ...fields,
-                            endedAt: canReadJobs ? getEndedAtLabel(recentJob) : historyJobUnavailable,
+                            timeRange: renderTimeRange(
+                              getInstanceCreatedAt(instance),
+                              canReadJobs ? getEndedAtLabel(recentJob) : historyJobUnavailable,
+                            ),
                             duration: canReadJobs ? getDurationLabel(instance.createdAt, endedAt) : historyJobUnavailable,
-                            actions: <div className="flex justify-start gap-1" data-slot="range-history-detail-action">
+                            actions: <div className="flex items-center justify-start gap-1" data-slot="range-history-detail-action">
                               {detailAction}
                               {fullAccess && <Button aria-label={`导出靶场信息 ${getInstanceDisplayName(instance)}`} onClick={() => openInstanceExport(instance)} size="sm" type="button" variant="outline">导出</Button>}
                             </div>,
@@ -914,7 +953,10 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
 
                     return (
                       <InstanceListRow key={instance.id} name={name} indented={indented} columns={tableColumns}
-                        visibleColumns={visibleColumns} summaryColumn="createdAt" fields={{
+                        className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined}
+                        data-row-kind={indented ? 'member' : undefined}
+                        visibleColumns={visibleColumns} summaryColumn="createdAt"
+                        inlineColumns={indented ? ['dnatPublicIp', 'createdAt'] : ['template', 'createdBy']} fields={{
                           ...fields,
                           actions: <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="range-instance-actions">
                             {detailAction}
@@ -942,24 +984,54 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     const closeable = group.instances.some(instance => canDestroyInstance(instance) && !readRangeRecoveryIntent(recoveryScopeFor(instance.id)));
                     const fullBatchAccess = group.instances.every(canUseFullInstance);
                     const busy = rangeBatchBusy(group.instances);
+                    const batchStatusText = rangeBatchStatus(group.instances);
+                    const batchStatusParts = batchStatusText.split(' / ');
                     const header = <InstanceListRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch" key={group.id}
                       name={group.name} columns={tableColumns} visibleColumns={visibleColumns}
-                      summaryColumn={listMode === 'history' && canReadJobs && endedAt ? 'endedAt' : 'createdAt'} fields={{
-                        name: <div className="flex min-w-0 items-center gap-1">
-                          <Button aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}批次 ${group.name}`} onClick={() => setExpandedBatches(current =>
-                            expanded ? current.filter(id => id !== group.id) : [...current, group.id])} size="icon-xs" type="button" variant="ghost">
-                            {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-                          </Button>
-                          <div className="min-w-0"><strong className="block truncate" title={group.name}>{group.name}</strong>
-                            <span className="text-xs whitespace-normal text-muted-foreground">{group.instances.length === group.quantity ? `${group.quantity} 套` : `当前 ${group.instances.length} 套 / 批次 ${group.quantity} 套`}</span>
+                      summaryColumn={listMode === 'history' ? 'timeRange' : 'createdAt'}
+                      inlineColumns={listMode === 'history' ? ['duration', 'createdBy'] : ['template', 'createdBy']} fields={{
+                        name: <>
+                          <div className={`${styles.rangeNamePrimary} gap-1`}>
+                            <Button aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}批次 ${group.name}`} className="shrink-0" onClick={() => setExpandedBatches(current =>
+                              expanded ? current.filter(id => id !== group.id) : [...current, group.id])} size="icon-xs" type="button" variant="ghost">
+                              {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                            </Button>
+                            <AdminDataTableText asChild className="font-semibold"><strong title={group.name}>{group.name}</strong></AdminDataTableText>
                           </div>
-                        </div>,
+                          <span className={styles.rangeBatchMeta}>
+                            {group.instances.length === group.quantity ? `${group.quantity} 套` : (
+                              <>
+                                <span className={styles.rangeBatchMetaItem}>当前 {group.instances.length} 套 /</span>
+                                <span className={styles.rangeBatchMetaItem}>批次 {group.quantity} 套</span>
+                              </>
+                            )}
+                          </span>
+                        </>,
                         createdBy: first.createdBy?.trim() || '未记录',
                         template: getInstanceTemplateLabel(first),
-                        status: <span className="text-xs whitespace-normal">{rangeBatchStatus(group.instances)}</span>,
+                        status: <div className={styles.rangeStatusCell}>
+                          {batchStatusParts.length > 1 ? (
+                            <span className={styles.rangeBatchStatus}>
+                              {batchStatusParts.map((part, index) => (
+                                <span key={part} className={styles.rangeBatchStatusItem}>
+                                  {part}{index < batchStatusParts.length - 1 ? ' /' : ''}
+                                </span>
+                              ))}
+                            </span>
+                          ) : <span className={styles.rangeBatchStatus}>{batchStatusText}</span>}
+                        </div>,
                         dnatPublicIp: <span title={publicIps.join('、')}>{publicIps.length ? `${publicIps.length} 个公网入口` : '暂无'}</span>,
                         createdAt: getInstanceCreatedAt(first),
-                        endedAt: canReadJobs ? formatAdminDateTime(endedAt) : historyJobUnavailable,
+                        timeRange: <div className={styles.stackedMeta}>
+                          <span className={styles.timeRangeLine}>
+                            <span className={styles.timeRangeTag}>起</span>
+                            <span>{getInstanceCreatedAt(first)}</span>
+                          </span>
+                          <span className={styles.timeRangeLine}>
+                            <span className={styles.timeRangeTag}>止</span>
+                            <span>{canReadJobs ? formatAdminDateTime(endedAt) : historyJobUnavailable}</span>
+                          </span>
+                        </div>,
                         duration: canReadJobs ? getDurationLabel(first.createdAt, endedAt) : historyJobUnavailable,
                         actions: <div className="inline-flex flex-nowrap! items-center gap-1 whitespace-nowrap" data-slot="range-batch-actions">
                             {fullBatchAccess && <Button aria-label={`导出批次 ${group.name}`} onClick={() => openExport(group)} size="sm" type="button" variant="outline">导出</Button>}

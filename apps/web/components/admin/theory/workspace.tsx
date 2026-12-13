@@ -1,7 +1,7 @@
 'use client';
 
 import { AdminRouteLink } from '../shared/admin-route-link';
-import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRow } from '@/components/ui/table';
@@ -82,12 +82,18 @@ export function useTheoryRequest(learner = false) {
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [token, workspaceId, source]);
-  const allowed = (permission: string, classId?: string) => allowedTheoryPermission(profile, workspace?.id, permission, classId);
-  const canOpen = (path: string) => {
+  const allowed = useCallback(
+    (permission: string, classId?: string) => allowedTheoryPermission(profile, workspace?.id, permission, classId),
+    [profile, workspace?.id],
+  );
+  const canOpen = useCallback((path: string) => {
     if (path.endsWith('/new') && (workspace?.isReadOnly || workspace?.id === 'legacy-unbound')) return false;
     return canAccessAdminPath(profile, path, { workspaceId: workspace?.id });
-  };
-  return { request, downloadAttachment, source, profile, allowed, canOpen, writableWorkspace };
+  }, [profile, workspace?.id, workspace?.isReadOnly]);
+  return useMemo(
+    () => ({ request, downloadAttachment, source, profile, allowed, canOpen, writableWorkspace }),
+    [request, downloadAttachment, source, profile, allowed, canOpen, writableWorkspace],
+  );
 }
 
 export function useTheoryDirectory<T>(request: ReturnType<typeof useTheoryRequest>['request'], path: string | null, retainDefaultView: boolean,

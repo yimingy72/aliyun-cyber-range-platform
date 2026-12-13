@@ -47,6 +47,7 @@ export type OpenTofuPlanOptions = OpenTofuWorkspaceCommandOptions & {
   varsFilePath?: string;
   targets?: string[];
   destroy?: boolean;
+  refresh?: boolean;
 };
 
 export type OpenTofuShowPlanOptions = OpenTofuWorkspaceCommandOptions & { planFilePath: string };
@@ -169,6 +170,7 @@ export class OpenTofuRunner {
 
   async plan(options: OpenTofuPlanOptions): Promise<OpenTofuCommandResult> {
     const args = ['plan', '-input=false', '-no-color', `-parallelism=${this.parallelism}`, '-out', options.planFilePath];
+    if (options.refresh === false) args.push('-refresh=false');
     if (options.destroy) args.push('-destroy');
     args.push(...targetArguments(options.targets));
 

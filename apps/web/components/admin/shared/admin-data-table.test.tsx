@@ -248,18 +248,64 @@ describe('AdminDataTable', () => {
     const viewport = frame.parentElement!;
     Object.defineProperty(frame, 'clientWidth', { value: 1540 });
     for (const [width, level, labels] of [
-      [1360, 'detail', 'primary/secondary/tertiary/detail'],
-      [1090, 'tertiary', 'primary/secondary/tertiary'],
-      [767, 'secondary', 'primary/secondary'],
+      [960, 'detail', 'primary/secondary/tertiary/detail'],
+      [895, 'tertiary', 'primary/secondary/tertiary'],
+      [671, 'secondary', 'primary/secondary'],
       [340, 'primary', 'primary'],
       [0, 'primary', 'primary'],
-      [1280, 'detail', 'primary/secondary/tertiary/detail'],
+      [896, 'detail', 'primary/secondary/tertiary/detail'],
     ] as const) {
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: width });
       act(() => ResizeObserverMock.notify(viewport));
       expect(frame.dataset.columnLevel).toBe(level);
       expect(screen.getByRole('cell').textContent).toBe(labels);
     }
+  });
+
+  it('shows detail columns whenever actual scaled column widths fit inside 1440px desktop containers and enforces readability floors', () => {
+    const columns = [
+      { id: 'name', label: '名称', priority: 'primary' as const, width: 'auto', minWidth: '11.5rem' },
+      { id: 'status', label: '状态', priority: 'primary' as const, width: '6.5rem' },
+      { id: 'timeRange', label: '起止时间', priority: 'secondary' as const, width: '11rem' },
+      { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary' as const, width: '9rem' },
+      { id: 'template', label: '所属靶场', priority: 'tertiary' as const, width: 'auto', minWidth: '8rem' },
+      { id: 'duration', label: '持续时长', priority: 'detail' as const, width: '7.5rem' },
+      { id: 'createdBy', label: '创建人', priority: 'detail' as const, width: '6.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, minWidth: '9rem' },
+    ];
+    document.documentElement.dataset.platformTheme = 'cel';
+    render(<div className="admin-table-scroll">
+      <AdminDataTable rangeDirectory label="历史列表" columns={columns}>{(all, visible) =>
+        <TableRow><AdminDataTableCell column={all[0]}>{String(visible.length)}</AdminDataTableCell></TableRow>
+      }</AdminDataTable>
+    </div>);
+    const frame = screen.getByRole('table').closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
+    const viewport = frame.parentElement!;
+    const detailMin = frame.style.getPropertyValue('--admin-table-min-detail');
+    expect(detailMin).toContain('min(11.5rem, max(10rem');
+    expect(detailMin).toContain('max(11rem');
+    expect(detailMin).toContain('max(8.75rem');
+    expect(detailMin).toContain('max(7.5rem');
+    expect(detailMin).toContain('max(6.25rem');
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1159 });
+    act(() => ResizeObserverMock.notify(viewport));
+    expect(frame.dataset.columnLevel).toBe('detail');
+    expect(screen.getByRole('cell').textContent).toBe('8');
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 999 });
+    act(() => ResizeObserverMock.notify(viewport));
+    expect(frame.dataset.columnLevel).toBe('tertiary');
+    expect(screen.getByRole('cell').textContent).toBe('6');
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1043 });
+    act(() => {
+      document.documentElement.dataset.platformTheme = 'data-dense';
+      ResizeObserverMock.notify(viewport);
+    });
+    expect(frame.dataset.columnLevel).toBe('detail');
+    expect(screen.getByRole('cell').textContent).toBe('8');
+    delete document.documentElement.dataset.platformTheme;
   });
 
   it('reserves readable space only for columns visible at each breakpoint', () => {
@@ -426,10 +472,79 @@ describe('AdminDataTable', () => {
       <AdminDataTableState columns={columns} variant="empty" title="暂无实例历史" description="" />
     }</AdminDataTable>);
     const frame = screen.getByRole('table').closest('[data-slot="admin-data-table-frame"]')!;
-    for (const [width, span] of [[720, 4], [719, 3], [760, 4]]) {
+    for (const [width, span] of [[896, 4], [895, 3], [920, 4]]) {
       Object.defineProperty(frame, 'clientWidth', { configurable: true, value: width });
       act(() => ResizeObserverMock.notify(frame));
       expect(screen.getByRole('cell').getAttribute('colspan')).toBe(String(span));
     }
+  });
+
+  it('short-circuits redundant ResizeObserver ticks when viewport width and theme are unchanged', () => {
+    render(<div className="admin-table-scroll">
+      <AdminDataTable columns={instanceColumns} label="列宽短路">{columns =>
+        <TableRow><AdminDataTableCell column={columns[0]}>alpha</AdminDataTableCell></TableRow>
+      }</AdminDataTable>
+    </div>);
+    const frame = screen.getByRole('table').closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
+    const viewport = frame.parentElement!;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 960 });
+    act(() => ResizeObserverMock.notify(viewport));
+
+    const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+    act(() => {
+      ResizeObserverMock.notify(viewport);
+      ResizeObserverMock.notify(viewport);
+      ResizeObserverMock.notify(viewport);
+    });
+    expect(getComputedStyleSpy).not.toHaveBeenCalled();
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 640 });
+    act(() => ResizeObserverMock.notify(viewport));
+    expect(getComputedStyleSpy).toHaveBeenCalled();
+    getComputedStyleSpy.mockRestore();
+  });
+
+  it('remeasures AdminDataTableText after hidden width=0 cycles and theme changes at the same width', async () => {
+    const columns = [{ id: 'name', label: '名称', priority: 'primary' as const }];
+    const valueText = '受缓存隐藏和主题切换影响的单元格文本';
+    document.documentElement.dataset.platformTheme = 'cel';
+    render(
+      <AdminDataTable columns={columns} label="主题与隐藏重测">
+        {cols => <TableRow><AdminDataTableCell column={cols[0]}>{valueText}</AdminDataTableCell></TableRow>}
+      </AdminDataTable>,
+    );
+
+    const span = screen.getByText(valueText);
+    let clientWidth = 100;
+    let scrollWidth = 100;
+    Object.defineProperties(span, {
+      clientWidth: { configurable: true, get: () => clientWidth },
+      scrollWidth: { configurable: true, get: () => scrollWidth },
+    });
+    act(() => ResizeObserverMock.notify(span));
+
+    // Simulate AdminPageCache hiding the table (width becomes 0) and then re-showing at the same width=100 while clipped.
+    clientWidth = 0;
+    act(() => ResizeObserverMock.notify(span));
+    clientWidth = 100;
+    scrollWidth = 240;
+    act(() => ResizeObserverMock.notify(span));
+
+    fireEvent.pointerMove(screen.getByText(valueText));
+    expect((await screen.findByRole('tooltip')).textContent).toContain(valueText);
+
+    // Switch theme while keeping clientWidth identical (e.g., column hits readability floor), now unclipped.
+    const activeSpan = document.querySelector<HTMLElement>('[data-slot="admin-data-table-text"]')!;
+    Object.defineProperties(activeSpan, {
+      clientWidth: { configurable: true, get: () => clientWidth },
+      scrollWidth: { configurable: true, get: () => scrollWidth },
+    });
+    scrollWidth = 100;
+    await act(async () => {
+      document.documentElement.dataset.platformTheme = 'data-dense';
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    delete document.documentElement.dataset.platformTheme;
   });
 });

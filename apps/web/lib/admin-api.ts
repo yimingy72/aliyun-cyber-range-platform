@@ -51,8 +51,8 @@ import type { CloudWorkspaceView, DeleteCloudAccountResult, RangeInstanceChangeP
 import { readCloudWorkspaceSelection } from './cloud-workspace-selection';
 import type { AcrImageCatalog, ResourceAlert, ResourceAlertStatus, ResourcePatrol, ResourceReclaimPreview, ResourceReclaimResult } from '@aliyun-cyber-range/platform-api-client';
 
-export async function fetchResourcePatrol(apiBaseUrl: string, token: string) {
-  return readJson<ResourcePatrol>(await fetch(`${apiBaseUrl}/admin/resource-alerts/patrol`, { headers: createAdminHeaders(token) }));
+export async function fetchResourcePatrol(apiBaseUrl: string, token: string, signal?: AbortSignal) {
+  return readJson<ResourcePatrol>(await fetch(`${apiBaseUrl}/admin/resource-alerts/patrol`, { headers: createAdminHeaders(token), signal }));
 }
 
 export type MogongImageCatalog = {
@@ -103,8 +103,8 @@ export async function setResourcePatrolManager(apiBaseUrl: string, token: string
   return readJson<ResourcePatrol>(await fetch(`${apiBaseUrl}/admin/resource-alerts/patrol`,
     { method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify({ managerUserId }) }));
 }
-export async function fetchResourceAlerts(apiBaseUrl: string, token: string, status?: ResourceAlertStatus) {
-  return readJson<ResourceAlert[]>(await fetch(`${apiBaseUrl}/admin/resource-alerts${status ? `?status=${encodeURIComponent(status)}` : ''}`, { headers: createAdminHeaders(token) }));
+export async function fetchResourceAlerts(apiBaseUrl: string, token: string, status?: ResourceAlertStatus, signal?: AbortSignal) {
+  return readJson<ResourceAlert[]>(await fetch(`${apiBaseUrl}/admin/resource-alerts${status ? `?status=${encodeURIComponent(status)}` : ''}`, { headers: createAdminHeaders(token), signal }));
 }
 export async function previewResourceReclaim(apiBaseUrl: string, token: string, id: string) {
   return readJson<ResourceReclaimPreview>(await fetch(`${apiBaseUrl}/admin/resource-alerts/${encodeURIComponent(id)}/preview`, { headers: createAdminHeaders(token) }));

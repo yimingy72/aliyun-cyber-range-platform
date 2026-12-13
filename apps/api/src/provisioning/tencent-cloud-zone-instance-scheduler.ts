@@ -1,11 +1,58 @@
+import { createHash } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
 import { requestTencentCloud } from '../admin/tencent-cloud-client';
+import { getCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
+import { ShortTtlMetadataCache, isMetadataCacheEnabled } from './provision-perf.utils';
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';
 
+const TENCENT_ZONE_CONFIG_CACHE_TTL_MS = 15_000;
+const tencentZoneConfigCache = new ShortTtlMetadataCache<{
+  InstanceTypeQuotaSet: Array<{ Zone: string; InstanceChargeType: string; InstanceType: string; Cpu: number; Memory: number; Status: string; CpuType?: string }>;
+}>(128);
+
+export function clearTencentCapacityCache() {
+  tencentZoneConfigCache.clear();
+}
+
 export async function selectTencentHostInstanceTypes(account: ResolvedProvisioningRuntimeConfig, hosts: Array<{ key: string; cpu?: number; memory?: number; instanceType?: string; preferredInstanceTypes?: string[]; strictPreferredInstanceTypes?: boolean }>) {
-  const payload = await requestTencentCloud<{ InstanceTypeQuotaSet: Array<{ Zone: string; InstanceChargeType: string; InstanceType: string; Cpu: number; Memory: number; Status: string; CpuType?: string }> }>({ service: 'cvm', version: '2017-03-12', action: 'DescribeZoneInstanceConfigInfos', regionId: account.defaultRegion,
-    accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, parameters: { Filters: [{ Name: 'zone', Values: [account.defaultZoneId] }, { Name: 'instance-charge-type', Values: ['POSTPAID_BY_HOUR'] }] } });
-  if (!Array.isArray(payload.InstanceTypeQuotaSet) || payload.InstanceTypeQuotaSet.some(item => !item || item.Zone !== account.defaultZoneId || item.InstanceChargeType !== 'POSTPAID_BY_HOUR' || typeof item.InstanceType !== 'string' || !/^[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(item.InstanceType) || !Number.isSafeInteger(item.Cpu) || item.Cpu <= 0 || !Number.isFinite(item.Memory))) throw new Error('Tencent saleable type response is incomplete or outside the frozen zone');
+  const cacheKey = createHash('sha256').update(JSON.stringify([
+    getCurrentCloudWorkspaceId(), account.accessKeyId, account.accessKeySecret, account.defaultRegion, account.defaultZoneId,
+  ])).digest('hex');
+  const ttlMs = isMetadataCacheEnabled() ? TENCENT_ZONE_CONFIG_CACHE_TTL_MS : 0;
+  const payload = await tencentZoneConfigCache.getOrLoad(cacheKey, ttlMs, async () => {
+    const response = await requestTencentCloud<{ InstanceTypeQuotaSet: Array<{ Zone: string; InstanceChargeType: string; InstanceType: string; Cpu: number; Memory: number; Status: string; CpuType?: string }> }>({
+      service: 'cvm',
+      version: '2017-03-12',
+      action: 'DescribeZoneInstanceConfigInfos',
+      regionId: account.defaultRegion,
+      accessKeyId: account.accessKeyId,
+      accessKeySecret: account.accessKeySecret,
+      parameters: {
+        Filters: [
+          { Name: 'zone', Values: [account.defaultZoneId] },
+          { Name: 'instance-charge-type', Values: ['POSTPAID_BY_HOUR'] },
+        ],
+      },
+    });
+    if (
+      !response ||
+      !Array.isArray(response.InstanceTypeQuotaSet) ||
+      response.InstanceTypeQuotaSet.some(
+        (item) =>
+          !item ||
+          item.Zone !== account.defaultZoneId ||
+          item.InstanceChargeType !== 'POSTPAID_BY_HOUR' ||
+          typeof item.InstanceType !== 'string' ||
+          !/^[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(item.InstanceType) ||
+          !Number.isSafeInteger(item.Cpu) ||
+          item.Cpu <= 0 ||
+          !Number.isFinite(item.Memory),
+      )
+    ) {
+      throw new Error('Tencent saleable type response is incomplete or outside the frozen zone');
+    }
+    return response;
+  });
   return Object.fromEntries(hosts.map(host => {
     const candidates = payload.InstanceTypeQuotaSet.filter(item => item.Status === 'SELL' && /\b(?:intel|amd|hygon)\b/i.test(item.CpuType ?? '') && (!host.cpu || host.cpu === item.Cpu) && (!host.memory || host.memory === item.Memory) && (!host.instanceType || host.instanceType === item.InstanceType));
     const preferred = host.preferredInstanceTypes?.map(type => candidates.find(item => item.InstanceType === type)).find(Boolean);

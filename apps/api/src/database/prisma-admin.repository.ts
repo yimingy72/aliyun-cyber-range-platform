@@ -6,6 +6,7 @@ import { rangeDraftSourceDigest } from '../admin/range-draft-change-policy';
 import { isProvisionLaunchJob } from '../admin/provision-job-intent';
 import type { RangeDnsVerification } from '../admin/range-dns-types';
 import { ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
@@ -1241,63 +1242,116 @@ export class PrismaAdminRepository implements AdminRepository {
     });
   }
 
+  private buildRangeInstanceCreateData(input: CreateRangeInstanceInput) {
+    return {
+      ...(input.id ? { id: input.id } : {}),
+      ...(input.teachingAttemptId ? { teachingAttemptId: input.teachingAttemptId, teachingPaperItemId: input.teachingPaperItemId } : {}),
+      cloudProvider: input.cloudProvider ?? workspaceProvider(),
+      name: input.name,
+      createdBy: input.createdBy ?? 'admin',
+      creatorUserId: input.creatorUserId ?? null,
+      ownerUserId: input.ownerUserId ?? null,
+      templateId: input.templateId ?? null,
+      sourceTemplateVersionId: input.sourceTemplateVersionId ?? null,
+      templateNameSnapshot: input.templateNameSnapshot ?? null,
+      templateSlugSnapshot: input.templateSlugSnapshot ?? null,
+      templateVersionSnapshot: input.templateVersionSnapshot ?? null,
+      templateModulePathSnapshot: input.templateModulePathSnapshot ?? null,
+      runtimeTopologyGraph: (input.runtimeTopologyGraph ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      runtimeScenarioTemplateSpec: (input.runtimeScenarioTemplateSpec ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      runtimeCompiledProvisionSpec: (input.runtimeCompiledProvisionSpec ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      runtimeCredentials: (input.runtimeCredentials ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      draftTopologyGraph: (input.draftTopologyGraph ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      draftTopologySpec: (input.draftTopologySpec ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      draftScenarioTemplateSpec: (input.draftScenarioTemplateSpec ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      draftCompiledProvisionSpec: (input.draftCompiledProvisionSpec ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      draftRevision: input.draftRevision ?? 0,
+      draftUpdatedBy: input.draftUpdatedBy ?? null,
+      draftUpdatedAt: input.draftUpdatedAt ?? null,
+      status: input.status ?? 'draft',
+      instanceMode: input.instanceMode ?? 'range',
+      singleInstanceBatchId: input.singleInstanceBatchId ?? null,
+      singleInstanceConfig: (input.singleInstanceConfig ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      allocatedCidr: input.allocatedCidr ?? null,
+      accessEntry: (input.accessEntry ?? null) as Prisma.InputJsonValue | Prisma.NullableJsonNullValueInput,
+      resourceSummary: (input.resourceSummary ?? null) as
+        | Prisma.InputJsonValue
+        | Prisma.NullableJsonNullValueInput,
+      errorSummary: input.errorSummary ?? null,
+      expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+      lastJobId: input.lastJobId ?? null,
+    };
+  }
+
+  async createSingleInstanceBatchMembers(input: {
+    batchId: string;
+    members: CreateRangeInstanceInput[];
+    triggeredBy: string;
+  }): Promise<RangeInstanceRecord[]> {
+    if (input.members.length === 0) return [];
+    const pairs = input.members.map((member) => ({
+      instanceId: member.id ?? `si_${randomUUID().replaceAll('-', '')}`,
+      jobId: `pj_${randomUUID().replaceAll('-', '')}`,
+      member,
+    }));
+    await this.prisma.rangeInstance.createMany({
+      data: pairs.map(({ instanceId, member }) =>
+        this.buildRangeInstanceCreateData({ ...member, id: instanceId, singleInstanceBatchId: input.batchId, lastJobId: null })),
+    });
+    await this.prisma.provisionJob.createMany({
+      data: pairs.map(({ instanceId, jobId }) => ({
+        id: jobId,
+        rangeInstanceId: instanceId,
+        jobType: 'create' as const,
+        triggeredBy: input.triggeredBy,
+        topologySnapshot: Prisma.DbNull,
+        status: 'pending' as const,
+        retryCount: 0,
+      })),
+    });
+    const workspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
+    const values = Prisma.join(pairs.map(({ instanceId, jobId }) => Prisma.sql`(${instanceId}, ${jobId})`));
+    const updatedCount = await this.prisma.$executeRaw`
+      UPDATE "RangeInstance" AS r
+      SET "lastJobId" = v.job_id, "updatedAt" = CURRENT_TIMESTAMP
+      FROM (VALUES ${values}) AS v(instance_id, job_id)
+      WHERE r.id = v.instance_id AND r."cloudWorkspaceId" = ${workspaceId}`;
+    if (updatedCount !== pairs.length) {
+      throw new Error(
+        `Batched single-instance lastJobId update count mismatch: expected ${pairs.length}, updated ${updatedCount}`,
+      );
+    }
+    const rows = (await this.prisma.rangeInstance.findMany({
+      where: { id: { in: pairs.map((pair) => pair.instanceId) } },
+    })) as RangeInstanceRecord[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return pairs.map(({ instanceId }) => {
+      const saved = byId.get(instanceId);
+      if (!saved) throw new Error('Batched single-instance member could not be reloaded');
+      return saved;
+    });
+  }
+
   async createRangeInstance(input: CreateRangeInstanceInput, initialJob?: { triggeredBy: string; topologySnapshot: ProvisionJobTopologySnapshot; expectedTemplateRevision?: number }): Promise<RangeInstanceRecord> {
-    const data = {
-        ...(input.id ? { id: input.id } : {}),
-        ...(input.teachingAttemptId ? { teachingAttemptId: input.teachingAttemptId, teachingPaperItemId: input.teachingPaperItemId } : {}),
-        cloudProvider: input.cloudProvider ?? workspaceProvider(),
-        name: input.name,
-        createdBy: input.createdBy ?? 'admin',
-        creatorUserId: input.creatorUserId ?? null,
-        ownerUserId: input.ownerUserId ?? null,
-        templateId: input.templateId ?? null,
-        sourceTemplateVersionId: input.sourceTemplateVersionId ?? null,
-        templateNameSnapshot: input.templateNameSnapshot ?? null,
-        templateSlugSnapshot: input.templateSlugSnapshot ?? null,
-        templateVersionSnapshot: input.templateVersionSnapshot ?? null,
-        templateModulePathSnapshot: input.templateModulePathSnapshot ?? null,
-        runtimeTopologyGraph: (input.runtimeTopologyGraph ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        runtimeScenarioTemplateSpec: (input.runtimeScenarioTemplateSpec ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        runtimeCompiledProvisionSpec: (input.runtimeCompiledProvisionSpec ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        runtimeCredentials: (input.runtimeCredentials ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        draftTopologyGraph: (input.draftTopologyGraph ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        draftTopologySpec: (input.draftTopologySpec ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        draftScenarioTemplateSpec: (input.draftScenarioTemplateSpec ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        draftCompiledProvisionSpec: (input.draftCompiledProvisionSpec ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        draftRevision: input.draftRevision ?? 0,
-        draftUpdatedBy: input.draftUpdatedBy ?? null,
-        draftUpdatedAt: input.draftUpdatedAt ?? null,
-        status: input.status ?? 'draft',
-        instanceMode: input.instanceMode ?? 'range',
-        singleInstanceBatchId: input.singleInstanceBatchId ?? null,
-        singleInstanceConfig: (input.singleInstanceConfig ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        allocatedCidr: input.allocatedCidr ?? null,
-        accessEntry: (input.accessEntry ?? null) as Prisma.InputJsonValue | Prisma.NullableJsonNullValueInput,
-        resourceSummary: (input.resourceSummary ?? null) as
-          | Prisma.InputJsonValue
-          | Prisma.NullableJsonNullValueInput,
-        errorSummary: input.errorSummary ?? null,
-        expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
-        lastJobId: input.lastJobId ?? null,
-      };
+    const data = this.buildRangeInstanceCreateData(input);
     if (!initialJob) {
       return this.prisma.rangeInstance.create({ data }) as Promise<RangeInstanceRecord>;
     }

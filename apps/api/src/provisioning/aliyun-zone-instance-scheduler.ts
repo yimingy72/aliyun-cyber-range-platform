@@ -1,4 +1,5 @@
-import { readAliyunCapacity } from './aliyun-capacity-read';
+import { readAliyunCapacity, readAllAliyunInstanceTypes } from './aliyun-capacity-read';
+import { runWithBoundedConcurrency } from './provision-perf.utils';
 
 type HostRequest = {
   hostKey: string;
@@ -31,6 +32,18 @@ type ZoneEvaluation = AttemptedZone & {
 
 const ALICLOUD_PAGE_SIZE = 100;
 const PRICE_READ_CONCURRENCY = 3;
+const DEFAULT_FALLBACK_ZONE_EVALUATION_CONCURRENCY = 3;
+
+function readFallbackZoneConcurrency(explicit?: number) {
+  if (typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1) {
+    return Math.min(explicit, 8);
+  }
+  const configured = Number(process.env.ALIYUN_ZONE_EVALUATION_CONCURRENCY);
+  if (Number.isSafeInteger(configured) && configured >= 1) {
+    return Math.min(configured, 8);
+  }
+  return process.env.NODE_ENV === 'test' ? 1 : DEFAULT_FALLBACK_ZONE_EVALUATION_CONCURRENCY;
+}
 
 export async function selectZoneAndHostInstanceTypes(input: {
   regionId: string;
@@ -38,22 +51,43 @@ export async function selectZoneAndHostInstanceTypes(input: {
   systemDiskCategory?: string;
   hostRequests: HostRequest[];
   account: { accessKeyId: string; accessKeySecret: string };
+  fallbackZoneConcurrency?: number;
 }): Promise<{
   selectedZoneId: string;
   hostInstanceTypes: Record<string, string>;
   attemptedZones: AttemptedZone[];
 }> {
   const priceRequests = new Map<string, Promise<number | null>>();
+  let activePriceReads = 0;
+  const priceWaiters: Array<() => void> = [];
+  const runPriceSlot = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (activePriceReads >= PRICE_READ_CONCURRENCY) {
+      await new Promise<void>((resolve) => priceWaiters.push(resolve));
+    } else {
+      activePriceReads += 1;
+    }
+    try {
+      return await work();
+    } finally {
+      const next = priceWaiters.shift();
+      if (next) next();
+      else activePriceReads -= 1;
+    }
+  };
   const readPrice = (zoneId: string, instanceTypeId: string) => {
     const key = `${zoneId}\u0000${instanceTypeId}\u0000${input.systemDiskCategory ?? ''}`;
     let request = priceRequests.get(key);
     if (!request) {
-      request = describeInstanceTypePrice({ ...input, zoneId, instanceTypeId });
+      request = runPriceSlot(() => describeInstanceTypePrice({ ...input, zoneId, instanceTypeId }));
       priceRequests.set(key, request);
     }
     return request;
   };
-  const instanceTypes = await describeInstanceTypes(input);
+  // Instance type catalog and default-zone stock are independent; fetch both concurrently.
+  const [instanceTypes, defaultZoneSaleableIds] = await Promise.all([
+    describeInstanceTypes(input),
+    describeAvailableInstanceTypeIds({ ...input, zoneId: input.defaultZoneId }),
+  ]);
   const x86InstanceTypesById = new Map(
     instanceTypes
       .filter((item) => isX86Architecture(item.architecture))
@@ -67,6 +101,7 @@ export async function selectZoneAndHostInstanceTypes(input: {
     x86InstanceTypesById,
     includePrice: defaultZoneRequiresPricing,
     readPrice,
+    preloadedSaleableInstanceTypeIds: defaultZoneSaleableIds,
   });
 
   if (defaultZoneEvaluation.canCreateAllHosts) {
@@ -79,20 +114,22 @@ export async function selectZoneAndHostInstanceTypes(input: {
 
   const discoveredZoneIds = await describeZones(input);
   const fallbackZoneIds = discoveredZoneIds.filter((zoneId) => zoneId !== input.defaultZoneId);
-  const attemptedZones: AttemptedZone[] = [toAttemptedZone(defaultZoneEvaluation)];
-  const fallbackEvaluations: ZoneEvaluation[] = [];
-
-  for (const zoneId of fallbackZoneIds) {
-    const evaluation = await evaluateZone({
-      ...input,
-      zoneId,
-      x86InstanceTypesById,
-      includePrice: true,
-      readPrice,
-    });
-    attemptedZones.push(toAttemptedZone(evaluation));
-    fallbackEvaluations.push(evaluation);
-  }
+  const fallbackEvaluations = await runWithBoundedConcurrency(
+    fallbackZoneIds,
+    readFallbackZoneConcurrency(input.fallbackZoneConcurrency),
+    (zoneId) =>
+      evaluateZone({
+        ...input,
+        zoneId,
+        x86InstanceTypesById,
+        includePrice: true,
+        readPrice,
+      }),
+  );
+  const attemptedZones: AttemptedZone[] = [
+    toAttemptedZone(defaultZoneEvaluation),
+    ...fallbackEvaluations.map(toAttemptedZone),
+  ];
 
   const selectedZone = [...fallbackEvaluations].sort(compareZoneEvaluations).find((zone) => zone.canCreateAllHosts);
   if (!selectedZone) {
@@ -119,8 +156,11 @@ async function evaluateZone(input: {
   x86InstanceTypesById: Map<string, InstanceTypeMetadata>;
   includePrice: boolean;
   readPrice: (zoneId: string, instanceTypeId: string) => Promise<number | null>;
+  preloadedSaleableInstanceTypeIds?: string[];
 }): Promise<ZoneEvaluation> {
-  const saleableInstanceTypeIds = new Set(await describeAvailableInstanceTypeIds(input));
+  const saleableInstanceTypeIds = new Set(
+    input.preloadedSaleableInstanceTypeIds ?? (await describeAvailableInstanceTypeIds(input)),
+  );
   if (saleableInstanceTypeIds.size === 0) {
     return {
       zoneId: input.zoneId,
@@ -433,74 +473,29 @@ async function describeInstanceTypes(input: {
   regionId: string;
   account: { accessKeyId: string; accessKeySecret: string };
 }) {
-  const items: InstanceTypeMetadata[] = [];
-  let nextToken: string | undefined;
-  const seenTokens = new Set<string>();
+  const instanceTypes = await readAllAliyunInstanceTypes({
+    accessKeyId: input.account.accessKeyId,
+    accessKeySecret: input.account.accessKeySecret,
+    regionId: input.regionId,
+    pageSize: ALICLOUD_PAGE_SIZE,
+  });
 
-  do {
-    const payload = await readAliyunCapacity({
-      accessKeyId: input.account.accessKeyId,
-      accessKeySecret: input.account.accessKeySecret,
-      regionId: input.regionId,
-      action: 'DescribeInstanceTypes',
-      parameters: {
-        MaxResults: String(ALICLOUD_PAGE_SIZE),
-        ...(nextToken ? { NextToken: nextToken } : {}),
-      },
-    });
+  return instanceTypes
+    .map((item) => {
+      const instanceTypeId = item.InstanceTypeId?.trim();
+      if (!instanceTypeId) {
+        return null;
+      }
 
-    const instanceTypes = normalizeArray(
-      (payload as {
-        TotalCount?: number | string;
-        InstanceTypes?: {
-          InstanceType?:
-            | {
-              InstanceTypeId?: string;
-              CpuArchitecture?: string;
-              CpuCoreCount?: number | string;
-              MemorySize?: number | string;
-              EniQuantity?: number | string;
-            }
-            | Array<{
-                InstanceTypeId?: string;
-                CpuArchitecture?: string;
-                CpuCoreCount?: number | string;
-                MemorySize?: number | string;
-                EniQuantity?: number | string;
-              }>;
-        };
-      })?.InstanceTypes?.InstanceType,
-    );
-
-    items.push(
-      ...instanceTypes
-        .map((item) => {
-          const instanceTypeId = item.InstanceTypeId?.trim();
-          if (!instanceTypeId) {
-            return null;
-          }
-
-          return {
-            instanceTypeId,
-            architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '',
-            cpu: toNumber(item.CpuCoreCount),
-            memoryGiB: toNumber(item.MemorySize),
-            eniQuantity: toNumber(item.EniQuantity),
-          };
-        })
-        .filter((item): item is InstanceTypeMetadata => item !== null),
-    );
-
-    const token = (payload as { NextToken?: unknown }).NextToken;
-    if (token !== undefined && token !== null && typeof token !== 'string') {
-      throw new Error('Invalid ECS instance-type pagination token');
-    }
-    nextToken = typeof token === 'string' ? token.trim() || undefined : undefined;
-    if (nextToken && seenTokens.has(nextToken)) throw new Error('Repeated ECS instance-type pagination token');
-    if (nextToken) seenTokens.add(nextToken);
-  } while (nextToken);
-
-  return items;
+      return {
+        instanceTypeId,
+        architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '',
+        cpu: toNumber(item.CpuCoreCount),
+        memoryGiB: toNumber(item.MemorySize),
+        eniQuantity: toNumber(item.EniQuantity),
+      };
+    })
+    .filter((item): item is InstanceTypeMetadata => item !== null);
 }
 
 async function describeInstanceTypePrice(input: {

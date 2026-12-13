@@ -7,6 +7,7 @@ import { RefreshCw } from 'lucide-react';
 import type { ResourceAlert, ResourceAlertStatus, ResourcePatrol, ResourceReclaimPreview } from '@aliyun-cyber-range/platform-api-client';
 import { AdminApiError, fetchResourceAlerts, fetchResourcePatrol, previewResourceReclaim, reclaimResourceAlert, setResourcePatrolManager } from '@/lib/admin-api';
 import { formatAdminDateTime } from '@/lib/admin-screen';
+import { startVisibilityPolling } from '@/lib/visibility-polling';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { useAdminSession } from './use-admin-session';
 import { useAdminRouteIsActive } from './admin-page-cache';
@@ -47,18 +48,29 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
   const [busy, setBusy] = useState(false);
   const mutation = useRef(false);
   const request = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
     if (!session.token || !session.profile?.isPlatformManager || !active) return;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     const started = sourceRef.current, revision = ++request.current;
     setLoading(true);
     try {
-      const [alerts, state] = await Promise.all([fetchResourceAlerts(apiBaseUrl, session.token), fetchResourcePatrol(apiBaseUrl, session.token)]);
-      if (sourceRef.current !== started || request.current !== revision) return;
+      const [alerts, state] = await Promise.all([
+        fetchResourceAlerts(apiBaseUrl, session.token, undefined, controller.signal),
+        fetchResourcePatrol(apiBaseUrl, session.token, controller.signal),
+      ]);
+      if (controller.signal.aborted || sourceRef.current !== started || request.current !== revision) return;
       if (alerts.some(alert => alert.cloudWorkspaceId !== workspaceId)) throw new Error('告警归属与当前管理范围不一致，请刷新列表。');
       setRows(alerts); setPatrol(state); setError(null);
     } catch (failure) {
+      if (controller.signal.aborted) return;
       if (sourceRef.current === started && request.current === revision) setError(failure instanceof Error ? failure.message : '资源告警读取失败。');
-    } finally { if (sourceRef.current === started && request.current === revision) setLoading(false); }
+    } finally {
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      if (!controller.signal.aborted && sourceRef.current === started && request.current === revision) setLoading(false);
+    }
   }, [session.token, session.profile?.isPlatformManager, active, apiBaseUrl, workspaceId]);
   useEffect(() => {
     setRows(null); setPatrol(null); setReview(null); setError(null); setNotice(null);
@@ -66,8 +78,16 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
   useEffect(() => {
     void refresh();
     if (!active) return;
-    const timer = setInterval(() => void refresh(), 30_000);
-    return () => { clearInterval(timer); request.current++; };
+    const stopPolling = startVisibilityPolling({
+      intervalMs: 30_000,
+      onPoll: refresh,
+    });
+    return () => {
+      stopPolling();
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      request.current++;
+    };
   }, [active, refresh]);
 
   async function followMe() {

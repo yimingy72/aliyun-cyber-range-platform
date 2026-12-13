@@ -286,18 +286,23 @@ export async function availablePublishedTemplateQuestions(
   tx: Tx,
   classId: string,
   questions: { id: string; templateSource?: TeachingTemplateSource }[],
+  cloudWorkspaceId?: string | null,
 ) {
   const scoped = questions.flatMap((q) => (q.templateSource ? [{ id: q.id, source: q.templateSource }] : []));
   const available = new Set<string>();
   if (!scoped.length) return available;
-  const target = await tx.teachingClass.findFirst({
-    where: { id: classId, deletedAt: null },
-    select: { cloudWorkspaceId: true },
-  });
-  if (!target?.cloudWorkspaceId) return available;
+  let workspaceId = cloudWorkspaceId;
+  if (!workspaceId) {
+    const target = await tx.teachingClass.findFirst({
+      where: { id: classId, deletedAt: null },
+      select: { cloudWorkspaceId: true },
+    });
+    workspaceId = target?.cloudWorkspaceId ?? null;
+  }
+  if (!workspaceId) return available;
   const versions = await tx.rangeTemplateVersion.findMany({
     where: {
-      cloudWorkspaceId: target.cloudWorkspaceId,
+      cloudWorkspaceId: workspaceId,
       id: { in: [...new Set(scoped.map((q) => q.source.versionId))] },
       status: { in: ['published', 'archived'] },
     },
@@ -305,7 +310,7 @@ export async function availablePublishedTemplateQuestions(
   const byId = new Map(versions.map((v) => [v.id, v]));
   const valid = await availablePublishedTaskImageSources(
     tx,
-    target.cloudWorkspaceId,
+    workspaceId,
     scoped.flatMap((q) => q.source.nodes.map((n) => n.imageSource)),
   );
   for (const { id, source } of scoped) {

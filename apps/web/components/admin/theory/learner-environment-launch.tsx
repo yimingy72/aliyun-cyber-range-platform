@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import { AdminNotice } from '../shared/admin-notice';
 import { reason, type useTheoryRequest } from './workspace';
 
@@ -46,8 +47,7 @@ export function LearnerEnvironmentLaunch({ endpoint, scope, request, environment
   }, [endpoint, refresh, request, storageKey]);
   useEffect(() => {
     if (!requestId || busy || error || receipt?.status === 'needs_review') return;
-    const timer = window.setTimeout(() => void send(requestId, 'GET'), receipt ? 4000 : 0);
-    return () => window.clearTimeout(timer);
+    return scheduleVisibleTimeout(() => void send(requestId, 'GET'), receipt ? 4000 : 0);
   }, [requestId, busy, error, receipt, send]);
   const blocked = !environment.canLaunch && !hasInstance && !requestId;
   return <div className="grid gap-2">

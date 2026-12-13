@@ -41,6 +41,12 @@ import { FAILED_CREATE_CLEANUP_PROOF_STEP, readFailedCreateCleanupProof, type Fa
 import { aliyunRangeHostAddress, hasAliyunRangeStockRejection, validRangeResourceCreatedEvent } from './range-resource-creation-receipts';
 import { TeachingEnvironmentClosureService } from './teaching-environment-closure.service';
 import { ProvisionQueueWakeup } from './provision-queue-wakeup';
+import {
+  adaptivePollDelayMs,
+  isAliyunReadThrottlingCode,
+  retryReadOnlyCloudRequest,
+  runWithBoundedConcurrency,
+} from './provision-perf.utils';
 import type { RangeResourceCreatedEvent } from './provisioning.types';
 import {
   AliyunEcsResourceClient,
@@ -58,7 +64,9 @@ import {
 
 const DEFAULT_WORKER_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_WORKER_RANGE_CONCURRENCY = 10;
-const SINGLE_INSTANCE_REFRESH_DELAY_MS = 2_000;
+const SINGLE_INSTANCE_REFRESH_SCHEDULE_MS = [500, 2_000] as const;
+const WORKER_BATCH_CLAIM_CONCURRENCY = 8;
+const WORKER_DISK_INVENTORY_CONCURRENCY = 4;
 const DEFAULT_INTERRUPTED_JOB_STALE_AFTER_MS = 5 * 60 * 1_000;
 const DEFAULT_PLATFORM_RESOURCE_RECONCILIATION_INTERVAL_MS = 60 * 60 * 1_000;
 const ALICLOUD_ECS_API_VERSION = '2014-05-26';
@@ -143,21 +151,28 @@ export class ProvisioningWorkerService {
   async runLoop(): Promise<void> {
     const wakeup = this.queueWakeup = new ProvisionQueueWakeup();
     const interval = readWorkerPollIntervalMs();
+    const maintenanceInterval = readWorkerMaintenanceIntervalMs(interval);
     let nextMaintenance = 0;
     wakeup.listen(process.env.DATABASE_URL, () => this.logger.warn('作业通知连接不可用，继续定时扫描待执行作业。'));
     try {
       while (this.queueWakeup === wakeup) {
+        // Dispatch pending jobs first so LISTEN/NOTIFY wakeups incur zero maintenance delay.
+        let started = await this.startEligiblePendingJobs();
         const now = new Date();
         if (now.getTime() >= nextMaintenance) {
-          await this.recoverInterruptedJobs(now);
+          const recovered = await this.recoverInterruptedJobs(now);
           await this.processTeachingEnvironmentClosures(now).catch(() => this.logger.error('教学环境回收检查暂未完成，原结束意图保留。'));
           await this.processExpiredInstances(now);
           await this.instancePower?.processSchedules(now).catch(() => this.logger.error('预约停机检查未完成，原预约记录保留。'));
           this.reconcilePlatformResourcesIfDue(now);
-          nextMaintenance = Date.now() + interval;
+          nextMaintenance = Date.now() + maintenanceInterval;
+          if (!started && recovered > 0) {
+            started = await this.startEligiblePendingJobs();
+          }
         }
-        const started = await this.startEligiblePendingJobs();
-        if (!started && this.queueWakeup === wakeup) await wakeup.wait(Math.max(0, nextMaintenance - Date.now()));
+        if (!started && this.queueWakeup === wakeup) {
+          await wakeup.wait(Math.max(0, Math.min(interval, nextMaintenance - Date.now())));
+        }
       }
     } finally {
       this.queueWakeup = undefined;
@@ -711,40 +726,67 @@ export class ProvisioningWorkerService {
 
         await this.runWorkerStep(reportStep, 'persist_access_entry', async () => {
           const current = await this.adminRepository.getRangeInstanceById(instance.id);
-          const resourceSummary = await this.captureRangeDisks(job, instance, { ...result.resourceSummary,
-            creationAttempted: current?.resourceSummary?.creationAttempted, executionContext: current?.resourceSummary?.executionContext }, accountContext, false);
-          await this.updateRangeForClaim(job, {
-            status: 'creating',
-            runtimeTopologyGraph:
-              frozen?.topologyGraph ?? sourceVersion?.topologyGraph ??
-              (allowTemplateFallback ? template?.topologyGraph : null) ??
-              instance.runtimeTopologyGraph ??
-              null,
-            runtimeScenarioTemplateSpec:
-              frozen?.scenarioTemplateSpec ?? sourceVersion?.scenarioTemplateSpec ??
-              (allowTemplateFallback ? template?.scenarioTemplateSpec : null) ??
-              instance.runtimeScenarioTemplateSpec ??
-              null,
-            runtimeCompiledProvisionSpec:
-              baseCompiledProvisionSpec ??
-              instance.runtimeCompiledProvisionSpec ??
-              null,
-            runtimeCredentials: frozen?.runtimeCredentials ?? instance.runtimeCredentials ?? null,
-            accessEntry: result.accessEntry,
-            resourceSummary,
-            errorSummary: null,
-          });
-          await this.recordRangeResourceInventory(job, resourceSummary);
-          await syncRangeInstanceBillingLedger({
-            repository: this.adminRepository,
-            instance,
-            regionId: accountContext.defaultRegion,
-            cloudAccountUid: accountContext.accountUid,
-            resourceSummary,
-            sourceProvisionJobId: job.id,
-            billingStartAt: instance.createdAt,
-          });
-          await this.updateRangeForClaim(job, { status: 'running' });
+          const mergedSummary: RangeResourceSummary = { ...result.resourceSummary,
+            creationAttempted: current?.resourceSummary?.creationAttempted, executionContext: current?.resourceSummary?.executionContext };
+          const capturedDisks = mergedSummary.mode !== 'dry-run' && Object.keys(mergedSummary.hostIds ?? {}).length > 0;
+          const resourceSummary = await this.captureRangeDisks(job, instance, mergedSummary, accountContext, false);
+          if (!capturedDisks) {
+            await this.updateRangeForClaim(job, {
+              status: 'creating',
+              runtimeTopologyGraph:
+                frozen?.topologyGraph ?? sourceVersion?.topologyGraph ??
+                (allowTemplateFallback ? template?.topologyGraph : null) ??
+                instance.runtimeTopologyGraph ??
+                null,
+              runtimeScenarioTemplateSpec:
+                frozen?.scenarioTemplateSpec ?? sourceVersion?.scenarioTemplateSpec ??
+                (allowTemplateFallback ? template?.scenarioTemplateSpec : null) ??
+                instance.runtimeScenarioTemplateSpec ??
+                null,
+              runtimeCompiledProvisionSpec:
+                baseCompiledProvisionSpec ??
+                instance.runtimeCompiledProvisionSpec ??
+                null,
+              runtimeCredentials: frozen?.runtimeCredentials ?? instance.runtimeCredentials ?? null,
+              accessEntry: result.accessEntry,
+              resourceSummary,
+              errorSummary: null,
+            });
+            await this.recordRangeResourceInventory(job, resourceSummary);
+            await syncRangeInstanceBillingLedger({
+              repository: this.adminRepository,
+              instance,
+              regionId: accountContext.defaultRegion,
+              cloudAccountUid: accountContext.accountUid,
+              resourceSummary,
+              sourceProvisionJobId: job.id,
+              billingStartAt: instance.createdAt,
+            });
+            await this.updateRangeForClaim(job, { status: 'running' });
+          } else {
+            // captureRangeDisks already recorded inventory and synced billing for the exact final resourceSummary.
+            await this.updateRangeForClaim(job, {
+              status: 'running',
+              runtimeTopologyGraph:
+                frozen?.topologyGraph ?? sourceVersion?.topologyGraph ??
+                (allowTemplateFallback ? template?.topologyGraph : null) ??
+                instance.runtimeTopologyGraph ??
+                null,
+              runtimeScenarioTemplateSpec:
+                frozen?.scenarioTemplateSpec ?? sourceVersion?.scenarioTemplateSpec ??
+                (allowTemplateFallback ? template?.scenarioTemplateSpec : null) ??
+                instance.runtimeScenarioTemplateSpec ??
+                null,
+              runtimeCompiledProvisionSpec:
+                baseCompiledProvisionSpec ??
+                instance.runtimeCompiledProvisionSpec ??
+                null,
+              runtimeCredentials: frozen?.runtimeCredentials ?? instance.runtimeCredentials ?? null,
+              accessEntry: result.accessEntry,
+              resourceSummary,
+              errorSummary: null,
+            });
+          }
         });
       }
 
@@ -1321,18 +1363,25 @@ export class ProvisioningWorkerService {
       PlatformScope: instance.ownerUserId ? 'user' : 'platform', CloudAccountUid: bound.cloudAccountUid,
       CloudAccountContextId: bound.cloudAccountContextId,
       ...(instance.ownerUserId ? { PlatformUserId: instance.ownerUserId } : {}) };
-    const inventories = [];
-    for (const [hostKey, instanceId] of Object.entries(summary.hostIds ?? {})) {
+    const knownSystemDiskIds = Object.values(summary.systemDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id));
+    const knownDataDiskIds = Object.values(summary.dataDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id));
+    const inventoriedHostIds = new Set(Object.values(summary.diskInventoryHostIds ?? {}));
+    const hostEntries = Object.entries(summary.hostIds ?? {});
+    const hostInventories = await runWithBoundedConcurrency(hostEntries, WORKER_DISK_INVENTORY_CONCURRENCY, async ([hostKey, instanceId]) => {
       if (!(await this.ownsProvisionJobClaim(job))) throw new Error('Range operation claim is no longer active');
       const disks = context.provider === 'tencent_cloud' ? await readTencentAttachedDiskInventory(context as SystemCloudAccountContext, instanceId, {
-        systemDiskIds: Object.values(summary.systemDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-        dataDiskIds: Object.values(summary.dataDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-        previouslyInventoried: Object.values(summary.diskInventoryHostIds ?? {}).includes(instanceId) }, expectedTags) : await readAttachedDiskInventory({ rpc: (action, parameters) => this.performAliyunRpcRequest({
+        systemDiskIds: knownSystemDiskIds,
+        dataDiskIds: knownDataDiskIds,
+        previouslyInventoried: inventoriedHostIds.has(instanceId) }, expectedTags) : await readAttachedDiskInventory({ rpc: (action, parameters) => this.performAliyunRpcRequest({
         endpoint: `ecs.${context.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action,
         accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, parameters: { RegionId: context.defaultRegion, ...parameters } }),
-        instanceId, knownSystemDiskIds: Object.values(summary.systemDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-        knownDataDiskIds: Object.values(summary.dataDiskIds ?? {}).filter(id => !Object.values(summary.unverifiedDiskIds ?? {}).includes(id)),
-        previouslyInventoried: Object.values(summary.diskInventoryHostIds ?? {}).includes(instanceId), expectedTags });
+        instanceId, knownSystemDiskIds,
+        knownDataDiskIds,
+        previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags });
+      return { hostKey, instanceId, disks };
+    });
+    const inventories = [];
+    for (const { hostKey, instanceId, disks } of hostInventories) {
       summary = mergeDiskInventory(summary, hostKey, disks, instanceId);
       inventories.push(disks);
     }
@@ -1490,9 +1539,9 @@ export class ProvisioningWorkerService {
       }
       if (!allowed.length) return;
       await this.runWorkerStep(input.reportStep, 'prepare', async () => {
-        for (const item of allowed) {
+        await runWithBoundedConcurrency(allowed, WORKER_DISK_INVENTORY_CONCURRENCY, async (item) => {
           await this.adminRepository.commitSingleInstanceClaim(item.job, {status:'creating',errorSummary:null});
-        }
+        });
       });
 
       if (input.instance.singleInstanceConfig?.executionBackend === 'opentofu') {
@@ -1508,23 +1557,24 @@ export class ProvisioningWorkerService {
         await this.singleInstanceBatchExecutionService.executeCreateBatch(allowed);
       }
 
-      for (const item of allowed) {
-        const refreshedInstance = await this.adminRepository.getRangeInstanceById(item.instance.id);
-
-        if (!needsSingleInstancePublicIpRefresh(refreshedInstance)) {
+      const refreshedInstances = await Promise.all(
+        allowed.map((item) => this.adminRepository.getRangeInstanceById(item.instance.id)),
+      );
+      for (const [index, item] of allowed.entries()) {
+        if (!needsSingleInstancePublicIpRefresh(refreshedInstances[index] ?? null)) {
           continue;
         }
 
-        await this.queueSingleInstanceRefresh(item);
+        await this.queueSingleInstanceRefresh(item, 0);
       }
 
       return;
     }
 
     await this.runWorkerStep(input.reportStep, 'prepare', async () => {
-      for (const item of items) {
+      await runWithBoundedConcurrency(items, WORKER_DISK_INVENTORY_CONCURRENCY, async (item) => {
         await this.adminRepository.commitSingleInstanceClaim(item.job, {status:'destroying',errorSummary:null});
-      }
+      });
     });
 
     if (input.instance.singleInstanceConfig?.executionBackend === 'opentofu') {
@@ -1535,7 +1585,7 @@ export class ProvisioningWorkerService {
     }
   }
 
-  private async queueSingleInstanceRefresh(item: SingleInstanceExecutionItem) {
+  private async queueSingleInstanceRefresh(item: SingleInstanceExecutionItem, attempt = item.job.jobType === 'refresh_status' ? Math.max(1, item.job.retryCount + 1) : 0) {
     await this.adminRepository.withSingleInstanceControlLock(async () => {
       const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
       if (!needsSingleInstancePublicIpRefresh(current) || current?.lastJobId !== item.job.id
@@ -1543,7 +1593,8 @@ export class ProvisioningWorkerService {
         || current.teachingAttemptId && await this.teachingClosures?.isRequested(current.teachingAttemptId)) return;
       const previous = await this.adminRepository.getProvisionJobById(item.job.id);
       if (!previous || !['succeeded','failed'].includes(previous.status)) return;
-      const job=await this.adminRepository.createProvisionJob({rangeInstanceId:item.instance.id,jobType:'refresh_status',triggeredBy:item.job.triggeredBy,availableAt:new Date(Date.now()+SINGLE_INSTANCE_REFRESH_DELAY_MS)});
+      const delayMs = adaptivePollDelayMs(attempt, SINGLE_INSTANCE_REFRESH_SCHEDULE_MS);
+      const job=await this.adminRepository.createProvisionJob({rangeInstanceId:item.instance.id,jobType:'refresh_status',triggeredBy:item.job.triggeredBy,retryCount:attempt,availableAt:new Date(Date.now()+delayMs)});
       await this.adminRepository.updateRangeInstance(item.instance.id,{lastJobId:job.id});
     });
   }
@@ -1612,12 +1663,15 @@ export class ProvisioningWorkerService {
     const itemsByInstanceId = new Map<string, { instance: RangeInstanceRecord; job: ProvisionJobRecord }>();
     itemsByInstanceId.set(currentItem.instance.id, currentItem);
 
-    for (const item of groupedItems) {
-      if (item.instance.id === input.instance.id || item.job.id === input.job.id) {
-        continue;
-      }
-
-      const claimedJob = await this.adminRepository.claimProvisionJob(item.job.id, new Date());
+    const siblingsToClaim = groupedItems.filter(
+      (item) => item.instance.id !== input.instance.id && item.job.id !== input.job.id,
+    );
+    const claimedSiblings = await runWithBoundedConcurrency(
+      siblingsToClaim,
+      WORKER_BATCH_CLAIM_CONCURRENCY,
+      async (item) => ({ item, claimedJob: await this.adminRepository.claimProvisionJob(item.job.id, new Date()) }),
+    );
+    for (const { item, claimedJob } of claimedSiblings) {
       if (claimedJob) {
         itemsByInstanceId.set(item.instance.id, { ...item, job: claimedJob });
       }
@@ -2352,40 +2406,47 @@ export class ProvisioningWorkerService {
     accessKeySecret: string;
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
-    const query = signAliyunRpcQuery(
-      {
-        Action: input.action,
-        AccessKeyId: input.accessKeyId,
-        Format: 'JSON',
-        SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-        SignatureNonce: randomUUID(),
-        SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-        Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        Version: input.version,
-        ...(input.parameters ?? {}),
-      },
-      input.accessKeySecret,
-    );
+    const execute = async (): Promise<ResponsePayload> => {
+      const query = signAliyunRpcQuery(
+        {
+          Action: input.action,
+          AccessKeyId: input.accessKeyId,
+          Format: 'JSON',
+          SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
+          SignatureNonce: randomUUID(),
+          SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
+          Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          Version: input.version,
+          ...(input.parameters ?? {}),
+        },
+        input.accessKeySecret,
+      );
 
-    const response = await fetch(`https://${input.endpoint}/?${query}`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        Accept: 'application/json',
-      },
+      const response = await fetch(`https://${input.endpoint}/?${query}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          Accept: 'application/json',
+        },
+      });
+
+      const payload: unknown = await response.json().catch(() => null);
+      const object = this.readJsonObject(payload);
+      if (!response.ok || object?.Code) {
+        // Keep only bounded machine fields. The cloud Message/URL may contain
+        // caller-provided or sensitive data and is never copied to job logs.
+        const code = typeof object?.Code === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(object.Code) ? object.Code : null;
+        const requestId = typeof object?.RequestId === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(object.RequestId) ? object.RequestId : null;
+        throw new AliyunVerificationRequestError(input.action, response.status, code, requestId);
+      }
+      if (!object) throw new Error(`Aliyun ${input.action} returned an invalid JSON object`);
+      return payload as ResponsePayload;
+    };
+    if (!input.action.startsWith('Describe')) return execute();
+    return retryReadOnlyCloudRequest(execute, {
+      isRetryable: (error) =>
+        error instanceof AliyunVerificationRequestError && isAliyunReadThrottlingCode(error.code, error.status),
     });
-
-    const payload: unknown = await response.json().catch(() => null);
-    const object = this.readJsonObject(payload);
-    if (!response.ok || object?.Code) {
-      // Keep only bounded machine fields. The cloud Message/URL may contain
-      // caller-provided or sensitive data and is never copied to job logs.
-      const code = typeof object?.Code === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(object.Code) ? object.Code : null;
-      const requestId = typeof object?.RequestId === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(object.RequestId) ? object.RequestId : null;
-      throw new AliyunVerificationRequestError(input.action, response.status, code, requestId);
-    }
-    if (!object) throw new Error(`Aliyun ${input.action} returned an invalid JSON object`);
-    return payload as ResponsePayload;
   }
 
   private isFrozenAliyunInventory(summary: RangeResourceSummary, account: { provider?: string; accountUid?: string | null;
@@ -2646,6 +2707,14 @@ function readWorkerPollIntervalMs() {
   return Number.isFinite(configuredValue) && configuredValue > 0
     ? configuredValue
     : DEFAULT_WORKER_POLL_INTERVAL_MS;
+}
+
+function readWorkerMaintenanceIntervalMs(pollIntervalMs: number) {
+  const configuredValue = Number(process.env.PROVISIONING_WORKER_MAINTENANCE_INTERVAL_MS);
+  if (Number.isFinite(configuredValue) && configuredValue > 0) {
+    return configuredValue;
+  }
+  return pollIntervalMs;
 }
 
 function readInterruptedJobStaleAfterMs() {

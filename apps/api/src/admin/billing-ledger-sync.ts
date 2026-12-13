@@ -8,6 +8,9 @@ import type {
 } from './admin.repository';
 import { inventoryDiskIds } from './instance-disk-inventory';
 import { isProvisionLaunchJob, isProvisionResourceCreationJob } from './provision-job-intent';
+import { runWithBoundedConcurrency } from '../provisioning/provision-perf.utils';
+
+const BILLING_LEDGER_SYNC_CONCURRENCY = 6;
 
 type SyncRangeInstanceBillingLedgerInput = {
   repository: AdminRepository;
@@ -172,11 +175,8 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
     }
   }
 
-  for (const hostId of hostIds) {
-    if (systemDiskIds.has(hostId)) {
-      continue;
-    }
-
+  const legacyHostIds = hostIds.filter((hostId) => !systemDiskIds.has(hostId));
+  await runWithBoundedConcurrency(legacyHostIds, BILLING_LEDGER_SYNC_CONCURRENCY, async (hostId) => {
     const legacyDiskLedger = await input.repository.findBillingLedgerResource({
       cloudProvider: input.instance.cloudProvider,
       regionId: input.regionId,
@@ -190,16 +190,40 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
         releasedAt: input.billingStartAt,
       });
     }
+  });
+
+  const specList = [...allSpecs.values()];
+  // Phase 1: parallel keyed lookups + ownership verification before any writes.
+  const existingBySpec = await runWithBoundedConcurrency(
+    specList,
+    BILLING_LEDGER_SYNC_CONCURRENCY,
+    (spec) =>
+      input.repository.findBillingLedgerResource({
+        cloudProvider: input.instance.cloudProvider,
+        regionId: input.regionId,
+        cloudResourceId: spec.cloudResourceId,
+        cloudResourceType: spec.cloudResourceType,
+      }),
+  );
+
+  const authorizedExisting = new Array<boolean>(specList.length).fill(true);
+  for (let index = 0; index < specList.length; index += 1) {
+    const existing = existingBySpec[index];
+    if (existing) {
+      authorizedExisting[index] = await checkLedgerOwnership(existing, input);
+    }
   }
 
-  for (const spec of allSpecs.values()) {
+  // Phase 2: apply writes in deterministic order so a mid-batch P2002 conflict never leaves partial inserts.
+  for (let index = 0; index < specList.length; index += 1) {
+    const spec = specList[index]!;
     const key = {
       cloudProvider: input.instance.cloudProvider,
       regionId: input.regionId,
       cloudResourceId: spec.cloudResourceId,
       cloudResourceType: spec.cloudResourceType,
     };
-    let existing = await input.repository.findBillingLedgerResource(key);
+    let existing = existingBySpec[index];
 
     if (!existing) {
       try {
@@ -220,10 +244,12 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
         if (!(error && typeof error === 'object' && 'code' in error && error.code === 'P2002')) throw error;
         existing = await input.repository.findBillingLedgerResource(key);
         if (!existing) throw error;
+        if (!await checkLedgerOwnership(existing, input)) continue;
       }
+    } else if (!authorizedExisting[index]) {
+      continue;
     }
 
-    if (!await checkLedgerOwnership(existing, input)) continue;
     if (input.verifiedPresentAt && existing.releasedAt && incomingLaunch && existing.sourceProvisionJobId === incomingLaunch.id
       && existing.cloudAccountUid === input.cloudAccountUid && (spec.cloudResourceType === 'ecs' || spec.cloudResourceType === 'disk')) {
       await input.repository.reopenObservedBillingLedger(existing, input.verifiedPresentAt);

@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useId, useState } from 'react';
+import { type ComponentProps, type ReactNode, memo, useId, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { AdminDataTableCell, type AdminDataColumn } from './shared/admin-data-table';
@@ -10,27 +10,81 @@ type InstanceListRowProps = ComponentProps<typeof TableRow> & {
   fields: Record<string, ReactNode>;
   name: string;
   summaryColumn?: string;
+  inlineColumns?: readonly string[];
   indented?: boolean;
 };
 
-export function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, indented, ...row }: InstanceListRowProps) {
+function shortColumnLabel(label: string) {
+  return label
+    .replace(/（.*?）$/, '')
+    .replace(/^公网\s*IP$/, 'IP')
+    .replace(/^IP\s*地址$/, 'IP')
+    .replace(/^镜像信息$/, '镜像')
+    .replace(/^创建信息$/, '创建')
+    .replace(/^所属靶场$/, '靶场')
+    .replace(/^起止时间$/, '起止')
+    .replace(/^(?:持续|运行)时长$/, '时长')
+    .replace(/^账号\s*\/\s*密码$/, '账号')
+    .replace(/时间$/, '');
+}
+
+export const InstanceListRow = memo(function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, inlineColumns, indented, ...row }: InstanceListRowProps) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
-  const hidden = columns.filter(column => !visibleColumns.includes(column));
-  const summary = hidden.find(column => column.id === summaryColumn);
-  const details = hidden.filter(column => column !== summary);
-  const showDetails = expanded && details.length > 0;
+  const { inlineList, details } = useMemo(() => {
+    const hidden = columns.filter(column => !visibleColumns.includes(column));
+
+    let nextInline: AdminDataColumn[] = [];
+    let nextDetails: AdminDataColumn[] = [];
+
+    if (indented) {
+      const preferredOrder = inlineColumns !== undefined
+        ? inlineColumns
+        : (summaryColumn ? [summaryColumn] : hidden.map(column => column.id));
+      const picked: AdminDataColumn[] = [];
+      for (const id of preferredOrder) {
+        const match = hidden.find(column => column.id === id);
+        if (match && !picked.includes(match)) picked.push(match);
+        if (picked.length >= 2) break;
+      }
+      nextInline = picked;
+    } else {
+      const summary = hidden.find(column => column.id === summaryColumn);
+      const remaining = hidden.filter(column => column !== summary);
+      const inlineEligible = new Set(inlineColumns ?? []);
+      const allRemainingInline = remaining.length > 0 && remaining.every(column => inlineEligible.has(column.id));
+      if (allRemainingInline && (summary ? 1 : 0) + remaining.length <= 2) {
+        nextInline = [...(summary ? [summary] : []), ...remaining];
+      } else {
+        nextInline = summary ? [summary] : [];
+        nextDetails = remaining;
+      }
+    }
+
+    return { inlineList: nextInline, details: nextDetails };
+  }, [columns, visibleColumns, summaryColumn, inlineColumns, indented]);
+
+  const showDetails = !indented && expanded && details.length > 0;
 
   return <>
     <TableRow {...row}>
       {visibleColumns.map(column => column.id === 'name' ? (
         <AdminDataTableCell key={column.id} column={column} className={indented ? styles.member : undefined}>
           {fields.name}
-          {summary && <div className={styles.summary}>{summary.label.replace(/时间$/, '')} {fields[summary.id]}</div>}
+          {inlineList.length > 0 && (
+            <div className={styles.inlineMeta} data-instance-inline-meta="">
+              {inlineList.map(item => (
+                <span key={item.id} className={styles.inlineMetaItem}>
+                  <span className={styles.inlineMetaLabel}>{shortColumnLabel(item.label)}</span>
+                  <span className={styles.inlineMetaValue}>{fields[item.id]}</span>
+                </span>
+              ))}
+            </div>
+          )}
           {details.length > 0 && <button data-instance-details="" className={styles.toggle} type="button"
             aria-expanded={showDetails} aria-controls={showDetails ? detailsId : undefined}
             aria-label={`${showDetails ? '收起' : '展开'}字段 ${name}`} onClick={() => setExpanded(current => !current)}>
-            {showDetails ? '收起' : '更多信息'}
+            {showDetails ? '收起' : `其余 ${details.length} 项`}
             {showDetails ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
           </button>}
         </AdminDataTableCell>
@@ -39,10 +93,9 @@ export function InstanceListRow({ columns, visibleColumns, fields, name, summary
     {showDetails && <TableRow id={detailsId} data-row-kind="details" className="bg-muted/20">
       <TableCell colSpan={visibleColumns.length} className="whitespace-normal">
         <dl className={styles.details}>
-          <div><dt>{columns[0].label}</dt><dd>{name}</dd></div>
           {details.map(column => <div key={column.id}><dt>{column.label}</dt><dd>{fields[column.id]}</dd></div>)}
         </dl>
       </TableCell>
     </TableRow>}
   </>;
-}
+});

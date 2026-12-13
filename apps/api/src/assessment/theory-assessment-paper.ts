@@ -67,11 +67,20 @@ export function checkPaper(questions: FrozenQuestion[]) {
   return questions;
 }
 
+const parsedFrozenQuestions = new WeakMap<object, FrozenQuestion[]>();
+
 export function frozenQuestions(value: Prisma.JsonValue) {
-  if (!Array.isArray(value) || !value.every(question => question && typeof question === 'object')) {
+  if (!Array.isArray(value)) {
     throw new ConflictException('固定试卷暂时无法读取。');
   }
-  return checkPaper(value as unknown as FrozenQuestion[]);
+  const cached = parsedFrozenQuestions.get(value);
+  if (cached) return cached;
+  if (!value.every(question => question && typeof question === 'object')) {
+    throw new ConflictException('固定试卷暂时无法读取。');
+  }
+  const validated = checkPaper(value as unknown as FrozenQuestion[]);
+  parsedFrozenQuestions.set(value, validated);
+  return validated;
 }
 
 export function questionView(value: Prisma.JsonValue) {
@@ -128,9 +137,8 @@ export function judgeSubmittedAnswers(questions: FrozenQuestion[], answers: Save
   return judgments;
 }
 
-export function scoreAttempt(version: string, value: Prisma.JsonValue, answers: SavedAnswer[]) {
+export function scoreParsedAttempt(version: string, questions: FrozenQuestion[], answers: SavedAnswer[]) {
   if (!supportsScoringVersion(version)) throw new Error('Unsupported scoring version');
-  const questions = frozenQuestions(value);
   const judgments = judgeSubmittedAnswers(questions, answers);
   const items = questions.flatMap(question => {
     if (question.type === 'practical') {
@@ -144,4 +152,9 @@ export function scoreAttempt(version: string, value: Prisma.JsonValue, answers: 
     return [{ questionId: question.id, title: question.title, score: judgments.get(question.id) ? question.points : 0, possiblePoints: question.points }];
   });
   return { items, score: items.reduce((sum, item) => sum + Math.round(item.score * 100), 0) / 100 };
+}
+
+export function scoreAttempt(version: string, value: Prisma.JsonValue, answers: SavedAnswer[]) {
+  if (!supportsScoringVersion(version)) throw new Error('Unsupported scoring version');
+  return scoreParsedAttempt(version, frozenQuestions(value), answers);
 }

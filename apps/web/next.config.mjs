@@ -6,7 +6,10 @@ const config = {
   typescript: { tsconfigPath: 'tsconfig.build.json' },
   logging: { incomingRequests: { ignore: [/^\/admin\/callback(?:[/?]|$)/] } },
   // Reuse screen references and URL inputs. Session and business data are read separately.
-  experimental: { staleTimes: { dynamic: 120 } },
+  experimental: {
+    staleTimes: { dynamic: 120 },
+    optimizePackageImports: ['lucide-react', 'radix-ui', '@xyflow/react', '@daypicker/react'],
+  },
   outputFileTracingRoot: fileURLToPath(new URL('../../', import.meta.url)),
 };
 

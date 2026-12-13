@@ -62,13 +62,11 @@ type RangeInstanceNodeDirectoryProps = {
 };
 
 const COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 7.5rem)' },
-  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '12rem' },
-  { id: 'account', label: '账号信息', priority: 'secondary', width: '11rem' },
-  { id: 'expiry', label: '有效期', priority: 'tertiary', width: '10.5rem' },
-  { id: 'image', label: '镜像信息', priority: 'detail', width: 'auto', minWidth: '7rem' },
-  { id: 'created', label: '创建时间', priority: 'detail', width: '10.5rem' },
+  { id: 'name', label: '实例名', priority: 'primary', width: 'clamp(8.5rem, 17cqw, 13.5rem)', minWidth: '8.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.5rem)' },
+  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '10.25rem' },
+  { id: 'account', label: '账号信息', priority: 'secondary', width: '9.5rem' },
+  { id: 'image', label: '镜像信息', priority: 'tertiary', width: 'auto', minWidth: '9.5rem' },
   { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
 ];
 
@@ -109,8 +107,8 @@ export function RangeInstanceNodeDirectory({
   const directoryRef = useRef<HTMLDivElement | null>(null);
   const hostNodes = nodes.filter((node) => node.kind === 'ecs');
   const hasActions = Boolean(renderActions) || allowActions && (allowControl || allowVnc || allowPackImage);
-  const actionWidth = compact ? '4rem' : allowControl && hostNodes.some(node => node.dns) ? '15rem' : allowVnc ? '9.5rem' : '4rem';
-  const columns = COLUMNS.filter(column => (!compact || !['image', 'created', 'expiry'].includes(column.id))
+  const actionWidth = compact ? '4rem' : allowControl && hostNodes.some(node => node.dns) ? '13rem' : allowVnc ? '9.5rem' : '4rem';
+  const columns = COLUMNS.filter(column => (!compact || column.id !== 'image')
       && (column.id !== 'account' || allowCredentials) && (column.id !== 'actions' || hasActions))
     .map(column => column.id === 'actions'
       ? { ...column, width: compact ? actionWidth : `var(--instance-actions-width, ${actionWidth})` }
@@ -159,7 +157,7 @@ export function RangeInstanceNodeDirectory({
           const isStopped = node.cloudStatus === 'Stopped';
           return (
             <InstanceListRow className="range-instance-directory-row" key={node.id} columns={columns} visibleColumns={visibleColumns}
-              name={node.label} summaryColumn={compact ? 'address' : 'expiry'} fields={{
+              name={node.label} summaryColumn="address" inlineColumns={['image']} fields={{
                 name: <strong className="block min-w-0 truncate" title={node.label}>{node.label}</strong>,
                 image: node.imageName || '暂无',
                 address: <div className="range-instance-address-cell">
@@ -183,8 +181,6 @@ export function RangeInstanceNodeDirectory({
                   </Button>}
                 </div>,
                 status: <><span className="block">{node.statusLabel ?? '未知状态'}</span><DnsVerificationStatus node={node} /></>,
-                created: node.createdAt || '暂无',
-                expiry: node.expiresAt || '暂无',
                 actions: renderActions ? renderActions(node.id) :
                 <div className="flex flex-wrap items-center justify-start gap-1">
                   {allowControl && node.dns ? <Button size="sm" variant="outline" disabled={isPending || node.cloudStatus !== 'Running'} onClick={() => onNodeAction?.(node.id, 'verify-dns')}>

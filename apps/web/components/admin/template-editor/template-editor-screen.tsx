@@ -62,7 +62,6 @@ import {
   type TopologyHistory,
 } from './topology-flow-history';
 import { layoutTopology, type TopologyLayoutSize } from './topology-flow-layout';
-import { TopologyFlowCanvas } from './topology-flow-canvas';
 import { NodePropertyTrigger, useNodePropertyPanel } from './topology-property-panel-shell';
 import { clearTopologyObjects, hasSameTopologySelection } from './topology-flow-types';
 import type {
@@ -122,6 +121,22 @@ const TemplatePropertyPanel = dynamic(
   {
     ssr: false,
     loading: TemplatePropertyPanelPlaceholder,
+  },
+);
+
+function TopologyFlowCanvasPlaceholder() {
+  return (
+    <div className="topology-canvas-shell flex min-h-[24rem] items-center justify-center">
+      <AdminRoutePlaceholder label="正在加载拓扑画布" />
+    </div>
+  );
+}
+
+const TopologyFlowCanvas = dynamic(
+  () => import('./topology-flow-canvas').then(({ TopologyFlowCanvas: Component }) => Component),
+  {
+    ssr: false,
+    loading: TopologyFlowCanvasPlaceholder,
   },
 );
 

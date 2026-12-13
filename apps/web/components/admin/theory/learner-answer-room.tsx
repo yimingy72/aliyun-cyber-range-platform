@@ -1,7 +1,7 @@
 'use client';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Bookmark, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -24,7 +24,7 @@ import answerStyles from './learner-answer-room.module.css';
 
 const styles = { ...workspaceStyles, ...answerStyles };
 
-function AnswerClock({ duration, onExpire }: { duration: number; onExpire: () => void }) {
+const AnswerClock = memo(function AnswerClock({ duration, onExpire }: { duration: number; onExpire: () => void }) {
   const [seconds, setSeconds] = useState(() => Math.ceil(Math.max(0, duration) / 1000));
   useEffect(() => {
     const end = performance.now() + duration;
@@ -47,7 +47,7 @@ function AnswerClock({ duration, onExpire }: { duration: number; onExpire: () =>
       {days > 0 && <span className={styles.clockDays}>{days} 天</span>}{clock}
     </strong>
   </header>;
-}
+});
 
 export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, earlierRecords, refreshError, retryRefresh }: {
   initial: Attempt;
@@ -110,27 +110,63 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
     if (!element) return;
     const scrollContainer = element.closest('.admin-main-content');
     const card = document.getElementById(cardId);
+    let lastCardSpace = '';
+    let lastToolbarHeight = '';
+    let lastScrollPadding = '';
+    let cardFrame: number | null = null;
+    let heightFrame: number | null = null;
+
     const updateCard = () => {
       if (!card || !scrollContainer || !card.offsetWidth) return;
       const bottom = Math.min(window.innerHeight, scrollContainer.getBoundingClientRect().bottom);
-      card.style.setProperty('--answer-card-space', `${bottom - card.getBoundingClientRect().top}px`);
+      const nextSpace = `${bottom - card.getBoundingClientRect().top}px`;
+      if (nextSpace !== lastCardSpace) {
+        lastCardSpace = nextSpace;
+        card.style.setProperty('--answer-card-space', nextSpace);
+      }
     };
     const updateHeight = () => {
-      element.parentElement?.style.setProperty('--answer-toolbar-height', `${element.offsetHeight}px`);
-      if (scrollContainer) element.parentElement?.style.setProperty('--answer-scroll-padding', getComputedStyle(scrollContainer).paddingBlockStart);
+      const nextHeight = `${element.offsetHeight}px`;
+      if (nextHeight !== lastToolbarHeight) {
+        lastToolbarHeight = nextHeight;
+        element.parentElement?.style.setProperty('--answer-toolbar-height', nextHeight);
+      }
+      if (scrollContainer) {
+        const nextPadding = getComputedStyle(scrollContainer).paddingBlockStart;
+        if (nextPadding !== lastScrollPadding) {
+          lastScrollPadding = nextPadding;
+          element.parentElement?.style.setProperty('--answer-scroll-padding', nextPadding);
+        }
+      }
       updateCard();
+    };
+    const scheduleCard = () => {
+      if (cardFrame !== null) return;
+      cardFrame = requestAnimationFrame(() => {
+        cardFrame = null;
+        updateCard();
+      });
+    };
+    const scheduleHeight = () => {
+      if (heightFrame !== null) return;
+      heightFrame = requestAnimationFrame(() => {
+        heightFrame = null;
+        updateHeight();
+      });
     };
     updateHeight();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateHeight);
+    const observer = new ResizeObserver(scheduleHeight);
     observer.observe(element);
     if (scrollContainer) observer.observe(scrollContainer);
     const pageHeader = element.parentElement?.previousElementSibling;
     if (pageHeader) observer.observe(pageHeader);
-    scrollContainer?.addEventListener('scroll', updateCard, { passive: true });
+    scrollContainer?.addEventListener('scroll', scheduleCard, { passive: true });
     return () => {
+      if (cardFrame !== null) cancelAnimationFrame(cardFrame);
+      if (heightFrame !== null) cancelAnimationFrame(heightFrame);
       observer.disconnect();
-      scrollContainer?.removeEventListener('scroll', updateCard);
+      scrollContainer?.removeEventListener('scroll', scheduleCard);
     };
   }, [attempt.state, cardId]);
   useEffect(() => {
@@ -162,25 +198,34 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   const instant = isPractice && ['single_choice', 'true_false'].includes(question?.type);
   const locked = readOnly || mutation.busy || !!pending;
   // Draft text changes frequently. The answer card only depends on draft membership.
-  const draftIds = JSON.stringify([...drafts.keys()].sort());
+  const draftKey = drafts.size ? [...drafts.keys()].sort().join('\u0000') : '';
   const progress = useMemo(() => {
-    const dirtyIds = new Set<string>(JSON.parse(draftIds));
+    const dirtyIds = draftKey ? new Set(draftKey.split('\u0000')) : null;
     return attempt.questions.map((entry, index) => {
       const ids = entry.subquestions?.length ? entry.subquestions.map(item => item.id) : [entry.id];
       const count = ids.filter(id => answers.has(id)).length;
-      return { entry, index, count, complete: count === ids.length, dirty: ids.some(id => dirtyIds.has(id)) };
+      return { entry, index, count, complete: count === ids.length, dirty: dirtyIds ? ids.some(id => dirtyIds.has(id)) : false };
     });
-  }, [attempt.questions, answers, draftIds]);
-  const answered = progress.filter(state => state.complete).length;
-  const partial = progress.filter(state => state.count > 0 && !state.complete).length;
-  function toggleReview() {
+  }, [attempt.questions, answers, draftKey]);
+  const { answered, partial } = useMemo(() => {
+    let completeCount = 0;
+    let partialCount = 0;
+    for (const state of progress) {
+      if (state.complete) completeCount += 1;
+      else if (state.count > 0) partialCount += 1;
+    }
+    return { answered: completeCount, partial: partialCount };
+  }, [progress]);
+  const toggleReview = useCallback(() => {
     if (!question) return;
-    const next = new Set(marked);
-    if (next.has(question.id)) next.delete(question.id);
-    else next.add(question.id);
-    setMarked(next);
-    try { sessionStorage.setItem(markStorageKey, JSON.stringify([...next])); } catch { /* Keep the in-memory mark. */ }
-  }
+    setMarked(current => {
+      const next = new Set(current);
+      if (next.has(question.id)) next.delete(question.id);
+      else next.add(question.id);
+      try { sessionStorage.setItem(markStorageKey, JSON.stringify([...next])); } catch { /* Keep the in-memory mark. */ }
+      return next;
+    });
+  }, [markStorageKey, question]);
   function answerState(id: string) {
     const saved = answers.get(id);
     if (pending === id) return '正在提交并核对…';
@@ -369,8 +414,8 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         </section>
         </div>
       </div>
-      <AdminDialog
-        open={confirm && !readOnly}
+      {confirm && !readOnly ? <AdminDialog
+        open
         title="确认交卷"
         className={styles.submitDialog}
         pending={mutation.busy}
@@ -401,9 +446,9 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
           <ErrorMessage message={mutation.error} />
           {mutation.error && <Button variant="outline" disabled={mutation.busy} onClick={reload}>刷新交卷状态</Button>}
         </div>
-      </AdminDialog>
-      <AdminConfirmationDialog
-        open={confirmRestart && !readOnly}
+      </AdminDialog> : null}
+      {confirmRestart && !readOnly ? <AdminConfirmationDialog
+        open
         title="放弃本轮并重新练习？"
         pending={mutation.busy}
         description={mutation.error || '确认后立即开始新一轮。本轮作答作废，已开启的靶机将被回收。'}
@@ -412,7 +457,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         returnFocusId="restart-practice"
         onOpenChange={setConfirmRestart}
         onConfirm={restartPractice}
-      />
+      /> : null}
       {leave.confirmation}
     </WorkPage>
   );
