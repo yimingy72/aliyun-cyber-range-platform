@@ -1,4 +1,4 @@
-import { readAliyunCapacity } from './aliyun-capacity-read';
+import { readAliyunCapacity, readAllAliyunInstanceTypes } from './aliyun-capacity-read';
 import { runWithBoundedConcurrency } from './provision-perf.utils';
 
 type HostRequest = {
@@ -473,74 +473,29 @@ async function describeInstanceTypes(input: {
   regionId: string;
   account: { accessKeyId: string; accessKeySecret: string };
 }) {
-  const items: InstanceTypeMetadata[] = [];
-  let nextToken: string | undefined;
-  const seenTokens = new Set<string>();
+  const instanceTypes = await readAllAliyunInstanceTypes({
+    accessKeyId: input.account.accessKeyId,
+    accessKeySecret: input.account.accessKeySecret,
+    regionId: input.regionId,
+    pageSize: ALICLOUD_PAGE_SIZE,
+  });
 
-  do {
-    const payload = await readAliyunCapacity({
-      accessKeyId: input.account.accessKeyId,
-      accessKeySecret: input.account.accessKeySecret,
-      regionId: input.regionId,
-      action: 'DescribeInstanceTypes',
-      parameters: {
-        MaxResults: String(ALICLOUD_PAGE_SIZE),
-        ...(nextToken ? { NextToken: nextToken } : {}),
-      },
-    });
+  return instanceTypes
+    .map((item) => {
+      const instanceTypeId = item.InstanceTypeId?.trim();
+      if (!instanceTypeId) {
+        return null;
+      }
 
-    const instanceTypes = normalizeArray(
-      (payload as {
-        TotalCount?: number | string;
-        InstanceTypes?: {
-          InstanceType?:
-            | {
-              InstanceTypeId?: string;
-              CpuArchitecture?: string;
-              CpuCoreCount?: number | string;
-              MemorySize?: number | string;
-              EniQuantity?: number | string;
-            }
-            | Array<{
-                InstanceTypeId?: string;
-                CpuArchitecture?: string;
-                CpuCoreCount?: number | string;
-                MemorySize?: number | string;
-                EniQuantity?: number | string;
-              }>;
-        };
-      })?.InstanceTypes?.InstanceType,
-    );
-
-    items.push(
-      ...instanceTypes
-        .map((item) => {
-          const instanceTypeId = item.InstanceTypeId?.trim();
-          if (!instanceTypeId) {
-            return null;
-          }
-
-          return {
-            instanceTypeId,
-            architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '',
-            cpu: toNumber(item.CpuCoreCount),
-            memoryGiB: toNumber(item.MemorySize),
-            eniQuantity: toNumber(item.EniQuantity),
-          };
-        })
-        .filter((item): item is InstanceTypeMetadata => item !== null),
-    );
-
-    const token = (payload as { NextToken?: unknown }).NextToken;
-    if (token !== undefined && token !== null && typeof token !== 'string') {
-      throw new Error('Invalid ECS instance-type pagination token');
-    }
-    nextToken = typeof token === 'string' ? token.trim() || undefined : undefined;
-    if (nextToken && seenTokens.has(nextToken)) throw new Error('Repeated ECS instance-type pagination token');
-    if (nextToken) seenTokens.add(nextToken);
-  } while (nextToken);
-
-  return items;
+      return {
+        instanceTypeId,
+        architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '',
+        cpu: toNumber(item.CpuCoreCount),
+        memoryGiB: toNumber(item.MemorySize),
+        eniQuantity: toNumber(item.EniQuantity),
+      };
+    })
+    .filter((item): item is InstanceTypeMetadata => item !== null);
 }
 
 async function describeInstanceTypePrice(input: {

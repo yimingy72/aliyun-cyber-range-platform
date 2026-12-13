@@ -104,7 +104,8 @@ type CacheEntry<T> = {
  */
 export class ShortTtlMetadataCache<T = unknown> {
   private readonly entries = new Map<string, CacheEntry<T>>();
-  private readonly inFlight = new Map<string, Promise<T>>();
+  private readonly inFlight = new Map<string, { epoch: number; promise: Promise<T> }>();
+  private epoch = 0;
 
   constructor(private readonly maxEntries = 512) {}
 
@@ -120,22 +121,30 @@ export class ShortTtlMetadataCache<T = unknown> {
       }
     }
 
-    let pending = this.inFlight.get(key);
-    if (!pending) {
-      pending = loader()
+    const existing = this.inFlight.get(key);
+    let pending: Promise<T>;
+    if (existing && existing.epoch === this.epoch) {
+      pending = existing.promise;
+    } else {
+      const requestEpoch = this.epoch;
+      const created = loader()
         .then((value) => {
-          if (ttlMs > 0) {
+          if (ttlMs > 0 && this.epoch === requestEpoch) {
             this.set(key, value, ttlMs);
           }
           return value;
         })
         .finally(() => {
-          this.inFlight.delete(key);
+          const current = this.inFlight.get(key);
+          if (current && current.promise === created) {
+            this.inFlight.delete(key);
+          }
         });
-      this.inFlight.set(key, pending);
+      this.inFlight.set(key, { epoch: requestEpoch, promise: created });
+      pending = created;
     }
     const resolved = await pending;
-    return ttlMs > 0 ? structuredClone(resolved) : resolved;
+    return structuredClone(resolved);
   }
 
   private set(key: string, value: T, ttlMs: number) {
@@ -152,7 +161,9 @@ export class ShortTtlMetadataCache<T = unknown> {
   }
 
   clear() {
+    this.epoch += 1;
     this.entries.clear();
+    this.inFlight.clear();
   }
 }
 

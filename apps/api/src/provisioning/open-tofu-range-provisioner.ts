@@ -171,10 +171,38 @@ type PreparedWorkspace = {
   outputsFilePath: string;
   varsFilePath: string;
   runnerEnv: NodeJS.ProcessEnv;
+  hasPriorState: boolean;
   priorState?: WorkspaceState;
   priorVariables?: Record<string, any>;
   renderedVariables?: Record<string, any>;
 };
+
+const DEFAULT_OPENTOFU_RANGE_PARALLELISM = 12;
+const MAX_OPENTOFU_RANGE_PARALLELISM = 32;
+
+export function resolveOpenTofuRangeParallelism(
+  env: Record<string, string | undefined>,
+  warn: (message: string) => void = (message) => console.warn(message),
+): number {
+  const candidates: Array<{ name: 'OPENTOFU_RANGE_PARALLELISM' | 'OPENTOFU_PARALLELISM'; raw: string | undefined }> = [
+    { name: 'OPENTOFU_RANGE_PARALLELISM', raw: env.OPENTOFU_RANGE_PARALLELISM },
+    { name: 'OPENTOFU_PARALLELISM', raw: env.OPENTOFU_PARALLELISM },
+  ];
+  for (const { name, raw } of candidates) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= MAX_OPENTOFU_RANGE_PARALLELISM) {
+        return parsed;
+      }
+    }
+    warn(
+      `[OpenTofuRangeProvisioner] Ignoring invalid ${name}=${JSON.stringify(trimmed)} (expected integer 1..${MAX_OPENTOFU_RANGE_PARALLELISM}).`,
+    );
+  }
+  return DEFAULT_OPENTOFU_RANGE_PARALLELISM;
+}
 
 type AvailableInstanceTypeResolverInput = {
   accessKey: string;
@@ -294,14 +322,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       env: this.env,
     });
     this.enableZoneScheduling = options.enableZoneScheduling ?? true;
-    const configuredRangeParallelism = Number(
-      this.env.OPENTOFU_RANGE_PARALLELISM?.trim() || this.env.OPENTOFU_PARALLELISM?.trim() || 16,
-    );
-    const rangeParallelism = Number.isSafeInteger(configuredRangeParallelism)
-      && configuredRangeParallelism >= 1
-      && configuredRangeParallelism <= 32
-      ? configuredRangeParallelism
-      : 16;
+    const rangeParallelism = resolveOpenTofuRangeParallelism(this.env);
     this.runner =
       options.runner ??
       new OpenTofuRunner({
@@ -371,7 +392,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         stderrExcerpt: command.stderr,
       };
     });
-    const isFreshCreate = !workspace.priorState;
+    const isFreshCreate = !input.preserveWorkspaceState && !workspace.hasPriorState;
     await runProvisionStep(input.reportStep, 'tofu_plan', async () => {
       const command = await this.runner.plan({
         workspaceDir: workspace.workspaceDir,
@@ -410,7 +431,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
               const networkPlanPath = path.join(workspace.workspaceDir, 'host-network.tfplan');
               await this.runner.plan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv,
                 planFilePath: networkPlanPath, varsFilePath: workspace.varsFilePath, targets,
-                ...(!originalState ? { refresh: false } : {}) });
+                ...(isFreshCreate ? { refresh: false } : {}) });
               const networkPlan = await this.runner.showPlan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv, planFilePath: networkPlanPath });
               assertNetworkPreparationPlan(networkPlan, planned);
               await input.onApplyStart?.();
@@ -435,7 +456,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           // On a fresh create, network-apply just wrote exact state seconds ago; skip redundant cloud refresh of all network resources.
           await this.runner.plan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv,
             planFilePath: workspace.planFilePath, varsFilePath: workspace.varsFilePath,
-            ...(!originalState ? { refresh: false } : {}) });
+            ...(isFreshCreate ? { refresh: false } : {}) });
           planned = await this.runner.showPlan({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv, planFilePath: workspace.planFilePath });
           if (originalState?.instances.some(resource => ['alicloud_instance','tencentcloud_instance'].includes(resource.type))) {
             const preparedState = (await readWorkspaceState(workspace.workspaceDir, true))!;
@@ -1025,7 +1046,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
 
   private async prepareDestroyWorkspace(input: RangeProvisionDestroyInput): Promise<PreparedWorkspace | null> {
     const workspaceDir = path.join(this.workspacesRootDir, input.rangeInstanceId);
-    if (!(await readWorkspaceState(workspaceDir, input.requirePersistedState === true))) {
+    const existingState = await readWorkspaceState(workspaceDir, input.requirePersistedState === true);
+    if (!existingState) {
       return null;
     }
 
@@ -1044,6 +1066,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       outputsFilePath: path.join(workspaceDir, 'outputs.json'),
       varsFilePath,
       runnerEnv: await this.buildRunnerEnv(input.runtimeConfig),
+      hasPriorState: Boolean(existingState.instances.length),
     };
   }
 
@@ -1130,6 +1153,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       outputsFilePath,
       varsFilePath,
       runnerEnv,
+      hasPriorState: Boolean(priorState?.instances.length),
       renderedVariables: variables,
       ...(priorState && priorVariables ? { priorState, priorVariables, renderedVariables: variables } : {}),
     };
@@ -1159,9 +1183,10 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     const outputsFilePath = path.join(workspaceDir, 'outputs.json');
     const varsFilePath = path.join(workspaceDir, 'terraform.tfvars.json');
 
+    let priorState: WorkspaceState | null = null;
     await assertDirectoryExists(moduleDir, 'OpenTofu module path does not exist');
     if (options.preserveWorkspaceState) {
-      await assertWorkspaceCanApply(workspaceDir, input.requirePersistedState === true);
+      priorState = await assertWorkspaceCanApply(workspaceDir, input.requirePersistedState === true);
     } else {
       if (input.requirePersistedState) throw new Error('OpenTofu state recovery is required before proceeding; persisted workspace was preserved');
       await assertUnusedWorkspace(workspaceDir);
@@ -1191,6 +1216,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       outputsFilePath,
       varsFilePath,
       runnerEnv: await this.buildRunnerEnv(input.runtimeConfig),
+      hasPriorState: Boolean(priorState?.instances.length),
     };
   }
 

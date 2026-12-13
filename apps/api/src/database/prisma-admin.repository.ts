@@ -1329,11 +1329,16 @@ export class PrismaAdminRepository implements AdminRepository {
     });
     const workspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
     const values = Prisma.join(pairs.map(({ instanceId, jobId }) => Prisma.sql`(${instanceId}, ${jobId})`));
-    await this.prisma.$executeRaw`
+    const updatedCount = await this.prisma.$executeRaw`
       UPDATE "RangeInstance" AS r
       SET "lastJobId" = v.job_id, "updatedAt" = CURRENT_TIMESTAMP
       FROM (VALUES ${values}) AS v(instance_id, job_id)
       WHERE r.id = v.instance_id AND r."cloudWorkspaceId" = ${workspaceId}`;
+    if (updatedCount !== pairs.length) {
+      throw new Error(
+        `Batched single-instance lastJobId update count mismatch: expected ${pairs.length}, updated ${updatedCount}`,
+      );
+    }
     const rows = (await this.prisma.rangeInstance.findMany({
       where: { id: { in: pairs.map((pair) => pair.instanceId) } },
     })) as RangeInstanceRecord[];

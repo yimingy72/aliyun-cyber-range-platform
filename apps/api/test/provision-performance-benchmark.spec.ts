@@ -10,9 +10,11 @@ import { SingleInstanceOpenTofuExecutionService } from '../src/admin/single-inst
 import { RangeInstanceNodeActionsService } from '../src/admin/range-instance-node-actions.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
-import { OpenTofuRangeProvisioner } from '../src/provisioning/open-tofu-range-provisioner';
+import { OpenTofuRangeProvisioner, resolveOpenTofuRangeParallelism } from '../src/provisioning/open-tofu-range-provisioner';
 import { selectZoneAndHostInstanceTypes } from '../src/provisioning/aliyun-zone-instance-scheduler';
-import { clearAliyunCapacityCache, readAliyunCapacity } from '../src/provisioning/aliyun-capacity-read';
+import { clearAliyunCapacityCache, readAliyunCapacity, readAllAliyunInstanceTypes } from '../src/provisioning/aliyun-capacity-read';
+import { ShortTtlMetadataCache } from '../src/provisioning/provision-perf.utils';
+import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
 import { clearAliyunImageSystemDiskCache, readAliyunImageSystemDisk } from '../src/admin/aliyun-image-capacity';
 import { requestTencentCloud, TencentCloudRequestError } from '../src/admin/tencent-cloud-client';
 import { clearTencentCapacityCache, selectTencentHostInstanceTypes } from '../src/provisioning/tencent-cloud-zone-instance-scheduler';
@@ -1143,5 +1145,439 @@ describe('instance provisioning end-to-end performance and reliability benchmark
         tencentCachedCallsFor2Ranges: tcCalls,
       })}`,
     );
+  });
+
+  it('never passes -refresh=false when retrying a range with persisted network-only state or preserveWorkspaceState=true (P1-1)', async () => {
+    const moduleDir = path.join(tmpRoot, 'infra/opentofu/modules/alicloud-enterprise-range');
+    const workspacesRootDir = path.join(tmpRoot, 'workspaces');
+    await fs.mkdir(moduleDir, { recursive: true });
+    await fs.writeFile(path.join(moduleDir, 'main.tf'), '# stub\n');
+
+    const account = {
+      provider: 'alibaba_cloud' as const,
+      cloudAccountContextId: 'ctx-retry',
+      accountUid: 'uid-retry',
+      accountUidResolved: true,
+      defaultRegion: 'cn-hangzhou',
+      defaultZoneId: 'cn-hangzhou-h',
+      accessKeyId: 'retry-ak',
+      accessKeySecret: 'retry-sk',
+      imageImportBucket: 'retry-bucket',
+    };
+    const tags = {
+      CreatedBy: 'cyber-range-platform',
+      RangeInstanceId: 'range-net-only-retry',
+      PlatformScope: 'user',
+      PlatformUserId: 'alice',
+      CloudAccountUid: account.accountUid,
+      CloudAccountContextId: account.cloudAccountContextId,
+      PlatformCreateJobId: 'pj-retry-1',
+    };
+
+    // Simulate a previous attempt that completed prepare_host_network (VPC/VSwitch exist in state)
+    // and failed before any alicloud_instance host was created.
+    const existingWorkspaceDir = path.join(workspacesRootDir, 'range-net-only-retry');
+    await fs.mkdir(existingWorkspaceDir, { recursive: true });
+    await fs.writeFile(
+      path.join(existingWorkspaceDir, 'terraform.tfstate'),
+      JSON.stringify({
+        version: 4,
+        lineage: 'net-only-lineage',
+        serial: 1,
+        resources: [
+          { module: 'module.range', type: 'alicloud_vpc', name: 'range', mode: 'managed', instances: [{ attributes: { id: 'vpc-existing', tags } }] },
+          { module: 'module.range', type: 'alicloud_vswitch', name: 'zones', mode: 'managed', instances: [{ index_key: 'dmz', attributes: { id: 'vsw-existing', tags } }] },
+        ],
+      }),
+    );
+
+    let frozenDeadline = '';
+    jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockResolvedValue({
+      imageId: 'm-imgretry',
+      minimumSystemDiskSize: 40,
+      requestId: 'req-img-retry',
+    });
+    jest.spyOn(deadlines, 'verifyCloudReleaseDeadlines').mockImplementation(async (input) =>
+      Object.fromEntries(
+        Object.entries(input.hostIds).map(([hostKey, cloudInstanceId]) => [
+          hostKey,
+          {
+            ...input.deadlines[hostKey]!,
+            cloudInstanceId,
+            cloudReleaseAt: frozenDeadline || input.deadlines[hostKey]?.cloudReleaseAt || new Date(Date.now() + 2 * 3600_000).toISOString(),
+            verifiedAt: new Date().toISOString(),
+            status: 'verified' as const,
+          },
+        ]),
+      ),
+    );
+    jest.spyOn(global, 'fetch').mockImplementation(async (inputUrl) => {
+      const action = new URL(String(inputUrl)).searchParams.get('Action');
+      if (action === 'DescribeInstanceTypes') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            InstanceTypes: {
+              InstanceType: [{ InstanceTypeId: 'ecs.e-c1m1.large', CpuArchitecture: 'X86', CpuCoreCount: 2, MemorySize: 2, EniQuantity: 2 }],
+            },
+          }),
+        } as Response;
+      }
+      if (action === 'DescribeAvailableResource') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            AvailableZones: {
+              AvailableZone: [{ AvailableResources: { AvailableResource: [{ Type: 'InstanceType', SupportedResources: { SupportedResource: [{ Status: 'Available', Value: 'ecs.e-c1m1.large' }] } }] } }],
+            },
+          }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as Response;
+    });
+
+    const planCalls: Array<{ planFilePath: string; refresh?: boolean }> = [];
+    const runner = {
+      init: jest.fn(async () => ({ stdout: '', stderr: '' })),
+      plan: jest.fn(async (options: any) => {
+        planCalls.push({ planFilePath: options.planFilePath, refresh: options.refresh });
+        await fs.writeFile(options.planFilePath, 'plan');
+        return { stdout: '', stderr: '' };
+      }),
+      showPlan: jest.fn(async (options: any) => {
+        const isNet = options.planFilePath.endsWith('host-network.tfplan');
+        const netChanges = [
+          { address: 'module.range.alicloud_vpc.range', type: 'alicloud_vpc', mode: 'managed', change: { actions: ['no-op'] } },
+          { address: 'module.range.alicloud_vswitch.zones["dmz"]', type: 'alicloud_vswitch', mode: 'managed', change: { actions: ['no-op'] } },
+        ];
+        const hostChanges = [
+          { address: 'module.range.alicloud_instance.hosts["web"]', type: 'alicloud_instance', mode: 'managed', change: { actions: ['create'] } },
+        ];
+        const selected = isNet ? netChanges : [...netChanges, ...hostChanges];
+        return {
+          format_version: '1.2',
+          terraform_version: '1.13.1',
+          errored: false,
+          resource_changes: selected,
+          planned_values: { root_module: { resources: selected.map((item) => ({ address: item.address, mode: 'managed' })) } },
+        };
+      }),
+      apply: jest.fn(async (options: any) => {
+        const rangeId = path.basename(options.workspaceDir);
+        const isSingle = rangeId.startsWith('single-');
+        const appliedTags = { ...tags, RangeInstanceId: rangeId };
+        await fs.writeFile(
+          path.join(options.workspaceDir, 'terraform.tfstate'),
+          JSON.stringify({
+            version: 4,
+            lineage: isSingle ? 'single-lineage' : 'net-only-lineage',
+            serial: 2,
+            resources: [
+              { module: 'module.range', type: 'alicloud_vpc', name: 'range', mode: 'managed', instances: [{ attributes: { id: 'vpc-existing', tags: appliedTags } }] },
+              { module: 'module.range', type: 'alicloud_vswitch', name: 'zones', mode: 'managed', instances: [{ index_key: 'dmz', attributes: { id: 'vsw-existing', tags: appliedTags } }] },
+              { module: 'module.range', type: 'alicloud_instance', name: 'hosts', mode: 'managed', instances: [{ index_key: 'web', attributes: { id: 'i-web', system_disk_id: 'd-web', tags: appliedTags } }] },
+            ],
+          }),
+        );
+        return { stdout: '', stderr: '' };
+      }),
+      output: jest.fn(async () => ({
+        public_entry: { value: { host_role: 'web', public_ip: '203.0.113.30', private_ip: '10.10.1.10', ssh: 'ssh root@203.0.113.30' } },
+        resource_summary: { value: { vpc_id: 'vpc-existing', subnet_ids: { dmz: 'vsw-existing' }, host_ids: { web: 'i-web' } } },
+      })),
+    };
+
+    const provisioner = new OpenTofuRangeProvisioner({
+      projectRootDir: tmpRoot,
+      workspacesRootDir,
+      runner: runner as any,
+      env: { OPENTOFU_INSTANCE_TYPE_PREFERENCES: 'ecs.e-c1m1.large' },
+    });
+
+    await provisioner.create({
+      rangeInstanceId: 'range-net-only-retry',
+      templateModulePath: 'infra/opentofu/modules/alicloud-enterprise-range',
+      allocatedCidr: '10.10.0.0/16',
+      expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      preserveWorkspaceState: true,
+      runtimeConfig: account,
+      runtimeCredentials: { web: { username: 'root', password: 'RetryPass!1' } },
+      billingTags: tags,
+      onHostCreationPhase: async (records: Record<string, HostCloudReleaseDeadline>) => {
+        frozenDeadline = Object.values(records)[0]!.cloudReleaseAt;
+      },
+      topologySpec: {
+        vpcCidr: '10.10.0.0/16',
+        networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'entry', cidr: '10.10.1.0/24', isPublicEntry: true }],
+        hosts: [{ key: 'web', name: 'web', zoneKey: 'dmz', role: 'entry', privateIp: '10.10.1.10', exposePublic: true }],
+        publicEntry: { hostKey: 'web', protocols: [{ protocol: 'ssh', port: 22 }] },
+      },
+      compiledProvisionSpec: {
+        hosts: [{ key: 'web', imageId: 'm-imgretry' }],
+      },
+    });
+
+    // Neither initial plan nor post-deadline host plan may skip refresh when retrying with preserved/existing network state.
+    expect(planCalls.length).toBeGreaterThanOrEqual(2);
+    expect(planCalls.every((p) => p.refresh === undefined)).toBe(true);
+
+    // Also verify single-instance workspace retry with preserveWorkspaceState=true never passes refresh=false.
+    const singleModuleDir = path.join(tmpRoot, 'infra/opentofu/modules/alicloud-vpc-single-ecs');
+    await fs.mkdir(singleModuleDir, { recursive: true });
+    await fs.writeFile(path.join(singleModuleDir, 'main.tf'), '# stub\n');
+    const singleWorkspaceDir = path.join(workspacesRootDir, 'single-retry-1');
+    await fs.mkdir(singleWorkspaceDir, { recursive: true });
+    await fs.writeFile(
+      path.join(singleWorkspaceDir, 'terraform.tfstate'),
+      JSON.stringify({
+        version: 4,
+        lineage: 'single-lineage',
+        serial: 1,
+        resources: [{ module: 'module.single', type: 'alicloud_vpc', name: 'vpc', mode: 'managed', instances: [{ attributes: { id: 'vpc-s1' } }] }],
+      }),
+    );
+
+    planCalls.length = 0;
+    await provisioner.create({
+      rangeInstanceId: 'single-retry-1',
+      instanceMode: 'single',
+      allocatedCidr: null,
+      templateModulePath: 'infra/opentofu/modules/alicloud-vpc-single-ecs',
+      preserveWorkspaceState: true,
+      runtimeConfig: account,
+      runtimeCredentials: { primary: { username: 'root', password: 'SingleRetry!1' } },
+      singleInstanceConfig: {
+        hostKey: 'primary',
+        hostName: 'single-retry-1',
+        cpu: 2,
+        memory: 2,
+        imageId: 'm-imgretry',
+        instanceType: 'ecs.e-c1m1.large',
+        systemDiskSize: 40,
+        systemDiskCategory: 'cloud_essd',
+        osType: 'linux',
+        networkProfileId: 'np-1',
+        assignedVswitchId: 'vsw-s1',
+        publicIpEnabled: true,
+      } as any,
+      singleNetworkProfile: {
+        id: 'np-1',
+        name: 'default',
+        vpcId: 'vpc-s1',
+        vpcCidr: '10.20.0.0/16',
+        vswitchIds: ['vsw-s1'],
+        vswitchCidrs: ['10.20.1.0/24'],
+        securityGroupId: 'sg-s1',
+        zoneId: account.defaultZoneId,
+        regionId: account.defaultRegion,
+      } as any,
+    });
+    expect(planCalls).toHaveLength(1);
+    expect(planCalls[0]!.refresh).toBeUndefined();
+
+    // Also verify preserveWorkspaceState=true with an empty/absent workspace state still never passes refresh=false.
+    planCalls.length = 0;
+    await provisioner.create({
+      rangeInstanceId: 'single-preserve-empty',
+      instanceMode: 'single',
+      allocatedCidr: null,
+      templateModulePath: 'infra/opentofu/modules/alicloud-vpc-single-ecs',
+      preserveWorkspaceState: true,
+      runtimeConfig: account,
+      runtimeCredentials: { primary: { username: 'root', password: 'SingleRetry!2' } },
+      singleInstanceConfig: {
+        hostKey: 'primary',
+        hostName: 'single-preserve-empty',
+        cpu: 2,
+        memory: 2,
+        imageId: 'm-imgretry',
+        instanceType: 'ecs.e-c1m1.large',
+        systemDiskSize: 40,
+        systemDiskCategory: 'cloud_essd',
+        osType: 'linux',
+        networkProfileId: 'np-1',
+        assignedVswitchId: 'vsw-s1',
+        publicIpEnabled: true,
+      } as any,
+      singleNetworkProfile: {
+        id: 'np-1',
+        name: 'default',
+        vpcId: 'vpc-s1',
+        vpcCidr: '10.20.0.0/16',
+        vswitchIds: ['vsw-s1'],
+        vswitchCidrs: ['10.20.1.0/24'],
+        securityGroupId: 'sg-s1',
+        zoneId: account.defaultZoneId,
+        regionId: account.defaultRegion,
+      } as any,
+    });
+    expect(planCalls).toHaveLength(1);
+    expect(planCalls[0]!.refresh).toBeUndefined();
+  });
+
+  it('validates OPENTOFU_RANGE_PARALLELISM env parsing, aggregated DescribeInstanceTypes pagination cache, Tencent validation-in-loader, cache epoch/inFlight clone isolation, and batch update row count (P2-1..P2-5)', async () => {
+    // P2-1: default is 12; invalid OPENTOFU_RANGE_PARALLELISM warns and falls back to valid OPENTOFU_PARALLELISM
+    const warnings: string[] = [];
+    expect(resolveOpenTofuRangeParallelism({}, (m) => warnings.push(m))).toBe(12);
+    expect(warnings).toHaveLength(0);
+
+    expect(
+      resolveOpenTofuRangeParallelism(
+        { OPENTOFU_RANGE_PARALLELISM: 'not-a-num', OPENTOFU_PARALLELISM: '8' },
+        (m) => warnings.push(m),
+      ),
+    ).toBe(8);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('OPENTOFU_RANGE_PARALLELISM');
+
+    expect(
+      resolveOpenTofuRangeParallelism(
+        { OPENTOFU_RANGE_PARALLELISM: '99', OPENTOFU_PARALLELISM: '0' },
+        (m) => warnings.push(m),
+      ),
+    ).toBe(12);
+    expect(warnings).toHaveLength(3);
+
+    // P2-2: DescribeInstanceTypes caches only the complete aggregated pagination result, never partial pages or NextToken responses
+    process.env.PROVISION_METADATA_CACHE_ENABLED = '1';
+    let page1Calls = 0;
+    let page2Calls = 0;
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (inputUrl) => {
+      const url = new URL(String(inputUrl));
+      const token = url.searchParams.get('NextToken');
+      if (!token) {
+        page1Calls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            NextToken: `tok-${page1Calls}`,
+            InstanceTypes: { InstanceType: [{ InstanceTypeId: 'ecs.g7.large', CpuArchitecture: 'X86', CpuCoreCount: 2, MemorySize: 8 }] },
+          }),
+        } as Response;
+      }
+      page2Calls += 1;
+      if (page2Calls === 1) {
+        return { ok: false, status: 400, json: async () => ({ Code: 'InvalidNextToken' }) } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          InstanceTypes: { InstanceType: [{ InstanceTypeId: 'ecs.c7.large', CpuArchitecture: 'X86', CpuCoreCount: 2, MemorySize: 4 }] },
+        }),
+      } as Response;
+    });
+
+    const pageInput = { accessKeyId: 'ak-page', accessKeySecret: 'sk-page', regionId: 'cn-hangzhou', pageSize: 100 };
+    // First attempt fails on page 2 -> nothing cached!
+    await expect(readAllAliyunInstanceTypes(pageInput)).rejects.toThrow('InvalidNextToken');
+    expect(page1Calls).toBe(1);
+    expect(page2Calls).toBe(1);
+
+    // Second attempt starts cleanly from page 1 with fresh NextToken and succeeds
+    const allTypes = await readAllAliyunInstanceTypes(pageInput);
+    expect(allTypes.map((item) => item.InstanceTypeId)).toEqual(['ecs.g7.large', 'ecs.c7.large']);
+    expect(page1Calls).toBe(2);
+    expect(page2Calls).toBe(2);
+
+    // Third attempt hits the aggregated 5m cache with 0 extra fetches
+    const cachedTypes = await readAllAliyunInstanceTypes(pageInput);
+    expect(cachedTypes.map((item) => item.InstanceTypeId)).toEqual(['ecs.g7.large', 'ecs.c7.large']);
+    expect(page1Calls).toBe(2);
+    expect(page2Calls).toBe(2);
+
+    // Direct single-page readAliyunCapacity(DescribeInstanceTypes) is never cached per page
+    await readAliyunCapacity({ accessKeyId: 'ak-page', accessKeySecret: 'sk-page', regionId: 'cn-hangzhou', action: 'DescribeInstanceTypes' });
+    await readAliyunCapacity({ accessKeyId: 'ak-page', accessKeySecret: 'sk-page', regionId: 'cn-hangzhou', action: 'DescribeInstanceTypes' });
+    expect(page1Calls).toBe(4);
+    fetchSpy.mockRestore();
+
+    // P2-3: Malformed Tencent InstanceTypeQuotaSet throws inside loader and is NEVER cached
+    let tcAttempt = 0;
+    const tcFetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async () => {
+      tcAttempt += 1;
+      if (tcAttempt === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ Response: { RequestId: 'tc-bad', InstanceTypeQuotaSet: [{ Zone: 'ap-beijing-1', InstanceChargeType: 'POSTPAID_BY_HOUR', InstanceType: 'S5.MEDIUM4', Cpu: 2, Memory: 4, Status: 'SELL' }] } }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ Response: { RequestId: 'tc-ok', InstanceTypeQuotaSet: [{ Zone: 'ap-shanghai-2', InstanceChargeType: 'POSTPAID_BY_HOUR', InstanceType: 'S5.MEDIUM4', Cpu: 2, Memory: 4, Status: 'SELL', CpuType: 'Intel' }] } }),
+      } as Response;
+    });
+    const tcAccount = {
+      provider: 'tencent_cloud' as const,
+      defaultRegion: 'ap-shanghai',
+      defaultZoneId: 'ap-shanghai-2',
+      accessKeyId: 'tc-ak-p23',
+      accessKeySecret: 'tc-sk-p23',
+      accountUid: '100002',
+      cloudAccountContextId: 'tc-ctx-p23',
+    };
+    await expect(selectTencentHostInstanceTypes(tcAccount, [{ key: 'h1', cpu: 2, memory: 4 }])).rejects.toThrow(
+      'Tencent saleable type response is incomplete or outside the frozen zone',
+    );
+    const tcRecovered = await selectTencentHostInstanceTypes(tcAccount, [{ key: 'h1', cpu: 2, memory: 4 }]);
+    expect(tcRecovered).toEqual({ h1: { instanceType: 'S5.MEDIUM4', cpu: 2 } });
+    expect(tcAttempt).toBe(2);
+    tcFetchSpy.mockRestore();
+
+    // P2-4: ShortTtlMetadataCache clones shared inFlight results even at ttlMs=0, and clear() epoch blocks stale writes
+    const cache = new ShortTtlMetadataCache<{ items: string[] }>(16);
+    let releaseShared!: () => void;
+    const sharedGate = new Promise<void>((resolve) => { releaseShared = resolve; });
+    const pA = cache.getOrLoad('shared-zero', 0, async () => {
+      await sharedGate;
+      return { items: ['orig'] };
+    });
+    const pB = cache.getOrLoad('shared-zero', 0, async () => ({ items: ['should-not-run'] }));
+    releaseShared();
+    const [resA, resB] = await Promise.all([pA, pB]);
+    resA.items.push('mutated-by-A');
+    expect(resB.items).toEqual(['orig']);
+
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => { releaseStale = resolve; });
+    const stalePromise = cache.getOrLoad('epoch-key', 60_000, async () => {
+      await staleGate;
+      return { items: ['stale'] };
+    });
+    cache.clear();
+    const freshPromise = cache.getOrLoad('epoch-key', 60_000, async () => ({ items: ['fresh'] }));
+    expect(await freshPromise).toEqual({ items: ['fresh'] });
+    releaseStale();
+    expect(await stalePromise).toEqual({ items: ['stale'] });
+    // Stale completion after clear() must NOT overwrite the fresh cache entry!
+    expect(await cache.getOrLoad('epoch-key', 60_000, async () => ({ items: ['unexpected'] }))).toEqual({ items: ['fresh'] });
+
+    // P2-5: PrismaAdminRepository.createSingleInstanceBatchMembers validates $executeRaw updated row count
+    const prismaStub = {
+      rangeInstance: {
+        createMany: jest.fn(async () => ({ count: 2 })),
+        findMany: jest.fn(async () => []),
+      },
+      provisionJob: {
+        createMany: jest.fn(async () => ({ count: 2 })),
+      },
+      $executeRaw: jest.fn(async () => 1),
+    };
+    const prismaRepo = new PrismaAdminRepository(prismaStub as any);
+    await expect(
+      prismaRepo.createSingleInstanceBatchMembers({
+        batchId: 'batch-p25',
+        triggeredBy: 'alice',
+        members: [
+          { name: 'm1', ownerUserId: 'alice', status: 'creating', instanceMode: 'single' },
+          { name: 'm2', ownerUserId: 'alice', status: 'creating', instanceMode: 'single' },
+        ],
+      }),
+    ).rejects.toThrow('Batched single-instance lastJobId update count mismatch: expected 2, updated 1');
   });
 });
