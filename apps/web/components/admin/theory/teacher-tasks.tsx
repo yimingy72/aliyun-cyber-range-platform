@@ -156,9 +156,8 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
     <WorkPage
       paginated
       title="班级任务"
-      description="查看各班的考核、练习和开放时间。"
-      filters={<div className={styles.taskFilters}>
-        <form role="search" className={styles.librarySearch}
+      filters={<>
+        <form role="search" className={`admin-list-search ${styles.librarySearch}`}
           onSubmit={event => {
             event.preventDefault();
             const keyword = new FormData(event.currentTarget).get('keyword');
@@ -167,7 +166,7 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
         >
           <Search aria-hidden="true" className="size-4" />
           <Input aria-label="搜索任务" type="search" name="keyword" enterKeyHint="search" maxLength={120}
-            key={params.get('search') ?? ''} defaultValue={params.get('search') ?? ''} placeholder="搜索任务、班级或试卷" />
+            key={params.get('search') ?? ''} defaultValue={params.get('search') ?? ''} placeholder="任务、班级或试卷" />
         </form>
         <Choice label="任务类型" value={listParams.get('kind') ?? 'all'}
           values={[['all', '全部任务'], ['assessment', '考核'], ['practice', '练习']]}
@@ -175,8 +174,9 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
         <Choice label="题卷类型" value={listParams.get('category') ?? 'all'}
           values={[['all', '全部题卷'], ['theory', '理论'], ['practical', '实操'], ['mixed', '理论与实操']]}
           onChange={category => setQuery({ category: category === 'all' ? '' : category })} />
-      </div>}
-      actions={
+        {calendar && <span className={styles.calendarFilter}>{listParams.get('scheduleDate')}{listParams.get('scheduleDays') === '7' ? ' 起 7 天' : ''} · 已发布任务</span>}
+      </>}
+      actions={(back || canCreate) &&
         <>
           {back && <PageLink href={back}>返回工作台</PageLink>}
           {canCreate && <>
@@ -186,7 +186,6 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
         </>
       }
     >
-      {calendar && <p className={styles.calendarFilter}>{listParams.get('scheduleDate')}{listParams.get('scheduleDays') === '7' ? ' 起 7 天' : ''} · 已发布任务</p>}
       <RecordsTable
         label="班级任务列表"
         scrollKey={listHref}
@@ -521,7 +520,7 @@ function TaskDetail({ id }: { id: string }) {
   const [showPaper, setShowPaper] = useState(false);
   const [gradeDetail, setGradeDetail] = useState<{ participant: Participant; attemptId: string } | null>(null);
   const canReadTaskPaper = !!row?.publishedAt && api.allowed('teaching.task.read', row.classId);
-  const canEdit = !!row && row.phase !== 'ended' && api.allowed('teaching.task.manage', row.classId);
+  const canEdit = api.writableWorkspace && !!row && row.phase !== 'ended' && api.allowed('teaching.task.manage', row.classId);
   const showInstances = row?.publishedAt && !task.error && ((row.practicalQuestionCount ?? 0) > 0 || row.hasRelatedEnvironments)
     && api.allowed('teaching.instance.read', row.classId);
   const taskHref = `${tasksPath}/${encodeURIComponent(id)}?${new URLSearchParams({ returnTo: back })}`;
@@ -561,7 +560,6 @@ function TaskDetail({ id }: { id: string }) {
     <WorkPage
       paginated={showDirectory}
       title={row?.title ?? '任务详情'}
-      description="查看任务安排、参加名单和学员成绩。"
       actions={
         <>
           <PageLink href={back}>{back.startsWith(workbenchPath) ? '返回工作台' : '返回任务'}</PageLink>
@@ -577,7 +575,7 @@ function TaskDetail({ id }: { id: string }) {
         </>
       }
     >
-      {editingTask && row && api.allowed('teaching.task.manage', row.classId) &&
+      {editingTask && canEdit &&
         <TaskForm draft={editingTask} onClose={() => setEditingTask(null)} onSaved={() => {
           setEditingTask(null);
           setMessage(editingTask.publishedAt ? '任务安排已更新。' : '草稿已保存。');
@@ -644,17 +642,17 @@ function TaskDetail({ id }: { id: string }) {
       )}
       {grades && gradeDetail && <TaskGradeDialog address={address} {...gradeDetail} onClose={() => setGradeDetail(null)} />}
       <ConfirmActionDialog
-        open={confirm}
+        open={confirm && canEdit}
         pending={mutation.busy}
         title={`发布${taskKindLabel(row?.kind)}`}
-        description={row?.kind === 'practice' ? `将练习发布给“${row.className}”，当前有效班级成员可在开放时段内参加。`
-          : `将试卷发布给“${row?.className ?? ''}”，按当前有效名单固定参加资格。`}
+        description={row?.kind === 'practice' ? `“${row.className}”的有效成员可在开放时段内参加练习。`
+          : `发布后，参加资格按“${row?.className ?? ''}”当前的有效名单固定。`}
         confirmLabel="确认发布"
         onOpenChange={(open) => {
           if (!open) setConfirm(false);
         }}
         onConfirm={() => {
-          if (row && confirm && row.phase === 'draft' && api.allowed('teaching.task.manage', row.classId))
+          if (row && confirm && row.phase === 'draft' && canEdit)
             void mutation.run(
               () => api.request<Task>(`${address}/publish`, 'POST', { expectedRevision: row.revision }),
               () => {

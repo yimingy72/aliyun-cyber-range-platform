@@ -112,7 +112,7 @@ function observeOverflow(element: HTMLElement, measure: () => void) {
 
 // The scroll frame and the fixed table must budget the same amount for each visible column.
 function rangeColumnWidth(column: AdminDataColumn, width: string) {
-  if (column.id === 'actions' || column.id === 'action') return ADMIN_TABLE_WIDTHS.rangeActions;
+  if (column.id === 'actions' || column.id === 'action') return column.minWidth ?? ADMIN_TABLE_WIDTHS.rangeActions;
   if (width === 'auto') return width;
   const scaled = `calc(${width} * var(--range-column-scale, 1))`;
   return /(?:At|-at)$/.test(column.id) || column.id === 'created' ? `max(10rem, ${scaled})` : scaled;

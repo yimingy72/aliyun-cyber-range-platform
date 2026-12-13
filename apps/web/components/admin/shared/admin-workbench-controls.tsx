@@ -10,7 +10,7 @@ export function AdminWorkbenchControls({ title, views, actions, filters, filters
   return (
     <div className="cel-workbench-controls mt-3 mb-2 flex flex-none flex-wrap items-center gap-3">
       {(title || views || (filtersAtStart && filters)) && <div className="cel-workbench-heading flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        {title && <h2 className="cel-workbench-list-title text-base font-semibold">{title}</h2>}
+        {title && <h2 className="cel-workbench-list-title">{title}</h2>}
         {views}
         {filtersAtStart && filters}
       </div>}

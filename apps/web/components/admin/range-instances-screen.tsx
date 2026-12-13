@@ -115,15 +115,15 @@ const RANGE_ACTIVE_COLUMNS: readonly AdminDataColumn[] = [
 ];
 
 const RANGE_HISTORY_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '12rem' },
-  { id: 'template', label: '所属靶场', priority: 'secondary', width: '12rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'var(--history-name-width, 12rem)' },
+  { id: 'template', label: '所属靶场', priority: 'secondary', width: 'var(--history-name-width, 12rem)' },
   { id: 'status', label: '状态', priority: 'primary', width: ADMIN_TABLE_WIDTHS.status },
   { id: 'createdAt', label: '创建时间', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.dateTime },
   { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'primary', minWidth: '10rem' },
   { id: 'endedAt', label: '结束时间', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.dateTime },
   { id: 'duration', label: '持续时长', priority: 'detail', width: '8rem' },
   { id: 'createdBy', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
-  { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: `var(--history-actions-width, ${ADMIN_TABLE_WIDTHS.rangeActions})` },
 ];
 
 function readRangeListMode(value: string | null): RangeListMode {
@@ -754,7 +754,6 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
         <AdminPageHeader
           action={createAction}
           title="编排实例"
-          description="查看每套靶场的运行状态、访问入口和生命周期。"
           overview={{
             label: '按当前实例状态筛选',
             metrics: activeStatusFilters.map(({ value, label, tone }) => ({
@@ -822,7 +821,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                 ) : null
               }
             >
-              <div className="range-instance-list-table min-w-0"><AdminDataTable rangeDirectory
+              <div className="range-instance-list-table min-w-0" data-list-mode={listMode}><AdminDataTable rangeDirectory
                 columns={columns}
                 contentVersion={tableContentVersions[listMode]}
                 isRefreshing={isRefreshing}

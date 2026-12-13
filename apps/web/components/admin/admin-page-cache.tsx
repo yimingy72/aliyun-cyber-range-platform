@@ -6,6 +6,7 @@ import { ReadonlyURLSearchParams, useSearchParams } from 'next/navigation';
 import { resolveAdminApiBaseUrl } from '../../lib/admin-api-base-url';
 import { contentCatalogSurface } from '../../lib/teaching-content-paths';
 import { AdminContentTransition } from './admin-content-transition';
+import { RangeInstanceDetailLoading } from './range-instance-detail-loading';
 import { deferAdminScreen } from './shared/defer-admin-screen';
 
 // Retain mounted page state without bundling every workspace into the common shell.
@@ -27,20 +28,21 @@ const ClassesEntry = deferAdminScreen<{ initialQuery?: string; routeReady?: bool
 const AssessmentEntry = deferAdminScreen(() => import('./theory/learner-assessment').then(module => module.LearnerAssessment));
 const AccountsEntry = deferAdminScreen<{ initialQuery?: string; routeReady?: boolean }>(() => import('./platform-accounts-screen').then(module => module.PlatformAccountsScreen));
 const TasksEntry = deferAdminScreen(() => import('./theory/teacher-tasks').then(module => module.TeacherTasks));
+const rangeDetailRoute = /^\/admin\/ranges\/([^/]+)$/;
 const moduleEntries = { '/admin/workbench': WorkbenchEntry, '/admin/teaching/classes': ClassesEntry, '/admin/assessment': AssessmentEntry,
   '/admin/assessment/practice': AssessmentEntry, '/admin/workbench/accounts': AccountsEntry, '/admin/teaching/tasks': TasksEntry };
 export function isDirectAdminEntry(href: string) {
-  return Object.hasOwn(moduleEntries, href.split(/[?#]/, 1)[0]) || Object.hasOwn(retainedScreens, href);
+  const path = href.split(/[?#]/, 1)[0]!;
+  return Object.hasOwn(moduleEntries, path) || Object.hasOwn(retainedScreens, href) || rangeDetailRoute.test(path);
 }
 // These route leaves render only the client screen in this shared admin layout.
 // Detail pages, nested layouts and server-owned routes still go through Next navigation.
 export function isClientDirectory(path: string) {
   return Object.hasOwn(moduleEntries, path) || ['/admin/instances', '/admin/ranges', '/admin/scenarios', '/admin/image-center'].includes(path);
 }
-const rangeDetailRoute = /^\/admin\/ranges\/([^/]+)$/;
 const templateEditorRoute = /^\/admin\/scenarios\/(?!new$)([^/]+)$/;
 const RETAINED_DETAIL_LIMIT = 2;
-const RangeInstanceDetailScreen = deferAdminScreen(() => import('./range-instance-detail-screen').then(module => module.RangeInstanceDetailScreen));
+const RangeInstanceDetailScreen = deferAdminScreen(() => import('./range-instance-detail-screen').then(module => module.RangeInstanceDetailScreen), RangeInstanceDetailLoading);
 const TemplateEditorScreen = deferAdminScreen(() => import('./template-editor/template-editor-screen').then(module => module.TemplateEditorScreen));
 const AdminRouteActivityContext = createContext<string | null | undefined>(undefined);
 export type AdminRouteQuery = ReturnType<typeof useSearchParams>;

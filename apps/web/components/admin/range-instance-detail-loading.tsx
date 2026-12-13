@@ -1,6 +1,6 @@
 'use client';
 
-import './template-editor/topology-workbench.css';
+import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminRoutePlaceholder } from './shared/content-activity';
 
 export function RangeInstanceTopologyLoading() {
@@ -12,6 +12,17 @@ export function RangeInstanceTopologyLoading() {
   </section>;
 }
 
+export function RangeInstanceDetailContentLoading() {
+  return <AdminRoutePlaceholder label="正在加载实例详情" variant="detail" />;
+}
+
 export function RangeInstanceDetailLoading() {
-  return <AdminRoutePlaceholder label="正在加载实例详情" />;
+  return (
+    <main className="admin-screen range-instance-detail-screen min-w-0">
+      <section className="admin-workbench-surface range-instance-detail-workbench">
+        <AdminPageHeader title="实例详情" />
+        <RangeInstanceDetailContentLoading />
+      </section>
+    </main>
+  );
 }

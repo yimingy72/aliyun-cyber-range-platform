@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { type ReactNode, useEffect, useState } from 'react';
 
-import { AdminPageCache, ReadAdminRouteQuery, useAdminRouteIsActive } from './admin-page-cache';
+import { AdminPageCache, isClientDirectory, isDirectAdminEntry, ReadAdminRouteQuery, useAdminRouteIsActive } from './admin-page-cache';
 
 const navigation = vi.hoisted(() => ({ query: new URLSearchParams(), loadClasses: vi.fn() }));
 vi.mock('next/navigation', async importOriginal => ({
@@ -57,6 +57,47 @@ function RouteActivityProbe({ pathname, onActive }: { pathname: string; onActive
 }
 
 describe('AdminPageCache', () => {
+  it('opens an instance detail with its return query before commit and reuses it on arrival', async () => {
+    const detail = '/admin/ranges/history-1';
+    const list = '/admin/ranges?view=history&owner=mine';
+    const search = new URLSearchParams({ listReturnTo: list }).toString();
+    expect(isDirectAdminEntry(`${detail}?${search}`)).toBe(true);
+    expect(isClientDirectory(detail)).toBe(false);
+    expect(isDirectAdminEntry(`${detail}/other`)).toBe(false);
+    const createPage = (path: string) => path === detail
+      ? <ReadAdminRouteQuery>{query => <RetainedPage label={query.get('listReturnTo') ?? ''} />}</ReadAdminRouteQuery>
+      : null;
+    navigation.query = new URLSearchParams('view=history');
+    const view = render(<AdminPageCache pathname="/admin/ranges" previewPath={detail} previewSearch={`?${search}`} createPage={createPage}>
+      <p>历史列表</p>
+    </AdminPageCache>);
+    const preview = within(view.container).getByText(`${list}:0`);
+    expect(preview.closest('[inert]')).toBeTruthy();
+    expect(within(view.container).getByText('历史列表').closest('[hidden]')).toBeTruthy();
+    navigation.query = new URLSearchParams(search);
+    view.rerender(<AdminPageCache pathname={detail} createPage={createPage}>{null}</AdminPageCache>);
+    expect(within(view.container).getByText(`${list}:0`)).toBe(preview);
+    expect(preview.closest('[inert]')).toBeNull();
+    view.unmount();
+  });
+
+  it('reactivates the source if a pending instance detail is cancelled', async () => {
+    const renderRoute = (previewPath?: string) => (
+      <AdminPageCache pathname="/admin/other" previewPath={previewPath}><p>列表内容</p></AdminPageCache>
+    );
+    const view = render(renderRoute());
+    const current = within(view.container);
+    const source = current.getByText('列表内容');
+    view.rerender(renderRoute('/admin/ranges/cancelled'));
+    const preview = await current.findByText('cancelled:0');
+    expect(preview.closest('[inert]')).toBeTruthy();
+    view.rerender(renderRoute());
+    expect(preview.closest('[hidden]')).toBeTruthy();
+    expect(current.getByText('列表内容')).toBe(source);
+    expect(source.closest('[hidden], [inert]')).toBeNull();
+    view.unmount();
+  });
+
   it('mounts the destination before commit and keeps the same page through a second navigation', async () => {
     const source = '/admin/teaching/tasks';
     const classes = '/admin/teaching/classes';

@@ -2,20 +2,27 @@
 
 import { AdminNotice } from './shared/admin-notice';
 import { TableLoadingState } from './shared/table-loading-state';
-import { ADMIN_TABLE_WIDTHS, TableEmptyState } from './shared/admin-data-table';
+import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, TableEmptyState } from './shared/admin-data-table';
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { TableCell, TableRow } from '@/components/ui/table';
 import { fetchPackedImageTasks, verifyPackedImageTask } from '@/lib/admin-api';
 import type { PackedImageTask } from '@/lib/admin-types';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
+
+const exportColumns = [
+  { id: 'name', label: '镜像 / 来源', priority: 'primary', width: 'auto', minWidth: '7rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.dateTime },
+  { id: 'actions', label: '操作', priority: 'primary', width: '7rem' },
+] as const;
 
 const STATES: Record<PackedImageTask['state'], string> = {
   pending: '等待回执', creating: '创建 / 核验中', unconfirmed: '提交结果待确认', blocked: '核验受阻',
@@ -115,7 +122,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
       const result = await verifyPackedImageTask(apiBaseUrl, token, task.id);
       if (openRef.current && scopeRef.current === scope && requestRef.current === request) {
         setTasks(rows => rows.map(row => row.id === result.id ? result : row));
-        setNotice(`核验完成：${STATES[result.state]}。`);
+        setNotice(result.state === 'available' ? '核验通过，镜像已可用。' : `核验结果：${STATES[result.state]}。`);
       }
     } catch (failure) {
       if (openRef.current && scopeRef.current === scope && requestRef.current === request) setError(failure instanceof Error ? failure.message : '原任务核验未完成，请稍后继续核验同一任务。');
@@ -137,11 +144,9 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {selected ? <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedId(null)}><ArrowLeft aria-hidden="true" />返回导出记录</Button>
-          : <Input aria-label="搜索导出记录" placeholder="搜索镜像、来源或任务 ID" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} className="sm:max-w-sm" />}
-        <div className="flex items-center gap-3">
-          {!selected ? <span className="text-xs text-muted-foreground" role="status">共 {filtered.length} 项</span> : null}
-          <Button type="button" variant="outline" size="sm" disabled={loading || Boolean(pendingId)} onClick={() => setAttempt(value => value + 1)}><RefreshCw aria-hidden="true" />{loading ? '刷新中…' : '刷新'}</Button>
-        </div>
+          : <Input aria-label="搜索导出记录" placeholder="镜像、来源或任务 ID" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} className="min-w-0 max-w-sm flex-1" />}
+        {!selected ? <span className="sr-only" role="status">共 {filtered.length} 项</span> : null}
+        <Button type="button" variant="outline" size="sm" disabled={loading || Boolean(pendingId)} onClick={() => setAttempt(value => value + 1)}><RefreshCw aria-hidden="true" />{loading ? '刷新中…' : '刷新'}</Button>
       </div>
       {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       {notice ? <AdminNotice tone="info">{notice}</AdminNotice> : null}
@@ -187,21 +192,31 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
         </details>
       </section> : <>
       <div className="admin-table-scroll max-h-80" role="region" tabIndex={0} aria-label="镜像导出记录">
-        <Table className="min-w-[40rem] table-fixed">
-          <colgroup><col /><col style={{ width: ADMIN_TABLE_WIDTHS.status }} /><col style={{ width: ADMIN_TABLE_WIDTHS.dateTime }} /><col style={{ width: '7rem' }} /></colgroup>
-          <TableHeader><TableRow><TableHead>镜像 / 来源</TableHead><TableHead>状态</TableHead><TableHead>创建时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader>
-          <TableBody>
-            {!filtered.length && (loading ? <TableLoadingState columnCount={4} rowCount={2} label="正在读取导出记录" />
-              : error ? <TableRow><TableCell colSpan={4}>记录暂不可读，请刷新重试。</TableCell></TableRow>
-              : <TableEmptyState columnCount={4} title={search ? '没有匹配的导出记录。' : '暂无导出记录。'} description={search ? undefined : '可从实例的“打包为镜像”操作创建。'} />)}
-            {filtered.slice(pagination.startIndex, pagination.endIndex).map(task => <TableRow key={task.id}>
-              <TableCell><strong className="block truncate" title={task.displayName}>{task.displayName}</strong><p className="truncate text-xs text-muted-foreground" title={`${task.sourceName} · ${task.sourceHostKey}`}>{task.sourceName} · {task.sourceHostKey}</p></TableCell>
-              <TableCell><Badge variant={['failed', 'rejected'].includes(task.state) ? 'destructive' : task.state === 'available' ? 'default' : 'secondary'}>{STATES[task.state]}</Badge>{task.cloudImageStatus ? <p className="mt-1 text-xs text-muted-foreground">云端：{task.cloudImageStatus}</p> : null}</TableCell>
-              <TableCell className="whitespace-normal text-xs">{time(task.createdAt)}</TableCell>
-              <TableCell><Button type="button" size="sm" variant="outline" aria-label={`查看详情 ${task.displayName}`} onClick={() => setSelectedId(task.id)}>查看详情</Button></TableCell>
-            </TableRow>)}
-          </TableBody>
-        </Table>
+        <AdminDataTable label="镜像导出记录" columns={exportColumns}>
+          {([nameColumn, statusColumn, createdColumn, actionsColumn]) => <>
+            {!filtered.length && (loading ? <TableLoadingState columnCount={exportColumns.length} rowCount={2} label="正在读取导出记录" />
+              : error ? <TableRow><TableCell colSpan={exportColumns.length}>记录暂不可读，请刷新重试。</TableCell></TableRow>
+              : <TableEmptyState columnCount={exportColumns.length} title={search ? '没有匹配的导出记录。' : '暂无导出记录。'} description={search ? undefined : '可从实例的“打包为镜像”操作创建。'} />)}
+            {filtered.slice(pagination.startIndex, pagination.endIndex).map(task => {
+              const state = <><Badge variant={['failed', 'rejected'].includes(task.state) ? 'destructive' : task.state === 'available' ? 'default' : 'secondary'}>{STATES[task.state]}</Badge>
+                {task.cloudImageStatus ? <p className="mt-1 break-all text-xs text-muted-foreground">云端：{task.cloudImageStatus}</p> : null}</>;
+              const created = time(task.createdAt);
+              return <TableRow key={task.id}>
+                <AdminDataTableCell column={nameColumn}>
+                  <strong className="block truncate" title={task.displayName}>{task.displayName}</strong>
+                  <p className="truncate text-xs font-normal text-muted-foreground" title={`${task.sourceName} · ${task.sourceHostKey}`}>{task.sourceName} · {task.sourceHostKey}</p>
+                  <div className="mt-1 space-y-1 font-normal whitespace-normal md:hidden">
+                    {state}
+                    <p className="text-xs text-muted-foreground"><span className="sr-only">创建时间</span>{created}</p>
+                  </div>
+                </AdminDataTableCell>
+                <AdminDataTableCell column={statusColumn} className="whitespace-normal">{state}</AdminDataTableCell>
+                <AdminDataTableCell column={createdColumn} className="whitespace-normal text-xs"><time dateTime={task.createdAt}>{created}</time></AdminDataTableCell>
+                <AdminDataTableCell column={actionsColumn}><Button type="button" size="sm" variant="outline" aria-label={`查看详情 ${task.displayName}`} onClick={() => setSelectedId(task.id)}>查看详情</Button></AdminDataTableCell>
+              </TableRow>;
+            })}
+          </>}
+        </AdminDataTable>
       </div>
       <AdminPaginationControls label="镜像导出分页" pageSize={pageSize} pagination={pagination} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} />
       </>}

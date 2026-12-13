@@ -108,7 +108,7 @@ function PlatformAuditContent({ context }: { context: ReturnType<typeof usePlatf
     setPage(1);
   }
   return <div className="admin-screen admin-pagination-screen platform-audit-screen"><section className="admin-workbench-surface admin-pagination-surface">
-    <AdminPageHeader title="操作记录" description="按操作者、操作对象和时间查找记录。"
+    <AdminPageHeader title="操作记录"
       filters={<>
         <AdminListSearch debounceSearch searchLabel="搜索操作记录" searchPlaceholder={searchMode === 'target' ? '输入完整目标编号' : '操作者编号或目标编号'}
           searchValue={query} onSearchChange={filter(setQuery)} />

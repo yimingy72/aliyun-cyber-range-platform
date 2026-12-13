@@ -1,5 +1,5 @@
 .page,
-.paginatedPage {
+.paginatedPage:has(> .taskSummary) {
   gap: 14px;
 }
 .page {
@@ -28,7 +28,9 @@
   min-width: 0;
 }
 .field > span:first-child {
-  font-weight: 600;
+  font-size: var(--ui-font-meta);
+  line-height: var(--ui-line-row-body);
+  font-weight: 500;
 }
 .fields {
   display: grid;
@@ -39,6 +41,7 @@
   display: grid;
   gap: 16px;
   width: min(100%, 52rem);
+  min-width: 0;
 }
 .taskDraftForm [data-slot='select-trigger'] {
   width: 100%;
@@ -122,14 +125,15 @@ a.rowTitle:hover {
   .fields { grid-template-columns: minmax(0, 1fr); }
 }
 
-.librarySearch { position: relative; width: min(100%, 25rem); }
-.librarySearch > svg { position: absolute; inset-inline-start: .75rem; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--muted-foreground); }
-.librarySearch > input { width: 100%; padding-inline-start: 2.3rem; }
+.librarySearch { position: relative; width: 13rem; min-width: 0; max-width: 100%; }
+.librarySearch > svg { position: absolute; inset-inline-start: .625rem; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--muted-foreground); }
+.librarySearch > input { width: 100%; padding-inline-start: 2rem; }
 
-.taskFilters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
-.taskFilters .librarySearch { width: 13.5rem; }
-.taskFilters > [role='combobox'] { width: fit-content; min-width: 6.25rem; }
-.calendarFilter { font-size: .875rem; font-weight: 600; }
+.paginatedPage :global(.admin-page-header-tools) > [role='combobox'] { min-width: min(100%, 6.25rem); }
+.calendarFilter { font-size: var(--ui-font-row-body); font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .paginatedPage .librarySearch { flex-basis: 100%; }
+}
 .taskSummary { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
 .taskWindow {
   display: flex;
@@ -172,10 +176,12 @@ a.rowTitle:hover {
 .teacherTaskFacts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.6fr); }
 .teacherTaskFacts > div { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding-block: 8px; }
 .teacherTaskFacts dt { flex: none; margin: 0; }
+.teacherTaskFacts dd { min-width: 0; }
 .teacherTaskRules { display: flex; flex-wrap: wrap; gap: 2px 12px; }
-.teacherTaskRules > span { white-space: nowrap; }
+.teacherTaskRules > span { max-width: 100%; }
 .taskEnvironmentLimit { flex-basis: 100%; }
-.taskGradeToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block-end: 10px; font-size: .875rem; }
+.taskGradeToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: .875rem; }
+.taskGradeToolbar:has(strong, button) { margin-block-end: 8px; }
 .taskGradeToolbar button[aria-disabled='true'] { opacity: .5; cursor: default; }
 @media (max-width: 740px) {
   .teacherTaskFacts { grid-template-columns: minmax(0, 1fr); }
@@ -207,6 +213,9 @@ a.rowTitle:hover {
 .taskPaperPreview .readingMeta { color: var(--muted-foreground); white-space: nowrap; font-size: .8125rem; }
 @media (max-width: 760px) {
   .taskIdentity, .taskRules { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 480px) {
+  .taskIdentity, .taskRules { grid-template-columns: minmax(0,1fr); }
 }
 
 .learnerBrief { width: min(100%, 66rem); }

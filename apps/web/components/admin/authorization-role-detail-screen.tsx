@@ -74,7 +74,7 @@ function RoleDetailContent({ context, roleId, copyFrom, initialEdit = false, ret
     {data && editing && writable && context.session.token ? <RoleEditor key={`${mode}:${data.role?.id ?? 'new'}`} mode={mode} role={data.role} catalog={data.catalog} token={context.session.token} title={title} onClose={() => router.push(back)}
       onSaved={savedId => { if (roleId) { setEditing(false); setNotice('角色已保存。'); void reload(); } else router.replace(`/admin/workbench/roles/${encodeURIComponent(savedId)}?${new URLSearchParams({ returnTo: back, saved: '1' })}`); }} />
       : <>
-        <AdminPageHeader title={title} description="查看角色可用的功能和授权范围。" action={<><Button variant="outline" asChild><AdminRouteLink href={back}>返回角色列表</AdminRouteLink></Button>{readOnlyRole && context.writable ? <><Button id="role-detail-copy" variant="outline" onClick={() => setCopying(true)}>复制角色</Button>{!readOnlyRole.preset ? <Button onClick={() => setEditing(true)}>编辑角色</Button> : null}</> : null}</>} />
+        <AdminPageHeader title={title} action={<><Button variant="outline" asChild><AdminRouteLink href={back}>返回角色列表</AdminRouteLink></Button>{readOnlyRole && context.writable ? <><Button id="role-detail-copy" variant="outline" onClick={() => setCopying(true)}>复制角色</Button>{!readOnlyRole.preset ? <Button onClick={() => setEditing(true)}>编辑角色</Button> : null}</> : null}</>} />
         {copying && readOnlyRole && data && context.writable && context.session.token &&
           <RoleEditor mode="copy" role={readOnlyRole} catalog={data.catalog} token={context.session.token} title="复制角色" returnFocusId="role-detail-copy"
             onClose={() => setCopying(false)} onSaved={() => { setCopying(false); setNotice('角色副本已创建。'); }} />}
@@ -189,6 +189,6 @@ export function RoleEditor({ mode, role, catalog, token, title, onClose, returnF
   </div>;
   return <>{inDialog ? <AdminDialog open title={title} size="wide" pending={busy} returnFocusId={returnFocusId} onOpenChange={open => { if (!open) draft.close(); }}
     footer={<><Button variant="outline" disabled={busy} onClick={draft.close}>{returnFocusId ? '取消' : '返回角色列表'}</Button>{controls}</>}>{form}</AdminDialog>
-    : <><AdminPageHeader title={title} description="设置角色名称、可用功能和授权范围。" action={<Button variant="outline" disabled={busy} onClick={draft.close}>返回角色列表</Button>} />{form}</>}
+    : <><AdminPageHeader title={title} action={<Button variant="outline" disabled={busy} onClick={draft.close}>返回角色列表</Button>} />{form}</>}
     {draft.confirmation}</>;
 }

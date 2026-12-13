@@ -129,7 +129,7 @@ function TeachingClassesContent({ context, initialQuery, routeReady }: { context
     finally { running.current = false; if (alive.current && isCurrent()) setBusy(false); }
   }
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
-    <AdminPageHeader title="班级管理" description="查看班级名册、任课教师和到期时间。"
+    <AdminPageHeader title="班级管理"
       filters={<>
         <AdminListSearch debounceSearch searchLabel="搜索班级" searchPlaceholder="搜索班级名称或代码" searchValue={search} onSearchChange={value => { setSearch(value); setPage(1); }} />
         <Select value={status || 'all'} onValueChange={value => { setStatus(value === 'all' ? '' : value); setPage(1); }}>
@@ -156,7 +156,7 @@ function TeachingClassesContent({ context, initialQuery, routeReady }: { context
         {!canLoad ? <AdminDataTableState columns={tableColumns} title="账号尚未配置" description={isPlatformAdmin ? '请到工作台的「基础配置」完成配置。' : '请联系管理员完成账号配置。'} variant="empty" />
         : error ? <AdminDataTableState columns={tableColumns} title="班级加载失败" description={teachingErrorMessage(error, isPlatformAdmin)} variant="error" onRetry={() => setAttempt(value => value + 1)} />
         : !data ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载班级" />
-        : !data.items.length ? <AdminDataTableState columns={tableColumns} title={search || status || teacherId ? '没有符合筛选条件的班级' : '还没有班级'} description={search || status || teacherId ? '请调整搜索或筛选条件。' : ''} variant="empty" />
+        : !data.items.length ? <AdminDataTableState columns={tableColumns} title={search || status || teacherId ? '没有符合筛选条件的班级' : '还没有班级'} description={search || status || teacherId ? '请调整搜索或筛选条件。' : undefined} variant="empty" />
         : data.items.map(row => {
           const detailEnabled = Boolean(workspaceId && row.cloudWorkspaceId === workspaceId);
           const manageable = detailEnabled && writableWorkspace && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id);

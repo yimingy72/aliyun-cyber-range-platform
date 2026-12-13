@@ -1,3 +1,59 @@
+.list [data-list-mode='history'] [data-column-id='actions'] {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+}
+
+.list [data-list-mode='history'] [data-column-id='actions']::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.list [data-list-mode='history'] td[data-column-id='actions'] {
+  background-color: var(--admin-row-surface, var(--card));
+}
+
+.list [data-list-mode='history'] :is([data-column-id='createdAt'], [data-column-id='endedAt']) {
+  padding-inline: 8px;
+}
+
+@media (min-width: 48rem) {
+  @container (44rem <= width < 80rem) {
+    .list [data-list-mode='history'] [data-range-directory] {
+      --history-scale: var(--range-column-scale, 1);
+      --history-date: max(10rem, 11.5rem * var(--history-scale));
+      --history-status: calc(7rem * var(--history-scale));
+      --history-name-width: calc((100cqw - 12rem - var(--history-status) - var(--history-date) - var(--history-ip, 0rem) - var(--history-end, 0rem)) / 2 / var(--history-scale));
+    }
+  }
+  @container (width >= 58rem) {
+    .list [data-list-mode='history'] [data-range-directory] {
+      --history-ip: calc(10rem * var(--history-scale));
+    }
+  }
+  @container (width >= 69rem) {
+    .list [data-list-mode='history'] [data-range-directory] {
+      --history-end: var(--history-date);
+    }
+  }
+}
+
+@container (width < 32rem) {
+  .list [data-list-mode='history'] [data-range-directory] {
+    --history-actions-width: 6.75rem;
+    --history-name-width: calc((100cqw - var(--history-actions-width)) / var(--range-column-scale, 1));
+  }
+
+  .list [data-list-mode='history'] [data-slot='range-history-detail-action'] {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 @media (min-width: 1024px) and (max-width: 1280px) {
   .list :global(.cel-workbench-tools) div:has(> input[type='search']) {
     width: clamp(8rem, 15vw, 12rem);

@@ -54,7 +54,7 @@ function ClassDetailContent({ context, classId, returnTo, returnLabel, initialTa
   const deadline = verifiedClass ? localDateTime(verifiedClass.expiresAt) : '';
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title={verifiedClass ? `${verifiedClass.name} · 学员管理` : '班级详情'}
-      description={verifiedClass ? (deadline ? `班级到期时间 ${deadline}` : '班级到期时间待确认') : '查看本班学员和账号状态。'}
+      description={verifiedClass ? (deadline ? `班级到期时间 ${deadline}` : '班级到期时间待确认') : undefined}
       action={<Button variant="outline" onClick={close}>{returnLabel}</Button>} />
     {!verifiedClass && state}
     {canReadRoster && <div className="flex min-h-0 flex-1 flex-col">

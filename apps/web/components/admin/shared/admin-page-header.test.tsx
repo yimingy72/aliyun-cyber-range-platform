@@ -7,6 +7,12 @@ import { AdminPageHeader } from './admin-page-header';
 afterEach(cleanup);
 
 describe('AdminPageHeader', () => {
+  it.each([undefined, '', '  '])('does not reserve a description row for %s', description => {
+    const { container } = render(<AdminPageHeader title="班级任务" description={description} />);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('班级任务');
+    expect(container.querySelector('.admin-page-header-copy p')).toBeNull();
+  });
+
   it('renders one page heading with its optional content', () => {
     render(
       <AdminPageHeader

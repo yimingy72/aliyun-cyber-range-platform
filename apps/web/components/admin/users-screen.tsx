@@ -476,7 +476,7 @@ export function UsersScreen({
     return (
       <div className="admin-screen">
         <section className="admin-workbench-surface">
-          <AdminPageHeader description="创建后台账号，并管理角色、启用状态和密码重置。" title="用户管理" />
+          <AdminPageHeader title="用户管理" />
           <div className="py-16 text-center">
             <strong className="text-sm font-medium text-foreground">只有管理员可以访问用户管理页。</strong>
             <p className="mt-1 text-sm text-muted-foreground">请使用管理员账号登录后再执行创建、角色调整或密码重置。</p>
@@ -501,7 +501,7 @@ export function UsersScreen({
       {isPageActive ? <AdminActionNotice message={actionSuccessMessage} onDismiss={() => setActionSuccessMessage(null)} /> : null}
 
       <section data-workbench-directory="" className="admin-workbench-surface users-workbench-panel admin-pagination-surface">
-        <AdminPageHeader description="创建后台账号，并管理角色、启用状态和密码重置。" title="用户管理"
+        <AdminPageHeader title="用户管理"
           action={createUserAction} overview={{ metrics: [
             { label: '管理员', tone: 'green', value: hasLoadedUsers ? counts.adminCount : null },
             { label: '总用户', tone: 'blue', value: hasLoadedUsers ? users.length : null },

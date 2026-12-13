@@ -317,7 +317,11 @@ describe('AdminWorkspaceShell', () => {
 
     expect(screen.getByRole('link', { name: /镜像中心/i }).getAttribute('aria-busy')).toBe('true');
     expect(screen.getByRole('link', { name: /镜像中心/i }).getAttribute('aria-current')).toBe('page');
-    expect(screen.getByRole('status', { name: '正在打开镜像中心' }).getAttribute('aria-busy')).toBe('true');
+    const progress = screen.getByRole('status', { name: '正在打开镜像中心' });
+    expect(progress.getAttribute('aria-busy')).toBe('true');
+    expect(progress.textContent).toBe('');
+    expect(screen.getByText('workspace content').closest('[inert][aria-busy="true"]')).toBeTruthy();
+    expect(screen.getByText('workspace content').closest('[hidden]')).toBeNull();
     expect(document.querySelector('.admin-workspace')?.getAttribute('data-route-in-flight')).toBe('true');
     expect(pushMock).toHaveBeenCalledWith('/admin/image-center', { scroll: false });
 
@@ -334,6 +338,8 @@ describe('AdminWorkspaceShell', () => {
     });
     expect(screen.getByRole('link', { name: /镜像中心/i }).getAttribute('aria-current')).toBe('page');
     expect(screen.getByTestId('admin-content-transition').getAttribute('data-route')).toBe('/admin/image-center');
+    expect(screen.getByText('image workspace').closest('[inert]')).toBeNull();
+    expect(progress.isConnected).toBe(false);
   });
 
   it('does not mark the current destination as pending', async () => {
@@ -496,6 +502,8 @@ describe('AdminWorkspaceShell', () => {
       expect(tabs.map(tab => tab.getAttribute('data-area-tone'))).toEqual(sections.map(item => item.tone));
       for (const link of within(sidebar).getAllByRole('link')) {
         expect(link.closest('[data-area-tone]')).toBe(shell);
+        expect(link.classList.contains('admin-section-link')).toBe(true);
+        expect(link.querySelector('svg[aria-hidden="true"]')?.getAttribute('width')).toBe('18');
       }
       expect(within(navigation).getAllByRole('link')).toEqual(tabs);
       expect(navigation.querySelector('[aria-current="page"]')?.textContent).toBe(section.label);
@@ -526,6 +534,14 @@ describe('AdminWorkspaceShell', () => {
     expect(screen.getByRole('link', { name: '综合靶场平台首页' }).getAttribute('href')).toBe('/admin/workbench');
     expect(screen.getByRole('link', { name: '工作台' }).querySelector('svg')).toBeTruthy();
     expect(screen.getAllByLabelText('当前登录用户')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '打开导航' }));
+    const drawer = within(await screen.findByRole('dialog'));
+    const overview = within(drawer.getByRole('group', { name: '我的工作台' })).getByRole('link', { name: '工作台总览' });
+    expect(overview.getAttribute('aria-current')).toBe('page');
+    expect(overview.classList.contains('admin-section-link')).toBe(true);
+    fireEvent.keyDown(overview, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     pathnameState.value = '/admin/scenarios';
     view.rerender(<AdminWorkspaceShell><div>range content</div></AdminWorkspaceShell>);

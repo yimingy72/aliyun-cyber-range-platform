@@ -39,7 +39,8 @@ describe('Original packed-image task workflow', () => {
     expect(api.verify).toHaveBeenCalledTimes(1);
     expect(api.verify).toHaveBeenCalledWith(props.apiBaseUrl, props.token, task.id);
     await act(async () => finish({ ...task, status: 'available', state: 'available', diagnostic: null, cloudImageStatus: 'Available', canVerify: false }));
-    expect(await screen.findByText(/核验完成：已完成/)).toBeTruthy();
+    expect(await screen.findByText('核验通过，镜像已可用。')).toBeTruthy();
+    expect(screen.getByText('镜像和关联快照保留期间可能继续计费。')).toBeTruthy();
     expect(screen.queryByText('Forbidden.RAM')).toBeNull();
     expect(screen.queryByRole('button', { name: '核验并恢复' })).toBeNull();
   });
@@ -82,11 +83,27 @@ describe('Original packed-image task workflow', () => {
     expect(screen.queryByText('Forbidden.RAM')).toBeNull();
   });
 
+  it('spans only the two visible columns for loading and empty mobile exports', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      let finish!: (tasks: PackedImageTask[]) => void;
+      api.list.mockReturnValueOnce(new Promise<PackedImageTask[]>(resolve => { finish = resolve; }));
+      render(<PackedImageTasksDialog {...props} initialTaskId={null} />);
+      expect(screen.getByTestId('table-loading-row').querySelector('td')?.colSpan).toBe(2);
+      await act(async () => finish([]));
+      expect(screen.getByText('暂无导出记录。').closest('td')?.colSpan).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps pagination clamped and searches by exact task or image identifiers', async () => {
     api.list.mockResolvedValue(Array.from({ length: 25 }, (_, index) => ({ ...task, id: `task-${index}`, displayName: `镜像-${index}` })));
     render(<PackedImageTasksDialog {...props} initialTaskId={null} />);
     await screen.findByText('镜像-0');
     fireEvent.change(screen.getByRole('textbox', { name: '搜索导出记录' }), { target: { value: 'task-24' } });
+    expect(screen.getByText('共 1 项').classList.contains('sr-only')).toBe(true);
+    expect(screen.getByRole('group', { name: '镜像导出分页' }).textContent).toContain('共 1 条');
     expect(screen.getByText('镜像-24')).toBeTruthy();
     expect(screen.queryByText('镜像-0')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '查看详情 镜像-24' }));

@@ -939,7 +939,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
       {isPageActive ? <AdminActionNotice message={actionSuccessMessage} onDismiss={() => setActionSuccessMessage(null)} /> : null}
 
       <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
-        <AdminPageHeader title="编排中心" description="管理可复用的演练蓝图。" action={createTemplateAction}
+        <AdminPageHeader title="编排中心" action={createTemplateAction}
           overview={{ metrics: [
             { label: '已发布', tone: 'green', value: loadedViews[activeView] ? scenarios.filter(item => item.status === 'published').length : null },
             { label: '当前视图', tone: 'blue', value: loadedViews[activeView] ? scenarios.length : null },

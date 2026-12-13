@@ -159,9 +159,8 @@ export function useTheoryMutation() {
   return { busy, error, run };
 }
 
-export function WorkPage({ title, description, filters, actions, paginated = false, children }: {
+export function WorkPage({ title, filters, actions, paginated = false, children }: {
   title: string;
-  description: string;
   filters?: ReactNode;
   actions?: ReactNode;
   paginated?: boolean;
@@ -170,7 +169,7 @@ export function WorkPage({ title, description, filters, actions, paginated = fal
   return (
     <div className={cn('admin-screen', paginated && 'admin-pagination-screen')}>
       <section className={cn('admin-workbench-surface', paginated ? `admin-pagination-surface ${styles.paginatedPage}` : styles.page)}>
-        <AdminPageHeader title={title} description={description} filters={filters} action={actions} />
+        <AdminPageHeader title={title} filters={filters} action={actions} />
         {children}
       </section>
     </div>

@@ -227,7 +227,6 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
     navigate(new URLSearchParams(history[target] ?? `view=${target}-${resource}`));
   }}><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title={title}
-      description={papers ? '查看平台和自己的试卷，核对题量与总分。' : '按题型和标签查找理论题与实操题。'}
       filters={canRead && <>
         <TabsList variant="line" aria-label={`${title}范围`}>
           <TabsTrigger value="platform">{papers ? '平台试卷' : '平台题库'}</TabsTrigger>
@@ -241,7 +240,7 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
           next.delete('page');
           navigate(next);
         }} />}
-        <form role="search" className={layout.catalogSearch} onSubmit={event => {
+        <form role="search" className={styles.librarySearch} onSubmit={event => {
         event.preventDefault();
         if (changingView) return;
         const search = String(new FormData(event.currentTarget).get('keyword') ?? '').trim();
@@ -251,8 +250,8 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
         if (size !== 20) next.set('pageSize', String(size));
         navigate(next);
       }}>
-        <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input ref={searchBox} key={committed} name="keyword" className="pl-8" type="search" maxLength={160} enterKeyHint="search" aria-label={`搜索${noun}`} defaultValue={initialSearch} disabled={changingView}
+        <Search aria-hidden="true" className="size-4" />
+        <Input ref={searchBox} key={committed} name="keyword" type="search" maxLength={160} enterKeyHint="search" aria-label={`搜索${noun}`} defaultValue={initialSearch} disabled={changingView}
           placeholder={papers ? '搜索卷名、题数、分值' : category === 'theory' ? '搜索题干、题型、标签' : '搜索题名、标签'} />
       </form></>}
       action={canCreate && (papers ? <Button ref={createButton} size="sm" onClick={event => { opener.current = event.currentTarget; setNaming(true); }}><Plus aria-hidden="true" />创建试卷</Button>

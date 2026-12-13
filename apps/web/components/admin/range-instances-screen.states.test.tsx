@@ -152,7 +152,11 @@ describe('RangeInstancesScreen list states', () => {
     expect(screen.getByRole('columnheader', { name: '结束时间' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     const actions = screen.getByRole('table', { name: '编排实例历史' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
-    expect(actions?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    const historyWidth = `var(--history-actions-width, ${ADMIN_TABLE_WIDTHS.rangeActions})`;
+    expect(actions?.style.width).toBe(historyWidth);
+    const frame = actions?.closest<HTMLElement>('[data-range-directory]');
+    expect(frame?.style.getPropertyValue('--admin-table-min-primary')).toContain(historyWidth);
+    expect(frame?.closest('[data-list-mode="history"]')).toBeTruthy();
     expect(fetchRangeInstancesMock).toHaveBeenCalledWith(
       'http://localhost:3001',
       'dev-admin-token',

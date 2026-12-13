@@ -103,7 +103,7 @@ export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:
         :<BillingLifecycleScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} context={context} active={active&&!showAlerts} readOnly={workspaceContext?.workspace?.isReadOnly===true} onUnauthorized={onUnauthorized} resourceAction={resourceAction}/>}
     </div>
     {showAlerts?<div className="admin-screen"><section className="admin-workbench-surface">
-      <AdminPageHeader title="账单费用" description="查看资源告警和巡检结果。" action={<Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(false)}><ArrowLeft aria-hidden="true"/>返回费用明细</Button>}/>
+      <AdminPageHeader title="账单费用" action={<Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(false)}><ArrowLeft aria-hidden="true"/>返回费用明细</Button>}/>
       {active?<ResourceAlertsPanel apiBaseUrl={apiBaseUrl}/>:null}
     </section></div>:null}
   </>;
@@ -232,7 +232,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
   return <div ref={screen} className="admin-screen admin-pagination-screen relative" data-testid="billing-lifecycle-screen">
     <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
       <>
-        <AdminPageHeader title="账单费用" description="查看当前账期的费用归属和出账状态。" action={billingActions}
+        <AdminPageHeader title="账单费用" action={billingActions}
           overview={{ metrics: [
             { label: '已出账', tone: 'green', value: counts?.issued ?? (result?.total === 0 ? 0 : null) },
             { label: '当前账目', tone: 'blue', value: result?.rowTotal ?? result?.total },

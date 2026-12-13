@@ -29,9 +29,13 @@ describe('deferAdminScreen', () => {
     const request = Screen.preload();
 
     render(<Screen />);
+    const status = screen.getByRole('status', { name: '正在打开页面' });
+    expect(status.textContent).toBe('');
+    expect(status.getAttribute('aria-busy')).toBe('true');
     complete(() => <h1>已加载的页面</h1>);
 
     await screen.findByRole('heading', { name: '已加载的页面' });
+    expect(status.isConnected).toBe(false);
     await request;
     expect(load).toHaveBeenCalledTimes(1);
   });

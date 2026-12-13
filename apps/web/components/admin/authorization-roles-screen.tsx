@@ -71,7 +71,7 @@ function AuthorizationRolesContent({ context, workspaceId, initialSearch = '', i
   const pagination = getPagination(data?.total ?? 0, data?.page ?? page, pageSize);
   const roleLink = (role: PlatformRole) => `/admin/workbench/roles/${encodeURIComponent(role.id)}?${new URLSearchParams({ returnTo })}`;
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
-    <AdminPageHeader title="角色权限" description="查看角色可用的功能和授权范围。"
+    <AdminPageHeader title="角色权限"
       filters={<>
         <AdminListSearch debounceSearch searchLabel="搜索角色" searchPlaceholder="角色名称或说明" searchValue={search} onSearchChange={value => { setSearch(value); setPage(1); }} />
         <Select value={type} onValueChange={value => { setType(value as typeof type); setPage(1); }}>

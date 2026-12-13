@@ -72,8 +72,7 @@ html[data-platform-theme='data-dense'] {
   & :is(.admin-workspace, .admin-main-shell, .admin-main-content, .admin-login-shell) { background: var(--background); }
   & .admin-workspace { height: 100dvh; padding: 0; }
   & .admin-main-content { padding: 12px; scrollbar-color: #94a3b8 var(--dense-surface); }
-  & .admin-sidebar { gap: 12px; padding: 0; border-color: var(--dense-line); }
-  & .admin-sidebar nav { gap: 4px; padding-inline: 8px; overflow: auto; }
+  & .admin-sidebar { padding: 0; border-color: var(--dense-line); }
   & [data-testid='admin-sidebar-brand'] {
     display: flex;
     align-items: center;
@@ -112,16 +111,11 @@ html[data-platform-theme='data-dense'] {
   }
   & .cel-breadcrumb { display: flex; align-items: center; gap: 4px; color: var(--dense-muted); font-size: 12px; }
   & .cel-breadcrumb strong { color: var(--dense-ink); }
-  & .admin-nav-short-label { display: none; }
-  & .cel-nav-icon { display: block; width: 16px; height: 16px; }
   & [data-slot='admin-navigation-item'] {
-    min-height: 32px;
-    gap: 8px;
-    padding: 4px 8px;
+    border: 1px solid transparent;
     border-radius: var(--dense-radius);
-    font-size: 12px;
+    font-weight: 600;
     color: var(--dense-ink);
-    translate: none;
   }
   & [data-slot='admin-navigation-item'][aria-current='page'] {
     background: var(--accent);
@@ -131,7 +125,6 @@ html[data-platform-theme='data-dense'] {
   @media (min-width: 1024px) {
     & .admin-workspace { grid-template-columns: clamp(152px, 13vw, 192px) minmax(0, 1fr); }
     & .admin-workspace[data-topology-editor='true'] .admin-topbar { display: flex; }
-    & .admin-workspace[data-topology-editor='true'] .admin-main-shell { grid-template-rows: auto minmax(0, 1fr); }
   }
 
   & :is(.admin-workbench-surface, .admin-workbench-panel, .admin-login-card, .range-instance-overview-grid,
@@ -148,7 +141,7 @@ html[data-platform-theme='data-dense'] {
     background: transparent;
     padding: 0;
   }
-  & :is(.admin-content-transition, .admin-data-table-body-enter, .admin-list-toolbar-panel, .admin-login-card) { animation: none; }
+  & :is(.admin-data-table-body-enter, .admin-list-toolbar-panel, .admin-login-card) { animation: none; }
 
   & .admin-view-tab-icon[data-tone='green'] { color: var(--dense-success-text); }
   & .admin-view-tab-icon[data-tone='blue'] { color: var(--dense-info-text); }

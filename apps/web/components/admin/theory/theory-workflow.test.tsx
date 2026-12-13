@@ -111,6 +111,14 @@ function respond(handler: (path: string, method: string, body: Record<string, un
   return calls;
 }
 const page = <T,>(items: T[]) => ({ items, total: items.length, page: 1, pageSize: 20 });
+function expectDirectoryHeader(title: string, table: string) {
+  const heading = screen.getByRole('heading', { level: 1, name: title });
+  const header = heading.closest('header')!;
+  expect(header.parentElement?.firstElementChild).toBe(header);
+  expect(heading.parentElement?.querySelector('p')).toBeNull();
+  expect(header.nextElementSibling).toBe(screen.getByRole('table', { name: table }).closest('.admin-paginated-list'));
+  return header;
+}
 beforeEach(() => {
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = vi.fn();
   mocks.grants = [];
@@ -428,6 +436,21 @@ it('saves a teacher-authored objective question with its explicit answer and def
   expect(mocks.push).toHaveBeenCalledWith('/admin/teaching/questions?view=mine-questions');
 });
 
+it('keeps the question title and downloadable attachment once in a read-only workspace', async () => {
+  mocks.grants = ['teaching.question.read', 'teaching.question.manage'];
+  mocks.readOnly = true;
+  respond(path => path.endsWith('/questions/q1') ? {
+    ...row, type: 'practical', prompt: '阅读资料', subquestions: [{ id: 'item', prompt: '第一题', points: 3, answers: ['示例'] }],
+    attachments: [{ id: 'attachment', name: '资料.txt', size: 8 }],
+  } : undefined);
+  render(<QuestionEditor id="q1" />);
+  const dialog = within(await screen.findByRole('dialog', { name: row.title }));
+  expect(dialog.queryByLabelText('题名')).toBeNull();
+  expect(dialog.queryByRole('button', { name: '保存题目' })).toBeNull();
+  expect(dialog.queryByText('资料.txt')).toBeNull();
+  expect(dialog.getByRole('button', { name: '下载 资料.txt' })).toBeTruthy();
+});
+
 it('names a new paper first, then confirms candidate selections across pages and filters and saves the paper', async () => {
   mocks.grants = ['teaching.paper.manage', 'teaching.question.read', 'teaching.paper.read'];
   let submitted: Record<string, unknown> | undefined;
@@ -689,7 +712,40 @@ it('uses the grade-specific list for a teacher who only reads results', async ()
   );
   render(<TeacherTasks />);
   expect(await screen.findByRole('link', { name: '网络考核' })).toBeTruthy();
+  const header = expectDirectoryHeader('班级任务', '班级任务列表');
+  expect(header.querySelector('[data-slot="admin-page-header-actions"]')).toBeNull();
   expect(screen.queryByRole('button', { name: '创建考核' })).toBeNull();
+});
+
+it.each(['cel', 'data-dense'])('keeps the empty weekly task list directly after the read-only header in %s', async theme => {
+  document.documentElement.dataset.platformTheme = theme;
+  mocks.grants = ['teaching.task.read', 'teaching.task.manage', 'teaching.paper.read'];
+  mocks.readOnly = true;
+  mocks.query = 'kind=practice&category=mixed&scheduleDate=2026-11-20&scheduleDays=7&timeZone=Asia%2FShanghai';
+  respond(path => path.includes('/tasks?') ? page([]) : undefined);
+  render(<TeacherTasks />);
+  await screen.findByText('没有符合条件的任务。');
+  const header = expectDirectoryHeader('班级任务', '班级任务列表');
+  const filters = within(header).getByRole('group', { name: '班级任务筛选' });
+  expect(within(filters).getByRole('search').parentElement).toBe(filters);
+  expect(within(filters).getByRole('combobox', { name: '任务类型' }).textContent).toBe('练习');
+  expect(within(filters).getByRole('combobox', { name: '题卷类型' }).textContent).toBe('理论与实操');
+  expect(within(filters).getByText('2026-11-20 起 7 天 · 已发布任务')).toBeTruthy();
+  expect(header.querySelector('[data-slot="admin-page-header-actions"]')).toBeNull();
+});
+
+it('hides draft changes and publishing when a workspace becomes read-only', async () => {
+  mocks.grants = ['teaching.task.read', 'teaching.task.manage', 'teaching.paper.read'];
+  respond(path => path.endsWith('/tasks/t1') ? { ...task, classId: 'c1', phase: 'draft', publishedAt: null } : undefined);
+  const view = render(<TeacherTasks id="t1" />);
+  fireEvent.click(await screen.findByRole('button', { name: '发布考核' }));
+  await screen.findByRole('button', { name: '确认发布' });
+  mocks.readOnly = true;
+  view.rerender(<TeacherTasks id="t1" />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: '编辑草稿' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '发布考核' })).toBeNull();
+  expect(screen.getByRole('region', { name: '任务安排' })).toBeTruthy();
 });
 
 it('keeps the filtered task list mounted when creating and discarding a draft', async () => {
@@ -698,6 +754,8 @@ it('keeps the filtered task list mounted when creating and discarding a draft', 
   respond(path => path.includes('/tasks?') ? { ...page([task]), total: 21, page: 2 } : page([]));
   render(<TeacherTasks />);
   const listed = await screen.findByRole('link', { name: '网络考核' });
+  const header = expectDirectoryHeader('班级任务', '班级任务列表');
+  expect(within(header).getByRole('button', { name: '创建练习' })).toBeTruthy();
   expect(screen.getByRole('link', { name: '第 2 页', current: 'page' })).toBeTruthy();
   expect(screen.queryByRole('combobox', { name: '任务视图' })).toBeNull();
   expect(screen.getByRole('combobox', { name: '任务类型' })).toBeTruthy();
@@ -777,6 +835,7 @@ it('keeps the agenda window, authorized back link, task search and page through 
     scheduleDate: '2026-11-20', scheduleDays: '1', timeZone: 'Asia/Shanghai', page: '2', search: '网络',
   });
   expect(screen.getByRole('link', { name: '返回工作台' }).getAttribute('href')).toBe(workbench);
+  expect(within(expectDirectoryHeader('班级任务', '班级任务列表')).getByText('2026-11-20 · 已发布任务')).toBeTruthy();
   const detailUrl = new URL(link.getAttribute('href')!, 'https://test.invalid');
   const listReturn = detailUrl.searchParams.get('returnTo')!;
   expect(Object.fromEntries(new URL(listReturn, 'https://test.invalid').searchParams)).toMatchObject({
@@ -1154,6 +1213,8 @@ it('shows the current practice list, a resumable round, and unlimited repeat ent
   } : undefined);
   render(<LearnerAssessment kind="practice" />);
   expect(await screen.findByRole('table', { name: '我的练习列表' })).toBeTruthy();
+  const header = expectDirectoryHeader('我的练习', '我的练习列表');
+  expect(within(header).getByRole('link', { name: '成绩与记录' })).toBeTruthy();
   expect(screen.getByRole('link', { name: '再次练习' }).getAttribute('href')).toBe('/admin/assessment/t1?kind=practice');
   expect(screen.getByRole('link', { name: '继续作答' }).getAttribute('href')).toBe('/admin/assessment/running?kind=practice');
   expect(screen.getAllByRole('link', { name: '查看成绩' })).toHaveLength(2);
@@ -1164,6 +1225,20 @@ it('shows the current practice list, a resumable round, and unlimited repeat ent
   expect(times[1].textContent).toMatch(/2030.*01:02$/);
 });
 
+it('keeps learner search, date, status and reset together when no assessments match', async () => {
+  mocks.query = 'search=期末&phase=scheduled&date=2026-11-20';
+  respond(path => path.includes('/learning/theory/tasks?') ? { ...page([]), serverNow: now } : undefined);
+  render(<LearnerAssessment />);
+  await screen.findByText('没有符合筛选条件的考核。');
+  const header = expectDirectoryHeader('我的考核', '我的考核列表');
+  const filters = within(header).getByRole('group', { name: '我的考核筛选' });
+  expect(within(filters).getByRole('search').parentElement).toBe(filters);
+  expect(within(filters).getByLabelText('开放日期')).toBeTruthy();
+  expect(within(filters).getByRole('combobox', { name: '考核状态' }).textContent).toBe('待开始');
+  fireEvent.click(within(filters).getByRole('button', { name: '清除筛选' }));
+  expect(window.location.pathname + window.location.search).toBe('/admin/assessment');
+});
+
 it('keeps the source page when the learner opens an assessment or its results', async () => {
   mocks.query = 'page=2';
   respond(path => path.startsWith('/admin/learning/theory/tasks?') && new URL(path, 'http://localhost').searchParams.get('page') === '2' ? {
@@ -1171,6 +1246,7 @@ it('keeps the source page when the learner opens an assessment or its results', 
   } : undefined);
   const view = render(<LearnerAssessment />);
   const detail = await screen.findByRole('link', { name: task.title });
+  expectDirectoryHeader('我的考核', '我的考核列表');
   expect(detail.getAttribute('href')).toBe('/admin/assessment/t1?fromPage=2');
   const score = screen.getByRole('link', { name: '查看成绩' }).getAttribute('href')!;
   view.unmount();
@@ -1179,6 +1255,7 @@ it('keeps the source page when the learner opens an assessment or its results', 
   render(<LearnerAssessment records />);
   expect(screen.getByRole('link', { name: '返回我的考核' }).getAttribute('href')).toBe('/admin/assessment?page=2');
   expect(await screen.findByText('暂无可查看的成绩。')).toBeTruthy();
+  expectDirectoryHeader('本场考核成绩', '我的任务成绩');
 });
 
 it('opens only the finished learner task with a visible score and distinguishes a nonparticipant', async () => {
