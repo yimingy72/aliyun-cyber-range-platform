@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useId, useState } from 'react';
+import { type ComponentProps, type ReactNode, memo, useId, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { AdminDataTableCell, type AdminDataColumn } from './shared/admin-data-table';
@@ -28,37 +28,41 @@ function shortColumnLabel(label: string) {
     .replace(/时间$/, '');
 }
 
-export function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, inlineColumns, indented, ...row }: InstanceListRowProps) {
+export const InstanceListRow = memo(function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, inlineColumns, indented, ...row }: InstanceListRowProps) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
-  const hidden = columns.filter(column => !visibleColumns.includes(column));
+  const { inlineList, details } = useMemo(() => {
+    const hidden = columns.filter(column => !visibleColumns.includes(column));
 
-  let inlineList: AdminDataColumn[] = [];
-  let details: AdminDataColumn[] = [];
+    let nextInline: AdminDataColumn[] = [];
+    let nextDetails: AdminDataColumn[] = [];
 
-  if (indented) {
-    const preferredOrder = inlineColumns !== undefined
-      ? inlineColumns
-      : (summaryColumn ? [summaryColumn] : hidden.map(column => column.id));
-    const picked: AdminDataColumn[] = [];
-    for (const id of preferredOrder) {
-      const match = hidden.find(column => column.id === id);
-      if (match && !picked.includes(match)) picked.push(match);
-      if (picked.length >= 2) break;
-    }
-    inlineList = picked;
-  } else {
-    const summary = hidden.find(column => column.id === summaryColumn);
-    const remaining = hidden.filter(column => column !== summary);
-    const inlineEligible = new Set(inlineColumns ?? []);
-    const allRemainingInline = remaining.length > 0 && remaining.every(column => inlineEligible.has(column.id));
-    if (allRemainingInline && (summary ? 1 : 0) + remaining.length <= 2) {
-      inlineList = [...(summary ? [summary] : []), ...remaining];
+    if (indented) {
+      const preferredOrder = inlineColumns !== undefined
+        ? inlineColumns
+        : (summaryColumn ? [summaryColumn] : hidden.map(column => column.id));
+      const picked: AdminDataColumn[] = [];
+      for (const id of preferredOrder) {
+        const match = hidden.find(column => column.id === id);
+        if (match && !picked.includes(match)) picked.push(match);
+        if (picked.length >= 2) break;
+      }
+      nextInline = picked;
     } else {
-      inlineList = summary ? [summary] : [];
-      details = remaining;
+      const summary = hidden.find(column => column.id === summaryColumn);
+      const remaining = hidden.filter(column => column !== summary);
+      const inlineEligible = new Set(inlineColumns ?? []);
+      const allRemainingInline = remaining.length > 0 && remaining.every(column => inlineEligible.has(column.id));
+      if (allRemainingInline && (summary ? 1 : 0) + remaining.length <= 2) {
+        nextInline = [...(summary ? [summary] : []), ...remaining];
+      } else {
+        nextInline = summary ? [summary] : [];
+        nextDetails = remaining;
+      }
     }
-  }
+
+    return { inlineList: nextInline, details: nextDetails };
+  }, [columns, visibleColumns, summaryColumn, inlineColumns, indented]);
 
   const showDetails = !indented && expanded && details.length > 0;
 
@@ -94,4 +98,4 @@ export function InstanceListRow({ columns, visibleColumns, fields, name, summary
       </TableCell>
     </TableRow>}
   </>;
-}
+});

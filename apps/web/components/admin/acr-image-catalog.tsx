@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { TableRow } from '@/components/ui/table';
 import { fetchAcrImageCatalog, syncAcrImageCatalog } from '../../lib/admin-api';
 import { isUnauthorizedAdminError } from '../../lib/admin-screen';
+import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
 import { ImageTableName } from './image-table-name';
@@ -46,7 +47,7 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
 
   useEffect(() => {
     let active = true;
-    let timer: number | undefined;
+    let cancelTimer: (() => void) | undefined;
     async function load() {
       try {
         const result = await fetchAcrImageCatalog(apiBaseUrl, token, page, pageSize, query);
@@ -57,7 +58,7 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
           lastSync.current = result.syncedAt;
           onCatalogChanged();
         }
-        if (result.state === 'running') timer = window.setTimeout(() => void load(), 2000);
+        if (result.state === 'running') cancelTimer = scheduleVisibleTimeout(() => void load(), 2000);
       } catch (cause) {
         if (!active) return;
         if (isUnauthorizedAdminError(cause)) logout();
@@ -65,7 +66,7 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
       }
     }
     void load();
-    return () => { active = false; window.clearTimeout(timer); };
+    return () => { active = false; cancelTimer?.(); };
   }, [apiBaseUrl, token, page, pageSize, query, revision, logout, onCatalogChanged]);
 
   async function sync() {

@@ -5,7 +5,7 @@ import { instanceHistoryJobs } from '@/lib/instance-history';
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Download, Trash2 } from 'lucide-react';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
@@ -28,7 +28,9 @@ import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { readAdminSession } from '@/lib/admin-auth-storage';
 import { beginRangeRecoveryIntent, readRangeRecoveryIntent } from '@/lib/range-recovery-intent';
 import { groupRangeInstances, rangeBatchBusy, rangeBatchStatus, type RangeInstanceGroup } from '@/lib/range-instance-batches';
-import { downloadRangeInstancesCsv, rangeInstancesCsv, type RangeExportItem } from '@/lib/range-instance-export';
+import type { RangeExportItem } from '@/lib/range-instance-export';
+import { runWithConcurrency } from '@/lib/async-concurrency';
+import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '../../lib/admin-screen';
 import type {
@@ -462,17 +464,18 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
 
     return matchingModeInstances;
   }, [currentInstances, listMode]);
+  const deferredSearchName = useDeferredValue(searchName);
   const visibleGroups = useMemo(() =>
-    groupRangeInstances(visibleListInstances, searchName)
+    groupRangeInstances(visibleListInstances, deferredSearchName)
       .filter((group) => group.instances.some((instance) => matchesStatus(instance, statusFilter))),
-  [visibleListInstances, searchName, statusFilter]);
+  [visibleListInstances, deferredSearchName, statusFilter]);
 
   useEffect(() => {
     if (!session.token || !isPageActive || listMode !== 'active' || isSubmittingAction !== null
       || !currentInstances.some(instance => Boolean(instance.powerControl?.phase) || instance.launchBatch && ['pending_create', 'creating', 'pending_destroy', 'destroying', 'pending_update', 'updating'].includes(instance.status))) return;
     let live = true;
     const context = actionContextRef.current;
-    let timer: ReturnType<typeof setTimeout>;
+    let cancelTimer: (() => void) | undefined;
     const refresh = async () => {
       try {
         const snapshot = await reloadRangeInstanceRows(session.token!, 'active', true);
@@ -486,10 +489,10 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
         if (!live || !isCurrentAction(context)) return;
         if (isUnauthorizedAdminError(error)) { session.logout(); router.replace('/admin/login'); }
         else setListErrors(current => ({ ...current, active: '批次状态刷新失败，已保留现有记录，请稍后重试。' }));
-      } finally { if (live) timer = setTimeout(() => void refresh(), 5000); }
+      } finally { if (live) cancelTimer = scheduleVisibleTimeout(() => void refresh(), 5000); }
     };
-    timer = setTimeout(() => void refresh(), 5000);
-    return () => { live = false; clearTimeout(timer); };
+    cancelTimer = scheduleVisibleTimeout(() => void refresh(), 5000);
+    return () => { live = false; cancelTimer?.(); };
   }, [apiBaseUrl, actionScopeKey, currentInstances, isPageActive, isSubmittingAction, listMode, router, screenCache, session.token]);
 
   const activePagination = getPagination(visibleGroups.length, listPages[listMode], pageSize);
@@ -662,18 +665,36 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     const marker = crypto.randomUUID(); exportPendingRef.current = marker;
     setExportPending(true); setExportError(null);
     try {
-      const items: RangeExportItem[] = [];
-      for (const instance of target.instances) {
-        if (!isCurrentAction(context)) return;
-        const detail = await fetchRangeInstanceDetail(apiBaseUrl, session.token, instance.id);
-        if (!isCurrentAction(context)) return;
+      const token = session.token;
+      const loadExportItem = async (instance: RangeInstance): Promise<RangeExportItem> => {
+        const detail = await fetchRangeInstanceDetail(apiBaseUrl, token, instance.id);
+        if (!isCurrentAction(context)) return { detail };
         if (detail.readOnly) throw new Error('当前仅可查看实例摘要。');
         if (detail.id !== instance.id) throw new Error('返回的编排实例与导出目标不符。');
-        const access = includeCredentials ? await fetchRangeInstanceAccess(apiBaseUrl, session.token, instance.id) : undefined;
-        if (!isCurrentAction(context)) return;
+        const access = includeCredentials ? await fetchRangeInstanceAccess(apiBaseUrl, token, instance.id) : undefined;
+        if (!isCurrentAction(context)) return { detail, access };
         if (access && access.id !== instance.id) throw new Error('返回的访问数据与导出目标不符。');
-        items.push({ detail, access });
+        return { detail, access };
+      };
+      const items: RangeExportItem[] = [];
+      if (target.instances.length > 0) {
+        // Verify access/workspace scope on the first item before fanning out concurrently.
+        const first = await loadExportItem(target.instances[0]!);
+        if (!isCurrentAction(context)) return;
+        items.push(first);
+        if (target.instances.length > 1) {
+          const rest = await runWithConcurrency<RangeInstance, RangeExportItem>(
+            target.instances.slice(1),
+            4,
+            loadExportItem,
+            () => !isCurrentAction(context),
+          );
+          if (!isCurrentAction(context)) return;
+          items.push(...rest);
+        }
       }
+      const { downloadRangeInstancesCsv, rangeInstancesCsv } = await import('@/lib/range-instance-export');
+      if (!isCurrentAction(context)) return;
       downloadRangeInstancesCsv(target.name, rangeInstancesCsv(target.isBatch ? target.name : '', items, includeCredentials));
       setExportTarget(null);
     } catch (error) {

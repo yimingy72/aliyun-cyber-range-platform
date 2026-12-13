@@ -3,6 +3,7 @@
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { RangeActionHint } from './range-action-hint';
 
+import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { AdminApiError, fetchRangeTemplates, launchRangeInstance } from '@/lib/admin-api';
@@ -16,7 +17,10 @@ import { useCloudWorkspace } from './cloud-workspace-provider';
 import { useAdminSession } from './use-admin-session';
 import { canUseRangePermission } from '@/lib/admin-modules';
 import { useAdminRouteIsActive } from './admin-page-cache';
-import { RangeInstanceCreateDialog } from './shared/range-instance-create-dialog';
+
+const RangeInstanceCreateDialog = dynamic(
+  () => import('./shared/range-instance-create-dialog').then(module => module.RangeInstanceCreateDialog),
+);
 
 export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUrl: string; onCreated?: () => void }) {
   const session = useAdminSession();
@@ -55,7 +59,10 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
     if (!canReadTemplates) { setOptions([]); setLoading(false); setTemplateError('当前没有读取拓扑的权限。'); return; }
     let live = true;
     setLoading(true); setTemplateError(null); setOptions([]);
-    Promise.all((canUseRangePermission(session.profile, 'range.template.private.read', permissionContext) ? ['mine', 'platform'] as const : ['platform'] as const).map((view) => fetchRangeTemplates(apiBaseUrl, session.token!, view))).then((lists) => {
+    Promise.all((canUseRangePermission(session.profile, 'range.template.private.read', permissionContext) ? ['mine', 'platform'] as const : ['platform'] as const).map((view) => {
+      const load = () => fetchRangeTemplates(apiBaseUrl, session.token!, view);
+      return cache ? cache.load(apiBaseUrl, session.token!, `templates:${view}`, load, { force: attempt > 0 }) : load();
+    })).then((lists) => {
       if (live) setOptions([...new Map(lists.flat().map((template) => [template.id, { value: template.id, label: template.name?.trim() || template.slug }])).values()]);
     }).catch((failure) => { if (live) setTemplateError(isUnauthorizedAdminError(failure) ? '登录已失效，请重新登录。' : '模板读取失败，请重试。'); }).finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
@@ -110,6 +117,6 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
     <RangeActionHint reason={createReason}>
       <Button aria-description={createReason} disabled={!canCreate} type="button" onClick={() => { const original = readRangeLaunchBatch(scope); request.current = original; setDraft(original ? { templateId: original.payload.templateId, name: original.payload.name, expiresAt: original.expiresAtInput, quantity: String(original.quantity) } : { templateId: '', name: '', expiresAt: '', quantity: '1' }); setAcceptedCount(original?.accepted.length ?? 0); setError(original ? '创建结果尚未确认，请继续查询原请求；已受理的实例不会重复提交。' : null); setOpen(true); }}><Plus aria-hidden="true" />创建实例</Button>
     </RangeActionHint>
-    <RangeInstanceCreateDialog open={open && active} pending={pending} canCreate={canCreate} canReplay={canReplay} onOpenChange={setOpen} onConfirm={() => void create()} name={draft.name} expiresAt={draft.expiresAt} quantity={draft.quantity} acceptedCount={acceptedCount} onQuantityChange={(quantity) => setDraft((value) => ({ ...value, quantity }))} onNameChange={(name) => setDraft((value) => ({ ...value, name }))} onExpiryChange={(expiresAt) => setDraft((value) => ({ ...value, expiresAt }))} templateId={draft.templateId} templateOptions={options} loadingTemplates={loading} templateError={templateError} onRetryTemplates={() => setAttempt((value) => value + 1)} onTemplateChange={(templateId) => setDraft((value) => ({ ...value, templateId }))} error={error} tencentCloud={workspace?.provider === 'tencent_cloud'} />
+    {open && active ? <RangeInstanceCreateDialog open pending={pending} canCreate={canCreate} canReplay={canReplay} onOpenChange={setOpen} onConfirm={() => void create()} name={draft.name} expiresAt={draft.expiresAt} quantity={draft.quantity} acceptedCount={acceptedCount} onQuantityChange={(quantity) => setDraft((value) => ({ ...value, quantity }))} onNameChange={(name) => setDraft((value) => ({ ...value, name }))} onExpiryChange={(expiresAt) => setDraft((value) => ({ ...value, expiresAt }))} templateId={draft.templateId} templateOptions={options} loadingTemplates={loading} templateError={templateError} onRetryTemplates={() => setAttempt((value) => value + 1)} onTemplateChange={(templateId) => setDraft((value) => ({ ...value, templateId }))} error={error} tencentCloud={workspace?.provider === 'tencent_cloud'} /> : null}
   </>;
 }

@@ -298,33 +298,98 @@ function resolveAdaptiveColumnLevel(
     overrides: rangeDirectory ? { '--range-column-scale': String(effectiveRangeScale) } : {},
   };
 
-  function requiredWidthFor(level: ColumnLevel) {
-    const visible = columns.filter(column => columnPriorityOrder[column.priority] <= columnPriorityOrder[level]);
-    const scaledSum = visible.reduce(
-      (sum, column) => sum + resolveColumnRequiredWidthPx(column, rangeDirectory, isDataDense, context),
-      0,
-    );
-    if (!rangeDirectory && isDataDense) {
-      const unscaledSum = visible.reduce((sum, column) => {
-        const minExpr = columnMinToken(column);
-        return sum + (evaluateCssExpression(minExpr, context) ?? fallbackColumnRem * rootFontSize);
-      }, 0);
-      return Math.max(scaledSum, unscaledSum * 0.83);
+  // Evaluate each column's required width once and accumulate by priority bucket.
+  const scaledBuckets = [0, 0, 0, 0];
+  const unscaledBuckets = [0, 0, 0, 0];
+  const present = new Set<ColumnLevel>();
+  const needsUnscaledFloor = !rangeDirectory && isDataDense;
+  for (const column of columns) {
+    present.add(column.priority);
+    const bucket = columnPriorityOrder[column.priority];
+    scaledBuckets[bucket] += resolveColumnRequiredWidthPx(column, rangeDirectory, isDataDense, context);
+    if (needsUnscaledFloor) {
+      const minExpr = columnMinToken(column);
+      unscaledBuckets[bucket] += evaluateCssExpression(minExpr, context) ?? fallbackColumnRem * rootFontSize;
     }
-    return scaledSum;
+  }
+
+  function requiredWidthFor(level: ColumnLevel) {
+    const maxBucket = columnPriorityOrder[level];
+    let scaledSum = 0;
+    let unscaledSum = 0;
+    for (let bucket = 0; bucket <= maxBucket; bucket += 1) {
+      scaledSum += scaledBuckets[bucket]!;
+      if (needsUnscaledFloor) unscaledSum += unscaledBuckets[bucket]!;
+    }
+    return needsUnscaledFloor ? Math.max(scaledSum, unscaledSum * 0.83) : scaledSum;
   }
 
   if (Math.ceil(requiredWidthFor('detail')) <= availableWidth) {
     return 'detail';
   }
 
-  const present = new Set(columns.map(column => column.priority));
   for (const candidate of ['tertiary', 'secondary'] as const) {
     if (present.has(candidate) && Math.ceil(requiredWidthFor(candidate)) <= availableWidth) {
       return candidate;
     }
   }
   return 'primary';
+}
+
+const themeListeners = new Set<() => void>();
+let sharedThemeObserver: MutationObserver | undefined;
+
+function subscribeThemeChange(listener: () => void) {
+  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
+    return () => {};
+  }
+  themeListeners.add(listener);
+  if (!sharedThemeObserver) {
+    sharedThemeObserver = new MutationObserver(() => {
+      for (const callback of themeListeners) callback();
+    });
+    sharedThemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-platform-theme'] });
+  }
+  return () => {
+    themeListeners.delete(listener);
+    if (themeListeners.size === 0 && sharedThemeObserver) {
+      sharedThemeObserver.disconnect();
+      sharedThemeObserver = undefined;
+    }
+  };
+}
+
+const tableViewportListeners = new WeakMap<Element, Set<() => void>>();
+let sharedTableResizeObserver: ResizeObserver | undefined;
+
+function observeTableViewport(viewport: HTMLElement, listener: () => void) {
+  if (typeof ResizeObserver === 'undefined') {
+    return () => {};
+  }
+  let listeners = tableViewportListeners.get(viewport);
+  if (!listeners) {
+    listeners = new Set();
+    tableViewportListeners.set(viewport, listeners);
+  }
+  const shouldObserve = listeners.size === 0;
+  listeners.add(listener);
+  sharedTableResizeObserver ??= new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const callbacks = tableViewportListeners.get(entry.target);
+      if (!callbacks) continue;
+      for (const callback of callbacks) callback();
+    }
+  });
+  if (shouldObserve) sharedTableResizeObserver.observe(viewport);
+  return () => {
+    const current = tableViewportListeners.get(viewport);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) {
+      tableViewportListeners.delete(viewport);
+      sharedTableResizeObserver?.unobserve(viewport);
+    }
+  };
 }
 
 function useTableWidth(responsive: boolean, columns: readonly AdminDataColumn[], rangeDirectory: boolean) {
@@ -334,39 +399,47 @@ function useTableWidth(responsive: boolean, columns: readonly AdminDataColumn[],
     if (!responsive || !frame.current) return;
     const frameEl = frame.current;
     const viewport = frameEl.closest<HTMLElement>('.admin-table-scroll') ?? frameEl;
-    function measure() {
-      if (!viewport.clientWidth) return;
-      setLevel(resolveAdaptiveColumnLevel(columns, rangeDirectory, viewport.clientWidth, frameEl));
+    let lastWidth = -1;
+    let lastViewportWidth = -1;
+    let lastTheme: string | undefined;
+
+    function measure(force = false) {
+      const width = viewport.clientWidth;
+      if (!width) return;
+      const viewportWidth = window.innerWidth || width;
+      const theme = document.documentElement.dataset.platformTheme;
+      // Short-circuit vertical-only resizes or redundant observer ticks before getComputedStyle/CSS parsing.
+      if (!force && width === lastWidth && viewportWidth === lastViewportWidth && theme === lastTheme) {
+        return;
+      }
+      lastWidth = width;
+      lastViewportWidth = viewportWidth;
+      lastTheme = theme;
+      const next = resolveAdaptiveColumnLevel(columns, rangeDirectory, width, frameEl);
+      setLevel(current => (current === next ? current : next));
     }
-    measure();
-    const cleanups: Array<() => void> = [];
-    if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(measure);
-      observer.observe(viewport);
-      cleanups.push(() => observer.disconnect());
-    }
-    if (typeof MutationObserver !== 'undefined') {
-      const themeObserver = new MutationObserver(measure);
-      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-platform-theme'] });
-      cleanups.push(() => themeObserver.disconnect());
-    }
+
+    measure(true);
+    const stopResize = observeTableViewport(viewport, () => measure(false));
+    const stopTheme = subscribeThemeChange(() => measure(false));
     return () => {
-      for (const cleanup of cleanups) cleanup();
+      stopResize();
+      stopTheme();
     };
   }, [responsive, columns, rangeDirectory]);
   return { frame, level: responsive ? level : 'primary' as const };
 }
 
-const overflowMeasurements = new WeakMap<Element, () => void>();
+const overflowMeasurements = new WeakMap<Element, (force?: boolean) => void>();
 let overflowObserver: ResizeObserver | undefined;
 
-function observeOverflow(element: HTMLElement, measure: () => void) {
+function observeOverflow(element: HTMLElement, measure: (force?: boolean) => void) {
   if (typeof ResizeObserver === 'undefined') {
-    measure();
+    measure(true);
     return;
   }
   overflowObserver ??= new ResizeObserver(entries => {
-    for (const entry of entries) overflowMeasurements.get(entry.target)?.();
+    for (const entry of entries) overflowMeasurements.get(entry.target)?.(false);
   });
   overflowMeasurements.set(element, measure);
   overflowObserver.observe(element);
@@ -471,15 +544,18 @@ export const AdminDataTableText = memo(function AdminDataTableText({ children, a
   const hasExplicitTooltip = tooltipContent !== undefined;
   const [isOverflowing, setIsOverflowing] = useState(false);
   const measuredOverflow = useRef(false);
+  const measuredWidth = useRef(-1);
   const activated = useRef(false);
   const element = useRef<HTMLElement | null>(null);
   const stopObserving = useRef<(() => void) | undefined>(undefined);
   const previousContent = useRef(children);
-  const measure = useCallback(() => {
+  const measure = useCallback((force = false) => {
     const text = element.current;
     if (!text) return;
     const width = text.clientWidth;
     if (width === 0) return;
+    if (!force && measuredWidth.current === width) return;
+    measuredWidth.current = width;
     const overflowing = text.scrollWidth > width;
     if (measuredOverflow.current === overflowing) return;
     measuredOverflow.current = overflowing;
@@ -489,11 +565,12 @@ export const AdminDataTableText = memo(function AdminDataTableText({ children, a
   const textRef = useCallback((next: HTMLElement | null) => {
     stopObserving.current?.();
     element.current = next;
+    measuredWidth.current = -1;
     stopObserving.current = next && !hasExplicitTooltip ? observeOverflow(next, measure) : undefined;
   }, [hasExplicitTooltip, measure]);
 
   useLayoutEffect(() => {
-    if (previousContent.current !== children && !hasExplicitTooltip) measure();
+    if (previousContent.current !== children && !hasExplicitTooltip) measure(true);
     previousContent.current = children;
   }, [children, hasExplicitTooltip, measure]);
 

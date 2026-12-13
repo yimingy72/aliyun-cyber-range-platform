@@ -101,3 +101,27 @@ it('clears local drafts after a confirmed hand-in and tolerates unavailable brow
   act(() => other.result.current.edit('single', ['ip']));
   expect(other.result.current.drafts.get('single')).toEqual(['ip']);
 });
+
+it('throttles rapid keystroke storage writes and flushes pending drafts on pagehide', async () => {
+  vi.useFakeTimers();
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+  const { result } = renderHook(() => useAnswerSubmission(attempt, vi.fn(), vi.fn(), 'learner'));
+  await act(async () => {});
+  setItemSpy.mockClear();
+
+  act(() => result.current.edit('flag', 'f'));
+  act(() => result.current.edit('flag', 'fl'));
+  act(() => result.current.edit('flag', 'fla'));
+  act(() => result.current.edit('flag', 'flag{ok}'));
+
+  // Leading write happened once; rapid intermediate keystrokes are coalesced.
+  expect(setItemSpy).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!).items).toEqual([['flag', 'f']]);
+
+  act(() => {
+    window.dispatchEvent(new Event('pagehide'));
+  });
+  expect(setItemSpy).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!).items).toEqual([['flag', 'flag{ok}']]);
+  vi.useRealTimers();
+});

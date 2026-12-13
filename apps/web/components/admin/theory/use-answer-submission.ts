@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminApiError } from '@/lib/admin-api';
 import { type Attempt, learningApi } from './assessment-model';
 import { reason, type useTheoryRequest } from './workspace';
@@ -35,6 +35,8 @@ function restoreDrafts(initial: Attempt, storageKey: string) {
   return restored;
 }
 
+const DRAFT_PERSIST_THROTTLE_MS = 250;
+
 export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof useTheoryRequest>['request'], onForbidden: () => void, storageScope: string) {
   const [attempt, updateAttempt] = useState(initial);
   const latest = useRef(initial);
@@ -45,27 +47,57 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const active = useRef<AbortController | null>(null);
   const storageKey = `learner-answer-drafts:${storageScope}:${initial.id}`;
-  useEffect(() => () => active.current?.abort(), []);
-  useEffect(() => {
-    setAttempt(initial);
-  }, [initial]);
-  useEffect(() => {
-    const recovered = restoreDrafts(initial, storageKey);
-    setDrafts(recovered);
-    setRestoredDrafts(recovered.size > 0);
-    setRestored(true);
-  }, [storageKey]);
-  useEffect(() => {
-    if (!restored) return;
+  const persistTimerRef = useRef<number | null>(null);
+  const lastPersistedAtRef = useRef(0);
+  const pendingPersistRef = useRef<{ key: string; deadline: string; state: Attempt['state']; drafts: Map<string, Selection> } | null>(null);
+  const failureRef = useRef(failure);
+  failureRef.current = failure;
+  const requestRef = useRef(request);
+  requestRef.current = request;
+  const onForbiddenRef = useRef(onForbidden);
+  onForbiddenRef.current = onForbidden;
+
+  const flushDraftStorage = useCallback((key: string, nextDrafts: Map<string, Selection>, state: Attempt['state'], deadline: string) => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    pendingPersistRef.current = null;
     try {
-      if (drafts.size && attempt.state === 'in_progress') sessionStorage.setItem(storageKey, JSON.stringify({ deadline: attempt.deadline, items: [...drafts] }));
-      else sessionStorage.removeItem(storageKey);
+      if (nextDrafts.size && state === 'in_progress') {
+        lastPersistedAtRef.current = Date.now();
+        sessionStorage.setItem(key, JSON.stringify({ deadline, items: [...nextDrafts] }));
+      } else {
+        lastPersistedAtRef.current = 0;
+        sessionStorage.removeItem(key);
+      }
     } catch {
       // Unsaved-change protection still guards the in-memory draft.
     }
-  }, [storageKey, restored, drafts, attempt.state, attempt.deadline]);
+  }, []);
 
-  function setAttempt(next: Attempt) {
+  const flushPendingDraftStorage = useCallback(() => {
+    const pendingWrite = pendingPersistRef.current;
+    if (!pendingWrite) return;
+    flushDraftStorage(pendingWrite.key, pendingWrite.drafts, pendingWrite.state, pendingWrite.deadline);
+  }, [flushDraftStorage]);
+
+  useEffect(() => {
+    const handlePageHide = () => flushPendingDraftStorage();
+    const handleVisibility = () => {
+      if (document.hidden) flushPendingDraftStorage();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      flushPendingDraftStorage();
+      active.current?.abort();
+    };
+  }, [flushPendingDraftStorage]);
+
+  const setAttempt = useCallback((next: Attempt) => {
     const current = latest.current;
     if (next.id !== current.id || next.taskId !== current.taskId) throw new Error('作答回执与当前记录不符，请核对已提交答案。');
     if (next.revision < current.revision || next.revision === current.revision && Date.parse(next.serverNow) < Date.parse(current.serverNow)) return current;
@@ -77,34 +109,76 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
       return remaining.size === values.size ? values : remaining;
     });
     return next;
-  }
+  }, []);
+
+  useEffect(() => {
+    setAttempt(initial);
+  }, [initial, setAttempt]);
+  useEffect(() => {
+    lastPersistedAtRef.current = 0;
+    const recovered = restoreDrafts(initial, storageKey);
+    setDrafts(recovered);
+    setRestoredDrafts(recovered.size > 0);
+    setRestored(true);
+  }, [storageKey]);
+  useEffect(() => {
+    if (!restored) return;
+    if (!drafts.size || attempt.state !== 'in_progress') {
+      flushDraftStorage(storageKey, drafts, attempt.state, attempt.deadline);
+      return;
+    }
+    const elapsed = Date.now() - lastPersistedAtRef.current;
+    if (lastPersistedAtRef.current === 0 || elapsed >= DRAFT_PERSIST_THROTTLE_MS) {
+      flushDraftStorage(storageKey, drafts, attempt.state, attempt.deadline);
+      return;
+    }
+    pendingPersistRef.current = { key: storageKey, deadline: attempt.deadline, state: attempt.state, drafts };
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      flushPendingDraftStorage();
+    }, DRAFT_PERSIST_THROTTLE_MS - elapsed);
+  }, [storageKey, restored, drafts, attempt.state, attempt.deadline, flushDraftStorage, flushPendingDraftStorage]);
+
   const address = `${learningApi}/attempts/${encodeURIComponent(attempt.id)}`;
   const answers = useMemo(() => new Map(attempt.answers
     .filter(answer => answer.textAnswer?.length || answer.selectedOptionIds?.length)
     .map(answer => [answer.questionId, answer])), [attempt.answers]);
-  function edit(id: string, values: Selection) {
+  const answersRef = useRef(answers);
+  answersRef.current = answers;
+
+  const edit = useCallback((id: string, values: Selection) => {
     setRestoredDrafts(false);
     setDrafts(current => {
       const next = new Map(current);
-      if (matches(values, answers.get(id))) next.delete(id);
+      if (matches(values, answersRef.current.get(id))) next.delete(id);
       else next.set(id, values);
       return next;
     });
-  }
-  function discardDrafts() {
+  }, []);
+
+  const discardDrafts = useCallback(() => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    pendingPersistRef.current = null;
     setDrafts(new Map());
     setRestoredDrafts(false);
     try { sessionStorage.removeItem(storageKey); } catch { /* Browser storage can be unavailable. */ }
-  }
-  async function send(id: string, values?: Selection) {
+  }, [storageKey]);
+
+  const send = useCallback(async (id: string, values?: Selection) => {
     const current = latest.current;
-    if (active.current || (values !== undefined && (failure || current.state !== 'in_progress'))) return;
+    if (active.current || (values !== undefined && (failureRef.current || current.state !== 'in_progress'))) return;
+    flushPendingDraftStorage();
     const controller = new AbortController();
     active.current = controller;
     setPending(id);
     try {
-      const next = values === undefined ? await request<Attempt>(address, 'GET', undefined, controller.signal)
-        : await request<Attempt>(`${address}/answers/${encodeURIComponent(id)}`, 'PUT', {
+      const next = values === undefined ? await requestRef.current<Attempt>(address, 'GET', undefined, controller.signal)
+        : await requestRef.current<Attempt>(`${address}/answers/${encodeURIComponent(id)}`, 'PUT', {
           expectedRevision: current.revision, ...(typeof values === 'string' ? { textAnswer: values } : { selectedOptionIds: values }),
         }, controller.signal);
       if (controller.signal.aborted) return;
@@ -115,11 +189,12 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
       setFailure(null);
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof AdminApiError && [401, 403, 404].includes(error.status)) onForbidden();
+      if (error instanceof AdminApiError && [401, 403, 404].includes(error.status)) onForbiddenRef.current();
       else setFailure({ id, message: reason(error) });
     } finally {
       if (!controller.signal.aborted) { active.current = null; setPending(null); }
     }
-  }
+  }, [address, flushPendingDraftStorage, setAttempt]);
+
   return { attempt, setAttempt, drafts, answers, edit, send, pending, failure, restoredDrafts, discardDrafts };
 }

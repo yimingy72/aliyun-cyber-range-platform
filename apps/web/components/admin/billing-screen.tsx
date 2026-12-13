@@ -10,6 +10,8 @@ import { ArrowLeft, CalendarDays, ChevronDown, ChevronRight, Download, RefreshCw
 import dynamic from 'next/dynamic';
 import { AdminApiError, exportBillingUserItemsCsv, exportBillingUsersCsv, exportPlatformBillingCsv, fetchAdminUsers } from '@/lib/admin-api';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '@/lib/admin-screen';
+import { useAdminScreenCache } from '@/lib/admin-screen-cache';
+import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import type { AdminUser } from '@/lib/admin-types';
 import { billingSessionScope, clearBillingReadCache, fetchBillingEntries, readCachedBillingEntries, type BillingDocumentStatus, type BillingEntriesQuery, type BillingEntriesResult, type BillingEntry, type BillingRange, type BillingRequestContext } from '@/lib/billing-lifecycle-api';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
@@ -21,7 +23,7 @@ import { TableRow } from '../ui/table';
 import { TableLoadingState } from './shared/table-loading-state';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 import { useAdminRouteIsActive } from './admin-page-cache';
-import { BillingAmounts, BillingDocumentBadge, BillingEntryDetails, billingDocumentLabels, canActivateBillingRow } from './billing-entry-details';
+import { BillingAmounts, BillingDocumentBadge, billingDocumentLabels, canActivateBillingRow } from './billing-entry-badges';
 import { downloadCsv, getDefaultRange } from './billing-workbench-utils';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
@@ -50,6 +52,7 @@ const LegacyBillingScreen = dynamic(() => import('./billing-legacy-screen').then
 const ResourceAlertsPanel = dynamic(() => import('./resource-alerts-screen').then(module => module.ResourceAlertsPanel), {
   loading: () => <AdminRoutePlaceholder label="正在加载资源告警" />,
 });
+const BillingEntryDetails = dynamic(() => import('./billing-entry-details').then(module => module.BillingEntryDetails));
 
 function BillingRangeFilter({range,onChange}:{range:BillingRange;onChange:(range:BillingRange)=>void}) {
   const [open,setOpen]=useState(false),[draft,setDraft]=useState(range);
@@ -112,6 +115,7 @@ export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:
 
 function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resourceAction}:{context:BillingRequestContext;active:boolean;readOnly:boolean;onUnauthorized:()=>void;resourceAction:ReactNode}) {
   const actionPrefix = useId();
+  const screenCache = useAdminScreenCache();
   const [range,setRange]=useState<BillingRange>(getDefaultRange),[view,setView]=useState<'user'|'platform'>('user');
   const [userId,setUserId]=useState(''),[billStatus,setBillStatus]=useState<BillingDocumentStatus|''>('');
   const [page,setPage]=useState(1),{pageSize,setPageSize}=useAdminPageSize();
@@ -134,7 +138,10 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
     queueMicrotask(async () => {
       if (!current) return;
       try {
-        const items = await fetchAdminUsers(context.apiBaseUrl, context.token, context.workspaceId);
+        const loadUsers = () => fetchAdminUsers(context.apiBaseUrl, context.token, context.workspaceId);
+        const items = screenCache
+          ? await screenCache.load(context.apiBaseUrl, context.token, `billing-admin-users:${context.workspaceId ?? ''}`, loadUsers, { force: usersAttempt > 0 })
+          : await loadUsers();
         if (current) setUsers(items);
       } catch (error) {
         if (!current) return;
@@ -142,18 +149,18 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       }
     });
     return()=>{current=false;};
-  },[context,active,legacy,usersAttempt,onUnauthorized]);
+  },[context,active,legacy,usersAttempt,onUnauthorized,screenCache]);
   useEffect(()=>{
     if(!active)return;
     if(legacy||!validRange)return;
-    let current=true;const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+    let current=true;const controller=new AbortController();let cancelTimer:(() => void)|undefined;
     const refresh=previousRevision.current!==revision;previousRevision.current=revision;
     const load=async(force:boolean)=>{
       setLoading(true);setLoadError(null);
       try{
         const next=await fetchBillingEntries(context,query,controller.signal,{refresh:force});if(!current)return;
         setSnapshot({key:queryKey,result:next});if(next.page!==page)setPage(next.page);
-        if(!readOnly&&(next.queryStatus.queuedCount>0||next.queryStatus.runningCount>0))timer=setTimeout(()=>void load(true),15000);
+        if(!readOnly&&(next.queryStatus.queuedCount>0||next.queryStatus.runningCount>0))cancelTimer=scheduleVisibleTimeout(()=>void load(true),15000);
       }catch(error){
         if(!current)return;
         if(isUnauthorizedAdminError(error))onUnauthorized();else if(error instanceof AdminApiError&&(error.status===404||error.status===501))setLegacy(true);
@@ -161,7 +168,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       }finally{if(current)setLoading(false);}
     };
     queueMicrotask(() => { if (current) void load(refresh); });
-    return()=>{current=false;controller.abort();clearTimeout(timer);};
+    return()=>{current=false;controller.abort();cancelTimer?.();};
   },[context,active,readOnly,legacy,validRange,queryKey,revision,onUnauthorized]);
   const closeDetail=()=>{setSelectedEntry(null);setActionError(null);};
   const updateRange=(next:BillingRange)=>{closeDetail();setRange(next);setPage(1);setExpanded(new Set());};

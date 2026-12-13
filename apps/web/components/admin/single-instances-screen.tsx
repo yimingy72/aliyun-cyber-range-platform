@@ -17,7 +17,7 @@ import { AdminFormField } from './shared/admin-form-field';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 
 import React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { Check, ChevronDown, ChevronRight, ClipboardList, Copy, Monitor, Package, Play, Plus, Power, RotateCw, Trash2 } from 'lucide-react';
 
@@ -41,7 +41,6 @@ import { cloudExpiryError, instanceTypeLookupError, minimumSystemDiskSize, tence
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { RangeActionHint } from './range-action-hint';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
-import { TeachingInstanceReboot } from './teaching-instance-reboot';
 import { instancePowerStatus, POWER_STATUS_LABELS } from '@/lib/instance-power-state';
 import { packedImageTaskIdFromError, isPackedImageSubmissionUnconfirmed } from '../../lib/admin-api';
 import type {
@@ -86,6 +85,7 @@ import { InstanceListRow } from './instance-list-row';
 
 const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').then(module => module.TeachingInstancePower));
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
+const TeachingInstanceReboot = dynamic(() => import('./teaching-instance-reboot').then(module => module.TeachingInstanceReboot));
 
 type SingleInstancesScreenProps = {
   apiBaseUrl?: string;
@@ -876,7 +876,10 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     };
   }, [apiBaseUrl, canProvision, canReadPrivateImages, imageLoadAttempt, isPageActive, needsCreateImages, provider, router, screenCache, session.isReady, session.token]);
 
-  const allListedInstances = [...instances, ...batchGroups.flatMap((group) => group.instances)];
+  const allListedInstances = useMemo(
+    () => [...instances, ...batchGroups.flatMap((group) => group.instances)],
+    [instances, batchGroups],
+  );
   const hostInstance = hostTarget && listMode === 'active' ? allListedInstances.find(row => row.id === hostTarget.id && row.source === 'class' && row.status === 'running') : undefined;
   const currentReboot = rebootTarget && allListedInstances.find(row => row.id === rebootTarget.id)?.workspaceReboot;
   const powerSnapshot = powerTarget?.instance.workspacePower;
@@ -886,8 +889,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const releaseSnapshot = releaseTarget?.instance.workspaceRelease;
   const currentRelease = releaseTarget && allListedInstances.find(row => row.id === releaseTarget.instance.id)?.workspaceRelease;
   const canConfirmRelease = !releaseTarget?.showReceipt && releaseSnapshot?.version === currentRelease?.version && currentRelease?.canRelease === true;
-  const hasChangingInstances = allListedInstances.some((instance) =>
-    ['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(instance.status) || Boolean(instance.powerControl?.phase),
+  const hasChangingInstances = useMemo(
+    () => allListedInstances.some((instance) =>
+      ['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(instance.status) || Boolean(instance.powerControl?.phase),
+    ),
+    [allListedInstances],
   );
   const hasListedInstances = allListedInstances.length > 0;
 
@@ -1065,7 +1071,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     () => batchGroups.filter((group) => isHistoryBatch(group)),
     [batchGroups],
   );
-  const normalizedSearchName = searchName.trim().toLowerCase();
+  const deferredSearchName = useDeferredValue(searchName);
+  const normalizedSearchName = deferredSearchName.trim().toLowerCase();
 
   function updateCreateForm<K extends keyof CreateDialogState>(field: K, value: CreateDialogState[K]) {
     setCreateFormError(null);
@@ -1123,7 +1130,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     instanceTypeAvailabilityRequestRef.current = requestId;
     setSpecCheck(null);
 
-    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory, selectedAssetId)
+    const loadAvailability = () => fetchInstanceTypeAvailability(apiBaseUrl, session.token!, cpu, memory, selectedAssetId);
+    const availabilityRequest = screenCache
+      ? screenCache.load(apiBaseUrl, session.token, `instance-type-availability:${selectedAssetId}:${cpu}:${memory}`, loadAvailability, { force: specAttempt > 0 })
+      : loadAvailability();
+
+    availabilityRequest
       .then((payload) => {
         if (!isActive || requestId !== instanceTypeAvailabilityRequestRef.current) {
           return;
@@ -2025,7 +2037,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         </div>
       </section>
 
-        <SingleInstanceDialog open={isPageActive && canProvision && isCreateOpen}
+        {isPageActive && canProvision && isCreateOpen ? (
+        <SingleInstanceDialog open
           size="wide"
           footer={
             <>
@@ -2098,6 +2111,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             ) : null}
           </form>
         </SingleInstanceDialog>
+        ) : null}
 
       {isPageActive && packImageDialog ? (
         <SingleInstanceDialog

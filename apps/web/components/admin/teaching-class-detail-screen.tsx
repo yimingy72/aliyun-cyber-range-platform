@@ -2,6 +2,7 @@
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { ContentActivity } from '@/components/admin/shared/content-activity';
+import dynamic from 'next/dynamic';
 import { useCallback, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { fetchTeachingClass, hasTeachingPermission } from '@/lib/teaching-api';
@@ -10,13 +11,14 @@ import { teachingReturnPath } from '@/lib/platform-management-navigation';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
-import { TeachingClassDetailDialog } from './teaching-class-detail-dialog';
-import { TeachingClassesScreen } from './teaching-classes-screen';
 import { TeachingConfigSheet } from './teaching-config-sheet';
 import { localDateTime } from './teaching-display';
 import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { teachingErrorMessage, useTeachingWorkspaceScope } from './teaching-workspace-scope';
 import { useAdminData } from './use-admin-data';
+
+const TeachingClassesScreen = dynamic(() => import('./teaching-classes-screen').then(module => module.TeachingClassesScreen));
+const TeachingClassDetailDialog = dynamic(() => import('./teaching-class-detail-dialog').then(module => module.TeachingClassDetailDialog));
 
 export function TeachingClassDetailScreen({ classId, returnTo, initialTab = 'learners', returnLabel }: { classId: string; returnTo?: string; initialTab?: 'learners' | 'teachers'; returnLabel?: string }) {
   const context = useTeachingWorkspaceScope();

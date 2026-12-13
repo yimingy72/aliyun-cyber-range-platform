@@ -1,7 +1,7 @@
 'use client';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import styles from './workspace.module.css';
 import { Badge } from '@/components/ui/badge';
@@ -44,7 +44,7 @@ function Entries({ entries }: { entries?: Entry[] }) {
     </span>
   </div>;
 }
-export function LearnerQuestionInstances({ endpoint, api }: { endpoint: string; api: ReturnType<typeof useTheoryRequest> }) {
+export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({ endpoint, api }: { endpoint: string; api: ReturnType<typeof useTheoryRequest> }) {
   const { data, error, retry } = useTheoryRead<{ items: Instance[]; environment?: LearnerEnvironment }>(api.request, endpoint, true);
   if (error) return <ErrorMessage message={error} retry={retry} />;
   if (!data) return <ContentActivity label="正在读取本题环境" />;
@@ -83,4 +83,4 @@ export function LearnerQuestionInstances({ endpoint, api }: { endpoint: string; 
       })}
     </ul>}
   </section>;
-}
+});

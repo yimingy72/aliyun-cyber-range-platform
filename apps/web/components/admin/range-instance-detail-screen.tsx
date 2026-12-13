@@ -30,6 +30,7 @@ import {
   type RangeNodeResetOperation,
 } from '../../lib/admin-api';
 import { useAdminScreenCache } from '../../lib/admin-screen-cache';
+import { startVisibilityPolling } from '@/lib/visibility-polling';
 import { instanceTypeLookupError, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { readAdminSession } from '@/lib/admin-auth-storage';
@@ -64,11 +65,8 @@ import { AdminDialog } from './shared/admin-dialog';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { rangeListReturnHref, teachingContextLabel } from '@/lib/instance-list-source';
 import { AdminActionNotice } from './shared/admin-action-notice';
-import { PackedImageTasksDialog } from './packed-image-tasks-dialog';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
 import { packedImageTaskIdFromError, isPackedImageSubmissionUnconfirmed } from '../../lib/admin-api';
-import { RangeChangePreviewDialog } from './range-change-preview-dialog';
-import { RangeNodeResetDialog } from './range-node-reset-dialog';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { Input } from '@/components/ui/input';
 import { topologyRegionFields, type TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
@@ -101,6 +99,9 @@ type NodeActionName = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'reset' | 'pack
 
 const WorkspaceRangeNodesDialog = dynamic(() => import('./workspace-range-nodes-dialog').then(module => module.WorkspaceRangeNodesDialog));
 const WorkspaceRangeReleaseDialog = dynamic(() => import('./workspace-range-release-dialog').then(module => module.WorkspaceRangeReleaseDialog));
+const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
+const RangeChangePreviewDialog = dynamic(() => import('./range-change-preview-dialog').then(module => module.RangeChangePreviewDialog));
+const RangeNodeResetDialog = dynamic(() => import('./range-node-reset-dialog').then(module => module.RangeNodeResetDialog));
 
 let topologyWorkspaceRequest: Promise<typeof import('./range-instance-topology-workspace')['RangeInstanceTopologyWorkspace']> | null = null;
 
@@ -945,14 +946,12 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   useEffect(() => {
     if (!isPageActive || !canReadDetail || !session.token || (!detail?.powerControl?.phase &&
       (canReadJobs || !detail || !['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(detail.status) && !trackedUpdateJobId))) return;
-    let disposed = false, reading = false;
-    const interval = window.setInterval(async () => {
-      if (disposed || reading || document.visibilityState === 'hidden') return;
-      reading = true;
-      try { await reloadDetailSnapshot(); } catch { /* Keep the last verified snapshot. */ }
-      finally { reading = false; }
-    }, 5000);
-    return () => { disposed = true; window.clearInterval(interval); };
+    return startVisibilityPolling({
+      intervalMs: 5000,
+      onPoll: async () => {
+        try { await reloadDetailSnapshot(); } catch { /* Keep the last verified snapshot. */ }
+      },
+    });
   }, [isPageActive, scopeKey, session.token, detail?.powerControl?.phase, detail?.status, canReadDetail, canReadJobs, trackedUpdateJobId]);
 
   useEffect(() => {
@@ -2408,7 +2407,9 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
           : <RangeInstanceDetailContentLoading />}
       </section>
 
-      <RangeChangePreviewDialog preview={canApplyInstance ? changePreview : null} pending={isSavingDraft} onClose={() => setChangePreview(null)} onConfirm={() => void handleConfirmApply()} />
+      {canApplyInstance && changePreview ? (
+        <RangeChangePreviewDialog preview={changePreview} pending={isSavingDraft} onClose={() => setChangePreview(null)} onConfirm={() => void handleConfirmApply()} />
+      ) : null}
       {canOperateNodes && resetDialog?<RangeNodeResetDialog key={resetDialog.nodeId} {...resetDialog} pending={pendingNodeAction?.action==='reset'}
         onClose={()=>{setResetDialog(null);resetOperationRef.current=null;resetPreviewRequestRef.current++;}}
         onRetryPreview={()=>void openResetDialog(resetDialog.nodeId)} onConfirm={name=>void confirmNodeReset(name)} />:null}

@@ -478,4 +478,29 @@ describe('AdminDataTable', () => {
       expect(screen.getByRole('cell').getAttribute('colspan')).toBe(String(span));
     }
   });
+
+  it('short-circuits redundant ResizeObserver ticks when viewport width and theme are unchanged', () => {
+    render(<div className="admin-table-scroll">
+      <AdminDataTable columns={instanceColumns} label="列宽短路">{columns =>
+        <TableRow><AdminDataTableCell column={columns[0]}>alpha</AdminDataTableCell></TableRow>
+      }</AdminDataTable>
+    </div>);
+    const frame = screen.getByRole('table').closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
+    const viewport = frame.parentElement!;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 960 });
+    act(() => ResizeObserverMock.notify(viewport));
+
+    const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+    act(() => {
+      ResizeObserverMock.notify(viewport);
+      ResizeObserverMock.notify(viewport);
+      ResizeObserverMock.notify(viewport);
+    });
+    expect(getComputedStyleSpy).not.toHaveBeenCalled();
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 640 });
+    act(() => ResizeObserverMock.notify(viewport));
+    expect(getComputedStyleSpy).toHaveBeenCalled();
+    getComputedStyleSpy.mockRestore();
+  });
 });
