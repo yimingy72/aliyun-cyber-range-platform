@@ -64,11 +64,9 @@ import {
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import {
   AdminDataTable,
-  AdminDataTableCell,
   AdminDataTableRevalidationNotice,
   AdminDataTableState,
   AdminDataTableText,
-  ADMIN_TABLE_WIDTHS,
   type AdminDataColumn,
 } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
@@ -84,7 +82,7 @@ import { teachingContextLabel } from '@/lib/instance-list-source';
 import styles from './instance-list.module.css';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
 import { Button } from '@/components/ui/button';
-import { TableRow } from '@/components/ui/table';
+import { InstanceListRow } from './instance-list-row';
 
 const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').then(module => module.TeachingInstancePower));
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
@@ -96,31 +94,35 @@ type SingleInstancesScreenProps = {
 
 type ListMode = 'active' | 'history';
 
-const activeInstanceColumns = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '12rem' },
-  { id: 'image', label: '镜像', priority: 'secondary', width: '12rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
-  { id: 'created-at', label: '创建时间', priority: 'detail', width: ADMIN_TABLE_WIDTHS.dateTime },
-  { id: 'specification', label: '数量 / 规格', priority: 'primary', width: '7rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'primary', minWidth: '10rem' },
-  { id: 'credentials', label: '账号 / 密码', priority: 'detail', width: '9rem' },
-  { id: 'expires-at', label: '到期时间', priority: 'detail', width: ADMIN_TABLE_WIDTHS.dateTime },
-  { id: 'created-by', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
-  { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
-] as const satisfies readonly AdminDataColumn[];
+const instanceIdentity = [
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '6rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.5rem)' },
+] as const;
 
-const historyInstanceColumns = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '12rem' },
-  { id: 'image', label: '镜像', priority: 'secondary', width: '12rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
-  { id: 'started-at', label: '开启时间', priority: 'detail', width: ADMIN_TABLE_WIDTHS.dateTime },
-  { id: 'summary', label: '数量 / 规格', priority: 'primary', width: '7rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'primary', minWidth: '10rem' },
-  { id: 'ended-at', label: '结束时间', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.dateTime },
+const instanceResources = [
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '9rem' },
+  { id: 'specification', label: '数量 / 规格', priority: 'tertiary', width: '6.5rem' },
+  { id: 'image', label: '镜像', priority: 'tertiary', width: 'auto', minWidth: '6.5rem' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5rem' },
+] as const;
+
+const activeInstanceColumns: readonly AdminDataColumn[] = [
+  ...instanceIdentity,
+  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '10rem' },
+  ...instanceResources,
+  { id: 'created-at', label: '创建时间', priority: 'detail', width: '10rem' },
+  { id: 'credentials', label: '账号 / 密码', priority: 'detail', width: '8rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11.5rem)' },
+];
+
+const historyInstanceColumns: readonly AdminDataColumn[] = [
+  ...instanceIdentity,
+  { id: 'ended-at', label: '结束时间', priority: 'secondary', width: '10rem' },
+  { id: 'started-at', label: '开启时间', priority: 'detail', width: '10rem' },
   { id: 'duration', label: '运行时长', priority: 'detail', width: '8rem' },
-  { id: 'created-by', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
-  { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
-] as const satisfies readonly AdminDataColumn[];
+  ...instanceResources,
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 9rem)' },
+];
 
 type CreateDialogState = {
   name: string;
@@ -1718,36 +1720,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     );
   }
 
-  function renderActiveInstanceCells(
-    instance: RangeInstance,
-    columns: readonly AdminDataColumn[],
-    { indented = false, canPackImage = true }: { indented?: boolean; canPackImage?: boolean } = {},
-  ) {
-    const actions = getAvailableActions(instance.status).filter((action) => (action !== 'pack-image' || canPackImage)
-      && canUseInstanceAction(instance, action));
-    const name = instance.name?.trim() || instance.id;
-
-    return (
-      <>
-        <AdminDataTableCell className={indented ? 'pl-10' : undefined} column={columns[0]}>
-          {canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold admin-list-link"
-            title={`连接靶机 · ${name}`} aria-label={`连接靶机 ${name}`} onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>{name}</button>
-            : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>}
-          <InstanceTeachingContext instance={instance} />
-        </AdminDataTableCell>
-        <AdminDataTableCell column={columns[1]}>{getImageLabel(instance)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[2]}><InstancePowerBadge instance={instance} /></AdminDataTableCell>
-        <AdminDataTableCell className="text-xs tabular-nums" column={columns[3]}>{formatDateTime(instance.createdAt)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[4]}>{getSpecLabel(instance)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[5]}>{getPublicIp(instance)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[6]}>{renderCredentials(instance)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[7]}><span className="whitespace-nowrap text-xs tabular-nums">{formatDateTime(instance.expiresAt)}</span></AdminDataTableCell>
-        <AdminDataTableCell column={columns[8]}>{instance.createdBy?.trim() || '暂无'}</AdminDataTableCell>
-        {columns[9] ? <AdminDataTableCell column={columns[9]}>{renderInstanceActions(instance, actions)}</AdminDataTableCell> : null}
-      </>
-    );
-  }
-
   function getHistoryLifecycleTimestamps(instance: RangeInstance) {
     const lifecycle = lifecycleByInstanceId.get(instance.id);
     const isCreateFailure = instance.status === 'create_failed';
@@ -1768,39 +1740,17 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       .at(-1) ?? null;
   }
 
-  function renderHistoryInstanceCells(
-    instance: RangeInstance,
-    columns: readonly AdminDataColumn[],
-    { indented = false }: { indented?: boolean } = {},
-  ) {
-    const { startedAt, endedAt } = getHistoryLifecycleTimestamps(instance);
+  function renderHistoryActions(instance: RangeInstance) {
     const triggerId = `single-release-receipt-${instance.id}`;
-
     return (
-      <>
-        <AdminDataTableCell className={indented ? 'pl-10' : undefined} column={columns[0]}>
-          <AdminDataTableText className="font-semibold">{instance.name?.trim() || instance.id}</AdminDataTableText>
-          <InstanceTeachingContext instance={instance} />
-        </AdminDataTableCell>
-        <AdminDataTableCell column={columns[1]}>{getImageLabel(instance)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[2]}><InstancePowerBadge instance={instance} /></AdminDataTableCell>
-        <AdminDataTableCell className="text-xs tabular-nums" column={columns[3]}>{formatDateTime(startedAt)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[4]}>{getSpecLabel(instance)}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[5]}>{getPublicIp(instance)}</AdminDataTableCell>
-        <AdminDataTableCell className="text-xs tabular-nums" column={columns[6]}>{canReadJobs ? formatDateTime(endedAt) : historyJobUnavailable}</AdminDataTableCell>
-        <AdminDataTableCell className="text-xs tabular-nums" column={columns[7]}>{canReadJobs ? formatDuration(startedAt, endedAt) : historyJobUnavailable}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[8]}>{instance.createdBy?.trim() || '未记录'}</AdminDataTableCell>
-        <AdminDataTableCell column={columns[9]}>
-          <div className="flex items-center gap-1 whitespace-nowrap">
-            {readPrimaryCredential(instance) ? renderCredentials(instance) : null}
-            <Button aria-label={`导出实例 ${instance.name ?? instance.id}`} onClick={() => exportInstances(instance.name ?? instance.id, [instance])}
-              size="sm" type="button" variant="outline">导出</Button>
-            {canVerifyLifecycle && instance.workspaceLifecycleReview && <Button disabled={pendingActionInstanceId !== null} onClick={() => void verifyManagedJob(instance, 'lifecycle')} size="sm" variant="outline">核验作业来源</Button>}
-            {canManageRelease && instance.workspaceRelease?.operation && <Button id={triggerId}
-              onClick={() => setReleaseTarget({ instance, showReceipt: true, triggerId })} size="sm" type="button" variant="outline">回收回执</Button>}
-          </div>
-        </AdminDataTableCell>
-      </>
+      <div className="flex flex-wrap! items-center gap-1">
+        {readPrimaryCredential(instance) ? renderCredentials(instance) : null}
+        <Button aria-label={`导出实例 ${instance.name ?? instance.id}`} onClick={() => exportInstances(instance.name ?? instance.id, [instance])}
+          size="sm" type="button" variant="outline">导出</Button>
+        {canVerifyLifecycle && instance.workspaceLifecycleReview && <Button disabled={pendingActionInstanceId !== null} onClick={() => void verifyManagedJob(instance, 'lifecycle')} size="sm" variant="outline">核验作业来源</Button>}
+        {canManageRelease && instance.workspaceRelease?.operation && <Button id={triggerId}
+          onClick={() => setReleaseTarget({ instance, showReceipt: true, triggerId })} size="sm" type="button" variant="outline">回收回执</Button>}
+      </div>
     );
   }
 
@@ -1898,7 +1848,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                   isRefreshing={isBootstrapLoading || (isRefreshing && hasCurrentViewSnapshot)}
                   label={tableLabel}
                 >
-                  {(columns) => {
+                  {(columns, visibleColumns) => {
                     if (isBootstrapLoading) {
                       return <TableLoadingState columnCount={columns.length} label={tableLoadingLabel} rowCount={5} />;
                     }
@@ -1939,19 +1889,51 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       );
                     }
 
+                    const history = listMode === 'history';
+                    const renderRow = (instance: RangeInstance, indented = false) => {
+                      const name = instance.name?.trim() || instance.id;
+                      const { startedAt, endedAt } = getHistoryLifecycleTimestamps(instance);
+                      const actions = history ? [] : getAvailableActions(instance.status).filter(action => canUseInstanceAction(instance, action));
+                      return <InstanceListRow key={instance.id} name={name} columns={columns} visibleColumns={visibleColumns}
+                        className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined} indented={indented}
+                        data-row-kind={indented ? 'member' : undefined} data-state={instance.id === instanceId ? 'selected' : undefined}
+                        data-home-instance-id={instance.id} tabIndex={instance.id === instanceId ? -1 : undefined}
+                        summaryColumn={history ? canReadJobs && endedAt ? 'ended-at' : 'started-at' : instance.expiresAt ? 'expires-at' : 'created-at'}
+                        fields={{
+                          name: <>
+                            {!history && canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold admin-list-link"
+                              title={`连接靶机 · ${name}`} aria-label={`连接靶机 ${name}`} onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>{name}</button>
+                              : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>}
+                            <InstanceTeachingContext instance={instance} />
+                          </>,
+                          status: <InstancePowerBadge instance={instance} />,
+                          image: getImageLabel(instance),
+                          specification: getSpecLabel(instance),
+                          'public-ip': getPublicIp(instance),
+                          'created-by': instance.createdBy?.trim() || (history ? '未记录' : '暂无'),
+                          'started-at': formatDateTime(startedAt),
+                          'ended-at': canReadJobs ? formatDateTime(endedAt) : historyJobUnavailable,
+                          duration: canReadJobs ? formatDuration(startedAt, endedAt) : historyJobUnavailable,
+                          'created-at': formatDateTime(instance.createdAt),
+                          'expires-at': formatDateTime(instance.expiresAt),
+                          credentials: !history && renderCredentials(instance),
+                          actions: history ? renderHistoryActions(instance) : renderInstanceActions(instance, actions),
+                        }} />;
+                    };
                     const listRows = (
                       <>
                         {pagedBatchGroups.map((group) => {
                           const isExpanded = expandedBatchIds.includes(group.batch.id);
-                          const isHistoryGroup = listMode === 'history';
                           const memberExpiries = [...new Set(group.instances.map(instance => instance.expiresAt ?? null))];
                           const batchExpiryLabel = memberExpiries.length === 1 ? formatDateTime(memberExpiries[0]) : '分实例回收';
 
                           return (
                             <React.Fragment key={group.batch.id}>
-                              <TableRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch">
-                                <AdminDataTableCell column={columns[0]}>
-                                  <div className="flex min-w-0 items-center gap-2">
+                              <InstanceListRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch"
+                                name={group.batch.name} columns={columns} visibleColumns={visibleColumns}
+                                summaryColumn={history ? canReadJobs ? 'ended-at' : 'started-at' : 'expires-at'}
+                                fields={{
+                                  name: <div className="flex min-w-0 items-center gap-1">
                                     <Button
                                       aria-expanded={isExpanded}
                                       aria-label={`${isExpanded ? '收起' : '展开'}批次 ${group.batch.name}`}
@@ -1969,31 +1951,20 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                       {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
                                     </Button>
                                     <AdminDataTableText className="font-semibold">{group.batch.name}</AdminDataTableText>
-                                  </div>
-                                </AdminDataTableCell>
-                                <AdminDataTableCell column={columns[1]}>{group.batch.imageDisplayName}</AdminDataTableCell>
-                                <AdminDataTableCell column={columns[2]}>{formatBatchSummary(group.instances)}</AdminDataTableCell>
-                                <AdminDataTableCell className="text-xs tabular-nums" column={columns[3]}>{formatDateTime(group.batch.createdAt)}</AdminDataTableCell>
-                                <AdminDataTableCell column={columns[4]}>{getBatchQuantityLabel(group)}</AdminDataTableCell>
-                                <AdminDataTableCell column={columns[5]}>{getBatchPublicIp(group)}</AdminDataTableCell>
-                                {isHistoryGroup ? (
-                                  <>
-                                    <AdminDataTableCell className="text-xs tabular-nums" column={columns[6]}>{canReadJobs ? formatDateTime(group.batch.expiresAt) : historyJobUnavailable}</AdminDataTableCell>
-                                    <AdminDataTableCell column={columns[7]}>
-                                      {canReadJobs ? formatDuration(group.batch.createdAt, group.batch.expiresAt) : historyJobUnavailable}
-                                    </AdminDataTableCell>
-                                    <AdminDataTableCell column={columns[8]}>{group.batch.createdBy?.trim() || '未记录'}</AdminDataTableCell>
-                                    <AdminDataTableCell column={columns[9]}>
-                                      <Button aria-label={`导出批次 ${group.batch.name}`} onClick={() => exportInstances(group.batch.name, group.instances)}
-                                        size="sm" type="button" variant="outline">导出</Button>
-                                    </AdminDataTableCell>
-                                  </>
-                                ) : (
-                                  <>
-                                    <AdminDataTableCell column={columns[6]}>批次内实例</AdminDataTableCell>
-                                    <AdminDataTableCell column={columns[7]}>{batchExpiryLabel}</AdminDataTableCell>
-                                    <AdminDataTableCell column={columns[8]}>{group.batch.createdBy?.trim() || '未记录'}</AdminDataTableCell>
-                                    {columns[9] ? <AdminDataTableCell column={columns[9]}>
+                                  </div>,
+                                  image: group.batch.imageDisplayName,
+                                  status: <span className="text-xs whitespace-normal">{formatBatchSummary(group.instances)}</span>,
+                                  'created-at': formatDateTime(group.batch.createdAt),
+                                  'started-at': formatDateTime(group.batch.createdAt),
+                                  specification: getBatchQuantityLabel(group),
+                                  'public-ip': getBatchPublicIp(group),
+                                  'ended-at': canReadJobs ? formatDateTime(group.batch.expiresAt) : historyJobUnavailable,
+                                  duration: canReadJobs ? formatDuration(group.batch.createdAt, group.batch.expiresAt) : historyJobUnavailable,
+                                  'created-by': group.batch.createdBy?.trim() || '未记录',
+                                  credentials: '批次内实例',
+                                  'expires-at': batchExpiryLabel,
+                                  actions: history ? <Button aria-label={`导出批次 ${group.batch.name}`} onClick={() => exportInstances(group.batch.name, group.instances)}
+                                        size="sm" type="button" variant="outline">导出</Button> :
                                       <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-batch-actions">
                                         <Button onClick={() => exportInstances(group.batch.name, group.instances)} size="sm" type="button" variant="outline">
                                           导出
@@ -2010,32 +1981,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                             })
                                           }><Trash2 aria-hidden="true" />销毁整批</DropdownMenuItem> : undefined} /> : null}
                                       </div>
-                                    </AdminDataTableCell> : null}
-                                  </>
-                                )}
-                              </TableRow>
-                              {isExpanded
-                                ? group.instances.map((instance) => (
-                                    <TableRow className="bg-muted/10 hover:bg-muted/20" data-row-kind="member" key={instance.id} data-state={instance.id === instanceId ? 'selected' : undefined} data-home-instance-id={instance.id} tabIndex={instance.id === instanceId ? -1 : undefined}>
-                                      {isHistoryGroup
-                                        ? renderHistoryInstanceCells(instance, columns, { indented: true })
-                                        : renderActiveInstanceCells(instance, columns, {
-                                            indented: true,
-                                            canPackImage: true,
-                                          })}
-                                    </TableRow>
-                                  ))
-                                : null}
+                                }} />
+                              {isExpanded && group.instances.map(instance => renderRow(instance, true))}
                             </React.Fragment>
                           );
                         })}
-                        {pagedInstances.map((instance) => (
-                          <TableRow key={instance.id} data-state={instance.id === instanceId ? 'selected' : undefined} data-home-instance-id={instance.id} tabIndex={instance.id === instanceId ? -1 : undefined}>
-                            {listMode === 'history'
-                              ? renderHistoryInstanceCells(instance, columns)
-                              : renderActiveInstanceCells(instance, columns)}
-                          </TableRow>
-                        ))}
+                        {pagedInstances.map(instance => renderRow(instance))}
                       </>
                     );
                     return (
@@ -2080,7 +2031,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                 description: image.imageId,
               }))} value={createForm.platformImageQuery} onValueChange={(value) => updateCreateForm('platformImageQuery', value)} placeholder="搜索或选择平台镜像" disabled={!enabledPlatformImages.length} required />
             </AdminFormField>
-            <AdminFormField className="sm:col-span-2" label="CPU / 内存" required>
+            <AdminFormField className="sm:col-span-3" label="CPU / 内存" required>
               <div className="grid grid-cols-2 gap-2">
                 <div className="relative"><Input className="pr-8" aria-label="CPU" type="number" min="1" value={createForm.cpu} onChange={(event) => updateCreateForm('cpu', event.target.value)} required /><span className="pointer-events-none absolute top-2 right-3 text-xs text-muted-foreground">核</span></div>
                 <div className="relative"><Input className="pr-8" aria-label="内存" type="number" min="1" value={createForm.memory} onChange={(event) => updateCreateForm('memory', event.target.value)} required /><span className="pointer-events-none absolute top-2 right-3 text-xs text-muted-foreground">G</span></div>
@@ -2089,8 +2040,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             <AdminFormField className="sm:col-span-2" label="磁盘大小" htmlFor="single-instance-disk">
               <div className="relative"><Input className="pr-8" id="single-instance-disk" aria-label="磁盘大小" type="number" min={minimumSystemDiskSize(workspace?.provider ?? 'alibaba_cloud', findPlatformImageAsset(createForm.platformImageQuery, enabledPlatformImages))} value={createForm.systemDiskSize} onChange={(event) => updateCreateForm('systemDiskSize', event.target.value)} /><span className="pointer-events-none absolute top-2 right-3 text-xs text-muted-foreground">G</span></div>
             </AdminFormField>
-            <AdminFormField className="sm:col-span-2" label="启动数量" htmlFor="single-instance-quantity" required>
-              <Input id="single-instance-quantity" aria-label="启动实例数量" type="number" min="1" max="99" value={createForm.quantity} onChange={(event) => updateCreateForm('quantity', event.target.value)} required />
+            <AdminFormField label="启动数量" htmlFor="single-instance-quantity" required>
+              <Input className="max-w-28" id="single-instance-quantity" aria-label="启动实例数量" type="number" min="1" max="99" value={createForm.quantity} onChange={(event) => updateCreateForm('quantity', event.target.value)} required />
             </AdminFormField>
             <AdminFormField className="sm:col-span-3" label="到期时间" htmlFor="single-instance-expire" required hint={workspace?.provider === 'tencent_cloud' ? '到期时间至少在 10 分钟后。' : undefined}>
               <DateTimePicker id="single-instance-expire" aria-label="到期时间" value={createForm.expiresAt} onValueChange={(value) => updateCreateForm('expiresAt', value)} required />

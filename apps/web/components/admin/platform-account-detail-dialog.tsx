@@ -37,14 +37,14 @@ function AccountRolePicker({ roles, account, classes, value, onChange, disabled 
   const current = offered.find(role => role.key === value?.roleKey);
   const scopes = current ? accountRoleScopes(current, account) : [];
   const targetClasses = classes;
-  return <div className="grid gap-3 sm:grid-cols-2"><label className="grid gap-1 text-sm">角色<Select value={value?.roleKey ?? ''} disabled={disabled} onValueChange={key => {
+  return <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&_label]:min-w-0 [&_[data-slot=select-trigger]]:w-full [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate"><label className="grid gap-1 text-sm">角色<Select value={value?.roleKey ?? ''} disabled={disabled} onValueChange={key => {
     const role = offered.find(item => item.key === key)!;
     const available = accountRoleScopes(role, account);
     const scopeType = available.includes('workspace') ? 'workspace' : available[0]!;
     onChange({ roleKey: key, scopeType, scopeId: scopeType === 'workspace' ? account.cloudWorkspaceId! : '', expectedRevision: role.revision });
-  }}><SelectTrigger aria-label="授予角色"><SelectValue placeholder="请选择角色" /></SelectTrigger><SelectContent>{offered.map(role => <SelectItem key={role.id} value={role.key}>{role.name}</SelectItem>)}</SelectContent></Select></label>
+  }}><SelectTrigger aria-label="授予角色" title={current?.name}><SelectValue placeholder="请选择角色" /></SelectTrigger><SelectContent position="popper" className="max-w-[min(28rem,calc(100vw-2rem))] [overflow-wrap:anywhere]">{offered.map(role => <SelectItem key={role.id} value={role.key}>{role.name}</SelectItem>)}</SelectContent></Select></label>
     {current && value ? <label className="grid gap-1 text-sm">授权范围<Select value={value.scopeType} disabled={disabled || scopes.length === 1 && scopes.includes(value.scopeType)} onValueChange={scope => onChange({ ...value, scopeType: scope as RoleScope, scopeId: scope === 'workspace' ? account.cloudWorkspaceId! : '' })}><SelectTrigger aria-label="授权范围"><SelectValue /></SelectTrigger><SelectContent>{scopes.map(scope => <SelectItem value={scope} key={scope}>{scopeLabels[scope]}</SelectItem>)}</SelectContent></Select></label> : null}
-    {value?.scopeType === 'class' ? <label className="grid gap-1 text-sm sm:col-span-2">目标班级<Select value={value.scopeId} disabled={disabled} onValueChange={id => onChange({ ...value, scopeId: id })}><SelectTrigger aria-label="授权目标班级"><SelectValue placeholder="请选择班级" /></SelectTrigger><SelectContent>{targetClasses.map(item => <SelectItem value={item.id} key={item.id}>{item.name}{item.code ? ` · ${item.code}` : ''}</SelectItem>)}</SelectContent></Select>{!targetClasses.length ? <span className="text-xs text-muted-foreground">此账号暂无可授权的班级。</span> : null}</label> : null}
+    {value?.scopeType === 'class' ? <label className="grid gap-1 text-sm sm:col-span-2">目标班级<Select value={value.scopeId} disabled={disabled} onValueChange={id => onChange({ ...value, scopeId: id })}><SelectTrigger aria-label="授权目标班级"><SelectValue placeholder="请选择班级" /></SelectTrigger><SelectContent position="popper" className="max-w-[min(28rem,calc(100vw-2rem))] [overflow-wrap:anywhere]">{targetClasses.map(item => <SelectItem value={item.id} key={item.id}>{item.name}{item.code ? ` · ${item.code}` : ''}</SelectItem>)}</SelectContent></Select>{!targetClasses.length ? <span className="text-xs text-muted-foreground">此账号暂无可授权的班级。</span> : null}</label> : null}
   </div>;
 }
 
@@ -100,8 +100,12 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
         <div className="flex flex-wrap items-center gap-2"><span className={`admin-pill admin-pill-${status === '启用' || status === '有效' ? 'success' : 'neutral'}`}>{status}</span><span className="text-sm">{data.assignments.filter(item => item.status === 'active').map(item => item.role.name).join('、') || '暂无有效角色'}</span></div>
         <p className="break-words text-sm">{accountClassLabel(data)}</p>
         {data.accountLifecycle === 'legacy_review' ? <AdminNotice tone="warning">此账号历史身份待核验。请在班级核验流程中确认，不会在此转换为职工账号。</AdminNotice> : null}
-        <Tabs value={tab} onValueChange={setTab}><TabsList variant="line" aria-label="用户详情视图"><TabsTrigger value="profile">资料</TabsTrigger><TabsTrigger value="roles">角色与范围</TabsTrigger><TabsTrigger value="classes">班级关系</TabsTrigger><TabsTrigger value="operations">身份与操作</TabsTrigger></TabsList>
-          <TabsContent value="profile" className="pt-3"><dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-3 text-sm">
+        <Tabs value={tab} onValueChange={setTab} className="min-w-0 [overflow-wrap:anywhere]">
+          <TabsList variant="line" aria-label="用户详情视图" className="max-sm:grid max-sm:h-auto! max-sm:w-full max-sm:auto-rows-[2rem] max-sm:grid-cols-2 max-sm:items-stretch">
+            <TabsTrigger value="profile">资料</TabsTrigger><TabsTrigger value="roles">角色与范围</TabsTrigger>
+            <TabsTrigger value="classes">班级关系</TabsTrigger><TabsTrigger value="operations">身份与操作</TabsTrigger>
+          </TabsList>
+          <TabsContent value="profile" className="pt-3"><dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-3 text-sm sm:grid-cols-[7rem_minmax(0,1fr)]">
             <dt className="text-muted-foreground">姓名</dt><dd>{data.displayName || '未填写'}</dd>
             {data.learnerLogin ? <><dt className="text-muted-foreground">班级登录名</dt><dd>{data.learnerLogin.username} · <span className="font-mono">{data.learnerLogin.classCode}</span></dd></> : null}
             <dt className="text-muted-foreground">可访问模块</dt><dd>{data.modules.map(item => moduleLabels[item] ?? '其它已授权模块').join('、') || '个人账号'}</dd>

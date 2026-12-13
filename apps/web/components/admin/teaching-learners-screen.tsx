@@ -27,6 +27,8 @@ import { ADMIN_PAGE_SIZE_OPTIONS, AdminPaginationControls, getPagination, useAdm
 import { saveFile } from './account-password-record';
 import { AdminDialog } from './shared/admin-dialog';
 import { TeachingLearnerAccountButtons, TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
+import { TeachingClassSelect } from './teaching-class-select';
+import styles from './teaching-lists.module.css';
 import { learnerAccountState, learnerStateLabel, localDateTime } from './teaching-display';
 import { teachingErrorMessage, TeachingReadOnlyNotice, useTeachingWorkspaceScope } from './teaching-workspace-scope';
 import {
@@ -43,11 +45,11 @@ const TeachingLearnerCreateDialog = dynamic(() => import('./teaching-learner-cre
 
 const columns: readonly AdminDataColumn[] = [
   { id: 'selected', label: '选择', priority: 'primary', width: '2.75rem' },
-  { id: 'name', label: '用户名', priority: 'primary', minWidth: '9rem' },
-  { id: 'classes', label: '当前班级', priority: 'primary', width: 'clamp(9rem,20vw,19rem)', minWidth: '9rem' },
-  { id: 'expiresAt', label: '到期时间', priority: 'primary', width: '10.5rem', align: 'right' },
-  { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '11rem' },
+  { id: 'name', label: '用户名', priority: 'primary', width: 'auto', minWidth: '6.5rem' },
+  { id: 'classes', label: '当前班级', priority: 'secondary', width: 'auto', minWidth: '8rem' },
+  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '11rem', align: 'right' },
+  { id: 'status', label: '状态', priority: 'primary', width: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '11.25rem', minWidth: '5.75rem' },
 ];
 
 export function TeachingLearnersScreen({ routeClassId = 'all', embedded = false, embeddedClass, onChanged }: {
@@ -268,14 +270,17 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
     <Button id="create-teaching-learner" variant="outline" disabled={!canCreate} onClick={() => setCreateOpen(true)}>创建学员</Button>
     <Button disabled={!canCreate} onClick={() => router.push(`/admin/teaching/imports/new?${importQuery}`)}>导入学员</Button>
   </>;
-  const listFilters = <>
-      <form role="search" aria-label="按用户名搜索" className="relative w-48" onSubmit={event => { event.preventDefault(); updateFilters({ [searchKey]: searchInput.trim() }); }}>
+  const listFilters = <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+      <form role="search" aria-label="按用户名搜索" className="relative min-w-0 flex-[1_1_10rem] max-w-64" onSubmit={event => { event.preventDefault(); updateFilters({ [searchKey]: searchInput.trim() }); }}>
         <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input type="search" aria-label="搜索学员" enterKeyHint="search" className="pl-8" value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="搜索用户名，按回车" />
       </form>
-      {!embedded ? <Select value={classFilter} onValueChange={value => updateFilters({ classId: value })}><SelectTrigger aria-label="按班级筛选" className="w-48"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">所有班级</SelectItem>{classes.map(row => <SelectItem value={row.id} key={row.id}>{row.name}</SelectItem>)}</SelectContent></Select> : null}
-      <Select value={statusFilter} onValueChange={value => updateFilters({ [statusKey]: value })}><SelectTrigger aria-label="学员账号状态" className="w-32"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">所有状态</SelectItem><SelectItem value="active">有效</SelectItem><SelectItem value="disabled">已停用</SelectItem></SelectContent></Select>
-    </>;
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {!embedded ? <TeachingClassSelect value={classFilter} classes={classes} label="按班级筛选" allLabel="所有班级" showCode={false}
+          className="w-[clamp(8rem,17cqi,14rem)]" onValueChange={value => updateFilters({ classId: value })} /> : null}
+        <Select value={statusFilter} onValueChange={value => updateFilters({ [statusKey]: value })}><SelectTrigger aria-label="学员账号状态" className="w-28"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">所有状态</SelectItem><SelectItem value="active">有效</SelectItem><SelectItem value="disabled">已停用</SelectItem></SelectContent></Select>
+      </div>
+    </div>;
   const pageCheckbox = <Checkbox aria-label="全选本页可操作学员" title="全选本页可操作学员" checked={pageChecked}
     disabled={exporting || Boolean(listError) || !pageTargets.length || selected.length >= 500 && pageChecked !== true}
     onCheckedChange={value => togglePage(value === true)} />;
@@ -297,12 +302,12 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       </div>
       {selected.length === 500 ? <span className="text-xs text-muted-foreground">每次最多选择 500 人</span> : null}
     </div> : null}
-    <AdminPaginatedList footer={<AdminPaginationControls label="学员分页" pageSize={pageSize}
+    <AdminPaginatedList className={`${styles.list} ${styles.roster}`} footer={<AdminPaginationControls label="学员分页" pageSize={pageSize}
       pagination={getPagination(data?.total ?? 0, page, pageSize)} isTotalKnown={Boolean(data) && canLoad && !listError}
       isPending={!data && canLoad && !listError} onPageSelect={nextPage => updateFilters({}, nextPage)}
       onPageSizeChange={size => { setPageSize(size); updateFilters({ pageSize: String(size) }); }} />}>
       <AdminDataTable label="学员列表" columns={visibleColumns}>
-      {tableColumns => <>
+      {(tableColumns, visible) => <>
         {exportError ? <TableRow className="hover:bg-transparent"><TableCell colSpan={tableColumns.length} className="px-3 py-2 whitespace-normal">
           <AdminNotice tone="error" actions={exportError.items?.length ? <Button size="sm" variant="outline" onClick={() => {
             const unavailable = new Set(exportError.items?.map(item => item.userId));
@@ -320,7 +325,10 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
           return <TableRow key={learner.id}>
             {tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
               {column.id === 'selected' ? <Checkbox aria-label={`选择${learner.username}`} checked={selectedIds.has(learner.id)} disabled={exporting || !selectedIds.has(learner.id) && (!selectable(learner) || selected.length >= 500)} onCheckedChange={value => selectLearner(learner, value === true)} /> : null}
-              {column.id === 'name' ? workspaceId ? <AdminRouteLink className="block truncate font-medium text-primary hover:underline" title={learner.username} href={teachingLearnerHref(learner.id, returnTo)}>{learner.username}</AdminRouteLink> : <span>{learner.username}</span> : null}
+              {column.id === 'name' ? <>
+                {workspaceId ? <AdminRouteLink className="block truncate font-medium text-primary hover:underline" title={learner.username} href={teachingLearnerHref(learner.id, returnTo)}>{learner.username}</AdminRouteLink> : <span>{learner.username}</span>}
+                {!embedded && !visible.some(item => item.id === 'classes') && <span className="block truncate text-xs text-muted-foreground" title={currentClass?.name}>{currentClass?.name || '待分班'}</span>}
+              </> : null}
               {column.id === 'status' ? <span className={`admin-pill admin-pill-${learnerAccountState(learner) === 'active' ? 'success' : 'warning'}`}>{learnerStateLabel(learner)}</span> : null}
               {column.id === 'expiresAt' ? <span className="font-mono text-xs">{localDateTime(learner.expiresAt ?? classes.find(row => learner.classes.some(item => item.id === row.id))?.expiresAt ?? null) || '待分班'}</span> : null}
               {column.id === 'actions' ? writableWorkspace ? <TeachingLearnerAccountButtons learner={learner} includeStatus={false} onAction={action => setAccountTarget({ learner, action })} /> : <span className="text-muted-foreground">—</span> : null}

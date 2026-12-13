@@ -92,7 +92,10 @@ describe('platform account and role safety flows', () => {
   it('saves a confirmed edit with the source revision and Chinese permission names', async () => {
     mocks.impact.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, revision: 1 }); mocks.saveRole.mockResolvedValue({ id: role.id });
     await openRoleEditor();
-    fireEvent.click(await screen.findByRole('checkbox', { name: '确认角色变更影响' }));
+    const heading = await screen.findByRole('heading', { name: '本次变更影响 0 项用户授权' });
+    expect(document.activeElement).toBe(heading);
+    expect(screen.getByRole('button', { name: '保存角色' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('checkbox', { name: '确认角色变更影响' }));
     fireEvent.click(screen.getByRole('button', { name: '保存角色' }));
     await waitFor(() => expect(mocks.saveRole).toHaveBeenCalledWith(expect.any(String), 'token', role.id, expect.objectContaining({ expectedVersion: 1 }), expect.any(AbortSignal)));
     expect(screen.queryByText('account.self.read')).toBeNull();
@@ -424,6 +427,8 @@ describe('platform account and role safety flows', () => {
     await waitFor(() => expect(mocks.audit).toHaveBeenLastCalledWith(expect.any(String), 'token',
       expect.objectContaining({ from, to, page: 1 }), expect.any(AbortSignal)));
     expect(trigger).toBe(screen.getByRole('button', { name: '时间范围 2026-11-30 08:00 至 2026-11-30 18:00' }));
+    expect(within(trigger).getByText('至 2026-11-30 18:00')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '清除时间' }).parentElement).toBe(screen.getByRole('button', { name: '刷新' }).parentElement);
     fireEvent.click(trigger);
     const edit = within(screen.getByRole('dialog', { name: '时间范围' }));
     fireEvent.change(edit.getByRole('textbox', { name: '结束时间' }), { target: { value: '' } });

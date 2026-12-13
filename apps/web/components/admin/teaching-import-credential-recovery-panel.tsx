@@ -19,19 +19,20 @@ import { TableLoadingState } from './shared/table-loading-state';
 import { localDateTime } from './teaching-display';
 import { teachingErrorMessage } from './teaching-workspace-scope';
 import styles from './teaching-import-credential-recovery-panel.module.css';
+import lists from './teaching-lists.module.css';
 
 const candidateColumns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '选择', priority: 'primary', width: '4rem' },
-  { id: 'username', label: '学员', priority: 'primary', width: '11rem' },
-  { id: 'result', label: '领取状态', priority: 'primary', width: '9rem' },
-  { id: 'reason', label: '可恢复情况', priority: 'primary', minWidth: '16rem' },
+  { id: 'selection', label: '选择', priority: 'primary', width: '3.25rem' },
+  { id: 'username', label: '学员', priority: 'primary', width: 'auto', minWidth: '7rem' },
+  { id: 'result', label: '领取状态', priority: 'primary', width: '10rem', minWidth: '8rem' },
+  { id: 'reason', label: '可恢复情况', priority: 'secondary', width: 'auto', minWidth: '13rem' },
 ];
 const recoveryColumns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '领取', priority: 'primary', width: '4rem' },
-  { id: 'username', label: '学员', priority: 'primary', width: '10rem' },
-  { id: 'result', label: '凭据恢复', priority: 'primary', width: '8rem' },
-  { id: 'delivery', label: '交付状态与截止', priority: 'primary', minWidth: '15rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '8rem' },
+  { id: 'selection', label: '领取', priority: 'primary', width: '3rem' },
+  { id: 'username', label: '学员', priority: 'primary', width: 'auto', minWidth: '5rem' },
+  { id: 'result', label: '凭据恢复', priority: 'primary', width: 'auto', minWidth: '5rem' },
+  { id: 'delivery', label: '交付状态与截止', priority: 'secondary', width: '38%', minWidth: '14rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' },
 ];
 const stateLabels: Record<string, string> = { preparing: '等待核验', queued: '等待重设', pending: '待恢复', running: '正在重设', completed: '已完成', failed: '失败待处理', identity_unconfirmed: '目录结果待核验', superseded: '已停止', stopped: '已停止', needs_attention: '需处理' };
 const deliveryLabels: Record<string, string> = { available: '待领取', claimed: '已领取', expired: '领取窗口已过期', unavailable: '暂无可领取凭据', other_recipient: '由指定接收人领取' };
@@ -199,20 +200,20 @@ export function TeachingImportCredentialRecoveryPanel({ batchId, token, workspac
       <p className="my-2 text-xs text-muted-foreground">领取窗口过期只影响凭据领取。平台无法完整观察目录外部改密，恢复将替换当前密码并撤销会话，可能覆盖老师自填且已告知学员的密码。</p>
       {currentView && (error || candidateError || lookupError) ? <AdminNotice className="my-3" tone="error">{error || candidateError || lookupError}{namesForInvalid.length ? <p className="mt-2 break-words">以下学员状态已变化，请刷新后重新选择：{namesForInvalid.join('、')}</p> : null}<div className="mt-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => { setRefresh(value => value + 1); onChanged(); }}>{lookupError ? '重新查询原恢复任务' : '刷新凭据状态'}</Button></div></AdminNotice> : null}
       {currentView && unknownId ? <AdminNotice className="my-3" tone="warning" actions={<><Button size="sm" variant="outline" disabled={busy} onClick={() => void submitOriginal(true)}>核验原恢复任务</Button>{submission.current ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void submitOriginal()}>重新发送原恢复请求</Button> : null}</>}>恢复提交结果尚未确认，保留原编号继续核验。<p className="mt-2 break-all font-mono text-xs">{unknownId}</p></AdminNotice> : null}
-      <div className={styles.candidates}><AdminDataTable label="凭据恢复候选" columns={candidateColumns}>{columns => loading ? <TableLoadingState columnCount={columns.length} rowCount={3} label="正在核验凭据恢复范围" /> : visibleCandidates?.length ? visibleCandidates.map(row => <TableRow key={row.rowId}>{columns.map(column => <AdminDataTableCell column={column} key={column.id} className={column.id === 'reason' ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
+      <div className={`@container ${styles.candidates} ${lists.list}`}><AdminDataTable label="凭据恢复候选" columns={candidateColumns}>{(columns, visible) => loading ? <TableLoadingState columnCount={columns.length} rowCount={3} label="正在核验凭据恢复范围" /> : visibleCandidates?.length ? visibleCandidates.map(row => <TableRow key={row.rowId}>{columns.map(column => <AdminDataTableCell column={column} key={column.id} className="whitespace-normal wrap-anywhere">
         {column.id === 'selection' ? <Checkbox aria-label={`恢复${row.username}的凭据`} checked={currentSelection.includes(row.rowId)} disabled={!editable || !row.eligible} onCheckedChange={value => setSelected(current => value === true ? [...current, row.rowId] : current.filter(id => id !== row.rowId))} /> : null}
         {column.id === 'username' ? <span className="break-all">{row.username}</span> : null}
         {column.id === 'result' ? deliveryLabels[row.deliveryState] || '待核验' : null}
-        {column.id === 'reason' ? row.reason || (row.eligible ? '可确认替换当前密码并交付新凭据。' : '当前不可恢复，请刷新核验。') : null}
+        {column.id === (visible.length < columns.length ? 'result' : 'reason') ? <span className="block">{row.reason || (row.eligible ? '可确认替换当前密码并交付新凭据。' : '当前不可恢复，请刷新核验。')}</span> : null}
       </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={columns} variant="empty" title="当前没有符合范围的可恢复凭据" description="已领取及平台已知改密的账号不进入默认选择。" />}</AdminDataTable></div>
       {tasks.length || recoveryId ? <>
         <AdminWorkbenchControls title="恢复进度" views={tasks.length ? <Select value={(recovery?.id ?? recoveryId) || tasks[0].id} disabled={busy} onValueChange={onTaskSelect}><SelectTrigger aria-label="凭据恢复任务" className="w-80"><SelectValue /></SelectTrigger><SelectContent>{tasks.map(task => <SelectItem value={task.id} key={task.id}>{localDateTime(task.createdAt)} · {task.summary.completed}/{task.summary.total} · {task.initiator?.name || '未知'}</SelectItem>)}</SelectContent></Select> : <span className="text-xs">正在核验原恢复编号</span>} actions={<><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" aria-label="更多凭据恢复操作" disabled={!writable || busy || !currentView || !recovery}>更多恢复操作</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={!recovery?.allowedActions?.retry} onSelect={() => void retry()}>继续可恢复项</DropdownMenuItem><DropdownMenuItem disabled={!recovery?.allowedActions?.regenerateExpiredMaterial} onSelect={() => confirmTaskAction('regenerate_material')}>重新生成过期的待重设材料</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem disabled={!recovery?.allowedActions?.stop} onSelect={() => confirmTaskAction('stop')}>停止未开始恢复项</DropdownMenuItem></DropdownMenuContent></DropdownMenu><Button size="sm" variant="outline" disabled={!ready.length || busy} onClick={() => setDeliverySelection(ready.map(row => row.operationId))}>选择已完成可领取项</Button><Button size="sm" disabled={!writable || busy || !currentDeliverySelection.length} onClick={() => { claimOperationIds.current = [...currentDeliverySelection]; setClaimConfirm(true); }}>领取新凭据（{currentDeliverySelection.length}）</Button></>} />
         <div aria-label="凭据恢复摘要" className="my-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono"><span>本次 {recovery?.summary.total ?? '—'} 人</span><span>待处理 {recovery?.summary.pending ?? '—'}</span><span>处理中 {recovery?.summary.running ?? '—'}</span><span>已恢复 {recovery?.summary.completed ?? '—'}</span><span>失败 {recovery?.summary.failed ?? '—'}</span><span>待核验 {recovery?.summary.unknown ?? '—'}</span><span>已停止 {recovery?.summary.stopped ?? '—'}</span><span className="font-sans">提交人 {recovery?.initiator?.name || '未知'}</span><span className="font-sans">接收人 {recovery ? recovery.recipient?.name || '按行接收人' : '待核验'}</span></div>
-        <div className={styles.results}><AdminDataTable label="凭据恢复逐项结果" columns={recoveryColumns}>{columns => recovery?.items.length ? recovery.items.map(row => <TableRow key={row.operationId}>{columns.map(column => <AdminDataTableCell column={column} key={column.id} className={column.id === 'delivery' ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
+        <div className={`@container ${styles.results} ${lists.list}`}><AdminDataTable label="凭据恢复逐项结果" columns={recoveryColumns}>{(columns, visible) => recovery?.items.length ? recovery.items.map(row => <TableRow key={row.operationId}>{columns.map(column => <AdminDataTableCell column={column} key={column.id} className="whitespace-normal wrap-anywhere">
           {column.id === 'selection' ? <Checkbox aria-label={`领取${row.username}的新凭据`} checked={currentDeliverySelection.includes(row.operationId)} disabled={!writable || busy || !currentView || !row.credentialAvailable} onCheckedChange={value => setDeliverySelection(current => value === true ? [...current, row.operationId] : current.filter(id => id !== row.operationId))} /> : null}
           {column.id === 'username' ? row.username : null}
           {column.id === 'result' ? stateLabels[row.status] || '待核验' : null}
-          {column.id === 'delivery' ? <div className="grid gap-1"><span>{deliveryLabels[row.credentialState] || '暂无可领取凭据'}{row.credentialRecipient?.name ? ` · ${row.credentialRecipient.name}` : ''}</span>{row.expiresAt ? <span className="font-mono text-xs">领取截止 {localDateTime(row.expiresAt)}</span> : null}</div> : null}
+          {column.id === (visible.length < columns.length ? 'result' : 'delivery') ? <div className="grid gap-1"><span>{deliveryLabels[row.credentialState] || '暂无可领取凭据'}{row.credentialRecipient?.name ? ` · ${row.credentialRecipient.name}` : ''}</span>{row.expiresAt ? <span className="font-mono text-xs">领取截止 {localDateTime(row.expiresAt)}</span> : null}</div> : null}
           {column.id === 'actions' ? <Button size="sm" variant="outline" disabled={busy || !currentView} onClick={() => { if (currentView && recovery?.id === recoveryId) onOpenOperation(row.operationId); }}>原重设操作</Button> : null}
         </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={columns} variant="empty" title="正在核验原恢复任务" description="已受理任务关闭页面后继续执行，原创建记录保持。" />}</AdminDataTable></div>
       </> : null}

@@ -1931,7 +1931,7 @@ describe('RangeInstanceDetailScreen', () => {
     expect(outer.getAttribute('role')).toBeNull();
     expect(outer.getAttribute('tabindex')).toBeNull();
     expect(within(screen.getByRole('table', { name: '实例节点目录' })).getAllByRole('columnheader').map(header => header.textContent))
-      .toEqual(['实例名', '镜像信息', 'IP 地址', '账号信息', '状态', '创建时间', '有效期']);
+      .toEqual(['实例名', '状态', 'IP 地址', '账号信息', '有效期', '镜像信息', '创建时间']);
   });
 
   it('closes and reopens node properties from the same node in historical details', async () => {

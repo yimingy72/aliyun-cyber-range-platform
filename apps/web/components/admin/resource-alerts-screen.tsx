@@ -13,6 +13,7 @@ import { useAdminRouteIsActive } from './admin-page-cache';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
+import ledger from './billing-tables.module.css';
 import { TableLoadingState } from './shared/table-loading-state';
 import { Button } from '@/components/ui/button';
 import { AdminSelectField } from './shared/admin-select-field';
@@ -22,10 +23,10 @@ const labels: Record<ResourceAlertStatus, string> = { pending: '待处理', unve
 const types: Record<string, string> = { ecs: '云主机', disk: '系统盘', eip: 'EIP', nat_gateway: 'NAT', eni: '网卡', vpc: 'VPC',
   vswitch: '交换机', security_group: '安全组', network_acl: 'ACL', route_table: '路由表', snat_entry: 'SNAT', dnat_entry: 'DNAT' };
 const columns: readonly AdminDataColumn[] = [
-  { id: 'resource', label: '资源', priority: 'primary', width: '18rem' },
-  { id: 'source', label: '所属实例 / 地域', priority: 'secondary', width: '18rem' },
-  { id: 'reason', label: '告警原因', priority: 'primary', minWidth: '20rem' },
-  { id: 'action', label: '操作', priority: 'primary', width: '8.5rem' },
+  { id: 'resource', label: '资源', priority: 'primary', width: '24%', minWidth: '11rem' },
+  { id: 'source', label: '所属实例 / 地域', priority: 'primary', width: '25%', minWidth: '10rem' },
+  { id: 'reason', label: '告警原因', priority: 'primary', width: 'auto', minWidth: '16rem' },
+  { id: 'action', label: '操作', priority: 'primary', width: '7.5rem', minWidth: '7.5rem', align: 'right' },
 ];
 type Review = { preview: ResourceReclaimPreview; workspaceId: string; idempotencyKey: string };
 
@@ -121,7 +122,7 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
   if (!session.isReady || !session.token) return null;
   if (!session.profile?.isPlatformManager) return <p className="admin-empty">仅管理员可查看和处理资源告警。</p>;
   const visible = (rows ?? []).filter(row => filter === 'all' || (filter === 'open' ? row.status !== 'resolved' : row.status === filter));
-  return <section aria-label="资源告警" className="mt-3 grid min-w-0 gap-3">
+  return <section aria-label="资源告警" className={`mt-3 grid min-w-0 gap-3 ${ledger.alerts}`}>
     <div className="flex flex-wrap items-center gap-2">
       <h2 className="mr-auto text-sm font-semibold">资源告警</h2>
       <AdminSelectField ariaLabel="告警状态" className="h-8 w-28" value={filter} onValueChange={value => setFilter(value as typeof filter)} options={[{ value: 'open', label: '未解决' }, { value: 'all', label: '全部' }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]} />

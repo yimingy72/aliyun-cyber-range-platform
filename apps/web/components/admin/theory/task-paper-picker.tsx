@@ -23,13 +23,13 @@ export function TaskPaperPicker({ current, onClose, onSelect }: {
   const [selection, setSelection] = useState(current);
   const query = new URLSearchParams({ view, page: String(page), pageSize: '20', search });
   const list = useTheoryRead<PageData<PaperRow>>(api.request, `${contentApi}/papers?${query}`);
-  return <AdminDialog open title="选择试卷" size="wide" closeLabel="关闭选择试卷" initialFocusRef={input}
+  return <AdminDialog open title="选择试卷" size="wide" closeLabel="关闭选择试卷" initialFocusRef={input} className={styles.taskPaperPicker}
     onOpenChange={open => { if (!open) onClose(); }} footer={<>
       {selection && <span className={styles.selectedPaper} title={selection.title}>已选 {selection.title}</span>}
       <Button type="button" variant="outline" onClick={onClose}>取消</Button>
       <Button type="button" disabled={!selection || Boolean(list.error)} onClick={() => { if (selection) onSelect(selection); }}>确认试卷</Button>
     </>}>
-    <div className="grid min-w-0 gap-2">
+    <div className={styles.taskPaperList}>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex gap-1" data-cel-view-buttons="" role="group" aria-label="试卷来源">
           {([['platform', '平台试卷'], ['mine', '我的试卷']] as const).map(([value, label]) =>
@@ -48,15 +48,18 @@ export function TaskPaperPicker({ current, onClose, onSelect }: {
       <RecordsTable<PaperRow> label="候选试卷" rows={list.data?.items} id={row => row.id}
         footer={<Paging label="候选试卷分页" page={page} total={list.data?.total} isPending={!list.data && !list.error} onPageSelect={setPage} />}
         error={list.error} retry={list.retry} empty="没有符合条件的试卷。" columns={[
-          { id: 'pick', label: '选择', width: '3.5rem', priority: 'primary' },
+          { id: 'pick', label: '选择', width: '4rem', priority: 'primary' },
           { id: 'title', label: '试卷', width: 'auto', minWidth: '9rem', priority: 'primary' },
-          { id: 'category', label: '题卷类型', width: '7rem', priority: 'primary' },
-          { id: 'count', label: '题数', width: '4rem', priority: 'primary', align: 'right' },
-          { id: 'points', label: '总分', width: '4rem', priority: 'primary', align: 'right' },
+          { id: 'category', label: '题卷类型', width: '8rem', priority: 'secondary' },
+          { id: 'count', label: '题数', width: '4.5rem', priority: 'secondary', align: 'right' },
+          { id: 'points', label: '总分', width: '7rem', priority: 'secondary', align: 'right' },
         ]} cell={(row, column) => {
-          if (column === 'pick') return <input type="radio" name="task-paper-version" aria-label={`选择 ${row.title}`}
+          if (column === 'pick') return <input type="radio" id={`task-paper-${row.versionId}`} name="task-paper-version" aria-label={`选择 ${row.title}`}
             checked={selection?.id === row.versionId} onChange={() => setSelection({ id: row.versionId, title: row.title, hasEnvironmentQuestions: row.hasEnvironmentQuestions })} />;
-          if (column === 'title') return <span className="block truncate" title={row.title}>{row.title}</span>;
+          if (column === 'title') return <label htmlFor={`task-paper-${row.versionId}`} className="block cursor-pointer">
+            <span className={styles.multilineTitle} title={row.title}>{row.title}</span>
+            <span className={styles.compactMeta}>{assessmentCategory(row.category)} · {row.questionCount} 题 · {row.totalPoints} 分</span>
+          </label>;
           if (column === 'category') return assessmentCategory(row.category);
           return <span className="font-mono tabular-nums">{column === 'count' ? row.questionCount : row.totalPoints}</span>;
         }} />

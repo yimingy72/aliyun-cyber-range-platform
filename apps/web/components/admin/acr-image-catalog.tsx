@@ -10,17 +10,18 @@ import { TableRow } from '@/components/ui/table';
 import { fetchAcrImageCatalog, syncAcrImageCatalog } from '../../lib/admin-api';
 import { isUnauthorizedAdminError } from '../../lib/admin-screen';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
-import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
+import { ImageTableName } from './image-table-name';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'repository', label: '镜像仓库', priority: 'primary' },
-  { id: 'tag', label: '镜像标签', priority: 'primary', width: '9rem' },
-  { id: 'instance', label: 'ACR 实例', priority: 'secondary', width: '12rem' },
-  { id: 'region', label: '地域', priority: 'secondary', width: '9rem' },
-  { id: 'registry', label: '仓库域名', priority: 'tertiary', width: '19rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
+  { id: 'repository', label: '镜像仓库', priority: 'primary', width: 'auto', minWidth: '9rem' },
+  { id: 'tag', label: '镜像标签', priority: 'primary', width: 'clamp(9rem, 25cqw, 17rem)' },
+  { id: 'instance', label: 'ACR 实例', priority: 'tertiary', width: '11rem' },
+  { id: 'region', label: '地域', priority: 'secondary', width: '10rem' },
+  { id: 'registry', label: '仓库域名', priority: 'detail', width: '26cqw' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '6rem' },
 ];
 
 export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, readOnly, logout, onCatalogChanged }: {
@@ -102,7 +103,7 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
         {catalog.regionCount} 个地域 · {catalog.instanceCount} 个实例 · {catalog.repositoryCount} 个仓库 · {catalog.imageCount} 个镜像标签
       </p> : null}
       <AdminDataTable rangeDirectory columns={columns} label="ACR 容器镜像" isRefreshing={syncing && Boolean(catalog?.syncedAt)}>
-        {visible => {
+        {(visible, displayed) => {
           if (failure && !catalog?.syncedAt) return <AdminDataTableState columns={visible} title="无法读取 ACR 目录" description={failure} variant="error" />;
           if (!catalog || (syncing && !catalog.syncedAt)) return <TableLoadingState columnCount={visible.length} rowCount={4} label="正在读取 ACR 目录" />;
           if (!catalog.items.length) return <AdminDataTableState columns={visible} title={catalog.syncedAt ? '没有匹配的 ACR 镜像' : '尚未同步 ACR 镜像'}
@@ -110,8 +111,12 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
           const [repo, tag, instance, region, registry, status] = visible;
           return catalog.items.map(item => (
             <TableRow key={item.id}>
-              <AdminDataTableCell column={repo!}><AdminDataTableText>{item.repository}</AdminDataTableText></AdminDataTableCell>
-              <AdminDataTableCell column={tag!}><AdminDataTableText tooltipContent={item.digest ?? undefined}>{item.tag}</AdminDataTableText></AdminDataTableCell>
+              <AdminDataTableCell column={repo!}>
+                <ImageTableName name={item.repository} summary={displayed.includes(region!) ? undefined : `${item.region} · ${item.status === 'NORMAL' ? '正常' : item.status}`}
+                  details={{ 镜像标签: item.tag, 摘要: item.digest || '—', 'ACR 实例': item.instance, 地域: item.region,
+                    仓库域名: item.domains.join('、') || '—', 状态: item.status === 'NORMAL' ? '正常' : item.status }} />
+              </AdminDataTableCell>
+              <AdminDataTableCell column={tag!}><AdminDataTableText tooltipContent={item.digest ? `${item.tag} · ${item.digest}` : undefined}>{item.tag}</AdminDataTableText></AdminDataTableCell>
               <AdminDataTableCell column={instance!}>{item.instance}</AdminDataTableCell>
               <AdminDataTableCell column={region!}>{item.region}</AdminDataTableCell>
               <AdminDataTableCell column={registry!}><AdminDataTableText tooltipContent={item.domains.length > 1 ? item.domains.join(' · ') : undefined}>{item.domains[0] ?? '—'}</AdminDataTableText></AdminDataTableCell>

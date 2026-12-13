@@ -19,10 +19,10 @@ import { QuestionWpPreview as MarkdownWp } from './question-wp';
 export type SelectedQuestion = QuestionRow & { subquestions?: Omit<Subquestion, 'answers'>[] };
 const columns: AdminDataColumn[] = [
   { id: 'pick', label: '勾选', width: '3.75rem', priority: 'primary' },
-  { id: 'title', label: '题目名称', width: 'auto', minWidth: '14rem', priority: 'primary' },
-  { id: 'type', label: '题型', width: '5.5rem', priority: 'primary' },
-  { id: 'creator', label: '创建人', width: '8rem', priority: 'primary' },
-  { id: 'points', label: '默认分值', width: '6.5rem', priority: 'primary', align: 'right' },
+  { id: 'title', label: '题目名称', width: 'auto', minWidth: '7rem', priority: 'primary' },
+  { id: 'type', label: '题型', width: '5.5rem', priority: 'secondary' },
+  { id: 'creator', label: '创建人', width: '9rem', priority: 'secondary' },
+  { id: 'points', label: '默认分值', width: '7rem', priority: 'secondary', align: 'right' },
 ];
 
 export function PaperQuestionPicker({ existing, initialCategory, visibility, onCancel, onConfirm }: {
@@ -107,11 +107,16 @@ export function PaperQuestionPicker({ existing, initialCategory, visibility, onC
           const versionInPaper = existing.get(row.id);
           const newer = versionInPaper !== undefined && versionInPaper !== row.versionId;
           const name = questionDisplayText(row);
-          if (key === 'title') return <div className={styles.candidateTitle}>
-            <span className={styles.questionText}>{name}</span>
-            {newer && <span className={styles.versionNote}>有新版</span>}
-            {row.tags.length > 0 && <span className={styles.candidateTags} title={row.tags.join('、')}>{row.tags.join(' · ')}</span>}
-          </div>;
+          if (key === 'title') return <>
+            <div className={styles.candidateTitle}>
+              <span className={styles.questionText} title={name}>{name}</span>
+              {newer && <span className={styles.versionNote}>有新版</span>}
+              {row.tags.length > 0 && <span className={styles.candidateTags} title={row.tags.join('、')}>{row.tags.join(' · ')}</span>}
+            </div>
+            <span className={styles.compactMeta} title={row.creator.displayName}>
+              {kindName(row.type)} · {row.defaultPoints} 分 · {row.creator.displayName}
+            </span>
+          </>;
           if (key === 'type') return kindName(row.type);
           if (key === 'creator') return <AdminDataTableText>{row.creator.displayName}</AdminDataTableText>;
           if (key === 'wp') return row.hasWp && api.allowed('teaching.question.read')

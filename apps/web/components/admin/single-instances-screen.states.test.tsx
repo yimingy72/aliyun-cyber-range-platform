@@ -1,6 +1,5 @@
 import React from 'react';
 import { formatAdminDateTime } from '@/lib/admin-screen';
-import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -229,6 +228,22 @@ describe('SingleInstancesScreen list states', () => {
     expect(cellFor('创建人')).toBe('admin');
   });
 
+  it('retains status, time and actions in narrow history rows and expands the remaining fields', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(345);
+    searchParamsState.value = 'view=history';
+    fetchSingleInstancesMock.mockResolvedValue({ batches: [historyBatch], standaloneInstances: [] });
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    const row = (await screen.findByText('history-batch')).closest('tr')!;
+    expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(['name', 'status', 'actions']);
+    expect(row.cells[0].textContent).toContain(formatAdminDateTime(historyBatch.batch.expiresAt));
+    expect(row.cells[1].textContent).toContain('已销毁');
+    expect(within(row).getByRole('button', { name: '导出批次 history-batch' })).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: '展开字段 history-batch' }));
+    expect(screen.getByText('47.1.2.3').closest('td')?.colSpan).toBe(3);
+    fireEvent.click(within(row).getByRole('button', { name: '收起字段 history-batch' }));
+    expect(screen.queryByText('47.1.2.3')).toBeNull();
+  });
+
   it('renders an active-list error inside the table body and retries in place', async () => {
     fetchSingleInstancesMock
       .mockRejectedValueOnce(new Error('network unavailable'))
@@ -240,7 +255,7 @@ describe('SingleInstancesScreen list states', () => {
     const table = screen.getByRole('table', { name: '实例列表' });
 
     expect(table).toBeTruthy();
-    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe('var(--instance-actions-width, 11.5rem)');
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
 
     expect(await screen.findByText('web-lab-01')).toBeTruthy();

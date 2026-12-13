@@ -83,7 +83,7 @@ function RoleDetailContent({ context, roleId, copyFrom, initialEdit = false, ret
         {error ? <AdminNotice className="mt-4" tone="error" actions={<Button variant="outline" onClick={() => void reload()}>重试加载</Button>}>{error}</AdminNotice>
           : !data ? <ContentActivity label="正在加载角色" />
             : readOnlyRole ? <div className="grid gap-6 py-5">
-              <dl className="grid grid-cols-3 gap-4 border-b border-border pb-5 text-sm"><div><dt className="text-muted-foreground">角色类型</dt><dd className="mt-1">{readOnlyRole.preset ? '预置角色 · 只读' : '自定义角色'}</dd></div><div><dt className="text-muted-foreground">主要模块</dt><dd className="mt-1">{roleModules(readOnlyRole)}</dd></div><div><dt className="text-muted-foreground">关联用户</dt><dd className="mt-1 font-mono tabular-nums">{readOnlyRole.memberCount ?? '未取得'}</dd></div><div className="col-span-3"><dt className="text-muted-foreground">说明</dt><dd className="mt-1">{roleDescription(readOnlyRole) || '未填写'}</dd></div></dl>
+              <dl className="grid gap-4 border-b border-border pb-5 text-sm [overflow-wrap:anywhere] sm:grid-cols-3"><div><dt className="text-muted-foreground">角色类型</dt><dd className="mt-1">{readOnlyRole.preset ? '预置角色 · 只读' : '自定义角色'}</dd></div><div><dt className="text-muted-foreground">主要模块</dt><dd className="mt-1">{roleModules(readOnlyRole)}</dd></div><div><dt className="text-muted-foreground">关联用户</dt><dd className="mt-1 font-mono tabular-nums">{readOnlyRole.memberCount ?? '未取得'}</dd></div><div className="sm:col-span-3"><dt className="text-muted-foreground">说明</dt><dd className="mt-1">{roleDescription(readOnlyRole) || '未填写'}</dd></div></dl>
               <section id="permissions" aria-label="权限明细"><PermissionGroups catalog={data.catalog} selected={readOnlyRole.permissions} readOnly /></section>
               <p className="text-sm text-muted-foreground">适用范围为{readOnlyRole.availableScopes.map(scope => scopeLabels[scope]).join('、') || '暂无可授予范围'}。实际对象仍按账号的有效授权、固定归属与班级关系核验。</p>
             </div> : null}
@@ -105,7 +105,7 @@ function PermissionGroups({ catalog, selected, readOnly = false, disabled = fals
       {sections.map(section => <div className="grid min-w-0 gap-3" key={section.title} role="group" aria-label={section.title || group}>
         {section.title ? <div className="grid gap-1"><h2 className="text-sm font-semibold">{section.title}</h2><p className="text-xs leading-relaxed text-muted-foreground">{section.description}</p></div>
           : section.description ? <p className="text-xs leading-relaxed text-muted-foreground">{section.description}</p> : null}
-        <div className="grid grid-cols-2 gap-x-8 gap-y-3">{section.items.map(item => <label className="flex min-w-0 items-start gap-2 text-sm" key={item.key}>
+        <div className="grid gap-x-8 gap-y-3 sm:grid-cols-2">{section.items.map(item => <label className="flex min-w-0 items-start gap-2 text-sm" key={item.key}>
           <Checkbox aria-label={item.label} checked={selected.includes(item.key)} disabled={readOnly || disabled} onCheckedChange={checked => onChange?.(item.key, checked === true)} />
           <span className="min-w-0 break-words">{item.label}</span>
         </label>)}</div>
@@ -130,6 +130,17 @@ export function RoleEditor({ mode, role, catalog, token, title, onClose, returnF
   const [permissions, setPermissions] = useState(initial.current.permissions);
   const [baseline, setBaseline] = useState(role);
   const [impact, setImpact] = useState<(PageResult<RoleImpact> & { revision: number }) | null>(null);
+  const impactHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!impact || !impactHeading.current) return;
+    const heading = impactHeading.current;
+    heading.focus({ preventScroll: true });
+    const body = heading.closest('.admin-dialog-body');
+    if (body) {
+      const inset = parseFloat(getComputedStyle(body).paddingTop) || 0;
+      body.scrollTop += heading.getBoundingClientRect().top - body.getBoundingClientRect().top - inset;
+    }
+  }, [impact]);
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -174,13 +185,13 @@ export function RoleEditor({ mode, role, catalog, token, title, onClose, returnF
   const form = <div className="grid gap-6 py-5">
     <form id="platform-role-form" className="grid gap-6" onSubmit={event => { event.preventDefault(); void submit(); }}>
       {error ? <AdminNotice tone="error" actions={stale ? <Button type="button" variant="outline" disabled={busy} onClick={() => void loadImpact(1, true)}>重新核对当前角色</Button> : undefined}>{error}</AdminNotice> : null}
-      <div className="grid grid-cols-2 gap-4"><label className="grid gap-2 text-sm">角色名称<Input aria-label="角色名称" required maxLength={40} disabled={busy} value={name} onChange={event => { setName(event.target.value); invalidate(); }} /></label>
+      <div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-2 text-sm">角色名称<Input aria-label="角色名称" required maxLength={40} disabled={busy} value={name} onChange={event => { setName(event.target.value); invalidate(); }} /></label>
         <label className="grid gap-2 text-sm">说明<Input aria-label="角色说明" maxLength={120} disabled={busy} value={description} onChange={event => { setDescription(event.target.value); invalidate(); }} /></label></div>
       {mode === 'copy' && role && role.permissions.some(key => !allowed.has(key)) ? <AdminNotice tone="info">此副本仅保留允许自定义的功能，平台管理等专用能力不会复制。请核对所需功能。</AdminNotice> : null}
       <PermissionGroups catalog={catalog} selected={permissions} disabled={busy} onChange={(key, checked) => { setPermissions(current => checked ? [...current, key] : current.filter(item => item !== key)); invalidate(); }} />
     </form>
     {rechecked && baseline ? <section className="grid gap-2 border-t border-border pt-4 text-sm" aria-label="当前角色核对"><h2 className="font-semibold">当前服务器角色</h2><p>{baseline.name} · 版本 <span className="font-mono">{baseline.revision}</span> · 关联用户 <span className="font-mono">{baseline.memberCount ?? '未取得'}</span></p><p>{catalog.filter(item => baseline.permissions.includes(item.key)).map(item => item.label).join('、')}</p><p className="text-muted-foreground">草稿已保留，请对照当前角色重新核对本次修改。</p></section> : null}
-    {impact ? <section className="grid gap-3 border-t border-border pt-4" aria-label="角色变更影响"><h2 className="text-base font-semibold">本次变更影响 {impact.total} 项用户授权</h2><p className="text-sm text-muted-foreground">角色版本 <span className="font-mono">{impact.revision}</span>，保存时再次核验。账号有效功能与范围将按新角色重新计算。</p>
+    {impact ? <section className="grid gap-3 border-t border-border pt-4 [overflow-wrap:anywhere]" aria-label="角色变更影响"><h2 ref={impactHeading} tabIndex={-1} className="text-base font-semibold">本次变更影响 {impact.total} 项用户授权</h2><p className="text-sm text-muted-foreground">角色版本 <span className="font-mono">{impact.revision}</span>，保存时再次核验。账号有效功能与范围将按新角色重新计算。</p>
       {impact.items.length ? <ul className="divide-y divide-border text-sm">{impact.items.map(item => <li className="flex justify-between gap-4 py-2" key={item.id}><span>{item.user.displayName || item.user.loginUsername}<span className="ml-2 font-mono text-xs text-muted-foreground">{item.user.loginUsername}</span></span><span>{scopeLabels[item.scopeType]}{item.scopeType === 'class' && item.scopeId ? ` · ${item.scopeId}` : ''} · {item.user.status === 'active' ? '已启用' : '已停用'}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">当前没有用户使用此角色。</p>}
       {impact.total > impact.pageSize && <FixedPagePagination label="角色变更影响分页" page={impact.page} pageSize={impact.pageSize}
         total={impact.total} isPending={busy} onPageSelect={value => void loadImpact(value)} />}

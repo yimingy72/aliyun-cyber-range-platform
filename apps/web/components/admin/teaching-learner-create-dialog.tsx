@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AdminApiError } from '@/lib/admin-api';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { TeachingClassSelect } from './teaching-class-select';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { createTeachingLearner, fetchTeachingLearnerOperation, retryTeachingLearnerOperation, reconcileTeachingLearnerOperation,
   type TeachingClass, type TeachingLearnerOperation } from '@/lib/teaching-api';
@@ -77,7 +77,11 @@ export function TeachingLearnerCreateDialog({ classes, initialClassId, fixedClas
   return <><TeachingConfigSheet title="创建学员账号" pending={busy} returnFocusId="create-teaching-learner" onClose={draft.close} footer={<><Button variant="outline" disabled={busy} onClick={draft.close}>{operation ? '关闭' : '取消'}</Button>{!operation ? <Button type="submit" form="teaching-learner-create" disabled={busy || !ready}>{busy ? '正在创建…' : operationId.current && error ? '重试本次创建' : '创建学员'}</Button> : null}</>}>
     {error ? <AdminNotice tone="error" className="mb-4">{error}</AdminNotice> : null}
     {!operation ? <form id="teaching-learner-create" className="grid gap-4" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <AdminFormField label="所属班级" required><Select value={classId} disabled={busy || Boolean(operationId.current) || Boolean(fixedClassId)} onValueChange={setClassId}><SelectTrigger aria-label="新学员所属班级"><SelectValue /></SelectTrigger><SelectContent>{classes.map(item => <SelectItem value={item.id} key={item.id}>{item.name}（{item.code}）</SelectItem>)}</SelectContent></Select>{target ? <span className="text-xs text-muted-foreground">有效至 <span className="font-mono">{localDateTime(target.expiresAt)}</span></span> : null}</AdminFormField>
+      <AdminFormField label="所属班级" required>
+        <TeachingClassSelect label="新学员所属班级" classes={classes} value={classId} onValueChange={setClassId}
+          disabled={busy || Boolean(operationId.current) || Boolean(fixedClassId)} />
+        {target ? <span className="text-xs text-muted-foreground wrap-anywhere">{fixedClassId ? `${target.name}（${target.code}） · ` : null}有效至 <span className="font-mono">{localDateTime(target.expiresAt)}</span></span> : null}
+      </AdminFormField>
       <AdminFormField htmlFor="learner-new-username" label="用户名" required hint="支持中文，同班唯一。"><Input id="learner-new-username" aria-label="新学员用户名" autoComplete="off" disabled={busy || Boolean(operationId.current)} required maxLength={64} value={username} onChange={event => setUsername(event.target.value)} /></AdminFormField>
       <AdminFormField htmlFor="learner-new-password" label="初始密码（可选）" hint="留空生成独立随机密码；自填需满足身份服务密码策略。创建成功后可查看、复制或下载账号密码。"><Input id="learner-new-password" aria-label="新学员初始密码" type="password" autoComplete="new-password" disabled={busy || Boolean(operationId.current)} maxLength={256} value={password} onChange={event => setPassword(event.target.value)} /></AdminFormField>
     </form> : <div className="grid gap-4" aria-label="学员开通结果"><AdminNotice tone={operation.state === 'completed' ? 'success' : operation.state === 'failed' ? 'error' : 'warning'}>{operation.message}</AdminNotice><details className="text-xs text-muted-foreground"><summary className="cursor-pointer">操作编号</summary><p className="mt-1 break-all font-mono">{operation.id}</p></details>{operation.state !== 'completed' ? <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => void run(signal => fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}>刷新开通状态</Button>{operation.allowedActions.retry ? <Button variant="outline" disabled={busy} onClick={() => void run(signal => retryTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}>重试身份同步</Button> : null}</div> : null}

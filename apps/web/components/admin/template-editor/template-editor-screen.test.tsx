@@ -1243,6 +1243,21 @@ describe('TemplateEditorScreen', () => {
     expect(screen.getByLabelText('主机名')).toBeTruthy();
   });
 
+  it('keeps the phone canvas open until the selected node properties are requested', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      render(<TemplateEditorScreen template={templateFixture()} />);
+      fireEvent.click(screen.getByRole('button', { name: '虚拟主机 virtual client' }));
+      expect(screen.queryByLabelText('主机名')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /展开节点属性 ECS 1/ }));
+      expect(screen.getByLabelText('主机名')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '收起节点属性' }));
+      expect(screen.getByRole('button', { name: /展开节点属性 ECS 1/ })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('creates new ECS nodes with 2 CPU and 2 GB memory', () => {
     render(<TemplateEditorScreen template={templateFixture()} />);
 

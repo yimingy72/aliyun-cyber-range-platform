@@ -30,14 +30,15 @@ import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminSelectField } from './shared/admin-select-field';
 import { useAdminSession } from './use-admin-session';
+import ledger from './billing-tables.module.css';
 
 const columns:readonly AdminDataColumn[]=[
-  {id:'name',label:'账目',priority:'primary',minWidth:'17rem'},
+  {id:'name',label:'账目',priority:'primary',width:'auto',minWidth:'12.5rem'},
   {id:'type',label:'类型',priority:'secondary',width:'8rem'},
-  {id:'amount',label:'已出账金额',priority:'primary',width:'13rem',align:'right'},
+  {id:'amount',label:'已出账金额',priority:'primary',width:'clamp(11rem, 19cqi, 17rem)',minWidth:'11rem',align:'right'},
   {id:'status',label:'出账状态',priority:'primary',width: ADMIN_TABLE_WIDTHS.status},
-  {id:'created',label:'创建时间',priority:'secondary',width: ADMIN_TABLE_WIDTHS.dateTime},
-  {id:'action',label:'操作',priority:'primary',width:'6rem'},
+  {id:'created',label:'创建时间',priority:'tertiary',width: ADMIN_TABLE_WIDTHS.dateTime},
+  {id:'action',label:'操作',priority:'primary',width:'6.5rem',minWidth:'6.5rem'},
 ];
 const kinds:Record<BillingEntry['kind'],string>={single:'单实例',range:'编排实例',platform_image:'镜像 / 快照',platform_bucket:'对象存储',resource:'独立资源',platform_import:'镜像上传'};
 const uses:Record<string,string>={creating:'创建中',active:'使用中',partially_released:'部分回收',released:'已回收',failed:'任务失败',allocation_ended:'费用归属结束'};
@@ -181,15 +182,19 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
     const batch=entry.rowType==='batch'&&Boolean(entry.members?.length);
     const isExpanded=batch&&expanded.has(entry.id);
     const activate=()=>batch?toggle(entry.id):setSelectedEntry(entry);
+    const kind=batch?entry.kind==='range'?'编排批次':'实例批次':kinds[entry.kind];
+    const created=formatAdminDateTime(entry.createdAt);
+    const metadata=[!visibleColumns.some(column=>column.id==='type')&&kind,!visibleColumns.some(column=>column.id==='created')&&created].filter(Boolean).join(' · ');
     const values:Record<string,ReactNode>={
       name:<div className={`grid min-w-0 gap-1 ${child?'pl-6':''}`}>
         <AdminDataTableText className="font-medium">{entry.name}</AdminDataTableText>
         <span className="truncate text-xs text-muted-foreground">{[entry.ownerUsername??(entry.ownerUserId?entry.ownerUserId:'平台公共'),batch?`${entry.members?.length} 个实例`:entry.sourceInstanceName??uses[entry.lifecycleStatus]].filter(Boolean).join(' · ')}</span>
+        {metadata&&<span className="whitespace-normal text-xs text-muted-foreground">{metadata}</span>}
       </div>,
-      type:batch?entry.kind==='range'?'编排批次':'实例批次':kinds[entry.kind],
+      type:kind,
       status:<BillingDocumentBadge entry={entry}/>,
       amount:<span className={batch?'font-semibold':'font-medium'}><BillingAmounts amounts={entry.amounts}/></span>,
-      created:<span className="text-xs text-muted-foreground">{formatAdminDateTime(entry.createdAt)}</span>,
+      created:<span className="text-xs text-muted-foreground">{created}</span>,
       action:<Button id={`${actionPrefix}-${entry.id}`} variant="outline" size="sm" type="button" className="min-w-16 px-2 text-xs"
         aria-label={batch?`${isExpanded?'收起':'展开'}批次 ${entry.name}`:`查看 ${entry.name} 账单详情`}
         aria-expanded={batch?isExpanded:undefined} aria-haspopup={batch?undefined:'dialog'} onClick={activate}>
@@ -198,7 +203,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       </Button>,
     };
     return <TableRow key={entry.id} className={`cursor-pointer ${batch?'bg-muted/35':child?'bg-background':''}`}
-      onClick={event=>{if(canActivateBillingRow(event))activate();}}>{visibleColumns.map(column=><AdminDataTableCell key={column.id} column={column}>{values[column.id]}</AdminDataTableCell>)}</TableRow>;
+      onClick={event=>{if(canActivateBillingRow(event))activate();}}>{columns.map(column=><AdminDataTableCell key={column.id} column={column}>{values[column.id]}</AdminDataTableCell>)}</TableRow>;
   };
   if(legacy)return <LegacyBillingScreen apiBaseUrl={context.apiBaseUrl} visible={active} resourceAction={resourceAction}/>;
   const billedTotal = <div className="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto">
@@ -229,7 +234,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
         {(view==='user'&&userId||billStatus||range.startAt!==defaultRange.startAt||range.endAt!==defaultRange.endAt)?<Button type="button" size="sm" variant="ghost" onClick={()=>{setUserId('');setBillStatus('');updateRange(defaultRange);}}>清除筛选</Button>:null}
         {usersError?<Button variant="ghost" size="sm" type="button" className="col-span-full justify-self-start" onClick={()=>setUsersAttempt(value=>value+1)}>重试用户列表</Button>:null}
       </>;
-  return <div ref={screen} className="admin-screen admin-pagination-screen relative" data-testid="billing-lifecycle-screen">
+  return <div ref={screen} className={`admin-screen admin-pagination-screen relative ${ledger.page}`} data-testid="billing-lifecycle-screen">
     <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
       <>
         <AdminPageHeader title="账单费用" action={billingActions}
@@ -243,11 +248,11 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       {loadError?<AdminNotice tone="error" className="mb-3" actions={<Button variant="outline" size="sm" onClick={refresh}>重试加载</Button>}>{loadError}{result?' 当前显示上次数据。':''}</AdminNotice>:null}
       {actionError?<AdminNotice tone="error" className="mb-3">{actionError}</AdminNotice>:null}
       {result?.integrity&&result.integrity.unrepresentedRows>0?<AdminNotice tone="warning" role="alert" className="mb-3">有 {result.integrity.unrepresentedRows} 条出账明细尚未关联账目。</AdminNotice>:null}
-      <AdminPaginatedList footer={result&&result.total>0?<AdminPaginationControls label="账目分页" pagination={getPagination(result.total,page,pageSize)} pageSize={pageSize} isPending={loading} onPageSelect={value=>{closeDetail();setPage(value);}} onPageSizeChange={value=>{closeDetail();setPageSize(value);setPage(1);}}/>:null}>
-        <AdminDataTable rangeDirectory label="实例与平台资产账目" columns={columns} isRefreshing={loading&&Boolean(result)}>{visibleColumns=><>
-          {!result&&loading&&validRange?<TableLoadingState columnCount={visibleColumns.length} rowCount={6} label="正在加载账目" />:null}
+      <AdminPaginatedList className={`${ledger.list} ${ledger.entries}`} footer={result&&result.total>0?<AdminPaginationControls label="账目分页" pagination={getPagination(result.total,page,pageSize)} pageSize={pageSize} isPending={loading} onPageSelect={value=>{closeDetail();setPage(value);}} onPageSizeChange={value=>{closeDetail();setPageSize(value);setPage(1);}}/>:null}>
+        <AdminDataTable rangeDirectory label="实例与平台资产账目" columns={columns} isRefreshing={loading&&Boolean(result)}>{(allColumns,visibleColumns)=><>
+          {!result&&loading&&validRange?<TableLoadingState columnCount={allColumns.length} rowCount={6} label="正在加载账目" />:null}
           {result?.items.map(entry=><Fragment key={entry.id}>{row(entry,visibleColumns)}{entry.rowType==='batch'&&expanded.has(entry.id)?entry.members?.map(member=>row(member,visibleColumns,true)):null}</Fragment>)}
-          {result?.total===0?<AdminDataTableState columns={visibleColumns} variant="empty" title={billStatus?'当前筛选没有账目。':'当前账期没有账目。'} />:null}
+          {result?.total===0?<AdminDataTableState columns={allColumns} variant="empty" title={billStatus?'当前筛选没有账目。':'当前账期没有账目。'} />:null}
         </>}</AdminDataTable>
       </AdminPaginatedList>
     </section>

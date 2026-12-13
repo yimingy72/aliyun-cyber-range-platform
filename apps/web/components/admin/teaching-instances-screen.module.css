@@ -2,13 +2,13 @@
   padding-inline: 0.5rem;
 }
 
-@media (min-width: 1280px) {
+@container (min-width: 80rem) {
   .list :global(:is([data-slot='table-head'], [data-slot='table-cell'])[data-column-id]) {
     padding-inline: 0.75rem;
   }
 }
 
-@media (max-width: 1279px) {
+@container (width < 80rem) {
   .list :global(:is([data-slot='table-head'], [data-slot='table-cell'])[data-column-id='username']) {
     padding-inline-end: 0.25rem;
   }
@@ -28,11 +28,13 @@
 
 .list :global([data-column-id='status'] [data-slot='badge']) {
   padding-inline: 0.25rem;
+  white-space: normal;
+  text-align: center;
 }
 
 .connection {
   font-family: var(--font-mono, monospace);
-  font-size: var(--ui-font-row-body);
+  font-size: min(var(--ui-font-row-body), 0.875rem);
   font-variant-numeric: tabular-nums;
 }
 

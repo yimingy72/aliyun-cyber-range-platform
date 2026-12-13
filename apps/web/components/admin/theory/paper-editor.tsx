@@ -36,13 +36,16 @@ type Picked = {
 };
 
 const columns: AdminDataColumn[] = [
-  { id: 'position', label: '序号', width: '3.5rem', priority: 'primary' },
-  { id: 'question', label: '题目', width: 'auto', minWidth: '11rem', priority: 'primary' },
-  { id: 'type', label: '题型', width: '5.5rem', priority: 'primary' },
-  { id: 'tags', label: '标签', width: '8rem', priority: 'primary' },
-  { id: 'points', label: '卷内分值', width: '7rem', priority: 'primary', align: 'right' },
+  { id: 'position', label: '序号', width: '4rem', priority: 'secondary' },
+  { id: 'question', label: '题目', width: 'auto', minWidth: '8rem', priority: 'primary' },
+  { id: 'type', label: '题型', width: '5.5rem', priority: 'secondary' },
+  { id: 'tags', label: '标签', width: '10rem', priority: 'secondary' },
 ];
-const actionColumn: AdminDataColumn = { id: 'order', label: '操作', width: '7.75rem', priority: 'primary' };
+const pointsColumn: AdminDataColumn = { id: 'points', label: '卷内分值', width: '8rem', priority: 'primary', align: 'right' };
+const editColumn: AdminDataColumn = {
+  id: 'actions', label: '卷内分值与操作', width: '15rem', minWidth: '8rem', priority: 'primary',
+  header: <div className={styles.editCell}><span>卷内分值</span><span>操作</span></div>,
+};
 
 export function PaperEditor({ id }: { id: string }) {
   const router = useAdminRouter();
@@ -231,33 +234,37 @@ function PaperForm({ paper, back, initialTitle, writable }: {
         columns={[
           ...columns.filter(column => category === 'theory' || column.id !== 'type')
             .map(column => column.id === 'question' ? { ...column, label: category === 'theory' ? '题干' : '题目' } : column),
-          ...(writable ? [actionColumn] : []),
+          writable ? editColumn : pointsColumn,
         ]}
         cell={(item, key) => {
           const index = picked.indexOf(item);
           const visibleIndex = visible.indexOf(item);
           if (key === 'position') return <span className={styles.number}>{index + 1}</span>;
           const name = questionDisplayText(item.question);
-          if (key === 'question') return <span className={styles.questionText}>{name}</span>;
+          if (key === 'question') return <>
+            <span className={styles.compactMeta}>{index + 1} · {kindName(item.question.type)}</span>
+            <span className={styles.questionText} title={name}>{name}</span>
+            {item.question.tags.length > 0 && <span className={styles.compactMeta}>{item.question.tags.join('、')}</span>}
+          </>;
           if (key === 'type') return kindName(item.question.type);
           if (key === 'tags') return <AdminDataTableText>{item.question.tags.join('、') || '—'}</AdminDataTableText>;
-          if (key === 'points') {
-            if (item.subquestions?.length) return <Button type="button" id={`paper-item-${item.questionId}`} size="sm" variant="ghost"
+          const points = item.subquestions?.length
+            ? <Button type="button" id={`paper-item-${item.questionId}`} size="sm" variant="ghost"
               className={styles.number} aria-label={`${name}小题分值`} aria-haspopup="dialog" disabled={mutation.busy} onClick={() => setReadingId(item.questionId)}>
               {item.points}{writable && <Pencil aria-hidden="true" />}
-            </Button>;
-            return writable && item.question.type !== 'practical' ? <Input aria-label={`${name}分值`} className={styles.points}
+            </Button>
+            : writable && item.question.type !== 'practical' ? <Input aria-label={`${name}分值`} className={styles.points}
               disabled={mutation.busy} type="number" min=".01" max="10000" step=".01"
               value={item.points} aria-invalid={!validPoints(item.points)}
               onChange={event => change(picked.map(entry => entry === item ? { ...entry, points: event.target.value } : entry))} />
               : <span className={styles.number}>{item.points}</span>;
-          }
-          return <div className={styles.rowActions}>
+          if (!writable) return points;
+          return <div className={styles.editCell}>{points}<div className={styles.rowActions}>
             <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || !visibleIndex} onClick={() => move(item, visible[visibleIndex - 1])} aria-label="上移" title="上移"><ArrowUp aria-hidden="true" /></Button>
             <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || visibleIndex === visible.length - 1} onClick={() => move(item, visible[visibleIndex + 1])} aria-label="下移" title="下移"><ArrowDown aria-hidden="true" /></Button>
             <Button type="button" size="icon-sm" variant="ghost" disabled={mutation.busy} aria-label="移除" title="移除"
               onClick={() => change(picked.filter(entry => entry !== item))}><Trash2 aria-hidden="true" /></Button>
-          </div>;
+          </div></div>;
         }}
       />
     </form>
@@ -296,9 +303,9 @@ function PaperItemDialog({ item, onClose, onApply }: {
     </>}>
     {scores.length > 0 && <section className={styles.scoreEditor} aria-label="实操小题分值">
       {scores.map((sub, index) => <div key={sub.id}>
-        <span>{sub.prompt}</span>
+        <span id={`subquestion-prompt-${index}`}>{sub.prompt || `Flag ${index + 1}`}</span>
         {onApply ? <Input type="number" className={styles.points} min=".01" max="10000" step=".01" value={sub.points}
-          aria-label={`${item.question.title}小题 ${index + 1} 分值`} aria-invalid={!validPoints(sub.points)}
+          aria-label={`${item.question.title}小题 ${index + 1} 分值`} aria-describedby={`subquestion-prompt-${index}`} aria-invalid={!validPoints(sub.points)}
           onChange={event => setScores(previous => previous.map(entry => entry.id === sub.id ? { ...entry, points: event.target.value } : entry))} />
           : <span className={styles.number}>{sub.points} 分</span>}
       </div>)}

@@ -2,7 +2,7 @@
 import React from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RangeInstanceTopologyWorkspace } from './range-instance-topology-workspace';
@@ -102,6 +102,20 @@ function createWorkspaceProps(editable: boolean) {
 }
 
 describe('RangeInstanceTopologyWorkspace', () => {
+  it('keeps phone selection visible with an explicit, collapsible property control', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const props = createWorkspaceProps(true);
+    render(<RangeInstanceTopologyWorkspace {...props} />);
+    expect(screen.queryByLabelText('名称')).toBeNull();
+    props.onSelectionChange.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '展开节点属性 Web ECS' }));
+    expect((screen.getByLabelText('名称') as HTMLInputElement).value).toBe(ecsNode.label);
+    fireEvent.click(screen.getByRole('button', { name: '收起节点属性' }));
+    expect(screen.queryByLabelText('名称')).toBeNull();
+    expect(props.onSelectionChange).not.toHaveBeenCalled();
+    expect(props.onViewportCommit).not.toHaveBeenCalled();
+  });
+
   it('renders the shared flow workbench with an editable instance property panel', () => {
     render(<RangeInstanceTopologyWorkspace {...(createWorkspaceProps(true) as any)} />);
 

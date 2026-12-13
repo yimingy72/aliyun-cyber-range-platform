@@ -18,13 +18,14 @@ import { ImportPagination } from './teaching-import-pagination';
 import { TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
 import { teachingErrorMessage, useTeachingWorkspaceScope } from './teaching-workspace-scope';
 import { useAdminData } from './use-admin-data';
+import styles from './teaching-lists.module.css';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'learner', label: '原学员 / 行号', priority: 'primary', width: '9rem' },
-  { id: 'class', label: '原班级', priority: 'primary', width: '9rem' },
-  { id: 'result', label: '状态', priority: 'primary', width: '7rem' },
-  { id: 'message', label: '核验情况', priority: 'primary', minWidth: '13rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
+  { id: 'learner', label: '原学员 / 行号', priority: 'primary', width: 'auto', minWidth: '7rem' },
+  { id: 'class', label: '原班级', priority: 'secondary', width: 'auto', minWidth: '8rem' },
+  { id: 'result', label: '状态', priority: 'primary', width: '9rem', minWidth: '6rem' },
+  { id: 'message', label: '核验情况', priority: 'secondary', width: 'auto', minWidth: '10rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '12rem', minWidth: '6.25rem' },
 ];
 const statusLabels: Record<string, string> = { pending: '待核验', failed: '失败待核验', running: '处理中', identity_unconfirmed: '目录结果待核验', queued: '等待绑定', completed: '已完成' };
 
@@ -101,16 +102,16 @@ export function TeachingLegacyImports({ context, classId, page, onPage }: {
   return <>
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
     <p className="my-3 text-xs text-muted-foreground">历史未完成记录按原稳定身份核验。确认原 subject 与发行方后继续原记录，密码交付可从原学员重置密码处理。</p>
-    <AdminPaginatedList footer={<ImportPagination label="历史导入分页" page={page} total={data?.total} pageSize={data?.pageSize ?? 25} loading={loading && context.canLoad && Boolean(workspaceId)} onPage={onPage} />}>
-      <AdminDataTable label="历史导入待核验记录" columns={columns}>{tableColumns => loading && context.canLoad && workspaceId ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载历史待核验记录" />
+    <AdminPaginatedList className={`${styles.list} ${styles.results}`} footer={<ImportPagination label="历史导入分页" page={page} total={data?.total} pageSize={data?.pageSize ?? 25} loading={loading && context.canLoad && Boolean(workspaceId)} onPage={onPage} />}>
+      <AdminDataTable label="历史导入待核验记录" columns={columns}>{(tableColumns, visible) => loading && context.canLoad && workspaceId ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载历史待核验记录" />
         : revoked || error || actionError && !target ? <AdminDataTableState columns={tableColumns} variant="error" title="历史记录无法读取" description={actionError || error || '权限或范围已变化，请返回重新核验。'} onRetry={reload} />
         : !context.canLoad || !workspaceId ? <AdminDataTableState columns={tableColumns} variant="empty" title="当前无法读取历史记录" description={isPlatformAdmin ? '请在工作台的「基础配置」核对账号配置。' : '请联系管理员核验账号配置。'} />
         : !data ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载历史待核验记录" />
           : data.items.length ? data.items.map(row => <TableRow key={`${row.batchId}:${row.operationKey}`}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id} className={column.id === 'message' ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
-            {column.id === 'learner' ? <div className="grid gap-1"><span className="block truncate" title={row.username}>{row.username}</span><span className="font-mono text-xs text-muted-foreground">原第 {row.lineNumber} 行</span></div> : null}
-            {column.id === 'class' ? <div className="grid gap-1"><span className="block truncate" title={row.class?.name}>{row.class?.name ?? '原班级未知'}</span><span className="font-mono text-xs text-muted-foreground">{row.class?.code}</span></div> : null}
+            {column.id === 'learner' ? <div className="grid gap-1 whitespace-normal wrap-anywhere"><span>{row.username}</span><span className="text-xs text-muted-foreground">原第 {row.lineNumber} 行</span></div> : null}
+            {column.id === (visible.length < columns.length ? 'learner' : 'class') ? <div className="grid gap-1"><span className="block truncate" title={row.class?.name}>{row.class?.name ?? '原班级未知'}</span><span className="text-xs text-muted-foreground whitespace-normal wrap-anywhere">{row.class?.code}</span></div> : null}
             {column.id === 'result' ? <span className="admin-pill admin-pill-warning">{statusLabels[row.status] ?? '待专项核验'}</span> : null}
-            {column.id === 'message' ? row.blockedReason ?? (row.externalSubject ? '原身份编号已记录，待核对并继续。' : '须核验原身份编号。') : null}
+            {column.id === (visible.length < columns.length ? 'result' : 'message') ? <span className="block whitespace-normal wrap-anywhere">{row.blockedReason ?? (row.externalSubject ? '原身份编号已记录，待核对并继续。' : '须核验原身份编号。')}</span> : null}
             {column.id === 'actions' ? <div className="flex flex-wrap gap-1"><Button size="sm" variant="outline" disabled={busy} onClick={() => void open(row)}>核验记录</Button>{row.operationId ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void original(row)}>原操作</Button> : null}</div> : null}
           </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={tableColumns} variant="empty" title="暂无历史待核验记录" description="旧导入中尚未完成的原行会保留在这里。" />}</AdminDataTable>
     </AdminPaginatedList>

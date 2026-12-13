@@ -14,17 +14,18 @@ import { AdminListViewTabs } from './shared/admin-list-toolbar';
 import { imageSourceIcons } from './shared/admin-workbench-icon';
 import { AdminWorkbenchControls } from './shared/admin-workbench-controls';
 import { AdminPageHeader } from './shared/admin-page-header';
-import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
+import { ImageTableName, imageNameColumn } from './image-table-name';
 import { TableLoadingState } from './shared/table-loading-state';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'displayName', label: '镜像名', priority: 'primary', width: ADMIN_TABLE_WIDTHS.imageNameWithoutType },
-  { id: 'imageId', label: '镜像 ID', priority: 'secondary', minWidth: ADMIN_TABLE_WIDTHS.identifier },
-  { id: 'regionId', label: '区域', priority: 'primary', width: '7rem' },
-  { id: 'platform', label: '系统', priority: 'secondary', width: '10rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: ADMIN_TABLE_WIDTHS.status },
+  { ...imageNameColumn, id: 'displayName' },
+  { id: 'imageId', label: '镜像 ID', priority: 'secondary', width: '12rem' },
+  { id: 'regionId', label: '区域', priority: 'secondary', width: '6rem' },
+  { id: 'platform', label: '系统', priority: 'tertiary', width: '13rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '7rem' },
 ];
 
 export function TencentImageCenterScreen({ apiBaseUrl, workspace }: { apiBaseUrl: string; workspace: CloudWorkspaceView }) {
@@ -83,8 +84,29 @@ export function TencentImageCenterScreen({ apiBaseUrl, workspace }: { apiBaseUrl
       <AdminPageHeader title="镜像中心" filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />} action={refreshAction} />
       {scopeTabs && <AdminWorkbenchControls views={scopeTabs} />}
       <TabsContent className="admin-list-toolbar-panel flex min-h-0 flex-1 flex-col" value={view}>
-        <AdminPaginatedList footer={!isLoading && !error && pagination.totalItems ? <AdminPaginationControls label="腾讯云镜像分页" pageSize={pageSize} pagination={pagination} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} /> : null}>
-          <AdminDataTable rangeDirectory columns={columns} isRefreshing={isLoading} label="腾讯云镜像目录">{visibleColumns => isLoading ? <TableLoadingState columnCount={visibleColumns.length} rowCount={3} label="正在查询腾讯云镜像" /> : error ? <AdminDataTableState columns={visibleColumns} title="镜像查询失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} /> : !rows.length ? <AdminDataTableState columns={visibleColumns} title="当前没有该类型镜像" description={view === 'cloud' ? '切换镜像类型或刷新查询。' : '当前账号尚未收录镜像。'} variant="empty" /> : rows.map(image => <TableRow key={`${image.regionId}:${image.imageId}`}>{visibleColumns.map(column => <AdminDataTableCell column={column} key={column.id}><AdminDataTableText>{column.id === 'status' ? (image.isAvailable ? '可用' : image.status) : column.id === 'regionId' ? cloudRegionLabel(image.regionId) : image[column.id as 'displayName' | 'imageId' | 'platform'] ?? '—'}</AdminDataTableText></AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
+        <AdminPaginatedList key={`${view}:${scope}`} footer={!isLoading && !error && pagination.totalItems ? <AdminPaginationControls label="腾讯云镜像分页" pageSize={pageSize} pagination={pagination} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} /> : null}>
+          <AdminDataTable rangeDirectory columns={columns} isRefreshing={isLoading} label="腾讯云镜像目录">
+            {(all, displayed) => {
+              if (isLoading) return <TableLoadingState columnCount={all.length} rowCount={3} label="正在查询腾讯云镜像" />;
+              if (error) return <AdminDataTableState columns={all} title="镜像查询失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} />;
+              if (!rows.length) return <AdminDataTableState columns={all} title="当前没有该类型镜像" description={view === 'cloud' ? '切换镜像类型或刷新查询。' : '当前账号尚未收录镜像。'} variant="empty" />;
+              const [name, identifier, region, system, status] = all;
+              return rows.map(image => {
+                const regionName = cloudRegionLabel(image.regionId);
+                const state = image.isAvailable ? '可用' : image.status;
+                return <TableRow key={`${image.regionId}:${image.imageId}`}>
+                  <AdminDataTableCell column={name!}>
+                    <ImageTableName name={image.displayName} summary={displayed.includes(region!) ? undefined : `${regionName} · ${image.imageId}`}
+                      details={{ '镜像 ID': image.imageId, 区域: regionName, 系统: image.platform || '—', 状态: state }} />
+                  </AdminDataTableCell>
+                  <AdminDataTableCell column={identifier!}>{image.imageId}</AdminDataTableCell>
+                  <AdminDataTableCell column={region!}>{regionName}</AdminDataTableCell>
+                  <AdminDataTableCell column={system!}>{image.platform || '—'}</AdminDataTableCell>
+                  <AdminDataTableCell column={status!}>{state}</AdminDataTableCell>
+                </TableRow>;
+              });
+            }}
+          </AdminDataTable>
         </AdminPaginatedList>
       </TabsContent>
     </section>

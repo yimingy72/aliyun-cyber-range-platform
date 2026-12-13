@@ -52,15 +52,15 @@ const workbenchPath = '/admin/workbench';
 const scheduleKeys = ['scheduleDate', 'scheduleDays', 'timeZone'] as const;
 const taskNavigationKey = 'teaching:directory:task-navigation';
 const rosterColumns = [
-  { id: 'username', label: '学员', width: 'auto', minWidth: '10rem', priority: 'primary' },
-  { id: 'state', label: '参加状态', width: ADMIN_TABLE_WIDTHS.status, priority: 'primary' },
-  { id: 'rounds', label: '已用次数', width: '5.5rem', priority: 'primary', align: 'right' },
-  { id: 'endedAt', label: '最近一轮结束时间', width: ADMIN_TABLE_WIDTHS.dateTime, priority: 'primary', align: 'right' },
+  { id: 'username', label: '学员', width: 'auto', minWidth: '9rem', priority: 'primary' },
+  { id: 'state', label: '参加状态', width: '8rem', priority: 'secondary' },
+  { id: 'rounds', label: '已用次数', width: '6rem', priority: 'secondary', align: 'right' },
+  { id: 'endedAt', label: '最近一轮结束时间', width: ADMIN_TABLE_WIDTHS.dateTime, priority: 'tertiary', align: 'right' },
 ] satisfies AdminDataColumn[];
 const gradedRosterColumns = [
   ...rosterColumns,
-  { id: 'score', label: '成绩', width: '7rem', priority: 'primary', align: 'right' },
-  { id: 'actions', label: '操作', width: '9rem', priority: 'primary' },
+  { id: 'score', label: '成绩', width: '10rem', priority: 'secondary', align: 'right' },
+  { id: 'actions', label: '操作', width: '8rem', priority: 'primary' },
 ] satisfies AdminDataColumn[];
 
 function useTaskNavigationHint() {
@@ -197,27 +197,31 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
         id={(row) => row.id}
         empty={calendar || ['search', 'classId', 'kind', 'category'].some(key => listParams.has(key)) ? '没有符合条件的任务。' : grade ? '暂无可查看成绩的任务。' : '暂无班级任务。'}
         columns={[
-          { id: 'title', label: '任务名称', priority: 'primary', width: 'auto', minWidth: '9.75rem' },
-          { id: 'class', label: '班级', priority: 'primary', width: '6.25rem' },
-          { id: 'kind', label: '类型', priority: 'primary', width: '4rem' },
-          { id: 'paper', label: '试卷', priority: 'primary', width: '7.75rem' },
-          { id: 'phase', label: '状态', priority: 'primary', width: '4.75rem' },
-          { id: 'window', label: '开放时段', priority: 'primary', width: '13rem', minWidth: '12rem' },
-          { id: 'count', label: '已开卷人数', priority: 'primary', width: '6.5rem', align: 'right' },
+          { id: 'title', label: '任务名称', priority: 'primary', width: 'auto', minWidth: '9rem' },
+          { id: 'class', label: '班级', priority: 'secondary', width: 'clamp(10rem, 16cqi, 17rem)' },
+          { id: 'kind', label: '类型', priority: 'secondary', width: '4.5rem' },
+          { id: 'paper', label: '试卷', priority: 'tertiary', width: 'clamp(12.5rem, 40cqi - 14rem, 30rem)' },
+          { id: 'phase', label: '状态', priority: 'primary', width: '6rem' },
+          { id: 'window', label: '开放时段', priority: 'secondary', width: 'clamp(13rem, 16cqi, 17rem)' },
+          { id: 'count', label: '已开卷人数', priority: 'tertiary', width: '6.75rem', align: 'right' },
         ]}
         cell={(row, key) => {
-          if (key === 'title')
-            return (
-              <AdminRouteLink className={styles.rowTitle} title={row.title} onNavigate={() => taskNavigation.remember(row)} href={`${tasksPath}/${encodeURIComponent(row.id)}?${new URLSearchParams({
-                returnTo: withQuery(tasksPath, listParams),
-              })}`}>
-                {row.title}
-              </AdminRouteLink>
-            );
+          if (key === 'title') return <>
+            <AdminRouteLink className={`${styles.rowTitle} ${styles.multilineTitle}`} title={row.title} onNavigate={() => taskNavigation.remember(row)}
+              href={`${tasksPath}/${encodeURIComponent(row.id)}?${new URLSearchParams({ returnTo: listHref })}`}>
+              {row.title}
+            </AdminRouteLink>
+            <span className={styles.compactMeta}>{taskKindLabel(row.kind)} · {row.className}</span>
+            <span className={styles.mediumMeta} title={row.paperTitle}>试卷 · {row.paperTitle}</span>
+            <span className={styles.compactMeta}><TaskWindow opensAt={row.opensAt} closesAt={row.closesAt} compact /></span>
+          </>;
           if (key === 'class') return <AdminDataTableText>{row.className}</AdminDataTableText>;
           if (key === 'kind') return taskKindLabel(row.kind);
-          if (key === 'paper') return <AdminDataTableText>{row.paperTitle}</AdminDataTableText>;
-          if (key === 'phase') return <TaskStatus state={row.phase} />;
+          if (key === 'paper') return <AdminDataTableText className={styles.multilineTitle} tooltipContent={row.paperTitle}>{row.paperTitle}</AdminDataTableText>;
+          if (key === 'phase') return <>
+            <TaskStatus state={row.phase} />
+            {row.publishedAt && <span className={styles.mediumMeta}>已开卷 {row.startedParticipantCount ?? '—'}</span>}
+          </>;
           if (key === 'count') return row.publishedAt ? <span className={styles.number}
             title={row.startedParticipantCount === undefined ? undefined : '开始过本任务的学员，多轮只计一次'}>{row.startedParticipantCount ?? '—'}</span> : '待发布';
           return <TaskWindow opensAt={row.opensAt} closesAt={row.closesAt} compact />;
@@ -358,30 +362,32 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
         }}
       >
         <fieldset className={`${styles.form} ${styles.taskDraftForm}`} disabled={mutation.busy}>
-          {!published && <Field label="任务类型">
-            <Choice label="任务类型" value={form.kind} values={[[ 'assessment', '考核'], ['practice', '练习']]}
-              onChange={kind => update({ kind: kind as TaskKind })} />
-          </Field>}
-          <div className={styles.taskIdentity}><Field label="任务名称">
-            <Input
-              required
-              value={form.title}
-              maxLength={120}
-              onChange={(event) => update({ title: event.target.value })}
-            />
-          </Field>
-          <Field label="班级">
-            {draft ? (
-              <span className={styles.formValue}>{draft.className}</span>
-            ) : (
-              <Choice
-                label="目标班级"
-                value={form.classId}
-                values={(classes.data?.items ?? []).map((row) => [row.id, `${row.name}（${row.code}）`])}
-                onChange={(classId) => update({ classId })}
+          <div className={styles.taskIdentity} data-with-kind={!published || undefined}>
+            {!published && <Field label="任务类型">
+              <Choice label="任务类型" value={form.kind} values={[['assessment', '考核'], ['practice', '练习']]}
+                onChange={kind => update({ kind: kind as TaskKind })} />
+            </Field>}
+            <Field label="任务名称">
+              <Input
+                required
+                value={form.title}
+                maxLength={120}
+                onChange={(event) => update({ title: event.target.value })}
               />
-            )}
-          </Field></div>
+            </Field>
+            <Field label="班级">
+              {draft ? (
+                <span className={styles.formValue}>{draft.className}</span>
+              ) : (
+                <Choice
+                  label="目标班级"
+                  value={form.classId}
+                  values={(classes.data?.items ?? []).map((row) => [row.id, `${row.name}（${row.code}）`])}
+                  onChange={(classId) => update({ classId })}
+                />
+              )}
+            </Field>
+          </div>
           <div className={styles.field}>
             <span>试卷</span>
             {published || pinnedVersion ? <p className={styles.formValue}>{paper?.title ?? <ContentActivity label="正在读取选定版本" />}</p> : <div className={styles.bar}>
@@ -502,7 +508,7 @@ function TaskInstanceLinks({ row, request, returnTo }: {
 }
 
 function participantScore({ grade, status }: Participant) {
-  if (grade?.score != null) return <span className={styles.number}>{grade.score} / {grade.totalPoints}</span>;
+  if (grade?.score != null) return `${grade.score} / ${grade.totalPoints}`;
   if (grade && grade.status !== 'in_progress') return stateName(grade.status);
   return !grade && status === 'needs_review' ? stateName(status) : '—';
 }
@@ -590,7 +596,7 @@ function TaskDetail({ id }: { id: string }) {
           <dl className={`${styles.taskFacts} ${styles.teacherTaskFacts}`}>
             <div><dt>班级</dt><dd>{row.className}</dd></div>
             <div><dt>试卷</dt><dd>{canReadTaskPaper
-              ? <button id="task-paper-title" type="button" className={styles.paperLink}
+              ? <button id="task-paper-title" type="button" className={styles.paperLink} title={row.paperTitle}
                 aria-haspopup="dialog" onClick={() => setShowPaper(true)}>{row.paperTitle}</button>
               : row.paperTitle}</dd>
             </div>
@@ -621,16 +627,22 @@ function TaskDetail({ id }: { id: string }) {
             id={(entry) => entry.userId}
             columns={grades ? gradedRosterColumns : rosterColumns}
             cell={(entry, key) => {
+              const status = row.phase === 'ended' && entry.status === 'not_started' ? '未参加' : stateName(entry.status);
               switch (key) {
-                case 'username': return <AdminDataTableText>{entry.username}</AdminDataTableText>;
-                case 'state': return <TaskStatus state={entry.status} label={row.phase === 'ended' && entry.status === 'not_started' ? '未参加' : undefined} />;
+                case 'username': return <>
+                  <span className={styles.participantName} id={`task-learner-${entry.userId}`}>{entry.username}</span>
+                  <span className={styles.compactMeta}>{status} · 已用 {entry.usedAttempts} 次</span>
+                  {grades && <span className={styles.compactMeta}>成绩 {participantScore(entry)}</span>}
+                  {entry.latestEndedAt && <span className={styles.mediumMeta}>最近结束 {dateLabel(entry.latestEndedAt)}</span>}
+                </>;
+                case 'state': return <TaskStatus state={entry.status} label={status} />;
                 case 'rounds': return <span className={styles.number}>{entry.usedAttempts}</span>;
                 case 'endedAt': return <span className={styles.number}>{dateLabel(entry.latestEndedAt)}</span>;
-                case 'score': return participantScore(entry);
+                case 'score': return <span className={`${styles.number} ${styles.score}`}>{participantScore(entry)}</span>;
                 case 'actions': {
                   const attemptId = entry.grade?.attemptId ?? entry.latestAttemptId;
-                  return attemptId ? <Button id={`task-grade-${entry.userId}`} type="button" variant="outline" size="xs"
-                    aria-haspopup="dialog" onClick={() => setGradeDetail({ participant: entry, attemptId })}>
+                  return attemptId ? <Button id={`task-grade-${entry.userId}`} type="button" variant="outline" size="xs" className={styles.gradeButton}
+                    aria-haspopup="dialog" aria-describedby={`task-learner-${entry.userId}`} onClick={() => setGradeDetail({ participant: entry, attemptId })}>
                     查看成绩详情
                   </Button> : null;
                 }

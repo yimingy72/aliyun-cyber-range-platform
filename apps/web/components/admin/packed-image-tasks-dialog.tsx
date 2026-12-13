@@ -19,7 +19,7 @@ import { AdminPaginationControls, getPagination, useAdminPageSize } from './admi
 
 const exportColumns = [
   { id: 'name', label: '镜像 / 来源', priority: 'primary', width: 'auto', minWidth: '7rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
+  { id: 'status', label: '状态', priority: 'secondary', width: '10rem' },
   { id: 'createdAt', label: '创建时间', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.dateTime },
   { id: 'actions', label: '操作', priority: 'primary', width: '7rem' },
 ] as const;
@@ -140,7 +140,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
   const pagination = getPagination(filtered.length, page, pageSize);
   const selected = visibleTasks.find(task => task.id === selectedId);
   const initialMissing = initialTaskId && !loading && !error && !tasks.some(task => task.id === initialTaskId);
-  return <AdminDialog open={open} onOpenChange={onOpenChange} title="镜像导出" size="wide"
+  return <AdminDialog open={open} onOpenChange={onOpenChange} title="镜像导出" size="wide" className="sm:w-[52rem]!"
     footer={<Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>}>
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -192,24 +192,26 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
           {selected.state === 'available' ? <p className="mt-3 text-xs text-muted-foreground">镜像和关联快照保留期间可能继续计费。</p> : null}
         </details>
       </section> : <>
-      <div className="admin-table-scroll max-h-80" role="region" tabIndex={0} aria-label="镜像导出记录">
+      <div className="admin-table-scroll max-h-[min(28rem,54dvh)]" role="region" tabIndex={0} aria-label="镜像导出记录">
         <AdminDataTable label="镜像导出记录" columns={exportColumns}>
-          {([nameColumn, statusColumn, createdColumn, actionsColumn]) => <>
+          {([nameColumn, statusColumn, createdColumn, actionsColumn], visible) => <>
             {!filtered.length && (loading ? <TableLoadingState columnCount={exportColumns.length} rowCount={2} label="正在读取导出记录" />
               : error ? <TableRow><TableCell colSpan={exportColumns.length}>记录暂不可读，请刷新重试。</TableCell></TableRow>
               : <TableEmptyState columnCount={exportColumns.length} title={search ? '没有匹配的导出记录。' : '暂无导出记录。'} description={search ? undefined : '可从实例的“打包为镜像”操作创建。'} />)}
             {filtered.slice(pagination.startIndex, pagination.endIndex).map(task => {
-              const state = <><Badge variant={['failed', 'rejected'].includes(task.state) ? 'destructive' : task.state === 'available' ? 'default' : 'secondary'}>{STATES[task.state]}</Badge>
-                {task.cloudImageStatus ? <p className="mt-1 break-all text-xs text-muted-foreground">云端：{task.cloudImageStatus}</p> : null}</>;
+              const state = <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <Badge variant={['failed', 'rejected'].includes(task.state) ? 'destructive' : task.state === 'available' ? 'default' : 'secondary'}>{STATES[task.state]}</Badge>
+                {task.cloudImageStatus ? <span className="break-all text-xs text-muted-foreground">云端：{task.cloudImageStatus}</span> : null}
+              </div>;
               const created = time(task.createdAt);
               return <TableRow key={task.id}>
                 <AdminDataTableCell column={nameColumn}>
                   <strong className="block truncate" title={task.displayName}>{task.displayName}</strong>
                   <p className="truncate text-xs font-normal text-muted-foreground" title={`${task.sourceName} · ${task.sourceHostKey}`}>{task.sourceName} · {task.sourceHostKey}</p>
-                  <div className="mt-1 space-y-1 font-normal whitespace-normal md:hidden">
+                  {!visible.includes(statusColumn) && <div className="mt-0.5 space-y-0.5 font-normal whitespace-normal">
                     {state}
-                    <p className="text-xs text-muted-foreground"><span className="sr-only">创建时间</span>{created}</p>
-                  </div>
+                    <time className="block text-xs text-muted-foreground" dateTime={task.createdAt}><span className="sr-only">创建时间</span>{created}</time>
+                  </div>}
                 </AdminDataTableCell>
                 <AdminDataTableCell column={statusColumn} className="whitespace-normal">{state}</AdminDataTableCell>
                 <AdminDataTableCell column={createdColumn} className="whitespace-normal text-xs"><time dateTime={task.createdAt}>{created}</time></AdminDataTableCell>

@@ -23,16 +23,17 @@ import { useAdminData } from './use-admin-data';
 
 import { ContentActivity } from './shared/content-activity';
 import type { TeacherAccountAction } from './teaching-teacher-account-dialog';
+import styles from './teaching-lists.module.css';
 
 const TeacherAccountDialog = dynamic(() => import('./teaching-teacher-account-dialog').then(module => module.TeacherAccountDialog),
   { loading: () => <ContentActivity label="正在打开教师账号操作" /> });
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '教师姓名', priority: 'primary', width: '19%', minWidth: '9rem' },
-  { id: 'username', label: '用户名', priority: 'primary', width: '23%', minWidth: '9rem' },
-  { id: 'classes', label: '负责班级', priority: 'primary', width: 'auto', minWidth: '12rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: 'clamp(11rem, 15vw, 14rem)', minWidth: '11rem' },
+  { id: 'name', label: '教师姓名', priority: 'primary', width: 'auto', minWidth: '6rem' },
+  { id: 'username', label: '用户名', priority: 'secondary', width: '23%', minWidth: '8rem' },
+  { id: 'classes', label: '负责班级', priority: 'primary', width: '34%', minWidth: '7rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '6rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '7rem' },
 ];
 
 export function TeachingTeachersScreen() {
@@ -88,7 +89,7 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
       </>}
       action={writable && <Button id="create-teaching-teacher" onClick={() => setAction({ kind: 'create' })}>新建教师</Button>} />
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
-    <AdminPaginatedList scrollKey={returnTo} rowsReady={Boolean(data) && !error} footer={<AdminPaginationControls label="教师分页" pagination={getPagination(data?.total ?? 0, page, pageSize)}
+    <AdminPaginatedList className={styles.list} scrollKey={returnTo} rowsReady={Boolean(data) && !error} footer={<AdminPaginationControls label="教师分页" pagination={getPagination(data?.total ?? 0, page, pageSize)}
       pageSize={pageSize} onPageSizeChange={value => { setPageSize(value); updateFilters(1, { pageSize: String(value) }); }} onPageSelect={updateFilters}
       isTotalKnown={Boolean(data) && !error} isPending={!data && allowed && !error} />}>
       <AdminDataTable label="教师" columns={columns}>{tableColumns => <>
@@ -130,28 +131,37 @@ function TeacherRow({ name, username, classes, classHref, status, actions, colum
   const tone = status === '已启用' ? 'success' : status === '已禁用' ? 'neutral' : 'warning';
   const firstClass = classes?.[0];
   const firstHref = firstClass && classHref?.(firstClass.id);
+  const badge = <span className={`admin-pill admin-pill-${tone}`}>{status}</span>;
   return <TableRow>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
-    {column.id === 'name' && <AdminDataTableText>{name || '—'}</AdminDataTableText>}
+    {column.id === 'name' && <>
+      <AdminDataTableText>{name || '—'}</AdminDataTableText>
+      <div className="grid justify-items-start gap-1 @min-[45rem]:hidden">
+        {username !== name && <span className="font-mono text-xs text-muted-foreground whitespace-normal wrap-anywhere">{username}</span>}
+        {badge}
+      </div>
+    </>}
     {column.id === 'username' && <AdminDataTableText className="font-mono">{username || '—'}</AdminDataTableText>}
     {column.id === 'classes' && (firstClass ? <div className="flex min-w-0 items-center gap-2">
-      {firstHref ? <AdminRouteLink className="truncate admin-list-link" href={firstHref} title={firstClass.name}>{firstClass.name}</AdminRouteLink>
-        : <AdminDataTableText>{firstClass.name}</AdminDataTableText>}
+      <div className={classes && classes.length > 1 ? 'hidden min-w-0 @min-[45rem]:block' : 'min-w-0'}>
+        {firstHref ? <AdminRouteLink className="block truncate admin-list-link" href={firstHref} title={firstClass.name}>{firstClass.name}</AdminRouteLink>
+          : <AdminDataTableText>{firstClass.name}</AdminDataTableText>}
+      </div>
       {classes && classes.length > 1 && <DropdownMenu>
-        <DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="shrink-0" aria-label={`查看${name}负责的其余 ${classes.length - 1} 个班级`}>另 {classes.length - 1} 班<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-max max-w-sm">
-          <OtherClassChoices classes={classes} classHref={classHref} />
+        <DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="shrink-0" aria-label={`查看${name}负责的全部 ${classes.length} 个班级`}>共 {classes.length} 班<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="start" collisionPadding={12} className="w-max max-w-[min(24rem,calc(100vw-2rem))]">
+          <ClassChoices classes={classes} classHref={classHref} />
         </DropdownMenuContent>
       </DropdownMenu>}
     </div> : '—')}
-    {column.id === 'status' && <span className={`admin-pill admin-pill-${tone}`}>{status}</span>}
+    {column.id === 'status' && badge}
     {column.id === 'actions' && actions}
   </AdminDataTableCell>)}</TableRow>;
 }
 
-function OtherClassChoices({ classes, classHref }: { classes: TeachingTeacherAccount['classes']; classHref?: (id: string) => string | undefined }) {
-  return classes.slice(1).map(item => {
+function ClassChoices({ classes, classHref }: { classes: TeachingTeacherAccount['classes']; classHref?: (id: string) => string | undefined }) {
+  return classes.map(item => {
     const href = classHref?.(item.id);
-    return href ? <DropdownMenuItem key={item.id} asChild><AdminRouteLink className="whitespace-normal break-words" href={href}>{item.name}</AdminRouteLink></DropdownMenuItem>
-      : <DropdownMenuItem key={item.id} disabled>{item.name}</DropdownMenuItem>;
+    return href ? <DropdownMenuItem key={item.id} asChild><AdminRouteLink className="whitespace-normal wrap-anywhere" href={href}>{item.name}</AdminRouteLink></DropdownMenuItem>
+      : <DropdownMenuItem key={item.id} className="whitespace-normal wrap-anywhere" disabled>{item.name}</DropdownMenuItem>;
   });
 }

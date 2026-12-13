@@ -19,14 +19,15 @@ import { TableLoadingState } from './shared/table-loading-state';
 import { useAdminData } from './use-admin-data';
 import { usePlatformManagement } from './use-platform-management';
 import { auditActionLabel, auditActionLabels, formatAccountTime } from './platform-audit-display';
+import styles from './platform-audit-screen.module.css';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'time', label: '时间', priority: 'primary', width: '11.5rem' },
-  { id: 'actor', label: '操作者', priority: 'primary', width: '7rem' },
-  { id: 'target', label: '操作对象', priority: 'primary', minWidth: '11.5rem' },
-  { id: 'event', label: '动作', priority: 'primary', width: '10.5rem' },
-  { id: 'result', label: '结果', priority: 'primary', width: '5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '5rem' },
+  { id: 'time', label: '时间', priority: 'secondary', width: '12rem' },
+  { id: 'actor', label: '操作者', priority: 'tertiary', width: 'clamp(9rem, 13vw, 15rem)' },
+  { id: 'target', label: '操作对象', priority: 'secondary', width: 'auto', minWidth: '11rem' },
+  { id: 'event', label: '动作', priority: 'primary', width: 'auto', minWidth: '10rem' },
+  { id: 'result', label: '结果', priority: 'secondary', width: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '5.5rem' },
 ];
 const resultLabels: Record<string, string> = { failed: '失败', pending: '待处理', pending_verification: '待核验', superseded: '已替代', completed: '已完成', success: '成功' };
 const auditObjectLabels: Record<string, string> = {
@@ -107,40 +108,54 @@ function PlatformAuditContent({ context }: { context: ReturnType<typeof usePlatf
     setDraftRange(null);
     setPage(1);
   }
-  return <div className="admin-screen admin-pagination-screen platform-audit-screen"><section className="admin-workbench-surface admin-pagination-surface">
+  return <div className={`admin-screen admin-pagination-screen platform-audit-screen ${styles.screen}`}><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title="操作记录"
       filters={<>
         <AdminListSearch debounceSearch searchLabel="搜索操作记录" searchPlaceholder={searchMode === 'target' ? '输入完整目标编号' : '操作者编号或目标编号'}
           searchValue={query} onSearchChange={filter(setQuery)} />
-        <Select value={searchMode} onValueChange={filter(setSearchMode)}><SelectTrigger className="w-32" aria-label="搜索方式"><SelectValue /></SelectTrigger>
+        <Select value={searchMode} onValueChange={filter(setSearchMode)}><SelectTrigger className="w-36" aria-label="搜索方式"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="all">模糊搜索</SelectItem><SelectItem value="target">完整目标编号</SelectItem></SelectContent>
         </Select>
         <Select value={action || 'all'} onValueChange={value => filter(setAction)(value === 'all' ? '' : value)}><SelectTrigger className="w-40" aria-label="筛选动作"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">所有动作</SelectItem>{Object.entries(auditActionLabels).filter(([key]) => !key.startsWith('identity_')).map(([key, label]) => <SelectItem key={key} value={key}>{label}</SelectItem>)}</SelectContent></Select>
-        <div className="flex max-w-full flex-wrap items-center gap-2">
-          <Button id="audit-time-range-trigger" variant="outline" className="min-w-0 max-w-full" onClick={() => setDraftRange(timeRange)}
-            aria-label={rangeLabel ? `时间范围 ${rangeLabel}` : '时间范围'} title={rangeLabel || undefined}>
-            <CalendarDays aria-hidden="true" /><span className={rangeLabel ? 'truncate font-mono' : undefined}>{rangeLabel || '时间范围'}</span>
-          </Button>
-          {rangeLabel ? <Button variant="outline" onClick={() => applyTimeRange(emptyTimeRange)}>清除时间</Button> : null}
-        </div>
+        <Button id="audit-time-range-trigger" variant="outline" className={styles.range} onClick={() => setDraftRange(timeRange)}
+          aria-label={rangeLabel ? `时间范围 ${rangeLabel}` : '时间范围'} title={rangeLabel || undefined}>
+          <CalendarDays aria-hidden="true" />
+          {from && to ? <span className="flex min-w-0 flex-wrap justify-center gap-x-2 font-mono">
+            <span>{from.replace('T', ' ')}</span><span>至 {to.replace('T', ' ')}</span>
+          </span> : rangeLabel || '时间范围'}
+        </Button>
       </>}
-      action={<Button variant="outline" onClick={() => void reload()}>刷新</Button>} />
+      action={<div className="flex items-center gap-2">
+        {rangeLabel ? <Button variant="outline" onClick={() => applyTimeRange(emptyTimeRange)}>清除时间</Button> : null}
+        <Button variant="outline" onClick={() => void reload()}>刷新</Button>
+      </div>} />
     <AdminPaginatedList footer={<AdminPaginationControls label="操作记录分页" pageSize={pageSize} pagination={getPagination(data?.total ?? 0, page, pageSize)} isTotalKnown={Boolean(data) && !error} isPending={!data && !error}
       onPageSelect={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1); }} />}>
-      <AdminDataTable label="操作记录列表" columns={columns}>{tableColumns => <>
+      <AdminDataTable label="操作记录列表" columns={columns}>{(tableColumns, visible) => <>
         {error ? <AdminDataTableState columns={tableColumns} title="操作记录加载失败" description={error} variant="error" onRetry={() => void reload()} />
           : !data ? <TableLoadingState columnCount={tableColumns.length} rowCount={5} label="正在加载操作记录" />
-            : data.items.length ? data.items.map(row => <TableRow key={row.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
-              {column.id === 'time' ? <span className="font-mono text-xs">{formatAccountTime(row.createdAt)}</span> : null}
-              {column.id === 'actor' ? <AdminDataTableText>{row.actor?.displayName || row.actor?.loginUsername || row.actorUserId || '未记录'}</AdminDataTableText> : null}
-              {column.id === 'target' ? <AdminDataTableText>{auditObjectLabel(row)} · {row.targetName || <span className="font-mono">{compactAuditId(row.targetId)}</span>}</AdminDataTableText> : null}
-              {column.id === 'event' ? <AdminDataTableText>{auditActionLabel(row.action)}</AdminDataTableText> : null}
-              {column.id === 'result' ? <span>{resultLabels[row.result ?? ''] ?? '已记录'}</span> : null}
-              {column.id === 'actions' ? <Button id={`audit-detail-${row.id}`} size="sm" variant="outline" onClick={event => {
-                detailTrigger.current = event.currentTarget.id;
-                setDetail(row);
-              }}>详情</Button> : null}
-            </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={tableColumns} title="没有匹配的操作记录" description="调整搜索、动作或时间范围后重试。" variant="empty" />}
+            : data.items.length ? data.items.map(row => {
+              const actor = row.actor?.displayName || row.actor?.loginUsername || row.actorUserId || '未记录';
+              const result = resultLabels[row.result ?? ''] ?? '已记录';
+              return <TableRow key={row.id}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
+                {column.id === 'time' ? <span className="font-mono text-xs">{formatAccountTime(row.createdAt)}</span> : null}
+                {column.id === 'actor' ? <AdminDataTableText>{actor}</AdminDataTableText> : null}
+                {column.id === 'target' ? <AdminDataTableText>{auditObjectLabel(row)} · {row.targetName || <span className="font-mono">{compactAuditId(row.targetId)}</span>}</AdminDataTableText> : null}
+                {column.id === 'event' ? <>
+                  <AdminDataTableText className="font-medium">{auditActionLabel(row.action)}</AdminDataTableText>
+                  {!visible.some(item => item.id === 'target') && <div className="text-xs text-muted-foreground">
+                    <AdminDataTableText>{result} · {auditObjectLabel(row)} · {row.targetName || compactAuditId(row.targetId)}</AdminDataTableText>
+                    <time dateTime={row.createdAt}>{formatAccountTime(row.createdAt)}</time>
+                  </div>}
+                  {!visible.some(item => item.id === 'actor') && <AdminDataTableText className="text-xs text-muted-foreground">操作者 {actor}</AdminDataTableText>}
+                </> : null}
+                {column.id === 'result' ? <span>{result}</span> : null}
+                {column.id === 'actions' ? <Button id={`audit-detail-${row.id}`} size="sm" variant="outline" onClick={event => {
+                  detailTrigger.current = event.currentTarget.id;
+                  setDetail(row);
+                }}>详情</Button> : null}
+              </AdminDataTableCell>)}</TableRow>;
+            }) : <AdminDataTableState columns={tableColumns} title="没有匹配的操作记录" description="调整搜索、动作或时间范围后重试。" variant="empty" />}
       </>}</AdminDataTable>
     </AdminPaginatedList>
     <AdminDialog open={draftRange !== null} size="compact" title="时间范围"
@@ -155,7 +170,7 @@ function PlatformAuditContent({ context }: { context: ReturnType<typeof usePlatf
       </div> : null}
     </AdminDialog>
     <AdminDialog open={detail !== null} title="操作详情" returnFocusId={detailTrigger.current} onOpenChange={open => { if (!open) setDetail(null); }} footer={<Button variant="outline" onClick={() => setDetail(null)}>关闭</Button>}>
-      {detail ? <div className="grid gap-4 text-sm"><dl className="grid grid-cols-[6rem_1fr] gap-2">
+      {detail ? <div className="grid gap-4 text-sm"><dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2 [overflow-wrap:anywhere]">
         <dt className="text-muted-foreground">操作</dt><dd>{auditActionLabel(detail.action)}</dd>
         <dt className="text-muted-foreground">结果</dt><dd>{resultLabels[detail.result ?? ''] ?? '已记录'}</dd>
         <dt className="text-muted-foreground">时间</dt><dd className="font-mono">{formatAccountTime(detail.createdAt)}</dd>

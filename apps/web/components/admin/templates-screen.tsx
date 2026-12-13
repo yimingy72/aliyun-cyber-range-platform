@@ -3,9 +3,9 @@
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminActionNotice } from './shared/admin-action-notice';
-import { type MouseEvent, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type MouseEvent, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AdminRouteLink, useAdminRouter } from './shared/admin-route-link';
-import { MoreHorizontal, Plus } from 'lucide-react';
+import { ChevronDown, MoreHorizontal, Plus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { RangeInstanceCreateDialog } from './shared/range-instance-create-dialog';
 import { AdminDialog } from './shared/admin-dialog';
 import { Label } from '@/components/ui/label';
-import { TableRow } from '@/components/ui/table';
+import { TableCell, TableRow } from '@/components/ui/table';
 
 import {
   AdminApiError,
@@ -54,12 +54,12 @@ import {
   AdminDataTableCell,
   AdminDataTableRevalidationNotice,
   AdminDataTableState,
+  AdminDataTableText,
   ADMIN_TABLE_WIDTHS,
   type AdminDataColumn,
 } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
 import { AdminSelectField } from './shared/admin-select-field';
-import { RangeConfigSheet } from './range-config-sheet';
 import { TemplateMetadataDialog } from './resource-metadata-dialogs';
 import { RangeActionHint } from './range-action-hint';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
@@ -124,12 +124,12 @@ function matchesLaunchTarget(request: RangeLaunchBatchRequest, target: Pick<Laun
 }
 
 const TEMPLATE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'template', label: '靶场', priority: 'primary', minWidth: '16rem' },
-  { id: 'description', label: '靶场描述', priority: 'detail', width: 'clamp(18rem, 25vw, 28rem)' },
-  { id: 'topology', label: '拓扑概览', priority: 'tertiary', width: '11rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: ADMIN_TABLE_WIDTHS.status },
-  { id: 'creator', label: '创建人', priority: 'tertiary', width: ADMIN_TABLE_WIDTHS.creator },
-  { id: 'actions', label: '操作', priority: 'primary', width: ADMIN_TABLE_WIDTHS.actions },
+  { id: 'template', label: '拓扑名称', priority: 'primary', width: 'auto', minWidth: '8rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
+  { id: 'topology', label: '拓扑概览', priority: 'secondary', width: '14rem' },
+  { id: 'creator', label: '创建人', priority: 'tertiary', width: 'clamp(10rem, 14vw, 16rem)' },
+  { id: 'description', label: '拓扑描述', priority: 'detail', width: 'clamp(20rem, 30vw, 36rem)' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'calc(10.25rem * var(--range-column-scale, 1))' },
 ];
 
 function readTemplateView(value: string | null): RangeTemplateView {
@@ -265,6 +265,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
   const [isLoading, setIsLoading] = useState(() => !cachedActiveTemplates);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [expandedTemplateId, setExpandedTemplateId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<TemplateConfirmState>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const launchScope = JSON.stringify([apiBaseUrl, session.profile?.id, workspace?.id]);
@@ -564,7 +565,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
 
   function getDeleteTemplateConflictMessage(error: unknown) {
     if (error instanceof AdminApiError && error.status === 409) {
-      return '当前模板仍有关联的未销毁实例，请先销毁这些实例后再删除模板。已销毁实例历史会继续保留。';
+      return '当前拓扑仍有关联的未销毁实例，请先销毁这些实例后再删除拓扑。已销毁实例历史会继续保留。';
     }
 
     return null;
@@ -670,7 +671,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
     };
 
     if (!payload.name) {
-      setActionErrorMessage('请至少填写靶场名。');
+      setActionErrorMessage('请至少填写拓扑名称。');
       return;
     }
 
@@ -699,7 +700,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
       const savedTemplate = await updateRangeTemplate(apiBaseUrl, session.token, id, payload);
       syncOwnedTemplate(savedTemplate);
       closeEditDialog();
-      setActionSuccessMessage('靶场信息已保存。');
+      setActionSuccessMessage('拓扑信息已保存。');
     } catch (error: unknown) {
       if (isUnauthorizedAdminError(error)) {
         session.logout();
@@ -769,7 +770,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
       await deleteRangeTemplate(apiBaseUrl, session.token, id);
       removeTemplateFromViews(id);
       closeConfirmDialog();
-      setActionSuccessMessage('靶场模板已删除。');
+      setActionSuccessMessage('拓扑已删除。');
     } catch (error: unknown) {
       if (isUnauthorizedAdminError(error)) {
         session.logout();
@@ -807,7 +808,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
   async function handleCloneTemplate(scenario: Scenario) {
     if (!canWrite || !canProvision) return;
     await cloneTemplateToOwnedScenario(scenario);
-    setActionSuccessMessage('靶场模板副本已创建。');
+    setActionSuccessMessage('拓扑副本已创建。');
   }
 
   function handleOpenTemplateEditor(template: Scenario) {
@@ -830,7 +831,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
     }
 
     if (!template.id) {
-      setActionErrorMessage('当前靶场缺少有效标识，无法创建实例。');
+      setActionErrorMessage('当前拓扑缺少有效标识，无法创建实例。');
       return;
     }
 
@@ -957,8 +958,8 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                 setActiveViewWithUrl(nextView);
               }
             }}
-            searchLabel="筛选靶场名"
-            searchPlaceholder="筛选靶场名"
+            searchLabel="筛选拓扑名称"
+            searchPlaceholder="筛选拓扑名称"
             searchValue={searchName}
             searchControls={creator ? undefined :
               <AdminSelectField
@@ -981,7 +982,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
               footer={
                 filteredTemplates.length ? (
                   <AdminPaginationControls
-                    label="靶场列表分页"
+                    label="拓扑列表分页"
                     pageSize={pageSize}
                     pagination={activePagination}
                     onPageSelect={(pageNumber) =>
@@ -999,10 +1000,11 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                 columns={TEMPLATE_COLUMNS}
                 contentVersion={tableContentVersions[activeView]}
                 isRefreshing={isLoading || isActiveViewLoading}
-                label="靶场列表"
+                label="拓扑列表"
               >
-                {(columns) => {
-                  const [templateColumn, descriptionColumn, topologyColumn, statusColumn, creatorColumn, actionsColumn] = columns;
+                {(columns, visibleColumns) => {
+                  const [templateColumn, statusColumn, topologyColumn, creatorColumn, descriptionColumn, actionsColumn] = columns;
+                  const inlineStatus = !visibleColumns.includes(statusColumn!);
 
                   if (errorMessage) {
                     return (
@@ -1010,14 +1012,14 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                         columns={columns}
                         description={errorMessage}
                         onRetry={retryActiveView}
-                        title="无法加载靶场列表"
+                        title="无法加载拓扑列表"
                         variant="error"
                       />
                     );
                   }
 
                   if (isActiveViewLoading) {
-                    return <TableLoadingState columnCount={columns.length} label="正在加载靶场列表" rowCount={5} />;
+                    return <TableLoadingState columnCount={columns.length} label="正在加载拓扑列表" rowCount={5} />;
                   }
 
                   const revalidationErrorRow = revalidationErrorMessage ? (
@@ -1037,12 +1039,12 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                           columns={columns}
                           description={
                             searchName.trim() || creatorFilter
-                              ? '请调整靶场名称或创建人。'
+                              ? '请调整拓扑名称或创建人。'
                               : activeView === 'mine'
-                              ? '你可以新建一个靶场并开始编排。'
+                              ? '你可以新建一个拓扑并开始编排。'
                               : '平台暂时没有可用的已发布拓扑。'
                           }
-                          title={searchName.trim() || creatorFilter ? '当前筛选条件下没有靶场' : activeView === 'mine' ? '暂无我的拓扑' : '暂无平台拓扑'}
+                          title={searchName.trim() || creatorFilter ? '当前筛选条件下没有拓扑' : activeView === 'mine' ? '暂无我的拓扑' : '暂无平台拓扑'}
                           variant="empty"
                         />
                       </>
@@ -1058,33 +1060,45 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                     const canConsumeTemplate = canMaintainOwnedTemplate(template) || isPublished;
                     const canPublishCurrentTemplate = canPublish && (canMaintainOwnedTemplate(template) || canModerate);
                     const canDeleteCurrentTemplate = canDelete && (canMaintainOwnedTemplate(template) || canModerate);
+                    const expanded = expandedTemplateId === template.id;
+                    const name = getScenarioDisplayName(template);
+                    const status = <StatusBadge status={isPublished ? 'published' : 'private'} />;
+                    const counts = (
+                      <span className="flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground">
+                        <span>区域 {readZoneCount(template)}</span>
+                        <span>主机 {readHostCount(template)}</span>
+                        <span>节点 {readNodeCount(template)}</span>
+                      </span>
+                    );
 
                     return (
-                      <TableRow key={template.id} data-state={templateId === template.id ? 'selected' : undefined}>
+                      <Fragment key={template.id}>
+                      <TableRow data-state={templateId === template.id ? 'selected' : undefined}>
                         <AdminDataTableCell className="font-medium" column={templateColumn!}>
-                          <button id={`template-name-${template.id}`} data-detail-opener="" className="text-left admin-list-link" type="button" onClick={() => handleOpenTemplateEditor(template)}>{getScenarioDisplayName(template)}</button>
-                        </AdminDataTableCell>
-                        <AdminDataTableCell
-                          className="max-w-72 whitespace-normal text-muted-foreground"
-                          column={descriptionColumn!}
-                        >
-                          {getScenarioDescription(template)}
-                        </AdminDataTableCell>
-                        <AdminDataTableCell column={topologyColumn!}>
-                          <div className="flex gap-1 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-                            <span>区域 {readZoneCount(template)}</span>
-                            <span>主机 {readHostCount(template)}</span>
-                            <span>节点 {readNodeCount(template)}</span>
+                          <div className="flex items-center gap-1">
+                            <button type="button" className="flex size-7 shrink-0 items-center justify-center rounded hover:bg-muted"
+                              aria-label={`${expanded ? '收起' : '展开'}拓扑详情 ${name}`} aria-expanded={expanded}
+                              onClick={() => setExpandedTemplateId(expanded ? null : template.id)}>
+                              <ChevronDown aria-hidden="true" className={expanded ? 'size-4' : 'size-4 -rotate-90'} />
+                            </button>
+                            <div className="grid min-w-0 gap-1">
+                              <AdminDataTableText asChild>
+                                <button id={`template-name-${template.id}`} data-detail-opener="" className="text-left admin-list-link" type="button" onClick={() => handleOpenTemplateEditor(template)}>{name}</button>
+                              </AdminDataTableText>
+                              {inlineStatus && <span>{status}</span>}
+                            </div>
                           </div>
                         </AdminDataTableCell>
-                        <AdminDataTableCell column={statusColumn!}>
-                          <StatusBadge status={isPublished ? 'published' : 'private'} />
-                        </AdminDataTableCell>
+                        <AdminDataTableCell column={statusColumn!}>{!inlineStatus && status}</AdminDataTableCell>
+                        <AdminDataTableCell column={topologyColumn!}>{counts}</AdminDataTableCell>
                         <AdminDataTableCell column={creatorColumn!}>
                           {templateCreator(template)}
                         </AdminDataTableCell>
+                        <AdminDataTableCell className="text-muted-foreground" column={descriptionColumn!}>
+                          {getScenarioDescription(template)}
+                        </AdminDataTableCell>
                         <AdminDataTableCell column={actionsColumn!}>
-                          <div className="flex justify-start gap-1">
+                          <div className="flex items-center gap-1.5">
                             {mine || !canLaunchRange ? (
                               <Button
                                 disabled={isSubmitting || pendingEditorTemplateId !== null}
@@ -1093,7 +1107,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                                 type="button"
                                 onClick={() => handleOpenTemplateEditor(template)}
                               >
-                                {pendingEditorTemplateId === template.id ? '正在进入编排...' : canManageCurrentTemplate && canReadImages ? '进入编排' : '查看拓扑'}
+                                {pendingEditorTemplateId === template.id ? '进入中…' : canManageCurrentTemplate && canReadImages ? '进入编排' : '查看拓扑'}
                               </Button>
                             ) : (
                               <Button disabled={isSubmitting || !canLaunchRange || !isPublished} size="sm" type="button" variant="outline"
@@ -1115,7 +1129,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end">
                                   {canWrite ? <DropdownMenuItem disabled={workspace?.isReadOnly} onSelect={() => void handleCloneTemplate(template)}>
-                                    复制模板
+                                    复制拓扑
                                   </DropdownMenuItem> : null}
                                   {canManageCurrentTemplate ? (
                                     <DropdownMenuItem onSelect={() => openEditDialog(template)}>
@@ -1139,7 +1153,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                                       variant="destructive"
                                       onSelect={() => openConfirmDialog('delete', template)}
                                     >
-                                      删除模板
+                                      删除拓扑
                                     </DropdownMenuItem>
                                   ) : null}
                                 </DropdownMenuContent>
@@ -1148,6 +1162,17 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                           </div>
                         </AdminDataTableCell>
                       </TableRow>
+                      {expanded && <TableRow>
+                        <TableCell colSpan={columns.length} className="whitespace-normal">
+                          <div className="grid gap-1.5 [overflow-wrap:anywhere]">
+                            <strong>{name}</strong>
+                            {counts}
+                            <span>创建人 {templateCreator(template)}</span>
+                            <span className="whitespace-pre-wrap text-muted-foreground">{getScenarioDescription(template)}</span>
+                          </div>
+                        </TableCell>
+                      </TableRow>}
+                      </Fragment>
                     );
                   });
 
@@ -1159,7 +1184,8 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
         </div>
       </section>
 
-      <RangeConfigSheet
+      <AdminDialog
+        size="compact"
         returnFocusId="range-create-template"
         footer={
           <>
@@ -1174,7 +1200,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
         initialFocusRef={createNameRef}
         open={isCreateDialogOpen}
         pending={isSubmitting}
-        title="创建靶场"
+        title="新建拓扑"
         onOpenChange={(open) => {
           if (!open) {
             closeCreateDialog();
@@ -1184,7 +1210,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
           <div className="grid gap-3">
             {actionErrorMessage ? <AdminNotice tone="error">{actionErrorMessage}</AdminNotice> : null}
             <div className="grid gap-1.5">
-              <Label htmlFor="create-template-name">靶场名</Label>
+              <Label htmlFor="create-template-name">拓扑名称</Label>
               <Input
                 id="create-template-name"
                 ref={createNameRef}
@@ -1193,7 +1219,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="create-template-description">靶场描述</Label>
+              <Label htmlFor="create-template-description">拓扑描述</Label>
               <Input
                 id="create-template-description"
                 value={createDraft.description}
@@ -1201,7 +1227,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
               />
             </div>
           </div>
-      </RangeConfigSheet>
+      </AdminDialog>
 
       {editingTemplate ? <TemplateMetadataDialog draft={editDraft} onChange={setEditDraft} error={actionErrorMessage}
         returnFocusId={`range-edit-template-menu-${editingTemplateId}`} pending={isSubmitting}
@@ -1239,15 +1265,15 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
       />
 
       <ConfirmActionDialog
-        confirmLabel="删除模板"
+        confirmLabel="删除拓扑"
         description={
           confirmState
-            ? `删除“${getScenarioDisplayName(confirmState.template)}”后将无法恢复。如果存在未销毁实例，必须先销毁这些实例后才能删除模板；已销毁实例历史会保留。`
+            ? `删除“${getScenarioDisplayName(confirmState.template)}”后将无法恢复。如果存在未销毁实例，必须先销毁这些实例后才能删除拓扑；已销毁实例历史会保留。`
             : ''
         }
         open={confirmState?.type === 'delete'}
         pending={isSubmitting}
-        title="删除靶场"
+        title="删除拓扑"
         onConfirm={() => confirmState && void handleDeleteTemplate(confirmState.template.id)}
         onOpenChange={(open) => {
           if (!open) {

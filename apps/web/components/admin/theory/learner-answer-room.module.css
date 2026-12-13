@@ -1,5 +1,5 @@
 .examWorkspace { --answer-toolbar-height: 5.5rem; display: grid; gap: 12px; min-width: 0; }
-.answerToolbar { position: sticky; inset-block-start: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
+.answerToolbar { position: sticky; inset-block-start: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); box-shadow: 0 calc(0px - var(--answer-scroll-padding, 0px)) 0 var(--background); }
 .answerClock { display: grid; flex: none; gap: 2px; min-width: 0; font-size: .75rem; color: var(--muted-foreground); }
 .answerClock strong { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; color: var(--foreground); font-size: 1.5rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .clockDays { font: 600 .8125rem/1.35 var(--font-sans, sans-serif); white-space: nowrap; }
@@ -45,7 +45,7 @@
 .optionLetter { font: 600 .85rem var(--font-mono,monospace); }
 .questionFooter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding-block-start: 12px; border-block-start: 1px solid var(--border); }
 .questionNavigation { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
-.answerCard { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: calc(var(--answer-toolbar-height) + 12px); scroll-margin-block-start: calc(var(--answer-toolbar-height) + var(--answer-scroll-padding, 0px) + 12px); display: flex; flex-direction: column; min-width: 0; max-height: calc(100dvh - var(--answer-toolbar-height) - 7rem); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
+.answerCard { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: calc(var(--answer-toolbar-height) + 12px); scroll-margin-block-start: calc(var(--answer-toolbar-height) + var(--answer-scroll-padding, 0px) + 12px); display: flex; flex-direction: column; min-width: 0; max-height: max(12rem, var(--answer-card-space, 100dvh) - 12px); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
 .cardHeading { display: flex; flex: none; align-items: center; justify-content: space-between; padding: 10px 14px; border-block-end: 1px solid var(--border); font-size: .875rem; font-weight: 600; }
 .cardClose { display: none; }
 .cardGroups { display: grid; gap: 12px; min-height: 0; padding: 8px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) var(--card); }
@@ -88,6 +88,8 @@
   .toolbarActions { grid-column: 2; grid-row: 1; gap: 6px; }
   :global(html[data-platform-theme]) :is(.toolbarActions, .answerControls, .questionNavigation, .questionContext, .cardHeading) button { min-height: 2.75rem; }
   :global(html[data-platform-theme]) .submitDialog button { min-height: 2.75rem; }
+  :global(html[data-platform-theme]) .submitDialog > [data-slot='dialog-header'] { grid-area: 1 / 1; min-height: 3.25rem; justify-content: center; padding-inline-end: 3.5rem; }
+  :global(html[data-platform-theme]) .submitDialog > [data-slot='dialog-close'] { grid-area: 1 / 1; position: static; place-self: center end; width: 2.75rem; margin-inline-end: 4px; }
   .questionPanel { padding: 12px; }
   .questionContext { gap: 6px; }
   .questionContext > button { padding-inline: 6px; }

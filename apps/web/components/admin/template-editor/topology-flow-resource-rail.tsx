@@ -98,6 +98,7 @@ export function TopologyFlowResourceRail({
               onClick={() => {
                 if (!disabled) {
                   onAddNode(kind);
+                  if (window.matchMedia?.('(max-width: 720px)').matches) setExpanded(false);
                 }
               }}
               onDragStart={(event) => handleDragStart(event, kind)}

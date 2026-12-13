@@ -25,6 +25,21 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('Original packed-image task workflow', () => {
+  it('keeps the state and creation time in the name cell when the table is narrow', async () => {
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(310);
+    try {
+      render(<PackedImageTasksDialog {...props} initialTaskId={null} />);
+      const cell = (await screen.findByText(task.displayName)).closest('td');
+      expect(cell?.textContent).toContain('核验受阻');
+      expect(cell?.textContent).toContain('Creating 50%');
+      expect(cell?.querySelector('time')?.dateTime).toBe(task.createdAt);
+      fireEvent.click(screen.getByRole('button', { name: `查看详情 ${task.displayName}` }));
+      expect(await screen.findByRole('region', { name: '镜像导出详情' })).toBeTruthy();
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it('shows exact failure evidence and reconciles the same task once, without another create', async () => {
     let finish!: (value: PackedImageTask) => void;
     api.verify.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -84,7 +99,7 @@ describe('Original packed-image task workflow', () => {
   });
 
   it('spans only the two visible columns for loading and empty mobile exports', async () => {
-    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(310);
     try {
       let finish!: (tasks: PackedImageTask[]) => void;
       api.list.mockReturnValueOnce(new Promise<PackedImageTask[]>(resolve => { finish = resolve; }));
@@ -96,7 +111,7 @@ describe('Original packed-image task workflow', () => {
       expect(screen.getByText('暂无导出记录。').closest('td')?.colSpan).toBe(2);
       expect(screen.getByText('共 0 项')).toBeTruthy();
     } finally {
-      vi.unstubAllGlobals();
+      width.mockRestore();
     }
   });
 

@@ -169,7 +169,7 @@ export function AdminPaginationControls({
           </Select>
         ) : <span className="admin-pagination-size">每页 {pageSize} 条</span>}
       </div>}
-      {showNavigation && <div className="admin-pagination-actions">
+      {showNavigation && <div className="admin-pagination-actions" data-short-list={pagination.totalPages <= 5 || undefined}>
         <Pagination aria-label={`${label}导航`} className="mx-0 w-auto max-w-full">
           <PaginationContent className="flex-wrap justify-end">
             <PaginationItem><PaginationPrevious aria-label="上一页" title="上一页" aria-disabled={previousDisabled}

@@ -3,19 +3,19 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { formatAdminDateTime } from '@/lib/admin-screen';
-import { AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
+import type { AdminDataColumn } from '../shared/admin-data-table';
 import { AdminDialog } from '../shared/admin-dialog';
 import { stateName, type Participant, type TeacherRoundResult } from './assessment-model';
 import { TaskStatus } from './assessment-presentation';
 import { questionDisplayText } from './content-model';
-import { RecordsTable, useTheoryRead, useTheoryRequest } from './workspace';
+import { dateLabel, RecordsTable, useTheoryRead, useTheoryRequest } from './workspace';
 import styles from './workspace.module.css';
 
 const columns = [
-  { id: 'index', label: '题号', width: '4rem', priority: 'primary' },
-  { id: 'question', label: '题目', width: 'auto', minWidth: '10rem', priority: 'primary' },
-  { id: 'score', label: '得分', width: '6rem', priority: 'primary', align: 'right' },
-  { id: 'savedAt', label: '提交时间', width: '12rem', priority: 'primary', align: 'right' },
+  { id: 'index', label: '题号', width: '5rem', priority: 'secondary' },
+  { id: 'question', label: '题目', width: 'auto', minWidth: '8rem', priority: 'primary' },
+  { id: 'score', label: '得分', width: '9rem', priority: 'primary', align: 'right' },
+  { id: 'savedAt', label: '提交时间', width: '13rem', priority: 'secondary', align: 'right' },
 ] satisfies AdminDataColumn[];
 
 function questionRows(round: TeacherRoundResult) {
@@ -27,9 +27,9 @@ function questionRows(round: TeacherRoundResult) {
     const entries = question.subquestions?.length
       ? question.subquestions.map((item, offset) => ({
           id: item.id, number: `${index + 1}.${offset + 1}`, points: item.points,
-          title: `${title} · ${item.prompt || `Flag ${offset + 1}`}`,
+          title, prompt: item.prompt || `Flag ${offset + 1}`,
         }))
-      : [{ id: question.id, number: String(index + 1), points: question.points, title }];
+      : [{ id: question.id, number: String(index + 1), points: question.points, title, prompt: null }];
     return entries.map(entry => ({ ...entry, score: scores.get(entry.id), savedAt: submissions.get(entry.id) }));
   });
 }
@@ -68,8 +68,15 @@ export function TaskGradeDialog({ address, participant, attemptId, onClose }: {
       empty="本轮题目暂不可读取。" id={row => row.id} cell={(row, column) => {
         switch (column) {
           case 'index': return <span className={styles.number}>{row.number}</span>;
-          case 'question': return <AdminDataTableText>{row.title}</AdminDataTableText>;
-          case 'score': return <span className={styles.number}>{row.score === undefined ? '—' : `${row.score} / ${row.points}`}</span>;
+          case 'question': return <>
+            <span className={styles.compactMeta}>第 {row.number} 题</span>
+            <span className={styles.multilineTitle} title={row.title}>{row.title}</span>
+            {row.prompt && <span className="block whitespace-normal [overflow-wrap:anywhere]">· {row.prompt}</span>}
+            <span className={styles.compactMeta}>{row.savedAt
+              ? <time dateTime={row.savedAt} title={formatAdminDateTime(row.savedAt)}>提交于 {dateLabel(row.savedAt)}</time>
+              : '本题未提交'}</span>
+          </>;
+          case 'score': return <span className={`${styles.number} ${styles.score}`}>{row.score === undefined ? '—' : `${row.score} / ${row.points}`}</span>;
           case 'savedAt': return row.savedAt
             ? <time className={styles.number} dateTime={row.savedAt}>{formatAdminDateTime(row.savedAt)}</time>
             : '未提交';

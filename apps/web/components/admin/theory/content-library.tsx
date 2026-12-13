@@ -40,18 +40,19 @@ function readHistory(key: string, source: string): History {
 }
 
 function listColumns(resource: Resource, mine: boolean, practical: boolean): AdminDataColumn[] {
-  const col = (id: string, label: string, width: string, align: AdminDataColumn['align'] = 'left'): AdminDataColumn =>
-    ({ id, label, width, align, priority: 'primary' });
+  const col = (id: string, label: string, width: string, priority: AdminDataColumn['priority'], align: AdminDataColumn['align'] = 'left'): AdminDataColumn =>
+    ({ id, label, width, align, priority });
   if (resource === 'questions') return [
-    { id: 'title', label: practical ? '题目名称' : '题干', priority: 'primary', width: 'auto', minWidth: '12rem' },
-    col('tags', '标签', '8rem'), col('type', '题型', '4.5rem'), col('status', '状态', '4.25rem'),
-    col('createdAt', '创建时间', '9.75rem'), col('points', '分值', '3.75rem'), col('actions', '操作', '10.5rem'),
+    { id: 'title', label: practical ? '题目名称' : '题干', priority: 'primary', width: 'auto', minWidth: '8rem' },
+    col('tags', '标签', '10rem', 'secondary'), col('type', '题型', '5rem', 'secondary'), col('status', '状态', '5rem', 'secondary'),
+    col('createdAt', '创建时间', '10.5rem', 'tertiary'), col('points', '分值', '6rem', 'secondary'), col('actions', '操作', '10rem', 'primary'),
   ];
   return [
-    { id: 'title', label: '试卷名称', header: <span className={layout.paperTitleHeader}>试卷名称</span>, priority: 'primary', width: 'auto', minWidth: '10.75rem' },
-    col('theory', '理论题', '5.75rem', 'right'), col('practical', '实操题', '5.75rem', 'right'), col('points', '总分', '4.75rem', 'right'),
-    ...(!mine ? [{ ...col('owner', '创建人', '6rem'), priority: 'detail' as const }] : []), col('status', '状态', '4.25rem'),
-    col('createdTime', '创建时间', '9.25rem'), col('actions', '操作', '10.5rem'),
+    { id: 'title', label: '试卷名称', priority: 'primary', width: 'auto', minWidth: '8rem' },
+    col('theory', '理论题', '8.5rem', 'tertiary', 'right'), col('practical', '实操题', '8.5rem', 'tertiary', 'right'),
+    col('points', '总分', '7rem', 'secondary', 'right'),
+    ...(!mine ? [col('owner', '创建人', '9rem', 'detail')] : []), col('status', '状态', '5rem', 'secondary'),
+    col('createdAt', '创建时间', '10.5rem', 'tertiary'), col('actions', '操作', '11.5rem', 'primary'),
   ];
 }
 
@@ -265,9 +266,19 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
           <RecordsTable label={papers ? '试卷列表' : category === 'theory' ? '理论题目' : '实操题目'} columns={listColumns(resource, mine, category === 'practical')} rows={list.data?.items} error={list.error} retry={list.retry}
             empty={keyword || filters.size ? '没有符合条件的内容。' : `${mine ? '我的' : '平台'}${papers ? '试卷' : '题库'}暂无${papers ? '试卷' : category === 'theory' ? '理论题' : '实操题'}。`} id={row => row.id} cell={(row, key) => {
               if (key === 'title') {
-                if ('type' in row && row.type !== 'practical') return <AdminDataTableText className="font-semibold" tooltipContent={questionDisplayText(row)}>{questionDisplayText(row)}</AdminDataTableText>;
-                return <AdminDataTableText tooltipContent={row.title}><AdminRouteLink scroll={false} className={styles.rowTitle} href={itemUrl(row.id)}
-                  onClick={event => { opener.current = event.currentTarget; }}>{row.title}</AdminRouteLink></AdminDataTableText>;
+                return <>
+                  {'type' in row && row.type !== 'practical'
+                    ? <AdminDataTableText className={styles.multilineTitle} tooltipContent={questionDisplayText(row)}>{questionDisplayText(row)}</AdminDataTableText>
+                    : <AdminDataTableText asChild tooltipContent={row.title}><AdminRouteLink scroll={false} className={`${styles.rowTitle} ${styles.multilineTitle}`} href={itemUrl(row.id)}
+                      onClick={event => { opener.current = event.currentTarget; }}>{row.title}</AdminRouteLink></AdminDataTableText>}
+                  <span className={styles.compactMeta}>
+                    {row.visibility === 'public' ? '公开' : '私有'} · {'type' in row ? `${kindName(row.type)} · ${row.defaultPoints}` : row.totalPoints} 分
+                  </span>
+                  {'type' in row
+                    ? row.tags.length > 0 && <span className={`${styles.compactMeta} truncate`} title={row.tags.join('、')}>{row.tags.join('、')}</span>
+                    : <span className={styles.mediumMeta}>{row.theoryQuestionCount == null || row.practicalQuestionCount == null
+                      ? `${row.questionCount} 题` : `理论 ${row.theoryQuestionCount} 题 · 实操 ${row.practicalQuestionCount} 题`}</span>}
+                </>;
               }
               if (key === 'type' && 'type' in row) return kindName(row.type);
               if (key === 'tags' && 'tags' in row) return <AdminDataTableText tooltipContent={row.tags.join('、')}>{row.tags.join('、') || '—'}</AdminDataTableText>;
@@ -279,7 +290,7 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
               if (key === 'points') return <span className={styles.number}>{'totalPoints' in row ? row.totalPoints : row.defaultPoints}</span>;
               if (key === 'status') return <span className={`admin-pill admin-pill-${row.visibility === 'public' ? 'success' : 'neutral'}`}>{row.visibility === 'public' ? '公开' : '私有'}</span>;
               if (key === 'owner') return row.creator.displayName;
-              if (key === 'createdAt' || key === 'createdTime') return <time dateTime={row.createdAt} className="whitespace-nowrap font-mono text-xs tabular-nums">{dateLabel(row.createdAt)}</time>;
+              if (key === 'createdAt') return <time dateTime={row.createdAt} className="whitespace-nowrap font-mono text-xs tabular-nums">{dateLabel(row.createdAt)}</time>;
               if (key === 'actions') return actions(row);
             }} />
         </AdminPaginatedList>

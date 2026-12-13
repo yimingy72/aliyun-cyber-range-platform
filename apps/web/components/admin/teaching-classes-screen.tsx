@@ -27,6 +27,7 @@ import { AdminListSearch } from './shared/admin-list-toolbar';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
+import styles from './teaching-lists.module.css';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { TableLoadingState } from './shared/table-loading-state';
 import { localDateTime, teachingClassStatus } from './teaching-display';
@@ -40,12 +41,12 @@ const TeachingClassDetailDialog = dynamic(() => import('./teaching-class-detail-
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '班级名称', priority: 'primary', width: '29%', minWidth: '10rem' },
-  { id: 'teachers', label: '任课老师', priority: 'primary', width: '22%', minWidth: '7rem' },
-  { id: 'expiresAt', label: '到期时间', priority: 'primary', width: '10.5rem', align: 'right' },
-  { id: 'learners', label: '学员数', priority: 'primary', width: '4.5rem', align: 'right' },
-  { id: 'status', label: '状态', priority: 'primary', width: '5.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '9.5rem' },
+  { id: 'name', label: '班级名称', priority: 'primary', width: 'auto', minWidth: '6rem' },
+  { id: 'teachers', label: '任课老师', priority: 'secondary', width: 'auto', minWidth: '7rem' },
+  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '11rem', align: 'right' },
+  { id: 'learners', label: '学员数', priority: 'secondary', width: '5rem', align: 'right' },
+  { id: 'status', label: '状态', priority: 'primary', width: '5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
 ];
 
 export function TeachingClassesScreen({ initialQuery, routeReady = true }: { initialQuery?: string; routeReady?: boolean } = {}) {
@@ -132,25 +133,27 @@ function TeachingClassesContent({ context, initialQuery, routeReady }: { context
     <AdminPageHeader title="班级管理"
       filters={<>
         <AdminListSearch debounceSearch searchLabel="搜索班级" searchPlaceholder="搜索班级名称或代码" searchValue={search} onSearchChange={value => { setSearch(value); setPage(1); }} />
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Select value={status || 'all'} onValueChange={value => { setStatus(value === 'all' ? '' : value); setPage(1); }}>
-          <SelectTrigger aria-label="班级状态" className="w-32"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="班级状态" className="w-28"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="all">所有状态</SelectItem><SelectItem value="active">有效</SelectItem><SelectItem value="expired">已到期</SelectItem><SelectItem value="pending">待确认</SelectItem><SelectItem value="takeover">待接管</SelectItem></SelectContent>
         </Select>
         {canManageWorkspaceClasses && <Select value={teacherId || 'all'}
           onOpenChange={open => { if (open) setTeacherFilterOpened(true); }}
           onValueChange={value => { setTeacherId(value === 'all' ? '' : value); setPage(1); }}>
-          <SelectTrigger aria-label="任课老师筛选" className="w-40"><SelectValue placeholder="全部老师" /></SelectTrigger>
-          <SelectContent>
+          <SelectTrigger aria-label="任课老师筛选" className="w-36 min-w-0 [&>[data-slot=select-value]]:block [&>[data-slot=select-value]]:truncate"><SelectValue placeholder="全部老师" /></SelectTrigger>
+          <SelectContent position="popper" align="start" className="max-w-72 wrap-anywhere">
             <SelectItem value="all">全部老师</SelectItem>
             {!teacherOptions.data && !teacherOptions.error && <SelectItem value="loading" textValue="正在加载老师" disabled><ContentActivity label="正在加载老师" /></SelectItem>}
             {teacherOptions.data?.map(item => <SelectItem key={item.id} value={item.id}>{item.displayName || item.loginUsername}</SelectItem>)}
           </SelectContent>
         </Select>}
+        </div>
       </>}
       action={<Button id="create-teaching-class" disabled={!canCreate || busy} onClick={() => setShowCreate(true)}><Plus aria-hidden="true" />创建班级</Button>} />
     <TeachingReadOnlyNotice context={context} />
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
-    <AdminPaginatedList footer={<AdminPaginationControls label="班级分页" pageSize={pageSize} pagination={getPagination(data?.total ?? 0, page, pageSize)} isTotalKnown={Boolean(data) && canLoad && !error} isPending={!data && canLoad && !error} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} />}>
+    <AdminPaginatedList className={styles.list} footer={<AdminPaginationControls label="班级分页" pageSize={pageSize} pagination={getPagination(data?.total ?? 0, page, pageSize)} isTotalKnown={Boolean(data) && canLoad && !error} isPending={!data && canLoad && !error} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} />}>
       <AdminDataTable label="班级" columns={columns}>{tableColumns => <>
         {canLoad && teacherOptions.error && !error ? <TableRow><TableCell colSpan={tableColumns.length}><AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => void teacherOptions.reload()}>重试老师筛选</Button>}>{teachingErrorMessage(teacherOptions.error, isPlatformAdmin)}</AdminNotice></TableCell></TableRow> : null}
         {!canLoad ? <AdminDataTableState columns={tableColumns} title="账号尚未配置" description={isPlatformAdmin ? '请到工作台的「基础配置」完成配置。' : '请联系管理员完成账号配置。'} variant="empty" />
@@ -162,7 +165,12 @@ function TeachingClassesContent({ context, initialQuery, routeReady }: { context
           const manageable = detailEnabled && writableWorkspace && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id);
           const statusLabel = row.takeoverRequired ? { tone: 'warning', label: '待接管' } : teachingClassStatus(row);
           return <TableRow key={row.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
-            {column.id === 'name' ? <AdminDataTableText>{detailEnabled ? <AdminRouteLink className="font-medium hover:underline" href={teachingClassHref(row.id, returnTo)}>{row.name}</AdminRouteLink> : row.name}</AdminDataTableText> : null}
+            {column.id === 'name' ? <>
+              <AdminDataTableText className="@max-[45rem]:line-clamp-2 @max-[45rem]:whitespace-normal @max-[45rem]:wrap-anywhere" tooltipContent={row.name} asChild={detailEnabled}>{detailEnabled ? <AdminRouteLink className="font-medium hover:underline" href={teachingClassHref(row.id, returnTo)}>{row.name}</AdminRouteLink> : row.name}</AdminDataTableText>
+              <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground @min-[45rem]:hidden">
+                <span>学员 {row.learnerCount} 人</span><span>{localDateTime(row.expiresAt).slice(0, 10) || '待确认'}</span>
+              </div>
+            </> : null}
             {column.id === 'learners' ? <span className="font-mono tabular-nums">{row.learnerCount}</span> : null}
             {column.id === 'teachers' ? <AdminDataTableText>{row.teachers?.map(teacher => teacher.displayName || teacher.loginUsername).join('、') || '待绑定'}</AdminDataTableText> : null}
             {column.id === 'expiresAt' ? <span className="font-mono text-xs" title={timeZone}>{localDateTime(row.expiresAt) || '待确认'}</span> : null}

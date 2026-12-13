@@ -63,6 +63,7 @@ import {
 } from './topology-flow-history';
 import { layoutTopology, type TopologyLayoutSize } from './topology-flow-layout';
 import { TopologyFlowCanvas } from './topology-flow-canvas';
+import { NodePropertyTrigger, useNodePropertyPanel } from './topology-property-panel-shell';
 import { clearTopologyObjects, hasSameTopologySelection } from './topology-flow-types';
 import type {
   TopologySelection,
@@ -1158,7 +1159,7 @@ function TemplateEditorScreenContent({
     readViewportFromTemplate(readInitialTemplate(providedTemplate, templateId), templateId),
   );
   const [selection, setSelection] = useState<TopologySelection>({ nodeIds: [], edgeIds: [] });
-  const [isPropertyPanelOpen, setIsPropertyPanelOpen] = useState(false);
+  const panel = useNodePropertyPanel();
   const [feedback, setFeedback] = useState<{ message: string; tone: AdminNoticeTone } | null>(null);
   function setStatusMessage(message: string, tone: AdminNoticeTone = 'info') {
     setFeedback(message ? { message, tone } : null);
@@ -1228,7 +1229,7 @@ function TemplateEditorScreenContent({
     setRegions(nextRegions);
     setViewport(nextViewport);
     setSelection({ nodeIds: [], edgeIds: [] });
-    setIsPropertyPanelOpen(false);
+    panel.setOpen(false);
     lastPersistedGraphRef.current = readPersistedTopologyGraphSignature(nextTemplate);
     historyRef.current = createTopologyHistory({
       nodes: nextNodes,
@@ -1606,7 +1607,7 @@ function TemplateEditorScreenContent({
     setRegions(nextHistory.present.regions ?? []);
     setViewport(nextHistory.present.viewport);
     setSelection(clearTopologyObjects);
-    setIsPropertyPanelOpen(false);
+    panel.setOpen(false);
     setStatusMessage(message);
   }
 
@@ -1622,7 +1623,7 @@ function TemplateEditorScreenContent({
     });
 
     if (isSingleNodeSelection && selectionChanged) {
-      setIsPropertyPanelOpen(true);
+      panel.openOnSelection();
     }
 
     if (nodeIds.length === 0 && edgeIds.length > 0) {
@@ -1639,7 +1640,7 @@ function TemplateEditorScreenContent({
     setSelection((current) => (
       hasSameTopologySelection(current, nextSelection) ? current : nextSelection
     ));
-    setIsPropertyPanelOpen(true);
+    panel.openOnSelection();
   }
 
   function handleAddNode(kind: string, position?: { x: number; y: number }) {
@@ -1706,7 +1707,7 @@ function TemplateEditorScreenContent({
       `已添加${positionedNode.label}，可继续补充属性和关系。`,
     );
     setSelection({ nodeIds: [positionedNode.id], edgeIds: [] });
-    setIsPropertyPanelOpen(true);
+    panel.openOnSelection();
   }
 
   function handleUpdateNode(nodeId: string, nextNode: TemplateNode) {
@@ -1792,7 +1793,7 @@ function TemplateEditorScreenContent({
       `已创建连线：${canonicalSourceNode.label} -> ${canonicalTargetNode.label}`,
     );
     setSelection({ nodeIds: [canonicalTargetNode.id], edgeIds: [] });
-    setIsPropertyPanelOpen(true);
+    panel.openOnSelection();
   }
 
   function handleDeleteSelection() {
@@ -1835,7 +1836,7 @@ function TemplateEditorScreenContent({
 
     commitSnapshot({ nodes: nextNodes, edges: nextEdges, viewport }, message);
     setSelection({ nodeIds: [], edgeIds: [] });
-    setIsPropertyPanelOpen(false);
+    panel.setOpen(false);
   }
 
   function handlePositionsCommit(positions: Array<{ id: string; position: { x: number; y: number } }>, nextRegions?: TopologyRegion[]) {
@@ -2140,7 +2141,8 @@ function TemplateEditorScreenContent({
           onViewportCommit={handleViewportCommit}
           selection={selection}
         />
-        {selectedNode && isPropertyPanelOpen ? (
+        {selectedNode && panel.mobile && !panel.open && <NodePropertyTrigger label={selectedNode.label} onOpen={() => panel.setOpen(true)} />}
+        {selectedNode && panel.open ? (
           <TemplatePropertyPanel
             readOnly={!canEdit || isSubmitting}
             selectedNode={selectedNode}
@@ -2149,7 +2151,7 @@ function TemplateEditorScreenContent({
             instanceTypeAvailability={selectedEcsNode ? instanceTypeAvailability : null}
             linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
             onUpdateNode={handleUpdateNode}
-            onClose={() => setIsPropertyPanelOpen(false)}
+            onClose={() => panel.setOpen(false)}
           />
         ) : null}
       </div>

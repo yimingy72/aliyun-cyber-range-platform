@@ -1,5 +1,4 @@
 import React from 'react';
-import { ADMIN_TABLE_WIDTHS } from './shared/admin-data-table';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -81,6 +80,7 @@ describe('RangeInstancesScreen list states', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     delete document.documentElement.dataset.platformTheme;
   });
 
@@ -125,7 +125,7 @@ describe('RangeInstancesScreen list states', () => {
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '公网 IP（DNAT IP）' })).toBeTruthy();
     const actions = screen.getByRole('table', { name: '编排实例列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
-    expect(actions?.style.width).toBe(ADMIN_TABLE_WIDTHS.rangeActions);
+    expect(actions?.style.width).toBe('var(--instance-actions-width, 11rem)');
   });
 
   it.each(['active', 'history'])('shows the explicit DNAT public IP in the %s list', async view => {
@@ -152,7 +152,7 @@ describe('RangeInstancesScreen list states', () => {
     expect(screen.getByRole('columnheader', { name: '结束时间' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     const actions = screen.getByRole('table', { name: '编排实例历史' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
-    const historyWidth = `var(--history-actions-width, ${ADMIN_TABLE_WIDTHS.rangeActions})`;
+    const historyWidth = 'var(--instance-actions-width, 10rem)';
     expect(actions?.style.width).toBe(historyWidth);
     const frame = actions?.closest<HTMLElement>('[data-range-directory]');
     expect(frame?.style.getPropertyValue('--admin-table-min-primary')).toContain(historyWidth);
@@ -183,6 +183,28 @@ describe('RangeInstancesScreen list states', () => {
     const detailAction = screen.getByRole('button', { name: '查看详情' });
     expect(detailAction.getAttribute('data-variant')).toBe('outline');
     expect(detailAction.closest('[data-slot="range-history-detail-action"]')).toBeTruthy();
+  });
+
+  it.each([
+    [345, ['name', 'status', 'actions']],
+    [720, ['name', 'status', 'endedAt', 'dnatPublicIp', 'actions']],
+    [992, ['name', 'status', 'endedAt', 'createdAt', 'dnatPublicIp', 'template', 'actions']],
+  ] as const)('restores range history fields at a container width of %i', async (width, visible) => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(width);
+    searchParamsState.value = 'view=history';
+    fetchRangeInstancesMock.mockResolvedValue([{
+      id: 'history', name: '历史实例', status: 'destroyed', createdBy: '演示用户',
+      dnatPublicIp: '192.0.2.1', createdAt: '2026-07-22T08:00:00.000Z',
+    }]);
+    fetchProvisionJobsMock.mockResolvedValue([]);
+    render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    const row = (await screen.findByText('历史实例')).closest('tr')!;
+    expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(visible);
+    expect(row.cells[1].textContent).toContain('已销毁');
+    expect(screen.getByRole('button', { name: '查看详情' }).closest('tr')).toBe(row);
+    fireEvent.click(screen.getByRole('button', { name: '展开字段 历史实例' }));
+    expect(screen.getByText('演示用户').closest('td')?.colSpan).toBe(visible.length);
+    expect(screen.getAllByText('192.0.2.1')).toHaveLength(1);
   });
 
   it('writes the selected list view to the URL', async () => {

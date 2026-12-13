@@ -7,7 +7,7 @@ import { AdminQueryLink } from '../shared/admin-query-link';
 import { deferAdminScreen } from '../shared/defer-admin-screen';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Search } from 'lucide-react';
+import { RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DateTimePicker, parseLocalDate } from '@/components/ui/date-time-picker';
 import { Input } from '@/components/ui/input';
@@ -139,7 +139,7 @@ function MyTasks({ kind }: { kind: TaskKind }) {
   return (
     <WorkPage paginated title={`我的${label}`} actions={<PageLink href={recordList}>成绩与记录</PageLink>}
       filters={<>
-        <form role="search" className={`admin-list-search ${styles.librarySearch}`} onSubmit={(event) => {
+        <form role="search" className={`admin-list-search ${styles.librarySearch} ${styles.taskSearch}`} onSubmit={(event) => {
           event.preventDefault();
           const keyword = String(new FormData(event.currentTarget).get('keyword') ?? '').trim();
           filter({ search: keyword, date: dateDraft });
@@ -149,14 +149,19 @@ function MyTasks({ kind }: { kind: TaskKind }) {
             key={search} name="keyword" maxLength={120} defaultValue={search} enterKeyHint="search" />
           <button type="submit" tabIndex={-1} className="sr-only">搜索</button>
         </form>
-        <DateTimePicker className="w-32" includeTime={false} aria-label="开放日期" placeholder="开放日期"
+        <DateTimePicker className="w-36 shrink-0" includeTime={false} aria-label="开放日期" placeholder="开放日期"
           value={dateDraft} onValueChange={value => {
             setDateDraft(value);
             if (!value || parseLocalDate(value, false)) filter({ date: value });
           }} />
         <Choice label={`${label}状态`} value={phase || 'all'} values={phaseChoices}
           onChange={value => filter({ phase: value === 'all' ? '' : value })} />
-        {filtered && <Button variant="ghost" onClick={() => { setDateDraft(''); filter({ search: '', phase: '', date: '' }); }}>清除筛选</Button>}
+        <div className="flex items-center gap-1">
+          {filtered && <Button variant="ghost" size="sm" onClick={() => { setDateDraft(''); filter({ search: '', phase: '', date: '' }); }}>清除筛选</Button>}
+          <Button variant="outline" size="icon-sm" aria-label={`刷新${label}列表`} title={`刷新${label}列表`} onClick={list.retry}>
+            <RefreshCw aria-hidden="true" />
+          </Button>
+        </div>
       </>}>
       <RecordsTable
         label={`我的${label}列表`}
@@ -169,34 +174,40 @@ function MyTasks({ kind }: { kind: TaskKind }) {
         id={(row) => row.id}
         empty={filtered ? `没有符合筛选条件的${label}。` : `暂无已发布给你的${label}。`}
         columns={[
-          { id: 'title', label, width: 'auto', minWidth: '8rem', priority: 'primary' },
-          { id: 'class', label: '班级', width: '7.5rem', priority: 'detail' },
-          { id: 'category', label: '题目构成', width: '5.75rem', priority: 'tertiary' },
-          { id: 'window', label: '开放时段', width: '13rem', minWidth: '12rem', priority: 'secondary' },
-          { id: 'state', label: '状态', width: '5.5rem', priority: 'primary' },
-          { id: 'attempt', label: kind === 'practice' ? '已练次数' : '已用次数', width: '4.75rem', priority: 'tertiary', align: 'right' },
-          { id: 'result', label: '成绩', width: '6rem', priority: 'secondary' },
-          { id: 'actions', label: '操作', width: '6.25rem', priority: 'primary' },
+          { id: 'title', label, width: 'auto', minWidth: 'min(12rem, 100cqi - 7rem)', priority: 'primary' },
+          { id: 'class', label: '班级', width: '10rem', priority: 'detail' },
+          { id: 'category', label: '题目构成', width: '6.5rem', priority: 'tertiary' },
+          { id: 'window', label: '开放时段', width: 'clamp(11rem, 24cqi, 13rem)', minWidth: '11rem', priority: 'secondary' },
+          { id: 'state', label: '状态', width: '8rem', priority: 'secondary' },
+          { id: 'attempt', label: kind === 'practice' ? '已练次数' : '已用次数', width: '6.25rem', priority: 'tertiary', align: 'right' },
+          { id: 'result', label: '成绩', width: '7rem', priority: 'secondary' },
+          { id: 'actions', label: '操作', width: '7rem', priority: 'primary' },
         ]}
         cell={(row, key) => {
           const params = new URLSearchParams({ ...originQuery(location), ...(kind === 'practice' ? { kind } : {}) });
           const href = `${assessmentPath}/${encodeURIComponent(row.id)}${params.size ? `?${params}` : ''}`;
-          if (key === 'title') return <AdminRouteLink className={styles.rowTitle} title={row.title} href={href}>{row.title}</AdminRouteLink>;
+          const state = row.unavailableReason === 'eligibility_revoked' || row.unavailableReason === 'class_unavailable'
+            ? row.unavailableReason : row.activeAttemptId ? 'in_progress' : row.phase;
+          const canEnter = row.activeAttemptId || (row.canStart && row.phase === 'open');
+          if (key === 'title') return <>
+            <AdminRouteLink className={`${styles.rowTitle} ${styles.taskTitle}`} title={row.title} href={href}>{row.title}</AdminRouteLink>
+            <span className={styles.compactFacts}><TaskStatus state={state} />{assessmentCategory(row.category)}</span>
+          </>;
           if (key === 'class') return <AdminDataTableText>{row.className}</AdminDataTableText>;
           if (key === 'category') return assessmentCategory(row.category);
           if (key === 'window') return <TaskWindow opensAt={row.opensAt} closesAt={row.closesAt} compact />;
-          if (key === 'state') return <TaskStatus state={row.unavailableReason === 'eligibility_revoked' || row.unavailableReason === 'class_unavailable'
-            ? row.unavailableReason : row.activeAttemptId ? 'in_progress' : row.phase} />;
+          if (key === 'state') return <span className={styles.taskStatus}><TaskStatus state={state} /></span>;
           if (key === 'attempt') return <span className={styles.number}>{row.usedAttempts}{kind === 'assessment' && ` / ${row.maxAttempts}`}</span>;
           if (key === 'result') {
-            if (row.resultStatus === 'available') return <PageLink href={recordsHref(row.id, location, kind)}>查看成绩</PageLink>;
+            if (row.resultStatus === 'available') return canEnter ? <PageLink href={recordsHref(row.id, location, kind)}>查看成绩</PageLink> : '已公布';
             if (row.resultStatus === 'waiting_end') return <span title={`${label}结束后可查看成绩`}>结束后可查</span>;
             if (row.resultStatus === 'not_started') return row.phase === 'ended' ? '未参加' : '尚未作答';
             return { not_submitted: '尚未交卷', grading: '正在判分', needs_review: '待核验' }[row.resultStatus];
           }
           if (row.activeAttemptId) return <PageLink primary href={href}>继续作答</PageLink>;
           if (row.canStart && row.phase === 'open') return <PageLink href={href}>{kind === 'practice' && row.usedAttempts ? '再次练习' : `进入${label}`}</PageLink>;
-          return '—';
+          if (row.resultStatus === 'available') return <PageLink href={recordsHref(row.id, location, kind)}>查看成绩</PageLink>;
+          return <PageLink href={href}>查看详情</PageLink>;
         }}
       />
     </WorkPage>
@@ -243,13 +254,13 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
         id={(row) => row.attemptId}
         empty={kind === 'practice' ? '暂无可查看的练习成绩。' : list.data?.nextCheckAt ? '开放时段结束并完成判分后，成绩会自动显示。' : '暂无可查看的成绩。'}
         columns={[
-          { id: 'title', label: '任务', width: 'auto', minWidth: '12rem', priority: 'primary' },
-          { id: 'class', label: '班级', width: '8rem', priority: 'detail' },
-          ...(!kind && !taskId ? [{ id: 'kind', label: '类型', width: '4.5rem', priority: 'secondary' as const }] : []),
-          { id: 'number', label: '轮次', width: '4rem', priority: 'secondary', align: 'right' },
-          { id: 'score', label: '本轮得分', width: '6rem', priority: 'primary', align: 'right' },
-          { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '9rem', priority: 'secondary', align: 'right' },
-          { id: 'endedAt', label: '交卷时间', width: '11rem', priority: 'tertiary', align: 'right' },
+          { id: 'title', label: '任务', width: 'auto', minWidth: 'min(12rem, 100cqi - 7rem)', priority: 'primary' },
+          { id: 'class', label: '班级', width: '10rem', priority: 'detail' },
+          ...(!kind && !taskId ? [{ id: 'kind', label: '类型', width: '5rem', priority: 'tertiary' as const }] : []),
+          { id: 'number', label: '轮次', width: '6rem', priority: 'secondary', align: 'right' },
+          { id: 'score', label: '本轮得分', width: '7rem', priority: 'primary', align: 'right' },
+          { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '10rem', priority: 'tertiary', align: 'right' },
+          { id: 'endedAt', label: '交卷时间', width: '11.5rem', priority: 'secondary', align: 'right' },
         ]}
         cell={(row, key) => {
           if (key === 'title')
@@ -257,21 +268,27 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
               <Button
                 size="sm"
                 variant="ghost"
-                className="max-w-full justify-start"
+                className={styles.recordTitle}
                 id={`assessment-record-${row.attemptId}`}
+                aria-label={row.taskTitle}
+                aria-description={`第 ${row.number} 轮，交卷时间 ${dateLabel(row.endedAt)}`}
                 aria-haspopup="dialog"
                 onClick={() => setSelected(row.attemptId)}
               >
-                <span className="truncate" title={row.taskTitle}>{row.taskTitle}</span>
+                <span className={styles.taskTitle} title={row.taskTitle}>{row.taskTitle}</span>
+                <span className={styles.compactFacts}>
+                  <strong>第 {row.number} 轮</strong>
+                  <time dateTime={row.endedAt ?? undefined}>交卷 {dateLabel(row.endedAt)}</time>
+                </span>
               </Button>
             );
           if (key === 'class') return <AdminDataTableText>{row.className}</AdminDataTableText>;
           if (key === 'kind') return taskKindLabel(row.kind);
-          if (key === 'number') return <span className={styles.number}>{row.number}</span>;
-          if (key === 'score') return <span className={styles.number}>{row.score} / {row.totalPoints}</span>;
+          if (key === 'number') return <span className={styles.number}>第 {row.number} 轮</span>;
+          if (key === 'score') return <span className={`${styles.number} ${styles.score}`}>{row.score} / {row.totalPoints}</span>;
           if (key === 'aggregate')
             return row.aggregateScore === null ? '待核算' : `${row.aggregateScore}（${row.aggregation === 'highest' ? '最高一次' : '最后一次'}）`;
-          return <span className={styles.number}>{dateLabel(row.endedAt)}</span>;
+          return <time className={styles.number} dateTime={row.endedAt ?? undefined}>{dateLabel(row.endedAt)}</time>;
         }}
       />
       {record && (

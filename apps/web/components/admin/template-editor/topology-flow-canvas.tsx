@@ -12,6 +12,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
+  getViewportForBounds,
   useNodesState,
   useReactFlow,
   useStoreApi,
@@ -243,9 +244,7 @@ function TopologyFlowCanvasInner({
       const rail = workbench.querySelector<HTMLElement>('.topology-resource-rail');
       const clearance = toolbar.offsetTop + toolbar.offsetHeight + 8 - (rail?.offsetTop ?? 0);
       workbench.style.setProperty('--topology-palette-top', `${Math.max(40, clearance)}px`);
-      workbench.closest<HTMLElement>('.template-editor-grid')?.style.setProperty(
-        '--topology-toolbar-clearance', `${Math.max(168, toolbar.offsetTop + toolbar.offsetHeight + 8)}px`,
-      );
+      workbench.style.setProperty('--topology-toolbar-clearance', `${toolbar.offsetTop + toolbar.offsetHeight + 8}px`);
     };
     updatePaletteClearance();
     if (typeof ResizeObserver === 'undefined') return;
@@ -266,7 +265,7 @@ function TopologyFlowCanvasInner({
     document.addEventListener('keydown', closeHint, true);
     return () => document.removeEventListener('keydown', closeHint, true);
   }, [gestureHintOpen]);
-  const { fitView, screenToFlowPosition, setViewport } = useReactFlow();
+  const { fitView, getNodesBounds, screenToFlowPosition, setViewport } = useReactFlow();
   const flowStore = useStoreApi();
   const canEditRegions = !isReadonly && !editingDisabled && Boolean(onRegionsChange);
   const isDrawingRegion = canEditRegions && drawingRegion;
@@ -425,6 +424,57 @@ function TopologyFlowCanvasInner({
     pendingExternalViewportRef.current = null;
     void fitView({ duration: 180, ...topologyFitViewOptions });
   }, [fitView, setViewport, viewport]);
+
+  const selectedNodeId = selection.nodeIds.length === 1 ? selection.nodeIds[0] : null;
+  const previousCanvasSize = React.useRef<TopologyLayoutSize | null>(null);
+  React.useEffect(() => {
+    const canvas = canvasRef.current;
+    const toolbar = toolbarRef.current;
+    if (!canvas || !toolbar || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!canvas.clientWidth || !canvas.clientHeight) return;
+      const previous = previousCanvasSize.current;
+      previousCanvasSize.current = { width: canvas.clientWidth, height: canvas.clientHeight };
+      if (!selectedNodeId || nodeDragRef.current || regionMoveRef.current) return;
+      const node = externalFlowNodesRef.current.find(candidate => candidate.id === selectedNodeId);
+      if (!node) return;
+      const [offsetX, offsetY, zoom] = flowStore.getState().transform;
+      const current = { x: offsetX, y: offsetY, zoom };
+      let target = current;
+      if (previous && (previous.width !== canvas.clientWidth || previous.height !== canvas.clientHeight)) {
+        const bounds = getNodesBounds(externalFlowNodesRef.current);
+        const fit = (size: TopologyLayoutSize) => getViewportForBounds(bounds, size.width, size.height, 0.1,
+          topologyFitViewOptions.maxZoom, topologyFitViewOptions.padding);
+        const previousFit = fit(previous);
+        const fitted = Math.abs(previousFit.zoom - zoom) < 0.001 && Math.abs(previousFit.x - offsetX) < 1 && Math.abs(previousFit.y - offsetY) < 1;
+        target = fitted ? fit(previousCanvasSize.current) : {
+          x: offsetX + (canvas.clientWidth - previous.width) / 2,
+          y: offsetY + (canvas.clientHeight - previous.height) / 2,
+          zoom,
+        };
+      }
+      const controls = canvas.querySelector<HTMLElement>('.react-flow__controls');
+      const top = Math.max(8, toolbar.offsetTop + toolbar.offsetHeight - canvas.offsetTop + 8);
+      const left = controls && controls.offsetWidth < controls.offsetHeight ? controls.offsetLeft + controls.offsetWidth + 8 : 8;
+      const bottom = controls && controls.offsetWidth >= controls.offsetHeight ? controls.offsetTop - 8 : canvas.clientHeight - 24;
+      const width = canvas.clientWidth - left - 8;
+      const height = bottom - top;
+      const nodeWidth = Number(node.style?.width);
+      const nodeHeight = Number(node.style?.height);
+      if (!nodeWidth || !nodeHeight || width <= 0 || height <= 0) return;
+      const nextZoom = Math.max(0.1, Math.min(target.zoom, width / nodeWidth, height / nodeHeight));
+      const next = {
+        x: Math.max(left - node.position.x * nextZoom, Math.min(target.x, left + width - (node.position.x + nodeWidth) * nextZoom)),
+        y: Math.max(top - node.position.y * nextZoom, Math.min(target.y, bottom - (node.position.y + nodeHeight) * nextZoom)),
+        zoom: nextZoom,
+      };
+      if (hasSameViewport(next, current)) return;
+      pendingExternalViewportRef.current = next;
+      void setViewport(next);
+    });
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [flowStore, getNodesBounds, selectedNodeId, setViewport]);
 
   function handleConnect(connection: Connection) {
     if (canChangeConnections && connection.source && connection.target) {
@@ -673,8 +723,6 @@ function TopologyFlowCanvasInner({
   }
 
   function handleMoveEnd(nextViewport: TopologyViewport) {
-    knownViewportRef.current = nextViewport;
-
     if (
       pendingExternalViewportRef.current
       && hasSameViewport(pendingExternalViewportRef.current, nextViewport)
@@ -684,6 +732,7 @@ function TopologyFlowCanvasInner({
     }
 
     pendingExternalViewportRef.current = null;
+    knownViewportRef.current = nextViewport;
     onViewportCommit(nextViewport);
   }
 

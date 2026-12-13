@@ -13,6 +13,7 @@ import { TeachingConfigSheet } from './teaching-config-sheet';
 import { AdminNotice } from './shared/admin-notice';
 import { RecordsTable, Paging, reason, useTheoryRead, type PageData, type useTheoryRequest } from './theory/workspace';
 import type { TeachingInstanceRow } from './teaching-instances-screen';
+import styles from './teaching-lists.module.css';
 
 const labels = { release: '回收环境', economical_stop: '节省停机', resume: '恢复开机', reboot: '重启', start: '节点开机', stop: '节点停机', node_reboot: '节点重启', schedule_stop: '预约停机', schedule_resume: '预约开机', cancel_schedule: '取消预约', expiry: '修改回收时间' } as const;
 export type TeachingBulkAction = keyof typeof labels;
@@ -24,12 +25,19 @@ type Receipt = { text: string; retry?: 'lookup' | 'submit' };
 type Request = ReturnType<typeof useTheoryRequest>['request'];
 type NodeView = { version: string; nodes: { id: string; name: string; canStart: boolean; canStop: boolean; canReboot: boolean }[] };
 const columns = [
-  { id: 'selected', label: '选择', priority: 'primary', width: '3.5rem' },
-  { id: 'name', label: '操作对象', priority: 'primary', minWidth: '10rem' },
-  { id: 'username', label: '学员', priority: 'primary', width: '7rem' },
-  { id: 'status', label: '处理状态', priority: 'primary', minWidth: '8rem' },
+  { id: 'selected', label: '选择', priority: 'primary', width: '3rem' },
+  { id: 'name', label: '操作对象', priority: 'primary', width: 'auto', minWidth: '7rem' },
+  { id: 'username', label: '学员', priority: 'secondary', width: 'auto', minWidth: '7rem' },
+  { id: 'status', label: '处理状态', priority: 'primary', width: 'auto', minWidth: '7rem' },
 ] as const;
 const resultColumns = columns.slice(1);
+
+function bulkTarget(item: Pick<Target, 'name' | 'username'>) {
+  return <div className="grid gap-1 whitespace-normal wrap-anywhere">
+    <span>{item.name}</span>
+    <span className="text-xs text-muted-foreground @min-[45rem]:hidden">{item.username}</span>
+  </div>;
+}
 
 async function runByInstance(items: Target[], signal: AbortSignal, processItem: (item: Target) => Promise<void>) {
   const groups = new Map<string, Target[]>();
@@ -215,26 +223,29 @@ export function TeachingInstanceBulk({ mode, taskId, classId, actions, request, 
         {actions.map(choice => <SelectItem key={choice} value={choice}>{labels[choice]}</SelectItem>)}
       </SelectContent></Select>{needsDate && <label className="flex items-center gap-2 text-sm">北京时间<DateTimePicker aria-label="批量操作时间" value={date} disabled={busy} onValueChange={setDate} /></label>}{host && <Button variant="outline" onClick={() => setHost(null)}>返回环境列表</Button>}</div>}
       {stage === 'review' && <AdminNotice tone="warning">{impact(action)} {needsDate && `${date.replace('T', ' ')}（北京时间）。`}本次{labels[action]} {eligibleCount} 项，跳过 {selected.length - eligibleCount} 项。</AdminNotice>}
+      <div className={`admin-table-scroll max-h-[50dvh] ${styles.list}`} role="region" aria-label="批量操作列表" tabIndex={0}>
       {browsingHosts ? <RecordsTable label="选择编排环境" columns={resultColumns} rows={rows} error={directory.error} retry={directory.retry} empty="当前任务暂无编排实例" id={row => row.id}
-        cell={(row, key) => key === 'name' ? row.name : key === 'username' ? row.username : <Button size="xs" variant="link" disabled={row.status !== 'running'} onClick={() => setHost(row)}>选择节点</Button>} />
+        cell={(row, key) => key === 'name' ? bulkTarget(row) : key === 'username' ? row.username : <Button size="xs" variant="link" disabled={row.status !== 'running'} onClick={() => setHost(row)}>选择节点</Button>} />
       : <RecordsTable label={stage === 'receipts' ? '逐项操作回执' : '批量操作对象'} columns={stage === 'select' ? columns : resultColumns} rows={targets}
         error={stage === 'select' ? (host ? nodes.error : directory.error) : undefined} retry={host ? nodes.retry : directory.retry} empty="当前范围暂无操作对象" id={item => item.key}
         cell={(item, key) => {
           if (key === 'selected') return <Checkbox aria-label={`选择 ${item.username} ${item.name}`} disabled={busy} checked={picked.has(item.key)} onCheckedChange={checked => toggle(item, checked === true)} />;
-          if (key === 'name' || key === 'username') return item[key];
+          if (key === 'name') return bulkTarget(item);
+          if (key === 'username') return item.username;
           const receipt = receipts.get(item.key);
           if (stage !== 'receipts') {
             const skip = skipReason(item), plan = timingPlans.get(item.key);
-            if (skip) return `将跳过，${skip}`;
+            if (skip) return <span className="whitespace-normal wrap-anywhere">将跳过，{skip}</span>;
             if (stage === 'review' && plan && typeof plan !== 'string') {
               if ('schedule' in plan) return `取消 ${new Date(plan.schedule.at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} 的预约`;
               if ('replacingSchedule' in plan.preview && plan.preview.replacingSchedule) return '替换原预约';
             }
             return labels[action];
           }
-          return <div className="flex flex-wrap items-center gap-2"><span>{receipt?.text ?? '等待处理'}</span>{receipt?.retry && <Button size="xs" variant="link" disabled={busy}
+          return <div className="flex flex-wrap items-center gap-2 whitespace-normal wrap-anywhere"><span>{receipt?.text ?? '等待处理'}</span>{receipt?.retry && <Button size="xs" variant="link" disabled={busy}
             onClick={() => void submit([item], receipt.retry === 'lookup')}>{receipt.retry === 'lookup' ? '核对原回执' : '重试原请求'}</Button>}</div>;
         }} />}
+      </div>
       {stage === 'select' && !host && directory.data && directory.data.total > 20 && <Paging label="操作对象分页" page={page} pageSize={20} total={directory.data.total} onPageSelect={setPage} />}
     </div>
   </TeachingConfigSheet>;

@@ -7,6 +7,8 @@
 
 .paperMetadata {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 12px;
   margin-inline-end: 4px;
@@ -16,6 +18,7 @@
 }
 
 .paperAuthor {
+  min-width: 0;
   max-width: 12rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -47,6 +50,17 @@
   white-space: nowrap;
 }
 
+.editCell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem;
+  align-items: center;
+  justify-items: end;
+  gap: 6px 12px;
+}
+
+.editCell > :last-child { justify-self: start; }
+.editCell [aria-haspopup='dialog'] { padding-inline: .25rem; }
+
 .points,
 .number,
 .readingMeta {
@@ -77,23 +91,24 @@
   white-space: nowrap;
 }
 
-.scoreEditor {
-}
+.scoreEditor { min-width: 0; }
 
 .scoreEditor > div {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 6.5rem);
   align-items: center;
   gap: 12px;
   padding-block: 8px;
   overflow-wrap: anywhere;
 }
+.scoreEditor > div > :last-child { width: 100%; text-align: end; }
 
 .scoreEditor > div + div {
   border-block-start: 1px solid var(--border);
 }
 
 .paperDialog:global(.admin-dialog-content),
+.readingDialog:global(.admin-dialog-content),
 .pickerDialog:global(.admin-dialog-content) {
   width: min(70rem, calc(100vw - 3rem));
   max-width: calc(100vw - 3rem);
@@ -111,7 +126,7 @@
 }
 
 .pickerDialog:global(.admin-dialog-content) {
-  width: min(64rem, calc(100vw - 5rem));
+  width: min(64rem, calc(100vw - 3rem));
   height: min(45rem, calc(100dvh - 5rem));
 }
 
@@ -173,7 +188,7 @@
 
 .choiceState {
   color: var(--muted-foreground);
-  white-space: nowrap;
+  white-space: normal;
   font-size: .75rem;
 }
 
@@ -184,7 +199,7 @@
   gap: 8px;
 }
 
-.questionText, .candidateTags {
+.questionText, .candidateTags, .compactMeta {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -192,8 +207,16 @@
   white-space: nowrap;
 }
 
-.questionText { font-weight: var(--ui-weight-row-title); }
+.questionText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: var(--ui-weight-row-title);
+}
 
+.compactMeta,
 .candidateTags,
 .versionNote {
   color: var(--muted-foreground);
@@ -202,6 +225,7 @@
 
 .candidateTags { max-width: 28%; }
 .versionNote { flex: none; font-weight: 600; }
+.compactMeta { display: none; }
 
 .candidates tr:has([role='checkbox'][aria-checked='true']:not(:disabled)) td {
   background: color-mix(in srgb, var(--accent) 22%, var(--card));
@@ -215,16 +239,37 @@
 }
 
 .paperDialog > :global(.admin-dialog-body):has(.editor) { overflow: hidden; }
-.editor > :global([data-slot='admin-data-table-frame']) { display: flex; min-height: 0; }
+.editor > :global([data-slot='admin-data-table-frame']) { display: flex; min-height: 0; container-type: inline-size; }
+
+[data-column-level='primary'] .compactMeta { display: block; }
+[data-column-level='primary'] .candidateTitle { flex-wrap: wrap; gap: 2px 8px; }
+[data-column-level='primary'] .candidateTags { max-width: 100%; }
+.candidates .compactMeta { white-space: normal; overflow-wrap: anywhere; }
+
+@container (width < 30rem) {
+  .paperDialog .editor table col[data-dense-column='actions'] { width: 8rem !important; }
+  .editCell { grid-template-columns: minmax(0, 1fr); }
+  .editCell > :last-child { justify-self: end; }
+  .editor th .editCell { display: flex; justify-content: end; gap: 4px; }
+}
 
 @media (max-width: 840px) {
-  .paperDialog > :global(.admin-dialog-header) > div {
+  :is(.paperDialog, .readingDialog) > :global(.admin-dialog-header) > div {
     flex-wrap: wrap;
+    gap: 8px;
   }
-  .paperDialog > :global(.admin-dialog-header) > div > div {
+  :is(.paperDialog, .readingDialog) > :global(.admin-dialog-header) > div > div {
     flex: 1 1 100%;
     min-width: 0;
     max-width: 100%;
     flex-wrap: wrap;
+  }
+  .paperMetadata { flex-basis: 100%; }
+  :is(.paperDialog, .readingDialog) [data-slot='dialog-title'] {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }

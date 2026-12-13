@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RangeInstanceNodeDirectory, type RangeNodeDnsVerification } from './range-instance-node-directory';
 
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const host = {
   id: 'member', label: '域成员', kind: 'ecs', statusLabel: '运行中', cloudStatus: 'Running',
   dns: { servers: ['10.0.50.10'], nicIds: ['member-nic-1'], domain: 'lab.example' },
@@ -22,7 +22,7 @@ describe('range node DNS verification', () => {
     const { rerender } = render(<RangeInstanceNodeDirectory nodes={[{ ...host, account: 'root', password: 'private-password' }]}
       allowCredentials={false} allowControl={false} allowVnc={false} allowPackImage={false} />);
     const table = screen.getByRole('table', { name: '实例节点目录' });
-    expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名', '镜像信息', 'IP 地址', '状态', '创建时间', '有效期']);
+    expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名', '状态', 'IP 地址', '有效期', '镜像信息', '创建时间']);
     expect(within(table).getAllByRole('cell')).toHaveLength(6);
     expect(within(table).queryByText('仅查看')).toBeNull();
     expect(within(table).queryByText('未获凭据读取权限')).toBeNull();
@@ -34,6 +34,20 @@ describe('range node DNS verification', () => {
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
     expect(within(table).getByRole('button', { name: '复制密码' })).toBeTruthy();
     expect(within(table).getByRole('button', { name: '打开VNC' })).toBeTruthy();
+  });
+
+  it('keeps narrow node actions visible and excludes restricted fields from expanded details', () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(345);
+    render(<RangeInstanceNodeDirectory allowCredentials={false} nodes={[{ ...host, imageName: '离线镜像', ipAddresses: ['192.0.2.7'] }]} />);
+    const row = screen.getByText('域成员').closest('tr')!;
+    expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(['name', 'status', 'actions']);
+    expect(within(row).getByText('运行中')).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '打开VNC' })).toBeTruthy();
+    expect(screen.queryByText('离线镜像')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '展开字段 域成员' }));
+    const details = within(screen.getByText('离线镜像').closest('tr')!);
+    expect(details.getByText(/192\.0\.2\.7/)).toBeTruthy();
+    expect(details.queryByText('账号信息')).toBeNull();
   });
 
   it('keeps empty and loading rows aligned with the readable columns', () => {

@@ -15,6 +15,7 @@ import { TeachingBillingItemsTable, TeachingBillingSummaryTable } from './teachi
 import { TeachingBillingFilter, type BillingOption } from './teaching-billing-filter';
 import { Choice, dateLabel, Field, useTheoryDirectory, useTheoryRequest } from './theory/workspace';
 import styles from './teaching-billing.module.css';
+import ledger from './billing-tables.module.css';
 
 const states = [['all', '全部状态'], ['billed', '已出账'], ['pending', '未出账'], ['shared', '共享费用'], ['needs_review', '待核对']] as const;
 const modes = [['all', '全部环境'], ['single', '单机'], ['range', '编排']] as const;
@@ -104,7 +105,7 @@ function TeachingBillingContent({ module, api }: { module: BillingModule; api: R
   const advancedCount = advanced.filter(key => query.has(key)).length;
   const lastUpdate = rows && rows.view !== 'items' ? rows.items.reduce<string | null>((latest, item) =>
     item.latestLineUpdatedAt && (!latest || item.latestLineUpdatedAt > latest) ? item.latestLineUpdatedAt : latest, null) : null;
-  return <div className="admin-screen admin-pagination-screen"><section className={`admin-workbench-surface admin-pagination-surface ${styles.screen}`}>
+  return <div className={`admin-screen admin-pagination-screen ${ledger.page}`}><section className={`admin-workbench-surface admin-pagination-surface ${styles.screen}`}>
     <AdminPageHeader title={module === 'range' ? '班级费用' : '账单费用'}
       description="按币种汇总税前费用。"
       filters={allowed && <nav aria-label="费用视图" className={`admin-view-links ${styles.views}`}>
@@ -125,8 +126,8 @@ function TeachingBillingContent({ module, api }: { module: BillingModule; api: R
       </div>
       <div id={advancedId} hidden={!expanded} className={styles.advancedFilters}>
         {optionFilter('learnerId', 'learners')}
-        {optionFilter('taskId', 'tasks')}
         <Field label="环境类型"><Choice label="环境类型" values={modes} value={query.get('mode') || 'all'} onChange={value => changeFilter('mode', value === 'all' ? null : value)} /></Field>
+        {optionFilter('taskId', 'tasks')}
       </div>
       {activeFilters.length > 0 && <div className={styles.conditions} aria-label="当前筛选">
         {activeFilters.map(key => <Button type="button" size="sm" variant="outline" key={key} aria-label={`清除${labels[key]}筛选`} title={`${labels[key]} · ${conditionLabel(key)}`} onClick={() => changeFilter(key, null)}>
@@ -136,7 +137,7 @@ function TeachingBillingContent({ module, api }: { module: BillingModule; api: R
       </div>}
     </div>}
     {lastUpdate && <p className={styles.updated}>账单最近更新于 <time dateTime={lastUpdate}>{dateLabel(lastUpdate)}</time></p>}
-    <AdminPaginatedList className="admin-records-list" scrollKey={query.toString()} rowsReady={Boolean(rows) && !error}
+    <AdminPaginatedList className={`admin-records-list ${ledger.list} ${view === 'items' ? ledger.items : ledger.summary}`} scrollKey={query.toString()} rowsReady={Boolean(rows) && !error}
       footer={<AdminPaginationControls label={view === 'classes' ? '班级费用分页' : view === 'learners' ? '学员费用分页' : '费用明细分页'}
         pagination={pagination} pageSize={pageSize} isTotalKnown={Boolean(rows)} isPending={pending}
         onPageSizeChange={next => { setPageSize(next); window.history.pushState(null, '', href({ pageSize: String(next), page: null })); }}

@@ -6,9 +6,10 @@ import { MoreHorizontal } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
+import { AdminDataTable, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
+import { InstanceListRow } from './instance-list-row';
+import styles from './instance-list.module.css';
 import { TableLoadingState } from './shared/table-loading-state';
 
 type NodeActionName = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'reset' | 'pack-image' | 'verify-dns';
@@ -61,13 +62,13 @@ type RangeInstanceNodeDirectoryProps = {
 };
 
 const COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名', priority: 'primary', width: '13rem' },
-  { id: 'image', label: '镜像信息', priority: 'primary', minWidth: '14rem' },
-  { id: 'address', label: 'IP 地址', priority: 'primary', width: '13rem' },
-  { id: 'account', label: '账号信息', priority: 'primary', width: '10.5rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: ADMIN_TABLE_WIDTHS.status },
-  { id: 'created', label: '创建时间', priority: 'primary', width: ADMIN_TABLE_WIDTHS.dateTime },
-  { id: 'expiry', label: '有效期', priority: 'primary', width: ADMIN_TABLE_WIDTHS.dateTime },
+  { id: 'name', label: '实例名', priority: 'primary', width: 'auto', minWidth: '6rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 7.5rem)' },
+  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '12rem' },
+  { id: 'account', label: '账号信息', priority: 'secondary', width: '11rem' },
+  { id: 'expiry', label: '有效期', priority: 'tertiary', width: '10.5rem' },
+  { id: 'image', label: '镜像信息', priority: 'detail', width: 'auto', minWidth: '7rem' },
+  { id: 'created', label: '创建时间', priority: 'detail', width: '10.5rem' },
   { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
 ];
 
@@ -108,12 +109,12 @@ export function RangeInstanceNodeDirectory({
   const directoryRef = useRef<HTMLDivElement | null>(null);
   const hostNodes = nodes.filter((node) => node.kind === 'ecs');
   const hasActions = Boolean(renderActions) || allowActions && (allowControl || allowVnc || allowPackImage);
+  const actionWidth = compact ? '4rem' : allowControl && hostNodes.some(node => node.dns) ? '15rem' : allowVnc ? '9.5rem' : '4rem';
   const columns = COLUMNS.filter(column => (!compact || !['image', 'created', 'expiry'].includes(column.id))
       && (column.id !== 'account' || allowCredentials) && (column.id !== 'actions' || hasActions))
     .map(column => column.id === 'actions'
-      ? { ...column, width: allowControl && hostNodes.some(node => node.dns) ? '15rem' : '9rem' }
+      ? { ...column, width: compact ? actionWidth : `var(--instance-actions-width, ${actionWidth})` }
       : column);
-  const columnsById = Object.fromEntries(columns.map(column => [column.id, column]));
 
   useEffect(() => { if (!allowCredentials) setCopiedPasswordNodeId(null); }, [allowCredentials]);
 
@@ -145,10 +146,10 @@ export function RangeInstanceNodeDirectory({
   }
 
   return (
-    <div className="range-instance-directory-table" ref={directoryRef}>
+    <div className={`range-instance-directory-table ${styles.nodes}`} ref={directoryRef}>
       <AdminDataTable columns={columns} label="实例节点目录" isRefreshing={isRefreshing}
         contentVersion={hostNodes.length}>
-        {(columns) => isLoading ? (
+        {(columns, visibleColumns) => isLoading ? (
           <TableLoadingState columnCount={columns.length} rowCount={2} label="正在获取节点目录" />
         ) : hostNodes.length === 0 ? (
           <AdminDataTableState columns={columns} title={compact ? '暂无已登记节点' : '暂无 ECS 节点'}
@@ -157,21 +158,19 @@ export function RangeInstanceNodeDirectory({
           const isPending = pendingAction?.nodeId === node.id;
           const isStopped = node.cloudStatus === 'Stopped';
           return (
-            <TableRow className="range-instance-directory-row" key={node.id}>
-              <AdminDataTableCell column={columnsById.name!}><strong className="block min-w-0 truncate" title={node.label}>{node.label}</strong></AdminDataTableCell>
-              {!compact && <AdminDataTableCell column={columnsById.image!}><AdminDataTableText>{node.imageName || '暂无'}</AdminDataTableText></AdminDataTableCell>}
-              <AdminDataTableCell column={columnsById.address!}>
-                <div className="range-instance-address-cell">
+            <InstanceListRow className="range-instance-directory-row" key={node.id} columns={columns} visibleColumns={visibleColumns}
+              name={node.label} summaryColumn={compact ? 'address' : 'expiry'} fields={{
+                name: <strong className="block min-w-0 truncate" title={node.label}>{node.label}</strong>,
+                image: node.imageName || '暂无',
+                address: <div className="range-instance-address-cell">
                   {node.publicEntry ? <>
                     <span className="font-medium text-foreground">{node.publicEntry.address}</span>
                     {node.publicEntry.ports.map((port) => <span key={port}>{port}</span>)}
                   </> : null}
                   {node.ipAddresses?.length ? node.ipAddresses.map((ip) => <span key={ip}>私网 · {ip}</span>)
                     : !compact ? <span>暂无私网 IP</span> : !node.publicEntry ? <span>暂无记录</span> : null}
-                </div>
-              </AdminDataTableCell>
-              {allowCredentials ? <AdminDataTableCell column={columnsById.account!}>
-                <div className="flex min-w-0 items-center gap-1">
+                </div>,
+                account: allowCredentials && <div className="flex min-w-0 items-center gap-1">
                   {node.account?.trim() || node.password?.trim() ? <Tooltip>
                     <TooltipTrigger asChild>
                       <span className="min-w-0 truncate" tabIndex={0}>{node.account?.trim() || '暂无'} / {node.password?.trim() ? '******' : '暂无'}</span>
@@ -182,12 +181,11 @@ export function RangeInstanceNodeDirectory({
                     onClick={() => void handleCopyPassword(node)}>
                     {copiedPasswordNodeId === node.id ? '已复制' : '复制'}
                   </Button>}
-                </div>
-              </AdminDataTableCell> : null}
-              <AdminDataTableCell column={columnsById.status!}><span className="block">{node.statusLabel ?? '未知状态'}</span><DnsVerificationStatus node={node} /></AdminDataTableCell>
-              {!compact && <AdminDataTableCell column={columnsById.created!}><span className="whitespace-nowrap text-xs tabular-nums">{node.createdAt || '暂无'}</span></AdminDataTableCell>}
-              {!compact && <AdminDataTableCell column={columnsById.expiry!}><span className="whitespace-nowrap text-xs tabular-nums">{node.expiresAt || '暂无'}</span></AdminDataTableCell>}
-              {hasActions ? <AdminDataTableCell column={columnsById.actions!}>{renderActions ? renderActions(node.id) :
+                </div>,
+                status: <><span className="block">{node.statusLabel ?? '未知状态'}</span><DnsVerificationStatus node={node} /></>,
+                created: node.createdAt || '暂无',
+                expiry: node.expiresAt || '暂无',
+                actions: renderActions ? renderActions(node.id) :
                 <div className="flex flex-wrap items-center justify-start gap-1">
                   {allowControl && node.dns ? <Button size="sm" variant="outline" disabled={isPending || node.cloudStatus !== 'Running'} onClick={() => onNodeAction?.(node.id, 'verify-dns')}>
                     {isPending && pendingAction?.action === 'verify-dns' ? '核验中...' : '核验 DNS'}
@@ -208,9 +206,8 @@ export function RangeInstanceNodeDirectory({
                       {allowPackImage ? <DropdownMenuItem onSelect={() => onNodeAction?.(node.id, 'pack-image')}>二次打包镜像</DropdownMenuItem> : null}
                     </DropdownMenuContent>
                   </DropdownMenu> : null}
-                </div>}
-              </AdminDataTableCell> : null}
-            </TableRow>
+                </div>,
+              }} />
           );
         })}
       </AdminDataTable>

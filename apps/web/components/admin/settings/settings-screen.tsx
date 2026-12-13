@@ -23,13 +23,13 @@ import { AdminPageHeader } from '../shared/admin-page-header';
 import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
 import { TableLoadingState } from '../shared/table-loading-state';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
-import { RangeConfigSheet } from '../range-config-sheet';
+import { AdminDialog } from '../shared/admin-dialog';
 import { PlatformBackupSheet } from './platform-backup-sheet';
 
-const columns: readonly AdminDataColumn[] = [
-  { id: 'account', label: '云账号', priority: 'primary' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '11rem' },
-];
+const accountColumn: AdminDataColumn = { id: 'account', label: '云账号', priority: 'primary', width: 'auto', minWidth: '10rem' };
+const actionsColumn: AdminDataColumn = { id: 'actions', label: '操作', priority: 'primary', width: '7rem' };
+const columns = [accountColumn, actionsColumn];
+const denseColumns = [accountColumn, { ...actionsColumn, width: '11.5rem' }];
 const emptyForm = { accessKeyId: '', accessKeySecret: '' };
 
 export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBaseUrl?: string }) {
@@ -175,14 +175,14 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
     <AdminWorkbenchControls title="云账号清单" views={providerTabs} actions={refreshAction} />
     {actionError && !showForm ? <AdminNotice tone="error" className="mt-4">{actionError}</AdminNotice> : null}
     {isPageActive ? <AdminActionNotice message={success} onDismiss={() => setSuccess(null)} /> : null}
-    <div className="mt-4"><AdminDataTable columns={columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
+    <div className="mt-4"><AdminDataTable columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
       {visibleColumns => isLoading ? <TableLoadingState columnCount={visibleColumns.length} rowCount={3} label="正在加载绑定云账号" /> : error ? <AdminDataTableState columns={visibleColumns} title="云账号加载失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} /> : !visible.length ? <AdminDataTableState columns={visibleColumns} title={`尚未绑定${cloudProviderLabel(provider)}账号`} description={canBind ? '点击“绑定账号”添加。' : '联系平台管理员绑定云账号。'} variant="empty" /> : visible.map(workspace => {
         const context = workspace.contexts.find(item => item.id === workspace.activeCloudAccountContextId) ?? workspace.contexts[0];
         const selected = workspace.id === current?.workspace?.id;
         return <TableRow key={workspace.id}>{visibleColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
           {column.id === 'account' ? <div className="grid min-w-0 gap-1">
             <div className="flex min-w-0 items-center gap-2"><div className="min-w-0"><AdminDataTableText className="font-medium">{workspace.displayName}</AdminDataTableText></div>{selected ? <span className="admin-pill admin-pill-success shrink-0">当前</span> : null}</div>
-            <span className="break-all text-xs text-muted-foreground" data-numeric>{workspace.accountUid}</span>
+            <span className="text-xs break-all whitespace-normal text-muted-foreground" data-numeric>{workspace.accountUid}</span>
             {workspace.isReadOnly ? <span className="text-xs text-muted-foreground">只读</span> : context?.status !== 'ready' ? <span className="text-xs text-amber-700">待配置</span> : null}
           </div> : <div className="flex items-center justify-start gap-1">
             {!selected ? <Button aria-label={`切换到此账号：${workspace.displayName}`} disabled={isBusy} size="sm" variant="outline" onClick={() => void select(workspace)}>切换</Button> : null}
@@ -206,14 +206,16 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
     </AdminDataTable></div>
     {backupSpace && session.token && isPageActive && <PlatformBackupSheet key={`${source}:${backupSpace.id}`} apiBaseUrl={apiBaseUrl} token={session.token}
       workspaceId={backupSpace.id} name={backupSpace.displayName} onClose={() => setBackupTarget(null)} />}
-    {bucketTarget && current?.workspace?.id === bucketTarget.workspaceId && session.token && isPageActive && <ImportBucketForm key={`${source}:${bucketTarget.workspaceId}`} initial={bucketTarget.name}
+    {bucketTarget && current?.workspace?.id === bucketTarget.workspaceId && session.token && isPageActive && <ImportBucketForm key={`${source}:${bucketTarget.workspaceId}`} initial={bucketTarget.name} returnFocusId={`range-cloud-account-menu-${bucketTarget.workspaceId}`}
       onClose={() => setBucketTarget(null)} onSave={async name => {
         await saveCloudConfig(apiBaseUrl, session.token!, { imageImportBucket: name }, bucketTarget.workspaceId);
         if (workspaceRef.current === bucketTarget.workspaceId && sourceRef.current === source) {
           await current.refreshCurrent(); setRefresh(value => value + 1); setSuccess('镜像导入存储桶配置已保存。');
         }
       }} />}
-    <RangeConfigSheet
+    <AdminDialog
+      size="compact"
+      closeLabel="关闭弹窗"
       open={showForm && canBind && isPageActive}
       returnFocusId={editing ? `${isDense ? 'range-edit-cloud-account' : 'range-cloud-account-menu'}-${editing.id}` : 'range-bind-cloud-account'}
       title={`${editing ? '编辑' : '绑定'}${cloudProviderLabel(provider)}账号`}
@@ -236,7 +238,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
         })}
         {actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : null}
       </form>
-    </RangeConfigSheet>
+    </AdminDialog>
     <ConfirmActionDialog
       open={Boolean(deleting)} title="删除云账号" confirmLabel={isDeleting ? '正在删除…' : '删除账号'} pending={isDeleting}
       description={`删除${deleting ? cloudProviderLabel(deleting.provider) : ''}账号“${deleting?.displayName ?? ''}”（UID ${deleting?.accountUid ?? ''}）的绑定与凭据，历史数据保留。账单同步将停止，未出账费用需重新绑定同一账号后同步。此操作不会删除云上资源。`}
@@ -245,7 +247,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   </section></div>;
 }
 
-function ImportBucketForm({ initial, onClose, onSave }: { initial: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+function ImportBucketForm({ initial, returnFocusId, onClose, onSave }: { initial: string; returnFocusId: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
   const [name, setName] = useState(initial);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -258,11 +260,11 @@ function ImportBucketForm({ initial, onClose, onSave }: { initial: string; onClo
     catch (failure) { setError(failure instanceof Error ? failure.message : '存储桶配置保存失败。'); }
     finally { saving.current = false; setPending(false); }
   }
-  return <RangeConfigSheet open title="镜像导入存储桶" pending={pending} onOpenChange={open => { if (!open && !saving.current) onClose(); }}
+  return <AdminDialog open size="compact" title="镜像导入存储桶" closeLabel="关闭弹窗" returnFocusId={returnFocusId} pending={pending} onOpenChange={open => { if (!open && !saving.current) onClose(); }}
     footer={<><Button variant="outline" disabled={pending} onClick={onClose}>取消</Button><Button form="image-import-bucket-form" type="submit" disabled={pending}>保存</Button></>}>
     <form className="grid gap-2" id="image-import-bucket-form" onSubmit={submit}>
       <Label htmlFor="image-import-bucket">OSS Bucket 名称</Label><Input id="image-import-bucket" value={name} disabled={pending} onChange={event => setName(event.target.value)} />
       {error && <AdminNotice tone="error">{error}</AdminNotice>}
     </form>
-  </RangeConfigSheet>;
+  </AdminDialog>;
 }
