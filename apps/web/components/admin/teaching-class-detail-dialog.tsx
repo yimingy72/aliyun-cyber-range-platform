@@ -166,7 +166,7 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
     const deadline = localDateTime(row.expiresAt);
     return <><section className={paginated ? 'admin-workbench-surface admin-pagination-surface' : 'admin-workbench-surface'}>
       <AdminPageHeader title={lostAccess ? title : `${row.name} · ${title}`}
-        description={paginated && !lostAccess && !loadError ? (deadline ? `班级到期时间 ${deadline}` : '班级到期时间待确认') : initialTab === 'teachers' ? '查看本班任课老师和共管关系。' : '查看本班学员和账号状态。'}
+        description={paginated && !lostAccess && !loadError ? (deadline ? `班级到期时间 ${deadline}` : '班级到期时间待确认') : undefined}
         action={<Button variant="outline" onClick={onClose}>{returnLabel}</Button>} />
       <div className={paginated ? 'flex min-h-0 flex-1 flex-col' : 'pt-3'}>{content}</div>
     </section>{confirmations}</>;

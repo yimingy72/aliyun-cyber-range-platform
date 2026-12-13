@@ -13,7 +13,7 @@ type OverviewMetric = {
 interface AdminPageHeaderProps {
   title: string;
   titleId?: string;
-  description: string;
+  description?: string;
   filters?: ReactNode;
   action?: ReactNode;
   overview?: {
@@ -32,7 +32,7 @@ export function AdminPageHeader({ title, titleId, description, filters, action, 
       <header data-slot="admin-page-header">
         <div className="admin-page-header-copy">
           <h1 id={titleId} className="font-heading">{title}</h1>
-          <p>{description}</p>
+          {description?.trim() && <p>{description}</p>}
         </div>
         {(hasMetrics || filters) && (
           <div className="admin-page-header-tools" role="group" aria-label={overview?.label ?? `${title}${hasMetrics ? '概览' : '筛选'}`}>

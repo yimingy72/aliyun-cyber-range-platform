@@ -285,7 +285,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   return <div className={embedded ? "flex min-h-0 flex-1 flex-col" : "admin-screen admin-pagination-screen"}><section className={embedded ? "admin-pagination-surface min-h-0 flex-1" : "admin-workbench-surface admin-pagination-surface"}>
     {embedded
       ? <AdminWorkbenchControls filtersAtStart filters={listFilters} actions={listActions} />
-      : <><AdminPageHeader title="学员管理" description="查看学员账号、所属班级和账号状态。" filters={listFilters} action={listActions} />
+      : <><AdminPageHeader title="学员管理" filters={listFilters} action={listActions} />
           <TeachingReadOnlyNotice context={context} /></>}
     <AdminActionNotice message={notice} tone={noticeTone} onDismiss={() => setNotice(null)} />
     {canSelect && selected.length > 0 ? <div className="admin-roster-selection flex flex-wrap items-center gap-2" role="group" aria-label="学员批量操作" aria-busy={exporting}>
@@ -330,7 +330,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
         }) : !canLoad ? <AdminDataTableState columns={tableColumns} title="账号尚未配置" description={isPlatformAdmin ? '请到工作台的「基础配置」完成配置。' : '请联系管理员完成账号配置。'} variant="empty" />
         : listError ? <AdminDataTableState columns={tableColumns} title="学员加载失败" description={teachingErrorMessage(listError, isPlatformAdmin)} variant="error" onRetry={() => { void load(); if (classCatalog.error) void classCatalog.reload(); }} />
         : !data ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载学员" />
-        : <AdminDataTableState columns={tableColumns} title={filtered ? '没有符合筛选条件的学员' : '还没有学员'} description={filtered ? '请调整搜索或筛选条件。' : ''} variant="empty" />}
+        : <AdminDataTableState columns={tableColumns} title={filtered ? '没有符合筛选条件的学员' : '还没有学员'} description={filtered ? '请调整搜索或筛选条件。' : undefined} variant="empty" />}
       </>}
     </AdminDataTable></AdminPaginatedList>
     {selectionOpen ? <AdminDialog open title={`已选 ${selected.length} 名学员`} onOpenChange={open => { if (!open) setSelectionOpen(false); }} footer={<Button variant="outline" onClick={() => setSelectionOpen(false)}>关闭</Button>}>

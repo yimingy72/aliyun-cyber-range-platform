@@ -5,7 +5,7 @@ import type { Question } from './content-model';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
-vi.mock('./workspace', async importOriginal => ({ ...await importOriginal<typeof import('./workspace')>(), useTheoryRequest: () => ({ request, allowed: (key: string) => ['teaching.image.use', 'teaching.template.use'].includes(key), profile: { id: 'current-teacher' } }) }));
+vi.mock('./workspace', async importOriginal => ({ ...await importOriginal<typeof import('./workspace')>(), useTheoryRequest: () => ({ request, canOpen: () => true, allowed: (key: string) => ['teaching.image.use', 'teaching.template.use'].includes(key), profile: { id: 'current-teacher' } }) }));
 const question: Question = {
   id: 'question-id', versionId: 'version-id', version: 3, title: '协议基础', prompt: '选择协议', type: 'single_choice',
   options: [{ id: 'v4', text: 'IPv4' }, { id: 'v6', text: 'IPv6' }], correctOptionIds: ['v4'], defaultPoints: 5,
@@ -77,6 +77,8 @@ it('shows the author in a read-only detail without enabling any save action', ()
   render(<QuestionForm question={{ ...question, allowedActions: { ...question.allowedActions, edit: false } }} back="/admin/teaching/questions" />);
   expect(screen.getByText('创建人 · 教师')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '保存题目' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '添加选项' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '移除' })).toBeNull();
   expect(screen.getByRole('textbox', { name: '题干' }).closest('fieldset')?.disabled).toBe(true);
 });
 

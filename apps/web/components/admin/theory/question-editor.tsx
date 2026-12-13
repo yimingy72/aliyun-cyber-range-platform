@@ -91,7 +91,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
     onClose: onDismiss ?? (() => router.push(back)),
     pending: mutation.busy || upload.busy || wpUpload.busy,
   });
-  const readonly = Boolean(question && !question.allowedActions.edit);
+  const readonly = Boolean(question && (!question.allowedActions.edit || !api.canOpen(`${questionsPath}/new`)));
   const update = (values: Partial<typeof draft>) => {
     dirty.current = true;
     setLocalError('');
@@ -186,7 +186,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
         }}
       >
         <fieldset className={`${layout.questionForm} ${practical ? layout.practicalForm : ''}`} disabled={readonly || mutation.busy || upload.busy || wpUpload.busy}>
-          {practical && <Field label="题名">
+          {practical && !readonly && <Field label="题名">
             <Input
               required
               maxLength={160}
@@ -220,17 +220,17 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
             <PracticalSourceField image={draft.image} ports={draft.ports} template={draft.template} visibleNodes={draft.visibleNodes}
               canSelectImage={!readonly && api.allowed('teaching.image.use')} canSelectTemplate={!readonly && api.allowed('teaching.template.use')} request={api.request}
               onConfirm={(source, reselected) => update({ ...source, reselectImage: !!source.image && source.image.id === question?.image?.id && (draft.reselectImage || reselected) })} />
-            <div className={layout.attachments}><strong className={layout.fieldTitle}>题目附件</strong>
-              {!readonly && <><Button type="button" variant="outline" disabled={draft.attachments.length >= 5} onClick={() => attachmentInput.current?.click()}><Paperclip aria-hidden="true" />上传附件</Button>
-                <input ref={attachmentInput} hidden aria-label="上传题目附件" type="file" accept=".txt,.csv,.pdf,.png,.jpg,.jpeg" onChange={event => {
-                  const file = event.target.files?.[0]; event.currentTarget.value = ''; if (!file) return;
-                  const data = new FormData(); data.append('file', file);
-                  void upload.run(() => api.request<Attachment>(`${contentApi}/attachments`, 'POST', data), attachment => update({ attachments: [...draft.attachments, attachment] }));
-                }} /></>}
+            {!readonly && <div className={layout.attachments}><strong className={layout.fieldTitle}>题目附件</strong>
+              <Button type="button" variant="outline" disabled={draft.attachments.length >= 5} onClick={() => attachmentInput.current?.click()}><Paperclip aria-hidden="true" />上传附件</Button>
+              <input ref={attachmentInput} hidden aria-label="上传题目附件" type="file" accept=".txt,.csv,.pdf,.png,.jpg,.jpeg" onChange={event => {
+                const file = event.target.files?.[0]; event.currentTarget.value = ''; if (!file) return;
+                const data = new FormData(); data.append('file', file);
+                void upload.run(() => api.request<Attachment>(`${contentApi}/attachments`, 'POST', data), attachment => update({ attachments: [...draft.attachments, attachment] }));
+              }} />
               {draft.attachments.map(file => <div key={file.id} className="flex min-w-0 items-center gap-1 text-sm"><span className="min-w-0 truncate" title={file.name}>{file.name}</span>
-                {!readonly && <Button type="button" size="sm" variant="ghost" aria-label={`移除附件 ${file.name}`} onClick={() => update({attachments:draft.attachments.filter(item => item.id !== file.id)})}>移除</Button>}</div>)}
+                <Button type="button" size="sm" variant="ghost" aria-label={`移除附件 ${file.name}`} onClick={() => update({attachments:draft.attachments.filter(item => item.id !== file.id)})}>移除</Button></div>)}
               {upload.busy && <span role="status">正在上传…</span>}<ErrorMessage message={upload.error} />
-            </div>
+            </div>}
           </div>}
           {practical ? <PracticalSubquestions value={draft.subquestions} onChange={subquestions => update({ subquestions })} readonly={readonly} /> : <fieldset className="grid gap-2">
             <legend className="mb-2 font-semibold">选项与正确答案</legend>
@@ -257,7 +257,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
                     })
                   }
                 />}
-                {draft.type !== 'true_false' && (
+                {!readonly && draft.type !== 'true_false' && (
                   <Button
                     type="button"
                     size="sm"
@@ -275,7 +275,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
                 )}
               </div>
             ))}
-            {draft.type !== 'true_false' && (
+            {!readonly && draft.type !== 'true_false' && (
               <Button
                 type="button"
                 size="sm"
@@ -289,7 +289,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
             )}
           </fieldset>}
 
-          {practical && <div className={layout.wpField}>
+          {practical && (!readonly || draft.teacherWp) && <div className={layout.wpField}>
             <QuestionWpField markdown={draft.teacherWp} filename={draft.wpFilename || question?.teacherWpFilename || ''} readonly={readonly} onSelect={file => {
               void wpUpload.run(() => readWpFile(file), content => update({ teacherWp: content, wpFilename: file.name }));
             }} />
@@ -305,10 +305,10 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
       </form>
       {question && !!question.attachments?.length && <div className="my-3 flex flex-wrap items-center gap-2">
         {question.attachments.filter(file => draft.attachments.some(item => item.id === file.id)).map(file =>
-          <Button size="sm" variant="outline" type="button" key={file.id} disabled={download.busy}
+          <Button size="sm" variant="outline" type="button" className="max-w-full" key={file.id} disabled={download.busy}
             onClick={() => { void download.run(() => api.downloadAttachment(
               `${contentApi}/questions/${encodeURIComponent(question.id)}/attachments/${encodeURIComponent(file.id)}?${new URLSearchParams({ versionId: question.versionId })}`,
-              file.name), () => {}); }}>下载 {file.name}</Button>)}
+              file.name), () => {}); }}><span className="truncate" title={file.name}>下载 {file.name}</span></Button>)}
         <ErrorMessage message={download.error} />
       </div>}
       <ErrorMessage message={localError || mutation.error} />

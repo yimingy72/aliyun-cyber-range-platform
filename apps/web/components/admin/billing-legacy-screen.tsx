@@ -2,7 +2,7 @@
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { AsyncContentState } from './shared/async-content-state';
-import { AdminRoutePlaceholder } from './shared/content-activity';
+import { AdminRoutePlaceholder, ContentActivity } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { DateTimePicker } from '@/components/ui/date-time-picker';
 
@@ -694,34 +694,31 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
             </div>
 
             <div className="flex min-w-0 max-w-full flex-wrap items-end gap-x-3 gap-y-2">
-              <div className="grid gap-1">
-                <span className="text-xs font-medium text-muted-foreground">查看</span>
-                <div aria-label="费用明细视图" className="inline-flex w-fit rounded-lg bg-muted p-0.5" role="group">
-                  <Button variant="ghost"
-                    aria-pressed={detailView === 'users'}
-                    className={
-                      detailView === 'users'
-                        ? 'h-7 rounded-md bg-background px-2.5 text-xs font-medium text-foreground shadow-sm'
-                        : 'h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground'
-                    }
-                    onClick={() => selectDetailView('users')}
-                    type="button"
-                  >
-                    用户明细
-                  </Button>
-                  <Button variant="ghost"
-                    aria-pressed={detailView === 'platform'}
-                    className={
-                      detailView === 'platform'
-                        ? 'h-7 rounded-md bg-background px-2.5 text-xs font-medium text-foreground shadow-sm'
-                        : 'h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground'
-                    }
-                    onClick={() => selectDetailView('platform')}
-                    type="button"
-                  >
-                    平台费用明细
-                  </Button>
-                </div>
+              <div aria-label="费用明细视图" className="inline-flex w-fit rounded-lg bg-muted p-0.5" role="group">
+                <Button variant="ghost"
+                  aria-pressed={detailView === 'users'}
+                  className={
+                    detailView === 'users'
+                      ? 'h-7 rounded-md bg-background px-2.5 text-xs font-medium text-foreground shadow-sm'
+                      : 'h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground'
+                  }
+                  onClick={() => selectDetailView('users')}
+                  type="button"
+                >
+                  用户明细
+                </Button>
+                <Button variant="ghost"
+                  aria-pressed={detailView === 'platform'}
+                  className={
+                    detailView === 'platform'
+                      ? 'h-7 rounded-md bg-background px-2.5 text-xs font-medium text-foreground shadow-sm'
+                      : 'h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground'
+                  }
+                  onClick={() => selectDetailView('platform')}
+                  type="button"
+                >
+                  平台费用明细
+                </Button>
               </div>
 
               <label className="grid min-w-36 gap-1">
@@ -795,7 +792,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
               </AdminNotice>
             ) : null}
 
-            {isLoadingGroups && <AdminRoutePlaceholder label={hasGroupsSnapshot ? '正在更新费用明细' : '正在加载费用明细'} />}
+            {isLoadingGroups && <ContentActivity label={hasGroupsSnapshot ? '正在更新费用明细' : '正在加载费用明细'} />}
 
             {!groups.length && !isLoadingGroups && !groupsErrorMessage ? (
               <AsyncContentState variant="empty" title={detailView === 'users' ? '当前账期内暂无用户费用明细。' : '当前账期内暂无平台费用明细。'} />
@@ -875,7 +872,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
         </div>
 
         <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto not-last:border-b border-border max-lg:flex-none">
-          {isLoading && <AdminRoutePlaceholder label={hasOverviewSnapshot ? '正在更新用户账单' : '正在加载用户账单'} />}
+          {isLoading && <ContentActivity label={hasOverviewSnapshot ? '正在更新用户账单' : '正在加载用户账单'} />}
           {users.map((user) => (
             <Button variant="ghost"
               aria-pressed={user.userId === selectedUserId && detailView === 'users'}

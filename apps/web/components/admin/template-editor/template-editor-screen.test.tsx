@@ -407,6 +407,7 @@ describe('TemplateEditorScreen', () => {
   it('keeps a same-owner server denial read-only through every canvas mutation callback', async () => {
     render(<TemplateEditorScreen template={{ id: 'denied-owner', slug: 'denied-owner', name: '撤写后的拓扑', ownerUserId: editorSessionState.profile.id, canManage: false, status: 'published', revision: 1, topologyGraph: { nodes: [], edges: [] } }} />);
     expect(screen.getByTestId('topology-flow-canvas').getAttribute('data-mode')).toBe('readonly');
+    expect(screen.getByText('只读')).toBeTruthy();
     for (const name of ['路由器 router', '交换机 switch', '虚拟主机 virtual client', 'flow delete selection', 'flow commit positions', 'flow layout all', 'flow undo', 'flow redo']) fireEvent.click(screen.getByRole('button', { name }));
     expect(screen.queryByRole('button', { name: /VPC 根节点/ })).toBeNull();
     expect(screen.queryByRole('button', { name: '检测与保存' })).toBeNull();

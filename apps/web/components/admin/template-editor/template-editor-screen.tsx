@@ -2074,13 +2074,13 @@ function TemplateEditorScreenContent({
             <Badge className="template-editor-toolbar-status" variant={template.status === 'published' ? 'default' : 'outline'}>
               {template.status === 'published' ? '已发布' : '私有'}
             </Badge>
+            {!canEdit && <Badge variant="outline">只读</Badge>}
             {feedback ? (
               <AdminNotice className="template-editor-feedback" tone={feedback.tone} role="status" title={feedback.message}>
                 {feedback.message}
               </AdminNotice>
             ) : null}
           </div>
-          <p>{canEdit ? '编辑节点、网段和连接关系。' : '查看节点、网段和连接关系。'}</p>
         </div>
         <div className="template-editor-toolbar-actions" data-slot="admin-page-header-actions">
           {rawListReturn || !returnTo ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排中心</Button> : <WorkbenchResourceContext onReturn={leave.close} />}

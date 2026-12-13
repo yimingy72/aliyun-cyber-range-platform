@@ -137,9 +137,9 @@ function MyTasks({ kind }: { kind: TaskKind }) {
     window.history.replaceState(null, '', listHref({ ...location, page: 1, ...values }, kind));
   }
   return (
-    <WorkPage paginated title={`我的${label}`} description={kind === 'practice' ? '查看班级练习，继续作答或开始新一轮。' : '查看考核安排，在开放时间内进入作答。'} actions={<PageLink href={recordList}>成绩与记录</PageLink>}
-      filters={<div className={styles.taskFilters}>
-        <form role="search" className={styles.librarySearch} onSubmit={(event) => {
+    <WorkPage paginated title={`我的${label}`} actions={<PageLink href={recordList}>成绩与记录</PageLink>}
+      filters={<>
+        <form role="search" className={`admin-list-search ${styles.librarySearch}`} onSubmit={(event) => {
           event.preventDefault();
           const keyword = String(new FormData(event.currentTarget).get('keyword') ?? '').trim();
           filter({ search: keyword, date: dateDraft });
@@ -157,7 +157,7 @@ function MyTasks({ kind }: { kind: TaskKind }) {
         <Choice label={`${label}状态`} value={phase || 'all'} values={phaseChoices}
           onChange={value => filter({ phase: value === 'all' ? '' : value })} />
         {filtered && <Button variant="ghost" onClick={() => { setDateDraft(''); filter({ search: '', phase: '', date: '' }); }}>清除筛选</Button>}
-      </div>}>
+      </>}>
       <RecordsTable
         label={`我的${label}列表`}
         scrollKey={listHref(location, kind)}
@@ -229,7 +229,7 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
   const detail = useTheoryRead<PublishedRecord>(api.request, record && needsDetail ? `${learningApi}/records/${encodeURIComponent(record.attemptId)}` : null);
   const verified = detail.data && detail.data.attemptId === record?.attemptId && detail.data.taskId === record.taskId ? detail.data : undefined;
   return (
-    <WorkPage paginated title={taskId ? `本场${taskKindLabel(kind)}成绩` : '成绩与记录'} description="按作答轮次查看提交时间和已公布的成绩。" actions={<>
+    <WorkPage paginated title={taskId ? `本场${taskKindLabel(kind)}成绩` : '成绩与记录'} actions={<>
       {taskId && <Button asChild variant="outline" size="sm"><AdminQueryLink href={recordList(1, null)}>全部成绩</AdminQueryLink></Button>}
       <PageLink href={listHref(origin, kind)}>返回我的{taskKindLabel(kind)}</PageLink>
     </>}>
@@ -362,7 +362,7 @@ function TaskEntry({ id }: { id: string }) {
   const unavailableMessage = row ? learnerTaskMessage(row) : '';
   const showUnavailable = row && !row.canStart && row.resultStatus !== 'available' && unavailableMessage !== stateName(row.phase);
   return (
-    <WorkPage title={row?.title ?? `${label}详情`} description="核对开放时间，查看本次任务的作答安排。" actions={<PageLink href={listHref(origin, kind)}>返回我的{label}</PageLink>}>
+    <WorkPage title={row?.title ?? `${label}详情`} actions={<PageLink href={listHref(origin, kind)}>返回我的{label}</PageLink>}>
       {error ? (
         <ErrorMessage
           message={error}

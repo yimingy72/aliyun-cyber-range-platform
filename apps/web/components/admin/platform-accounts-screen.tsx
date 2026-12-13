@@ -216,7 +216,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
     setLookupBusy(false);
   }
   return <div className={`admin-screen admin-pagination-screen ${styles.screen}`} data-account-view={view}><section className="admin-workbench-surface admin-pagination-surface">
-    <AdminPageHeader title="平台用户" description="查看工作人员的角色和学员的班级归属。" action={<>
+    <AdminPageHeader title="平台用户" action={<>
       {operations.length + unresolved.length ? <Button id="account-operation-history" size="sm" variant="outline" onClick={() => setShowOperations(true)}>账号操作记录（{operations.length + unresolved.length}）</Button> : null}
       {!learnerView ? <><Button id="account-adopt" variant="outline" disabled={!canCreate} onClick={() => setCreateMode('adopt')}>纳管已有身份</Button>
         <Button id="account-create" disabled={!canCreate} onClick={() => setCreateMode('create')}>创建账号</Button></> : null}
@@ -296,7 +296,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
                 </div> : null}
               </AdminDataTableCell>)}</TableRow>;
             }) : <AdminDataTableState columns={tableColumns} title={hasFilters ? `没有匹配的${listLabel}` : `暂无${listLabel}`}
-              description={hasFilters ? '调整搜索或筛选条件。' : ''} variant="empty" />}</AdminDataTable>
+              description={hasFilters ? '调整搜索或筛选条件。' : undefined} variant="empty" />}</AdminDataTable>
       </AdminPaginatedList>
     </AdminListToolbar>
     {learnerView && learnerAction && token && workspaceId && context.writable && (learnerAction.kind === 'viewPassword'

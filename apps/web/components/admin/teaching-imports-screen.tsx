@@ -114,7 +114,7 @@ function TeachingImportsContent({ context, params, returnTo, classId }: ReturnTy
     window.history.replaceState(null, '', `/admin/teaching/imports${query.size ? `?${query}` : ''}`);
   }
   return <div className="admin-screen"><section className="admin-workbench-surface">
-    <AdminPageHeader title="导入记录" description="按批次查看班级名单的导入结果。" action={<Button variant="outline" onClick={() => router.push(returnTo)}>{returnTo.startsWith('/admin/teaching/classes/') ? '返回班级' : '返回学员'}</Button>} />
+    <AdminPageHeader title="导入记录" action={<Button variant="outline" onClick={() => router.push(returnTo)}>{returnTo.startsWith('/admin/teaching/classes/') ? '返回班级' : '返回学员'}</Button>} />
     <AdminWorkbenchControls title="学员导入" views={context.isPlatformAdmin ? <div className="flex gap-2"><Button size="sm" variant={legacy ? 'outline' : 'default'} onClick={() => switchView('batches')}>导入批次</Button><Button size="sm" variant={legacy ? 'default' : 'outline'} onClick={() => switchView('legacy')}>历史待核验</Button></div> : undefined} actions={!legacy ? <Button variant="outline" onClick={() => void reload()}>刷新记录</Button> : undefined} />
     {legacy ? <TeachingLegacyImports context={context} classId={classId} page={page} onPage={changePage} /> : <>
     <AdminPaginatedList footer={<ImportPagination page={page} total={data?.total} pageSize={data?.pageSize ?? 25} loading={loading && context.canLoad && Boolean(workspaceId)} onPage={changePage} />}>
@@ -131,7 +131,7 @@ function TeachingImportsContent({ context, params, returnTo, classId }: ReturnTy
               {column.id === 'counts' ? <span className="font-mono">{batchCounts(batch)}</span> : null}
               {column.id === 'time' ? <span className="font-mono text-xs">{localDateTime(batch.confirmedAt)}</span> : null}
               {column.id === 'actions' ? <Button asChild size="sm" variant="outline"><AdminRouteLink href={teachingImportHref(batch.id, returnTo, classId || undefined)}>查看进度</AdminRouteLink></Button> : null}
-            </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={columns} variant="empty" title="暂无导入记录" description="" />}</>}</AdminDataTable>
+            </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={columns} variant="empty" title="暂无导入记录" />}</>}</AdminDataTable>
     </AdminPaginatedList></>}
   </section></div>;
 }
@@ -256,7 +256,7 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
     }, undefined, { readOnly: true });
   }
   return <div className="admin-screen"><section className="admin-workbench-surface [&_.cel-workbench-list-title]:max-w-full [&_.cel-workbench-list-title]:break-words">
-    <AdminPageHeader title="学员导入进度" description="查看每行的处理结果和需要修正的记录。" action={<Button variant="outline" onClick={leave.close}>返回导入记录</Button>} />
+    <AdminPageHeader title="学员导入进度" action={<Button variant="outline" onClick={leave.close}>返回导入记录</Button>} />
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
     <AdminWorkbenchControls title={batch?.class.name || '导入批次'} views={<>{batch ? <span className="break-all font-mono text-xs text-muted-foreground">{batch.class.code}</span> : null}<span className="admin-pill admin-pill-neutral">{batch ? batchLabels[batch.status] : loading ? <ContentActivity label="正在加载批次" /> : '待核验'}</span></>} actions={<Button variant="outline" disabled={busy || loading} onClick={reload}>刷新状态</Button>} />
     <div aria-label="导入进度摘要" className="my-3 flex flex-wrap gap-x-5 gap-y-2 text-sm font-mono">
@@ -297,7 +297,7 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
           {column.id === 'result' ? <span className={`admin-pill admin-pill-${row.status === 'completed' ? 'success' : 'warning'}`}>{rowLabels[row.status]}</span> : null}
           {column.id === 'message' ? <div className="grid gap-1 whitespace-normal [overflow-wrap:anywhere]">{row.status === 'completed' && row.action === 'create' ? null : <span>{row.message || '—'}</span>}{row.action === 'create' ? <span className="text-xs text-muted-foreground">{credentialLabels[row.credentialState]}</span> : null}</div> : null}
           {column.id === 'actions' ? <div className="flex flex-wrap gap-1">{row.operationId ? <Button size="sm" variant="outline" disabled={!canReadPasswords} onClick={() => void openOperation(row)}>原操作</Button> : null}{row.allowedActions.renewCredential ? <Button size="sm" variant="outline" disabled={!canAct} onClick={() => { setPassword(''); setRenewRow(row); }}>更新待建密码</Button> : null}{row.allowedActions.resetPassword ? <Button size="sm" variant="outline" disabled={!canAct} onClick={() => void openOperation(row, true)}>重置密码</Button> : null}</div> : null}
-        </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={columns} variant="empty" title={batch?.status === 'confirming' ? '等待确认核验' : batch?.status === 'rejected' ? '确认未受理' : '暂无逐行结果'} description={batch?.status === 'confirming' || batch?.status === 'rejected' ? '尚未开始账号创建。' : ''} onRetry={reload} />}</>}</AdminDataTable>
+        </AdminDataTableCell>)}</TableRow>) : <AdminDataTableState columns={columns} variant="empty" title={batch?.status === 'confirming' ? '等待确认核验' : batch?.status === 'rejected' ? '确认未受理' : '暂无逐行结果'} description={batch?.status === 'confirming' || batch?.status === 'rejected' ? '尚未开始账号创建。' : undefined} onRetry={reload} />}</>}</AdminDataTable>
     </AdminPaginatedList>
     {canReadPasswords && passwordSelection === JSON.stringify(currentSelected) && currentSelected.length && session.token && workspaceId ? <div ref={passwordSection}><AccountPasswordRecord key={passwordSelection} kind="import" id={batchId} token={session.token} workspaceId={workspaceId} operationIds={currentSelected} automatic onClose={() => setPasswordSelection(null)} onDenied={failure => { failed(failure); setError(errorMessage(failure)); }} /></div> : null}
     {batch ? <p className="mt-3 text-xs text-muted-foreground">班级有效至 <span className="font-mono">{localDateTime(batch.class.expiresAt)}</span>。{batch.confirmationState === 'accepted' ? '离开页面后，已受理任务继续执行。' : '当前尚未受理账号创建。'}</p> : null}

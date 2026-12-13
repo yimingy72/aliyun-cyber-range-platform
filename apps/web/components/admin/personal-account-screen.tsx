@@ -20,7 +20,7 @@ export function PersonalAccountScreen() {
   const currentClass = profile?.currentClass;
   const [passwordOpen, setPasswordOpen] = useState(false);
   return <div className="admin-screen"><section className="admin-workbench-surface" aria-labelledby="personal-account-title">
-    <AdminPageHeader titleId="personal-account-title" title="个人账号" description="查看登录账号和当前角色。" action={
+    <AdminPageHeader titleId="personal-account-title" title="个人账号" action={
       <Button id="personal-account-password" onClick={() => setPasswordOpen(true)}>修改密码</Button>
     } />
     <dl className="my-4 grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm">

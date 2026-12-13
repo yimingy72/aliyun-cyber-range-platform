@@ -77,7 +77,7 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
   }, [data, page, pageSize, updateFilters]);
 
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
-    <AdminPageHeader title="教师管理" description="查看教师账号、启用状态和负责的班级。"
+    <AdminPageHeader title="教师管理"
       filters={<>
         <AdminListSearch debounceSearch searchLabel="搜索教师" searchPlaceholder="搜索教师姓名或用户名" searchValue={search}
           onSearchChange={value => updateFilters(1, { search: value })} />

@@ -167,7 +167,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   const bindAction = canBind ? <Button id="range-bind-cloud-account" aria-label={'绑定' + cloudProviderLabel(provider) + '账号'} disabled={isBusy} onClick={() => { setEditing(null); setForm(emptyForm); setShowForm(true); setActionError(null); setSuccess(null); }}><Plus aria-hidden="true" />绑定账号</Button> : null;
 
   return <div className="admin-screen"><section data-workbench-directory="" className="admin-workbench-surface">
-    <AdminPageHeader title="基础配置" description="绑定和切换云账号，镜像按可访问区域同步。"
+    <AdminPageHeader title="基础配置" description="镜像按可访问区域同步。"
       action={bindAction} overview={{ metrics: [
         { label: '阿里云', tone: 'green', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'alibaba_cloud').length },
         { label: '腾讯云', tone: 'blue', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'tencent_cloud').length },

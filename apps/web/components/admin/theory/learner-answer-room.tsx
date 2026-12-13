@@ -243,13 +243,13 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   }
   if (forbidden)
     return (
-      <WorkPage title={`${label}不可访问`} description="返回任务列表可查看当前开放的安排。" actions={<PageLink href={returnTo}>返回我的{label}</PageLink>}>
+      <WorkPage title={`${label}不可访问`} actions={<PageLink href={returnTo}>返回我的{label}</PageLink>}>
         <ErrorMessage message={mutation.error || '当前任务权限已变化。'} retry={reload} />
       </WorkPage>
     );
   if (attempt.state !== 'in_progress')
     return (
-      <WorkPage title={attempt.taskTitle} description="查看本轮作答状态和已公布的成绩。" actions={<PageLink href={returnTo}>返回我的{label}</PageLink>}>
+      <WorkPage title={attempt.taskTitle} actions={<PageLink href={returnTo}>返回我的{label}</PageLink>}>
         <section className={`${styles.taskSummary} ${styles.learnerBrief}`} aria-label="本轮结果">
           <div className={styles.taskWindow}><div><h2>第 {attempt.number} 轮</h2><TaskStatus state={attempt.state} /></div></div>
           <div className={styles.briefActions}>
@@ -265,7 +265,6 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   return (
     <WorkPage
       title={attempt.taskTitle}
-      description="逐题提交答案，可标记题目稍后回看。"
       actions={<>
         {earlierRecords && <PageLink href={recordsPath}>查看已交成绩</PageLink>}
         {isPractice && <Button id="restart-practice" variant="outline" disabled={locked}
@@ -281,7 +280,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
           <div className={styles.saveSummary}>
             <strong>已提交 {answered} / {attempt.questions.length} 题</strong>
             <span role="status" data-dirty={hasDraft || undefined}>{expired ? '时间已到，正在核对交卷状态' : pending ? '正在提交答案…' : failure ? '有提交结果待核对' : hasDraft
-              ? `${submission.restoredDrafts ? '已恢复本页修改，' : ''}${drafts.size} 项修改未提交` : '已提交答案已同步'}</span>
+              ? `${submission.restoredDrafts ? '已恢复本页修改，' : ''}${drafts.size} 项修改未提交` : answers.size ? '答案已同步' : ''}</span>
           </div>
           <div className={styles.toolbarActions}>
             <Button id={`${cardId}-toggle`} className={styles.cardToggle} variant="outline" size="sm" aria-expanded={cardOpen} aria-controls={cardId}
@@ -374,7 +373,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
       >
         <div className={styles.submitSummary}>
           <p>已完整提交 {answered} 题，部分提交 {partial} 题，未提交 {attempt.questions.length - answered - partial} 题。</p>
-          {hasDraft ? <p className={styles.submitWarning}>还有 {drafts.size} 项修改未提交。仅用已提交答案交卷将舍弃这些修改。</p> : <p>交卷后本轮答案冻结。</p>}
+          {hasDraft ? <p className={styles.submitWarning}>还有 {drafts.size} 项修改未提交，交卷后将丢失。</p> : <p>交卷后无法修改本轮答案。</p>}
           {(hasDraft || answered < attempt.questions.length) && <Button variant="outline" disabled={mutation.busy} onClick={() => {
             const next = progress.find(item => item.dirty || !item.complete);
             setConfirm(false);
@@ -393,7 +392,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         open={confirmRestart && !readOnly}
         title="放弃本轮并重新练习？"
         pending={mutation.busy}
-        description={mutation.error || '确认后立即进入新一轮。本轮作答作废，已开启的靶机开始回收。'}
+        description={mutation.error || '确认后立即开始新一轮。本轮作答作废，已开启的靶机将被回收。'}
         cancelLabel="继续本轮"
         confirmLabel="确认重开"
         returnFocusId="restart-practice"

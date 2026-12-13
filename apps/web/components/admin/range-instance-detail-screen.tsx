@@ -56,7 +56,8 @@ import { INSTANCE_TOPOLOGY_SCHEMA_VERSION, readNodeLabel, readTopologyGraphDraft
 import { readHostDns } from '../../lib/host-dns';
 import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../lib/topology-draft-payload';
 import { RangeInstanceNodeDirectory, type RangeNodeDnsVerification } from './range-instance-node-directory';
-import { RangeInstanceDetailLoading, RangeInstanceTopologyLoading } from './range-instance-detail-loading';
+import { RangeInstanceDetailContentLoading, RangeInstanceTopologyLoading } from './range-instance-detail-loading';
+import './template-editor/topology-workbench.css';
 import { AsyncContentState } from './shared/async-content-state';
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import { AdminDialog } from './shared/admin-dialog';
@@ -2184,18 +2185,17 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       <section className="admin-workbench-surface range-instance-detail-workbench">
         <AdminPageHeader
           title="实例详情"
-          description="查看节点状态、连接信息和运行拓扑。"
           action={<div className="flex flex-wrap gap-2">{listReturn ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排实例</Button> : workbenchReturn ? <WorkbenchResourceContext onReturn={leave.close} /> : null}{detail?.status === 'running' && canControlOrchestration && privateInstance ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={identityKey} target={{ kind: 'range', id: rangeId }} name={detail.name || rangeId} label="实例操作" sources={[detail]} disabled={workspace?.isReadOnly || detail.cloudProvider === 'tencent_cloud'} onChanged={() => { void reloadDetailSnapshot(); }} /> : null}{canReadImageExports ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksOpen(true); }}>镜像导出</Button> : null}</div>}
         />
         {leave.confirmation}
         {isPageActive && canReadImageExports && packTasksOpen ? <PackedImageTasksDialog key={identityKey} apiBaseUrl={apiBaseUrl} token={session.token ?? ''} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={rangeId} initialTaskId={packTaskId} canVerifyImages={canWriteImage} /> : null}
 
-        {errorMessage ? <AdminNotice tone="error" className="mt-4">{errorMessage}</AdminNotice> : null}
+        {detail && errorMessage ? <AdminNotice tone="error" className="mt-4">{errorMessage}</AdminNotice> : null}
         {isPageActive ? <AdminActionNotice message={successMessage} onDismiss={() => setSuccessMessage(null)} /> : null}
 
         {detail ? (
           <>
-            <section className="range-instance-overview-grid" style={detail.readOnly ? { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' } : undefined}>
+            <section className="range-instance-overview-grid" data-read-only={detail.readOnly || undefined}>
                 <div className="range-instance-overview-item">
                   <span>实例名</span>
                   <strong>{detail.name?.trim() || detail.id}</strong>
@@ -2409,8 +2409,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
               )}
             </div></>}
           </>
-        ) : errorMessage ? <AsyncContentState title="实例详情加载失败" description="请重试加载或返回编排实例列表。" variant="error" onRetry={() => setLoadAttempt((attempt) => attempt + 1)} />
-          : <RangeInstanceDetailLoading />}
+        ) : errorMessage ? <AsyncContentState title="实例详情加载失败" description={errorMessage} variant="error" onRetry={canReadDetail ? () => setLoadAttempt((attempt) => attempt + 1) : undefined} />
+          : <RangeInstanceDetailContentLoading />}
       </section>
 
       <RangeChangePreviewDialog preview={canApplyInstance ? changePreview : null} pending={isSavingDraft} onClose={() => setChangePreview(null)} onConfirm={() => void handleConfirmApply()} />

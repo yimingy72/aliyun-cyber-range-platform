@@ -84,7 +84,7 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
   </div>;
   const table = <AdminDataTable columns={activityColumns} label="作业记录">{columns =>
     !jobs ? <TableLoadingState columnCount={columns.length} rowCount={2} label="正在读取作业记录" />
-      : !jobs.items.length ? <AdminDataTableState columns={columns} title="暂无作业记录" description="" variant="empty" />
+      : !jobs.items.length ? <AdminDataTableState columns={columns} title="暂无作业记录" variant="empty" />
         : jobs.items.map(job => <TableRow key={job.id}>
           <AdminDataTableCell column={columns[0]}>{jobTypes[job.jobType] ?? '实例作业'}</AdminDataTableCell>
           <AdminDataTableCell column={columns[1]}><StatusBadge status={job.status} /></AdminDataTableCell>
@@ -313,7 +313,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
   const teachingTiming = mode === 'single' && Boolean(selected && selected.status === 'running' && context.writableWorkspace
     && context.workspace?.provider === 'alibaba_cloud' && Date.parse(selected.deadline) > Date.now());
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
-    <AdminPageHeader title={title} description="按班级、任务和学员查看当前及历史实例。" action={<>{bulkActions.length > 0 && <Button id="teaching-bulk-open" variant="outline" onClick={() => setBulkTask(taskId)}>批量操作</Button>}
+    <AdminPageHeader title={title} action={<>{bulkActions.length > 0 && <Button id="teaching-bulk-open" variant="outline" onClick={() => setBulkTask(taskId)}>批量操作</Button>}
       {taskId && classId && readable && api.allowed('teaching.instance.read', classId) && <Button variant="outline" disabled={Boolean(exporting)} onClick={() => void downloadTaskList('list')}>
         {exporting === 'list' && <ContentActivity label="正在导出任务清单" />}导出清单</Button>}
       {canExportCredentials && <Button variant="outline" disabled={Boolean(exporting)} onClick={() => void downloadTaskList('credentials')}>
@@ -361,7 +361,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
           !readable ? <AdminDataTableState columns={shown} title="班级实例不可用" description="请核对当前账号的教学权限。" variant="empty" />
           : list.error ? <AdminDataTableState columns={shown} title="实例加载失败" description={teachingErrorMessage(list.error, context.isPlatformAdmin)} variant="error" onRetry={list.retry} />
           : !list.data ? <TableLoadingState columnCount={shown.length} rowCount={2} label="正在加载班级实例" />
-          : !list.data.items.length ? <AdminDataTableState columns={shown} title={filtered ? '没有匹配的实例' : view === 'current' ? '暂无当前实例' : '暂无历史实例'} description="" variant="empty" />
+          : !list.data.items.length ? <AdminDataTableState columns={shown} title={filtered ? '没有匹配的实例' : view === 'current' ? '暂无当前实例' : '暂无历史实例'} variant="empty" />
           : list.data.items.map(row => <TableRow key={row.id}>{shown.map(column => <AdminDataTableCell key={column.id} column={column}>
             {column.id === 'name' ? <AdminDataTableText asChild><button type="button" className="max-w-full rounded-sm text-left font-semibold underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
               id={`teaching-resource-${row.id}`} onClick={() => open(row)}>{row.name}</button></AdminDataTableText>

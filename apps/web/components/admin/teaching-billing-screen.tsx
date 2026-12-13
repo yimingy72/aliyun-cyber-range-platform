@@ -106,7 +106,7 @@ function TeachingBillingContent({ module, api }: { module: BillingModule; api: R
     item.latestLineUpdatedAt && (!latest || item.latestLineUpdatedAt > latest) ? item.latestLineUpdatedAt : latest, null) : null;
   return <div className="admin-screen admin-pagination-screen"><section className={`admin-workbench-surface admin-pagination-surface ${styles.screen}`}>
     <AdminPageHeader title={module === 'range' ? '班级费用' : '账单费用'}
-      description="按币种汇总税前费用，可按班级和学员查看明细。"
+      description="按币种汇总税前费用。"
       filters={allowed && <nav aria-label="费用视图" className={`admin-view-links ${styles.views}`}>
         {views.map(([key, label]) => <Button asChild key={key} variant="ghost" size="sm"><AdminQueryLink aria-current={view === key ? 'page' : undefined} href={switchView(key)}>{label}</AdminQueryLink></Button>)}
       </nav>}

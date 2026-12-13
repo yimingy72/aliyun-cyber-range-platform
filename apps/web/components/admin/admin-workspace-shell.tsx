@@ -12,7 +12,6 @@ import { BookOpen, ClipboardList, Boxes, ChevronRight, FileText, House, Layers, 
 
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
-import { cn } from '@/lib/utils';
 import {
   buildAdminOidcLogoutUrl,
   clearPendingAdminOidcLogin,
@@ -51,16 +50,13 @@ type AdminWorkspaceShellProps = {
 interface AdminNavigationItem {
   href: string;
   label: string;
-  shortLabel: string;
   icon: typeof Boxes;
-  requiresAdmin?: boolean;
 }
 
 type AdminNavigationProps = {
   items: readonly AdminNavigationItem[];
   pathname: string;
   pendingHref: string | null;
-  className?: string;
   workbench?: boolean;
 };
 
@@ -138,7 +134,7 @@ function RelatedInstanceLink({ href, ...props }: ComponentProps<typeof Link>) {
   return <Link {...props} href={source === 'all' ? href : `${href}?source=${source}`} />;
 }
 
-function AdminNavigation({ items, pathname, pendingHref, className, workbench = false }: AdminNavigationProps) {
+function AdminNavigation({ items, pathname, pendingHref, workbench = false }: AdminNavigationProps) {
   const renderLinks = (links: readonly AdminNavigationItem[]) =>
       links.map((item) => {
         const isActive = isNavigationItemActive(pathname, item.href);
@@ -152,28 +148,15 @@ function AdminNavigation({ items, pathname, pendingHref, className, workbench = 
             data-slot="admin-navigation-item"
             aria-busy={isPending || undefined}
             aria-current={isActive ? 'page' : undefined}
-            className={cn(
-              'flex min-h-10 items-center gap-3 rounded-md border border-transparent px-2.5 py-2 text-sm transition-[background-color,border-color,color,transform] duration-150 active:translate-y-px',
-              isActive
-                ? 'border-border bg-accent text-accent-foreground'
-                : 'text-foreground hover:bg-muted',
-            )}
+            className="admin-section-link"
             data-pending={isPending || undefined}
             href={item.href}
             prefetch={false}
             scroll={false}
           >
-            <span
-              className={cn(
-                'admin-nav-short-label grid size-7 shrink-0 place-items-center rounded-md bg-muted text-[10px] font-bold text-muted-foreground',
-                isActive && 'bg-card text-accent-foreground',
-              )}
-            >
-              {item.shortLabel}
-            </span>
-            <item.icon aria-hidden="true" className="cel-nav-icon hidden size-[19px] shrink-0" />
-            <span className="min-w-0 font-semibold">{workbench && item.href === '/admin/workbench' ? '工作台总览' : item.label}</span>
-            {isActive && <ChevronRight aria-hidden="true" className="cel-nav-icon ml-auto hidden size-4" />}
+            <item.icon aria-hidden="true" size={18} />
+            <span>{workbench && item.href === '/admin/workbench' ? '工作台总览' : item.label}</span>
+            {isActive && <ChevronRight aria-hidden="true" className="ml-auto" size={15} />}
           </NavLink>
         );
       });
@@ -184,10 +167,9 @@ function AdminNavigation({ items, pathname, pendingHref, className, workbench = 
   ];
 
   return (
-    <nav aria-label="后台导航" className={cn('grid content-start gap-1.5', className)}>
+    <nav aria-label="后台导航" className="admin-section-nav">
       {workbench ? groups.filter(group => group.links.length > 0).map(({ label, links }) => (
         <div className="workbench-nav-group" key={label} role="group" aria-label={label}>
-          <span className="workbench-nav-caption" aria-hidden="true">{label}</span>
           {renderLinks(links)}
         </div>
       )) : renderLinks(items)}
@@ -263,7 +245,7 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
     .map(item => ({ ...item, icon: NAV_ICONS[item.href as keyof typeof NAV_ICONS] ?? Boxes })), [currentModule, navigationProfile, navigationContext]);
   const hideEmptyNavigation = Boolean(cloudWorkspace?.profile && cloudWorkspace.profile.id === session.profile?.id
     && visibleNavigationItems.length === 0);
-  const showModuleShell = availableModuleLinks.length > 0 && (!isTopologyEditorRoute || Boolean(pendingHref));
+  const showModuleShell = availableModuleLinks.length > 0 && !hideEmptyNavigation;
   const isWorkbenchShell = routeModule === 'workbench' && currentModule === 'workbench' && !hideEmptyNavigation;
   const [activeTask, setActiveTask] = useState<LearnerTaskNavigation | null>(null);
   const isTaskDetail = /^\/admin\/assessment\/(?!records$|practice$)[^/]+$/.test(pathname);
@@ -582,7 +564,6 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
           ) : <PlatformBrand />}
         </div>
         <AdminNavigation
-          className="px-3 pb-4"
           items={visibleNavigationItems}
           pathname={navigationPath}
           pendingHref={pendingHref}
@@ -620,10 +601,10 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
                   })}
                 </nav>
                 <AdminNavigation
-                  className="px-3 py-4"
                   items={visibleNavigationItems}
                   pathname={navigationPath}
                   pendingHref={pendingHref}
+                  workbench={isWorkbenchShell}
                 />
               </SheetContent>
             </Sheet> : <PlatformBrand compact />}
@@ -662,8 +643,9 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
         {passwordOpen && <AccountPasswordDialog key={session.profile?.id} open onOpenChange={setPasswordOpen} returnFocusId="admin-account-menu" />}
 
         <div className="admin-main-content-shell">
-          <section className="admin-main-content" data-area-tone={pageTone} data-route-pending={waitingForDestination || undefined} data-module={currentModule}>
-            {waitingForDestination && <AdminRoutePlaceholder />}
+          {waitingForDestination && <ContentActivity label={routeTitle ? `正在打开${routeTitle}` : '正在打开页面'} />}
+          <section className="admin-main-content" data-area-tone={pageTone} inert={waitingForDestination || undefined}
+            aria-busy={waitingForDestination || undefined} data-module={currentModule}>
             {cloudWorkspace && !cloudWorkspace.isReady && pathname !== '/admin/account' ? <>
               {cloudWorkspace.error ? <div className="admin-workbench-surface"><AdminNotice tone="error" actions={<><Button variant="outline" onClick={cloudWorkspace.retry}>重试加载</Button>{isWorkspaceAdmin && (isSettings ? <Button variant="outline" onClick={cloudWorkspace.resetSelection}>使用登录账号默认工作空间</Button> : <Button asChild variant="outline"><Link href="/admin/workbench/settings">前往基础配置</Link></Button>)}</>}>{isWorkspaceAdmin && isSettings ? cloudWorkspace.error : isWorkspaceAdmin ? '账号配置加载失败，请重试或前往基础配置。' : '账号配置加载失败，请重试或联系管理员。'}</AdminNotice></div> : <AdminRoutePlaceholder />}
             </> : !pathAllowed ? <div className="admin-workbench-surface"><AdminNotice tone="warning">当前账号没有此页面的访问权限。</AdminNotice><Button asChild variant="outline"><Link href={defaultAdminPath(navigationProfile, navigationContext)}>返回可用页面</Link></Button></div> :

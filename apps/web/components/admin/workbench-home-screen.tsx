@@ -353,7 +353,7 @@ function WorkbenchHomeContent() {
           </AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
       </HomeSection> : null;
   return <div className="admin-screen"><section className={`admin-workbench-surface ${styles.home}`}>
-    <AdminPageHeader title={title} description={showSchedule ? '查看今日安排和未来 7 天的班级任务。' : hasPersonalSections ? '查看当前实例、拓扑和镜像。' : '进入当前账号可用的管理模块。'}
+    <AdminPageHeader title={title}
       overview={ready && rangeEntry ? { label: '靶场资源概览', metrics: rangeMetrics, minimumDigits: 1 } : undefined} action={<>
       {!scheduleOnly && <Button size="icon-sm" variant="ghost" title="刷新工作台" aria-label={isRefreshing ? '刷新中' : '刷新'} disabled={!ready || isRefreshing || !data && !error} onClick={() => void refresh()}><RefreshCw aria-hidden="true" /></Button>}
       {createClass && <CreateShortcut secondary={createTask} href={`/admin/teaching/classes?${new URLSearchParams({ action: 'create', returnTo })}`}>创建班级</CreateShortcut>}

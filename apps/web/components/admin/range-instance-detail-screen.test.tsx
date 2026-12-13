@@ -465,7 +465,10 @@ describe('RangeInstanceDetailScreen', () => {
       teachingContext: { className: '应用一班', username: '学员甲', taskName: '练习', questionName: '操作题' },
       runtimeTopologyGraph: createValidTopologyGraph(), runtimeCredentials: { 'host-1': { username: 'root', password: 'private-value' } } });
     render(<RangeInstanceDetailScreen rangeId="range-1" />);
-    await screen.findByText('应用一班 · 学员甲 · 练习 · 操作题');
+    const context = await screen.findByText('应用一班 · 学员甲 · 练习 · 操作题');
+    const overview = context.closest<HTMLElement>('.range-instance-overview-grid');
+    expect(overview?.dataset.readOnly).toBe('true');
+    expect(overview?.style.gridTemplateColumns).toBe('');
     expect(screen.queryByRole('button', { name: /打开VNC|复制密码|实例操作|镜像导出/ })).toBeNull();
     expect(screen.queryByRole('tab', { name: '拓扑结构' })).toBeNull();
     expect(document.body.textContent).not.toContain('private-value');
@@ -1970,6 +1973,9 @@ describe('RangeInstanceDetailScreen', () => {
     const status = screen.getByRole('status', { name: '正在加载实例详情' });
     expect(status.getAttribute('aria-busy')).toBe('true');
     expect(status.classList.contains('admin-route-placeholder')).toBe(true);
+    expect(status.textContent).toBe('');
+    expect(status.querySelector('[aria-hidden="true"]')).toBeTruthy();
+    expect(screen.getAllByRole('heading', { name: '实例详情' })).toHaveLength(1);
     expect(screen.queryByTestId('table-loading-row')).toBeNull();
   });
 
@@ -2033,6 +2039,8 @@ describe('RangeInstanceDetailScreen', () => {
       .mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph('恢复节点') });
     render(<AdminScreenCacheProvider><RangeInstanceDetailScreen rangeId="range-1" /></AdminScreenCacheProvider>);
     const retry = await screen.findByRole('button', { name: '重试加载' });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').contains(retry)).toBe(true);
     expect(screen.queryByRole('status', { name: '正在加载实例详情' })).toBeNull();
     fireEvent.click(retry);
     await screen.findByText('恢复节点');

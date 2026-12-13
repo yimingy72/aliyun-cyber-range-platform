@@ -5,7 +5,6 @@
 }
 .actions { gap: .25rem; white-space: nowrap; }
 .catalog .actions [data-platform-button]:not([data-size^='icon']) { padding-inline: .48rem; }
-.catalogSearch { position: relative; width: 13rem; max-width: 100%; min-width: 0; }
 .catalog :global(.admin-page-header-tools) { gap: 8px 12px; }
 .catalog :global(.admin-page-header-tools) [data-slot='tabs-trigger']::after { display: none; }
 .questionForm { display: grid; gap: 1rem; min-width: 0; }
@@ -30,10 +29,17 @@
 .draftState { align-self: center; margin-inline-end: auto; color: var(--muted-foreground); font-size: .8125rem; }
 
 .practicalDialog:global(.admin-dialog-content) { width: min(55rem, calc(100vw - 3rem)); }
+.practicalDialog :global([data-slot='dialog-title']) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .practicalForm { gap: 12px; }
 .practicalForm > label textarea { min-height: 4.5rem; }
-.formAuthor { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); font-size: .8125rem; }
-.fieldTitle { font-size: .875rem; font-weight: 600; }
+.formAuthor { max-width: min(12rem, 35vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); font-size: .8125rem; }
+.fieldTitle { font-size: var(--ui-font-meta); line-height: var(--ui-line-row-body); font-weight: 500; }
 .resourceField { display: grid; min-width: 0; align-content: start; gap: 5px; }
 .sourceSelection { display: flex; align-items: baseline; min-width: 0; gap: 8px; }
 .sourceSelection > span:first-child:not(:only-child) {
@@ -83,11 +89,15 @@
 .sourceNodes > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(6rem, .8fr); align-items: center; gap: 8px; padding-block: 5px; border-block-start: 1px solid var(--border); }
 .sourceNodes label { display: flex; min-width: 0; align-items: baseline; gap: 6px; }
 .sourceNodes label input { flex: none; accent-color: var(--primary); }
+@media (min-width: 781px) {
+  .practicalMetadata:not(:has(> .attachments)) { grid-template-columns: minmax(10rem, 1fr) minmax(14rem, 2fr); }
+}
 @media (max-width: 780px) {
   .theoryMetadata { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .theoryMetadata > :last-child { grid-column: 1 / -1; }
   .practicalMetadata { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .resourceField { grid-column: 1 / -1; grid-row: 1; }
+  .practicalMetadata:not(:has(> .attachments)) { grid-template-columns: minmax(0, 1fr); }
   .sourceLayout { grid-template-columns: minmax(0,1fr); }
   .sourceDetails { padding-inline-start: 0; border-inline-start: 0; }
 }

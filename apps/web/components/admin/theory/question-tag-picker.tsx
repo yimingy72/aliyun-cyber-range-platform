@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { contentApi } from './content-model';
 import { ErrorMessage, useTheoryRead, useTheoryRequest } from './workspace';
+import styles from './content-catalog.module.css';
 
 export function QuestionTagPicker({ value, onChange, disabled }: {
   value: string[]; onChange: (tags: string[]) => void; disabled?: boolean;
@@ -33,8 +34,8 @@ export function QuestionTagPicker({ value, onChange, disabled }: {
     onChange([...value, next]);
     setName('');
   }
-  return <div className="grid gap-1">
-    <span className="font-semibold">标签</span>
+  return <div className="grid min-w-0 content-start gap-1">
+    <span className={styles.fieldTitle}>标签</span>
     <DropdownMenu open={open} onOpenChange={visible => { setOpen(visible); if (!visible) setName(''); }}>
       <DropdownMenuTrigger asChild><Button type="button" variant="outline" disabled={disabled} aria-label="选择题目标签" className="min-w-0 justify-between">
         <span className="truncate">{value.join('、') || '选择标签'}</span><ChevronDown aria-hidden="true" />

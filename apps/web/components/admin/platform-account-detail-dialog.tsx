@@ -324,5 +324,5 @@ function sameGrantRoleDefinition(confirmed: PlatformRole, current: PlatformRole)
 
 function AccountDetailFrame({ presentation, title, onClose, children, returnFocusId }: { presentation: 'dialog' | 'page'; title: string; onClose: () => void; children: ReactNode; returnFocusId?: string }) {
   if (presentation === 'dialog') return <AdminDialog open title={title} size="wide" returnFocusId={returnFocusId} onOpenChange={open => { if (!open) onClose(); }} footer={<Button variant="outline" onClick={onClose}>关闭</Button>}>{children}</AdminDialog>;
-  return <section className="admin-workbench-surface"><AdminPageHeader title={title} description="查看账号状态、角色和授权范围。" action={<Button variant="outline" onClick={onClose}>返回用户列表</Button>} /><div className="grid gap-4 pt-4">{children}</div></section>;
+  return <section className="admin-workbench-surface"><AdminPageHeader title={title} action={<Button variant="outline" onClick={onClose}>返回用户列表</Button>} /><div className="grid gap-4 pt-4">{children}</div></section>;
 }

@@ -80,7 +80,7 @@ export function TencentImageCenterScreen({ apiBaseUrl, workspace }: { apiBaseUrl
   const scopeTabs = view === 'cloud' ? <Tabs value={scope} onValueChange={value => { setScope(value as typeof scope); setPage(1); }}><TabsList variant="line" aria-label="云上镜像来源切换"><TabsTrigger value="custom">腾讯云自定义镜像</TabsTrigger><TabsTrigger value="public">腾讯云公共镜像</TabsTrigger></TabsList></Tabs> : null;
   return <Tabs className="admin-screen image-center-screen admin-pagination-screen gap-0" value={view} onValueChange={value => { setView(value as typeof view); setPage(1); }}>
     <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
-      <AdminPageHeader title="镜像中心" description="按来源查看镜像和可用状态。" filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />} action={refreshAction} />
+      <AdminPageHeader title="镜像中心" filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />} action={refreshAction} />
       {scopeTabs && <AdminWorkbenchControls views={scopeTabs} />}
       <TabsContent className="admin-list-toolbar-panel flex min-h-0 flex-1 flex-col" value={view}>
         <AdminPaginatedList footer={!isLoading && !error && pagination.totalItems ? <AdminPaginationControls label="腾讯云镜像分页" pageSize={pageSize} pagination={pagination} onPageSizeChange={value => { setPageSize(value); setPage(1); }} onPageSelect={setPage} /> : null}>

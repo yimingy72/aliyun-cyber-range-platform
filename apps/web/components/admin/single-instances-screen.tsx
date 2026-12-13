@@ -1842,7 +1842,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       ) : null}
 
       <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
-        <AdminPageHeader title="实例管理" description="查看训练实例、批次和生命周期。"
+        <AdminPageHeader title="实例管理"
           action={<>{createInstanceAction}{canReadPackTasks ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksSourceId(undefined); setPackTasksOpen(true); }}>镜像导出</Button> : null}</>}
           overview={{ metrics: listMode === 'active' ? [
             { label: '运行中', tone: 'green', value: countOverview(instance => instancePowerStatus(instance) === 'running') },

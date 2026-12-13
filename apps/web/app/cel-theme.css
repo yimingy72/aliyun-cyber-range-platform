@@ -86,11 +86,8 @@ html[data-platform-theme='cel'] {
   }
 
   & .admin-sidebar {
-    gap: 14px;
     padding: 0;
-    grid-template-rows: 56px minmax(0, 1fr);
     border-right: var(--cel-outline);
-    overflow: hidden;
     color: var(--cel-ink);
   }
 
@@ -119,24 +116,13 @@ html[data-platform-theme='cel'] {
     letter-spacing: .05em;
   }
 
-  & .admin-sidebar nav { overflow: auto; padding: 3px 14px 12px; }
-  @media (1024px <= width < 1280px) {
-    & .admin-sidebar nav { padding-inline: 10px; }
-    & .admin-sidebar [data-slot='admin-navigation-item'] { column-gap: 6px; padding-inline: 8px; }
-  }
-  & .admin-nav-short-label { display: none; }
-  & .cel-nav-icon { display: block; }
-
   & [data-slot='admin-navigation-item'] {
     border: 3px solid transparent;
     border-radius: 0;
     color: var(--cel-ink);
-    background: transparent;
-    transition-duration: 75ms;
-    transition-timing-function: linear;
+    font-weight: 750;
   }
 
-  & [data-slot='admin-navigation-item'] > span { font-weight: 800; }
   & [data-slot='admin-navigation-item'][aria-current='page'] {
     border-color: var(--cel-ink);
     background: var(--accent);
@@ -231,7 +217,7 @@ html[data-platform-theme='cel'] {
   & .admin-view-tab-icon[data-tone='red'] { color: color-mix(in srgb, var(--cel-red) 75%, var(--cel-ink)); }
   & .admin-view-tab-icon[data-tone='yellow'] { color: color-mix(in srgb, var(--cel-yellow) 45%, var(--cel-ink)); }
 
-  & :is(.admin-content-transition, .admin-data-table-body-enter, .admin-list-toolbar-panel) { animation: none; }
+  & :is(.admin-data-table-body-enter, .admin-list-toolbar-panel) { animation: none; }
 
   & .cel-workbench-list-title {
     flex: none;

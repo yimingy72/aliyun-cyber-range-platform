@@ -2128,7 +2128,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   return (
     <Tabs className="admin-screen image-center-screen admin-pagination-screen gap-0" value={sourceView} onValueChange={changeSourceView}>
       <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
-        <AdminPageHeader title="镜像中心" description={canWriteImages ? '收录、导入和维护演练镜像资产。' : '查看已收录的演练镜像资产。'}
+        <AdminPageHeader title="镜像中心"
           filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />}
           action={canReadPrivateImages && <Button type="button" variant="outline" onClick={() => setPackTasksOpen(true)}>镜像导出</Button>} />
         <WorkbenchResourceContext />
@@ -2413,7 +2413,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
 
           {collectDraft ? (
             <AdminDialog open title="收录到平台" size="compact"
-              description="设置平台中的镜像名和已有标签；不修改云端镜像。"
+              description="仅在平台生效，不修改云端镜像。"
               pending={pendingActionKeys.includes(`collect:${collectDraft.snapshot.id}`)}
               onOpenChange={open => { if (!open && !collectSubmittingRef.current) setCollectDraft(null); }}
               footer={<>
@@ -2496,8 +2496,8 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 }}
               >
                 <p className="image-import-dialog-copy">
-                  {workspace && !canManageCloud ? '上传系统盘镜像文件。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。'
-                    : <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。</>}
+                  {(!workspace || canManageCloud) && <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。</>}
+                  主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。
                 </p>
                 <fieldset className="grid gap-4 border-0 p-0" disabled={pendingActionKeys.includes('create:image-import')}>
                   <div className="grid gap-1.5">

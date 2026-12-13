@@ -90,10 +90,11 @@ export function PlatformAccountCreateDialog({ mode, token, roles, workspace, ret
       <fieldset className="grid gap-3"><legend className="mb-3 text-sm font-semibold">角色（可组合）</legend>
         <div className="grid gap-3 sm:grid-cols-2">{offeredRoles.map(role => {
           const selected = selection.find(item => item.roleKey === role.key);
+          const description = roleDescription(role);
           const scopes = roleScopeTypes(role).filter(scope => scope !== 'class' && (role.key !== 'teacher' || scope === 'workspace'));
           return <div className="grid gap-2 border border-border p-3" key={role.id}><label className="flex items-start gap-2 text-sm"><Checkbox aria-label={`选择${role.name}`} disabled={locked || !scopes.length} checked={Boolean(selected)} onCheckedChange={value => {
             setSelection(current => value === true ? [...current, { roleKey: role.key, scopeType: scopes.includes('workspace') ? 'workspace' : scopes[0]! }] : current.filter(item => item.roleKey !== role.key)); resetSubmission();
-          }} /><span><span className="font-medium">{role.name}</span><span className="mt-1 block text-xs text-muted-foreground">{roleDescription(role)}</span></span></label>
+          }} /><span><span className="font-medium">{role.name}</span>{description && <span className="mt-1 block text-xs text-muted-foreground">{description}</span>}</span></label>
             {selected ? <div className="ml-6 text-xs">{scopes.length > 1 ? <Select value={selected.scopeType} disabled={locked} onValueChange={value => { setSelection(current => current.map(item => item.roleKey === role.key ? { ...item, scopeType: value as RoleScope } : item)); resetSubmission(); }}><SelectTrigger aria-label={`${role.name}授权范围`}><SelectValue /></SelectTrigger><SelectContent>{scopes.map(scope => <SelectItem key={scope} value={scope}>{scopeLabels[scope]}</SelectItem>)}</SelectContent></Select> : scopeLabels[selected.scopeType]}</div> : null}
           </div>;
         })}</div>
