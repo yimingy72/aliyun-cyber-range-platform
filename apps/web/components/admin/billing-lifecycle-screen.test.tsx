@@ -86,9 +86,49 @@ describe('lifecycle billing interactions', () => {
       const actionHeader = within(table).getByRole('columnheader', { name: '操作' });
       expect(actionHeader.className).not.toContain('text-right');
       expect(row('无账单靶机').querySelector('[data-column-id="action"]')?.className).not.toContain('text-right');
+      const headers = within(table).getAllByRole('columnheader').map(header => header.textContent?.trim());
+      expect(headers).toEqual(['账目', '创建人', '类型', '已出账金额', '出账状态', '创建时间', '操作']);
     } finally {
       delete document.documentElement.dataset.platformTheme;
     }
+  });
+
+  it('renders creator in a standalone column without repeating it under the first column and handles fallbacks', async () => {
+    const child = entry({ id: 'single:child', name: '批次子实例', ownerUserId: 'bob-id', ownerUsername: null });
+    const batchRow = entry({
+      id: 'batch:creators', name: '演练批次', rowType: 'batch', ownerUserId: 'alice-id', ownerUsername: 'alice',
+      members: [child],
+    });
+    const missingCreator = entry({ id: 'single:missing', name: '缺失创建人靶机', ownerUserId: null, ownerUsername: null });
+    const platformAsset = entry({
+      id: 'plat:img', kind: 'platform_image', name: '公共基础镜像', ownerUserId: null, ownerUsername: null,
+      sourceInstanceName: '母镜像打包机',
+    });
+    routeList(url => json(entries(
+      url.searchParams.get('view') === 'platform' ? [platformAsset] : [entry(), batchRow, missingCreator],
+    )));
+    render(<BillingScreen />);
+    await screen.findByRole('button', { name: '查看 无账单靶机 账单详情' });
+
+    const singleRow = row('无账单靶机');
+    expect(singleRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('alice');
+    expect(singleRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('alice');
+
+    const missingRow = row('缺失创建人靶机');
+    expect(missingRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('平台公共');
+    expect(missingRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('—');
+
+    fireEvent.click(screen.getByRole('button', { name: '展开批次 演练批次' }));
+    const childRow = row('批次子实例');
+    expect(childRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('bob-id');
+    expect(childRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('bob-id');
+
+    fireEvent.click(screen.getByRole('button', { name: '平台费用' }));
+    await screen.findByRole('button', { name: '查看 公共基础镜像 账单详情' });
+    const platformRow = row('公共基础镜像');
+    expect(platformRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('平台公共');
+    expect(platformRow.querySelector('[data-column-id="name"]')?.textContent).toContain('母镜像打包机');
+    expect(platformRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('平台公共');
   });
 
   it('loads resource alerts only on request and preserves the current billing filters on return', async () => {
