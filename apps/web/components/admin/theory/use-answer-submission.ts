@@ -47,6 +47,7 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const active = useRef<AbortController | null>(null);
   const storageKey = `learner-answer-drafts:${storageScope}:${initial.id}`;
+  const restoredKeyRef = useRef<string | null>(null);
   const persistTimerRef = useRef<number | null>(null);
   const lastPersistedAtRef = useRef(0);
   const pendingPersistRef = useRef<{ key: string; deadline: string; state: Attempt['state']; drafts: Map<string, Selection> } | null>(null);
@@ -117,8 +118,15 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
   useEffect(() => {
     lastPersistedAtRef.current = 0;
     const recovered = restoreDrafts(initial, storageKey);
-    setDrafts(recovered);
-    setRestoredDrafts(recovered.size > 0);
+    const keyChanged = restoredKeyRef.current !== null && restoredKeyRef.current !== storageKey;
+    restoredKeyRef.current = storageKey;
+    setDrafts(current => {
+      if (keyChanged || current.size === 0) return recovered;
+      const merged = new Map(recovered);
+      for (const [id, value] of current) merged.set(id, value);
+      return merged;
+    });
+    if (keyChanged || recovered.size > 0) setRestoredDrafts(recovered.size > 0);
     setRestored(true);
   }, [storageKey]);
   useEffect(() => {
