@@ -10,27 +10,75 @@ type InstanceListRowProps = ComponentProps<typeof TableRow> & {
   fields: Record<string, ReactNode>;
   name: string;
   summaryColumn?: string;
+  inlineColumns?: readonly string[];
   indented?: boolean;
 };
 
-export function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, indented, ...row }: InstanceListRowProps) {
+function shortColumnLabel(label: string) {
+  return label
+    .replace(/（.*?）$/, '')
+    .replace(/时间$/, '')
+    .replace(/^(?:持续|运行)时长$/, '时长')
+    .replace(/^账号\s*\/\s*密码$/, '账号');
+}
+
+export function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, inlineColumns, indented, ...row }: InstanceListRowProps) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const hidden = columns.filter(column => !visibleColumns.includes(column));
-  const summary = hidden.find(column => column.id === summaryColumn);
-  const details = hidden.filter(column => column !== summary);
-  const showDetails = expanded && details.length > 0;
+
+  let inlineList: AdminDataColumn[] = [];
+  let details: AdminDataColumn[] = [];
+
+  if (indented) {
+    const preferredOrder = [
+      ...(inlineColumns ?? []),
+      ...(summaryColumn ? [summaryColumn] : []),
+    ];
+    const picked: AdminDataColumn[] = [];
+    for (const id of preferredOrder) {
+      const match = hidden.find(column => column.id === id);
+      if (match && !picked.includes(match)) picked.push(match);
+      if (picked.length >= 2) break;
+    }
+    if (picked.length === 0) {
+      picked.push(...hidden.slice(0, 2));
+    }
+    inlineList = picked;
+  } else {
+    const summary = hidden.find(column => column.id === summaryColumn);
+    const remaining = hidden.filter(column => column !== summary);
+    const inlineEligible = new Set(inlineColumns ?? []);
+    const allRemainingInline = remaining.length > 0 && remaining.every(column => inlineEligible.has(column.id));
+    if (allRemainingInline && (summary ? 1 : 0) + remaining.length <= 2) {
+      inlineList = [...(summary ? [summary] : []), ...remaining];
+    } else {
+      inlineList = summary ? [summary] : [];
+      details = remaining;
+    }
+  }
+
+  const showDetails = !indented && expanded && details.length > 0;
 
   return <>
     <TableRow {...row}>
       {visibleColumns.map(column => column.id === 'name' ? (
         <AdminDataTableCell key={column.id} column={column} className={indented ? styles.member : undefined}>
           {fields.name}
-          {summary && <div className={styles.summary}>{summary.label.replace(/时间$/, '')} {fields[summary.id]}</div>}
+          {inlineList.length > 0 && (
+            <div className={styles.inlineMeta} data-instance-inline-meta="">
+              {inlineList.map(item => (
+                <span key={item.id} className={styles.inlineMetaItem}>
+                  <span className={styles.inlineMetaLabel}>{shortColumnLabel(item.label)}</span>
+                  <span className={styles.inlineMetaValue}>{fields[item.id]}</span>
+                </span>
+              ))}
+            </div>
+          )}
           {details.length > 0 && <button data-instance-details="" className={styles.toggle} type="button"
             aria-expanded={showDetails} aria-controls={showDetails ? detailsId : undefined}
             aria-label={`${showDetails ? '收起' : '展开'}字段 ${name}`} onClick={() => setExpanded(current => !current)}>
-            {showDetails ? '收起' : '更多信息'}
+            {showDetails ? '收起' : `其余 ${details.length} 项`}
             {showDetails ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
           </button>}
         </AdminDataTableCell>
@@ -39,7 +87,6 @@ export function InstanceListRow({ columns, visibleColumns, fields, name, summary
     {showDetails && <TableRow id={detailsId} data-row-kind="details" className="bg-muted/20">
       <TableCell colSpan={visibleColumns.length} className="whitespace-normal">
         <dl className={styles.details}>
-          <div><dt>{columns[0].label}</dt><dd>{name}</dd></div>
           {details.map(column => <div key={column.id}><dt>{column.label}</dt><dd>{fields[column.id]}</dd></div>)}
         </dl>
       </TableCell>

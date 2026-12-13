@@ -108,26 +108,26 @@ const RANGE_IDENTITY = [
 ] as const;
 
 const RANGE_RESOURCES = [
-  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'secondary', width: '10.5rem' },
-  { id: 'template', label: '所属靶场', priority: 'tertiary', width: 'auto', minWidth: '8rem' },
+  { id: 'dnatPublicIp', label: '公网 IP（DNAT IP）', priority: 'secondary', width: '9rem' },
+  { id: 'template', label: '所属靶场', priority: 'tertiary', width: 'auto', minWidth: '6.5rem' },
 ] as const;
 
 const RANGE_ACTIVE_COLUMNS: readonly AdminDataColumn[] = [
   ...RANGE_IDENTITY,
-  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '10.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '10rem' },
   ...RANGE_RESOURCES,
-  { id: 'createdBy', label: '创建人', priority: 'tertiary', width: '8rem' },
+  { id: 'createdBy', label: '创建人', priority: 'tertiary', width: '6rem' },
   { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
 ];
 
 const RANGE_HISTORY_COLUMNS: readonly AdminDataColumn[] = [
   ...RANGE_IDENTITY,
-  { id: 'endedAt', label: '结束时间', priority: 'secondary', width: '10.5rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '10.5rem' },
+  { id: 'endedAt', label: '结束时间', priority: 'secondary', width: '10rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '10rem' },
   ...RANGE_RESOURCES,
-  { id: 'duration', label: '持续时长', priority: 'detail', width: '8rem' },
-  { id: 'createdBy', label: '创建人', priority: 'detail', width: '8rem' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 10rem)' },
+  { id: 'duration', label: '持续时长', priority: 'detail', width: '7.5rem' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 9rem)' },
 ];
 
 function readRangeListMode(value: string | null): RangeListMode {
@@ -896,6 +896,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                           className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined}
                           data-row-kind={indented ? 'member' : undefined}
                           visibleColumns={visibleColumns} summaryColumn={canReadJobs && endedAt ? 'endedAt' : 'createdAt'}
+                          inlineColumns={indented ? ['dnatPublicIp', 'duration', 'endedAt'] : ['duration', 'createdBy']}
                           fields={{
                             ...fields,
                             endedAt: canReadJobs ? getEndedAtLabel(recentJob) : historyJobUnavailable,
@@ -918,7 +919,8 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                       <InstanceListRow key={instance.id} name={name} indented={indented} columns={tableColumns}
                         className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined}
                         data-row-kind={indented ? 'member' : undefined}
-                        visibleColumns={visibleColumns} summaryColumn="createdAt" fields={{
+                        visibleColumns={visibleColumns} summaryColumn="createdAt"
+                        inlineColumns={indented ? ['dnatPublicIp', 'createdAt', 'template'] : ['template', 'createdBy']} fields={{
                           ...fields,
                           actions: <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="range-instance-actions">
                             {detailAction}
@@ -950,7 +952,8 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     const batchStatusParts = batchStatusText.split(' / ');
                     const header = <InstanceListRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch" key={group.id}
                       name={group.name} columns={tableColumns} visibleColumns={visibleColumns}
-                      summaryColumn={listMode === 'history' && canReadJobs && endedAt ? 'endedAt' : 'createdAt'} fields={{
+                      summaryColumn={listMode === 'history' && canReadJobs && endedAt ? 'endedAt' : 'createdAt'}
+                      inlineColumns={listMode === 'history' ? ['duration', 'createdBy'] : ['template', 'createdBy']} fields={{
                         name: <>
                           <div className={`${styles.rangeNamePrimary} gap-1`}>
                             <Button aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}批次 ${group.name}`} className="shrink-0" onClick={() => setExpandedBatches(current =>

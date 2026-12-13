@@ -152,7 +152,7 @@ describe('RangeInstancesScreen list states', () => {
     expect(screen.getByRole('columnheader', { name: '结束时间' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     const actions = screen.getByRole('table', { name: '编排实例历史' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
-    const historyWidth = 'var(--instance-actions-width, 10rem)';
+    const historyWidth = 'var(--instance-actions-width, 9rem)';
     expect(actions?.style.width).toBe(historyWidth);
     const frame = actions?.closest<HTMLElement>('[data-range-directory]');
     expect(frame?.style.getPropertyValue('--admin-table-min-primary')).toContain(historyWidth);
@@ -186,10 +186,12 @@ describe('RangeInstancesScreen list states', () => {
   });
 
   it.each([
-    [345, ['name', 'status', 'actions']],
-    [720, ['name', 'status', 'endedAt', 'dnatPublicIp', 'actions']],
-    [992, ['name', 'status', 'endedAt', 'createdAt', 'dnatPublicIp', 'template', 'actions']],
-  ] as const)('restores range history fields at a container width of %i', async (width, visible) => {
+    [345, ['name', 'status', 'actions'], true],
+    [720, ['name', 'status', 'endedAt', 'dnatPublicIp', 'actions'], true],
+    [992, ['name', 'status', 'endedAt', 'createdAt', 'dnatPublicIp', 'template', 'actions'], false],
+    [1159, ['name', 'status', 'endedAt', 'createdAt', 'dnatPublicIp', 'template', 'duration', 'createdBy', 'actions'], false],
+  ] as const)('restores range history fields at a container width of %i without redundant toggles', async (width, visible, expectsToggle) => {
+    document.documentElement.dataset.platformTheme = 'cel';
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(width);
     searchParamsState.value = 'view=history';
     fetchRangeInstancesMock.mockResolvedValue([{
@@ -202,9 +204,52 @@ describe('RangeInstancesScreen list states', () => {
     expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(visible);
     expect(row.cells[1].textContent).toContain('已销毁');
     expect(screen.getByRole('button', { name: '查看详情' }).closest('tr')).toBe(row);
-    fireEvent.click(screen.getByRole('button', { name: '展开字段 历史实例' }));
-    expect(screen.getByText('演示用户').closest('td')?.colSpan).toBe(visible.length);
+    if (expectsToggle) {
+      const toggle = screen.getByRole('button', { name: '展开字段 历史实例' });
+      expect(toggle.textContent).not.toContain('更多信息');
+      fireEvent.click(toggle);
+      const detailsRow = screen.getByText('演示用户').closest('tr')!;
+      expect(detailsRow.querySelector('td')?.colSpan).toBe(visible.length);
+      expect(detailsRow.textContent).not.toContain('实例 / 批次');
+    } else {
+      expect(screen.queryByRole('button', { name: '展开字段 历史实例' })).toBeNull();
+      expect(screen.getByText('演示用户')).toBeTruthy();
+    }
     expect(screen.getAllByText('192.0.2.1')).toHaveLength(1);
+  });
+
+  it('never renders a nested details toggle on expanded batch member rows at narrow widths', async () => {
+    document.documentElement.dataset.platformTheme = 'cel';
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(345);
+    searchParamsState.value = 'view=history';
+    fetchRangeInstancesMock.mockResolvedValue([
+      {
+        id: 'batch-1',
+        name: '演练批次-1',
+        status: 'destroyed',
+        templateNameSnapshot: '企业攻防靶场',
+        dnatPublicIp: '39.105.128.101',
+        createdAt: '2026-07-22T08:00:00.000Z',
+        launchBatch: { id: 'rb-1', name: '演练批次', index: 1, quantity: 2 },
+      },
+      {
+        id: 'batch-2',
+        name: '演练批次-2',
+        status: 'destroyed',
+        templateNameSnapshot: '企业攻防靶场',
+        dnatPublicIp: '39.105.128.102',
+        createdAt: '2026-07-22T08:00:00.000Z',
+        launchBatch: { id: 'rb-1', name: '演练批次', index: 2, quantity: 2 },
+      },
+    ]);
+    fetchProvisionJobsMock.mockResolvedValue([]);
+
+    render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    fireEvent.click(await screen.findByRole('button', { name: '展开批次 演练批次' }));
+    const memberRow = screen.getByText('演练批次-1').closest('tr')!;
+    expect(memberRow.dataset.rowKind).toBe('member');
+    expect(memberRow.querySelector('[data-instance-details]')).toBeNull();
+    expect(memberRow.querySelector('[data-instance-inline-meta]')?.textContent).toContain('39.105.128.101');
   });
 
   it.each(['cel', 'data-dense'])('aligns history name and status cells across batch, member, and standalone rows in %s', async theme => {

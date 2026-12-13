@@ -248,18 +248,59 @@ describe('AdminDataTable', () => {
     const viewport = frame.parentElement!;
     Object.defineProperty(frame, 'clientWidth', { value: 1540 });
     for (const [width, level, labels] of [
-      [1360, 'detail', 'primary/secondary/tertiary/detail'],
-      [1090, 'tertiary', 'primary/secondary/tertiary'],
-      [767, 'secondary', 'primary/secondary'],
+      [960, 'detail', 'primary/secondary/tertiary/detail'],
+      [895, 'tertiary', 'primary/secondary/tertiary'],
+      [671, 'secondary', 'primary/secondary'],
       [340, 'primary', 'primary'],
       [0, 'primary', 'primary'],
-      [1280, 'detail', 'primary/secondary/tertiary/detail'],
+      [896, 'detail', 'primary/secondary/tertiary/detail'],
     ] as const) {
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: width });
       act(() => ResizeObserverMock.notify(viewport));
       expect(frame.dataset.columnLevel).toBe(level);
       expect(screen.getByRole('cell').textContent).toBe(labels);
     }
+  });
+
+  it('shows detail columns whenever actual scaled column widths fit inside 1440px desktop containers', () => {
+    const columns = [
+      { id: 'name', label: '名称', priority: 'primary' as const, width: 'auto', minWidth: '6rem' },
+      { id: 'status', label: '状态', priority: 'primary' as const, width: '6.5rem' },
+      { id: 'endedAt', label: '结束时间', priority: 'secondary' as const, width: '10rem' },
+      { id: 'createdAt', label: '创建时间', priority: 'tertiary' as const, width: '10rem' },
+      { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary' as const, width: '9.5rem' },
+      { id: 'template', label: '所属靶场', priority: 'tertiary' as const, width: 'auto', minWidth: '6.5rem' },
+      { id: 'duration', label: '持续时长', priority: 'detail' as const, width: '7.5rem' },
+      { id: 'createdBy', label: '创建人', priority: 'detail' as const, width: '5.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, minWidth: '9rem' },
+    ];
+    document.documentElement.dataset.platformTheme = 'cel';
+    render(<div className="admin-table-scroll">
+      <AdminDataTable rangeDirectory label="历史列表" columns={columns}>{(all, visible) =>
+        <TableRow><AdminDataTableCell column={all[0]}>{String(visible.length)}</AdminDataTableCell></TableRow>
+      }</AdminDataTable>
+    </div>);
+    const frame = screen.getByRole('table').closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
+    const viewport = frame.parentElement!;
+    expect(frame.style.getPropertyValue('--admin-table-min-detail')).toContain('max(7.5rem');
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1159 });
+    act(() => ResizeObserverMock.notify(viewport));
+    expect(frame.dataset.columnLevel).toBe('detail');
+    expect(screen.getByRole('cell').textContent).toBe('9');
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1043 });
+    act(() => ResizeObserverMock.notify(viewport));
+    expect(frame.dataset.columnLevel).toBe('tertiary');
+    expect(screen.getByRole('cell').textContent).toBe('7');
+
+    act(() => {
+      document.documentElement.dataset.platformTheme = 'data-dense';
+      ResizeObserverMock.notify(viewport);
+    });
+    expect(frame.dataset.columnLevel).toBe('detail');
+    expect(screen.getByRole('cell').textContent).toBe('9');
+    delete document.documentElement.dataset.platformTheme;
   });
 
   it('reserves readable space only for columns visible at each breakpoint', () => {
@@ -426,7 +467,7 @@ describe('AdminDataTable', () => {
       <AdminDataTableState columns={columns} variant="empty" title="暂无实例历史" description="" />
     }</AdminDataTable>);
     const frame = screen.getByRole('table').closest('[data-slot="admin-data-table-frame"]')!;
-    for (const [width, span] of [[720, 4], [719, 3], [760, 4]]) {
+    for (const [width, span] of [[896, 4], [895, 3], [920, 4]]) {
       Object.defineProperty(frame, 'clientWidth', { configurable: true, value: width });
       act(() => ResizeObserverMock.notify(frame));
       expect(screen.getByRole('cell').getAttribute('colspan')).toBe(String(span));

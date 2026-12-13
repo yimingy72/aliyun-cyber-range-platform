@@ -96,22 +96,21 @@ type ListMode = 'active' | 'history';
 
 const instanceIdentity = [
   { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.5rem)' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6rem)' },
 ] as const;
 
 const instanceResources = [
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '9rem' },
-  { id: 'specification', label: '数量 / 规格', priority: 'tertiary', width: '6.5rem' },
-  { id: 'image', label: '镜像', priority: 'tertiary', width: 'auto', minWidth: '6.5rem' },
-  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
+  { id: 'specification', label: '数量 / 规格', priority: 'tertiary', width: '6rem' },
+  { id: 'image', label: '镜像', priority: 'tertiary', width: 'auto', minWidth: '6rem' },
 ] as const;
 
 const activeInstanceColumns: readonly AdminDataColumn[] = [
   ...instanceIdentity,
   { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '10rem' },
   ...instanceResources,
-  { id: 'created-at', label: '创建时间', priority: 'detail', width: '10rem' },
-  { id: 'credentials', label: '账号 / 密码', priority: 'detail', width: '8rem' },
+  { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '8rem' },
+  { id: 'created-at', label: '创建信息', priority: 'detail', width: '10rem' },
   { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11.5rem)' },
 ];
 
@@ -119,9 +118,10 @@ const historyInstanceColumns: readonly AdminDataColumn[] = [
   ...instanceIdentity,
   { id: 'ended-at', label: '结束时间', priority: 'secondary', width: '10rem' },
   { id: 'started-at', label: '开启时间', priority: 'detail', width: '10rem' },
-  { id: 'duration', label: '运行时长', priority: 'detail', width: '8rem' },
+  { id: 'duration', label: '运行时长', priority: 'detail', width: '7.5rem' },
   ...instanceResources,
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 9rem)' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.25rem' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 6.5rem)' },
 ];
 
 type CreateDialogState = {
@@ -1890,6 +1890,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     }
 
                     const history = listMode === 'history';
+                    const renderCreatedInfo = (createdAt?: string | null, createdBy?: string | null) => (
+                      <div className={styles.stackedMeta}>
+                        <span>{formatDateTime(createdAt)}</span>
+                        <span className={styles.stackedSub}>{createdBy?.trim() || '暂无'}</span>
+                      </div>
+                    );
                     const renderRow = (instance: RangeInstance, indented = false) => {
                       const name = instance.name?.trim() || instance.id;
                       const { startedAt, endedAt } = getHistoryLifecycleTimestamps(instance);
@@ -1899,6 +1905,9 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                         data-row-kind={indented ? 'member' : undefined} data-state={instance.id === instanceId ? 'selected' : undefined}
                         data-home-instance-id={instance.id} tabIndex={instance.id === instanceId ? -1 : undefined}
                         summaryColumn={history ? canReadJobs && endedAt ? 'ended-at' : 'started-at' : instance.expiresAt ? 'expires-at' : 'created-at'}
+                        inlineColumns={history
+                          ? (indented ? ['public-ip', 'duration', 'ended-at'] : ['duration', 'created-by'])
+                          : (indented ? ['public-ip', 'credentials', 'expires-at'] : ['created-at'])}
                         fields={{
                           name: <>
                             {!history && canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold admin-list-link"
@@ -1914,7 +1923,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                           'started-at': formatDateTime(startedAt),
                           'ended-at': canReadJobs ? formatDateTime(endedAt) : historyJobUnavailable,
                           duration: canReadJobs ? formatDuration(startedAt, endedAt) : historyJobUnavailable,
-                          'created-at': formatDateTime(instance.createdAt),
+                          'created-at': history ? formatDateTime(instance.createdAt) : renderCreatedInfo(instance.createdAt, instance.createdBy),
                           'expires-at': formatDateTime(instance.expiresAt),
                           credentials: !history && renderCredentials(instance),
                           actions: history ? renderHistoryActions(instance) : renderInstanceActions(instance, actions),
@@ -1932,6 +1941,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                               <InstanceListRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch"
                                 name={group.batch.name} columns={columns} visibleColumns={visibleColumns}
                                 summaryColumn={history ? canReadJobs ? 'ended-at' : 'started-at' : 'expires-at'}
+                                inlineColumns={history ? ['duration', 'created-by'] : ['created-at']}
                                 fields={{
                                   name: <div className="flex min-w-0 items-center gap-1">
                                     <Button
@@ -1954,7 +1964,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                   </div>,
                                   image: group.batch.imageDisplayName,
                                   status: <span className="text-xs whitespace-normal">{formatBatchSummary(group.instances)}</span>,
-                                  'created-at': formatDateTime(group.batch.createdAt),
+                                  'created-at': history ? formatDateTime(group.batch.createdAt) : renderCreatedInfo(group.batch.createdAt, group.batch.createdBy),
                                   'started-at': formatDateTime(group.batch.createdAt),
                                   specification: getBatchQuantityLabel(group),
                                   'public-ip': getBatchPublicIp(group),

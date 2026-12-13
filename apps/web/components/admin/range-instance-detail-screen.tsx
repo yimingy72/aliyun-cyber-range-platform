@@ -2363,12 +2363,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
               {activeTab === 'directory' ? (
                 <div className="range-instance-detail-main">
                   <RangeInstanceNodeDirectory
-                    nodes={displayedDirectoryNodes.map((node) => ({
-                      ...node,
-                      createdBy: detail.createdBy ?? 'admin',
-                      expiresAt: formatAdminDateTime(detail.expiresAt),
-                      createdAt: formatAdminDateTime(detail.createdAt),
-                    }))}
+                    nodes={displayedDirectoryNodes}
                     onNodeAction={handleNodeAction}
                     allowActions={canOperateNodes || canOpenVnc || canPackImage}
                     allowControl={canOperateNodes}

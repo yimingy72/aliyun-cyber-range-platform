@@ -228,7 +228,7 @@ describe('SingleInstancesScreen list states', () => {
     expect(cellFor('创建人')).toBe('admin');
   });
 
-  it('retains status, time and actions in narrow history rows and expands the remaining fields', async () => {
+  it('retains status, time and actions in narrow history rows, avoids nested member toggles, and expands batch fields without repeating name', async () => {
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(345);
     searchParamsState.value = 'view=history';
     fetchSingleInstancesMock.mockResolvedValue({ batches: [historyBatch], standaloneInstances: [] });
@@ -238,10 +238,32 @@ describe('SingleInstancesScreen list states', () => {
     expect(row.cells[0].textContent).toContain(formatAdminDateTime(historyBatch.batch.expiresAt));
     expect(row.cells[1].textContent).toContain('已销毁');
     expect(within(row).getByRole('button', { name: '导出批次 history-batch' })).toBeTruthy();
-    fireEvent.click(within(row).getByRole('button', { name: '展开字段 history-batch' }));
-    expect(screen.getByText('47.1.2.3').closest('td')?.colSpan).toBe(3);
+    const toggle = within(row).getByRole('button', { name: '展开字段 history-batch' });
+    expect(toggle.textContent).not.toContain('更多信息');
+    fireEvent.click(toggle);
+    const detailsRow = screen.getByText('47.1.2.3').closest('tr')!;
+    expect(detailsRow.querySelector('td')?.colSpan).toBe(3);
+    expect(detailsRow.textContent).not.toContain('实例 / 批次');
     fireEvent.click(within(row).getByRole('button', { name: '收起字段 history-batch' }));
     expect(screen.queryByText('47.1.2.3')).toBeNull();
+
+    fireEvent.click(within(row).getByRole('button', { name: '展开批次 history-batch' }));
+    const memberRow = screen.getByText('history-instance-1').closest('tr')!;
+    expect(memberRow.dataset.rowKind).toBe('member');
+    expect(memberRow.querySelector('[data-instance-details]')).toBeNull();
+    expect(memberRow.querySelector('[data-instance-inline-meta]')?.textContent).toContain('47.1.2.3');
+  });
+
+  it.each(['cel', 'data-dense'])('shows all active single-instance columns at 1440px container width without folding in %s', async theme => {
+    document.documentElement.dataset.platformTheme = theme;
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(theme === 'cel' ? 1159 : 1203);
+    fetchSingleInstancesMock.mockResolvedValue([activeInstance]);
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    const row = (await screen.findByText('web-lab-01')).closest('tr')!;
+    expect(row.cells).toHaveLength(9);
+    expect(row.querySelector('[data-instance-details]')).toBeNull();
+    expect(screen.getByRole('columnheader', { name: '创建信息' })).toBeTruthy();
+    expect(row.textContent).toContain('admin');
   });
 
   it('renders an active-list error inside the table body and retries in place', async () => {
