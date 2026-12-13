@@ -2,7 +2,7 @@ import { availablePublishedTemplateQuestions } from '../teaching/teaching-templa
 import { availableTeachingImageQuestions } from '../teaching/teaching-image-source';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { readLearnerParticipation } from './learner-participation';
+import { readLearnerParticipation, type LearnerParticipationSnapshot } from './learner-participation';
 import { Prisma, type TheoryAssessmentTask, type TheoryTaskKind } from '@aliyun-cyber-range/database/generated/client';
 import { hasPermission, hasTeachingPermission } from '../authorization/platform-access';
 import { PlatformAccessService } from '../authorization/platform-access.service';
@@ -19,7 +19,7 @@ import { isPracticalAnswer, maxPaperQuestions } from '../teaching/theory-content
 import { assessmentPaperSnapshot, TeachingTheoryContentService } from '../teaching/teaching-theory-content.service';
 import { storeAttemptPaper } from './assessment-paper-snapshot';
 import { learnerExplanations, practiceFeedbackSettings, usesSubmissionFeedback, visibleScoreTasks } from './practice-feedback';
-import { frozenQuestions, judgeSubmittedAnswers, publicQuestions, questionView, scoreAttempt, selectedOptions, subquestionAnswerId, supportsScoringVersion } from './theory-assessment-paper';
+import { frozenQuestions, judgeSubmittedAnswers, publicQuestions, questionView, scoreParsedAttempt, selectedOptions, subquestionAnswerId, supportsScoringVersion, type FrozenQuestion } from './theory-assessment-paper';
 import { theoryStemPreview } from '../teaching/theory-content-input';
 
 type Tx = Prisma.TransactionClient;
@@ -32,19 +32,60 @@ type TaskInput = { kind?: unknown; operationId?: unknown; expectedRevision?: unk
   opensAt?: unknown; closesAt?: unknown; durationMinutes?: unknown; maxAttempts?: unknown; environmentLimit?: unknown; aggregation?: unknown;
   practiceFeedbackTiming?: unknown; showPracticeExplanations?: unknown };
 
-const attemptInclude = { answers: true, result: true, paperSnapshot: true,
-  participant: { include: { task: true } } } satisfies Prisma.TheoryAssessmentAttemptInclude;
-type Attempt = Prisma.TheoryAssessmentAttemptGetPayload<{ include: typeof attemptInclude }>;
+const taskScalarSelect = {
+  id: true, classId: true, kind: true, createdByUserId: true, paperVersionId: true, operationId: true, requestHash: true,
+  title: true, description: true, className: true, paperTitle: true, totalPoints: true, opensAt: true, closesAt: true,
+  durationMinutes: true, maxAttempts: true, environmentLimit: true, aggregation: true,
+  practiceFeedbackTiming: true, showPracticeExplanations: true, scoringVersion: true, revision: true,
+  publishedAt: true, resultsPublishedAt: true, createdAt: true,
+} as const satisfies Prisma.TheoryAssessmentTaskSelect;
+type TaskScalar = Prisma.TheoryAssessmentTaskGetPayload<{ select: typeof taskScalarSelect }>;
+type TaskQuestionStats = {
+  questionCount: number; practicalQuestionCount: number; hasEnvironmentQuestions: boolean;
+  theoryQuestionCount: number; category: 'theory' | 'practical' | 'mixed';
+};
+
+const attemptSelect = {
+  id: true, taskId: true, userId: true, number: true, state: true, revision: true,
+  startedAt: true, deadline: true, endedAt: true, endReason: true, paperRevision: true, environmentCloseRequestedAt: true,
+  answers: true,
+  result: true,
+  paperSnapshot: true,
+  participant: { select: { taskId: true, userId: true, username: true, revokedAt: true, task: { select: taskScalarSelect } } },
+} as const satisfies Prisma.TheoryAssessmentAttemptSelect;
+type RawAttempt = Prisma.TheoryAssessmentAttemptGetPayload<{ select: typeof attemptSelect }>;
+type Attempt = Omit<RawAttempt, 'participant'> & {
+  participant: Omit<RawAttempt['participant'], 'task'> & { task: TaskScalar & { questions?: Prisma.JsonValue } };
+};
+const recordSelect = {
+  id: true, taskId: true, userId: true, number: true, state: true, endReason: true, endedAt: true, paperRevision: true,
+  result: { select: { status: true, score: true, items: true } },
+  paperSnapshot: { select: { totalPoints: true, questions: true } },
+  participant: { select: { revokedAt: true, task: { select: taskScalarSelect } } },
+} as const satisfies Prisma.TheoryAssessmentAttemptSelect;
+type RawRecordAttempt = Prisma.TheoryAssessmentAttemptGetPayload<{ select: typeof recordSelect }>;
+type RecordAttempt = Omit<RawRecordAttempt, 'participant'> & {
+  participant: Omit<RawRecordAttempt['participant'], 'task'> & { task: TaskScalar & { questions?: Prisma.JsonValue } };
+};
+const teacherResultSelect = {
+  id: true, taskId: true, userId: true, number: true, state: true, endReason: true, startedAt: true, endedAt: true,
+  participant: { select: { username: true, revokedAt: true } },
+  paperSnapshot: { select: { totalPoints: true } },
+  result: { select: { status: true, score: true } },
+} as const satisfies Prisma.TheoryAssessmentAttemptSelect;
+type TeacherResultRow = Prisma.TheoryAssessmentAttemptGetPayload<{ select: typeof teacherResultSelect }>;
 const ownRound = { id: true, number: true, state: true, deadline: true, result: { select: { status: true, score: true } } } as const;
 const roundSummary = {
   attempts: { where: { state: 'in_progress' }, take: 1, select: ownRound },
   _count: { select: { attempts: true } },
 } as const satisfies Prisma.TheoryAssessmentParticipantInclude;
-const participantInclude = { task: true, ...roundSummary } as const;
-const learnerTaskInclude = (userId: string) => ({
-  class: { select: { deletedAt: true } }, participants: { where: { userId }, include: roundSummary },
-}) satisfies Prisma.TheoryAssessmentTaskInclude;
-type LearnerTaskRow = Prisma.TheoryAssessmentTaskGetPayload<{ include: ReturnType<typeof learnerTaskInclude> }>;
+const participantInclude = { task: { select: taskScalarSelect }, ...roundSummary } as const;
+const learnerTaskSelect = (userId: string) => ({
+  ...taskScalarSelect,
+  class: { select: { deletedAt: true } },
+  participants: { where: { userId }, include: roundSummary },
+}) satisfies Prisma.TheoryAssessmentTaskSelect;
+type LearnerTaskRow = Prisma.TheoryAssessmentTaskGetPayload<{ select: ReturnType<typeof learnerTaskSelect> }>;
 type OwnRound = Prisma.TheoryAssessmentAttemptGetPayload<{ select: typeof ownRound }>;
 type ScheduleEntry = { id: string; kind: TheoryTaskKind; title: string; className: string; opensAt: Date; closesAt: Date };
 type RoundAvailability = { scored: boolean; needsReview: boolean; firstScoredAt: Date | null };
@@ -145,17 +186,20 @@ async function scheduleBounds(tx: Tx, window: ReturnType<typeof scheduleWindow>)
   return bounds;
 }
 
-function taskPhase(task: TheoryAssessmentTask, now: Date) {
+function taskPhase(task: Pick<TheoryAssessmentTask, 'publishedAt' | 'opensAt' | 'closesAt'>, now: Date) {
   if (!task.publishedAt) return 'draft';
   if (task.closesAt <= now) return 'ended';
   return task.opensAt > now ? 'scheduled' : 'open';
 }
 
-function resultsAvailableAt(task: TheoryAssessmentTask, now: Date) {
+function resultsAvailableAt(task: Pick<TheoryAssessmentTask, 'publishedAt' | 'closesAt' | 'resultsPublishedAt'>, now: Date) {
   return task.publishedAt && task.closesAt <= now ? task.resultsPublishedAt ?? task.closesAt : null;
 }
 
-function roundResultsAvailableAt(attempt: Attempt, now: Date) {
+function roundResultsAvailableAt(
+  attempt: { state: OwnRound['state']; endedAt: Date | null; participant: { revokedAt: Date | null; task: Pick<TheoryAssessmentTask, 'publishedAt' | 'closesAt' | 'resultsPublishedAt' | 'kind' | 'practiceFeedbackTiming'> } },
+  now: Date,
+) {
   const { task, revokedAt } = attempt.participant;
   if (!task.publishedAt || revokedAt || attempt.state === 'abandoned') return null;
   if (usesSubmissionFeedback(task)) return attempt.endedAt && attempt.endedAt <= now ? attempt.endedAt : null;
@@ -173,27 +217,58 @@ function roundNeedsReview(attempt: RoundResult) {
   return attempt.state === 'interrupted' || attempt.result !== null && scoredRound(attempt) == null;
 }
 
-function taskView(task: TheoryAssessmentTask, now: Date, participantCount: number, eligibleParticipantCount: number | null = null) {
+function formatQuestionStats(questionCount: number, practicalQuestionCount: number, hasEnvironmentQuestions: boolean): TaskQuestionStats {
+  return {
+    questionCount,
+    practicalQuestionCount,
+    hasEnvironmentQuestions,
+    theoryQuestionCount: questionCount - practicalQuestionCount,
+    category: !practicalQuestionCount ? 'theory' : practicalQuestionCount === questionCount ? 'practical' : 'mixed',
+  };
+}
+
+function taskQuestionCounts(value: Prisma.JsonValue): TaskQuestionStats {
+  const questions = Array.isArray(value) ? value : [];
+  const practicalQuestionCount = questions.filter(question => question && typeof question === 'object' && !Array.isArray(question) && question.type === 'practical').length;
+  const hasEnvironmentQuestions = questions.some(question => question && typeof question === 'object' && !Array.isArray(question) && question.type === 'practical' && !!(question.imageSource || question.templateSource));
+  return formatQuestionStats(questions.length, practicalQuestionCount, hasEnvironmentQuestions);
+}
+
+async function loadTaskQuestionStats(tx: Tx, taskIds: string[]): Promise<Map<string, TaskQuestionStats>> {
+  const uniqueIds = [...new Set(taskIds)];
+  if (!uniqueIds.length) return new Map();
+  const rows = await tx.$queryRaw<{ id: string; questionCount: number; practicalQuestionCount: number; hasEnvironmentQuestions: boolean }[]>`
+    SELECT t.id,
+      CASE WHEN jsonb_typeof(t.questions) = 'array' THEN jsonb_array_length(t.questions) ELSE 0 END::int AS "questionCount",
+      COALESCE((SELECT count(*)::int FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.questions) = 'array' THEN t.questions ELSE '[]'::jsonb END) q
+        WHERE jsonb_typeof(q) = 'object' AND q->>'type' = 'practical'), 0) AS "practicalQuestionCount",
+      COALESCE((SELECT bool_or(jsonb_typeof(q) = 'object' AND q->>'type' = 'practical'
+        AND (COALESCE(jsonb_typeof(q->'imageSource'), 'null') NOT IN ('null', 'boolean')
+          OR COALESCE(jsonb_typeof(q->'templateSource'), 'null') NOT IN ('null', 'boolean')))
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.questions) = 'array' THEN t.questions ELSE '[]'::jsonb END) q), false) AS "hasEnvironmentQuestions"
+    FROM "TheoryAssessmentTask" t WHERE t.id IN (${Prisma.join(uniqueIds)})`;
+  return new Map(rows.map(row => [row.id, formatQuestionStats(row.questionCount, row.practicalQuestionCount, row.hasEnvironmentQuestions)]));
+}
+
+function taskView(
+  task: TaskScalar & { questions?: Prisma.JsonValue },
+  now: Date,
+  participantCount: number,
+  eligibleParticipantCount: number | null = null,
+  stats?: TaskQuestionStats,
+) {
   return {
     id: task.id, kind: task.kind, classId: task.classId, className: task.className, paperVersionId: task.paperVersionId, paperTitle: task.paperTitle,
     title: task.title, description: task.description, status: task.publishedAt ? 'published' : 'draft', phase: taskPhase(task, now),
     opensAt: task.opensAt, closesAt: task.closesAt, durationMinutes: task.durationMinutes, maxAttempts: task.maxAttempts, environmentLimit: task.environmentLimit,
     practiceFeedbackTiming: task.practiceFeedbackTiming, showPracticeExplanations: task.showPracticeExplanations,
-    aggregation: task.aggregation, revision: task.revision, ...taskQuestionCounts(task.questions),
+    aggregation: task.aggregation, revision: task.revision, ...(stats ?? taskQuestionCounts(task.questions ?? [])),
     totalPoints: Number(task.totalPoints), participantCount, eligibleParticipantCount, publishedAt: task.publishedAt,
     resultsPublishedAt: resultsAvailableAt(task, now), serverNow: now,
   };
 }
 
-function taskQuestionCounts(value: Prisma.JsonValue) {
-  const questions = Array.isArray(value) ? value : [];
-  const practicalQuestionCount = questions.filter(question => question && typeof question === 'object' && !Array.isArray(question) && question.type === 'practical').length;
-  const hasEnvironmentQuestions = questions.some(question => question && typeof question === 'object' && !Array.isArray(question) && question.type === 'practical' && !!(question.imageSource || question.templateSource));
-  return { questionCount: questions.length, practicalQuestionCount, hasEnvironmentQuestions, theoryQuestionCount: questions.length - practicalQuestionCount,
-    category: !practicalQuestionCount ? 'theory' : practicalQuestionCount === questions.length ? 'practical' : 'mixed' };
-}
-
-function learnerTaskView(task: LearnerTaskRow, now: Date, classDeadline: Date, results?: RoundAvailability) {
+function learnerTaskView(task: LearnerTaskRow, now: Date, classDeadline: Date, stats: TaskQuestionStats, results?: RoundAvailability) {
   const seat = task.participants[0];
   const usedAttempts = seat?._count.attempts ?? 0;
   const active = seat?.attempts.find(attempt => attempt.deadline > now);
@@ -209,7 +284,7 @@ function learnerTaskView(task: LearnerTaskRow, now: Date, classDeadline: Date, r
   return {
     id: task.id, kind: task.kind, title: task.title, className: task.className, description: task.description, status: 'published', phase,
     opensAt: task.opensAt, closesAt: task.closesAt, durationMinutes: task.durationMinutes, maxAttempts: task.maxAttempts, environmentLimit: task.environmentLimit,
-    aggregation: task.aggregation, ...taskQuestionCounts(task.questions), totalPoints: Number(task.totalPoints),
+    aggregation: task.aggregation, ...stats, totalPoints: Number(task.totalPoints),
     publishedAt: task.publishedAt, resultsPublishedAt: availableAt, resultStatus, serverNow: now, usedAttempts,
     practiceFeedbackTiming: task.practiceFeedbackTiming, showPracticeExplanations: task.showPracticeExplanations,
     activeAttemptId: !unavailableReason ? active?.id ?? null : null, canStart: !active && !unavailableReason, unavailableReason,
@@ -220,7 +295,7 @@ function learnerTaskView(task: LearnerTaskRow, now: Date, classDeadline: Date, r
   };
 }
 
-function answersView(attempt: Attempt, judgments?: ReadonlyMap<string, boolean>) {
+function answersView(attempt: Pick<Attempt, 'answers'>, judgments?: ReadonlyMap<string, boolean>) {
   return attempt.answers.map(({ questionId, selectedOptionIds, textAnswer, savedAt }) => {
     const correct = judgments?.get(questionId);
     return { questionId, selectedOptionIds, savedAt, ...(textAnswer === null ? {} : { textAnswer }),
@@ -228,7 +303,12 @@ function answersView(attempt: Attempt, judgments?: ReadonlyMap<string, boolean>)
   });
 }
 
-async function attemptView(tx: Tx, attempt: Attempt, now: Date) {
+async function attemptView(
+  tx: Tx,
+  attempt: Attempt,
+  now: Date,
+  opts?: { questions?: FrozenQuestion[]; cloudWorkspaceId?: string | null },
+) {
   const task = attempt.participant.task;
   const paper = attempt.paperSnapshot ?? task;
   const graded = scoredRound(attempt);
@@ -237,12 +317,16 @@ async function attemptView(tx: Tx, attempt: Attempt, now: Date) {
     : graded != null ? availableAt ? 'published' : 'unpublished'
     : attempt.state !== 'in_progress' && availableAt ? 'grading' : 'not_graded';
   const showQuestions = attempt.state !== 'interrupted' && attempt.state !== 'abandoned' && attempt.result?.status !== 'failed';
-  const questions = showQuestions ? frozenQuestions(paper.questions) : [];
+  const questions = showQuestions ? (opts?.questions ?? frozenQuestions(paper.questions ?? [])) : [];
   const available = new Set<string>();
   const takingTask = attempt.state === 'in_progress' && now < attempt.deadline && !!task.publishedAt && !attempt.participant.revokedAt;
-  if (takingTask) {
-    for (const id of await availableTeachingImageQuestions(tx, task.classId, questions)) available.add(id);
-    for (const id of await availablePublishedTemplateQuestions(tx, task.classId, questions)) available.add(id);
+  if (takingTask && questions.some(q => q.imageSource || q.templateSource)) {
+    const [imageIds, templateIds] = await Promise.all([
+      availableTeachingImageQuestions(tx, task.classId, questions, opts?.cloudWorkspaceId),
+      availablePublishedTemplateQuestions(tx, task.classId, questions, opts?.cloudWorkspaceId),
+    ]);
+    for (const id of imageIds) available.add(id);
+    for (const id of templateIds) available.add(id);
   }
   const judgments = takingTask && task.kind === 'practice' && supportsScoringVersion(paper.scoringVersion)
     ? judgeSubmittedAnswers(questions, attempt.answers) : undefined;
@@ -257,7 +341,10 @@ async function attemptView(tx: Tx, attempt: Attempt, now: Date) {
   };
 }
 
-function teacherResultView(attempt: Attempt, now: Date) {
+function teacherResultView(
+  attempt: TeacherResultRow & { participant: TeacherResultRow['participant'] & { task: Pick<TaskScalar, 'id' | 'publishedAt' | 'closesAt' | 'resultsPublishedAt' | 'kind' | 'practiceFeedbackTiming' | 'totalPoints'> } },
+  now: Date,
+) {
   const { task, username } = attempt.participant;
   const paper = attempt.paperSnapshot ?? task;
   return {
@@ -269,7 +356,7 @@ function teacherResultView(attempt: Attempt, now: Date) {
   };
 }
 
-function resultItems(attempt: Attempt) {
+function resultItems(attempt: { result: { items: Prisma.JsonValue | null } | null }) {
   const items = attempt.result?.items;
   if (!Array.isArray(items)) return [];
   return items.flatMap(item => {
@@ -280,28 +367,46 @@ function resultItems(attempt: Attempt) {
   });
 }
 
-function publishedRecord(attempt: Attempt, now: Date, aggregate?: { id: string; score: number }, includeExplanations = false) {
-  const { task } = attempt.participant;
-  const paper = attempt.paperSnapshot ?? task;
-  const explanations = learnerExplanations({ ...task, questions: paper.questions });
+type PaperRecordMeta = { stems: Map<string, string>; explanations: Map<string, string> };
+
+function extractPaperRecordMeta(task: Pick<TaskScalar, 'kind' | 'showPracticeExplanations'>, questions: Prisma.JsonValue): PaperRecordMeta {
+  const explanations = learnerExplanations({ ...task, questions } as TheoryAssessmentTask);
   const stems = new Map<string, string>();
-  if (Array.isArray(paper.questions)) {
-    for (const entry of paper.questions) {
+  if (Array.isArray(questions)) {
+    for (const entry of questions) {
       if (entry && typeof entry === 'object' && !Array.isArray(entry) && entry.type !== 'practical'
         && typeof entry.id === 'string' && typeof entry.stem === 'string') {
         stems.set(entry.id, theoryStemPreview(entry.stem));
       }
     }
   }
+  return { stems, explanations };
+}
+
+function publishedRecord(
+  attempt: RecordAttempt,
+  now: Date,
+  aggregate?: { id: string; score: number },
+  includeExplanations = false,
+  metaCache?: Map<string, PaperRecordMeta>,
+) {
+  const { task } = attempt.participant;
+  const paper = attempt.paperSnapshot ?? task;
+  const cacheKey = `${task.id}:${attempt.paperRevision ?? 'task'}`;
+  let meta = metaCache?.get(cacheKey);
+  if (!meta) {
+    meta = extractPaperRecordMeta(task, paper.questions ?? []);
+    metaCache?.set(cacheKey, meta);
+  }
   const items = resultItems(attempt);
   return {
     attemptId: attempt.id, taskId: task.id, kind: task.kind, taskTitle: task.title, className: task.className, number: attempt.number, state: attempt.state,
     endReason: attempt.endReason, score: Number(attempt.result!.score), totalPoints: Number(paper.totalPoints), aggregation: task.aggregation,
     aggregateScore: aggregate?.score ?? null, aggregateAttemptId: aggregate?.id ?? null, endedAt: attempt.endedAt,
-    publishedAt: roundResultsAvailableAt(attempt, now), hasExplanations: explanations.size > 0,
+    publishedAt: roundResultsAvailableAt(attempt, now), hasExplanations: meta.explanations.size > 0,
     items: items.map(item => {
-      const stemPreview = stems.get(item.questionId);
-      const learnerExplanation = includeExplanations ? explanations.get(item.questionId) : undefined;
+      const stemPreview = meta!.stems.get(item.questionId);
+      const learnerExplanation = includeExplanations ? meta!.explanations.get(item.questionId) : undefined;
       return { ...item, ...(stemPreview && { stemPreview }), ...(learnerExplanation && { learnerExplanation }) };
     }),
   };
@@ -314,6 +419,9 @@ function visibleLearnerRecords(userId: string, workspaceId: string | null, now: 
 
 @Injectable()
 export class TheoryAssessmentService {
+  private readonly reconcileInFlight = new Map<string, Promise<void>>();
+  private readonly reconcilePendingRerun = new Set<string>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: PlatformAccessService,
@@ -332,12 +440,7 @@ export class TheoryAssessmentService {
   private workspace(request: Request) { return request.headers['x-cloud-workspace-id']; }
 
   private async verifyTeacher(tx: Tx, request: Request, classId: string, permission: PermissionKey, write = false) {
-    const target = await this.classes.manageable(request.adminUser, classId, this.workspace(request), permission, tx, write);
-    const { allows } = await this.access.teachingScope(request.adminUser, target.cloudWorkspaceId!, tx);
-    if (!allows('module.teaching.access', classId)) {
-      throw new NotFoundException('班级不存在。');
-    }
-    return { target, allows };
+    return this.classes.authorizeClassAccess(request.adminUser, classId, this.workspace(request), [permission], tx, write);
   }
 
   private async lockTask(tx: Tx, taskId: string) {
@@ -346,22 +449,24 @@ export class TheoryAssessmentService {
 
   private async teacherTask(tx: Tx, request: Request, taskId: string, permission: PermissionKey, write = false) {
     if (write) await this.lockTask(tx, taskId);
-    const task = await tx.theoryAssessmentTask.findUnique({ where: { id: taskId }, include: { _count: { select: { participants: true } } } });
+    const task = await tx.theoryAssessmentTask.findUnique({
+      where: { id: taskId },
+      select: { ...taskScalarSelect, _count: { select: { participants: true } } },
+    });
     if (!task) throw new NotFoundException('未找到考核。');
-    await this.verifyTeacher(tx, request, task.classId, permission, write);
-    return task;
+    const auth = await this.verifyTeacher(tx, request, task.classId, permission, write);
+    return { task, ...auth };
   }
 
   private async requireAnyTeacherPermission(tx: Tx, request: Request, classId: string, permissions: readonly PermissionKey[]) {
-    for (const permission of permissions) {
-      try {
-        await this.verifyTeacher(tx, request, classId, permission);
-        return;
-      } catch (error) {
-        if (!(error instanceof NotFoundException) && !(error instanceof ForbiddenException)) throw error;
+    try {
+      await this.classes.authorizeClassAccess(request.adminUser, classId, this.workspace(request), permissions, tx, false);
+    } catch (error) {
+      if (error instanceof NotFoundException || error instanceof ForbiddenException) {
+        throw new NotFoundException('未找到考核。');
       }
+      throw error;
     }
-    throw new NotFoundException('未找到考核。');
   }
 
   private async paper(tx: Tx, request: Request, workspaceId: string, classId: string, paperVersionId: string, checkObjects?: CheckAttachmentObjects) {
@@ -409,7 +514,7 @@ export class TheoryAssessmentService {
   async updateTask(request: Request, taskId: string, body: TaskInput) {
     const expectedRevision = boundedInteger(body.expectedRevision, 2147483647, '任务版本无效。');
     return this.transaction(async tx => {
-      const task = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
+      const { task, target } = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
       if (task.revision !== expectedRevision) throw new ConflictException('任务已有更新，请刷新后再修改。');
       if (body.classId !== undefined && body.classId !== task.classId) throw new ConflictException('任务需使用原班级。');
       const kind = taskKind(body.kind) ?? task.kind;
@@ -421,7 +526,6 @@ export class TheoryAssessmentService {
         showPracticeExplanations: sameKind ? task.showPracticeExplanations : undefined,
         aggregation: task.aggregation, environmentLimit: task.environmentLimit, ...body,
       });
-      const { target } = await this.verifyTeacher(tx, request, task.classId, 'teaching.task.manage', true);
       const now = new Date();
       if (task.publishedAt) {
         if (task.closesAt <= now) throw new ConflictException('任务已结束。');
@@ -434,7 +538,10 @@ export class TheoryAssessmentService {
       const paper = task.publishedAt ? {} : await this.paper(tx, request, target.cloudWorkspaceId!, task.classId, values.paperVersionId);
       const updated = await tx.theoryAssessmentTask.update({ where: { id: task.id }, data: {
         ...values, ...paper, className: target.name, revision: { increment: 1 },
-      } });
+      }, select: { ...taskScalarSelect, ...(task.publishedAt ? {} : { questions: true }) } });
+      if (task.publishedAt) {
+        await storeAttemptPaper(tx, task.id);
+      }
       if (task.publishedAt && (values.closesAt < task.closesAt || values.durationMinutes !== task.durationMinutes && values.durationMinutes !== null)) {
         // Wait for in-flight answer saves before fixing the effective time of the change.
         await tx.$queryRaw`SELECT id FROM "TheoryAssessmentAttempt" WHERE "taskId" = ${task.id}
@@ -445,10 +552,11 @@ export class TheoryAssessmentService {
         await tx.$executeRaw`UPDATE "TheoryAssessmentAttempt" SET deadline = ${cutoff}
           WHERE "taskId" = ${task.id} AND state = 'in_progress' AND deadline > ${cutoff}`;
       }
+      const stats = task.publishedAt ? (await loadTaskQuestionStats(tx, [task.id])).get(task.id) : undefined;
       await recordPlatformAudit(tx, request, task.publishedAt ? 'theory_assessment_update_published' : 'theory_assessment_update_draft', task.id, {
         fromRevision: task.revision, revision: updated.revision, paperVersionId: updated.paperVersionId,
       }, 'theory_assessment');
-      return taskView(updated, now, task._count.participants);
+      return taskView(updated, now, task._count.participants, null, stats);
     });
   }
 
@@ -560,31 +668,49 @@ export class TheoryAssessmentService {
         ? [{ opensAt: 'asc' }, { closesAt: 'asc' }, { id: 'asc' }]
         : [{ createdAt: 'desc' }, { id: 'asc' }];
       const [rows, total] = await Promise.all([
-        tx.theoryAssessmentTask.findMany({ where, orderBy, skip, take,
-          include: { _count: { select: { participants: true } } } }),
+        tx.theoryAssessmentTask.findMany({
+          where, orderBy, skip, take,
+          select: { ...taskScalarSelect, _count: { select: { participants: true } } },
+        }),
         tx.theoryAssessmentTask.count({ where }),
       ]);
       const now = new Date();
-      const counts = rows.length ? await tx.theoryAssessmentParticipant.groupBy({
-        by: ['taskId'], where: { taskId: { in: rows.map(row => row.id) }, attempts: { some: {} } }, _count: { _all: true },
-      }) : [];
+      const rowIds = rows.map(row => row.id);
+      const [counts, statsById] = rowIds.length ? await Promise.all([
+        tx.theoryAssessmentParticipant.groupBy({
+          by: ['taskId'], where: { taskId: { in: rowIds }, attempts: { some: {} } }, _count: { _all: true },
+        }),
+        loadTaskQuestionStats(tx, rowIds),
+      ]) : [[], new Map<string, TaskQuestionStats>()];
       const startedCounts = new Map(counts.map(row => [row.taskId, row._count._all]));
-      return { items: rows.map(row => ({ ...taskView(row, now, row._count.participants), startedParticipantCount: startedCounts.get(row.id) ?? 0 })), total, page, pageSize, serverNow: now };
+      return {
+        items: rows.map(row => ({
+          ...taskView(row, now, row._count.participants, null, statsById.get(row.id)),
+          startedParticipantCount: startedCounts.get(row.id) ?? 0,
+        })),
+        total, page, pageSize, serverNow: now,
+      };
     });
   }
 
   async task(request: Request, taskId: string) {
     return this.transaction(async tx => {
       const task = await tx.theoryAssessmentTask.findUnique({
-        where: { id: taskId }, include: { _count: { select: { participants: true } } },
+        where: { id: taskId },
+        select: { ...taskScalarSelect, _count: { select: { participants: true } } },
       });
       if (!task) throw new NotFoundException('未找到考核。');
       const permissions: PermissionKey[] = [...rosterPermissions];
       if (task.publishedAt) permissions.push('teaching.grade.read', 'teaching.grade.publish');
       await this.requireAnyTeacherPermission(tx, request, task.classId, permissions);
       const now = new Date();
-      const eligibleCount = task.publishedAt && task.kind === 'assessment' ? null : (await this.eligibleParticipants(tx, task.classId, now)).length;
-      const view = taskView(task, now, task._count.participants, eligibleCount);
+      const [statsById, eligibleCount] = await Promise.all([
+        loadTaskQuestionStats(tx, [taskId]),
+        task.publishedAt && task.kind === 'assessment'
+          ? Promise.resolve(null)
+          : this.eligibleParticipants(tx, task.classId, now).then(list => list.length),
+      ]);
+      const view = taskView(task, now, task._count.participants, eligibleCount, statsById.get(taskId));
       const hasRelatedEnvironments = task.publishedAt && view.practicalQuestionCount === 0 && !!await tx.rangeInstance.findFirst({
         where: { teachingAttempt: { taskId }, teachingPaperItemId: { not: null } }, select: { id: true },
       });
@@ -607,10 +733,11 @@ export class TheoryAssessmentService {
 
   async publishedPaper(request: Request, taskId: string) {
     return this.transaction(async tx => {
-      const task = await this.teacherTask(tx, request, taskId, 'teaching.task.read');
+      const { task } = await this.teacherTask(tx, request, taskId, 'teaching.task.read');
       if (!task.publishedAt) throw new NotFoundException('任务尚未发布。');
+      const row = await tx.theoryAssessmentTask.findUniqueOrThrow({ where: { id: taskId }, select: { questions: true } });
       return { title: task.paperTitle, versionId: task.paperVersionId, totalPoints: Number(task.totalPoints),
-        questions: questionView(task.questions) };
+        questions: questionView(row.questions) };
     });
   }
 
@@ -645,7 +772,8 @@ export class TheoryAssessmentService {
         tx.theoryAssessmentParticipant.count({ where }),
       ]);
       const now = new Date();
-      const ranked = withGrades ? await this.aggregateRounds(tx, rows.map(row => row.userId), [taskId], now) : [];
+      const startedUserIds = withGrades ? rows.filter(row => row._count.attempts > 0).map(row => row.userId) : [];
+      const ranked = startedUserIds.length ? await this.aggregateRounds(tx, startedUserIds, [taskId], now) : [];
       const grades = new Map(ranked.map(round => [round.userId, round]));
       const items = rows.map(({ userId, username, revokedAt, attempts, _count }) => {
         const latest = attempts[0];
@@ -675,11 +803,13 @@ export class TheoryAssessmentService {
   async publish(request: Request, taskId: string, expected: unknown) {
     const revision = boundedInteger(expected, 2147483647, '任务版本无效。');
     return withVerifiedAttachmentObjects(check => this.transaction(async tx => {
-      const task = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
+      const { task, target } = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
       const now = new Date();
-      if (task.publishedAt && task.revision === revision + 1) return taskView(task, now, task._count.participants);
+      if (task.publishedAt && task.revision === revision + 1) {
+        const stats = (await loadTaskQuestionStats(tx, [taskId])).get(taskId);
+        return taskView(task, now, task._count.participants, null, stats);
+      }
       if (task.revision !== revision || task.publishedAt) throw new ConflictException('考核状态已变化，请重新加载。');
-      const { target } = await this.verifyTeacher(tx, request, task.classId, 'teaching.task.manage', true);
       const expiresAt = target.expiresAt ? new Date(target.expiresAt) : null;
       if (task.closesAt <= now || !expiresAt || expiresAt <= now || expiresAt <= task.opensAt) {
         throw new ConflictException('考核窗口或班级有效期已变化。');
@@ -690,7 +820,8 @@ export class TheoryAssessmentService {
       if (task.kind === 'assessment') await tx.theoryAssessmentParticipant.createMany({ data: participants });
       const published = await tx.theoryAssessmentTask.update({ where: { id: taskId }, data: {
         ...paper, className: target.name, publishedAt: now, revision: { increment: 1 },
-      } });
+      }, select: { ...taskScalarSelect, questions: true } });
+      await storeAttemptPaper(tx, taskId);
       await recordPlatformAudit(tx, request, 'theory_assessment_publish', taskId, {
         participants: participants.length, scoringVersion: paper.scoringVersion,
       }, 'theory_assessment');
@@ -698,11 +829,16 @@ export class TheoryAssessmentService {
     }), this.content.storageForFile);
   }
 
-  private async learnerAccess(tx: Tx, request: Request, now: Date) {
+  private async learnerAccessWithMap(tx: Tx, request: Request, now: Date) {
     const userId = request.adminUser.id;
-    const learner = (await readLearnerParticipation(tx, [userId], now)).get(userId);
+    const learners = await readLearnerParticipation(tx, [userId], now);
+    const learner = learners.get(userId);
     if (!learner || learner.issue || !learner.current?.class.expiresAt) throw new ForbiddenException('当前账号或班级无有效考核资格。');
-    return { ...learner.current.class, username: learner.current.username };
+    return { current: { ...learner.current.class, username: learner.current.username }, learners, learner };
+  }
+
+  private async learnerAccess(tx: Tx, request: Request, now: Date) {
+    return (await this.learnerAccessWithMap(tx, request, now)).current;
   }
 
   private async participant(tx: Tx, taskId: string, userId: string, lock = false) {
@@ -752,11 +888,17 @@ export class TheoryAssessmentService {
         AND: [phaseMatch, ...(bounds ? [{ opensAt: { lt: bounds.last }, closesAt: { gt: bounds.first } }] : [])],
         ...(search ? { title: { contains: search.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' } } : {}) };
       const [rows, total] = await Promise.all([
-        tx.theoryAssessmentTask.findMany({ where, orderBy: [{ opensAt: 'desc' }, { id: 'asc' }], skip, take, include: learnerTaskInclude(userId) }),
+        tx.theoryAssessmentTask.findMany({ where, orderBy: [{ opensAt: 'desc' }, { id: 'asc' }], skip, take, select: learnerTaskSelect(userId) }),
         tx.theoryAssessmentTask.count({ where }),
       ]);
-      const results = await this.roundAvailability(tx, rows, userId, now);
-      return { items: rows.map(row => learnerTaskView(row, now, current.expiresAt!, results.get(row.id))), total, page, pageSize, serverNow: now };
+      const [results, statsById] = await Promise.all([
+        this.roundAvailability(tx, rows, userId, now),
+        loadTaskQuestionStats(tx, rows.map(row => row.id)),
+      ]);
+      return {
+        items: rows.map(row => learnerTaskView(row, now, current.expiresAt!, statsById.get(row.id) ?? formatQuestionStats(0, 0, false), results.get(row.id))),
+        total, page, pageSize, serverNow: now,
+      };
     });
   }
 
@@ -765,24 +907,45 @@ export class TheoryAssessmentService {
       const now = new Date();
       const current = await this.learnerAccess(tx, request, now);
       const userId = request.adminUser.id;
-      const task = await tx.theoryAssessmentTask.findUnique({ where: { id: taskId }, include: learnerTaskInclude(userId) });
+      const task = await tx.theoryAssessmentTask.findUnique({ where: { id: taskId }, select: learnerTaskSelect(userId) });
       if (!task?.publishedAt || (task.kind === 'practice'
         ? task.classId !== current.id || !current.username || task.participants[0]?.revokedAt
         : !task.participants.length)) throw new NotFoundException('未找到可参加的任务。');
       await this.assertTaskWorkspace(tx, task, current.cloudWorkspaceId);
-      const results = await this.roundAvailability(tx, [task], userId, now);
-      return learnerTaskView(task, now, current.expiresAt!, results.get(task.id));
+      const [results, statsById] = await Promise.all([
+        this.roundAvailability(tx, [task], userId, now),
+        loadTaskQuestionStats(tx, [task.id]),
+      ]);
+      return learnerTaskView(task, now, current.expiresAt!, statsById.get(task.id) ?? formatQuestionStats(0, 0, false), results.get(task.id));
     });
   }
 
-  private async assertTaskWorkspace(tx: Tx, task: TheoryAssessmentTask, workspaceId: string | null) {
-    const target = await tx.teachingClass.findUnique({ where: { id: task.classId } });
+  private async assertTaskWorkspace(tx: Tx, task: Pick<TaskScalar, 'classId'>, workspaceId: string | null) {
+    const target = await tx.teachingClass.findUnique({
+      where: { id: task.classId },
+      select: { id: true, deletedAt: true, cloudWorkspaceId: true },
+    });
     if (!target || !workspaceId || target.cloudWorkspaceId !== workspaceId) throw new NotFoundException('未找到可参加的考核。');
     return target;
   }
 
-  private async readAttempt(tx: Tx, attemptId: string) {
-    const attempt = await tx.theoryAssessmentAttempt.findUnique({ where: { id: attemptId }, include: attemptInclude });
+  private async hydrateLegacyAttemptQuestions(tx: Tx, attempt: Attempt): Promise<Attempt> {
+    if (attempt.paperSnapshot || attempt.participant.task.questions !== undefined) return attempt;
+    const row = await tx.theoryAssessmentTask.findUnique({ where: { id: attempt.taskId }, select: { questions: true } });
+    return {
+      ...attempt,
+      participant: { ...attempt.participant, task: { ...attempt.participant.task, questions: row?.questions ?? [] } },
+    };
+  }
+
+  private async readAttemptOrNull(tx: Tx, attemptId: string): Promise<Attempt | null> {
+    const attempt = await tx.theoryAssessmentAttempt.findUnique({ where: { id: attemptId }, select: attemptSelect });
+    if (!attempt) return null;
+    return this.hydrateLegacyAttemptQuestions(tx, attempt);
+  }
+
+  private async readAttempt(tx: Tx, attemptId: string): Promise<Attempt> {
+    const attempt = await this.readAttemptOrNull(tx, attemptId);
     if (!attempt) throw new NotFoundException('未找到该轮作答。');
     return attempt;
   }
@@ -796,9 +959,10 @@ export class TheoryAssessmentService {
     const restart = replace && { attemptId: identifier(replace.attemptId), revision: boundedInteger(replace.expectedRevision, 2147483647, '作答版本无效。') };
     return this.transaction(async tx => {
       const userId = request.adminUser.id;
-      const current = await this.learnerAccess(tx, request, new Date());
+      const access = await this.learnerAccessWithMap(tx, request, new Date());
+      const { current } = access;
       await tx.$queryRaw`SELECT id FROM "TheoryAssessmentTask" WHERE id = ${taskId} FOR SHARE`;
-      const task = await tx.theoryAssessmentTask.findUnique({ where: { id: taskId } });
+      const task = await tx.theoryAssessmentTask.findUnique({ where: { id: taskId }, select: taskScalarSelect });
       if (!task?.publishedAt || task.kind === 'practice' && (task.classId !== current.id || !current.username)) {
         throw new NotFoundException('未找到可参加的任务。');
       }
@@ -821,12 +985,17 @@ export class TheoryAssessmentService {
       const attemptId = previous?.attemptId ?? active?.id;
       if (attemptId) await this.lockAttempt(tx, attemptId);
       const now = new Date();
+      const evaluated = access.learner.evaluateAt(now);
+      const bulkLearners = new Map<string, LearnerParticipationSnapshot>([
+        [userId, { ...access.learner, ...evaluated }],
+      ]);
+      const bulk = { learners: bulkLearners, classes: new Map([[originalClass.id, originalClass]]) };
       if (attemptId) {
-        const refreshed = await this.settle(tx, await this.readAttempt(tx, attemptId), now);
-        if (previous) return attemptView(tx, refreshed, now);
+        const refreshed = await this.settle(tx, await this.readAttempt(tx, attemptId), now, bulk);
+        if (previous) return attemptView(tx, refreshed, now, { cloudWorkspaceId: originalClass.cloudWorkspaceId });
         if (restart && refreshed.state === 'auto_submitted' && (taskPhase(task, now) !== 'open' || !current.expiresAt || current.expiresAt <= now)) {
           await tx.theoryAssessmentStartRequest.create({ data: { taskId, userId, operationId, attemptId, replacesAttemptId: restart.attemptId } });
-          return attemptView(tx, refreshed, now);
+          return attemptView(tx, refreshed, now, { cloudWorkspaceId: originalClass.cloudWorkspaceId });
         }
         if (restart && refreshed.state !== 'auto_submitted') {
           if (taskPhase(task, now) !== 'open' || refreshed.state !== 'in_progress' || refreshed.revision !== restart.revision) {
@@ -837,7 +1006,7 @@ export class TheoryAssessmentService {
           } });
         } else if (task.kind === 'assessment' || refreshed.state === 'in_progress' || taskPhase(task, now) !== 'open') {
           await tx.theoryAssessmentStartRequest.create({ data: { taskId, userId, operationId, attemptId: refreshed.id } });
-          return attemptView(tx, refreshed, now);
+          return attemptView(tx, refreshed, now, { cloudWorkspaceId: originalClass.cloudWorkspaceId });
         }
       }
       if (!current.expiresAt || current.expiresAt <= now) throw new ForbiddenException('当前班级已到期。');
@@ -845,17 +1014,30 @@ export class TheoryAssessmentService {
       if (task.maxAttempts !== null && seat._count.attempts >= task.maxAttempts) throw new ConflictException('已用完本考核的作答次数。');
       const durationDeadline = task.durationMinutes === null ? Infinity : now.getTime() + task.durationMinutes * 60000;
       const deadline = new Date(Math.min(durationDeadline, current.expiresAt!.getTime(), task.closesAt.getTime()));
-      await storeAttemptPaper(tx, taskId);
-      const attempt = await tx.theoryAssessmentAttempt.create({ data: {
-        id: randomUUID(), taskId, userId, number: seat._count.attempts + 1, startedAt: now, deadline, paperRevision: task.revision,
-      }, include: attemptInclude });
-      await tx.theoryAssessmentStartRequest.create({ data: { taskId, userId, operationId, attemptId: attempt.id, replacesAttemptId: restart?.attemptId } });
-      return attemptView(tx, attempt, now);
+      await storeAttemptPaper(tx, taskId, task.revision);
+      const created = await tx.theoryAssessmentAttempt.create({
+        data: {
+          id: randomUUID(), taskId, userId, number: seat._count.attempts + 1, startedAt: now, deadline, paperRevision: task.revision,
+        },
+        select: {
+          id: true, taskId: true, userId: true, number: true, state: true, revision: true,
+          startedAt: true, deadline: true, endedAt: true, endReason: true, paperRevision: true, environmentCloseRequestedAt: true,
+          paperSnapshot: true,
+        },
+      });
+      await tx.theoryAssessmentStartRequest.create({ data: { taskId, userId, operationId, attemptId: created.id, replacesAttemptId: restart?.attemptId } });
+      const attempt: Attempt = {
+        ...created,
+        answers: [],
+        result: null,
+        participant: { taskId, userId, username: seat.username, revokedAt: seat.revokedAt, task },
+      };
+      return attemptView(tx, attempt, now, { cloudWorkspaceId: originalClass.cloudWorkspaceId });
     });
   }
 
   private async settle(tx: Tx, attempt: Attempt, now: Date,
-    bulk?: { learners: Awaited<ReturnType<typeof readLearnerParticipation>>;
+    bulk?: { learners: Map<string, LearnerParticipationSnapshot>;
       classes: Map<string, { id: string; deletedAt: Date | null; cloudWorkspaceId: string | null }> }) {
     if (attempt.state !== 'in_progress') return attempt;
     const { revokedAt, task } = attempt.participant;
@@ -864,7 +1046,9 @@ export class TheoryAssessmentService {
     }
     if (revokedAt) return this.finalize(tx, attempt, 'interrupted', 'eligibility_revoked', now);
     const learner = (bulk?.learners ?? await readLearnerParticipation(tx, [attempt.userId], now)).get(attempt.userId);
-    const target = bulk ? bulk.classes.get(task.classId) : await tx.teachingClass.findUnique({ where: { id: task.classId } });
+    const target = bulk ? bulk.classes.get(task.classId) : await tx.teachingClass.findUnique({
+      where: { id: task.classId }, select: { id: true, deletedAt: true, cloudWorkspaceId: true },
+    });
     if (!target || target.deletedAt || !learner?.current || learner.current.class.cloudWorkspaceId !== target.cloudWorkspaceId) {
       return this.finalize(tx, attempt, 'interrupted', 'class_unavailable', now);
     }
@@ -875,57 +1059,83 @@ export class TheoryAssessmentService {
     const currentDeadline = classExpiry && classExpiry < task.closesAt ? classExpiry : task.closesAt;
     if (learner.issue && !learner.classOwnedExpiry) return this.finalize(tx, attempt, 'interrupted', 'account_unavailable', now);
     if (currentDeadline < attempt.deadline) {
-      attempt = await tx.theoryAssessmentAttempt.update({ where: { id: attempt.id }, data: { deadline: currentDeadline }, include: attemptInclude });
+      await tx.theoryAssessmentAttempt.update({ where: { id: attempt.id }, data: { deadline: currentDeadline }, select: { id: true } });
+      attempt = { ...attempt, deadline: currentDeadline };
     }
     if (attempt.deadline <= now) return this.finalize(tx, attempt, 'auto_submitted', 'deadline', attempt.deadline);
     return attempt;
   }
 
-  private async finalize(tx: Tx, attempt: Attempt, state: 'submitted' | 'auto_submitted' | 'interrupted', reason: string, endedAt: Date) {
+  private async finalize(
+    tx: Tx,
+    attempt: Attempt,
+    state: 'submitted' | 'auto_submitted' | 'interrupted',
+    reason: string,
+    endedAt: Date,
+    parsedQuestions?: FrozenQuestion[],
+  ): Promise<Attempt> {
     let result: { status: string; score?: number; items?: Prisma.InputJsonValue } = { status: 'needs_review' };
     if (state !== 'interrupted') {
       try {
         const paper = attempt.paperSnapshot ?? attempt.participant.task;
-        result = { status: 'scored', ...scoreAttempt(paper.scoringVersion, paper.questions, attempt.answers) };
+        const questions = parsedQuestions ?? frozenQuestions(paper.questions ?? []);
+        result = { status: 'scored', ...scoreParsedAttempt(paper.scoringVersion, questions, attempt.answers) };
       } catch {
         result = { status: 'failed' };
       }
     }
-    return tx.theoryAssessmentAttempt.update({ where: { id: attempt.id }, data: {
-      state, endedAt, endReason: reason, environmentCloseRequestedAt: new Date(), revision: { increment: 1 }, result: { create: result },
-    }, include: attemptInclude });
+    const closeRequestedAt = new Date();
+    const updated = await tx.theoryAssessmentAttempt.update({
+      where: { id: attempt.id },
+      data: {
+        state, endedAt, endReason: reason, environmentCloseRequestedAt: closeRequestedAt, revision: { increment: 1 }, result: { create: result },
+      },
+      select: { revision: true, environmentCloseRequestedAt: true, result: true },
+    });
+    return {
+      ...attempt,
+      state,
+      endedAt,
+      endReason: reason,
+      environmentCloseRequestedAt: updated.environmentCloseRequestedAt,
+      revision: updated.revision,
+      result: updated.result,
+    };
   }
 
   private async ownAttempt(tx: Tx, request: Request, attemptId: string) {
-    const owner = await tx.theoryAssessmentAttempt.findUnique({ where: { id: attemptId }, select: { userId: true } });
-    if (owner?.userId !== request.adminUser.id) throw new NotFoundException('未找到该轮作答。');
-    await this.lockAttempt(tx, attemptId);
-    const current = await this.learnerAccess(tx, request, new Date());
-    const attempt = await this.readAttempt(tx, attemptId);
-    await this.assertTaskWorkspace(tx, attempt.participant.task, current.cloudWorkspaceId);
-    if (attempt.participant.revokedAt && attempt.state !== 'interrupted') throw new NotFoundException('该轮作答已失去查看资格。');
+    const [owned] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "TheoryAssessmentAttempt" WHERE "id" = ${attemptId} AND "userId" = ${request.adminUser.id} FOR UPDATE`;
+    if (!owned) throw new NotFoundException('未找到该轮作答。');
     const now = new Date();
-    return { attempt: await this.settle(tx, attempt, now), now };
+    const [access, attempt] = await Promise.all([
+      this.learnerAccessWithMap(tx, request, now),
+      this.readAttemptOrNull(tx, attemptId),
+    ]);
+    if (!attempt) throw new NotFoundException('未找到该轮作答。');
+    const originalClass = await this.assertTaskWorkspace(tx, attempt.participant.task, access.current.cloudWorkspaceId);
+    if (attempt.participant.revokedAt && attempt.state !== 'interrupted') throw new NotFoundException('该轮作答已失去查看资格。');
+    const bulk = { learners: access.learners, classes: new Map([[originalClass.id, originalClass]]) };
+    return { attempt: await this.settle(tx, attempt, now, bulk), now, cloudWorkspaceId: originalClass.cloudWorkspaceId };
   }
 
   async attempt(request: Request, attemptId: string) {
     return this.transaction(async tx => {
-      const { attempt, now } = await this.ownAttempt(tx, request, attemptId);
-      return attemptView(tx, attempt, now);
+      const { attempt, now, cloudWorkspaceId } = await this.ownAttempt(tx, request, attemptId);
+      return attemptView(tx, attempt, now, { cloudWorkspaceId });
     });
   }
 
   async attachment(request: Request, attemptId: string, questionId: string, attachmentId: string) {
     const file = await this.transaction(async tx => {
-      const { attempt } = await this.ownAttempt(tx, request, attemptId);
+      const { attempt, cloudWorkspaceId } = await this.ownAttempt(tx, request, attemptId);
       if (attempt.state !== 'in_progress' || attempt.participant.revokedAt) return null;
       const task = attempt.participant.task;
-      const question = frozenQuestions((attempt.paperSnapshot ?? task).questions).find(item => item.id === questionId && item.type === 'practical');
+      const question = frozenQuestions((attempt.paperSnapshot ?? task).questions ?? []).find(item => item.id === questionId && item.type === 'practical');
       if (!question?.attachments?.some(file => file.id === attachmentId)) return null;
-      const workspace = await tx.teachingClass.findUnique({ where: { id: task.classId }, select: { cloudWorkspaceId: true } });
-      if (!workspace?.cloudWorkspaceId) return null;
+      if (!cloudWorkspaceId) return null;
       return tx.teachingQuestionAttachment.findFirst({
-        where: { id: attachmentId, cloudWorkspaceId: workspace.cloudWorkspaceId, linkedAt: { not: null } },
+        where: { id: attachmentId, cloudWorkspaceId, linkedAt: { not: null } },
         select: { ...attachmentSelect, ...objectSelect },
       });
     });
@@ -935,9 +1145,9 @@ export class TheoryAssessmentService {
   async save(request: Request, attemptId: string, questionId: string, expected: unknown, selection: unknown, textAnswer?: unknown) {
     const revision = boundedInteger(expected, 2147483647, '作答版本无效。');
     return this.transaction(async tx => {
-      const { attempt, now } = await this.ownAttempt(tx, request, attemptId);
-      if (attempt.state !== 'in_progress') return attemptView(tx, attempt, now);
-      const questions = frozenQuestions((attempt.paperSnapshot ?? attempt.participant.task).questions);
+      const { attempt, now, cloudWorkspaceId } = await this.ownAttempt(tx, request, attemptId);
+      if (attempt.state !== 'in_progress') return attemptView(tx, attempt, now, { cloudWorkspaceId });
+      const questions = frozenQuestions((attempt.paperSnapshot ?? attempt.participant.task).questions ?? []);
       const question = questions.find(item => item.type !== 'practical' && item.id === questionId);
       const practical = questions.some(item => item.subquestions?.some(child => subquestionAnswerId(item.id, child.id) === questionId));
       if (practical && (selection !== undefined || textAnswer !== '' && !isPracticalAnswer(textAnswer))) {
@@ -947,38 +1157,52 @@ export class TheoryAssessmentService {
       if (!question && !practical) throw new NotFoundException('未找到该轮试卷中的题目。');
       const selectedOptionIds = question ? selectedOptions(question, selection) : [];
       const answer = practical ? textAnswer as string : null;
-      const previous = attempt.answers.find(answer => answer.questionId === questionId);
-      if (previous && previous.textAnswer === answer && selectedOptionIds.join('\0') === previous.selectedOptionIds.join('\0')) return attemptView(tx, attempt, now);
+      const previous = attempt.answers.find(item => item.questionId === questionId);
+      if (previous && previous.textAnswer === answer && selectedOptionIds.join('\0') === previous.selectedOptionIds.join('\0')) {
+        return attemptView(tx, attempt, now, { questions, cloudWorkspaceId });
+      }
       if (revision !== attempt.revision) throw new ConflictException('作答已在另一页面更新，请重新载入。');
       const value = { selectedOptionIds, textAnswer: answer, savedAt: now };
-      return attemptView(tx, await tx.theoryAssessmentAttempt.update({ where: { id: attempt.id }, data: {
-        revision: { increment: 1 },
-        answers: { upsert: { where: { attemptId_questionId: { attemptId, questionId } },
-          create: { questionId, ...value }, update: value } },
-      }, include: attemptInclude }), now);
+      const updated = await tx.theoryAssessmentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          revision: { increment: 1 },
+          answers: { upsert: { where: { attemptId_questionId: { attemptId, questionId } },
+            create: { questionId, ...value }, update: value } },
+        },
+        select: { revision: true },
+      });
+      const savedEntry = { attemptId: attempt.id, questionId, ...value };
+      const nextAnswers = previous
+        ? attempt.answers.map(item => (item.questionId === questionId ? savedEntry : item))
+        : [...attempt.answers, savedEntry];
+      return attemptView(tx, { ...attempt, revision: updated.revision, answers: nextAnswers }, now, { questions, cloudWorkspaceId });
     });
   }
 
   async submit(request: Request, attemptId: string, expected: unknown) {
     const revision = boundedInteger(expected, 2147483647, '作答版本无效。');
     return this.transaction(async tx => {
-      const { attempt, now } = await this.ownAttempt(tx, request, attemptId);
-      if (attempt.state !== 'in_progress') return attemptView(tx, attempt, now);
+      const { attempt, now, cloudWorkspaceId } = await this.ownAttempt(tx, request, attemptId);
+      if (attempt.state !== 'in_progress') return attemptView(tx, attempt, now, { cloudWorkspaceId });
       if (revision !== attempt.revision) throw new ConflictException('有更新的已保存答案，请重新载入后交卷。');
-      return attemptView(tx, await this.finalize(tx, attempt, 'submitted', 'manual_submit', now), now);
+      return attemptView(tx, await this.finalize(tx, attempt, 'submitted', 'manual_submit', now), now, { cloudWorkspaceId });
     });
   }
 
   async results(request: Request, taskId: string, query: Query) {
     const { page, pageSize, take, skip } = pagination(query);
     return this.transaction(async tx => {
-      await this.teacherTask(tx, request, taskId, 'teaching.grade.read');
+      const { task } = await this.teacherTask(tx, request, taskId, 'teaching.grade.read');
       const [rows, total] = await Promise.all([
-        tx.theoryAssessmentAttempt.findMany({ where: { taskId }, orderBy: [{ startedAt: 'desc' }, { id: 'asc' }], skip, take, include: attemptInclude }),
+        tx.theoryAssessmentAttempt.findMany({ where: { taskId }, orderBy: [{ startedAt: 'desc' }, { id: 'asc' }], skip, take, select: teacherResultSelect }),
         tx.theoryAssessmentAttempt.count({ where: { taskId } }),
       ]);
       const now = new Date();
-      return { items: rows.map(row => teacherResultView(row, now)), total, page, pageSize, serverNow: now };
+      return {
+        items: rows.map(row => teacherResultView({ ...row, participant: { ...row.participant, task } }, now)),
+        total, page, pageSize, serverNow: now,
+      };
     });
   }
 
@@ -989,7 +1213,7 @@ export class TheoryAssessmentService {
       if (attempt.taskId !== taskId) throw new NotFoundException('未找到该轮作答。');
       let questions: ReturnType<typeof questionView> = [];
       try {
-        questions = questionView((attempt.paperSnapshot ?? attempt.participant.task).questions);
+        questions = questionView((attempt.paperSnapshot ?? attempt.participant.task).questions ?? []);
       } catch (error) {
         if ((attempt.state !== 'abandoned' && attempt.result?.status !== 'failed')
           || !(error instanceof ConflictException || error instanceof BadRequestException)) throw error;
@@ -1009,24 +1233,28 @@ export class TheoryAssessmentService {
   async publishResults(request: Request, taskId: string, expected: unknown) {
     const revision = boundedInteger(expected, 2147483647, '任务版本无效。');
     return this.transaction(async tx => {
-      const task = await this.teacherTask(tx, request, taskId, 'teaching.grade.publish', true);
+      const { task } = await this.teacherTask(tx, request, taskId, 'teaching.grade.publish', true);
       const now = new Date();
       const matchesRevision = task.revision === revision || task.resultsPublishedAt !== null && task.revision === revision + 1;
       if (!matchesRevision || !resultsAvailableAt(task, now)) {
         throw new ConflictException('任务未结束或版本已变化，请刷新后核验。');
       }
-      return taskView(task, now, task._count.participants);
+      const stats = (await loadTaskQuestionStats(tx, [taskId])).get(taskId);
+      return taskView(task, now, task._count.participants, null, stats);
     });
   }
 
   async revoke(request: Request, taskId: string, userId: string, expected: unknown) {
     const revision = boundedInteger(expected, 2147483647, '任务版本无效。');
     return this.transaction(async tx => {
-      const task = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
+      const { task } = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
       if (task.kind === 'practice') throw new ConflictException('练习参加资格按当前班级关系确定。');
       const seat = await this.participant(tx, taskId, userId, true);
       const now = new Date();
-      if (seat.revokedAt && task.revision === revision + 1) return taskView(task, now, task._count.participants);
+      if (seat.revokedAt && task.revision === revision + 1) {
+        const stats = (await loadTaskQuestionStats(tx, [taskId])).get(taskId);
+        return taskView(task, now, task._count.participants, null, stats);
+      }
       if (resultsAvailableAt(task, now) || task.revision !== revision || seat.revokedAt) throw new ConflictException('资格或任务状态已变化，请重新加载。');
       const active = seat.attempts.find(item => item.state === 'in_progress');
       if (active) {
@@ -1038,10 +1266,27 @@ export class TheoryAssessmentService {
         }
       }
       await tx.theoryAssessmentParticipant.update({ where: { taskId_userId: { taskId, userId } }, data: { revokedAt: now } });
-      const updated = await tx.theoryAssessmentTask.update({ where: { id: taskId }, data: { revision: { increment: 1 } } });
+      const updated = await tx.theoryAssessmentTask.update({
+        where: { id: taskId }, data: { revision: { increment: 1 } }, select: taskScalarSelect,
+      });
+      await storeAttemptPaper(tx, taskId);
+      const stats = (await loadTaskQuestionStats(tx, [taskId])).get(taskId);
       await recordPlatformAudit(tx, request, 'theory_assessment_revoke_participant', taskId, { userId }, 'theory_assessment');
-      return taskView(updated, now, task._count.participants);
+      return taskView(updated, now, task._count.participants, null, stats);
     });
+  }
+
+  private async hydrateLegacyRecordQuestions(tx: Tx, rows: RecordAttempt[]): Promise<RecordAttempt[]> {
+    const legacyTaskIds = [...new Set(rows.filter(row => !row.paperSnapshot).map(row => row.taskId))];
+    if (!legacyTaskIds.length) return rows;
+    const legacyTasks = await tx.theoryAssessmentTask.findMany({
+      where: { id: { in: legacyTaskIds } }, select: { id: true, questions: true },
+    });
+    const questionsByTask = new Map(legacyTasks.map(row => [row.id, row.questions]));
+    return rows.map(row => (row.paperSnapshot ? row : {
+      ...row,
+      participant: { ...row.participant, task: { ...row.participant.task, questions: questionsByTask.get(row.taskId) ?? [] } },
+    }));
   }
 
   async records(request: Request, query: RecordQuery) {
@@ -1056,8 +1301,8 @@ export class TheoryAssessmentService {
       const eligibleTask = { id: taskId, kind, publishedAt: { not: null }, class: { cloudWorkspaceId: current.cloudWorkspaceId, deletedAt: null } };
       const gradingRetryWindow = 30_000;
       const cutoff = new Date(now.getTime() - gradingRetryWindow);
-      const [rows, total, nextTask, recentlyClosed] = await Promise.all([
-        tx.theoryAssessmentAttempt.findMany({ where, orderBy: [{ endedAt: 'desc' }, { id: 'asc' }], skip, take, include: attemptInclude }),
+      const [rawRows, total, nextTask, recentlyClosed] = await Promise.all([
+        tx.theoryAssessmentAttempt.findMany({ where, orderBy: [{ endedAt: 'desc' }, { id: 'asc' }], skip, take, select: recordSelect }),
         tx.theoryAssessmentAttempt.count({ where }),
         tx.theoryAssessmentTask.findFirst({ where: { ...eligibleTask, practiceFeedbackTiming: 'after_close', closesAt: { gt: now },
           participants: { some: { userId, revokedAt: null, attempts: { some: {} } } },
@@ -1066,13 +1311,20 @@ export class TheoryAssessmentService {
           participants: { some: { userId, revokedAt: null, attempts: { some: { state: 'in_progress' } } } },
         }, select: { closesAt: true }, orderBy: { closesAt: 'desc' } }),
       ]);
-      const aggregates = await this.recordAggregates(tx, userId, [...new Set(rows.map(row => row.taskId))], now);
+      const [rows, aggregates] = await Promise.all([
+        this.hydrateLegacyRecordQuestions(tx, rawRows),
+        this.recordAggregates(tx, userId, [...new Set(rawRows.map(row => row.taskId))], now),
+      ]);
       let nextCheckAt = nextTask?.closesAt ?? null;
       if (recentlyClosed) {
         const retryAt = new Date(Math.min(now.getTime() + 2000, recentlyClosed.closesAt.getTime() + gradingRetryWindow));
         if (!nextCheckAt || retryAt < nextCheckAt) nextCheckAt = retryAt;
       }
-      return { items: rows.map(row => publishedRecord(row, now, aggregates.get(row.taskId))), total, page, pageSize, serverNow: now, nextCheckAt };
+      const metaCache = new Map<string, PaperRecordMeta>();
+      return {
+        items: rows.map(row => publishedRecord(row, now, aggregates.get(row.taskId), false, metaCache)),
+        total, page, pageSize, serverNow: now, nextCheckAt,
+      };
     }, Prisma.TransactionIsolationLevel.RepeatableRead);
   }
 
@@ -1081,11 +1333,14 @@ export class TheoryAssessmentService {
       const now = new Date();
       const current = await this.learnerAccess(tx, request, now);
       const userId = request.adminUser.id;
-      const attempt = await tx.theoryAssessmentAttempt.findFirst({
-        where: { ...visibleLearnerRecords(userId, current.cloudWorkspaceId, now), id: attemptId }, include: attemptInclude,
+      const rawAttempt = await tx.theoryAssessmentAttempt.findFirst({
+        where: { ...visibleLearnerRecords(userId, current.cloudWorkspaceId, now), id: attemptId }, select: recordSelect,
       });
-      if (!attempt) throw new NotFoundException('未找到可查看的成绩。');
-      const aggregates = await this.recordAggregates(tx, userId, [attempt.taskId], now);
+      if (!rawAttempt) throw new NotFoundException('未找到可查看的成绩。');
+      const [[attempt], aggregates] = await Promise.all([
+        this.hydrateLegacyRecordQuestions(tx, [rawAttempt]),
+        this.recordAggregates(tx, userId, [rawAttempt.taskId], now),
+      ]);
       return publishedRecord(attempt, now, aggregates.get(attempt.taskId), true);
     }, Prisma.TransactionIsolationLevel.RepeatableRead);
   }
@@ -1120,21 +1375,253 @@ export class TheoryAssessmentService {
     return aggregates;
   }
 
-  async reconcileAttempts(attemptIds: string[]) {
-    if (!attemptIds.length) return;
+  private async executeReconcileBatch(uniqueIds: string[]): Promise<{ processed: number; finalizedIds: Set<string> }> {
+    if (!uniqueIds.length) return { processed: 0, finalizedIds: new Set() };
     return this.transaction(async tx => {
       const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "TheoryAssessmentAttempt"
-        WHERE "id" IN (${Prisma.join(attemptIds)}) AND "state" = 'in_progress' ORDER BY "id" FOR UPDATE SKIP LOCKED`;
-      if (!locked.length) return;
-      const attempts = await tx.theoryAssessmentAttempt.findMany({ where: { id: { in: locked.map(row => row.id) } }, include: attemptInclude });
+        WHERE "id" IN (${Prisma.join(uniqueIds)}) AND "state" = 'in_progress' ORDER BY "id" FOR UPDATE SKIP LOCKED`;
+      if (!locked.length) return { processed: 0, finalizedIds: new Set<string>() };
+      const lockedIds = locked.map(row => row.id);
+      const attempts = await tx.theoryAssessmentAttempt.findMany({
+        where: { id: { in: lockedIds } },
+        select: {
+          id: true, taskId: true, userId: true, state: true, deadline: true, endReason: true, paperRevision: true,
+          participant: { select: { revokedAt: true } },
+          answers: { select: { questionId: true, selectedOptionIds: true, textAnswer: true } },
+        },
+      });
+      if (!attempts.length) return { processed: 0, finalizedIds: new Set<string>() };
+
       const now = new Date();
-      const [learners, originalClasses] = await Promise.all([
-        readLearnerParticipation(tx, [...new Set(attempts.map(attempt => attempt.userId))], now),
-        tx.teachingClass.findMany({ where: { id: { in: [...new Set(attempts.map(attempt => attempt.participant.task.classId))] } },
-          select: { id: true, deletedAt: true, cloudWorkspaceId: true } }),
+      const taskIds = [...new Set(attempts.map(attempt => attempt.taskId))];
+      const userIds = [...new Set(attempts.map(attempt => attempt.userId))];
+      const legacyTaskIds = [...new Set(attempts.filter(attempt => attempt.paperRevision === null).map(attempt => attempt.taskId))];
+      const snapshotPairMap = new Map<string, { taskId: string; revision: number }>();
+      for (const attempt of attempts) {
+        if (attempt.paperRevision !== null) {
+          snapshotPairMap.set(`${attempt.taskId}:${attempt.paperRevision}`, { taskId: attempt.taskId, revision: attempt.paperRevision });
+        }
+      }
+      const snapshotPairs = [...snapshotPairMap.values()];
+
+      const [tasks, snapshots, legacyQuestions, learners] = await Promise.all([
+        tx.theoryAssessmentTask.findMany({
+          where: { id: { in: taskIds } },
+          select: { id: true, classId: true, kind: true, closesAt: true, scoringVersion: true },
+        }),
+        snapshotPairs.length
+          ? tx.theoryAssessmentPaperSnapshot.findMany({
+              where: { OR: snapshotPairs.map(pair => ({ taskId: pair.taskId, revision: pair.revision })) },
+              select: { taskId: true, revision: true, scoringVersion: true, questions: true },
+            })
+          : Promise.resolve([]),
+        legacyTaskIds.length
+          ? tx.theoryAssessmentTask.findMany({
+              where: { id: { in: legacyTaskIds } },
+              select: { id: true, questions: true },
+            })
+          : Promise.resolve([]),
+        readLearnerParticipation(tx, userIds, now),
       ]);
-      const classes = new Map(originalClasses.map(row => [row.id, row]));
-      for (const attempt of attempts) await this.settle(tx, attempt, now, { learners, classes });
+
+      const classIds = [...new Set(tasks.map(task => task.classId))];
+      const originalClasses = classIds.length
+        ? await tx.teachingClass.findMany({
+            where: { id: { in: classIds } },
+            select: { id: true, deletedAt: true, cloudWorkspaceId: true },
+          })
+        : [];
+
+      const tasksById = new Map(tasks.map(task => [task.id, task]));
+      const snapshotsByKey = new Map(snapshots.map(snap => [`${snap.taskId}:${snap.revision}`, snap]));
+      const legacyQuestionsByTask = new Map(legacyQuestions.map(task => [task.id, task.questions]));
+      const classesById = new Map(originalClasses.map(row => [row.id, row]));
+      const parsedPapers = new Map<string, { ok: true; questions: FrozenQuestion[]; scoringVersion: string } | { ok: false }>();
+
+      const resolveParsedPaper = (taskId: string, paperRevision: number | null) => {
+        const key = `${taskId}:${paperRevision ?? 'task'}`;
+        const cached = parsedPapers.get(key);
+        if (cached) return cached;
+        const snap = paperRevision !== null ? snapshotsByKey.get(key) : undefined;
+        const task = tasksById.get(taskId);
+        const scoringVersion = snap?.scoringVersion ?? task?.scoringVersion ?? '';
+        const rawQuestions = snap ? snap.questions : legacyQuestionsByTask.get(taskId);
+        try {
+          const entry = { ok: true as const, questions: frozenQuestions(rawQuestions ?? []), scoringVersion };
+          parsedPapers.set(key, entry);
+          return entry;
+        } catch {
+          const entry = { ok: false as const };
+          parsedPapers.set(key, entry);
+          return entry;
+        }
+      };
+
+      const toCapDeadline: Array<{ id: string; deadline: Date }> = [];
+      const toFinalize: Array<{
+        id: string;
+        state: 'auto_submitted' | 'interrupted';
+        deadline: Date;
+        endedAt: Date;
+        endReason: string;
+        result: { status: string; score?: number; items?: Prisma.InputJsonValue };
+      }> = [];
+
+      for (const attempt of attempts) {
+        if (attempt.state !== 'in_progress') continue;
+        const task = tasksById.get(attempt.taskId);
+        if (!task) continue;
+
+        if (attempt.endReason === 'practice_membership_changed') {
+          toFinalize.push({
+            id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: attempt.deadline,
+            endReason: attempt.endReason, result: { status: 'needs_review' },
+          });
+          continue;
+        }
+        if (attempt.participant.revokedAt) {
+          toFinalize.push({
+            id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: now,
+            endReason: 'eligibility_revoked', result: { status: 'needs_review' },
+          });
+          continue;
+        }
+        const learner = learners.get(attempt.userId);
+        const target = classesById.get(task.classId);
+        if (!target || target.deletedAt || !learner?.current || learner.current.class.cloudWorkspaceId !== target.cloudWorkspaceId) {
+          toFinalize.push({
+            id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: now,
+            endReason: 'class_unavailable', result: { status: 'needs_review' },
+          });
+          continue;
+        }
+        if (task.kind === 'practice' && learner.current.classId !== task.classId) {
+          toFinalize.push({
+            id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: now,
+            endReason: 'practice_membership_changed', result: { status: 'needs_review' },
+          });
+          continue;
+        }
+        if (learner.issue && !learner.classOwnedExpiry) {
+          toFinalize.push({
+            id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: now,
+            endReason: 'account_unavailable', result: { status: 'needs_review' },
+          });
+          continue;
+        }
+
+        const classExpiry = learner.current.class.expiresAt;
+        const currentDeadline = classExpiry && classExpiry < task.closesAt ? classExpiry : task.closesAt;
+        const effectiveDeadline = currentDeadline < attempt.deadline ? currentDeadline : attempt.deadline;
+
+        if (effectiveDeadline <= now) {
+          let result: { status: string; score?: number; items?: Prisma.InputJsonValue } = { status: 'failed' };
+          const paper = resolveParsedPaper(attempt.taskId, attempt.paperRevision);
+          if (paper.ok) {
+            try {
+              result = { status: 'scored', ...scoreParsedAttempt(paper.scoringVersion, paper.questions, attempt.answers) };
+            } catch {
+              result = { status: 'failed' };
+            }
+          }
+          toFinalize.push({
+            id: attempt.id, state: 'auto_submitted', deadline: effectiveDeadline, endedAt: effectiveDeadline,
+            endReason: 'deadline', result,
+          });
+        } else if (effectiveDeadline < attempt.deadline) {
+          toCapDeadline.push({ id: attempt.id, deadline: effectiveDeadline });
+        }
+      }
+
+      if (toCapDeadline.length) {
+        const capValues = toCapDeadline.map(row => Prisma.sql`(${row.id}, ${row.deadline}::timestamp)`);
+        await tx.$executeRaw`
+          UPDATE "TheoryAssessmentAttempt" AS a
+          SET "deadline" = v."deadline"
+          FROM (VALUES ${Prisma.join(capValues)}) AS v("id", "deadline")
+          WHERE a."id" = v."id"`;
+      }
+
+      const finalizedIds = new Set<string>();
+      if (toFinalize.length) {
+        const closeRequestedAt = new Date();
+        await tx.theoryAssessmentResult.createMany({
+          data: toFinalize.map(row => ({
+            attemptId: row.id,
+            status: row.result.status,
+            score: row.result.score ?? null,
+            items: row.result.items ?? Prisma.DbNull,
+          })),
+        });
+        const finalizeValues = toFinalize.map(row => Prisma.sql`(
+          ${row.id},
+          ${row.state}::"TheoryAssessmentState",
+          ${row.deadline}::timestamp,
+          ${row.endedAt}::timestamp,
+          ${row.endReason}
+        )`);
+        await tx.$executeRaw`
+          UPDATE "TheoryAssessmentAttempt" AS a
+          SET "state" = v."state",
+              "deadline" = v."deadline",
+              "endedAt" = v."endedAt",
+              "endReason" = v."endReason",
+              "environmentCloseRequestedAt" = ${closeRequestedAt}::timestamp,
+              "revision" = a."revision" + 1
+          FROM (VALUES ${Prisma.join(finalizeValues)}) AS v("id", "state", "deadline", "endedAt", "endReason")
+          WHERE a."id" = v."id"`;
+        for (const row of toFinalize) finalizedIds.add(row.id);
+      }
+
+      return { processed: attempts.length, finalizedIds };
     });
+  }
+
+  async reconcileAttempts(attemptIds: string[]): Promise<number> {
+    const uniqueIds = [...new Set(attemptIds)];
+    if (!uniqueIds.length) return 0;
+
+    const overlappingPromises = new Set<Promise<void>>();
+    const overlappingIds: string[] = [];
+    const freshIds: string[] = [];
+    for (const id of uniqueIds) {
+      const existing = this.reconcileInFlight.get(id);
+      if (existing) {
+        overlappingPromises.add(existing);
+        overlappingIds.push(id);
+        this.reconcilePendingRerun.add(id);
+      } else {
+        freshIds.push(id);
+      }
+    }
+
+    let processed = 0;
+    if (freshIds.length) {
+      let finalizedIds = new Set<string>();
+      const runPromise = (async () => {
+        const outcome = await this.executeReconcileBatch(freshIds);
+        processed += outcome.processed;
+        finalizedIds = outcome.finalizedIds;
+      })();
+      for (const id of freshIds) this.reconcileInFlight.set(id, runPromise);
+      try {
+        await runPromise;
+      } finally {
+        for (const id of freshIds) {
+          if (this.reconcileInFlight.get(id) === runPromise) this.reconcileInFlight.delete(id);
+          if (finalizedIds.has(id)) this.reconcilePendingRerun.delete(id);
+        }
+      }
+    }
+
+    if (overlappingPromises.size) {
+      await Promise.all(overlappingPromises);
+      const needsTrailing = overlappingIds.filter(id => this.reconcilePendingRerun.delete(id));
+      if (needsTrailing.length) {
+        processed += await this.reconcileAttempts(needsTrailing);
+      }
+    }
+
+    return processed;
   }
 }

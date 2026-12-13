@@ -77,9 +77,11 @@ export async function requirePublishedTaskImageSources(tx: Prisma.TransactionCli
 }
 
 export async function availableTeachingImageQuestions(tx: Prisma.TransactionClient, classId: string,
-  questions: {id: string; imageSource?: TeachingImageSource}[]) {
-  const workspace = Prisma.sql`(SELECT tc."cloudWorkspaceId" FROM "TeachingClass" tc WHERE tc.id=${classId} AND tc."deletedAt" IS NULL)`;
-  const usable = await availablePublishedTaskImageSources(tx, workspace, questions.flatMap(q => q.imageSource ? [q.imageSource] : []));
+  questions: {id: string; imageSource?: TeachingImageSource}[], cloudWorkspaceId?: string | null) {
+  const sources = questions.flatMap(q => q.imageSource ? [q.imageSource] : []);
+  if (!sources.length) return new Set<string>();
+  const workspace = cloudWorkspaceId ?? Prisma.sql`(SELECT tc."cloudWorkspaceId" FROM "TeachingClass" tc WHERE tc.id=${classId} AND tc."deletedAt" IS NULL)`;
+  const usable = await availablePublishedTaskImageSources(tx, workspace, sources);
   return new Set(questions.filter(q => q.imageSource && usable.has(q.imageSource)).map(q => q.id));
 }
 

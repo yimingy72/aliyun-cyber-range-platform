@@ -89,7 +89,9 @@ export class PlatformAccessService {
   }
 
   async teachingScope(actor: AccessActor, workspaceId: string, db: Prisma.TransactionClient = this.prisma) {
-    const unavailable = (grants: AccessGrant[]) => ({ allows: () => false, member: false, platformAdmin: false, workspaceWide: false, grants });
+    const unavailable = (grants: AccessGrant[], userStatus: string | null = null, userWorkspaceId: string | null = null) => ({
+      allows: () => false, member: false, platformAdmin: false, workspaceWide: false, grants, userStatus, userWorkspaceId,
+    });
     if (platformRbacMode() !== 'enforce') return unavailable([]);
     const [grants, user, provisioning] = await Promise.all([
       this.grants(actor.id, db),
@@ -98,7 +100,7 @@ export class PlatformAccessService {
     ]);
     const platformAdmin = isPlatformAdmin(grants, actor.id, false, 'enforce');
     if (!user || !hasCurrentOidcIdentity(user) || accountAccessIssue(user) || provisioningBlocksAccess(provisioning?.phase ?? null)) {
-      return unavailable(grants);
+      return unavailable(grants, user?.status ?? null, user?.cloudWorkspaceId ?? null);
     }
     const member = platformAdmin || user.status === 'active' && user.cloudWorkspaceId === workspaceId && Boolean(await db.workspaceMembership.findUnique({
       where: { userId_cloudWorkspaceId: { userId: actor.id, cloudWorkspaceId: workspaceId } },
@@ -107,7 +109,7 @@ export class PlatformAccessService {
     const allows = (permission: PermissionKey, classId?: string) => permission === 'teaching.billing.read'
       ? user.lifecycleType === 'staff' && member && hasPermission(grants, actor.id, permission, { type: 'workspace', id: workspaceId })
       : platformAdmin || member && hasTeachingPermission(grants, actor.id, permission, workspaceId, classId);
-    return { allows, member, platformAdmin, workspaceWide, grants };
+    return { allows, member, platformAdmin, workspaceWide, grants, userStatus: user.status, userWorkspaceId: user.cloudWorkspaceId ?? null };
   }
 
   async summarize(userId: string) {
