@@ -417,10 +417,17 @@ function visibleLearnerRecords(userId: string, workspaceId: string | null, now: 
     participant: { revokedAt: null, task: { ...visibleScoreTasks(now), kind, class: { cloudWorkspaceId: workspaceId } } } };
 }
 
+type ReconcileSlot = {
+  promise: Promise<void>;
+  failed: boolean;
+  finalizedIds: Set<string>;
+  trailingById: Map<string, ReconcileSlot>;
+};
+const RECONCILE_CHUNK_SIZE = 500;
+
 @Injectable()
 export class TheoryAssessmentService {
-  private readonly reconcileInFlight = new Map<string, Promise<void>>();
-  private readonly reconcilePendingRerun = new Set<string>();
+  private readonly reconcileInFlight = new Map<string, ReconcileSlot>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -1539,7 +1546,7 @@ export class TheoryAssessmentService {
           UPDATE "TheoryAssessmentAttempt" AS a
           SET "deadline" = v."deadline"
           FROM (VALUES ${Prisma.join(capValues)}) AS v("id", "deadline")
-          WHERE a."id" = v."id"`;
+          WHERE a."id" = v."id" AND a."state" = 'in_progress' AND a."deadline" > v."deadline"`;
       }
 
       const finalizedIds = new Set<string>();
@@ -1569,7 +1576,7 @@ export class TheoryAssessmentService {
               "environmentCloseRequestedAt" = ${closeRequestedAt}::timestamp,
               "revision" = a."revision" + 1
           FROM (VALUES ${Prisma.join(finalizeValues)}) AS v("id", "state", "deadline", "endedAt", "endReason")
-          WHERE a."id" = v."id"`;
+          WHERE a."id" = v."id" AND a."state" = 'in_progress'`;
         for (const row of toFinalize) finalizedIds.add(row.id);
       }
 
@@ -1577,51 +1584,115 @@ export class TheoryAssessmentService {
     });
   }
 
-  async reconcileAttempts(attemptIds: string[]): Promise<number> {
-    const uniqueIds = [...new Set(attemptIds)];
-    if (!uniqueIds.length) return 0;
+  private launchReconcileSlot(ids: string[], attachTrailingFrom?: ReadonlyArray<{ id: string; slot: ReconcileSlot }>) {
+    let resolveDone!: () => void;
+    const slot: ReconcileSlot = {
+      promise: new Promise<void>(resolve => { resolveDone = resolve; }),
+      failed: false,
+      finalizedIds: new Set<string>(),
+      trailingById: new Map<string, ReconcileSlot>(),
+    };
+    for (const id of ids) this.reconcileInFlight.set(id, slot);
+    if (attachTrailingFrom) {
+      for (const entry of attachTrailingFrom) entry.slot.trailingById.set(entry.id, slot);
+    }
+    const rawPromise = (async () => {
+      try {
+        const outcome = await this.executeReconcileBatch(ids);
+        slot.finalizedIds = outcome.finalizedIds;
+        return outcome.processed;
+      } catch (error) {
+        slot.failed = true;
+        throw error;
+      } finally {
+        for (const id of ids) {
+          if (this.reconcileInFlight.get(id) === slot) this.reconcileInFlight.delete(id);
+        }
+        resolveDone();
+      }
+    })();
+    return { slot, rawPromise };
+  }
 
-    const overlappingPromises = new Set<Promise<void>>();
-    const overlappingIds: string[] = [];
+  private async drainOverlapping(
+    initial: Array<{ id: string; slot: ReconcileSlot; mode?: 'initial' | 'trailing' }>,
+  ): Promise<number> {
+    let processed = 0;
+    let pending: Array<{ id: string; slot: ReconcileSlot; mode: 'initial' | 'trailing' }> = initial.map(
+      entry => ({ id: entry.id, slot: entry.slot, mode: entry.mode ?? 'initial' }),
+    );
+
+    while (pending.length) {
+      await Promise.all(new Set(pending.map(entry => entry.slot.promise)));
+
+      const nextPending: typeof pending = [];
+      const toLaunch: Array<{ id: string; slot: ReconcileSlot }> = [];
+
+      for (const entry of pending) {
+        const { id, slot, mode } = entry;
+        if (!slot.failed && (mode === 'trailing' || slot.finalizedIds.has(id))) {
+          continue;
+        }
+        const existingTrailing = slot.trailingById.get(id) ?? this.reconcileInFlight.get(id);
+        if (existingTrailing && existingTrailing !== slot) {
+          nextPending.push({ id, slot: existingTrailing, mode: 'trailing' });
+        } else {
+          toLaunch.push({ id, slot });
+        }
+      }
+
+      if (toLaunch.length) {
+        const launchIds = toLaunch.map(entry => entry.id);
+        const { rawPromise } = this.launchReconcileSlot(launchIds, toLaunch);
+        if (nextPending.length) {
+          const [launchRes, waitRes] = await Promise.allSettled([rawPromise, this.drainOverlapping(nextPending)]);
+          if (launchRes.status === 'fulfilled') processed += launchRes.value;
+          if (waitRes.status === 'fulfilled') processed += waitRes.value;
+          if (launchRes.status === 'rejected') throw launchRes.reason;
+          if (waitRes.status === 'rejected') throw waitRes.reason;
+          return processed;
+        }
+        processed += await rawPromise;
+        return processed;
+      }
+
+      pending = nextPending;
+    }
+
+    return processed;
+  }
+
+  private async reconcileChunk(chunkIds: string[]): Promise<number> {
+    const overlapping: Array<{ id: string; slot: ReconcileSlot }> = [];
     const freshIds: string[] = [];
-    for (const id of uniqueIds) {
+    for (const id of chunkIds) {
       const existing = this.reconcileInFlight.get(id);
       if (existing) {
-        overlappingPromises.add(existing);
-        overlappingIds.push(id);
-        this.reconcilePendingRerun.add(id);
+        overlapping.push({ id, slot: existing });
       } else {
         freshIds.push(id);
       }
     }
 
+    const freshTask = freshIds.length ? this.launchReconcileSlot(freshIds).rawPromise : Promise.resolve(0);
+    const overlapTask = overlapping.length ? this.drainOverlapping(overlapping) : Promise.resolve(0);
+
+    const [freshRes, overlapRes] = await Promise.allSettled([freshTask, overlapTask]);
     let processed = 0;
-    if (freshIds.length) {
-      let finalizedIds = new Set<string>();
-      const runPromise = (async () => {
-        const outcome = await this.executeReconcileBatch(freshIds);
-        processed += outcome.processed;
-        finalizedIds = outcome.finalizedIds;
-      })();
-      for (const id of freshIds) this.reconcileInFlight.set(id, runPromise);
-      try {
-        await runPromise;
-      } finally {
-        for (const id of freshIds) {
-          if (this.reconcileInFlight.get(id) === runPromise) this.reconcileInFlight.delete(id);
-          if (finalizedIds.has(id)) this.reconcilePendingRerun.delete(id);
-        }
-      }
-    }
+    if (freshRes.status === 'fulfilled') processed += freshRes.value;
+    if (overlapRes.status === 'fulfilled') processed += overlapRes.value;
+    if (freshRes.status === 'rejected') throw freshRes.reason;
+    if (overlapRes.status === 'rejected') throw overlapRes.reason;
+    return processed;
+  }
 
-    if (overlappingPromises.size) {
-      await Promise.all(overlappingPromises);
-      const needsTrailing = overlappingIds.filter(id => this.reconcilePendingRerun.delete(id));
-      if (needsTrailing.length) {
-        processed += await this.reconcileAttempts(needsTrailing);
-      }
+  async reconcileAttempts(attemptIds: string[]): Promise<number> {
+    const uniqueIds = [...new Set(attemptIds)];
+    if (!uniqueIds.length) return 0;
+    let processed = 0;
+    for (let offset = 0; offset < uniqueIds.length; offset += RECONCILE_CHUNK_SIZE) {
+      processed += await this.reconcileChunk(uniqueIds.slice(offset, offset + RECONCILE_CHUNK_SIZE));
     }
-
     return processed;
   }
 }
