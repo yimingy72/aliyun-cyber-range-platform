@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
+import { isTencentReadThrottlingCode, retryReadOnlyCloudRequest } from '../provisioning/provision-perf.utils';
 
 export type TencentCloudRequest = {
   service: string;
@@ -53,6 +54,16 @@ function sha256(value: string) {
 }
 
 export async function requestTencentCloud<T>(input: TencentCloudRequest): Promise<T> {
+  if (!input.action.startsWith('Describe')) {
+    return executeTencentCloudRequest<T>(input);
+  }
+  return retryReadOnlyCloudRequest(() => executeTencentCloudRequest<T>(input), {
+    isRetryable: (error) =>
+      error instanceof TencentCloudRequestError && isTencentReadThrottlingCode(error.code),
+  });
+}
+
+async function executeTencentCloudRequest<T>(input: TencentCloudRequest): Promise<T> {
   if (!/^[a-z][a-z0-9]{1,31}$/.test(input.service)
     || !/^\d{4}-\d{2}-\d{2}$/.test(input.version)
     || !/^[A-Z][A-Za-z0-9]{1,99}$/.test(input.action)

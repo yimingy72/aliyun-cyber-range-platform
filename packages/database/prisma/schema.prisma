@@ -857,7 +857,9 @@ model ProvisionJob {
   lastForInstance RangeInstance?       @relation("RangeInstanceLastJob")
 
   @@index([rangeInstanceId])
+  @@index([rangeInstanceId, status])
   @@index([status])
+  @@index([status, updatedAt])
   @@index([status, availableAt, createdAt, id])
   @@index([cloudWorkspaceId])
   cloudWorkspace CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
@@ -880,6 +882,7 @@ model ProvisionJobStepLog {
   job           ProvisionJob           @relation(fields: [jobId], references: [id], onDelete: Cascade)
 
   @@index([jobId])
+  @@index([jobId, stepName, status])
   @@index([status])
   @@index([cloudWorkspaceId])
   cloudWorkspace CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)

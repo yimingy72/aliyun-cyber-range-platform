@@ -4,7 +4,11 @@ import { getCurrentCloudWorkspaceScope, runInCloudWorkspace, runInSystemCloudWor
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
 import { resolvePreferredInstanceTypes } from '../provisioning/instance-type-catalog';
 import { PrismaService } from '../database/prisma.service';
-import { readAliyunCapacity } from '../provisioning/aliyun-capacity-read';
+import {
+  AliyunPaginationTokenError,
+  readAliyunCapacity,
+  readAllAliyunInstanceTypes,
+} from '../provisioning/aliyun-capacity-read';
 import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
 
 export type SystemCloudConfig = {
@@ -70,22 +74,6 @@ type AliyunAvailableResource = {
 type AliyunSupportedResource = {
   Status?: string;
   Value?: string;
-};
-
-type AliyunDescribeInstanceTypesResponse = {
-  NextToken?: unknown;
-  InstanceTypes?: {
-    InstanceType?: AliyunInstanceType[] | AliyunInstanceType;
-  };
-};
-
-type AliyunInstanceType = {
-  InstanceTypeId?: string;
-  CpuCoreCount?: number | string;
-  MemorySize?: number | string;
-  InstanceTypeFamily?: string;
-  Generation?: string | number;
-  CpuArchitecture?: string;
 };
 
 function normalizeValue(value: string | null | undefined) {
@@ -273,7 +261,11 @@ export class SystemConfigService {
       };
     }
 
-    const availableInstanceTypeIds = new Set(await this.describeAvailableInstanceTypeIds(accountContext));
+    const [availableIds, instanceTypes] = await Promise.all([
+      this.describeAvailableInstanceTypeIds(accountContext),
+      this.describeInstanceTypes(accountContext),
+    ]);
+    const availableInstanceTypeIds = new Set(availableIds);
 
     if (availableInstanceTypeIds.size === 0) {
       return {
@@ -287,7 +279,6 @@ export class SystemConfigService {
       };
     }
 
-    const instanceTypes = await this.describeInstanceTypes(accountContext);
     const matches = instanceTypes.filter((item) => {
       if (!availableInstanceTypeIds.has(item.instanceTypeId)) {
         return false;
@@ -577,57 +568,40 @@ export class SystemConfigService {
   private async describeInstanceTypes(
     accountContext: SystemCloudAccountContext,
   ): Promise<InstanceTypeAvailabilityMatch[]> {
-    const items: InstanceTypeAvailabilityMatch[] = [];
-    let nextToken: string | undefined;
-    const seenTokens = new Set<string>();
-
-    do {
-      const payload = await readAliyunCapacity<AliyunDescribeInstanceTypesResponse>({
+    try {
+      const instanceTypes = await readAllAliyunInstanceTypes({
         accessKeyId: accountContext.accessKeyId,
         accessKeySecret: accountContext.accessKeySecret,
         regionId: accountContext.defaultRegion,
-        action: 'DescribeInstanceTypes',
-        parameters: {
-          MaxResults: String(ALICLOUD_PAGE_SIZE),
-          ...(nextToken ? { NextToken: nextToken } : {}),
-        },
+        pageSize: ALICLOUD_PAGE_SIZE,
       });
-      const instanceTypes = normalizeArray(payload.InstanceTypes?.InstanceType);
 
-      items.push(
-        ...instanceTypes
-          .map((item) => {
-            const instanceTypeId = normalizeValue(item.InstanceTypeId);
-            const cpu = toNumber(item.CpuCoreCount);
-            const memoryGiB = toNumber(item.MemorySize);
+      return instanceTypes
+        .map((item) => {
+          const instanceTypeId = normalizeValue(item.InstanceTypeId);
+          const cpu = toNumber(item.CpuCoreCount);
+          const memoryGiB = toNumber(item.MemorySize);
 
-            if (!instanceTypeId || !cpu || !memoryGiB) {
-              return null;
-            }
+          if (!instanceTypeId || !cpu || !memoryGiB) {
+            return null;
+          }
 
-            return {
-              instanceTypeId,
-              cpu,
-              memoryGiB,
-              family: normalizeValue(item.InstanceTypeFamily),
-              generation: typeof item.Generation === 'string' ? item.Generation.trim() : String(item.Generation ?? ''),
-              architecture: normalizeValue(item.CpuArchitecture).toUpperCase(),
-            } satisfies InstanceTypeAvailabilityMatch;
-          })
-          .filter((item): item is InstanceTypeAvailabilityMatch => item !== null),
-      );
-
-      if (payload.NextToken != null && typeof payload.NextToken !== 'string') {
+          return {
+            instanceTypeId,
+            cpu,
+            memoryGiB,
+            family: normalizeValue(item.InstanceTypeFamily),
+            generation: typeof item.Generation === 'string' ? item.Generation.trim() : String(item.Generation ?? ''),
+            architecture: normalizeValue(item.CpuArchitecture).toUpperCase(),
+          } satisfies InstanceTypeAvailabilityMatch;
+        })
+        .filter((item): item is InstanceTypeAvailabilityMatch => item !== null);
+    } catch (error) {
+      if (error instanceof AliyunPaginationTokenError) {
         throw new BadRequestException('阿里云实例规格目录分页异常，无法确认可用规格。');
       }
-      nextToken = normalizeValue(payload.NextToken);
-      if (nextToken && seenTokens.has(nextToken)) {
-        throw new BadRequestException('阿里云实例规格目录分页异常，无法确认可用规格。');
-      }
-      if (nextToken) seenTokens.add(nextToken);
-    } while (nextToken);
-
-    return items;
+      throw error;
+    }
   }
 
 

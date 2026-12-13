@@ -928,12 +928,6 @@ export class RangeInstancesService {
         throw new ConflictException('Range instance cannot start a create job from the current status');
       }
 
-      const occupiedCidrs = (await this.adminRepository.listRangeInstances())
-        .filter((item) => item.id !== instance.id)
-        .filter((item) => item.status !== 'destroyed')
-        .map((item) => item.allocatedCidr)
-        .filter((value): value is string => Boolean(value));
-
       const cidrPool = this.cidrPoolService.getPool();
       const topologySnapshot = await this.resolveCreateSnapshot(instance, template, sourceTemplateVersion);
       const effectiveTopologySpec = topologySnapshot.topologySpec as RangeTemplateTopologySpec;
@@ -952,10 +946,15 @@ export class RangeInstancesService {
       );
       const fixedVpcCidr = effectiveTopologySpec?.vpcCidr ?? null;
 
-      const allocatedCidr =
-        instance.allocatedCidr ??
-        fixedVpcCidr ??
-        (cidrPool.length > 0 ? this.cidrPoolService.allocate(cidrPool, occupiedCidrs) : null);
+      let allocatedCidr = instance.allocatedCidr ?? fixedVpcCidr;
+      if (!allocatedCidr && cidrPool.length > 0) {
+        const occupiedCidrs = (await this.adminRepository.listRangeInstances())
+          .filter((item) => item.id !== instance.id)
+          .filter((item) => item.status !== 'destroyed')
+          .map((item) => item.allocatedCidr)
+          .filter((value): value is string => Boolean(value));
+        allocatedCidr = this.cidrPoolService.allocate(cidrPool, occupiedCidrs);
+      }
 
       const nextJob = await this.adminRepository.queueRangeInstanceJob({
         rangeInstanceId: instance.id, jobType: 'create', triggeredBy: actorId, topologySnapshot,
@@ -1313,6 +1312,37 @@ export class RangeInstancesService {
     }
 
     const runtimeCredentials: RangeRuntimeCredentials = {};
+    const pendingHosts = hosts.filter((host) => this.isRuntimeScenarioHost(host) && !previous?.[host.key]);
+    const uniqueAssetIds = [
+      ...new Set(
+        pendingHosts
+          .map((host) => (host as Record<string, unknown>).platformImageAssetId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    ];
+    const assetsById = new Map(
+      await Promise.all(
+        uniqueAssetIds.map(async (assetId) => [
+          assetId,
+          await this.adminRepository.getPlatformImageAssetById(assetId),
+        ] as const),
+      ),
+    );
+    const uniqueSnapshotIds = [
+      ...new Set(
+        [...assetsById.values()]
+          .map((asset) => asset?.sourceSnapshotId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    ];
+    const snapshotsById = new Map(
+      await Promise.all(
+        uniqueSnapshotIds.map(async (snapshotId) => [
+          snapshotId,
+          await this.adminRepository.getImageSnapshotById(snapshotId),
+        ] as const),
+      ),
+    );
 
     for (const host of hosts) {
       if (!this.isRuntimeScenarioHost(host)) {
@@ -1325,8 +1355,8 @@ export class RangeInstancesService {
       }
       const record = host as Record<string, unknown>;
       const asset = typeof record.platformImageAssetId === 'string'
-        ? await this.adminRepository.getPlatformImageAssetById(record.platformImageAssetId) : null;
-      const snapshot = asset?.sourceSnapshotId ? await this.adminRepository.getImageSnapshotById(asset.sourceSnapshotId) : null;
+        ? assetsById.get(record.platformImageAssetId) ?? null : null;
+      const snapshot = asset?.sourceSnapshotId ? snapshotsById.get(asset.sourceSnapshotId) ?? null : null;
       const windows = `${snapshot?.osType ?? ''} ${snapshot?.platform ?? ''} ${record.imageId ?? ''}`.toLowerCase().includes('windows');
       const password = typeof host.accountPreset?.password === 'string' && host.accountPreset.password.trim()
         ? host.accountPreset.password.trim() : previous?.[host.key]?.password ?? this.resolveHostPassword(undefined);

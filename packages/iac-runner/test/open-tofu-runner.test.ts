@@ -316,16 +316,18 @@ output "compatibility" { value = terraform_data.compatibility.output }
     const address = 'module.batch.alicloud_instance.member["member-1"]';
     await runner.plan({ ...base, targets: [address], destroy: true, varsFilePath: 'fixture.tfvars.json' });
     expect(executor.mock.calls[0][1]).toEqual(['plan', '-input=false', '-no-color', '-parallelism=10', '-out', 'fixture.tfplan', '-destroy', `-target=${address}`, '-var-file', 'fixture.tfvars.json']);
+    await runner.plan({ ...base, refresh: false, varsFilePath: 'fixture.tfvars.json' });
+    expect(executor.mock.calls[1][1]).toEqual(['plan', '-input=false', '-no-color', '-parallelism=10', '-out', 'fixture.tfplan', '-refresh=false', '-var-file', 'fixture.tfvars.json']);
     await expect(runner.showPlan(base)).resolves.toEqual({ resource_changes: [] });
-    expect(executor.mock.calls[1][1]).toEqual(['show', '-json', 'fixture.tfplan']);
+    expect(executor.mock.calls[2][1]).toEqual(['show', '-json', 'fixture.tfplan']);
     await expect(runner.showPlanJson(base)).resolves.toEqual({ resource_changes: [] });
     await runner.importResource({ workspaceDir: base.workspaceDir, address, resourceId: 'i-owned', varsFilePath: 'fixture.tfvars.json' });
-    expect(executor.mock.calls[3][1]).toEqual(['import', '-input=false', '-no-color', '-var-file', 'fixture.tfvars.json', address, 'i-owned']);
+    expect(executor.mock.calls[4][1]).toEqual(['import', '-input=false', '-no-color', '-var-file', 'fixture.tfvars.json', address, 'i-owned']);
     await runner.destroy({ workspaceDir: base.workspaceDir, targets: [address] });
-    expect(executor.mock.calls[4][1]).toEqual(['destroy', '-input=false', '-no-color', '-auto-approve', '-parallelism=10', `-target=${address}`]);
+    expect(executor.mock.calls[5][1]).toEqual(['destroy', '-input=false', '-no-color', '-auto-approve', '-parallelism=10', `-target=${address}`]);
     await expect(runner.plan({ ...base, targets: [''] })).rejects.toThrow('target address');
     await expect(runner.importResource({ workspaceDir: base.workspaceDir, address, resourceId: '-lock=false' })).rejects.toThrow('exact resource');
-    expect(executor).toHaveBeenCalledTimes(5);
+    expect(executor).toHaveBeenCalledTimes(6);
   });
 
   it.skipIf(!existsSync('/usr/local/bin/tofu'))('imports a lost builtin member, inspects a targeted destroy plan and preserves the healthy sibling', async () => {

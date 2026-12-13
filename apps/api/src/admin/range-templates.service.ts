@@ -841,7 +841,24 @@ export class RangeTemplatesService {
 
     const workspace = getCurrentCloudWorkspaceScope();
     let first: { region: string; label: string } | undefined;
-    const assets = new Map<string, Awaited<ReturnType<AdminRepository['getPlatformImageAssetById']>>>();
+    const uniqueAssetIds = new Set<string>();
+    for (const nodeValue of nodes) {
+      if (!nodeValue || typeof nodeValue !== 'object') continue;
+      const node = nodeValue as Record<string, unknown>;
+      const nodeData = node.data && typeof node.data === 'object' ? (node.data as Record<string, unknown>) : node;
+      const kind = typeof node.kind === 'string' ? node.kind : nodeData.kind;
+      if (kind !== 'ecs') continue;
+      const assetId = typeof nodeData.platformImageAssetId === 'string' ? nodeData.platformImageAssetId.trim() : '';
+      if (assetId) uniqueAssetIds.add(assetId);
+    }
+    const assets = new Map<string, Awaited<ReturnType<AdminRepository['getPlatformImageAssetById']>>>(
+      await Promise.all(
+        [...uniqueAssetIds].map(async (assetId) => [
+          assetId,
+          await this.adminRepository.getPlatformImageAssetById(assetId),
+        ] as const),
+      ),
+    );
     for (const nodeValue of nodes) {
       if (!nodeValue || typeof nodeValue !== 'object') {
         continue;

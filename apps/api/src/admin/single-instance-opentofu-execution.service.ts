@@ -17,6 +17,10 @@ import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, ve
 import { hasVerifiedSystemDiskReleasePolicy } from './instance-disk-inventory';
 import { readAliyunImageSystemDisk } from './aliyun-image-capacity';
 import { verifiedExpiryEdit } from './instance-expiry-types';
+import { adaptivePollDelayMs, runWithBoundedConcurrency } from '../provisioning/provision-perf.utils';
+
+const PROGRESS_POLL_SCHEDULE_MS = [250, 500, 1_000, 1_500, 2_000] as const;
+const BATCH_MEMBER_CONCURRENCY = 4;
 
 export type SingleInstanceOpenTofuBatchLease = { batchId: string; assertCurrent(): Promise<void>; signal: AbortSignal };
 type CommandOptions = OpenTofuWorkspaceCommandOptions & { signal?: AbortSignal; upgrade?: boolean };
@@ -89,10 +93,19 @@ export class SingleInstanceOpenTofuExecutionService {
         const metadata = await this.command(context, () => assertTencentImagesAvailable(context!.account,valid.map(item => item.instance.singleInstanceConfig!.imageId)));
         if (valid.some(item => item.instance.singleInstanceConfig!.systemDiskSize < metadata[item.instance.singleInstanceConfig!.imageId].minimumSystemDiskSize)) throw new Error('Frozen Tencent system disk is smaller than the current image minimum');
       }
-      if (context.account.provider === 'alibaba_cloud') for (const item of valid) {
-        const cfg = item.instance.singleInstanceConfig!;
-        const image = await this.command(context, () => readAliyunImageSystemDisk(context!.account, cfg.imageId));
-        if (cfg.systemDiskSize < image.minimumSystemDiskSize) throw new Error(`阿里云镜像至少需要 ${image.minimumSystemDiskSize} GiB 系统盘，当前设置为 ${cfg.systemDiskSize} GiB。`);
+      if (context.account.provider === 'alibaba_cloud') {
+        const uniqueImageIds = [...new Set(valid.map(item => item.instance.singleInstanceConfig!.imageId))];
+        const checkedImages = new Map(
+          await runWithBoundedConcurrency(uniqueImageIds, BATCH_MEMBER_CONCURRENCY, async (imageId) => [
+            imageId,
+            await this.command(context!, () => readAliyunImageSystemDisk(context!.account, imageId)),
+          ] as const),
+        );
+        for (const item of valid) {
+          const cfg = item.instance.singleInstanceConfig!;
+          const image = checkedImages.get(cfg.imageId)!;
+          if (cfg.systemDiskSize < image.minimumSystemDiskSize) throw new Error(`阿里云镜像至少需要 ${image.minimumSystemDiskSize} GiB 系统盘，当前设置为 ${cfg.systemDiskSize} GiB。`);
+        }
       }
       if (context.manifest.pending || await exists(path.join(context.workspace, APPLY_MARKER))) {
         await this.recoverPartialCreate(context, valid, 'Interrupted OpenTofu operation requires recovery before creation');
@@ -119,7 +132,7 @@ export class SingleInstanceOpenTofuExecutionService {
       const prepared = context;
       await this.command(prepared, () => this.runner.init({ ...this.commandOptions(prepared), upgrade: true }));
       await this.freezeHostDeadlines(context, valid);
-      await this.writeInputs(context);
+      await this.writeInputs(context, { varsOnly: true });
       const ids = valid.map(item => item.instance.id);
       if (!await this.applyPlan(context, ids, false, beforeCreate)) return;
       context.state = await this.readState(context);
@@ -382,7 +395,7 @@ export class SingleInstanceOpenTofuExecutionService {
     }
   }
 
-  private async writeInputs(context: Context) {
+  private async writeInputs(context: Context, options: { varsOnly?: boolean } = {}) {
     await this.assertLease(context.lease);
     const live = await this.getBatch(context.lease.batchId);
     if (!live) throw new Error('OpenTofu batch disappeared while its workspace was locked');
@@ -408,18 +421,26 @@ export class SingleInstanceOpenTofuExecutionService {
           imageId: member.definition.image_id, subnetId: member.definition.vswitch_id, systemDiskType: member.definition.system_disk_category as 'CLOUD_PREMIUM',
           systemDiskSize: member.definition.system_disk_size, internetMaxBandwidthOut: member.definition.internet_max_bandwidth_out, password: member.password,
           tags: member.definition.tags, windows: context.batch.instances.find(instance => instance.id === id)?.runtimeCredentials?.[member.hostKey]?.username === 'Administrator' })) });
-      await this.atomicText(context, 'main.tf', `provider "tencentcloud" { region = var.region }\nmodule "single_batch" {\n  source = ${JSON.stringify(path.join(this.projectRoot, modulePath(context)))}\n  batch_id = var.batch_id\n  cloud_account_uid = var.cloud_account_uid\n  region = var.region\n  zone_id = var.zone_id\n  vpc_id = var.vpc_id\n  members = var.members\n  member_passwords = var.member_passwords\n  security_group_id = var.security_group_id\n}\noutput "members" { value = module.single_batch.members }\n`);
-      await this.atomicText(context, 'variables.tf', 'variable "region" { type = string }\nvariable "batch_id" { type = string }\nvariable "cloud_account_uid" { type = string }\nvariable "zone_id" { type = string }\nvariable "vpc_id" { type = string }\nvariable "members" { type = any }\nvariable "security_group_id" { type = string }\nvariable "member_passwords" {\n type = map(string)\n sensitive = true\n}\n');
-      await this.atomicText(context, 'versions.tf', `terraform {\n required_providers {\n  tencentcloud = { source = "tencentcloudstack/tencentcloud", version = "= ${TENCENTCLOUD_PROVIDER_VERSION}" }\n }\n}\n`);
+      if (!options.varsOnly) {
+        await Promise.all([
+          this.atomicText(context, 'main.tf', `provider "tencentcloud" { region = var.region }\nmodule "single_batch" {\n  source = ${JSON.stringify(path.join(this.projectRoot, modulePath(context)))}\n  batch_id = var.batch_id\n  cloud_account_uid = var.cloud_account_uid\n  region = var.region\n  zone_id = var.zone_id\n  vpc_id = var.vpc_id\n  members = var.members\n  member_passwords = var.member_passwords\n  security_group_id = var.security_group_id\n}\noutput "members" { value = module.single_batch.members }\n`),
+          this.atomicText(context, 'variables.tf', 'variable "region" { type = string }\nvariable "batch_id" { type = string }\nvariable "cloud_account_uid" { type = string }\nvariable "zone_id" { type = string }\nvariable "vpc_id" { type = string }\nvariable "members" { type = any }\nvariable "security_group_id" { type = string }\nvariable "member_passwords" {\n type = map(string)\n sensitive = true\n}\n'),
+          this.atomicText(context, 'versions.tf', `terraform {\n required_providers {\n  tencentcloud = { source = "tencentcloudstack/tencentcloud", version = "= ${TENCENTCLOUD_PROVIDER_VERSION}" }\n }\n}\n`),
+        ]);
+      }
       await this.atomicJson(context, 'terraform.tfvars.json', variables);
       return;
     }
 
     const wrapper = `provider "alicloud" { region = var.region_id }\nmodule "single_batch" {\n  source = ${JSON.stringify(path.join(this.projectRoot, MODULE_PATH))}\n  members = var.members\n  member_passwords = var.member_passwords\n  security_group_id = var.security_group_id\n}\noutput "members" { value = module.single_batch.members }\n`;
     const variables = 'variable "region_id" { type = string }\nvariable "members" { type = any }\nvariable "security_group_id" { type = string }\nvariable "member_passwords" {\n  type = map(string)\n  sensitive = true\n}\n';
-    await this.atomicText(context, 'main.tf', wrapper);
-    await this.atomicText(context, 'variables.tf', variables);
-    await this.atomicText(context, 'versions.tf', 'terraform {\n  required_providers {\n    alicloud = { source = "aliyun/alicloud", version = "= 1.282.0-range.1" }\n  }\n}\n');
+    if (!options.varsOnly) {
+      await Promise.all([
+        this.atomicText(context, 'main.tf', wrapper),
+        this.atomicText(context, 'variables.tf', variables),
+        this.atomicText(context, 'versions.tf', 'terraform {\n  required_providers {\n    alicloud = { source = "aliyun/alicloud", version = "= 1.282.0-range.1" }\n  }\n}\n'),
+      ]);
+    }
     await this.atomicJson(context, 'terraform.tfvars.json', { region_id: context.manifest.identity.region, security_group_id: context.manifest.identity.securityGroupId,
       members: Object.fromEntries(Object.entries(members).map(([id, member]) => [id, member.definition])), member_passwords: Object.fromEntries(Object.entries(members).map(([id, member]) => [id, member.password])) });
   }
@@ -429,7 +450,8 @@ export class SingleInstanceOpenTofuExecutionService {
     if (!this.runner.showPlan) throw new Error('OpenTofu plan JSON inspection runtime is required');
     const planFilePath = path.join(context.workspace, 'single-batch.tfplan');
     const targets = ids.map(id => `module.single_batch.${resourceType(context)}.members[${JSON.stringify(id)}]`);
-    await this.command(context, () => this.runner.plan({ ...this.commandOptions(context), varsFilePath: path.join(context.workspace, 'terraform.tfvars.json'), planFilePath, targets, destroy }));
+    const freshCreatePlan = !destroy && context.state.size === 0;
+    await this.command(context, () => this.runner.plan({ ...this.commandOptions(context), varsFilePath: path.join(context.workspace, 'terraform.tfvars.json'), planFilePath, targets, destroy, ...(freshCreatePlan ? { refresh: false } : {}) }));
     const plan = await this.command(context, () => this.runner.showPlan!<Plan>({ ...this.commandOptions(context), planFilePath }));
     if (!plan || typeof plan.format_version !== 'string' || !plan.format_version
       || plan.resource_changes !== undefined && !Array.isArray(plan.resource_changes)) throw new Error('OpenTofu plan JSON is malformed');
@@ -492,6 +514,7 @@ export class SingleInstanceOpenTofuExecutionService {
     let active = Promise.resolve();
     let receipts = Promise.resolve();
     let receiptFailure: unknown;
+    let pollRound = 0;
     const stopObserving = () => { stopped = true; clearTimeout(timer); timer = undefined; pending.clear(); };
     const schedule = (delay: number) => {
       if (stopped || flushing || timer || !pending.size) return;
@@ -501,7 +524,11 @@ export class SingleInstanceOpenTofuExecutionService {
         active = flush().catch(error => {
           // Progress is optional; final durable-state verification remains authoritative.
           if (context.lease.signal.aborted || error instanceof SingleInstanceOpenTofuLeaseLostError) stopObserving();
-        }).finally(() => { flushing = false; schedule(2000); });
+        }).finally(() => {
+          flushing = false;
+          pollRound += 1;
+          schedule(adaptivePollDelayMs(pollRound, PROGRESS_POLL_SCHEDULE_MS));
+        });
       }, delay);
       timer.unref();
     };
@@ -573,20 +600,22 @@ export class SingleInstanceOpenTofuExecutionService {
 
   private async completeCreated(context: Context, items: SingleInstanceExecutionItem[], partial: boolean): Promise<SingleInstanceExecutionItem[]> {
     const known = items.filter(item => { const state = context.state.get(item.instance.id); return state && !state.tainted && Boolean(state.diskId) && !isExpired(item.instance); });
-    const cloud = known.length ? await this.native.readOpenTofuInstances(context.account, known.map(item => context.state.get(item.instance.id)!.id)) : [];
     const intended = Object.fromEntries(known.flatMap(item => {
       const record = context.manifest.members[item.instance.id].cloudReleaseDeadline;
       return record ? [[item.instance.id, record]] : [];
     }));
-    const checked = Object.keys(intended).length ? await verifyCloudReleaseDeadlines({ account: context.account,
-      hostIds: Object.fromEntries(known.map(item => [item.instance.id, context.state.get(item.instance.id)!.id])), deadlines: intended }) : {};
-    const completed: SingleInstanceExecutionItem[] = [];
-    for (const item of known) {
+    const [cloud, checked] = await Promise.all([
+      known.length ? this.native.readOpenTofuInstances(context.account, known.map(item => context.state.get(item.instance.id)!.id)) : Promise.resolve([]),
+      Object.keys(intended).length ? verifyCloudReleaseDeadlines({ account: context.account,
+        hostIds: Object.fromEntries(known.map(item => [item.instance.id, context.state.get(item.instance.id)!.id])), deadlines: intended }) : Promise.resolve({} as Record<string, HostCloudReleaseDeadline>),
+    ]);
+    const cloudById = new Map(cloud.map(value => [value.instanceId, value]));
+    const completionSlots = await runWithBoundedConcurrency(known, BATCH_MEMBER_CONCURRENCY, async (item): Promise<SingleInstanceExecutionItem | null> => {
       await this.assertLease(context.lease);
-      if (!await this.itemCurrent(item)) continue;
+      if (!await this.itemCurrent(item)) return null;
       const state = context.state.get(item.instance.id)!;
-      const detail = cloud.find(value => value.instanceId === state.id);
-      if (!detail || !matchesCloud(detail, item.instance) || partial && detail.status !== 'Running') continue;
+      const detail = cloudById.get(state.id);
+      if (!detail || !matchesCloud(detail, item.instance) || partial && detail.status !== 'Running') return null;
       const hostKey = item.instance.singleInstanceConfig!.hostKey;
       let summary: RangeResourceSummary = { ...batchResourceSummary(context), workspaceDir: context.workspace,
         hostIds: { [hostKey]: state.id }, systemDiskIds: { [hostKey]: state.diskId },
@@ -604,13 +633,14 @@ export class SingleInstanceOpenTofuExecutionService {
         runtimeTopologyGraph: patchRuntimeTopologyGraph(item.instance.runtimeTopologyGraph, hostKey, detail),
         runtimeScenarioTemplateSpec: patchRuntimeScenarioTemplate(item.instance.runtimeScenarioTemplateSpec, hostKey, detail),
         runtimeCompiledProvisionSpec: patchRuntimeCompiledProvisionSpec(item.instance.runtimeCompiledProvisionSpec, hostKey, detail),
-        accessEntry: { hostRole: hostKey, publicIp: detail.publicIp, privateIp: detail.privateIp, ssh: detail.publicIp && item.instance.runtimeCredentials?.[hostKey]?.username !== 'Administrator' ? `ssh ${item.instance.runtimeCredentials?.[hostKey]?.username ?? 'root'}@${detail.publicIp}` : null }, errorSummary: null })) continue;
+        accessEntry: { hostRole: hostKey, publicIp: detail.publicIp, privateIp: detail.privateIp, ssh: detail.publicIp && item.instance.runtimeCredentials?.[hostKey]?.username !== 'Administrator' ? `ssh ${item.instance.runtimeCredentials?.[hostKey]?.username ?? 'root'}@${detail.publicIp}` : null }, errorSummary: null })) return null;
       await this.assertLease(context.lease);
       await syncRangeInstanceBillingLedger({ repository: this.repository, instance: item.instance, regionId: context.account.defaultRegion,
         cloudAccountUid: context.account.accountUid, resourceSummary: summary, sourceProvisionJobId: context.manifest.members[item.instance.id].sourceJobId, billingStartAt: item.instance.createdAt });
       await this.assertLease(context.lease);
-      if (await this.repository.commitSingleInstanceClaim(item.job, {}, { status: 'succeeded', finishedAt: new Date(), errorSummary: null })) completed.push(item);
-    }
+      return (await this.repository.commitSingleInstanceClaim(item.job, {}, { status: 'succeeded', finishedAt: new Date(), errorSummary: null })) ? item : null;
+    });
+    const completed = completionSlots.filter((item): item is SingleInstanceExecutionItem => item !== null);
     if (!partial && completed.length !== items.length) throw new Error('OpenTofu did not prove every requested member complete');
     return completed;
   }
