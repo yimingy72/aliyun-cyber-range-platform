@@ -50,17 +50,17 @@ export async function runWithBoundedConcurrency<T, R>(
 }
 
 export function isAliyunReadThrottlingCode(code: string | null | undefined, httpStatus?: number): boolean {
-  if (httpStatus === 429 || httpStatus === 503) return true;
-  if (!code) return false;
+  if (httpStatus === 429) return true;
+  if (!code) return httpStatus === 503;
   return /^(?:Throttling(?:\.[A-Za-z0-9_.-]+)?|RequestLimitExceeded(?:\.[A-Za-z0-9_.-]+)?|ServiceUnavailable|FlowControl|QpsLimitExceeded)$/i.test(
     code.trim(),
   );
 }
 
 export function isTencentReadThrottlingCode(code: string | null | undefined, httpStatus?: number): boolean {
-  if (httpStatus === 429 || httpStatus === 503) return true;
+  if (httpStatus === 429) return true;
   if (!code) return false;
-  return /^(?:RequestLimitExceeded(?:\.[A-Za-z0-9_.-]+)?|HTTP_429|HTTP_503)$/i.test(code.trim());
+  return /^(?:RequestLimitExceeded(?:\.[A-Za-z0-9_.-]+)?|HTTP_429)$/i.test(code.trim());
 }
 
 export async function retryReadOnlyCloudRequest<T>(

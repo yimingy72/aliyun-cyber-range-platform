@@ -63,7 +63,6 @@ import {
 } from './provisioning.types';
 
 const DEFAULT_WORKER_POLL_INTERVAL_MS = 1_000;
-const DEFAULT_WORKER_MAINTENANCE_INTERVAL_MS = 5_000;
 const DEFAULT_WORKER_RANGE_CONCURRENCY = 10;
 const SINGLE_INSTANCE_REFRESH_SCHEDULE_MS = [500, 2_000] as const;
 const WORKER_BATCH_CLAIM_CONCURRENCY = 8;
@@ -158,16 +157,18 @@ export class ProvisioningWorkerService {
     try {
       while (this.queueWakeup === wakeup) {
         // Dispatch pending jobs first so LISTEN/NOTIFY wakeups incur zero maintenance delay.
-        const started = await this.startEligiblePendingJobs();
+        let started = await this.startEligiblePendingJobs();
         const now = new Date();
         if (now.getTime() >= nextMaintenance) {
-          await this.recoverInterruptedJobs(now);
+          const recovered = await this.recoverInterruptedJobs(now);
           await this.processTeachingEnvironmentClosures(now).catch(() => this.logger.error('教学环境回收检查暂未完成，原结束意图保留。'));
           await this.processExpiredInstances(now);
           await this.instancePower?.processSchedules(now).catch(() => this.logger.error('预约停机检查未完成，原预约记录保留。'));
           this.reconcilePlatformResourcesIfDue(now);
           nextMaintenance = Date.now() + maintenanceInterval;
-          if (await this.startEligiblePendingJobs()) continue;
+          if (!started && recovered > 0) {
+            started = await this.startEligiblePendingJobs();
+          }
         }
         if (!started && this.queueWakeup === wakeup) {
           await wakeup.wait(Math.max(0, Math.min(interval, nextMaintenance - Date.now())));
@@ -2713,7 +2714,7 @@ function readWorkerMaintenanceIntervalMs(pollIntervalMs: number) {
   if (Number.isFinite(configuredValue) && configuredValue > 0) {
     return configuredValue;
   }
-  return Math.max(pollIntervalMs, DEFAULT_WORKER_MAINTENANCE_INTERVAL_MS);
+  return pollIntervalMs;
 }
 
 function readInterruptedJobStaleAfterMs() {

@@ -261,11 +261,14 @@ export class SystemConfigService {
       };
     }
 
-    const [availableIds, instanceTypes] = await Promise.all([
+    const [availableResult, instanceTypesResult] = await Promise.allSettled([
       this.describeAvailableInstanceTypeIds(accountContext),
       this.describeInstanceTypes(accountContext),
     ]);
-    const availableInstanceTypeIds = new Set(availableIds);
+    if (availableResult.status === 'rejected') {
+      throw availableResult.reason;
+    }
+    const availableInstanceTypeIds = new Set(availableResult.value);
 
     if (availableInstanceTypeIds.size === 0) {
       return {
@@ -278,6 +281,11 @@ export class SystemConfigService {
         warning: `当前默认可用区 ${accountContext.defaultZoneId} 没有可售的 X86 按量付费实例规格。`,
       };
     }
+
+    if (instanceTypesResult.status === 'rejected') {
+      throw instanceTypesResult.reason;
+    }
+    const instanceTypes = instanceTypesResult.value;
 
     const matches = instanceTypes.filter((item) => {
       if (!availableInstanceTypeIds.has(item.instanceTypeId)) {
