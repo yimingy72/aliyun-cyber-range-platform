@@ -545,6 +545,7 @@ export const AdminDataTableText = memo(function AdminDataTableText({ children, a
   const [isOverflowing, setIsOverflowing] = useState(false);
   const measuredOverflow = useRef(false);
   const measuredWidth = useRef(-1);
+  const measuredTheme = useRef<string | undefined>(undefined);
   const activated = useRef(false);
   const element = useRef<HTMLElement | null>(null);
   const stopObserving = useRef<(() => void) | undefined>(undefined);
@@ -553,9 +554,15 @@ export const AdminDataTableText = memo(function AdminDataTableText({ children, a
     const text = element.current;
     if (!text) return;
     const width = text.clientWidth;
-    if (width === 0) return;
-    if (!force && measuredWidth.current === width) return;
+    if (width === 0) {
+      // Reset cached dimensions when hidden (e.g., AdminPageCache) so re-showing remeasures.
+      measuredWidth.current = -1;
+      return;
+    }
+    const theme = typeof document !== 'undefined' ? document.documentElement.dataset.platformTheme : undefined;
+    if (!force && measuredWidth.current === width && measuredTheme.current === theme) return;
     measuredWidth.current = width;
+    measuredTheme.current = theme;
     const overflowing = text.scrollWidth > width;
     if (measuredOverflow.current === overflowing) return;
     measuredOverflow.current = overflowing;
@@ -566,7 +573,17 @@ export const AdminDataTableText = memo(function AdminDataTableText({ children, a
     stopObserving.current?.();
     element.current = next;
     measuredWidth.current = -1;
-    stopObserving.current = next && !hasExplicitTooltip ? observeOverflow(next, measure) : undefined;
+    measuredTheme.current = undefined;
+    if (!next || hasExplicitTooltip) {
+      stopObserving.current = undefined;
+      return;
+    }
+    const stopOverflow = observeOverflow(next, measure);
+    const stopTheme = subscribeThemeChange(() => measure(true));
+    stopObserving.current = () => {
+      stopOverflow?.();
+      stopTheme();
+    };
   }, [hasExplicitTooltip, measure]);
 
   useLayoutEffect(() => {

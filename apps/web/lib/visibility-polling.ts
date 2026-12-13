@@ -38,6 +38,8 @@ export function startVisibilityPolling({
     inFlight = true;
     try {
       await onPoll();
+    } catch {
+      // Callers handle domain error reporting; prevent unhandled rejections from interval callbacks.
     } finally {
       inFlight = false;
       if (!disposed && pendingVisibleRefresh && !isDocumentHidden()) {
@@ -57,12 +59,16 @@ export function startVisibilityPolling({
   const handleVisibility = () => {
     if (disposed) return;
     if (isDocumentHidden()) {
+      pendingVisibleRefresh = false;
       clearTimer();
       return;
     }
     if (refreshOnVisible) {
       if (inFlight) pendingVisibleRefresh = true;
-      else void run();
+      else {
+        pendingVisibleRefresh = false;
+        void run();
+      }
     }
     ensureTimer();
   };

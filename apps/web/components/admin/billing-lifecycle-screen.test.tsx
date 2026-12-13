@@ -12,6 +12,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => router }));
 vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: mocks.token, profile: { id: mocks.identity, username: mocks.identity, role: mocks.isAdmin ? 'admin' : 'user', isPlatformManager: mocks.isPlatformManager }, isReady: true, isAdmin: mocks.isAdmin, logout: mocks.logout }) }));
 vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ workspace: { id: mocks.workspaceId, isReadOnly: mocks.readOnly, capabilities: { billingSync: mocks.billingSync } }, isReady: true, isSwitching: mocks.switching }) }));
 vi.mock('./admin-page-cache', () => ({ useAdminRouteIsActive: () => mocks.active }));
+import { AdminScreenCacheProvider, type AdminScreenCacheContextValue } from '@/lib/admin-screen-cache';
 import { BillingScreen } from './billing-screen';
 import { clearBillingReadCache } from '../../lib/billing-lifecycle-api';
 
@@ -490,5 +491,45 @@ describe('lifecycle billing interactions', () => {
     await waitFor(() => expect(mocks.logout).toHaveBeenCalled());
     expect(mocks.replace).toHaveBeenCalledWith('/admin/login');
     expect(calls('/admin/billing/summary')).toHaveLength(0);
+  });
+
+  it('shares the users: cache prefix for invalidation and refreshes users on manual refresh', async () => {
+    let userCalls = 0;
+    fetchMock.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/admin/billing/workspace-members' || url.pathname === '/admin/users') {
+        userCalls += 1;
+        return json([{ id: `u-${userCalls}`, username: `user-${userCalls}` }]);
+      }
+      return json(entries());
+    });
+    const cacheRef = { current: null as AdminScreenCacheContextValue | null };
+    const { rerender } = render(
+      <AdminScreenCacheProvider navigationCache={cacheRef}>
+        <BillingScreen />
+      </AdminScreenCacheProvider>,
+    );
+    await screen.findByRole('button', { name: '查看 无账单靶机 账单详情' });
+    await waitFor(() => expect(userCalls).toBe(1));
+
+    // Manual refresh invalidates the users: cache and reloads the user directory.
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(userCalls).toBe(2));
+
+    // Invalidating the shared 'users:' prefix (as users-screen.tsx does) forces a fresh read on reactivation.
+    cacheRef.current?.invalidate('http://localhost:3001', 'token', 'users:');
+    mocks.active = false;
+    rerender(
+      <AdminScreenCacheProvider navigationCache={cacheRef}>
+        <BillingScreen />
+      </AdminScreenCacheProvider>,
+    );
+    mocks.active = true;
+    rerender(
+      <AdminScreenCacheProvider navigationCache={cacheRef}>
+        <BillingScreen />
+      </AdminScreenCacheProvider>,
+    );
+    await waitFor(() => expect(userCalls).toBe(3));
   });
 });

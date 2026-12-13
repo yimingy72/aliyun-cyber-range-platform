@@ -59,9 +59,12 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
     if (!canReadTemplates) { setOptions([]); setLoading(false); setTemplateError('当前没有读取拓扑的权限。'); return; }
     let live = true;
     setLoading(true); setTemplateError(null); setOptions([]);
+    const accessCacheSuffix = session.profile?.rbacMode === 'enforce'
+      ? `:access:${JSON.stringify(session.profile.permissionGrants)}`
+      : '';
     Promise.all((canUseRangePermission(session.profile, 'range.template.private.read', permissionContext) ? ['mine', 'platform'] as const : ['platform'] as const).map((view) => {
       const load = () => fetchRangeTemplates(apiBaseUrl, session.token!, view);
-      return cache ? cache.load(apiBaseUrl, session.token!, `templates:${view}`, load, { force: attempt > 0 }) : load();
+      return cache ? cache.load(apiBaseUrl, session.token!, `templates:${view}${accessCacheSuffix}`, load, { force: attempt > 0 }) : load();
     })).then((lists) => {
       if (live) setOptions([...new Map(lists.flat().map((template) => [template.id, { value: template.id, label: template.name?.trim() || template.slug }])).values()]);
     }).catch((failure) => { if (live) setTemplateError(isUnauthorizedAdminError(failure) ? '登录已失效，请重新登录。' : '模板读取失败，请重试。'); }).finally(() => { if (live) setLoading(false); });

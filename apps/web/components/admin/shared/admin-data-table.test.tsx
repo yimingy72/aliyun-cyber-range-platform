@@ -503,4 +503,48 @@ describe('AdminDataTable', () => {
     expect(getComputedStyleSpy).toHaveBeenCalled();
     getComputedStyleSpy.mockRestore();
   });
+
+  it('remeasures AdminDataTableText after hidden width=0 cycles and theme changes at the same width', async () => {
+    const columns = [{ id: 'name', label: '名称', priority: 'primary' as const }];
+    const valueText = '受缓存隐藏和主题切换影响的单元格文本';
+    document.documentElement.dataset.platformTheme = 'cel';
+    render(
+      <AdminDataTable columns={columns} label="主题与隐藏重测">
+        {cols => <TableRow><AdminDataTableCell column={cols[0]}>{valueText}</AdminDataTableCell></TableRow>}
+      </AdminDataTable>,
+    );
+
+    const span = screen.getByText(valueText);
+    let clientWidth = 100;
+    let scrollWidth = 100;
+    Object.defineProperties(span, {
+      clientWidth: { configurable: true, get: () => clientWidth },
+      scrollWidth: { configurable: true, get: () => scrollWidth },
+    });
+    act(() => ResizeObserverMock.notify(span));
+
+    // Simulate AdminPageCache hiding the table (width becomes 0) and then re-showing at the same width=100 while clipped.
+    clientWidth = 0;
+    act(() => ResizeObserverMock.notify(span));
+    clientWidth = 100;
+    scrollWidth = 240;
+    act(() => ResizeObserverMock.notify(span));
+
+    fireEvent.pointerMove(screen.getByText(valueText));
+    expect((await screen.findByRole('tooltip')).textContent).toContain(valueText);
+
+    // Switch theme while keeping clientWidth identical (e.g., column hits readability floor), now unclipped.
+    const activeSpan = document.querySelector<HTMLElement>('[data-slot="admin-data-table-text"]')!;
+    Object.defineProperties(activeSpan, {
+      clientWidth: { configurable: true, get: () => clientWidth },
+      scrollWidth: { configurable: true, get: () => scrollWidth },
+    });
+    scrollWidth = 100;
+    await act(async () => {
+      document.documentElement.dataset.platformTheme = 'data-dense';
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    delete document.documentElement.dataset.platformTheme;
+  });
 });

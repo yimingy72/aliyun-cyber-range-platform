@@ -133,6 +133,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   useEffect(()=>{if(!active)setSelectedEntry(null);},[active]);
   useEffect(()=>{setExporting(false);setActionError(null);},[context]);
+  const usersResourceKey = `users:billing:${context.workspaceId ?? ''}`;
   useEffect(()=>{
     if(!active||legacy)return;let current=true;setUsersError(false);
     queueMicrotask(async () => {
@@ -140,7 +141,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       try {
         const loadUsers = () => fetchAdminUsers(context.apiBaseUrl, context.token, context.workspaceId);
         const items = screenCache
-          ? await screenCache.load(context.apiBaseUrl, context.token, `billing-admin-users:${context.workspaceId ?? ''}`, loadUsers, { force: usersAttempt > 0 })
+          ? await screenCache.load(context.apiBaseUrl, context.token, usersResourceKey, loadUsers, { force: usersAttempt > 0 })
           : await loadUsers();
         if (current) setUsers(items);
       } catch (error) {
@@ -149,7 +150,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       }
     });
     return()=>{current=false;};
-  },[context,active,legacy,usersAttempt,onUnauthorized,screenCache]);
+  },[context,active,legacy,usersAttempt,onUnauthorized,screenCache,usersResourceKey]);
   useEffect(()=>{
     if(!active)return;
     if(legacy||!validRange)return;
@@ -172,7 +173,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
   },[context,active,readOnly,legacy,validRange,queryKey,revision,onUnauthorized]);
   const closeDetail=()=>{setSelectedEntry(null);setActionError(null);};
   const updateRange=(next:BillingRange)=>{closeDetail();setRange(next);setPage(1);setExpanded(new Set());};
-  const refresh=()=>{clearBillingReadCache();setRevision(value=>value+1);};
+  const refresh=()=>{clearBillingReadCache();screenCache?.invalidate(context.apiBaseUrl,context.token,'users:');setUsersAttempt(value=>value+1);setRevision(value=>value+1);};
   const exportCsv=async(kind:'platform'|'users'|'user')=>{
     if(!active||exporting||!validRange)return;const requestContext=context,requestKey=queryKey;
     const stillCurrent=()=>mounted.current&&latest.current.active&&latest.current.context===requestContext&&latest.current.queryKey===requestKey;

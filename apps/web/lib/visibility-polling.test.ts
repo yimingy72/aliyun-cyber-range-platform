@@ -75,4 +75,36 @@ describe('visibility-polling', () => {
     expect(cb).toHaveBeenCalledTimes(1);
     cancel();
   });
+
+  it('catches rejected poll callbacks and clears pendingVisibleRefresh when hidden again', async () => {
+    vi.useFakeTimers();
+    setDocumentHidden(false);
+    let release!: () => void;
+    const onPoll = vi.fn()
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }))
+      .mockResolvedValue(undefined);
+
+    const stop = startVisibilityPolling({ intervalMs: 1000, onPoll });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onPoll).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onPoll).toHaveBeenCalledTimes(2);
+
+    // Toggle visible while in flight (queues pendingVisibleRefresh), then hide again (must clear it).
+    setDocumentHidden(true);
+    setDocumentHidden(false);
+    setDocumentHidden(true);
+    release();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onPoll).toHaveBeenCalledTimes(2);
+
+    // Returning visible triggers one immediate refresh, not two.
+    setDocumentHidden(false);
+    await Promise.resolve();
+    expect(onPoll).toHaveBeenCalledTimes(3);
+    stop();
+  });
 });

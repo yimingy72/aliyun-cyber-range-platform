@@ -8,6 +8,7 @@ vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => state.wo
 vi.mock('./admin-page-cache', () => ({ useAdminRouteIsActive: () => true }));
 vi.mock('@/lib/admin-api', async () => ({ ...(await vi.importActual('@/lib/admin-api')), fetchRangeTemplates: state.templates, launchRangeInstance: state.launch }));
 import type { AdminProfile } from '@/lib/admin-types';
+import { AdminScreenCacheProvider } from '@/lib/admin-screen-cache';
 import { RangeInstanceCreateButton } from './range-instance-create-button';
 
 afterEach(cleanup);
@@ -129,5 +130,48 @@ describe('range list creation entry', () => {
     await screen.findByText('模板读取失败，请重试。');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect((screen.getByRole('combobox', { name: '靶场模板' }) as HTMLInputElement).disabled).toBe(false));
+  });
+
+  it('scopes cached template reads by permissionGrants under enforced RBAC', async () => {
+    state.profile = {
+      id: 'user-1',
+      username: 'creator',
+      role: 'user',
+      rbacMode: 'enforce',
+      modules: ['range'],
+      cloudWorkspaceId: 'space-a',
+      permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['module.range.access', 'range.template.read', 'range.orchestration.create'] }],
+    };
+    state.templates
+      .mockResolvedValueOnce([{ id: 'template-old', name: '旧权限模板', slug: 'old' }])
+      .mockResolvedValueOnce([{ id: 'template-new', name: '新权限模板', slug: 'new' }]);
+
+    const view = render(
+      <AdminScreenCacheProvider>
+        <RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />
+      </AdminScreenCacheProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
+    await waitFor(() => expect((screen.getByRole('combobox', { name: '靶场模板' }) as HTMLInputElement).disabled).toBe(false));
+    expect(state.templates).toHaveBeenCalledTimes(1);
+
+    // Same permission grants reuse the fresh cache entry without an extra fetch.
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
+    await waitFor(() => expect((screen.getByRole('combobox', { name: '靶场模板' }) as HTMLInputElement).disabled).toBe(false));
+    expect(state.templates).toHaveBeenCalledTimes(1);
+
+    // Changing permissionGrants must bypass the old scoped cache entry.
+    state.profile = {
+      ...state.profile,
+      permissionGrants: [{ scopeType: 'platform', scopeId: 'platform', permissions: ['module.range.access', 'range.template.read', 'range.orchestration.create'] }],
+    };
+    view.rerender(
+      <AdminScreenCacheProvider>
+        <RangeInstanceCreateButton apiBaseUrl="http://localhost:3001" />
+      </AdminScreenCacheProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '创建实例' }));
+    await waitFor(() => expect(state.templates).toHaveBeenCalledTimes(2));
   });
 });
