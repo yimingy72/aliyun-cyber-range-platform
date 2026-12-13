@@ -259,6 +259,9 @@ function resolveColumnRequiredWidthPx(
     if (column.id === 'credentials') {
       return Math.max(10.75 * context.rootFontSize, basePx * 0.83);
     }
+    if (column.id === 'account') {
+      return Math.max(10 * context.rootFontSize, basePx * 0.83);
+    }
     if (column.id === 'public-ip' || column.id === 'dnatPublicIp') {
       return Math.max(8.75 * context.rootFontSize, basePx * 0.83);
     }
@@ -377,6 +380,7 @@ function rangeColumnFloor(column: AdminDataColumn): string | null {
   if (column.id === 'timeRange' || column.id === 'time-range') return '11rem';
   if (/(?:At|-at)$/.test(column.id) || column.id === 'created') return '9.75rem';
   if (column.id === 'credentials') return '10.75rem';
+  if (column.id === 'account') return '10rem';
   if (column.id === 'public-ip' || column.id === 'dnatPublicIp') return '8.75rem';
   if (column.id === 'duration') return '7.5rem';
   if (column.id === 'createdBy' || column.id === 'created-by') return '6.25rem';

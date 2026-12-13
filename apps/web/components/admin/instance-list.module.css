@@ -147,6 +147,10 @@
   width: auto !important;
 }
 
+:global(html[data-platform-theme='data-dense']) .nodes col[data-dense-column='account'] {
+  width: max(10rem, calc(var(--admin-column-width, 0px) * 0.83)) !important;
+}
+
 :is(.list, .nodes) [data-slot='table'] td[data-column-id='actions'] [data-platform-button]:not([data-size^='icon']) {
   padding-inline: 6px;
 }
@@ -317,36 +321,45 @@
 }
 
 .inlineMetaValue .stackedPrimary,
-.inlineMetaValue .stackedSub,
-.inlineMetaValue .timeRangeLine {
+.inlineMetaValue .stackedSub {
   display: inline;
   min-height: 0;
   line-height: inherit;
   font-size: inherit;
 }
 
+.inlineMetaValue .stackedMeta:has(.timeRangeLine) {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.inlineMetaValue .timeRangeLine {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-height: 0;
+  line-height: inherit;
+  font-size: inherit;
+  white-space: normal;
+}
+
+.inlineMetaValue .timeRangeTag {
+  margin-inline-end: 0;
+}
+
 .inlineMetaValue .stackedSub {
   margin-inline-start: 0;
 }
 
-.inlineMetaValue .timeRangeLine:nth-child(2) {
-  display: block;
-}
-
-tr[data-row-kind='batch'] .toggle {
-  padding-inline-start: calc(1.5rem + 4px);
-}
-
-:global(html[data-platform-theme='data-dense']) tr[data-row-kind='batch'] .toggle {
-  padding-inline-start: calc(26px + 4px);
-}
-
 @container instances (width >= 68rem) {
-  tr[data-row-kind='batch'] .inlineMeta {
+  tr[data-row-kind='batch'] .inlineMeta,
+  tr[data-row-kind='batch'] .toggle {
     padding-inline-start: calc(1.5rem + 4px);
   }
 
-  :global(html[data-platform-theme='data-dense']) tr[data-row-kind='batch'] .inlineMeta {
+  :global(html[data-platform-theme='data-dense']) tr[data-row-kind='batch'] .inlineMeta,
+  :global(html[data-platform-theme='data-dense']) tr[data-row-kind='batch'] .toggle {
     padding-inline-start: calc(26px + 4px);
   }
 }
