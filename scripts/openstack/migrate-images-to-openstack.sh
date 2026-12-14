@@ -222,23 +222,30 @@ log() {
 
 sanitize_url_for_log() {
   local raw="$1"
-  if [[ "$raw" == *"?"* ]]; then
-    printf '%s?<redacted>' "${raw%%\?*}"
-  elif [[ "$raw" == *"#"* ]]; then
-    printf '%s' "${raw%%#*}"
-  else
-    printf '%s' "$raw"
+  local base="$raw"
+  local suffix=""
+  if [[ "$base" == *"?"* ]]; then
+    base="${base%%\?*}"
+    suffix="?<redacted>"
+  elif [[ "$base" == *"#"* ]]; then
+    base="${base%%#*}"
   fi
+  if [[ "$base" =~ ^([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@]+)@(.*)$ ]]; then
+    base="${BASH_REMATCH[1]}<redacted>@${BASH_REMATCH[3]}"
+  fi
+  printf '%s%s' "$base" "$suffix"
 }
 
 # Safely append a curl -K directive (`header` or `url`) with strict CR/LF rejection and escaping.
+# Sensitive values are passed via environment variable (/proc/<pid>/environ is 0400), never argv.
 append_curl_cfg_kv() {
   local cfg_path="$1"
   local key="$2"
   local val="$3"
-  node - "$cfg_path" "$key" "$val" <<'NODE'
+  CURL_CFG_VAL="$val" node - "$cfg_path" "$key" <<'NODE'
 const fs = require('node:fs');
-const [cfgPath, key, val] = process.argv.slice(2);
+const [cfgPath, key] = process.argv.slice(2);
+const val = process.env.CURL_CFG_VAL ?? '';
 if (/[\r\n\0]/.test(val)) {
   console.error(`Error: forbidden control character in curl config value for '${key}'.`);
   process.exit(1);
@@ -485,9 +492,9 @@ extract_json_field() {
   local json_str="$1"
   local field="$2"
   local default_val="${3:-}"
-  node - "$json_str" "$field" "$default_val" <<'NODE'
-const [jsonStr, fieldPath, defVal] = process.argv.slice(2);
-const obj = JSON.parse(jsonStr);
+  JSON_STR="$json_str" node - "$field" "$default_val" <<'NODE'
+const [fieldPath, defVal] = process.argv.slice(2);
+const obj = JSON.parse(process.env.JSON_STR || '{}');
 let cur = obj;
 for (const part of fieldPath.split('.')) {
   cur = cur != null && typeof cur === 'object' ? cur[part] : undefined;
