@@ -640,10 +640,11 @@ describe('SingleInstancesScreen', () => {
   });
 
   it.each([
-    { quantity: 2, ips: [' 47.20.30.40 ', '47.20.30.41'], expectedIp: '47.20.30.40' },
-    { quantity: 1, ips: ['47.20.30.42'], expectedIp: '47.20.30.42' },
-    { quantity: 2, ips: ['', '47.20.30.43'], expectedIp: '暂无' },
-  ])('shows only quantity and the first member IP for a history batch ($quantity, $expectedIp)', async ({ quantity, ips, expectedIp }) => {
+    { quantity: 2, ips: [' 47.20.30.40 ', '47.20.30.41'], expectedBatchIp: '2 个公网 IP', expectedMemberIp: '47.20.30.40' },
+    { quantity: 1, ips: ['47.20.30.42'], expectedBatchIp: '47.20.30.42', expectedMemberIp: '47.20.30.42' },
+    { quantity: 2, ips: ['', '47.20.30.43'], expectedBatchIp: '47.20.30.43', expectedMemberIp: '暂无' },
+    { quantity: 2, ips: ['', ''], expectedBatchIp: '暂无', expectedMemberIp: '暂无' },
+  ])('summarizes unique public IPs for a history batch ($quantity, $expectedBatchIp)', async ({ quantity, ips, expectedBatchIp, expectedMemberIp }) => {
     searchParamsState.value = 'view=history';
     fetchSingleInstancesMock.mockResolvedValue({
       batches: [{
@@ -671,14 +672,14 @@ describe('SingleInstancesScreen', () => {
     const value = (row: HTMLTableRowElement, label: string) => row.cells[headers.indexOf(label)]?.textContent;
     expect(batchRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe(`${quantity} 台`);
     expect(value(batchRow, '镜像 / 规格')).toBe('Ubuntu 24.04 LTS · 2核4G');
-    expect(value(batchRow, '公网 IP')).toBe(expectedIp);
+    expect(value(batchRow, '公网 IP')).toBe(expectedBatchIp);
     expect(batchRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe(`已销毁 · ${quantity}`);
     expect(within(batchRow).queryByText('批次实例')).toBeNull();
 
     fireEvent.click(within(batchRow).getByRole('button', { name: '展开批次 history-batch-summary' }));
     const firstMemberRow = (await screen.findByText('summary-member-1')).closest('tr')!;
     expect(value(firstMemberRow, '镜像 / 规格')).toBe('Ubuntu 24.04 LTS · 2核4G');
-    expect(value(firstMemberRow, '公网 IP')).toBe(expectedIp);
+    expect(value(firstMemberRow, '公网 IP')).toBe(expectedMemberIp);
     expect(batchRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe(`${quantity} 台`);
   });
 

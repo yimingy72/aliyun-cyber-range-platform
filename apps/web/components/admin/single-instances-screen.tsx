@@ -239,9 +239,16 @@ function getPublicIp(instance: RangeInstance) {
   return instance.accessEntry?.publicIp?.trim() || '暂无';
 }
 
-function getBatchPublicIp(group: SingleInstanceBatchGroup) {
-  const firstInstance = group.instances[0];
-  return firstInstance ? getPublicIp(firstInstance) : '暂无';
+function getBatchPublicIps(group: SingleInstanceBatchGroup) {
+  return [...new Set(group.instances.map(instance => instance.accessEntry?.publicIp?.trim()).filter((value): value is string => Boolean(value)))];
+}
+
+function renderBatchPublicIp(group: SingleInstanceBatchGroup) {
+  const publicIps = getBatchPublicIps(group);
+  if (publicIps.length === 0) return '暂无';
+  if (publicIps.length === 1) return publicIps[0];
+  const label = `${publicIps.length} 个公网 IP`;
+  return <AdminDataTableText tooltipContent={publicIps.join('、')}>{label}</AdminDataTableText>;
 }
 
 function escapeCsvCell(value: string) {
@@ -1576,7 +1583,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     return (
       <div className="flex min-w-0 items-center gap-1">
         <AdminDataTableText
-          className="flex-1 text-muted-foreground"
+          className="min-w-0 text-muted-foreground"
           tooltipContent={
             <span className="flex flex-col gap-1">
               <span className="font-medium text-sky-900">账号信息</span>
@@ -1934,7 +1941,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                   </div>,
                                   image: renderImageSpec(getBatchImageSpecLabel(group)),
                                   status: <div className={styles.rangeStatusCell}><BatchStatusBadges instances={group.instances} /></div>,
-                                  'public-ip': getBatchPublicIp(group),
+                                  'public-ip': renderBatchPublicIp(group),
                                   'time-range': <CompactTimeRange startAt={group.batch.createdAt} endAt={batchEndedAt} canReadEnd={canReadJobs} unavailableNode={historyJobUnavailable} />,
                                   duration: canReadJobs ? formatDuration(group.batch.createdAt, batchEndedAt) : historyJobUnavailable,
                                   'created-by': group.batch.createdBy?.trim() || '未记录',
