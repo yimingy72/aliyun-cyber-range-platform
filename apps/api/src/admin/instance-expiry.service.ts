@@ -10,7 +10,7 @@ import { NodeResetCloudError } from './range-node-reset-cloud.client';
 import { EXPIRY_WARNINGS, type ExpiryPlan } from './instance-expiry-types';
 import { ALIBABA_MAX_RELEASE_DELAY_MS, assertPlatformExpirationSupportsCloudDeadline } from '../provisioning/cloud-release-deadlines';
 import { assertPrivateInstanceUse } from './instance-list-source';
-import { requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 
 type Actor = Pick<SessionUserProfile, 'id' | 'role'>;
 const active = (job: ProvisionJobRecord) => ['pending', 'running'].includes(job.status);
@@ -52,7 +52,15 @@ export class InstanceExpiryService {
         createdAt: job.createdAt, error: target.classTiming && job.errorSummary ? '回收改期作业待核验。' : job.errorSummary })), warnings: EXPIRY_WARNINGS };
   }
 
+  private assertWritableWorkspace() {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && !('system' in scope) && scope.isReadOnly) {
+      throw new ForbiddenException('当前云账号工作空间为只读状态，禁止修改实例回收时间。');
+    }
+  }
+
   async preview(target: PowerTarget, actor: Actor, expiresAt: string) {
+    this.assertWritableWorkspace();
     const rows = await this.power.targets(target, actor, 'expiry');
     const provider: CloudProvider = rows[0]?.cloudProvider ?? 'alibaba_cloud';
     const at = this.validateTime(expiresAt, true, provider);
@@ -84,6 +92,7 @@ export class InstanceExpiryService {
   }
 
   async submit(target: PowerTarget, actor: Actor, expiresAt: string, digest: string) {
+    this.assertWritableWorkspace();
     const preview = await this.preview(target, actor, expiresAt);
     if (preview.planDigest !== digest) throw new ConflictException('实例或时间已变化，请重新预览并确认。');
     const versions = new Map(preview.sourceVersions.map(version => [version.id, version]));
@@ -177,6 +186,7 @@ export class InstanceExpiryService {
   }
 
   async execute(job: ProvisionJobRecord, assertClaim: () => Promise<void>) {
+    this.assertWritableWorkspace();
     const plan = job.topologySnapshot?.expiryPlan;
     if (!plan || job.jobType !== 'change_expiry') throw new Error('EXPIRY_PLAN_MISSING');
     const row = await this.source(job, plan);
@@ -336,8 +346,8 @@ export class InstanceExpiryService {
       if (row.status !== 'running' || !row.ownerUserId || !['opentofu', 'ecs-native'].includes(row.resourceSummary?.mode ?? '')) {
         throw new ConflictException('修改回收时间只支持已创建的运行中 OpenStack 实例，不支持 dry-run 或正在销毁的实例。');
       }
-      if (!row.expiresAt || row.expiresAt.getTime() <= Date.now()) {
-        throw new ConflictException('实例已到期，不能再修改回收时间。');
+      if (!row.expiresAt || row.expiresAt.getTime() <= Date.now() + 5 * 60_000) {
+        throw new ConflictException('实例已到期或距原回收时间不足 5 分钟，不能再改期。');
       }
       if (row.powerControl?.schedule?.status === 'scheduled') {
         throw new ConflictException('已有启停预约，请先取消预约，修改回收时间后重新预约。');

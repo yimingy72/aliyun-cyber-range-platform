@@ -34,8 +34,12 @@ import {
   createOpenStackClient,
   extractOpenStackServerIps,
   mapOpenStackServerPowerState,
+  verifyOpenStackAccountIdentity,
 } from './openstack-account-client';
-import { OPENSTACK_DNS_UNSUPPORTED_MESSAGE } from './dns-guest-command-client';
+import {
+  OPENSTACK_DNS_UNSUPPORTED_CODE,
+  OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+} from './dns-guest-command-client';
 
 const ALICLOUD_VNC_CONSOLE_URL = 'https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html';
 
@@ -117,7 +121,10 @@ export class RangeInstanceNodeActionsService {
       throw new ConflictException('实例云账号与创建时绑定不符。');
     if (action === 'verify-dns' || action === 'apply-dns') {
       if (accountContext.provider === 'openstack') {
-        throw new ConflictException(OPENSTACK_DNS_UNSUPPORTED_MESSAGE);
+        throw new ConflictException({
+          code: OPENSTACK_DNS_UNSUPPORTED_CODE,
+          message: OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+        });
       }
       if (!currentUser || !this.dnsVerification || Object.keys(payload).length) throw new ConflictException('DNS 核验需要认证用户且不接受自定义命令。');
       return this.dnsVerification.verify(rangeInstanceId, nodeId, currentUser, undefined, action === 'apply-dns');
@@ -162,11 +169,12 @@ export class RangeInstanceNodeActionsService {
     const artifact = await this.packedImages.begin({ cloudAccountContextId: accountContext.cloudAccountContextId, cloudAccountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, ownerUserId, sourceRangeInstanceId: rangeInstanceId, sourceHostKey: nodeId, sourceInstanceId: hostInstanceId }, accountCredentials, { displayName, defaultHostName, defaultPassword: defaultPassword ? encryptPlatformImageDefaultPassword(defaultPassword) : null, description }, currentUser);
     let packPhase: PackedImagePhase = 'create_image';
     try {
-      if (accountContext.provider === 'alibaba_cloud' || accountContext.provider === 'openstack') await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
+      if (accountContext.provider === 'alibaba_cloud') await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
       const createImageResponse = accountContext.provider === 'tencent_cloud'
         ? await this.packedImages.submitTencentImage(artifact, { ...accountCredentials, provider: 'tencent_cloud' }, { name: displayName, description })
         : accountContext.provider === 'openstack'
           ? await this.submitOpenStackPackImage(artifact, accountCredentials, {
+              instance,
               hostInstanceId,
               rangeInstanceId,
               nodeId,
@@ -401,13 +409,25 @@ export class RangeInstanceNodeActionsService {
     action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns' | 'pack-image'>,
     account: SystemCloudAccountContext,
   ) {
-    const client = createOpenStackClient(account);
+    let client;
     let server;
     try {
+      ({ client } = await verifyOpenStackAccountIdentity(
+        account,
+        account.defaultRegion,
+        'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+      ));
       server = await client.getServer(serverId, account.defaultRegion);
     } catch (error) {
+      if (error instanceof ConflictException) throw error;
+      if (error instanceof OpenStackRequestError && error.code === 'PROJECT_SCOPE_MISMATCH') {
+        throw new ConflictException('OpenStack 云账号项目身份与冻结记录不符。');
+      }
       if (error instanceof OpenStackRequestError) {
         throw new BadGatewayException(`OpenStack 节点状态查询失败（${error.code}）。`);
+      }
+      if (error instanceof Error && error.message === 'CLOUD_ACCOUNT_IDENTITY_MISMATCH') {
+        throw new ConflictException('OpenStack 云账号项目身份与冻结记录不符。');
       }
       throw error;
     }
@@ -488,6 +508,7 @@ export class RangeInstanceNodeActionsService {
       status: 'ready';
     },
     input: {
+      instance: RangeInstanceRecord;
       hostInstanceId: string;
       rangeInstanceId: string;
       nodeId: string;
@@ -511,7 +532,17 @@ export class RangeInstanceNodeActionsService {
         description: input.description,
       });
     }
-    const client = createOpenStackClient(input.accountContext);
+    const { client } = await verifyOpenStackAccountIdentity(
+      input.accountContext,
+      input.accountContext.defaultRegion,
+      'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+    );
+    const server = await client.getServer(input.hostInstanceId, input.accountContext.defaultRegion);
+    if (!server) {
+      throw new NotFoundException('OpenStack compute node was not found');
+    }
+    assertOpenStackOwnedServer(input.instance, input.accountContext, server, input.nodeId);
+    await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
     const created = await client.createServerImage(
       input.hostInstanceId,
       {

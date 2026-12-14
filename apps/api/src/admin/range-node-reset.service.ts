@@ -241,10 +241,16 @@ export class RangeNodeResetService {
     let reinitIntent = intended;
     try {
       await this.checkCloud(instance, target, account, received);
+      let preRebuildUpdated: string | null = null;
+      let sawTransition = received;
       if (!received) {
         const host = await this.cloud.host(account, target.instanceId);
         if (!steps.some((step) => step.stepName === 'node_reset_stop') && host.Status !== target.originalPowerState) {
           throw new Error('RESET_POWER_STATE_CHANGED');
+        }
+        preRebuildUpdated = typeof host.__updated === 'string' && host.__updated.trim() ? host.__updated.trim() : null;
+        if (String(host.__rawStatus ?? '').toUpperCase() !== 'ACTIVE') {
+          sawTransition = true;
         }
         await this.current(job, target, assertClaim);
         reinitIntent = true;
@@ -256,7 +262,7 @@ export class RangeNodeResetService {
         }
         const hostNode = this.node(instance, target.nodeId);
         const userData = typeof hostNode?.userData === 'string' && hostNode.userData.trim()
-          ? hostNode.userData.trim()
+          ? hostNode.userData
           : undefined;
         let receipt: { requestId: string };
         try {
@@ -279,17 +285,43 @@ export class RangeNodeResetService {
         await this.step(job, 'node_reset_reinit_receipt', 'succeeded', JSON.stringify(receipt));
       }
       await this.step(job, 'node_reset_verify_disk', 'started', '等待 OpenStack Nova rebuild 完成并收敛为 ACTIVE。');
+      let unchangedActivePolls = 0;
+      const settleWindowPolls = 3;
       await this.waitFor(job, target, account, assertClaim, async () => {
         const currentHost = await this.cloud.host(account, target.instanceId);
         const rawStatus = String(currentHost.__rawStatus ?? '').toUpperCase();
         const taskState = currentHost.__taskState;
+        const currentUpdated =
+          typeof currentHost.__updated === 'string' && currentHost.__updated.trim()
+            ? currentHost.__updated.trim()
+            : null;
         if (rawStatus === 'ERROR') {
           throw new Error('RESET_OPENSTACK_REBUILD_ERROR');
         }
         if (rawStatus === 'REBUILD' || currentHost.Status === 'Starting' || Boolean(taskState)) {
+          sawTransition = true;
           return false;
         }
-        return rawStatus === 'ACTIVE';
+        if (preRebuildUpdated && currentUpdated && currentUpdated !== preRebuildUpdated) {
+          sawTransition = true;
+        }
+        if (rawStatus === 'ACTIVE' && !taskState) {
+          if (sawTransition) {
+            return true;
+          }
+          // Guard against false-convergence immediately after 202 Accepted on an already ACTIVE server.
+          unchangedActivePolls += 1;
+          if (unchangedActivePolls <= settleWindowPolls) {
+            return false;
+          }
+          // If pre-rebuild timestamp was observed and still has not changed, keep waiting for Nova transition/update.
+          if (preRebuildUpdated && currentUpdated && currentUpdated === preRebuildUpdated) {
+            return false;
+          }
+          // Cautious verification when server omits `updated`: confirm target image matches after settle window.
+          return !target.imageId || !currentHost.ImageId || currentHost.ImageId === target.imageId;
+        }
+        return false;
       });
       await this.step(job, 'node_reset_verify_disk', 'succeeded', 'Nova rebuild 已收敛为 ACTIVE，原 Server UUID、端口 IP 与安全组已保留。');
       if (target.originalPowerState === 'Stopped') {

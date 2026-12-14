@@ -242,6 +242,16 @@ export class ResourceAlertsService {
       }
     }
 
+    // If Swift was removed from the Keystone catalog, auto-resolve any historical Swift endpoint alert.
+    if (probe.keystoneAvailable && !probe.swiftConfigured) {
+      const staleSwiftAlert = existingById.get('openstack-health:endpoint:swift');
+      if (staleSwiftAlert) {
+        if (assertCurrent) await assertCurrent();
+        await this.store.resolve(staleSwiftAlert.id, now, leaseToken);
+        alertsResolved += 1;
+      }
+    }
+
     return { keystoneAvailable: probe.keystoneAvailable, alertsRaised, alertsResolved };
   }
 

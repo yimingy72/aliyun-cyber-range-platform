@@ -98,7 +98,11 @@ export class ResourcePatrolCloudClient {
     parameters: Record<string, string | undefined>,
   ) {
     if (account.provider !== 'openstack') throw new Error('CLOUD_PROVIDER_MISMATCH');
-    const client = createOpenStackClient(account);
+    const { client } = await verifyOpenStackAccountIdentity(
+      account,
+      account.defaultRegion,
+      'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+    );
     const deleteOptions = { regionId: account.defaultRegion, ignoreNotFound: true };
     switch (action) {
       case 'deletePortForwarding':
@@ -181,8 +185,20 @@ export class ResourcePatrolCloudClient {
 
   async attachedDisks(account: SystemCloudAccountContext,instanceId: string) {
     if (account.provider === 'openstack') {
-      const client = createOpenStackClient(account);
-      const attachments = await client.listServerVolumeAttachments(instanceId, account.defaultRegion);
+      const { client, session } = await verifyOpenStackAccountIdentity(
+        account,
+        account.defaultRegion,
+        'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+      );
+      let attachments;
+      try {
+        attachments = await client.listServerVolumeAttachments(instanceId, account.defaultRegion);
+      } catch (error) {
+        if (error instanceof OpenStackRequestError && error.status === 404) {
+          return [];
+        }
+        throw error;
+      }
       const result: PatrolCloudResource[] = [];
       for (const att of attachments) {
         const vol = await client.getVolume(att.volumeId, account.defaultRegion);
@@ -194,7 +210,7 @@ export class ResourcePatrolCloudClient {
           parentId: null,
           attachedInstanceId: att.serverId || instanceId,
           systemDisk: vol.bootable === true,
-          raw: { ...vol, deleteOnTermination: att.deleteOnTermination },
+          raw: { ...vol, projectId: session.projectId, verifiedProjectId: session.projectId, deleteOnTermination: att.deleteOnTermination },
         });
       }
       return result;
@@ -204,22 +220,31 @@ export class ResourcePatrolCloudClient {
   }
   async attachedInterfaces(account:SystemCloudAccountContext,instanceId:string) {
     if (account.provider === 'openstack') {
-      const client = createOpenStackClient(account);
-      const ports = await client.listPorts({ device_id: instanceId }, account.defaultRegion);
-      return ports.map((port): PatrolCloudResource => {
-        const tags = parseOpenStackNeutronTags(port.tags);
-        const containerPortKind = classifyOpenStackContainerPort({ tags, deviceId: port.deviceId, deviceOwner: port.deviceOwner });
-        return {
-          type: 'eni',
-          id: port.id,
-          tags,
-          parentId: port.networkId,
-          attachedInstanceId: port.deviceId ?? instanceId,
-          isPrimary: false,
-          systemDisk: false,
-          raw: { ...port, containerPortKind },
-        };
-      });
+      const { client, session } = await verifyOpenStackAccountIdentity(
+        account,
+        account.defaultRegion,
+        'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+      );
+      const ports = await client.listPorts(
+        { device_id: instanceId, project_id: session.projectId },
+        account.defaultRegion,
+      );
+      return ports
+        .filter((port) => !port.projectId || port.projectId === session.projectId)
+        .map((port): PatrolCloudResource => {
+          const tags = parseOpenStackNeutronTags(port.tags);
+          const containerPortKind = classifyOpenStackContainerPort({ tags, deviceId: port.deviceId, deviceOwner: port.deviceOwner });
+          return {
+            type: 'eni',
+            id: port.id,
+            tags,
+            parentId: port.networkId,
+            attachedInstanceId: port.deviceId ?? instanceId,
+            isPrimary: false,
+            systemDisk: false,
+            raw: { ...port, containerPortKind, projectId: port.projectId ?? session.projectId, verifiedProjectId: session.projectId },
+          };
+        });
     }
     const rows=account.provider==='tencent_cloud'
       ? (await describeTencentResourceInventory(account,'eni',{instanceId})).map(row=>this.tencent('eni',row))
@@ -411,8 +436,10 @@ export class ResourcePatrolCloudClient {
       });
     }
 
-    // 3. Neutron Networks
-    const networks = await client.listNetworks({}, region);
+    // 3. Neutron Networks (scoped to session.projectId)
+    const networks = (await client.listNetworks({ project_id: session.projectId }, region)).filter(
+      (net) => !net.projectId || net.projectId === session.projectId,
+    );
     const networkTagsById = new Map<string, Record<string, string>>();
     const observedNetworkIds = new Set<string>();
     for (const net of networks) {
@@ -428,12 +455,14 @@ export class ResourcePatrolCloudClient {
         parentId: null,
         attachedInstanceId: null,
         systemDisk: false,
-        raw: { ...net, projectId: net.projectId ?? session.projectId },
+        raw: { ...net, projectId: net.projectId ?? session.projectId, verifiedProjectId: session.projectId },
       });
     }
 
-    // 4. Neutron Subnets
-    const subnets = await client.listSubnets({}, region);
+    // 4. Neutron Subnets (scoped to session.projectId)
+    const subnets = (await client.listSubnets({ project_id: session.projectId }, region)).filter(
+      (subnet) => !subnet.projectId || subnet.projectId === session.projectId,
+    );
     for (const subnet of subnets) {
       const ownTags = parseOpenStackNeutronTags(subnet.tags);
       const mergedTags = { ...(networkTagsById.get(subnet.networkId) ?? {}), ...ownTags };
@@ -451,12 +480,14 @@ export class ResourcePatrolCloudClient {
         parentId: subnet.networkId,
         attachedInstanceId: null,
         systemDisk: false,
-        raw: { ...subnet, projectId: subnet.projectId ?? session.projectId },
+        raw: { ...subnet, projectId: subnet.projectId ?? session.projectId, verifiedProjectId: session.projectId },
       });
     }
 
-    // 5. Neutron Security Groups
-    const securityGroups = await client.listSecurityGroups({}, region);
+    // 5. Neutron Security Groups (scoped to session.projectId)
+    const securityGroups = (await client.listSecurityGroups({ project_id: session.projectId }, region)).filter(
+      (sg) => !sg.projectId || sg.projectId === session.projectId,
+    );
     for (const sg of securityGroups) {
       const tags = parseOpenStackNeutronTags(sg.tags);
       if (sg.name === 'default' && !knownKeys.has(`security_group:${sg.id}`)) continue;
@@ -468,12 +499,14 @@ export class ResourcePatrolCloudClient {
         parentId: null,
         attachedInstanceId: null,
         systemDisk: false,
-        raw: { ...sg, projectId: sg.projectId ?? session.projectId },
+        raw: { ...sg, projectId: sg.projectId ?? session.projectId, verifiedProjectId: session.projectId },
       });
     }
 
-    // 6. Neutron Routers
-    const routers = await client.listRouters({}, region);
+    // 6. Neutron Routers (scoped to session.projectId)
+    const routers = (await client.listRouters({ project_id: session.projectId }, region)).filter(
+      (router) => !router.projectId || router.projectId === session.projectId,
+    );
     const observedRouterIds = new Set<string>();
     const routerTagsById = new Map<string, Record<string, string>>();
     for (const router of routers) {
@@ -488,12 +521,15 @@ export class ResourcePatrolCloudClient {
         parentId: null,
         attachedInstanceId: null,
         systemDisk: false,
-        raw: { ...router, projectId: router.projectId ?? session.projectId },
+        raw: { ...router, projectId: router.projectId ?? session.projectId, verifiedProjectId: session.projectId },
       });
     }
 
     // 7. Neutron Ports (normal ports, container reserved ports, hot-plugged container ports, and router interfaces)
-    const ports = await client.listPorts({}, region);
+    const ports = (await client.listPorts({ project_id: session.projectId }, region)).filter(
+      (port) => !port.projectId || port.projectId === session.projectId,
+    );
+    const portsById = new Map(ports.map((port) => [port.id, port]));
     for (const port of ports) {
       const ownTags = parseOpenStackNeutronTags(port.tags);
       const isRouterInterface = Boolean(port.deviceOwner?.startsWith('network:router_interface') && port.deviceId);
@@ -514,7 +550,14 @@ export class ResourcePatrolCloudClient {
             parentId: routerId,
             attachedInstanceId: null,
             systemDisk: false,
-            raw: { ...port, routerId, subnetId: port.fixedIps[0]?.subnetId ?? null, portId: port.id },
+            raw: {
+              ...port,
+              routerId,
+              subnetId: port.fixedIps[0]?.subnetId ?? null,
+              portId: port.id,
+              projectId: port.projectId ?? session.projectId,
+              verifiedProjectId: session.projectId,
+            },
           });
         } else if (matchesKnownRoute || observedRouterIds.has(routerId) || observedNetworkIds.has(port.networkId)) {
           const id = knownKeys.has(`route_table:${portCompositeId}`) ? portCompositeId : compositeId;
@@ -525,7 +568,14 @@ export class ResourcePatrolCloudClient {
             parentId: routerId,
             attachedInstanceId: null,
             systemDisk: false,
-            raw: { ...port, routerId, subnetId: port.fixedIps[0]?.subnetId ?? null, portId: port.id },
+            raw: {
+              ...port,
+              routerId,
+              subnetId: port.fixedIps[0]?.subnetId ?? null,
+              portId: port.id,
+              projectId: port.projectId ?? session.projectId,
+              verifiedProjectId: session.projectId,
+            },
           });
         }
         continue;
@@ -548,50 +598,79 @@ export class ResourcePatrolCloudClient {
       ) {
         continue;
       }
+      const isComputeAttached = Boolean(port.deviceOwner?.startsWith('compute:') && port.deviceId);
       const attachedInstanceId =
-        port.deviceOwner?.startsWith('compute:') || containerPortKind === 'hotplug'
+        isComputeAttached || containerPortKind === 'hotplug'
           ? (port.deviceId ?? null)
           : null;
+      // Nova auto-allocated primary NICs (not separately tracked as explicit Terraform `eni` ports)
+      // cascade-delete with their owning server and must not be mistaken for foreign network dependants.
+      const isAutoPrimaryNic =
+        !knownKeys.has(`eni:${port.id}`) && isComputeAttached && containerPortKind === null;
       remember({
         type: 'eni',
         id: port.id,
         tags: mergedTags,
         parentId: port.networkId,
         attachedInstanceId,
-        isPrimary: false,
+        isPrimary: isAutoPrimaryNic,
         systemDisk: false,
         raw: {
           ...port,
           containerPortKind,
           projectId: port.projectId ?? session.projectId,
+          verifiedProjectId: session.projectId,
         },
       });
     }
 
-    // 8. Neutron Floating IPs & Port Forwardings (DNAT)
-    const floatingIps = await client.listFloatingIps({}, region);
+    // 8. Neutron Floating IPs & Port Forwardings (DNAT) (scoped to session.projectId)
+    const floatingIps = (await client.listFloatingIps({ project_id: session.projectId }, region)).filter(
+      (fip) => !fip.projectId || fip.projectId === session.projectId,
+    );
     const relevantFips: Array<{ fip: (typeof floatingIps)[number]; tags: Record<string, string> }> = [];
     for (const fip of floatingIps) {
       const tags = parseOpenStackNeutronTags(fip.tags);
+      const linkedPort = fip.portId ? portsById.get(fip.portId) : undefined;
+      const linkedServerId =
+        linkedPort && linkedPort.deviceOwner?.startsWith('compute:') && linkedPort.deviceId
+          ? linkedPort.deviceId
+          : null;
       const linkedToObservedPort = Boolean(fip.portId && inventory.has(`eni:${fip.portId}`));
+      const linkedToObservedServer = Boolean(
+        linkedServerId && (knownKeys.has(`ecs:${linkedServerId}`) || inventory.has(`ecs:${linkedServerId}`)),
+      );
       const linkedToObservedRouter = Boolean(fip.routerId && observedRouterIds.has(fip.routerId));
       if (
         !knownKeys.has(`eip:${fip.id}`) &&
         !linkedToObservedPort &&
+        !linkedToObservedServer &&
         !linkedToObservedRouter &&
         !this.isOpenStackPlatformTagged(tags)
       ) {
         continue;
       }
       relevantFips.push({ fip, tags });
+      // Resolve attachedInstanceId to the owning Nova Server ID when the FIP is bound to a compute port
+      // (including Nova auto-assigned primary NICs not tracked separately as `eni`).
+      const resolvedAttachmentId =
+        fip.portId && knownKeys.has(`eni:${fip.portId}`)
+          ? fip.portId
+          : (linkedServerId ?? fip.portId ?? null);
       remember({
         type: 'eip',
         id: fip.id,
         tags,
         parentId: fip.routerId ?? null,
-        attachedInstanceId: fip.portId ?? null,
+        attachedInstanceId: resolvedAttachmentId,
         systemDisk: false,
-        raw: { ...fip, projectId: fip.projectId ?? session.projectId },
+        raw: {
+          ...fip,
+          networkInterfaceId: fip.portId ?? null,
+          resolvedServerId: linkedServerId,
+          projectId: fip.projectId ?? session.projectId,
+          verifiedProjectId: session.projectId,
+        },
       });
     }
 
@@ -620,6 +699,8 @@ export class ResourcePatrolCloudClient {
             floatingIpId: fip.id,
             portForwardingId: pf.id,
             InternalIp: pf.internalIpAddress,
+            projectId: fip.projectId ?? session.projectId,
+            verifiedProjectId: session.projectId,
           },
         });
       }
@@ -634,9 +715,20 @@ export class ResourcePatrolCloudClient {
     parents: ResourceIdentity[],
   ): Promise<PatrolCloudResource[]> {
     if (!resources.length) return [];
-    const client = createOpenStackClient(account);
+    const { client, session } = await verifyOpenStackAccountIdentity(
+      account,
+      account.defaultRegion,
+      'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+    );
     const region = account.defaultRegion;
+    const parentKeys = new Set(parents.map((p) => `${p.type}:${p.id}`));
     const result: PatrolCloudResource[] = [];
+
+    const assertSameProject = (projectId?: string | null) => {
+      if (projectId && projectId !== session.projectId) {
+        throw new Error('CLOUD_ACCOUNT_IDENTITY_MISMATCH');
+      }
+    };
 
     const containerHostServerIds = new Set<string>();
     const hasPorts = resources.some((r) => r.type === 'eni');
@@ -666,6 +758,8 @@ export class ResourcePatrolCloudClient {
             systemDisk: false,
             raw: {
               ...server,
+              projectId: session.projectId,
+              verifiedProjectId: session.projectId,
               containerHostPoolId: tags.ContainerHostPoolId ?? null,
               protectedContainerHost: isProtectedOpenStackContainerHost(tags),
             },
@@ -681,13 +775,14 @@ export class ResourcePatrolCloudClient {
             parentId: null,
             attachedInstanceId: vol.attachments[0]?.serverId ?? null,
             systemDisk: vol.bootable === true,
-            raw: vol,
+            raw: { ...vol, projectId: session.projectId, verifiedProjectId: session.projectId },
           });
         }
       } else if (resource.type === 'vpc') {
-        const nets = await client.listNetworks({ id: resource.id }, region);
+        const nets = await client.listNetworks({ id: resource.id, project_id: session.projectId }, region);
         const net = nets.find((item) => item.id === resource.id);
         if (net) {
+          assertSameProject(net.projectId);
           result.push({
             type: 'vpc',
             id: net.id,
@@ -695,13 +790,14 @@ export class ResourcePatrolCloudClient {
             parentId: null,
             attachedInstanceId: null,
             systemDisk: false,
-            raw: net,
+            raw: { ...net, projectId: net.projectId ?? session.projectId, verifiedProjectId: session.projectId },
           });
         }
       } else if (resource.type === 'vswitch') {
-        const subnets = await client.listSubnets({ id: resource.id }, region);
+        const subnets = await client.listSubnets({ id: resource.id, project_id: session.projectId }, region);
         const subnet = subnets.find((item) => item.id === resource.id);
         if (subnet) {
+          assertSameProject(subnet.projectId);
           result.push({
             type: 'vswitch',
             id: subnet.id,
@@ -709,13 +805,14 @@ export class ResourcePatrolCloudClient {
             parentId: subnet.networkId,
             attachedInstanceId: null,
             systemDisk: false,
-            raw: subnet,
+            raw: { ...subnet, projectId: subnet.projectId ?? session.projectId, verifiedProjectId: session.projectId },
           });
         }
       } else if (resource.type === 'security_group') {
-        const sgs = await client.listSecurityGroups({ id: resource.id }, region);
+        const sgs = await client.listSecurityGroups({ id: resource.id, project_id: session.projectId }, region);
         const sg = sgs.find((item) => item.id === resource.id);
         if (sg) {
+          assertSameProject(sg.projectId);
           result.push({
             type: 'security_group',
             id: sg.id,
@@ -723,13 +820,14 @@ export class ResourcePatrolCloudClient {
             parentId: null,
             attachedInstanceId: null,
             systemDisk: false,
-            raw: sg,
+            raw: { ...sg, projectId: sg.projectId ?? session.projectId, verifiedProjectId: session.projectId },
           });
         }
       } else if (resource.type === 'nat_gateway') {
-        const routers = await client.listRouters({ id: resource.id }, region);
+        const routers = await client.listRouters({ id: resource.id, project_id: session.projectId }, region);
         const router = routers.find((item) => item.id === resource.id);
         if (router) {
+          assertSameProject(router.projectId);
           result.push({
             type: 'nat_gateway',
             id: router.id,
@@ -737,13 +835,14 @@ export class ResourcePatrolCloudClient {
             parentId: null,
             attachedInstanceId: null,
             systemDisk: false,
-            raw: router,
+            raw: { ...router, projectId: router.projectId ?? session.projectId, verifiedProjectId: session.projectId },
           });
         }
       } else if (resource.type === 'eni') {
-        const ports = await client.listPorts({ id: resource.id }, region);
+        const ports = await client.listPorts({ id: resource.id, project_id: session.projectId }, region);
         const port = ports.find((item) => item.id === resource.id);
         if (port) {
+          assertSameProject(port.projectId);
           const tags = parseOpenStackNeutronTags(port.tags);
           const containerPortKind = classifyOpenStackContainerPort({
             tags,
@@ -763,21 +862,48 @@ export class ResourcePatrolCloudClient {
             attachedInstanceId,
             isPrimary: false,
             systemDisk: false,
-            raw: { ...port, containerPortKind },
+            raw: {
+              ...port,
+              containerPortKind,
+              projectId: port.projectId ?? session.projectId,
+              verifiedProjectId: session.projectId,
+            },
           });
         }
       } else if (resource.type === 'eip') {
-        const fips = await client.listFloatingIps({ id: resource.id }, region);
+        const fips = await client.listFloatingIps({ id: resource.id, project_id: session.projectId }, region);
         const fip = fips.find((item) => item.id === resource.id);
         if (fip) {
+          assertSameProject(fip.projectId);
+          let linkedServerId: string | null = null;
+          if (fip.portId && !parentKeys.has(`eni:${fip.portId}`)) {
+            const linkedPorts = await client.listPorts({ id: fip.portId, project_id: session.projectId }, region);
+            const linkedPort = linkedPorts.find((p) => p.id === fip.portId);
+            if (linkedPort) {
+              assertSameProject(linkedPort.projectId);
+              if (linkedPort.deviceOwner?.startsWith('compute:') && linkedPort.deviceId) {
+                linkedServerId = linkedPort.deviceId;
+              }
+            }
+          }
+          const resolvedAttachmentId =
+            fip.portId && parentKeys.has(`eni:${fip.portId}`)
+              ? fip.portId
+              : (linkedServerId ?? fip.portId ?? null);
           result.push({
             type: 'eip',
             id: fip.id,
             tags: parseOpenStackNeutronTags(fip.tags),
             parentId: fip.routerId ?? null,
-            attachedInstanceId: fip.portId ?? null,
+            attachedInstanceId: resolvedAttachmentId,
             systemDisk: false,
-            raw: fip,
+            raw: {
+              ...fip,
+              networkInterfaceId: fip.portId ?? null,
+              resolvedServerId: linkedServerId,
+              projectId: fip.projectId ?? session.projectId,
+              verifiedProjectId: session.projectId,
+            },
           });
         }
       } else if (resource.type === 'dnat_entry') {
@@ -797,7 +923,14 @@ export class ResourcePatrolCloudClient {
                 parentId: fipId,
                 attachedInstanceId: null,
                 systemDisk: false,
-                raw: { ...matched, floatingIpId: fipId, portForwardingId: matched.id, InternalIp: matched.internalIpAddress },
+                raw: {
+                  ...matched,
+                  floatingIpId: fipId,
+                  portForwardingId: matched.id,
+                  InternalIp: matched.internalIpAddress,
+                  projectId: session.projectId,
+                  verifiedProjectId: session.projectId,
+                },
               });
               break;
             }
@@ -808,13 +941,14 @@ export class ResourcePatrolCloudClient {
       } else if (resource.type === 'route_table' || resource.type === 'snat_entry') {
         const [routerId, targetId] = resource.id.split(':');
         if (!routerId || !targetId) continue;
-        const ports = await client.listPorts({ device_id: routerId }, region);
+        const ports = await client.listPorts({ device_id: routerId, project_id: session.projectId }, region);
         const matched = ports.find(
           (port) =>
             port.deviceOwner?.startsWith('network:router_interface') &&
             (port.id === targetId || port.fixedIps.some((fixed) => fixed.subnetId === targetId)),
         );
         if (matched) {
+          assertSameProject(matched.projectId);
           result.push({
             type: resource.type,
             id: resource.id,
@@ -827,6 +961,8 @@ export class ResourcePatrolCloudClient {
               routerId,
               subnetId: matched.fixedIps[0]?.subnetId ?? (matched.id !== targetId ? targetId : null),
               portId: matched.id,
+              projectId: matched.projectId ?? session.projectId,
+              verifiedProjectId: session.projectId,
             },
           });
         }

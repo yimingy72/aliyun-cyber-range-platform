@@ -1048,29 +1048,48 @@ export class OpenStackClient {
             retryable: false,
           });
         }
+        const normalizedUserData = options.rebuild.userData
+          ? encodeNovaUserDataBase64(options.rebuild.userData)
+          : undefined;
         payload = {
           rebuild: {
             imageRef: options.rebuild.imageRef.trim(),
             ...(options.rebuild.name ? { name: options.rebuild.name } : {}),
             ...(options.rebuild.adminPass ? { adminPass: options.rebuild.adminPass } : {}),
             ...(options.rebuild.metadata ? { metadata: options.rebuild.metadata } : {}),
-            ...(options.rebuild.userData ? { user_data: options.rebuild.userData } : {}),
+            ...(normalizedUserData ? { user_data: normalizedUserData } : {}),
           },
         };
         break;
       }
     }
 
+    const rebuildExtraSecrets: string[] = [];
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (action === 'rebuild') {
+      if (options.rebuild?.adminPass) {
+        rebuildExtraSecrets.push(options.rebuild.adminPass);
+      }
+      if (options.rebuild?.userData) {
+        const encoded = encodeNovaUserDataBase64(options.rebuild.userData);
+        const collapsed = options.rebuild.userData.replace(/\s+/g, ' ').trim();
+        // Nova rebuild user_data requires Compute API microversion >= 2.57.
+        headers['OpenStack-API-Version'] = 'compute 2.57';
+        rebuildExtraSecrets.push(options.rebuild.userData, encoded);
+        if (collapsed && collapsed !== options.rebuild.userData) {
+          rebuildExtraSecrets.push(collapsed);
+        }
+      }
+    }
+
     const response = await this.authedRequest({
       method: 'POST',
       url,
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
       service: 'compute',
       operation: `serverAction:${action}`,
-      ...(action === 'rebuild' && options.rebuild?.adminPass
-        ? { extraSecrets: [options.rebuild.adminPass] }
-        : {}),
+      ...(rebuildExtraSecrets.length ? { extraSecrets: rebuildExtraSecrets } : {}),
     });
     void response.body?.cancel();
   }
@@ -2396,4 +2415,18 @@ export class OpenStackClient {
     }
     return {};
   }
+}
+
+export function encodeNovaUserDataBase64(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length > 0 &&
+    !/\s/.test(trimmed) &&
+    trimmed.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) &&
+    Buffer.from(trimmed, 'base64').toString('base64') === trimmed
+  ) {
+    return trimmed;
+  }
+  return Buffer.from(value, 'utf8').toString('base64');
 }

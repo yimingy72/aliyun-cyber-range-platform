@@ -97,16 +97,18 @@ export class BillingController {
 
   @Get('export/platform.csv')
   async exportPlatformCsv(@Query() query: BillingWindowDto, @Res({ passthrough: true }) response: Response) {
+    const csv = await this.billingService.exportPlatformCsv(query);
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', 'attachment; filename="platform-billing.csv"');
-    return this.billingService.exportPlatformCsv(query);
+    return csv;
   }
 
   @Get('export/users.csv')
   async exportUsersCsv(@Query() query: BillingWindowDto, @Res({ passthrough: true }) response: Response) {
+    const csv = await this.billingService.exportUsersCsv(query);
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', 'attachment; filename="billing-users.csv"');
-    return this.billingService.exportUsersCsv(query);
+    return csv;
   }
 
   @Get('export/users/:userId.csv')
@@ -115,8 +117,9 @@ export class BillingController {
     @Query() query: BillingWindowDto,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const csv = await this.billingService.exportUserItemsCsv(userId, query);
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', 'attachment; filename="billing-user-items.csv"');
-    return this.billingService.exportUserItemsCsv(userId, query);
+    return csv;
   }
 }

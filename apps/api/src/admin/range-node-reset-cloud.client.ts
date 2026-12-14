@@ -46,8 +46,11 @@ export class RangeNodeResetCloudClient {
       let ports: Array<{ id: string; networkId: string; macAddress?: string; fixedIps: Array<{ subnetId: string; ipAddress: string }>; securityGroups: string[] }> = [];
       try {
         ports = await client.listPorts({ device_id: id }, account.defaultRegion);
-      } catch {
-        // Fallback to Nova server addresses when Neutron port list is unavailable.
+      } catch (error) {
+        if (error instanceof OpenStackRequestError) {
+          throw new NodeResetCloudError('ListPorts', error.code, error.requestId ?? null, error.status >= 400 && error.status < 500);
+        }
+        throw error;
       }
       const mapped = mapOpenStackServerPowerState(server);
       const stopMode = resolveOpenStackPowerStopMode(account);
@@ -63,6 +66,7 @@ export class RangeNodeResetCloudClient {
         __provider: 'openstack',
         __rawStatus: rawStatus,
         __taskState: server.taskState ?? null,
+        __updated: server.updated ?? null,
         __fault: server.fault ?? null,
         __metadata: { ...server.metadata },
         __addresses: server.addresses,

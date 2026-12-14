@@ -679,6 +679,18 @@ describe('OpenStack runtime controls, noVNC, power (#18), reset, expiry, DNS, an
           ],
         });
       }
+      if (url.includes('/v2.0/subnets')) {
+        return jsonResponse({
+          subnets: [
+            {
+              id: SUBNET_ID,
+              name: 'dmz',
+              network_id: NETWORK_ID,
+              cidr: '10.40.0.0/24',
+            },
+          ],
+        });
+      }
       if (url.includes('/v2.0/ports')) {
         return jsonResponse({
           ports: [

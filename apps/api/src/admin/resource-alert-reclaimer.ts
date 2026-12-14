@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ADMIN_REPOSITORY,type AdminRepository,type ProvisionJobRecord,type RangeInstanceRecord } from './admin.repository';
 import { SystemConfigService,type SystemCloudAccountContext } from './system-config.service';
 import { requireCurrentCloudWorkspaceId,getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
@@ -15,11 +15,33 @@ const OPENSTACK_TOP_LEVEL_TAGGED_TYPES = new Set<PatrolResourceType>(['ecs', 'di
 const supported=new Set<PatrolResourceType>(['ecs','disk','eip','nat_gateway','eni','vpc','vswitch','security_group','network_acl','route_table','snat_entry','dnat_entry']);
 const inactive=new Set(['destroyed','create_failed','destroy_failed']);
 
+export const OPENSTACK_CONTAINER_CLEANUP_HOOK = Symbol('OPENSTACK_CONTAINER_CLEANUP_HOOK');
+
+export interface OpenStackContainerCleanupHook {
+  cleanupRangeContainers(input: {
+    rangeInstanceId: string;
+    cloudWorkspaceId: string;
+    account: SystemCloudAccountContext;
+    resources: Array<{
+      type: PatrolResourceType;
+      id: string;
+      containerPortKind: string | null;
+      containerHostPoolId: string | null;
+      attachedInstanceId: string | null;
+    }>;
+  }): Promise<Record<string, unknown> | void>;
+}
+
 /** Executes only an already confirmed physical inventory; no Terraform state or apply is consulted. */
 @Injectable()
 export class ResourceAlertReclaimer {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository:AdminRepository,private readonly config:SystemConfigService,
-    private readonly cloud:ResourcePatrolCloudClient,private readonly alerts:ResourcePatrolRepository) {}
+  constructor(
+    @Inject(ADMIN_REPOSITORY) private readonly repository:AdminRepository,
+    private readonly config:SystemConfigService,
+    private readonly cloud:ResourcePatrolCloudClient,
+    private readonly alerts:ResourcePatrolRepository,
+    @Optional() @Inject(OPENSTACK_CONTAINER_CLEANUP_HOOK) private readonly containerCleanupHook?: OpenStackContainerCleanupHook,
+  ) {}
   static handles(job:ProvisionJobRecord) { return Boolean((job.topologySnapshot as any)?.resourceAlertPlan); }
 
   async execute(job:ProvisionJobRecord,instance:RangeInstanceRecord,assertClaim:()=>Promise<void>) {
@@ -122,7 +144,7 @@ export class ResourceAlertReclaimer {
     assertClaim: () => Promise<void>,
     job: ProvisionJobRecord,
   ) {
-    // Step 0: If container-associated resources are present, record container hook/marker cleanup first.
+    // Step 0: If container-associated resources are present, invoke optional container cleanup hook (Stage 4B) and record cleanup marker.
     const containerResources = initial.filter(
       (row) =>
         confirmed.has(patrolResourceKey(row)) &&
@@ -133,14 +155,27 @@ export class ResourceAlertReclaimer {
     );
     if (containerResources.length > 0) {
       await assertClaim();
+      const hookPayload = containerResources.map((row) => ({
+        type: row.type,
+        id: row.id,
+        containerPortKind: typeof row.raw.containerPortKind === 'string' ? row.raw.containerPortKind : null,
+        containerHostPoolId: typeof row.raw.containerHostPoolId === 'string' ? row.raw.containerHostPoolId : null,
+        attachedInstanceId: row.attachedInstanceId,
+      }));
+      const hookResult = this.containerCleanupHook
+        ? await this.containerCleanupHook.cleanupRangeContainers({
+            rangeInstanceId: instance.id,
+            cloudWorkspaceId: plan.cloudWorkspaceId,
+            account,
+            resources: hookPayload,
+          })
+        : undefined;
       await this.log(job, 'confirmed_inventory_container_cleanup', {
         rangeInstanceId: instance.id,
         cloudWorkspaceId: plan.cloudWorkspaceId,
-        resources: containerResources.map((row) => ({
-          type: row.type,
-          id: row.id,
-          containerPortKind: row.raw.containerPortKind ?? null,
-        })),
+        hookExecuted: Boolean(this.containerCleanupHook),
+        ...(hookResult ? { hookResult } : {}),
+        resources: hookPayload,
       });
     }
 
@@ -370,17 +405,28 @@ export class ResourceAlertReclaimer {
   }
   private validate(rows:PatrolCloudResource[],proof:ProvenInventory,confirmed:Set<string>,instance:RangeInstanceRecord) {
     const isOpenStack = proof.context.provider === 'openstack';
+    const expectedOpenStackProjectId = isOpenStack && proof.context.cloudAccountUid.includes(':')
+      ? proof.context.cloudAccountUid.slice(proof.context.cloudAccountUid.indexOf(':') + 1)
+      : null;
     const parentIds=new Set(proof.resources.filter(row=>['ecs','nat_gateway','vpc','eni'].includes(row.type)).map(row=>row.id));
     for(const row of rows) {
       const key=patrolResourceKey(row),owned=proof.proven.has(key);
       const primary=row.type==='eni'&&row.isPrimary&&row.attachedInstanceId&&proof.proven.has(`ecs:${row.attachedInstanceId}`);
       if(!owned) {if(row.parentId&&parentIds.has(row.parentId)&&!primary) throw new Error('Owned parent contains an unconfirmed cloud dependant');continue;}
       if(!confirmed.has(key)) throw new Error('Cloud inventory changed beyond the confirmed physical plan');
+      if (isOpenStack && expectedOpenStackProjectId && typeof row.raw.projectId === 'string' && row.raw.projectId !== expectedOpenStackProjectId) {
+        throw new Error('OpenStack resource projectId conflicts with target workspace project');
+      }
       if (isOpenStack && row.type === 'ecs' && isProtectedOpenStackContainerHost(row.tags)) {
         throw new Error('Protected container host pool VM cannot be reclaimed');
       }
       const isHotplugContainerPort = isOpenStack && row.type === 'eni' && row.raw.containerPortKind === 'hotplug';
-      if((row.attachedInstanceId&&!parentIds.has(row.attachedInstanceId)&&!isHotplugContainerPort)||row.raw.shared===true||row.raw.IsShared===true) throw new Error('Confirmed resource is occupied by a foreign or shared cloud resource');
+      const eipBoundToConfirmedServer =
+        isOpenStack &&
+        row.type === 'eip' &&
+        typeof row.raw.resolvedServerId === 'string' &&
+        proof.proven.has(`ecs:${row.raw.resolvedServerId}`);
+      if((row.attachedInstanceId&&!parentIds.has(row.attachedInstanceId)&&!isHotplugContainerPort&&!eipBoundToConfirmedServer)||row.raw.shared===true||row.raw.IsShared===true) throw new Error('Confirmed resource is occupied by a foreign or shared cloud resource');
       const tags=row.tags;
       if (isOpenStack) {
         if (tags.CloudWorkspaceId !== undefined && tags.CloudWorkspaceId !== instance.cloudWorkspaceId) {

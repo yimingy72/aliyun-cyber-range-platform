@@ -32,6 +32,19 @@ function fail(phase: string, reason: string): never {
   throw new BadGatewayException(`OpenStack network diagnostics failed at ${phase}: ${reason}`);
 }
 
+function failSanitized(phase: string, error: unknown): never {
+  if (error instanceof BadGatewayException) {
+    throw error;
+  }
+  if (error instanceof OpenStackRequestError) {
+    fail(phase, `OpenStack API rejected (${error.code})`);
+  }
+  if (error instanceof Error && error.message === 'CLOUD_ACCOUNT_IDENTITY_MISMATCH') {
+    fail(phase, 'CLOUD_ACCOUNT_IDENTITY_MISMATCH');
+  }
+  fail(phase, 'unexpected OpenStack transport or runtime error');
+}
+
 function readIdsMap(
   value: Record<string, string> | null | undefined,
   phase: string,
@@ -112,17 +125,15 @@ export async function readOpenStackRangeNetworkDiagnostics(
   }
 
   let client;
+  let session;
   try {
-    ({ client } = await verifyOpenStackAccountIdentity(
+    ({ client, session } = await verifyOpenStackAccountIdentity(
       account,
       frozen.regionId,
       'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
     ));
   } catch (error) {
-    if (error instanceof OpenStackRequestError) {
-      fail('authenticate', `Keystone auth rejected (${error.code})`);
-    }
-    fail('authenticate', error instanceof Error ? error.message : 'OpenStack identity check failed');
+    failSanitized('authenticate', error);
   }
 
   const vpcId = summary.vpcId ? String(summary.vpcId).trim() : null;
@@ -156,10 +167,7 @@ export async function readOpenStackRangeNetworkDiagnostics(
   try {
     listedServers = await client.listServers({}, frozen.regionId);
   } catch (error) {
-    if (error instanceof OpenStackRequestError) {
-      fail('listServers', `Nova query rejected (${error.code})`);
-    }
-    throw error;
+    failSanitized('listServers', error);
   }
   const serversById = new Map<string, OpenStackServer>(listedServers.map((s) => [s.id, s]));
   for (const hostId of hostIds) {
@@ -168,10 +176,7 @@ export async function readOpenStackRangeNetworkDiagnostics(
         const direct = await client.getServer(hostId, frozen.regionId);
         if (direct) serversById.set(direct.id, direct);
       } catch (error) {
-        if (error instanceof OpenStackRequestError) {
-          fail('getServer', `Nova server lookup failed (${error.code})`);
-        }
-        throw error;
+        failSanitized('getServer', error);
       }
     }
   }
@@ -179,25 +184,47 @@ export async function readOpenStackRangeNetworkDiagnostics(
   const hostEntries = Object.entries(summary.hostIds ?? {});
   const hostIdSet = new Set(hostIds);
 
-  // 2. Neutron Ports
-  let allPorts: OpenStackPort[];
-  try {
-    allPorts = await client.listPorts(
-      vpcId ? { network_id: vpcId } : {},
-      frozen.regionId,
-    );
-  } catch (error) {
-    if (error instanceof OpenStackRequestError) {
-      fail('listPorts', `Neutron ports query rejected (${error.code})`);
+  // 2. Discover all involved Neutron network IDs (multi-network ranges span multiple networks via subnets)
+  const networkIds = new Set<string>(vpcId ? [vpcId] : []);
+  if (subnetIds.length > 0) {
+    try {
+      const subnets = await client.listSubnets({ project_id: session.projectId }, frozen.regionId);
+      const subnetIdSet = new Set(subnetIds);
+      for (const subnet of subnets) {
+        if (subnetIdSet.has(subnet.id) && subnet.networkId) {
+          networkIds.add(subnet.networkId);
+        }
+      }
+    } catch (error) {
+      failSanitized('listSubnets', error);
     }
-    throw error;
   }
+
+  // 3. Neutron Ports across all involved networks (plus host device_id fallback if any host is on an unlisted network)
+  const observedPortsById = new Map<string, OpenStackPort>();
+  try {
+    if (networkIds.size > 0) {
+      for (const netId of networkIds) {
+        const netPorts = await client.listPorts(
+          { network_id: netId, project_id: session.projectId },
+          frozen.regionId,
+        );
+        for (const port of netPorts) observedPortsById.set(port.id, port);
+      }
+    } else {
+      const projectPorts = await client.listPorts({ project_id: session.projectId }, frozen.regionId);
+      for (const port of projectPorts) observedPortsById.set(port.id, port);
+    }
+  } catch (error) {
+    failSanitized('listPorts', error);
+  }
+  const allPorts = [...observedPortsById.values()];
 
   const relevantPorts = allPorts.filter(
     (port) =>
       (port.deviceId && hostIdSet.has(port.deviceId)) ||
       persistedSecondaryPortIds.includes(port.id) ||
-      (vpcId !== null && port.networkId === vpcId),
+      networkIds.has(port.networkId),
   );
   const portsById = new Map<string, OpenStackPort>(relevantPorts.map((port) => [port.id, port]));
   const portsByHost = new Map<string, OpenStackPort[]>();
@@ -333,12 +360,9 @@ export async function readOpenStackRangeNetworkDiagnostics(
   // 3. Neutron Security Groups
   let allSecurityGroups: OpenStackSecurityGroup[];
   try {
-    allSecurityGroups = await client.listSecurityGroups({}, frozen.regionId);
+    allSecurityGroups = await client.listSecurityGroups({ project_id: session.projectId }, frozen.regionId);
   } catch (error) {
-    if (error instanceof OpenStackRequestError) {
-      fail('listSecurityGroups', `Neutron security groups query rejected (${error.code})`);
-    }
-    throw error;
+    failSanitized('listSecurityGroups', error);
   }
   const targetSgIds = new Set<string>([
     ...persistedSgIds,
@@ -390,12 +414,9 @@ export async function readOpenStackRangeNetworkDiagnostics(
   // 4. Neutron Routers
   let allRouters: OpenStackRouter[];
   try {
-    allRouters = await client.listRouters({}, frozen.regionId);
+    allRouters = await client.listRouters({ project_id: session.projectId }, frozen.regionId);
   } catch (error) {
-    if (error instanceof OpenStackRequestError) {
-      fail('listRouters', `Neutron routers query rejected (${error.code})`);
-    }
-    throw error;
+    failSanitized('listRouters', error);
   }
   const routerPortRouterIds = new Set(
     allPorts
@@ -403,7 +424,7 @@ export async function readOpenStackRangeNetworkDiagnostics(
         (port) =>
           port.deviceOwner?.startsWith('network:router_interface') &&
           port.deviceId &&
-          ((vpcId && port.networkId === vpcId) ||
+          (networkIds.has(port.networkId) ||
             port.fixedIps.some((fixed) => subnetIds.includes(fixed.subnetId))),
       )
       .map((port) => port.deviceId!),
@@ -427,12 +448,9 @@ export async function readOpenStackRangeNetworkDiagnostics(
   // 5. Neutron Floating IPs
   let allFloatingIps: OpenStackFloatingIp[];
   try {
-    allFloatingIps = await client.listFloatingIps({}, frozen.regionId);
+    allFloatingIps = await client.listFloatingIps({ project_id: session.projectId }, frozen.regionId);
   } catch (error) {
-    if (error instanceof OpenStackRequestError) {
-      fail('listFloatingIps', `Neutron floating IPs query rejected (${error.code})`);
-    }
-    throw error;
+    failSanitized('listFloatingIps', error);
   }
   const routerIdSet = new Set(relevantRouters.map((r) => r.id));
   const relevantFloatingIps = allFloatingIps.filter((fip) => {
@@ -509,10 +527,7 @@ export async function readOpenStackRangeNetworkDiagnostics(
         }
         continue;
       }
-      if (error instanceof OpenStackRequestError) {
-        fail('listPortForwardings', `Neutron port forwardings query rejected (${error.code})`);
-      }
-      throw error;
+      failSanitized('listPortForwardings', error);
     }
     for (const pf of pfs) {
       const targetPort = portsById.get(pf.internalPortId);

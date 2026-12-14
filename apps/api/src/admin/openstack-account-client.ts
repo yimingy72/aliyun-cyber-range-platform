@@ -17,9 +17,15 @@ export function resolveOpenStackNoVncPublicBaseUrl(
   return fromEnv || undefined;
 }
 
+export type OpenStackClientOverrides = {
+  timeoutMs?: number;
+  maxRetries?: number;
+};
+
 export function createOpenStackClient(
   account: SystemCloudAccountContext,
   regionId?: string,
+  overrides?: OpenStackClientOverrides,
 ): OpenStackClient {
   if (account.provider !== 'openstack' || !account.accountUidResolved || !account.providerConfig) {
     throw new ConflictException('OpenStack 云账号配置不完整或未核验。');
@@ -34,6 +40,8 @@ export function createOpenStackClient(
     accessKeyId: account.accessKeyId,
     accessKeySecret: account.accessKeySecret,
     regionId: regionId ?? account.defaultRegion,
+    ...(overrides?.timeoutMs !== undefined ? { timeoutMs: overrides.timeoutMs } : {}),
+    ...(overrides?.maxRetries !== undefined ? { maxRetries: overrides.maxRetries } : {}),
   });
 }
 
@@ -41,8 +49,9 @@ export async function verifyOpenStackAccountIdentity(
   account: SystemCloudAccountContext,
   regionId?: string,
   errorMessage = 'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+  overrides?: OpenStackClientOverrides,
 ) {
-  const client = createOpenStackClient(account, regionId);
+  const client = createOpenStackClient(account, regionId, overrides);
   const session = await client.authenticate();
   const actualUid = buildOpenStackAccountUid(account.providerConfig!.authUrl, session.projectId);
   if (!account.accountUid || actualUid !== account.accountUid) {
@@ -232,8 +241,11 @@ const PROTECTED_CONTAINER_POOL_STATES = new Set([
 ]);
 
 /**
- * Container host VMs (carrying `ContainerHostPoolId`) that are in a warm/idle pool
- * or hold an active lease MUST NEVER be treated as orphans or deleted.
+ * Fail-closed protection for container host pool VMs (carrying `ContainerHostPoolId`).
+ * Any server with `ContainerHostPoolId` is protected by default and MUST NEVER be treated
+ * as an ordinary range orphan or deleted unless it explicitly carries the platform
+ * decommission marker (`ContainerHostDecommissioned=true`), is bound to a `RangeInstanceId`,
+ * and is verified not to be in an active/idle pool or active lease state.
  */
 export function isProtectedOpenStackContainerHost(
   metadata: Record<string, string> | null | undefined,
@@ -241,7 +253,9 @@ export function isProtectedOpenStackContainerHost(
   if (!metadata || !metadata.ContainerHostPoolId?.trim()) {
     return false;
   }
-  if (!metadata.RangeInstanceId?.trim()) {
+  const decommissioned =
+    (metadata.ContainerHostDecommissioned ?? '').trim().toLowerCase() === 'true';
+  if (!decommissioned || !metadata.RangeInstanceId?.trim()) {
     return true;
   }
   if (metadata.ContainerHostPoolIdle === 'true' || metadata.ContainerHostActiveLease === 'true') {
