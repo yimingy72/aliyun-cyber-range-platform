@@ -45,10 +45,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-:is(.list, .nodes) [data-slot='table'] td:is([data-column-id='timeRange'], [data-column-id='time-range']) {
-  font-family: var(--font-mono, ui-monospace), monospace;
-}
-
 :is(.list, .nodes) td[data-column-id='status'] {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -61,7 +57,26 @@
 }
 
 .list [data-slot='table'] td.member[data-column-id='name'] {
-  padding-inline-start: 1.125rem;
+  position: relative;
+  padding-inline-start: 2.75rem;
+}
+
+.list [data-slot='table'] td.member[data-column-id='name']::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 1.1875rem;
+  width: 1.5px;
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  pointer-events: none;
+}
+
+:global(html[data-platform-theme='cel']) .list [data-slot='table'] td.member[data-column-id='name']::before {
+  background: color-mix(in srgb, var(--cel-ink) 24%, transparent);
+}
+
+:global(html[data-platform-theme='data-dense']) .list [data-slot='table'] td.member[data-column-id='name']::before {
+  background: var(--dense-line);
 }
 
 .rangeNamePrimary {
@@ -69,27 +84,63 @@
   min-width: 0;
   min-height: 1.5rem;
   align-items: center;
+  gap: 4px;
 }
 
-.rangeBatchMeta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 4px;
-  padding-inline-start: calc(1.5rem + 4px);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.125rem;
-  white-space: normal;
-  word-break: keep-all;
+.batchExpandButton {
+  width: 1.5rem;
+  height: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.expandSpacer {
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex-shrink: 0;
+}
+
+:global(html[data-platform-theme='data-dense']) .expandSpacer {
+  width: 26px;
+}
+
+:global(html[data-platform-theme='data-dense']) .list [data-range-directory] {
+  --instance-status-width: calc(6.75rem / var(--range-column-scale, 1));
+}
+
+.batchCountTag {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: 1.125rem;
+  padding-inline: 5px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
   color: var(--muted-foreground);
-}
-
-.rangeBatchMetaItem {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-:global(html[data-platform-theme='data-dense']) .rangeBatchMeta {
-  padding-inline-start: calc(26px + 4px);
+:global(html[data-platform-theme='cel']) .batchCountTag {
+  border: 1.5px solid color-mix(in srgb, var(--cel-ink) 45%, transparent);
+  border-radius: 0;
+  background: var(--cel-paper);
+  color: var(--cel-ink);
+  font-weight: 800;
+}
+
+:global(html[data-platform-theme='data-dense']) .batchCountTag {
+  border: 1px solid var(--dense-line);
+  border-radius: var(--dense-radius);
+  background: var(--dense-surface);
+  color: var(--dense-muted);
 }
 
 .rangeStatusCell {
@@ -98,48 +149,67 @@
   align-items: center;
 }
 
-.rangeBatchStatus {
+.batchStatusBadges {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 4px;
-  padding-block: 3px;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.125rem;
-  white-space: normal;
-  word-break: keep-all;
-  overflow-wrap: break-word;
+  gap: 4px;
+  min-width: 0;
 }
 
-.rangeBatchStatusItem {
+.compactTimeRangeInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
   white-space: nowrap;
 }
 
-.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2), .stackedMeta) td[data-column-id] {
+.list [data-slot='table-body'] tr[data-row-kind='batch'][data-expanded='true'] {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.list [data-slot='table-body'] tr[data-row-kind='member'] {
+  background: color-mix(in srgb, var(--muted) 22%, transparent);
+}
+
+.list [data-slot='table-body'] tr[data-row-kind='member']:hover {
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+}
+
+:global(html[data-platform-theme='data-dense']) .list [data-slot='table-body'] tr[data-row-kind='member'] {
+  --admin-row-surface: color-mix(in srgb, var(--dense-surface) 80%, var(--card));
+}
+
+:global(html[data-platform-theme='data-dense']) .list [data-slot='table-body'] tr[data-row-kind='member']:hover {
+  --admin-row-surface: var(--accent);
+}
+
+.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2)) td[data-column-id] {
   vertical-align: top;
 }
 
-.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2), .stackedMeta) td[data-column-id]:not([data-column-id='actions']) {
+.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2)) td[data-column-id]:not([data-column-id='actions']) {
   padding-top: 10px;
   padding-bottom: 10px;
 }
 
-.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2), .stackedMeta) td[data-column-id]:not([data-column-id='name'], [data-column-id='status'], [data-column-id='actions']) {
+.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2)) td[data-column-id]:not([data-column-id='name'], [data-column-id='status'], [data-column-id='actions']) {
   line-height: 1.5rem;
 }
 
-.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2), .stackedMeta) td[data-column-id='actions'] {
+.list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2)) td[data-column-id='actions'] {
   padding-top: 8px;
   padding-bottom: 8px;
 }
 
-:global(html[data-platform-theme='data-dense']) .list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2), .stackedMeta) td[data-column-id] {
+:global(html[data-platform-theme='data-dense']) .list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2)) td[data-column-id] {
   padding-top: 6px;
   padding-bottom: 6px;
 }
 
-:global(html[data-platform-theme='data-dense']) .list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2), .stackedMeta) td[data-column-id]:not([data-column-id='name'], [data-column-id='status'], [data-column-id='actions']) {
+:global(html[data-platform-theme='data-dense']) .list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2)) td[data-column-id]:not([data-column-id='name'], [data-column-id='status'], [data-column-id='actions']) {
   line-height: 1.375rem;
 }
 
@@ -162,8 +232,8 @@
 @container instances (width < 32rem) {
   :is(.list, .nodes) [data-slot='admin-data-table-frame'] {
     --admin-table-min-width: 100%;
-    --instance-actions-width: 6.5rem;
-    --instance-status-width: 5.5rem;
+    --instance-actions-width: 6rem;
+    --instance-status-width: 6rem;
   }
 
   .nodes [data-slot='admin-data-table-frame'] {
@@ -171,7 +241,13 @@
   }
 
   .list [data-range-directory] {
-    --instance-status-width: calc(5.5rem / var(--range-column-scale, 1));
+    --instance-status-width: calc(6rem / var(--range-column-scale, 1));
+  }
+
+  .list td[data-column-id='status'] [data-slot='badge'] {
+    font-size: 11px;
+    padding-inline: 5px;
+    white-space: nowrap;
   }
 
   :is(.list, .nodes) td[data-column-id='actions'] > div {
@@ -200,9 +276,62 @@
     padding-inline: 4px;
   }
 
-  .list [data-slot='table'] td.member[data-column-id='name'] {
-    padding-inline-start: 1rem;
+  .expandSpacer {
+    display: none;
   }
+
+  .list [data-slot='table'] td.member[data-column-id='name'] {
+    padding-inline-start: 1.5rem;
+  }
+
+  .list [data-slot='table'] td.member[data-column-id='name']::before {
+    inset-inline-start: 0.625rem;
+  }
+}
+
+@container instances (width >= 88rem) {
+  :global(html) .list [data-instance-table='range-active'] [data-range-directory][data-column-level='detail'] col[data-dense-column='name'] { width: 23% !important; }
+  :global(html) .list [data-instance-table='range-active'] [data-range-directory][data-column-level='detail'] col[data-dense-column='template'] { width: 19% !important; }
+  :global(html) .list [data-instance-table='range-active'] [data-range-directory][data-column-level='detail'] col[data-dense-column='dnatPublicIp'] { width: 11% !important; }
+  :global(html) .list [data-instance-table='range-active'] [data-range-directory][data-column-level='detail'] col[data-dense-column='createdAt'] { width: 13% !important; }
+  :global(html) .list [data-instance-table='range-active'] [data-range-directory][data-column-level='detail'] col[data-dense-column='createdBy'] { width: 8% !important; }
+  :global(html) .list [data-instance-table='range-active'] [data-range-directory][data-column-level='detail'] col[data-dense-column='status'] { width: 14% !important; }
+  :global(html) .list [data-instance-table='range-active'] [data-range-directory][data-column-level='detail'] col[data-dense-column='actions'] { width: 12% !important; }
+
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='name'] { width: 20.5% !important; }
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='template'] { width: 18% !important; }
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='dnatPublicIp'] { width: 9.5% !important; }
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='timeRange'] { width: 16% !important; }
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='duration'] { width: 7.5% !important; }
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='createdBy'] { width: 6.5% !important; }
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='status'] { width: 12.5% !important; }
+  :global(html) .list [data-instance-table='range-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='actions'] { width: 9.5% !important; }
+
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='name'] { width: 20% !important; }
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='image'] { width: 18% !important; }
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='public-ip'] { width: 9.5% !important; }
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='credentials'] { width: 12% !important; }
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='expires-at'] { width: 11.5% !important; }
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='created-by'] { width: 6.5% !important; }
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='status'] { width: 11.5% !important; }
+  :global(html) .list [data-instance-table='single-active']:has(col[data-dense-column='actions']) [data-range-directory][data-column-level='detail'] col[data-dense-column='actions'] { width: 11% !important; }
+
+  :global(html) .list [data-instance-table='single-active']:not(:has(col[data-dense-column='actions'])) [data-range-directory][data-column-level='detail'] col[data-dense-column='name'] { width: 22% !important; }
+  :global(html) .list [data-instance-table='single-active']:not(:has(col[data-dense-column='actions'])) [data-range-directory][data-column-level='detail'] col[data-dense-column='image'] { width: 20% !important; }
+  :global(html) .list [data-instance-table='single-active']:not(:has(col[data-dense-column='actions'])) [data-range-directory][data-column-level='detail'] col[data-dense-column='public-ip'] { width: 11% !important; }
+  :global(html) .list [data-instance-table='single-active']:not(:has(col[data-dense-column='actions'])) [data-range-directory][data-column-level='detail'] col[data-dense-column='credentials'] { width: 13% !important; }
+  :global(html) .list [data-instance-table='single-active']:not(:has(col[data-dense-column='actions'])) [data-range-directory][data-column-level='detail'] col[data-dense-column='expires-at'] { width: 12.5% !important; }
+  :global(html) .list [data-instance-table='single-active']:not(:has(col[data-dense-column='actions'])) [data-range-directory][data-column-level='detail'] col[data-dense-column='created-by'] { width: 8% !important; }
+  :global(html) .list [data-instance-table='single-active']:not(:has(col[data-dense-column='actions'])) [data-range-directory][data-column-level='detail'] col[data-dense-column='status'] { width: 13.5% !important; }
+
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='name'] { width: 20.5% !important; }
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='image'] { width: 18% !important; }
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='public-ip'] { width: 9.5% !important; }
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='time-range'] { width: 16% !important; }
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='duration'] { width: 7.5% !important; }
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='created-by'] { width: 6.5% !important; }
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='status'] { width: 12.5% !important; }
+  :global(html) .list [data-instance-table='single-history'] [data-range-directory][data-column-level='detail'] col[data-dense-column='actions'] { width: 9.5% !important; }
 }
 
 .summary,
@@ -250,117 +379,10 @@
   margin-top: 1px;
 }
 
-.stackedMeta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 1px;
-}
-
-.stackedPrimary {
-  display: block;
-  min-height: 1.5rem;
-  line-height: 1.5rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-:global(html[data-platform-theme='data-dense']) .stackedPrimary {
-  min-height: 1.375rem;
-  line-height: 1.375rem;
-}
-
-.stackedSub {
-  display: block;
-  font-family: var(--platform-font-sans);
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 1.125rem;
-  color: var(--muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.timeRangeLine {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.timeRangeLine:first-child {
-  min-height: 1.5rem;
-  line-height: 1.5rem;
-}
-
-:global(html[data-platform-theme='data-dense']) .timeRangeLine:first-child {
-  min-height: 1.375rem;
-  line-height: 1.375rem;
-}
-
-.timeRangeLine:nth-child(2) {
-  line-height: 1.125rem;
-  color: var(--muted-foreground);
-}
-
-.timeRangeTag {
-  flex-shrink: 0;
-  font-family: var(--platform-font-sans);
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-
-.inlineMetaValue .stackedMeta {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 6px;
-}
-
-.inlineMetaValue .stackedPrimary,
-.inlineMetaValue .stackedSub {
-  display: inline;
-  min-height: 0;
-  line-height: inherit;
-  font-size: inherit;
-}
-
-.inlineMetaValue .stackedMeta:has(.timeRangeLine) {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.inlineMetaValue .timeRangeLine {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  min-height: 0;
-  line-height: inherit;
-  font-size: inherit;
-  white-space: normal;
-}
-
-.inlineMetaValue .timeRangeTag {
-  margin-inline-end: 0;
-}
-
-.inlineMetaValue .stackedSub {
-  margin-inline-start: 0;
-}
-
 @container instances (width >= 68rem) {
   tr[data-row-kind='batch'] .inlineMeta,
   tr[data-row-kind='batch'] .toggle {
     padding-inline-start: calc(1.5rem + 4px);
-  }
-
-  :global(html[data-platform-theme='data-dense']) tr[data-row-kind='batch'] .inlineMeta,
-  :global(html[data-platform-theme='data-dense']) tr[data-row-kind='batch'] .toggle {
-    padding-inline-start: calc(26px + 4px);
   }
 }
 
