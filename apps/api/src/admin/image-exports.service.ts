@@ -555,10 +555,16 @@ export class ImageExportsService {
       sourceStream.pipe(counter);
 
       try {
+        const effectiveContentLength =
+          glanceDownload.contentLength !== undefined
+            ? glanceDownload.contentLength
+            : task.sizeBytes !== null && task.sizeBytes > 0
+              ? task.sizeBytes
+              : undefined;
         await swiftClient.putObjectStream(task.containerName!, task.objectKey!, counter, {
           regionId: task.regionId,
           contentType: glanceDownload.contentType || 'application/octet-stream',
-          ...(glanceDownload.contentLength !== undefined ? { contentLength: glanceDownload.contentLength } : {}),
+          ...(effectiveContentLength !== undefined ? { contentLength: effectiveContentLength } : {}),
           deleteAtEpochSec: objectDeleteAtEpochSec,
           metadata: {
             'export-id': task.id,

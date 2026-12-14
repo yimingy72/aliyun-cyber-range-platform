@@ -34,8 +34,10 @@ import {
   normalizeOpenStackImageStatus,
   parseOpenStackBlockDeviceMapping,
   resolveOpenStackHardwareProperties,
+  sanitizeOpenStackErrorMessage,
   type OpenStackGlanceHardwareProperties,
 } from './openstack-image-helpers';
+import { OpenStackRequestError } from './openstack-client';
 import type { OpenStackImage } from './openstack-types';
 
 const PENDING_OPENSTACK_SNAPSHOTS_MARKER = '::pending-cinder-snaps=';
@@ -408,7 +410,12 @@ export class ImageCatalogService {
     }
     const accountContext = await this.selectedContext();
     const client = createOpenStackImageClient(accountContext, asset.regionId);
-    const glanceImage = await client.getImage(asset.imageId, asset.regionId);
+    let glanceImage: OpenStackImage | null;
+    try {
+      glanceImage = await client.getImage(asset.imageId, asset.regionId);
+    } catch (error) {
+      throw this.mapOpenStackGlanceError(error, accountContext, '查询 OpenStack Glance 镜像硬件属性失败');
+    }
     if (!glanceImage) {
       throw new NotFoundException('OpenStack Glance 镜像不存在。');
     }
@@ -465,11 +472,16 @@ export class ImageCatalogService {
       if (Object.keys(resolvedProps).length > 0) {
         const accountContext = await this.selectedContext();
         const client = createOpenStackImageClient(accountContext, asset.regionId);
-        const patchedImage = await client.updateImageProperties(
-          asset.imageId,
-          resolvedProps as Record<string, string | null>,
-          asset.regionId,
-        );
+        let patchedImage: OpenStackImage;
+        try {
+          patchedImage = await client.updateImageProperties(
+            asset.imageId,
+            resolvedProps as Record<string, string | null>,
+            asset.regionId,
+          );
+        } catch (error) {
+          throw this.mapOpenStackGlanceError(error, accountContext, '更新 OpenStack Glance 硬件属性失败');
+        }
         updatedGlanceProperties = extractOpenStackHardwareProperties(patchedImage);
         if (resolvedProps.os_type) {
           const source = await this.resolvePlatformAssetSnapshot(asset);
@@ -873,6 +885,29 @@ export class ImageCatalogService {
         sourceSnapshotId: item.sourceSnapshotId,
       })),
     };
+  }
+
+  private mapOpenStackGlanceError(
+    error: unknown,
+    accountContext: { accessKeyId?: string; accessKeySecret?: string },
+    fallbackMessage: string,
+  ): Error {
+    const secrets = [accountContext.accessKeyId, accountContext.accessKeySecret].filter(
+      (value): value is string => typeof value === 'string' && value.length > 0,
+    );
+    const sanitized = sanitizeOpenStackErrorMessage(error, secrets, fallbackMessage);
+    if (error instanceof OpenStackRequestError) {
+      if (error.status === 404) {
+        return new NotFoundException('OpenStack Glance 镜像不存在。');
+      }
+      if (error.status === 403) {
+        return new ForbiddenException(sanitized);
+      }
+      if (error.status === 400) {
+        return new BadRequestException(sanitized);
+      }
+    }
+    return new BadGatewayException(sanitized);
   }
 
   private async getScopedPlatformAssetOrThrow(

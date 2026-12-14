@@ -491,10 +491,8 @@ export class OpenStackSwiftClient {
       return this.putSloFromStream(container, key, data, sloSegmentSize, options);
     }
 
-    // Unknown length: read up to sloThreshold + 1 bytes? No, keep memory bounded:
-    // if sloSegmentSize <= sloThreshold, stream into single object unless we detect overflow;
-    // when unknown length AND caller explicitly wants SLO-capable streaming, buffer at most one segment.
-    if (options.sloThresholdBytes !== undefined && sloSegmentSize <= sloThreshold) {
+    // Unknown length: buffer at most one segment so streams exceeding the threshold still switch to SLO.
+    if (sloSegmentSize <= sloThreshold) {
       return this.putSloOrSingleUnknownLength(container, key, data, sloThreshold, sloSegmentSize, options);
     }
 
@@ -558,6 +556,8 @@ export class OpenStackSwiftClient {
     const flushSegment = async (buf: Buffer) => {
       const partNo = String(segments.length + 1).padStart(6, '0');
       const segmentKey = `${key}.segments/${partNo}`;
+      // Record before PUT so abort/timeout races still clean up a segment Swift may have persisted.
+      uploadedSegmentKeys.push(segmentKey);
       const res = await this.putSingleObject(container, segmentKey, buf, {
         regionId: options.regionId,
         contentType: 'application/octet-stream',
@@ -567,7 +567,6 @@ export class OpenStackSwiftClient {
         abortSignal: options.abortSignal,
       });
       const etag = res.etag || createHash('md5').update(buf).digest('hex');
-      uploadedSegmentKeys.push(segmentKey);
       segments.push({
         path: `/${container}/${segmentKey}`,
         etag,
@@ -641,6 +640,8 @@ export class OpenStackSwiftClient {
     const flushSegment = async (buf: Buffer) => {
       const partNo = String(segments.length + 1).padStart(6, '0');
       const segmentKey = `${key}.segments/${partNo}`;
+      // Record before PUT so abort/timeout races still clean up a segment Swift may have persisted.
+      uploadedSegmentKeys.push(segmentKey);
       const res = await this.putSingleObject(container, segmentKey, buf, {
         regionId: options.regionId,
         contentType: 'application/octet-stream',
@@ -650,7 +651,6 @@ export class OpenStackSwiftClient {
         abortSignal: options.abortSignal,
       });
       const etag = res.etag || createHash('md5').update(buf).digest('hex');
-      uploadedSegmentKeys.push(segmentKey);
       segments.push({
         path: `/${container}/${segmentKey}`,
         etag,
@@ -771,7 +771,8 @@ export class OpenStackSwiftClient {
 
   /**
    * Deletes a Swift SLO manifest AND all its backing segments atomically (`DELETE ?multipart-manifest=delete`),
-   * falling back cleanly if the object was a regular single object or already 404.
+   * inspecting Swift's HTTP 200 bulk-delete JSON/text payload and falling back cleanly when the target
+   * is a regular single object (`400 Bad Request` / `Not an SLO manifest`) or already 404.
    */
   async deleteSloObject(
     containerName: string,
@@ -785,15 +786,104 @@ export class OpenStackSwiftClient {
       const response = await this.dispatch({
         method: 'DELETE',
         url: `${baseUrl}/${encodeURIComponent(container)}/${encodeSwiftObjectKey(key)}?multipart-manifest=delete`,
-        headers: { 'X-Auth-Token': token },
+        headers: {
+          'X-Auth-Token': token,
+          Accept: 'application/json',
+        },
         timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
         operation: 'deleteSloObject',
         extraSecrets: [token],
       });
-      void response.body?.cancel();
+      const rawBody = await response.text().catch(() => '');
+      const trimmed = rawBody.trim();
+      if (!trimmed) {
+        return;
+      }
+
+      let responseStatus = '';
+      let responseBody = '';
+      let numberDeleted: number | undefined;
+      let numberNotFound: number | undefined;
+      const errorEntries: string[] = [];
+
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+          if (typeof parsed['Response Status'] === 'string') {
+            responseStatus = parsed['Response Status'].trim();
+          }
+          if (typeof parsed['Response Body'] === 'string') {
+            responseBody = parsed['Response Body'].trim();
+          }
+          if (typeof parsed['Number Deleted'] === 'number') {
+            numberDeleted = parsed['Number Deleted'];
+          }
+          if (typeof parsed['Number Not Found'] === 'number') {
+            numberNotFound = parsed['Number Not Found'];
+          }
+          if (Array.isArray(parsed.Errors)) {
+            for (const entry of parsed.Errors) {
+              if (Array.isArray(entry)) {
+                errorEntries.push(entry.map((item) => String(item ?? '')).join(': '));
+              } else if (entry !== undefined && entry !== null) {
+                errorEntries.push(String(entry));
+              }
+            }
+          }
+        } catch {
+          responseBody = trimmed;
+        }
+      } else {
+        const statusMatch = /^Response Status:\s*(.+)$/mi.exec(trimmed);
+        if (statusMatch?.[1]) {
+          responseStatus = statusMatch[1].trim();
+        }
+        responseBody = trimmed;
+      }
+
+      const statusCode = Number(/^(\d{3})\b/.exec(responseStatus)?.[1]);
+      const combined = [responseStatus, responseBody, ...errorEntries].filter(Boolean).join(' | ');
+
+      if (statusCode === 400 || /not an slo manifest/i.test(combined)) {
+        await this.deleteObject(container, key, options);
+        return;
+      }
+
+      const non404Errors = errorEntries.filter((entry) => !/\b404\b|not found/i.test(entry));
+      const isPureNotFound =
+        statusCode === 404 ||
+        (numberNotFound !== undefined && numberNotFound > 0 && (numberDeleted ?? 0) === 0 && non404Errors.length === 0);
+
+      if (isPureNotFound) {
+        if (options.ignoreNotFound) {
+          return;
+        }
+        throw new OpenStackRequestError({
+          status: 404,
+          code: 'SWIFT_OBJECT_NOT_FOUND',
+          message: `Swift object ${container}/${key} not found`,
+          service: 'object-store',
+          operation: 'deleteSloObject',
+          retryable: false,
+        });
+      }
+
+      const hasFailureStatus = Number.isFinite(statusCode) && statusCode >= 400;
+      const relevantErrors = options.ignoreNotFound ? non404Errors : errorEntries;
+      if (hasFailureStatus || relevantErrors.length > 0) {
+        const resolvedStatus = hasFailureStatus ? statusCode : 502;
+        throw new OpenStackRequestError({
+          status: resolvedStatus,
+          code: 'SWIFT_SLO_DELETE_FAILED',
+          message: `Swift SLO bulk delete failed (${responseStatus || resolvedStatus}): ${relevantErrors.join('; ') || responseBody || 'unknown error'}`.slice(0, 512),
+          service: 'object-store',
+          operation: 'deleteSloObject',
+          retryable: resolvedStatus >= 500 || resolvedStatus === 429,
+        });
+      }
     } catch (error) {
       if (error instanceof OpenStackRequestError && error.status === 400) {
-        // Not a manifest (plain single object) -> delete normally
+        // Not a manifest (plain single object, e.g. Ceph RGW) -> delete normally
         await this.deleteObject(container, key, options);
         return;
       }

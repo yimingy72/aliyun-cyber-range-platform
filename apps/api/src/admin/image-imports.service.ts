@@ -885,7 +885,14 @@ export class ImageImportsService {
   }
 
   private async refreshImportClaimed(existingJob: ImageImportJobRow) {
-    if (existingJob.status === 'failed' && !existingJob.imageId && !existingJob.submissionRejected) existingJob = await this.updateJob(existingJob, { status: 'importing' });
+    if (
+      existingJob.status === 'failed' &&
+      !existingJob.imageId &&
+      !existingJob.submissionRejected &&
+      (existingJob.cloudProvider ?? 'alibaba_cloud') !== 'openstack'
+    ) {
+      existingJob = await this.updateJob(existingJob, { status: 'importing' });
+    }
     if (existingJob.status !== 'importing') return this.toView(existingJob);
     let job = await this.updateJob(existingJob, { lastPolledAt: new Date() });
     try {
@@ -1017,6 +1024,11 @@ export class ImageImportsService {
               snapshotCleanupCompletedAt: null,
               status: 'failed',
               imageId: { not: null },
+            },
+            {
+              cloudProvider: 'openstack',
+              temporaryObjectDeletedAt: null,
+              status: { in: ['available', 'failed', 'cancelled'] },
             },
           ],
         },
@@ -1449,16 +1461,25 @@ export class ImageImportsService {
   private async cancelExpiredUpload(job: ImageImportJobRow) {
     if (!((job.status === 'awaiting_upload' && (!job.uploadCompletedAt || job.submissionRejected)) || (job.status === 'failed' && job.submissionRejected)) || job.imageId || job.uploadExpiresAt > new Date()) return;
     if ((job.cloudProvider ?? 'alibaba_cloud') === 'openstack') {
-      if (this.readOpenStackProof(job)?.uploadMode === 'swift_slo') {
+      const isSwiftSlo = this.isOpenStackSwiftSlo(job);
+      let sloCleaned = !isSwiftSlo;
+      if (isSwiftSlo) {
         const context = await this.boundContext(job).catch(() => null);
         if (context) {
-          await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+          try {
+            await this.cleanupOpenStackSloObjects(context, job);
+            sloCleaned = true;
+          } catch {
+            sloCleaned = false;
+          }
         }
       }
       await this.updateJob(job, {
         status: 'cancelled',
-        temporaryObjectDeletedAt: new Date(),
-        errorMessage: '上传会话已过期，任务已自动取消。',
+        ...(sloCleaned ? { temporaryObjectDeletedAt: new Date() } : {}),
+        errorMessage: sloCleaned
+          ? '上传会话已过期，任务已自动取消。'
+          : '上传会话已过期，任务已自动取消；Swift 分段清理待后台重试。',
       });
       return;
     }
@@ -1481,7 +1502,16 @@ export class ImageImportsService {
   }
 
   private async cleanupTerminalArtifacts(job: ImageImportJobRow) {
-    if (!['available', 'failed', 'cancelled'].includes(job.status) || (job.status === 'failed' && !job.imageId)) return job;
+    const needsOpenStackTempCleanup =
+      (job.cloudProvider ?? 'alibaba_cloud') === 'openstack' &&
+      job.temporaryObjectDeletedAt === null &&
+      ['available', 'failed', 'cancelled'].includes(job.status);
+    if (
+      !['available', 'failed', 'cancelled'].includes(job.status) ||
+      (job.status === 'failed' && !job.imageId && !needsOpenStackTempCleanup)
+    ) {
+      return job;
+    }
     try {
       const context = await this.boundContext(job);
       const imageCleaned =
@@ -1579,6 +1609,16 @@ export class ImageImportsService {
       return job;
     }
     if (context.provider === 'openstack') {
+      if (this.isOpenStackSwiftSlo(job)) {
+        await this.cleanupOpenStackSloObjects(context, job);
+        return this.updateJob(job, {
+          temporaryObjectDeletedAt: new Date(),
+          ...(job.status === 'available' ? { errorMessage: null } : {}),
+          ...(job.status === 'failed' || job.status === 'cancelled'
+            ? { errorMessage: this.withoutTerminalCleanupErrors(job.errorMessage) }
+            : {}),
+        });
+      }
       return this.updateJob(job, { temporaryObjectDeletedAt: new Date() });
     }
 
@@ -1769,12 +1809,20 @@ export class ImageImportsService {
   private async refreshOpenStackImport(context: ImportContext, job: ImageImportJobRow): Promise<ImageImportJobRow> {
     if (!job.imageId) {
       if (job.uploadExpiresAt <= new Date() || this.hasExceededImportDuration(job)) {
-        if (this.readOpenStackProof(job)?.uploadMode === 'swift_slo') {
-          await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+        const isSwiftSlo = this.isOpenStackSwiftSlo(job);
+        let sloCleaned = !isSwiftSlo || Boolean(job.temporaryObjectDeletedAt);
+        if (isSwiftSlo && !job.temporaryObjectDeletedAt) {
+          try {
+            await this.cleanupOpenStackSloObjects(context, job);
+            sloCleaned = true;
+          } catch {
+            sloCleaned = false;
+          }
         }
         return this.updateJob(job, {
           status: 'failed',
-          temporaryObjectDeletedAt: new Date(),
+          submissionRejected: true,
+          ...(sloCleaned ? { temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date() } : {}),
           errorMessage: 'OpenStack 镜像上传未生成 Glance 镜像记录，任务已超时失败。',
         });
       }
@@ -1792,9 +1840,10 @@ export class ImageImportsService {
     const imageId = job.imageId!;
     const glanceImage = await client.getImage(imageId, context.regionId);
     if (!glanceImage) {
+      const isSwiftSlo = this.isOpenStackSwiftSlo(job);
       const failed = await this.updateJob(job, {
         status: 'failed',
-        temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date(),
+        ...(!isSwiftSlo ? { temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date() } : {}),
         cloudImageDeletedAt: new Date(),
         snapshotCleanupCompletedAt: new Date(),
         errorMessage: 'OpenStack Glance 镜像已被删除或不存在。',
@@ -1909,9 +1958,20 @@ export class ImageImportsService {
       return job;
     }
 
+    const isSwiftSlo = this.isOpenStackSwiftSlo(job);
+    let sloCleaned = !isSwiftSlo || Boolean(job.temporaryObjectDeletedAt);
+    if (isSwiftSlo && !job.temporaryObjectDeletedAt) {
+      try {
+        await this.cleanupOpenStackSloObjects(context, job);
+        sloCleaned = true;
+      } catch {
+        sloCleaned = false;
+      }
+    }
+
     return this.updateJob(job, {
       status: 'available',
-      temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date(),
+      ...(sloCleaned ? { temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date() } : {}),
       errorMessage: null,
     });
   }
@@ -1937,8 +1997,15 @@ export class ImageImportsService {
     job: ImageImportJobRow,
   ): Promise<ImageImportJobRow> {
     const client = createOpenStackImageClient(context, context.regionId);
-    if (this.readOpenStackProof(job)?.uploadMode === 'swift_slo') {
-      await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+    const isSwiftSlo = this.isOpenStackSwiftSlo(job);
+    let sloCleaned = !isSwiftSlo || Boolean(job.temporaryObjectDeletedAt);
+    if (isSwiftSlo && !job.temporaryObjectDeletedAt) {
+      try {
+        await this.cleanupOpenStackSloObjects(context, job);
+        sloCleaned = true;
+      } catch {
+        sloCleaned = false;
+      }
     }
     if (!job.cloudImageDeletedAt && job.imageId) {
       await client.deleteImage(job.imageId, { regionId: context.regionId, ignoreNotFound: true });
@@ -1969,7 +2036,7 @@ export class ImageImportsService {
     }
     return this.updateJob(job, {
       snapshotCleanupCompletedAt: new Date(),
-      temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date(),
+      ...(sloCleaned ? { temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date() } : {}),
       errorMessage: this.withoutTerminalCleanupErrors(job.errorMessage),
     });
   }
@@ -2020,64 +2087,140 @@ export class ImageImportsService {
       throw new BadRequestException('已上传分片总大小与镜像声明大小不一致，请检查分片后重试。');
     }
 
-    job = await this.updateJob(job, { status: 'importing', submissionRejected: false, errorMessage: null });
+    const uploadTimeoutMs = this.readOpenStackUploadTimeoutMs();
+    const extendedUploadExpiresAt = new Date(
+      Math.max(job.uploadExpiresAt.getTime(), Date.now() + uploadTimeoutMs),
+    );
+    job = await this.updateJob(job, {
+      status: 'importing',
+      submissionRejected: false,
+      uploadExpiresAt: extendedUploadExpiresAt,
+      errorMessage: null,
+    });
+
+    const leaseToken = job.leaseToken;
+    let leaseTimer: ReturnType<typeof setInterval> | null = null;
+    if (leaseToken) {
+      leaseTimer = setInterval(() => {
+        void this.prisma.imageImportJob
+          .updateMany({
+            where: { id: job.id, leaseToken },
+            data: { leaseExpiresAt: new Date(Date.now() + 300_000) },
+          })
+          .catch(() => undefined);
+      }, STREAM_LEASE_RENEW_INTERVAL_MS);
+      leaseTimer.unref?.();
+    }
 
     const osClient = createOpenStackImageClient(context, context.regionId);
     const hardwareProperties = this.readOpenStackGlanceProperties(job);
-    const deleteAtEpochSec = Math.floor(Date.now() / 1000) + 7200;
+    const deleteAtEpochSec = Math.floor(Date.now() / 1000) + Math.max(7200, Math.ceil(uploadTimeoutMs / 1000) + 3600);
     let createdImageId: string | null = null;
     let swiftStream: Awaited<ReturnType<OpenStackSwiftClient['openObjectDownloadStream']>> | null = null;
 
     try {
-      await swiftClient.putSloManifest(slo.containerName, slo.manifestKey, manifestSegments, {
-        regionId: context.regionId,
-        contentType: job.sourceContentType || 'application/octet-stream',
-        deleteAtEpochSec,
-      });
+      try {
+        await swiftClient.putSloManifest(slo.containerName, slo.manifestKey, manifestSegments, {
+          regionId: context.regionId,
+          contentType: job.sourceContentType || 'application/octet-stream',
+          deleteAtEpochSec,
+        });
 
-      const createdImage = await osClient.createImageRecord(
-        {
-          name: job.displayName,
-          diskFormat: job.imageFormat,
-          containerFormat: 'bare',
-          visibility: 'private',
-          minDisk: job.systemDiskSize,
-          osType: hardwareProperties.os_type ?? job.osType,
-          ...(job.platform ? { osDistro: job.platform } : {}),
-          architecture: job.architecture,
-          ...(job.bootMode === 'UEFI' ? { hwFirmwareType: 'uefi' } : {}),
-          properties: {
-            created_by: 'cyber-range-platform',
-            platform_image_import_job_id: job.id,
-            cyber_range_owner_user_id: job.ownerUserId,
-            cyber_range_cloud_context_id: job.cloudAccountContextId,
-            ...hardwareProperties,
+        const createdImage = await osClient.createImageRecord(
+          {
+            name: job.displayName,
+            diskFormat: job.imageFormat,
+            containerFormat: 'bare',
+            visibility: 'private',
+            minDisk: job.systemDiskSize,
+            osType: hardwareProperties.os_type ?? job.osType,
+            ...(job.platform ? { osDistro: job.platform } : {}),
+            architecture: job.architecture,
+            ...(job.bootMode === 'UEFI' ? { hwFirmwareType: 'uefi' } : {}),
+            properties: {
+              created_by: 'cyber-range-platform',
+              platform_image_import_job_id: job.id,
+              cyber_range_owner_user_id: job.ownerUserId,
+              cyber_range_cloud_context_id: job.cloudAccountContextId,
+              ...hardwareProperties,
+            },
           },
-        },
-        context.regionId,
-      );
-      if (!createdImage.id?.trim()) {
-        throw new BadGatewayException('OpenStack Glance 未返回有效的镜像 ID。');
+          context.regionId,
+        );
+        if (!createdImage.id?.trim()) {
+          throw new BadGatewayException('OpenStack Glance 未返回有效的镜像 ID。');
+        }
+        createdImageId = createdImage.id.trim();
+        job = await this.updateJob(job, { imageId: createdImageId, errorMessage: null });
+
+        swiftStream = await swiftClient.openObjectDownloadStream(slo.containerName, slo.manifestKey, {
+          regionId: context.regionId,
+          timeoutMs: uploadTimeoutMs,
+        });
+        await osClient.uploadImageDataStream(createdImageId, swiftStream.stream, {
+          contentLength: expectedTotalBytes,
+          regionId: context.regionId,
+          timeoutMs: uploadTimeoutMs,
+        });
+      } catch (error) {
+        swiftStream?.abort();
+        let residualDeleted = false;
+        if (createdImageId) {
+          try {
+            await osClient.deleteImage(createdImageId, { regionId: context.regionId, ignoreNotFound: true });
+            residualDeleted = true;
+          } catch {
+            residualDeleted = false;
+          }
+        }
+        let sloCleaned = false;
+        try {
+          await this.cleanupOpenStackSloObjects(context, job);
+          sloCleaned = true;
+        } catch {
+          sloCleaned = false;
+        }
+        const sanitized = sanitizeOpenStackErrorMessage(
+          error,
+          [context.accessKeyId, context.accessKeySecret],
+          'OpenStack Swift 分段合并导入 Glance 失败',
+        );
+        await this.updateJob(job, {
+          status: 'failed',
+          ...(!createdImageId ? { submissionRejected: true } : {}),
+          errorMessage: sanitized,
+          ...(sloCleaned ? { temporaryObjectDeletedAt: new Date() } : {}),
+          ...(createdImageId && residualDeleted
+            ? { cloudImageDeletedAt: new Date(), snapshotCleanupCompletedAt: new Date() }
+            : {}),
+        }).catch(() => undefined);
+        throw new BadGatewayException(sanitized);
       }
-      createdImageId = createdImage.id.trim();
-      job = await this.updateJob(job, { imageId: createdImageId, errorMessage: null });
 
-      swiftStream = await swiftClient.openObjectDownloadStream(slo.containerName, slo.manifestKey, {
-        regionId: context.regionId,
-        timeoutMs: this.readOpenStackUploadTimeoutMs(),
-      });
-      await osClient.uploadImageDataStream(createdImageId, swiftStream.stream, {
-        contentLength: expectedTotalBytes,
-        regionId: context.regionId,
-        timeoutMs: this.readOpenStackUploadTimeoutMs(),
-      });
+      // Phase 2: Glance now holds the complete image data. Tail-step errors (Swift cleanup,
+      // DB persistence, or reconcile) MUST NEVER delete the uploaded Glance image.
+      let sloCleaned = false;
+      try {
+        await this.cleanupOpenStackSloObjects(context, job);
+        sloCleaned = true;
+      } catch {
+        sloCleaned = false;
+      }
 
-      await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
-      job = await this.updateJob(job, {
-        uploadCompletedAt: new Date(),
-        temporaryObjectDeletedAt: new Date(),
-        errorMessage: null,
-      });
+      try {
+        job = await this.updateJob(job, {
+          uploadCompletedAt: new Date(),
+          ...(sloCleaned ? { temporaryObjectDeletedAt: new Date() } : {}),
+          errorMessage: null,
+        });
+      } catch (persistError) {
+        const msg = sanitizeOpenStackErrorMessage(
+          persistError,
+          [context.accessKeyId, context.accessKeySecret],
+          '分段镜像已导入 Glance，状态持久化待后台重试',
+        );
+        return this.toView({ ...job, errorMessage: msg });
+      }
 
       try {
         return this.toView(await this.reconcileOpenStackImport(context, job, osClient));
@@ -2089,33 +2232,16 @@ export class ImageImportsService {
         );
         return this.toView(await this.updateJob(job, { errorMessage: msg }).catch(() => job));
       }
-    } catch (error) {
-      swiftStream?.abort();
-      let residualDeleted = false;
-      if (createdImageId) {
-        try {
-          await osClient.deleteImage(createdImageId, { regionId: context.regionId, ignoreNotFound: true });
-          residualDeleted = true;
-        } catch {
-          residualDeleted = false;
-        }
+    } finally {
+      if (leaseTimer) {
+        clearInterval(leaseTimer);
+        leaseTimer = null;
       }
-      await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
-      const sanitized = sanitizeOpenStackErrorMessage(
-        error,
-        [context.accessKeyId, context.accessKeySecret],
-        'OpenStack Swift 分段合并导入 Glance 失败',
-      );
-      await this.updateJob(job, {
-        status: 'failed',
-        errorMessage: sanitized,
-        temporaryObjectDeletedAt: new Date(),
-        ...(createdImageId && residualDeleted
-          ? { cloudImageDeletedAt: new Date(), snapshotCleanupCompletedAt: new Date() }
-          : {}),
-      }).catch(() => undefined);
-      throw new BadGatewayException(sanitized);
     }
+  }
+
+  private isOpenStackSwiftSlo(job: ImageImportJobRow): boolean {
+    return this.readOpenStackProof(job)?.uploadMode === 'swift_slo';
   }
 
   private async cleanupOpenStackSloObjects(context: ImportContext, job: ImageImportJobRow): Promise<void> {
@@ -2127,21 +2253,36 @@ export class ImageImportsService {
     if (!containerName) return;
 
     const swiftClient = new OpenStackSwiftClient(this.toOpenStackClientConfig(context, context.regionId));
+    const failures: string[] = [];
+
     if (manifestKey) {
-      await swiftClient.deleteSloObject(containerName, manifestKey, {
-        regionId: context.regionId,
-        ignoreNotFound: true,
-      });
+      try {
+        await swiftClient.deleteSloObject(containerName, manifestKey, {
+          regionId: context.regionId,
+          ignoreNotFound: true,
+        });
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : 'delete SLO manifest failed');
+      }
     }
     if (segmentPrefix) {
-      const remaining = await swiftClient
-        .listObjects(containerName, { prefix: `${segmentPrefix}/`, regionId: context.regionId })
-        .catch(() => []);
+      const remaining = await swiftClient.listObjects(containerName, {
+        prefix: `${segmentPrefix}/`,
+        regionId: context.regionId,
+      });
       for (const obj of remaining) {
-        await swiftClient
-          .deleteObject(containerName, obj.name, { regionId: context.regionId, ignoreNotFound: true })
-          .catch(() => undefined);
+        try {
+          await swiftClient.deleteObject(containerName, obj.name, {
+            regionId: context.regionId,
+            ignoreNotFound: true,
+          });
+        } catch (error) {
+          failures.push(error instanceof Error ? error.message : `delete segment ${obj.name} failed`);
+        }
       }
+    }
+    if (failures.length > 0) {
+      throw new Error(`Swift 分段临时对象清理失败：${failures[0]}`);
     }
   }
 

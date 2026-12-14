@@ -1,3 +1,4 @@
+import { BadGatewayException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ImageCatalogService } from '../src/admin/image-catalog.service';
 import { OpenStackClient, OpenStackRequestError } from '../src/admin/openstack-client';
 import type { OpenStackImage, OpenStackProviderConfig } from '../src/admin/openstack-types';
@@ -565,6 +566,80 @@ describe('OpenStack Glance image catalog sync and deletion', () => {
         hw_vif_model: 'e1000',
         hw_video_model: 'cirrus',
       });
+    });
+  });
+
+  it('maps OpenStackRequestError on Glance hardware properties query/update to sanitized 403/404/502 (P2)', async () => {
+    const { repository, service } = createFixture();
+    const imageId = '20000000-0000-4000-8000-000000000041';
+
+    await runInCloudWorkspace(SPACE, async () => {
+      await repository.upsertImageSnapshots({
+        provider: 'openstack',
+        accountUid: CONTEXT.accountUid,
+        regionId: 'RegionOne',
+        scope: 'custom',
+        snapshots: [
+          {
+            imageId,
+            sourceImageName: 'Error Mapping Image',
+            osType: 'linux',
+            status: 'Available',
+            isAvailable: true,
+            minimumSystemDiskSize: 20,
+            lastSyncedAt: new Date(),
+          },
+        ],
+      });
+      const [snapshot] = await repository.listImageSnapshots({ imageId });
+      const asset = await repository.collectPlatformImageAsset({
+        snapshotId: snapshot.id,
+        displayName: 'Error Mapping Image',
+        ownerUserId: ADMIN.id,
+        visibility: 'private',
+      });
+
+      jest.spyOn(OpenStackClient.prototype, 'getImage').mockRejectedValueOnce(
+        new OpenStackRequestError({
+          status: 403,
+          code: 'FORBIDDEN',
+          service: 'image',
+          operation: 'getImage',
+          message: `Forbidden with ${CONTEXT.accessKeySecret}`,
+        }),
+      );
+      await expect(service.getPlatformAssetOpenStackProperties(asset.id, ADMIN)).rejects.toThrow(ForbiddenException);
+
+      jest.spyOn(OpenStackClient.prototype, 'updateImageProperties').mockRejectedValueOnce(
+        new OpenStackRequestError({
+          status: 404,
+          code: 'NOT_FOUND',
+          service: 'image',
+          operation: 'updateImageProperties',
+          message: 'Image not found',
+        }),
+      );
+      await expect(
+        service.updatePlatformAsset(asset.id, { compatibilityPreset: 'legacy_os' }, ADMIN),
+      ).rejects.toThrow(NotFoundException);
+
+      jest.spyOn(OpenStackClient.prototype, 'updateImageProperties').mockRejectedValueOnce(
+        new OpenStackRequestError({
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          service: 'image',
+          operation: 'updateImageProperties',
+          message: `Glance down secret=${CONTEXT.accessKeySecret}`,
+        }),
+      );
+      let caught: unknown;
+      try {
+        await service.updatePlatformAsset(asset.id, { hwDiskBus: 'ide' }, ADMIN);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(BadGatewayException);
+      expect(caught instanceof Error ? caught.message : '').not.toContain(CONTEXT.accessKeySecret);
     });
   });
 });

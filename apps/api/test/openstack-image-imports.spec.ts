@@ -1055,4 +1055,192 @@ describe('OpenStack Glance v2 streaming image import & worker convergence', () =
       );
     });
   });
+
+  it('renews lease during Swift SLO copy, protects completed Glance image on tail DB error, and retries failed Swift segment cleanup via worker (P1-B & P1-C)', async () => {
+    const swiftSegments = new Map<string, { bytes: number; hash: string; body: Buffer }>();
+    let failSwiftDelete = true;
+
+    jest.spyOn(OpenStackSwiftClient.prototype, 'hasObjectStorage').mockResolvedValue(true);
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureContainer').mockResolvedValue(undefined);
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureAccountTempUrlKey').mockResolvedValue('slo-key');
+    jest
+      .spyOn(OpenStackSwiftClient.prototype, 'getEndpointUrl')
+      .mockResolvedValue('https://swift.example.internal:8080/v1/AUTH_test');
+    jest.spyOn(OpenStackSwiftClient.prototype, 'listObjects').mockImplementation(async (_c, opts) =>
+      [...swiftSegments.entries()]
+        .filter(([name]) => !opts?.prefix || name.startsWith(opts.prefix))
+        .map(([name, meta]) => ({ name, bytes: meta.bytes, hash: meta.hash })),
+    );
+    jest.spyOn(OpenStackSwiftClient.prototype, 'putSloManifest').mockResolvedValue({ etag: 'manifest-etag' });
+    jest.spyOn(OpenStackSwiftClient.prototype, 'openObjectDownloadStream').mockImplementation(async () => ({
+      stream: Readable.from([Buffer.alloc(1024, 0x41)]),
+      contentLength: 1024,
+      contentType: 'application/octet-stream',
+      abort: () => undefined,
+    }));
+    const deleteSloSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'deleteSloObject').mockImplementation(async () => {
+      if (failSwiftDelete) {
+        throw new Error('Swift 503 temporary outage');
+      }
+      swiftSegments.clear();
+    });
+    jest.spyOn(OpenStackSwiftClient.prototype, 'deleteObject').mockImplementation(async (_c, key) => {
+      if (failSwiftDelete) {
+        throw new Error('Swift 503 temporary outage');
+      }
+      swiftSegments.delete(key);
+    });
+    jest.spyOn(OpenStackClient.prototype, 'createImageRecord').mockResolvedValue(
+      makeGlanceImage({ id: GLANCE_IMAGE_ID, name: 'SLO Cleanup Retry', status: 'queued' }),
+    );
+    const deleteImageSpy = jest.spyOn(OpenStackClient.prototype, 'deleteImage').mockResolvedValue(undefined);
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(
+      makeGlanceImage({ id: GLANCE_IMAGE_ID, name: 'SLO Cleanup Retry', status: 'active', minDisk: 20 }),
+    );
+
+    // 1) P1-B: Lease timer renews during copy + uploadExpiresAt extended + P1-C cleanup failure leaves temporaryObjectDeletedAt=null
+    const setIntervalSpy = jest.spyOn(global, 'setInterval');
+    const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+    jest.spyOn(OpenStackClient.prototype, 'uploadImageDataStream').mockImplementation(async (_id, data) => {
+      for await (const _chunk of data as AsyncIterable<Uint8Array>) {
+        // consume stream
+      }
+      // Manually invoke the scheduled lease renewal callback to verify lease extension
+      const leaseCall = setIntervalSpy.mock.calls.find((call) => call[1] === 60_000);
+      expect(leaseCall).toBeDefined();
+      await (leaseCall![0] as () => void)();
+    });
+
+    await runInCloudWorkspace(SPACE, async () => {
+      const created = await service.createUpload(
+        {
+          cloudContextId: CONTEXT.id,
+          displayName: 'SLO Cleanup Retry',
+          osType: 'linux',
+          architecture: 'x86_64',
+          bootMode: 'BIOS',
+          imageFormat: 'qcow2',
+          systemDiskSize: 20,
+          sourceFileName: 'retry.qcow2',
+          sourceSizeBytes: 1024,
+          uploadStrategy: 'swift_slo',
+          segmentSizeBytes: 1024,
+        },
+        OWNER,
+      );
+      const originalExpiry = new Date(Date.now() + 60_000);
+      jobs.get(created.job.id).uploadExpiresAt = originalExpiry;
+      const proof = jobs.get(created.job.id).sourceObjectProof;
+      swiftSegments.set(`${proof.segmentPrefix}/000001`, {
+        bytes: 1024,
+        hash: 'etag-1',
+        body: Buffer.alloc(1024, 0x41),
+      });
+
+      const completed = await service.completeUpload(created.job.id, OWNER);
+      expect(completed.status).toBe('available');
+      // uploadExpiresAt was extended for long Swift->Glance copy
+      expect(jobs.get(created.job.id).uploadExpiresAt.getTime()).toBeGreaterThan(originalExpiry.getTime());
+      // Lease timer was both registered and cleaned up in finally
+      expect(clearIntervalSpy).toHaveBeenCalled();
+      expect((prisma.imageImportJob.updateMany as jest.Mock).mock.calls.some(
+        (call) => call[0]?.where?.id === created.job.id && call[0]?.data?.leaseExpiresAt instanceof Date,
+      )).toBe(true);
+      // P1-C: Swift cleanup failed (503) -> temporaryObjectDeletedAt MUST stay null (not silently marked deleted!)
+      expect(jobs.get(created.job.id).temporaryObjectDeletedAt).toBeNull();
+      expect(swiftSegments.size).toBe(1);
+
+      // Now Swift recovers -> worker refreshPendingImports picks up terminal swift_slo job and completes cleanup
+      failSwiftDelete = false;
+      deleteSloSpy.mockClear();
+      await service.refreshPendingImports();
+      expect(deleteSloSpy).toHaveBeenCalledTimes(1);
+      expect(swiftSegments.size).toBe(0);
+      expect(jobs.get(created.job.id).temporaryObjectDeletedAt).toBeInstanceOf(Date);
+    });
+
+    // 2) P1-B: Tail-step DB failure AFTER uploadImageDataStream succeeds MUST NOT delete the Glance image
+    deleteImageSpy.mockClear();
+    const createdTail = await runInCloudWorkspace(SPACE, () =>
+      service.createUpload(
+        {
+          cloudContextId: CONTEXT.id,
+          displayName: 'SLO Tail DB Fail',
+          osType: 'linux',
+          architecture: 'x86_64',
+          bootMode: 'BIOS',
+          imageFormat: 'qcow2',
+          systemDiskSize: 20,
+          sourceFileName: 'tail-slo.qcow2',
+          sourceSizeBytes: 1024,
+          uploadStrategy: 'swift_slo',
+          segmentSizeBytes: 1024,
+        },
+        OWNER,
+      ),
+    );
+    const tailProof = jobs.get(createdTail.job.id).sourceObjectProof;
+    swiftSegments.set(`${tailProof.segmentPrefix}/000001`, {
+      bytes: 1024,
+      hash: 'etag-tail',
+      body: Buffer.alloc(1024, 0x42),
+    });
+    const origUpdate = prisma.imageImportJob.update as jest.Mock;
+    const origImpl = origUpdate.getMockImplementation()!;
+    let failUploadCompletedWrite = true;
+    origUpdate.mockImplementation(async (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+      if (failUploadCompletedWrite && args.data?.uploadCompletedAt instanceof Date) {
+        failUploadCompletedWrite = false;
+        throw new Error('transient DB disconnect after upload');
+      }
+      return origImpl(args);
+    });
+
+    await runInCloudWorkspace(SPACE, async () => {
+      const result = await service.completeUpload(createdTail.job.id, OWNER);
+      expect(result.status).toBe('importing');
+      expect(deleteImageSpy).not.toHaveBeenCalled();
+    });
+    origUpdate.mockImplementation(origImpl);
+
+    // 3) P1-C: Expired awaiting_upload swift_slo job whose Swift cleanup fails stays temporaryObjectDeletedAt=null until worker retries
+    failSwiftDelete = true;
+    const expiredSlo = await runInCloudWorkspace(SPACE, () =>
+      service.createUpload(
+        {
+          cloudContextId: CONTEXT.id,
+          displayName: 'Expired SLO Retry',
+          osType: 'linux',
+          architecture: 'x86_64',
+          bootMode: 'BIOS',
+          imageFormat: 'qcow2',
+          systemDiskSize: 20,
+          sourceFileName: 'expired-slo.qcow2',
+          sourceSizeBytes: 1024,
+          uploadStrategy: 'swift_slo',
+          segmentSizeBytes: 1024,
+        },
+        OWNER,
+      ),
+    );
+    const expProof = jobs.get(expiredSlo.job.id).sourceObjectProof;
+    swiftSegments.set(`${expProof.segmentPrefix}/000001`, {
+      bytes: 1024,
+      hash: 'etag-exp',
+      body: Buffer.alloc(1024, 0x43),
+    });
+    jobs.get(expiredSlo.job.id).uploadExpiresAt = new Date(Date.now() - 60_000);
+
+    await runInCloudWorkspace(SPACE, async () => {
+      await service.refreshPendingImports();
+      expect(jobs.get(expiredSlo.job.id).status).toBe('cancelled');
+      expect(jobs.get(expiredSlo.job.id).temporaryObjectDeletedAt).toBeNull();
+      expect(swiftSegments.size).toBe(1);
+
+      failSwiftDelete = false;
+      await service.refreshPendingImports();
+      expect(jobs.get(expiredSlo.job.id).temporaryObjectDeletedAt).toBeInstanceOf(Date);
+      expect(swiftSegments.size).toBe(0);
+    });
+  });
 });

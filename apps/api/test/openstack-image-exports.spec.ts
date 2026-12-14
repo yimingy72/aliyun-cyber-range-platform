@@ -847,4 +847,176 @@ describe('OpenStack Swift TempURL signing, objectStorage capability probe, and V
       await app.close();
     }
   });
+
+  it('parses HTTP 200 Swift bulk-delete body in deleteSloObject and falls back to plain DELETE for regular objects (P1-A)', async () => {
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(true));
+    const calls: Array<{ method: string; url: string; accept: string | null }> = [];
+    let bulkDeleteResponseBody: Record<string, unknown> = {
+      'Number Deleted': 0,
+      'Number Not Found': 0,
+      'Response Body': '',
+      'Response Status': '400 Bad Request',
+      Errors: [['/cyber-range-image-exports/regular.qcow2', '400 Bad Request: Not an SLO manifest']],
+    };
+    const fetchMock = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headers = new Headers(init?.headers);
+      calls.push({ method, url, accept: headers.get('accept') });
+      if (url.includes('?multipart-manifest=delete')) {
+        return new Response(JSON.stringify(bulkDeleteResponseBody), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected fetch ${method} ${url}`);
+    });
+
+    const client = new OpenStackSwiftClient({
+      ...PROVIDER_CONFIG,
+      accessKeyId: 'ak',
+      accessKeySecret: 'sk',
+      regionId: 'RegionOne',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    // 1) HTTP 200 with "400 Bad Request: Not an SLO manifest" -> falls back to plain DELETE
+    await client.deleteSloObject('cyber-range-image-exports', 'regular.qcow2', { ignoreNotFound: true });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ method: 'DELETE', accept: 'application/json' });
+    expect(calls[0].url).toContain('?multipart-manifest=delete');
+    expect(calls[1].method).toBe('DELETE');
+    expect(calls[1].url).not.toContain('multipart-manifest');
+
+    // 2) HTTP 200 with "404 Not Found" + ignoreNotFound: true -> succeeds without fallback or error
+    calls.length = 0;
+    bulkDeleteResponseBody = {
+      'Number Deleted': 0,
+      'Number Not Found': 1,
+      'Response Body': '',
+      'Response Status': '404 Not Found',
+      Errors: [],
+    };
+    await expect(
+      client.deleteSloObject('cyber-range-image-exports', 'missing.qcow2', { ignoreNotFound: true }),
+    ).resolves.toBeUndefined();
+    expect(calls).toHaveLength(1);
+
+    // 3) HTTP 200 with "502 Bad Gateway" / non-404 error -> throws (never silently succeeds)
+    bulkDeleteResponseBody = {
+      'Number Deleted': 0,
+      'Number Not Found': 0,
+      'Response Body': '',
+      'Response Status': '502 Bad Gateway',
+      Errors: [['/cyber-range-image-exports/broken.qcow2', '503 Service Unavailable']],
+    };
+    await expect(
+      client.deleteSloObject('cyber-range-image-exports', 'broken.qcow2', { ignoreNotFound: true }),
+    ).rejects.toThrow(/Swift SLO bulk delete failed/i);
+  });
+
+  it('switches unknown-length export streams to SLO, falls back to task.sizeBytes, and cleans up in-flight tail segment on abort (P2)', async () => {
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(true));
+    const prevThreshold = process.env.OPENSTACK_SWIFT_SLO_THRESHOLD_BYTES;
+    const prevSeg = process.env.OPENSTACK_SWIFT_SLO_SEGMENT_BYTES;
+    process.env.OPENSTACK_SWIFT_SLO_THRESHOLD_BYTES = '10';
+    process.env.OPENSTACK_SWIFT_SLO_SEGMENT_BYTES = '6';
+
+    try {
+      // 1) Unknown-length stream exceeding env threshold switches to SLO without explicit sloThresholdBytes option
+      const putUrls: string[] = [];
+      const fetchUnknown = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'PUT') {
+          putUrls.push(url);
+          return new Response(null, { status: 201, headers: { ETag: `"etag-${putUrls.length}"` } });
+        }
+        return new Response(null, { status: 204 });
+      });
+      const swiftUnknown = new OpenStackSwiftClient({
+        ...PROVIDER_CONFIG,
+        accessKeyId: 'ak',
+        accessKeySecret: 'sk',
+        regionId: 'RegionOne',
+        fetchImpl: fetchUnknown as unknown as typeof fetch,
+      });
+      const res = await swiftUnknown.putObjectStream(
+        'cyber-range-image-exports',
+        'unknown-large.qcow2',
+        Readable.from([Buffer.alloc(7, 0x41), Buffer.alloc(7, 0x42)]),
+      );
+      expect(res.isSlo).toBe(true);
+      expect(res.segmentCount).toBe(3);
+      expect(putUrls.some((u) => u.includes('?multipart-manifest=put'))).toBe(true);
+
+      // 2) putSloFromStream cleans up in-flight segment when PUT fails mid-flight (recorded before PUT)
+      const deletedUrls: string[] = [];
+      let putCount = 0;
+      const fetchAbort = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'PUT') {
+          putCount += 1;
+          if (putCount === 2) {
+            throw new Error('simulated mid-flight abort on part 2');
+          }
+          return new Response(null, { status: 201, headers: { ETag: '"etag-1"' } });
+        }
+        if (method === 'DELETE') {
+          deletedUrls.push(url);
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`Unexpected ${method} ${url}`);
+      });
+      const swiftAbort = new OpenStackSwiftClient({
+        ...PROVIDER_CONFIG,
+        accessKeyId: 'ak',
+        accessKeySecret: 'sk',
+        regionId: 'RegionOne',
+        fetchImpl: fetchAbort as unknown as typeof fetch,
+      });
+      await expect(
+        swiftAbort.putObjectStream(
+          'cyber-range-image-exports',
+          'aborted.qcow2',
+          Readable.from([Buffer.alloc(14, 0x43)]),
+          { contentLength: 14 },
+        ),
+      ).rejects.toThrow(/simulated mid-flight abort|aborted/i);
+      expect(deletedUrls.some((u) => u.includes('aborted.qcow2.segments/000001'))).toBe(true);
+      expect(deletedUrls.some((u) => u.includes('aborted.qcow2.segments/000002'))).toBe(true);
+
+      // 3) ImageExportsService falls back to task.sizeBytes when Glance omits Content-Length header
+      const { service, assetId } = await seedExportFixture();
+      jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(makeGlanceImage({ size: 24 }));
+      jest.spyOn(OpenStackSwiftClient.prototype, 'ensureContainer').mockResolvedValue(undefined);
+      jest.spyOn(OpenStackSwiftClient.prototype, 'ensureAccountTempUrlKey').mockResolvedValue('fallback-len-key');
+      const putSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'putObjectStream').mockResolvedValue({ etag: 'e', isSlo: false });
+      globalThis.fetch = jest.fn(async () =>
+        new Response(Readable.toWeb(Readable.from([Buffer.alloc(24, 0x55)])) as unknown as ReadableStream, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' }, // intentionally omit Content-Length
+        }),
+      ) as unknown as typeof fetch;
+      await runInCloudWorkspace(SPACE_A, async () => {
+        const created = await service.createExport({ platformImageAssetId: assetId }, ALICE);
+        await service.waitForExportTransfer(created.id);
+      });
+      expect(putSpy).toHaveBeenCalledWith(
+        'cyber-range-image-exports',
+        expect.any(String),
+        expect.anything(),
+        expect.objectContaining({ contentLength: 24 }),
+      );
+    } finally {
+      if (prevThreshold === undefined) delete process.env.OPENSTACK_SWIFT_SLO_THRESHOLD_BYTES;
+      else process.env.OPENSTACK_SWIFT_SLO_THRESHOLD_BYTES = prevThreshold;
+      if (prevSeg === undefined) delete process.env.OPENSTACK_SWIFT_SLO_SEGMENT_BYTES;
+      else process.env.OPENSTACK_SWIFT_SLO_SEGMENT_BYTES = prevSeg;
+    }
+  });
 });
