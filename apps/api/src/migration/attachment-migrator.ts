@@ -33,27 +33,72 @@ function isSafeAbsoluteRoot(root: string): boolean {
   return Boolean(root.trim()) && !root.includes('\0') && isAbsolute(root) && !root.split(/[\\/]/).includes('..');
 }
 
-async function resolveSafePathUnderRoot(rootDir: string, objectKey: string): Promise<string> {
+async function assertNoSymlinkAncestors(
+  realRoot: string,
+  objectKey: string,
+  mode: 'read' | 'write',
+): Promise<string> {
+  const segments = objectKey.split('/');
+  let cursor = realRoot;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    cursor = join(cursor, segments[i]!);
+    let entryStat;
+    try {
+      entryStat = await lstat(cursor);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (mode === 'write') {
+          await mkdir(cursor, { mode: 0o700 }).catch((mkdirError) => {
+            if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError;
+          });
+          entryStat = await lstat(cursor);
+        } else {
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
+    if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) {
+      throw new Error(`Attachment parent path is a symlink or non-directory: ${cursor}`);
+    }
+  }
+  const realParent = await realpath(cursor);
+  if (realParent !== cursor || !realParent.startsWith(`${realRoot}${sep}`)) {
+    throw new Error(`Attachment parent realpath escaped root: ${objectKey}`);
+  }
+  return join(realParent, segments[segments.length - 1]!);
+}
+
+async function resolveSafePathUnderRoot(
+  rootDir: string,
+  objectKey: string,
+  mode: 'read' | 'write',
+): Promise<{ realRoot: string; target: string }> {
   if (!isSafeAbsoluteRoot(rootDir)) {
     throw new Error(`Unsafe local attachment root: ${rootDir}`);
   }
-  if (!objectKey || objectKey.includes('\0') || objectKey.includes('\\') || objectKey.includes('..')) {
-    throw new Error(`Unsafe attachment objectKey: ${objectKey}`);
+  if (
+    !objectKey ||
+    objectKey.includes('\0') ||
+    objectKey.includes('\\') ||
+    objectKey.includes('..') ||
+    !OBJECT_KEY_PATTERN.test(objectKey)
+  ) {
+    throw new Error(`Unsafe or invalid attachment objectKey: ${objectKey}`);
   }
   const realRoot = await realpath(rootDir);
   const rootStat = await stat(realRoot);
   if (!rootStat.isDirectory()) {
     throw new Error(`Local attachment root is not a directory: ${rootDir}`);
   }
-  const target = resolve(realRoot, objectKey);
-  const rel = relative(realRoot, target);
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
-    throw new Error(`Attachment path escapes root: ${objectKey}`);
-  }
-  if (!target.startsWith(`${realRoot}${sep}`)) {
+  const candidate = resolve(realRoot, objectKey);
+  const rel = relative(realRoot, candidate);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || !candidate.startsWith(`${realRoot}${sep}`)) {
     throw new Error(`Attachment path escapes root boundary: ${objectKey}`);
   }
-  return target;
+  const target = await assertNoSymlinkAncestors(realRoot, objectKey, mode);
+  return { realRoot, target };
 }
 
 export async function syncLocalAttachmentBlob(params: {
@@ -96,11 +141,11 @@ export async function syncLocalAttachmentBlob(params: {
     };
   }
 
-  let sourcePath: string;
-  let targetPath: string;
+  let sourceResolved: { realRoot: string; target: string };
+  let targetResolved: { realRoot: string; target: string };
   try {
-    sourcePath = await resolveSafePathUnderRoot(params.localAttachmentRoot, params.sourceObjectKey);
-    targetPath = await resolveSafePathUnderRoot(params.localAttachmentRoot, params.targetObjectKey);
+    sourceResolved = await resolveSafePathUnderRoot(params.localAttachmentRoot, params.sourceObjectKey, 'read');
+    targetResolved = await resolveSafePathUnderRoot(params.localAttachmentRoot, params.targetObjectKey, 'write');
   } catch (error) {
     return {
       ...base,
@@ -108,12 +153,21 @@ export async function syncLocalAttachmentBlob(params: {
       detail: error instanceof Error ? error.message : String(error),
     };
   }
+  const sourcePath = sourceResolved.target;
+  const targetPath = targetResolved.target;
 
   // Idempotent check: if destination already exists with verified size + sha256, reuse it.
   try {
     const existingStat = await lstat(targetPath);
-    if (!existingStat.isSymbolicLink() && existingStat.isFile() && existingStat.size === params.size) {
-      const existingBytes = await readFile(targetPath);
+    if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+      throw new Error(`Destination attachment path is a symlink or non-file: ${params.targetObjectKey}`);
+    }
+    const realDest = await realpath(targetPath);
+    if (!realDest.startsWith(`${targetResolved.realRoot}${sep}`)) {
+      throw new Error(`Destination attachment realpath escaped root: ${params.targetObjectKey}`);
+    }
+    if (existingStat.size === params.size) {
+      const existingBytes = await readFile(realDest);
       if (sha256Hex(existingBytes) === params.sha256) {
         return { ...base, status: 'already_present' };
       }
@@ -124,14 +178,18 @@ export async function syncLocalAttachmentBlob(params: {
     }
   }
 
-  // Read and verify source blob
+  // Read and verify source blob (ensuring source itself is not a symlink and realpath stays inside root)
   let bytes: Buffer;
   try {
     const srcStat = await lstat(sourcePath);
     if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
       return { ...base, status: 'missing_source_file', detail: '源附件路径不是普通文件或为符号链接。' };
     }
-    bytes = await readFile(sourcePath);
+    const realSrc = await realpath(sourcePath);
+    if (!realSrc.startsWith(`${sourceResolved.realRoot}${sep}`)) {
+      return { ...base, status: 'missing_source_file', detail: '源附件真实路径越界，已拒绝读取。' };
+    }
+    bytes = await readFile(realSrc);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { ...base, status: 'missing_source_file', detail: `未在本地存储根目录找到源文件：${params.sourceObjectKey}` };
@@ -145,7 +203,10 @@ export async function syncLocalAttachmentBlob(params: {
     );
   }
 
-  await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
+  const realTargetParent = await realpath(dirname(targetPath));
+  if (!realTargetParent.startsWith(`${targetResolved.realRoot}${sep}`)) {
+    throw new Error(`Destination parent realpath escaped root: ${params.targetObjectKey}`);
+  }
   const tempPath = `${targetPath}.${randomUUID()}.migrate`;
   let renamed = false;
   try {

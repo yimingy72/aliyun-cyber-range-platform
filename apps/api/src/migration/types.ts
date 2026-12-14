@@ -2,13 +2,15 @@ import type { CloudProvider } from '@aliyun-cyber-range/database/generated/clien
 
 export const OPENSTACK_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/openstack-enterprise-range';
 
+export type OpenStackImageSourceScope = 'custom' | 'public';
+
 export type VmImageMappingEntry = {
   imageId: string;
   name?: string;
   osType?: string;
   platform?: string;
   architecture?: string;
-  sourceScope?: string;
+  sourceScope?: OpenStackImageSourceScope;
   platformImageAssetId?: string;
   sourceSnapshotId?: string;
   systemDiskSize?: number;
@@ -69,6 +71,8 @@ export type WorkspaceMigrationOptions = {
   copyLocalAttachments?: boolean;
   targetRegionId?: string;
   targetZoneId?: string;
+  targetOwnerUserId?: string;
+  targetRegistryUrl?: string;
   includeTemplates?: boolean;
   includeQuestions?: boolean;
   includePapers?: boolean;
@@ -111,6 +115,21 @@ export type AttachmentSyncManifestEntry = {
     | 'dry_run_planned'
     | 'missing_source_file';
   detail?: string;
+};
+
+export type LearnerReenrollmentManifestEntry = {
+  sourceClassId: string;
+  sourceClassCode: string;
+  sourceClassName: string;
+  targetClassId: string;
+  targetClassCode: string;
+  sourceUserId: string;
+  username: string | null;
+  normalizedUsername: string | null;
+  studentNo: string | null;
+  displayName: string | null;
+  lifecycleType: string;
+  reason: string;
 };
 
 export type SkippedEntityEntry = {
@@ -184,6 +203,7 @@ export type WorkspaceMigrationReport = {
     tasks: Record<string, string>;
   };
   attachmentSyncManifest: AttachmentSyncManifestEntry[];
+  learnerReenrollmentManifest: LearnerReenrollmentManifestEntry[];
   unmapped: {
     vmImages: Array<{ imageId: string; referencedBy: string[] }>;
     containerImages: Array<{ imageRef: string; referencedBy: string[] }>;
@@ -270,12 +290,24 @@ export function normalizeImageMappingFile(raw?: Partial<ImageMappingFile> | null
   };
 }
 
+export function normalizeOpenStackSourceScope(raw?: string | null): OpenStackImageSourceScope {
+  if (raw === undefined || raw === null || raw.trim() === '') return 'custom';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'custom' || normalized === 'public') return normalized;
+  throw new WorkspaceMigrationValidationError(
+    `无效的 OpenStack 镜像 sourceScope "${raw}"：仅允许 "custom" 或 "public"。`,
+    'INVALID_IMAGE_MAPPING',
+  );
+}
+
 export function isPlaceholderMappingValue(value: string): boolean {
   const normalized = value.trim();
   return (
     normalized.length === 0 ||
     normalized.startsWith('<REPLACE_') ||
+    normalized.startsWith('<OPTIONAL_') ||
     normalized.startsWith('<TODO') ||
+    /^<[A-Z0-9_ -]+>$/.test(normalized) ||
     normalized === 'REPLACE_WITH_GLANCE_UUID' ||
     normalized === 'REPLACE_WITH_REGISTRY_REF'
   );

@@ -4,8 +4,8 @@
 
 > **核心安全原则**
 > - 源工作空间全程只读，绝不修改或删除源工作空间数据。
-> - 不迁移运行中的旧云虚拟机实例、计费账单或作答过程，避免跨云运行态污染。
-> - 目标工作空间必须为可写的 OpenStack 工作空间（`provider = 'openstack'` 且 `isReadOnly = false`），且禁止同空间自迁移。
+> - 不迁移运行中的旧云虚拟机实例、计费账单、作答过程，也不直接跨空间复制 `class_managed` 活跃选课记录（避免触发 PostgreSQL `ClassEnrollment_one_current_user` 与 `enforce_learner_enrollment` 约束）；原班级学员名单自动导出至 `migration-report.json` 的 `learnerReenrollmentManifest`，供管理员在目标空间按标准学员导入流程重新入班。
+> - 目标工作空间必须为可写的 OpenStack 工作空间（`provider = 'openstack'`、`isReadOnly = false`、具备有效 `accountUid` 且已配置 `ready` 状态的 OpenStack `CloudAccountContext`），且禁止同空间自迁移。
 > - 所有迁移操作均支持 `--dry-run` 零写入预演与重复执行幂等跳过（`--on-conflict skip`）。
 
 ---
@@ -131,6 +131,7 @@ bash scripts/openstack/migrate-images-to-openstack.sh \
 ```bash
 export PLATFORM_API_BASE_URL="https://platform.internal/api"
 export PLATFORM_API_TOKEN="<admin-bearer-token>"
+export OPENSTACK_CLOUD_WORKSPACE_ID="<openstack-workspace-id>"
 export SOURCE_REGISTRY_USERNAME="<acr-user>"
 export SOURCE_REGISTRY_PASSWORD="<acr-pass>"
 export TARGET_REGISTRY_USERNAME="<private-registry-user>"
@@ -141,6 +142,7 @@ bash scripts/openstack/migrate-images-to-openstack.sh \
   --container-manifest ./container-images.json \
   --mapping-file ./image-mapping.json \
   --vm-upload-mode platform-api \
+  --cloud-workspace-id "$OPENSTACK_CLOUD_WORKSPACE_ID" \
   --upload-strategy auto \
   --target-registry registry.internal:5000 \
   --dest-cert-dir /etc/cyber-range/registry-ca \
@@ -194,7 +196,8 @@ node scripts/openstack/migrate-workspace-data.mjs \
 迁移完成后检查 `./migration-report.json`：
 1. `mode` 为 `"execute"`，`readyToExecute` 为 `true`，`errors` 为空。
 2. `idMaps` 包含完整的旧 ID → 新 ID 对照表（模板、版本、镜像资产、附件、题目、试卷、班级、任务）。
-3. 若源工作空间附件位于 OSS 而非本地存储，按 `attachmentSyncManifest` 中 `status = "pending_external_sync"` 的条目完成文件同步并核对 `sha256`。
+3. 若源工作空间附件位于 OSS 而非本地存储，按 `attachmentSyncManifest` 中 `status = "pending_external_sync"` 的条目完成文件同步并核对 `sha256`（未同步落盘前 `TeachingQuestionAttachment.verifiedAt` 严格保持 `null`）。
+4. 按 `learnerReenrollmentManifest` 在目标 OpenStack 班级通过标准学员导入流程重新导入学员。
 
 ---
 

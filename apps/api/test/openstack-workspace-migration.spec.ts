@@ -1,14 +1,17 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import {
   computeTemplateVersionFingerprint,
+  normalizeImageMappingFile,
   OPENSTACK_TEMPLATE_MODULE_PATH,
+  parseContainerImageReference,
   parseMigrationCliArgs,
   rewriteAttachmentObjectKey,
   runMigrationCli,
   sha256Hex,
+  syncLocalAttachmentBlob,
   workspaceKeySegment,
   WorkspaceMigrationService,
   WorkspaceMigrationValidationError,
@@ -18,6 +21,7 @@ import {
 
 type TableName =
   | 'cloudWorkspace'
+  | 'platformUser'
   | 'cloudAccountContext'
   | 'cloudImageSnapshot'
   | 'imageCatalogItem'
@@ -66,9 +70,26 @@ function matchesWhere(row: Record<string, any>, where?: Record<string, any>): bo
   return true;
 }
 
+function canonicalizePgJsonb(value: unknown): any {
+  if (Array.isArray(value)) return value.map(canonicalizePgJsonb);
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    // PostgreSQL jsonb orders keys by byte length first, then lexicographically!
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of entries) {
+      out[k] = canonicalizePgJsonb(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 class InMemoryMigrationPrisma {
   readonly tables: Record<TableName, any[]> = {
     cloudWorkspace: [],
+    platformUser: [],
     cloudAccountContext: [],
     cloudImageSnapshot: [],
     imageCatalogItem: [],
@@ -113,7 +134,23 @@ class InMemoryMigrationPrisma {
       },
       create: async (args: { data: Record<string, any> }) => {
         this.writeCount += 1;
-        const record = structuredClone(args.data);
+        let record = structuredClone(args.data);
+        if (name === 'rangeTemplateVersion') {
+          for (const col of [
+            'topologySpec',
+            'topologyGraph',
+            'scenarioTemplateSpec',
+            'compiledProvisionSpec',
+            'compiledSpec',
+            'variableSchema',
+            'outputSchema',
+            'defaultNetworkPolicy',
+          ]) {
+            if (col in record) {
+              record[col] = record[col] === undefined ? null : canonicalizePgJsonb(record[col]);
+            }
+          }
+        }
         this.tables[name].push(record);
         return structuredClone(record);
       },
@@ -207,6 +244,46 @@ function seedRichAliyunAndOpenStackFixture(db: InMemoryMigrationPrisma) {
     isActive: true,
     status: 'ready',
   });
+
+  // Platform users: source-bound admin (triggers P0-2), platform manager, teacher, and class_managed learner (triggers P0-1)
+  db.tables.platformUser.push(
+    {
+      id: 'user-admin',
+      cloudWorkspaceId: srcWs,
+      lifecycleType: 'staff',
+      isPlatformManager: false,
+      username: 'src-admin',
+      displayName: 'Source Admin',
+      studentNo: null,
+    },
+    {
+      id: 'user-platform-mgr',
+      cloudWorkspaceId: null,
+      lifecycleType: 'staff',
+      isPlatformManager: true,
+      username: 'platform-mgr',
+      displayName: 'Platform Manager',
+      studentNo: null,
+    },
+    {
+      id: 'user-teacher',
+      cloudWorkspaceId: null,
+      lifecycleType: 'staff',
+      isPlatformManager: true,
+      username: 'teacher01',
+      displayName: 'Teacher One',
+      studentNo: null,
+    },
+    {
+      id: 'user-student-1',
+      cloudWorkspaceId: srcWs,
+      lifecycleType: 'class_managed',
+      isPlatformManager: false,
+      username: 'stu01',
+      displayName: 'Student One',
+      studentNo: '20260001',
+    },
+  );
 
   // Source images & tags
   db.tables.cloudImageSnapshot.push(
@@ -1011,6 +1088,17 @@ describe('OpenStack Cross-Workspace Migration Engine', () => {
       expect(targetTpl.cloudProvider).toBe('openstack');
       expect(targetTpl.modulePathOrRef).toBe(OPENSTACK_TEMPLATE_MODULE_PATH);
       expect(targetTpl.currentPublishedVersionId).toBe(report.idMaps.templateVersions['src-tplv-1']);
+      // P0-2: source-bound user-admin reset to null on ownerUserId while preserving creatorUserId
+      expect(targetTpl.ownerUserId).toBeNull();
+      expect(targetTpl.creatorUserId).toBe('user-admin');
+
+      // P0-5: OpenStack image snapshot uses status='Available' and scope='custom' (never 'self')
+      const targetSnapshots = db.tables.cloudImageSnapshot.filter((s) => s.cloudWorkspaceId === dstWs);
+      expect(targetSnapshots.every((s) => s.scope === 'custom' && s.status === 'Available')).toBe(true);
+      const targetAssets = db.tables.platformImageAsset.filter((a) => a.cloudWorkspaceId === dstWs);
+      expect(targetAssets.every((a) => a.sourceScope === 'custom' && a.ownerUserId === null)).toBe(true);
+      const targetTags = db.tables.platformImageTag.filter((t) => t.cloudWorkspaceId === dstWs);
+      expect(targetTags.every((t) => t.createdByUserId === null)).toBe(true);
 
       const webNode = targetTpl.topologyGraph.nodes.find((n: any) => n.id === 'web-1');
       const dbNode = targetTpl.topologyGraph.nodes.find((n: any) => n.id === 'db-1');
@@ -1055,13 +1143,18 @@ describe('OpenStack Cross-Workspace Migration Engine', () => {
       expect(osContainers[0]?.repository).toBe('cyber-range/dvwa');
       expect(osContainers[0]?.tag).toBe('1.0');
 
-      // 3. Attachments copied & objectKey rewritten to target workspace segment
+      // 3. Attachments copied & objectKey rewritten to target workspace segment; verifiedAt updated after copy
       expect(report.attachmentSyncManifest).toHaveLength(2);
       expect(report.attachmentSyncManifest.every((m) => m.status === 'copied')).toBe(true);
       const copiedAttPath = join(attachmentRoot, report.idMaps.attachments['src-att-1']!.newObjectKey);
       const copiedAttBytes = await readFile(copiedAttPath);
       expect(copiedAttBytes.equals(attContent)).toBe(true);
       expect(report.idMaps.attachments['src-att-1']!.newObjectKey).toContain(workspaceKeySegment(dstWs));
+      const migratedAttRow = db.tables.teachingQuestionAttachment.find(
+        (a) => a.id === report.idMaps.attachments['src-att-1']!.targetId,
+      );
+      expect(migratedAttRow?.verifiedAt).not.toBeNull();
+      expect(Number.isNaN(new Date(migratedAttRow?.verifiedAt).getTime())).toBe(false);
 
       // 4. Questions & TemplateSource fingerprint verification
       const targetTplVersion = db.tables.rangeTemplateVersion.find(
@@ -1093,7 +1186,7 @@ describe('OpenStack Cross-Workspace Migration Engine', () => {
         '11111111-2222-3333-4444-555555555551',
       );
 
-      // 5. Paper, Class (skipping deleted class & removed enrollment), Memberships & Task
+      // 5. Paper, Class (skipping deleted class; P0-1: zero cross-workspace ClassEnrollment, emits learnerReenrollmentManifest)
       const targetPapers = db.tables.theoryPaper.filter((p) => p.cloudWorkspaceId === dstWs);
       expect(targetPapers).toHaveLength(1);
       expect(targetPapers[0]!.currentVersionId).toBe(report.idMaps.paperVersions['src-pv-1']);
@@ -1103,12 +1196,24 @@ describe('OpenStack Cross-Workspace Migration Engine', () => {
       expect(targetClasses[0]!.name).toBe('Cyber Defense Class A');
       expect(targetClasses[0]!.code).not.toBe('CLS-ALIYUN-01');
 
+      // P0-1: No cross-workspace active ClassEnrollment inserted; exported cleanly in learnerReenrollmentManifest
       const targetEnrollments = db.tables.classEnrollment.filter((e) => e.classId === targetClasses[0]!.id);
-      expect(targetEnrollments).toHaveLength(1);
-      expect(targetEnrollments[0]!.userId).toBe('user-student-1');
+      expect(targetEnrollments).toHaveLength(0);
+      expect(report.learnerReenrollmentManifest).toHaveLength(1);
+      expect(report.learnerReenrollmentManifest[0]).toMatchObject({
+        sourceClassId: 'src-class-1',
+        sourceClassCode: 'CLS-ALIYUN-01',
+        targetClassId: targetClasses[0]!.id,
+        targetClassCode: targetClasses[0]!.code,
+        sourceUserId: 'user-student-1',
+        username: 'stu01',
+        studentNo: '20260001',
+        lifecycleType: 'class_managed',
+      });
 
+      // Only eligible staff/teachers receive target WorkspaceMembership (not source-bound class_managed learners)
       const targetMemberships = db.tables.workspaceMembership.filter((m) => m.cloudWorkspaceId === dstWs);
-      expect(targetMemberships.map((m) => m.userId).sort()).toEqual(['user-student-1', 'user-teacher']);
+      expect(targetMemberships.map((m) => m.userId).sort()).toEqual(['user-teacher']);
 
       const targetTasks = db.tables.theoryAssessmentTask.filter((t) => t.classId === targetClasses[0]!.id);
       expect(targetTasks).toHaveLength(1);
@@ -1284,5 +1389,191 @@ describe('OpenStack Cross-Workspace Migration Engine', () => {
     } finally {
       await rm(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('preserves both published and draft RangeTemplateVersions sharing the same version string (P0-3) and uses DB-normalized jsonb fingerprint (P0-4)', async () => {
+    const db = new InMemoryMigrationPrisma();
+    const { srcWs, dstWs } = seedRichAliyunAndOpenStackFixture(db);
+
+    // Add a draft version with the SAME version string '1.0.0' as the published version
+    const pubVer = db.tables.rangeTemplateVersion.find((v) => v.id === 'src-tplv-1')!;
+    const draftVer = {
+      ...structuredClone(pubVer),
+      id: 'src-tplv-1-draft',
+      status: 'draft',
+      publishedAt: null,
+    };
+    db.tables.rangeTemplateVersion.push(draftVer);
+    db.tables.rangeTemplate.find((t) => t.id === 'src-tpl-1')!.currentDraftVersionId = 'src-tplv-1-draft';
+
+    const service = new WorkspaceMigrationService(db.asClient());
+    const report = await service.migrateWorkspace({
+      sourceWorkspaceId: srcWs,
+      targetWorkspaceId: dstWs,
+      imageMapping: buildCompleteImageMapping(),
+      targetOwnerUserId: 'user-platform-mgr',
+    });
+
+    expect(report.summary.templateVersions.created).toBe(2);
+    const targetVersions = db.tables.rangeTemplateVersion.filter((v) => v.cloudWorkspaceId === dstWs);
+    expect(targetVersions).toHaveLength(2);
+    const pubTargetId = report.idMaps.templateVersions['src-tplv-1'];
+    const draftTargetId = report.idMaps.templateVersions['src-tplv-1-draft'];
+    expect(pubTargetId).toBeTruthy();
+    expect(draftTargetId).toBeTruthy();
+    expect(pubTargetId).not.toBe(draftTargetId);
+
+    const targetTpl = db.tables.rangeTemplate.find((t) => t.cloudWorkspaceId === dstWs)!;
+    expect(targetTpl.currentPublishedVersionId).toBe(pubTargetId);
+    expect(targetTpl.currentDraftVersionId).toBe(draftTargetId);
+    expect(targetTpl.ownerUserId).toBe('user-platform-mgr');
+
+    // Verify fingerprint matches PG jsonb-canonicalized stored row
+    const storedPubVer = db.tables.rangeTemplateVersion.find((v) => v.id === pubTargetId)!;
+    const migratedQTpl = db.tables.theoryQuestionVersion.find(
+      (qv) => qv.id === report.idMaps.questionVersions['src-qv-tpl-1'],
+    )!;
+    expect(migratedQTpl.templateSource.versionFingerprint).toBe(
+      computeTemplateVersionFingerprint(storedPubVer),
+    );
+  });
+
+  it('rejects invalid sourceScope="self" and reuses existing target PlatformImageAsset snapshot/scope (P0-5)', async () => {
+    const db = new InMemoryMigrationPrisma();
+    const { srcWs, dstWs } = seedRichAliyunAndOpenStackFixture(db);
+    const service = new WorkspaceMigrationService(db.asClient());
+
+    const badScopeMapping = buildCompleteImageMapping();
+    badScopeMapping.vmImages['m-2zeweb001']!.sourceScope = 'self' as any;
+    await expect(
+      service.migrateWorkspace({
+        sourceWorkspaceId: srcWs,
+        targetWorkspaceId: dstWs,
+        imageMapping: badScopeMapping,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_IMAGE_MAPPING' });
+
+    // Pre-seed an existing synced public OpenStack asset + snapshot in target workspace
+    db.tables.cloudImageSnapshot.push({
+      id: 'pre-existing-os-snap-1',
+      cloudWorkspaceId: dstWs,
+      provider: 'openstack',
+      accountUid: 'os-proj-001',
+      accountScopeKey: 'os-proj-001',
+      regionId: 'RegionOne',
+      scope: 'public',
+      imageId: '11111111-2222-3333-4444-555555555551',
+      sourceImageName: 'PreSynced Public Ubuntu',
+      osType: 'linux',
+      status: 'Available',
+      isAvailable: true,
+      lastSyncedAt: new Date(),
+    });
+    db.tables.platformImageAsset.push({
+      id: 'pre-existing-os-asset-1',
+      cloudWorkspaceId: dstWs,
+      provider: 'openstack',
+      accountUid: 'os-proj-001',
+      accountScopeKey: 'os-proj-001',
+      regionId: 'RegionOne',
+      sourceScope: 'public',
+      sourceSnapshotId: 'pre-existing-os-snap-1',
+      imageId: '11111111-2222-3333-4444-555555555551',
+      displayName: 'PreSynced Public Ubuntu',
+      visibility: 'platform',
+      enabled: true,
+    });
+
+    const report = await service.migrateWorkspace({
+      sourceWorkspaceId: srcWs,
+      targetWorkspaceId: dstWs,
+      imageMapping: buildCompleteImageMapping(),
+    });
+    const migratedQImg = db.tables.theoryQuestionVersion.find(
+      (qv) => qv.id === report.idMaps.questionVersions['src-qv-img-1'],
+    )!;
+    expect(migratedQImg.imageSource.assetId).toBe('pre-existing-os-asset-1');
+    expect(migratedQImg.imageSource.sourceSnapshotId).toBe('pre-existing-os-snap-1');
+    expect(migratedQImg.imageSource.sourceScope).toBe('public');
+  });
+
+  it('hardens attachments against parent symlink escape and keeps verifiedAt=null when uncopied (P1-1), strips <OPTIONAL_> placeholders (P1-2), and catches unmapped snapshot images (P1-3)', async () => {
+    // P1-2: <OPTIONAL_...> flavor placeholder is stripped cleanly
+    const normalized = normalizeImageMappingFile({
+      vmImages: { 'm-1': { imageId: 'uuid-1' } },
+      containerImages: {},
+      flavorMapping: {
+        'ecs.g7.large': '<OPTIONAL_OPENSTACK_FLAVOR_OR_DELETE_FOR_AUTO>',
+        'ecs.c6.xlarge': 'm1.large',
+      },
+    });
+    expect(normalized.flavorMapping).toEqual({ 'ecs.c6.xlarge': 'm1.large' });
+
+    // P1-4: parseContainerImageReference respects http:// & https:// registries
+    expect(parseContainerImageReference('http://registry.internal:5000/lab/web:1.0').registryUrl).toBe(
+      'http://registry.internal:5000',
+    );
+    expect(
+      parseContainerImageReference('registry.internal:5000/lab/web:1.0', {
+        defaultRegistryUrl: 'http://registry.internal:5000',
+      }).registryUrl,
+    ).toBe('http://registry.internal:5000');
+
+    // P1-1: Parent symlink escape is rejected
+    const rootDir = await mkdtemp(join(tmpdir(), 'cr-mig-symlink-'));
+    const outsideDir = await mkdtemp(join(tmpdir(), 'cr-mig-outside-'));
+    try {
+      await mkdir(join(rootDir, 'training', 'production'), { recursive: true });
+      await symlink(outsideDir, join(rootDir, 'training', 'production', 'question-attachments'));
+      const srcSeg = workspaceKeySegment('ws-src');
+      const dstSeg = workspaceKeySegment('ws-dst');
+      const entry = await syncLocalAttachmentBlob({
+        kind: 'question-attachment',
+        sourceId: 'att-1',
+        targetId: 'att-2',
+        name: 'evil.txt',
+        size: 4,
+        sha256: sha256Hex('test'),
+        sourceObjectKey: `training/production/question-attachments/${srcSeg}/${'a'.repeat(64)}`,
+        targetObjectKey: `training/production/question-attachments/${dstSeg}/${'a'.repeat(64)}`,
+        localAttachmentRoot: rootDir,
+        copyLocalAttachments: true,
+        dryRun: false,
+      });
+      expect(entry.status).toBe('missing_source_file');
+      expect(entry.detail).toContain('symlink');
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+
+    // P1-1: When copyLocalAttachments=false, verifiedAt stays null
+    const db = new InMemoryMigrationPrisma();
+    const { srcWs, dstWs } = seedRichAliyunAndOpenStackFixture(db);
+    const service = new WorkspaceMigrationService(db.asClient());
+    const report = await service.migrateWorkspace({
+      sourceWorkspaceId: srcWs,
+      targetWorkspaceId: dstWs,
+      imageMapping: buildCompleteImageMapping(),
+      copyLocalAttachments: false,
+    });
+    const migratedAtt = db.tables.teachingQuestionAttachment.find(
+      (a) => a.id === report.idMaps.attachments['src-att-1']!.targetId,
+    );
+    expect(migratedAtt?.verifiedAt).toBeNull();
+
+    // P1-3: Unmapped VM image inside TheoryAssessmentPaperSnapshot.questions is caught by --strict
+    const db2 = new InMemoryMigrationPrisma();
+    seedRichAliyunAndOpenStackFixture(db2);
+    db2.tables.theoryAssessmentPaperSnapshot[0].questions[0].imageSource.imageId = 'm-2zeonlyinsnap999';
+    const service2 = new WorkspaceMigrationService(db2.asClient());
+    await expect(
+      service2.migrateWorkspace({
+        sourceWorkspaceId: srcWs,
+        targetWorkspaceId: dstWs,
+        imageMapping: buildCompleteImageMapping(),
+        strict: true,
+      }),
+    ).rejects.toMatchObject({ code: 'MISSING_IMAGE_MAPPINGS' });
   });
 });

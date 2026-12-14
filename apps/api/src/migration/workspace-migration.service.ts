@@ -8,6 +8,7 @@ import {
   deterministicTaskOperationId,
 } from './deterministic-id';
 import {
+  isCloudSpecificInstanceType,
   lookupVmImageMapping,
   parseContainerImageReference,
   rewriteTemplatePayloadForOpenStack,
@@ -17,6 +18,7 @@ import {
 import {
   createEmptyCounter,
   normalizeImageMappingFile,
+  normalizeOpenStackSourceScope,
   OPENSTACK_TEMPLATE_MODULE_PATH,
   WorkspaceMigrationValidationError,
   type ImageMappingFile,
@@ -32,6 +34,10 @@ export type MigrationPrismaClient = {
   ) => Promise<T>;
   cloudWorkspace: {
     findUnique: (args: any) => Promise<any>;
+  };
+  platformUser?: {
+    findMany: (args: any) => Promise<any[]>;
+    findUnique?: (args: any) => Promise<any>;
   };
   cloudAccountContext: {
     findMany: (args: any) => Promise<any[]>;
@@ -84,6 +90,7 @@ export type MigrationPrismaClient = {
     findMany: (args: any) => Promise<any[]>;
     findFirst: (args: any) => Promise<any>;
     create: (args: any) => Promise<any>;
+    update?: (args: any) => Promise<any>;
   };
   teachingQuestionWp: {
     findMany: (args: any) => Promise<any[]>;
@@ -163,11 +170,12 @@ type ResolvedTargetContext = {
     archivedAt: Date | null;
     activeCloudAccountContextId: string | null;
   };
-  accountContextId: string | null;
+  accountContextId: string;
   accountUid: string;
   accountScopeKey: string;
   regionId: string;
   zoneId: string;
+  targetOwnerUserId: string | null;
 };
 
 type SourceDataBundle = {
@@ -191,6 +199,7 @@ type SourceDataBundle = {
   sourceTasks: any[];
   sourceTaskSnapshots: any[];
   sourceTaskParticipants: any[];
+  referencedUsersById: Map<string, any>;
 };
 
 type ResolvedTargetImageMeta = {
@@ -310,7 +319,7 @@ export class WorkspaceMigrationService {
     const instanceTypes = [...scan.instanceTypes.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([instanceType, refs]) => {
-        if (/^ecs\./i.test(instanceType)) {
+        if (isCloudSpecificInstanceType(instanceType)) {
           flavorMapping[instanceType] = '<OPTIONAL_OPENSTACK_FLAVOR_OR_DELETE_FOR_AUTO>';
         }
         return { instanceType, referencedBy: [...refs].sort() };
@@ -425,6 +434,7 @@ export class WorkspaceMigrationService {
       sha256: string;
       sourceObjectKey: string;
       targetObjectKey: string;
+      sourceVerifiedAt: Date | null;
     }> = [];
 
     if (dryRun) {
@@ -434,7 +444,14 @@ export class WorkspaceMigrationService {
         sourceWorkspace.id,
         target,
         imageMapping,
-        { dryRun: true, strict, onConflict, now: startedAt, include },
+        {
+          dryRun: true,
+          strict,
+          onConflict,
+          now: startedAt,
+          include,
+          targetRegistryUrl: options.targetRegistryUrl,
+        },
         report,
         attachmentCopyTasks,
       );
@@ -447,7 +464,14 @@ export class WorkspaceMigrationService {
             sourceWorkspace.id,
             target,
             imageMapping,
-            { dryRun: false, strict, onConflict, now: startedAt, include },
+            {
+              dryRun: false,
+              strict,
+              onConflict,
+              now: startedAt,
+              include,
+              targetRegistryUrl: options.targetRegistryUrl,
+            },
             report,
             attachmentCopyTasks,
           );
@@ -463,7 +487,8 @@ export class WorkspaceMigrationService {
       );
     }
 
-    // Build attachment sync manifest and optionally copy local attachment blobs
+    // Build attachment sync manifest and optionally copy local attachment blobs.
+    // P1-1: Only mark TeachingQuestionAttachment.verifiedAt after local file is verified on disk!
     for (const item of attachmentCopyTasks) {
       const entry = await syncLocalAttachmentBlob({
         ...item,
@@ -476,8 +501,20 @@ export class WorkspaceMigrationService {
         item.kind === 'question-attachment'
           ? report.idMaps.attachments[item.sourceId]
           : report.idMaps.teacherWps[item.sourceId];
+      const verifiedOnDisk = entry.status === 'copied' || entry.status === 'already_present';
       if (mapRecord) {
-        mapRecord.copied = entry.status === 'copied' || entry.status === 'already_present';
+        mapRecord.copied = verifiedOnDisk;
+      }
+      if (
+        !dryRun &&
+        verifiedOnDisk &&
+        item.kind === 'question-attachment' &&
+        typeof this.prisma.teachingQuestionAttachment.update === 'function'
+      ) {
+        await this.prisma.teachingQuestionAttachment.update({
+          where: { id: item.targetId },
+          data: { verifiedAt: item.sourceVerifiedAt ?? startedAt },
+        });
       }
       if (entry.status === 'missing_source_file') {
         report.warnings.push(`附件本地源文件缺失（${item.name}）：${entry.detail ?? item.sourceObjectKey}`);
@@ -543,33 +580,75 @@ export class WorkspaceMigrationService {
         'INVALID_WORKSPACE',
       );
     }
+    if (!nonEmptyString(targetWorkspace.accountUid)) {
+      throw new WorkspaceMigrationValidationError(
+        `目标 OpenStack 工作空间缺少有效的 accountUid，无法通过工作空间准入校验（${targetId}）。`,
+        'INVALID_WORKSPACE',
+      );
+    }
 
     const contexts = await this.prisma.cloudAccountContext.findMany({
       where: { cloudWorkspaceId: targetWorkspace.id },
     });
     const preferredContext =
-      contexts.find((c) => c.id === targetWorkspace.activeCloudAccountContextId) ??
+      contexts.find((c) => c.id === targetWorkspace.activeCloudAccountContextId && c.status === 'ready') ??
       contexts.find((c) => c.isActive && c.status === 'ready') ??
       contexts.find((c) => c.status === 'ready') ??
-      contexts[0] ??
       null;
 
-    const regionId = options.targetRegionId?.trim() || preferredContext?.regionId || 'RegionOne';
-    const zoneId = options.targetZoneId?.trim() || preferredContext?.zoneId || 'nova';
-    const accountUid =
-      preferredContext?.accountUid?.trim() ||
-      targetWorkspace.accountUid?.trim() ||
-      `openstack-${targetWorkspace.id}`;
+    // P1-3: Require a ready OpenStack CloudAccountContext so frozen TeachingImageSource/TemplateSource
+    // never fall back to placeholder or source-workspace context IDs.
+    if (!preferredContext || preferredContext.provider !== 'openstack') {
+      throw new WorkspaceMigrationValidationError(
+        `目标 OpenStack 工作空间（${targetId}）缺少状态为 ready 的 OpenStack CloudAccountContext，请先完成目标工作空间云账号配置。`,
+        'INVALID_WORKSPACE',
+      );
+    }
+
+    const regionId = options.targetRegionId?.trim() || preferredContext.regionId?.trim() || '';
+    const zoneId = options.targetZoneId?.trim() || preferredContext.zoneId?.trim() || '';
+    const accountUid = preferredContext.accountUid?.trim() || targetWorkspace.accountUid.trim();
+    if (!regionId || !zoneId) {
+      throw new WorkspaceMigrationValidationError(
+        `目标 OpenStack CloudAccountContext（${preferredContext.id}）缺少有效的 regionId 或 zoneId。`,
+        'INVALID_WORKSPACE',
+      );
+    }
+
+    let targetOwnerUserId: string | null = null;
+    if (options.targetOwnerUserId?.trim()) {
+      const requestedOwnerId = options.targetOwnerUserId.trim();
+      if (this.prisma.platformUser) {
+        const owners = await this.prisma.platformUser.findMany({
+          where: { id: { in: [requestedOwnerId] } },
+        });
+        const owner = owners[0];
+        if (!owner) {
+          throw new WorkspaceMigrationValidationError(
+            `指定的目标归属管理员用户不存在：${requestedOwnerId}`,
+            'INVALID_WORKSPACE',
+          );
+        }
+        if (owner.cloudWorkspaceId !== null && owner.cloudWorkspaceId !== targetWorkspace.id) {
+          throw new WorkspaceMigrationValidationError(
+            `指定的目标归属用户（${requestedOwnerId}）归属于其他工作空间（${owner.cloudWorkspaceId}），不允许跨空间绑定。`,
+            'INVALID_WORKSPACE',
+          );
+        }
+      }
+      targetOwnerUserId = requestedOwnerId;
+    }
 
     return {
       sourceWorkspace,
       target: {
         workspace: targetWorkspace,
-        accountContextId: preferredContext?.id ?? null,
+        accountContextId: preferredContext.id,
         accountUid,
         accountScopeKey: accountUid,
         regionId,
         zoneId,
+        targetOwnerUserId,
       },
     };
   }
@@ -637,55 +716,6 @@ export class WorkspaceMigrationService {
         })
       : [];
 
-    const sourcePapers = include.includePapers
-      ? await this.prisma.theoryPaper.findMany({
-          where: { cloudWorkspaceId: sourceWorkspaceId, deletedAt: null },
-          orderBy: { id: 'asc' },
-        })
-      : [];
-    const paperIds = sourcePapers.map((p) => p.id);
-    const sourcePaperVersions = paperIds.length
-      ? await this.prisma.theoryPaperVersion.findMany({
-          where: { paperId: { in: paperIds } },
-          orderBy: [{ paperId: 'asc' }, { version: 'asc' }],
-        })
-      : [];
-    const paperVersionIds = sourcePaperVersions.map((pv) => pv.id);
-    const sourcePaperItems = paperVersionIds.length
-      ? await this.prisma.theoryPaperItem.findMany({
-          where: { paperVersionId: { in: paperVersionIds } },
-          orderBy: [{ paperVersionId: 'asc' }, { position: 'asc' }],
-        })
-      : [];
-
-    // Load active questions PLUS any soft-deleted questions still referenced by active papers
-    const allWorkspaceQuestions = include.includeQuestions
-      ? await this.prisma.theoryQuestion.findMany({
-          where: { cloudWorkspaceId: sourceWorkspaceId },
-          orderBy: { id: 'asc' },
-        })
-      : [];
-    const allQuestionIds = allWorkspaceQuestions.map((q) => q.id);
-    const allQuestionVersions = allQuestionIds.length
-      ? await this.prisma.theoryQuestionVersion.findMany({
-          where: { questionId: { in: allQuestionIds } },
-          orderBy: [{ questionId: 'asc' }, { version: 'asc' }],
-        })
-      : [];
-    const referencedQuestionVersionIds = new Set(sourcePaperItems.map((item) => item.questionVersionId));
-    const referencedQuestionIds = new Set(
-      allQuestionVersions
-        .filter((qv) => referencedQuestionVersionIds.has(qv.id))
-        .map((qv) => qv.questionId),
-    );
-    const sourceQuestions = allWorkspaceQuestions.filter(
-      (q) => q.deletedAt == null || referencedQuestionIds.has(q.id),
-    );
-    const includedQuestionIds = new Set(sourceQuestions.map((q) => q.id));
-    const sourceQuestionVersions = allQuestionVersions.filter((qv) =>
-      includedQuestionIds.has(qv.questionId),
-    );
-
     const sourceClasses = include.includeClasses
       ? await this.prisma.teachingClass.findMany({
           where: { cloudWorkspaceId: sourceWorkspaceId, deletedAt: null },
@@ -722,6 +752,94 @@ export class WorkspaceMigrationService {
         ])
       : [[], []];
 
+    // P1-3: Load active papers PLUS any soft-deleted papers still referenced by active tasks/snapshots
+    const allWorkspacePapers = include.includePapers
+      ? await this.prisma.theoryPaper.findMany({
+          where: { cloudWorkspaceId: sourceWorkspaceId },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+    const allPaperIds = allWorkspacePapers.map((p) => p.id);
+    const allPaperVersions = allPaperIds.length
+      ? await this.prisma.theoryPaperVersion.findMany({
+          where: { paperId: { in: allPaperIds } },
+          orderBy: [{ paperId: 'asc' }, { version: 'asc' }],
+        })
+      : [];
+    const referencedPaperVersionIds = new Set<string>([
+      ...sourceTasks.map((t) => t.paperVersionId),
+      ...sourceTaskSnapshots.map((s) => s.paperVersionId),
+    ]);
+    const referencedPaperIds = new Set(
+      allPaperVersions
+        .filter((pv) => referencedPaperVersionIds.has(pv.id))
+        .map((pv) => pv.paperId),
+    );
+    const sourcePapers = allWorkspacePapers.filter(
+      (p) => p.deletedAt == null || referencedPaperIds.has(p.id),
+    );
+    const includedPaperIds = new Set(sourcePapers.map((p) => p.id));
+    const sourcePaperVersions = allPaperVersions.filter((pv) => includedPaperIds.has(pv.paperId));
+    const paperVersionIds = sourcePaperVersions.map((pv) => pv.id);
+    const sourcePaperItems = paperVersionIds.length
+      ? await this.prisma.theoryPaperItem.findMany({
+          where: { paperVersionId: { in: paperVersionIds } },
+          orderBy: [{ paperVersionId: 'asc' }, { position: 'asc' }],
+        })
+      : [];
+
+    // Load active questions PLUS any soft-deleted questions still referenced by included papers
+    const allWorkspaceQuestions = include.includeQuestions
+      ? await this.prisma.theoryQuestion.findMany({
+          where: { cloudWorkspaceId: sourceWorkspaceId },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+    const allQuestionIds = allWorkspaceQuestions.map((q) => q.id);
+    const allQuestionVersions = allQuestionIds.length
+      ? await this.prisma.theoryQuestionVersion.findMany({
+          where: { questionId: { in: allQuestionIds } },
+          orderBy: [{ questionId: 'asc' }, { version: 'asc' }],
+        })
+      : [];
+    const referencedQuestionVersionIds = new Set(sourcePaperItems.map((item) => item.questionVersionId));
+    const referencedQuestionIds = new Set(
+      allQuestionVersions
+        .filter((qv) => referencedQuestionVersionIds.has(qv.id))
+        .map((qv) => qv.questionId),
+    );
+    const sourceQuestions = allWorkspaceQuestions.filter(
+      (q) => q.deletedAt == null || referencedQuestionIds.has(q.id),
+    );
+    const includedQuestionIds = new Set(sourceQuestions.map((q) => q.id));
+    const sourceQuestionVersions = allQuestionVersions.filter((qv) =>
+      includedQuestionIds.has(qv.questionId),
+    );
+
+    // P0-1 & P0-2: Load PlatformUser metadata for workspace-ownership & learner lifecycle checks
+    const userIdsToInspect = new Set<string>();
+    const addUid = (v: unknown) => {
+      const s = nonEmptyString(v);
+      if (s) userIdsToInspect.add(s);
+    };
+    for (const a of sourceAssets) addUid(a.ownerUserId);
+    for (const t of sourceTags) addUid(t.createdByUserId);
+    for (const tpl of sourceTemplates) addUid(tpl.ownerUserId);
+    for (const cls of sourceClasses) addUid(cls.createdByUserId);
+    for (const ct of sourceClassTeachers) addUid(ct.userId);
+    for (const enr of sourceClassEnrollments) addUid(enr.userId);
+    for (const part of sourceTaskParticipants) addUid(part.userId);
+
+    const referencedUsersById = new Map<string, any>();
+    if (userIdsToInspect.size > 0 && this.prisma.platformUser) {
+      const users = await this.prisma.platformUser.findMany({
+        where: { id: { in: [...userIdsToInspect] } },
+      });
+      for (const u of users) {
+        referencedUsersById.set(u.id, u);
+      }
+    }
+
     return {
       sourceAssets,
       sourceSnapshots,
@@ -743,6 +861,7 @@ export class WorkspaceMigrationService {
       sourceTasks,
       sourceTaskSnapshots,
       sourceTaskParticipants,
+      referencedUsersById,
     };
   }
 
@@ -830,6 +949,21 @@ export class WorkspaceMigrationService {
       }
     }
 
+    // P1-3: Also scan TheoryAssessmentPaperSnapshot.questions so --strict never misses snapshot images
+    for (const snap of bundle.sourceTaskSnapshots) {
+      if (Array.isArray(snap.questions)) {
+        for (const q of snap.questions) {
+          if (isRecord(q)) {
+            scanTeachingSources(
+              `TheoryAssessmentPaperSnapshot:${snap.taskId}@r${snap.revision}`,
+              q.imageSource,
+              q.templateSource,
+            );
+          }
+        }
+      }
+    }
+
     return { vmImageRefs, containerImageRefs, instanceTypes };
   }
 
@@ -908,6 +1042,7 @@ export class WorkspaceMigrationService {
         tasks: { ...(prev?.tasks ?? {}) },
       },
       attachmentSyncManifest: [],
+      learnerReenrollmentManifest: [],
       unmapped: {
         vmImages: [],
         containerImages: [],
@@ -937,6 +1072,7 @@ export class WorkspaceMigrationService {
         includeTasks: boolean;
         includeContainerImages: boolean;
       };
+      targetRegistryUrl?: string;
     },
     report: WorkspaceMigrationReport,
     attachmentCopyTasks: Array<{
@@ -948,9 +1084,36 @@ export class WorkspaceMigrationService {
       sha256: string;
       sourceObjectKey: string;
       targetObjectKey: string;
+      sourceVerifiedAt: Date | null;
     }>,
   ): Promise<void> {
     const targetWorkspaceId = target.workspace.id;
+
+    // P0-2: Respect PostgreSQL enforce_cloud_workspace_links() on ownerUserId / createdByUserId.
+    // Only users with cloudWorkspaceId === null (platform managers) or === targetWorkspaceId
+    // may be linked on target workspace rows; source-bound users fall back to targetOwnerUserId ?? null.
+    const resolveTargetScopedUserId = (rawUserId: unknown, contextLabel: string): string | null => {
+      const uid = nonEmptyString(rawUserId);
+      if (!uid) return target.targetOwnerUserId;
+      const user = bundle.referencedUsersById.get(uid);
+      if (!user) {
+        return uid;
+      }
+      if (user.cloudWorkspaceId === null || user.cloudWorkspaceId === targetWorkspaceId) {
+        return uid;
+      }
+      report.warnings.push(
+        `${contextLabel} 的归属用户 ${uid} 绑定于工作空间 ${user.cloudWorkspaceId}，已按目标空间隔离规则重置为 ${target.targetOwnerUserId ?? 'null'}（保留 creatorUserId 溯源）。`,
+      );
+      return target.targetOwnerUserId;
+    };
+
+    const isEligibleTargetWorkspaceMember = (userId: string): boolean => {
+      const user = bundle.referencedUsersById.get(userId);
+      if (!user) return true;
+      if (user.lifecycleType === 'class_managed') return false;
+      return user.cloudWorkspaceId === null || user.cloudWorkspaceId === targetWorkspaceId;
+    };
 
     // -------------------------------------------------------------------------
     // Phase 1: Image Snapshots, Catalog Items, PlatformImageAssets, Tags, Container Images
@@ -983,24 +1146,45 @@ export class WorkspaceMigrationService {
         : bundle.sourceSnapshots.find((s) => s.imageId === oldImageId) ?? null;
 
       const targetImageId = mapped.imageId;
-      const sourceScope = mapped.sourceScope?.trim() || 'self';
+      // P0-5: OpenStack image scopes are strictly 'custom' | 'public' (default 'custom'; never 'self')
+      const requestedScope = normalizeOpenStackSourceScope(mapped.sourceScope);
       const displayName =
         mapped.name?.trim() || sourceAsset?.displayName || sourceSnap?.sourceImageName || targetImageId;
       const osType = mapped.osType ?? sourceSnap?.osType ?? 'linux';
       const platform = mapped.platform ?? sourceSnap?.platform ?? null;
       const architecture = mapped.architecture ?? sourceSnap?.architecture ?? 'x86_64';
 
-      // 1a. CloudImageSnapshot (reuse if already synced in target workspace)
-      const existingSnap = await tx.cloudImageSnapshot.findFirst({
+      // P0-5: Check existing PlatformImageAsset first so we strictly reuse its linked sourceSnapshotId & sourceScope!
+      const existingAsset = await tx.platformImageAsset.findFirst({
         where: {
           cloudWorkspaceId: targetWorkspaceId,
           provider: 'openstack',
           accountScopeKey: target.accountScopeKey,
           regionId: target.regionId,
-          scope: sourceScope,
           imageId: targetImageId,
         },
       });
+      const sourceScope = existingAsset
+        ? normalizeOpenStackSourceScope(existingAsset.sourceScope)
+        : requestedScope;
+
+      // 1a. CloudImageSnapshot (reuse if already synced in target workspace)
+      const existingSnap =
+        (existingAsset?.sourceSnapshotId
+          ? await tx.cloudImageSnapshot.findFirst({
+              where: { id: existingAsset.sourceSnapshotId, cloudWorkspaceId: targetWorkspaceId },
+            })
+          : null) ??
+        (await tx.cloudImageSnapshot.findFirst({
+          where: {
+            cloudWorkspaceId: targetWorkspaceId,
+            provider: 'openstack',
+            accountScopeKey: target.accountScopeKey,
+            regionId: target.regionId,
+            scope: sourceScope,
+            imageId: targetImageId,
+          },
+        }));
       let targetSnapshotId: string;
       if (existingSnap) {
         targetSnapshotId = existingSnap.id;
@@ -1031,7 +1215,7 @@ export class WorkspaceMigrationService {
               platform,
               architecture,
               minimumSystemDiskSize: mapped.systemDiskSize ?? sourceSnap?.minimumSystemDiskSize ?? null,
-              status: 'available',
+              status: 'Available',
               isAvailable: true,
               lastSyncedAt: ctx.now,
             },
@@ -1082,18 +1266,11 @@ export class WorkspaceMigrationService {
       }
 
       // 1c. PlatformImageAsset
-      const existingAsset = await tx.platformImageAsset.findFirst({
-        where: {
-          cloudWorkspaceId: targetWorkspaceId,
-          provider: 'openstack',
-          accountScopeKey: target.accountScopeKey,
-          regionId: target.regionId,
-          imageId: targetImageId,
-        },
-      });
       let targetAssetId: string;
+      let resolvedDisplayName = displayName;
       if (existingAsset) {
         targetAssetId = existingAsset.id;
+        resolvedDisplayName = existingAsset.displayName || displayName;
         report.summary.imageAssets.skipped += 1;
         report.skipped.push({
           entityType: 'PlatformImageAsset',
@@ -1105,6 +1282,10 @@ export class WorkspaceMigrationService {
         targetAssetId =
           mapped.platformImageAssetId ||
           deterministicMigratedId('img', sourceWorkspaceId, targetWorkspaceId, `${oldImageId}:${targetImageId}`);
+        const resolvedAssetOwnerId = resolveTargetScopedUserId(
+          sourceAsset?.ownerUserId,
+          `PlatformImageAsset(${displayName})`,
+        );
         if (!ctx.dryRun) {
           await tx.platformImageAsset.create({
             data: {
@@ -1121,7 +1302,7 @@ export class WorkspaceMigrationService {
               defaultHostName: sourceAsset?.defaultHostName ?? null,
               defaultPassword: sourceAsset?.defaultPassword ?? null,
               description: sourceAsset?.description ?? `Migrated from ${oldImageId}`,
-              ownerUserId: sourceAsset?.ownerUserId ?? null,
+              ownerUserId: resolvedAssetOwnerId,
               creatorUserId: sourceAsset?.creatorUserId ?? null,
               visibility: sourceAsset?.visibility ?? 'platform',
               enabled: sourceAsset?.enabled ?? true,
@@ -1136,7 +1317,7 @@ export class WorkspaceMigrationService {
         targetImageId,
         targetSnapshotId,
         targetAssetId,
-        displayName,
+        displayName: resolvedDisplayName,
         sourceScope,
         osType,
       };
@@ -1158,6 +1339,10 @@ export class WorkspaceMigrationService {
         report.summary.imageTags.skipped += 1;
       } else {
         const newTagId = deterministicMigratedId('tag', sourceWorkspaceId, targetWorkspaceId, tag.normalizedName);
+        const resolvedTagCreatorId = resolveTargetScopedUserId(
+          tag.createdByUserId,
+          `PlatformImageTag(${tag.name})`,
+        );
         if (!ctx.dryRun) {
           await tx.platformImageTag.create({
             data: {
@@ -1165,7 +1350,7 @@ export class WorkspaceMigrationService {
               cloudWorkspaceId: targetWorkspaceId,
               name: tag.name,
               normalizedName: tag.normalizedName,
-              createdByUserId: tag.createdByUserId ?? null,
+              createdByUserId: resolvedTagCreatorId,
             },
           });
         }
@@ -1208,7 +1393,9 @@ export class WorkspaceMigrationService {
       }
       for (const [oldRef, info] of containerRefsToRegister.entries()) {
         const targetRef = imageMapping.containerImages[oldRef]!;
-        const parsed = parseContainerImageReference(targetRef);
+        const parsed = parseContainerImageReference(targetRef, {
+          defaultRegistryUrl: ctx.targetRegistryUrl,
+        });
         const existingCi = await tx.openStackContainerImage.findFirst({
           where: {
             cloudWorkspaceId: targetWorkspaceId,
@@ -1350,6 +1537,10 @@ export class WorkspaceMigrationService {
             );
           }
 
+          const resolvedTplOwnerId = resolveTargetScopedUserId(
+            tpl.ownerUserId,
+            `RangeTemplate(${tpl.slug}@${tpl.version})`,
+          );
           if (!ctx.dryRun) {
             await tx.rangeTemplate.create({
               data: {
@@ -1357,7 +1548,7 @@ export class WorkspaceMigrationService {
                 cloudWorkspaceId: targetWorkspaceId,
                 name: tpl.name,
                 createdBy: tpl.createdBy ?? 'admin',
-                ownerUserId: tpl.ownerUserId ?? null,
+                ownerUserId: resolvedTplOwnerId,
                 creatorUserId: tpl.creatorUserId ?? null,
                 description: tpl.description ?? null,
                 slug: tpl.slug,
@@ -1385,6 +1576,8 @@ export class WorkspaceMigrationService {
         report.idMaps.templates[tpl.id] = targetTemplateId;
 
         // Migrate versions of this template
+        // P0-3: Match strictly by mappedExistingVerId or deterministicVerId (NEVER by (templateId, version),
+        // because published and draft versions intentionally share the same version string in this platform!).
         const versions = versionsByTemplateId.get(tpl.id) ?? [];
         for (const ver of versions) {
           const deterministicVerId = deterministicMigratedId('rtv', sourceWorkspaceId, targetWorkspaceId, ver.id);
@@ -1397,13 +1590,6 @@ export class WorkspaceMigrationService {
               : null) ??
             (await tx.rangeTemplateVersion.findFirst({
               where: { id: deterministicVerId, cloudWorkspaceId: targetWorkspaceId },
-            })) ??
-            (await tx.rangeTemplateVersion.findFirst({
-              where: {
-                cloudWorkspaceId: targetWorkspaceId,
-                templateId: targetTemplateId,
-                version: ver.version,
-              },
             }));
 
           let targetVersionId: string;
@@ -1415,7 +1601,7 @@ export class WorkspaceMigrationService {
             if (ctx.onConflict === 'error') {
               report.summary.templateVersions.conflicts += 1;
               report.errors.push(
-                `模板版本冲突：模板 ${tpl.slug} 版本 ${ver.version} 已存在（targetId=${existingVer.id}）。`,
+                `模板版本冲突：模板 ${tpl.slug} 版本 ${ver.version} (${ver.status}) 已存在（targetId=${existingVer.id}）。`,
               );
               continue;
             }
@@ -1424,7 +1610,7 @@ export class WorkspaceMigrationService {
               entityType: 'RangeTemplateVersion',
               sourceId: ver.id,
               targetId: targetVersionId,
-              reason: `目标工作空间已存在模板版本 ${tpl.slug}@${ver.version}。`,
+              reason: `目标工作空间已存在模板版本 ${tpl.slug}@${ver.version} (${ver.status})。`,
             });
           } else {
             targetVersionId = deterministicVerId;
@@ -1457,7 +1643,8 @@ export class WorkspaceMigrationService {
             };
 
             if (!ctx.dryRun) {
-              await tx.rangeTemplateVersion.create({
+              // P0-4: Use the DB-returned row (after PostgreSQL jsonb key normalization) to compute versionFingerprint!
+              const createdVer = await tx.rangeTemplateVersion.create({
                 data: {
                   id: targetVersionId,
                   cloudWorkspaceId: targetWorkspaceId,
@@ -1476,6 +1663,7 @@ export class WorkspaceMigrationService {
                   publishedAt: ver.publishedAt ?? null,
                 },
               });
+              versionPayloadForFingerprint = createdVer;
             }
             report.summary.templateVersions.created += 1;
           }
@@ -1517,12 +1705,26 @@ export class WorkspaceMigrationService {
     // -------------------------------------------------------------------------
     // Phase 3: Attachments, Teacher WPs, TheoryQuestion, TheoryPaper
     // -------------------------------------------------------------------------
-    const remapTeachingImageSource = (source: unknown): any => {
+    const remapTeachingImageSource = (source: unknown, location: string): any => {
       if (!isRecord(source)) return source;
       const oldImageId = nonEmptyString(source.imageId);
-      if (!oldImageId) return source;
+      if (!oldImageId) {
+        throw new WorkspaceMigrationValidationError(
+          `${location} 缺少有效的 imageSource.imageId。`,
+          'MISSING_IMAGE_MAPPINGS',
+        );
+      }
       const meta = targetImageMetaByOldImageId.get(oldImageId);
-      if (!meta) return source;
+      if (!meta) {
+        if (!ctx.dryRun && ctx.strict) {
+          throw new WorkspaceMigrationValidationError(
+            `${location} 引用的镜像 ${oldImageId} 缺少目标工作空间映射，禁止保留旧空间镜像来源。`,
+            'MISSING_IMAGE_MAPPINGS',
+          );
+        }
+        report.warnings.push(`${location} 引用的镜像 ${oldImageId} 缺少目标映射，已清除 imageSource 避免跨空间泄漏。`);
+        return null;
+      }
       return {
         assetId: meta.targetAssetId,
         name: meta.displayName,
@@ -1530,7 +1732,7 @@ export class WorkspaceMigrationService {
         cloudWorkspaceId: targetWorkspaceId,
         provider: 'openstack',
         cloudAccountUid: target.accountUid,
-        cloudAccountContextId: target.accountContextId ?? source.cloudAccountContextId ?? 'openstack-default',
+        cloudAccountContextId: target.accountContextId,
         regionId: target.regionId,
         zoneId: target.zoneId,
         imageId: meta.targetImageId,
@@ -1538,21 +1740,36 @@ export class WorkspaceMigrationService {
       };
     };
 
-    const remapTeachingTemplateSource = (source: unknown): any => {
+    const remapTeachingTemplateSource = (source: unknown, location: string): any => {
       if (!isRecord(source)) return source;
       const oldVersionId = nonEmptyString(source.versionId);
       const oldTemplateId = nonEmptyString(source.templateId);
       const meta = oldVersionId ? migratedVersionMetadata.get(oldVersionId) : undefined;
       const targetTemplateId =
-        meta?.templateId ?? (oldTemplateId ? report.idMaps.templates[oldTemplateId] ?? oldTemplateId : oldTemplateId);
+        meta?.templateId ?? (oldTemplateId ? report.idMaps.templates[oldTemplateId] : undefined);
       const targetVersionId =
-        meta?.versionId ?? (oldVersionId ? report.idMaps.templateVersions[oldVersionId] ?? oldVersionId : oldVersionId);
+        meta?.versionId ?? (oldVersionId ? report.idMaps.templateVersions[oldVersionId] : undefined);
+      const targetFingerprint = oldVersionId ? migratedVersionFingerprints.get(oldVersionId) : undefined;
+
+      // P1-3: Never fall back to source workspace templateId/versionId!
+      if (!targetTemplateId || !targetVersionId || !targetFingerprint) {
+        const msg = `${location} 引用的编排模板/版本（templateId=${oldTemplateId ?? 'unknown'}, versionId=${oldVersionId ?? 'unknown'}）未在目标工作空间中找到映射，禁止回退源空间 ID。`;
+        if (!ctx.dryRun) {
+          throw new WorkspaceMigrationValidationError(msg, 'INVALID_IMAGE_MAPPING');
+        }
+        report.errors.push(msg);
+        return null;
+      }
+
       const nodes = Array.isArray(source.nodes)
         ? source.nodes.map((node: any) =>
             isRecord(node)
               ? {
                   ...node,
-                  imageSource: remapTeachingImageSource(node.imageSource),
+                  imageSource: remapTeachingImageSource(
+                    node.imageSource,
+                    `${location}.templateSource.nodes[${node.key ?? 'node'}]`,
+                  ),
                 }
               : node,
           )
@@ -1562,15 +1779,14 @@ export class WorkspaceMigrationService {
         cloudWorkspaceId: targetWorkspaceId,
         provider: 'openstack',
         cloudAccountUid: target.accountUid,
-        cloudAccountContextId: target.accountContextId ?? source.cloudAccountContextId ?? 'openstack-default',
+        cloudAccountContextId: target.accountContextId,
         regionId: target.regionId,
         zoneId: target.zoneId,
         templateId: targetTemplateId,
         versionId: targetVersionId,
         ...(meta ? { version: meta.version, name: source.name ?? meta.name } : {}),
         ...(meta?.publishedAt ? { publishedAt: meta.publishedAt.toISOString() } : {}),
-        versionFingerprint:
-          (oldVersionId ? migratedVersionFingerprints.get(oldVersionId) : undefined) ?? source.versionFingerprint,
+        versionFingerprint: targetFingerprint,
         nodes,
       };
     };
@@ -1617,7 +1833,8 @@ export class WorkspaceMigrationService {
                 size: att.size,
                 objectKey: newObjectKey,
                 sha256: att.sha256,
-                verifiedAt: att.verifiedAt ?? null,
+                // P1-1: Never copy source verifiedAt before the target blob is actually verified on disk!
+                verifiedAt: null,
                 linkedAt: att.linkedAt ?? null,
               },
             });
@@ -1642,6 +1859,7 @@ export class WorkspaceMigrationService {
           sha256: att.sha256,
           sourceObjectKey: att.objectKey,
           targetObjectKey: existingAtt?.objectKey ?? newObjectKey,
+          sourceVerifiedAt: att.verifiedAt ?? null,
         });
       }
 
@@ -1704,6 +1922,7 @@ export class WorkspaceMigrationService {
           sha256: wp.sha256,
           sourceObjectKey: wp.objectKey,
           targetObjectKey: existingWp?.objectKey ?? newObjectKey,
+          sourceVerifiedAt: null,
         });
       }
 
@@ -1785,18 +2004,38 @@ export class WorkspaceMigrationService {
           } else {
             targetQvId = deterministicQvId;
             const remappedAttachments = Array.isArray(qv.attachments)
-              ? qv.attachments.map((att: any) =>
-                  isRecord(att) && nonEmptyString(att.id) && report.idMaps.attachments[att.id]
-                    ? { ...att, id: report.idMaps.attachments[att.id]!.targetId }
-                    : att,
-                )
+              ? qv.attachments.map((att: any) => {
+                  if (!isRecord(att) || !nonEmptyString(att.id)) return att;
+                  const mappedAtt = report.idMaps.attachments[att.id];
+                  if (!mappedAtt) {
+                    const msg = `题目版本 ${qv.id} 引用的附件 ${att.id} 未找到目标工作空间映射，禁止回退源空间附件 ID。`;
+                    if (!ctx.dryRun) {
+                      throw new WorkspaceMigrationValidationError(msg, 'INVALID_IMAGE_MAPPING');
+                    }
+                    report.errors.push(msg);
+                    return att;
+                  }
+                  return { ...att, id: mappedAtt.targetId };
+                })
               : [];
-            const remappedWpId = qv.teacherWpObjectId
-              ? report.idMaps.teacherWps[qv.teacherWpObjectId]?.targetId ?? qv.teacherWpObjectId
-              : null;
-            const remappedImageSource = qv.imageSource ? remapTeachingImageSource(qv.imageSource) : undefined;
+            let remappedWpId: string | null = null;
+            if (qv.teacherWpObjectId) {
+              const mappedWp = report.idMaps.teacherWps[qv.teacherWpObjectId];
+              if (!mappedWp) {
+                const msg = `题目版本 ${qv.id} 引用的教师 Writeup (${qv.teacherWpObjectId}) 未找到目标工作空间映射，禁止回退源空间 WP ID。`;
+                if (!ctx.dryRun) {
+                  throw new WorkspaceMigrationValidationError(msg, 'INVALID_IMAGE_MAPPING');
+                }
+                report.errors.push(msg);
+              } else {
+                remappedWpId = mappedWp.targetId;
+              }
+            }
+            const remappedImageSource = qv.imageSource
+              ? remapTeachingImageSource(qv.imageSource, `TheoryQuestionVersion:${qv.id}`)
+              : undefined;
             const remappedTemplateSource = qv.templateSource
-              ? remapTeachingTemplateSource(qv.templateSource)
+              ? remapTeachingTemplateSource(qv.templateSource, `TheoryQuestionVersion:${qv.id}`)
               : undefined;
 
             if (!ctx.dryRun) {
@@ -1900,7 +2139,7 @@ export class WorkspaceMigrationService {
                 createdByUserId: paper.createdByUserId,
                 visibility: paper.visibility,
                 currentVersionId: null,
-                deletedAt: null,
+                deletedAt: paper.deletedAt ?? null,
               },
             });
           }
@@ -1997,6 +2236,9 @@ export class WorkspaceMigrationService {
     // Phase 4: TeachingClass, Teachers, Enrollments, WorkspaceMemberships, TheoryAssessmentTask
     // -------------------------------------------------------------------------
     const ensureWorkspaceMembership = async (userId: string) => {
+      if (!isEligibleTargetWorkspaceMember(userId)) {
+        return;
+      }
       const existing = await tx.workspaceMembership.findFirst({
         where: { userId, cloudWorkspaceId: targetWorkspaceId },
       });
@@ -2082,6 +2324,8 @@ export class WorkspaceMigrationService {
         }
         report.idMaps.classes[cls.id] = targetClassId;
 
+        const targetClassCode = existingCls?.code ?? deterministicClassCode(sourceWorkspaceId, targetWorkspaceId, cls.code);
+
         if (!memberUsersSeen.has(cls.createdByUserId)) {
           memberUsersSeen.add(cls.createdByUserId);
           await ensureWorkspaceMembership(cls.createdByUserId);
@@ -2102,31 +2346,33 @@ export class WorkspaceMigrationService {
           }
         }
 
+        // P0-1: Do NOT insert cross-workspace active ClassEnrollment rows (violates PG unique index
+        // ClassEnrollment_one_current_user & trigger enforce_learner_enrollment for class_managed accounts
+        // whose PlatformUser.cloudWorkspaceId stays fixed in the source workspace).
+        // Emit learnerReenrollmentManifest so admins can re-import learners cleanly into the target class.
         for (const enr of enrollmentsByClassId.get(cls.id) ?? []) {
-          const deterministicEnrId = deterministicMigratedId('enr', sourceWorkspaceId, targetWorkspaceId, enr.id);
-          const existingEnr =
-            (await tx.classEnrollment.findFirst({ where: { id: deterministicEnrId } })) ??
-            (await tx.classEnrollment.findFirst({
-              where: { classId: targetClassId, userId: enr.userId, removedAt: null },
-            }));
-          if (!existingEnr && !ctx.dryRun) {
-            await tx.classEnrollment.create({
-              data: {
-                id: deterministicEnrId,
-                classId: targetClassId,
-                userId: enr.userId,
-                username: enr.username ?? null,
-                normalizedUsername: enr.normalizedUsername ?? null,
-                aliasVersion: enr.aliasVersion ?? 1,
-                legacyReviewRequired: Boolean(enr.legacyReviewRequired),
-                removedAt: null,
-              },
-            });
-          }
-          if (!memberUsersSeen.has(enr.userId)) {
-            memberUsersSeen.add(enr.userId);
-            await ensureWorkspaceMembership(enr.userId);
-          }
+          const learnerUser = bundle.referencedUsersById.get(enr.userId);
+          report.learnerReenrollmentManifest.push({
+            sourceClassId: cls.id,
+            sourceClassCode: cls.code,
+            sourceClassName: cls.name,
+            targetClassId,
+            targetClassCode,
+            sourceUserId: enr.userId,
+            username: enr.username ?? learnerUser?.username ?? null,
+            normalizedUsername: enr.normalizedUsername ?? null,
+            studentNo: learnerUser?.studentNo ?? null,
+            displayName: learnerUser?.displayName ?? null,
+            lifecycleType: learnerUser?.lifecycleType ?? 'class_managed',
+            reason:
+              '跨工作空间迁移保留源空间学员账号与活跃选课只读不破坏；请在目标 OpenStack 班级按标准学员导入流程重新入班。',
+          });
+          report.skipped.push({
+            entityType: 'ClassEnrollment',
+            sourceId: enr.id,
+            targetId: targetClassId,
+            reason: '已导出至 learnerReenrollmentManifest，不直接跨空间复制活跃 ClassEnrollment。',
+          });
         }
       }
     }
@@ -2145,27 +2391,35 @@ export class WorkspaceMigrationService {
         participantsByTaskId.set(part.taskId, list);
       }
 
-      const remapFrozenTaskQuestions = (questions: unknown): any => {
+      const remapFrozenTaskQuestions = (questions: unknown, location: string): any => {
         if (!Array.isArray(questions)) return [];
         return questions.map((raw) => {
           if (!isRecord(raw)) return raw;
           const remappedId = nonEmptyString(raw.id) ? report.idMaps.paperItems[raw.id] ?? raw.id : raw.id;
           const remappedAttachments = Array.isArray(raw.attachments)
-            ? raw.attachments.map((att: any) =>
-                isRecord(att) && nonEmptyString(att.id) && report.idMaps.attachments[att.id]
-                  ? { ...att, id: report.idMaps.attachments[att.id]!.targetId }
-                  : att,
-              )
+            ? raw.attachments.map((att: any) => {
+                if (!isRecord(att) || !nonEmptyString(att.id)) return att;
+                const mappedAtt = report.idMaps.attachments[att.id];
+                if (!mappedAtt) {
+                  const msg = `${location} 引用的附件 ${att.id} 未找到目标工作空间映射，禁止回退源空间附件 ID。`;
+                  if (!ctx.dryRun) {
+                    throw new WorkspaceMigrationValidationError(msg, 'INVALID_IMAGE_MAPPING');
+                  }
+                  report.errors.push(msg);
+                  return att;
+                }
+                return { ...att, id: mappedAtt.targetId };
+              })
             : raw.attachments;
           return {
             ...raw,
             id: remappedId,
             ...(remappedAttachments !== undefined ? { attachments: remappedAttachments } : {}),
             ...(raw.imageSource !== undefined
-              ? { imageSource: remapTeachingImageSource(raw.imageSource) }
+              ? { imageSource: remapTeachingImageSource(raw.imageSource, `${location}.question[${remappedId}]`) }
               : {}),
             ...(raw.templateSource !== undefined
-              ? { templateSource: remapTeachingTemplateSource(raw.templateSource) }
+              ? { templateSource: remapTeachingTemplateSource(raw.templateSource, `${location}.question[${remappedId}]`) }
               : {}),
           };
         });
@@ -2210,7 +2464,7 @@ export class WorkspaceMigrationService {
           });
         } else {
           targetTaskId = deterministicTaskId;
-          const remappedQuestions = remapFrozenTaskQuestions(task.questions);
+          const remappedQuestions = remapFrozenTaskQuestions(task.questions, `TheoryAssessmentTask:${task.id}`);
           if (!ctx.dryRun) {
             await tx.theoryAssessmentTask.create({
               data: {
@@ -2257,7 +2511,10 @@ export class WorkspaceMigrationService {
                 taskId: targetTaskId,
                 revision: snap.revision,
                 paperVersionId: snapPaperVersionId,
-                questions: remapFrozenTaskQuestions(snap.questions),
+                questions: remapFrozenTaskQuestions(
+                  snap.questions,
+                  `TheoryAssessmentPaperSnapshot:${task.id}@r${snap.revision}`,
+                ),
                 totalPoints: snap.totalPoints,
                 scoringVersion: snap.scoringVersion,
               },
@@ -2266,6 +2523,10 @@ export class WorkspaceMigrationService {
         }
 
         for (const part of participantsByTaskId.get(task.id) ?? []) {
+          // P0-1: Skip class_managed learners bound to source workspace (re-enrolled via learnerReenrollmentManifest)
+          if (!isEligibleTargetWorkspaceMember(part.userId)) {
+            continue;
+          }
           const existingPart = await tx.theoryAssessmentParticipant.findFirst({
             where: { taskId: targetTaskId, userId: part.userId },
           });

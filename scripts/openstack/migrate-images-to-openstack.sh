@@ -8,9 +8,13 @@
 #
 # Security guarantees:
 #   - Credentials are ONLY read from environment variables (never CLI flags).
-#   - Auth files / curl configs are created with chmod 0600 inside a temporary
-#     work directory and deleted unconditionally via `trap cleanup EXIT`.
-#   - Credentials are NEVER logged and NEVER written into image-mapping.json.
+#   - Auth files / curl configs (including signed URLs) are created with chmod
+#     0600 inside a temporary work directory and deleted unconditionally via
+#     `trap cleanup EXIT INT TERM`.
+#   - Logs are written exclusively to stderr so command substitutions never
+#     pollute image-mapping.json.
+#   - Credentials & presigned query tokens are NEVER logged or written to
+#     image-mapping.json.
 # =============================================================================
 
 set -euo pipefail
@@ -20,6 +24,7 @@ CONTAINER_MANIFEST=""
 MAPPING_FILE="./image-mapping.json"
 VM_UPLOAD_MODE="platform-api"
 API_BASE_URL="${PLATFORM_API_BASE_URL:-}"
+CLOUD_WORKSPACE_ID="${OPENSTACK_CLOUD_WORKSPACE_ID:-}"
 CLOUD_CONTEXT_ID="${OPENSTACK_CLOUD_CONTEXT_ID:-}"
 UPLOAD_STRATEGY="auto"
 SEGMENT_SIZE_BYTES="${OPENSTACK_SLO_SEGMENT_SIZE_BYTES:-134217728}"
@@ -47,6 +52,7 @@ Image Manifests & Output:
 VM Upload Options:
   --vm-upload-mode <platform-api|glance-cli>  Upload via platform /admin/image-imports API or openstack CLI (default: platform-api)
   --api-base-url <url>                   Platform API base URL (or env PLATFORM_API_BASE_URL)
+  --cloud-workspace-id <id>              Target OpenStack CloudWorkspace ID sent via X-Cloud-Workspace-Id (or env OPENSTACK_CLOUD_WORKSPACE_ID)
   --cloud-context-id <id>                Target OpenStack CloudAccountContext ID (optional)
   --upload-strategy <auto|swift_slo|stream>  Platform API upload strategy (default: auto)
   --segment-size-bytes <bytes>           Swift SLO segment size in bytes (default: 134217728 = 128 MiB)
@@ -56,7 +62,7 @@ VM Upload Options:
 
 Container Migration Options:
   --target-registry <host[:port]>        Target built-in OCI Registry host (e.g. registry.internal:5000)
-  --target-registry-url <https://...>    Target Registry URL for platform sync API (optional)
+  --target-registry-url <http(s)://...>  Target Registry URL for platform sync API (optional)
   --dest-cert-dir <dir>                  CA certificate directory for skopeo --dest-cert-dir
   --container-tool <auto|skopeo|docker>  Container transfer tool (default: auto; prefers skopeo)
   --sync-container-registry              Call POST /admin/openstack/container-images/sync after pushing
@@ -68,8 +74,7 @@ Control Options:
   -h, --help                             Show this help
 
 Credentials (environment variables ONLY; never pass secrets on CLI):
-  PLATFORM_API_TOKEN                     Bearer token for platform API (or PLATFORM_API_COOKIE)
-  PLATFORM_API_COOKIE                    Session cookie header value for platform API
+  PLATFORM_API_TOKEN                     Bearer token for platform API (Authorization: Bearer)
   SOURCE_IMAGE_BEARER_TOKEN              Optional Bearer token for authenticated sourceUrl downloads
   SOURCE_REGISTRY_USERNAME / PASSWORD    Source ACR / MoGong registry credentials
   TARGET_REGISTRY_USERNAME / PASSWORD    Target built-in OCI registry credentials
@@ -97,6 +102,10 @@ while [ $# -gt 0 ]; do
       ;;
     --api-base-url)
       API_BASE_URL="${2:-}"
+      shift 2
+      ;;
+    --cloud-workspace-id)
+      CLOUD_WORKSPACE_ID="${2:-}"
       shift 2
       ;;
     --cloud-context-id)
@@ -204,10 +213,73 @@ chmod 0700 "$WORK_DIR"
 cleanup() {
   rm -rf "$WORK_DIR"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
+# P0-6: All log messages MUST go to stderr so command substitutions only capture return values.
 log() {
-  printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
+  printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
+}
+
+sanitize_url_for_log() {
+  local raw="$1"
+  if [[ "$raw" == *"?"* ]]; then
+    printf '%s?<redacted>' "${raw%%\?*}"
+  elif [[ "$raw" == *"#"* ]]; then
+    printf '%s' "${raw%%#*}"
+  else
+    printf '%s' "$raw"
+  fi
+}
+
+# Safely append a curl -K directive (`header` or `url`) with strict CR/LF rejection and escaping.
+append_curl_cfg_kv() {
+  local cfg_path="$1"
+  local key="$2"
+  local val="$3"
+  node - "$cfg_path" "$key" "$val" <<'NODE'
+const fs = require('node:fs');
+const [cfgPath, key, val] = process.argv.slice(2);
+if (/[\r\n\0]/.test(val)) {
+  console.error(`Error: forbidden control character in curl config value for '${key}'.`);
+  process.exit(1);
+}
+const escaped = val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+fs.appendFileSync(cfgPath, `${key} = "${escaped}"\n`, { mode: 0o600 });
+NODE
+}
+
+validate_vm_format() {
+  local fmt="$1"
+  case "$fmt" in
+    qcow2|raw|vhd|vmdk|iso) return 0 ;;
+    *)
+      echo "Error: unsupported VM image format '${fmt}' (allowed: qcow2, raw, vhd, vmdk, iso)." >&2
+      return 1
+      ;;
+  esac
+}
+
+validate_source_scope() {
+  local scope="$1"
+  case "$scope" in
+    custom|public) return 0 ;;
+    *)
+      echo "Error: invalid OpenStack sourceScope '${scope}' (allowed: custom, public)." >&2
+      return 1
+      ;;
+  esac
+}
+
+qemu_input_format() {
+  local fmt="$1"
+  case "$fmt" in
+    vhd) printf 'vpc' ;;
+    qcow2|raw|vmdk) printf '%s' "$fmt" ;;
+    *)
+      echo "Error: format '${fmt}' cannot be converted via qemu-img." >&2
+      return 1
+      ;;
+  esac
 }
 
 compute_sha256() {
@@ -230,16 +302,16 @@ file_size_bytes() {
   node -e "const fs = require('node:fs'); console.log(fs.statSync(process.argv[1]).size);" "$1"
 }
 
-# Write platform API auth headers into a 0600 curl config file (never on process argv)
+# Write platform API auth & workspace headers into a 0600 curl config file (never on process argv)
 CURL_API_AUTH_CFG="$WORK_DIR/curl-api-auth.cfg"
 prepare_api_auth_cfg() {
   : >"$CURL_API_AUTH_CFG"
   chmod 0600 "$CURL_API_AUTH_CFG"
   if [ -n "${PLATFORM_API_TOKEN:-}" ]; then
-    printf 'header = "Authorization: Bearer %s"\n' "$PLATFORM_API_TOKEN" >>"$CURL_API_AUTH_CFG"
+    append_curl_cfg_kv "$CURL_API_AUTH_CFG" "header" "Authorization: Bearer ${PLATFORM_API_TOKEN}"
   fi
-  if [ -n "${PLATFORM_API_COOKIE:-}" ]; then
-    printf 'header = "Cookie: %s"\n' "$PLATFORM_API_COOKIE" >>"$CURL_API_AUTH_CFG"
+  if [ -n "$CLOUD_WORKSPACE_ID" ]; then
+    append_curl_cfg_kv "$CURL_API_AUTH_CFG" "header" "X-Cloud-Workspace-Id: ${CLOUD_WORKSPACE_ID}"
   fi
 }
 
@@ -263,21 +335,24 @@ NODE
   chmod 0600 "$SKOPEO_AUTH_FILE"
 }
 
-# Parse JSON or CSV manifest into normalized JSON lines
-parse_manifest_to_ndjson() {
+# Parse JSON or CSV manifest into normalized JSON lines written to an output file
+parse_manifest_to_ndjson_file() {
   local manifest_path="$1"
   local kind="$2"
-  node - "$manifest_path" "$kind" <<'NODE'
+  local out_file="$3"
+  node - "$manifest_path" "$kind" "$out_file" <<'NODE'
 const fs = require('node:fs');
-const path = require('node:path');
 
-const [manifestPath, kind] = process.argv.slice(2);
+const [manifestPath, kind, outFile] = process.argv.slice(2);
 if (!fs.existsSync(manifestPath)) {
   console.error(`Error: manifest file not found: ${manifestPath}`);
   process.exit(1);
 }
 const raw = fs.readFileSync(manifestPath, 'utf8').trim();
-if (!raw) process.exit(0);
+if (!raw) {
+  fs.writeFileSync(outFile, '', { mode: 0o600 });
+  process.exit(0);
+}
 
 function parseCsv(text) {
   const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0 && !l.trim().startsWith('#'));
@@ -332,10 +407,12 @@ if (manifestPath.toLowerCase().endsWith('.csv') || (!raw.startsWith('[') && !raw
   }
 }
 
+const lines = [];
 for (const item of items) {
   if (!item || typeof item !== 'object') continue;
-  console.log(JSON.stringify(item));
+  lines.push(JSON.stringify(item));
 }
+fs.writeFileSync(outFile, lines.length ? `${lines.join('\n')}\n` : '', { mode: 0o600 });
 NODE
 }
 
@@ -426,10 +503,11 @@ download_source_image() {
   local dl_cfg="$WORK_DIR/curl-dl-auth.cfg"
   : >"$dl_cfg"
   chmod 0600 "$dl_cfg"
+  append_curl_cfg_kv "$dl_cfg" "url" "$url"
   if [ -n "${SOURCE_IMAGE_BEARER_TOKEN:-}" ]; then
-    printf 'header = "Authorization: Bearer %s"\n' "$SOURCE_IMAGE_BEARER_TOKEN" >>"$dl_cfg"
+    append_curl_cfg_kv "$dl_cfg" "header" "Authorization: Bearer ${SOURCE_IMAGE_BEARER_TOKEN}"
   fi
-  curl --fail --silent --show-error --location -K "$dl_cfg" -o "$dest" "$url"
+  curl --proto '=https,http' --fail --silent --show-error --location -K "$dl_cfg" -o "$dest"
   rm -f "$dl_cfg"
 }
 
@@ -446,8 +524,14 @@ upload_vm_via_platform_api() {
 
   local size_bytes
   size_bytes="$(file_size_bytes "$file_path")"
-  local file_name
-  file_name="$(basename "$file_path")"
+  local raw_file_name lower_file_name file_name
+  raw_file_name="$(basename "$file_path")"
+  lower_file_name="$(printf '%s' "$raw_file_name" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$lower_file_name" == *".${file_format}" ]]; then
+    file_name="$raw_file_name"
+  else
+    file_name="${raw_file_name}.${file_format}"
+  fi
 
   local create_payload
   create_payload="$(node - "$item_json" "$file_format" "$file_name" "$size_bytes" "$CLOUD_CONTEXT_ID" "$UPLOAD_STRATEGY" "$SEGMENT_SIZE_BYTES" <<'NODE'
@@ -484,7 +568,7 @@ NODE
 
   local base="${API_BASE_URL%/}"
   local create_resp
-  create_resp="$(curl --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
+  create_resp="$(curl --proto '=https,http' --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
     -X POST "${base}/admin/image-imports" \
     -H "Content-Type: application/json" \
     -d "$create_payload")"
@@ -507,7 +591,7 @@ NODE
     local part_num=1
     while [ "$part_num" -le "$seg_count" ]; do
       local sign_resp seg_url
-      sign_resp="$(curl --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
+      sign_resp="$(curl --proto '=https,http' --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
         -X POST "${base}/admin/image-imports/${job_id}/slo/segment-url" \
         -H "Content-Type: application/json" \
         -d "{\"partNumber\":${part_num}}")"
@@ -525,7 +609,7 @@ const toRead = Math.min(len, Math.max(0, total - off));
 const fdIn = fs.openSync(src, 'r');
 const fdOut = fs.openSync(dst, 'w', 0o600);
 try {
-  const buf = Buffer.allocUnsafe(Math.min(toRead, 8 * 1024 * 1024));
+  const buf = Buffer.allocUnsafe(Math.min(Math.max(toRead, 1), 8 * 1024 * 1024));
   let remaining = toRead;
   let pos = off;
   while (remaining > 0) {
@@ -540,16 +624,21 @@ try {
   fs.closeSync(fdOut);
 }
 NODE
-      curl --fail --silent --show-error -X PUT \
+      # Pass signed Swift TempURL via 0600 curl -K file so temp_url_sig never appears in /proc argv
+      local seg_cfg="$WORK_DIR/curl-seg-${part_num}.cfg"
+      : >"$seg_cfg"
+      chmod 0600 "$seg_cfg"
+      append_curl_cfg_kv "$seg_cfg" "url" "$seg_url"
+      curl --proto '=https,http' --fail --silent --show-error -K "$seg_cfg" \
+        -X PUT \
         -H "Content-Type: application/octet-stream" \
-        --upload-file "$part_file" \
-        "$seg_url" >/dev/null
-      rm -f "$part_file"
+        --upload-file "$part_file" >/dev/null
+      rm -f "$seg_cfg" "$part_file"
       part_num=$((part_num + 1))
     done
 
-    curl --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
-      -X POST "${base}/admin/image-imports/${job_id}/complete" >/dev/null
+    curl --proto '=https,http' --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
+      -X POST -d '' "${base}/admin/image-imports/${job_id}/complete" >/dev/null
   else
     local upload_url session_token stream_cfg
     upload_url="$(extract_json_field "$create_resp" "upload.url")"
@@ -558,10 +647,10 @@ NODE
     cp "$CURL_API_AUTH_CFG" "$stream_cfg"
     chmod 0600 "$stream_cfg"
     if [ -n "$session_token" ]; then
-      printf 'header = "X-Upload-Session-Token: %s"\n' "$session_token" >>"$stream_cfg"
+      append_curl_cfg_kv "$stream_cfg" "header" "X-Upload-Session-Token: ${session_token}"
     fi
     log "Streaming image bytes directly to ${base}${upload_url}..."
-    curl --fail --silent --show-error -K "$stream_cfg" \
+    curl --proto '=https,http' --fail --silent --show-error -K "$stream_cfg" \
       -X PUT \
       -H "Content-Type: application/octet-stream" \
       --upload-file "$file_path" \
@@ -573,7 +662,7 @@ NODE
   local elapsed=0
   while [ "$elapsed" -le "$POLL_TIMEOUT_SEC" ]; do
     local poll_resp status glance_id err_msg
-    poll_resp="$(curl --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
+    poll_resp="$(curl --proto '=https,http' --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
       "${base}/admin/image-imports/${job_id}")"
     status="$(extract_json_field "$poll_resp" "status")"
     glance_id="$(extract_json_field "$poll_resp" "imageId")"
@@ -604,11 +693,13 @@ upload_vm_via_glance_cli() {
     exit 1
   fi
 
-  local display_name os_type arch boot_mode preset disk_bus vif_model machine_type video_model guest_agent
+  local display_name os_type os_distro arch boot_mode sys_disk preset disk_bus vif_model machine_type video_model guest_agent
   display_name="$(extract_json_field "$item_json" "name" "$(extract_json_field "$item_json" "oldImageId")")"
   os_type="$(extract_json_field "$item_json" "osType" "linux")"
+  os_distro="$(extract_json_field "$item_json" "osDistro" "$(extract_json_field "$item_json" "platform")")"
   arch="$(extract_json_field "$item_json" "architecture" "x86_64")"
   boot_mode="$(extract_json_field "$item_json" "bootMode" "BIOS")"
+  sys_disk="$(extract_json_field "$item_json" "systemDiskSize")"
   preset="$(extract_json_field "$item_json" "compatibilityPreset" "default")"
   disk_bus="$(extract_json_field "$item_json" "hwDiskBus")"
   vif_model="$(extract_json_field "$item_json" "hwVifModel")"
@@ -620,6 +711,7 @@ upload_vm_via_glance_cli() {
     [ -n "$disk_bus" ] || disk_bus="ide"
     [ -n "$vif_model" ] || vif_model="e1000"
     [ -n "$machine_type" ] || machine_type="pc"
+    [ -n "$video_model" ] || video_model="vga"
   fi
 
   local -a args=(
@@ -631,6 +723,8 @@ upload_vm_via_glance_cli() {
     --property "architecture=${arch}"
     -f value -c id
   )
+  [ -n "$sys_disk" ] && args+=(--min-disk "$sys_disk")
+  [ -n "$os_distro" ] && args+=(--property "os_distro=${os_distro}")
   [ -n "$disk_bus" ] && args+=(--property "hw_disk_bus=${disk_bus}")
   [ -n "$vif_model" ] && args+=(--property "hw_vif_model=${vif_model}")
   [ -n "$machine_type" ] && args+=(--property "hw_machine_type=${machine_type}")
@@ -653,6 +747,9 @@ CONTAINER_SKIPPED=0
 # =============================================================================
 if [ -n "$VM_MANIFEST" ]; then
   log "Processing VM image manifest: $VM_MANIFEST (mode=${VM_UPLOAD_MODE}, dry_run=${DRY_RUN})"
+  VM_NDJSON_FILE="$WORK_DIR/vm-manifest.ndjson"
+  parse_manifest_to_ndjson_file "$VM_MANIFEST" "vm" "$VM_NDJSON_FILE"
+
   while IFS= read -r item_json; do
     [ -n "$item_json" ] || continue
     old_id="$(extract_json_field "$item_json" "oldImageId")"
@@ -660,6 +757,7 @@ if [ -n "$VM_MANIFEST" ]; then
     source_path="$(extract_json_field "$item_json" "sourcePath")"
     source_url="$(extract_json_field "$item_json" "sourceUrl")"
     raw_fmt="$(extract_json_field "$item_json" "format" "qcow2" | tr '[:upper:]' '[:lower:]')"
+    source_scope="$(extract_json_field "$item_json" "sourceScope" "custom" | tr '[:upper:]' '[:lower:]')"
     expected_sha="$(extract_json_field "$item_json" "sha256")"
     os_type="$(extract_json_field "$item_json" "osType" "linux")"
     platform="$(extract_json_field "$item_json" "platform")"
@@ -678,6 +776,8 @@ if [ -n "$VM_MANIFEST" ]; then
       echo "Error: VM manifest entry '${old_id}' must provide either 'sourcePath' or 'sourceUrl'." >&2
       exit 1
     fi
+    validate_vm_format "$raw_fmt"
+    validate_source_scope "$source_scope"
 
     if [ "$FORCE" != "1" ]; then
       existing_uuid="$(lookup_existing_mapping "vmImages" "$old_id")"
@@ -690,13 +790,14 @@ if [ -n "$VM_MANIFEST" ]; then
 
     target_fmt="$raw_fmt"
     need_convert="0"
-    if [ "$CONVERT_TO_QCOW2" = "1" ] && [ "$raw_fmt" != "qcow2" ]; then
+    if [ "$CONVERT_TO_QCOW2" = "1" ] && [ "$raw_fmt" != "qcow2" ] && [ "$raw_fmt" != "iso" ]; then
       target_fmt="qcow2"
       need_convert="1"
     fi
 
     if [ "$DRY_RUN" = "1" ]; then
       local_check="remote"
+      source_display="$source_path"
       if [ -n "$source_path" ]; then
         if [ -f "$source_path" ]; then
           actual_sha="$(compute_sha256 "$source_path")"
@@ -709,8 +810,10 @@ if [ -n "$VM_MANIFEST" ]; then
           echo "Error: local VM image file not found: ${source_path}" >&2
           exit 1
         fi
+      else
+        source_display="$(sanitize_url_for_log "$source_url")"
       fi
-      log "[dry-run] VM ${old_id} (${name}) source=${source_path:-$source_url} [${local_check}] fmt=${raw_fmt}->${target_fmt} convert=${need_convert} preset=${preset} hw=(disk=${hw_disk_bus:-auto},vif=${hw_vif_model:-auto},machine=${hw_machine_type:-auto}) upload=${VM_UPLOAD_MODE}/${UPLOAD_STRATEGY}"
+      log "[dry-run] VM ${old_id} (${name}) source=${source_display} [${local_check}] fmt=${raw_fmt}->${target_fmt} convert=${need_convert} scope=${source_scope} preset=${preset} hw=(disk=${hw_disk_bus:-auto},vif=${hw_vif_model:-auto},machine=${hw_machine_type:-auto}) upload=${VM_UPLOAD_MODE}/${UPLOAD_STRATEGY}"
       VM_MIGRATED=$((VM_MIGRATED + 1))
       continue
     fi
@@ -718,7 +821,7 @@ if [ -n "$VM_MANIFEST" ]; then
     work_file="$source_path"
     if [ -z "$work_file" ]; then
       work_file="$WORK_DIR/download-${VM_MIGRATED}.${raw_fmt}"
-      log "Downloading VM image ${old_id} from sourceUrl..."
+      log "Downloading VM image ${old_id} from $(sanitize_url_for_log "$source_url")..."
       download_source_image "$source_url" "$work_file"
     elif [ ! -f "$work_file" ]; then
       echo "Error: local VM image file not found: ${work_file}" >&2
@@ -738,9 +841,10 @@ if [ -n "$VM_MANIFEST" ]; then
         echo "Error: 'qemu-img' is required to convert ${raw_fmt} -> qcow2 (or pass --no-convert)." >&2
         exit 1
       fi
+      qemu_src_fmt="$(qemu_input_format "$raw_fmt")"
       upload_file="$WORK_DIR/converted-${VM_MIGRATED}.qcow2"
-      log "Converting ${old_id} (${raw_fmt} -> qcow2)..."
-      qemu-img convert -O qcow2 "$work_file" "$upload_file"
+      log "Converting ${old_id} (${raw_fmt}/${qemu_src_fmt} -> qcow2)..."
+      qemu-img convert -f "$qemu_src_fmt" -O qcow2 -- "$work_file" "$upload_file"
     fi
 
     if [ "$VM_UPLOAD_MODE" = "platform-api" ]; then
@@ -754,15 +858,15 @@ if [ -n "$VM_MANIFEST" ]; then
       exit 1
     fi
 
-    mapping_entry_json="$(node - "$glance_uuid" "$name" "$os_type" "$platform" "$arch" "$sys_disk" <<'NODE'
-const [imageId, name, osType, platform, architecture, sysDisk] = process.argv.slice(2);
+    mapping_entry_json="$(node - "$glance_uuid" "$name" "$os_type" "$platform" "$arch" "$source_scope" "$sys_disk" <<'NODE'
+const [imageId, name, osType, platform, architecture, sourceScope, sysDisk] = process.argv.slice(2);
 console.log(JSON.stringify({
   imageId,
   name,
   osType,
   ...(platform ? { platform } : {}),
   architecture,
-  sourceScope: 'self',
+  sourceScope,
   systemDiskSize: Number(sysDisk) || 40,
 }));
 NODE
@@ -774,7 +878,7 @@ NODE
     [ "$upload_file" != "$source_path" ] && rm -f "$upload_file"
     [ "$work_file" != "$source_path" ] && rm -f "$work_file"
     VM_MIGRATED=$((VM_MIGRATED + 1))
-  done < <(parse_manifest_to_ndjson "$VM_MANIFEST" "vm")
+  done <"$VM_NDJSON_FILE"
 fi
 
 # =============================================================================
@@ -807,6 +911,8 @@ if [ -n "$CONTAINER_MANIFEST" ]; then
   fi
 
   log "Processing container image manifest: $CONTAINER_MANIFEST (tool=${selected_tool}, target=${TARGET_REGISTRY}, dry_run=${DRY_RUN})"
+  CONTAINER_NDJSON_FILE="$WORK_DIR/container-manifest.ndjson"
+  parse_manifest_to_ndjson_file "$CONTAINER_MANIFEST" "container" "$CONTAINER_NDJSON_FILE"
 
   DOCKER_ISOLATED_CFG="$WORK_DIR/docker-cfg"
   if [ "$DRY_RUN" != "1" ] && [ "$selected_tool" = "docker" ]; then
@@ -873,7 +979,7 @@ NODE
       fi
       skopeo_args+=("docker://${old_ref}" "docker://${target_ref}")
       log "Copying container image via skopeo: ${old_ref} -> ${target_ref}"
-      skopeo "${skopeo_args[@]}"
+      skopeo "${skopeo_args[@]}" >&2
       rm -f "$SKOPEO_AUTH_FILE"
     else
       if [ -n "$src_host" ] && [ -n "${SOURCE_REGISTRY_USERNAME:-}" ] && [ -n "${SOURCE_REGISTRY_PASSWORD:-}" ]; then
@@ -887,16 +993,16 @@ NODE
         fi
       fi
       log "Copying container image via docker: ${old_ref} -> ${target_ref}"
-      docker pull "$old_ref"
+      docker pull "$old_ref" >&2
       docker tag "$old_ref" "$target_ref"
-      docker push "$target_ref"
+      docker push "$target_ref" >&2
     fi
 
     target_ref_json="$(node -e "console.log(JSON.stringify(process.argv[1]))" "$target_ref")"
     update_mapping_file "containerImages" "$old_ref" "$target_ref_json"
     log "[done] Mapped container image ${old_ref} -> ${target_ref}"
     CONTAINER_MIGRATED=$((CONTAINER_MIGRATED + 1))
-  done < <(parse_manifest_to_ndjson "$CONTAINER_MANIFEST" "container")
+  done <"$CONTAINER_NDJSON_FILE"
 
   if [ "$SYNC_CONTAINER_REGISTRY" = "1" ]; then
     if [ "$DRY_RUN" = "1" ]; then
@@ -912,7 +1018,7 @@ NODE
         sync_payload="$(node -e "console.log(JSON.stringify({ registryUrl: process.argv[1] }))" "$TARGET_REGISTRY_URL")"
       fi
       log "Syncing built-in private OCI Registry with platform image center..."
-      curl --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
+      curl --proto '=https,http' --fail --silent --show-error -K "$CURL_API_AUTH_CFG" \
         -X POST "${API_BASE_URL%/}/admin/openstack/container-images/sync" \
         -H "Content-Type: application/json" \
         -d "$sync_payload" >/dev/null

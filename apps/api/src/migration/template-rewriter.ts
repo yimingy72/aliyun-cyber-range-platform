@@ -80,7 +80,13 @@ export function scanTemplatePayloadReferences(payload: TemplateJsonPayload): Tem
       const data = isRecord(rawNode.data) ? rawNode.data : rawNode;
       const kind = nonEmptyString(rawNode.kind) ?? nonEmptyString(data.kind);
       if (kind === 'ecs') {
-        addIfString(vmImageIds, data.imageId);
+        const primaryImageId = nonEmptyString(data.imageId);
+        addIfString(vmImageIds, primaryImageId);
+        // P1-3: Also scan ECS node.image when it holds an image ID (or differs from display name and lacks imageId)
+        const nodeImage = nonEmptyString(data.image);
+        if (nodeImage && (!primaryImageId || nodeImage === primaryImageId || /^(?:m-|img-|ami-|[0-9a-f]{8}-[0-9a-f]{4}-)/i.test(nodeImage))) {
+          addIfString(vmImageIds, nodeImage);
+        }
         if (isRecord(data.imageStrategy)) {
           addIfString(vmImageIds, data.imageStrategy.imageId);
           if (Array.isArray(data.imageStrategy.preferredImageIds)) {
@@ -197,7 +203,12 @@ export function scanTemplatePayloadReferences(payload: TemplateJsonPayload): Tem
       if (!isRecord(resource) || !isRecord(resource.config)) continue;
       if (resource.type === 'host') {
         const cfg = resource.config;
-        addIfString(vmImageIds, cfg.imageId);
+        const primaryImageId = nonEmptyString(cfg.imageId);
+        addIfString(vmImageIds, primaryImageId);
+        const cfgImage = nonEmptyString(cfg.image);
+        if (cfgImage && (!primaryImageId || cfgImage === primaryImageId || /^(?:m-|img-|ami-|[0-9a-f]{8}-[0-9a-f]{4}-)/i.test(cfgImage))) {
+          addIfString(vmImageIds, cfgImage);
+        }
         if (isRecord(cfg.imageStrategy)) {
           addIfString(vmImageIds, cfg.imageStrategy.imageId);
           if (Array.isArray(cfg.imageStrategy.preferredImageIds)) {
@@ -228,12 +239,18 @@ function rewriteVmImageFields(
 ) {
   const oldImageId = nonEmptyString(target.imageId);
   const oldAssetId = nonEmptyString(target.platformImageAssetId) ?? undefined;
+  const oldNodeImage = nonEmptyString(target.image);
+  let resolvedPrimary: ResolvedVmImageTarget | null = null;
+
   if (oldImageId) {
     const mapped = ctx.resolveVmImageTarget(oldImageId, oldAssetId);
     if (mapped) {
+      resolvedPrimary = mapped;
       target.imageId = mapped.imageId;
       if (mapped.platformImageAssetId) {
         target.platformImageAssetId = mapped.platformImageAssetId;
+      } else if ('platformImageAssetId' in target) {
+        delete target.platformImageAssetId;
       }
       if (options.includeNameFields && mapped.displayName) {
         if ('imageName' in target) target.imageName = mapped.displayName;
@@ -243,7 +260,28 @@ function rewriteVmImageFields(
       }
       stats.vmRemapped += 1;
     } else {
+      // P1-3: Never leak stale source-workspace platformImageAssetId even in non-strict mode
+      if ('platformImageAssetId' in target) delete target.platformImageAssetId;
       ctx.onUnmappedVmImage?.(oldImageId);
+    }
+  } else if (oldAssetId) {
+    // Clear stale source-workspace assetId if no imageId matched
+    const mapped = ctx.resolveVmImageTarget('', oldAssetId);
+    if (mapped?.platformImageAssetId) {
+      target.platformImageAssetId = mapped.platformImageAssetId;
+    } else {
+      delete target.platformImageAssetId;
+    }
+  }
+
+  // P1-3: Also rewrite ECS node `image` field if it holds a mapped image ID (even when imageId was omitted or distinct)
+  if (oldNodeImage && (!resolvedPrimary || oldNodeImage !== oldImageId)) {
+    const mappedNodeImage = ctx.resolveVmImageTarget(oldNodeImage, oldAssetId);
+    if (mappedNodeImage) {
+      target.image = mappedNodeImage.imageId;
+      stats.vmRemapped += 1;
+    } else if (!oldImageId && /^(?:m-|img-|ami-|[0-9a-f]{8}-[0-9a-f]{4}-)/i.test(oldNodeImage)) {
+      ctx.onUnmappedVmImage?.(oldNodeImage);
     }
   }
 
@@ -333,6 +371,27 @@ function rewriteInstanceTypeAndStrategy(
       const mapped = flavorMapping[stratType]!;
       strategy.instanceType = mapped;
       mappedFlavors.set(stratType, mapped);
+      // P1-3: Clean/remap stale preferredInstanceTypes on the same strategy object
+      if (Array.isArray(strategy.preferredInstanceTypes)) {
+        const cleanedPreferred = preferred
+          .map((item) => {
+            if (flavorMapping[item]) {
+              mappedFlavors.set(item, flavorMapping[item]!);
+              return flavorMapping[item]!;
+            }
+            if (isCloudSpecificInstanceType(item)) {
+              clearedSet.add(item);
+              return null;
+            }
+            return item;
+          })
+          .filter((item): item is string => Boolean(item));
+        if (cleanedPreferred.length > 0) {
+          strategy.preferredInstanceTypes = cleanedPreferred;
+        } else {
+          delete strategy.preferredInstanceTypes;
+        }
+      }
     } else if (
       (stratType && isCloudSpecificInstanceType(stratType)) ||
       strategy.mode === 'prefer-family' ||
@@ -370,6 +429,27 @@ function rewriteInstanceTypePolicy(
     const mapped = flavorMapping[currentType]!;
     policy.instanceType = mapped;
     mappedFlavors.set(currentType, mapped);
+    // P1-3: Clean/remap stale preferredInstanceTypes on the same policy object
+    if (Array.isArray(policy.preferredInstanceTypes)) {
+      const cleanedPreferred = preferred
+        .map((item) => {
+          if (flavorMapping[item]) {
+            mappedFlavors.set(item, flavorMapping[item]!);
+            return flavorMapping[item]!;
+          }
+          if (isCloudSpecificInstanceType(item)) {
+            clearedSet.add(item);
+            return null;
+          }
+          return item;
+        })
+        .filter((item): item is string => Boolean(item));
+      if (cleanedPreferred.length > 0) {
+        policy.preferredInstanceTypes = cleanedPreferred;
+      } else {
+        delete policy.preferredInstanceTypes;
+      }
+    }
     return;
   }
 
@@ -576,19 +656,42 @@ export function extractTemplateHostNodes(topologyGraph: unknown): Array<{
   return hosts;
 }
 
-export function parseContainerImageReference(imageRef: string): {
+export function parseContainerImageReference(
+  imageRef: string,
+  options?: { defaultRegistryUrl?: string },
+): {
   registryUrl: string;
   repository: string;
   tag: string;
   normalizedRef: string;
 } {
-  const trimmed = imageRef.trim().replace(/^https?:\/\//i, '');
-  const slashIndex = trimmed.indexOf('/');
-  const hostCandidate = slashIndex > 0 ? trimmed.slice(0, slashIndex) : '';
+  const raw = imageRef.trim();
+  const explicitSchemeMatch = /^(https?):\/\//i.exec(raw);
+  const stripped = raw.replace(/^https?:\/\//i, '');
+  const slashIndex = stripped.indexOf('/');
+  const hostCandidate = slashIndex > 0 ? stripped.slice(0, slashIndex) : '';
   const hasExplicitRegistry =
     hostCandidate.includes('.') || hostCandidate.includes(':') || hostCandidate === 'localhost';
-  const registryHost = hasExplicitRegistry ? hostCandidate : 'registry.local:5000';
-  const pathWithTag = hasExplicitRegistry ? trimmed.slice(slashIndex + 1) : trimmed;
+  const configuredDefault =
+    options?.defaultRegistryUrl?.trim() ||
+    process.env.OPENSTACK_REGISTRY_URL?.trim() ||
+    process.env.PRIVATE_REGISTRY_URL?.trim() ||
+    '';
+
+  let defaultScheme: 'http' | 'https' = 'https';
+  let defaultHost = 'registry.local:5000';
+  if (configuredDefault) {
+    try {
+      const parsedDefault = new URL(configuredDefault);
+      defaultScheme = parsedDefault.protocol === 'http:' ? 'http' : 'https';
+      defaultHost = parsedDefault.host;
+    } catch {
+      // Keep fallback defaults if env URL is malformed
+    }
+  }
+
+  const registryHost = hasExplicitRegistry ? hostCandidate : defaultHost;
+  const pathWithTag = hasExplicitRegistry ? stripped.slice(slashIndex + 1) : stripped;
 
   const withoutDigest = pathWithTag.split('@')[0] ?? pathWithTag;
   const lastColon = withoutDigest.lastIndexOf(':');
@@ -596,7 +699,16 @@ export function parseContainerImageReference(imageRef: string): {
   const hasTag = lastColon > lastSlash;
   const repository = (hasTag ? withoutDigest.slice(0, lastColon) : withoutDigest).toLowerCase();
   const tag = hasTag ? withoutDigest.slice(lastColon + 1) : 'latest';
-  const registryUrl = `https://${registryHost}`;
+
+  let scheme: 'http' | 'https' = explicitSchemeMatch
+    ? (explicitSchemeMatch[1]!.toLowerCase() as 'http' | 'https')
+    : registryHost.toLowerCase() === defaultHost.toLowerCase()
+      ? defaultScheme
+      : 'https';
+  if (!explicitSchemeMatch && /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(registryHost) && !configuredDefault) {
+    scheme = 'http';
+  }
+  const registryUrl = `${scheme}://${registryHost}`;
   return {
     registryUrl,
     repository,

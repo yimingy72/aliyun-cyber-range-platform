@@ -21,6 +21,8 @@ export type ParsedMigrationCliArgs = {
   copyLocalAttachments: boolean;
   targetRegionId?: string;
   targetZoneId?: string;
+  targetOwnerUserId?: string;
+  targetRegistryUrl?: string;
 };
 
 export function parseMigrationCliArgs(argv: readonly string[]): ParsedMigrationCliArgs {
@@ -90,6 +92,12 @@ export function parseMigrationCliArgs(argv: readonly string[]): ParsedMigrationC
       case '--target-zone':
         result.targetZoneId = argv[++i] ?? '';
         break;
+      case '--target-owner-user-id':
+        result.targetOwnerUserId = argv[++i] ?? '';
+        break;
+      case '--target-registry-url':
+        result.targetRegistryUrl = argv[++i] ?? '';
+        break;
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -137,6 +145,8 @@ export function formatCliUsage(): string {
     '  --copy-local-attachments       Copy verified local attachment blobs to target workspace namespace',
     '  --target-region <regionId>     Override target OpenStack regionId',
     '  --target-zone <zoneId>         Override target OpenStack availability zone',
+    '  --target-owner-user-id <id>    Optional platform manager or target-workspace owner userId for migrated assets/templates',
+    '  --target-registry-url <url>    Optional built-in OCI Registry base URL (http:// or https://)',
     '  -h, --help                     Show help',
   ].join('\n');
 }
@@ -226,6 +236,8 @@ export async function runMigrationCli(
       copyLocalAttachments: parsed.copyLocalAttachments,
       targetRegionId: parsed.targetRegionId,
       targetZoneId: parsed.targetZoneId,
+      targetOwnerUserId: parsed.targetOwnerUserId,
+      targetRegistryUrl: parsed.targetRegistryUrl,
     });
 
     if (parsed.outputPath) {
