@@ -500,8 +500,19 @@
   font-weight: 500;
   cursor: pointer;
   color: var(--foreground);
+  text-decoration: none;
+}
+
+.toggle:focus-visible {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .toggle:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .toggle svg {
