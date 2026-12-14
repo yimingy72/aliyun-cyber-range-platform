@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net';
 import type { OpenStackContainerNodeSpec } from './container-runtime.types';
 
 export interface ContainerHostFlavorTier {
@@ -210,10 +211,14 @@ export function planRangeContainerHostPlacement(
   }
 
   const sortedTiers = sortTiersSmallestFirst(input.flavorTiers);
+  // P2: Compute per-dimension maxima across all flavor tiers to support non-monotonic compute/memory-optimized flavors.
+  const maxTierCpu = Math.max(...sortedTiers.map((t) => t.vcpus));
+  const maxTierMemoryMb = Math.max(...sortedTiers.map((t) => t.memoryMb));
+  const maxTierDiskGb = Math.max(...sortedTiers.map((t) => t.diskGb));
   const maxTier = sortedTiers[sortedTiers.length - 1]!;
-  const maxUsableCpu = Math.max(0, Number((maxTier.vcpus - reserve.cpu).toFixed(4)));
-  const maxUsableMemoryMb = Math.max(0, Math.floor(maxTier.memoryMb - reserve.memoryMb));
-  const maxUsableDiskGb = Math.max(0, Math.floor(maxTier.diskGb - reserve.diskGb));
+  const maxUsableCpu = Math.max(0, Number((maxTierCpu - reserve.cpu).toFixed(4)));
+  const maxUsableMemoryMb = Math.max(0, Math.floor(maxTierMemoryMb - reserve.memoryMb));
+  const maxUsableDiskGb = Math.max(0, Math.floor(maxTierDiskGb - reserve.diskGb));
 
   if (input.nodes.length === 0) {
     return {
@@ -227,8 +232,15 @@ export function planRangeContainerHostPlacement(
     };
   }
 
-  // 1. Pre-flight oversized single container check (MUST fail before scheduling with clear Chinese message).
+  // 1. Pre-flight fixedIp & oversized single container check (MUST fail before scheduling with clear Chinese message).
   for (const node of input.nodes) {
+    const trimmedIp = typeof node.fixedIp === 'string' ? node.fixedIp.trim() : '';
+    if (!trimmedIp || !isIPv4(trimmedIp)) {
+      throw new ContainerHostPlacementError(
+        'INVALID_CONTAINER_FIXED_IP',
+        `容器节点「${node.nodeKey}」缺少合法的固定 IPv4 地址（当前值：${trimmedIp || '空'}），无法规划 Neutron allowed_address_pairs，已拦截调度。`,
+      );
+    }
     const cpu = nodeCpu(node);
     const mem = nodeMemoryMb(node);
     const disk = nodeDiskGb(node);
@@ -244,9 +256,13 @@ export function planRangeContainerHostPlacement(
       if (disk > maxUsableDiskGb + 1e-9) {
         exceeded.push(`磁盘配额 ${disk} GiB 超出最大可用上限 ${maxUsableDiskGb} GiB`);
       }
+      const detail =
+        exceeded.length > 0
+          ? exceeded.join('；')
+          : `容器组合规格（${cpu} 核 / ${mem} MiB / ${disk} GiB）在所有可用 Flavor 档位中均无单机满足`;
       throw new ContainerHostPlacementError(
         'SINGLE_CONTAINER_EXCEEDS_MAX_FLAVOR',
-        `单个容器节点「${node.nodeKey}」规格超过最大可用宿主机规格「${maxTier.flavorName}」（扣除系统预留后上限为 ${maxUsableCpu} 核 / ${maxUsableMemoryMb} MiB / ${maxUsableDiskGb} GiB）：${exceeded.join('；')}。请调低容器配额或扩容宿主机 Flavor 档位，已拦截调度。`,
+        `单个容器节点「${node.nodeKey}」规格超过可用宿主机规格上限（扣除系统预留后单维最高可用 ${maxUsableCpu} 核 / ${maxUsableMemoryMb} MiB / ${maxUsableDiskGb} GiB，最大档位「${maxTier.flavorName}」）：${detail}。请调低容器配额或扩容宿主机 Flavor 档位，已拦截调度。`,
       );
     }
   }

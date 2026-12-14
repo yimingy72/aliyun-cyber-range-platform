@@ -19,6 +19,7 @@ import type { Request, Response } from 'express';
 
 import { OidcJwtVerifier } from '../admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../admin/oidc-principal-resolver';
+import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
 import {
@@ -172,77 +173,79 @@ export class ContainerHostBootstrapController {
       throw new UnauthorizedException('Container proxy persistence service is unavailable.');
     }
 
-    let userId: string | null = null;
-    let workspaceId: string | null = null;
-    let isAdmin = false;
+    return runInSystemCloudWorkspaceScope(async () => {
+      let userId: string | null = null;
+      let workspaceId: string | null = null;
+      let isAdmin = false;
 
-    const cookies = parseCookieHeader(cookieHeader);
-    const proxyCookieToken = cookies[CONTAINER_PROXY_COOKIE_NAME];
-    if (proxyCookieToken && this.proxyAuth) {
-      const verified = this.proxyAuth.verifyProxyCookieToken(proxyCookieToken, instanceId);
-      if (verified) {
-        userId = verified.userId;
-        workspaceId = verified.workspaceId;
+      const cookies = parseCookieHeader(cookieHeader);
+      const proxyCookieToken = cookies[CONTAINER_PROXY_COOKIE_NAME];
+      if (proxyCookieToken && this.proxyAuth) {
+        const verified = this.proxyAuth.verifyProxyCookieToken(proxyCookieToken, instanceId);
+        if (verified) {
+          userId = verified.userId;
+          workspaceId = verified.workspaceId;
+        }
       }
-    }
 
-    if (!userId && authorizationHeader) {
-      const bearer = /^Bearer\s+([^\s,]+)$/i.exec(authorizationHeader)?.[1];
-      if (bearer && this.oidcJwtVerifier && this.oidcPrincipalResolver) {
-        const claims = await this.oidcJwtVerifier.verifyAccessToken(bearer);
-        const principal = await this.oidcPrincipalResolver.resolve({
-          issuer: claims.issuer,
-          subject: claims.subject,
-        });
-        userId = principal.id;
-        workspaceId = principal.selectedCloudWorkspaceId ?? principal.cloudWorkspaceId ?? null;
-        isAdmin = principal.role === 'admin' || principal.isPlatformManager === true;
+      if (!userId && authorizationHeader) {
+        const bearer = /^Bearer\s+([^\s,]+)$/i.exec(authorizationHeader)?.[1];
+        if (bearer && this.oidcJwtVerifier && this.oidcPrincipalResolver) {
+          const claims = await this.oidcJwtVerifier.verifyAccessToken(bearer);
+          const principal = await this.oidcPrincipalResolver.resolve({
+            issuer: claims.issuer,
+            subject: claims.subject,
+          });
+          userId = principal.id;
+          workspaceId = principal.selectedCloudWorkspaceId ?? principal.cloudWorkspaceId ?? null;
+          isAdmin = principal.role === 'admin' || principal.isPlatformManager === true;
+        }
       }
-    }
 
-    if (!userId) {
-      throw new UnauthorizedException('Container proxy session cookie or Bearer token is required.');
-    }
-
-    if (!isAdmin && this.prisma?.platformUser?.findUnique) {
-      const user = await this.prisma.platformUser
-        .findUnique({
-          where: { id: userId },
-          select: { role: true, isPlatformManager: true },
-        })
-        .catch(() => null);
-      if (user) {
-        isAdmin = user.role === 'admin' || user.isPlatformManager === true;
+      if (!userId) {
+        throw new UnauthorizedException('Container proxy session cookie or Bearer token is required.');
       }
-    }
 
-    const lease = workspaceId
-      ? await this.persistence.findActiveLeaseByInstanceId(workspaceId, instanceId)
-      : await this.persistence.findActiveLeaseByInstanceIdAnyWorkspace(instanceId);
-    if (!lease || lease.status === 'released') {
-      throw new ForbiddenException('Active container lease not found.');
-    }
-    if (workspaceId && lease.cloudWorkspaceId !== workspaceId) {
-      throw new ForbiddenException('Container lease workspace mismatch.');
-    }
-    if (!isAdmin && lease.ownerUserId !== userId) {
-      throw new ForbiddenException('无权访问其他用户的容器代理。');
-    }
+      if (!isAdmin && this.prisma?.platformUser?.findUnique) {
+        const user = await this.prisma.platformUser
+          .findUnique({
+            where: { id: userId },
+            select: { role: true, isPlatformManager: true },
+          })
+          .catch(() => null);
+        if (user) {
+          isAdmin = user.role === 'admin' || user.isPlatformManager === true;
+        }
+      }
 
-    const external = lease.externalAccess as { mode?: string; upstreamUrl?: string } | undefined;
-    if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
-      throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
-    }
+      const lease = workspaceId
+        ? await this.persistence!.findActiveLeaseByInstanceId(workspaceId, instanceId)
+        : await this.persistence!.findActiveLeaseByInstanceIdAnyWorkspace(instanceId);
+      if (!lease || lease.status === 'released') {
+        throw new ForbiddenException('Active container lease not found.');
+      }
+      if (workspaceId && lease.cloudWorkspaceId !== workspaceId) {
+        throw new ForbiddenException('Container lease workspace mismatch.');
+      }
+      if (!isAdmin && lease.ownerUserId !== userId) {
+        throw new ForbiddenException('无权访问其他用户的容器代理。');
+      }
 
-    let bareUpstream: string;
-    try {
-      bareUpstream = normalizeBareContainerUpstream(external.upstreamUrl);
-    } catch {
-      throw new ForbiddenException('容器代理上游地址无效。');
-    }
+      const external = lease.externalAccess as { mode?: string; upstreamUrl?: string } | undefined;
+      if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
+        throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
+      }
 
-    response.setHeader('X-Container-Upstream', bareUpstream);
-    response.setHeader('X-Container-Owner-Id', lease.ownerUserId ?? '');
-    return { authorized: true, instanceId: lease.instanceId, upstream: bareUpstream };
+      let bareUpstream: string;
+      try {
+        bareUpstream = normalizeBareContainerUpstream(external.upstreamUrl);
+      } catch {
+        throw new ForbiddenException('容器代理上游地址无效。');
+      }
+
+      response.setHeader('X-Container-Upstream', bareUpstream);
+      response.setHeader('X-Container-Owner-Id', lease.ownerUserId ?? '');
+      return { authorized: true, instanceId: lease.instanceId, upstream: bareUpstream };
+    });
   }
 }

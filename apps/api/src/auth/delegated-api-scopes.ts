@@ -47,6 +47,7 @@ const rules: ScopeRule[] = [
   { method: 'DELETE', path: /^\/admin\/openstack\/container-images\/[^/]+$/, all: ['images:write'] },
   { method: 'GET', path: /^\/admin\/openstack\/containers\/hosts$/, all: ['settings:read'] },
   { method: 'GET', path: /^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/, all: ['instances:read'] },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/proxy-session$/, all: ['instances:read'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/single$/, all: ['instances:create'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/(?:start|stop|reset|snapshot|exec-token)$/, all: ['instances:control'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/destroy$/, all: ['instances:destroy'] },

@@ -371,11 +371,13 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   async findActiveLeaseByInstanceId(
     cloudWorkspaceId: string,
     instanceId: string,
+    hostKey?: string,
   ): Promise<PersistedContainerHostLease | null> {
     const row = await this.prisma.containerHostLease.findFirst({
       where: {
         cloudWorkspaceId,
         instanceId,
+        ...(hostKey?.trim() ? { hostKey: hostKey.trim() } : {}),
         status: { not: 'released' },
       },
       orderBy: { createdAt: 'desc' },

@@ -579,12 +579,19 @@ export class ContainerHostPoolService {
         const leaseState = this.rangeLeases.get(subKey)!;
         this.rangeLeases.delete(subKey);
         leaseState.rangeInstanceId = rangeInstanceId;
+        for (const dep of leaseState.deployments.values()) {
+          dep.instanceId = rangeInstanceId;
+        }
         const host = this.hosts.get(leaseState.hostKey);
         if (host) {
           host.leasedRangeInstanceId = rangeInstanceId;
         }
         acquiredLeases.push(leaseState);
-        hostDeployments.push({ ...result, rangeInstanceId });
+        hostDeployments.push({
+          ...result,
+          rangeInstanceId,
+          containers: result.containers.map((c) => ({ ...c, instanceId: rangeInstanceId })),
+        });
       }
 
       this.multiHostRangeLeases.set(rangeInstanceId, acquiredLeases);
@@ -870,11 +877,11 @@ export class ContainerHostPoolService {
   }
 
   async startContainerNode(ref: ContainerNodeReference): Promise<ManagedContainerDeployment> {
-    const { deployment, host, client } = this.resolveDeployment(ref);
+    const { deployment, host, client, lease } = this.resolveDeployment(ref);
     await client.startContainer(deployment.containerId);
-    // P1-A: Docker stop -> start creates a fresh container netns and State.Pid; re-inject container-netns nftables.
+    // P1-A + P1-R1: Docker stop -> start creates a fresh container netns and State.Pid; re-inject container-netns nftables across both single-host and multi-host range leases.
     if (deployment.deploymentMode === 'range_hybrid') {
-      const policy = this.rangeLeases.get(deployment.instanceId)?.policiesByNodeKey.get(deployment.nodeKey);
+      const policy = lease?.policiesByNodeKey.get(deployment.nodeKey);
       if (policy) {
         await this.injectRangeContainerNetnsNftables(host, client, deployment, policy);
       }
@@ -891,11 +898,11 @@ export class ContainerHostPoolService {
   }
 
   async restartContainerNode(ref: ContainerNodeReference, timeoutSec = 10): Promise<ManagedContainerDeployment> {
-    const { deployment, host, client } = this.resolveDeployment(ref);
+    const { deployment, host, client, lease } = this.resolveDeployment(ref);
     await client.restartContainer(deployment.containerId, timeoutSec);
-    // P1-A: Docker restart creates a fresh container netns and State.Pid; re-inject container-netns nftables.
+    // P1-A + P1-R1: Docker restart creates a fresh container netns and State.Pid; re-inject container-netns nftables across both single-host and multi-host range leases.
     if (deployment.deploymentMode === 'range_hybrid') {
-      const policy = this.rangeLeases.get(deployment.instanceId)?.policiesByNodeKey.get(deployment.nodeKey);
+      const policy = lease?.policiesByNodeKey.get(deployment.nodeKey);
       if (policy) {
         await this.injectRangeContainerNetnsNftables(host, client, deployment, policy);
       }
@@ -908,10 +915,9 @@ export class ContainerHostPoolService {
     ref: ContainerNodeReference,
     options?: { pullImage?: boolean; registryAuth?: DockerRegistryAuth },
   ): Promise<ManagedContainerDeployment> {
-    const { deployment, host, client } = this.resolveDeployment(ref);
+    const { deployment, host, client, lease } = this.resolveDeployment(ref);
     const oldContainerId = deployment.containerId;
-    const lease = deployment.deploymentMode === 'range_hybrid' ? this.rangeLeases.get(deployment.instanceId) : undefined;
-    const netnsPolicy = lease?.policiesByNodeKey.get(deployment.nodeKey);
+    const netnsPolicy = deployment.deploymentMode === 'range_hybrid' ? lease?.policiesByNodeKey.get(deployment.nodeKey) : undefined;
 
     if (this.driver.removeContainerNetnsNftables && netnsPolicy && deployment.containerPid) {
       await this.ignoreOnlyNotFound(() =>
@@ -1153,15 +1159,44 @@ export class ContainerHostPoolService {
     };
   }
 
+  private findRangeLeases(rangeInstanceId: string): RangeLeaseState[] {
+    const multi = this.multiHostRangeLeases.get(rangeInstanceId);
+    if (multi && multi.length > 0) return multi;
+    const single = this.rangeLeases.get(rangeInstanceId);
+    return single ? [single] : [];
+  }
+
+  private findRangeNodeLease(
+    rangeInstanceId: string,
+    nodeKey?: string,
+  ): { lease: RangeLeaseState; deployment: ManagedContainerDeployment } | null {
+    const leases = this.findRangeLeases(rangeInstanceId);
+    if (leases.length === 0) return null;
+    if (nodeKey) {
+      for (const lease of leases) {
+        const deployment = lease.deployments.get(nodeKey);
+        if (deployment) return { lease, deployment };
+      }
+      return null;
+    }
+    const all: Array<{ lease: RangeLeaseState; deployment: ManagedContainerDeployment }> = [];
+    for (const lease of leases) {
+      for (const deployment of lease.deployments.values()) {
+        all.push({ lease, deployment });
+      }
+    }
+    if (all.length === 1) return all[0]!;
+    return null;
+  }
+
   getDeployment(ref: ContainerNodeReference): ManagedContainerDeployment | undefined {
     const single = this.singleDeployments.get(ref.instanceId);
     if (single && (!ref.nodeKey || single.nodeKey === ref.nodeKey)) {
       return { ...single };
     }
-    const lease = this.rangeLeases.get(ref.instanceId);
-    if (!lease || !ref.nodeKey) return undefined;
-    const found = lease.deployments.get(ref.nodeKey);
-    return found ? { ...found } : undefined;
+    if (!ref.nodeKey) return undefined;
+    const matched = this.findRangeNodeLease(ref.instanceId, ref.nodeKey);
+    return matched ? { ...matched.deployment } : undefined;
   }
 
   private planSingleContainerExternalAccess(
@@ -1617,6 +1652,7 @@ export class ContainerHostPoolService {
     deployment: ManagedContainerDeployment;
     host: ContainerHostRecord;
     client: DockerMtlsClientLike;
+    lease?: RangeLeaseState;
   } {
     const single = this.singleDeployments.get(ref.instanceId);
     if (single && (!ref.nodeKey || single.nodeKey === ref.nodeKey)) {
@@ -1624,18 +1660,22 @@ export class ContainerHostPoolService {
       return { deployment: single, host, client: this.getDockerClient(host) };
     }
 
-    const lease = this.rangeLeases.get(ref.instanceId);
-    if (lease) {
-      const nodeKey = ref.nodeKey ?? (lease.deployments.size === 1 ? [...lease.deployments.keys()][0] : undefined);
-      if (!nodeKey) {
-        throw new Error(`nodeKey is required to address a container within range instance "${ref.instanceId}".`);
+    const leases = this.findRangeLeases(ref.instanceId);
+    if (leases.length > 0) {
+      const matched = this.findRangeNodeLease(ref.instanceId, ref.nodeKey);
+      if (!matched) {
+        if (!ref.nodeKey) {
+          throw new Error(`nodeKey is required to address a container within range instance "${ref.instanceId}".`);
+        }
+        throw new Error(`Container node "${ref.nodeKey}" not found in range instance "${ref.instanceId}".`);
       }
-      const deployment = lease.deployments.get(nodeKey);
-      if (!deployment) {
-        throw new Error(`Container node "${nodeKey}" not found in range instance "${ref.instanceId}".`);
-      }
-      const host = this.requireHost(lease.hostKey);
-      return { deployment, host, client: this.getDockerClient(host) };
+      const host = this.requireHost(matched.lease.hostKey);
+      return {
+        deployment: matched.deployment,
+        host,
+        client: this.getDockerClient(host),
+        lease: matched.lease,
+      };
     }
 
     throw new Error(`Container deployment not found for instance "${ref.instanceId}".`);

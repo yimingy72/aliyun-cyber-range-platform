@@ -21,7 +21,12 @@ import {
   extractOpenStackLedgerMetadata,
 } from '../src/admin/openstack-billing-estimator';
 import { resolveOpenStackWorkerIntervalMs } from '../src/billing-worker-main';
-import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceScope, runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import { apiPermissionRule } from '../src/authorization/api-permissions';
+import { assertDelegatedApiScopes } from '../src/auth/delegated-api-scopes';
+import { billingDayText } from '../src/admin/billing-window';
+import { billingDayBoundsUtc } from '../src/admin/openstack-billing-estimator';
+import { scopePrismaQuery } from '../src/database/prisma-workspace-scope';
 import {
   ContainerExecTerminalService,
   ContainerExecWsGateway,
@@ -1012,6 +1017,234 @@ describe('Stage 4B Security & Integration Review Fixes (P0-1..10, P1-1..7, P2-1.
       } finally {
         globalThis.fetch = originalFetch;
       }
+    });
+  });
+
+  describe('Round 2 Final Polish (P0-R1, P0-R2, P0-R3, P1-R1, P1-R2)', () => {
+    it('P0-R2: proxy-auth and ContainerExecWsGateway execute DB queries under system cloud workspace scope (simulated NODE_ENV=production)', async () => {
+      const observedScopes: Array<unknown> = [];
+      const proxyAuthSvc = new ContainerProxyAuthService('p'.repeat(64));
+      const issued = proxyAuthSvc.issueProxyCookieToken({
+        userId: USER_A.id,
+        workspaceId: OS_SCOPE.cloudWorkspaceId,
+        instanceId: 'ctr-prod-1',
+      });
+
+      const persistence = {
+        findActiveLeaseByInstanceId: jest.fn(async (wsId: string, instId: string, hostKey?: string) => {
+          const currentScope = getCurrentCloudWorkspaceScope();
+          observedScopes.push(currentScope);
+          // Simulate production PrismaService workspace middleware enforcement: must be system scope or matching workspace!
+          scopePrismaQuery('ContainerHostLease', 'findFirst', { where: { cloudWorkspaceId: wsId, instanceId: instId, ...(hostKey ? { hostKey } : {}) } }, currentScope);
+          return {
+            id: 'lease-prod-1',
+            cloudWorkspaceId: wsId,
+            hostKey: hostKey ?? 'host-2',
+            instanceId: instId,
+            ownerUserId: USER_A.id,
+            status: 'active',
+            deploymentDetails: { containerId: 'cid-host2' },
+            externalAccess: { mode: 'http_proxy', upstreamUrl: 'http://10.88.0.22:31002' },
+          };
+        }),
+        findActiveLeaseByInstanceIdAnyWorkspace: jest.fn(),
+      };
+      const prisma = {
+        platformUser: {
+          findUnique: jest.fn(async (args: any) => {
+            const currentScope = getCurrentCloudWorkspaceScope();
+            observedScopes.push(currentScope);
+            scopePrismaQuery('PlatformUser', 'findUnique', args, currentScope);
+            return { id: USER_A.id, role: 'user', isPlatformManager: false };
+          }),
+        },
+      };
+
+      // 1. Call proxy-auth OUTSIDE any runInCloudWorkspace() (just like real Caddy forward_auth in production!)
+      expect(getCurrentCloudWorkspaceScope()).toBeNull();
+      const bootstrapCtrl = new ContainerHostBootstrapController(
+        new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }),
+        proxyAuthSvc,
+        persistence as any,
+        prisma as any,
+      );
+      const headers: Record<string, string> = {};
+      const proxyResult = await bootstrapCtrl.verifyContainerProxyAuth(
+        '/container-proxy/ctr-prod-1/index.html',
+        `cr_cproxy=${issued.token}`,
+        undefined,
+        undefined,
+        { setHeader: (k: string, v: string) => { headers[k] = v; } } as any,
+      );
+      expect(proxyResult.authorized).toBe(true);
+      expect(headers['X-Container-Upstream']).toBe('10.88.0.22:31002');
+      expect(observedScopes.every((s) => s && typeof s === 'object' && 'system' in s && (s as any).system === true)).toBe(true);
+
+      // 2. Call ContainerExecWsGateway OUTSIDE any runInCloudWorkspace() targeting non-first hostKey='host-2' (P0-R2 + P1-R1)
+      const dockerClient = {
+        createExec: jest.fn(async () => ({ id: 'exec-host2' })),
+        startExecStream: jest.fn(async () => ({
+          write: jest.fn(),
+          resize: jest.fn(),
+          close: jest.fn(),
+          onData: jest.fn(),
+          onClose: jest.fn(),
+        })),
+      };
+      const execTerminal = new ContainerExecTerminalService(
+        { tokenSecret: 'e'.repeat(40) },
+        { resolveDockerClient: async () => dockerClient as any },
+      );
+      const poolService = {
+        getDockerClientForHost: jest.fn(() => dockerClient),
+        getSingleDeployment: jest.fn(() => undefined),
+        listRangeDeployments: jest.fn(() => []),
+      };
+      const gateway = new ContainerExecWsGateway(
+        execTerminal,
+        poolService as any,
+        undefined,
+        persistence as any,
+        prisma as any,
+      );
+      const execToken = execTerminal.issueExecToken({
+        userId: USER_A.id,
+        workspaceId: OS_SCOPE.cloudWorkspaceId,
+        instanceId: 'range-multi-exec',
+        hostKey: 'host-2',
+        containerId: 'cid-host2',
+      });
+      const socket = new FakeDuplexSocket();
+      await gateway.handleUpgrade(
+        {
+          url: `/ws/openstack/containers/range-multi-exec/exec`,
+          headers: {
+            host: 'range.example.com',
+            origin: 'https://range.example.com',
+            'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'sec-websocket-protocol': `cexec-token.${execToken.token}`,
+          },
+        } as any,
+        socket as unknown as Duplex,
+      );
+      expect(socket.outputText()).toContain('HTTP/1.1 101 Switching Protocols');
+      // Must query lease with explicit (workspaceId, instanceId, hostKey='host-2')!
+      expect(persistence.findActiveLeaseByInstanceId).toHaveBeenCalledWith(
+        OS_SCOPE.cloudWorkspaceId,
+        'range-multi-exec',
+        'host-2',
+      );
+    });
+
+    it('P0-R3: proxy-session maps to range.instance.read / instances:read and allows non-admin owner while blocking other users', async () => {
+      const rule = apiPermissionRule('POST', '/admin/openstack/containers/ctr-web-1/proxy-session');
+      expect(rule).toMatchObject({ all: ['range.instance.read'] });
+      expect(rule?.platform).not.toBe(true);
+      expect(() =>
+        assertDelegatedApiScopes('POST', '/admin/openstack/containers/ctr-web-1/proxy-session', new Set(['instances:read'])),
+      ).not.toThrow();
+      expect(() =>
+        assertDelegatedApiScopes('POST', '/admin/openstack/containers/ctr-web-1/proxy-session', new Set(['templates:read'])),
+      ).toThrow(ForbiddenException);
+
+      await runInCloudWorkspace(OS_SCOPE, async () => {
+        const lease = {
+          id: 'lease-u1',
+          cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+          hostKey: 'host-1',
+          instanceId: 'ctr-web-1',
+          ownerUserId: USER_A.id,
+          status: 'active',
+          deploymentDetails: {},
+          externalAccess: { mode: 'http_proxy', upstreamUrl: 'http://10.88.0.12:31001' },
+        };
+        const ctrl = new ContainerRuntimeController(
+          {} as any,
+          { findActiveLeaseByInstanceId: jest.fn(async () => lease) } as any,
+          {} as any,
+          new ContainerProxyAuthService('p'.repeat(64)),
+        );
+        // Non-admin owner succeeds
+        const ok = await ctrl.issueContainerProxySession(
+          { adminUser: USER_A } as any,
+          'ctr-web-1',
+          'https',
+          { setHeader: jest.fn() } as any,
+        );
+        expect(ok.ok).toBe(true);
+        // Another non-admin user gets 403
+        await expect(
+          ctrl.issueContainerProxySession(
+            { adminUser: USER_B } as any,
+            'ctr-web-1',
+            'https',
+            { setHeader: jest.fn() } as any,
+          ),
+        ).rejects.toThrow(ForbiddenException);
+      });
+    });
+
+    it('P1-R2: allows same-day live price updates when today already has estimated bills while still blocking backdating into locked historical days', async () => {
+      await runInCloudWorkspace(OS_SCOPE, async () => {
+        const now = new Date();
+        const todayText = billingDayText(now);
+        const yesterdayText = billingDayText(new Date(now.getTime() - 86_400_000));
+        const v1At = new Date(now.getTime() - 2 * 3_600_000);
+
+        const createdVersions: any[] = [];
+        const prisma = {
+          openStackPricingVersion: {
+            findFirst: jest.fn(async () => ({
+              id: 'pv-1',
+              cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+              version: 1,
+              effectiveAt: v1At,
+            })),
+            create: jest.fn(async ({ data }: any) => {
+              const row = { id: 'pv-2', ...data, createdAt: now, updatedAt: now };
+              createdVersions.push(row);
+              return row;
+            }),
+          },
+          billingLineItem: {
+            findFirst: jest.fn(async ({ where }: any) => {
+              // Simulate BOTH today's live estimated bill AND yesterday's locked historical bill in DB
+              const ltDate: Date | undefined = where?.billingDate?.lt;
+              if (ltDate && ltDate.toISOString().slice(0, 10) <= todayText) {
+                return { billingDate: new Date(`${yesterdayText}T00:00:00.000Z`) };
+              }
+              return { billingDate: new Date(`${todayText}T00:00:00.000Z`) };
+            }),
+          },
+          platformAuditEvent: { create: jest.fn(async () => ({})) },
+        };
+
+        const svc = new OpenStackPricingService(prisma as any);
+
+        // Same-day immediate price change (effectiveAt = now) MUST succeed even though today already has live bills!
+        const v2 = await svc.createPricingVersion(
+          {
+            effectiveAt: now.toISOString(),
+            flavorPricesJson: { 'm1.medium': '1.25' },
+            note: 'Same-day adjustment',
+          },
+          ADMIN_USER,
+        );
+        expect(v2.version).toBe(2);
+        expect(createdVersions).toHaveLength(1);
+
+        // Backdating to yesterday's locked CST day end MUST still fail with 409!
+        const lockedEnd = billingDayBoundsUtc(yesterdayText).endAt;
+        await expect(
+          svc.createPricingVersion(
+            {
+              effectiveAt: lockedEnd.toISOString(),
+              flavorPricesJson: { 'm1.medium': '0.10' },
+            },
+            ADMIN_USER,
+          ),
+        ).rejects.toThrow(ConflictException);
+      });
     });
   });
 });

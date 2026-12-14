@@ -256,6 +256,14 @@ export class AdminAuthGuard implements CanActivate {
       return true;
     }
 
+    if (
+      (/^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/.test(pathname) && method === 'GET') ||
+      (/^\/admin\/openstack\/containers\/(?:single|[^/]+\/(?:proxy-session|start|stop|reset|snapshot|exec-token|destroy))$/.test(pathname) &&
+        method === 'POST')
+    ) {
+      return true;
+    }
+
     return false;
   }
 

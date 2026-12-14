@@ -9,7 +9,9 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import type { SessionUserProfile } from './admin-user-auth';
+import { billingDayText } from './billing-window';
 import {
+  billingDayBoundsUtc,
   OPENSTACK_BILLING_ESTIMATE_LABEL,
   OPENSTACK_BILLING_SOURCE,
   OPENSTACK_PRICING_UNCONFIGURED_LABEL,
@@ -250,20 +252,29 @@ export class OpenStackPricingService {
     }
 
     if (typeof this.prisma.billingLineItem?.findFirst === 'function') {
-      const latestBilled = await this.prisma.billingLineItem
+      const todayBillingDate = billingDayText(new Date(nowMs));
+      const latestLockedBilled = await this.prisma.billingLineItem
         .findFirst({
-          where: { cloudWorkspaceId: scope.cloudWorkspaceId, cloudProvider: 'openstack' },
+          where: {
+            cloudWorkspaceId: scope.cloudWorkspaceId,
+            cloudProvider: 'openstack',
+            billingDate: { lt: new Date(`${todayBillingDate}T00:00:00.000Z`) },
+          },
           orderBy: { billingDate: 'desc' },
           select: { billingDate: true },
         })
         .catch(() => null);
-      if (latestBilled?.billingDate) {
-        const billedDayText = latestBilled.billingDate.toISOString().slice(0, 10);
-        const billedDayEndMs = new Date(`${billedDayText}T23:59:59.999Z`).getTime();
-        if (effectiveAt.getTime() <= billedDayEndMs) {
-          throw new ConflictException(
-            `新价格版本的生效时间（${effectiveAt.toISOString()}）不能回溯到已出账历史账日（${billedDayText}）及之前，历史账单不可被改价覆写。`,
-          );
+      if (latestLockedBilled?.billingDate) {
+        const billedDayText = latestLockedBilled.billingDate.toISOString().slice(0, 10);
+        // P1-R2: Only block backdating into locked historical days (< todayBillingDate) using exact CST +08:00 bounds.
+        // Same-day live pricing updates remain allowed and are split cleanly by resolvePricingSegments.
+        if (billedDayText < todayBillingDate) {
+          const lockedDayEndMs = billingDayBoundsUtc(billedDayText).endAt.getTime();
+          if (effectiveAt.getTime() <= lockedDayEndMs) {
+            throw new ConflictException(
+              `新价格版本的生效时间（${effectiveAt.toISOString()}）不能回溯到已锁定历史账日（${billedDayText}）及之前，历史账单不可被改价覆写。`,
+            );
+          }
         }
       }
     }

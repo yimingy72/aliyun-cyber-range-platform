@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream';
 import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
+import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import { ContainerExecTerminalService } from './container-exec-terminal.service';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
@@ -370,59 +371,75 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         return;
       }
 
-      // 4. Re-verify live ContainerHostLease + user authorization from database (NEVER self-validate from decoded claims!).
+      // 4. Re-verify live ContainerHostLease + user authorization from database under explicit system scope
+      // (WS upgrade has no HTTP CloudWorkspaceInterceptor, and queries strictly filter by cloudWorkspaceId + hostKey).
       if (!this.persistence) {
         writeHttpRejection(socket, 503, 'Service Unavailable');
         return;
       }
-      const lease = await this.persistence.findActiveLeaseByInstanceId(decoded.workspaceId, instanceId);
-      if (!lease || lease.status === 'released') {
-        writeHttpRejection(socket, 403, 'Forbidden');
-        return;
-      }
-      if (lease.hostKey !== decoded.hostKey) {
-        writeHttpRejection(socket, 403, 'Forbidden');
-        return;
-      }
-
-      const leaseContainerIds = extractContainerIdsFromLease(lease.deploymentDetails);
-      const liveSingle = this.poolService.getSingleDeployment(instanceId);
-      if (liveSingle?.containerId) leaseContainerIds.add(liveSingle.containerId);
-      for (const dep of this.poolService.listRangeDeployments(instanceId)) {
-        if (dep.containerId) leaseContainerIds.add(dep.containerId);
-      }
-      if (leaseContainerIds.size === 0 || !leaseContainerIds.has(decoded.containerId)) {
-        writeHttpRejection(socket, 403, 'Forbidden');
-        return;
-      }
-
-      let authorizedUserId: string | null = null;
-      if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
-        authorizedUserId = lease.ownerUserId;
-      } else if (this.prisma?.platformUser?.findUnique) {
-        const actor = await this.prisma.platformUser
-          .findUnique({
-            where: { id: decoded.userId },
-            select: { id: true, role: true, isPlatformManager: true },
-          })
-          .catch(() => null);
-        if (actor && (actor.role === 'admin' || actor.isPlatformManager === true)) {
-          authorizedUserId = actor.id;
+      const authResult = await runInSystemCloudWorkspaceScope(async () => {
+        const lease = await this.persistence!.findActiveLeaseByInstanceId(
+          decoded.workspaceId,
+          instanceId,
+          decoded.hostKey,
+        );
+        if (!lease || lease.status === 'released') {
+          return { ok: false as const, status: 403, text: 'Forbidden' };
         }
-      }
-      if (!authorizedUserId) {
-        writeHttpRejection(socket, 403, 'Forbidden');
+        if (lease.cloudWorkspaceId !== decoded.workspaceId || lease.hostKey !== decoded.hostKey) {
+          return { ok: false as const, status: 403, text: 'Forbidden' };
+        }
+
+        const leaseContainerIds = extractContainerIdsFromLease(lease.deploymentDetails);
+        const liveSingle = this.poolService.getSingleDeployment(instanceId);
+        if (liveSingle?.containerId && liveSingle.hostKey === lease.hostKey) {
+          leaseContainerIds.add(liveSingle.containerId);
+        }
+        for (const dep of this.poolService.listRangeDeployments(instanceId)) {
+          if (dep.containerId && dep.hostKey === lease.hostKey) {
+            leaseContainerIds.add(dep.containerId);
+          }
+        }
+        if (leaseContainerIds.size === 0 || !leaseContainerIds.has(decoded.containerId)) {
+          return { ok: false as const, status: 403, text: 'Forbidden' };
+        }
+
+        let authorizedUserId: string | null = null;
+        if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
+          authorizedUserId = lease.ownerUserId;
+        } else if (this.prisma?.platformUser?.findUnique) {
+          const actor = await this.prisma.platformUser
+            .findUnique({
+              where: { id: decoded.userId },
+              select: { id: true, role: true, isPlatformManager: true },
+            })
+            .catch(() => null);
+          if (actor && (actor.role === 'admin' || actor.isPlatformManager === true)) {
+            authorizedUserId = actor.id;
+          }
+        }
+        if (!authorizedUserId) {
+          return { ok: false as const, status: 403, text: 'Forbidden' };
+        }
+
+        // 5. Verify Docker host client exists and atomically consume single-use JTI BEFORE 101.
+        this.poolService.getDockerClientForHost(lease.hostKey);
+        const verifiedPayload = await this.execTerminal.verifyAndConsumeExecTokenAsync(token, {
+          userId: authorizedUserId,
+          workspaceId: lease.cloudWorkspaceId,
+          instanceId: lease.instanceId,
+          containerId: decoded.containerId,
+        });
+
+        return { ok: true as const, lease, authorizedUserId, verifiedPayload };
+      });
+
+      if (!authResult.ok) {
+        writeHttpRejection(socket, authResult.status, authResult.text);
         return;
       }
 
-      // 5. Verify Docker host client exists and atomically consume single-use JTI BEFORE 101.
-      this.poolService.getDockerClientForHost(lease.hostKey);
-      const verifiedPayload = await this.execTerminal.verifyAndConsumeExecTokenAsync(token, {
-        userId: authorizedUserId,
-        workspaceId: lease.cloudWorkspaceId,
-        instanceId: lease.instanceId,
-        containerId: decoded.containerId,
-      });
+      const { lease, authorizedUserId, verifiedPayload } = authResult;
 
       // 6. All auth, Origin, lease, and JTI checks passed — send 101 Switching Protocols.
       const acceptKey = createHash('sha1')

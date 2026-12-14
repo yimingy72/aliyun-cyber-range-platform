@@ -282,4 +282,149 @@ describe('Elastic Multi-Host Container Host Placement Planner & Tiered Warm Pool
     expect(teardown.detachedPortIds.sort()).toEqual(['port-h1-dmz', 'port-h2-dmz']);
     expect(destroyedHosts).toHaveLength(2);
   });
+
+  it('7. P1-R1: multi-host range supports getDeployment and start/stop/restart/reset on non-first split host with container-netns nftables re-injection', async () => {
+    let seq = 0;
+    let pidCounter = 2000;
+    const netnsApplied: Array<{ hostKey: string; pid: number; nodeKey: string }> = [];
+    const netnsRemoved: Array<{ hostKey: string; pid: number; nodeKey: string }> = [];
+
+    const driver: OpenStackContainerHostDriver = {
+      provisionWarmHost: jest.fn(async (req: ProvisionWarmHostRequest) => {
+        seq += 1;
+        return {
+          hostKey: req.hostKey,
+          instanceId: `nova-vm-${seq}`,
+          poolId: req.poolId,
+          flavorTierKey: req.flavorTierKey,
+          managementPortId: `mgmt-port-${seq}`,
+          managementIp: `10.99.1.${10 + seq}`,
+          dockerEndpoint: `https://10.99.1.${10 + seq}:2376`,
+          availabilityZone: 'nova',
+          state: 'warm' as const,
+          usernsRemapEnabled: false,
+          leasedRangeInstanceId: null,
+          activeSingleContainerIds: [],
+          attachedZonePorts: {},
+          createdAt: new Date().toISOString(),
+          lastUsedAt: new Date().toISOString(),
+          healthy: true,
+        };
+      }),
+      destroyHost: jest.fn(async () => undefined),
+      attachPortToHost: jest.fn(async (_instanceId, portId) => ({
+        portId,
+        macAddress: `fa:16:3e:22:00:0${seq}`,
+        linuxInterfaceName: `eth${seq}`,
+      })),
+      detachPortFromHost: jest.fn(async () => undefined),
+      applyContainerNetnsNftables: jest.fn(async (host, pid, policy) => {
+        netnsApplied.push({ hostKey: host.hostKey, pid, nodeKey: policy.nodeKey });
+      }),
+      removeContainerNetnsNftables: jest.fn(async (host, pid, policy) => {
+        netnsRemoved.push({ hostKey: host.hostKey, pid, nodeKey: policy.nodeKey });
+      }),
+    };
+
+    const fakeDockerClient = {
+      ping: jest.fn(async () => true),
+      pullImage: jest.fn(async () => undefined),
+      createIpvlanNetwork: jest.fn(async () => ({ id: `dnet-${Math.random()}` })),
+      removeNetwork: jest.fn(async () => undefined),
+      createContainer: jest.fn(async () => ({ id: `cid-${++pidCounter}` })),
+      startContainer: jest.fn(async () => undefined),
+      stopContainer: jest.fn(async () => undefined),
+      restartContainer: jest.fn(async () => undefined),
+      removeContainer: jest.fn(async () => undefined),
+      inspectContainer: jest.fn(async (id: string) => ({ id, State: { Running: true, Pid: ++pidCounter } })),
+      close: jest.fn(),
+    };
+
+    const pool = new ContainerHostPoolService(
+      {
+        poolId: 'multi-lifecycle-pool',
+        minWarmHosts: 0,
+        maxPoolHosts: 10,
+        idleTtlMs: 600_000,
+        maxSingleContainersPerHost: 8,
+      },
+      driver,
+      () => fakeDockerClient as any,
+    );
+
+    const multi = await pool.leaseHostsForRangePlan({
+      rangeInstanceId: 'range-multi-life',
+      ownerId: 'user-a',
+      networkZones: [{ zoneKey: 'dmz', cidr: '10.10.1.0/24', gatewayIp: '10.10.1.1' }],
+      slots: [
+        {
+          hostSlotKey: 'host-1',
+          flavorTier: { tierKey: '4c8g', flavorName: 'cr.4c8g' },
+          containerNodes: [makeNode({ nodeKey: 'web-h1', zoneKey: 'dmz', fixedIp: '10.10.1.101', subnetCidr: '10.10.1.0/24' })],
+          precreatedHostZonePorts: {
+            'host-1:dmz': { zoneKey: 'dmz', networkId: 'net-dmz', subnetId: 'sub-dmz', portId: 'p-h1', macAddress: 'fa:16:3e:22:11:01', noFixedIp: true },
+          },
+        },
+        {
+          hostSlotKey: 'host-2',
+          flavorTier: { tierKey: '4c8g', flavorName: 'cr.4c8g' },
+          containerNodes: [makeNode({ nodeKey: 'web-h2', zoneKey: 'dmz', fixedIp: '10.10.1.102', subnetCidr: '10.10.1.0/24' })],
+          precreatedHostZonePorts: {
+            'host-2:dmz': { zoneKey: 'dmz', networkId: 'net-dmz', subnetId: 'sub-dmz', portId: 'p-h2', macAddress: 'fa:16:3e:22:11:02', noFixedIp: true },
+          },
+        },
+      ],
+    });
+
+    // Every container deployment MUST carry the real rangeInstanceId (not rangeInstanceId::hostSlotKey)
+    expect(multi.hostDeployments[1]!.containers[0]!.instanceId).toBe('range-multi-life');
+    const depH2 = pool.getDeployment({ instanceId: 'range-multi-life', nodeKey: 'web-h2' });
+    expect(depH2?.instanceId).toBe('range-multi-life');
+    expect(depH2?.hostKey).toBe(multi.hostDeployments[1]!.hostKey);
+
+    const appliedBefore = netnsApplied.filter((e) => e.nodeKey === 'web-h2').length;
+    expect(appliedBefore).toBe(1);
+
+    // Stop + Start on non-first host re-injects container-netns nftables!
+    await pool.stopContainerNode({ instanceId: 'range-multi-life', nodeKey: 'web-h2' });
+    await pool.startContainerNode({ instanceId: 'range-multi-life', nodeKey: 'web-h2' });
+    expect(netnsApplied.filter((e) => e.nodeKey === 'web-h2').length).toBe(2);
+
+    // Restart on non-first host re-injects container-netns nftables!
+    await pool.restartContainerNode({ instanceId: 'range-multi-life', nodeKey: 'web-h2' });
+    expect(netnsApplied.filter((e) => e.nodeKey === 'web-h2').length).toBe(3);
+
+    // Reset on non-first host removes old netns nftables and re-injects on new container PID!
+    const resetDep = await pool.resetContainerNode({ instanceId: 'range-multi-life', nodeKey: 'web-h2' });
+    expect(resetDep.containerId).not.toBe(depH2?.containerId);
+    expect(netnsRemoved.filter((e) => e.nodeKey === 'web-h2').length).toBe(1);
+    expect(netnsApplied.filter((e) => e.nodeKey === 'web-h2').length).toBe(4);
+  });
+
+  it('8. P2: rejects invalid/empty container fixedIp and computes per-dimension maxima across non-monotonic flavors', () => {
+    expect(() =>
+      planRangeContainerHostPlacement({
+        rangeInstanceId: 'range-bad-ip',
+        nodes: [makeNode({ nodeKey: 'bad-ip-node', zoneKey: 'dmz', fixedIp: 'not-an-ip' })],
+        flavorTiers: FLAVOR_TIERS,
+      }),
+    ).toThrow(ContainerHostPlacementError);
+
+    // Non-monotonic flavors: compute-optimized 8C4G + memory-optimized 2C16G
+    const nonMonotonicTiers: ContainerHostFlavorTier[] = [
+      { tierKey: 'mem-opt', flavorName: 'cr.2c16g', vcpus: 2, memoryMb: 16384, diskGb: 40 },
+      { tierKey: 'cpu-opt', flavorName: 'cr.8c4g', vcpus: 8, memoryMb: 4096, diskGb: 40 },
+    ];
+    const plan = planRangeContainerHostPlacement({
+      rangeInstanceId: 'range-non-mono',
+      nodes: [
+        makeNode({ nodeKey: 'mem-heavy', zoneKey: 'app', fixedIp: '10.10.2.10', cpuLimit: 1, memoryLimitMb: 12288, diskQuotaGb: 10 }),
+        makeNode({ nodeKey: 'cpu-heavy', zoneKey: 'app', fixedIp: '10.10.2.11', cpuLimit: 6, memoryLimitMb: 2048, diskQuotaGb: 10 }),
+      ],
+      flavorTiers: nonMonotonicTiers,
+      systemReserve: { cpu: 0.25, memoryMb: 512, diskGb: 10 },
+    });
+    expect(plan.splitRequired).toBe(true);
+    expect(plan.hostSlots.map((s) => s.flavorTier.tierKey).sort()).toEqual(['cpu-opt', 'mem-opt']);
+  });
 });

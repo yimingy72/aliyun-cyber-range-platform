@@ -16,6 +16,7 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   { method: 'DELETE', path: /^\/admin\/openstack\/container-images\/[^/]+$/, all: ['range.image.delete'] },
   { method: 'GET', path: /^\/admin\/openstack\/containers\/hosts$/, all: ['platform.settings.manage'], platform: true },
   { method: 'GET', path: /^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/, all: ['range.instance.read'] },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/proxy-session$/, all: ['range.instance.read'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/single$/, all: ['range.instance.create'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/(?:start|stop|reset|snapshot|exec-token)$/, all: ['range.instance.control'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/destroy$/, all: ['range.instance.destroy'] },
