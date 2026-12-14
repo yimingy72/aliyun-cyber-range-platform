@@ -27,13 +27,23 @@ import { RangeInstanceNodeActionsService } from './range-instance-node-actions.s
 import { SingleInstanceBatchExecutionService } from './single-instance-batch-execution.service';
 import { SingleInstanceNetworkService } from './single-instance-network.service';
 import { assertTencentImagesAvailable } from '../provisioning/tencent-cloud-zone-instance-scheduler';
+import {
+  assertOpenStackImagesAvailable,
+  assertOpenStackNetworkAndVolumeQuotas,
+  createOpenStackClientForProvisioning,
+  selectOpenStackHostFlavors,
+} from '../provisioning/openstack-flavor-scheduler';
+import { isOpenStackIdentifier } from './openstack-types';
 import { assertPlatformExpirationSupportsCloudDeadline, hasSingleInstanceLaunchWindow } from '../provisioning/cloud-release-deadlines';
 import { SystemConfigService, type InstanceTypeAvailabilitySnapshot, type SystemCloudAccountContext } from './system-config.service';
 import { isPowerJob, publicPowerControl } from './instance-power-types';
 import type { LaunchSingleInstanceDto } from './dto/single-instance.dto';
 import { ProvisioningWorkerService } from '../provisioning/provisioning-worker.service';
 import { buildSingleInstanceBlueprint } from './single-instance-blueprint';
-import { readTencentSingleRecordedResourceStatus } from './single-instance-recorded-resource-status';
+import {
+  readOpenStackSingleRecordedResourceStatus,
+  readTencentSingleRecordedResourceStatus,
+} from './single-instance-recorded-resource-status';
 import { packedImageArtifactSummaries } from './packed-image-diagnostic';
 import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
 import { readAliyunImageSystemDisk } from './aliyun-image-capacity';
@@ -231,7 +241,9 @@ export class SingleInstancesService {
     const instance = await this.requireSingleInstance(id, currentUser);
     const recordedResourceStatus = instance.cloudProvider === 'tencent_cloud'
       ? await readTencentSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.adminRepository)
-      : undefined;
+      : instance.cloudProvider === 'openstack'
+        ? await readOpenStackSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.adminRepository)
+        : undefined;
     const result = await this.singleInstanceBatchExecutionService.findCloudInstanceIdsByRangeInstanceId(instance.id, instance);
 
     return {
@@ -353,7 +365,9 @@ export class SingleInstancesService {
       this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext),
       accountContext.provider === 'alibaba_cloud'
         ? this.resolveAliyunSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
-        : Promise.resolve(input.systemDiskSize ?? 50),
+        : accountContext.provider === 'openstack'
+          ? this.resolveOpenStackSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
+          : Promise.resolve(input.systemDiskSize ?? 50),
     ]);
     if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
     const offered = availabilityResult.value;
@@ -383,6 +397,56 @@ export class SingleInstancesService {
       const metadata = await assertTencentImagesAvailable(accountContext,[selectedImageForCapacity.imageId]);
       if (systemDiskSize < metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize) throw new ConflictException(`腾讯云镜像至少需要 ${metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize} GiB 系统盘。`);
     }
+    if (accountContext.provider === 'openstack') {
+      const osClient = createOpenStackClientForProvisioning(accountContext);
+      const metadata = await assertOpenStackImagesAvailable(accountContext, [selectedImageForCapacity.imageId], { client: osClient });
+      const minDisk = metadata[selectedImageForCapacity.imageId]?.minimumSystemDiskSize ?? 0;
+      if (systemDiskSize < minDisk) {
+        throw new ConflictException(`OpenStack 镜像至少需要 ${minDisk} GiB 系统盘，当前设置为 ${systemDiskSize} GiB。`);
+      }
+      const bootFromVolume = accountContext.providerConfig?.bootFromVolume === true;
+      const allocatePublicIp = Boolean(
+        accountContext.providerConfig?.externalNetworkName?.trim() ||
+          accountContext.providerConfig?.externalNetworkId?.trim(),
+      );
+      const chosenFlavor = availability.matches[0]?.instanceTypeId;
+      try {
+        await selectOpenStackHostFlavors(
+          accountContext,
+          Array.from({ length: input.quantity }, (_, index) => ({
+            key: `single-ecs-${index + 1}`,
+            vcpus: input.cpu,
+            memoryGiB: input.memory,
+            systemDiskGiB: systemDiskSize,
+            bootFromVolume,
+            ...(chosenFlavor
+              ? isOpenStackIdentifier(chosenFlavor)
+                ? { flavorId: chosenFlavor }
+                : { flavorName: chosenFlavor }
+              : {}),
+          })),
+          { client: osClient },
+        );
+        await assertOpenStackNetworkAndVolumeQuotas(
+          accountContext,
+          {
+            network: {
+              port: input.quantity,
+              floatingip: allocatePublicIp ? input.quantity : 0,
+            },
+            volume: bootFromVolume
+              ? {
+                  volumes: input.quantity,
+                  gigabytes: input.quantity * Math.max(10, systemDiskSize),
+                }
+              : undefined,
+          },
+          { client: osClient },
+        );
+      } catch (error) {
+        throw new ConflictException(error instanceof Error ? error.message : 'OpenStack 配额或规格校验失败。');
+      }
+    }
     const admissionDeadline = teaching ? await this.adminRepository.withSingleInstanceTransaction(async (_repository, tx) => {
       if (!tx) throw new Error('Teaching single-instance intake requires its database transaction');
       const expiresAt = await teaching.verify(tx);
@@ -399,6 +463,13 @@ export class SingleInstancesService {
     if (accountContext.provider === 'tencent_cloud') {
       const metadata = await assertTencentImagesAvailable(accountContext,[image.imageId]);
       if (systemDiskSize < metadata[image.imageId].minimumSystemDiskSize) throw new ConflictException('腾讯云镜像系统盘要求已变化，请重新提交。');
+    }
+    if (accountContext.provider === 'openstack') {
+      const metadata = await assertOpenStackImagesAvailable(accountContext, [image.imageId]);
+      const minDisk = metadata[image.imageId]?.minimumSystemDiskSize ?? 0;
+      if (systemDiskSize < minDisk) {
+        throw new ConflictException(`OpenStack 镜像系统盘要求已变化（至少 ${minDisk} GiB），请重新提交。`);
+      }
     }
     const runtimeUsername = await this.launchUsername(image);
     const sharedPassword = input.password?.trim() || null;
@@ -618,7 +689,13 @@ export class SingleInstancesService {
         // Single-instance definitions stay on the instance; only retry intent belongs in this snapshot.
         topologyGraph: {}, topologySpec: {}, scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {},
         templateModulePath: instance.templateModulePathSnapshot ?? instance.resourceSummary?.modulePath
-          ?? (instance.singleInstanceConfig?.executionBackend === 'opentofu' ? 'infra/opentofu/modules/alicloud-single-instance-batch' : ''),
+          ?? (instance.singleInstanceConfig?.executionBackend === 'opentofu'
+            ? instance.cloudProvider === 'openstack'
+              ? 'infra/opentofu/modules/openstack-single-instance-batch'
+              : instance.cloudProvider === 'tencent_cloud'
+                ? 'infra/opentofu/modules/tencentcloud-single-instance-batch'
+                : 'infra/opentofu/modules/alicloud-single-instance-batch'
+            : ''),
       },
     });
 
@@ -671,6 +748,20 @@ export class SingleInstancesService {
     const { minimumSystemDiskSize } = await readAliyunImageSystemDisk(account, imageId);
     if (requested !== undefined && requested < minimumSystemDiskSize)
       throw new ConflictException(`阿里云镜像至少需要 ${minimumSystemDiskSize} GiB 系统盘，当前设置为 ${requested} GiB。`);
+    return requested ?? Math.max(40, minimumSystemDiskSize);
+  }
+
+  private async resolveOpenStackSystemDiskSize(requested: number | undefined, imageId: string, account: SystemCloudAccountContext) {
+    let metadata;
+    try {
+      metadata = await assertOpenStackImagesAvailable(account, [imageId]);
+    } catch (error) {
+      throw new ConflictException(error instanceof Error ? error.message : 'OpenStack 镜像不可用。');
+    }
+    const minimumSystemDiskSize = metadata[imageId]?.minimumSystemDiskSize ?? 0;
+    if (requested !== undefined && requested < minimumSystemDiskSize) {
+      throw new ConflictException(`OpenStack 镜像至少需要 ${minimumSystemDiskSize} GiB 系统盘，当前设置为 ${requested} GiB。`);
+    }
     return requested ?? Math.max(40, minimumSystemDiskSize);
   }
 

@@ -25,9 +25,11 @@ import {
   type OpenStackFloatingIp,
   type OpenStackImage,
   type OpenStackNetwork,
+  type OpenStackNetworkQuotaDetails,
   type OpenStackNoVncConsole,
   type OpenStackPort,
   type OpenStackPortForwarding,
+  type OpenStackQuotaUsage,
   type OpenStackRegion,
   type OpenStackRouter,
   type OpenStackSecurityGroup,
@@ -41,6 +43,7 @@ import {
   type OpenStackUploadStreamData,
   type OpenStackVolume,
   type OpenStackVolumeAttachment,
+  type OpenStackVolumeLimits,
 } from './openstack-types';
 
 export * from './openstack-types';
@@ -454,6 +457,7 @@ function parseNetwork(raw: Record<string, unknown>): OpenStackNetwork {
   return {
     id: String(raw.id ?? ''),
     name: String(raw.name ?? ''),
+    description: readString(raw.description),
     status: readString(raw.status),
     adminStateUp: typeof raw.admin_state_up === 'boolean' ? raw.admin_state_up : undefined,
     shared: typeof raw.shared === 'boolean' ? raw.shared : undefined,
@@ -471,6 +475,7 @@ function parseSubnet(raw: Record<string, unknown>): OpenStackSubnet {
   return {
     id: String(raw.id ?? ''),
     name: String(raw.name ?? ''),
+    description: readString(raw.description),
     networkId: String(raw.network_id ?? ''),
     cidr: String(raw.cidr ?? ''),
     ipVersion: readNumber(raw.ip_version) ?? 4,
@@ -478,6 +483,7 @@ function parseSubnet(raw: Record<string, unknown>): OpenStackSubnet {
     enableDhcp: typeof raw.enable_dhcp === 'boolean' ? raw.enable_dhcp : undefined,
     dnsNameservers: readStringArray(raw.dns_nameservers),
     projectId: readString(raw.project_id) ?? readString(raw.tenant_id),
+    tags: readStringArray(raw.tags),
   };
 }
 
@@ -486,6 +492,7 @@ function parsePort(raw: Record<string, unknown>): OpenStackPort {
   return {
     id: String(raw.id ?? ''),
     name: String(raw.name ?? ''),
+    description: readString(raw.description),
     networkId: String(raw.network_id ?? ''),
     status: readString(raw.status),
     deviceId: readString(raw.device_id),
@@ -500,6 +507,7 @@ function parsePort(raw: Record<string, unknown>): OpenStackPort {
       })),
     securityGroups: readStringArray(raw.security_groups),
     projectId: readString(raw.project_id) ?? readString(raw.tenant_id),
+    tags: readStringArray(raw.tags),
   };
 }
 
@@ -509,6 +517,7 @@ function parseRouter(raw: Record<string, unknown>): OpenStackRouter {
   return {
     id: String(raw.id ?? ''),
     name: String(raw.name ?? ''),
+    description: readString(raw.description),
     status: readString(raw.status),
     adminStateUp: typeof raw.admin_state_up === 'boolean' ? raw.admin_state_up : undefined,
     externalGatewayInfo: extRaw
@@ -1368,6 +1377,114 @@ export class OpenStackClient {
     }
   }
 
+  async getNetworkQuotaDetails(
+    regionId?: string,
+    projectId?: string,
+  ): Promise<OpenStackNetworkQuotaDetails> {
+    const session = await this.authenticate();
+    const resolvedProjectId = (projectId ?? this.config.projectId ?? session.projectId).trim();
+    this.assertPathSegment(resolvedProjectId, 'projectId', 'network', 'getNetworkQuotaDetails');
+
+    const parseQuotaDetail = (entry: unknown): OpenStackQuotaUsage => {
+      const record = asRecord(entry);
+      if (record) {
+        return {
+          limit: readNumber(record.limit) ?? -1,
+          used: readNumber(record.used) ?? 0,
+          reserved: readNumber(record.reserved) ?? 0,
+        };
+      }
+      return {
+        limit: readNumber(entry) ?? -1,
+        used: 0,
+        reserved: 0,
+      };
+    };
+
+    try {
+      const { url } = await this.neutronUrl(
+        `/quotas/${encodeURIComponent(resolvedProjectId)}/details.json`,
+        undefined,
+        regionId,
+      );
+      const data = await this.authedJsonRequest<{ quota?: Record<string, unknown> }>({
+        method: 'GET',
+        url,
+        service: 'network',
+        operation: 'getNetworkQuotaDetails',
+      });
+      const quota = asRecord(data?.quota) ?? {};
+      return {
+        router: parseQuotaDetail(quota.router),
+        network: parseQuotaDetail(quota.network),
+        subnet: parseQuotaDetail(quota.subnet),
+        port: parseQuotaDetail(quota.port),
+        floatingip: parseQuotaDetail(quota.floatingip),
+        securityGroup: parseQuotaDetail(quota.security_group),
+        securityGroupRule: parseQuotaDetail(quota.security_group_rule),
+      };
+    } catch (error) {
+      if (!(error instanceof OpenStackRequestError) || ![404, 405, 501].includes(error.status)) {
+        throw error;
+      }
+    }
+
+    // Fallback for Neutron deployments without the `quota_details` extension:
+    // read base quota limits and count current project-owned resources.
+    const { url: fallbackUrl } = await this.neutronUrl(
+      `/quotas/${encodeURIComponent(resolvedProjectId)}`,
+      undefined,
+      regionId,
+    );
+    const projectFilter = { project_id: resolvedProjectId };
+    const [quotaResp, routers, networks, subnets, ports, floatingIps, securityGroups] =
+      await Promise.all([
+        this.authedJsonRequest<{ quota?: Record<string, unknown> }>({
+          method: 'GET',
+          url: fallbackUrl,
+          service: 'network',
+          operation: 'getNetworkQuotas',
+        }),
+        this.listRouters(projectFilter, regionId),
+        this.listNetworks(projectFilter, regionId),
+        this.listSubnets(projectFilter, regionId),
+        this.listPorts(projectFilter, regionId),
+        this.listFloatingIps(projectFilter, regionId),
+        this.listSecurityGroups(projectFilter, regionId),
+      ]);
+
+    const quota = asRecord(quotaResp?.quota) ?? {};
+    const scoped = <T extends { projectId?: string }>(items: T[]) =>
+      items.filter((item) => !item.projectId || item.projectId === resolvedProjectId);
+
+    const projectRouters = scoped(routers);
+    const projectNetworks = scoped(networks);
+    const projectSubnets = scoped(subnets);
+    const projectPorts = scoped(ports);
+    const projectFloatingIps = scoped(floatingIps);
+    const projectSecurityGroups = scoped(securityGroups);
+    const projectSecurityGroupRuleCount = projectSecurityGroups.reduce(
+      (sum, sg) => sum + sg.securityGroupRules.length,
+      0,
+    );
+
+    const makeUsage = (key: string, used: number): OpenStackQuotaUsage => ({
+      limit: readNumber(quota[key]) ?? -1,
+      used,
+      reserved: 0,
+    });
+
+    return {
+      router: makeUsage('router', projectRouters.length),
+      network: makeUsage('network', projectNetworks.length),
+      subnet: makeUsage('subnet', projectSubnets.length),
+      port: makeUsage('port', projectPorts.length),
+      floatingip: makeUsage('floatingip', projectFloatingIps.length),
+      securityGroup: makeUsage('security_group', projectSecurityGroups.length),
+      securityGroupRule: makeUsage('security_group_rule', projectSecurityGroupRuleCount),
+    };
+  }
+
   async deletePortForwarding(
     floatingIpId: string,
     portForwardingId: string,
@@ -1628,6 +1745,25 @@ export class OpenStackClient {
   }
 
   // ==================== Volume (Cinder v3) ====================
+
+  async getVolumeLimits(regionId?: string): Promise<OpenStackVolumeLimits> {
+    const { url } = await this.serviceUrl('volumev3', '/limits', undefined, regionId);
+    const data = await this.authedJsonRequest<{ limits?: { absolute?: Record<string, unknown> } }>({
+      method: 'GET',
+      url,
+      service: 'volumev3',
+      operation: 'getVolumeLimits',
+    });
+    const abs = asRecord(data?.limits?.absolute) ?? {};
+    return {
+      maxTotalVolumes: readNumber(abs.maxTotalVolumes) ?? -1,
+      totalVolumesUsed: readNumber(abs.totalVolumesUsed) ?? 0,
+      maxTotalVolumeGigabytes: readNumber(abs.maxTotalVolumeGigabytes) ?? -1,
+      totalGigabytesUsed: readNumber(abs.totalGigabytesUsed) ?? 0,
+      maxTotalSnapshots: readNumber(abs.maxTotalSnapshots),
+      totalSnapshotsUsed: readNumber(abs.totalSnapshotsUsed),
+    };
+  }
 
   async getVolume(volumeId: string, regionId?: string): Promise<OpenStackVolume | null> {
     this.assertPathSegment(volumeId, 'volumeId', 'volumev3', 'getVolume');

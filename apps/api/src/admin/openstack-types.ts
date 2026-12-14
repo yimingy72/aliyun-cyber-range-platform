@@ -119,6 +119,31 @@ export type OpenStackComputeLimits = {
   maxTotalFloatingIps?: number;
 };
 
+export type OpenStackQuotaUsage = {
+  limit: number;
+  used: number;
+  reserved: number;
+};
+
+export type OpenStackNetworkQuotaDetails = {
+  router: OpenStackQuotaUsage;
+  network: OpenStackQuotaUsage;
+  subnet: OpenStackQuotaUsage;
+  port: OpenStackQuotaUsage;
+  floatingip: OpenStackQuotaUsage;
+  securityGroup: OpenStackQuotaUsage;
+  securityGroupRule: OpenStackQuotaUsage;
+};
+
+export type OpenStackVolumeLimits = {
+  maxTotalVolumes: number;
+  totalVolumesUsed: number;
+  maxTotalVolumeGigabytes: number;
+  totalGigabytesUsed: number;
+  maxTotalSnapshots?: number;
+  totalSnapshotsUsed?: number;
+};
+
 export type OpenStackServerAddress = {
   addr: string;
   version: number;
@@ -196,6 +221,7 @@ export type OpenStackVolumeAttachment = {
 export type OpenStackNetwork = {
   id: string;
   name: string;
+  description?: string;
   status?: string;
   adminStateUp?: boolean;
   shared?: boolean;
@@ -209,6 +235,7 @@ export type OpenStackNetwork = {
 export type OpenStackSubnet = {
   id: string;
   name: string;
+  description?: string;
   networkId: string;
   cidr: string;
   ipVersion: number;
@@ -216,11 +243,13 @@ export type OpenStackSubnet = {
   enableDhcp?: boolean;
   dnsNameservers: string[];
   projectId?: string;
+  tags?: string[];
 };
 
 export type OpenStackPort = {
   id: string;
   name: string;
+  description?: string;
   networkId: string;
   status?: string;
   deviceId?: string;
@@ -229,11 +258,13 @@ export type OpenStackPort = {
   fixedIps: Array<{ subnetId: string; ipAddress: string }>;
   securityGroups: string[];
   projectId?: string;
+  tags?: string[];
 };
 
 export type OpenStackRouter = {
   id: string;
   name: string;
+  description?: string;
   status?: string;
   adminStateUp?: boolean;
   externalGatewayInfo?: {

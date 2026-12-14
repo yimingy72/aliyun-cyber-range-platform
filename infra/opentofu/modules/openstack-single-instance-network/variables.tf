@@ -158,3 +158,9 @@ variable "extra_tags" {
   default     = {}
   description = "Optional extra key/value tags serialized as Neutron key=value tags."
 }
+
+variable "enable_neutron_tags" {
+  type        = bool
+  default     = true
+  description = "When false (Neutron without 'tag' extension), omit Neutron tags and rely on resource descriptions."
+}

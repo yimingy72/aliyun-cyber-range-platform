@@ -86,6 +86,12 @@ variable "default_config_drive" {
   description = "Default Nova config_drive toggle for cloud-init / cloudbase-init user_data delivery."
 }
 
+variable "enable_neutron_tags" {
+  type        = bool
+  default     = true
+  description = "When false (Neutron cluster without the 'tag' extension), omit Neutron tags and fall back to embedding RangeInstanceId in resource descriptions."
+}
+
 variable "entry_host_key" {
   type        = string
   default     = ""
@@ -178,7 +184,7 @@ variable "host_user_data" {
 }
 
 variable "network_interfaces" {
-  description = "Per-host NIC definitions (ordered by device_index). Single-IP secondary_ips are bound as Neutron fixed_ip blocks (IPAM-reserved and DNAT-capable); CIDR secondary_ips and explicit allowed_address_pairs (single IP or CIDR, e.g. for Docker ipvlan L2 container workloads) are written to Neutron allowed_address_pairs. Hosts omitted here automatically receive '<host_key>-0'."
+  description = "Per-host NIC definitions (ordered by device_index). Single-IP secondary_ips are bound as Neutron fixed_ip blocks (IPAM-reserved and DNAT-capable); CIDR secondary_ips and explicit allowed_address_pairs (single IP or CIDR, including 0.0.0.0/0 for router/firewall/L2 lab VMs) are written to Neutron allowed_address_pairs. Set port_security_enabled = false for router/firewall/MITM VMs (automatically clears security_group_ids and sets no_security_groups = true to prevent Neutron 400 Conflict). Hosts omitted here automatically receive '<host_key>-0'."
   type = list(object({
     key                   = string
     host_key              = string
@@ -187,6 +193,7 @@ variable "network_interfaces" {
     private_ip            = optional(string, "")
     secondary_ips         = optional(list(string), [])
     allowed_address_pairs = optional(list(string), [])
+    port_security_enabled = optional(bool, true)
     description           = optional(string, "")
   }))
   default = []

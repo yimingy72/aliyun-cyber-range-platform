@@ -16,6 +16,7 @@ import { publicPowerControl, type InstancePowerControl } from './instance-power-
 import { rangePackedImageArtifactSummaries } from './packed-image-diagnostic';
 import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
 import { assertTencentOwnedInstance, describeTencentInstances } from './tencent-cloud-resources';
+import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 
 import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll, instanceHistoryJobs, listAllReadableInstanceOwners } from './instance-list-owner';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
@@ -376,9 +377,29 @@ export class RangeInstancesService {
       const scope = getCurrentCloudWorkspaceScope();
       if (scope && !('system' in scope)) {
         account = await this.systemConfigService.getExecutionAccountContext({ regionId: imageRegion ?? specRegion ?? undefined });
-        if (account.provider !== template.cloudProvider || (frozen?.defaultZoneId && frozen.defaultZoneId !== account.defaultZoneId)) {
+        if (
+          account.provider !== template.cloudProvider ||
+          (account.provider !== 'openstack' && frozen?.defaultZoneId && frozen.defaultZoneId !== account.defaultZoneId)
+        ) {
           throw new ConflictException('模板记录的云厂商或可用区与镜像执行配置不一致，请核对模板。');
         }
+      }
+    }
+    if (
+      template.cloudProvider === 'openstack' &&
+      account?.providerConfig &&
+      topologyHasDnatEntries({
+        compiledProvisionSpec: runtimeCompiledProvisionSpec,
+        compiledSpec: sourceCompiledSpec,
+        topologyGraph: sourceTopologyGraph,
+      })
+    ) {
+      const osClient = createOpenStackClientForProvisioning(account);
+      const supported = await osClient.hasExtension('floating-ip-port-forwarding', account.defaultRegion);
+      if (!supported) {
+        throw new ConflictException(
+          '当前 OpenStack Neutron 环境未启用 floating-ip-port-forwarding 扩展，无法开通含共享 EIP DNAT 规则的靶场。请改用直绑 Floating IP 或开启 Neutron 端口转发扩展。',
+        );
       }
     }
     const runtimeCredentials = await this.resolveRuntimeCredentials(runtimeScenarioTemplateSpec);
@@ -1199,6 +1220,32 @@ export class RangeInstancesService {
         return { nodeStatuses: null, nodeBillingTags: null };
       }
 
+      if (accountContext.provider === 'openstack') {
+        if (!accountContext.providerConfig) return { nodeStatuses: null, nodeBillingTags: null };
+        const client = createOpenStackClientForProvisioning(accountContext);
+        const servers = await Promise.all(
+          Object.entries(hostIds).map(async ([hostKey, serverId]) => [
+            hostKey,
+            await client.getServer(serverId, accountContext.defaultRegion),
+          ] as const),
+        );
+        const mapOpenStackStatus = (status: string) => {
+          const upper = status.trim().toUpperCase();
+          if (upper === 'ACTIVE') return 'Running';
+          if (upper === 'SHUTOFF' || upper === 'SHELVED' || upper === 'SHELVED_OFFLOADED') return 'Stopped';
+          if (upper === 'BUILD' || upper === 'REBOOT' || upper === 'HARD_REBOOT') return 'Starting';
+          return status;
+        };
+        return {
+          nodeStatuses: Object.fromEntries(
+            servers.flatMap(([key, server]) => (server ? [[key, mapOpenStackStatus(server.status)]] : [])),
+          ),
+          nodeBillingTags: Object.fromEntries(
+            servers.flatMap(([key, server]) => (server ? [[key, server.metadata]] : [])),
+          ),
+        };
+      }
+
       if (accountContext.provider === 'tencent_cloud') {
         const details = await describeTencentInstances(accountContext, { instanceIds });
         const byId = new Map(details.map(detail => [detail.instanceId, detail]));
@@ -1438,7 +1485,10 @@ export class RangeInstancesService {
       this.readNonEmptyString(runtimeTopology?.vpcCidr) ??
       this.readNonEmptyString(compiledProvisionTopology?.vpcCidr);
     const declaredProvider = metadata?.cloudProvider ?? sourceTemplate?.cloudProvider;
-    const cloudProvider = declaredProvider === 'alibaba_cloud' || declaredProvider === 'tencent_cloud' ? declaredProvider : null;
+    const cloudProvider =
+      declaredProvider === 'alibaba_cloud' || declaredProvider === 'tencent_cloud' || declaredProvider === 'openstack'
+        ? declaredProvider
+        : null;
     const iacType = metadata?.iacType === 'terraform' || metadata?.iacType === 'opentofu'
       ? metadata.iacType
       : sourceTemplate?.iacType === 'terraform' || sourceTemplate?.iacType === 'opentofu'
@@ -1585,6 +1635,31 @@ function toRangeInstanceListItem(
     errorSummary: instance.errorSummary ?? null,
     dnatPublicIp: instance.accessEntry?.publicIp?.trim() || null,
   };
+}
+
+function topologyHasDnatEntries(input: {
+  compiledProvisionSpec?: Record<string, unknown> | null;
+  compiledSpec?: Record<string, unknown> | RangeTemplateCompiledSpec | null;
+  topologyGraph?: Record<string, unknown> | null;
+}): boolean {
+  const compiledDnat = input.compiledProvisionSpec?.dnatEntries;
+  if (Array.isArray(compiledDnat) && compiledDnat.length > 0) {
+    return true;
+  }
+  const compiledResources = input.compiledSpec && 'resources' in input.compiledSpec ? input.compiledSpec.resources : null;
+  if (Array.isArray(compiledResources) && compiledResources.some((resource) => Boolean(resource && typeof resource === 'object' && (resource as { type?: unknown }).type === 'dnat_entry'))) {
+    return true;
+  }
+  const graphNodes = input.topologyGraph?.nodes;
+  if (Array.isArray(graphNodes) && graphNodes.some((node) => {
+    if (!node || typeof node !== 'object') return false;
+    const record = node as Record<string, unknown>;
+    const data = record.data && typeof record.data === 'object' ? (record.data as Record<string, unknown>) : null;
+    return record.kind === 'dnat' || (Array.isArray(data?.dnatEntries) && data.dnatEntries.length > 0);
+  })) {
+    return true;
+  }
+  return false;
 }
 
 function isRangeInstanceHistoryStatus(status: string) {

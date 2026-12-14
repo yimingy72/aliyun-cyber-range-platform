@@ -55,6 +55,13 @@ type CreateRangeTemplateRequest = TemplateTopologyPayload & {
 const INTERNAL_TEMPLATE_VERSION = 'v1';
 const INTERNAL_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/alicloud-enterprise-range';
 const TENCENT_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/tencentcloud-enterprise-range';
+const OPENSTACK_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/openstack-enterprise-range';
+
+function resolveTemplateModulePath(cloudProvider: string): string {
+  if (cloudProvider === 'tencent_cloud') return TENCENT_TEMPLATE_MODULE_PATH;
+  if (cloudProvider === 'openstack') return OPENSTACK_TEMPLATE_MODULE_PATH;
+  return INTERNAL_TEMPLATE_MODULE_PATH;
+}
 
 @Injectable()
 export class RangeTemplatesService {
@@ -136,7 +143,7 @@ export class RangeTemplatesService {
       version: INTERNAL_TEMPLATE_VERSION,
       cloudProvider,
       iacType: 'opentofu',
-      modulePathOrRef: cloudProvider === 'tencent_cloud' ? TENCENT_TEMPLATE_MODULE_PATH : INTERNAL_TEMPLATE_MODULE_PATH,
+      modulePathOrRef: resolveTemplateModulePath(cloudProvider),
       ...topology,
       variableSchema: input.variableSchema ?? {},
       outputSchema: input.outputSchema ?? {},
@@ -534,7 +541,7 @@ export class RangeTemplatesService {
     const systemDefaults = this.systemConfigService ? await this.getTemplatePlacementDefaults(regionId) : null;
     const workspaceScope = getCurrentCloudWorkspaceScope();
     const cloudProvider = workspaceScope && !('system' in workspaceScope) ? workspaceScope.provider : 'alibaba_cloud';
-    const modulePathOrRef = cloudProvider === 'tencent_cloud' ? TENCENT_TEMPLATE_MODULE_PATH : INTERNAL_TEMPLATE_MODULE_PATH;
+    const modulePathOrRef = resolveTemplateModulePath(cloudProvider);
     const scenarioMetadata =
       input.scenarioTemplateSpec.metadata &&
       typeof input.scenarioTemplateSpec.metadata === 'object' &&

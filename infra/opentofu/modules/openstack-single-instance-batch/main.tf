@@ -70,11 +70,11 @@ resource "openstack_networking_port_v2" "members" {
   for_each = var.members
 
   name               = "${each.value.instance_name}-port"
-  description        = "Single-instance member port (${var.batch_id}/${each.key})"
+  description        = "Single-instance member port (RangeInstanceId=${each.key}, BatchId=${var.batch_id})"
   network_id         = var.network_id
   admin_state_up     = true
   security_group_ids = toset(length(each.value.security_group_ids) > 0 ? each.value.security_group_ids : local.default_security_group_ids)
-  tags               = setunion(local.member_neutron_tags[each.key], toset(["PlatformResourceType=port"]))
+  tags               = var.enable_neutron_tags ? setunion(local.member_neutron_tags[each.key], toset(["PlatformResourceType=port"])) : null
 
   dynamic "fixed_ip" {
     for_each = ((trimspace(each.value.subnet_id) != "" ? trimspace(each.value.subnet_id) : trimspace(var.subnet_id)) != "" || trimspace(each.value.fixed_ip) != "") ? [1] : []
@@ -143,8 +143,8 @@ resource "openstack_networking_floatingip_v2" "members" {
   for_each = local.public_members
 
   pool        = local.resolved_floating_ip_pool
-  description = "Single-instance Floating IP (${var.batch_id}/${each.key})"
-  tags        = setunion(local.member_neutron_tags[each.key], toset(["PlatformResourceType=floating-ip"]))
+  description = "Single-instance Floating IP (RangeInstanceId=${each.key}, BatchId=${var.batch_id})"
+  tags        = var.enable_neutron_tags ? setunion(local.member_neutron_tags[each.key], toset(["PlatformResourceType=floating-ip"])) : null
 
   lifecycle {
     precondition {

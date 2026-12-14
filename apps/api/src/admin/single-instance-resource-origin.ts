@@ -1,4 +1,5 @@
 import type { AdminRepository, RangeInstanceRecord } from './admin.repository';
+import { isOpenStackIdentifier } from './openstack-types';
 
 const object = (value: unknown): value is Record<string, any> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -16,7 +17,9 @@ export async function readProvenSingleInstanceIds(repository: AdminRepository, i
     throw new Error('Emergency cleanup ownership requires the original frozen creation job and workspace');
   }
   const validId = (id: unknown): id is string => typeof id === 'string'
-    && (instance.cloudProvider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[A-Za-z0-9-]{1,125}$/).test(id);
+    && (instance.cloudProvider === 'openstack'
+      ? isOpenStackIdentifier(id)
+      : (instance.cloudProvider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[A-Za-z0-9-]{1,125}$/).test(id));
   const proven = new Set<string>();
   const contextMatches = (context: any) => object(context) && context.provider === instance.cloudProvider
     && context.cloudAccountContextId === config.cloudAccountContextId && context.cloudAccountUid === config.cloudAccountUid

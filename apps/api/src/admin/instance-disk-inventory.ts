@@ -1,4 +1,12 @@
-import type { RangeResourceSummary } from './admin.repository';
+import type { CloudProvider, RangeResourceSummary } from './admin.repository';
+import { isOpenStackIdentifier } from './openstack-types';
+
+export function isValidCloudDiskId(value: unknown, provider: CloudProvider = 'alibaba_cloud'): value is string {
+  if (typeof value !== 'string') return false;
+  if (provider === 'openstack') return isOpenStackIdentifier(value);
+  if (provider === 'tencent_cloud') return /^disk-[a-z0-9]+$/.test(value);
+  return /^d-[A-Za-z0-9-]+$/.test(value);
+}
 
 export type DiskRpc = (action: string, parameters: Record<string, string>) => Promise<unknown>;
 export type InventoryDisk = { DiskId: string; InstanceId?: string; Type: 'system' | 'data'; DeleteWithInstance?: boolean;

@@ -1,4 +1,318 @@
-export function buildRootWrapperFiles(moduleSource: string) {
+export function buildOpenStackRootWrapperFiles(moduleSource: string) {
+  return {
+    'main.tf': [
+      'provider "openstack" {}',
+      '',
+      'module "range" {',
+      `  source = ${JSON.stringify(moduleSource)}`,
+      '',
+      '  resource_name_prefix     = var.resource_name_prefix',
+      '  range_instance_id        = var.range_instance_id',
+      '  region                   = var.region',
+      '  zone_id                  = var.zone_id',
+      '  external_network_id      = var.external_network_id',
+      '  external_network_name    = var.external_network_name',
+      '  default_dns_nameservers  = var.default_dns_nameservers',
+      '  non_snat_zone_mode       = var.non_snat_zone_mode',
+      '  default_egress_allow_all = var.default_egress_allow_all',
+      '  default_key_pair         = var.default_key_pair',
+      '  default_config_drive     = var.default_config_drive',
+      '  enable_neutron_tags      = var.enable_neutron_tags',
+      '  entry_host_key           = var.entry_host_key',
+      '  network_zones            = var.network_zones',
+      '  hosts                    = var.hosts',
+      '  host_user_data           = var.host_user_data',
+      '  network_interfaces       = var.network_interfaces',
+      '  reserved_ports           = var.reserved_ports',
+      '  security_group_rules     = var.security_group_rules',
+      '  snat_entries             = var.snat_entries',
+      '  eips                     = var.eips',
+      '  dnat_entries             = var.dnat_entries',
+      '  tags                     = var.tags',
+      '}',
+      '',
+    ].join('\n'),
+    'variables.tf': `variable "resource_name_prefix" {
+  type = string
+}
+
+variable "range_instance_id" {
+  type = string
+}
+
+variable "region" {
+  type = string
+}
+
+variable "zone_id" {
+  type    = string
+  default = ""
+}
+
+variable "external_network_id" {
+  type    = string
+  default = ""
+}
+
+variable "external_network_name" {
+  type    = string
+  default = ""
+}
+
+variable "default_dns_nameservers" {
+  type    = list(string)
+  default = ["223.5.5.5", "114.114.114.114"]
+}
+
+variable "non_snat_zone_mode" {
+  type    = string
+  default = "isolated_router"
+}
+
+variable "default_egress_allow_all" {
+  type    = bool
+  default = true
+}
+
+variable "default_key_pair" {
+  type    = string
+  default = ""
+}
+
+variable "default_config_drive" {
+  type    = bool
+  default = false
+}
+
+variable "enable_neutron_tags" {
+  type    = bool
+  default = true
+}
+
+variable "entry_host_key" {
+  type    = string
+  default = ""
+}
+
+variable "network_zones" {
+  type = list(object({
+    key             = string
+    name            = string
+    cidr            = string
+    enable_snat     = optional(bool)
+    dns_nameservers = optional(list(string))
+    no_gateway      = optional(bool)
+    host_routes = optional(list(object({
+      destination_cidr = string
+      next_hop         = string
+    })), [])
+  }))
+}
+
+variable "hosts" {
+  type = list(object({
+    key               = string
+    name              = string
+    host_name         = optional(string, "")
+    image_id          = string
+    flavor_id         = optional(string, "")
+    flavor_name       = optional(string, "")
+    instance_type     = optional(string, "")
+    availability_zone = optional(string, "")
+    zone_key          = string
+    private_ip        = optional(string, "")
+    boot_from_volume  = optional(bool, false)
+    system_disk_size  = optional(number, 40)
+    volume_type       = optional(string, "")
+    data_disks = optional(list(object({
+      size                  = number
+      volume_type           = optional(string, "")
+      delete_on_termination = optional(bool, true)
+    })), [])
+    key_pair           = optional(string, "")
+    config_drive       = optional(bool)
+    user_data          = optional(string, "")
+    creation_intent_id = optional(string, "")
+    metadata           = optional(map(string), {})
+  }))
+}
+
+variable "host_user_data" {
+  type      = map(string)
+  sensitive = true
+  default   = {}
+}
+
+variable "network_interfaces" {
+  type = list(object({
+    key                   = string
+    host_key              = string
+    device_index          = number
+    zone_key              = string
+    private_ip            = optional(string, "")
+    secondary_ips         = optional(list(string), [])
+    allowed_address_pairs = optional(list(string), [])
+    port_security_enabled = optional(bool, true)
+    description           = optional(string, "")
+  }))
+  default = []
+}
+
+variable "reserved_ports" {
+  type = list(object({
+    key         = string
+    zone_key    = string
+    ip_address  = string
+    name        = optional(string, "")
+    description = optional(string, "")
+  }))
+  default = []
+}
+
+variable "security_group_rules" {
+  type = list(object({
+    key                  = string
+    host_key             = string
+    device_index         = optional(number)
+    nic_key              = optional(string, "")
+    direction            = string
+    action               = optional(string, "ACCEPT")
+    protocol             = optional(string, "all")
+    port                 = optional(string, "")
+    port_range_min       = optional(number)
+    port_range_max       = optional(number)
+    cidr_block           = optional(string, "0.0.0.0/0")
+    remote_group_nic_key = optional(string, "")
+    priority             = optional(number, 100)
+    description          = optional(string, "")
+  }))
+  default = []
+}
+
+variable "snat_entries" {
+  type = list(object({
+    key      = string
+    zone_key = string
+    eip_key  = optional(string, "")
+  }))
+  default = []
+}
+
+variable "eips" {
+  type = list(object({
+    key                = string
+    name               = optional(string, "")
+    mode               = optional(string, "")
+    bind_host_key      = optional(string, "")
+    bind_device_index  = optional(number, 0)
+    bind_nic_key       = optional(string, "")
+    creation_intent_id = optional(string, "")
+  }))
+  default = []
+}
+
+variable "dnat_entries" {
+  type = list(object({
+    key           = string
+    eip_key       = string
+    host_key      = string
+    nic_key       = optional(string, "")
+    device_index  = optional(number)
+    private_ip    = optional(string)
+    external_port = number
+    internal_port = number
+    protocol      = string
+    description   = optional(string, "")
+  }))
+  default = []
+}
+
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+    'outputs.tf': `output "vpc_id" {
+  value = module.range.vpc_id
+}
+
+output "network_ids" {
+  value = module.range.network_ids
+}
+
+output "subnet_ids" {
+  value = module.range.subnet_ids
+}
+
+output "router_id" {
+  value = module.range.router_id
+}
+
+output "external_router_id" {
+  value = module.range.external_router_id
+}
+
+output "internal_router_id" {
+  value = module.range.internal_router_id
+}
+
+output "security_group_ids" {
+  value = module.range.security_group_ids
+}
+
+output "port_ids" {
+  value = module.range.port_ids
+}
+
+output "reserved_port_ids" {
+  value = module.range.reserved_port_ids
+}
+
+output "host_ids" {
+  value = module.range.host_ids
+}
+
+output "floating_ip_ids" {
+  value = module.range.floating_ip_ids
+}
+
+output "dnat_entry_ids" {
+  value = module.range.dnat_entry_ids
+}
+
+output "hosts" {
+  value = module.range.hosts
+}
+
+output "public_entry" {
+  value = module.range.public_entry
+}
+
+output "resource_summary" {
+  value = module.range.resource_summary
+}
+`,
+    'versions.tf': `terraform {
+  required_version = ">= 1.13.1"
+
+  required_providers {
+    openstack = {
+      source  = "terraform-provider-openstack/openstack"
+      version = "~> 3.0"
+    }
+  }
+}
+`,
+  };
+}
+
+export function buildRootWrapperFiles(
+  moduleSource: string,
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud',
+) {
+  if (provider === 'openstack') {
+    return buildOpenStackRootWrapperFiles(moduleSource);
+  }
   return {
     'main.tf': [
       'provider "alicloud" {}',
