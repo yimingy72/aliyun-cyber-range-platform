@@ -1,4 +1,5 @@
-FROM node:22-alpine
+ARG NODE_BASE_IMAGE=node:22-alpine
+FROM ${NODE_BASE_IMAGE}
 
 ARG PNPM_REGISTRY=https://registry.npmmirror.com
 ARG ALPINE_REPOSITORY=https://mirrors.aliyun.com/alpine
@@ -26,7 +27,18 @@ ENV NEXT_PUBLIC_OIDC_CLIENT_ID=$NEXT_PUBLIC_OIDC_CLIENT_ID
 ARG NEXT_PUBLIC_PLATFORM_AUTH_MODE=legacy
 ENV NEXT_PUBLIC_PLATFORM_AUTH_MODE=$NEXT_PUBLIC_PLATFORM_AUTH_MODE
 
-RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_REPOSITORY%/}|g" /etc/apk/repositories \
+RUN if [ -n "${ALPINE_REPOSITORY}" ]; then \
+      repo="${ALPINE_REPOSITORY%/}"; \
+      case "$repo" in \
+        http://*|https://*) ;; \
+        */*) repo="https://${repo}" ;; \
+        *) repo="https://${repo}/alpine" ;; \
+      esac; \
+      sed -i \
+        -e "s|https://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
+        -e "s|http://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
+        /etc/apk/repositories; \
+    fi \
   && apk add --no-cache curl openssl libc6-compat \
   && corepack enable
 

@@ -1,7 +1,8 @@
 ARG OPENTOFU_IMAGE=ghcr.io/opentofu/opentofu:1.13.1-minimal
+ARG NODE_BASE_IMAGE=node:22-alpine
 FROM ${OPENTOFU_IMAGE} AS tofu
 
-FROM node:22-alpine
+FROM ${NODE_BASE_IMAGE}
 
 ARG PNPM_REGISTRY=https://registry.npmmirror.com
 ARG ALPINE_REPOSITORY=https://mirrors.aliyun.com/alpine
@@ -20,7 +21,18 @@ ENV npm_config_fetch_retries=$PNPM_FETCH_RETRIES
 ENV npm_config_fetch_retry_mintimeout=$PNPM_FETCH_RETRY_MIN_TIMEOUT
 ENV npm_config_fetch_retry_maxtimeout=$PNPM_FETCH_RETRY_MAX_TIMEOUT
 
-RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_REPOSITORY%/}|g" /etc/apk/repositories \
+RUN if [ -n "${ALPINE_REPOSITORY}" ]; then \
+      repo="${ALPINE_REPOSITORY%/}"; \
+      case "$repo" in \
+        http://*|https://*) ;; \
+        */*) repo="https://${repo}" ;; \
+        *) repo="https://${repo}/alpine" ;; \
+      esac; \
+      sed -i \
+        -e "s|https://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
+        -e "s|http://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
+        /etc/apk/repositories; \
+    fi \
   && apk add --no-cache bash curl openssl libc6-compat unzip zip \
   && corepack enable
 
