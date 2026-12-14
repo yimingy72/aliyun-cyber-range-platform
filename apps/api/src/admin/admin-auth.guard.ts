@@ -223,6 +223,9 @@ export class AdminAuthGuard implements CanActivate {
     if (pathname === '/admin/image-imports' || pathname.startsWith('/admin/image-imports/')) {
       return true;
     }
+    if (pathname === '/admin/image-exports' || pathname.startsWith('/admin/image-exports/')) {
+      return true;
+    }
     if (/^\/admin\/image-catalog\/custom\/[^/]+$/.test(pathname) && method === 'DELETE') return true;
 
     if (/^\/admin\/platform-images\/[^/]+$/.test(pathname) && (method === 'PATCH' || method === 'DELETE')) {

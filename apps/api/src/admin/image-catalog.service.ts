@@ -24,6 +24,16 @@ import { isImageDeletionRejection } from './image-deletion-rejection';
 import { PackedImagesService } from './packed-images.service';
 import { SystemConfigService } from './system-config.service';
 import { deleteTencentImage, describeTencentImages } from './tencent-image-rpc';
+import {
+  classifyOpenStackImageScope,
+  createOpenStackImageClient,
+  extractOpenStackProjectId,
+  isOpenStackImageActiveStatus,
+  mapOpenStackImageToSnapshot,
+  normalizeOpenStackImageStatus,
+  parseOpenStackBlockDeviceMapping,
+} from './openstack-image-helpers';
+import type { OpenStackImage } from './openstack-types';
 
 type ImageCatalogScopePayload = {
   snapshots: Array<
@@ -507,11 +517,17 @@ export class ImageCatalogService {
   private async deleteCloudImage(snapshot: CloudImageSnapshotRecord, accountContext: Awaited<ReturnType<ImageCatalogService['selectedContext']>>) {
     accountContext = { ...accountContext, defaultRegion: snapshot.regionId };
     let currentImage = await this.describeImageById(snapshot.imageId, accountContext);
+    const openStackAssociatedSnapshotIds = accountContext.provider === 'openstack'
+      ? await this.collectOpenStackAssociatedSnapshotIds(snapshot, currentImage && 'OpenStackImage' in currentImage ? currentImage.OpenStackImage : null)
+      : [];
     const reservation = await this.adminRepository.guardCloudImageRemoval(snapshot, true);
     if (currentImage && reservation && !/^deleting\b/i.test(currentImage.Status ?? '')) {
       try {
         if (accountContext.provider === 'tencent_cloud') {
           await deleteTencentImage(this.tencentCredentials(accountContext), snapshot.imageId);
+        } else if (accountContext.provider === 'openstack') {
+          const client = createOpenStackImageClient(accountContext, snapshot.regionId);
+          await client.deleteImage(snapshot.imageId, { regionId: snapshot.regionId, ignoreNotFound: true });
         } else {
           await this.performAliyunRpcRequest({
             accessKeyId: accountContext.accessKeyId,
@@ -532,18 +548,26 @@ export class ImageCatalogService {
     }
     if (currentImage) throw new ConflictException('云镜像删除尚未确认，请用相同目标重试。');
 
+    if (accountContext.provider === 'openstack' && openStackAssociatedSnapshotIds.length > 0) {
+      const client = createOpenStackImageClient(accountContext, snapshot.regionId);
+      for (const cinderSnapshotId of openStackAssociatedSnapshotIds) {
+        await client.deleteSnapshot(cinderSnapshotId, { regionId: snapshot.regionId, ignoreNotFound: true });
+      }
+    }
+
     // ponytail: O(n) ledger scan is fine for now; add a dedicated repository query once image billing volume grows.
     const ledgerResources = await this.adminRepository.listBillingLedgerResources();
+    const associatedSnapshotSet = new Set(openStackAssociatedSnapshotIds);
     await Promise.all(
       ledgerResources
         .filter(
           (item) =>
-            item.cloudResourceId === snapshot.imageId &&
             item.cloudProvider === snapshot.provider &&
             item.cloudAccountUid === snapshot.accountUid && item.regionId === snapshot.regionId &&
             (!snapshot.cloudWorkspaceId || item.cloudWorkspaceId === snapshot.cloudWorkspaceId) &&
-            item.cloudResourceType === 'image' &&
-            item.releasedAt === null,
+            item.releasedAt === null &&
+            ((item.cloudResourceType === 'image' && item.cloudResourceId === snapshot.imageId) ||
+              (item.cloudResourceType === 'snapshot' && associatedSnapshotSet.has(item.cloudResourceId))),
         )
         .map((item) =>
           this.adminRepository.updateBillingLedgerResource(item.id, {
@@ -556,6 +580,32 @@ export class ImageCatalogService {
 
     await this.adminRepository.completeCloudImageRemoval(snapshot);
     return { removed: true, snapshotId: snapshot.id };
+  }
+
+  private async collectOpenStackAssociatedSnapshotIds(
+    snapshot: CloudImageSnapshotRecord,
+    glanceImage: OpenStackImage | null,
+  ): Promise<string[]> {
+    const ids = new Set<string>();
+    if (glanceImage) {
+      for (const sid of parseOpenStackBlockDeviceMapping(glanceImage).snapshotIds) {
+        ids.add(sid);
+      }
+    }
+    const artifacts = await this.adminRepository.listPackedImageArtifacts({ sourceSnapshotId: snapshot.id });
+    for (const artifact of artifacts) {
+      if (
+        (artifact.cloudProvider ?? 'alibaba_cloud') === 'openstack' &&
+        artifact.imageId === snapshot.imageId &&
+        artifact.regionId === snapshot.regionId &&
+        artifact.cloudAccountUid === snapshot.accountUid
+      ) {
+        for (const sid of artifact.backingSnapshotIds) {
+          if (sid.trim()) ids.add(sid.trim());
+        }
+      }
+    }
+    return [...ids];
   }
 
   private async listScope(scope: CloudImageScope): Promise<ImageCatalogScopePayload> {
@@ -579,7 +629,8 @@ export class ImageCatalogService {
     const cleanupBySnapshot = new Map(packedArtifacts.filter(artifact =>
       artifact.cloudAccountUid === accountContext.accountUid && (artifact.cloudProvider ?? 'alibaba_cloud') === accountContext.provider
       && artifact.sourceSnapshotId && ['available', 'failed', 'deleting'].includes(artifact.status)
-      && artifact.backingSnapshotIds.length > 0 && artifact.backingSnapshotIds.length === artifact.sourceDiskIds.length,
+      && (artifact.cloudProvider === 'openstack'
+        || (artifact.backingSnapshotIds.length > 0 && artifact.backingSnapshotIds.length === artifact.sourceDiskIds.length)),
     ).map(artifact => [artifact.sourceSnapshotId, artifact]));
 
     const cleanupFor = (snapshot: CloudImageSnapshotRecord) => {
@@ -947,6 +998,26 @@ export class ImageCatalogService {
       return images.map(image => ({ imageId: image.ImageId, sourceImageName: image.ImageName, osType: image.OSType, platform: image.Platform,
         architecture: image.Architecture, minimumSystemDiskSize: image.ImageSize, status: image.Status, isAvailable: image.Status === 'Available', lastSyncedAt }));
     }
+    if (accountContext.provider === 'openstack') {
+      const client = createOpenStackImageClient(accountContext, accountContext.defaultRegion);
+      const images = await client.listImages({ status: 'active' }, accountContext.defaultRegion);
+      const projectId = extractOpenStackProjectId(accountContext);
+      const snapshots: UpsertImageSnapshotInput[] = [];
+      const seen = new Set<string>();
+      for (const image of images) {
+        if (!image.id?.trim()) {
+          throw new BadGatewayException('OpenStack Glance 镜像缺少有效 ID。');
+        }
+        if (seen.has(image.id)) {
+          throw new BadGatewayException('OpenStack Glance 镜像列表存在重复 ID。');
+        }
+        seen.add(image.id);
+        if (!isOpenStackImageActiveStatus(image.status)) continue;
+        if (classifyOpenStackImageScope(image, projectId) !== scope) continue;
+        snapshots.push(mapOpenStackImageToSnapshot(image, lastSyncedAt));
+      }
+      return snapshots;
+    }
     const snapshots: UpsertImageSnapshotInput[] = [];
 
     let pageNumber = 1;
@@ -1016,6 +1087,19 @@ export class ImageCatalogService {
   ) {
     if (accountContext.provider === 'tencent_cloud') {
       return (await describeTencentImages(this.tencentCredentials(accountContext), { ImageId: imageId }))[0] ?? null;
+    }
+    if (accountContext.provider === 'openstack') {
+      const client = createOpenStackImageClient(accountContext, accountContext.defaultRegion);
+      const image = await client.getImage(imageId, accountContext.defaultRegion);
+      if (!image || image.status.trim().toLowerCase() === 'deleted') {
+        return null;
+      }
+      return {
+        ImageId: image.id,
+        ImageName: image.name,
+        Status: normalizeOpenStackImageStatus(image.status),
+        OpenStackImage: image,
+      };
     }
     const response = await this.performAliyunRpcRequest<AliyunDescribeImagesResponse>({
       accessKeyId: accountContext.accessKeyId,

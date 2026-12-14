@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma, type CloudWorkspace } from '@aliyun-cyber-range/database/generated/client';
 
 import { PrismaService } from '../database/prisma.service';
@@ -7,6 +7,10 @@ import { platformRbacMode } from '../authorization/permission-catalog';
 import { lockAuthorization } from '../authorization/authorization-invariants';
 import { hasPermission, type AccessGrant } from '../authorization/platform-access';
 import type { SessionUserProfile } from './admin-user-auth';
+import { CloudAccountContextsService } from './cloud-account-contexts.service';
+import { decryptCloudCredential } from './cloud-credential-encryption';
+import { probeOpenStackObjectStorage } from './openstack-swift-client';
+import type { OpenStackProviderConfig } from './openstack-types';
 
 export const LEGACY_CLOUD_WORKSPACE_ID = 'legacy-unbound';
 
@@ -21,7 +25,10 @@ type ContextMetadata = Prisma.CloudAccountContextGetPayload<{ select: typeof con
 
 @Injectable()
 export class CloudWorkspacesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly cloudAccountContexts?: CloudAccountContextsService,
+  ) {}
 
   async list(user: SessionUserProfile) {
     return runInSystemCloudWorkspaceScope(async () => {
@@ -32,7 +39,12 @@ export class CloudWorkspacesService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         include: { cloudAccountContextRows: contextMetadata },
       });
-      return spaces.map(({ cloudAccountContextRows, ...space }) => this.view(space, cloudAccountContextRows, true));
+      return Promise.all(
+        spaces.map(async ({ cloudAccountContextRows, ...space }) => {
+          const openStackObjectStorage = await this.resolveOpenStackObjectStorage(space, cloudAccountContextRows);
+          return this.view(space, cloudAccountContextRows, true, openStackObjectStorage);
+        }),
+      );
     });
   }
 
@@ -201,14 +213,67 @@ export class CloudWorkspacesService {
   private async currentView(user: SessionUserProfile, space: CloudWorkspace) {
     const contexts = await this.rangeMetadataAllowed(user, space.id)
       ? await this.prisma.cloudAccountContext.findMany({ where: { cloudWorkspaceId: space.id }, ...contextMetadata }) : null;
-    return this.view(space, contexts, platformRbacMode() !== 'enforce' || user.isPlatformManager === true);
+    const openStackObjectStorage = contexts ? await this.resolveOpenStackObjectStorage(space, contexts) : false;
+    return this.view(space, contexts, platformRbacMode() !== 'enforce' || user.isPlatformManager === true, openStackObjectStorage);
   }
 
-  private view(space: CloudWorkspace, contexts: ContextMetadata[] | null, discloseDetails: boolean) {
+  private async resolveOpenStackObjectStorage(space: CloudWorkspace, contexts: ContextMetadata[]): Promise<boolean> {
+    if (space.isReadOnly || space.provider !== 'openstack') return false;
+    const active = contexts.find(
+      (context) =>
+        context.id === space.activeCloudAccountContextId &&
+        context.status === 'ready' &&
+        context.provider === 'openstack' &&
+        context.accountUid === space.accountUid,
+    );
+    if (!active) return false;
+    try {
+      if (this.cloudAccountContexts) {
+        const creds = await this.cloudAccountContexts.getCredentials(active.id, { requireReady: true });
+        if (!creds.providerConfig) return false;
+        return await probeOpenStackObjectStorage(
+          {
+            ...creds.providerConfig,
+            accessKeyId: creds.accessKeyId,
+            accessKeySecret: creds.accessKeySecret,
+            regionId: creds.regionId,
+          },
+          creds.regionId,
+        );
+      }
+      const raw = await this.prisma.cloudAccountContext.findUnique({ where: { id: active.id } });
+      const providerConfig =
+        raw?.providerConfig && typeof raw.providerConfig === 'object' && !Array.isArray(raw.providerConfig)
+          ? (raw.providerConfig as OpenStackProviderConfig)
+          : null;
+      if (!raw || !providerConfig || !raw.accessKeyId || !raw.accessKeySecret) return false;
+      const secret = raw.accessKeySecret.startsWith('cloud-credential:v1:')
+        ? decryptCloudCredential(raw.accessKeySecret, raw)
+        : raw.accessKeySecret;
+      return await probeOpenStackObjectStorage(
+        {
+          ...providerConfig,
+          accessKeyId: raw.accessKeyId,
+          accessKeySecret: secret,
+          regionId: raw.regionId,
+        },
+        raw.regionId,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private view(
+    space: CloudWorkspace,
+    contexts: ContextMetadata[] | null,
+    discloseDetails: boolean,
+    openStackObjectStorage = false,
+  ) {
     if (!contexts) return { id: space.id, provider: space.provider, displayName: space.displayName, isReadOnly: space.isReadOnly,
       accountUid: null, activeCloudAccountContextId: null, contexts: [],
       capabilities: {
-        provisioning: false, rangeProvisioning: false, imageImport: false, billingSync: false,
+        provisioning: false, rangeProvisioning: false, imageImport: false, imageExport: false, objectStorage: false, billingSync: false,
         powerControl: false, nodeReset: false, expiryUpdate: false, guestDnsCommand: false, platformBackup: false,
       } };
     const active = contexts.find(context => context.id === space.activeCloudAccountContextId && context.status === 'ready'
@@ -231,6 +296,10 @@ export class CloudWorkspacesService {
           && (isAlibaba || isOpenStack || (isTencent && process.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED === '1')),
         imageImport: activeReady && (isTencent || isOpenStack
           || Boolean(active?.imageImportBucket && active.bucketStatus === 'ready')),
+        imageExport: activeReady && isOpenStack,
+        objectStorage: activeReady && (isOpenStack
+          ? openStackObjectStorage
+          : isTencent || Boolean(active?.imageImportBucket && active.bucketStatus === 'ready')),
         billingSync: activeReady && !isOpenStack,
         powerControl: activeReady,
         nodeReset: activeReady,

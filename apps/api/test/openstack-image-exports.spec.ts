@@ -1,0 +1,679 @@
+import { createHmac } from 'node:crypto';
+import * as http from 'node:http';
+import { Readable } from 'node:stream';
+
+import { Test } from '@nestjs/testing';
+import type { INestApplication } from '@nestjs/common';
+
+import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
+import type { SessionUserProfile } from '../src/admin/admin-user-auth';
+import type { CloudAccountContextCredentials, CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
+import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
+import { ImageExportsController } from '../src/admin/image-exports.controller';
+import { ImageExportsService, parseSwiftExportExpiryFromKey } from '../src/admin/image-exports.service';
+import { OpenStackClient, clearOpenStackTokenCache } from '../src/admin/openstack-client';
+import {
+  OpenStackSwiftClient,
+  clearOpenStackObjectStorageCache,
+  clearOpenStackTempUrlKeyCache,
+  generateSwiftTempUrl,
+} from '../src/admin/openstack-swift-client';
+import type { OpenStackAuthSession, OpenStackImage, OpenStackProviderConfig } from '../src/admin/openstack-types';
+import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import { assertDelegatedApiScopes } from '../src/auth/delegated-api-scopes';
+import { apiPermissionRule } from '../src/authorization/api-permissions';
+import { configureApp } from '../src/bootstrap/configure-app';
+import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+
+const PROJECT_ID = '11111111-1111-4111-8111-111111111111';
+const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const SWIFT_ENDPOINT = 'https://swift.example.internal:8080/v1/AUTH_11111111111141118111111111111111';
+const GLANCE_ENDPOINT = 'https://glance.example.internal:9292';
+
+const PROVIDER_CONFIG: OpenStackProviderConfig = {
+  authUrl: 'https://keystone.example.internal:5000/v3',
+  authType: 'application_credential',
+  projectId: PROJECT_ID,
+  projectName: 'cyber-range',
+};
+const SPACE_A = {
+  cloudWorkspaceId: 'os-space-a',
+  provider: 'openstack' as const,
+  accountUid: `a1b2c3d4:${PROJECT_ID}`,
+  isReadOnly: false,
+};
+const SPACE_B = {
+  cloudWorkspaceId: 'os-space-b',
+  provider: 'openstack' as const,
+  accountUid: `deadbeef:22222222-2222-4222-8222-222222222222`,
+  isReadOnly: false,
+};
+const CONTEXT_A: CloudAccountContextCredentials = {
+  id: 'os-ctx-a',
+  provider: 'openstack',
+  accountUid: SPACE_A.accountUid,
+  regionId: 'RegionOne',
+  zoneId: 'nova',
+  accessKeyId: 'os-export-ak',
+  accessKeySecret: 'super-secret-export-key-xyz',
+  imageImportBucket: '',
+  providerConfig: PROVIDER_CONFIG,
+  status: 'ready',
+  cloudWorkspaceId: SPACE_A.cloudWorkspaceId,
+};
+
+const ALICE: SessionUserProfile = { id: 'user-alice', username: 'alice', role: 'user' };
+const BOB: SessionUserProfile = { id: 'user-bob', username: 'bob', role: 'user' };
+const MANAGER: SessionUserProfile = {
+  id: 'user-manager',
+  username: 'manager',
+  role: 'admin',
+  isPlatformManager: true,
+  cloudWorkspaceId: null,
+};
+
+function makeAuthSession(withSwift: boolean): OpenStackAuthSession {
+  return {
+    token: 'keystone-secret-token-abc123',
+    expiresAt: new Date(Date.now() + 3600_000),
+    projectId: PROJECT_ID,
+    projectName: 'cyber-range',
+    catalog: [
+      {
+        type: 'image',
+        endpoints: [{ interface: 'public', region: 'RegionOne', region_id: 'RegionOne', url: GLANCE_ENDPOINT }],
+      },
+      ...(withSwift
+        ? [
+            {
+              type: 'object-store',
+              endpoints: [{ interface: 'public', region: 'RegionOne', region_id: 'RegionOne', url: SWIFT_ENDPOINT }],
+            },
+          ]
+        : []),
+    ],
+  };
+}
+
+function makeGlanceImage(overrides: Partial<OpenStackImage> = {}): OpenStackImage {
+  return {
+    id: IMAGE_ID,
+    name: 'ubuntu-lab',
+    status: 'active',
+    visibility: 'private',
+    diskFormat: 'qcow2',
+    containerFormat: 'bare',
+    minDisk: 20,
+    minRam: 512,
+    size: 18,
+    virtualSize: null,
+    checksum: null,
+    osType: 'linux',
+    osDistro: 'ubuntu',
+    architecture: 'x86_64',
+    hwFirmwareType: null,
+    owner: PROJECT_ID,
+    protected: false,
+    tags: [],
+    properties: {},
+    ...overrides,
+  };
+}
+
+function sendHttpGet(port: number, path: string): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, path, method: 'GET' }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 500, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+describe('OpenStack Swift TempURL signing, objectStorage capability probe, and VM image export', () => {
+  const originalFetch = globalThis.fetch;
+  const originalTtl = process.env.OPENSTACK_IMAGE_EXPORT_TTL_SECONDS;
+  const originalPublicSwift = process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL;
+
+  beforeEach(() => {
+    clearOpenStackTokenCache();
+    clearOpenStackObjectStorageCache();
+    clearOpenStackTempUrlKeyCache();
+    delete process.env.OPENSTACK_IMAGE_EXPORT_TTL_SECONDS;
+    delete process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    globalThis.fetch = originalFetch;
+    if (originalTtl === undefined) delete process.env.OPENSTACK_IMAGE_EXPORT_TTL_SECONDS;
+    else process.env.OPENSTACK_IMAGE_EXPORT_TTL_SECONDS = originalTtl;
+    if (originalPublicSwift === undefined) delete process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL;
+    else process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL = originalPublicSwift;
+  });
+
+  it('generates valid HMAC-SHA256 Swift TempURL signatures matching OpenStack Swift v1 spec', () => {
+    const expires = 1800000000;
+    const tempUrlKey = 'my-super-secret-swift-temp-url-key';
+    const container = 'cyber-range-image-exports';
+    const objectKey = 'exports/os-space-a/imgexp-1/1800000000/ubuntu-lab.qcow2';
+
+    const signed = generateSwiftTempUrl({
+      endpointUrl: SWIFT_ENDPOINT,
+      container,
+      objectKey,
+      tempUrlKey,
+      method: 'GET',
+      expiresAtEpochSec: expires,
+      filename: 'ubuntu-lab.qcow2',
+    });
+
+    const parsed = new URL(signed);
+    const expectedPath = `/v1/AUTH_11111111111141118111111111111111/${container}/${objectKey}`;
+    const expectedSig = createHmac('sha256', tempUrlKey)
+      .update(`GET\n${expires}\n${expectedPath}`)
+      .digest('hex');
+
+    expect(parsed.origin).toBe('https://swift.example.internal:8080');
+    expect(parsed.pathname).toBe(expectedPath);
+    expect(parsed.searchParams.get('temp_url_sig')).toBe(expectedSig);
+    expect(parsed.searchParams.get('temp_url_expires')).toBe(String(expires));
+    expect(parsed.searchParams.get('temp_url_filename')).toBe('ubuntu-lab.qcow2');
+    expect(signed).not.toContain(tempUrlKey);
+  });
+
+  it('probes objectStorage capability from Keystone catalog and reflects it in CloudWorkspacesService capabilities', async () => {
+    const spaces = [
+      {
+        id: SPACE_A.cloudWorkspaceId,
+        provider: 'openstack',
+        accountUid: SPACE_A.accountUid,
+        displayName: 'OpenStack Lab',
+        isReadOnly: false,
+        activeCloudAccountContextId: CONTEXT_A.id,
+      },
+    ];
+    const contexts = [
+      {
+        id: CONTEXT_A.id,
+        cloudWorkspaceId: SPACE_A.cloudWorkspaceId,
+        provider: 'openstack',
+        accountUid: SPACE_A.accountUid,
+        displayName: 'OpenStack RegionOne',
+        regionId: 'RegionOne',
+        zoneId: 'nova',
+        isActive: true,
+        status: 'ready',
+        imageImportBucket: '',
+        providerConfig: PROVIDER_CONFIG,
+        bucketStatus: 'unconfigured',
+        lastVerifiedAt: new Date(),
+      },
+    ];
+    const db = {
+      cloudWorkspace: {
+        findMany: jest.fn(async () => spaces.map((s) => ({ ...s, cloudAccountContextRows: contexts }))),
+        findUnique: jest.fn(async ({ where }) => spaces.find((s) => s.id === where.id) ?? null),
+      },
+      cloudAccountContext: {
+        findMany: jest.fn(async () => contexts),
+        findUnique: jest.fn(async () => contexts[0]),
+      },
+      platformUser: {
+        findUnique: jest.fn(async () => ({ selectedCloudWorkspaceId: SPACE_A.cloudWorkspaceId })),
+      },
+    };
+    const accountContextsService = {
+      getCredentials: jest.fn().mockResolvedValue(CONTEXT_A),
+    } as unknown as CloudAccountContextsService;
+    const workspacesService = new CloudWorkspacesService(db as never, accountContextsService);
+
+    // 1) With Swift object-store endpoint -> objectStorage: true
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(true));
+    const withSwift = await workspacesService.current(MANAGER);
+    expect(withSwift?.capabilities).toMatchObject({
+      provisioning: true,
+      imageImport: true,
+      imageExport: true,
+      objectStorage: true,
+    });
+    expect(JSON.stringify(withSwift)).not.toContain(CONTEXT_A.accessKeySecret);
+
+    // 2) Without Swift object-store endpoint -> objectStorage: false, imageExport: true (stream fallback)
+    clearOpenStackObjectStorageCache();
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(false));
+    const withoutSwift = await workspacesService.current(MANAGER);
+    expect(withoutSwift?.capabilities).toMatchObject({
+      provisioning: true,
+      imageImport: true,
+      imageExport: true,
+      objectStorage: false,
+    });
+
+    // 3) Keystone unreachable -> fail-closed objectStorage: false without breaking workspace metadata
+    clearOpenStackObjectStorageCache();
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockRejectedValue(new Error('network down'));
+    const failedProbe = await workspacesService.list(MANAGER);
+    expect(failedProbe[0].capabilities.objectStorage).toBe(false);
+  });
+
+  it('registers RBAC permissions, delegated scopes, and AdminAuthGuard coverage for image-exports routes', () => {
+    expect(apiPermissionRule('GET', '/admin/image-exports')).toMatchObject({ all: ['range.image.private.read'] });
+    expect(apiPermissionRule('GET', '/admin/image-exports/exp-1')).toMatchObject({ all: ['range.image.private.read'] });
+    expect(apiPermissionRule('GET', '/admin/image-exports/exp-1/download-stream')).toMatchObject({
+      all: ['range.image.private.read'],
+    });
+    expect(apiPermissionRule('POST', '/admin/image-exports')).toMatchObject({ all: ['range.image.write'] });
+    expect(apiPermissionRule('POST', '/admin/image-exports/exp-1/cancel')).toMatchObject({ all: ['range.image.write'] });
+
+    expect(() => assertDelegatedApiScopes('POST', '/admin/image-exports', new Set(['images:write']))).not.toThrow();
+    expect(() => assertDelegatedApiScopes('POST', '/admin/image-exports', new Set(['images:read']))).toThrow();
+    expect(() =>
+      assertDelegatedApiScopes('GET', '/admin/image-exports/exp-1/download-stream', new Set(['images:read'])),
+    ).not.toThrow();
+
+    const guard = new AdminAuthGuard({} as never, {} as never);
+    const isAuthUserRoute = (path: string, method: string) =>
+      (guard as unknown as { isAuthenticatedUserRoute: (p: string, m: string) => boolean }).isAuthenticatedUserRoute(
+        path,
+        method,
+      );
+    expect(isAuthUserRoute('/admin/image-exports', 'POST')).toBe(true);
+    expect(isAuthUserRoute('/admin/image-exports/exp-1/download-stream', 'GET')).toBe(true);
+  });
+
+  async function seedExportFixture() {
+    const repository = createMemoryAdminRepository();
+    let assetId = '';
+    let snapshotId = '';
+    await runInCloudWorkspace(SPACE_A, async () => {
+      await repository.upsertImageSnapshots({
+        provider: 'openstack',
+        accountUid: CONTEXT_A.accountUid,
+        regionId: 'RegionOne',
+        scope: 'custom',
+        snapshots: [
+          {
+            imageId: IMAGE_ID,
+            sourceImageName: 'ubuntu-lab',
+            osType: 'linux',
+            platform: 'ubuntu',
+            architecture: 'x86_64',
+            minimumSystemDiskSize: 20,
+            status: 'Available',
+            isAvailable: true,
+            lastSyncedAt: new Date(),
+          },
+        ],
+      });
+      const [snap] = await repository.listImageSnapshots({ imageId: IMAGE_ID });
+      snapshotId = snap.id;
+      const asset = await repository.collectPlatformImageAsset({
+        snapshotId: snap.id,
+        displayName: 'Ubuntu Lab Export',
+        ownerUserId: ALICE.id,
+        creatorUserId: ALICE.id,
+        visibility: 'private',
+      });
+      assetId = asset.id;
+    });
+
+    const contextsService = {
+      list: jest.fn().mockResolvedValue([CONTEXT_A]),
+      getCredentials: jest.fn().mockResolvedValue(CONTEXT_A),
+    } as unknown as CloudAccountContextsService;
+
+    const systemConfigService = {
+      getSelectedAccountContext: jest.fn().mockResolvedValue({
+        provider: 'openstack',
+        cloudAccountContextId: CONTEXT_A.id,
+        accountUid: CONTEXT_A.accountUid,
+        accountUidResolved: true,
+        defaultRegion: 'RegionOne',
+        defaultZoneId: 'nova',
+        accessKeyId: CONTEXT_A.accessKeyId,
+        accessKeySecret: CONTEXT_A.accessKeySecret,
+        imageImportBucket: '',
+        providerConfig: PROVIDER_CONFIG,
+      }),
+      listExecutionCloudWorkspaces: jest.fn().mockResolvedValue([
+        { id: SPACE_A.cloudWorkspaceId, provider: 'openstack', accountUid: SPACE_A.accountUid, isReadOnly: false },
+      ]),
+      listWorkspaceAccountContextIds: jest.fn().mockResolvedValue([CONTEXT_A.id]),
+      runInWorkspace: jest.fn(async (_id: string, work: () => Promise<unknown>) =>
+        runInCloudWorkspace(SPACE_A, work),
+      ),
+    };
+
+    const service = new ImageExportsService(repository, contextsService, undefined, systemConfigService as never);
+    return { repository, service, assetId, snapshotId, contextsService };
+  }
+
+  it('exports Glance image to Swift container with signed TempURL, isolates cross-workspace/cross-user access, and cleans up expired objects', async () => {
+    const { service, assetId } = await seedExportFixture();
+    const imageBytes = Buffer.from('QCOW2-BINARY-STREAM-DATA-12345');
+    const swiftObjects = new Map<string, Buffer>();
+    let accountTempKey: string | null = null;
+
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(true));
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(
+      makeGlanceImage({ size: imageBytes.length }),
+    );
+
+    const fetchMock = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      // Glance download stream
+      if (url.origin === GLANCE_ENDPOINT && url.pathname === `/v2/images/${IMAGE_ID}/file`) {
+        expect(new Headers(init?.headers).get('X-Auth-Token')).toBe('keystone-secret-token-abc123');
+        const bodyStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(imageBytes.subarray(0, 12));
+            controller.enqueue(imageBytes.subarray(12));
+            controller.close();
+          },
+        });
+        return new Response(bodyStream, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(imageBytes.length) },
+        });
+      }
+
+      // Swift account HEAD / POST temp-url key
+      if (url.toString() === SWIFT_ENDPOINT) {
+        if (method === 'HEAD') {
+          return new Response(null, {
+            status: 204,
+            headers: accountTempKey ? { 'X-Account-Meta-Temp-Url-Key': accountTempKey } : {},
+          });
+        }
+        if (method === 'POST') {
+          accountTempKey = new Headers(init?.headers).get('X-Account-Meta-Temp-Url-Key');
+          return new Response(null, { status: 204 });
+        }
+      }
+
+      // Swift container ensure / listObjects
+      if (url.pathname === `/v1/AUTH_11111111111141118111111111111111/cyber-range-image-exports`) {
+        if (method === 'PUT') return new Response(null, { status: 201 });
+        if (method === 'GET') {
+          const rows = [...swiftObjects.entries()].map(([name, buf]) => ({ name, bytes: buf.length }));
+          return new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+      }
+
+      // Swift object PUT / DELETE
+      const objPrefix = `/v1/AUTH_11111111111141118111111111111111/cyber-range-image-exports/`;
+      if (url.pathname.startsWith(objPrefix)) {
+        const key = decodeURIComponent(url.pathname.slice(objPrefix.length));
+        if (method === 'PUT') {
+          expect(new Headers(init?.headers).get('X-Delete-At')).toMatch(/^\d+$/);
+          const chunks: Buffer[] = [];
+          if (init?.body && typeof (init.body as ReadableStream).getReader === 'function') {
+            const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(Buffer.from(value));
+            }
+          }
+          swiftObjects.set(key, Buffer.concat(chunks));
+          return new Response(null, { status: 201, headers: { ETag: 'etag-1' } });
+        }
+        if (method === 'DELETE') {
+          if (!swiftObjects.has(key)) return new Response(null, { status: 404 });
+          swiftObjects.delete(key);
+          return new Response(null, { status: 204 });
+        }
+      }
+
+      throw new Error(`Unexpected fetch ${method} ${url.toString()}`);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    process.env.OPENSTACK_IMAGE_EXPORT_TTL_SECONDS = '1800';
+
+    let createdId = '';
+    await runInCloudWorkspace(SPACE_A, async () => {
+      const created = await service.createExport({ platformImageAssetId: assetId }, ALICE);
+      createdId = created.id;
+      expect(created.mode).toBe('swift_temp_url');
+      expect(created.status).toBe('exporting');
+
+      await service.waitForExportTransfer(created.id);
+      const ready = service.getExport(created.id, ALICE);
+      expect(ready.status).toBe('ready');
+      expect(ready.sizeBytes).toBe(imageBytes.length);
+      expect(ready.downloadUrl).toContain('temp_url_sig=');
+      expect(ready.downloadUrl).toContain('temp_url_expires=');
+      expect(accountTempKey).toBeTruthy();
+
+      // Verify TempURL HMAC-SHA256 matches Swift key
+      const parsed = new URL(ready.downloadUrl!);
+      const sig = parsed.searchParams.get('temp_url_sig');
+      const exp = parsed.searchParams.get('temp_url_expires');
+      const expectedSig = createHmac('sha256', accountTempKey!)
+        .update(`GET\n${exp}\n${parsed.pathname}`)
+        .digest('hex');
+      expect(sig).toBe(expectedSig);
+
+      // Verify Swift received exact Glance bytes
+      expect(swiftObjects.size).toBe(1);
+      const [storedKey, storedBytes] = [...swiftObjects.entries()][0];
+      expect(storedBytes.equals(imageBytes)).toBe(true);
+      expect(parseSwiftExportExpiryFromKey(storedKey)).toBe(Number(exp));
+
+      // Cross-user isolation: Bob cannot read Alice's TempURL
+      expect(() => service.getExport(created.id, BOB)).toThrow('无权访问');
+      expect(service.listExports(BOB).items).toHaveLength(0);
+    });
+
+    // Cross-workspace isolation: Workspace B cannot read or export Workspace A's task/image
+    await runInCloudWorkspace(SPACE_B, async () => {
+      expect(() => service.getExport(createdId, MANAGER)).toThrow('not found');
+      await expect(service.createExport({ platformImageAssetId: assetId }, MANAGER)).rejects.toThrow('not found');
+    });
+
+    // Read-only workspace cannot create exports
+    await runInCloudWorkspace({ ...SPACE_A, isReadOnly: true }, async () => {
+      await expect(service.createExport({ platformImageAssetId: assetId }, ALICE)).rejects.toThrow('只读');
+    });
+
+    // Seed an orphan expired Swift object (simulating process restart) + a future non-expired object
+    const expiredKey = `exports/${SPACE_A.cloudWorkspaceId}/imgexp-orphan/1700000000/old.qcow2`;
+    const freshKey = `exports/${SPACE_A.cloudWorkspaceId}/imgexp-fresh/4102444800/new.qcow2`;
+    swiftObjects.set(expiredKey, Buffer.from('stale'));
+    swiftObjects.set(freshKey, Buffer.from('fresh'));
+
+    // Run worker cleanup far in the future for task + orphan object
+    const future = new Date(Date.now() + 7200_000);
+    const cleanup = await service.cleanupExpiredExports(future);
+    expect(cleanup.cleanedTasks).toBe(1);
+    expect(cleanup.cleanedSwiftObjects).toBeGreaterThanOrEqual(1);
+    expect(swiftObjects.has(expiredKey)).toBe(false);
+    expect(swiftObjects.has(freshKey)).toBe(true);
+
+    // Expired task now hides downloadUrl and is idempotent on repeated cleanup (404 safe)
+    await runInCloudWorkspace(SPACE_A, async () => {
+      const expiredView = service.getExport(createdId, ALICE);
+      expect(expiredView.status).toBe('expired');
+      expect(expiredView.downloadUrl).toBeNull();
+      expect(expiredView.objectDeletedAt).not.toBeNull();
+    });
+  });
+
+  it('rolls back partial Swift object and sanitizes secrets when Swift export fails mid-transfer', async () => {
+    const { service, assetId } = await seedExportFixture();
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(true));
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(makeGlanceImage({ size: 20 }));
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureContainer').mockResolvedValue(undefined);
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureAccountTempUrlKey').mockResolvedValue('secret-temp-url-key-42');
+    jest.spyOn(OpenStackSwiftClient.prototype, 'putObjectStream').mockRejectedValue(
+      new Error(`Swift write failed with X-Auth-Token=keystone-secret-token-abc123 ${CONTEXT_A.accessKeySecret} secret-temp-url-key-42`),
+    );
+    const deleteObjectSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'deleteObject').mockResolvedValue(undefined);
+
+    globalThis.fetch = jest.fn(async () =>
+      new Response(Readable.toWeb(Readable.from([Buffer.from('partial-image-bytes')]) ) as unknown as ReadableStream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream' },
+      }),
+    ) as unknown as typeof fetch;
+
+    await runInCloudWorkspace(SPACE_A, async () => {
+      const created = await service.createExport({ platformImageAssetId: assetId }, ALICE);
+      await service.waitForExportTransfer(created.id);
+      const failed = service.getExport(created.id, ALICE);
+      expect(failed.status).toBe('failed');
+      expect(failed.downloadUrl).toBeNull();
+      expect(failed.errorMessage).not.toContain('keystone-secret-token-abc123');
+      expect(failed.errorMessage).not.toContain(CONTEXT_A.accessKeySecret);
+      expect(failed.errorMessage).not.toContain('secret-temp-url-key-42');
+      expect(deleteObjectSpy).toHaveBeenCalledWith(
+        'cyber-range-image-exports',
+        expect.stringContaining(`exports/${SPACE_A.cloudWorkspaceId}/${created.id}/`),
+        { regionId: 'RegionOne', ignoreNotFound: true },
+      );
+    });
+  });
+
+  it('aborts in-flight Swift export and removes Swift object when cancelled', async () => {
+    const { service, assetId } = await seedExportFixture();
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(true));
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(makeGlanceImage({ size: 100 }));
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureContainer').mockResolvedValue(undefined);
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureAccountTempUrlKey').mockResolvedValue('cancel-temp-key');
+    let markPutStarted!: () => void;
+    const putStarted = new Promise<void>((resolve) => {
+      markPutStarted = resolve;
+    });
+    jest.spyOn(OpenStackSwiftClient.prototype, 'putObjectStream').mockImplementation(
+      (_container, _key, _data, opts) =>
+        new Promise((_resolve, reject) => {
+          markPutStarted();
+          if (opts?.abortSignal?.aborted) {
+            reject(new Error('aborted'));
+            return;
+          }
+          opts?.abortSignal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        }),
+    );
+    const deleteObjectSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'deleteObject').mockResolvedValue(undefined);
+
+    globalThis.fetch = jest.fn(async () =>
+      new Response(Readable.toWeb(Readable.from([Buffer.from('streaming-bytes')])) as unknown as ReadableStream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream' },
+      }),
+    ) as unknown as typeof fetch;
+
+    await runInCloudWorkspace(SPACE_A, async () => {
+      const created = await service.createExport({ platformImageAssetId: assetId }, ALICE);
+      expect(created.status).toBe('exporting');
+      await putStarted;
+
+      const cancelled = await service.cancelExport(created.id, ALICE);
+      await service.waitForExportTransfer(created.id);
+
+      expect(cancelled.status).toBe('cancelled');
+      expect(cancelled.downloadUrl).toBeNull();
+      expect(deleteObjectSpy).toHaveBeenCalledWith(
+        'cyber-range-image-exports',
+        expect.stringContaining(`exports/${SPACE_A.cloudWorkspaceId}/${created.id}/`),
+        { regionId: 'RegionOne', ignoreNotFound: true },
+      );
+    });
+  });
+
+  it('gracefully falls back to authenticated streaming Glance download when Swift object-store is absent', async () => {
+    const { service, assetId } = await seedExportFixture();
+    const glancePayload = Buffer.from('GLANCE-FALLBACK-QCOW2-STREAM-BODY');
+
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(false));
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(
+      makeGlanceImage({ size: glancePayload.length }),
+    );
+    globalThis.fetch = jest.fn(async (input) => {
+      expect(String(input)).toBe(`${GLANCE_ENDPOINT}/v2/images/${IMAGE_ID}/file`);
+      const bodyStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(glancePayload.subarray(0, 10));
+          controller.enqueue(glancePayload.subarray(10));
+          controller.close();
+        },
+      });
+      return new Response(bodyStream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(glancePayload.length),
+        },
+      });
+    }) as unknown as typeof fetch;
+
+    let activeUser: SessionUserProfile = ALICE;
+    let activeSpace = SPACE_A;
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ImageExportsController],
+      providers: [{ provide: ImageExportsService, useValue: service }],
+    })
+      .overrideGuard(AdminAuthGuard)
+      .useValue({
+        canActivate(ctx: any) {
+          const req = ctx.switchToHttp().getRequest();
+          req.adminUser = activeUser;
+          req.authContext = { user: activeUser, source: 'web' };
+          return true;
+        },
+      })
+      .compile();
+
+    const app: INestApplication = moduleRef.createNestApplication();
+    configureApp(app);
+    app.use((_req: unknown, _res: unknown, next: () => void) => {
+      void runInCloudWorkspace(activeSpace, async () => {
+        next();
+      });
+    });
+    await app.init();
+    await app.listen(0, '127.0.0.1');
+    const address = app.getHttpServer().address() as { port: number };
+
+    try {
+      const created = await runInCloudWorkspace(SPACE_A, () =>
+        service.createExport({ platformImageAssetId: assetId }, ALICE),
+      );
+      expect(created.mode).toBe('stream_proxy');
+      expect(created.status).toBe('ready');
+      expect(created.downloadUrl).toBe(`/admin/image-exports/${created.id}/download-stream`);
+
+      // 1) Cross-user blocked (403)
+      activeUser = BOB;
+      const forbiddenRes = await sendHttpGet(address.port, created.downloadUrl!);
+      expect(forbiddenRes.status).toBe(403);
+
+      // 2) Cross-workspace blocked (404)
+      activeUser = MANAGER;
+      activeSpace = SPACE_B;
+      const crossSpaceRes = await sendHttpGet(address.port, created.downloadUrl!);
+      expect(crossSpaceRes.status).toBe(404);
+
+      // 3) Authorized owner receives streamed binary with Content-Disposition & Cache-Control: private, no-store
+      activeUser = ALICE;
+      activeSpace = SPACE_A;
+      const okRes = await sendHttpGet(address.port, created.downloadUrl!);
+      expect(okRes.status).toBe(200);
+      expect(okRes.headers['cache-control']).toBe('private, no-store');
+      expect(okRes.headers['content-disposition']).toMatch(/^attachment; filename="Ubuntu_Lab_Export\.qcow2"$/);
+      expect(okRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(okRes.headers['content-length']).toBe(String(glancePayload.length));
+      expect(okRes.body.equals(glancePayload)).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+});
