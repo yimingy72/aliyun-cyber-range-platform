@@ -38,6 +38,11 @@ output "port_ids" {
   value       = { for key, port in openstack_networking_port_v2.nics : key => port.id }
 }
 
+output "reserved_port_ids" {
+  description = "Created unbound Neutron IPAM reservation port IDs keyed by reserved_port key."
+  value       = { for key, port in openstack_networking_port_v2.reserved : key => port.id }
+}
+
 output "host_ids" {
   description = "Created Nova instance IDs keyed by host_key."
   value       = { for key, host in openstack_compute_instance_v2.hosts : key => host.id }
@@ -80,16 +85,17 @@ output "hosts" {
       floating_ip_address = local.direct_eip_by_host[hkey] != null ? openstack_networking_floatingip_v2.eips[local.direct_eip_by_host[hkey]].address : null
       nic_ports = [
         for nic in local.ordered_host_nics[hkey] : {
-          nic_key           = nic.key
-          device_index      = nic.device_index
-          zone_key          = nic.zone_key
-          network_id        = openstack_networking_network_v2.zones[nic.zone_key].id
-          subnet_id         = openstack_networking_subnet_v2.zones[nic.zone_key].id
-          port_id           = openstack_networking_port_v2.nics[nic.key].id
-          security_group_id = openstack_networking_secgroup_v2.nics[nic.key].id
-          private_ip        = try(openstack_networking_port_v2.nics[nic.key].all_fixed_ips[0], nic.private_ip)
-          secondary_ips     = nic.secondary_ips
-          mac_address       = openstack_networking_port_v2.nics[nic.key].mac_address
+          nic_key               = nic.key
+          device_index          = nic.device_index
+          zone_key              = nic.zone_key
+          network_id            = openstack_networking_network_v2.zones[nic.zone_key].id
+          subnet_id             = openstack_networking_subnet_v2.zones[nic.zone_key].id
+          port_id               = openstack_networking_port_v2.nics[nic.key].id
+          security_group_id     = openstack_networking_secgroup_v2.nics[nic.key].id
+          private_ip            = try(openstack_networking_port_v2.nics[nic.key].all_fixed_ips[0], nic.private_ip)
+          secondary_ips         = nic.secondary_ips
+          allowed_address_pairs = local.nic_allowed_address_pairs[nic.key]
+          mac_address           = openstack_networking_port_v2.nics[nic.key].mac_address
         }
       ]
       dnat_endpoints = [
@@ -157,6 +163,7 @@ output "resource_summary" {
     )
     security_group_ids              = { for key, sg in openstack_networking_secgroup_v2.nics : key => sg.id }
     port_ids                        = { for key, port in openstack_networking_port_v2.nics : key => port.id }
+    reserved_port_ids               = { for key, port in openstack_networking_port_v2.reserved : key => port.id }
     secondary_network_interface_ids = { for key, nic in local.nics : key => openstack_networking_port_v2.nics[key].id if nic.device_index > 0 }
     host_ids                        = { for key, host in openstack_compute_instance_v2.hosts : key => host.id }
     floating_ip_ids                 = { for key, fip in openstack_networking_floatingip_v2.eips : key => fip.id }
@@ -167,6 +174,7 @@ output "resource_summary" {
   }
   depends_on = [
     openstack_networking_subnet_route_v2.zone_routes,
+    openstack_networking_port_v2.reserved,
     openstack_networking_router_interface_v2.external_zones,
     openstack_networking_router_interface_v2.shared_non_snat_zones,
     openstack_networking_router_interface_v2.internal_zones,

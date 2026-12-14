@@ -128,6 +128,7 @@ const OPENSTACK_MODULES: ModuleContract[] = [
       'network_zones',
       'hosts',
       'network_interfaces',
+      'reserved_ports',
       'security_group_rules',
       'eips',
       'dnat_entries',
@@ -140,6 +141,7 @@ const OPENSTACK_MODULES: ModuleContract[] = [
       'router_id',
       'security_group_ids',
       'port_ids',
+      'reserved_port_ids',
       'hosts',
       'public_entry',
       'resource_summary',
@@ -282,11 +284,27 @@ describe('OpenStack OpenTofu modules static contract', () => {
     expect(cloudInit).toContain('#cloud-config');
     expect(cloudInit).toContain('blkid -o value -s TYPE');
     expect(cloudInit).toContain('blkid -o value -s PTTYPE');
+    expect(cloudInit).toContain('lsblk -no TYPE');
     expect(cloudInit).toContain('wipefs -n');
     expect(cloudInit).toContain('/sys/block/*/serial');
-    expect(cloudInit).toContain('mkfs.ext4 -L cyber-range-data');
-    expect(cloudInit).not.toContain('mkfs.ext4 -F');
+    expect(cloudInit).toContain('mkfs.ext4 -F -L cyber-range-data');
+    expect(cloudInit).not.toContain('-FF');
     expect(cloudInit).not.toContain('chown -R');
+
+    // All 4 non-destructive blank-disk guards must execute strictly before mkfs.ext4 -F.
+    const mkfsIdx = cloudInit.indexOf('mkfs.ext4 -F -L cyber-range-data');
+    expect(mkfsIdx).toBeGreaterThan(0);
+    for (const guard of [
+      'blkid -o value -s TYPE',
+      'blkid -o value -s PTTYPE',
+      'lsblk -no TYPE',
+      'wipefs -n',
+    ]) {
+      const guardIdx = cloudInit.indexOf(guard);
+      expect(guardIdx, `missing guard ${guard}`).toBeGreaterThan(-1);
+      expect(guardIdx, `${guard} must precede mkfs.ext4 -F`).toBeLessThan(mkfsIdx);
+    }
+
     expect(cloudInit).toContain('systemctl daemon-reload');
     expect(cloudInit).toContain('/etc/fstab');
     expect(cloudInit).toContain('nofail');

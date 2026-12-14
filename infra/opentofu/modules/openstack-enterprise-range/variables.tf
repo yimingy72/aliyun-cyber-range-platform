@@ -178,15 +178,16 @@ variable "host_user_data" {
 }
 
 variable "network_interfaces" {
-  description = "Per-host NIC definitions (ordered by device_index). Single-IP secondary_ips are bound as Neutron fixed_ip blocks (IPAM-reserved and DNAT-capable); CIDR entries are added to allowed_address_pairs. Hosts omitted here automatically receive '<host_key>-0'."
+  description = "Per-host NIC definitions (ordered by device_index). Single-IP secondary_ips are bound as Neutron fixed_ip blocks (IPAM-reserved and DNAT-capable); CIDR secondary_ips and explicit allowed_address_pairs (single IP or CIDR, e.g. for Docker ipvlan L2 container workloads) are written to Neutron allowed_address_pairs. Hosts omitted here automatically receive '<host_key>-0'."
   type = list(object({
-    key           = string
-    host_key      = string
-    device_index  = number
-    zone_key      = string
-    private_ip    = optional(string, "")
-    secondary_ips = optional(list(string), [])
-    description   = optional(string, "")
+    key                   = string
+    host_key              = string
+    device_index          = number
+    zone_key              = string
+    private_ip            = optional(string, "")
+    secondary_ips         = optional(list(string), [])
+    allowed_address_pairs = optional(list(string), [])
+    description           = optional(string, "")
   }))
   default = []
   validation {
@@ -198,10 +199,35 @@ variable "network_interfaces" {
         can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", nic.key)) &&
         nic.device_index >= 0 && floor(nic.device_index) == nic.device_index &&
         (nic.private_ip == "" || can(cidrnetmask("${nic.private_ip}/32"))) &&
-        alltrue([for ip in nic.secondary_ips : can(cidrnetmask("${ip}/32")) || can(cidrnetmask(ip))])
+        alltrue([for ip in nic.secondary_ips : can(cidrnetmask("${ip}/32")) || can(cidrnetmask(ip))]) &&
+        alltrue([for ip in nic.allowed_address_pairs : can(cidrnetmask("${ip}/32")) || can(cidrnetmask(ip))])
       ])
     )
-    error_message = "Every network interface requires a unique key, unique (host_key, device_index), non-negative integer device_index, and valid IPv4 primary/secondary addresses."
+    error_message = "Every network interface requires a unique key, unique (host_key, device_index), non-negative integer device_index, and valid IPv4 primary, secondary, and allowed_address_pairs addresses."
+  }
+}
+
+variable "reserved_ports" {
+  description = "Optional unbound Neutron ports created solely to reserve fixed IPv4 addresses in Neutron IPAM (e.g. for Docker ipvlan L2 container workloads) so DHCP and VMs cannot claim them."
+  type = list(object({
+    key         = string
+    zone_key    = string
+    ip_address  = string
+    name        = optional(string, "")
+    description = optional(string, "")
+  }))
+  default = []
+  validation {
+    condition = (
+      length(distinct([for p in var.reserved_ports : p.key])) == length(var.reserved_ports) &&
+      length(distinct([for p in var.reserved_ports : "${p.zone_key}:${trimspace(p.ip_address)}"])) == length(var.reserved_ports) &&
+      alltrue([
+        for p in var.reserved_ports :
+        can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", p.key)) &&
+        can(cidrnetmask("${trimspace(p.ip_address)}/32"))
+      ])
+    )
+    error_message = "Every reserved_ports entry requires a unique key, unique (zone_key, ip_address), and valid IPv4 address."
   }
 }
 

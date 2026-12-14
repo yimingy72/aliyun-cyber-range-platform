@@ -138,8 +138,8 @@ run "provisions_dedicated_network_host_atomic_block_device_and_floating_ip" {
   }
 
   assert {
-    condition     = strcontains(openstack_compute_instance_v2.platform.user_data, "blkid -o value -s PTTYPE") && strcontains(openstack_compute_instance_v2.platform.user_data, "wipefs -n") && strcontains(openstack_compute_instance_v2.platform.user_data, "systemctl daemon-reload") && !strcontains(openstack_compute_instance_v2.platform.user_data, "mkfs.ext4 -F") && !strcontains(openstack_compute_instance_v2.platform.user_data, "chown -R") && strcontains(openstack_compute_instance_v2.platform.user_data, "\nssh_authorized_keys:\n")
-    error_message = "Rendered cloud-init must harden disk detection/non-destructive formatting, avoid mkfs.ext4 -F and chown -R, and use top-level ssh_authorized_keys for default ubuntu user."
+    condition     = strcontains(openstack_compute_instance_v2.platform.user_data, "blkid -o value -s PTTYPE") && strcontains(openstack_compute_instance_v2.platform.user_data, "wipefs -n") && strcontains(openstack_compute_instance_v2.platform.user_data, "systemctl daemon-reload") && strcontains(openstack_compute_instance_v2.platform.user_data, "mkfs.ext4 -F -L cyber-range-data") && !strcontains(openstack_compute_instance_v2.platform.user_data, "-FF") && !strcontains(openstack_compute_instance_v2.platform.user_data, "chown -R") && strcontains(openstack_compute_instance_v2.platform.user_data, "\nssh_authorized_keys:\n")
+    error_message = "Rendered cloud-init must guard formatting with 4 blank-disk checks before single -F mkfs.ext4 (never -FF), avoid chown -R, and use top-level ssh_authorized_keys for default ubuntu user."
   }
 }
 

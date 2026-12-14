@@ -16,8 +16,9 @@ Maps compiled multi-segment cyber range topologies onto OpenStack Neutron and No
   - Every NIC receives its own `openstack_networking_secgroup_v2` with `delete_default_rules = true`.
   - OpenStack Neutron security groups are allow-only (implicit default deny). Rules with `action` in `ACCEPT`/`ALLOW` are materialized; `DROP`/`DENY` rules are not created as Neutron rules, and any explicit egress rule (including `DROP`/`DENY`) suppresses the fallback `default_egress` rule.
   - When `default_egress_allow_all = true` (default), NICs with zero explicit egress rules receive a default IPv4 allow-all egress rule; NICs with explicit egress rules enforce only those rules.
-- **Multi-NIC & secondary private IPs**:
-  - Every NIC is created as an `openstack_networking_port_v2` with its primary `fixed_ip` and dedicated security group. Single-IP `secondary_ips` are bound as additional Neutron `fixed_ip` blocks (IPAM-reserved and valid for Neutron port forwarding); CIDR `secondary_ips` are added to `allowed_address_pairs`.
+- **Multi-NIC, secondary private IPs & hybrid container networking (`allowed_address_pairs` / `reserved_ports`)**:
+  - Every NIC is created as an `openstack_networking_port_v2` with its primary `fixed_ip` and dedicated security group. Single-IP `secondary_ips` are bound as additional Neutron `fixed_ip` blocks (IPAM-reserved and valid for Neutron port forwarding); CIDR `secondary_ips` and explicit `allowed_address_pairs` (single IP or CIDR, e.g. for Docker `ipvlan` L2 container host NICs) are added to `allowed_address_pairs`.
+  - Optional `reserved_ports` creates unbound `admin_state_up = false` Neutron ports (`no_security_groups = true`) to reserve container fixed IPs in Neutron IPAM without DHCP/VM collision.
   - Ports are attached to `openstack_compute_instance_v2` in deterministic `device_index` order (`0`, `1`, `2`, ...).
 - **Direct Floating IP vs. DNAT port forwarding**:
   - Direct EIPs use `openstack_networking_floatingip_v2` + `openstack_networking_floatingip_associate_v2` bound to a target `port_id`.

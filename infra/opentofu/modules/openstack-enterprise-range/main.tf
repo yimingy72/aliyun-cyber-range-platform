@@ -103,13 +103,14 @@ locals {
 
   synthesized_primary_nics = [
     for h in var.hosts : {
-      key           = "${h.key}-0"
-      host_key      = h.key
-      device_index  = 0
-      zone_key      = h.zone_key
-      private_ip    = h.private_ip
-      secondary_ips = []
-      description   = "Auto-generated primary NIC for ${h.key}"
+      key                   = "${h.key}-0"
+      host_key              = h.key
+      device_index          = 0
+      zone_key              = h.zone_key
+      private_ip            = h.private_ip
+      secondary_ips         = []
+      allowed_address_pairs = []
+      description           = "Auto-generated primary NIC for ${h.key}"
     }
     if !contains(local.explicit_nic_host_keys, h.key)
   ]
@@ -117,7 +118,10 @@ locals {
   all_nics_list = concat(var.network_interfaces, local.synthesized_primary_nics)
   nics          = { for nic in local.all_nics_list : nic.key => nic }
 
-  # Split secondary_ips into single IPv4 addresses (Neutron fixed_ip) vs CIDR prefixes (allowed_address_pairs).
+  reserved_ports = { for p in var.reserved_ports : p.key => p }
+
+  # Split secondary_ips into single IPv4 addresses (Neutron fixed_ip) vs CIDR prefixes (allowed_address_pairs),
+  # and union explicit allowed_address_pairs (single IP or CIDR, e.g. container ipvlan L2 workloads).
   nic_secondary_fixed_ips = {
     for nkey, nic in local.nics : nkey => [
       for ip in nic.secondary_ips : trimspace(ip)
@@ -125,11 +129,17 @@ locals {
     ]
   }
 
-  nic_secondary_cidr_pairs = {
-    for nkey, nic in local.nics : nkey => [
-      for ip in nic.secondary_ips : trimspace(ip)
-      if strcontains(trimspace(ip), "/")
-    ]
+  nic_allowed_address_pairs = {
+    for nkey, nic in local.nics : nkey => distinct(concat(
+      [
+        for ip in nic.secondary_ips : trimspace(ip)
+        if strcontains(trimspace(ip), "/")
+      ],
+      [
+        for ip in nic.allowed_address_pairs : trimspace(ip)
+        if trimspace(ip) != ""
+      ],
+    ))
   }
 
   # Deterministically order NICs per host by device_index ascending so Nova network blocks stay stable.
@@ -482,9 +492,9 @@ resource "openstack_networking_port_v2" "nics" {
     }
   }
 
-  # CIDR prefixes remain in allowed_address_pairs (e.g. routed VIPs / transit subnets).
+  # CIDR secondary_ips and explicit allowed_address_pairs (single IP or CIDR for container ipvlan L2 workloads).
   dynamic "allowed_address_pairs" {
-    for_each = toset(local.nic_secondary_cidr_pairs[each.key])
+    for_each = toset(local.nic_allowed_address_pairs[each.key])
     content {
       ip_address = allowed_address_pairs.value
     }
@@ -494,6 +504,30 @@ resource "openstack_networking_port_v2" "nics" {
     openstack_networking_secgroup_rule_v2.nics,
     openstack_networking_secgroup_rule_v2.default_egress,
   ]
+}
+
+# Unbound Neutron IPAM reservation ports (e.g. container fixed IPs on ipvlan L2) to prevent DHCP/VM IP collisions.
+resource "openstack_networking_port_v2" "reserved" {
+  for_each = local.reserved_ports
+
+  name               = trimspace(each.value.name) != "" ? trimspace(each.value.name) : substr("${var.resource_name_prefix}-rsv-${each.key}", 0, 64)
+  description        = trimspace(each.value.description) != "" ? trimspace(each.value.description) : "Reserved IPAM port ${each.key} (${var.range_instance_id})"
+  network_id         = openstack_networking_network_v2.zones[each.value.zone_key].id
+  admin_state_up     = false
+  no_security_groups = true
+  tags               = setunion(local.base_neutron_tags, toset(["ReservedPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "PlatformResourceType=reserved-port"]))
+
+  fixed_ip {
+    subnet_id  = openstack_networking_subnet_v2.zones[each.value.zone_key].id
+    ip_address = trimspace(each.value.ip_address)
+  }
+
+  lifecycle {
+    precondition {
+      condition     = contains(keys(local.zones), each.value.zone_key)
+      error_message = "Reserved port '${each.key}' references undeclared zone_key '${each.value.zone_key}'."
+    }
+  }
 }
 
 # -----------------------------------------------------------------------------

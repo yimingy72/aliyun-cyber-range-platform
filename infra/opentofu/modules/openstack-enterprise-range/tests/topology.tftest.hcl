@@ -315,3 +315,40 @@ run "rejects_duplicate_dnat_external_tuple" {
   }
   expect_failures = [var.dnat_entries]
 }
+
+run "supports_reserved_ports_and_host_allowed_address_pairs_for_container_ipvlan" {
+  command = apply
+  variables {
+    network_interfaces = [
+      { key = "bastion-0", host_key = "bastion", device_index = 0, zone_key = "dmz", private_ip = "10.10.1.10", secondary_ips = ["10.10.1.11", "10.99.0.0/24"], allowed_address_pairs = ["10.10.1.101", "10.10.1.102"] },
+      { key = "bastion-1", host_key = "bastion", device_index = 1, zone_key = "internal", private_ip = "172.16.10.10", secondary_ips = [], allowed_address_pairs = ["172.16.10.101"] },
+      { key = "app-0", host_key = "app", device_index = 0, zone_key = "internal", private_ip = "172.16.10.20", secondary_ips = [] },
+    ]
+    reserved_ports = [
+      { key = "ctr-web-1", zone_key = "dmz", ip_address = "10.10.1.101", description = "Docker ipvlan web-1" },
+      { key = "ctr-web-2", zone_key = "dmz", ip_address = "10.10.1.102", description = "Docker ipvlan web-2" },
+      { key = "ctr-db-1", zone_key = "internal", ip_address = "172.16.10.101", description = "Docker ipvlan db-1" },
+    ]
+  }
+
+  assert {
+    condition     = length(openstack_networking_port_v2.reserved) == 3 && !openstack_networking_port_v2.reserved["ctr-web-1"].admin_state_up && openstack_networking_port_v2.reserved["ctr-web-1"].no_security_groups && length(output.reserved_port_ids) == 3 && length(output.resource_summary.reserved_port_ids) == 3
+    error_message = "reserved_ports must create unbound admin_state_up=false IPAM ports and export reserved_port_ids."
+  }
+
+  assert {
+    condition     = length(openstack_networking_port_v2.nics["bastion-0"].fixed_ip) == 2 && length(openstack_networking_port_v2.nics["bastion-0"].allowed_address_pairs) == 3 && length(openstack_networking_port_v2.nics["bastion-1"].fixed_ip) == 1 && length(openstack_networking_port_v2.nics["bastion-1"].allowed_address_pairs) == 1
+    error_message = "Single-IP allowed_address_pairs for container ipvlan must populate Neutron allowed_address_pairs without disturbing fixed_ip or existing secondary_ips."
+  }
+}
+
+run "rejects_duplicate_reserved_port_ip_in_same_zone" {
+  command = plan
+  variables {
+    reserved_ports = [
+      { key = "ctr-1", zone_key = "dmz", ip_address = "10.10.1.101" },
+      { key = "ctr-2", zone_key = "dmz", ip_address = "10.10.1.101" },
+    ]
+  }
+  expect_failures = [var.reserved_ports]
+}

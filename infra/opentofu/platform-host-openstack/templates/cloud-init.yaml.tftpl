@@ -164,7 +164,7 @@ write_files:
         exit 1
       else
         echo "[cyber-range-bootstrap] Confirmed blank unformatted disk $DATA_DEV; creating ext4 filesystem..."
-        mkfs.ext4 -L cyber-range-data "$DATA_DEV"
+        mkfs.ext4 -F -L cyber-range-data "$DATA_DEV"
         EXISTING_FS="ext4"
       fi
 
