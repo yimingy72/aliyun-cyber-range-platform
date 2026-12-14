@@ -1488,7 +1488,7 @@ function ContainerPropertyFields({
           </PropertyField>
           <PropertyField label="容器镜像" className="template-property-field-full">
             {openStackContainerImages.length > 0 ? (
-              <div className="grid min-w-0 gap-1.5">
+              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
                 <PropertySelect
                   ariaLabel="选择容器镜像"
                   emptyOptionLabel="从内置仓库选择容器镜像"

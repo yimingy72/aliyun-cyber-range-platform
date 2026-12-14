@@ -26,12 +26,12 @@ import { AdminSelectField } from './shared/admin-select-field';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const CONTAINER_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'repo', label: '仓库 / Tag', priority: 'primary', width: '26%', minWidth: '8.5rem' },
+  { id: 'repo', label: '仓库 / Tag', priority: 'primary', width: '26%', minWidth: '7rem' },
   { id: 'digest', label: '摘要', priority: 'secondary', width: '16%', minWidth: '8rem' },
   { id: 'size', label: '大小', priority: 'tertiary', width: '9%', minWidth: '5.5rem' },
   { id: 'source', label: '来源', priority: 'tertiary', width: '11%', minWidth: '6rem' },
   { id: 'creator', label: '创建人', priority: 'secondary', width: '11%', minWidth: '6.5rem' },
-  { id: 'visibility', label: '状态', priority: 'primary', width: '10%', minWidth: '4.75rem' },
+  { id: 'visibility', label: '状态', priority: 'primary', width: '10%', minWidth: '6.25rem' },
   { id: 'actions', label: '操作', priority: 'primary', width: '17%', minWidth: '5.5rem' },
 ];
 
@@ -308,7 +308,7 @@ export function OpenStackContainerImagesView({
                     <span className="text-xs">{item.ownerUserId || '平台公共'}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[5]!}>
-                    <Badge variant={item.visibility === 'platform' ? 'default' : 'secondary'}>
+                    <Badge variant={item.visibility === 'platform' ? 'default' : 'secondary'} className="whitespace-nowrap!">
                       {item.visibility === 'platform' ? '平台可见' : '私有'}
                     </Badge>
                   </AdminDataTableCell>

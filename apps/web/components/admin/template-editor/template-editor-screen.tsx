@@ -1890,9 +1890,25 @@ function TemplateEditorScreenContent({
         ? position
         : nextNode.position;
     const positionedNode = nextPosition ? { ...nextNode, position: nextPosition } : nextNode;
+    const initialSwitch =
+      positionedNode.kind === 'container' && positionedNode.switchId
+        ? switches.find((sw) => sw.id === positionedNode.switchId)
+        : undefined;
+    const nextEdges: TemplateEdge[] = initialSwitch
+      ? [
+          ...edges,
+          {
+            id: `edge-${initialSwitch.id}-${positionedNode.id}`,
+            fromNodeId: initialSwitch.id,
+            toNodeId: positionedNode.id,
+            relationType: 'manual',
+            label: `${initialSwitch.label} -> ${positionedNode.label}`,
+          },
+        ]
+      : edges;
 
     commitSnapshot(
-      { nodes: [...nodes, positionedNode], edges, viewport },
+      { nodes: [...nodes, positionedNode], edges: nextEdges, viewport },
       `已添加${positionedNode.label}，可继续补充属性和关系。`,
     );
     setSelection({ nodeIds: [positionedNode.id], edgeIds: [] });

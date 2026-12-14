@@ -7,6 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
 
 const EMPTY_OPTION_VALUE = '__admin-select-empty__';
 
@@ -47,7 +48,10 @@ export function AdminSelectField({
     >
       <SelectTrigger
         aria-label={ariaLabel}
-        className={`${className ?? 'w-full min-w-0'} [&_[data-slot=select-value]]:block! [&_[data-slot=select-value]]:truncate [&_[data-slot=select-value]]:min-w-0`}
+        className={cn(
+          'w-full min-w-0 max-w-full [&_[data-slot=select-value]]:block! [&_[data-slot=select-value]]:truncate [&_[data-slot=select-value]]:min-w-0',
+          className,
+        )}
         id={id}
       >
         <SelectValue placeholder={emptyOptionLabel ?? '请选择'} />
