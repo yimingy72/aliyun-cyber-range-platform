@@ -113,8 +113,9 @@ export class ResourcePatrolRepository {
     if (existing && JSON.stringify(priorEvidence) !== JSON.stringify(input.evidence)) history.push({
       observedAt: existing.lastSeenAt.toISOString(), status: existing.patrolStatus, evidence: priorEvidence,
     });
+    const boundedHistory = history.slice(-20);
     const data = { accountUid: input.accountUid, rangeInstanceId: input.rangeInstanceId, severity: 'critical' as const,
-      reason: input.reason, sourceEvidence: { ...input.evidence,history } as Prisma.InputJsonValue, lastSeenAt: input.now };
+      reason: input.reason, sourceEvidence: { ...input.evidence, history: boundedHistory } as Prisma.InputJsonValue, lastSeenAt: input.now };
     if (existing) {
       // A background observation cannot undo a confirmed cleanup or discard its failure evidence.
       const preserve = ['reclaiming', 'failed'].includes(existing.patrolStatus);

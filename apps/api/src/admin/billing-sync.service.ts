@@ -3,7 +3,7 @@ import { cloudExecutionHeld } from '@aliyun-cyber-range/database/backup-runtime'
 import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 
 import {
   ADMIN_REPOSITORY,
@@ -29,6 +29,8 @@ import { repairAlibabaLedgerOrigins } from './billing-ledger-origin-repair';
 import { aliyunSnapshotHistoryStartAt, aliyunPackSnapshotBaselineIssue, collectAliyunSnapshotHistory, readAliyunSnapshotEcsScope, verifyAliyunSnapshotEcsBillEvidence, type AliyunSnapshotHistory } from './aliyun-snapshot-ecs-evidence';
 import { readAliyunOssDedicatedBilling, aliyunOssBindingCoversBillingDay, refreshAliyunOssBindingVerification } from './billing-oss-binding-proof';
 import { BILLING_REASONS, billingKey, financialGroupKey, type ScopedBillingResult } from './billing-reconciliation-types';
+
+export const OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE = '私有云 OpenStack 工作空间不提供公有云账单同步。';
 
 type RawBillLine = Record<string, unknown>;
 
@@ -128,9 +130,21 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     this.scheduledRunning = true;
     try {
       const spaces = await listExecutionCloudWorkspaces(this.systemConfigService);
-      if (!spaces) return this.syncRecentDays(days);
+      if (!spaces) {
+        const currentScope = getCurrentCloudWorkspaceScope();
+        if (currentScope && !('system' in currentScope) && currentScope.provider === 'openstack') {
+          this.logger.log(JSON.stringify({ event: 'billing_sync_skipped_private_cloud', cloudWorkspaceId: currentScope.cloudWorkspaceId, provider: currentScope.provider }));
+          return { syncedDays: 0, importedLineItems: 0, anomalyCount: 0, deferredCount: 0 };
+        }
+        return this.syncRecentDays(days);
+      }
       let failed = false;
       for (const space of spaces) {
+        const capabilities = (space as { capabilities?: { billingSync?: boolean } }).capabilities;
+        if (space.provider === 'openstack' || capabilities?.billingSync === false) {
+          this.logger.log(JSON.stringify({ event: 'billing_sync_skipped_private_cloud', cloudWorkspaceId: space.id, provider: space.provider }));
+          continue;
+        }
         try {
           await runInExecutionCloudWorkspace(this.systemConfigService, space.id,
             async () => {
@@ -145,6 +159,10 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
   }
 
   async syncRange(input: { startAt: string | Date; endAt: string | Date }) {
+    const activeScope = getCurrentCloudWorkspaceScope();
+    if (activeScope && !('system' in activeScope) && activeScope.provider === 'openstack') {
+      throw new ConflictException(OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE);
+    }
     const cloudWorkspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-test';
     if (this.runningWorkspaces.has(cloudWorkspaceId)) {
       return {
@@ -169,6 +187,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         deferredCount: deferredDates.length, ...(deferredDates.length ? { deferredDates } : {}) };
       const cloudConfig = { ...await (typeof this.systemConfigService.getExecutionAccountContext === 'function'
         ? this.systemConfigService.getExecutionAccountContext() : this.systemConfigService.getAccountContext()) };
+      if (cloudConfig.provider === 'openstack') throw new ConflictException(OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE);
       if (!['alibaba_cloud', 'tencent_cloud'].includes(cloudConfig.provider)) throw new Error('当前云厂商尚未接入平台账单同步；原有账单已保留。');
       if (cloudConfig.provider === 'alibaba_cloud') assertAlibabaBillingContext(cloudConfig);
       if (cloudConfig.provider === 'tencent_cloud' && !this.tencentBillingClient) throw new Error('腾讯云尚未接入账单客户端；原有账单已保留。');

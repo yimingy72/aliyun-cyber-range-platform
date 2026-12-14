@@ -7,6 +7,8 @@ import type { SessionUserProfile } from './admin-user-auth';
 import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
 import { SystemConfigService } from './system-config.service';
 import { readTencentRangeNetworkDiagnostics } from './tencent-network-diagnostics';
+import { readOpenStackRangeNetworkDiagnostics } from './openstack-network-diagnostics';
+import { isRegionId, isZoneId } from './cloud-region-discovery';
 import { AliyunVpcReadPacingService } from './aliyun-vpc-read-pacing.service';
 
 type Row = Record<string, any>;
@@ -62,7 +64,21 @@ export class RangeNetworkDiagnosticsService {
       try { return await readTencentRangeNetworkDiagnostics(instance, account); }
       catch (error) { if (error instanceof BadGatewayException) throw error; fail('Tencent read', 'cloud request unavailable or invalid'); }
     }
-    if (summary.executionContext?.provider === 'tencent_cloud') fail('context', 'instance provider differs from frozen context');
+    if (instance.cloudProvider === 'openstack') {
+      const frozen = summary.executionContext;
+      if (!this.systemConfigService || !frozen || frozen.provider !== 'openstack') fail('context', 'missing frozen OpenStack execution context');
+      if (!isRegionId(frozen.regionId, 'openstack')) fail('context', 'invalid OpenStack region');
+      if (frozen.zoneId && !isZoneId(frozen.zoneId, frozen.regionId, 'openstack')) fail('context', 'invalid OpenStack zone');
+      const hostIds = mapIds(summary.hostIds, 'scope', true);
+      const ledgers = await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: instance.id, cloudProvider: 'openstack', cloudResourceType: 'ecs', releasedAt: null } });
+      exactIds(ledgers, 'cloudResourceId', hostIds, 'ledger');
+      if (ledgers.some(row => row.ownerUserId !== instance.ownerUserId || row.rangeInstanceId !== instance.id
+        || row.cloudAccountUid !== frozen.cloudAccountUid || row.regionId !== frozen.regionId)) fail('ledger', 'inconsistent frozen owner/account/region');
+      const account = await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: frozen.cloudAccountContextId });
+      try { return await readOpenStackRangeNetworkDiagnostics(instance, account); }
+      catch (error) { if (error instanceof BadGatewayException) throw error; fail('OpenStack read', 'cloud request unavailable or invalid'); }
+    }
+    if (summary.executionContext?.provider && summary.executionContext.provider !== instance.cloudProvider) fail('context', 'instance provider differs from frozen context');
     const vpcId = string(summary.vpcId, 'scope');
     const hostIds = mapIds(summary.hostIds, 'scope', true);
     const switchIds = mapIds(summary.subnetIds, 'scope', true);
@@ -78,7 +94,7 @@ export class RangeNetworkDiagnosticsService {
     const regions = new Set(ledgers.map((row) => string(row.regionId, 'ledger')));
     if (accountUids.size !== 1 || regions.size !== 1 || ledgers.some((row) => row.ownerUserId !== instance.ownerUserId || row.rangeInstanceId !== instance.id)) fail('ledger', 'inconsistent owner/account/region');
     const accountUid = [...accountUids][0]; const regionId = [...regions][0];
-    if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/.test(regionId)) fail('ledger', 'invalid region');
+    if (!isRegionId(regionId, instance.cloudProvider)) fail('ledger', 'invalid region');
     same(object(object(instance.runtimeScenarioTemplateSpec, 'snapshot').topology, 'snapshot').defaultRegion, regionId, 'snapshot');
     const context = await this.prisma.cloudAccountContext.findUnique({ where: { provider_accountUid_regionId: { provider: 'alibaba_cloud', accountUid, regionId } } });
     if (!context) fail('context', 'bound account context not found');

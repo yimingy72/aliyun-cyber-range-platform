@@ -1,9 +1,16 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { imageRpc } from './aliyun-image-rpc';
-import { RangeNodeResetCloudClient, type ResetCloudRow } from './range-node-reset-cloud.client';
+import { RangeNodeResetCloudClient, NodeResetCloudError, type ResetCloudRow } from './range-node-reset-cloud.client';
 import type { SystemCloudAccountContext } from './system-config.service';
 import { powerHash, type PowerHostFact } from './instance-power-types';
+import { OpenStackRequestError } from './openstack-client';
+import {
+  createOpenStackClient,
+  resolveOpenStackPowerStopMode,
+  type OpenStackPowerStopMode,
+} from './openstack-account-client';
 
 export function readAliyunPowerTags(host: ResetCloudRow): Record<string, string> {
   const rows = host.Tags?.Tag;
@@ -30,7 +37,29 @@ export class InstancePowerCloudClient extends RangeNodeResetCloudClient {
     return { requestId: body.RequestId };
   }
 
-  async stopEconomical(account: SystemCloudAccountContext, instanceId: string) {
+  async stopEconomical(
+    account: SystemCloudAccountContext,
+    instanceId: string,
+    options?: { mode?: OpenStackPowerStopMode },
+  ) {
+    if (account.provider === 'openstack') {
+      const mode = resolveOpenStackPowerStopMode(account, options?.mode);
+      const client = createOpenStackClient(account);
+      try {
+        await client.serverAction(instanceId, mode, {}, account.defaultRegion);
+      } catch (error) {
+        if (error instanceof OpenStackRequestError) {
+          throw new NodeResetCloudError(
+            mode === 'shelve' ? 'ShelveServer' : 'StopServer',
+            error.code,
+            error.requestId ?? null,
+            error.status >= 400 && error.status < 500,
+          );
+        }
+        throw error;
+      }
+      return { requestId: `openstack-${mode}-${randomUUID()}`, mode };
+    }
     const body = await imageRpc<{ RequestId?: string }>(this.credentials(account), 'StopInstance', {
       InstanceId: instanceId, ForceStop: 'false', StoppedMode: 'StopCharging',
     });
@@ -40,6 +69,12 @@ export class InstancePowerCloudClient extends RangeNodeResetCloudClient {
   }
 
   async assertEconomicalSupported(account: SystemCloudAccountContext, host: ResetCloudRow) {
+    if (account.provider === 'openstack') {
+      if (host.__provider !== 'openstack' || typeof host.InstanceId !== 'string' || !host.InstanceId) {
+        throw new Error('POWER_INSTANCE_TYPE_UNVERIFIED');
+      }
+      return;
+    }
     if (host.InstanceChargeType !== 'PostPaid' || host.InstanceNetworkType !== 'vpc') throw new Error('POWER_REQUIRES_POSTPAID_VPC');
     const type = host.InstanceType;
     if (typeof type !== 'string' || !/^ecs\.[A-Za-z0-9.-]+$/.test(type)) throw new Error('POWER_INSTANCE_TYPE_UNVERIFIED');
@@ -69,6 +104,24 @@ export class InstancePowerCloudClient extends RangeNodeResetCloudClient {
   }
 
   networkDigest(host: ResetCloudRow) {
+    if (host.__provider === 'openstack') {
+      const ports = Array.isArray(host.__ports)
+        ? [...host.__ports]
+            .map((port: any) => ({
+              id: String(port.id ?? ''),
+              networkId: String(port.networkId ?? ''),
+              mac: port.macAddress ?? null,
+              fixedIps: Array.isArray(port.fixedIps)
+                ? [...port.fixedIps].map((ip: any) => `${ip.subnetId}:${ip.ipAddress}`).sort()
+                : [],
+              groups: Array.isArray(port.securityGroups) ? [...port.securityGroups].map(String).sort() : [],
+            }))
+            .sort((a, b) => a.id.localeCompare(b.id))
+        : [];
+      const fixedIps = Array.isArray(host.__fixedIps) ? [...host.__fixedIps].map(String).sort() : [];
+      if (!ports.length && !fixedIps.length) throw new Error('POWER_NETWORK_UNVERIFIED');
+      return powerHash({ provider: 'openstack', ports, fixedIps, autoReleaseTime: null });
+    }
     const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === 'string') ? [...value].sort() : [];
     const privateIps = strings(host.VpcAttributes?.PrivateIpAddress?.IpAddress);
     const groups = strings(host.SecurityGroupIds?.SecurityGroupId);
@@ -82,10 +135,28 @@ export class InstancePowerCloudClient extends RangeNodeResetCloudClient {
   }
 
   tags(host: ResetCloudRow): Record<string, string> {
+    if (host.__provider === 'openstack') {
+      const metadata = host.__metadata;
+      if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('POWER_TAGS_UNVERIFIED');
+      const result: Record<string, string> = Object.create(null);
+      for (const [k, v] of Object.entries(metadata)) {
+        if (typeof v === 'string') result[k] = v;
+      }
+      return result;
+    }
     return readAliyunPowerTags(host);
   }
 
   fact(host: ResetCloudRow): PowerHostFact {
+    if (host.__provider === 'openstack') {
+      return {
+        instanceId: host.InstanceId,
+        status: host.Status,
+        stoppedMode: host.StoppedMode ?? null,
+        publicIp: typeof host.__floatingIp === 'string' && host.__floatingIp ? host.__floatingIp : null,
+        checkedAt: new Date().toISOString(),
+      };
+    }
     const ips = host.PublicIpAddress?.IpAddress;
     if (ips !== undefined && (!Array.isArray(ips) || ips.some(ip => typeof ip !== 'string' || !isIPv4(ip)))) throw new Error('POWER_PUBLIC_IP_UNVERIFIED');
     const eip = host.EipAddress?.IpAddress;
@@ -95,6 +166,9 @@ export class InstancePowerCloudClient extends RangeNodeResetCloudClient {
   }
 
   runningReady(host: ResetCloudRow) {
+    if (host.__provider === 'openstack') {
+      return host.Status === 'Running';
+    }
     return host.Status === 'Running' && (!(Number(host.InternetMaxBandwidthOut) > 0) || Boolean(this.fact(host).publicIp));
   }
 

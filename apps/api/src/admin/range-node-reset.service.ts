@@ -14,7 +14,7 @@ import { isTeachingRange } from './instance-list-source';
 
 type Actor = Pick<SessionUserProfile,'id'|'role'|'rbacMode'|'isPlatformManager'>;
 export type RangeNodeResetTarget = {
-  version:1; cloudWorkspaceId:string; ownerUserId:string|null; nodeId:string; nodeName:string; instanceId:string; systemDiskId:string; imageId:string;
+  version:1; provider?:'alibaba_cloud'|'openstack'; cloudWorkspaceId:string; ownerUserId:string|null; nodeId:string; nodeName:string; instanceId:string; systemDiskId:string; imageId:string;
   sourceJobId:string; tagJobId:string; cloudAccountContextId:string; accountUid:string; regionId:string; originalPowerState:'Running'|'Stopped';
   teaching?: TeachingMaintenanceTarget; dataDiskIds:string[]; networkDigest:string; autoReleaseTime:string|null; expiresAt:string|null; hasDns:boolean;
 };
@@ -41,8 +41,8 @@ export class RangeNodeResetService {
   }
 
   private resettable(instance: RangeInstanceRecord, nodeId: string) {
-    if (instance.instanceMode !== 'range' || instance.cloudProvider !== 'alibaba_cloud' || instance.resourceSummary?.mode !== 'opentofu')
-      throw new ConflictException('系统盘重置目前仅支持阿里云编排实例。');
+    if (instance.instanceMode !== 'range' || !['alibaba_cloud', 'openstack'].includes(instance.cloudProvider) || instance.resourceSummary?.mode !== 'opentofu')
+      throw new ConflictException('系统盘重置目前仅支持阿里云或 OpenStack 编排实例。');
     const node = this.node(instance, nodeId);
     if (!node) throw new NotFoundException('已部署的 ECS 节点不存在。');
     return { instance, node };
@@ -124,6 +124,10 @@ export class RangeNodeResetService {
     const instance=await this.current(job,target,assertClaim);
     const account=await this.account(instance,target);
     await this.cloud.verifyAccount(account);
+    const provider = target.provider ?? 'alibaba_cloud';
+    if (provider === 'openstack') {
+      return this.executeOpenStack(job, target, instance, account, steps, intended, received, assertClaim);
+    }
     let reinitIntent=intended;
     let diskReady=false;
     try {
@@ -224,6 +228,123 @@ export class RangeNodeResetService {
     }
   }
 
+  private async executeOpenStack(
+    job: ProvisionJobRecord,
+    target: RangeNodeResetTarget,
+    instance: RangeInstanceRecord,
+    account: SystemCloudAccountContext,
+    steps: Array<{ stepName: string; status: string }>,
+    intended: boolean,
+    received: boolean,
+    assertClaim: () => Promise<void>,
+  ) {
+    let reinitIntent = intended;
+    try {
+      await this.checkCloud(instance, target, account, received);
+      let preRebuildUpdated: string | null = null;
+      let sawTransition = received;
+      if (!received) {
+        const host = await this.cloud.host(account, target.instanceId);
+        if (!steps.some((step) => step.stepName === 'node_reset_stop') && host.Status !== target.originalPowerState) {
+          throw new Error('RESET_POWER_STATE_CHANGED');
+        }
+        preRebuildUpdated = typeof host.__updated === 'string' && host.__updated.trim() ? host.__updated.trim() : null;
+        if (String(host.__rawStatus ?? '').toUpperCase() !== 'ACTIVE') {
+          sawTransition = true;
+        }
+        await this.current(job, target, assertClaim);
+        reinitIntent = true;
+        const guard = target.teaching
+          ? this.maintenance!.guard(job.triggeredBy, instance.id, 'teaching.instance.node_reset', target.teaching, target.nodeId)
+          : undefined;
+        if (!(await this.repository.claimNodeResetIntent(job, target, guard))) {
+          throw new ConflictException('重置请求已记录或作业领取权已变化。');
+        }
+        const hostNode = this.node(instance, target.nodeId);
+        const userData = typeof hostNode?.userData === 'string' && hostNode.userData.trim()
+          ? hostNode.userData
+          : undefined;
+        let receipt: { requestId: string };
+        try {
+          receipt = await this.cloud.rebuild(account, target.instanceId, {
+            imageRef: target.imageId,
+            adminPass: this.password(instance, target.nodeId),
+            ...(userData ? { userData } : {}),
+          });
+        } catch (error) {
+          if (error instanceof NodeResetCloudError && error.rejected) {
+            await this.step(
+              job,
+              'node_reset_reinit_rejected',
+              'failed',
+              JSON.stringify({ code: error.code, requestId: error.requestId, rejected: true }),
+            );
+          }
+          throw error;
+        }
+        await this.step(job, 'node_reset_reinit_receipt', 'succeeded', JSON.stringify(receipt));
+      }
+      await this.step(job, 'node_reset_verify_disk', 'started', '等待 OpenStack Nova rebuild 完成并收敛为 ACTIVE。');
+      let unchangedActivePolls = 0;
+      const settleWindowPolls = 3;
+      await this.waitFor(job, target, account, assertClaim, async () => {
+        const currentHost = await this.cloud.host(account, target.instanceId);
+        const rawStatus = String(currentHost.__rawStatus ?? '').toUpperCase();
+        const taskState = currentHost.__taskState;
+        const currentUpdated =
+          typeof currentHost.__updated === 'string' && currentHost.__updated.trim()
+            ? currentHost.__updated.trim()
+            : null;
+        if (rawStatus === 'ERROR') {
+          throw new Error('RESET_OPENSTACK_REBUILD_ERROR');
+        }
+        if (rawStatus === 'REBUILD' || currentHost.Status === 'Starting' || Boolean(taskState)) {
+          sawTransition = true;
+          return false;
+        }
+        if (preRebuildUpdated && currentUpdated && currentUpdated !== preRebuildUpdated) {
+          sawTransition = true;
+        }
+        if (rawStatus === 'ACTIVE' && !taskState) {
+          if (sawTransition) {
+            return true;
+          }
+          // Guard against false-convergence immediately after 202 Accepted on an already ACTIVE server.
+          unchangedActivePolls += 1;
+          if (unchangedActivePolls <= settleWindowPolls) {
+            return false;
+          }
+          // If pre-rebuild timestamp was observed and still has not changed, keep waiting for Nova transition/update.
+          if (preRebuildUpdated && currentUpdated && currentUpdated === preRebuildUpdated) {
+            return false;
+          }
+          // Cautious verification when server omits `updated`: confirm target image matches after settle window.
+          return !target.imageId || !currentHost.ImageId || currentHost.ImageId === target.imageId;
+        }
+        return false;
+      });
+      await this.step(job, 'node_reset_verify_disk', 'succeeded', 'Nova rebuild 已收敛为 ACTIVE，原 Server UUID、端口 IP 与安全组已保留。');
+      if (target.originalPowerState === 'Stopped') {
+        const currentHost = await this.cloud.host(account, target.instanceId);
+        if (currentHost.Status === 'Running') {
+          await this.current(job, target, assertClaim);
+          const receipt = await this.cloud.stop(account, target.instanceId);
+          await this.step(job, 'node_reset_restore_power', 'succeeded', JSON.stringify(receipt));
+          await this.waitFor(job, target, account, assertClaim, async () => (await this.cloud.host(account, target.instanceId)).Status === 'Stopped');
+        }
+      }
+      await this.current(job, target, assertClaim);
+      await this.checkCloud(instance, target, account, false);
+      if ((await this.cloud.host(account, target.instanceId)).Status !== target.originalPowerState) {
+        throw new Error('RESET_POWER_UNVERIFIED');
+      }
+      await this.step(job, 'node_reset_verified', 'succeeded', 'OpenStack 系统盘 rebuild 完成；原 Server UUID、Neutron 端口/IP、安全组及电源状态已核验。');
+    } catch (error) {
+      const rejected = error instanceof NodeResetCloudError && error.action === 'RebuildServer' && error.rejected;
+      throw new ConflictException(this.failure(error, reinitIntent && !rejected));
+    }
+  }
+
   private async prepare(instance:RangeInstanceRecord,nodeId:string,teaching?:TeachingMaintenanceTarget) {
     assertPowerAllowsMutation(instance);
     if(instance.status!=='running') throw new ConflictException('仅已创建且无活动任务的编排实例可重置节点。');
@@ -239,17 +360,21 @@ export class RangeNodeResetService {
     }
     const summary=instance.resourceSummary!,context=summary.executionContext;
     const host=this.node(instance,nodeId)!;
-    const instanceId=summary.hostIds?.[nodeId],systemDiskId=summary.systemDiskIds?.[nodeId];
+    const isOpenStack = instance.cloudProvider === 'openstack';
+    const instanceId=summary.hostIds?.[nodeId];
+    const systemDiskId=summary.systemDiskIds?.[nodeId] ?? (isOpenStack ? instanceId : undefined);
     const imageId=summary.resolvedImageIds?.[nodeId]??host.imageId??host.imageStrategy?.imageId;
     if(!context?.cloudAccountContextId||!context.cloudAccountUid||!context.regionId||!instanceId||!systemDiskId||typeof imageId!=='string')
       throw new ConflictException('缺少已部署主机、镜像或系统盘的准确来源，不能重置。');
-    const source=(await readPatrolInventories(this.repository,[instance],jobs,{provider:'alibaba_cloud',accountUid:context.cloudAccountUid,cloudWorkspaceId:requireCurrentCloudWorkspaceId()}))
+    const source=(await readPatrolInventories(this.repository,[instance],jobs,{provider:instance.cloudProvider,accountUid:context.cloudAccountUid,cloudWorkspaceId:requireCurrentCloudWorkspaceId()}))
       .find(row=>row.context.cloudAccountContextId===context.cloudAccountContextId&&row.context.regionId===context.regionId);
-    if(!source?.proven.has(`ecs:${instanceId}`)||!source.proven.has(`disk:${systemDiskId}`)
+    if(isOpenStack) {
+      if(!source?.proven.has(`ecs:${instanceId}`)) throw new ConflictException('OpenStack 主机缺少同来源创建证明，不能重置。');
+    } else if(!source?.proven.has(`ecs:${instanceId}`)||!source.proven.has(`disk:${systemDiskId}`)
       ||summary.diskInventoryHostIds?.[nodeId]!==instanceId||summary.diskOwnershipProofs?.[systemDiskId]?.instanceId!==instanceId
       ||summary.diskOwnershipProofs?.[systemDiskId]?.method!=='persisted') throw new ConflictException('主机与系统盘缺少同来源创建及挂载证明，不能重置。');
     this.password(instance,nodeId);
-    const targetBase={version:1 as const,...(teaching ? { teaching } : {}),cloudWorkspaceId:requireCurrentCloudWorkspaceId(),ownerUserId:instance.ownerUserId,nodeId,
+    const targetBase={version:1 as const,provider:instance.cloudProvider as 'alibaba_cloud'|'openstack',...(teaching ? { teaching } : {}),cloudWorkspaceId:requireCurrentCloudWorkspaceId(),ownerUserId:instance.ownerUserId,nodeId,
       nodeName:String(host.label??host.name??nodeId),instanceId,systemDiskId,imageId,sourceJobId:source.birthSources.get(`ecs:${instanceId}`)!,
       cloudAccountContextId:context.cloudAccountContextId,accountUid:context.cloudAccountUid,regionId:context.regionId};
     const account=await this.account(instance,targetBase);
@@ -261,7 +386,10 @@ export class RangeNodeResetService {
     const disks=await this.cloud.disks(account,instanceId);
     // A topology update can legitimately refresh PlatformCreateJobId on existing
     // hosts. Keep the birth proof separate; an observation never grants creation.
-    const tagJobId=this.tags(cloudHost).PlatformCreateJobId;
+    const hostTags = this.tags(cloudHost);
+    const tagJobId = isOpenStack
+      ? (hostTags.PlatformCreateJobId ?? targetBase.sourceJobId)
+      : hostTags.PlatformCreateJobId;
     const tagJob=jobs.find(job=>job.id===tagJobId&&job.rangeInstanceId===instance.id&&job.cloudWorkspaceId===instance.cloudWorkspaceId
       &&['create','retry','update'].includes(job.jobType));
     if(!tagJob||!source.sourceJobIds.includes(tagJobId)) throw new Error('RESET_TAG_JOB_UNVERIFIED');
@@ -269,16 +397,17 @@ export class RangeNodeResetService {
     const dataDiskIds=sorted(disks.filter(disk=>disk.Type==='data').map(disk=>disk.DiskId));
     const target:RangeNodeResetTarget={...targetBase,tagJobId,originalPowerState:cloudHost.Status,dataDiskIds,
       networkDigest:hash(this.network(cloudHost)),autoReleaseTime,expiresAt:instance.expiresAt?.toISOString()??null,
-      hasDns:!!host.dns};
+      hasDns:isOpenStack ? false : !!host.dns};
     await this.checkCloud(instance,target,account,false,cloudHost,disks);
     await this.cloud.image(account,imageId);
     const preview:RangeNodeResetPreview={...target,rangeInstanceId:instance.id,planDigest:hash({target,updatedAt:instance.updatedAt.toISOString()}),destructive:true};
     return {preview,account};
   }
-  private async account(instance:RangeInstanceRecord,target:Pick<RangeNodeResetTarget,'cloudAccountContextId'|'accountUid'|'regionId'>) {
+  private async account(instance:RangeInstanceRecord,target:Pick<RangeNodeResetTarget,'provider'|'cloudAccountContextId'|'accountUid'|'regionId'>) {
     const context=instance.resourceSummary?.executionContext;
+    const expectedProvider = target.provider ?? 'alibaba_cloud';
     const account=await this.config.getExecutionAccountContext({cloudAccountContextId:target.cloudAccountContextId});
-    if(account.provider!=='alibaba_cloud'||account.accountUid!==target.accountUid||account.defaultRegion!==target.regionId
+    if(account.provider!==expectedProvider||!['alibaba_cloud','openstack'].includes(account.provider)||account.accountUid!==target.accountUid||account.defaultRegion!==target.regionId
       ||account.cloudAccountContextId!==target.cloudAccountContextId||context?.cloudAccountUid!==target.accountUid
       ||context.cloudAccountContextId!==target.cloudAccountContextId||context.regionId!==target.regionId||!account.accountUidResolved)
       throw new ConflictException('原冻结账号、厂商或地域不一致，未执行重置。');
@@ -288,6 +417,21 @@ export class RangeNodeResetService {
     host??=await this.cloud.host(account,target.instanceId);
     disks??=await this.cloud.disks(account,target.instanceId);
     const tags=this.tags(host);
+    if((target.provider ?? 'alibaba_cloud') === 'openstack') {
+      if(host.InstanceId!==target.instanceId||host.RegionId!==target.regionId
+        ||tags.RangeInstanceId!==instance.id
+        ||(tags.CreatedBy!==undefined&&tags.CreatedBy!=='cyber-range-platform')
+        ||(tags.CloudAccountUid!==undefined&&tags.CloudAccountUid!==target.accountUid)
+        ||(tags.CloudAccountContextId!==undefined&&tags.CloudAccountContextId!==target.cloudAccountContextId)
+        ||(tags.PlatformHostKey!==undefined&&tags.PlatformHostKey!==target.nodeId)
+        ||(tags.PlatformCreateJobId!==undefined&&tags.PlatformCreateJobId!==target.tagJobId)
+        ||(instance.ownerUserId&&tags.PlatformUserId!==undefined&&tags.PlatformUserId!==instance.ownerUserId))
+        throw new Error('RESET_HOST_SOURCE_CHANGED');
+      if(hash(this.network(host))!==target.networkDigest) throw new Error('RESET_NETWORK_OR_EXPIRY_CHANGED');
+      if(JSON.stringify(sorted(disks.filter(disk=>disk.Type==='data').map(disk=>disk.DiskId)))!==JSON.stringify(target.dataDiskIds))
+        throw new Error('RESET_DISK_ATTACHMENTS_CHANGED');
+      return;
+    }
     if(host.InstanceId!==target.instanceId||host.ImageId!==target.imageId||host.RegionId!==target.regionId
       ||tags.CreatedBy!=='cyber-range-platform'||tags.RangeInstanceId!==instance.id||tags.CloudAccountUid!==target.accountUid
       ||tags.PlatformManaged!=='true'||tags.PlatformHostKey!==target.nodeId||tags.PlatformResourceType!=='ecs'
@@ -310,9 +454,13 @@ export class RangeNodeResetService {
   private async current(job:ProvisionJobRecord,target:RangeNodeResetTarget,assertClaim:()=>Promise<void>) {
     await assertClaim();
     const instance=await this.repository.getRangeInstanceById(job.rangeInstanceId);
+    const expectedProvider = target.provider ?? 'alibaba_cloud';
+    const expectedSystemDiskMatches = expectedProvider === 'openstack'
+      ? (instance?.resourceSummary?.systemDiskIds?.[target.nodeId] ?? target.instanceId) === target.systemDiskId
+      : instance?.resourceSummary?.systemDiskIds?.[target.nodeId] === target.systemDiskId;
     if(!instance||instance.cloudWorkspaceId!==target.cloudWorkspaceId||instance.ownerUserId!==target.ownerUserId
-      ||instance.instanceMode!=='range'||instance.cloudProvider!=='alibaba_cloud'||instance.lastJobId!==job.id||instance.status!=='running'
-      ||instance.resourceSummary?.hostIds?.[target.nodeId]!==target.instanceId||instance.resourceSummary?.systemDiskIds?.[target.nodeId]!==target.systemDiskId
+      ||instance.instanceMode!=='range'||instance.cloudProvider!==expectedProvider||instance.lastJobId!==job.id||instance.status!=='running'
+      ||instance.resourceSummary?.hostIds?.[target.nodeId]!==target.instanceId||!expectedSystemDiskMatches
       ||instance.expiresAt?.toISOString()!== (target.expiresAt??undefined)) throw new Error('RESET_SOURCE_CHANGED');
     if (isTeachingRange(instance) || target.teaching) {
       const bound = target.teaching;
@@ -338,6 +486,24 @@ export class RangeNodeResetService {
     return value;
   }
   private network(host:ResetCloudRow) {
+    if(host.__provider === 'openstack') {
+      const ports = Array.isArray(host.__ports)
+        ? [...host.__ports]
+            .map((port: any) => ({
+              id: String(port.id ?? ''),
+              networkId: String(port.networkId ?? ''),
+              macAddress: port.macAddress ?? null,
+              fixedIps: Array.isArray(port.fixedIps)
+                ? [...port.fixedIps].map((ip: any) => `${ip.subnetId}:${ip.ipAddress}`).sort()
+                : [],
+              securityGroups: Array.isArray(port.securityGroups) ? sorted(port.securityGroups.map(String)) : [],
+            }))
+            .sort((a, b) => a.id.localeCompare(b.id))
+        : [];
+      const fixedIps = Array.isArray(host.__fixedIps) ? sorted(host.__fixedIps.map(String)) : [];
+      if (!ports.length && !fixedIps.length) throw new Error('RESET_NETWORK_UNVERIFIED');
+      return { provider: 'openstack', ports, fixedIps };
+    }
     const strings=(value:any)=>Array.isArray(value)&&value.every(item=>typeof item==='string')?sorted(value):[];
     const result={vpcId:host.VpcAttributes?.VpcId??null,vswitchId:host.VpcAttributes?.VSwitchId??null,
       privateIps:strings(host.VpcAttributes?.PrivateIpAddress?.IpAddress),publicIps:strings(host.PublicIpAddress?.IpAddress),
@@ -348,6 +514,15 @@ export class RangeNodeResetService {
     return result;
   }
   private tags(host:ResetCloudRow) {
+    if(host.__provider === 'openstack') {
+      const metadata = host.__metadata;
+      if(!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('RESET_TAGS_UNVERIFIED');
+      const tags:Record<string,string>=Object.create(null);
+      for(const [k,v] of Object.entries(metadata)) {
+        if(typeof v === 'string') tags[k] = v;
+      }
+      return tags;
+    }
     const values=host.Tags?.Tag;if(!Array.isArray(values)) throw new Error('RESET_TAGS_UNVERIFIED');
     const tags:Record<string,string>=Object.create(null);
     for(const tag of values){const key=tag?.TagKey??tag?.Key,value=tag?.TagValue??tag?.Value;
@@ -375,7 +550,9 @@ export class RangeNodeResetService {
       message,startedAt:new Date(),...(status==='started'?{}:{finishedAt:new Date()})});
   }
   private failure(error:unknown,mayHaveReset:boolean) {
-    const cloud=error instanceof NodeResetCloudError?`阿里云 ${error.action}：${error.code}${error.requestId?`（请求 ID ${error.requestId}）`:''}。`:'';
+    const providerLabel = error instanceof NodeResetCloudError && ['RebuildServer', 'GetServer', 'StopServer', 'StartServer'].includes(error.action)
+      ? 'OpenStack' : '阿里云';
+    const cloud=error instanceof NodeResetCloudError?`${providerLabel} ${error.action}：${error.code}${error.requestId?`（请求 ID ${error.requestId}）`:''}。`:'';
     const code=error instanceof Error&&/^RESET_[A-Z_]+$/.test(error.message)?`（${error.message}）`:'';
     return `${cloud}${mayHaveReset?'系统盘恢复可能已执行，后续核验未完成；禁止自动重复重置。':'节点重置未完成，未重建或销毁实例。'}${code}请查看原任务阶段与电源状态。`;
   }

@@ -1,11 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 
 import { ADMIN_REPOSITORY, type AdminRepository, type RangeInstanceRecord } from '../admin/admin.repository';
 import { buildAliyunTagParameters } from '../admin/billing-tagging';
 import { syncRangeInstanceBillingLedger } from '../admin/billing-ledger-sync';
 import { signAliyunRpcQuery } from '../admin/image-catalog-rpc-signer';
+import {
+  isProtectedOpenStackContainerHost,
+  verifyOpenStackAccountIdentity,
+} from '../admin/openstack-account-client';
+import { OpenStackRequestError } from '../admin/openstack-client';
+import type { OpenStackProviderConfig } from '../admin/openstack-types';
 import { SystemConfigService, type SystemCloudAccountContext } from '../admin/system-config.service';
 import { describeTencentResourceInventory, type TencentResource, type TencentResourceKind } from '../admin/tencent-cloud-resources';
 import { readRecordedDisks } from '../admin/instance-disk-inventory';
@@ -41,6 +47,7 @@ export type AliyunEcsCredentials = {
   accountUid?: string | null;
   cloudAccountContextId?: string | null;
   accountUidResolved?: boolean;
+  providerConfig?: OpenStackProviderConfig | null;
 };
 
 export type AliyunEcsInstanceResource = {
@@ -84,6 +91,7 @@ export class AliyunEcsResourceClient {
       accountUid: config.accountUid,
       cloudAccountContextId: config.cloudAccountContextId,
       accountUidResolved: config.accountUidResolved,
+      providerConfig: config.providerConfig ?? null,
     };
   }
 
@@ -188,7 +196,9 @@ export class AliyunEcsResourceClient {
     action: string;
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
-    if (input.credentials.provider === 'tencent_cloud') throw new Error('Tencent credentials cannot be sent to the Aliyun resource API');
+    if (input.credentials.provider && input.credentials.provider !== 'alibaba_cloud') {
+      throw new Error(`${input.credentials.provider} credentials cannot be sent to the Aliyun resource API`);
+    }
     const query = signAliyunRpcQuery(
       {
         Action: input.action,
@@ -218,6 +228,8 @@ export class AliyunEcsResourceClient {
 
 @Injectable()
 export class PlatformResourceReconciliationService {
+  private readonly logger = new Logger(PlatformResourceReconciliationService.name);
+
   constructor(
     @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
     private readonly aliyunEcsResourceClient: AliyunEcsResourceClient,
@@ -231,6 +243,7 @@ export class PlatformResourceReconciliationService {
     }
 
     if (credentials.provider === 'tencent_cloud') return this.reconcileTencent(credentials, now);
+    if (credentials.provider === 'openstack') return this.reconcileOpenStack(credentials, now);
     const cloudReadStartedAt = new Date();
     const [instances, cloudInstances] = await Promise.all([
       this.adminRepository.listRangeInstances(),
@@ -309,6 +322,163 @@ export class PlatformResourceReconciliationService {
     }
 
     return { recovered, drifts, skipped: false };
+  }
+
+  private async reconcileOpenStack(credentials: AliyunEcsCredentials, now: Date) {
+    if (!credentials.providerConfig || !credentials.accountUidResolved || !credentials.accountUid) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'openstack_reconciliation_skipped',
+          reason: 'missing_provider_config_or_unverified_account',
+          regionId: credentials.regionId,
+        }),
+      );
+      return { recovered: 0, drifts: 0, skipped: true };
+    }
+
+    const account: SystemCloudAccountContext = {
+      provider: 'openstack',
+      defaultRegion: credentials.regionId,
+      defaultZoneId: '',
+      imageImportBucket: '',
+      accountUid: credentials.accountUid,
+      cloudAccountContextId: credentials.cloudAccountContextId,
+      accountUidResolved: true,
+      accessKeyId: credentials.accessKeyId,
+      accessKeySecret: credentials.accessKeySecret,
+      providerConfig: credentials.providerConfig,
+    };
+
+    const readStartedAt = new Date();
+    let servers;
+    try {
+      const { client } = await verifyOpenStackAccountIdentity(
+        account,
+        credentials.regionId,
+        'OPENSTACK_ACCOUNT_IDENTITY_MISMATCH',
+      );
+      servers = await client.listServers({}, credentials.regionId);
+    } catch (error) {
+      const code =
+        error instanceof OpenStackRequestError
+          ? error.code
+          : error instanceof Error
+            ? error.message
+            : 'OPENSTACK_RECONCILE_UNAVAILABLE';
+      this.logger.warn(
+        JSON.stringify({
+          event: 'openstack_reconciliation_skipped',
+          reason: code,
+          regionId: credentials.regionId,
+          accountUid: credentials.accountUid,
+        }),
+      );
+      return { recovered: 0, drifts: 0, skipped: true };
+    }
+
+    const managedServers = servers.filter((server) => {
+      const meta = server.metadata ?? {};
+      return (
+        meta.CreatedBy === 'cyber-range-platform' ||
+        meta.PlatformManaged === 'true' ||
+        Boolean(meta.RangeInstanceId?.trim())
+      );
+    });
+
+    const instances = await this.adminRepository.listRangeInstances();
+    const instancesById = new Map(instances.map((instance) => [instance.id, instance]));
+    let drifts = 0;
+
+    for (const server of managedServers) {
+      const metadata = server.metadata ?? {};
+      // Protected warm/idle container host pool VMs must never be marked as drift.
+      if (isProtectedOpenStackContainerHost(metadata)) {
+        continue;
+      }
+
+      const rangeInstanceId = readTag(metadata, 'RangeInstanceId');
+      if (!rangeInstanceId) {
+        drifts += 1;
+        await this.adminRepository.upsertCloudResourceDrift({
+          cloudProvider: 'openstack',
+          regionId: credentials.regionId,
+          cloudResourceType: 'ecs',
+          cloudResourceId: server.id,
+          rangeInstanceId: null,
+          severity: 'critical',
+          observedAt: now,
+          reason: 'OpenStack Nova 平台受管主机缺少 RangeInstanceId 元数据标签，无法对齐平台实例记录。',
+          tagsSnapshot: metadata,
+        });
+        continue;
+      }
+
+      const platformInstance = instancesById.get(rangeInstanceId);
+      if (!platformInstance) {
+        drifts += 1;
+        await this.adminRepository.upsertCloudResourceDrift({
+          cloudProvider: 'openstack',
+          regionId: credentials.regionId,
+          cloudResourceType: 'ecs',
+          cloudResourceId: server.id,
+          rangeInstanceId,
+          severity: 'critical',
+          observedAt: now,
+          reason: 'OpenStack Nova 主机的 RangeInstanceId 在平台数据库中不存在，已记录为孤儿漂移。',
+          tagsSnapshot: metadata,
+        });
+        continue;
+      }
+
+      const current = await this.adminRepository.getRangeInstanceById(platformInstance.id);
+      if (!current || current.updatedAt > readStartedAt) continue;
+      const lastJob = current.lastJobId ? await this.adminRepository.getProvisionJobById(current.lastJobId) : null;
+      if (lastJob && ['pending', 'running'].includes(lastJob.status)) continue;
+
+      const source =
+        current.instanceMode === 'single'
+          ? current.singleInstanceConfig
+          : current.resourceSummary?.executionContext;
+      const hostIds = Object.values(current.resourceSummary?.hostIds ?? {});
+      const owned =
+        current.cloudProvider === 'openstack' &&
+        source?.cloudAccountUid === credentials.accountUid &&
+        (!credentials.cloudAccountContextId || source.cloudAccountContextId === credentials.cloudAccountContextId) &&
+        source?.regionId === credentials.regionId &&
+        metadata.RangeInstanceId === current.id &&
+        (metadata.CreatedBy === undefined || metadata.CreatedBy === 'cyber-range-platform') &&
+        (metadata.CloudAccountUid === undefined || metadata.CloudAccountUid === credentials.accountUid) &&
+        (metadata.PlatformUserId === undefined || metadata.PlatformUserId === (current.ownerUserId ?? '')) &&
+        hostIds.includes(server.id);
+
+      const verified = owned && current.status === 'running' && (!lastJob || lastJob.status === 'succeeded');
+      if (verified) {
+        await this.adminRepository.resolveCloudResourceDrift({
+          cloudProvider: 'openstack',
+          regionId: credentials.regionId,
+          cloudResourceType: 'ecs',
+          cloudResourceId: server.id,
+          resolvedAt: now,
+        });
+      } else {
+        drifts += 1;
+        await this.adminRepository.upsertCloudResourceDrift({
+          cloudProvider: 'openstack',
+          regionId: credentials.regionId,
+          cloudResourceType: 'ecs',
+          cloudResourceId: server.id,
+          rangeInstanceId: current.id,
+          severity: 'critical',
+          observedAt: now,
+          reason: !owned
+            ? 'OpenStack Nova 主机归属元数据或冻结账号上下文与平台记录不一致；未自动修改实例状态。'
+            : `平台实例状态为 ${current.status}，但 OpenStack Nova 主机仍存在；已记录漂移待核验。`,
+          tagsSnapshot: metadata,
+        });
+      }
+    }
+
+    return { recovered: 0, drifts, skipped: false };
   }
 
   private async reconcileTencent(credentials: AliyunEcsCredentials, now: Date) {

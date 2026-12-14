@@ -1,5 +1,5 @@
 export type ResourceAlertStatus = 'pending' | 'unverified' | 'reclaiming' | 'failed' | 'resolved';
-export type PatrolResourceType = 'ecs' | 'disk' | 'eip' | 'nat_gateway' | 'eni' | 'vpc' | 'vswitch' | 'security_group' | 'network_acl' | 'route_table' | 'snat_entry' | 'dnat_entry';
+export type PatrolResourceType = 'ecs' | 'disk' | 'eip' | 'nat_gateway' | 'eni' | 'vpc' | 'vswitch' | 'security_group' | 'network_acl' | 'route_table' | 'snat_entry' | 'dnat_entry' | 'openstack_health';
 export type ResourceIdentity = { type: PatrolResourceType; id: string };
 export type ResourceAlertView = {
   id: string; cloudWorkspaceId: string; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'; accountUid: string;

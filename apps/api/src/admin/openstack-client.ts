@@ -41,6 +41,7 @@ import {
   type OpenStackUploadStreamData,
   type OpenStackVolume,
   type OpenStackVolumeAttachment,
+  type OpenStackVolumeLimits,
 } from './openstack-types';
 
 export * from './openstack-types';
@@ -494,6 +495,7 @@ function parseSubnet(raw: Record<string, unknown>): OpenStackSubnet {
     enableDhcp: typeof raw.enable_dhcp === 'boolean' ? raw.enable_dhcp : undefined,
     dnsNameservers: readStringArray(raw.dns_nameservers),
     projectId: readString(raw.project_id) ?? readString(raw.tenant_id),
+    tags: readStringArray(raw.tags),
   };
 }
 
@@ -516,6 +518,7 @@ function parsePort(raw: Record<string, unknown>): OpenStackPort {
       })),
     securityGroups: readStringArray(raw.security_groups),
     projectId: readString(raw.project_id) ?? readString(raw.tenant_id),
+    tags: readStringArray(raw.tags),
   };
 }
 
@@ -1061,29 +1064,48 @@ export class OpenStackClient {
             retryable: false,
           });
         }
+        const normalizedUserData = options.rebuild.userData
+          ? encodeNovaUserDataBase64(options.rebuild.userData)
+          : undefined;
         payload = {
           rebuild: {
             imageRef: options.rebuild.imageRef.trim(),
             ...(options.rebuild.name ? { name: options.rebuild.name } : {}),
             ...(options.rebuild.adminPass ? { adminPass: options.rebuild.adminPass } : {}),
             ...(options.rebuild.metadata ? { metadata: options.rebuild.metadata } : {}),
-            ...(options.rebuild.userData ? { user_data: options.rebuild.userData } : {}),
+            ...(normalizedUserData ? { user_data: normalizedUserData } : {}),
           },
         };
         break;
       }
     }
 
+    const rebuildExtraSecrets: string[] = [];
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (action === 'rebuild') {
+      if (options.rebuild?.adminPass) {
+        rebuildExtraSecrets.push(options.rebuild.adminPass);
+      }
+      if (options.rebuild?.userData) {
+        const encoded = encodeNovaUserDataBase64(options.rebuild.userData);
+        const collapsed = options.rebuild.userData.replace(/\s+/g, ' ').trim();
+        // Nova rebuild user_data requires Compute API microversion >= 2.57.
+        headers['OpenStack-API-Version'] = 'compute 2.57';
+        rebuildExtraSecrets.push(options.rebuild.userData, encoded);
+        if (collapsed && collapsed !== options.rebuild.userData) {
+          rebuildExtraSecrets.push(collapsed);
+        }
+      }
+    }
+
     const response = await this.authedRequest({
       method: 'POST',
       url,
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
       service: 'compute',
       operation: `serverAction:${action}`,
-      ...(action === 'rebuild' && options.rebuild?.adminPass
-        ? { extraSecrets: [options.rebuild.adminPass] }
-        : {}),
+      ...(rebuildExtraSecrets.length ? { extraSecrets: rebuildExtraSecrets } : {}),
     });
     void response.body?.cancel();
   }
@@ -1223,6 +1245,22 @@ export class OpenStackClient {
           typeof item.delete_on_termination === 'boolean' ? item.delete_on_termination : undefined,
         tag: typeof item.tag === 'string' ? item.tag : null,
       }));
+  }
+
+  async detachServerInterface(
+    serverId: string,
+    portId: string,
+    options: OpenStackDeleteOptions = {},
+  ): Promise<void> {
+    this.assertPathSegment(serverId, 'serverId', 'compute', 'detachServerInterface');
+    this.assertPathSegment(portId, 'portId', 'compute', 'detachServerInterface');
+    const { url } = await this.serviceUrl(
+      'compute',
+      `/servers/${encodeURIComponent(serverId)}/os-interface/${encodeURIComponent(portId)}`,
+      undefined,
+      options.regionId,
+    );
+    await this.deleteResource(url, 'compute', 'detachServerInterface', options.ignoreNotFound);
   }
 
   async deleteServer(serverId: string, options: OpenStackDeleteOptions = {}): Promise<void> {
@@ -1726,6 +1764,59 @@ export class OpenStackClient {
   }
 
   // ==================== Volume (Cinder v3) ====================
+
+  async getVolumeLimits(regionId?: string): Promise<OpenStackVolumeLimits> {
+    const { url } = await this.serviceUrl('volumev3', '/limits', undefined, regionId);
+    const data = await this.authedJsonRequest<{ limits?: { absolute?: Record<string, unknown> } }>({
+      method: 'GET',
+      url,
+      service: 'volumev3',
+      operation: 'getVolumeLimits',
+    });
+    const abs = asRecord(data?.limits?.absolute) ?? {};
+    return {
+      maxTotalVolumeGigabytes: readNumber(abs.maxTotalVolumeGigabytes) ?? 0,
+      totalGigabytesUsed: readNumber(abs.totalGigabytesUsed) ?? 0,
+      maxTotalVolumes: readNumber(abs.maxTotalVolumes) ?? 0,
+      totalVolumesUsed: readNumber(abs.totalVolumesUsed) ?? 0,
+      maxTotalSnapshots: readNumber(abs.maxTotalSnapshots),
+      totalSnapshotsUsed: readNumber(abs.totalSnapshotsUsed),
+    };
+  }
+
+  async checkObjectStoreEndpoint(regionId?: string): Promise<{ configured: boolean; available: boolean }> {
+    const session = await this.authenticate();
+    const targetRegion = (regionId ?? this.config.regionId)?.trim();
+    const swiftServices = session.catalog.filter((svc) => svc.type === 'object-store');
+    if (swiftServices.length === 0) {
+      return { configured: false, available: true };
+    }
+    const endpoints = swiftServices.flatMap((svc) => svc.endpoints);
+    const regionMatched = targetRegion
+      ? endpoints.filter((ep) => (ep.region_id ?? ep.region) === targetRegion)
+      : endpoints;
+    const interfaceOrder =
+      this.config.endpointInterface === 'internal' ? ['internal', 'public'] : ['public', 'internal'];
+    let targetUrl: string | null = null;
+    for (const iface of interfaceOrder) {
+      const candidate = regionMatched.find((ep) => ep.interface === iface && ep.url.trim());
+      if (candidate && this.validateCatalogEndpointUrl(candidate.url)) {
+        targetUrl = candidate.url.trim().replace(/\/+$/, '');
+        break;
+      }
+    }
+    if (!targetUrl) {
+      return { configured: false, available: true };
+    }
+    const response = await this.authedRequest({
+      method: 'HEAD',
+      url: targetUrl,
+      service: 'object-store',
+      operation: 'checkObjectStoreEndpoint',
+    });
+    void response.body?.cancel();
+    return { configured: true, available: true };
+  }
 
   async getVolume(volumeId: string, regionId?: string): Promise<OpenStackVolume | null> {
     this.assertPathSegment(volumeId, 'volumeId', 'volumev3', 'getVolume');
@@ -2431,4 +2522,18 @@ export class OpenStackClient {
     }
     return {};
   }
+}
+
+export function encodeNovaUserDataBase64(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length > 0 &&
+    !/\s/.test(trimmed) &&
+    trimmed.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) &&
+    Buffer.from(trimmed, 'base64').toString('base64') === trimmed
+  ) {
+    return trimmed;
+  }
+  return Buffer.from(value, 'utf8').toString('base64');
 }

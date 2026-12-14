@@ -19,7 +19,7 @@ export class InstanceExpiryController {
 
   @Get(':kind/:id/preview')
   async preview(@Req() request: AuthenticatedPlatformRequest, @Param('kind') kind: string, @Param('id') id: string, @Query('expiresAt') at: string) {
-    return publicTimingPreview(await this.expiry.preview(this.power.validateTarget(kind, id), request.adminUser, this.expiry.validateTime(at)));
+    return publicTimingPreview(await this.expiry.preview(this.power.validateTarget(kind, id), request.adminUser, this.expiry.validateTime(at, false)));
   }
 
   @Post(':kind/:id')
