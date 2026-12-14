@@ -35,14 +35,14 @@ output "floating_ip_id" {
 }
 
 output "data_volume_id" {
-  description = "Persistent Cinder data volume UUID attached to the platform host."
+  description = "Persistent Cinder data volume UUID attached to the platform host at boot."
   value       = local.effective_data_volume_id
-  depends_on  = [openstack_compute_volume_attach_v2.data]
+  depends_on  = [openstack_compute_instance_v2.platform]
 }
 
 output "data_volume_device" {
-  description = "Block device path where the Cinder data volume is attached."
-  value       = openstack_compute_volume_attach_v2.data.device
+  description = "Expected fallback block device path for the persistent Cinder data volume (cloud-init prioritizes by-id/serial lookup)."
+  value       = var.data_volume_device
 }
 
 output "data_mount_path" {

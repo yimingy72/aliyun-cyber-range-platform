@@ -45,7 +45,7 @@ locals {
 
   ingress_rule_map = { for rule in local.effective_ingress_rules : rule.key => rule }
 
-  availability_zone_hints = trimspace(var.zone_id) != "" ? [trimspace(var.zone_id)] : []
+  availability_zone_hints = [for az in var.network_availability_zone_hints : trimspace(az)]
 }
 
 resource "openstack_networking_network_v2" "shared" {
@@ -78,11 +78,12 @@ resource "openstack_networking_subnet_v2" "shared" {
 }
 
 resource "openstack_networking_router_v2" "shared" {
-  name                    = "${var.resource_name_prefix}-router"
-  description             = "Platform-managed single-instance router (${var.network_profile_id})"
-  admin_state_up          = true
-  external_network_id     = var.external_network_id
-  enable_snat             = var.enable_snat
+  name                = "${var.resource_name_prefix}-router"
+  description         = "Platform-managed single-instance router (${var.network_profile_id})"
+  admin_state_up      = true
+  external_network_id = var.external_network_id
+  # Omit enable_snat when true so non-admin tenants rely on Neutron's default enable_snat_by_default = True without hitting 403 Forbidden.
+  enable_snat             = var.enable_snat ? null : false
   availability_zone_hints = length(local.availability_zone_hints) > 0 ? local.availability_zone_hints : null
   tags                    = setunion(local.base_neutron_tags, toset(["PlatformResourceType=router"]))
 }

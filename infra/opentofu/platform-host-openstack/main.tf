@@ -22,14 +22,26 @@ locals {
   create_data_volume       = trimspace(var.existing_data_volume_id) == ""
   effective_data_volume_id = local.create_data_volume ? openstack_blockstorage_volume_v3.data[0].id : trimspace(var.existing_data_volume_id)
 
-  need_external_network_lookup = (
+  need_external_network_id_lookup = (
+    var.create_network &&
+    trimspace(var.external_network_id) == "" &&
+    trimspace(var.external_network_name) != ""
+  )
+
+  effective_external_network_id = trimspace(var.external_network_id) != "" ? trimspace(var.external_network_id) : (
+    local.need_external_network_id_lookup ? data.openstack_networking_network_v2.external_by_name[0].id : ""
+  )
+
+  need_external_network_name_lookup = (
     var.allocate_floating_ip &&
     trimspace(var.external_network_name) == "" &&
     trimspace(var.external_network_id) != ""
   )
 
   resolved_floating_ip_pool = trimspace(var.external_network_name) != "" ? trimspace(var.external_network_name) : (
-    local.need_external_network_lookup ? coalesce(try(data.openstack_networking_network_v2.external[0].name, ""), "") : ""
+    local.need_external_network_name_lookup ? (
+      try(data.openstack_networking_network_v2.external_by_id[0].name, null) != null ? trimspace(data.openstack_networking_network_v2.external_by_id[0].name) : ""
+    ) : ""
   )
 
   associate_floating_ip = var.allocate_floating_ip || trimspace(var.existing_floating_ip) != ""
@@ -75,7 +87,7 @@ locals {
     "extra-${r.key}" => {
       cidr        = r.cidr
       port_min    = lower(r.protocol) == "icmp" ? null : r.port_min
-      port_max    = lower(r.protocol) == "icmp" ? null : coalesce(r.port_max, r.port_min)
+      port_max    = lower(r.protocol) == "icmp" ? null : (r.port_max != null ? r.port_max : r.port_min)
       protocol    = lower(r.protocol)
       description = r.description != "" ? r.description : "Custom rule ${r.key}"
     }
@@ -97,9 +109,15 @@ locals {
   })
 }
 
-data "openstack_networking_network_v2" "external" {
-  count      = local.need_external_network_lookup ? 1 : 0
+data "openstack_networking_network_v2" "external_by_id" {
+  count      = local.need_external_network_name_lookup ? 1 : 0
   network_id = var.external_network_id
+}
+
+data "openstack_networking_network_v2" "external_by_name" {
+  count    = local.need_external_network_id_lookup ? 1 : 0
+  name     = trimspace(var.external_network_name)
+  external = true
 }
 
 # -----------------------------------------------------------------------------
@@ -134,9 +152,10 @@ resource "openstack_networking_router_v2" "platform" {
   name                = "${var.resource_name_prefix}-router"
   description         = "Cyber Range platform host router"
   admin_state_up      = true
-  external_network_id = trimspace(var.external_network_id) != "" ? trimspace(var.external_network_id) : null
-  enable_snat         = trimspace(var.external_network_id) != "" ? true : null
-  tags                = setunion(local.neutron_tags, toset(["PlatformResourceType=router"]))
+  external_network_id = local.effective_external_network_id != "" ? local.effective_external_network_id : null
+  # Omit enable_snat so non-admin tenants use Neutron's default enable_snat_by_default = True without triggering 403 Forbidden.
+  enable_snat = null
+  tags        = setunion(local.neutron_tags, toset(["PlatformResourceType=router"]))
 }
 
 resource "openstack_networking_router_interface_v2" "platform" {
@@ -232,12 +251,12 @@ resource "openstack_blockstorage_volume_v3" "data" {
 }
 
 # -----------------------------------------------------------------------------
-# Compute Instance & Volume Attachment
+# Compute Instance (Atomic Boot-Time Data Volume Attachment via block_device)
 # -----------------------------------------------------------------------------
 
 resource "openstack_compute_instance_v2" "platform" {
   name              = var.instance_name
-  image_id          = var.boot_from_volume ? null : var.image_id
+  image_id          = null
   flavor_id         = trimspace(var.flavor_id) != "" ? trimspace(var.flavor_id) : null
   flavor_name       = trimspace(var.flavor_id) == "" && trimspace(var.flavor_name) != "" ? trimspace(var.flavor_name) : null
   availability_zone = trimspace(var.availability_zone) != "" ? trimspace(var.availability_zone) : null
@@ -246,17 +265,24 @@ resource "openstack_compute_instance_v2" "platform" {
   user_data         = local.cloud_init_rendered
   metadata          = merge(local.base_metadata, { PlatformResourceType = "platform-host-vm" })
 
-  dynamic "block_device" {
-    for_each = var.boot_from_volume ? [1] : []
-    content {
-      uuid                  = var.image_id
-      source_type           = "image"
-      destination_type      = "volume"
-      volume_size           = var.root_volume_size_gb
-      volume_type           = trimspace(var.root_volume_type) != "" ? trimspace(var.root_volume_type) : null
-      boot_index            = 0
-      delete_on_termination = true
-    }
+  # Root boot disk (ephemeral local disk or Cinder volume depending on boot_from_volume).
+  block_device {
+    uuid                  = var.image_id
+    source_type           = "image"
+    destination_type      = var.boot_from_volume ? "volume" : "local"
+    volume_size           = var.boot_from_volume ? var.root_volume_size_gb : null
+    volume_type           = var.boot_from_volume && trimspace(var.root_volume_type) != "" ? trimspace(var.root_volume_type) : null
+    boot_index            = 0
+    delete_on_termination = true
+  }
+
+  # Persistent Cinder data volume attached atomically at boot (eliminates post-boot attachment race with cloud-init).
+  block_device {
+    uuid                  = local.effective_data_volume_id
+    source_type           = "volume"
+    destination_type      = "volume"
+    boot_index            = -1
+    delete_on_termination = false
   }
 
   network {
@@ -269,17 +295,14 @@ resource "openstack_compute_instance_v2" "platform" {
   }
 
   lifecycle {
+    # Prevent ForceNew host replacement when SSH keys, timezone, or mirror settings change after initial bootstrap.
+    ignore_changes = [user_data]
+
     precondition {
       condition     = trimspace(var.flavor_id) != "" || trimspace(var.flavor_name) != ""
       error_message = "Either flavor_id or flavor_name must be provided."
     }
   }
-}
-
-resource "openstack_compute_volume_attach_v2" "data" {
-  instance_id = openstack_compute_instance_v2.platform.id
-  volume_id   = local.effective_data_volume_id
-  device      = var.data_volume_device
 }
 
 # -----------------------------------------------------------------------------

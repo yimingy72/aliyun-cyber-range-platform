@@ -3,7 +3,14 @@ timezone: ${timezone}
 package_update: ${install_docker ? "true" : "false"}
 package_upgrade: false
 
-%{ if length(admin_ssh_public_keys) > 0 ~}
+%{ if length(admin_ssh_public_keys) > 0 && ssh_user == "ubuntu" ~}
+# Append keys to the image default user without overriding Nova key_pair.
+ssh_authorized_keys:
+%{ for key in admin_ssh_public_keys ~}
+  - ${key}
+%{ endfor ~}
+%{ endif ~}
+%{ if length(admin_ssh_public_keys) > 0 && ssh_user != "ubuntu" ~}
 users:
   - default
   - name: ${ssh_user}
@@ -59,57 +66,119 @@ write_files:
       echo "[cyber-range-bootstrap] Applying sysctl parameters..."
       sysctl --system || true
 
-      echo "[cyber-range-bootstrap] Waiting for Cinder data volume (id=$DATA_VOLUME_ID, fallback=$DATA_VOLUME_DEVICE)..."
-      VOL_PREFIX="$${DATA_VOLUME_ID:0:20}"
+      # Resolve the root parent disk safely for both partitioned (/dev/vda1, /dev/nvme0n1p1) and unpartitioned (/dev/vda) root filesystems.
       ROOT_SOURCE="$(findmnt -no SOURCE / || true)"
-      ROOT_DISK="$(lsblk -no PKNAME "$ROOT_SOURCE" 2>/dev/null | head -n 1 || true)"
+      ROOT_SOURCE_REAL="$(readlink -f "$ROOT_SOURCE" 2>/dev/null || echo "$ROOT_SOURCE")"
+      ROOT_PKNAME="$(lsblk -no PKNAME "$ROOT_SOURCE_REAL" 2>/dev/null | head -n 1 || true)"
+      if [ -n "$ROOT_PKNAME" ]; then
+        ROOT_DISK="$ROOT_PKNAME"
+      else
+        ROOT_DISK="$(basename "$ROOT_SOURCE_REAL" | sed -E 's/p?[0-9]+$//')"
+      fi
+
+      is_root_disk() {
+        local candidate="$1"
+        local base
+        base="$(basename "$(readlink -f "$candidate" 2>/dev/null || echo "$candidate")")"
+        [ -n "$ROOT_DISK" ] && [ "$base" = "$ROOT_DISK" ]
+      }
+
+      find_by_volume_id() {
+        local prefix="$1"
+        [ -z "$prefix" ] && return 1
+
+        local candidate
+        candidate="$(find /dev/disk/by-id -maxdepth 1 -name "*$${prefix}*" ! -name "*-part*" 2>/dev/null | head -n 1 || true)"
+        if [ -n "$candidate" ] && [ -b "$candidate" ]; then
+          readlink -f "$candidate"
+          return 0
+        fi
+
+        local serial_file blk_name serial_val
+        for serial_file in /sys/block/*/serial; do
+          [ -r "$serial_file" ] || continue
+          serial_val="$(tr -d '\r\n ' < "$serial_file" 2>/dev/null || true)"
+          if [ -n "$serial_val" ] && [[ "$serial_val" == "$${prefix}"* || "$${DATA_VOLUME_ID}" == "$${serial_val}"* ]]; then
+            blk_name="$(basename "$(dirname "$serial_file")")"
+            if [ -b "/dev/$${blk_name}" ]; then
+              readlink -f "/dev/$${blk_name}"
+              return 0
+            fi
+          fi
+        done
+        return 1
+      }
+
+      echo "[cyber-range-bootstrap] Locating Cinder data volume (id=$DATA_VOLUME_ID, root_disk=$ROOT_DISK)..."
+      VOL_PREFIX="$${DATA_VOLUME_ID:0:20}"
       DATA_DEV=""
 
-      for _ in $(seq 1 90); do
-        if [ -n "$VOL_PREFIX" ]; then
-          CANDIDATE="$(find /dev/disk/by-id -maxdepth 1 -name "*$${VOL_PREFIX}*" ! -name "*-part*" 2>/dev/null | head -n 1 || true)"
-          if [ -n "$CANDIDATE" ] && [ -b "$CANDIDATE" ]; then
-            DATA_DEV="$(readlink -f "$CANDIDATE")"
-            break
-          fi
-        fi
-        if [ -b "$DATA_VOLUME_DEVICE" ]; then
-          CANDIDATE="$(readlink -f "$DATA_VOLUME_DEVICE")"
-          if [ -z "$ROOT_DISK" ] || [ "$(basename "$CANDIDATE")" != "$ROOT_DISK" ]; then
-            DATA_DEV="$CANDIDATE"
+      # Phase 1: Strictly prefer exact volume serial / by-id match before ever considering fallback device paths.
+      for _ in $(seq 1 30); do
+        if FOUND="$(find_by_volume_id "$VOL_PREFIX")"; then
+          if ! is_root_disk "$FOUND"; then
+            DATA_DEV="$FOUND"
             break
           fi
         fi
         sleep 2
       done
 
+      # Phase 2: Only if the hypervisor does not expose virtio/SCSI serial numbers, fall back to DATA_VOLUME_DEVICE if non-root and unmounted.
+      if [ -z "$DATA_DEV" ] && [ -b "$DATA_VOLUME_DEVICE" ]; then
+        CANDIDATE="$(readlink -f "$DATA_VOLUME_DEVICE")"
+        if ! is_root_disk "$CANDIDATE" && ! findmnt -nr --source "$CANDIDATE" >/dev/null 2>&1; then
+          DATA_DEV="$CANDIDATE"
+          echo "[cyber-range-bootstrap] WARNING: Volume serial not exposed; using verified non-root fallback device $DATA_DEV."
+        fi
+      fi
+
       if [ -z "$DATA_DEV" ] || [ ! -b "$DATA_DEV" ]; then
         echo "[cyber-range-bootstrap] ERROR: Data volume device did not appear within timeout." >&2
         exit 1
       fi
 
-      if [ -n "$ROOT_DISK" ] && [ "$(basename "$DATA_DEV")" = "$ROOT_DISK" ]; then
+      if is_root_disk "$DATA_DEV"; then
         echo "[cyber-range-bootstrap] REFUSING to touch root disk $DATA_DEV." >&2
         exit 1
       fi
 
       echo "[cyber-range-bootstrap] Detected data volume at $DATA_DEV"
 
-      # CRITICAL SAFETY CHECK: Only format when blkid confirms there is NO existing filesystem.
+      # CRITICAL NON-DESTRUCTIVE GUARD: inspect filesystem, partition table, child partitions, and raw wipefs signatures.
       EXISTING_FS="$(blkid -o value -s TYPE "$DATA_DEV" 2>/dev/null || true)"
-      if [ -z "$EXISTING_FS" ]; then
-        echo "[cyber-range-bootstrap] No filesystem detected on $DATA_DEV; formatting as ext4..."
-        mkfs.ext4 -F -L cyber-range-data "$DATA_DEV"
-        EXISTING_FS="ext4"
-      else
-        echo "[cyber-range-bootstrap] Existing filesystem '$EXISTING_FS' detected on $DATA_DEV; preserving data without formatting."
+      EXISTING_PTTYPE="$(blkid -o value -s PTTYPE "$DATA_DEV" 2>/dev/null || true)"
+      HAS_PARTITIONS="$(lsblk -no TYPE "$DATA_DEV" 2>/dev/null | grep -qx 'part' && echo yes || true)"
+      EXISTING_SIGS="$(wipefs -n "$DATA_DEV" 2>/dev/null | tail -n +2 || true)"
+
+      if [ -n "$EXISTING_PTTYPE" ] || [ "$HAS_PARTITIONS" = "yes" ]; then
+        echo "[cyber-range-bootstrap] ERROR: Refusing to format partitioned disk $DATA_DEV (pttype=$EXISTING_PTTYPE). Mount the desired partition manually or supply an unpartitioned data volume." >&2
+        exit 1
       fi
 
-      FS_UUID="$(blkid -o value -s UUID "$DATA_DEV")"
+      if [ -n "$EXISTING_FS" ]; then
+        echo "[cyber-range-bootstrap] Existing filesystem '$EXISTING_FS' detected on $DATA_DEV; preserving data without formatting."
+      elif [ -n "$EXISTING_SIGS" ]; then
+        echo "[cyber-range-bootstrap] ERROR: Refusing to format $DATA_DEV because wipefs detected existing disk signatures:" >&2
+        echo "$EXISTING_SIGS" >&2
+        exit 1
+      else
+        echo "[cyber-range-bootstrap] Confirmed blank unformatted disk $DATA_DEV; creating ext4 filesystem..."
+        mkfs.ext4 -L cyber-range-data "$DATA_DEV"
+        EXISTING_FS="ext4"
+      fi
+
+      FS_UUID="$(blkid -o value -s UUID "$DATA_DEV" 2>/dev/null || true)"
+      if [ -z "$FS_UUID" ]; then
+        echo "[cyber-range-bootstrap] ERROR: Failed to determine filesystem UUID for $DATA_DEV." >&2
+        exit 1
+      fi
+
       mkdir -p "$DATA_MOUNT_PATH"
 
       if ! grep -q "UUID=$${FS_UUID}" /etc/fstab; then
         echo "UUID=$${FS_UUID} $${DATA_MOUNT_PATH} $${EXISTING_FS} defaults,nofail,x-systemd.device-timeout=30 0 2" >> /etc/fstab
+        systemctl daemon-reload || true
       fi
 
       if ! mountpoint -q "$DATA_MOUNT_PATH"; then
@@ -125,8 +194,11 @@ write_files:
         mkdir -p "$DATA_MOUNT_PATH/docker"
       fi
 
+      # Set ownership only on top-level non-database directories (non-recursive to preserve existing re-attached data).
       if id -u "$SSH_USER" >/dev/null 2>&1; then
-        chown -R "$SSH_USER:$SSH_USER" "$DATA_MOUNT_PATH/opentofu-workspaces" "$DATA_MOUNT_PATH/teaching-attachments" "$DATA_MOUNT_PATH/provider-mirror" "$DATA_MOUNT_PATH/backups"
+        for owned_dir in opentofu-workspaces teaching-attachments provider-mirror backups; do
+          chown "$SSH_USER:$SSH_USER" "$DATA_MOUNT_PATH/$owned_dir"
+        done
       fi
 
       if [ "$INSTALL_DOCKER" = "true" ]; then

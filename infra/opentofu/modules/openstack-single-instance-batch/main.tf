@@ -16,7 +16,9 @@ locals {
   )
 
   resolved_floating_ip_pool = trimspace(var.external_network_name) != "" ? trimspace(var.external_network_name) : (
-    local.need_external_network_lookup ? coalesce(try(data.openstack_networking_network_v2.external[0].name, ""), "") : ""
+    local.need_external_network_lookup ? (
+      try(data.openstack_networking_network_v2.external[0].name, null) != null ? trimspace(data.openstack_networking_network_v2.external[0].name) : ""
+    ) : ""
   )
 
   member_metadata = {
@@ -103,7 +105,7 @@ resource "openstack_compute_instance_v2" "members" {
   flavor_name       = trimspace(each.value.flavor_id) == "" && trimspace(each.value.flavor_name) != "" ? trimspace(each.value.flavor_name) : null
   availability_zone = trimspace(each.value.availability_zone) != "" ? trimspace(each.value.availability_zone) : (trimspace(var.zone_id) != "" ? trimspace(var.zone_id) : null)
   key_pair          = trimspace(each.value.key_pair) != "" ? trimspace(each.value.key_pair) : (trimspace(var.default_key_pair) != "" ? trimspace(var.default_key_pair) : null)
-  config_drive      = coalesce(each.value.config_drive, var.default_config_drive)
+  config_drive      = each.value.config_drive != null ? each.value.config_drive : var.default_config_drive
   user_data         = lookup(var.member_user_data, each.key, "") != "" ? lookup(var.member_user_data, each.key, "") : (each.value.user_data != "" ? each.value.user_data : null)
   metadata          = { for k, v in local.member_metadata[each.key] : k => v if trimspace(v) != "" }
 

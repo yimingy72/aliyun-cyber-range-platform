@@ -109,6 +109,7 @@ const OPENSTACK_MODULES: ModuleContract[] = [
     requiredResources: [
       'openstack_networking_network_v2',
       'openstack_networking_subnet_v2',
+      'openstack_networking_subnet_route_v2',
       'openstack_networking_router_v2',
       'openstack_networking_router_interface_v2',
       'openstack_networking_secgroup_v2',
@@ -168,7 +169,6 @@ const OPENSTACK_MODULES: ModuleContract[] = [
       'openstack_networking_port_v2',
       'openstack_blockstorage_volume_v3',
       'openstack_compute_instance_v2',
-      'openstack_compute_volume_attach_v2',
       'openstack_networking_floatingip_v2',
       'openstack_networking_floatingip_associate_v2',
     ],
@@ -272,16 +272,25 @@ describe('OpenStack OpenTofu modules static contract', () => {
   }
 
   it('enforces safe non-destructive Cinder formatting and persistent layout in platform-host cloud-init', async () => {
-    const cloudInit = await fs.readFile(
-      path.join(REPO_ROOT, 'infra/opentofu/platform-host-openstack/templates/cloud-init.yaml.tftpl'),
-      'utf8',
-    );
+    const [cloudInit, platformMain, enterpriseMain, singleNetMain] = await Promise.all([
+      fs.readFile(path.join(REPO_ROOT, 'infra/opentofu/platform-host-openstack/templates/cloud-init.yaml.tftpl'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'infra/opentofu/platform-host-openstack/main.tf'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'infra/opentofu/modules/openstack-enterprise-range/main.tf'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'infra/opentofu/modules/openstack-single-instance-network/main.tf'), 'utf8'),
+    ]);
 
     expect(cloudInit).toContain('#cloud-config');
     expect(cloudInit).toContain('blkid -o value -s TYPE');
-    expect(cloudInit).toContain('mkfs.ext4');
+    expect(cloudInit).toContain('blkid -o value -s PTTYPE');
+    expect(cloudInit).toContain('wipefs -n');
+    expect(cloudInit).toContain('/sys/block/*/serial');
+    expect(cloudInit).toContain('mkfs.ext4 -L cyber-range-data');
+    expect(cloudInit).not.toContain('mkfs.ext4 -F');
+    expect(cloudInit).not.toContain('chown -R');
+    expect(cloudInit).toContain('systemctl daemon-reload');
     expect(cloudInit).toContain('/etc/fstab');
     expect(cloudInit).toContain('nofail');
+    expect(cloudInit).toContain('ssh_authorized_keys:');
     expect(cloudInit).toContain('docker-compose-plugin');
     expect(cloudInit).toContain('/etc/sysctl.d/99-cyber-range.conf');
     expect(cloudInit).toContain('/etc/logrotate.d/cyber-range');
@@ -296,6 +305,21 @@ describe('OpenStack OpenTofu modules static contract', () => {
     ]) {
       expect(cloudInit).toContain(dir);
     }
+
+    // Platform host attaches persistent data volume atomically via block_device and protects user_data from ForceNew rebuilds.
+    expect(platformMain).not.toContain('openstack_compute_volume_attach_v2');
+    expect(platformMain).toContain('delete_on_termination = false');
+    expect(platformMain).toContain('ignore_changes = [user_data]');
+    expect(platformMain).toContain('enable_snat = null');
+
+    // Enterprise range enforces critical invariants via blocking preconditions (not non-blocking check blocks) and omits admin-only enable_snat = true.
+    expect(enterpriseMain).not.toMatch(/^check\s+"/m);
+    expect(enterpriseMain).toContain('enable_snat = null');
+    expect(enterpriseMain).not.toContain('coalesce(try(data.');
+
+    // Single-instance network omits enable_snat when true and decouples Nova zone_id from Neutron availability_zone_hints.
+    expect(singleNetMain).toContain('enable_snat             = var.enable_snat ? null : false');
+    expect(singleNetMain).toContain('var.network_availability_zone_hints');
   });
 
   const localTofu = findLocalTofuBinary();

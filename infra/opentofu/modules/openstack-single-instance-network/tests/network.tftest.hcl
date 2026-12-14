@@ -11,7 +11,8 @@ mock_provider "openstack" {
   }
   mock_resource "openstack_networking_router_v2" {
     defaults = {
-      id = "rtr-33333333-3333-3333-3333-333333333333"
+      id          = "rtr-33333333-3333-3333-3333-333333333333"
+      enable_snat = true
     }
   }
   mock_resource "openstack_networking_router_interface_v2" {
@@ -40,8 +41,8 @@ run "creates_closed_shared_network_with_router_and_snat" {
   command = apply
 
   assert {
-    condition     = openstack_networking_subnet_v2.shared.cidr == "10.0.1.0/24" && openstack_networking_router_v2.shared.external_network_id == "ext-99999999-9999-9999-9999-999999999999" && openstack_networking_router_v2.shared.enable_snat
-    error_message = "Shared network must create subnet and SNAT-enabled external router."
+    condition     = openstack_networking_subnet_v2.shared.cidr == "10.0.1.0/24" && openstack_networking_router_v2.shared.external_network_id == "ext-99999999-9999-9999-9999-999999999999"
+    error_message = "Shared network must create subnet and external router."
   }
 
   assert {
@@ -52,6 +53,58 @@ run "creates_closed_shared_network_with_router_and_snat" {
   assert {
     condition     = output.vpc_id == output.network_id && output.vswitch_id == output.subnet_id && output.network_profile.router_id == output.router_id && length(output.resource_inventory.floating_ip_ids) == 0
     error_message = "Compatibility aliases and inventory must align with created Neutron IDs."
+  }
+}
+
+run "omits_enable_snat_for_non_admin_default_and_decouples_nova_zone_from_neutron_hints" {
+  command = plan
+  variables {
+    zone_id = "nova"
+  }
+
+  assert {
+    condition     = openstack_networking_router_v2.shared.enable_snat == true
+    error_message = "When enable_snat = true, router must omit explicit enable_snat so Neutron defaults to enable_snat_by_default = true without requiring admin privileges."
+  }
+
+  assert {
+    condition     = try(length(openstack_networking_network_v2.shared.availability_zone_hints), 0) == 0 && try(length(openstack_networking_router_v2.shared.availability_zone_hints), 0) == 0
+    error_message = "Nova zone_id must NOT be forwarded into Neutron availability_zone_hints."
+  }
+}
+
+mock_provider "openstack" {
+  alias = "explicit_snat"
+  mock_resource "openstack_networking_network_v2" {
+    defaults = { id = "net-11111111-1111-1111-1111-111111111111" }
+  }
+  mock_resource "openstack_networking_subnet_v2" {
+    defaults = { id = "sub-22222222-2222-2222-2222-222222222222" }
+  }
+  mock_resource "openstack_networking_router_v2" {
+    defaults = { id = "rtr-33333333-3333-3333-3333-333333333333" }
+  }
+  mock_resource "openstack_networking_router_interface_v2" {
+    defaults = { id = "rif-44444444-4444-4444-4444-444444444444" }
+  }
+  mock_resource "openstack_networking_secgroup_v2" {
+    defaults = { id = "sg-55555555-5555-5555-5555-555555555555" }
+  }
+}
+
+run "forwards_explicit_neutron_az_hints_and_allows_explicit_snat_disable" {
+  command = plan
+  providers = {
+    openstack = openstack.explicit_snat
+  }
+  variables {
+    enable_snat                     = false
+    network_availability_zone_hints = ["neutron-az1"]
+  }
+
+  assert {
+    condition     = openstack_networking_router_v2.shared.enable_snat == false && contains(openstack_networking_network_v2.shared.availability_zone_hints, "neutron-az1") && contains(openstack_networking_router_v2.shared.availability_zone_hints, "neutron-az1")
+    error_message = "Explicit enable_snat = false and network_availability_zone_hints must be forwarded to Neutron."
   }
 }
 

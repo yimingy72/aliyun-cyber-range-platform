@@ -9,9 +9,15 @@ mock_provider "openstack" {
       id = "sub-22222222-2222-2222-2222-222222222222"
     }
   }
+  mock_resource "openstack_networking_subnet_route_v2" {
+    defaults = {
+      id = "srt-22222222-2222-2222-2222-222222222222"
+    }
+  }
   mock_resource "openstack_networking_router_v2" {
     defaults = {
-      id = "rtr-33333333-3333-3333-3333-333333333333"
+      id          = "rtr-33333333-3333-3333-3333-333333333333"
+      enable_snat = true
     }
   }
   mock_resource "openstack_networking_router_interface_v2" {
@@ -90,7 +96,7 @@ variables {
     },
   ]
   network_interfaces = [
-    { key = "bastion-0", host_key = "bastion", device_index = 0, zone_key = "dmz", private_ip = "10.10.1.10", secondary_ips = ["10.10.1.11"] },
+    { key = "bastion-0", host_key = "bastion", device_index = 0, zone_key = "dmz", private_ip = "10.10.1.10", secondary_ips = ["10.10.1.11", "10.99.0.0/24"] },
     { key = "bastion-1", host_key = "bastion", device_index = 1, zone_key = "internal", private_ip = "172.16.10.10", secondary_ips = [] },
     { key = "app-0", host_key = "app", device_index = 0, zone_key = "internal", private_ip = "172.16.10.20", secondary_ips = [] },
   ]
@@ -105,7 +111,7 @@ variables {
   ]
   dnat_entries = [
     { key = "bastion-ssh", eip_key = "dnat-entry", host_key = "bastion", external_port = 2222, internal_port = 22, protocol = "TCP" },
-    { key = "bastion-http", eip_key = "dnat-entry", host_key = "bastion", external_port = 8080, internal_port = 80, protocol = "TCP" },
+    { key = "bastion-http", eip_key = "dnat-entry", host_key = "bastion", private_ip = "10.10.1.11", external_port = 8080, internal_port = 80, protocol = "TCP" },
   ]
   tags = {
     CloudAccountContextId = "ctx-os-01"
@@ -118,8 +124,13 @@ run "provisions_multi_zone_isolated_router_multi_nic_and_shared_dnat" {
   command = apply
 
   assert {
-    condition     = length(openstack_networking_router_v2.external) == 1 && length(openstack_networking_router_v2.internal) == 1 && length(openstack_networking_router_interface_v2.external_zones) == 1 && length(openstack_networking_router_interface_v2.internal_zones) == 1
-    error_message = "SNAT-enabled zones must attach to external router and non-SNAT zones must attach to isolated internal router."
+    condition     = length(openstack_networking_router_v2.external) == 1 && openstack_networking_router_v2.external[0].enable_snat != false && length(openstack_networking_router_v2.internal) == 1 && length(openstack_networking_router_interface_v2.external_zones) == 1 && length(openstack_networking_router_interface_v2.internal_zones) == 1
+    error_message = "SNAT-enabled zones must attach to external router (without explicit enable_snat=false) and non-SNAT zones must attach to isolated internal router."
+  }
+
+  assert {
+    condition     = length(openstack_networking_port_v2.nics["bastion-0"].fixed_ip) == 2 && length(openstack_networking_port_v2.nics["bastion-0"].allowed_address_pairs) == 1
+    error_message = "Single-IP secondary_ips must be bound as Neutron fixed_ip blocks while CIDR entries stay in allowed_address_pairs."
   }
 
   assert {
@@ -133,8 +144,46 @@ run "provisions_multi_zone_isolated_router_multi_nic_and_shared_dnat" {
   }
 
   assert {
-    condition     = length(openstack_networking_portforwarding_v2.dnat) == 2 && length(openstack_networking_floatingip_associate_v2.direct) == 0 && length(output.hosts["bastion"].dnat_endpoints) == 2 && output.public_entry.public_ip == "203.0.113.20"
-    error_message = "Multiple DNAT rules must share one unassociated Floating IP and export structured dnat_endpoints."
+    condition     = length(openstack_networking_portforwarding_v2.dnat) == 2 && openstack_networking_portforwarding_v2.dnat["bastion-http"].internal_ip_address == "10.10.1.11" && length(openstack_networking_floatingip_associate_v2.direct) == 0 && length(output.hosts["bastion"].dnat_endpoints) == 2 && output.public_entry.public_ip == "203.0.113.20"
+    error_message = "Multiple DNAT rules (including secondary fixed_ip target) must share one unassociated Floating IP and export structured dnat_endpoints."
+  }
+}
+
+run "handles_empty_or_null_protocol_and_suppresses_default_egress_on_drop_only_egress" {
+  command = plan
+  variables {
+    security_group_rules = [
+      { key = "empty-proto", host_key = "bastion", device_index = 0, direction = "ingress", action = "ACCEPT", protocol = "", port = "", cidr_block = "10.0.0.0/8" },
+      { key = "null-proto", host_key = "bastion", device_index = 0, direction = "ingress", action = "ACCEPT", protocol = null, port = "", cidr_block = "172.16.0.0/12" },
+      { key = "drop-egress-app", host_key = "app", device_index = 0, direction = "egress", action = "DROP", protocol = "ALL", port = "", cidr_block = "0.0.0.0/0" },
+    ]
+  }
+
+  assert {
+    condition     = length(openstack_networking_secgroup_rule_v2.nics) == 2 && !contains(keys(openstack_networking_secgroup_rule_v2.default_egress), "app-0") && contains(keys(openstack_networking_secgroup_rule_v2.default_egress), "bastion-0")
+    error_message = "Empty/null protocol must plan without coalesce errors, and DROP-only egress on app-0 must suppress default 0.0.0.0/0 allow-all egress."
+  }
+}
+
+run "sets_no_gateway_and_host_routes_for_non_snat_none_mode" {
+  command = plan
+  variables {
+    non_snat_zone_mode = "none"
+    network_zones = [
+      { key = "dmz", name = "DMZ", cidr = "10.10.1.0/24", enable_snat = true },
+      {
+        key         = "internal"
+        name        = "Internal"
+        cidr        = "172.16.10.0/24"
+        enable_snat = false
+        host_routes = [{ destination_cidr = "10.10.1.0/24", next_hop = "172.16.10.10" }]
+      },
+    ]
+  }
+
+  assert {
+    condition     = openstack_networking_subnet_v2.zones["internal"].no_gateway == true && openstack_networking_subnet_v2.zones["dmz"].no_gateway == false && length(openstack_networking_router_v2.internal) == 0 && length(openstack_networking_subnet_route_v2.zone_routes) == 1
+    error_message = "non_snat_zone_mode = 'none' must set no_gateway = true on non-SNAT subnets, skip internal router, and materialize host_routes."
   }
 }
 
@@ -177,39 +226,6 @@ run "supports_pure_private_topology_without_external_network" {
   }
 }
 
-run "rejects_floating_ip_used_for_both_direct_and_dnat" {
-  command = plan
-  variables {
-    eips = [
-      { key = "conflict-eip", mode = "direct", bind_host_key = "bastion", bind_device_index = 0 },
-    ]
-    dnat_entries = [
-      { key = "conflict-dnat", eip_key = "conflict-eip", host_key = "bastion", external_port = 2222, internal_port = 22, protocol = "TCP" },
-    ]
-  }
-  expect_failures = [check.floating_ip_mode_exclusivity]
-}
-
-run "rejects_unowned_dnat_private_ip" {
-  command = plan
-  variables {
-    dnat_entries = [
-      { key = "bad-ip", eip_key = "dnat-entry", host_key = "bastion", private_ip = "10.10.1.99", external_port = 2222, internal_port = 22, protocol = "TCP" },
-    ]
-  }
-  expect_failures = [check.dnat_owned_nic_targets]
-}
-
-run "rejects_public_dnat_targeting_isolated_non_snat_zone" {
-  command = plan
-  variables {
-    dnat_entries = [
-      { key = "isolated-dnat", eip_key = "dnat-entry", host_key = "app", external_port = 8080, internal_port = 80, protocol = "TCP" },
-    ]
-  }
-  expect_failures = [check.public_targets_attached_to_external_router]
-}
-
 run "supports_shared_router_mode_for_non_snat_zones" {
   command = plan
   variables {
@@ -220,4 +236,82 @@ run "supports_shared_router_mode_for_non_snat_zones" {
     condition     = length(openstack_networking_router_v2.external) == 1 && length(openstack_networking_router_v2.internal) == 0 && length(openstack_networking_router_interface_v2.shared_non_snat_zones) == 1
     error_message = "shared_router mode must attach non-SNAT zones to the external router without creating an internal router."
   }
+}
+
+run "blocks_floating_ip_used_for_both_direct_and_dnat" {
+  command = plan
+  variables {
+    eips = [
+      { key = "conflict-eip", mode = "direct", bind_host_key = "bastion", bind_device_index = 0 },
+    ]
+    dnat_entries = [
+      { key = "conflict-dnat", eip_key = "conflict-eip", host_key = "bastion", external_port = 2222, internal_port = 22, protocol = "TCP" },
+    ]
+  }
+  expect_failures = [
+    openstack_networking_floatingip_associate_v2.direct,
+    openstack_networking_portforwarding_v2.dnat,
+  ]
+}
+
+run "blocks_unowned_dnat_private_ip" {
+  command = plan
+  variables {
+    dnat_entries = [
+      { key = "bad-ip", eip_key = "dnat-entry", host_key = "bastion", private_ip = "10.10.1.99", external_port = 2222, internal_port = 22, protocol = "TCP" },
+    ]
+  }
+  expect_failures = [openstack_networking_portforwarding_v2.dnat]
+}
+
+run "blocks_public_dnat_targeting_isolated_non_snat_zone" {
+  command = plan
+  variables {
+    dnat_entries = [
+      { key = "isolated-dnat", eip_key = "dnat-entry", host_key = "app", external_port = 8080, internal_port = 80, protocol = "TCP" },
+    ]
+  }
+  expect_failures = [openstack_networking_portforwarding_v2.dnat]
+}
+
+run "rejects_all_protocol_with_port_range" {
+  command = plan
+  variables {
+    security_group_rules = [
+      { key = "bad-all-port", host_key = "bastion", device_index = 0, direction = "ingress", action = "ACCEPT", protocol = "ALL", port = "80", cidr_block = "0.0.0.0/0" },
+    ]
+  }
+  expect_failures = [var.security_group_rules]
+}
+
+run "rejects_inverted_or_out_of_range_ports" {
+  command = plan
+  variables {
+    security_group_rules = [
+      { key = "bad-range", host_key = "bastion", device_index = 0, direction = "ingress", action = "ACCEPT", protocol = "TCP", port = "8080-8000", cidr_block = "0.0.0.0/0" },
+    ]
+  }
+  expect_failures = [var.security_group_rules]
+}
+
+run "rejects_duplicate_host_device_index" {
+  command = plan
+  variables {
+    network_interfaces = [
+      { key = "bastion-a", host_key = "bastion", device_index = 0, zone_key = "dmz", private_ip = "10.10.1.10" },
+      { key = "bastion-b", host_key = "bastion", device_index = 0, zone_key = "internal", private_ip = "172.16.10.10" },
+    ]
+  }
+  expect_failures = [var.network_interfaces]
+}
+
+run "rejects_duplicate_dnat_external_tuple" {
+  command = plan
+  variables {
+    dnat_entries = [
+      { key = "dup-1", eip_key = "dnat-entry", host_key = "bastion", external_port = 8080, internal_port = 80, protocol = "TCP" },
+      { key = "dup-2", eip_key = "dnat-entry", host_key = "bastion", external_port = 8080, internal_port = 8081, protocol = "tcp" },
+    ]
+  }
+  expect_failures = [var.dnat_entries]
 }

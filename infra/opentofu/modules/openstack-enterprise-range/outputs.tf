@@ -146,6 +146,7 @@ output "resource_summary" {
     vpc_id             = openstack_networking_network_v2.zones[local.primary_zone_key].id
     network_ids        = { for key, net in openstack_networking_network_v2.zones : key => net.id }
     subnet_ids         = { for key, sub in openstack_networking_subnet_v2.zones : key => sub.id }
+    subnet_route_ids   = { for key, route in openstack_networking_subnet_route_v2.zone_routes : key => route.id }
     router_id          = local.need_external_router ? openstack_networking_router_v2.external[0].id : (local.need_internal_router ? openstack_networking_router_v2.internal[0].id : null)
     external_router_id = local.need_external_router ? openstack_networking_router_v2.external[0].id : null
     internal_router_id = local.need_internal_router ? openstack_networking_router_v2.internal[0].id : null
@@ -165,6 +166,7 @@ output "resource_summary" {
     resolved_image_ids              = { for key, host in local.hosts : key => host.image_id }
   }
   depends_on = [
+    openstack_networking_subnet_route_v2.zone_routes,
     openstack_networking_router_interface_v2.external_zones,
     openstack_networking_router_interface_v2.shared_non_snat_zones,
     openstack_networking_router_interface_v2.internal_zones,

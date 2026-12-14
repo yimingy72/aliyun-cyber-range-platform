@@ -58,9 +58,9 @@ variable "non_snat_zone_mode" {
   default     = "isolated_router"
   description = <<-EOT
     Routing strategy for zones where enable_snat = false:
-    - "isolated_router" (default): attaches non-SNAT zones to an independent internal-only Neutron router (no external_network_id) so L3 internet egress is impossible while internal zones still route east-west and multi-homed pivot hosts bridge DMZ <-> internal.
-    - "shared_router": attaches non-SNAT zones to the shared router so direct L3 east-west routing works across all subnets; internet egress must then be restricted via security_group_rules because Neutron does not support per-subnet SNAT disable on one router.
-    - "none": leaves non-SNAT zones unattached to any router (pure L2-isolated segments).
+    - "isolated_router" (default): attaches non-SNAT zones (unless no_gateway = true) to an independent internal-only Neutron router (no external_network_id) so L3 internet egress is impossible while internal zones still route east-west and multi-homed pivot hosts bridge DMZ <-> internal.
+    - "shared_router": attaches non-SNAT zones (unless no_gateway = true) to the shared router so direct L3 east-west routing works across all subnets; internet egress must then be restricted via security_group_rules because Neutron does not support per-subnet SNAT disable on one router.
+    - "none": leaves non-SNAT zones unattached to any router and automatically sets no_gateway = true on their subnets to avoid bogus default routes on multi-NIC hosts.
   EOT
   validation {
     condition     = contains(["isolated_router", "shared_router", "none"], var.non_snat_zone_mode)
@@ -71,7 +71,7 @@ variable "non_snat_zone_mode" {
 variable "default_egress_allow_all" {
   type        = bool
   default     = true
-  description = "When true, any NIC security group without explicit egress rules receives a default IPv4 allow-all egress rule; NICs with explicit egress rules use only those rules."
+  description = "When true, any NIC security group without any explicit egress rule (including DROP/DENY) receives a default IPv4 allow-all egress rule; NICs with explicit egress rules use only those rules."
 }
 
 variable "default_key_pair" {
@@ -93,13 +93,18 @@ variable "entry_host_key" {
 }
 
 variable "network_zones" {
-  description = "Logical network zones; each zone creates a dedicated Neutron network and IPv4 subnet."
+  description = "Logical network zones; each zone creates a dedicated Neutron network, IPv4 subnet (with optional no_gateway), and optional DHCP host_routes."
   type = list(object({
     key             = string
     name            = string
     cidr            = string
     enable_snat     = optional(bool)
     dns_nameservers = optional(list(string))
+    no_gateway      = optional(bool)
+    host_routes = optional(list(object({
+      destination_cidr = string
+      next_hop         = string
+    })), [])
   }))
   validation {
     condition = length(var.network_zones) > 0 && length(distinct([for z in var.network_zones : z.key])) == length(var.network_zones) && alltrue([
@@ -107,9 +112,15 @@ variable "network_zones" {
       can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", z.key)) &&
       can(cidrnetmask(z.cidr)) &&
       try(cidrsubnet(z.cidr, 0, 0) == z.cidr, false) &&
-      alltrue([for ip in coalesce(z.dns_nameservers, []) : can(cidrnetmask("${ip}/32"))])
+      alltrue([for ip in(z.dns_nameservers != null ? z.dns_nameservers : []) : can(cidrnetmask("${ip}/32"))]) &&
+      alltrue([
+        for route in z.host_routes :
+        can(cidrnetmask(route.destination_cidr)) &&
+        try(cidrsubnet(route.destination_cidr, 0, 0) == route.destination_cidr, false) &&
+        can(cidrnetmask("${route.next_hop}/32"))
+      ])
     ])
-    error_message = "Every network zone requires a unique valid key, canonical IPv4 CIDR, and valid optional DNS nameservers."
+    error_message = "Every network zone requires a unique valid key, canonical IPv4 CIDR, valid optional DNS nameservers, and valid canonical host_routes."
   }
 }
 
@@ -167,7 +178,7 @@ variable "host_user_data" {
 }
 
 variable "network_interfaces" {
-  description = "Per-host NIC definitions (ordered by device_index). Hosts omitted from this list automatically receive a primary NIC '<host_key>-0'."
+  description = "Per-host NIC definitions (ordered by device_index). Single-IP secondary_ips are bound as Neutron fixed_ip blocks (IPAM-reserved and DNAT-capable); CIDR entries are added to allowed_address_pairs. Hosts omitted here automatically receive '<host_key>-0'."
   type = list(object({
     key           = string
     host_key      = string
@@ -179,19 +190,23 @@ variable "network_interfaces" {
   }))
   default = []
   validation {
-    condition = length(distinct([for nic in var.network_interfaces : nic.key])) == length(var.network_interfaces) && alltrue([
-      for nic in var.network_interfaces :
-      can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", nic.key)) &&
-      nic.device_index >= 0 && floor(nic.device_index) == nic.device_index &&
-      (nic.private_ip == "" || can(cidrnetmask("${nic.private_ip}/32"))) &&
-      alltrue([for ip in nic.secondary_ips : can(cidrnetmask("${ip}/32")) || can(cidrnetmask(ip))])
-    ])
-    error_message = "Every network interface requires a unique key, non-negative integer device_index, and valid IPv4 primary/secondary addresses."
+    condition = (
+      length(distinct([for nic in var.network_interfaces : nic.key])) == length(var.network_interfaces) &&
+      length(distinct([for nic in var.network_interfaces : "${nic.host_key}:${nic.device_index}"])) == length(var.network_interfaces) &&
+      alltrue([
+        for nic in var.network_interfaces :
+        can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", nic.key)) &&
+        nic.device_index >= 0 && floor(nic.device_index) == nic.device_index &&
+        (nic.private_ip == "" || can(cidrnetmask("${nic.private_ip}/32"))) &&
+        alltrue([for ip in nic.secondary_ips : can(cidrnetmask("${ip}/32")) || can(cidrnetmask(ip))])
+      ])
+    )
+    error_message = "Every network interface requires a unique key, unique (host_key, device_index), non-negative integer device_index, and valid IPv4 primary/secondary addresses."
   }
 }
 
 variable "security_group_rules" {
-  description = "Per-host / per-NIC security group rules. Neutron security groups are allow-only (delete_default_rules = true); rules with action ACCEPT/ALLOW are materialized and DROP/DENY rules are ignored."
+  description = "Per-host / per-NIC security group rules. Neutron security groups are allow-only (delete_default_rules = true); rules with action ACCEPT/ALLOW are materialized and DROP/DENY rules suppress default allow-all egress without creating rules."
   type = list(object({
     key                  = string
     host_key             = string
@@ -214,17 +229,35 @@ variable "security_group_rules" {
       for r in var.security_group_rules :
       contains(["ingress", "egress", "inbound", "outbound"], lower(r.direction)) &&
       contains(["accept", "allow", "drop", "deny"], lower(r.action)) &&
-      contains(["tcp", "udp", "icmp", "all", "any", ""], lower(coalesce(r.protocol, ""))) &&
+      contains(["tcp", "udp", "icmp", "all", "any", ""], r.protocol != null ? lower(trimspace(r.protocol)) : "") &&
       (r.remote_group_nic_key != "" || can(cidrnetmask(r.cidr_block))) &&
-      (r.port_range_min == null || (r.port_range_min >= 1 && r.port_range_min <= 65535)) &&
-      (r.port_range_max == null || (r.port_range_max >= 1 && r.port_range_max <= 65535)) &&
+      (r.port_range_min == null || (r.port_range_min >= 1 && r.port_range_min <= 65535 && floor(r.port_range_min) == r.port_range_min)) &&
+      (r.port_range_max == null || (r.port_range_max >= 1 && r.port_range_max <= 65535 && floor(r.port_range_max) == r.port_range_max)) &&
       (r.port_range_min == null || r.port_range_max == null || r.port_range_min <= r.port_range_max) &&
       (
-        contains(["all", "-1", "-1/-1", ""], lower(r.port)) ||
-        can(regex("^[0-9]+([-/][0-9]+)?$", r.port))
+        # When protocol is all/any/empty/null, reject explicit port ranges.
+        contains(["all", "any", ""], r.protocol != null ? lower(trimspace(r.protocol)) : "")
+        ? (
+          r.port_range_min == null &&
+          r.port_range_max == null &&
+          contains(["all", "-1", "-1/-1", ""], lower(trimspace(r.port)))
+        )
+        : (
+          # ICMP or TCP/UDP: validate numeric port string if provided.
+          contains(["all", "-1", "-1/-1", ""], lower(trimspace(r.port))) ||
+          (
+            contains(["tcp", "udp"], r.protocol != null ? lower(trimspace(r.protocol)) : "") &&
+            can(regex("^[0-9]+([-/][0-9]+)?$", trimspace(r.port))) &&
+            tonumber(regex("^([0-9]+)", trimspace(r.port))[0]) >= 1 &&
+            tonumber(regex("^([0-9]+)", trimspace(r.port))[0]) <= 65535 &&
+            tonumber(try(regex("^[0-9]+[-/]([0-9]+)$", trimspace(r.port))[0], regex("^([0-9]+)$", trimspace(r.port))[0])) >= 1 &&
+            tonumber(try(regex("^[0-9]+[-/]([0-9]+)$", trimspace(r.port))[0], regex("^([0-9]+)$", trimspace(r.port))[0])) <= 65535 &&
+            tonumber(regex("^([0-9]+)", trimspace(r.port))[0]) <= tonumber(try(regex("^[0-9]+[-/]([0-9]+)$", trimspace(r.port))[0], regex("^([0-9]+)$", trimspace(r.port))[0]))
+          )
+        )
       )
     ])
-    error_message = "Security group rules require valid direction, action, protocol (tcp/udp/icmp/all), CIDR (or remote_group_nic_key), and port range."
+    error_message = "Security group rules require valid direction, action, protocol (tcp/udp/icmp/all), CIDR (or remote_group_nic_key), no ports when protocol is all/any/empty, and valid ascending 1..65535 port ranges."
   }
 }
 
@@ -261,7 +294,7 @@ variable "eips" {
 }
 
 variable "dnat_entries" {
-  description = "Neutron port-forwarding rules mapping (eip_key, external_port, protocol) to a target host NIC (internal_port_id, internal_ip_address, internal_port). Multiple rules may reuse one DNAT Floating IP."
+  description = "Neutron port-forwarding rules mapping (eip_key, external_port, protocol) to a target host NIC (internal_port_id, internal_ip_address, internal_port). Multiple rules may reuse one DNAT Floating IP on distinct (external_port, protocol) pairs."
   type = list(object({
     key           = string
     eip_key       = string
@@ -276,15 +309,19 @@ variable "dnat_entries" {
   }))
   default = []
   validation {
-    condition = length(distinct([for d in var.dnat_entries : d.key])) == length(var.dnat_entries) && alltrue([
-      for d in var.dnat_entries :
-      can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", d.key)) &&
-      contains(["tcp", "udp"], lower(d.protocol)) &&
-      d.external_port >= 1 && d.external_port <= 65535 && floor(d.external_port) == d.external_port &&
-      d.internal_port >= 1 && d.internal_port <= 65535 && floor(d.internal_port) == d.internal_port &&
-      (d.private_ip == null || d.private_ip == "" || can(cidrnetmask("${d.private_ip}/32")))
-    ])
-    error_message = "Every DNAT entry requires a unique key, tcp/udp protocol, valid 1..65535 ports, and optional valid IPv4 private_ip."
+    condition = (
+      length(distinct([for d in var.dnat_entries : d.key])) == length(var.dnat_entries) &&
+      length(distinct([for d in var.dnat_entries : "${d.eip_key}:${d.external_port}:${lower(d.protocol)}"])) == length(var.dnat_entries) &&
+      alltrue([
+        for d in var.dnat_entries :
+        can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", d.key)) &&
+        contains(["tcp", "udp"], lower(d.protocol)) &&
+        d.external_port >= 1 && d.external_port <= 65535 && floor(d.external_port) == d.external_port &&
+        d.internal_port >= 1 && d.internal_port <= 65535 && floor(d.internal_port) == d.internal_port &&
+        (d.private_ip == null || d.private_ip == "" || can(cidrnetmask("${d.private_ip}/32")))
+      ])
+    )
+    error_message = "Every DNAT entry requires a unique key, unique (eip_key, external_port, protocol), tcp/udp protocol, valid 1..65535 ports, and optional valid IPv4 private_ip."
   }
 }
 

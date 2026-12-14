@@ -43,7 +43,17 @@ variable "region" {
 variable "zone_id" {
   type        = string
   default     = ""
-  description = "Optional OpenStack availability zone hint for network/router placement."
+  description = "Optional Nova compute availability zone metadata recorded in network_profile (NOT forwarded to Neutron availability_zone_hints)."
+}
+
+variable "network_availability_zone_hints" {
+  type        = list(string)
+  default     = []
+  description = "Optional Neutron availability zone hints for network/router scheduling. Leave empty on ML2/OVN or single-AZ Neutron deployments."
+  validation {
+    condition     = alltrue([for az in var.network_availability_zone_hints : length(trimspace(az)) > 0])
+    error_message = "network_availability_zone_hints entries must be non-empty strings."
+  }
 }
 
 variable "resource_name_prefix" {
