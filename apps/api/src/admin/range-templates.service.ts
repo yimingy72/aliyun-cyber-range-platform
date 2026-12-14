@@ -809,7 +809,15 @@ export class RangeTemplatesService {
       hostKeys.add(host.key);
     }
 
-    if (!hostKeys.has(topologySpec.publicEntry.hostKey)) {
+    const containerKeys = new Set(
+      Array.isArray((topologySpec as { containers?: Array<{ key?: string }> }).containers)
+        ? ((topologySpec as { containers?: Array<{ key?: string }> }).containers ?? [])
+            .map((c) => c?.key)
+            .filter((k): k is string => typeof k === 'string' && Boolean(k))
+        : [],
+    );
+
+    if (!hostKeys.has(topologySpec.publicEntry.hostKey) && !containerKeys.has(topologySpec.publicEntry.hostKey)) {
       throw new BadRequestException(
         `Public entry host does not exist in hosts: ${topologySpec.publicEntry.hostKey}`,
       );
@@ -1028,6 +1036,7 @@ export class RangeTemplatesService {
 
     const zoneKeys = new Set<string>();
     const hostKeys = new Set<string>();
+    const containerKeys = new Set<string>();
 
     for (const zoneValue of networkZones) {
       const zone = this.readJsonObject(zoneValue, 'scenarioTemplateSpec.networkZones[]');
@@ -1056,9 +1065,29 @@ export class RangeTemplatesService {
       hostKeys.add(hostKey);
     }
 
+    const containers = Array.isArray(scenarioTemplateSpec.containers) ? scenarioTemplateSpec.containers : [];
+    for (const containerValue of containers) {
+      const container = this.readJsonObject(containerValue, 'scenarioTemplateSpec.containers[]');
+      const containerKey = this.readRequiredString(container.key, 'scenarioTemplateSpec.containers[].key');
+      const zoneKey = this.readRequiredString(
+        container.zoneKey,
+        `scenarioTemplateSpec.containers[${containerKey}].zoneKey`,
+      );
+
+      if (hostKeys.has(containerKey) || containerKeys.has(containerKey)) {
+        throw new BadRequestException(`Duplicate scenario container key: ${containerKey}`);
+      }
+
+      if (!zoneKeys.has(zoneKey)) {
+        throw new BadRequestException(`Scenario container ${containerKey} references unknown network zone: ${zoneKey}`);
+      }
+
+      containerKeys.add(containerKey);
+    }
+
     const entryHostKey = this.readRequiredString(topology.entryHostKey, 'scenarioTemplateSpec.topology.entryHostKey');
 
-    if (!hostKeys.has(entryHostKey)) {
+    if (!hostKeys.has(entryHostKey) && !containerKeys.has(entryHostKey)) {
       throw new BadRequestException(`Scenario entry host does not exist in hosts: ${entryHostKey}`);
     }
   }
@@ -1127,6 +1156,7 @@ export class RangeTemplatesService {
 
     const zoneKeys = new Set<string>();
     const hostKeys = new Set<string>();
+    const containerKeys = new Set<string>();
     const natGatewayKeys = new Set<string>();
     const eipKeys = new Set<string>();
 
@@ -1147,6 +1177,24 @@ export class RangeTemplatesService {
       hostKeys.add(hostKey);
     }
 
+    const containers = Array.isArray(compiledProvisionSpec.containers) ? compiledProvisionSpec.containers : [];
+    for (const containerValue of containers) {
+      const container = this.readJsonObject(containerValue, 'compiledProvisionSpec.containers[]');
+      const containerKey = this.readRequiredString(container.key, 'compiledProvisionSpec.containers[].key');
+      const zoneKey = this.readRequiredString(
+        container.zoneKey,
+        `compiledProvisionSpec.containers[${containerKey}].zoneKey`,
+      );
+
+      if (!zoneKeys.has(zoneKey)) {
+        throw new BadRequestException(
+          `Compiled provision container ${containerKey} references unknown network zone: ${zoneKey}`,
+        );
+      }
+
+      containerKeys.add(containerKey);
+    }
+
     for (const natGatewayValue of natGateways) {
       const natGateway = this.readJsonObject(natGatewayValue, 'compiledProvisionSpec.natGateways[]');
       natGatewayKeys.add(this.readRequiredString(natGateway.key, 'compiledProvisionSpec.natGateways[].key'));
@@ -1159,7 +1207,7 @@ export class RangeTemplatesService {
 
     const entryHostKey = this.readRequiredString(topology.entryHostKey, 'compiledProvisionSpec.topology.entryHostKey');
 
-    if (!hostKeys.has(entryHostKey)) {
+    if (!hostKeys.has(entryHostKey) && !containerKeys.has(entryHostKey)) {
       throw new BadRequestException(`Compiled provision entry host does not exist in hosts: ${entryHostKey}`);
     }
 
@@ -1194,7 +1242,7 @@ export class RangeTemplatesService {
       );
       const eipKey = this.readRequiredString(dnatEntry.eipKey, 'compiledProvisionSpec.dnatEntries[].eipKey');
 
-      if (!hostKeys.has(hostKey)) {
+      if (!hostKeys.has(hostKey) && !containerKeys.has(hostKey)) {
         throw new BadRequestException(`Compiled provision DNAT entry references unknown host: ${hostKey}`);
       }
 
@@ -1279,6 +1327,13 @@ export class RangeTemplatesService {
     const issues: string[] = [];
     const zoneKeys = new Set(topologySpec.networkZones.map((zone) => zone.key));
     const hostKeys = new Set(topologySpec.hosts.map((host) => host.key));
+    const containerKeys = new Set(
+      Array.isArray((topologySpec as { containers?: Array<{ key?: string }> }).containers)
+        ? ((topologySpec as { containers?: Array<{ key?: string }> }).containers ?? [])
+            .map((container) => container.key)
+            .filter((key): key is string => typeof key === 'string' && key.length > 0)
+        : [],
+    );
     const switchResourcesByZoneKey = new Map<string, Record<string, unknown>>();
     const hostResourcesById = new Map<string, Record<string, unknown>>();
     const natGatewayResourcesById = new Map<string, Record<string, unknown>>();
@@ -1451,7 +1506,7 @@ export class RangeTemplatesService {
 
         if (!backendHostKey) {
           issues.push(`Compiled DNAT entry is missing backendHostKey: ${resource.id}`);
-        } else if (!hostKeys.has(backendHostKey)) {
+        } else if (!hostKeys.has(backendHostKey) && !containerKeys.has(backendHostKey)) {
           issues.push(`Compiled DNAT entry references unknown backend host target: ${backendHostKey}`);
         }
       }

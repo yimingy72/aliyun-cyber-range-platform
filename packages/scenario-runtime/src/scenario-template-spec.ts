@@ -209,6 +209,7 @@ export type ScenarioTemplateContainer = {
   privileged?: boolean;
   capabilitiesAdd?: string[];
   publicAccess?: ScenarioTemplateContainerPublicAccess;
+  dnat?: ScenarioTemplateDnatConfig;
   command?: string[];
   entrypoint?: string[];
   securityGroupRules?: ScenarioTemplateSecurityGroupRule[];

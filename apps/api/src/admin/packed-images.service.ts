@@ -699,7 +699,17 @@ export class PackedImagesService {
         ? encryptPackedImageAssetConfig(identity, assetConfig)
         : undefined;
       const sourceSnapshotBaseline = {
-        kind: 'openstack_pack_v1',
+        kind: 'native_openstack_pack_snapshot_baseline_v1',
+        id: identity.id,
+        cloudProvider: identity.cloudProvider,
+        cloudWorkspaceId: identity.cloudWorkspaceId,
+        cloudAccountContextId: identity.cloudAccountContextId,
+        cloudAccountUid: identity.cloudAccountUid,
+        regionId: identity.regionId,
+        ownerUserId: identity.ownerUserId,
+        sourceRangeInstanceId: identity.sourceRangeInstanceId,
+        sourceHostKey: identity.sourceHostKey,
+        sourceInstanceId: identity.sourceInstanceId,
         bootMode: sourceDiskIds.length > 0 ? 'volume' : 'ephemeral',
         sourceDiskIds,
         fallbackDiskSizeGiB,

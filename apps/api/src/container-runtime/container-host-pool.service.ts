@@ -1049,6 +1049,13 @@ export class ContainerHostPoolService {
     };
   }
 
+  async destroyHostByKey(hostKey: string): Promise<void> {
+    const host = this.hosts.get(hostKey);
+    if (!host) return;
+    await this.driver.destroyHost(host);
+    this.releaseHostResources(host);
+  }
+
   async reconcileIdlePool(now = this.clock()): Promise<PoolReconcileSummary> {
     const nowMs = now.getTime();
     const reclaimedHostKeys: string[] = [];
@@ -1225,6 +1232,11 @@ export class ContainerHostPoolService {
 
     if (access.mode === 'http_proxy') {
       const hostPort = this.allocateProxyHighPort(host, singleInstanceId);
+      const useFloatingIp =
+        Boolean(host.managementFloatingIp?.trim()) &&
+        (this.config.infrastructure?.externalPlatformMode === true ||
+          host.dockerEndpoint.includes(host.managementFloatingIp!.trim()));
+      const reachableHostIp = useFloatingIp ? host.managementFloatingIp!.trim() : host.managementIp;
       return {
         allocatedProxyPort: hostPort,
         platformAllocatedPorts: [
@@ -1239,10 +1251,10 @@ export class ContainerHostPoolService {
           mode: 'http_proxy',
           singleInstanceId,
           ownerId,
-          targetHostIp: host.managementIp,
+          targetHostIp: reachableHostIp,
           hostPort,
           containerPort,
-          upstreamUrl: `http://${host.managementIp}:${hostPort}`,
+          upstreamUrl: `http://${reachableHostIp}:${hostPort}`,
           pathPrefix: access.pathPrefix ?? `/containers/${singleInstanceId}`,
           requirePlatformUserAuth: true,
         },

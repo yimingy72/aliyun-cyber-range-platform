@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto';
+import type { CompiledContainerNode } from '@aliyun-cyber-range/scenario-runtime';
 import { isOpenStackIdentifier } from '../../admin/openstack-types';
+import {
+  planRangeContainerHostPlacement,
+  type ContainerHostFlavorTier,
+  type OpenTofuContainerHostPortInput,
+} from '../../container-runtime/container-host-placement-planner';
+import type { OpenStackContainerNodeSpec } from '../../container-runtime/container-runtime.types';
 import type { EnterpriseProvisionPlan } from '../enterprise-provision-plan';
 import { buildOpenStackUserData } from '../openstack-user-data';
 import type { ResolvedProvisioningRuntimeConfig } from '../provisioning.types';
@@ -45,6 +52,10 @@ export type RenderOpenStackRangeVariablesInput = {
   neutronTagsSupported?: boolean;
   /** Optional allow-list override if caller wants DROP rules suppressed with warning instead of throwing. */
   allowDropRuleSuppression?: boolean;
+  /** Optional compiled container nodes for OpenStack hybrid VM+Container ranges. */
+  compiledContainers?: CompiledContainerNode[];
+  /** Optional container host flavor tiers used for elastic multi-host bin-packing. */
+  containerHostFlavorTiers?: ContainerHostFlavorTier[];
 };
 
 export type RenderedOpenStackSecurityGroupRule = {
@@ -124,6 +135,7 @@ export type OpenStackRangeRenderedVariables = {
     name: string;
     description: string;
   }>;
+  container_host_ports?: OpenTofuContainerHostPortInput[];
   security_group_rules: RenderedOpenStackSecurityGroupRule[];
   snat_entries: Array<{
     key: string;
@@ -144,6 +156,7 @@ export type OpenStackRangeRenderedVariables = {
     eip_key: string;
     host_key: string;
     nic_key: string;
+    reserved_port_key?: string;
     device_index: number | null;
     private_ip: string;
     external_port: number;
@@ -387,6 +400,81 @@ export function renderOpenStackRangeVariables(
     }
   }
 
+  const compiledContainers = input.compiledContainers ?? [];
+  const containerByKey = new Map(compiledContainers.map((c) => [c.key, c]));
+
+  const reservedPorts: OpenStackRangeRenderedVariables['reserved_ports'] = compiledContainers.map((c) => ({
+    key: c.key,
+    zone_key: c.zoneKey,
+    ip_address: c.fixedIp,
+    name: `${plan.resourceNamePrefix}-ctr-${c.key}`.slice(0, 64),
+    description: `RangeInstance=${input.rangeInstanceId} ContainerNode=${c.key}`,
+  }));
+
+  let containerHostPorts: OpenTofuContainerHostPortInput[] = [];
+  if (compiledContainers.length > 0) {
+    const flavorTiers: ContainerHostFlavorTier[] =
+      input.containerHostFlavorTiers && input.containerHostFlavorTiers.length > 0
+        ? input.containerHostFlavorTiers
+        : [
+            {
+              tierKey: 'default',
+              flavorName: 'cr.2c4g',
+              vcpus: 2,
+              memoryMb: 4096,
+              diskGb: 40,
+            },
+          ];
+    const zoneCidrByKey = new Map(plan.networkZones.map((z) => [z.key, z.cidr]));
+    const rangeCidrs = [plan.network.vpcCidr, ...(plan.network.secondaryVpcCidrs ?? [])].filter(Boolean);
+    const placementNodes: OpenStackContainerNodeSpec[] = compiledContainers.map((c) => {
+      const securityRules: NonNullable<OpenStackContainerNodeSpec['securityRules']> = [
+        ...rangeCidrs.map((cidr) => ({
+          direction: 'ingress' as const,
+          action: 'accept' as const,
+          protocol: 'all' as const,
+          remoteIpPrefix: cidr,
+          description: `Allow intra-range traffic from ${cidr}`,
+        })),
+        ...plan.dnatEntries
+          .filter((entry) => entry.backendHostKey === c.key)
+          .map((entry) => ({
+            direction: 'ingress' as const,
+            action: 'accept' as const,
+            protocol: (entry.protocol.trim().toLowerCase() === 'udp' ? 'udp' : 'tcp') as 'tcp' | 'udp',
+            portRangeMin: entry.internalPort,
+            portRangeMax: entry.internalPort,
+            remoteIpPrefix: '0.0.0.0/0',
+            description: `Allow DNAT ingress ${entry.key}`,
+          })),
+      ];
+      return {
+        nodeKey: c.key,
+        name: c.name,
+        image: c.image,
+        zoneKey: c.zoneKey,
+        subnetCidr: zoneCidrByKey.get(c.zoneKey) ?? '10.20.1.0/24',
+        fixedIp: c.fixedIp,
+        ports: c.ports,
+        env: c.env,
+        cpuLimit: c.cpuLimit,
+        memoryLimitMb: c.memoryLimitMb,
+        diskQuotaGb: c.diskQuotaGb,
+        privileged: c.privileged,
+        capabilitiesAdd: c.capabilitiesAdd,
+        command: c.command,
+        entrypoint: c.entrypoint,
+        securityRules,
+      };
+    });
+    const placement = planRangeContainerHostPlacement({
+      rangeInstanceId: input.rangeInstanceId,
+      nodes: placementNodes,
+      flavorTiers,
+    });
+    containerHostPorts = placement.openTofuContainerHostPorts;
+  }
+
   // Validate SNAT / DNAT / EIP references.
   for (const entry of plan.snatEntries) {
     if (!networkKeys.has(entry.sourceZoneKey)) {
@@ -399,7 +487,7 @@ export function renderOpenStackRangeVariables(
   const dnatUniqueness = new Set<string>();
   const dnatEntries: OpenStackRangeRenderedVariables['dnat_entries'] = [];
   for (const entry of plan.dnatEntries) {
-    if (!hostKeys.has(entry.backendHostKey)) {
+    if (!hostKeys.has(entry.backendHostKey) && !containerByKey.has(entry.backendHostKey)) {
       throw new Error(`OpenStack DNAT 规则「${entry.key}」引用了未知后端主机 ${entry.backendHostKey}。`);
     }
     const eip = eipByKey.get(entry.eipKey);
@@ -430,6 +518,26 @@ export function renderOpenStackRangeVariables(
       throw new Error(`OpenStack DNAT 存在重复映射（${tuple}）。`);
     }
     dnatUniqueness.add(tuple);
+
+    const targetContainer = containerByKey.get(entry.backendHostKey);
+    if (targetContainer) {
+      dnatEipKeys.add(entry.eipKey);
+      dnatZoneKeys.add(targetContainer.zoneKey);
+      dnatEntries.push({
+        key: entry.key,
+        eip_key: entry.eipKey,
+        host_key: '',
+        nic_key: '',
+        reserved_port_key: targetContainer.key,
+        device_index: null,
+        private_ip: entry.backendPrivateIp ?? targetContainer.fixedIp,
+        external_port: entry.externalPort,
+        internal_port: entry.internalPort,
+        protocol,
+        description: entry.name.slice(0, 128),
+      });
+      continue;
+    }
 
     const matchingNic = entry.backendPrivateIp
       ? interfaces.find(
@@ -730,12 +838,13 @@ export function renderOpenStackRangeVariables(
     default_key_pair: defaultKeyPair,
     default_config_drive: defaultConfigDrive,
     enable_neutron_tags: input.neutronTagsSupported !== false,
-    entry_host_key: plan.entryHostKey,
+    entry_host_key: hostKeys.has(plan.entryHostKey) ? plan.entryHostKey : (hosts[0]?.key ?? ''),
     network_zones: networkZones,
     hosts,
     host_user_data: hostUserData,
     network_interfaces: interfaces,
-    reserved_ports: [],
+    reserved_ports: reservedPorts,
+    ...(containerHostPorts.length ? { container_host_ports: containerHostPorts } : {}),
     security_group_rules: securityGroupRules,
     snat_entries: plan.snatEntries.map((entry) => ({
       key: entry.key,

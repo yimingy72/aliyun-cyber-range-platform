@@ -339,7 +339,17 @@ export class HostBootstrapTokenService {
     if (context.hostKey.trim() !== decoded.hostKey) {
       throw new HostBootstrapTokenError('HOST_KEY_MISMATCH', 'Host bootstrap token hostKey mismatch.');
     }
-    if (decoded.expectedManagementIp && context.sourceIp.trim() !== decoded.expectedManagementIp) {
+    const allowedNatIps = new Set(
+      (process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    if (
+      decoded.expectedManagementIp &&
+      context.sourceIp.trim() !== decoded.expectedManagementIp &&
+      !allowedNatIps.has(context.sourceIp.trim())
+    ) {
       throw new HostBootstrapTokenError(
         'SOURCE_IP_MISMATCH',
         'Host bootstrap token source IP does not match expected management IP.',
@@ -445,7 +455,17 @@ export class HostBootstrapTokenService {
     if (context.hostKey.trim() !== decoded.hostKey) {
       throw new HostBootstrapTokenError('HOST_KEY_MISMATCH', 'Host bootstrap token hostKey mismatch.');
     }
-    if (decoded.expectedManagementIp && context.sourceIp.trim() !== decoded.expectedManagementIp) {
+    const allowedNatIps = new Set(
+      (process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    if (
+      decoded.expectedManagementIp &&
+      context.sourceIp.trim() !== decoded.expectedManagementIp &&
+      !allowedNatIps.has(context.sourceIp.trim())
+    ) {
       throw new HostBootstrapTokenError(
         'SOURCE_IP_MISMATCH',
         'Host bootstrap token source IP does not match expected management IP.',

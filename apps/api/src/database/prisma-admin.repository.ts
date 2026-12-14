@@ -1948,11 +1948,15 @@ export class PrismaAdminRepository implements AdminRepository {
   async claimNodeResetIntent(job: ProvisionJobRecord, target: NonNullable<ProvisionJobTopologySnapshot['nodeReset']>, verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>) {
     return this.prisma.$transaction(async tx => {
       if (verifyTeaching) await verifyTeaching(tx);
+      const isOpenStack = target.provider === 'openstack';
       const [locked] = await tx.$queryRaw<{ id: string }[]>`SELECT i.id FROM "RangeInstance" i WHERE i.id = ${job.rangeInstanceId}
         AND i."cloudWorkspaceId" = ${target.cloudWorkspaceId} AND i."lastJobId" = ${job.id} AND i.status = 'running'
         AND i."ownerUserId" IS NOT DISTINCT FROM ${target.ownerUserId} AND (i."expiresAt" IS NULL OR i."expiresAt" > clock_timestamp())
         AND i."resourceSummary"->'hostIds'->>${target.nodeId} = ${target.instanceId}
-        AND i."resourceSummary"->'systemDiskIds'->>${target.nodeId} = ${target.systemDiskId} FOR UPDATE`;
+        AND (
+          (${isOpenStack} AND COALESCE(i."resourceSummary"->'systemDiskIds'->>${target.nodeId}, i."resourceSummary"->'hostIds'->>${target.nodeId}) = ${target.systemDiskId})
+          OR (NOT ${isOpenStack} AND i."resourceSummary"->'systemDiskIds'->>${target.nodeId} = ${target.systemDiskId})
+        ) FOR UPDATE`;
       if (!locked || !job.startedAt) return false;
       const [claim] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "ProvisionJob" WHERE id = ${job.id} AND "rangeInstanceId" = ${job.rangeInstanceId}
         AND "cloudWorkspaceId" = ${target.cloudWorkspaceId} AND "jobType" = 'reset' AND status = 'running' AND "startedAt" = ${job.startedAt} FOR UPDATE`;

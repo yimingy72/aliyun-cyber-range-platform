@@ -3,7 +3,7 @@ import { WorkspaceAttachmentStorage } from './teaching/workspace-attachment-stor
 import { TeachingEnvironmentRebuildService } from './teaching/teaching-environment-rebuild.service';
 import { LearnerEnvironmentService } from './teaching/learner-environment.service';
 import { LearnerRangeNodePowerService } from './teaching/learner-range-node-power.service';
-import { LearnerInstancesController } from './teaching/learner-instances.controller';
+import { LearnerInstanceAccessController, LearnerInstancesController } from './teaching/learner-instances.controller';
 import { TeachingBillingController } from './teaching/teaching-billing.controller';
 import { TeachingInstancesController } from './teaching/teaching-instances.controller';
 import { ClassHostAccessController } from './teaching/class-host-access.controller';
@@ -60,6 +60,7 @@ import {
   PrismaContainerRuntimeTokenStore,
   RealOpenStackContainerHostDriver,
   deriveContainerRuntimeSubkey,
+  readPemFromEnvOrFile,
 } from './container-runtime';
 import { CloudAccountContextsController } from './admin/cloud-account-contexts.controller';
 import { CloudAccountContextsService } from './admin/cloud-account-contexts.service';
@@ -223,6 +224,7 @@ function resolveProjectRootDir() {
     TeachingInstancesController,
     TeachingBillingController,
     LearnerInstancesController,
+    LearnerInstanceAccessController,
     TeachingTheoryContentController,
     TeachingTheoryAssessmentController,
     LearningTheoryAssessmentController,
@@ -273,14 +275,66 @@ function resolveProjectRootDir() {
     OpenStackContainerImagesService,
     {
       provide: CONTAINER_HOST_POOL_CONFIG,
-      useFactory: () => ({
-        poolId: process.env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
-        minWarmHosts: Math.max(0, Number.parseInt(process.env.OPENSTACK_CONTAINER_MIN_WARM_HOSTS ?? '0', 10) || 0),
-        maxPoolHosts: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_POOL_HOSTS ?? '20', 10) || 20),
-        idleTtlMs: Math.max(60_000, Number.parseInt(process.env.OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS ?? '1800000', 10) || 1_800_000),
-        maxSingleContainersPerHost: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST ?? '16', 10) || 16),
-        privateRegistryUrl: process.env.OPENSTACK_REGISTRY_URL?.trim() || 'http://registry:5000',
-      }),
+      useFactory: () => {
+        const mgmtNetworkId = process.env.OPENSTACK_CONTAINER_MGMT_NETWORK_ID?.trim() || '';
+        const mgmtSubnetId = process.env.OPENSTACK_CONTAINER_MGMT_SUBNET_ID?.trim() || '';
+        const mgmtSecurityGroupId = process.env.OPENSTACK_CONTAINER_MGMT_SG_ID?.trim() || '';
+        const dockerTlsCaCertPem = readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH');
+        const privateRegistryCaCertPem = readPemFromEnvOrFile('OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM', 'OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH');
+        const controlPlaneCidrs = (process.env.OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const platformSourceCidrs = (process.env.OPENSTACK_CONTAINER_PLATFORM_SOURCE_CIDRS ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const externalPlatformMode =
+          process.env.OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE === 'true' ||
+          process.env.OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE === '1';
+        const dockerMtu = Number.parseInt(process.env.OPENSTACK_CONTAINER_DOCKER_MTU ?? '1450', 10) || 1450;
+        const infrastructure =
+          mgmtNetworkId && mgmtSubnetId && mgmtSecurityGroupId
+            ? {
+                poolId: process.env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
+                resourceNamePrefix: process.env.OPENSTACK_CONTAINER_RESOURCE_PREFIX?.trim() || 'cr-chost',
+                managementNetworkId: mgmtNetworkId,
+                managementSubnetId: mgmtSubnetId,
+                managementSubnetCidr: process.env.OPENSTACK_CONTAINER_MGMT_SUBNET_CIDR?.trim() || '10.90.0.0/24',
+                managementSecurityGroupId: mgmtSecurityGroupId,
+                dockerTlsPort: Number.parseInt(process.env.OPENSTACK_DOCKER_TLS_PORT ?? '2376', 10) || 2376,
+                dockerMtu,
+                controlPlaneCidrs,
+                bootstrapEndpointUrl: process.env.OPENSTACK_CONTAINER_BOOTSTRAP_URL?.trim() || '',
+                dockerTlsCaCertPem,
+                goldenImageId: process.env.OPENSTACK_CONTAINER_GOLDEN_IMAGE_ID?.trim() || undefined,
+                flavorId: process.env.OPENSTACK_CONTAINER_FLAVOR_ID?.trim() || undefined,
+                flavorName: process.env.OPENSTACK_CONTAINER_FLAVOR_NAME?.trim() || 'cr.2c4g',
+                availabilityZone: process.env.OPENSTACK_CONTAINER_AVAILABILITY_ZONE?.trim() || undefined,
+                externalPlatformMode,
+                externalNetworkId: process.env.OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID?.trim() || undefined,
+                ...(platformSourceCidrs.length ? { platformSourceCidrs } : {}),
+                privateRegistryEndpoint:
+                  process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
+                  process.env.OPENSTACK_REGISTRY_URL?.trim() ||
+                  undefined,
+                ...(privateRegistryCaCertPem ? { privateRegistryCaCertPem } : {}),
+              }
+            : undefined;
+        return {
+          poolId: process.env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
+          minWarmHosts: Math.max(0, Number.parseInt(process.env.OPENSTACK_CONTAINER_MIN_WARM_HOSTS ?? '0', 10) || 0),
+          maxPoolHosts: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_POOL_HOSTS ?? '20', 10) || 20),
+          idleTtlMs: Math.max(60_000, Number.parseInt(process.env.OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS ?? '1800000', 10) || 1_800_000),
+          maxSingleContainersPerHost: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST ?? '16', 10) || 16),
+          dockerMtu,
+          privateRegistryUrl:
+            process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
+            process.env.OPENSTACK_REGISTRY_URL?.trim() ||
+            'http://registry:5000',
+          ...(infrastructure ? { infrastructure } : {}),
+        };
+      },
     },
     RealOpenStackContainerHostDriver,
     { provide: OPENSTACK_CONTAINER_HOST_DRIVER, useExisting: RealOpenStackContainerHostDriver },
@@ -289,9 +343,9 @@ function resolveProjectRootDir() {
       useFactory: () => (host: { dockerEndpoint: string }) =>
         new DockerMtlsClient({
           endpoint: host.dockerEndpoint,
-          caCertPem: process.env.OPENSTACK_DOCKER_CA_CERT_PEM ?? '',
-          clientCertPem: process.env.OPENSTACK_DOCKER_CLIENT_CERT_PEM ?? '',
-          clientKeyPem: process.env.OPENSTACK_DOCKER_CLIENT_KEY_PEM ?? '',
+          caCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH'),
+          clientCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_CERT_PEM', 'OPENSTACK_DOCKER_CLIENT_CERT_PATH'),
+          clientKeyPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_KEY_PEM', 'OPENSTACK_DOCKER_CLIENT_KEY_PATH'),
         }),
     },
     ContainerHostPoolService,
@@ -320,10 +374,15 @@ function resolveProjectRootDir() {
     },
     {
       provide: CONTAINER_EXEC_CLIENT_RESOLVER,
-      useFactory: (pool: ContainerHostPoolService) => ({
-        resolveDockerClient: async (hostKey: string) => pool.getDockerClientForHost(hostKey),
+      useFactory: (pool: ContainerHostPoolService, persistence: ContainerHostPoolPersistenceService) => ({
+        resolveDockerClient: async (hostKey: string) => {
+          if (!pool.getHost(hostKey)) {
+            await persistence.hydrateHostIntoPool(hostKey);
+          }
+          return pool.getDockerClientForHost(hostKey);
+        },
       }),
-      inject: [ContainerHostPoolService],
+      inject: [ContainerHostPoolService, ContainerHostPoolPersistenceService],
     },
     ContainerExecTerminalService,
     ContainerExecWsGateway,
@@ -398,10 +457,16 @@ function resolveProjectRootDir() {
     },
     {
       provide: RANGE_PROVISIONER,
-      useFactory: () =>
+      useFactory: (
+        containerPool: ContainerHostPoolService,
+        containerPersistence: ContainerHostPoolPersistenceService,
+      ) =>
         createRangeProvisionerFromEnv({
           projectRootDir: resolveProjectRootDir(),
+          containerPool,
+          containerPersistence,
         }),
+      inject: [ContainerHostPoolService, ContainerHostPoolPersistenceService],
     },
   ],
 })

@@ -155,6 +155,51 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     return rows as PersistedContainerHostNode[];
   }
 
+  async hydrateHostIntoPool(hostKey: string, cloudWorkspaceId?: string): Promise<boolean> {
+    if (!this.poolService) return false;
+    if (this.poolService.getHost(hostKey)) return true;
+    const row = await this.prisma.containerHostPoolNode.findFirst({
+      where: {
+        hostKey,
+        ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+        state: { not: 'destroyed' },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (!row || !row.dockerEndpoint) return false;
+    const allocated = (row.allocatedPortsJson && typeof row.allocatedPortsJson === 'object'
+      ? (row.allocatedPortsJson as Record<string, unknown>)
+      : {}) as {
+      proxyPorts?: Record<string, number>;
+      tcpForwardPorts?: Record<string, number>;
+      activeSingleContainerIds?: string[];
+    };
+    this.poolService.registerHost({
+      hostKey: row.hostKey,
+      instanceId: row.novaServerId,
+      poolId: row.poolId,
+      managementPortId: row.managementPortId ?? '',
+      managementIp: row.managementIp,
+      managementFloatingIp: row.managementFloatingIp ?? null,
+      dockerEndpoint: row.dockerEndpoint,
+      availabilityZone: row.availabilityZone ?? 'nova',
+      state: (row.state as ContainerHostRecord['state']) || 'warm',
+      usernsRemapEnabled: row.usernsRemapEnabled,
+      leasedRangeInstanceId: row.leasedRangeInstanceId ?? null,
+      leasedSingleInstanceId: row.leasedSingleInstanceId ?? null,
+      activeSingleContainerIds: Array.isArray(allocated.activeSingleContainerIds) ? allocated.activeSingleContainerIds : [],
+      allocatedProxyPorts: allocated.proxyPorts ?? {},
+      allocatedTcpForwardPorts: allocated.tcpForwardPorts ?? {},
+      attachedZonePorts: (row.attachedZonesJson && typeof row.attachedZonesJson === 'object' && !Array.isArray(row.attachedZonesJson)
+        ? (row.attachedZonesJson as unknown as ContainerHostRecord['attachedZonePorts'])
+        : {}),
+      createdAt: row.createdAt.toISOString(),
+      lastUsedAt: row.lastUsedAt.toISOString(),
+      healthy: row.healthy,
+    });
+    return true;
+  }
+
   async recordLease(input: {
     cloudWorkspaceId: string;
     hostKey: string;

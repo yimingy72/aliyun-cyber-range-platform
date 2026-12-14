@@ -15,6 +15,7 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   { method: 'POST', path: /^\/admin\/openstack\/container-images$/, all: ['range.image.write'] },
   { method: 'DELETE', path: /^\/admin\/openstack\/container-images\/[^/]+$/, all: ['range.image.delete'] },
   { method: 'GET', path: /^\/admin\/openstack\/containers\/hosts$/, all: ['platform.settings.manage'], platform: true },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/hosts\/[^/]+\/destroy$/, all: ['platform.settings.manage'], platform: true },
   { method: 'GET', path: /^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/, all: ['range.instance.read'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/proxy-session$/, all: ['range.instance.read'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/single$/, all: ['range.instance.create'] },
@@ -122,5 +123,6 @@ export function internallyAuthorizedRoute(method: string, path: string) {
     || /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(path) && method === 'POST'
     || ['GET', 'POST'].includes(method) && /^\/admin\/instance-(?:power|expiry)\/teaching_single\/[^/]+(?:\/preview|\/cancel|\/jobs\/[^/]+\/verify)?$/.test(path)
     || /^\/admin\/learning\/theory(?:\/|$)/.test(path)
+    || method === 'POST' && /^\/learner\/instances\/[^/]+\/(?:open-vnc|nodes\/[^/]+\/open-vnc|containers\/(?:proxy-session|exec-token))$/.test(path)
     || /^\/admin\/(?:authorization|teaching|identity)(?:\/|$)/.test(path);
 }

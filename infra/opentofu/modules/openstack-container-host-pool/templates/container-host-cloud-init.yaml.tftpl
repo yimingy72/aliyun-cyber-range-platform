@@ -146,7 +146,9 @@ write_files:
       cat >/etc/systemd/network/90-cyber-range-no-dhcp-hotplug.network <<NETEOF
       [Match]
       MACAddress=!$MGMT_MAC
+      Name=en* eth*
       Type=ether
+      Kind=!*
 
       [Network]
       DHCP=no

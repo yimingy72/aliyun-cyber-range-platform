@@ -108,7 +108,7 @@ function dependencies(version: RangeTemplateVersion) {
     list(graph.nodes).flatMap((n) => {
       const data = n.data ? object(n.data) : n,
         kind = n.kind ?? data.kind;
-      if (!['router', 'switch', 'ecs'].includes(kind)) throw unavailable();
+      if (!['router', 'switch', 'ecs', 'container'].includes(kind)) throw unavailable();
       return kind === 'ecs' ? [{ ...data, id: n.id, label: n.label ?? data.label }] : [];
     }),
     'id',

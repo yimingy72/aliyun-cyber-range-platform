@@ -285,6 +285,17 @@ export interface PoolInfrastructureContract {
   flavorId?: string;
   flavorName?: string;
   availabilityZone?: string;
+  /**
+   * Separated-deployment mode (platform deployed outside the OpenStack management subnet):
+   * binds a Neutron Floating IP onto the container host management port, restricts TCP 2376
+   * and Caddy proxy ingress strictly to `platformSourceCidrs` (never 0.0.0.0/0), and injects
+   * internal CA trust for the platform bootstrap callback and private OCI Registry.
+   */
+  externalPlatformMode?: boolean;
+  externalNetworkId?: string;
+  platformSourceCidrs?: string[];
+  privateRegistryEndpoint?: string;
+  privateRegistryCaCertPem?: string;
 }
 
 export interface AttachedZoneHostInterface {
@@ -320,6 +331,7 @@ export interface ContainerHostRecord {
   managementPortId: string;
   managementIp: string;
   managementFloatingIp?: string | null;
+  managementFloatingIpId?: string | null;
   dockerEndpoint: string;
   availabilityZone: string;
   state: ContainerHostState;

@@ -134,18 +134,33 @@ export function compileScenarioTemplateSpec(template: ScenarioTemplateSpec): Com
         natGatewayKey: zone.snat!.natGatewayKey!,
         eipKey: zone.snat!.eipKey!,
       })),
-    dnatEntries: template.hosts.flatMap((host) =>
-      (host.dnat?.enabled ? host.dnat.mappings ?? [] : []).map((mapping) => ({
-        key: `dnat-${host.key}-${mapping.protocol}-${mapping.externalPort}`,
-        hostKey: host.key,
-        ...(mapping.backendPrivateIp ? { backendPrivateIp: mapping.backendPrivateIp, backendZoneKey: mapping.backendZoneKey } : {}),
-        natGatewayKey: host.dnat?.natGatewayKey ?? '',
-        eipKey: host.dnat?.eipKey ?? '',
-        protocol: mapping.protocol,
-        externalPort: mapping.externalPort,
-        internalPort: mapping.internalPort,
-      })),
-    ),
+    dnatEntries: [
+      ...template.hosts.flatMap((host) =>
+        (host.dnat?.enabled ? host.dnat.mappings ?? [] : []).map((mapping) => ({
+          key: `dnat-${host.key}-${mapping.protocol}-${mapping.externalPort}`,
+          hostKey: host.key,
+          ...(mapping.backendPrivateIp ? { backendPrivateIp: mapping.backendPrivateIp, backendZoneKey: mapping.backendZoneKey } : {}),
+          natGatewayKey: host.dnat?.natGatewayKey ?? '',
+          eipKey: host.dnat?.eipKey ?? '',
+          protocol: mapping.protocol,
+          externalPort: mapping.externalPort,
+          internalPort: mapping.internalPort,
+        })),
+      ),
+      ...(template.containers ?? []).flatMap((container) =>
+        (container.dnat?.enabled ? container.dnat.mappings ?? [] : []).map((mapping) => ({
+          key: `dnat-${container.key}-${mapping.protocol}-${mapping.externalPort}`,
+          hostKey: container.key,
+          backendPrivateIp: mapping.backendPrivateIp ?? container.fixedIp,
+          backendZoneKey: mapping.backendZoneKey ?? container.zoneKey,
+          natGatewayKey: container.dnat?.natGatewayKey ?? '',
+          eipKey: container.dnat?.eipKey ?? '',
+          protocol: mapping.protocol,
+          externalPort: mapping.externalPort,
+          internalPort: mapping.internalPort,
+        })),
+      ),
+    ],
     securityGroupRulesConfigured: true,
     securityGroupRules: [
       ...(template.access.securityGroupRules ?? []).map((rule) => ({

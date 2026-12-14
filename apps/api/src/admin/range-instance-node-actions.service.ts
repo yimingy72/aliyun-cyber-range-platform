@@ -167,6 +167,24 @@ export class RangeInstanceNodeActionsService {
       status: 'ready' as const,
     };
     const artifact = await this.packedImages.begin({ cloudAccountContextId: accountContext.cloudAccountContextId, cloudAccountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, ownerUserId, sourceRangeInstanceId: rangeInstanceId, sourceHostKey: nodeId, sourceInstanceId: hostInstanceId }, accountCredentials, { displayName, defaultHostName, defaultPassword: defaultPassword ? encryptPlatformImageDefaultPassword(defaultPassword) : null, description }, currentUser);
+    if (accountContext.provider === 'openstack' && artifact.imageId) {
+      await this.packedImages.endSubmission(artifact.id, artifact.submissionToken).catch(() => undefined);
+      const platformImageAsset = artifact.platformImageAssetId
+        ? await this.adminRepository.getPlatformImageAssetById(artifact.platformImageAssetId).catch(() => null)
+        : null;
+      this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId: artifact.imageId }));
+      return {
+        status: 'accepted',
+        packedImageArtifactId: artifact.id,
+        action,
+        imageId: artifact.imageId,
+        defaultHostName,
+        defaultPassword,
+        description,
+        imageReady: false,
+        platformImageAsset,
+      };
+    }
     let packPhase: PackedImagePhase = 'create_image';
     try {
       if (accountContext.provider === 'alibaba_cloud') await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });

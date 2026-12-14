@@ -476,6 +476,23 @@ export function buildScenarioTemplateSpecFromTopologyGraph(input: {
       ? {
           containers: containerNodes.map((node) => {
             const linkedSwitch = node.switchId ? switchById.get(node.switchId) : switchNodes.find((s) => s.zoneKey === node.zoneKey);
+            const syntheticDnatMappings = switchNodes.flatMap((switchNode) => {
+              const natConfig = readRecord(switchNode)?.nat as SwitchNatDraft | null;
+              const dnatMappings = Array.isArray(natConfig?.dnatMappings) ? natConfig.dnatMappings : [];
+              return dnatMappings
+                .filter((mapping) => mapping.targetHostId === node.id)
+                .map((mapping, index) => ({
+                  name: mapping.key ?? mapping.description ?? `${node.id}-dnat-${index + 1}`,
+                  natGatewayKey: sharedNatGatewayKey,
+                  eipKey: sharedDnatEipKey,
+                  backendPrivateIp: node.fixedIp.trim(),
+                  backendZoneKey: switchNode.zoneKey,
+                  externalPort: typeof mapping.externalPort === 'number' ? mapping.externalPort : 0,
+                  internalPort: typeof mapping.internalPort === 'number' ? mapping.internalPort : 0,
+                  protocol: readTransportProtocol(mapping.protocol),
+                }))
+                .filter((mapping) => mapping.externalPort > 0 && mapping.internalPort > 0);
+            });
             return {
               key: node.id,
               name: node.label.trim() || node.id,
@@ -494,6 +511,23 @@ export function buildScenarioTemplateSpecFromTopologyGraph(input: {
               privileged: Boolean(node.privileged),
               capabilitiesAdd: [...(node.capabilitiesAdd ?? [])],
               publicAccess: node.publicAccess ?? { mode: 'none' as const },
+              ...(syntheticDnatMappings.length > 0
+                ? {
+                    dnat: {
+                      enabled: true,
+                      natGatewayKey: syntheticDnatMappings[0]?.natGatewayKey,
+                      eipKey: syntheticDnatMappings[0]?.eipKey,
+                      mappings: syntheticDnatMappings.map<ScenarioTemplateDnatMapping>((mapping) => ({
+                        name: mapping.name,
+                        backendPrivateIp: mapping.backendPrivateIp,
+                        backendZoneKey: mapping.backendZoneKey,
+                        externalPort: mapping.externalPort,
+                        internalPort: mapping.internalPort,
+                        protocol: mapping.protocol,
+                      })),
+                    },
+                  }
+                : {}),
               ...(node.command ? { command: [...node.command] } : {}),
               ...(node.entrypoint ? { entrypoint: [...node.entrypoint] } : {}),
               ...(node.securityGroupRules?.length

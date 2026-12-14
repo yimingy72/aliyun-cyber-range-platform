@@ -79,6 +79,40 @@ function buildLinuxCredentialCloudConfig(input: {
   lines.push('  list:');
   lines.push(`    - ${JSON.stringify(`${input.username}:${input.password}`)}`);
 
+  lines.push('write_files:');
+  lines.push('  - path: /usr/local/sbin/cyber-range-meta-guard.sh');
+  lines.push('    permissions: "0755"');
+  lines.push('    content: |');
+  lines.push('      #!/bin/sh');
+  lines.push('      META_GUARDED=0');
+  lines.push('      if command -v iptables >/dev/null 2>&1; then');
+  lines.push('        if iptables -C OUTPUT -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I OUTPUT 1 -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null; then');
+  lines.push('          META_GUARDED=1');
+  lines.push('        fi');
+  lines.push('      fi');
+  lines.push('      if command -v nft >/dev/null 2>&1; then');
+  lines.push('        if nft add table inet cr_meta_guard 2>/dev/null && nft add chain inet cr_meta_guard output "{ type filter hook output priority 0; policy accept; }" 2>/dev/null && nft add rule inet cr_meta_guard output ip daddr 169.254.169.254 meta skuid != 0 drop 2>/dev/null; then');
+  lines.push('          META_GUARDED=1');
+  lines.push('        fi');
+  lines.push('      fi');
+  lines.push('      if [ "$META_GUARDED" = "0" ] && command -v ip >/dev/null 2>&1; then');
+  lines.push('        ip route del 169.254.169.254/32 2>/dev/null || true');
+  lines.push('        ip route replace blackhole 169.254.169.254/32 2>/dev/null || true');
+  lines.push('      fi');
+  lines.push('  - path: /etc/systemd/system/cyber-range-meta-guard.service');
+  lines.push('    permissions: "0644"');
+  lines.push('    content: |');
+  lines.push('      [Unit]');
+  lines.push('      Description=Cyber Range Metadata Guard');
+  lines.push('      After=network-online.target');
+  lines.push('      Wants=network-online.target');
+  lines.push('      [Service]');
+  lines.push('      Type=oneshot');
+  lines.push('      ExecStart=/usr/local/sbin/cyber-range-meta-guard.sh');
+  lines.push('      RemainAfterExit=yes');
+  lines.push('      [Install]');
+  lines.push('      WantedBy=multi-user.target');
+
   lines.push('runcmd:');
   lines.push(
     `  - [sh, -lc, ${JSON.stringify(
@@ -88,7 +122,7 @@ function buildLinuxCredentialCloudConfig(input: {
         'if [ -f /etc/ssh/sshd_config ]; then sed -i -E "s/^[#[:space:]]*PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config' +
           (isRoot ? '; sed -i -E "s/^[#[:space:]]*PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config' : '') +
           '; fi',
-        '(systemctl reload sshd || systemctl reload ssh || service sshd reload || service ssh reload || true)',
+        '(systemctl try-reload-or-restart sshd || systemctl try-reload-or-restart ssh || systemctl reload sshd || systemctl reload ssh || service sshd reload || service ssh reload || true)',
       ].join(' && '),
     )}]`,
   );
@@ -98,8 +132,8 @@ function buildLinuxCredentialCloudConfig(input: {
   lines.push(
     `  - [sh, -lc, ${JSON.stringify(
       [
-        'if command -v iptables >/dev/null 2>&1; then iptables -C OUTPUT -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I OUTPUT 1 -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP; fi',
-        'if command -v nft >/dev/null 2>&1; then nft add table inet cr_meta_guard 2>/dev/null || true; nft add chain inet cr_meta_guard output "{ type filter hook output priority 0; policy accept; }" 2>/dev/null || true; nft add rule inet cr_meta_guard output ip daddr 169.254.169.254 meta skuid != 0 drop 2>/dev/null || true; fi',
+        '/usr/local/sbin/cyber-range-meta-guard.sh',
+        'if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload 2>/dev/null; systemctl enable cyber-range-meta-guard.service 2>/dev/null || true; fi',
         'rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i /var/lib/cloud/instances/*/user-data.txt* 2>/dev/null || true',
       ].join(' ; '),
     )}]`,

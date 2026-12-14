@@ -24,6 +24,7 @@ export function buildOpenStackRootWrapperFiles(moduleSource: string) {
       '  host_user_data           = var.host_user_data',
       '  network_interfaces       = var.network_interfaces',
       '  reserved_ports           = var.reserved_ports',
+      '  container_host_ports     = var.container_host_ports',
       '  security_group_rules     = var.security_group_rules',
       '  snat_entries             = var.snat_entries',
       '  eips                     = var.eips',
@@ -169,6 +170,27 @@ variable "reserved_ports" {
   default = []
 }
 
+variable "container_host_ports" {
+  type = list(object({
+    key                   = string
+    host_slot_key         = optional(string, "")
+    zone_key              = string
+    name                  = optional(string, "")
+    description           = optional(string, "")
+    allowed_address_pairs = list(string)
+    security_group_rules = optional(list(object({
+      key            = string
+      direction      = string
+      protocol       = optional(string, "all")
+      port_range_min = optional(number)
+      port_range_max = optional(number)
+      cidr_block     = optional(string, "0.0.0.0/0")
+      description    = optional(string, "")
+    })), [])
+  }))
+  default = []
+}
+
 variable "security_group_rules" {
   type = list(object({
     key                  = string
@@ -200,29 +222,31 @@ variable "snat_entries" {
 
 variable "eips" {
   type = list(object({
-    key                = string
-    name               = optional(string, "")
-    mode               = optional(string, "")
-    bind_host_key      = optional(string, "")
-    bind_device_index  = optional(number, 0)
-    bind_nic_key       = optional(string, "")
-    creation_intent_id = optional(string, "")
+    key                    = string
+    name                   = optional(string, "")
+    mode                   = optional(string, "")
+    bind_host_key          = optional(string, "")
+    bind_device_index      = optional(number, 0)
+    bind_nic_key           = optional(string, "")
+    bind_reserved_port_key = optional(string, "")
+    creation_intent_id     = optional(string, "")
   }))
   default = []
 }
 
 variable "dnat_entries" {
   type = list(object({
-    key           = string
-    eip_key       = string
-    host_key      = string
-    nic_key       = optional(string, "")
-    device_index  = optional(number)
-    private_ip    = optional(string)
-    external_port = number
-    internal_port = number
-    protocol      = string
-    description   = optional(string, "")
+    key               = string
+    eip_key           = string
+    host_key          = optional(string, "")
+    nic_key           = optional(string, "")
+    reserved_port_key = optional(string, "")
+    device_index      = optional(number)
+    private_ip        = optional(string)
+    external_port     = number
+    internal_port     = number
+    protocol          = string
+    description       = optional(string, "")
   }))
   default = []
 }
@@ -266,6 +290,18 @@ output "port_ids" {
 
 output "reserved_port_ids" {
   value = module.range.reserved_port_ids
+}
+
+output "container_host_port_ids" {
+  value = module.range.container_host_port_ids
+}
+
+output "container_host_ports" {
+  value = module.range.container_host_ports
+}
+
+output "container_dnat_endpoints" {
+  value = module.range.container_dnat_endpoints
 }
 
 output "host_ids" {

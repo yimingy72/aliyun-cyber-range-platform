@@ -839,9 +839,9 @@ export class OpenStackClient {
         }
       }
     } catch (error) {
-      // Project-scoped non-admin users frequently receive 403 on GET /v3/regions;
-      // fall back to regions advertised in their verified Keystone service catalog.
-      if (!(error instanceof OpenStackRequestError && (error.status === 403 || error.status === 404))) {
+      // Project-scoped non-admin users or restricted Application Credentials without an identity
+      // access_rule receive 401/403 on GET /v3/regions; fall back to verified catalog regions.
+      if (!(error instanceof OpenStackRequestError && (error.status === 401 || error.status === 403 || error.status === 404))) {
         throw error;
       }
     }
@@ -1632,6 +1632,43 @@ export class OpenStackClient {
       options.regionId,
     );
     await this.deleteResource(url, 'network', 'deletePortForwarding', options.ignoreNotFound);
+  }
+
+  async createFloatingIp(
+    input: {
+      floatingNetworkId: string;
+      portId?: string;
+      fixedIpAddress?: string;
+      description?: string;
+    },
+    regionId?: string,
+  ): Promise<OpenStackFloatingIp> {
+    const { url } = await this.neutronUrl('/floatingips', undefined, regionId);
+    const payload: Record<string, unknown> = {
+      floating_network_id: input.floatingNetworkId,
+      ...(input.portId ? { port_id: input.portId } : {}),
+      ...(input.fixedIpAddress ? { fixed_ip_address: input.fixedIpAddress } : {}),
+      ...(input.description ? { description: input.description } : {}),
+    };
+    const data = await this.authedJsonRequest<{ floatingip?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({ floatingip: payload }),
+      service: 'network',
+      operation: 'createFloatingIp',
+    });
+    const raw = asRecord(data?.floatingip);
+    if (!raw || !readString(raw.id)) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'MISSING_FLOATING_IP_ID',
+        message: 'Neutron createFloatingIp response missing floatingip.id',
+        service: 'network',
+        operation: 'createFloatingIp',
+        retryable: false,
+      });
+    }
+    return parseFloatingIp(raw);
   }
 
   async deleteFloatingIp(floatingIpId: string, options: OpenStackDeleteOptions = {}): Promise<void> {

@@ -422,7 +422,10 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
           return { ok: false as const, status: 403, text: 'Forbidden' };
         }
 
-        // 5. Verify Docker host client exists and atomically consume single-use JTI BEFORE 101.
+        // 5. Verify Docker host client exists (hydrating from DB for cross-process worker deployments) and atomically consume single-use JTI BEFORE 101.
+        if (!this.poolService.getHost(lease.hostKey)) {
+          await this.persistence!.hydrateHostIntoPool(lease.hostKey, lease.cloudWorkspaceId);
+        }
         this.poolService.getDockerClientForHost(lease.hostKey);
         const verifiedPayload = await this.execTerminal.verifyAndConsumeExecTokenAsync(token, {
           userId: authorizedUserId,

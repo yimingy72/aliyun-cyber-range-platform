@@ -257,7 +257,7 @@ export function buildEnterpriseProvisionPlan(input: {
     );
   }
 
-  const publicEntry = findPublicEntryHost(topologySpec);
+  const publicEntry = findPublicEntryHost(topologySpec, input.compiledProvisionSpec);
   const compatibilityZones = deriveCompatibilityZones(topologySpec, publicEntry.zoneKey);
   const compatibilityHosts = deriveCompatibilityHosts(topologySpec, publicEntry, compatibilityZones);
   const natGateways =
@@ -997,16 +997,43 @@ export function createResourceNamePrefix(rangeInstanceId: string) {
   return `range-${normalized.slice(0, 9) || 'instance'}`;
 }
 
-function findPublicEntryHost(topologySpec: RangeTemplateTopologySpec): RangeTemplateHost {
+function findPublicEntryHost(
+  topologySpec: RangeTemplateTopologySpec,
+  compiledProvisionSpec?: CompiledProvisionSpecRecord | null,
+): RangeTemplateHost {
   const host = topologySpec.hosts.find((item) => item.key === topologySpec.publicEntry.hostKey);
 
-  if (!host) {
-    throw new Error(
-      `Template topology public entry host not found: ${topologySpec.publicEntry.hostKey}`,
-    );
+  if (host) {
+    return host;
   }
 
-  return host;
+  // Hybrid OpenStack ranges can designate a container node as publicEntry.hostKey;
+  // synthesize a lightweight compatibility host view from the container entry.
+  const topologyContainers = Array.isArray(
+    (topologySpec as { containers?: Array<Record<string, unknown>> }).containers,
+  )
+    ? ((topologySpec as { containers?: Array<Record<string, unknown>> }).containers ?? [])
+    : [];
+  const compiledContainers = readArray(compiledProvisionSpec?.containers)
+    .map((item) => readRecord(item))
+    .filter((item): item is Record<string, unknown> => item !== null);
+  const container = [...topologyContainers, ...compiledContainers].find(
+    (item) => item?.key === topologySpec.publicEntry.hostKey,
+  );
+  if (container && typeof container.key === 'string' && typeof container.zoneKey === 'string') {
+    return {
+      key: container.key,
+      name: typeof container.name === 'string' ? container.name : container.key,
+      zoneKey: container.zoneKey,
+      privateIp: typeof container.fixedIp === 'string' ? container.fixedIp : '',
+      role: 'entry',
+      exposePublic: true,
+    };
+  }
+
+  throw new Error(
+    `Template topology public entry host not found: ${topologySpec.publicEntry.hostKey}`,
+  );
 }
 
 function deriveCompatibilityZones(

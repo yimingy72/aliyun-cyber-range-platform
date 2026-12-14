@@ -73,6 +73,18 @@ export class ContainerRuntimeController {
     @Optional() private readonly proxyAuth?: ContainerProxyAuthService,
   ) {}
 
+  private resolveRegistryAuth() {
+    const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
+    const password = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
+    const registryUrl =
+      process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
+      process.env.OPENSTACK_REGISTRY_URL?.trim() ||
+      '';
+    const serveraddress = registryUrl.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    if (!username || !password || !serveraddress) return undefined;
+    return { username, password, serveraddress };
+  }
+
   @Get('hosts')
   async listHosts(@Req() request: AuthenticatedPlatformRequest, @Query('poolId') poolId?: string) {
     const scope = requireOpenStackScope();
@@ -84,6 +96,23 @@ export class ContainerRuntimeController {
       stats: this.poolService.getPoolStats(),
       hosts: persisted,
     };
+  }
+
+  @Post('hosts/:hostKey/destroy')
+  @HttpCode(200)
+  async destroyHostNode(
+    @Req() request: AuthenticatedPlatformRequest,
+    @Param('hostKey') hostKey: string,
+  ) {
+    const scope = requireOpenStackScope();
+    if (request.adminUser.role !== 'admin' && request.adminUser.isPlatformManager !== true) {
+      throw new ForbiddenException('仅平台管理员可销毁容器宿主机。');
+    }
+    const key = hostKey.trim();
+    await this.persistence.hydrateHostIntoPool(key, scope.cloudWorkspaceId);
+    await this.poolService.destroyHostByKey(key);
+    await this.persistence.markHostDestroyed(scope.cloudWorkspaceId, key);
+    return { ok: true, hostKey: key, status: 'destroyed' };
   }
 
   @Get('leases')
@@ -120,6 +149,7 @@ export class ContainerRuntimeController {
       internalOnly: body.internalOnly,
       subnetCidr: body.subnetCidr,
       pullImage: body.pullImage,
+      registryAuth: this.resolveRegistryAuth(),
     });
 
     const host = this.poolService.getHost(result.hostKey);
@@ -221,6 +251,7 @@ export class ContainerRuntimeController {
         comment: body.comment,
         author: request.adminUser.username,
         push: body.push,
+        registryAuth: this.resolveRegistryAuth(),
       },
     );
     return snapshot;
@@ -233,7 +264,7 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
     @Body() body: IssueContainerExecTokenDto,
   ) {
-    const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId, body?.nodeKey);
     const deployment =
       this.poolService.getSingleDeployment(lease.instanceId) ??
       (body?.nodeKey
@@ -242,8 +273,16 @@ export class ContainerRuntimeController {
             .find((d) => d.nodeKey === body.nodeKey)
         : this.poolService.listRangeDeployments(lease.instanceId)[0]);
 
+    const detailsDeployments = Array.isArray(lease.deploymentDetails.deployments)
+      ? (lease.deploymentDetails.deployments as Array<{ nodeKey?: string; containerId?: string; hostKey?: string }>)
+      : [];
+    const matchedDetailsDep = body?.nodeKey
+      ? detailsDeployments.find((d) => d.nodeKey === body.nodeKey)
+      : detailsDeployments[0];
+
     const containerId =
       deployment?.containerId ??
+      matchedDetailsDep?.containerId ??
       (typeof lease.deploymentDetails.containerId === 'string'
         ? lease.deploymentDetails.containerId
         : '');
@@ -255,7 +294,7 @@ export class ContainerRuntimeController {
       userId: request.adminUser.id,
       workspaceId: scope.cloudWorkspaceId,
       instanceId: lease.instanceId,
-      hostKey: deployment?.hostKey ?? lease.hostKey,
+      hostKey: deployment?.hostKey ?? matchedDetailsDep?.hostKey ?? lease.hostKey,
       containerId,
       shell: body?.shell,
       user: body?.user,
@@ -345,17 +384,35 @@ export class ContainerRuntimeController {
   private async requireOwnedOrAdminLease(
     request: AuthenticatedPlatformRequest,
     instanceId: string,
+    nodeKey?: string,
   ) {
     const scope = requireOpenStackScope();
-    const lease = await this.persistence.findActiveLeaseByInstanceId(
-      scope.cloudWorkspaceId,
-      instanceId.trim(),
-    );
+    const isAdmin =
+      request.adminUser.role === 'admin' || request.adminUser.isPlatformManager === true;
+    const allLeases = await this.persistence.listLeases(scope.cloudWorkspaceId, {
+      ...(isAdmin ? {} : { ownerUserId: request.adminUser.id }),
+      includeReleased: false,
+    });
+    const matching = allLeases.filter((l) => l.instanceId === instanceId.trim());
+    let lease: (typeof matching)[number] | null = matching[0] ?? null;
+    if (nodeKey && matching.length > 1) {
+      const byNode = matching.find((l) => {
+        const deps = Array.isArray(l.deploymentDetails.deployments)
+          ? (l.deploymentDetails.deployments as Array<{ nodeKey?: string }>)
+          : [];
+        return deps.some((d) => d.nodeKey === nodeKey) || l.deploymentDetails.nodeKey === nodeKey;
+      });
+      if (byNode) lease = byNode;
+    }
+    if (!lease) {
+      lease = await this.persistence.findActiveLeaseByInstanceId(
+        scope.cloudWorkspaceId,
+        instanceId.trim(),
+      );
+    }
     if (!lease) {
       throw new NotFoundException(`未找到容器租约：${instanceId}`);
     }
-    const isAdmin =
-      request.adminUser.role === 'admin' || request.adminUser.isPlatformManager === true;
     if (!isAdmin && lease.ownerUserId !== request.adminUser.id) {
       throw new ForbiddenException('无权操作其他用户的容器实例。');
     }

@@ -1,7 +1,9 @@
-import { BadRequestException, Body, Controller, Get, Header, HttpException, HttpCode, NotFoundException, Optional, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Headers, HttpException, HttpCode, NotFoundException, Optional, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { AdminAuthGuard } from '../admin/admin-auth.guard';
 import { InstancePowerService } from '../admin/instance-power.service';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
+import type { IssueContainerExecTokenDto } from '../container-runtime/container-runtime.controller';
 import { TeachingInstancesService } from './teaching-instances.service';
 import { LearnerEnvironmentService } from './learner-environment.service';
 import { LearnerRangeNodePowerService } from './learner-range-node-power.service';
@@ -100,4 +102,56 @@ export class LearnerInstancesController {
     return learnerResponse(this.instances.learnerReleaseStatus(request, target, target.id, target.requestId));
   }
 
+}
+
+@Controller('learner/instances')
+@UseGuards(AdminAuthGuard)
+export class LearnerInstanceAccessController {
+  constructor(private readonly instances: TeachingInstancesService) {}
+
+  @Post(':id/open-vnc')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  openSingleVnc(
+    @Req() request: AuthenticatedPlatformRequest,
+    @Param('id') id: string,
+  ) {
+    return learnerResponse(this.instances.learnerOpenSingleVnc(request, id));
+  }
+
+  @Post(':id/nodes/:nodeId/open-vnc')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  openNodeVnc(
+    @Req() request: AuthenticatedPlatformRequest,
+    @Param('id') id: string,
+    @Param('nodeId') nodeId: string,
+  ) {
+    return learnerResponse(this.instances.learnerOpenRangeNodeVnc(request, id, nodeId));
+  }
+
+  @Post(':id/containers/proxy-session')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  issueContainerProxySession(
+    @Req() request: AuthenticatedPlatformRequest,
+    @Param('id') id: string,
+    @Headers('x-forwarded-proto') forwardedProto: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    return learnerResponse(
+      this.instances.learnerIssueContainerProxySession(request, id, forwardedProto, response),
+    );
+  }
+
+  @Post(':id/containers/exec-token')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  issueContainerExecToken(
+    @Req() request: AuthenticatedPlatformRequest,
+    @Param('id') id: string,
+    @Body() body?: IssueContainerExecTokenDto,
+  ) {
+    return learnerResponse(this.instances.learnerIssueContainerExecToken(request, id, body));
+  }
 }

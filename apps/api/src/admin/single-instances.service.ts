@@ -773,7 +773,8 @@ export class SingleInstancesService {
     if (requested !== undefined && requested < minimumSystemDiskSize) {
       throw new ConflictException(`OpenStack 镜像至少需要 ${minimumSystemDiskSize} GiB 系统盘，当前设置为 ${requested} GiB。`);
     }
-    return requested ?? Math.max(40, minimumSystemDiskSize);
+    const defaultDisk = account.providerConfig?.bootFromVolume === true ? 40 : Math.max(10, minimumSystemDiskSize);
+    return requested ?? Math.max(defaultDisk, minimumSystemDiskSize);
   }
 
   private assertFutureInstanceExpiration(expiresAt: string) {

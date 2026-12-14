@@ -187,6 +187,7 @@ export class AdminAuthGuard implements CanActivate {
       || /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(pathname)
       || pathname.startsWith('/admin/teaching')
       || /^\/admin\/learning\/theory(?:\/|$)/.test(pathname)
+      || /^\/learner\/instances(?:\/|$)/.test(pathname)
       || pathname.startsWith('/admin/identity')
       || pathname.startsWith('/admin/authorization');
   }
@@ -259,6 +260,8 @@ export class AdminAuthGuard implements CanActivate {
     if (
       (/^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/.test(pathname) && method === 'GET') ||
       (/^\/admin\/openstack\/containers\/(?:single|[^/]+\/(?:proxy-session|start|stop|reset|snapshot|exec-token|destroy))$/.test(pathname) &&
+        method === 'POST') ||
+      (/^\/learner\/instances\/[^/]+\/(?:open-vnc|nodes\/[^/]+\/open-vnc|containers\/(?:proxy-session|exec-token))$/.test(pathname) &&
         method === 'POST')
     ) {
       return true;

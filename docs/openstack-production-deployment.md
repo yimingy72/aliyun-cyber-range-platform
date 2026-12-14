@@ -32,6 +32,25 @@
 2. **平台宿主机 → OpenStack API 端点**：仅需平台宿主机单向访问 Keystone、Nova、Glance、Neutron、Cinder、可选 Swift 及 noVNC Proxy（如 `6080`）端点。
 3. **靶场容器宿主机 VM → 平台私有 Registry**：允许靶场容器宿主机通过 **HTTPS** 拉取平台内置 `registry:2`（默认 `5000` 端口，使用内部/客户 CA 签发证书，**不向 `0.0.0.0` 暴露无鉴权明文 HTTP Registry**），并在容器宿主机配置信任内部 CA 证书。
 
+### 1.1 平台与 OpenStack 分开部署（推荐生产架构）
+
+当平台控制面部署在 OpenStack 集群之外的独立物理机/宿主机（例如独立运维机或业务区主机），而 OpenStack 仅作为外部 IaaS 底座接入时，需规划并打通以下 **5 条最小权限网络链路**：
+
+| # | 链路方向 | 协议 / 端口 | 生产安全基线与配置要点 |
+| --- | --- | --- | --- |
+| ① | 平台容器（`api` / `provisioner-worker` / `billing-worker`） → OpenStack 控制面 | HTTP(S) `5000`/`8774`/`9696`/`9292`/`8776`/`8080` | 仅填 Keystone v3 地址与项目 `member` 受限 AppCred（`--restricted` + `access_rules`），自动发现服务目录；禁止给平台授予 `admin` 角色。 |
+| ② | 浏览器 → 平台 Caddy `/vnc-proxy/*` → OpenStack `nova-novncproxy` | HTTPS `443`/`8443` → HTTP `6080`（WebSocket） | 在平台配置 `OPENSTACK_NOVNC_UPSTREAM=<openstack-ctrl>:6080` 与 `OPENSTACK_NOVNC_PUBLIC_BASE_URL=https://<platform-host>/vnc-proxy`；学员终端不直连 OpenStack 控制面。 |
+| ③ | 浏览器 / 平台宿主机 → OpenStack Swift TempURL | HTTP(S) `8080` (`/v1/AUTH_<project>/...`) | 镜像分段上传（SLO）与虚拟机镜像导出均使用短期签名 TempURL 直传/直下；需确保 `IMAGE_IMPORT_ALLOWED_ORIGINS` 与 Swift CORS/Temp-URL-Key 已正确配置。 |
+| ④ | 学员终端 / 平台宿主机 → Neutron 外部网 Floating IP 网段 | TCP/UDP（按安全组与 DNAT 规则） | 虚拟机公网入口与容器预留端口 FIP/DNAT 均分配自 Neutron 外部网络（如 `public-ext`）；靶机安全组仍屏蔽 `169.254.169.254/32` 裸非 root 元数据访问。 |
+| ⑤ | **平台控制面 ↔ 容器宿主机管理面（核心链路）** | **TCP `2376`（强制 mTLS） + 代理高端口 `30000-44999` + 双向 HTTPS** | **推荐方案（FIP + 严格源 IP 安全组 + mTLS）**：在 `PoolInfrastructureContract` 启用 `externalPlatformMode: true` 与 `externalNetworkId`，为容器宿主机管理网卡绑定 Floating IP；其 Neutron 安全组对 TCP `2376` 与 Caddy 代理端口（`30000-44999`）**仅放行外部平台固定出口源 IP（`platformSourceCidrs: ["<platform-ip>/32"]`，严禁 `0.0.0.0/0`）**，叠加双向 mTLS 证书校验；容器宿主机出向通过 `https://<platform-ip>:<port>` 访问一次性引导回呼接口与私有 HTTPS Registry（`privateRegistryEndpoint`），并在金镜像与 cloud-init 中注入平台内部根 CA（`/usr/local/share/ca-certificates/cyber-range-platform-ca.crt` 与 `/etc/docker/certs.d/<registry>/ca.crt`）。 |
+
+**分开部署与 Swift Registry 联动要点**：
+- 平台内置私有 OCI Registry（`registry:2`）使用 `deploy/current-system/docker-compose.openstack-registry-swift.yml` 的 **Swift storage driver**，镜像层直接持久化在 OpenStack Swift（如 `cyber-range-registry` 容器）中，平台宿主机无需为镜像层囤积大盘；
+- **分开部署必配 `storage.redirect.disable: true`**：默认 Swift storage driver 会在拉取镜像层时向 Docker 客户端返回 307 重定向到 OpenStack 内部 Swift 端口（`8080`），而分开部署下容器宿主机无权也不应直连 OpenStack 控制面。关闭重定向后由私有 Registry 统一代理流式下发，容器宿主机仅需访问平台 Registry HTTPS 端口；
+- 容器宿主机侧 `/var/lib/docker` **必须**保持在宿主机本地盘或 Cinder XFS（`pquota`）卷上，严禁挂载 Swift；
+- 私有 Registry 对容器宿主机开放独立 TLS 端口（如 `5050` 或通过内部网关 `443`/`8443`）并强制 `htpasswd` 鉴权，绝不暴露无鉴权明文 HTTP Registry；
+- **容器宿主机 `systemd-networkd` 与控制面防越权边界**：热插拔防抢占配置（`90-cyber-range-no-dhcp-hotplug.network`）须显式限定物理网卡（`Name=en* eth*` 且 `Kind=!*`），避免误管 Docker `veth*` 虚拟网卡导致桥接断开；`OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS` 应填写 OpenStack 控制面与管理网段，避免将外部学员/客户端源 IP 误加入控制面黑名单而拦截 FIP/DNAT 回包。
+
 ---
 
 ## 2. 最低 OpenStack 版本与服务/扩展清单
@@ -149,10 +168,18 @@ openstack quota set \
 
 将以下内容保存为 `access_rules.json`（若未部署 Swift，可移除 `object-store` 条目）。
 
-> **Nova 路径前缀核对**：部分 OpenStack 发行版的 Compute Service Catalog URL 不带项目 ID（形如 `https://nova:8774/v2.1`），而另一些发行版（尤其老版本或部分 Kolla/DevStack 配置）包含 `{project_id}` 段（形如 `https://nova:8774/v2.1/%(tenant_id)s`）。执行 `openstack catalog show compute` 即可核对；下方示例同时兼容两种路径形态。
+> **Nova / Cinder / Swift `service_type` 核对（OpenStack 2025.2 / Kolla-Ansible 实战验证）**：
+> - 部分 OpenStack 发行版的 Compute Service Catalog URL 不带项目 ID（形如 `https://nova:8774/v2.1`），而另一些包含 `{project_id}` 段；下方示例同时兼容两种路径形态。
+> - **Kolla-Ansible 2025.2 / Cinder 必查项**：Kolla-Ansible 默认在 `/etc/kolla/cinder-api/cinder.conf` 的 `[keystone_authtoken]` 段写入已废弃的 `service_type = volume`，而 OpenStack 2025.2 Service Catalog 仅注册 `volumev3` 与 `block-storage`，会导致 `keystonemiddleware` 报错 `service_type in [keystone_authtoken] is not a valid service type in the catalog` 并拒绝全部受限 Application Credential（返回 `401`）。生产启用受限 AppCred 前，需将 `cinder.conf` 中 `[keystone_authtoken] service_type` 改为 `volumev3`（或 `block-storage`）并重启 `cinder_api`；下方清单同时包含 `volume`、`volumev3`、`block-storage` 以兼容各发行版。
+> - 若部署了 Swift 对象存储，必须在 Swift Proxy 的 `/etc/swift/proxy-server.conf` 的 `[filter:authtoken]` 段显式配置 `service_type = object-store`（否则 `keystonemiddleware` 会报 `Cannot validate request with restricted access rules. Set service_type in [keystone_authtoken]` 并返回 `401`）。
 
 ```json
 [
+  {
+    "service": "identity",
+    "path": "/v3/regions",
+    "method": "GET"
+  },
   {
     "service": "compute",
     "path": "/v2.1/**",
@@ -186,6 +213,56 @@ openstack quota set \
   {
     "service": "compute",
     "path": "/v2.1/*/servers/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/servers/*/metadata",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/metadata",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/servers/*/metadata/*",
+    "method": "PUT"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/metadata/*",
+    "method": "PUT"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/servers/*/metadata/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/metadata/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/servers/*/tags/*",
+    "method": "PUT"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/tags/*",
+    "method": "PUT"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/servers/*/tags/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/tags/*",
     "method": "DELETE"
   },
   {
@@ -269,6 +346,26 @@ openstack quota set \
     "method": "DELETE"
   },
   {
+    "service": "compute",
+    "path": "/v2.1/os-server-groups",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/os-server-groups",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/os-server-groups/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/os-server-groups/*",
+    "method": "DELETE"
+  },
+  {
     "service": "network",
     "path": "/v2.0/**",
     "method": "GET"
@@ -324,6 +421,61 @@ openstack quota set \
     "method": "PUT"
   },
   {
+    "service": "image",
+    "path": "/v2/images/*/import",
+    "method": "POST"
+  },
+  {
+    "service": "image",
+    "path": "/v2/images/*/tags/*",
+    "method": "PUT"
+  },
+  {
+    "service": "image",
+    "path": "/v2/images/*/tags/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/**",
+    "method": "GET"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/*/volumes",
+    "method": "POST"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/*/volumes/*",
+    "method": "PUT"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/*/volumes/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/*/volumes/*/action",
+    "method": "POST"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/*/snapshots",
+    "method": "POST"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/*/snapshots/*",
+    "method": "PUT"
+  },
+  {
+    "service": "volume",
+    "path": "/v3/*/snapshots/*",
+    "method": "DELETE"
+  },
+  {
     "service": "volumev3",
     "path": "/v3/**",
     "method": "GET"
@@ -345,11 +497,61 @@ openstack quota set \
   },
   {
     "service": "volumev3",
+    "path": "/v3/*/volumes/*/action",
+    "method": "POST"
+  },
+  {
+    "service": "volumev3",
     "path": "/v3/*/snapshots",
     "method": "POST"
   },
   {
     "service": "volumev3",
+    "path": "/v3/*/snapshots/*",
+    "method": "PUT"
+  },
+  {
+    "service": "volumev3",
+    "path": "/v3/*/snapshots/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "block-storage",
+    "path": "/v3/**",
+    "method": "GET"
+  },
+  {
+    "service": "block-storage",
+    "path": "/v3/*/volumes",
+    "method": "POST"
+  },
+  {
+    "service": "block-storage",
+    "path": "/v3/*/volumes/*",
+    "method": "PUT"
+  },
+  {
+    "service": "block-storage",
+    "path": "/v3/*/volumes/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "block-storage",
+    "path": "/v3/*/volumes/*/action",
+    "method": "POST"
+  },
+  {
+    "service": "block-storage",
+    "path": "/v3/*/snapshots",
+    "method": "POST"
+  },
+  {
+    "service": "block-storage",
+    "path": "/v3/*/snapshots/*",
+    "method": "PUT"
+  },
+  {
+    "service": "block-storage",
     "path": "/v3/*/snapshots/*",
     "method": "DELETE"
   },

@@ -170,6 +170,12 @@ export interface DockerMtlsClientLike {
   startExecStream(execId: string, options?: { tty?: boolean }): Promise<DockerExecStreamHandle>;
   resizeExec(execId: string, cols: number, rows: number): Promise<void>;
   inspectExec(execId: string): Promise<DockerExecInspectResult>;
+  runHostMaintenanceCommand?(options: {
+    image: string;
+    command: string[];
+    registryAuth?: DockerRegistryAuth;
+    timeoutMs?: number;
+  }): Promise<{ exitCode: number; output: string }>;
   close(): void;
 }
 
@@ -983,6 +989,72 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
         statusCode: res.statusCode,
         code: 'INVALID_JSON',
       });
+    }
+  }
+
+  /**
+   * Executes a short-lived privileged host-maintenance command over mTLS (e.g., preparing a hot-attached
+   * ipvlan parent NIC by MAC or injecting nftables policies into a container network namespace via `chroot /host`).
+   */
+  async runHostMaintenanceCommand(options: {
+    image: string;
+    command: string[];
+    registryAuth?: DockerRegistryAuth;
+    timeoutMs?: number;
+  }): Promise<{ exitCode: number; output: string }> {
+    const image = options.image.trim();
+    if (!image) {
+      throw new Error('Host maintenance helper image is required.');
+    }
+    try {
+      await this.requestRaw('GET', `/images/${encodeURIComponent(image)}/json`);
+    } catch {
+      await this.pullImage(image, options.registryAuth);
+    }
+
+    const name = `cr-maint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const createRes = await this.requestRaw('POST', `/containers/create?name=${encodeURIComponent(name)}`, {
+      body: {
+        Image: image,
+        Entrypoint: ['/bin/sh', '-c'],
+        Cmd: options.command,
+        Tty: true,
+        Labels: {
+          'cyber-range.managed': 'true',
+          'cyber-range.role': 'host-maintenance',
+        },
+        HostConfig: {
+          NetworkMode: 'host',
+          PidMode: 'host',
+          UsernsMode: 'host',
+          Privileged: true,
+          Binds: ['/:/host'],
+        },
+      },
+      timeoutMs: options.timeoutMs ?? 30_000,
+    });
+    const parsedCreate = JSON.parse(createRes.body) as { Id: string };
+    const containerId = parsedCreate.Id;
+    try {
+      await this.requestRaw('POST', `/containers/${encodeURIComponent(containerId)}/start`, {
+        allowedStatusCodes: [204, 304],
+        timeoutMs: options.timeoutMs ?? 30_000,
+      });
+      const waitRes = await this.requestRaw('POST', `/containers/${encodeURIComponent(containerId)}/wait`, {
+        timeoutMs: options.timeoutMs ?? 60_000,
+      });
+      const waitJson = JSON.parse(waitRes.body) as { StatusCode?: number };
+      const logsRes = await this.requestRaw(
+        'GET',
+        `/containers/${encodeURIComponent(containerId)}/logs?stdout=true&stderr=true`,
+        { timeoutMs: 15_000 },
+      );
+      return {
+        exitCode: typeof waitJson.StatusCode === 'number' ? waitJson.StatusCode : 1,
+        output: logsRes.body.replace(/\r/g, '').trim(),
+      };
+    } finally {
+      await this.removeContainer(containerId, { force: true, removeVolumes: true }).catch(() => undefined);
     }
   }
 
