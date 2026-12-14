@@ -17,12 +17,19 @@ import styles from './paper-editor.module.css';
 import { QuestionWpPreview as MarkdownWp } from './question-wp';
 
 export type SelectedQuestion = QuestionRow & { subquestions?: Omit<Subquestion, 'answers'>[] };
-const columns: AdminDataColumn[] = [
-  { id: 'pick', label: '勾选', width: '3.75rem', priority: 'primary' },
-  { id: 'title', label: '题目名称', width: 'auto', minWidth: '7rem', priority: 'primary' },
-  { id: 'type', label: '题型', width: '5.5rem', priority: 'secondary' },
-  { id: 'creator', label: '创建人', width: '9rem', priority: 'secondary' },
-  { id: 'points', label: '默认分值', width: '7rem', priority: 'secondary', align: 'right' },
+const theoryColumns: readonly AdminDataColumn[] = [
+  { id: 'pick', label: '勾选', width: '7%', minWidth: '3.5rem', priority: 'primary' },
+  { id: 'title', label: '题干', width: '49%', minWidth: '12rem', priority: 'primary' },
+  { id: 'type', label: '题型', width: '12%', minWidth: '5.5rem', priority: 'secondary' },
+  { id: 'creator', label: '创建人', width: '18%', minWidth: '7.5rem', priority: 'secondary' },
+  { id: 'points', label: '默认分值', width: '14%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+];
+const practicalColumns: readonly AdminDataColumn[] = [
+  { id: 'pick', label: '勾选', width: '7%', minWidth: '3.5rem', priority: 'primary' },
+  { id: 'title', label: '题目名称', width: '47%', minWidth: '12rem', priority: 'primary' },
+  { id: 'creator', label: '创建人', width: '18%', minWidth: '7.5rem', priority: 'secondary' },
+  { id: 'points', label: '默认分值', width: '14%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+  { id: 'wp', label: 'WP', width: '14%', minWidth: '5.5rem', priority: 'primary', align: 'left' },
 ];
 
 export function PaperQuestionPicker({ existing, initialCategory, visibility, onCancel, onConfirm }: {
@@ -101,8 +108,7 @@ export function PaperQuestionPicker({ existing, initialCategory, visibility, onC
         onPageSizeChange={value => { setPage(1); setPageSize(value); }} onPageSelect={setPage} />}>
         <RecordsTable label="候选题目" rows={candidates.data?.items} error={candidates.error} retry={candidates.retry}
         empty={keyword || type !== 'all' ? '没有符合条件的候选题。' : `此题库暂无${category === 'theory' ? '理论题' : '实操题'}。`} id={row => row.id}
-        columns={category === 'practical' ? [...columns.filter(column => column.id !== 'type'), wpColumn]
-          : columns.map(column => column.id === 'title' ? { ...column, label: '题干' } : column)}
+        columns={category === 'practical' ? practicalColumns : theoryColumns}
         cell={(row, key) => {
           const versionInPaper = existing.get(row.id);
           const newer = versionInPaper !== undefined && versionInPaper !== row.versionId;
@@ -144,8 +150,6 @@ export function PaperQuestionPicker({ existing, initialCategory, visibility, onC
     }} />}
   </AdminDialog>;
 }
-
-const wpColumn: AdminDataColumn = { id: 'wp', label: 'WP', width: '5rem', priority: 'primary' };
 
 export function QuestionWpPreview({ row, onClose, returnLabel = '返回选题' }: { row: Pick<QuestionRow, 'id' | 'versionId' | 'title'>; onClose: () => void; returnLabel?: string }) {
   const api = useTheoryRequest();

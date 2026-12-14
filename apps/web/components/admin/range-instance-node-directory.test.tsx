@@ -22,13 +22,13 @@ describe('range node DNS verification', () => {
     const { rerender } = render(<RangeInstanceNodeDirectory nodes={[{ ...host, account: 'root', password: 'private-password' }]}
       allowCredentials={false} allowControl={false} allowVnc={false} allowPackImage={false} />);
     const table = screen.getByRole('table', { name: '实例节点目录' });
-    expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名', '状态', 'IP 地址', '镜像信息']);
+    expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名', 'IP 地址', '镜像信息', '状态']);
     expect(within(table).getAllByRole('cell')).toHaveLength(4);
     expect(within(table).queryByText('仅查看')).toBeNull();
     expect(within(table).queryByText('未获凭据读取权限')).toBeNull();
     expect(within(table).queryByRole('button', { name: '复制密码' })).toBeNull();
     rerender(<RangeInstanceNodeDirectory nodes={[{ ...host, account: 'root', password: 'private-password' }]} />);
-    expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名', '状态', 'IP 地址', '账号信息', '镜像信息', '操作']);
+    expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名', 'IP 地址', '账号信息', '镜像信息', '状态', '操作']);
     expect(within(table).getAllByRole('cell')).toHaveLength(6);
     expect(within(table).getByRole('columnheader', { name: '账号信息' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
@@ -41,7 +41,7 @@ describe('range node DNS verification', () => {
       vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(width);
       const { unmount } = render(<RangeInstanceNodeDirectory nodes={[{ ...host, imageName: 'Ubuntu 24.04 基线镜像', ipAddresses: ['192.0.2.7'] }]} />);
       const row = screen.getByText('域成员').closest('tr')!;
-      expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(['name', 'status', 'address', 'account', 'image', 'actions']);
+      expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(['name', 'address', 'account', 'image', 'status', 'actions']);
       expect(within(row).getByText('Ubuntu 24.04 基线镜像')).toBeTruthy();
       expect(row.querySelector('[data-instance-details]')).toBeNull();
       unmount();

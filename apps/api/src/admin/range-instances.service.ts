@@ -39,7 +39,7 @@ import {
   RangeRuntimeCredentials,
 } from './admin.repository';
 import type { SessionUserProfile } from './admin-user-auth';
-import { attachCreatedByUsernames } from './creator-display';
+import { attachCreatedByUsernames, matchesCreatorFilter } from './creator-display';
 import { SaveRangeInstanceDraftDto } from './dto/range-instance-draft.dto';
 import { ApplyRangeInstanceDraftDto, PreviewRangeInstanceDraftDto, LaunchRangeInstanceDto } from './dto/range-instance.dto';
 import { SyncRangeInstanceTemplateDto } from './dto/range-instance-template-sync.dto';
@@ -87,7 +87,7 @@ export class RangeInstancesService {
     const allOwners = requestedAllOwners || Boolean(filter.creatorUserId && isManager);
     const accessibleInstances = await this.adminRepository.listRangeDirectory(allOwners ? undefined : currentUser?.id);
     const matchingInstances = accessibleInstances.filter(instance =>
-      (!filter.creatorUserId || instance.creatorUserId === filter.creatorUserId) && (!filter.id || instance.id === filter.id)
+      matchesCreatorFilter(instance, filter.creatorUserId) && (!filter.id || instance.id === filter.id)
       && (filter.source === 'all' || instanceListSource(instance) === filter.source)
       && isRangeInstanceHistoryStatus(instance.status) === (view === 'history'));
     const missingNames = [...new Set(matchingInstances.flatMap(row => row.templateId && !row.templateNameSnapshot?.trim() ? [row.templateId] : []))];

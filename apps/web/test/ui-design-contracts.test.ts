@@ -113,7 +113,27 @@ describe('UI design and navigation contracts (replaces prose design rules)', () 
       contentLibrary.indexOf('];', contentLibrary.indexOf("if (resource === 'questions') return [")) + 2,
     );
     const columnIds = [...questionColumnsBlock.matchAll(/(?:id:\s*'|col\(')([^']+)'/g)].map((m) => m[1]);
-    expect(columnIds).toEqual(['title', 'tags', 'type', 'status', 'createdAt', 'points', 'actions']);
+    expect(columnIds).toEqual(['title', 'tags', 'type', 'points', 'status', 'createdAt', 'actions']);
     expect(questionColumnsBlock).not.toContain("'right'");
+  });
+
+  it('prohibits default underlines on image table names and dialog links', () => {
+    const imageTableName = readFileSync(
+      resolve(process.cwd(), 'components/admin/image-table-name.tsx'),
+      'utf8',
+    );
+    expect(imageTableName).not.toMatch(/(?:^|[\s"'`])underline(?=[\s"'`]|$)/);
+    expect(imageTableName).not.toContain('decoration-dotted');
+    expect(imageTableName).toContain('hover:underline');
+    expect(imageTableName).toContain('focus-visible:underline');
+
+    const dialog = readFileSync(
+      resolve(process.cwd(), 'components/ui/dialog.tsx'),
+      'utf8',
+    );
+    expect(dialog).not.toContain('*:[a]:underline ');
+    expect(dialog).toContain('*:[a]:no-underline');
+    expect(dialog).toContain('*:[a]:hover:underline');
+    expect(dialog).toContain('*:[a]:focus-visible:underline');
   });
 });

@@ -237,6 +237,78 @@ describe('AdminDataTable', () => {
     expect(tableColumns[1].getAttribute('style') ?? '').toContain('width: 12rem');
   });
 
+  it('preserves proportional percentage widths in rangeDirectory tables while keeping rem min-widths for breakpoints', () => {
+    const columns = [
+      { id: 'template', label: '拓扑名称', priority: 'primary' as const, width: '22%', minWidth: '10rem' },
+      { id: 'description', label: '拓扑描述', priority: 'detail' as const, width: '64%', minWidth: '12rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '14%', minWidth: '9.5rem' },
+    ];
+
+    render(
+      <AdminDataTable rangeDirectory columns={columns} label="比例拓扑列表">
+        {(tableColumns) => (
+          <TableRow>
+            <AdminDataTableCell column={tableColumns[0]}>企业靶场</AdminDataTableCell>
+            <AdminDataTableCell column={tableColumns[1]}>描述内容</AdminDataTableCell>
+            <AdminDataTableCell column={tableColumns[2]}>操作</AdminDataTableCell>
+          </TableRow>
+        )}
+      </AdminDataTable>,
+    );
+
+    const table = screen.getByRole('table', { name: '比例拓扑列表' });
+    const frame = table.closest('[data-slot="admin-data-table-frame"]') as HTMLElement;
+    const cols = Array.from(table.querySelectorAll('col'));
+
+    expect(cols.map((col) => col.style.width)).toEqual(['22%', '64%', '14%']);
+    expect(cols.every((col) => col.dataset.proportional === 'true')).toBe(true);
+    expect(frame.style.getPropertyValue('--admin-table-min-primary')).toContain('10rem');
+    expect(frame.style.getPropertyValue('--admin-table-min-primary')).toContain('9.5rem');
+    expect(frame.style.getPropertyValue('--admin-table-min-detail')).toContain('12rem');
+  });
+
+  it('switches degraded proportional tables to auto primary width and minWidth action floor on narrow viewports', () => {
+    const columns = [
+      { id: 'template', label: '拓扑名称', priority: 'primary' as const, width: '22%', minWidth: '10rem' },
+      { id: 'description', label: '拓扑描述', priority: 'detail' as const, width: '64%', minWidth: '12rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '14%', minWidth: '9.5rem' },
+    ];
+
+    render(
+      <div className="admin-table-scroll">
+        <AdminDataTable rangeDirectory columns={columns} label="窄屏降级列表">
+          {(tableColumns) => (
+            <TableRow>
+              <AdminDataTableCell column={tableColumns[0]}>企业靶场</AdminDataTableCell>
+              <AdminDataTableCell column={tableColumns[1]}>描述内容</AdminDataTableCell>
+              <AdminDataTableCell column={tableColumns[2]}>操作</AdminDataTableCell>
+            </TableRow>
+          )}
+        </AdminDataTable>
+      </div>,
+    );
+
+    const table = screen.getByRole('table', { name: '窄屏降级列表' });
+    const frame = table.closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
+    const viewport = frame.parentElement!;
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 360 });
+    act(() => ResizeObserverMock.notify(viewport));
+
+    expect(frame.dataset.columnLevel).toBe('primary');
+    const cols = Array.from(table.querySelectorAll('col'));
+    expect(cols[0]?.style.width).toBe('auto');
+    expect(cols[2]?.style.width).toBe('9.5rem');
+    expect(cols[2]?.dataset.proportional).toBeUndefined();
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1200 });
+    act(() => ResizeObserverMock.notify(viewport));
+
+    expect(frame.dataset.columnLevel).toBe('detail');
+    expect(cols.map((col) => col.style.width)).toEqual(['22%', '64%', '14%']);
+    expect(cols.every((col) => col.dataset.proportional === 'true')).toBe(true);
+  });
+
   it('uses the outer scrollport even when the table is wider than the available space', () => {
     const columns = (['primary', 'secondary', 'tertiary', 'detail'] as const).map(priority => ({ id: priority, priority, label: priority }));
     render(<div className="admin-table-scroll">
@@ -546,5 +618,33 @@ describe('AdminDataTable', () => {
     });
     expect(screen.queryByRole('tooltip')).toBeNull();
     delete document.documentElement.dataset.platformTheme;
+  });
+
+  it('skips selection column and promotes the primary label column to auto on narrow proportional degradation', () => {
+    const columns = [
+      { id: 'selection', label: '选择', priority: 'primary' as const, width: '4%', minWidth: '2.75rem' },
+      { id: 'name', label: '用户名', priority: 'primary' as const, width: '28%', minWidth: '9rem' },
+      { id: 'roles', label: '角色', priority: 'secondary' as const, width: '42%', minWidth: '11rem' },
+      { id: 'status', label: '状态', priority: 'secondary' as const, width: '13%', minWidth: '7rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '13%', minWidth: '7.5rem' },
+    ];
+    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(360);
+    try {
+      render(<AdminDataTable columns={columns} label="平台用户列表">{() => null}</AdminDataTable>);
+      const table = screen.getByRole('table', { name: '平台用户列表' });
+      const cols = Array.from(table.querySelectorAll('col')).map((col) => ({
+        id: col.getAttribute('data-dense-column'),
+        width: col.style.width,
+      }));
+      expect(cols).toEqual([
+        { id: 'selection', width: '2.75rem' },
+        { id: 'name', width: 'auto' },
+        { id: 'roles', width: '11rem' },
+        { id: 'status', width: '7rem' },
+        { id: 'actions', width: '7.5rem' },
+      ]);
+    } finally {
+      widthSpy.mockRestore();
+    }
   });
 });

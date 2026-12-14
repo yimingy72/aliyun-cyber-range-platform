@@ -140,27 +140,35 @@ const acrMatchLabels = {
   matched: 'ACR 已匹配', candidate: 'ACR 候选待确认', ambiguous: 'ACR 有多个候选', unmatched: 'ACR 未匹配', not_checked: 'ACR 待同步',
 };
 
-const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'secondary', width: '6rem' };
-const ASSET_COLUMNS: readonly AdminDataColumn[] = [
-  imageNameColumn,
-  imageTypeColumn,
-  imageIdColumn,
+const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'secondary', width: '9%', minWidth: '5.5rem' };
+const PLATFORM_COLUMNS: readonly AdminDataColumn[] = [
+  { ...imageNameColumn, width: '22%', minWidth: '9.5rem' },
+  { ...imageTypeColumn, width: '8%', minWidth: '5rem' },
+  { ...imageIdColumn, width: '20%', minWidth: '11.5rem' },
   regionColumn,
-  { id: 'tags', label: '标签', priority: 'tertiary', width: 'clamp(12rem, 30cqw - 9rem, 18rem)' },
-  { id: 'status', label: '状态', priority: 'tertiary', width: '6rem' },
-  { id: 'createdBy', label: '创建人', priority: 'detail', width: '10rem' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: '9.5rem' },
+  { id: 'tags', label: '标签', priority: 'tertiary', width: '15%', minWidth: '8.5rem' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '12%', minWidth: '6.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '9.5rem' },
 ];
 
-const PLATFORM_COLUMNS = ASSET_COLUMNS.filter(column => column.id !== 'status');
+const ASSET_COLUMNS: readonly AdminDataColumn[] = [
+  { ...imageNameColumn, width: '21%', minWidth: '9rem' },
+  { ...imageTypeColumn, width: '7%', minWidth: '4.75rem' },
+  { ...imageIdColumn, width: '19%', minWidth: '11rem' },
+  { ...regionColumn, width: '8%', minWidth: '5rem' },
+  { id: 'tags', label: '标签', priority: 'tertiary', width: '13%', minWidth: '8rem' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '10%', minWidth: '6.5rem' },
+  { id: 'status', label: '状态', priority: 'tertiary', width: '8%', minWidth: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '9.5rem' },
+];
 
 const CLOUD_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
-  imageNameColumn,
-  imageIdColumn,
-  regionColumn,
-  { id: 'os', label: '操作系统', priority: 'tertiary', width: '12rem' },
-  { id: 'status', label: '状态', priority: 'tertiary', width: '8rem' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: '10.5rem' },
+  { ...imageNameColumn, width: '28%', minWidth: '10rem' },
+  { ...imageIdColumn, width: '22%', minWidth: '11.5rem' },
+  { ...regionColumn, width: '10%', minWidth: '5.5rem' },
+  { id: 'os', label: '操作系统', priority: 'tertiary', width: '16%', minWidth: '8.5rem' },
+  { id: 'status', label: '状态', priority: 'tertiary', width: '10%', minWidth: '6rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '10rem' },
 ];
 const PUBLIC_IMAGE_COLUMNS = CLOUD_IMAGE_COLUMNS.map(column => column.id === 'actions' ? { ...column, minWidth: '8.5rem' } : column);
 
@@ -1829,7 +1837,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     view: 'platform' | 'mine',
     visible: readonly AdminDataColumn[],
   ) {
-    const showRegion = visible.includes(regionColumn);
+    const showRegion = visible.some(column => column.id === 'region');
     const showTags = visible.some(column => column.id === 'tags');
     const showStatus = visible.some(column => column.id === 'status');
     return items.map((asset) => {
@@ -1886,12 +1894,12 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           </AdminDataTableCell>
           <AdminDataTableCell column={region!}><AdminDataTableText tooltipContent={asset.regionId}>{regionName}</AdminDataTableText></AdminDataTableCell>
           <AdminDataTableCell column={tagsColumn!}>{showTags && tags}</AdminDataTableCell>
+          <AdminDataTableCell column={createdByColumn!}>{getPlatformAssetCreator(asset)}</AdminDataTableCell>
           {statusColumn ? <AdminDataTableCell column={statusColumn}>
             <Badge data-dense-tone={asset.visibility === 'platform' ? 'success' : undefined} variant={asset.visibility === 'platform' ? 'default' : 'secondary'}>
               {visibility}
             </Badge>
           </AdminDataTableCell> : null}
-          <AdminDataTableCell column={createdByColumn!}>{getPlatformAssetCreator(asset)}</AdminDataTableCell>
           {actionsColumn ? <AdminDataTableCell column={actionsColumn}>
             <div className="inline-flex flex-nowrap! items-center justify-start gap-1">
               {canCreate ? (
@@ -1952,7 +1960,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     return items.map((asset) => (
       <TableRow key={`container:${asset.id}`}>
         <AdminDataTableCell className="font-medium" column={nameColumn!}>
-          <ImageTableName name={asset.displayName} summary={visible.includes(imageTypeColumn) ? undefined : '容器'}
+          <ImageTableName name={asset.displayName} summary={visible.some(column => column.id === 'type') ? undefined : '容器'}
             details={{ 镜像类型: '容器', 创建人: asset.creator || '—', 'ACR 匹配': asset.acrMatch ? acrMatchLabels[asset.acrMatch] : '—' }} />
         </AdminDataTableCell>
         <AdminDataTableCell column={typeColumn!}><span title={asset.acrMatch ? acrMatchLabels[asset.acrMatch] : undefined}>容器</span></AdminDataTableCell>
@@ -1973,7 +1981,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   }
 
   function renderScopeRows(scope: 'custom' | 'public', snapshots: ImageSnapshot[], columns: readonly AdminDataColumn[], visible: readonly AdminDataColumn[]) {
-    const showRegion = visible.includes(regionColumn);
+    const showRegion = visible.some(column => column.id === 'region');
     const showStatus = visible.some(column => column.id === 'status');
     return snapshots.map((snapshot) => {
       const [nameColumn, imageIdColumn, region, osColumn, statusColumn, actionsColumn] = columns;

@@ -462,6 +462,7 @@ function rangeColumnFloor(column: AdminDataColumn): string | null {
 }
 
 function rangeColumnWidth(column: AdminDataColumn, width: string) {
+  if (width.endsWith('%')) return width;
   if (column.id === 'actions' || column.id === 'action') return column.minWidth ?? ADMIN_TABLE_WIDTHS.rangeActions;
   if (width === 'auto') return width;
   const scaled = `calc(${width} * var(--range-column-scale, 1))`;
@@ -485,6 +486,13 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
         return rangeDirectory ? rangeColumnWidth(column, min) : min;
       }).join(' + ') || '0px'})`,
   ])) as CSSProperties, [columns, rangeDirectory]);
+  const degradedProportional = responsive
+    && visibleColumns.length < columns.length
+    && visibleColumns.some(column => column.width?.endsWith('%'));
+  const degradedFlexColumnId = degradedProportional
+    ? (visibleColumns.find(column => column.priority === 'primary' && column.id !== 'selection' && column.id !== 'actions' && column.id !== 'action')?.id
+      ?? visibleColumns[0]?.id)
+    : undefined;
   return (
     <TooltipProvider>
       <div
@@ -500,7 +508,17 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
         <Table aria-busy={isRefreshing || undefined} aria-label={label} className="min-w-full table-fixed" visibleColumnCount={visibleColumns.length}>
           <colgroup>
             {columns.map((column) => {
-              const width = rangeDirectory ? rangeColumnWidth(column, column.width ?? 'auto') : column.width ?? column.minWidth;
+              let width: string | undefined;
+              if (degradedProportional && column.width?.endsWith('%')) {
+                if (column.id === degradedFlexColumnId) {
+                  width = 'auto';
+                } else {
+                  const min = columnMinToken(column);
+                  width = rangeDirectory ? rangeColumnWidth(column, min) : min;
+                }
+              } else {
+                width = rangeDirectory ? rangeColumnWidth(column, column.width ?? 'auto') : column.width ?? column.minWidth;
+              }
               return <col
                 data-column-priority={column.priority}
                 data-dense-column={column.id}

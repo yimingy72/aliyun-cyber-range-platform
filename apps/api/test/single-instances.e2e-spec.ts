@@ -1152,8 +1152,8 @@ describe('single instances', () => {
       expect.objectContaining({
         batches: expect.arrayContaining([
           expect.objectContaining({
-            batch: expect.objectContaining({ id: userBatch.id, createdBy: '未记录', ownerUserId: ownerId }),
-            instances: expect.arrayContaining([expect.objectContaining({ id: userInstance.id, createdBy: '未记录', ownerUserId: ownerId })]),
+            batch: expect.objectContaining({ id: userBatch.id, createdBy: 'test', ownerUserId: ownerId }),
+            instances: expect.arrayContaining([expect.objectContaining({ id: userInstance.id, createdBy: 'test', ownerUserId: ownerId })]),
           }),
         ]),
       }),

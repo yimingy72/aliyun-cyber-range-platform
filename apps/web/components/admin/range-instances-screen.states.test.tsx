@@ -123,7 +123,9 @@ describe('RangeInstancesScreen list states', () => {
     expect(screen.getByText('还没有编排实例').closest('td')).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '所属靶场' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '公网 IP（DNAT IP）' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '公网 IP' })).toBeTruthy();
+    const activeHeaders = Array.from(screen.getByRole('table', { name: '编排实例列表' }).querySelectorAll('thead th'), th => th.textContent?.trim());
+    expect(activeHeaders).toEqual(['实例 / 批次', '所属靶场', '公网 IP', '创建时间', '创建人', '状态', '操作']);
     const actions = screen.getByRole('table', { name: '编排实例列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
     expect(actions?.style.width).toBe('var(--instance-actions-width, 11rem)');
   });
@@ -135,7 +137,7 @@ describe('RangeInstancesScreen list states', () => {
     render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
     const cell = (await screen.findByText('39.1.2.3')).closest('td');
     const headers = screen.getAllByRole('columnheader');
-    const index = headers.findIndex(header => header.textContent === '公网 IP（DNAT IP）');
+    const index = headers.findIndex(header => header.textContent === '公网 IP');
     expect(cell?.parentElement?.children[index]).toBe(cell);
   });
 
@@ -151,8 +153,10 @@ describe('RangeInstancesScreen list states', () => {
     expect((await screen.findByRole('tab', { name: '实例历史' })).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('columnheader', { name: '起止时间' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
+    const historyHeaders = Array.from(screen.getByRole('table', { name: '编排实例历史' }).querySelectorAll('thead th'), th => th.textContent?.trim());
+    expect(historyHeaders).toEqual(['实例 / 批次', '所属靶场', '公网 IP', '起止时间', '持续时长', '创建人', '状态', '操作']);
     const actions = screen.getByRole('table', { name: '编排实例历史' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]');
-    const historyWidth = 'var(--instance-actions-width, 9rem)';
+    const historyWidth = 'var(--instance-actions-width, 9.25rem)';
     expect(actions?.style.width).toBe(historyWidth);
     const frame = actions?.closest<HTMLElement>('[data-range-directory]');
     expect(frame?.style.getPropertyValue('--admin-table-min-primary')).toContain(historyWidth);
@@ -187,9 +191,9 @@ describe('RangeInstancesScreen list states', () => {
 
   it.each([
     [345, ['name', 'status', 'actions'], true],
-    [767, ['name', 'status', 'timeRange', 'dnatPublicIp', 'actions'], true],
-    [992, ['name', 'status', 'timeRange', 'dnatPublicIp', 'template', 'actions'], false],
-    [1159, ['name', 'status', 'timeRange', 'dnatPublicIp', 'template', 'duration', 'createdBy', 'actions'], false],
+    [767, ['name', 'dnatPublicIp', 'timeRange', 'status', 'actions'], true],
+    [992, ['name', 'template', 'dnatPublicIp', 'timeRange', 'status', 'actions'], false],
+    [1159, ['name', 'template', 'dnatPublicIp', 'timeRange', 'duration', 'createdBy', 'status', 'actions'], false],
   ] as const)('restores range history fields at a container width of %i without redundant toggles', async (width, visible, expectsToggle) => {
     document.documentElement.dataset.platformTheme = 'cel';
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(width);
@@ -202,7 +206,7 @@ describe('RangeInstancesScreen list states', () => {
     render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
     const row = (await screen.findByText('历史实例')).closest('tr')!;
     expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(visible);
-    expect(row.cells[1].textContent).toContain('已销毁');
+    expect(row.querySelector('td[data-column-id="status"]')?.textContent).toContain('已销毁');
     expect(screen.getByRole('button', { name: '查看详情' }).closest('tr')).toBe(row);
     if (expectsToggle) {
       const toggle = screen.getByRole('button', { name: '展开字段 历史实例' });
@@ -298,13 +302,15 @@ describe('RangeInstancesScreen list states', () => {
     expect(batchRow.dataset.rowKind).toBe('batch');
     const batchNameCell = batchRow.querySelector<HTMLTableCellElement>('td[data-column-id="name"]')!;
     const batchStatusCell = batchRow.querySelector<HTMLTableCellElement>('td[data-column-id="status"]')!;
-    expect(batchNameCell.children.length).toBeGreaterThanOrEqual(2);
-    expect(batchNameCell.textContent).toContain('2 套');
-    expect(Array.from(batchStatusCell.querySelectorAll('span > span'), node => node.textContent)).toEqual(['1 已销毁 /', '1 创建失败']);
+    expect(batchNameCell.children).toHaveLength(1);
+    expect(batchNameCell.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('2 套');
+    expect(Array.from(batchStatusCell.querySelectorAll('[data-slot="badge"]'), node => node.textContent)).toEqual(['已销毁 · 1', '创建失败 · 1']);
 
     const partialBatchRow = screen.getByText('教学批次', { selector: 'strong' }).closest('tr')!;
     const partialMetaCell = partialBatchRow.querySelector<HTMLTableCellElement>('td[data-column-id="name"]')!;
-    expect(Array.from(partialMetaCell.querySelectorAll(':scope > span > span'), node => node.textContent)).toEqual(['当前 1 套 /', '批次 3 套']);
+    expect(partialMetaCell.children).toHaveLength(1);
+    expect(partialMetaCell.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1/3 套');
+    expect(partialBatchRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe('已销毁 · 1');
 
     fireEvent.click(screen.getByRole('button', { name: '展开批次 演练批次' }));
     const memberRow = screen.getByText('演练批次-1').closest('tr')!;
@@ -313,6 +319,7 @@ describe('RangeInstancesScreen list states', () => {
 
     const soloRow = screen.getByText('独立历史靶场').closest('tr')!;
     expect(soloRow.querySelector('td[data-column-id="name"] button[data-detail-opener]')).toBeTruthy();
+    expect(soloRow.querySelector('td[data-column-id="name"] [aria-hidden="true"]')).toBeTruthy();
     expect(soloRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe('已销毁');
   });
 

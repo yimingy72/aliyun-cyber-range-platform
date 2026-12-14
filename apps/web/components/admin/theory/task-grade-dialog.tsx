@@ -12,10 +12,10 @@ import { dateLabel, RecordsTable, useTheoryRead, useTheoryRequest } from './work
 import styles from './workspace.module.css';
 
 const columns = [
-  { id: 'index', label: '题号', width: '5rem', priority: 'secondary' },
-  { id: 'question', label: '题目', width: 'auto', minWidth: '8rem', priority: 'primary' },
-  { id: 'score', label: '得分', width: '9rem', priority: 'primary', align: 'right' },
-  { id: 'savedAt', label: '提交时间', width: '13rem', priority: 'secondary', align: 'right' },
+  { id: 'index', label: '题号', width: '9%', minWidth: '4.5rem', priority: 'secondary', align: 'left' },
+  { id: 'question', label: '题目', width: '47%', minWidth: '12rem', priority: 'primary' },
+  { id: 'score', label: '得分', width: '16%', minWidth: '7rem', priority: 'primary', align: 'left' },
+  { id: 'savedAt', label: '提交时间', width: '28%', minWidth: '11rem', priority: 'secondary', align: 'left' },
 ] satisfies AdminDataColumn[];
 
 function questionRows(round: TeacherRoundResult) {

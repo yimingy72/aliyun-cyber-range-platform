@@ -26,10 +26,12 @@ import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
 import { AdminDialog } from '../shared/admin-dialog';
 import { PlatformBackupSheet } from './platform-backup-sheet';
 
-const accountColumn: AdminDataColumn = { id: 'account', label: '云账号', priority: 'primary', width: 'auto', minWidth: '10rem' };
-const actionsColumn: AdminDataColumn = { id: 'actions', label: '操作', priority: 'primary', width: '7rem' };
-const columns = [accountColumn, actionsColumn];
-const denseColumns = [accountColumn, { ...actionsColumn, width: '11.5rem' }];
+const accountColumn: AdminDataColumn = { id: 'account', label: '云账号', priority: 'primary', width: '36%', minWidth: '10rem' };
+const accountUidColumn: AdminDataColumn = { id: 'accountUid', label: '账号 UID', priority: 'secondary', width: '28%', minWidth: '10rem', align: 'left' };
+const statusColumn: AdminDataColumn = { id: 'status', label: '状态', priority: 'secondary', width: '18%', minWidth: '7rem' };
+const actionsColumn: AdminDataColumn = { id: 'actions', label: '操作', priority: 'primary', width: '18%', minWidth: '8rem' };
+const columns: readonly AdminDataColumn[] = [accountColumn, accountUidColumn, statusColumn, actionsColumn];
+const denseColumns: readonly AdminDataColumn[] = [accountColumn, accountUidColumn, statusColumn, { ...actionsColumn, minWidth: '11.5rem' }];
 const emptyForm = { accessKeyId: '', accessKeySecret: '' };
 
 export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBaseUrl?: string }) {
@@ -176,15 +178,25 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
     {actionError && !showForm ? <AdminNotice tone="error" className="mt-4">{actionError}</AdminNotice> : null}
     {isPageActive ? <AdminActionNotice message={success} onDismiss={() => setSuccess(null)} /> : null}
     <div className="mt-4"><AdminDataTable columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
-      {visibleColumns => isLoading ? <TableLoadingState columnCount={visibleColumns.length} rowCount={3} label="正在加载绑定云账号" /> : error ? <AdminDataTableState columns={visibleColumns} title="云账号加载失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} /> : !visible.length ? <AdminDataTableState columns={visibleColumns} title={`尚未绑定${cloudProviderLabel(provider)}账号`} description={canBind ? '点击“绑定账号”添加。' : '联系平台管理员绑定云账号。'} variant="empty" /> : visible.map(workspace => {
+      {(allColumns, visibleColumns) => isLoading ? <TableLoadingState columnCount={allColumns.length} rowCount={3} label="正在加载绑定云账号" /> : error ? <AdminDataTableState columns={allColumns} title="云账号加载失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} /> : !visible.length ? <AdminDataTableState columns={allColumns} title={`尚未绑定${cloudProviderLabel(provider)}账号`} description={canBind ? '点击“绑定账号”添加。' : '联系平台管理员绑定云账号。'} variant="empty" /> : visible.map(workspace => {
         const context = workspace.contexts.find(item => item.id === workspace.activeCloudAccountContextId) ?? workspace.contexts[0];
         const selected = workspace.id === current?.workspace?.id;
-        return <TableRow key={workspace.id}>{visibleColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
+        const showUidColumn = visibleColumns.some(item => item.id === 'accountUid');
+        const showStatusColumn = visibleColumns.some(item => item.id === 'status');
+        const statusBadges = <div className="flex flex-wrap items-center gap-1.5">
+          {selected ? <span className="admin-pill admin-pill-success">当前</span> : null}
+          {workspace.isReadOnly ? <span className="admin-pill admin-pill-neutral">只读</span>
+            : context?.status !== 'ready' ? <span className="admin-pill admin-pill-warning">待配置</span>
+              : !selected ? <span className="admin-pill admin-pill-neutral">已绑定</span> : null}
+        </div>;
+        return <TableRow key={workspace.id}>{allColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
           {column.id === 'account' ? <div className="grid min-w-0 gap-1">
-            <div className="flex min-w-0 items-center gap-2"><div className="min-w-0"><AdminDataTableText className="font-medium">{workspace.displayName}</AdminDataTableText></div>{selected ? <span className="admin-pill admin-pill-success shrink-0">当前</span> : null}</div>
-            <span className="text-xs break-all whitespace-normal text-muted-foreground" data-numeric>{workspace.accountUid}</span>
-            {workspace.isReadOnly ? <span className="text-xs text-muted-foreground">只读</span> : context?.status !== 'ready' ? <span className="text-xs text-amber-700">待配置</span> : null}
-          </div> : <div className="flex items-center justify-start gap-1">
+            <div className="flex min-w-0 items-center gap-2"><div className="min-w-0"><AdminDataTableText className="font-medium">{workspace.displayName}</AdminDataTableText></div>{!showStatusColumn && selected ? <span className="admin-pill admin-pill-success shrink-0">当前</span> : null}</div>
+            {!showUidColumn ? <span className="text-xs break-all whitespace-normal text-muted-foreground" data-numeric>{workspace.accountUid}</span> : null}
+            {!showStatusColumn ? (workspace.isReadOnly ? <span className="text-xs text-muted-foreground">只读</span> : context?.status !== 'ready' ? <span className="text-xs text-amber-700">待配置</span> : null) : null}
+          </div> : column.id === 'accountUid' ? (
+            <AdminDataTableText className="font-mono text-xs tabular-nums">{workspace.accountUid}</AdminDataTableText>
+          ) : column.id === 'status' ? statusBadges : <div className="flex items-center justify-start gap-1">
             {!selected ? <Button aria-label={`切换到此账号：${workspace.displayName}`} disabled={isBusy} size="sm" variant="outline" onClick={() => void select(workspace)}>切换</Button> : null}
             {isDense && canBind && workspace.accountUid && !workspace.isReadOnly
               ? <Button id={`range-edit-cloud-account-${workspace.id}`} disabled={isBusy} size="sm" variant="outline" onClick={() => edit(workspace)}>编辑配置</Button> : null}

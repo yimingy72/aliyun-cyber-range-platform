@@ -1,5 +1,6 @@
 import { expiredSingleDestroyDecision } from '../../src/provisioning/automatic-destroy-policy';
 import { rangeDraftSourceDigest } from '../../src/admin/range-draft-change-policy';
+import { matchesCreatorFilter } from '../../src/admin/creator-display';
 import { isProvisionLaunchJob } from '../../src/admin/provision-job-intent';
 import type { RangeDnsVerification } from '../../src/admin/range-dns-types';
 import {
@@ -236,7 +237,7 @@ export function createMemoryAdminRepository(): AdminRepository {
     filter: ListPlatformImageAssetsFilter,
   ) =>
     (filter.id === undefined || record.id === filter.id) &&
-    (filter.creatorUserId === undefined || record.creatorUserId === filter.creatorUserId) &&
+    matchesCreatorFilter(record, filter.creatorUserId) &&
     (filter.provider === undefined || record.provider === filter.provider) &&
     (filter.accountUid === undefined || record.accountUid === filter.accountUid) &&
     (filter.accountScopeKey === undefined || record.accountScopeKey === filter.accountScopeKey) &&
@@ -524,7 +525,7 @@ export function createMemoryAdminRepository(): AdminRepository {
     },
     async listRangeTemplateDirectory(filter) {
       return cloneList(rangeTemplates.filter(row => (!filter.id || row.id === filter.id)
-        && (!filter.creatorUserId || row.creatorUserId === filter.creatorUserId)
+        && matchesCreatorFilter(row, filter.creatorUserId)
         && (!filter.published && filter.ownerUserId === undefined || filter.published && row.visibility === 'platform' && row.currentPublishedVersionId
           || filter.ownerUserId !== undefined && row.ownerUserId === filter.ownerUserId)));
     },

@@ -29,11 +29,11 @@ const TeacherAccountDialog = dynamic(() => import('./teaching-teacher-account-di
   { loading: () => <ContentActivity label="正在打开教师账号操作" /> });
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '教师姓名', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'username', label: '用户名', priority: 'secondary', width: '23%', minWidth: '8rem' },
-  { id: 'classes', label: '负责班级', priority: 'primary', width: '34%', minWidth: '7rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '6rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '7rem' },
+  { id: 'name', label: '教师姓名', priority: 'primary', width: '18%', minWidth: '7rem' },
+  { id: 'username', label: '用户名', priority: 'secondary', width: '22%', minWidth: '8.5rem' },
+  { id: 'classes', label: '负责班级', priority: 'primary', width: '38%', minWidth: '11rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '10%', minWidth: '6rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '12%', minWidth: '7.5rem' },
 ];
 
 export function TeachingTeachersScreen() {

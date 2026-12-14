@@ -270,8 +270,9 @@ html[data-platform-theme='data-dense'] {
     width: var(--admin-column-width, 10.5rem) !important;
   }
   & [data-slot='admin-data-table-frame'] col[data-dense-column][data-proportional] { width: var(--admin-column-width) !important; }
-  & .template-workbench-screen [data-dense-column='actions'] { width: 12rem !important; }
   & [data-range-directory] { --range-column-scale: .83; }
+  & [data-workbench-directory] .admin-paginated-list-body { scrollbar-gutter: stable; }
+  & [data-workbench-directory] .admin-paginated-list-body:has([data-range-directory]) { overflow-y: scroll; scrollbar-gutter: auto; }
   & .admin-table-scroll [data-range-directory],
   & [data-range-directory] [data-slot='table'] { min-width: var(--admin-table-min-width); }
   & .admin-table-scroll [data-range-directory] [data-slot='table'] { min-width: 100%; }

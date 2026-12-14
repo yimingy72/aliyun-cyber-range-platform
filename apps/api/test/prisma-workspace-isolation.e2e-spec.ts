@@ -53,6 +53,13 @@ databaseDescribe('Prisma cloud workspace isolation', () => {
   it('isolates user list, username, ID, mutations and passwords', async () => {
     await runInCloudWorkspace(a, async () => {
       expect((await repository.listPlatformUsers()).map(row => row.id)).toEqual(['workspace-fixture-user-a']);
+      expect(await repository.listCreatorUsernames(['workspace-fixture-root', 'workspace-fixture-user-a', 'workspace-fixture-user-b'])).toEqual(
+        expect.arrayContaining([
+          { id: 'workspace-fixture-root', username: 'fixture-root' },
+          { id: 'workspace-fixture-user-a', username: 'alice' },
+        ]),
+      );
+      expect(await repository.listCreatorUsernames(['workspace-fixture-root', 'workspace-fixture-user-a', 'workspace-fixture-user-b'])).toHaveLength(2);
       expect(await repository.getPlatformUserByUsername('alice')).toMatchObject({ id: 'workspace-fixture-user-a', loginUsername: 'alice-a' });
       expect(await repository.getPlatformUserById('workspace-fixture-user-b')).toBeNull();
       expect(await repository.getPlatformUserById('workspace-fixture-root')).toMatchObject({ isPlatformManager: true, cloudWorkspaceId: null });

@@ -348,6 +348,10 @@ export class BillingLifecycleService {
         }
         for (const row of items) if (row.matchedLedgerId) { const list = itemsByLedger.get(row.matchedLedgerId) ?? []; list.push(row); itemsByLedger.set(row.matchedLedgerId, list); }
         const entryInstanceIds = new Set(roots.flatMap(root => root.instanceId ? [root.instanceId] : []));
+        const missingOwnerIds = [...new Set(roots.flatMap(root => root.ownerUserId && !names.has(root.ownerUserId) ? [root.ownerUserId] : []))];
+        if (missingOwnerIds.length && typeof this.repository.listCreatorUsernames === 'function') {
+            for (const user of await this.repository.listCreatorUsernames(missingOwnerIds)) names.set(user.id, user.username);
+        }
         const ledgerInstances = new Set(all.ledgers.map(row => row.rangeInstanceId));
         const failedCreates = new Set(jobs.filter(job => ['create', 'retry', 'update'].includes(job.jobType) && job.status === 'failed').map(job => job.rangeInstanceId));
         const withoutResourceCreation = new Set((await Promise.all(list.filter(instance => entryInstanceIds.has(instance.id)

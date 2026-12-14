@@ -21,11 +21,11 @@ import { AdminPaginationControls, getPagination, useAdminPageSize } from './admi
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 
 const columns: readonly AdminDataColumn[] = [
-  { ...imageNameColumn, id: 'displayName' },
-  { id: 'imageId', label: '镜像 ID', priority: 'secondary', width: '12rem' },
-  { id: 'regionId', label: '区域', priority: 'secondary', width: '6rem' },
-  { id: 'platform', label: '系统', priority: 'tertiary', width: '13rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '7rem' },
+  { ...imageNameColumn, id: 'displayName', width: '32%', minWidth: '10rem' },
+  { id: 'imageId', label: '镜像 ID', priority: 'secondary', width: '24%', minWidth: '11rem' },
+  { id: 'regionId', label: '区域', priority: 'secondary', width: '14%', minWidth: '6rem' },
+  { id: 'platform', label: '系统', priority: 'tertiary', width: '18%', minWidth: '9rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '12%', minWidth: '6rem' },
 ];
 
 export function TencentImageCenterScreen({ apiBaseUrl, workspace }: { apiBaseUrl: string; workspace: CloudWorkspaceView }) {

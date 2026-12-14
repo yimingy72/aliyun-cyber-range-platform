@@ -22,12 +22,12 @@ import { auditActionLabel, auditActionLabels, formatAccountTime } from './platfo
 import styles from './platform-audit-screen.module.css';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'time', label: '时间', priority: 'secondary', width: '12rem' },
-  { id: 'actor', label: '操作者', priority: 'tertiary', width: 'clamp(9rem, 13vw, 15rem)' },
-  { id: 'target', label: '操作对象', priority: 'secondary', width: 'auto', minWidth: '11rem' },
-  { id: 'event', label: '动作', priority: 'primary', width: 'auto', minWidth: '10rem' },
-  { id: 'result', label: '结果', priority: 'secondary', width: '5.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '5.5rem' },
+  { id: 'time', label: '时间', priority: 'secondary', width: '17%', minWidth: '10.5rem', align: 'left' },
+  { id: 'actor', label: '操作者', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
+  { id: 'event', label: '动作', priority: 'primary', width: '18%', minWidth: '8.5rem' },
+  { id: 'target', label: '操作对象', priority: 'secondary', width: '33%', minWidth: '12rem' },
+  { id: 'result', label: '结果', priority: 'secondary', width: '9%', minWidth: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '9%', minWidth: '5.5rem' },
 ];
 const resultLabels: Record<string, string> = { failed: '失败', pending: '待处理', pending_verification: '待核验', superseded: '已替代', completed: '已完成', success: '成功' };
 const auditObjectLabels: Record<string, string> = {

@@ -17,12 +17,12 @@ import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'repository', label: '镜像仓库', priority: 'primary', width: 'auto', minWidth: '9rem' },
-  { id: 'tag', label: '镜像标签', priority: 'primary', width: 'clamp(9rem, 25cqw, 17rem)' },
-  { id: 'instance', label: 'ACR 实例', priority: 'tertiary', width: '11rem' },
-  { id: 'region', label: '地域', priority: 'secondary', width: '10rem' },
-  { id: 'registry', label: '仓库域名', priority: 'detail', width: '26cqw' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '6rem' },
+  { id: 'repository', label: '镜像仓库', priority: 'primary', width: '24%', minWidth: '9.5rem' },
+  { id: 'tag', label: '镜像标签', priority: 'primary', width: '16%', minWidth: '7.5rem' },
+  { id: 'instance', label: 'ACR 实例', priority: 'tertiary', width: '15%', minWidth: '7.5rem' },
+  { id: 'region', label: '地域', priority: 'secondary', width: '11%', minWidth: '6.5rem' },
+  { id: 'registry', label: '仓库域名', priority: 'detail', width: '26%', minWidth: '11rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '8%', minWidth: '5rem' },
 ];
 
 export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, readOnly, logout, onCatalogChanged }: {
@@ -91,19 +91,20 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
   const failure = error || catalog?.error;
   const pagination = getPagination(catalog?.total ?? 0, catalog?.page ?? 1, pageSize);
   return (
-    <AdminPaginatedList className="mt-4" footer={catalog?.total ? (
-      <AdminPaginationControls label="ACR 镜像分页" pageSize={pageSize} pagination={pagination}
-        onPageSelect={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1); }} />
-    ) : null}>
-      {actionHost ? createPortal(
-        <Button aria-label={syncing ? '正在同步 ACR 镜像' : '同步 ACR 镜像'} disabled={readOnly || syncing} onClick={() => void sync()} size="sm" type="button" variant="outline">
-          <RefreshCw aria-hidden="true" />{syncing ? '同步中…' : '同步 ACR'}
-        </Button>, actionHost) : null}
-      {failure && catalog?.syncedAt ? <AdminNotice tone="error" className="mb-3">{failure} 当前仍显示上次成功同步的目录。</AdminNotice> : null}
-      {catalog?.syncedAt ? <p className="mb-2 text-xs text-muted-foreground">
+    <>
+      {catalog?.syncedAt ? <p className="mt-2 mb-1 text-xs text-muted-foreground">
         {catalog.regionCount} 个地域 · {catalog.instanceCount} 个实例 · {catalog.repositoryCount} 个仓库 · {catalog.imageCount} 个镜像标签
       </p> : null}
-      <AdminDataTable rangeDirectory columns={columns} label="ACR 容器镜像" isRefreshing={syncing && Boolean(catalog?.syncedAt)}>
+      <AdminPaginatedList className={catalog?.syncedAt ? 'mt-1' : 'mt-4'} footer={catalog?.total ? (
+        <AdminPaginationControls label="ACR 镜像分页" pageSize={pageSize} pagination={pagination}
+          onPageSelect={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1); }} />
+      ) : null}>
+        {actionHost ? createPortal(
+          <Button aria-label={syncing ? '正在同步 ACR 镜像' : '同步 ACR 镜像'} disabled={readOnly || syncing} onClick={() => void sync()} size="sm" type="button" variant="outline">
+            <RefreshCw aria-hidden="true" />{syncing ? '同步中…' : '同步 ACR'}
+          </Button>, actionHost) : null}
+        {failure && catalog?.syncedAt ? <AdminNotice tone="error" className="mb-3">{failure} 当前仍显示上次成功同步的目录。</AdminNotice> : null}
+        <AdminDataTable rangeDirectory columns={columns} label="ACR 容器镜像" isRefreshing={syncing && Boolean(catalog?.syncedAt)}>
         {(visible, displayed) => {
           if (failure && !catalog?.syncedAt) return <AdminDataTableState columns={visible} title="无法读取 ACR 目录" description={failure} variant="error" />;
           if (!catalog || (syncing && !catalog.syncedAt)) return <TableLoadingState columnCount={visible.length} rowCount={4} label="正在读取 ACR 目录" />;
@@ -125,7 +126,8 @@ export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, rea
             </TableRow>
           ));
         }}
-      </AdminDataTable>
-    </AdminPaginatedList>
+        </AdminDataTable>
+      </AdminPaginatedList>
+    </>
   );
 }

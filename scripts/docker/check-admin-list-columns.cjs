@@ -90,12 +90,20 @@ const cases = [
         });
         assert.deepEqual(columns.heads.map(h => h.id), columns.cells.map(c => c.id), `${test.id}: header/data mismatch`);
         assert(!columns.overflow, `${test.id}: page overflows at ${width}`);
+        const proportionalTables = new Set([
+          'templates', 'ranges', 'range-history', 'instances', 'instance-history',
+          'billing', 'image-platform', 'image-mine', 'image-mogong',
+        ]);
         const creator = columns.heads.findIndex(h => h.label === '创建人');
         if (creator >= 0) {
-          const action = columns.heads.findIndex(h => h.label === '操作');
-          assert.equal(creator, action < 0 ? columns.heads.length - 1 : action - 1, `${test.id}: creator placement`);
           assert(columns.cells[creator].text.includes(profile.username), `${test.id}: wrong value in creator column`);
-          if (columns.heads[creator].width) assert(Math.abs(columns.heads[creator].width - 112) < 1, `${test.id}: creator width`);
+          if (proportionalTables.has(test.id)) {
+            if (columns.heads[creator].width) assert(columns.heads[creator].width >= 64, `${test.id}: creator column too narrow`);
+          } else {
+            const action = columns.heads.findIndex(h => h.label === '操作');
+            assert.equal(creator, action < 0 ? columns.heads.length - 1 : action - 1, `${test.id}: creator placement`);
+            if (columns.heads[creator].width) assert(Math.abs(columns.heads[creator].width - 112) < 1, `${test.id}: creator width`);
+          }
         }
         await scrollCheck(page, table);
         if (width === 1720) { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: `${artifacts}/columns-${test.id}.png` }); }

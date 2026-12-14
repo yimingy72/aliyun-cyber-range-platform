@@ -17,7 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { DateTimePicker, parseLocalDate } from '@/components/ui/date-time-picker';
 import { AdminActionNotice } from '../shared/admin-action-notice';
-import { ADMIN_TABLE_WIDTHS, AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
+import { AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
 import { TeachingConfigSheet } from '../teaching-config-sheet';
 import { useAdminSession } from '../use-admin-session';
@@ -52,15 +52,18 @@ const workbenchPath = '/admin/workbench';
 const scheduleKeys = ['scheduleDate', 'scheduleDays', 'timeZone'] as const;
 const taskNavigationKey = 'teaching:directory:task-navigation';
 const rosterColumns = [
-  { id: 'username', label: '学员', width: 'auto', minWidth: '9rem', priority: 'primary' },
-  { id: 'state', label: '参加状态', width: '8rem', priority: 'secondary' },
-  { id: 'rounds', label: '已用次数', width: '6rem', priority: 'secondary', align: 'right' },
-  { id: 'endedAt', label: '最近一轮结束时间', width: ADMIN_TABLE_WIDTHS.dateTime, priority: 'tertiary', align: 'right' },
+  { id: 'username', label: '学员', width: '32%', minWidth: '9rem', priority: 'primary' },
+  { id: 'rounds', label: '已用次数', width: '16%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+  { id: 'endedAt', label: '最近一轮结束时间', width: '30%', minWidth: '11.5rem', priority: 'tertiary', align: 'left' },
+  { id: 'state', label: '参加状态', width: '22%', minWidth: '8rem', priority: 'secondary' },
 ] satisfies AdminDataColumn[];
 const gradedRosterColumns = [
-  ...rosterColumns,
-  { id: 'score', label: '成绩', width: '10rem', priority: 'secondary', align: 'right' },
-  { id: 'actions', label: '操作', width: '8rem', priority: 'primary' },
+  { id: 'username', label: '学员', width: '22%', minWidth: '9rem', priority: 'primary' },
+  { id: 'rounds', label: '已用次数', width: '11%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+  { id: 'score', label: '成绩', width: '15%', minWidth: '7.5rem', priority: 'secondary', align: 'left' },
+  { id: 'endedAt', label: '最近一轮结束时间', width: '22%', minWidth: '11rem', priority: 'tertiary', align: 'left' },
+  { id: 'state', label: '参加状态', width: '14%', minWidth: '7.5rem', priority: 'secondary' },
+  { id: 'actions', label: '操作', width: '16%', minWidth: '8.5rem', priority: 'primary' },
 ] satisfies AdminDataColumn[];
 
 function useTaskNavigationHint() {
@@ -197,13 +200,13 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
         id={(row) => row.id}
         empty={calendar || ['search', 'classId', 'kind', 'category'].some(key => listParams.has(key)) ? '没有符合条件的任务。' : grade ? '暂无可查看成绩的任务。' : '暂无班级任务。'}
         columns={[
-          { id: 'title', label: '任务名称', priority: 'primary', width: 'auto', minWidth: '9rem' },
-          { id: 'class', label: '班级', priority: 'secondary', width: 'clamp(10rem, 16cqi, 17rem)' },
-          { id: 'kind', label: '类型', priority: 'secondary', width: '4.5rem' },
-          { id: 'paper', label: '试卷', priority: 'tertiary', width: 'clamp(12.5rem, 40cqi - 14rem, 30rem)' },
-          { id: 'phase', label: '状态', priority: 'primary', width: '6rem' },
-          { id: 'window', label: '开放时段', priority: 'secondary', width: 'clamp(13rem, 16cqi, 17rem)' },
-          { id: 'count', label: '已开卷人数', priority: 'tertiary', width: '6.75rem', align: 'right' },
+          { id: 'title', label: '任务名称', priority: 'primary', width: '20%', minWidth: '9.5rem' },
+          { id: 'class', label: '班级', priority: 'secondary', width: '17%', minWidth: '8.5rem' },
+          { id: 'kind', label: '类型', priority: 'secondary', width: '6%', minWidth: '4.5rem' },
+          { id: 'paper', label: '试卷', priority: 'tertiary', width: '19%', minWidth: '9.5rem' },
+          { id: 'window', label: '开放时段', priority: 'secondary', width: '21%', minWidth: '11.5rem', align: 'left' },
+          { id: 'count', label: '已开卷人数', priority: 'tertiary', width: '9%', minWidth: '6.5rem', align: 'left' },
+          { id: 'phase', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
         ]}
         cell={(row, key) => {
           if (key === 'title') return <>

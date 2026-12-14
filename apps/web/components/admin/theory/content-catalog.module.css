@@ -110,6 +110,6 @@
 }
 
 .sourceDirectory :is([data-column-id='publishedAt'], [data-column-id='region']) { white-space: normal; overflow-wrap: anywhere; }
-.scorePair { display: inline-flex; flex-wrap: wrap; justify-content: end; align-items: baseline; gap: .2em; white-space: normal; overflow-wrap: anywhere; font: 400 .75rem/1.4 var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
+.scorePair { display: inline-flex; flex-wrap: wrap; justify-content: start; align-items: baseline; gap: .2em; white-space: normal; overflow-wrap: anywhere; font: 400 .75rem/1.4 var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
 .scoreSlash { color: var(--muted-foreground); }
 .catalog [data-column-id='points'] { white-space: normal; overflow-wrap: anywhere; }

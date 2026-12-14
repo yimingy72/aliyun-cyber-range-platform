@@ -3,9 +3,9 @@
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminActionNotice } from './shared/admin-action-notice';
-import { Fragment, type MouseEvent, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AdminRouteLink, useAdminRouter } from './shared/admin-route-link';
-import { ChevronDown, MoreHorizontal, Plus } from 'lucide-react';
+import { MoreHorizontal, Plus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { RangeInstanceCreateDialog } from './shared/range-instance-create-dialog';
 import { AdminDialog } from './shared/admin-dialog';
 import { Label } from '@/components/ui/label';
-import { TableCell, TableRow } from '@/components/ui/table';
+import { TableRow } from '@/components/ui/table';
 
 import {
   AdminApiError,
@@ -55,7 +55,6 @@ import {
   AdminDataTableRevalidationNotice,
   AdminDataTableState,
   AdminDataTableText,
-  ADMIN_TABLE_WIDTHS,
   type AdminDataColumn,
 } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
@@ -124,12 +123,12 @@ function matchesLaunchTarget(request: RangeLaunchBatchRequest, target: Pick<Laun
 }
 
 const TEMPLATE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'template', label: '拓扑名称', priority: 'primary', width: 'auto', minWidth: '8rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.status },
-  { id: 'topology', label: '拓扑概览', priority: 'secondary', width: '14rem' },
-  { id: 'creator', label: '创建人', priority: 'tertiary', width: 'clamp(10rem, 14vw, 16rem)' },
-  { id: 'description', label: '拓扑描述', priority: 'detail', width: 'clamp(20rem, 30vw, 36rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'calc(10.25rem * var(--range-column-scale, 1))' },
+  { id: 'template', label: '拓扑名称', priority: 'primary', width: '22%', minWidth: '10rem' },
+  { id: 'topology', label: '拓扑概览', priority: 'secondary', width: '17%', minWidth: '10.5rem' },
+  { id: 'description', label: '拓扑描述', priority: 'detail', width: '29%', minWidth: '12rem' },
+  { id: 'creator', label: '创建人', priority: 'tertiary', width: '10%', minWidth: '6.5rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '8%', minWidth: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '9.5rem' },
 ];
 
 function readTemplateView(value: string | null): RangeTemplateView {
@@ -265,7 +264,6 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
   const [isLoading, setIsLoading] = useState(() => !cachedActiveTemplates);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
-  const [expandedTemplateId, setExpandedTemplateId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<TemplateConfirmState>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const launchScope = JSON.stringify([apiBaseUrl, session.profile?.id, workspace?.id]);
@@ -1003,7 +1001,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                 label="拓扑列表"
               >
                 {(columns, visibleColumns) => {
-                  const [templateColumn, statusColumn, topologyColumn, creatorColumn, descriptionColumn, actionsColumn] = columns;
+                  const [templateColumn, topologyColumn, descriptionColumn, creatorColumn, statusColumn, actionsColumn] = columns;
                   const inlineStatus = !visibleColumns.includes(statusColumn!);
 
                   if (errorMessage) {
@@ -1060,11 +1058,10 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                     const canConsumeTemplate = canMaintainOwnedTemplate(template) || isPublished;
                     const canPublishCurrentTemplate = canPublish && (canMaintainOwnedTemplate(template) || canModerate);
                     const canDeleteCurrentTemplate = canDelete && (canMaintainOwnedTemplate(template) || canModerate);
-                    const expanded = expandedTemplateId === template.id;
                     const name = getScenarioDisplayName(template);
                     const status = <StatusBadge status={isPublished ? 'published' : 'private'} />;
                     const counts = (
-                      <span className="flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground">
+                      <span className="flex flex-wrap gap-x-1.5 text-xs tabular-nums text-muted-foreground">
                         <span>区域 {readZoneCount(template)}</span>
                         <span>主机 {readHostCount(template)}</span>
                         <span>节点 {readNodeCount(template)}</span>
@@ -1072,31 +1069,23 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                     );
 
                     return (
-                      <Fragment key={template.id}>
-                      <TableRow data-state={templateId === template.id ? 'selected' : undefined}>
+                      <TableRow key={template.id} data-state={templateId === template.id ? 'selected' : undefined}>
                         <AdminDataTableCell className="font-medium" column={templateColumn!}>
-                          <div className="flex items-center gap-1">
-                            <button type="button" className="flex size-7 shrink-0 items-center justify-center rounded hover:bg-muted"
-                              aria-label={`${expanded ? '收起' : '展开'}拓扑详情 ${name}`} aria-expanded={expanded}
-                              onClick={() => setExpandedTemplateId(expanded ? null : template.id)}>
-                              <ChevronDown aria-hidden="true" className={expanded ? 'size-4' : 'size-4 -rotate-90'} />
-                            </button>
-                            <div className="grid min-w-0 gap-1">
-                              <AdminDataTableText asChild>
-                                <button id={`template-name-${template.id}`} data-detail-opener="" className="text-left admin-list-link" type="button" onClick={() => handleOpenTemplateEditor(template)}>{name}</button>
-                              </AdminDataTableText>
-                              {inlineStatus && <span>{status}</span>}
-                            </div>
+                          <div className="grid min-w-0 gap-1">
+                            <AdminDataTableText asChild>
+                              <button id={`template-name-${template.id}`} data-detail-opener="" className="text-left admin-list-link" type="button" onClick={() => handleOpenTemplateEditor(template)}>{name}</button>
+                            </AdminDataTableText>
+                            {inlineStatus && <span>{status}</span>}
                           </div>
                         </AdminDataTableCell>
-                        <AdminDataTableCell column={statusColumn!}>{!inlineStatus && status}</AdminDataTableCell>
                         <AdminDataTableCell column={topologyColumn!}>{counts}</AdminDataTableCell>
-                        <AdminDataTableCell column={creatorColumn!}>
-                          {templateCreator(template)}
-                        </AdminDataTableCell>
                         <AdminDataTableCell className="text-muted-foreground" column={descriptionColumn!}>
                           {getScenarioDescription(template)}
                         </AdminDataTableCell>
+                        <AdminDataTableCell column={creatorColumn!}>
+                          {templateCreator(template)}
+                        </AdminDataTableCell>
+                        <AdminDataTableCell column={statusColumn!}>{!inlineStatus && status}</AdminDataTableCell>
                         <AdminDataTableCell column={actionsColumn!}>
                           <div className="flex items-center gap-1.5">
                             {mine || !canLaunchRange ? (
@@ -1162,17 +1151,6 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                           </div>
                         </AdminDataTableCell>
                       </TableRow>
-                      {expanded && <TableRow>
-                        <TableCell colSpan={columns.length} className="whitespace-normal">
-                          <div className="grid gap-1.5 [overflow-wrap:anywhere]">
-                            <strong>{name}</strong>
-                            {counts}
-                            <span>创建人 {templateCreator(template)}</span>
-                            <span className="whitespace-pre-wrap text-muted-foreground">{getScenarioDescription(template)}</span>
-                          </div>
-                        </TableCell>
-                      </TableRow>}
-                      </Fragment>
                     );
                   });
 

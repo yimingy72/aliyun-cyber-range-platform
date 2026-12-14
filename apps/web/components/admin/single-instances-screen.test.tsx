@@ -100,6 +100,7 @@ vi.mock('../../lib/admin-api', async () => ({
 }));
 
 import { AdminApiError } from '../../lib/admin-api';
+import { formatCompactTimeRange } from '@/lib/range-instance-batches';
 import { SingleInstancesScreen } from './single-instances-screen';
 
 class ResizeObserverMock {
@@ -639,10 +640,11 @@ describe('SingleInstancesScreen', () => {
   });
 
   it.each([
-    { quantity: 2, ips: [' 47.20.30.40 ', '47.20.30.41'], expectedIp: '47.20.30.40' },
-    { quantity: 1, ips: ['47.20.30.42'], expectedIp: '47.20.30.42' },
-    { quantity: 2, ips: ['', '47.20.30.43'], expectedIp: '暂无' },
-  ])('shows only quantity and the first member IP for a history batch ($quantity, $expectedIp)', async ({ quantity, ips, expectedIp }) => {
+    { quantity: 2, ips: [' 47.20.30.40 ', '47.20.30.41'], expectedBatchIp: '2 个公网 IP', expectedMemberIp: '47.20.30.40' },
+    { quantity: 1, ips: ['47.20.30.42'], expectedBatchIp: '47.20.30.42', expectedMemberIp: '47.20.30.42' },
+    { quantity: 2, ips: ['', '47.20.30.43'], expectedBatchIp: '47.20.30.43', expectedMemberIp: '暂无' },
+    { quantity: 2, ips: ['', ''], expectedBatchIp: '暂无', expectedMemberIp: '暂无' },
+  ])('summarizes unique public IPs for a history batch ($quantity, $expectedBatchIp)', async ({ quantity, ips, expectedBatchIp, expectedMemberIp }) => {
     searchParamsState.value = 'view=history';
     fetchSingleInstancesMock.mockResolvedValue({
       batches: [{
@@ -668,17 +670,17 @@ describe('SingleInstancesScreen', () => {
     const batchRow = (await screen.findByText('history-batch-summary')).closest('tr')!;
     const headers = Array.from(batchRow.closest('table')!.tHead!.rows[0].cells, cell => cell.textContent);
     const value = (row: HTMLTableRowElement, label: string) => row.cells[headers.indexOf(label)]?.textContent;
-    expect(value(batchRow, '镜像 / 规格')).toContain(`${quantity} 台`);
-    expect(value(batchRow, '镜像 / 规格')).not.toContain('2 核 / 4 G');
-    expect(value(batchRow, '公网 IP')).toBe(expectedIp);
-    expect(value(batchRow, '状态')).toContain(`${quantity} 已销毁`);
+    expect(batchRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe(`${quantity} 台`);
+    expect(value(batchRow, '镜像 / 规格')).toBe('Ubuntu 24.04 LTS · 2核4G');
+    expect(value(batchRow, '公网 IP')).toBe(expectedBatchIp);
+    expect(batchRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe(`已销毁 · ${quantity}`);
     expect(within(batchRow).queryByText('批次实例')).toBeNull();
 
     fireEvent.click(within(batchRow).getByRole('button', { name: '展开批次 history-batch-summary' }));
     const firstMemberRow = (await screen.findByText('summary-member-1')).closest('tr')!;
-    expect(within(firstMemberRow).getByText('2 核 / 4 G')).toBeTruthy();
-    expect(value(firstMemberRow, '公网 IP')).toBe(expectedIp);
-    expect(value(batchRow, '镜像 / 规格')).toContain(`${quantity} 台`);
+    expect(value(firstMemberRow, '镜像 / 规格')).toBe('Ubuntu 24.04 LTS · 2核4G');
+    expect(value(firstMemberRow, '公网 IP')).toBe(expectedMemberIp);
+    expect(batchRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe(`${quantity} 台`);
   });
 
   it('portals batch child actions outside the clipped table', async () => {
@@ -911,9 +913,8 @@ describe('SingleInstancesScreen', () => {
     expect(screen.getAllByText('admin').length).toBeGreaterThan(0);
     expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /导出/ }).length).toBeGreaterThan(0);
-    expect(screen.getByText(formatExpectedDateTime('2026-07-08T08:15:00.000Z'))).toBeTruthy();
-    expect(screen.getByText(formatExpectedDateTime('2026-07-08T10:50:00.000Z'))).toBeTruthy();
-    expect(screen.getByText(formatExpectedDateTime('2026-07-08T10:06:00.000Z'))).toBeTruthy();
+    expect(screen.getByText(formatCompactTimeRange('2026-07-08T08:15:00.000Z', '2026-07-08T10:50:00.000Z').display)).toBeTruthy();
+    expect(screen.getByText(formatCompactTimeRange('2026-07-08T10:05:00.000Z', '2026-07-08T10:06:00.000Z').display)).toBeTruthy();
     expect(screen.getByText('2 小时 35 分钟')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
   });
@@ -982,11 +983,9 @@ describe('SingleInstancesScreen', () => {
     fireEvent.mouseDown(await screen.findByRole('tab', { name: '实例历史' }), { button: 0 });
 
     expect(await screen.findByText('history-lab')).toBeTruthy();
-    expect(screen.getByText(formatExpectedDateTime('2026-07-08T08:25:00.000Z'))).toBeTruthy();
-    expect(screen.getByText(formatExpectedDateTime('2026-07-08T10:50:00.000Z'))).toBeTruthy();
+    expect(screen.getByText(formatCompactTimeRange('2026-07-08T08:25:00.000Z', '2026-07-08T10:50:00.000Z').display)).toBeTruthy();
     expect(screen.getByText('2 小时 25 分钟')).toBeTruthy();
-    expect(screen.queryByText(formatExpectedDateTime('2026-07-08T08:15:00.000Z'))).toBeNull();
-    expect(screen.queryByText(formatExpectedDateTime('2026-07-08T10:45:00.000Z'))).toBeNull();
+    expect(screen.queryByText(formatCompactTimeRange('2026-07-08T08:15:00.000Z', '2026-07-08T10:45:00.000Z').display)).toBeNull();
   });
 
   it('keeps the history view selected when the url query requests it', async () => {
