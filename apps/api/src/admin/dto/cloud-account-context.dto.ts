@@ -12,6 +12,38 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+export class OpenStackEndpointOverridesDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  identity?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  compute?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  network?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  image?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  volumev3?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  objectStore?: string;
+}
+
 export class OpenStackProviderConfigDto {
   @IsString()
   @Matches(/\S/)
@@ -78,18 +110,27 @@ export class OpenStackProviderConfigDto {
   @IsOptional()
   @IsIn(['public', 'internal'])
   endpointInterface?: 'public' | 'internal';
+
+  @IsOptional()
+  @IsIn(['os-stop', 'shelve'])
+  powerStopMode?: 'os-stop' | 'shelve';
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OpenStackEndpointOverridesDto)
+  endpointOverrides?: OpenStackEndpointOverridesDto;
 }
 
 export class BackupBucketDto {
   @IsOptional()
   @IsString()
-  @Matches(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/, { message: '请输入有效的 OSS 存储桶名称。' })
+  @Matches(/^[A-Za-z0-9._-]{1,128}$/, { message: '请输入有效的备份桶/容器名称。' })
   bucket?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(64)
-  @Matches(/^[a-z]{2}(?:-[a-z0-9]+)+$/, { message: '请输入 OSS 桶所在的地域 ID。' })
+  @Matches(/^[A-Za-z0-9._-]{1,64}$/, { message: '请输入有效的地域 ID。' })
   regionId?: string;
 }
 

@@ -7,6 +7,7 @@ import {
   Headers,
   HttpCode,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
@@ -22,6 +23,11 @@ import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context'
 import { ContainerExecTerminalService } from './container-exec-terminal.service';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
 import { ContainerHostPoolService } from './container-host-pool.service';
+import {
+  CONTAINER_PROXY_COOKIE_NAME,
+  ContainerProxyAuthService,
+  normalizeBareContainerUpstream,
+} from './container-proxy-auth.service';
 import type { OpenStackContainerNodeSpec } from './container-runtime.types';
 
 export type LaunchSingleContainerDto = {
@@ -64,6 +70,7 @@ export class ContainerRuntimeController {
     private readonly poolService: ContainerHostPoolService,
     private readonly persistence: ContainerHostPoolPersistenceService,
     private readonly execTerminal: ContainerExecTerminalService,
+    @Optional() private readonly proxyAuth?: ContainerProxyAuthService,
   ) {}
 
   @Get('hosts')
@@ -262,8 +269,50 @@ export class ContainerRuntimeController {
   }
 
   /**
-   * Caddy forward_auth verification endpoint for `/container-proxy/<instanceId>/*`.
-   * Validates authenticated platform user + workspace + lease ownership and returns upstream header.
+   * Issues a short-lived HttpOnly cookie scoped to `/container-proxy/<instanceId>` so browsers can load
+   * target web UI pages, CSS/JS/img subresources, and WebSockets through Caddy without 401.
+   */
+  @Post(':instanceId/proxy-session')
+  @HttpCode(200)
+  async issueContainerProxySession(
+    @Req() request: AuthenticatedPlatformRequest,
+    @Param('instanceId') instanceId: string,
+    @Headers('x-forwarded-proto') forwardedProto: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    const external = lease.externalAccess as { mode?: string; upstreamUrl?: string } | undefined;
+    if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
+      throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
+    }
+    const authSvc = this.proxyAuth ?? new ContainerProxyAuthService();
+    const issued = authSvc.issueProxyCookieToken({
+      userId: request.adminUser.id,
+      workspaceId: scope.cloudWorkspaceId,
+      instanceId: lease.instanceId,
+    });
+    const proxyPath = `/container-proxy/${encodeURIComponent(lease.instanceId)}`;
+    const isHttps = (forwardedProto ?? 'https').toLowerCase() !== 'http';
+    const cookieParts = [
+      `${CONTAINER_PROXY_COOKIE_NAME}=${issued.token}`,
+      'HttpOnly',
+      'SameSite=Lax',
+      `Path=${proxyPath}`,
+      `Max-Age=${issued.ttlSeconds}`,
+      ...(isHttps ? ['Secure'] : []),
+    ];
+    response.setHeader('Set-Cookie', cookieParts.join('; '));
+    return {
+      ok: true,
+      instanceId: lease.instanceId,
+      proxyPath: `${proxyPath}/`,
+      expiresAt: issued.expiresAt,
+    };
+  }
+
+  /**
+   * Bearer-compatible proxy-auth check for `/container-proxy/<instanceId>/*`.
+   * Returns bare `host:port` (no scheme) in `X-Container-Upstream`.
    */
   @Get('proxy-auth')
   async verifyContainerProxyAuth(
@@ -282,9 +331,15 @@ export class ContainerRuntimeController {
     if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
       throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
     }
-    response.setHeader('X-Container-Upstream', external.upstreamUrl);
+    let bareUpstream: string;
+    try {
+      bareUpstream = normalizeBareContainerUpstream(external.upstreamUrl);
+    } catch {
+      throw new ForbiddenException('容器代理上游地址无效。');
+    }
+    response.setHeader('X-Container-Upstream', bareUpstream);
     response.setHeader('X-Container-Owner-Id', lease.ownerUserId ?? '');
-    return { authorized: true, instanceId: lease.instanceId, upstreamUrl: external.upstreamUrl };
+    return { authorized: true, instanceId: lease.instanceId, upstream: bareUpstream };
   }
 
   private async requireOwnedOrAdminLease(

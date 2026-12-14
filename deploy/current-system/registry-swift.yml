@@ -1,0 +1,36 @@
+# Built-in OCI Registry (Distribution v2) configuration — OpenStack Swift backend.
+# Enable when Swift is available by setting:
+#   OPENSTACK_REGISTRY_CONFIG=./registry-swift.yml
+# and overlaying deploy/current-system/docker-compose.openstack-registry-swift.yml
+# (or injecting REGISTRY_STORAGE_SWIFT_* env vars without any filesystem driver keys).
+# NOTE: Container host /var/lib/docker MUST remain on local disk/Cinder and never on Swift.
+version: 0.1
+log:
+  level: info
+  formatter: text
+storage:
+  swift:
+    authurl: https://keystone.example.internal:5000/v3
+    username: registry
+    password: change-me
+    tenant: service
+    domain: Default
+    region: RegionOne
+    container: cyber-range-registry
+    authversion: 3
+  delete:
+    enabled: true
+  maintenance:
+    uploadpurging:
+      enabled: true
+      age: 168h
+      interval: 24h
+      dryrun: false
+http:
+  addr: 0.0.0.0:5000
+  headers:
+    X-Content-Type-Options: [nosniff]
+auth:
+  htpasswd:
+    realm: Cyber Range Registry
+    path: /etc/docker/registry/htpasswd

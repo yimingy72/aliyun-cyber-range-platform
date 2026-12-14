@@ -54,6 +54,7 @@ export interface OpenStackContainerNodeSpec {
   memoryLimitMb?: number;
   pidLimit?: number;
   storageQuotaGb?: number;
+  diskQuotaGb?: number;
   privileged?: boolean;
   hostNetwork?: boolean;
   hostPid?: boolean;
@@ -301,10 +302,21 @@ export interface AttachedZoneHostInterface {
   dockerNetworkId?: string;
 }
 
+export interface ContainerHostWarmTierConfig {
+  tierKey: string;
+  flavorId?: string;
+  flavorName: string;
+  vcpus: number;
+  memoryMb: number;
+  diskGb: number;
+  minWarmCount: number;
+}
+
 export interface ContainerHostRecord {
   hostKey: string;
   instanceId: string;
   poolId: string;
+  flavorTierKey?: string;
   managementPortId: string;
   managementIp: string;
   managementFloatingIp?: string | null;
@@ -338,6 +350,7 @@ export interface ContainerHostPoolConfig {
   singleContainerProxyPortMax?: number;
   singleContainerTcpForwardPortMin?: number;
   singleContainerTcpForwardPortMax?: number;
+  warmTiers?: ContainerHostWarmTierConfig[];
   infrastructure?: PoolInfrastructureContract;
 }
 

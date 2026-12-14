@@ -10,6 +10,7 @@ import type {
 
 export const HOST_BOOTSTRAP_TOKEN_CONFIG = Symbol('HOST_BOOTSTRAP_TOKEN_CONFIG');
 export const HOST_BOOTSTRAP_TOKEN_STORE = Symbol('HOST_BOOTSTRAP_TOKEN_STORE');
+export const HOST_BOOTSTRAP_ASYNC_TOKEN_STORE = Symbol('HOST_BOOTSTRAP_ASYNC_TOKEN_STORE');
 
 const BOOTSTRAP_TOKEN_PREFIX = 'chboot-v1';
 const MIN_SECRET_BYTES = 32;
@@ -58,6 +59,16 @@ export interface BootstrapTokenStore {
   isConsumed(jtiHash: string): boolean;
   pruneExpired(nowMs: number): { purgedBundles: number; purgedConsumed: number };
   getPendingCount(): number;
+}
+
+export interface AsyncBootstrapTokenStore {
+  putPendingAsync(jtiHash: string, bundle: HostTlsBundle, expMs: number): Promise<void>;
+  takePendingOnceAsync(
+    jtiHash: string,
+    nowMs?: number,
+  ): Promise<{ status: 'consumed'; bundle: HostTlsBundle } | { status: 'replayed' | 'missing' }>;
+  revokeAsync(jtiHash: string, nowMs?: number): Promise<boolean>;
+  pruneExpiredAsync(nowMs?: number): Promise<number>;
 }
 
 /**
@@ -166,6 +177,9 @@ export class HostBootstrapTokenService {
     @Optional()
     @Inject(HOST_BOOTSTRAP_TOKEN_STORE)
     store?: BootstrapTokenStore,
+    @Optional()
+    @Inject(HOST_BOOTSTRAP_ASYNC_TOKEN_STORE)
+    private readonly asyncStore?: AsyncBootstrapTokenStore,
   ) {
     const secretBytes = Buffer.from(config.tokenSecret ?? '', 'utf8');
     if (secretBytes.length < MIN_SECRET_BYTES) {
@@ -338,6 +352,115 @@ export class HostBootstrapTokenService {
     }
 
     return bundle;
+  }
+
+  async issueBootstrapTokenAsync(input: IssueHostBootstrapTokenInput): Promise<IssuedHostBootstrapToken> {
+    const issued = this.issueBootstrapToken(input);
+    if (this.asyncStore) {
+      await this.asyncStore.putPendingAsync(
+        hashJti(issued.jti),
+        {
+          poolId: issued.payload.poolId,
+          hostKey: issued.payload.hostKey,
+          serverCertPem: input.serverCertPem,
+          serverKeyPem: input.serverKeyPem,
+        },
+        issued.payload.exp * 1000,
+      );
+    }
+    return issued;
+  }
+
+  /**
+   * Multi-replica safe atomic consumption backed by AsyncBootstrapTokenStore (Prisma) when configured.
+   */
+  async consumeBootstrapTokenAsync(
+    token: string,
+    context: ConsumeHostBootstrapTokenContext,
+  ): Promise<HostTlsBundle> {
+    if (!this.asyncStore) {
+      return this.consumeBootstrapToken(token, context);
+    }
+    if (!context || !context.poolId?.trim() || !context.hostKey?.trim() || !context.sourceIp?.trim()) {
+      throw new HostBootstrapTokenError(
+        'MISSING_BOOTSTRAP_CONTEXT',
+        'Fail-closed bootstrap verification requires non-empty poolId, hostKey, and sourceIp.',
+      );
+    }
+    const parts = typeof token === 'string' ? token.split('.') : [];
+    if (parts.length !== 3) {
+      throw new HostBootstrapTokenError('MALFORMED_TOKEN', 'Host bootstrap token is malformed.');
+    }
+    const [prefix, encodedPayload, providedSignature] = parts;
+    if (
+      prefix !== BOOTSTRAP_TOKEN_PREFIX ||
+      !encodedPayload ||
+      encodedPayload.length > 4096 ||
+      !/^[A-Za-z0-9_-]+$/.test(encodedPayload) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(providedSignature)
+    ) {
+      throw new HostBootstrapTokenError('MALFORMED_TOKEN', 'Host bootstrap token format is invalid.');
+    }
+    const expectedSig = createHmac('sha256', this.secretKey)
+      .update(`${prefix}.${encodedPayload}`)
+      .digest();
+    const providedSig = Buffer.from(providedSignature, 'base64url');
+    if (providedSig.length !== expectedSig.length || !timingSafeEqual(expectedSig, providedSig)) {
+      throw new HostBootstrapTokenError('INVALID_SIGNATURE', 'Host bootstrap token signature verification failed.');
+    }
+    let decoded: Partial<HostBootstrapTokenPayload>;
+    try {
+      decoded = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as Partial<HostBootstrapTokenPayload>;
+    } catch {
+      throw new HostBootstrapTokenError('MALFORMED_PAYLOAD', 'Host bootstrap token payload is invalid JSON.');
+    }
+    if (
+      decoded.v !== 1 ||
+      decoded.action !== 'host_tls_bootstrap' ||
+      typeof decoded.jti !== 'string' ||
+      !decoded.jti ||
+      typeof decoded.poolId !== 'string' ||
+      !decoded.poolId ||
+      typeof decoded.hostKey !== 'string' ||
+      !decoded.hostKey ||
+      !Number.isInteger(decoded.iat) ||
+      !Number.isInteger(decoded.exp)
+    ) {
+      throw new HostBootstrapTokenError('INVALID_BOOTSTRAP_CLAIMS', 'Host bootstrap token claims are incomplete.');
+    }
+    const nowMs = this.clock().getTime();
+    const nowSec = Math.floor(nowMs / 1000);
+    if (decoded.exp! <= nowSec) {
+      throw new HostBootstrapTokenError('TOKEN_EXPIRED', 'Host bootstrap token has expired.');
+    }
+    if (decoded.iat! > nowSec + CLOCK_SKEW_TOLERANCE_SECONDS) {
+      throw new HostBootstrapTokenError('TOKEN_NOT_YET_VALID', 'Host bootstrap token is not yet valid.');
+    }
+    if (decoded.exp! - decoded.iat! > MAX_BOOTSTRAP_TTL_SECONDS) {
+      throw new HostBootstrapTokenError('TOKEN_TTL_EXCEEDED', 'Host bootstrap token TTL exceeds maximum 300s window.');
+    }
+    if (context.poolId.trim() !== decoded.poolId) {
+      throw new HostBootstrapTokenError('POOL_MISMATCH', 'Host bootstrap token poolId mismatch.');
+    }
+    if (context.hostKey.trim() !== decoded.hostKey) {
+      throw new HostBootstrapTokenError('HOST_KEY_MISMATCH', 'Host bootstrap token hostKey mismatch.');
+    }
+    if (decoded.expectedManagementIp && context.sourceIp.trim() !== decoded.expectedManagementIp) {
+      throw new HostBootstrapTokenError(
+        'SOURCE_IP_MISMATCH',
+        'Host bootstrap token source IP does not match expected management IP.',
+      );
+    }
+
+    const jtiHash = hashJti(decoded.jti);
+    const result = await this.asyncStore.takePendingOnceAsync(jtiHash, nowMs);
+    if (result.status === 'replayed') {
+      throw new HostBootstrapTokenError('TOKEN_ALREADY_CONSUMED', 'Host bootstrap token has already been consumed.');
+    }
+    if (result.status !== 'consumed') {
+      throw new HostBootstrapTokenError('BUNDLE_UNAVAILABLE', 'Bootstrap TLS bundle is missing or already purged.');
+    }
+    return result.bundle;
   }
 
   revokeBootstrapToken(jti: string): boolean {

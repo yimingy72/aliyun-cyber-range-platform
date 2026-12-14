@@ -2033,6 +2033,8 @@ export class OpenStackClient {
   }
 
   async checkObjectStoreEndpoint(regionId?: string): Promise<{ configured: boolean; available: boolean }> {
+    const authIsHttps = this.normalizedAuthUrl.startsWith('https://');
+    const explicitInternal = this.config.endpointInterface === 'internal';
     const overrideUrl = this.config.endpointOverrides?.objectStore?.trim();
     if (overrideUrl) {
       const parsed = this.validateCatalogEndpointUrl(overrideUrl);
@@ -2041,6 +2043,16 @@ export class OpenStackClient {
           status: 400,
           code: 'INVALID_ENDPOINT_OVERRIDE',
           message: 'OpenStack endpointOverrides.objectStore is invalid or targets a blocked metadata host',
+          service: 'object-store',
+          operation: 'checkObjectStoreEndpoint',
+          retryable: false,
+        });
+      }
+      if (authIsHttps && !explicitInternal && parsed.protocol !== 'https:') {
+        throw new OpenStackRequestError({
+          status: 400,
+          code: 'ENDPOINT_HTTPS_DOWNGRADE',
+          message: 'OpenStack endpointOverrides.objectStore refuses HTTP downgrade when authUrl uses HTTPS',
           service: 'object-store',
           operation: 'checkObjectStoreEndpoint',
           retryable: false,
@@ -2070,7 +2082,19 @@ export class OpenStackClient {
     let targetUrl: string | null = null;
     for (const iface of interfaceOrder) {
       const candidate = regionMatched.find((ep) => ep.interface === iface && ep.url.trim());
-      if (candidate && this.validateCatalogEndpointUrl(candidate.url)) {
+      if (candidate) {
+        const parsed = this.validateCatalogEndpointUrl(candidate.url);
+        if (!parsed) continue;
+        if (authIsHttps && !explicitInternal && parsed.protocol !== 'https:') {
+          throw new OpenStackRequestError({
+            status: 502,
+            code: 'ENDPOINT_HTTPS_DOWNGRADE',
+            message: 'OpenStack object-store catalog endpoint refuses HTTP downgrade when authUrl uses HTTPS',
+            service: 'object-store',
+            operation: 'checkObjectStoreEndpoint',
+            retryable: false,
+          });
+        }
         targetUrl = candidate.url.trim().replace(/\/+$/, '');
         break;
       }

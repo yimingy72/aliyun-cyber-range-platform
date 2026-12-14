@@ -26,9 +26,10 @@ services:
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/keycloak-postgres:/var/lib/postgresql/data
 
   # Built-in private OCI Registry (Distribution v2) for OpenStack container target images.
-  # Supports switchable backend:
-  # - REGISTRY_STORAGE=swift (default when Swift is deployed; set REGISTRY_STORAGE_SWIFT_* env vars)
-  # - REGISTRY_STORAGE=filesystem (fallback to Cinder local directory /var/lib/registry)
+  # Default backend: local/Cinder filesystem via single config file ./registry-filesystem.yml.
+  # To use OpenStack Swift backend, overlay ./docker-compose.openstack-registry-swift.yml so
+  # only ONE storage driver is ever configured (registry:2 rejects dual filesystem+swift keys).
+  # Auth: htpasswd is enforced in config.yml; host port binds strictly to loopback by default.
   # NOTE: Container host /var/lib/docker MUST stay on local disk/Cinder and NEVER on Swift.
   registry:
     image: ${OPENSTACK_REGISTRY_IMAGE:-registry:2}
@@ -36,20 +37,10 @@ services:
     ports:
       - "${OPENSTACK_REGISTRY_BIND_ADDRESS:-127.0.0.1}:${OPENSTACK_REGISTRY_PORT:-5000}:5000"
     environment:
-      REGISTRY_STORAGE: ${REGISTRY_STORAGE:-filesystem}
-      REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY: /var/lib/registry
-      REGISTRY_STORAGE_DELETE_ENABLED: "true"
-      REGISTRY_STORAGE_SWIFT_AUTHURL: ${REGISTRY_STORAGE_SWIFT_AUTHURL:-}
-      REGISTRY_STORAGE_SWIFT_USERNAME: ${REGISTRY_STORAGE_SWIFT_USERNAME:-}
-      REGISTRY_STORAGE_SWIFT_PASSWORD: ${REGISTRY_STORAGE_SWIFT_PASSWORD:-}
-      REGISTRY_STORAGE_SWIFT_TENANT: ${REGISTRY_STORAGE_SWIFT_TENANT:-}
-      REGISTRY_STORAGE_SWIFT_TENANTID: ${REGISTRY_STORAGE_SWIFT_TENANTID:-}
-      REGISTRY_STORAGE_SWIFT_DOMAIN: ${REGISTRY_STORAGE_SWIFT_DOMAIN:-Default}
-      REGISTRY_STORAGE_SWIFT_REGION: ${REGISTRY_STORAGE_SWIFT_REGION:-RegionOne}
-      REGISTRY_STORAGE_SWIFT_CONTAINER: ${REGISTRY_STORAGE_SWIFT_CONTAINER:-cyber-range-registry}
-      REGISTRY_STORAGE_SWIFT_AUTHVERSION: ${REGISTRY_STORAGE_SWIFT_AUTHVERSION:-3}
-      REGISTRY_HTTP_ADDR: 0.0.0.0:5000
+      REGISTRY_CONFIGURATION_PATH: /etc/docker/registry/config.yml
     volumes:
+      - ${OPENSTACK_REGISTRY_CONFIG:-./registry-filesystem.yml}:/etc/docker/registry/config.yml:ro
+      - ${OPENSTACK_REGISTRY_HTPASSWD_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry-auth/htpasswd}:/etc/docker/registry/htpasswd:ro
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry:/var/lib/registry
 
   api:
@@ -160,6 +151,8 @@ services:
 
   # Default-enabled worker for OpenStack internal cost estimation billing, orphan patrol, and health monitoring.
   billing-worker:
+    image: cyber-range-api:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
+    build: !reset null
     profiles: !reset []
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -169,6 +162,7 @@ services:
       TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
       TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
       BILLING_SYNC_INTERVAL_MS: ${BILLING_SYNC_INTERVAL_MS:-3600000}
+      OPENSTACK_BILLING_ESTIMATE_INTERVAL_MS: ${OPENSTACK_BILLING_ESTIMATE_INTERVAL_MS:-3600000}
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
       PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
       OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}

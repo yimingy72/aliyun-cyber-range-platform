@@ -437,7 +437,44 @@ run "provisions_container_host_ports_no_fixed_ip_and_reserved_port_fip_and_dnat"
   }
 
   assert {
-    condition     = length(openstack_networking_floatingip_associate_v2.direct) == 1 && openstack_networking_floatingip_associate_v2.direct["ctr-direct-fip"].fixed_ip == "10.10.1.101" && length(openstack_networking_portforwarding_v2.dnat) == 1 && openstack_networking_portforwarding_v2.dnat["ctr-api-dnat"].internal_ip_address == "10.10.1.102"
-    error_message = "Direct Floating IP and DNAT port-forwarding must bind cleanly to container reserved_ports."
+    condition     = length(openstack_networking_floatingip_associate_v2.direct) == 1 && openstack_networking_floatingip_associate_v2.direct["ctr-direct-fip"].fixed_ip == "10.10.1.101" && length(openstack_networking_portforwarding_v2.dnat) == 1 && openstack_networking_portforwarding_v2.dnat["ctr-api-dnat"].internal_ip_address == "10.10.1.102" && length(output.container_dnat_endpoints) == 1 && output.container_dnat_endpoints[0].reserved_port_key == "ctr-api-1" && contains(openstack_networking_port_v2.reserved["ctr-web-1"].tags, "PlatformResourceType=container_reserved_port") && contains(openstack_networking_port_v2.container_host_ports["dmz-chp"].tags, "PlatformResourceType=container_hotplug_port") && contains(openstack_networking_port_v2.container_host_ports["dmz-chp"].tags, "ContainerPortRole=hotplug")
+    error_message = "Direct Floating IP and DNAT port-forwarding must bind cleanly to container reserved_ports, export container_dnat_endpoints, and align Neutron tags with patrol/reclaimer."
+  }
+}
+
+run "provisions_multi_host_same_subnet_disjoint_allowed_address_pairs" {
+  command = apply
+  variables {
+    reserved_ports = [
+      { key = "ctr-dmz-a", zone_key = "dmz", ip_address = "10.10.1.111", description = "Container on host-1 in dmz" },
+      { key = "ctr-dmz-b", zone_key = "dmz", ip_address = "10.10.1.112", description = "Container on host-2 in dmz" },
+    ]
+    container_host_ports = [
+      {
+        key                   = "host-1:dmz"
+        host_slot_key         = "host-1"
+        zone_key              = "dmz"
+        allowed_address_pairs = ["10.10.1.111"]
+      },
+      {
+        key                   = "host-2:dmz"
+        host_slot_key         = "host-2"
+        zone_key              = "dmz"
+        allowed_address_pairs = ["10.10.1.112"]
+      },
+    ]
+  }
+
+  assert {
+    condition = (
+      length(openstack_networking_port_v2.container_host_ports) == 2 &&
+      openstack_networking_port_v2.container_host_ports["host-1:dmz"].no_fixed_ip == true &&
+      openstack_networking_port_v2.container_host_ports["host-2:dmz"].no_fixed_ip == true &&
+      contains(openstack_networking_port_v2.container_host_ports["host-1:dmz"].tags, "ContainerHostSlot=host-1") &&
+      contains(openstack_networking_port_v2.container_host_ports["host-2:dmz"].tags, "ContainerHostSlot=host-2") &&
+      output.container_host_ports["host-1:dmz"].allowed_address_pairs == ["10.10.1.111"] &&
+      output.container_host_ports["host-2:dmz"].allowed_address_pairs == ["10.10.1.112"]
+    )
+    error_message = "Multi-host same-subnet split must provision independent no_fixed_ip=true ports per host slot with disjoint allowed_address_pairs and ContainerHostSlot tags."
   }
 }

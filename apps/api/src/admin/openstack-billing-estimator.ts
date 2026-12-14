@@ -477,6 +477,45 @@ export function extractOpenStackLedgerMetadata(
         state: rawPowerState,
       });
     }
+  } else if (ledger.cloudResourceType === 'container_instance') {
+    const rawHistory = Array.isArray(tags.ContainerStateHistory) ? tags.ContainerStateHistory : [];
+    const parsedEvents = rawHistory
+      .filter(
+        (entry): entry is { state: string; at: string } =>
+          Boolean(entry) &&
+          typeof entry === 'object' &&
+          typeof (entry as { state?: unknown }).state === 'string' &&
+          typeof (entry as { at?: unknown }).at === 'string',
+      )
+      .map((entry) => ({
+        state: (entry.state === 'stopped' ? 'stopped' : 'running') as OpenStackComputeRuntimeState,
+        at: new Date(entry.at),
+      }))
+      .filter((entry) => !Number.isNaN(entry.at.getTime()))
+      .sort((a, b) => a.at.getTime() - b.at.getTime());
+
+    if (parsedEvents.length > 0) {
+      let currentState: OpenStackComputeRuntimeState = parsedEvents[0]!.state;
+      let cursor = ledger.billingStartAt;
+      for (const evt of parsedEvents) {
+        if (evt.at.getTime() > cursor.getTime()) {
+          stateIntervals.push({ startAt: cursor, endAt: evt.at, state: currentState });
+          cursor = evt.at;
+        }
+        currentState = evt.state;
+      }
+      stateIntervals.push({
+        startAt: cursor,
+        endAt: ledger.releasedAt ?? new Date(8_640_000_000_000_000),
+        state: currentState,
+      });
+    } else if (tags.ContainerStatus === 'stopped') {
+      stateIntervals.push({
+        startAt: ledger.billingStartAt,
+        endAt: ledger.releasedAt ?? new Date(8_640_000_000_000_000),
+        state: 'stopped',
+      });
+    }
   }
 
   return {

@@ -16,11 +16,11 @@ export class PlatformContainerImagesService {
     @Optional() private readonly openStackContainerImages?: OpenStackContainerImagesService,
   ) {}
 
-  async list() {
+  async list(actor?: SessionUserProfile) {
     const scope = getCurrentCloudWorkspaceScope();
     if (!scope || 'system' in scope) throw new ForbiddenException('Cloud workspace scope is required');
     if (scope.provider === 'openstack' && this.openStackContainerImages) {
-      const result = await this.openStackContainerImages.list();
+      const result = await this.openStackContainerImages.list(actor);
       return {
         items: result.items.map((item) => ({
           id: item.id,

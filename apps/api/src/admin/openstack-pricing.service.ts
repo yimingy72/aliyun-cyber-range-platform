@@ -238,34 +238,77 @@ export class OpenStackPricingService {
       orderBy: { version: 'desc' },
     });
 
-    if (latest && effectiveAt.getTime() < latest.effectiveAt.getTime()) {
+    const nowMs = Date.now();
+    const BACKDATE_CLOCK_BUFFER_MS = 60_000;
+
+    // P0-6: Enforce strictly monotonic effectiveAt (> latest.effectiveAt) and prevent backdating
+    // into past or already-billed historical periods.
+    if (latest && effectiveAt.getTime() <= latest.effectiveAt.getTime()) {
       throw new ConflictException(
-        `新价格版本的生效时间（${effectiveAt.toISOString()}）不能早于最新历史版本 v${latest.version} 的生效时间（${latest.effectiveAt.toISOString()}），以保障已出账历史记录不被回溯修改。`,
+        `新价格版本的生效时间（${effectiveAt.toISOString()}）必须严格晚于最新历史版本 v${latest.version} 的生效时间（${latest.effectiveAt.toISOString()}），以保障已出账历史记录不被回溯修改。`,
+      );
+    }
+
+    if (typeof this.prisma.billingLineItem?.findFirst === 'function') {
+      const latestBilled = await this.prisma.billingLineItem
+        .findFirst({
+          where: { cloudWorkspaceId: scope.cloudWorkspaceId, cloudProvider: 'openstack' },
+          orderBy: { billingDate: 'desc' },
+          select: { billingDate: true },
+        })
+        .catch(() => null);
+      if (latestBilled?.billingDate) {
+        const billedDayText = latestBilled.billingDate.toISOString().slice(0, 10);
+        const billedDayEndMs = new Date(`${billedDayText}T23:59:59.999Z`).getTime();
+        if (effectiveAt.getTime() <= billedDayEndMs) {
+          throw new ConflictException(
+            `新价格版本的生效时间（${effectiveAt.toISOString()}）不能回溯到已出账历史账日（${billedDayText}）及之前，历史账单不可被改价覆写。`,
+          );
+        }
+      }
+    }
+
+    if (latest && effectiveAt.getTime() < nowMs - BACKDATE_CLOCK_BUFFER_MS) {
+      throw new ConflictException(
+        `变更 OpenStack 价格时生效时间（${effectiveAt.toISOString()}）不能早于当前时间，禁止回溯改价。`,
       );
     }
 
     const nextVersion = (latest?.version ?? 0) + 1;
-    const created = await this.prisma.openStackPricingVersion.create({
-      data: {
-        cloudWorkspaceId: scope.cloudWorkspaceId,
-        version: nextVersion,
-        effectiveAt,
-        createdByUserId: actor.id,
-        note,
-        currency,
-        flavorPricesJson,
-        defaultVcpuHourlyPrice: new Prisma.Decimal(defaultVcpuHourlyPrice),
-        defaultMemoryGbHourlyPrice: new Prisma.Decimal(defaultMemoryGbHourlyPrice),
-        cinderGbHourlyPrice: new Prisma.Decimal(cinderGbHourlyPrice),
-        floatingIpHourlyPrice: new Prisma.Decimal(floatingIpHourlyPrice),
-        swiftGbMonthlyPrice: new Prisma.Decimal(swiftGbMonthlyPrice),
-        containerPricingMode,
-        containerCpuHourlyPrice: new Prisma.Decimal(containerCpuHourlyPrice),
-        containerMemoryGbHourlyPrice: new Prisma.Decimal(containerMemoryGbHourlyPrice),
-        containerHostHourlyPrice: new Prisma.Decimal(containerHostHourlyPrice),
-        chargeComputeWhenStopped,
-      },
-    });
+    let created;
+    try {
+      created = await this.prisma.openStackPricingVersion.create({
+        data: {
+          cloudWorkspaceId: scope.cloudWorkspaceId,
+          version: nextVersion,
+          effectiveAt,
+          createdByUserId: actor.id,
+          note,
+          currency,
+          flavorPricesJson,
+          defaultVcpuHourlyPrice: new Prisma.Decimal(defaultVcpuHourlyPrice),
+          defaultMemoryGbHourlyPrice: new Prisma.Decimal(defaultMemoryGbHourlyPrice),
+          cinderGbHourlyPrice: new Prisma.Decimal(cinderGbHourlyPrice),
+          floatingIpHourlyPrice: new Prisma.Decimal(floatingIpHourlyPrice),
+          swiftGbMonthlyPrice: new Prisma.Decimal(swiftGbMonthlyPrice),
+          containerPricingMode,
+          containerCpuHourlyPrice: new Prisma.Decimal(containerCpuHourlyPrice),
+          containerMemoryGbHourlyPrice: new Prisma.Decimal(containerMemoryGbHourlyPrice),
+          containerHostHourlyPrice: new Prisma.Decimal(containerHostHourlyPrice),
+          chargeComputeWhenStopped,
+        },
+      });
+    } catch (error) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code?: string }).code === 'P2002'
+      ) {
+        throw new ConflictException('并发创建 OpenStack 价格版本冲突，请刷新最新版本号后重试。');
+      }
+      throw error;
+    }
 
     // Write best-effort platform audit event when prisma audit delegate is available.
     if (typeof this.prisma.platformAuditEvent?.create === 'function') {

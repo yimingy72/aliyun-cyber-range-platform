@@ -242,27 +242,27 @@ describe('OpenStack Stage 4B container integration, registry, backup, endpointOv
     });
 
     // Wrong source IP is rejected (401)
-    expect(() =>
+    await expect(
       bootstrapCtrl.exchangeBootstrapTls(
         { token: issued.token, poolId: 'pool-a', hostKey: 'host-01' },
-        { ip: '10.250.0.99' } as any,
+        { socket: { remoteAddress: '10.250.0.99' } } as any,
       ),
-    ).toThrow(UnauthorizedException);
+    ).rejects.toThrow(UnauthorizedException);
 
     // Correct source IP exchanges once
-    const bundle = bootstrapCtrl.exchangeBootstrapTls(
+    const bundle = await bootstrapCtrl.exchangeBootstrapTls(
       { token: issued.token, poolId: 'pool-a', hostKey: 'host-01' },
-      { ip: '10.250.0.15' } as any,
+      { socket: { remoteAddress: '10.250.0.15' } } as any,
     );
     expect(bundle.serverCertPem).toContain('BEGIN CERTIFICATE');
 
     // Replay is rejected (401)
-    expect(() =>
+    await expect(
       bootstrapCtrl.exchangeBootstrapTls(
         { token: issued.token, poolId: 'pool-a', hostKey: 'host-01' },
-        { ip: '10.250.0.15' } as any,
+        { socket: { remoteAddress: '10.250.0.15' } } as any,
       ),
-    ).toThrow(UnauthorizedException);
+    ).rejects.toThrow(UnauthorizedException);
 
     // Container runtime controller RBAC + exec-token + Caddy proxy-auth
     const execService = new ContainerExecTerminalService(
@@ -323,7 +323,7 @@ describe('OpenStack Stage 4B container integration, registry, backup, endpointOv
         { setHeader: (k: string, v: string) => { headers[k] = v; } } as any,
       );
       expect(authRes.authorized).toBe(true);
-      expect(headers['X-Container-Upstream']).toBe('http://10.250.0.15:30001');
+      expect(headers['X-Container-Upstream']).toBe('10.250.0.15:30001');
     });
   });
 
@@ -368,7 +368,10 @@ describe('OpenStack Stage 4B container integration, registry, backup, endpointOv
       if (init?.method === 'HEAD') {
         return new Response(null, {
           status: 200,
-          headers: { 'docker-content-digest': 'sha256:abc123', 'content-length': '1048576' },
+          headers: {
+            'docker-content-digest': 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            'content-length': '1048576',
+          },
         });
       }
       if (init?.method === 'DELETE') {
@@ -385,15 +388,14 @@ describe('OpenStack Stage 4B container integration, registry, backup, endpointOv
       // Non-admin cannot sync registry
       await expect(svc.syncFromRegistry(regularUser, { fetchImpl: mockFetch })).rejects.toThrow(ForbiddenException);
 
-      // Admin syncs 2 repositories from built-in registry
+      // Admin syncs 2 repositories from built-in registry (origin locked to OPENSTACK_REGISTRY_URL)
       const synced = await svc.syncFromRegistry(adminUser, {
-        registryUrl: 'http://registry.internal:5000',
         fetchImpl: mockFetch,
       });
       expect(synced.repositoriesScanned).toBe(2);
       expect(synced.syncedCount).toBe(2);
-      expect(synced.items[0].imageReference).toBe('registry.internal:5000/vulhub/struts2:s2-045');
-      expect(synced.items[0].digest).toBe('sha256:abc123');
+      expect(synced.items[0].imageReference).toBe('registry:5000/vulhub/struts2:s2-045');
+      expect(synced.items[0].digest).toBe('sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
 
       // Delete with deleteFromRegistry=true calls Registry DELETE manifest endpoint
       const removed = await svc.remove(synced.items[0].id, adminUser, {
@@ -402,7 +404,7 @@ describe('OpenStack Stage 4B container integration, registry, backup, endpointOv
       });
       expect(removed.removed).toBe(true);
       expect(removed.deletedFromRegistry).toBe(true);
-      expect(deletedManifestUrls[0]).toContain('/v2/vulhub/struts2/manifests/sha256%3Aabc123');
+      expect(deletedManifestUrls[0]).toContain('/v2/vulhub/struts2/manifests/sha256%3A0123456789abcdef');
     });
   });
 

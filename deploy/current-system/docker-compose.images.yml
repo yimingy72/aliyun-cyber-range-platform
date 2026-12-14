@@ -258,6 +258,30 @@ services:
       - ${TENCENTCLOUD_PROVIDER_MIRROR_HOST_PATH:-../../.local/tencentcloud-idempotency/mirror}:/var/lib/cyber-range/tencentcloud-provider-mirror:ro
       - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-../../.local/openstack-provider/mirror}:/var/lib/cyber-range/openstack-provider-mirror:ro
 
+  billing-worker:
+    platform: linux/amd64
+    image: cyber-range-api:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
+    restart: unless-stopped
+    profiles: ["billing"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    entrypoint: ["node"]
+    command: ["apps/api/dist/apps/api/src/billing-worker-main.js"]
+    environment:
+      PLATFORM_BACKUP_RUNTIME: /var/lib/cyber-range/backup-runtime
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cyber_range}?schema=public
+      BILLING_SYNC_INTERVAL_MS: ${BILLING_SYNC_INTERVAL_MS:-3600000}
+      OPENSTACK_BILLING_ESTIMATE_INTERVAL_MS: ${OPENSTACK_BILLING_ESTIMATE_INTERVAL_MS:-3600000}
+      PLATFORM_IMAGE_SECRET_KEY: ${PLATFORM_IMAGE_SECRET_KEY:-change-this-before-production}
+      CLOUD_CREDENTIALS_ENCRYPTION_KEY: ${CLOUD_CREDENTIALS_ENCRYPTION_KEY:-}
+    volumes:
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
+      - opentofu-workspaces:/var/lib/cyber-range/workspaces
+
   web:
     image: cyber-range-web:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
     restart: unless-stopped

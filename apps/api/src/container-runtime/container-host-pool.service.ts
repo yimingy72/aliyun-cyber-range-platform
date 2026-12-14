@@ -44,6 +44,12 @@ export interface ProvisionWarmHostRequest {
   role: 'warm' | 'shared_single' | 'dedicated';
   usernsRemapRequired: boolean;
   dockerMtu: number;
+  flavorTierKey?: string;
+  flavorId?: string;
+  flavorName?: string;
+  bootstrapServerCertPem?: string;
+  bootstrapServerKeyPem?: string;
+  userData?: string;
   infrastructure?: PoolInfrastructureContract;
   metadata: Record<string, string>;
 }
@@ -107,8 +113,29 @@ export interface LeaseHostForRangeRequest {
   networkZones: OpenStackContainerNetworkZoneSpec[];
   containerNodes: OpenStackContainerNodeSpec[];
   precreatedHostZonePorts: Record<string, PrecreatedOpenTofuHostZonePort>;
+  flavorTier?: { tierKey: string; flavorId?: string; flavorName?: string };
   pullImages?: boolean;
   registryAuth?: DockerRegistryAuth;
+}
+
+export interface LeaseMultiHostRangeRequest {
+  rangeInstanceId: string;
+  ownerId?: string;
+  networkZones: OpenStackContainerNetworkZoneSpec[];
+  slots: Array<{
+    hostSlotKey: string;
+    flavorTier: { tierKey: string; flavorId?: string; flavorName?: string };
+    containerNodes: OpenStackContainerNodeSpec[];
+    /** Keyed by zoneKey OR `<hostSlotKey>:<zoneKey>` from OpenTofu `container_host_ports`. */
+    precreatedHostZonePorts: Record<string, PrecreatedOpenTofuHostZonePort>;
+  }>;
+  pullImages?: boolean;
+  registryAuth?: DockerRegistryAuth;
+}
+
+export interface MultiHostRangeContainersDeploymentResult {
+  rangeInstanceId: string;
+  hostDeployments: RangeContainersDeploymentResult[];
 }
 
 export interface ScheduleSingleContainerRequest {
@@ -181,6 +208,7 @@ function isNotFoundError(error: unknown): boolean {
 export class ContainerHostPoolService {
   private readonly hosts = new Map<string, ContainerHostRecord>();
   private readonly rangeLeases = new Map<string, RangeLeaseState>();
+  private readonly multiHostRangeLeases = new Map<string, RangeLeaseState[]>();
   private readonly singleDeployments = new Map<string, ManagedContainerDeployment>();
   private readonly clientCache = new Map<string, DockerMtlsClientLike>();
   private readonly activeExternalTcpForwards = new Set<string>();
@@ -264,6 +292,10 @@ export class ContainerHostPoolService {
   }
 
   listRangeDeployments(rangeInstanceId: string): ManagedContainerDeployment[] {
+    const multi = this.multiHostRangeLeases.get(rangeInstanceId);
+    if (multi && multi.length > 0) {
+      return multi.flatMap((lease) => [...lease.deployments.values()].map((d) => ({ ...d })));
+    }
     const lease = this.rangeLeases.get(rangeInstanceId);
     return lease ? [...lease.deployments.values()].map((d) => ({ ...d })) : [];
   }
@@ -304,7 +336,7 @@ export class ContainerHostPoolService {
   }
 
   async leaseHostForRange(request: LeaseHostForRangeRequest): Promise<RangeContainersDeploymentResult> {
-    if (this.rangeLeases.has(request.rangeInstanceId)) {
+    if (this.rangeLeases.has(request.rangeInstanceId) || this.multiHostRangeLeases.has(request.rangeInstanceId)) {
       throw new Error(`Range instance "${request.rangeInstanceId}" already owns a leased container host.`);
     }
 
@@ -335,7 +367,7 @@ export class ContainerHostPoolService {
       }
     }
 
-    const host = await this.acquireWarmHostForRange(request.rangeInstanceId);
+    const host = await this.acquireWarmHostForRange(request.rangeInstanceId, request.flavorTier);
     const client = this.getDockerClient(host);
 
     const attachedPortIds: string[] = [];
@@ -499,6 +531,77 @@ export class ContainerHostPoolService {
   }
 
   /**
+   * Elastic multi-host range leasing: allocates one strictly dedicated host per planned slot
+   * (matching each slot's flavor tier from the tiered warm standby pool or provisioning on-demand),
+   * hot-attaches ONLY that slot's subnet ports, deploys its containers, and rolls back all slots on failure.
+   */
+  async leaseHostsForRangePlan(
+    request: LeaseMultiHostRangeRequest,
+  ): Promise<MultiHostRangeContainersDeploymentResult> {
+    const rangeInstanceId = request.rangeInstanceId.trim();
+    if (!rangeInstanceId) {
+      throw new Error('rangeInstanceId is required.');
+    }
+    if (this.rangeLeases.has(rangeInstanceId) || this.multiHostRangeLeases.has(rangeInstanceId)) {
+      throw new Error(`Range instance "${rangeInstanceId}" already owns a leased container host.`);
+    }
+    if (!request.slots.length) {
+      throw new Error('At least one host slot is required for multi-host range deployment.');
+    }
+
+    const acquiredLeases: RangeLeaseState[] = [];
+    const hostDeployments: RangeContainersDeploymentResult[] = [];
+
+    try {
+      for (const slot of request.slots) {
+        const slotZones = new Set(slot.containerNodes.map((n) => n.zoneKey));
+        const filteredZones = request.networkZones.filter((z) => slotZones.has(z.zoneKey));
+        const normalizedPorts: Record<string, PrecreatedOpenTofuHostZonePort> = {};
+        for (const zKey of slotZones) {
+          const port =
+            slot.precreatedHostZonePorts[zKey] ??
+            slot.precreatedHostZonePorts[`${slot.hostSlotKey}:${zKey}`];
+          if (port) {
+            normalizedPorts[zKey] = port;
+          }
+        }
+        const subKey = `${rangeInstanceId}::${slot.hostSlotKey}`;
+        const result = await this.leaseHostForRange({
+          rangeInstanceId: subKey,
+          ownerId: request.ownerId,
+          networkZones: filteredZones,
+          containerNodes: slot.containerNodes,
+          precreatedHostZonePorts: normalizedPorts,
+          flavorTier: slot.flavorTier,
+          pullImages: request.pullImages,
+          registryAuth: request.registryAuth,
+        });
+        const leaseState = this.rangeLeases.get(subKey)!;
+        this.rangeLeases.delete(subKey);
+        leaseState.rangeInstanceId = rangeInstanceId;
+        const host = this.hosts.get(leaseState.hostKey);
+        if (host) {
+          host.leasedRangeInstanceId = rangeInstanceId;
+        }
+        acquiredLeases.push(leaseState);
+        hostDeployments.push({ ...result, rangeInstanceId });
+      }
+
+      this.multiHostRangeLeases.set(rangeInstanceId, acquiredLeases);
+      return { rangeInstanceId, hostDeployments };
+    } catch (error) {
+      // Roll back every previously leased slot host cleanly.
+      this.multiHostRangeLeases.set(rangeInstanceId, acquiredLeases);
+      if (acquiredLeases.length > 0) {
+        await this.destroyRangeContainers(rangeInstanceId).catch(() => undefined);
+      } else {
+        this.multiHostRangeLeases.delete(rangeInstanceId);
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Redline #6 + P1-8 strict teardown sequence before `tofu destroy`:
    * 1. Remove container-netns nftables + stop & remove all containers (ignoring ONLY true 404s)
    * 2. Remove Docker ipvlan networks & parent netdev guards
@@ -508,58 +611,69 @@ export class ContainerHostPoolService {
    */
   async destroyRangeContainers(rangeInstanceId: string): Promise<{
     destroyedHostKey: string;
+    destroyedHostKeys?: string[];
     detachedPortIds: string[];
     readyForOpenTofuDestroy: true;
   }> {
-    const lease = this.rangeLeases.get(rangeInstanceId);
-    if (!lease) {
+    const multiLeases = this.multiHostRangeLeases.get(rangeInstanceId);
+    const singleLease = this.rangeLeases.get(rangeInstanceId);
+    const targetLeases = multiLeases && multiLeases.length > 0 ? multiLeases : singleLease ? [singleLease] : [];
+    if (targetLeases.length === 0) {
       throw new Error(`No leased container host found for range instance "${rangeInstanceId}".`);
     }
 
-    const host = this.requireHost(lease.hostKey);
-    const client = this.getDockerClient(host);
+    const destroyedHostKeys: string[] = [];
     const detachedPortIds: string[] = [];
 
-    for (const deployment of lease.deployments.values()) {
-      const policy = lease.policiesByNodeKey.get(deployment.nodeKey);
-      if (this.driver.removeContainerNetnsNftables && policy && deployment.containerPid) {
+    for (const lease of targetLeases) {
+      const host = this.requireHost(lease.hostKey);
+      const client = this.getDockerClient(host);
+
+      for (const deployment of lease.deployments.values()) {
+        const policy = lease.policiesByNodeKey.get(deployment.nodeKey);
+        if (this.driver.removeContainerNetnsNftables && policy && deployment.containerPid) {
+          await this.ignoreOnlyNotFound(() =>
+            this.driver.removeContainerNetnsNftables!(host, deployment.containerPid!, policy),
+          );
+        }
+        await this.ignoreOnlyNotFound(() => client.stopContainer(deployment.containerId, 5));
         await this.ignoreOnlyNotFound(() =>
-          this.driver.removeContainerNetnsNftables!(host, deployment.containerPid!, policy),
+          client.removeContainer(deployment.containerId, { force: true, removeVolumes: true }),
         );
+        deployment.status = 'removed';
       }
-      await this.ignoreOnlyNotFound(() => client.stopContainer(deployment.containerId, 5));
-      await this.ignoreOnlyNotFound(() =>
-        client.removeContainer(deployment.containerId, { force: true, removeVolumes: true }),
-      );
-      deployment.status = 'removed';
-    }
 
-    for (const zone of lease.attachedZones) {
-      if (zone.dockerNetworkId) {
-        await this.ignoreOnlyNotFound(() => client.removeNetwork(zone.dockerNetworkId!));
+      for (const zone of lease.attachedZones) {
+        if (zone.dockerNetworkId) {
+          await this.ignoreOnlyNotFound(() => client.removeNetwork(zone.dockerNetworkId!));
+        }
       }
-    }
 
-    for (const item of lease.parentNetdevGuards) {
-      if (this.driver.removeParentNetdevGuard) {
-        await this.ignoreOnlyNotFound(() =>
-          this.driver.removeParentNetdevGuard!(host, item.linuxInterfaceName, item.guard),
-        );
+      for (const item of lease.parentNetdevGuards) {
+        if (this.driver.removeParentNetdevGuard) {
+          await this.ignoreOnlyNotFound(() =>
+            this.driver.removeParentNetdevGuard!(host, item.linuxInterfaceName, item.guard),
+          );
+        }
       }
+
+      // P1-8: Detach errors (non-404) MUST propagate — never claim readyForOpenTofuDestroy when ports remain attached!
+      for (const zone of lease.attachedZones) {
+        await this.ignoreOnlyNotFound(() => this.driver.detachPortFromHost(host.instanceId, zone.portId));
+        detachedPortIds.push(zone.portId);
+      }
+
+      await this.driver.destroyHost(host);
+      this.releaseHostResources(host);
+      destroyedHostKeys.push(host.hostKey);
     }
 
-    // P1-8: Detach errors (non-404) MUST propagate — never claim readyForOpenTofuDestroy when ports remain attached!
-    for (const zone of lease.attachedZones) {
-      await this.ignoreOnlyNotFound(() => this.driver.detachPortFromHost(host.instanceId, zone.portId));
-      detachedPortIds.push(zone.portId);
-    }
-
-    await this.driver.destroyHost(host);
-    this.releaseHostResources(host);
     this.rangeLeases.delete(rangeInstanceId);
+    this.multiHostRangeLeases.delete(rangeInstanceId);
 
     return {
-      destroyedHostKey: host.hostKey,
+      destroyedHostKey: destroyedHostKeys[0]!,
+      ...(multiLeases && multiLeases.length > 0 ? { destroyedHostKeys } : {}),
       detachedPortIds,
       readyForOpenTofuDestroy: true,
     };
@@ -945,40 +1059,87 @@ export class ContainerHostPoolService {
       }
     }
 
-    const warmHosts = [...this.hosts.values()]
-      .filter((h) => h.state === 'warm')
-      .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
-
-    let remainingWarm = warmHosts.length;
-    for (const host of warmHosts) {
-      if (remainingWarm <= this.config.minWarmHosts) break;
-      const idleMs = nowMs - new Date(host.lastUsedAt).getTime();
-      if (idleMs >= this.config.idleTtlMs) {
-        await this.driver.destroyHost(host);
-        this.releaseHostResources(host);
-        reclaimedHostKeys.push(host.hostKey);
-        remainingWarm -= 1;
+    const warmTiers = this.config.warmTiers ?? [];
+    if (warmTiers.length > 0) {
+      for (const tier of warmTiers) {
+        const tierWarmHosts = [...this.hosts.values()]
+          .filter((h) => h.state === 'warm' && h.flavorTierKey === tier.tierKey)
+          .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
+        let remaining = tierWarmHosts.length;
+        for (const host of tierWarmHosts) {
+          if (remaining <= tier.minWarmCount) break;
+          const idleMs = nowMs - new Date(host.lastUsedAt).getTime();
+          if (idleMs >= this.config.idleTtlMs) {
+            await this.driver.destroyHost(host);
+            this.releaseHostResources(host);
+            reclaimedHostKeys.push(host.hostKey);
+            remaining -= 1;
+          }
+        }
+        while (remaining < tier.minWarmCount && this.countActiveHosts() < this.config.maxPoolHosts) {
+          const hostKey = this.nextHostKey(`warm-${tier.tierKey}`);
+          const created = await this.driver.provisionWarmHost({
+            poolId: this.config.poolId,
+            hostKey,
+            role: 'warm',
+            usernsRemapRequired: false,
+            dockerMtu: this.resolveDockerMtu(),
+            flavorTierKey: tier.tierKey,
+            flavorId: tier.flavorId,
+            flavorName: tier.flavorName,
+            infrastructure: this.config.infrastructure,
+            metadata: {
+              ...this.buildHostMetadata(hostKey, 'warm'),
+              ContainerHostFlavorTier: tier.tierKey,
+            },
+          });
+          this.registerHost({
+            ...created,
+            flavorTierKey: tier.tierKey,
+            state: 'warm',
+            leasedRangeInstanceId: null,
+            leasedSingleInstanceId: null,
+          });
+          provisionedHostKeys.push(created.hostKey);
+          remaining += 1;
+        }
       }
-    }
+    } else {
+      const warmHosts = [...this.hosts.values()]
+        .filter((h) => h.state === 'warm')
+        .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
-    while (this.countByState('warm') < this.config.minWarmHosts && this.countActiveHosts() < this.config.maxPoolHosts) {
-      const hostKey = this.nextHostKey('warm');
-      const created = await this.driver.provisionWarmHost({
-        poolId: this.config.poolId,
-        hostKey,
-        role: 'warm',
-        usernsRemapRequired: false,
-        dockerMtu: this.resolveDockerMtu(),
-        infrastructure: this.config.infrastructure,
-        metadata: this.buildHostMetadata(hostKey, 'warm'),
-      });
-      this.registerHost({
-        ...created,
-        state: 'warm',
-        leasedRangeInstanceId: null,
-        leasedSingleInstanceId: null,
-      });
-      provisionedHostKeys.push(created.hostKey);
+      let remainingWarm = warmHosts.length;
+      for (const host of warmHosts) {
+        if (remainingWarm <= this.config.minWarmHosts) break;
+        const idleMs = nowMs - new Date(host.lastUsedAt).getTime();
+        if (idleMs >= this.config.idleTtlMs) {
+          await this.driver.destroyHost(host);
+          this.releaseHostResources(host);
+          reclaimedHostKeys.push(host.hostKey);
+          remainingWarm -= 1;
+        }
+      }
+
+      while (this.countByState('warm') < this.config.minWarmHosts && this.countActiveHosts() < this.config.maxPoolHosts) {
+        const hostKey = this.nextHostKey('warm');
+        const created = await this.driver.provisionWarmHost({
+          poolId: this.config.poolId,
+          hostKey,
+          role: 'warm',
+          usernsRemapRequired: false,
+          dockerMtu: this.resolveDockerMtu(),
+          infrastructure: this.config.infrastructure,
+          metadata: this.buildHostMetadata(hostKey, 'warm'),
+        });
+        this.registerHost({
+          ...created,
+          state: 'warm',
+          leasedRangeInstanceId: null,
+          leasedSingleInstanceId: null,
+        });
+        provisionedHostKeys.push(created.hostKey);
+      }
     }
 
     return {
@@ -1146,9 +1307,18 @@ export class ContainerHostPoolService {
     throw new Error(`No free TCP forwarding high ports (${minPort}-${maxPort}) available on host "${host.hostKey}".`);
   }
 
-  private async acquireWarmHostForRange(rangeInstanceId: string): Promise<ContainerHostRecord> {
+  private async acquireWarmHostForRange(
+    rangeInstanceId: string,
+    preferredTier?: { tierKey: string; flavorId?: string; flavorName?: string },
+  ): Promise<ContainerHostRecord> {
     const warmCandidates = [...this.hosts.values()]
-      .filter((h) => h.state === 'warm' && h.healthy && h.activeSingleContainerIds.length === 0)
+      .filter((h) => {
+        if (h.state !== 'warm' || !h.healthy || h.activeSingleContainerIds.length > 0) return false;
+        if (preferredTier?.tierKey) {
+          return h.flavorTierKey === preferredTier.tierKey;
+        }
+        return true;
+      })
       .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
     for (const candidate of warmCandidates) {
@@ -1167,18 +1337,29 @@ export class ContainerHostPoolService {
       );
     }
 
-    const hostKey = this.nextHostKey('range');
+    const hostKey = this.nextHostKey(preferredTier?.tierKey ? `range-${preferredTier.tierKey}` : 'range');
     const created = await this.driver.provisionWarmHost({
       poolId: this.config.poolId,
       hostKey,
       role: 'warm',
       usernsRemapRequired: false,
       dockerMtu: this.resolveDockerMtu(),
+      ...(preferredTier
+        ? {
+            flavorTierKey: preferredTier.tierKey,
+            flavorId: preferredTier.flavorId,
+            flavorName: preferredTier.flavorName,
+          }
+        : {}),
       infrastructure: this.config.infrastructure,
-      metadata: this.buildHostMetadata(hostKey, 'warm'),
+      metadata: {
+        ...this.buildHostMetadata(hostKey, 'warm'),
+        ...(preferredTier?.tierKey ? { ContainerHostFlavorTier: preferredTier.tierKey } : {}),
+      },
     });
     const hostRecord: ContainerHostRecord = {
       ...created,
+      ...(preferredTier?.tierKey ? { flavorTierKey: preferredTier.tierKey } : {}),
       state: 'leased_range',
       leasedRangeInstanceId: rangeInstanceId,
       leasedSingleInstanceId: null,

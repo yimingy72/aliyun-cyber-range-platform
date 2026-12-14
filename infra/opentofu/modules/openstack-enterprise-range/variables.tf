@@ -239,9 +239,10 @@ variable "reserved_ports" {
 }
 
 variable "container_host_ports" {
-  description = "Optional no-fixed-IP Neutron ports created in range state for hotplug attachment onto a dedicated container host VM (carrying container allowed_address_pairs and union security group)."
+  description = "Optional no-fixed-IP Neutron ports created in range state for hotplug attachment onto dedicated container host VMs (carrying container allowed_address_pairs and union security group)."
   type = list(object({
     key                   = string
+    host_slot_key         = optional(string, "")
     zone_key              = string
     name                  = optional(string, "")
     description           = optional(string, "")
@@ -272,7 +273,8 @@ variable "container_host_ports" {
           can(cidrnetmask(r.cidr_block)) &&
           (r.port_range_min == null || (r.port_range_min >= 1 && r.port_range_min <= 65535 && floor(r.port_range_min) == r.port_range_min)) &&
           (r.port_range_max == null || (r.port_range_max >= 1 && r.port_range_max <= 65535 && floor(r.port_range_max) == r.port_range_max)) &&
-          (r.port_range_min == null || r.port_range_max == null || r.port_range_min <= r.port_range_max)
+          (r.port_range_min == null || r.port_range_max == null || r.port_range_min <= r.port_range_max) &&
+          !(contains(["all", "any", ""], r.protocol != null ? lower(trimspace(r.protocol)) : "") && (r.port_range_min != null || r.port_range_max != null))
         ])
       ])
     )

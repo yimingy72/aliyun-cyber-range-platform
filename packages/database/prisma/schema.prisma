@@ -1906,3 +1906,14 @@ model OpenStackContainerImage {
   @@index([cloudWorkspaceId, visibility])
   @@index([cloudWorkspaceId])
 }
+
+model ContainerRuntimeToken {
+  jtiHash     String    @id
+  tokenKind   String
+  payloadJson Json      @default("{}")
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([tokenKind, expiresAt])
+}

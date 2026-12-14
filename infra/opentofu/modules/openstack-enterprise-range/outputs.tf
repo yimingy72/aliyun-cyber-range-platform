@@ -53,6 +53,7 @@ output "container_host_ports" {
   value = {
     for pkey, port in openstack_networking_port_v2.container_host_ports : pkey => {
       key                   = pkey
+      host_slot_key         = trimspace(local.container_host_ports[pkey].host_slot_key)
       zone_key              = local.container_host_ports[pkey].zone_key
       network_id            = openstack_networking_network_v2.zones[local.container_host_ports[pkey].zone_key].id
       subnet_id             = openstack_networking_subnet_v2.zones[local.container_host_ports[pkey].zone_key].id
@@ -134,10 +135,34 @@ output "hosts" {
           internal_port       = entry.internal_port
           protocol            = lower(entry.protocol)
         }
-        if entry.host_key == hkey
+        if entry.host_key == hkey && entry.resolved_reserved_port_key == ""
       ]
     }
   }
+  depends_on = [
+    openstack_networking_floatingip_associate_v2.direct,
+    openstack_networking_portforwarding_v2.dnat,
+  ]
+}
+
+output "container_dnat_endpoints" {
+  description = "DNAT port-forwarding endpoints bound to container reserved_ports."
+  value = [
+    for dkey, entry in local.resolved_dnat_entries : {
+      key                 = dkey
+      reserved_port_key   = entry.resolved_reserved_port_key
+      port_forwarding_id  = openstack_networking_portforwarding_v2.dnat[dkey].id
+      eip_key             = entry.eip_key
+      floating_ip_id      = openstack_networking_floatingip_v2.eips[entry.eip_key].id
+      external_ip         = openstack_networking_floatingip_v2.eips[entry.eip_key].address
+      external_port       = entry.external_port
+      internal_port_id    = openstack_networking_port_v2.reserved[entry.resolved_reserved_port_key].id
+      internal_ip_address = openstack_networking_portforwarding_v2.dnat[dkey].internal_ip_address
+      internal_port       = entry.internal_port
+      protocol            = lower(entry.protocol)
+    }
+    if entry.resolved_reserved_port_key != ""
+  ]
   depends_on = [
     openstack_networking_floatingip_associate_v2.direct,
     openstack_networking_portforwarding_v2.dnat,
@@ -159,7 +184,7 @@ output "public_entry" {
         internal_port = entry.internal_port
         protocol      = lower(entry.protocol)
       }
-      if entry.host_key == local.resolved_entry_host_key
+      if entry.host_key == local.resolved_entry_host_key && entry.resolved_reserved_port_key == ""
     ]
   }
   depends_on = [

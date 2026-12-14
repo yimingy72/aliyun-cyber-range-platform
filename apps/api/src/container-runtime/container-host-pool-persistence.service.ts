@@ -174,6 +174,15 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       select: { id: true },
     });
 
+    const billingStartAt = input.billingStartAt ?? new Date();
+    const initialHistory = Array.isArray(input.deploymentDetails.stateHistory)
+      ? input.deploymentDetails.stateHistory
+      : [{ state: 'running', at: billingStartAt.toISOString() }];
+    const enrichedDetails: Record<string, unknown> = {
+      ...input.deploymentDetails,
+      stateHistory: initialHistory,
+    };
+
     const row = await this.prisma.containerHostLease.create({
       data: {
         cloudWorkspaceId: input.cloudWorkspaceId,
@@ -182,12 +191,23 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         leaseKind: input.leaseKind,
         instanceId: input.instanceId,
         ownerUserId: input.ownerUserId ?? null,
-        deploymentDetails: input.deploymentDetails as Prisma.InputJsonValue,
+        deploymentDetails: enrichedDetails as Prisma.InputJsonValue,
         reservedPortIds: input.reservedPortIds ?? [],
         externalAccess: (input.externalAccess ?? {}) as Prisma.InputJsonValue,
-        billingStartAt: input.billingStartAt ?? new Date(),
+        billingStartAt,
         status: 'active',
       },
+    });
+
+    await this.syncContainerBillingLedger(input.cloudWorkspaceId, {
+      instanceId: row.instanceId,
+      ownerUserId: row.ownerUserId,
+      hostKey: row.hostKey,
+      leaseKind: row.leaseKind,
+      deploymentDetails: enrichedDetails,
+      billingStartAt: row.billingStartAt,
+      billingEndAt: null,
+      status: 'active',
     });
 
     return {
@@ -203,6 +223,24 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     status: 'active' | 'stopped' | 'releasing' | 'released' | 'failed',
     extra?: { deploymentDetails?: Record<string, unknown>; releasedAt?: Date; billingEndAt?: Date },
   ): Promise<void> {
+    const now = extra?.releasedAt ?? extra?.billingEndAt ?? new Date();
+    const existing = await this.findActiveLeaseByInstanceId(cloudWorkspaceId, instanceId);
+    const mergedDetails: Record<string, unknown> = {
+      ...(existing?.deploymentDetails ?? {}),
+      ...(extra?.deploymentDetails ?? {}),
+    };
+    if (status === 'active' || status === 'stopped') {
+      const priorHistory = Array.isArray(mergedDetails.stateHistory)
+        ? [...(mergedDetails.stateHistory as Array<{ state: string; at: string }>)]
+        : [];
+      const nextState = status === 'stopped' ? 'stopped' : 'running';
+      const last = priorHistory[priorHistory.length - 1];
+      if (!last || last.state !== nextState) {
+        priorHistory.push({ state: nextState, at: now.toISOString() });
+      }
+      mergedDetails.stateHistory = priorHistory;
+    }
+
     await this.prisma.containerHostLease.updateMany({
       where: {
         cloudWorkspaceId,
@@ -211,11 +249,123 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
       data: {
         status,
-        ...(extra?.deploymentDetails ? { deploymentDetails: extra.deploymentDetails as Prisma.InputJsonValue } : {}),
+        deploymentDetails: mergedDetails as Prisma.InputJsonValue,
         ...(extra?.releasedAt ? { releasedAt: extra.releasedAt } : {}),
         ...(extra?.billingEndAt ? { billingEndAt: extra.billingEndAt } : {}),
       },
     });
+
+    if (existing) {
+      await this.syncContainerBillingLedger(cloudWorkspaceId, {
+        instanceId: existing.instanceId,
+        ownerUserId: existing.ownerUserId,
+        hostKey: existing.hostKey,
+        leaseKind: existing.leaseKind,
+        deploymentDetails: mergedDetails,
+        billingStartAt: existing.billingStartAt,
+        billingEndAt: extra?.billingEndAt ?? (status === 'released' ? now : existing.billingEndAt),
+        status,
+      });
+    }
+  }
+
+  private async syncContainerBillingLedger(
+    cloudWorkspaceId: string,
+    lease: {
+      instanceId: string;
+      ownerUserId: string | null;
+      hostKey: string;
+      leaseKind: string;
+      deploymentDetails: Record<string, unknown>;
+      billingStartAt: Date;
+      billingEndAt: Date | null;
+      status: string;
+    },
+  ): Promise<void> {
+    if (typeof this.prisma.billingLedgerResource?.findFirst !== 'function') return;
+    try {
+      const workspace =
+        typeof this.prisma.cloudWorkspace?.findUnique === 'function'
+          ? await this.prisma.cloudWorkspace.findUnique({
+              where: { id: cloudWorkspaceId },
+              select: { accountUid: true, activeCloudAccountContextId: true },
+            })
+          : null;
+      const cloudAccountUid = workspace?.accountUid ?? null;
+      const ledgerResourceId = `container:${lease.instanceId}`;
+      const tagsSnapshot = {
+        PlatformResourceType: 'container_instance',
+        ContainerHostKey: lease.hostKey,
+        ContainerLeaseKind: lease.leaseKind,
+        ContainerCpuLimit: lease.deploymentDetails.cpuLimit ?? 1,
+        ContainerMemoryGb:
+          typeof lease.deploymentDetails.memoryLimitMb === 'number'
+            ? Number((lease.deploymentDetails.memoryLimitMb / 1024).toFixed(4))
+            : 0.5,
+        ContainerStateHistory: lease.deploymentDetails.stateHistory ?? [],
+        ContainerStatus: lease.status,
+      } as Prisma.InputJsonValue;
+
+      const existing = await this.prisma.billingLedgerResource.findFirst({
+        where: {
+          cloudWorkspaceId,
+          cloudProvider: 'openstack',
+          cloudResourceType: 'container_instance',
+          cloudResourceId: ledgerResourceId,
+        },
+        select: { id: true },
+      });
+
+      if (existing) {
+        await this.prisma.billingLedgerResource.update({
+          where: { id: existing.id },
+          data: {
+            ...(lease.billingEndAt ? { releasedAt: lease.billingEndAt } : {}),
+            tagsSnapshot,
+          },
+        });
+      } else if (cloudAccountUid) {
+        await this.prisma.billingLedgerResource.create({
+          data: {
+            cloudWorkspaceId,
+            cloudProvider: 'openstack',
+            cloudAccountUid,
+            regionId: 'RegionOne',
+            cloudResourceId: ledgerResourceId,
+            cloudResourceType: 'container_instance',
+            billingScope: lease.ownerUserId ? 'user' : 'platform',
+            ownerUserId: lease.ownerUserId,
+            billingStartAt: lease.billingStartAt,
+            releasedAt: lease.billingEndAt,
+            tagsSnapshot,
+          },
+        });
+      }
+    } catch {
+      // Best-effort ledger sync; BillingSyncService also aggregates leases directly.
+    }
+  }
+
+  async findActiveLeaseByInstanceIdAnyWorkspace(
+    instanceId: string,
+  ): Promise<PersistedContainerHostLease | null> {
+    const row = await this.prisma.containerHostLease.findFirst({
+      where: {
+        instanceId,
+        status: { not: 'released' },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!row) return null;
+    return {
+      ...row,
+      deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
+      externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
+    };
+  }
+
+  async listLeasesForBilling(cloudWorkspaceId: string): Promise<PersistedContainerHostLease[]> {
+    return this.listLeases(cloudWorkspaceId, { includeReleased: true });
   }
 
   async findActiveLeaseByInstanceId(
@@ -283,6 +433,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         dockerNetworkName: container.dockerNetworkName,
         dockerNetworkId: container.dockerNetworkId,
         image: container.spec.image,
+        cpuLimit: container.spec.cpuLimit ?? 1,
+        memoryLimitMb: container.spec.memoryLimitMb ?? 512,
         allocatedProxyPort: container.allocatedProxyPort ?? null,
         allocatedTcpForwardPort: container.allocatedTcpForwardPort ?? null,
         status: container.status,

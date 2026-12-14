@@ -27,6 +27,7 @@ COMPOSE_FILES=()
 LOCK_MODE=""
 LOCK_DIR=""
 STAGING_DIR=""
+SWIFT_BUNDLE=""
 
 usage() {
   cat <<'EOF'
@@ -103,6 +104,9 @@ cleanup() {
   if [[ -n "$STAGING_DIR" && -d "$STAGING_DIR" ]]; then
     rm -rf -- "$STAGING_DIR"
   fi
+  if [[ -n "$SWIFT_BUNDLE" && -f "$SWIFT_BUNDLE" ]]; then
+    rm -f -- "$SWIFT_BUNDLE"
+  fi
   if [[ "$LOCK_MODE" == "mkdir" && -n "$LOCK_DIR" && -d "$LOCK_DIR" ]]; then
     rm -rf -- "$LOCK_DIR"
   fi
@@ -171,7 +175,7 @@ done
 [[ "$TIMESTAMP" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "Invalid timestamp format (expected YYYYMMDDTHHMMSSZ): ${TIMESTAMP}"
 [[ "$BACKUP_TARGET" =~ ^(auto|local|swift)$ ]] || die "Invalid --target (expected auto|local|swift): ${BACKUP_TARGET}"
 [[ "$SWIFT_CONTAINER" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "Invalid --swift-container: ${SWIFT_CONTAINER}"
-[[ "$SWIFT_PREFIX" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || die "Invalid --swift-prefix: ${SWIFT_PREFIX}"
+[[ "$SWIFT_PREFIX" =~ ^[A-Za-z0-9._/-]{1,128}$ && "$SWIFT_PREFIX" != *".."* && "$SWIFT_PREFIX" != /* && "$SWIFT_PREFIX" != */ ]] || die "Invalid --swift-prefix: ${SWIFT_PREFIX}"
 require_nonneg_int "retention-days" "$RETENTION_DAYS"
 require_nonneg_int "keep-min" "$KEEP_MIN"
 command -v python3 >/dev/null 2>&1 || die "python3 is required for safe manifest generation"

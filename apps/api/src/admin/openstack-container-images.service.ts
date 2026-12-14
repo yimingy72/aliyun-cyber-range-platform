@@ -50,6 +50,7 @@ export type SyncOpenStackRegistryResult = {
 
 const REPO_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/;
 const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+const SHA256_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 
 function resolveDefaultRegistryUrl(): string {
   const configured =
@@ -57,6 +58,36 @@ function resolveDefaultRegistryUrl(): string {
     process.env.PRIVATE_REGISTRY_URL?.trim() ||
     'http://registry:5000';
   return normalizeOpenStackAuthUrl(configured);
+}
+
+/**
+ * P0-9: Locks all outbound OCI Registry requests strictly to the platform's configured
+ * built-in Registry origin so user-supplied URLs can never trigger SSRF or exfiltrate
+ * OPENSTACK_REGISTRY_USERNAME:PASSWORD Basic Auth credentials.
+ */
+function resolveLockedRegistryUrl(requestedUrl?: string): string {
+  const defaultUrl = resolveDefaultRegistryUrl();
+  if (!requestedUrl?.trim()) {
+    return defaultUrl;
+  }
+  const normalized = normalizeOpenStackAuthUrl(requestedUrl.trim());
+  const defaultOrigin = new URL(defaultUrl).origin.toLowerCase();
+  const requestedOrigin = new URL(normalized).origin.toLowerCase();
+  if (requestedOrigin !== defaultOrigin) {
+    throw new BadRequestException(
+      `仅允许访问平台内置私有 Registry（${defaultOrigin}），禁止指定外部镜像仓库地址。`,
+    );
+  }
+  return defaultUrl;
+}
+
+function validateOptionalDigest(rawDigest: string | undefined): string | null {
+  const trimmed = rawDigest?.trim();
+  if (!trimmed) return null;
+  if (!SHA256_DIGEST_PATTERN.test(trimmed)) {
+    throw new BadRequestException('容器镜像摘要（digest）格式无效，必须为 sha256:<64位小写十六进制>。');
+  }
+  return trimmed;
 }
 
 function buildRegistryAuthHeader(): string | undefined {
@@ -91,15 +122,17 @@ export class OpenStackContainerImagesService {
 
   async list(actor?: SessionUserProfile, query?: { search?: string }) {
     const scope = this.requireOpenStackScope(false);
-    const isAdmin = !actor || actor.role === 'admin' || actor.isPlatformManager === true;
+    // P0-9 fail-closed: omitting actor MUST NEVER grant admin visibility; only return platform-visible images.
+    const isAdmin = Boolean(actor && (actor.role === 'admin' || actor.isPlatformManager === true));
+    const whereVisibility = isAdmin
+      ? {}
+      : actor?.id
+        ? { OR: [{ visibility: 'platform' as const }, { ownerUserId: actor.id }] }
+        : { visibility: 'platform' as const };
     const rows = await this.prisma.openStackContainerImage.findMany({
       where: {
         cloudWorkspaceId: scope.cloudWorkspaceId,
-        ...(isAdmin
-          ? {}
-          : {
-              OR: [{ visibility: 'platform' }, { ownerUserId: actor.id }],
-            }),
+        ...whereVisibility,
       },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     });
@@ -132,14 +165,29 @@ export class OpenStackContainerImagesService {
     if (!TAG_PATTERN.test(tag)) {
       throw new BadRequestException('容器镜像标签（tag）格式无效。');
     }
-    const registryUrl = input.registryUrl?.trim()
-      ? normalizeOpenStackAuthUrl(input.registryUrl.trim())
-      : resolveDefaultRegistryUrl();
+    const registryUrl = resolveLockedRegistryUrl(input.registryUrl);
+    const validatedDigest = validateOptionalDigest(input.digest);
 
     const isAdmin = actor.role === 'admin' || actor.isPlatformManager === true;
     const requestedVisibility = input.visibility ?? (isAdmin ? 'platform' : 'private');
     if (requestedVisibility === 'platform' && !isAdmin) {
       throw new ForbiddenException('仅平台管理员可将容器镜像发布为平台共享可见。');
+    }
+
+    // P0-9: Prevent cross-user or platform image hijacking/overwrite on existing (workspace, repository, tag).
+    if (typeof this.prisma.openStackContainerImage?.findUnique === 'function') {
+      const existing = await this.prisma.openStackContainerImage.findUnique({
+        where: {
+          cloudWorkspaceId_repository_tag: {
+            cloudWorkspaceId: scope.cloudWorkspaceId,
+            repository,
+            tag,
+          },
+        },
+      });
+      if (existing && !isAdmin && (existing.ownerUserId !== actor.id || existing.visibility === 'platform')) {
+        throw new ForbiddenException('无权覆写其他用户或平台共享的容器镜像记录。');
+      }
     }
 
     const displayName = (input.displayName?.trim() || `${repository}:${tag}`).slice(0, 160);
@@ -167,7 +215,7 @@ export class OpenStackContainerImagesService {
         repository,
         tag,
         imageReference,
-        digest: input.digest?.trim() || null,
+        digest: validatedDigest,
         sizeBytes,
         displayName,
         description,
@@ -180,7 +228,7 @@ export class OpenStackContainerImagesService {
         imageReference,
         displayName,
         description,
-        ...(input.digest?.trim() ? { digest: input.digest.trim() } : {}),
+        ...(validatedDigest ? { digest: validatedDigest } : {}),
         ...(sizeBytes !== null ? { sizeBytes } : {}),
         visibility: requestedVisibility,
       },
@@ -197,9 +245,7 @@ export class OpenStackContainerImagesService {
       throw new ForbiddenException('仅平台管理员可以同步内置私有 OCI Registry 容器镜像目录。');
     }
 
-    const registryUrl = options.registryUrl?.trim()
-      ? normalizeOpenStackAuthUrl(options.registryUrl.trim())
-      : resolveDefaultRegistryUrl();
+    const registryUrl = resolveLockedRegistryUrl(options.registryUrl);
     const fetchFn = options.fetchImpl ?? globalThis.fetch;
     const authHeader = buildRegistryAuthHeader();
     const baseHeaders: Record<string, string> = {
@@ -320,16 +366,20 @@ export class OpenStackContainerImagesService {
 
     let deletedFromRegistry = false;
     if (options.deleteFromRegistry && existing.digest) {
-      const fetchFn = options.fetchImpl ?? globalThis.fetch;
-      const authHeader = buildRegistryAuthHeader();
-      const resp = await fetchFn(
-        `${existing.registryUrl}/v2/${existing.repository}/manifests/${encodeURIComponent(existing.digest)}`,
-        {
-          method: 'DELETE',
-          headers: authHeader ? { Authorization: authHeader } : undefined,
-        },
-      );
-      deletedFromRegistry = resp.ok || resp.status === 404;
+      const lockedRegistryUrl = resolveLockedRegistryUrl(existing.registryUrl);
+      const validDigest = validateOptionalDigest(existing.digest);
+      if (validDigest) {
+        const fetchFn = options.fetchImpl ?? globalThis.fetch;
+        const authHeader = buildRegistryAuthHeader();
+        const resp = await fetchFn(
+          `${lockedRegistryUrl}/v2/${existing.repository}/manifests/${encodeURIComponent(validDigest)}`,
+          {
+            method: 'DELETE',
+            headers: authHeader ? { Authorization: authHeader } : undefined,
+          },
+        );
+        deletedFromRegistry = resp.ok || resp.status === 404;
+      }
     }
 
     await this.prisma.openStackContainerImage.deleteMany({

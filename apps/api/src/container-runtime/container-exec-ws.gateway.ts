@@ -5,13 +5,16 @@ import type { Duplex } from 'node:stream';
 import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
+import { PrismaService } from '../database/prisma.service';
 import { ContainerExecTerminalService } from './container-exec-terminal.service';
+import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
 import { ContainerHostPoolService } from './container-host-pool.service';
 import type { ContainerExecBridgeTransport } from './container-runtime.types';
 
 const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_FRAME_BYTES = 64 * 1024;
 const WS_PATH_REGEX = /^\/ws\/openstack\/containers\/([^/]+)\/exec(?:\?.*)?$/;
+const PROTOCOL_TOKEN_PREFIX = 'cexec-token.';
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
@@ -34,11 +37,60 @@ function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   return Buffer.concat([header, payload]);
 }
 
-function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTransport {
+function encodeCloseFrame(code: number, reason = ''): Buffer {
+  const reasonBuf = Buffer.from(reason.slice(0, 100), 'utf8');
+  const body = Buffer.alloc(2 + reasonBuf.length);
+  body.writeUInt16BE(code, 0);
+  reasonBuf.copy(body, 2);
+  return encodeWsFrame(0x8, body);
+}
+
+export function resolveAllowedContainerWsOrigins(
+  req: Pick<IncomingMessage, 'headers'>,
+  env: NodeJS.ProcessEnv = process.env,
+): Set<string> {
+  const allowed = new Set<string>();
+  const addOrigin = (raw: string | undefined) => {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) return;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        allowed.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // Ignore invalid origin strings.
+    }
+  };
+
+  for (const raw of (env.IMAGE_IMPORT_ALLOWED_ORIGINS ?? '').split(',')) addOrigin(raw);
+  for (const raw of (env.CONTAINER_EXEC_ALLOWED_ORIGINS ?? '').split(',')) addOrigin(raw);
+  addOrigin(env.WEB_PUBLIC_URL);
+  addOrigin(env.NEXT_PUBLIC_API_BASE_URL);
+
+  const publicHost = env.CADDY_PUBLIC_HOST?.trim();
+  if (publicHost && !publicHost.includes('://')) {
+    allowed.add(`https://${publicHost}`.toLowerCase());
+    allowed.add(`http://${publicHost}`.toLowerCase());
+  }
+
+  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  if (hostHeader) {
+    allowed.add(`https://${hostHeader}`.toLowerCase());
+    allowed.add(`http://${hostHeader}`.toLowerCase());
+  }
+
+  return allowed;
+}
+
+export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTransport {
   const messageListeners: Array<(raw: string | Buffer) => void> = [];
   const closeListeners: Array<() => void> = [];
   let buffer = Buffer.alloc(0);
   let closed = false;
+  let fragmentOpcode: number | null = null;
+  let fragmentChunks: Buffer[] = [];
+  let fragmentTotalBytes = 0;
 
   const notifyClose = () => {
     if (closed) return;
@@ -52,15 +104,35 @@ function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTransport {
     }
   };
 
+  const failProtocol = (code: number, reason: string) => {
+    if (!socket.destroyed) {
+      socket.end(encodeCloseFrame(code, reason));
+      socket.destroy();
+    }
+    notifyClose();
+  };
+
   socket.on('data', (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 2) {
       const b0 = buffer[0]!;
       const b1 = buffer[1]!;
+      const fin = (b0 & 0x80) !== 0;
+      const rsv = b0 & 0x70;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
       let payloadLen = b1 & 0x7f;
       let offset = 2;
+
+      if (rsv !== 0) {
+        failProtocol(1002, 'Unsupported RSV bits');
+        return;
+      }
+      // RFC 6455 §5.1: All client-to-server frames MUST be masked.
+      if (!masked) {
+        failProtocol(1002, 'Unmasked client frame rejected');
+        return;
+      }
 
       if (payloadLen === 126) {
         if (buffer.length < 4) return;
@@ -70,9 +142,7 @@ function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTransport {
         if (buffer.length < 10) return;
         const bigLen = buffer.readBigUInt64BE(2);
         if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
-          socket.end(encodeWsFrame(0x8, Buffer.from([0x03, 0xf1])));
-          socket.destroy();
-          notifyClose();
+          failProtocol(1009, 'Frame too large');
           return;
         }
         payloadLen = Number(bigLen);
@@ -80,41 +150,82 @@ function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTransport {
       }
 
       if (payloadLen > MAX_WS_FRAME_BYTES) {
-        socket.end(encodeWsFrame(0x8, Buffer.from([0x03, 0xf1])));
-        socket.destroy();
-        notifyClose();
+        failProtocol(1009, 'Frame too large');
         return;
       }
 
-      const maskBytes = masked ? 4 : 0;
-      if (buffer.length < offset + maskBytes + payloadLen) return;
+      if (buffer.length < offset + 4 + payloadLen) return;
 
-      const maskKey = masked ? buffer.subarray(offset, offset + 4) : null;
-      const rawPayload = Buffer.from(
-        buffer.subarray(offset + maskBytes, offset + maskBytes + payloadLen),
-      );
-      buffer = buffer.subarray(offset + maskBytes + payloadLen);
+      const maskKey = buffer.subarray(offset, offset + 4);
+      const rawPayload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + payloadLen));
+      buffer = buffer.subarray(offset + 4 + payloadLen);
 
-      if (maskKey) {
-        for (let i = 0; i < rawPayload.length; i += 1) {
-          rawPayload[i] = rawPayload[i]! ^ maskKey[i % 4]!;
-        }
+      for (let i = 0; i < rawPayload.length; i += 1) {
+        rawPayload[i] = rawPayload[i]! ^ maskKey[i % 4]!;
       }
 
-      if (opcode === 0x8) {
-        socket.end(encodeWsFrame(0x8, Buffer.alloc(0)));
-        notifyClose();
+      // Control frames (0x8..0xF) must not be fragmented and <= 125 bytes.
+      if (opcode >= 0x8) {
+        if (!fin || payloadLen > 125) {
+          failProtocol(1002, 'Invalid control frame');
+          return;
+        }
+        if (opcode === 0x8) {
+          socket.end(encodeWsFrame(0x8, Buffer.alloc(0)));
+          notifyClose();
+          return;
+        }
+        if (opcode === 0x9) {
+          socket.write(encodeWsFrame(0x0a, rawPayload));
+          continue;
+        }
+        if (opcode === 0x0a) {
+          continue;
+        }
+        failProtocol(1002, 'Unsupported control opcode');
         return;
       }
-      if (opcode === 0x9) {
-        socket.write(encodeWsFrame(0x0a, rawPayload));
-        continue;
-      }
-      if (opcode === 0x1 || opcode === 0x2) {
-        const text = rawPayload.toString('utf8');
-        for (const listener of messageListeners) {
-          listener(text);
+
+      // Data & continuation frames with full RFC 6455 fragmentation reassembly.
+      if (opcode === 0x0) {
+        if (fragmentOpcode === null) {
+          failProtocol(1002, 'Unexpected continuation frame');
+          return;
         }
+        fragmentTotalBytes += rawPayload.length;
+        if (fragmentTotalBytes > MAX_WS_FRAME_BYTES) {
+          failProtocol(1009, 'Fragmented message too large');
+          return;
+        }
+        fragmentChunks.push(rawPayload);
+        if (fin) {
+          const full = Buffer.concat(fragmentChunks);
+          fragmentOpcode = null;
+          fragmentChunks = [];
+          fragmentTotalBytes = 0;
+          const text = full.toString('utf8');
+          for (const listener of messageListeners) {
+            listener(text);
+          }
+        }
+      } else if (opcode === 0x1 || opcode === 0x2) {
+        if (fragmentOpcode !== null) {
+          failProtocol(1002, 'Interleaved data frame during fragmentation');
+          return;
+        }
+        if (!fin) {
+          fragmentOpcode = opcode;
+          fragmentChunks = [rawPayload];
+          fragmentTotalBytes = rawPayload.length;
+        } else {
+          const text = rawPayload.toString('utf8');
+          for (const listener of messageListeners) {
+            listener(text);
+          }
+        }
+      } else {
+        failProtocol(1002, 'Unsupported data opcode');
+        return;
       }
     }
   });
@@ -129,12 +240,8 @@ function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTransport {
     },
     close(code = 1000, reason = '') {
       if (closed) return;
-      const reasonBuf = Buffer.from(reason.slice(0, 100), 'utf8');
-      const body = Buffer.alloc(2 + reasonBuf.length);
-      body.writeUInt16BE(code, 0);
-      reasonBuf.copy(body, 2);
       if (!socket.destroyed) {
-        socket.end(encodeWsFrame(0x8, body));
+        socket.end(encodeCloseFrame(code, reason));
       }
       notifyClose();
     },
@@ -147,6 +254,29 @@ function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTransport {
   };
 }
 
+function extractContainerIdsFromLease(details: Record<string, unknown>): Set<string> {
+  const ids = new Set<string>();
+  if (typeof details.containerId === 'string' && details.containerId.trim()) {
+    ids.add(details.containerId.trim());
+  }
+  if (Array.isArray(details.deployments)) {
+    for (const item of details.deployments) {
+      if (item && typeof item === 'object' && typeof (item as { containerId?: unknown }).containerId === 'string') {
+        const cid = (item as { containerId: string }).containerId.trim();
+        if (cid) ids.add(cid);
+      }
+    }
+  }
+  return ids;
+}
+
+function writeHttpRejection(socket: Duplex, statusCode: number, statusText: string): void {
+  if (!socket.destroyed) {
+    socket.write(`HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\n\r\n`);
+    socket.destroy();
+  }
+}
+
 @Injectable()
 export class ContainerExecWsGateway implements OnApplicationBootstrap {
   private readonly logger = new Logger(ContainerExecWsGateway.name);
@@ -155,6 +285,8 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
     private readonly execTerminal: ContainerExecTerminalService,
     private readonly poolService: ContainerHostPoolService,
     @Optional() private readonly httpAdapterHost?: HttpAdapterHost,
+    @Optional() private readonly persistence?: ContainerHostPoolPersistenceService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -173,68 +305,171 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
     const urlStr = req.url ?? '';
     const match = urlStr.match(WS_PATH_REGEX);
     if (!match) {
-      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-      socket.destroy();
+      writeHttpRejection(socket, 404, 'Not Found');
       return;
     }
     const instanceId = decodeURIComponent(match[1]!);
-    const parsedUrl = new URL(urlStr, 'http://localhost');
-    const token =
-      parsedUrl.searchParams.get('token')?.trim() ||
-      (typeof req.headers['sec-websocket-protocol'] === 'string'
-        ? req.headers['sec-websocket-protocol'].split(',')[0]?.trim()
-        : '');
-    const wsKey = req.headers['sec-websocket-key'];
-    if (!token || typeof wsKey !== 'string' || !wsKey.trim()) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-      socket.destroy();
+
+    // 1. Validate Origin BEFORE 101 to block Cross-Site WebSocket Hijacking (CSWSH).
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const allowedOrigins = resolveAllowedContainerWsOrigins(req);
+    let originAllowed = false;
+    if (rawOrigin) {
+      try {
+        const normalizedOrigin = new URL(rawOrigin).origin.toLowerCase();
+        originAllowed = allowedOrigins.has(normalizedOrigin);
+      } catch {
+        originAllowed = false;
+      }
+    }
+    if (!originAllowed) {
+      writeHttpRejection(socket, 403, 'Forbidden');
       return;
     }
 
+    // 2. Extract token preferentially from Sec-WebSocket-Protocol (avoids leaking token in URL logs).
+    const parsedUrl = new URL(urlStr, 'http://localhost');
+    let token = '';
+    let selectedSubprotocol: string | null = null;
+    if (typeof req.headers['sec-websocket-protocol'] === 'string') {
+      const protocols = req.headers['sec-websocket-protocol']
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      for (const proto of protocols) {
+        if (proto.startsWith(PROTOCOL_TOKEN_PREFIX)) {
+          token = proto.slice(PROTOCOL_TOKEN_PREFIX.length).trim();
+          selectedSubprotocol = proto;
+          break;
+        }
+        if (proto.startsWith('cexec-v1.')) {
+          token = proto;
+          selectedSubprotocol = proto;
+          break;
+        }
+      }
+    }
+    if (!token) {
+      token = parsedUrl.searchParams.get('token')?.trim() || '';
+    }
+
+    const wsKey = req.headers['sec-websocket-key'];
+    if (!token || typeof wsKey !== 'string' || !wsKey.trim()) {
+      writeHttpRejection(socket, 401, 'Unauthorized');
+      return;
+    }
+
+    let upgraded = false;
+    let transport: ContainerExecBridgeTransport | null = null;
+
     try {
+      // 3. Pre-validate signature, structure, and expiration BEFORE 101.
       const decoded = this.execTerminal.inspectTokenUnconsumed(token);
       if (decoded.instanceId !== instanceId) {
-        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-        socket.destroy();
+        writeHttpRejection(socket, 403, 'Forbidden');
         return;
       }
-      // Verify host exists before upgrading the socket.
-      this.poolService.getDockerClientForHost(decoded.hostKey);
+
+      // 4. Re-verify live ContainerHostLease + user authorization from database (NEVER self-validate from decoded claims!).
+      if (!this.persistence) {
+        writeHttpRejection(socket, 503, 'Service Unavailable');
+        return;
+      }
+      const lease = await this.persistence.findActiveLeaseByInstanceId(decoded.workspaceId, instanceId);
+      if (!lease || lease.status === 'released') {
+        writeHttpRejection(socket, 403, 'Forbidden');
+        return;
+      }
+      if (lease.hostKey !== decoded.hostKey) {
+        writeHttpRejection(socket, 403, 'Forbidden');
+        return;
+      }
+
+      const leaseContainerIds = extractContainerIdsFromLease(lease.deploymentDetails);
+      const liveSingle = this.poolService.getSingleDeployment(instanceId);
+      if (liveSingle?.containerId) leaseContainerIds.add(liveSingle.containerId);
+      for (const dep of this.poolService.listRangeDeployments(instanceId)) {
+        if (dep.containerId) leaseContainerIds.add(dep.containerId);
+      }
+      if (leaseContainerIds.size === 0 || !leaseContainerIds.has(decoded.containerId)) {
+        writeHttpRejection(socket, 403, 'Forbidden');
+        return;
+      }
+
+      let authorizedUserId: string | null = null;
+      if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
+        authorizedUserId = lease.ownerUserId;
+      } else if (this.prisma?.platformUser?.findUnique) {
+        const actor = await this.prisma.platformUser
+          .findUnique({
+            where: { id: decoded.userId },
+            select: { id: true, role: true, isPlatformManager: true },
+          })
+          .catch(() => null);
+        if (actor && (actor.role === 'admin' || actor.isPlatformManager === true)) {
+          authorizedUserId = actor.id;
+        }
+      }
+      if (!authorizedUserId) {
+        writeHttpRejection(socket, 403, 'Forbidden');
+        return;
+      }
+
+      // 5. Verify Docker host client exists and atomically consume single-use JTI BEFORE 101.
+      this.poolService.getDockerClientForHost(lease.hostKey);
+      const verifiedPayload = await this.execTerminal.verifyAndConsumeExecTokenAsync(token, {
+        userId: authorizedUserId,
+        workspaceId: lease.cloudWorkspaceId,
+        instanceId: lease.instanceId,
+        containerId: decoded.containerId,
+      });
+
+      // 6. All auth, Origin, lease, and JTI checks passed — send 101 Switching Protocols.
       const acceptKey = createHash('sha1')
         .update(`${wsKey.trim()}${WS_MAGIC_GUID}`)
         .digest('base64');
 
-      socket.write(
-        [
-          'HTTP/1.1 101 Switching Protocols',
-          'Upgrade: websocket',
-          'Connection: Upgrade',
-          `Sec-WebSocket-Accept: ${acceptKey}`,
-          '',
-          '',
-        ].join('\r\n'),
-      );
+      const responseHeaders = [
+        'HTTP/1.1 101 Switching Protocols',
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Accept: ${acceptKey}`,
+      ];
+      if (selectedSubprotocol) {
+        responseHeaders.push(`Sec-WebSocket-Protocol: ${selectedSubprotocol}`);
+      }
+      responseHeaders.push('', '');
+      socket.write(responseHeaders.join('\r\n'));
+      upgraded = true;
 
-      const transport = createRfc6455Transport(socket);
+      transport = createRfc6455Transport(socket);
       await this.execTerminal.openTerminalSession({
         token,
+        preverifiedPayload: verifiedPayload,
         expectedContext: {
-          userId: decoded.userId,
-          workspaceId: decoded.workspaceId,
-          instanceId,
-          containerId: decoded.containerId,
+          userId: authorizedUserId,
+          workspaceId: lease.cloudWorkspaceId,
+          instanceId: lease.instanceId,
+          containerId: verifiedPayload.containerId,
         },
         transport,
       });
     } catch (error) {
       this.logger.warn(
-        `Container exec WebSocket upgrade rejected for instance ${instanceId}: ${
+        `Container exec WebSocket rejected for instance ${instanceId}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      if (!socket.destroyed) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-        socket.destroy();
+      if (upgraded) {
+        // NEVER write HTTP/1.1 after 101; send a valid RFC 6455 Close frame.
+        if (transport) {
+          transport.close(1011, 'Terminal session initialization failed');
+        } else if (!socket.destroyed) {
+          socket.end(encodeCloseFrame(1011, 'Terminal session initialization failed'));
+          socket.destroy();
+        }
+      } else {
+        writeHttpRejection(socket, 401, 'Unauthorized');
       }
     }
   }

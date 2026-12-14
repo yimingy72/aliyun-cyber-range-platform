@@ -336,7 +336,12 @@ export async function readTeachingBilling(tx: Tx, scope: TeachingBillingScope, q
     : null;
   if (workspace?.provider === 'openstack') {
     const pricingCount = typeof tx.openStackPricingVersion?.count === 'function'
-      ? await tx.openStackPricingVersion.count({ where: { cloudWorkspaceId: scope.workspaceId } })
+      ? await tx.openStackPricingVersion.count({
+          where: {
+            cloudWorkspaceId: scope.workspaceId,
+            effectiveAt: { lte: new Date() },
+          },
+        })
       : 0;
     const pricingStatus: OpenStackPricingStatus = pricingCount > 0 ? 'configured' : 'unconfigured';
     const page = !query.status || query.view === 'items'

@@ -22,7 +22,6 @@ import { WorkbenchHomeService } from './workbench/workbench-home.service';
 import { RangeDnsVerificationService } from './admin/range-dns-verification.service';
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
-import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
@@ -42,6 +41,7 @@ import { OpenStackContainerImagesService } from './admin/openstack-container-ima
 import { OpenStackPricingService } from './admin/openstack-pricing.service';
 import {
   CONTAINER_EXEC_CLIENT_RESOLVER,
+  CONTAINER_EXEC_JTI_STORE,
   CONTAINER_EXEC_TERMINAL_CONFIG,
   CONTAINER_HOST_POOL_CONFIG,
   ContainerExecTerminalService,
@@ -49,13 +49,17 @@ import {
   ContainerHostBootstrapController,
   ContainerHostPoolPersistenceService,
   ContainerHostPoolService,
+  ContainerProxyAuthService,
   ContainerRuntimeController,
   DOCKER_MTLS_CLIENT_FACTORY,
   DockerMtlsClient,
+  HOST_BOOTSTRAP_ASYNC_TOKEN_STORE,
   HOST_BOOTSTRAP_TOKEN_CONFIG,
   HostBootstrapTokenService,
   OPENSTACK_CONTAINER_HOST_DRIVER,
+  PrismaContainerRuntimeTokenStore,
   RealOpenStackContainerHostDriver,
+  deriveContainerRuntimeSubkey,
 } from './container-runtime';
 import { CloudAccountContextsController } from './admin/cloud-account-contexts.controller';
 import { CloudAccountContextsService } from './admin/cloud-account-contexts.service';
@@ -293,23 +297,25 @@ function resolveProjectRootDir() {
     ContainerHostPoolService,
     ContainerHostPoolPersistenceService,
     { provide: OPENSTACK_CONTAINER_CLEANUP_HOOK, useExisting: ContainerHostPoolPersistenceService },
+    PrismaContainerRuntimeTokenStore,
+    { provide: HOST_BOOTSTRAP_ASYNC_TOKEN_STORE, useExisting: PrismaContainerRuntimeTokenStore },
+    { provide: CONTAINER_EXEC_JTI_STORE, useExisting: PrismaContainerRuntimeTokenStore },
+    ContainerProxyAuthService,
     {
       provide: HOST_BOOTSTRAP_TOKEN_CONFIG,
       useFactory: () => ({
-        tokenSecret:
-          process.env.OPENSTACK_CONTAINER_BOOTSTRAP_SECRET?.trim() ||
-          process.env.PLATFORM_IMAGE_SECRET_KEY?.trim()?.padEnd(32, '0') ||
-          randomBytes(32).toString('hex'),
+        tokenSecret: deriveContainerRuntimeSubkey('host_bootstrap', {
+          explicitEnvVar: 'OPENSTACK_CONTAINER_BOOTSTRAP_SECRET',
+        }),
       }),
     },
     HostBootstrapTokenService,
     {
       provide: CONTAINER_EXEC_TERMINAL_CONFIG,
       useFactory: () => ({
-        tokenSecret:
-          process.env.OPENSTACK_CONTAINER_EXEC_SECRET?.trim() ||
-          process.env.PLATFORM_IMAGE_SECRET_KEY?.trim()?.padEnd(32, '0') ||
-          randomBytes(32).toString('hex'),
+        tokenSecret: deriveContainerRuntimeSubkey('container_exec', {
+          explicitEnvVar: 'OPENSTACK_CONTAINER_EXEC_SECRET',
+        }),
       }),
     },
     {

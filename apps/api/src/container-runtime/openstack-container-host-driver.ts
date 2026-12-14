@@ -9,18 +9,72 @@ import type {
   ProvisionWarmHostRequest,
 } from './container-host-pool.service';
 import type { ContainerHostRecord } from './container-runtime.types';
+import {
+  assertNoPrivateKeyInCloudInit,
+  HostBootstrapTokenService,
+} from './host-bootstrap-token.service';
 
-const SERVER_ACTIVE_POLL_INTERVAL_MS = 2_000;
-const SERVER_ACTIVE_MAX_WAIT_MS = 180_000;
+const DEFAULT_SERVER_ACTIVE_POLL_INTERVAL_MS = 2_000;
+const DEFAULT_SERVER_ACTIVE_MAX_WAIT_MS = 180_000;
+
+export interface RealOpenStackContainerHostDriverOptions {
+  pollIntervalMs?: number;
+  maxWaitMs?: number;
+}
+
+function buildContainerHostCloudInitUserData(input: {
+  poolId: string;
+  hostKey: string;
+  bootstrapEndpointUrl: string;
+  bootstrapToken: string;
+  dockerTlsCaCertPem: string;
+  dockerTlsPort: number;
+  dockerMtu: number;
+  usernsRemapRequired: boolean;
+}): string {
+  const indentedCa = input.dockerTlsCaCertPem
+    .trim()
+    .split('\n')
+    .map((line) => `      ${line}`)
+    .join('\n');
+  return [
+    '#cloud-config',
+    'write_files:',
+    '  - path: /etc/docker/certs.d/ca.pem',
+    '    permissions: "0644"',
+    '    content: |',
+    indentedCa,
+    '  - path: /run/cyber-range-bootstrap.env',
+    '    permissions: "0600"',
+    '    content: |',
+    `      BOOTSTRAP_ENDPOINT_URL="${input.bootstrapEndpointUrl}"`,
+    `      BOOTSTRAP_POOL_ID="${input.poolId}"`,
+    `      BOOTSTRAP_HOST_KEY="${input.hostKey}"`,
+    `      BOOTSTRAP_TOKEN="${input.bootstrapToken}"`,
+    `      DOCKER_TLS_PORT="${input.dockerTlsPort}"`,
+    `      DOCKER_MTU="${input.dockerMtu}"`,
+    `      DOCKER_USERNS_REMAP="${input.usernsRemapRequired ? 'true' : 'false'}"`,
+    'runcmd:',
+    '  - [ "/usr/local/bin/cyber-range-bootstrap-docker-tls.sh" ]',
+    '',
+  ].join('\n');
+}
 
 @Injectable()
 export class RealOpenStackContainerHostDriver implements OpenStackContainerHostDriver {
   private readonly logger = new Logger(RealOpenStackContainerHostDriver.name);
+  private readonly pollIntervalMs: number;
+  private readonly maxWaitMs: number;
 
   constructor(
     @Optional() private readonly systemConfig?: SystemConfigService,
     @Optional() private readonly clientOverride?: () => Promise<OpenStackClient>,
-  ) {}
+    @Optional() private readonly bootstrapTokens?: HostBootstrapTokenService,
+    @Optional() options?: RealOpenStackContainerHostDriverOptions,
+  ) {
+    this.pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_SERVER_ACTIVE_POLL_INTERVAL_MS;
+    this.maxWaitMs = options?.maxWaitMs ?? DEFAULT_SERVER_ACTIVE_MAX_WAIT_MS;
+  }
 
   private async resolveClient(): Promise<{ client: OpenStackClient; regionId?: string }> {
     if (this.clientOverride) {
@@ -47,7 +101,11 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     if (!infra.goldenImageId?.trim()) {
       throw new Error('PoolInfrastructureContract.goldenImageId is required to boot a container host VM.');
     }
-    const flavorRef = infra.flavorId?.trim() || infra.flavorName?.trim();
+    const flavorRef =
+      request.flavorId?.trim() ||
+      request.flavorName?.trim() ||
+      infra.flavorId?.trim() ||
+      infra.flavorName?.trim();
     if (!flavorRef) {
       throw new Error('PoolInfrastructureContract.flavorId or flavorName is required to boot a container host VM.');
     }
@@ -82,6 +140,38 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       ...request.metadata,
     };
 
+    let userDataBase64: string | undefined;
+    if (request.userData) {
+      assertNoPrivateKeyInCloudInit(request.userData);
+      userDataBase64 = Buffer.from(request.userData, 'utf8').toString('base64');
+    } else if (
+      this.bootstrapTokens &&
+      infra.bootstrapEndpointUrl?.trim() &&
+      request.bootstrapServerCertPem &&
+      request.bootstrapServerKeyPem
+    ) {
+      const issued = await this.bootstrapTokens.issueBootstrapTokenAsync({
+        poolId: request.poolId,
+        hostKey: request.hostKey,
+        hostRole: request.role,
+        serverCertPem: request.bootstrapServerCertPem,
+        serverKeyPem: request.bootstrapServerKeyPem,
+        expectedManagementIp: managementIp,
+      });
+      const userData = buildContainerHostCloudInitUserData({
+        poolId: request.poolId,
+        hostKey: request.hostKey,
+        bootstrapEndpointUrl: infra.bootstrapEndpointUrl.trim(),
+        bootstrapToken: issued.token,
+        dockerTlsCaCertPem: infra.dockerTlsCaCertPem || '',
+        dockerTlsPort: infra.dockerTlsPort,
+        dockerMtu: request.dockerMtu,
+        usernsRemapRequired: request.usernsRemapRequired,
+      });
+      assertNoPrivateKeyInCloudInit(userData);
+      userDataBase64 = Buffer.from(userData, 'utf8').toString('base64');
+    }
+
     let serverId: string;
     try {
       const created = await client.createServer(
@@ -93,6 +183,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
           keyName: infra.keypairName ?? undefined,
           networks: [{ port: mgmtPort.id }],
           metadata,
+          ...(userDataBase64 ? { userDataBase64, configDrive: true } : {}),
           schedulerHints: infra.serverGroupId ? { group: infra.serverGroupId } : undefined,
         },
         regionId,
@@ -103,14 +194,16 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       throw error;
     }
 
-    const deadline = Date.now() + SERVER_ACTIVE_MAX_WAIT_MS;
+    const deadline = Date.now() + this.maxWaitMs;
     let resolvedAz = infra.availabilityZone ?? 'nova';
+    let becameActive = false;
     while (Date.now() < deadline) {
       const server = await client.getServer(serverId, regionId);
       if (server) {
         if (server.availabilityZone) resolvedAz = server.availabilityZone;
         const status = server.status.toUpperCase();
         if (status === 'ACTIVE') {
+          becameActive = true;
           break;
         }
         if (status === 'ERROR') {
@@ -121,7 +214,15 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
           );
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, SERVER_ACTIVE_POLL_INTERVAL_MS));
+      await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
+    }
+
+    if (!becameActive) {
+      await client.deleteServer(serverId, { ignoreNotFound: true, regionId }).catch(() => undefined);
+      await client.deletePort(mgmtPort.id, { ignoreNotFound: true, regionId }).catch(() => undefined);
+      throw new Error(
+        `OpenStack container host VM ${serverId} timed out waiting to reach ACTIVE state after ${this.maxWaitMs}ms and was cleaned up.`,
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -129,6 +230,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       hostKey: request.hostKey,
       instanceId: serverId,
       poolId: request.poolId,
+      ...(request.flavorTierKey ? { flavorTierKey: request.flavorTierKey } : {}),
       managementPortId: mgmtPort.id,
       managementIp,
       managementFloatingIp: null,

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -13,9 +13,11 @@ import type {
   DockerExecStreamHandle,
 } from './container-runtime.types';
 import type { DockerMtlsClientLike } from './docker-mtls-client';
+import type { AsyncExecJtiStore } from './prisma-container-token-store';
 
 export const CONTAINER_EXEC_TERMINAL_CONFIG = Symbol('CONTAINER_EXEC_TERMINAL_CONFIG');
 export const CONTAINER_EXEC_CLIENT_RESOLVER = Symbol('CONTAINER_EXEC_CLIENT_RESOLVER');
+export const CONTAINER_EXEC_JTI_STORE = Symbol('CONTAINER_EXEC_JTI_STORE');
 
 const TOKEN_PREFIX = 'cexec-v1';
 const MIN_SECRET_BYTES = 32;
@@ -68,6 +70,8 @@ export interface OpenContainerExecSessionRequest {
   /** P1-7: Mandatory caller authorization binding context (userId, workspaceId, instanceId). */
   expectedContext: ContainerExecTokenExpectedContext;
   transport: ContainerExecBridgeTransport;
+  /** Optional pre-verified & pre-consumed payload (when caller already verified + consumed JTI before WS 101). */
+  preverifiedPayload?: ContainerExecTokenPayload;
   idleTimeoutMs?: number;
   onClosed?: (reason: string) => void;
 }
@@ -93,6 +97,9 @@ export class ContainerExecTerminalService {
     private readonly clientResolver: ContainerExecClientResolver,
     @Optional()
     private readonly clock: () => Date = () => new Date(),
+    @Optional()
+    @Inject(CONTAINER_EXEC_JTI_STORE)
+    private readonly asyncJtiStore?: AsyncExecJtiStore,
   ) {
     const secretBytes = Buffer.from(config.tokenSecret ?? '', 'utf8');
     if (secretBytes.length < MIN_SECRET_BYTES) {
@@ -194,15 +201,52 @@ export class ContainerExecTerminalService {
       decoded.v !== 1 ||
       decoded.action !== 'container_exec' ||
       typeof decoded.jti !== 'string' ||
+      !decoded.jti ||
       typeof decoded.userId !== 'string' ||
+      !decoded.userId ||
       typeof decoded.workspaceId !== 'string' ||
+      !decoded.workspaceId ||
       typeof decoded.instanceId !== 'string' ||
+      !decoded.instanceId ||
       typeof decoded.hostKey !== 'string' ||
-      typeof decoded.containerId !== 'string'
+      !decoded.hostKey ||
+      typeof decoded.containerId !== 'string' ||
+      !decoded.containerId ||
+      !Number.isInteger(decoded.iat) ||
+      !Number.isInteger(decoded.exp)
     ) {
       throw new ContainerExecAuthError('INVALID_TOKEN_CLAIMS', 'Container exec token claims are missing or invalid.');
     }
+    const nowSec = Math.floor(this.clock().getTime() / 1000);
+    if (decoded.exp! <= nowSec) {
+      throw new ContainerExecAuthError('TOKEN_EXPIRED', 'Container exec token has expired.');
+    }
+    if (decoded.iat! > nowSec + CLOCK_SKEW_TOLERANCE_SECONDS) {
+      throw new ContainerExecAuthError('TOKEN_NOT_YET_VALID', 'Container exec token issued-at time is in the future.');
+    }
+    if (decoded.exp! - decoded.iat! > MAX_TOKEN_TTL_SECONDS) {
+      throw new ContainerExecAuthError('TOKEN_TTL_EXCEEDED', 'Container exec token TTL exceeds maximum allowed window.');
+    }
     return decoded as ContainerExecTokenPayload;
+  }
+
+  async verifyAndConsumeExecTokenAsync(
+    token: string,
+    expectedContext: ContainerExecTokenExpectedContext,
+  ): Promise<ContainerExecTokenPayload> {
+    const payload = this.verifyExecToken(token, expectedContext, { consume: false });
+    if (this.asyncJtiStore) {
+      const jtiHash = createHash('sha256').update(payload.jti).digest('hex');
+      const claimed = await this.asyncJtiStore.consumeJtiOnceAsync(jtiHash, payload.exp * 1000);
+      if (!claimed) {
+        throw new ContainerExecAuthError('TOKEN_REPLAYED', 'Container exec token has already been used.');
+      }
+    }
+    if (this.consumedJtis.has(payload.jti)) {
+      throw new ContainerExecAuthError('TOKEN_REPLAYED', 'Container exec token has already been used.');
+    }
+    this.consumedJtis.set(payload.jti, payload.exp * 1000);
+    return payload;
   }
 
   verifyExecToken(
@@ -313,7 +357,9 @@ export class ContainerExecTerminalService {
   }
 
   async openTerminalSession(request: OpenContainerExecSessionRequest): Promise<ActiveContainerExecSession> {
-    const payload = this.verifyExecToken(request.token, request.expectedContext, { consume: true });
+    const payload =
+      request.preverifiedPayload ??
+      this.verifyExecToken(request.token, request.expectedContext, { consume: true });
 
     // P1-7: Register transport close listener BEFORE async handshake so mid-handshake disconnects never leak FDs.
     let closed = false;

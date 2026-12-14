@@ -9,7 +9,7 @@ export class PlatformContainerImagesController {
   constructor(private readonly service: PlatformContainerImagesService) {}
 
   @Get()
-  list() { return this.service.list(); }
+  list(@Req() request: AuthenticatedPlatformRequest) { return this.service.list(request.adminUser); }
 
   @Delete(':id')
   @HttpCode(200)

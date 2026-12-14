@@ -566,7 +566,7 @@ resource "openstack_networking_port_v2" "reserved" {
   network_id         = openstack_networking_network_v2.zones[each.value.zone_key].id
   admin_state_up     = false
   no_security_groups = true
-  tags               = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ReservedPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "PlatformResourceType=reserved-port"])) : null
+  tags               = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset([substr("ReservedPortKey=${each.key}", 0, 60), substr("ZoneKey=${each.value.zone_key}", 0, 60), "PlatformResourceType=container_reserved_port", "ContainerPortRole=reserved"])) : null
 
   fixed_ip {
     subnet_id  = openstack_networking_subnet_v2.zones[each.value.zone_key].id
@@ -588,7 +588,7 @@ resource "openstack_networking_secgroup_v2" "container_host_ports" {
   name                 = substr("${var.resource_name_prefix}-chp-${each.key}-sg", 0, 64)
   description          = "Range container host port union security group ${each.key} (RangeInstanceId=${var.range_instance_id})"
   delete_default_rules = true
-  tags                 = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ContainerHostPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "PlatformResourceType=security-group"])) : null
+  tags                 = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset([substr("ContainerHostPortKey=${each.key}", 0, 60), substr("ZoneKey=${each.value.zone_key}", 0, 60), "PlatformResourceType=security-group"])) : null
 }
 
 resource "openstack_networking_secgroup_rule_v2" "container_host_ports" {
@@ -623,7 +623,7 @@ resource "openstack_networking_port_v2" "container_host_ports" {
   admin_state_up     = true
   no_fixed_ip        = true
   security_group_ids = toset([openstack_networking_secgroup_v2.container_host_ports[each.key].id])
-  tags               = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ContainerHostPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "ContainerPortKind=hotplug", "PlatformResourceType=container-host-port"])) : null
+  tags               = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(compact([substr("ContainerHostPortKey=${each.key}", 0, 60), substr("ZoneKey=${each.value.zone_key}", 0, 60), trimspace(each.value.host_slot_key) != "" ? substr("ContainerHostSlot=${trimspace(each.value.host_slot_key)}", 0, 60) : "", "ContainerPortRole=hotplug", "PlatformResourceType=container_hotplug_port"]))) : null
 
   dynamic "allowed_address_pairs" {
     for_each = toset([for ip in each.value.allowed_address_pairs : trimspace(ip)])

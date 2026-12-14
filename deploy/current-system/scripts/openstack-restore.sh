@@ -276,7 +276,7 @@ fi
 if [[ -n "$FROM_SWIFT" ]]; then
   [[ -z "$BACKUP_SOURCE" && "$USE_LATEST" -eq 0 ]] || die "Do not combine --from-swift with --backup or --latest"
   [[ "$SWIFT_CONTAINER" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "Invalid --swift-container: ${SWIFT_CONTAINER}"
-  [[ "$SWIFT_PREFIX" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || die "Invalid --swift-prefix: ${SWIFT_PREFIX}"
+  [[ "$SWIFT_PREFIX" =~ ^[A-Za-z0-9._/-]{1,128}$ && "$SWIFT_PREFIX" != *".."* && "$SWIFT_PREFIX" != /* && "$SWIFT_PREFIX" != */ ]] || die "Invalid --swift-prefix: ${SWIFT_PREFIX}"
   if [[ "$DRY_RUN" -eq 1 ]] && { ! command -v openstack >/dev/null 2>&1 || [[ -z "${OS_AUTH_URL:-}" ]]; }; then
     log "DRY-RUN mode: would download ${SWIFT_CONTAINER}/${SWIFT_PREFIX}/${FROM_SWIFT}/backup.tar.gz and verify SHA256SUMS + tar safety."
     exit 0
@@ -285,7 +285,7 @@ if [[ -n "$FROM_SWIFT" ]]; then
   SWIFT_TS="$FROM_SWIFT"
   if [[ "$SWIFT_TS" == "latest" ]]; then
     SWIFT_TS="$(openstack object list "$SWIFT_CONTAINER" --prefix "${SWIFT_PREFIX}/" -f value -c Name \
-      | awk -F/ '{print $(NF-1)}' | grep -E '^[0-9]{8}T[0-9]{6}Z$' | LC_ALL=C sort -ru | head -n 1)"
+      | awk -F/ '{print $(NF-1)}' | { grep -E '^[0-9]{8}T[0-9]{6}Z$' || true; } | LC_ALL=C sort -ru | head -n 1)"
     [[ -n "$SWIFT_TS" ]] || die "No timestamped backups found in Swift ${SWIFT_CONTAINER}/${SWIFT_PREFIX}/"
   fi
   [[ "$SWIFT_TS" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "Invalid Swift backup timestamp: ${SWIFT_TS}"

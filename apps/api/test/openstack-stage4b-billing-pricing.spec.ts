@@ -502,7 +502,7 @@ describe('OpenStack Stage 4B versioned pricing and internal cost estimation bill
       // Forward effectiveAt creates v2 without mutating v1
       const v2 = await controller.createOpenStackPricing(
         {
-          effectiveAt: '2026-12-12T00:00:00Z',
+          effectiveAt: new Date(Date.now() + 60_000).toISOString(),
           flavorPricesJson: { 'm1.small': '0.8' },
         },
         { adminUser: { id: 'admin-1', username: 'admin', role: 'admin', isPlatformManager: true } } as any,
