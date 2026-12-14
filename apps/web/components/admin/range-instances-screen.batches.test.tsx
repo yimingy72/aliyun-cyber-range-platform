@@ -269,7 +269,7 @@ describe('range batch list actions', () => {
     await act(async () => { render(<RangeInstancesScreen />); await vi.advanceTimersByTimeAsync(0); });
     expect(mock.list).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(screen.getByText('2 运行中')).toBeTruthy(); expect(mock.list).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('运行中 · 2')).toBeTruthy(); expect(mock.list).toHaveBeenCalledTimes(2);
     await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
     expect(mock.list).toHaveBeenCalledTimes(2); expect(mock.destroy).not.toHaveBeenCalled();
   });
@@ -282,7 +282,7 @@ describe('range batch list actions', () => {
     expect(screen.getByRole('button', { name: '展开批次 批次A' })).toBeTruthy();
     expect(screen.getByText('批次状态刷新失败，已保留现有记录，请稍后重试。')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(screen.getByText('2 运行中')).toBeTruthy(); expect(mock.destroy).not.toHaveBeenCalled();
+    expect(screen.getByText('运行中 · 2')).toBeTruthy(); expect(mock.destroy).not.toHaveBeenCalled();
   });
   it('stops subsequent close requests when leaving the page, then releases the local busy state', async () => {
     const pending = deferred<{ id: string; rangeInstanceId: string }>(); mock.destroy.mockReturnValueOnce(pending.promise);

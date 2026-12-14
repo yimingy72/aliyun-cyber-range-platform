@@ -41,7 +41,7 @@ import { cloudExpiryError, instanceTypeLookupError, minimumSystemDiskSize, tence
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { RangeActionHint } from './range-action-hint';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
-import { instancePowerStatus, POWER_STATUS_LABELS } from '@/lib/instance-power-state';
+import { instancePowerStatus } from '@/lib/instance-power-state';
 import { packedImageTaskIdFromError, isPackedImageSubmissionUnconfirmed } from '../../lib/admin-api';
 import type {
   InstanceTypeAvailabilitySnapshot,
@@ -73,7 +73,6 @@ import { AdminDialog, type AdminDialogSize } from './shared/admin-dialog';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminActionNotice } from './shared/admin-action-notice';
-import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
 import { useAdminSession } from './use-admin-session';
 import { InstanceSourceSelect, InstanceTeachingContext, useInstanceListScope } from './instance-source-filter';
@@ -81,7 +80,8 @@ import { teachingContextLabel } from '@/lib/instance-list-source';
 import styles from './instance-list.module.css';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
 import { Button } from '@/components/ui/button';
-import { InstanceListRow } from './instance-list-row';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { BatchCountTag, BatchStatusBadges, CompactTimeRange, InstanceListRow } from './instance-list-row';
 
 const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').then(module => module.TeachingInstancePower));
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
@@ -94,30 +94,26 @@ type SingleInstancesScreenProps = {
 
 type ListMode = 'active' | 'history';
 
-const instanceIdentity = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '10rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 5.75rem)' },
-] as const;
-
 const activeInstanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '9.5rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 5.5rem)' },
-  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '9.75rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.75rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '9rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(7rem, 9.5cqw, 15rem)', minWidth: '7rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.75rem' },
   { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '10.75rem' },
-  { id: 'created-at', label: '创建信息', priority: 'detail', width: '9.75rem' },
+  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '9.75rem', align: 'left' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '6.25rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6rem)' },
   { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
 ];
 
 const historyInstanceColumns: readonly AdminDataColumn[] = [
-  ...instanceIdentity,
-  { id: 'time-range', label: '起止时间', priority: 'secondary', width: '11rem' },
-  { id: 'duration', label: '运行时长', priority: 'detail', width: '7.5rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '9rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '10rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(8rem, 11cqw, 16rem)', minWidth: '8rem' },
-  { id: 'created-by', label: '创建人', priority: 'detail', width: '6.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 6.5rem)' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.75rem' },
+  { id: 'time-range', label: '起止时间', priority: 'secondary', width: '12.5rem' },
+  { id: 'duration', label: '运行时长', priority: 'detail', width: '7.5rem', align: 'left' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '6.25rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.75rem)' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 9.25rem)' },
 ];
 
 type CreateDialogState = {
@@ -205,72 +201,54 @@ function formatDuration(start?: string | null, end?: string | null) {
   return hours > 0 ? `${hours} 小时 ${minutes} 分钟` : `${minutes} 分钟`;
 }
 
-function getStatusLabel(status: string) {
-  if (status === 'running') {
-    return '运行中';
-  }
-
-  if (status === 'pending_create' || status === 'creating') {
-    return '创建中';
-  }
-
-  if (status === 'create_failed') {
-    return '创建失败';
-  }
-
-  if (status === 'pending_destroy' || status === 'destroying') {
-    return '销毁中';
-  }
-
-  if (status === 'destroy_failed') {
-    return '销毁失败';
-  }
-
-  if (status === 'destroyed') {
-    return '已销毁';
-  }
-
-  return status;
-}
-
-function getStatusTone(status: string) {
-  if (status === 'running') {
-    return 'is-published';
-  }
-
-  if (status === 'create_failed' || status === 'destroy_failed') {
-    return 'is-danger';
-  }
-
-  return 'is-draft';
-}
-
 function getImageLabel(instance: RangeInstance) {
   return instance.singleInstanceConfig?.imageDisplayName?.trim() || '暂无';
 }
 
-function getSpecLabel(instance: RangeInstance) {
-  const cpu = instance.singleInstanceConfig?.cpu;
-  const memory = instance.singleInstanceConfig?.memory;
-
+function formatCompactSpec(cpu?: number | null, memory?: number | null) {
   if (!cpu || !memory) {
-    return '暂无';
+    return null;
   }
 
-  return `${cpu} 核 / ${memory} G`;
+  return `${cpu}核${memory}G`;
 }
 
-function getBatchQuantityLabel(group: SingleInstanceBatchGroup) {
-  return `${group.batch.quantity} 台`;
+function getInstanceImageSpecLabel(instance: RangeInstance) {
+  const image = getImageLabel(instance);
+  const spec = formatCompactSpec(instance.singleInstanceConfig?.cpu, instance.singleInstanceConfig?.memory);
+  return spec ? `${image} · ${spec}` : image;
+}
+
+function getBatchImageSpecLabel(group: SingleInstanceBatchGroup) {
+  const image = group.batch.imageDisplayName?.trim() || '暂无';
+  const memberSpecs = group.instances
+    .map(instance => formatCompactSpec(instance.singleInstanceConfig?.cpu, instance.singleInstanceConfig?.memory))
+    .filter((value): value is string => Boolean(value));
+  const uniqueSpecs = [...new Set(memberSpecs)];
+  if (group.instances.length > 0 && memberSpecs.length === group.instances.length && uniqueSpecs.length === 1) {
+    return `${image} · ${uniqueSpecs[0]}`;
+  }
+  if (memberSpecs.length === 0) {
+    const batchSpec = formatCompactSpec(group.batch.cpu, group.batch.memory);
+    return batchSpec ? `${image} · ${batchSpec}` : image;
+  }
+  return image;
 }
 
 function getPublicIp(instance: RangeInstance) {
   return instance.accessEntry?.publicIp?.trim() || '暂无';
 }
 
-function getBatchPublicIp(group: SingleInstanceBatchGroup) {
-  const firstInstance = group.instances[0];
-  return firstInstance ? getPublicIp(firstInstance) : '暂无';
+function getBatchPublicIps(group: SingleInstanceBatchGroup) {
+  return [...new Set(group.instances.map(instance => instance.accessEntry?.publicIp?.trim()).filter((value): value is string => Boolean(value)))];
+}
+
+function renderBatchPublicIp(group: SingleInstanceBatchGroup) {
+  const publicIps = getBatchPublicIps(group);
+  if (publicIps.length === 0) return '暂无';
+  if (publicIps.length === 1) return publicIps[0];
+  const label = `${publicIps.length} 个公网 IP`;
+  return <AdminDataTableText tooltipContent={publicIps.join('、')}>{label}</AdminDataTableText>;
 }
 
 function escapeCsvCell(value: string) {
@@ -364,40 +342,6 @@ function normalizeSingleInstanceListPayload(payload: RangeInstance[] | SingleIns
     batches: payload.batches ?? [],
     standaloneInstances: payload.standaloneInstances ?? [],
   };
-}
-
-function summarizeBatch(instances: RangeInstance[]) {
-  return instances.reduce(
-    (summary, instance) => {
-      if (instance.status === 'running') summary.running += 1;
-      else if (instance.status === 'pending_create' || instance.status === 'creating') summary.creating += 1;
-      else if (instance.status === 'create_failed') summary.createFailed += 1;
-      else if (instance.status === 'pending_destroy' || instance.status === 'destroying') summary.destroying += 1;
-      else if (instance.status === 'destroy_failed') summary.destroyFailed += 1;
-      else if (instance.status === 'destroyed') summary.destroyed += 1;
-      return summary;
-    },
-    { running: 0, creating: 0, createFailed: 0, destroying: 0, destroyFailed: 0, destroyed: 0 },
-  );
-}
-
-function formatBatchSummary(instances: RangeInstance[]) {
-  if (instances.some(instance => instancePowerStatus(instance) !== instance.status)) {
-    const counts = new Map<string, number>();
-    for (const instance of instances) { const status = instancePowerStatus(instance); counts.set(status, (counts.get(status) ?? 0) + 1); }
-    return [...counts].map(([status, count]) => `${count} ${POWER_STATUS_LABELS[status] ?? getStatusLabel(status)}`).join(' / ');
-  }
-  const summary = summarizeBatch(instances);
-  const parts = [
-    summary.running ? `${summary.running} 运行中` : null,
-    summary.creating ? `${summary.creating} 创建中` : null,
-    summary.createFailed ? `${summary.createFailed} 创建失败` : null,
-    summary.destroying ? `${summary.destroying} 销毁中` : null,
-    summary.destroyFailed ? `${summary.destroyFailed} 销毁失败` : null,
-    summary.destroyed ? `${summary.destroyed} 已销毁` : null,
-  ].filter(Boolean);
-
-  return parts.join(' / ') || '暂无';
 }
 
 function isHistoryBatch(group: SingleInstanceBatchGroup) {
@@ -1639,7 +1583,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     return (
       <div className="flex min-w-0 items-center gap-1">
         <AdminDataTableText
-          className="flex-1 text-muted-foreground"
+          className="min-w-0 text-muted-foreground"
           tooltipContent={
             <span className="flex flex-col gap-1">
               <span className="font-medium text-sky-900">账号信息</span>
@@ -1750,9 +1694,33 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
   function renderHistoryActions(instance: RangeInstance) {
     const triggerId = `single-release-receipt-${instance.id}`;
+    const hasCredential = canReadPrivateCredentials(instance) && Boolean(readPrimaryCredential(instance));
+    const isCopied = copiedPasswordInstanceId === instance.id;
     return (
-      <div className="flex flex-wrap! items-center gap-1">
-        {readPrimaryCredential(instance) ? renderCredentials(instance) : null}
+      <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-history-actions">
+        {hasCredential ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                aria-label="复制密码"
+                className={isCopied ? 'bg-primary text-primary-foreground hover:bg-primary/90' : undefined}
+                onClick={() => void handleCopyPassword(instance)}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                {isCopied ? '已复制' : '账号'}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-sm break-all whitespace-normal" sideOffset={6}>
+              <span className="flex flex-col gap-1">
+                <span className="font-medium">账号信息（点击复制密码）</span>
+                <span>{formatFullCredential(instance)}</span>
+              </span>
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
         <Button aria-label={`导出实例 ${instance.name ?? instance.id}`} onClick={() => exportInstances(instance.name ?? instance.id, [instance])}
           size="sm" type="button" variant="outline">导出</Button>
         {canVerifyLifecycle && instance.workspaceLifecycleReview && <Button disabled={pendingActionInstanceId !== null} onClick={() => void verifyManagedJob(instance, 'lifecycle')} size="sm" variant="outline">核验作业来源</Button>}
@@ -1850,7 +1818,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                   ) : null
                 }
               >
-                <AdminDataTable rangeDirectory
+                <div className="min-w-0" data-instance-table={listMode === 'history' ? 'single-history' : 'single-active'} data-list-mode={listMode}><AdminDataTable rangeDirectory
                   columns={tableColumns}
                   contentVersion={tableContentVersions[listMode]}
                   isRefreshing={isBootstrapLoading || (isRefreshing && hasCurrentViewSnapshot)}
@@ -1898,58 +1866,38 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     }
 
                     const history = listMode === 'history';
-                    const renderCreatedInfo = (createdAt?: string | null, createdBy?: string | null) => (
-                      <div className={styles.stackedMeta}>
-                        <span className={styles.stackedPrimary}>{formatDateTime(createdAt)}</span>
-                        <span className={styles.stackedSub}>{createdBy?.trim() || '暂无'}</span>
-                      </div>
-                    );
-                    const renderImageSpec = (imageLabel: string, specLabel: string) => (
-                      <div className={styles.stackedMeta}>
-                        <AdminDataTableText className={styles.stackedPrimary}>{imageLabel}</AdminDataTableText>
-                        <span className={styles.stackedSub}>{specLabel}</span>
-                      </div>
-                    );
-                    const renderTimeRange = (startAt?: string | null, endNode?: React.ReactNode) => (
-                      <div className={styles.stackedMeta}>
-                        <span className={styles.timeRangeLine}>
-                          <span className={styles.timeRangeTag}>起</span>
-                          <span>{formatDateTime(startAt)}</span>
-                        </span>
-                        <span className={styles.timeRangeLine}>
-                          <span className={styles.timeRangeTag}>止</span>
-                          <span>{endNode}</span>
-                        </span>
-                      </div>
+                    const hasBatchRows = pagedBatchGroups.length > 0;
+                    const renderImageSpec = (label: string) => (
+                      <AdminDataTableText tooltipContent={label === '暂无' ? undefined : label}>{label}</AdminDataTableText>
                     );
                     const renderRow = (instance: RangeInstance, indented = false) => {
                       const name = instance.name?.trim() || instance.id;
                       const { startedAt, endedAt } = getHistoryLifecycleTimestamps(instance);
                       const actions = history ? [] : getAvailableActions(instance.status).filter(action => canUseInstanceAction(instance, action));
                       return <InstanceListRow key={instance.id} name={name} columns={columns} visibleColumns={visibleColumns}
-                        className={indented ? 'bg-muted/10 hover:bg-muted/20' : undefined} indented={indented}
+                        indented={indented}
                         data-row-kind={indented ? 'member' : undefined} data-state={instance.id === instanceId ? 'selected' : undefined}
                         data-home-instance-id={instance.id} tabIndex={instance.id === instanceId ? -1 : undefined}
-                        summaryColumn={history ? 'time-range' : instance.expiresAt ? 'expires-at' : 'created-at'}
+                        summaryColumn={history ? 'time-range' : 'expires-at'}
                         inlineColumns={history
                           ? (indented ? ['public-ip', 'duration'] : ['duration', 'created-by'])
-                          : (indented ? ['public-ip', 'credentials', 'expires-at'] : ['created-at'])}
+                          : (indented ? ['public-ip', 'credentials', 'expires-at'] : ['created-by'])}
                         fields={{
                           name: <>
                             <div className={styles.rangeNamePrimary}>
-                              {!history && canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block max-w-full truncate text-left font-semibold admin-list-link"
+                              {!indented && hasBatchRows ? <span aria-hidden="true" className={styles.expandSpacer} /> : null}
+                              {!history && canConnectClassHost(instance) ? <button id={`host-name-${instance.id}`} type="button" className="block min-w-0 max-w-full truncate text-left font-semibold admin-list-link"
                                 title={`连接靶机 · ${name}`} aria-label={`连接靶机 ${name}`} onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>{name}</button>
                                 : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>}
                             </div>
                             <InstanceTeachingContext instance={instance} />
                           </>,
                           status: <div className={styles.rangeStatusCell}><InstancePowerBadge instance={instance} /></div>,
-                          image: renderImageSpec(getImageLabel(instance), getSpecLabel(instance)),
+                          image: renderImageSpec(getInstanceImageSpecLabel(instance)),
                           'public-ip': getPublicIp(instance),
-                          'created-by': instance.createdBy?.trim() || (history ? '未记录' : '暂无'),
-                          'time-range': renderTimeRange(startedAt, canReadJobs ? formatDateTime(endedAt) : historyJobUnavailable),
+                          'created-by': instance.createdBy?.trim() || '未记录',
+                          'time-range': <CompactTimeRange startAt={startedAt} endAt={endedAt} canReadEnd={canReadJobs} unavailableNode={historyJobUnavailable} />,
                           duration: canReadJobs ? formatDuration(startedAt, endedAt) : historyJobUnavailable,
-                          'created-at': renderCreatedInfo(instance.createdAt, instance.createdBy),
                           'expires-at': formatDateTime(instance.expiresAt),
                           credentials: !history && renderCredentials(instance),
                           actions: history ? renderHistoryActions(instance) : renderInstanceActions(instance, actions),
@@ -1961,19 +1909,20 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                           const isExpanded = expandedBatchIds.includes(group.batch.id);
                           const memberExpiries = [...new Set(group.instances.map(instance => instance.expiresAt ?? null))];
                           const batchExpiryLabel = memberExpiries.length === 1 ? formatDateTime(memberExpiries[0]) : '分实例回收';
+                          const batchEndedAt = getBatchHistoryEndedAt(group) ?? group.batch.expiresAt;
 
                           return (
                             <React.Fragment key={group.batch.id}>
-                              <InstanceListRow className="bg-muted/20 hover:bg-muted/30" data-row-kind="batch"
+                              <InstanceListRow data-expanded={isExpanded || undefined} data-row-kind="batch"
                                 name={group.batch.name} columns={columns} visibleColumns={visibleColumns}
                                 summaryColumn={history ? 'time-range' : 'expires-at'}
-                                inlineColumns={history ? ['duration', 'created-by'] : ['created-at']}
+                                inlineColumns={history ? ['duration', 'created-by'] : ['created-by']}
                                 fields={{
-                                  name: <div className={`${styles.rangeNamePrimary} gap-1`}>
+                                  name: <div className={styles.rangeNamePrimary}>
                                     <Button
                                       aria-expanded={isExpanded}
                                       aria-label={`${isExpanded ? '收起' : '展开'}批次 ${group.batch.name}`}
-                                      className="shrink-0"
+                                      className={styles.batchExpandButton}
                                       onClick={() =>
                                         setExpandedBatchIds((current) =>
                                           current.includes(group.batch.id)
@@ -1987,19 +1936,21 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                     >
                                       {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
                                     </Button>
-                                    <AdminDataTableText className="font-semibold">{group.batch.name}</AdminDataTableText>
+                                    <AdminDataTableText asChild className="font-semibold"><strong title={group.batch.name}>{group.batch.name}</strong></AdminDataTableText>
+                                    <BatchCountTag count={group.instances.length} total={group.batch.quantity} unit="台" />
                                   </div>,
-                                  image: renderImageSpec(group.batch.imageDisplayName, getBatchQuantityLabel(group)),
-                                  status: <div className={styles.rangeStatusCell}><span className={styles.rangeBatchStatus}>{formatBatchSummary(group.instances)}</span></div>,
-                                  'created-at': renderCreatedInfo(group.batch.createdAt, group.batch.createdBy),
-                                  'public-ip': getBatchPublicIp(group),
-                                  'time-range': renderTimeRange(group.batch.createdAt, canReadJobs ? formatDateTime(group.batch.expiresAt) : historyJobUnavailable),
-                                  duration: canReadJobs ? formatDuration(group.batch.createdAt, group.batch.expiresAt) : historyJobUnavailable,
+                                  image: renderImageSpec(getBatchImageSpecLabel(group)),
+                                  status: <div className={styles.rangeStatusCell}><BatchStatusBadges instances={group.instances} /></div>,
+                                  'public-ip': renderBatchPublicIp(group),
+                                  'time-range': <CompactTimeRange startAt={group.batch.createdAt} endAt={batchEndedAt} canReadEnd={canReadJobs} unavailableNode={historyJobUnavailable} />,
+                                  duration: canReadJobs ? formatDuration(group.batch.createdAt, batchEndedAt) : historyJobUnavailable,
                                   'created-by': group.batch.createdBy?.trim() || '未记录',
-                                  credentials: '批次内实例',
+                                  credentials: <span className="text-muted-foreground">批次内实例</span>,
                                   'expires-at': batchExpiryLabel,
-                                  actions: history ? <Button aria-label={`导出批次 ${group.batch.name}`} onClick={() => exportInstances(group.batch.name, group.instances)}
-                                        size="sm" type="button" variant="outline">导出</Button> :
+                                  actions: history ? <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-history-actions">
+                                        <Button aria-label={`导出批次 ${group.batch.name}`} onClick={() => exportInstances(group.batch.name, group.instances)}
+                                          size="sm" type="button" variant="outline">导出</Button>
+                                      </div> :
                                       <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-batch-actions">
                                         <Button onClick={() => exportInstances(group.batch.name, group.instances)} size="sm" type="button" variant="outline">
                                           导出
@@ -2031,7 +1982,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       </>
                     );
                   }}
-                </AdminDataTable>
+                </AdminDataTable></div>
               </AdminPaginatedList>
             </AdminListToolbar>
         </div>

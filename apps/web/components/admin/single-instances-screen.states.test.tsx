@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatAdminDateTime } from '@/lib/admin-screen';
+import { formatCompactTimeRange } from '@/lib/range-instance-batches';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -218,15 +218,54 @@ describe('SingleInstancesScreen list states', () => {
     const batchCells = Array.from(table.querySelector('tbody tr')?.querySelectorAll('td') ?? []);
     const cellFor = (header: string) => batchCells[headers.indexOf(header)]?.textContent?.trim();
 
+    expect(headers).toEqual(['实例 / 批次', '镜像 / 规格', '公网 IP', '起止时间', '运行时长', '创建人', '状态', '操作']);
     expect(batchCells).toHaveLength(headers.length);
-    expect(cellFor('镜像 / 规格')).toContain('Ubuntu 24.04 LTS');
-    expect(cellFor('镜像 / 规格')).toContain('1 台');
+    expect(batchCells[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 台');
+    expect(cellFor('镜像 / 规格')).toBe('Ubuntu 24.04 LTS · 2核2G');
     expect(cellFor('公网 IP')).toBe('47.1.2.3');
-    expect(cellFor('状态')).toBe('1 已销毁');
-    expect(cellFor('起止时间')).toContain(formatAdminDateTime(historyBatch.batch.createdAt));
-    expect(cellFor('起止时间')).toContain(formatAdminDateTime(historyBatch.batch.expiresAt));
+    expect(batchCells[headers.indexOf('状态')]?.querySelector('[data-slot="badge"]')?.textContent).toBe('已销毁 · 1');
+    expect(cellFor('起止时间')).toBe(formatCompactTimeRange(historyBatch.batch.createdAt, historyBatch.batch.expiresAt).display);
     expect(cellFor('运行时长')).toContain('3 小时');
     expect(cellFor('创建人')).toBe('admin');
+
+    fireEvent.click(within(table).getByRole('button', { name: '展开批次 history-batch' }));
+    const memberRow = (await screen.findByText('history-instance-1')).closest('tr')!;
+    const memberActionsCell = memberRow.querySelector<HTMLTableCellElement>('td[data-column-id="actions"]')!;
+    expect(memberActionsCell.querySelector('[data-slot="instance-history-actions"]')?.className).toContain('flex-nowrap!');
+    expect(within(memberActionsCell).getByRole('button', { name: '复制密码' })).toBeTruthy();
+    expect(within(memberActionsCell).getByRole('button', { name: '导出实例 history-instance-1' })).toBeTruthy();
+    expect(memberActionsCell.textContent).not.toContain('root /');
+  });
+
+  it('omits batch spec when members have mixed specs and renders uniform status badges with mixed standalone alignment', async () => {
+    searchParamsState.value = 'view=history';
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [{
+        ...historyBatch,
+        batch: { ...historyBatch.batch, id: 'mixed-batch', name: '混合规格批次', quantity: 2 },
+        instances: [
+          { ...activeInstance, id: 'mix-1', name: 'mix-1', status: 'destroyed', singleInstanceConfig: { hostKey: 'h1', imageDisplayName: 'Ubuntu 24.04 LTS', cpu: 2, memory: 4 } },
+          { ...activeInstance, id: 'mix-2', name: 'mix-2', status: 'create_failed', singleInstanceConfig: { hostKey: 'h2', imageDisplayName: 'Ubuntu 24.04 LTS', cpu: 4, memory: 8 } },
+        ],
+      }],
+      standaloneInstances: [
+        { ...activeInstance, id: 'solo-history', name: '独立历史单机', status: 'destroyed' },
+      ],
+    });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    const batchRow = (await screen.findByText('混合规格批次', { selector: 'strong' })).closest('tr')!;
+    expect(batchRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('2 台');
+    expect(batchRow.querySelector('td[data-column-id="image"]')?.textContent).toBe('Ubuntu 24.04 LTS');
+    expect(Array.from(batchRow.querySelectorAll('td[data-column-id="status"] [data-slot="badge"]'), node => node.textContent)).toEqual([
+      '已销毁 · 1',
+      '创建失败 · 1',
+    ]);
+
+    const soloRow = screen.getByText('独立历史单机').closest('tr')!;
+    expect(soloRow.querySelector('td[data-column-id="name"] [aria-hidden="true"]')).toBeTruthy();
+    expect(soloRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe('已销毁');
   });
 
   it('retains status, time and actions in narrow history rows, avoids nested member toggles, and expands batch fields without repeating name', async () => {
@@ -236,8 +275,8 @@ describe('SingleInstancesScreen list states', () => {
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
     const row = (await screen.findByText('history-batch')).closest('tr')!;
     expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(['name', 'status', 'actions']);
-    expect(row.cells[0].textContent).toContain(formatAdminDateTime(historyBatch.batch.expiresAt));
-    expect(row.cells[1].textContent).toContain('已销毁');
+    expect(row.cells[0].textContent).toContain(formatCompactTimeRange(historyBatch.batch.createdAt, historyBatch.batch.expiresAt).display);
+    expect(row.cells[1].textContent).toContain('已销毁 · 1');
     expect(within(row).getByRole('button', { name: '导出批次 history-batch' })).toBeTruthy();
     const toggle = within(row).getByRole('button', { name: '展开字段 history-batch' });
     expect(toggle.textContent).not.toContain('更多信息');
@@ -261,10 +300,13 @@ describe('SingleInstancesScreen list states', () => {
     fetchSingleInstancesMock.mockResolvedValue([activeInstance]);
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
     const row = (await screen.findByText('web-lab-01')).closest('tr')!;
+    const table = screen.getByRole('table', { name: '实例列表' });
+    expect(Array.from(table.querySelectorAll('thead th'), th => th.textContent?.trim())).toEqual([
+      '实例 / 批次', '镜像 / 规格', '公网 IP', '账号 / 密码', '到期时间', '创建人', '状态', '操作',
+    ]);
     expect(row.cells).toHaveLength(8);
     expect(row.querySelector('[data-instance-details]')).toBeNull();
-    expect(screen.getByRole('columnheader', { name: '镜像 / 规格' })).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '创建信息' })).toBeTruthy();
+    expect(row.querySelector('td[data-column-id="image"]')?.textContent).toBe('Ubuntu 24.04 LTS · 2核2G');
     expect(row.textContent).toContain('admin');
   });
 

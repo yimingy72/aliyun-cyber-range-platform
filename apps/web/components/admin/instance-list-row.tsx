@@ -1,7 +1,10 @@
 import { type ComponentProps, type ReactNode, memo, useId, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { TableCell, TableRow } from '@/components/ui/table';
-import { AdminDataTableCell, type AdminDataColumn } from './shared/admin-data-table';
+import type { RangeInstance } from '@/lib/admin-types';
+import { formatCompactMinute, formatCompactTimeRange, rangeBatchStatusEntries } from '@/lib/range-instance-batches';
+import { AdminDataTableCell, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
 import styles from './instance-list.module.css';
 
 type InstanceListRowProps = ComponentProps<typeof TableRow> & {
@@ -19,6 +22,7 @@ function shortColumnLabel(label: string) {
     .replace(/（.*?）$/, '')
     .replace(/^公网\s*IP$/, 'IP')
     .replace(/^IP\s*地址$/, 'IP')
+    .replace(/^镜像\s*\/\s*规格$/, '镜像')
     .replace(/^镜像信息$/, '镜像')
     .replace(/^创建信息$/, '创建')
     .replace(/^所属靶场$/, '靶场')
@@ -99,3 +103,63 @@ export const InstanceListRow = memo(function InstanceListRow({ columns, visibleC
     </TableRow>}
   </>;
 });
+
+export function BatchCountTag({ count, total, unit }: { count: number; total: number; unit: '套' | '台' }) {
+  const isFull = count === total;
+  const label = isFull ? `${total} ${unit}` : `${count}/${total} ${unit}`;
+  const title = isFull ? `共 ${total} ${unit}` : `当前 ${count} ${unit} / 批次 ${total} ${unit}`;
+  return (
+    <span className={styles.batchCountTag} data-slot="batch-count-tag" title={title}>
+      {label}
+    </span>
+  );
+}
+
+export function BatchStatusBadges({ instances }: { instances: RangeInstance[] }) {
+  const entries = rangeBatchStatusEntries(instances);
+  if (!entries.length) {
+    return <span className="text-muted-foreground">暂无</span>;
+  }
+  return (
+    <div className={styles.batchStatusBadges} data-slot="batch-status-badges">
+      {entries.map(entry => (
+        <Badge
+          key={entry.status}
+          aria-label={`状态：${entry.label}，${entry.count} 项`}
+          data-status={entry.status}
+          variant={entry.variant}
+        >
+          {entry.label} · {entry.count}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+export function CompactTimeRange({
+  startAt,
+  endAt,
+  canReadEnd = true,
+  unavailableNode,
+}: {
+  startAt?: string | null;
+  endAt?: string | null;
+  canReadEnd?: boolean;
+  unavailableNode?: ReactNode;
+}) {
+  if (!canReadEnd && unavailableNode) {
+    const startMinute = formatCompactMinute(startAt);
+    if (!startMinute) return <>{unavailableNode}</>;
+    return (
+      <span className={styles.compactTimeRangeInline}>
+        <span className="shrink-0">{startMinute} ~</span>
+        {unavailableNode}
+      </span>
+    );
+  }
+  const { display, full } = formatCompactTimeRange(startAt, endAt);
+  if (!full) {
+    return <AdminDataTableText>{display}</AdminDataTableText>;
+  }
+  return <AdminDataTableText tooltipContent={full}>{display}</AdminDataTableText>;
+}
