@@ -10,8 +10,8 @@ set -euo pipefail
 # Bundle contents:
 #   1. Platform service container image tars:
 #      - postgres:16-alpine
-#      - cyber-range-keycloak:<keycloak-tag> (+ optional upstream keycloak)
-#      - cyber-range-api:<image-tag>
+#      - cyber-range-keycloak:<keycloak-tag> (also serves keycloak-bootstrap offline)
+#      - cyber-range-api:<image-tag> (also serves provisioner-worker & billing-worker)
 #      - cyber-range-web:<image-tag>
 #      - cyber-range-mcp:<image-tag>
 #      - caddy:2.10-alpine
@@ -55,7 +55,7 @@ Required:
 
 Optional:
   --image-tag <tag>                   Platform app image tag (default: ${IMAGE_TAG})
-  --platform-version <version>        Platform release version (default: git describe / 1.0.0)
+  --platform-version <version>        Platform release version (default: git commit / 1.0.0)
   --keycloak-tag <tag>                Keycloak image tag (default: ${KEYCLOAK_TAG})
   --provider-mirror-dir <dir>         Directory containing OpenStack OpenTofu provider zip
                                       (flat or registry.opentofu.org/... layout)
@@ -71,24 +71,6 @@ Optional:
   --no-archive                        Keep unpacked bundle directory only (skip .tar.gz)
   --dry-run                           Validate inputs and print packaging plan without writing files
   -h, --help                          Show this help message
-
-Examples:
-  # Dry-run plan check
-  ${SCRIPT_NAME} \\
-    --output-dir /tmp/out \\
-    --image-tag 2026-12-14 \\
-    --platform-version v2.5.0 \\
-    --provider-mirror-dir ./.local/openstack-provider-mirror \\
-    --dry-run
-
-  # Full build with golden image and seed challenge images
-  ${SCRIPT_NAME} \\
-    --output-dir ./dist/openstack-delivery \\
-    --image-tag 2026-12-14 \\
-    --platform-version v2.5.0 \\
-    --provider-mirror-dir ./.local/openstack-provider-mirror \\
-    --include-golden-image ./artifacts/container-host-ubuntu2404.qcow2 \\
-    --seed-challenge-images ./artifacts/seed-challenges.tar
 EOF
 }
 
@@ -102,6 +84,32 @@ log_warn() {
 
 log_err() {
   printf '[bundle-build] ERROR: %s\n' "$*" >&2
+}
+
+require_opt_arg() {
+  local opt="$1"
+  local argc="$2"
+  if [[ "$argc" -lt 2 ]]; then
+    log_err "Option ${opt} requires a value."
+    exit 2
+  fi
+}
+
+validate_safe_tag() {
+  local name="$1"
+  local val="$2"
+  if [[ -z "$val" ]]; then
+    log_err "${name} cannot be empty."
+    exit 2
+  fi
+  if [[ "$val" == *"/"* || "$val" == *".."* ]]; then
+    log_err "${name} must not contain '/' or '..': ${val}"
+    exit 2
+  fi
+  if ! [[ "$val" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+    log_err "${name} contains invalid characters (allowed: [A-Za-z0-9._-], must start with alphanumeric): ${val}"
+    exit 2
+  fi
 }
 
 sha256_file() {
@@ -132,23 +140,28 @@ json_escape() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --output-dir)
-      OUTPUT_DIR="${2:-}"
+      require_opt_arg "$1" $#
+      OUTPUT_DIR="$2"
       shift 2
       ;;
     --image-tag)
-      IMAGE_TAG="${2:-}"
+      require_opt_arg "$1" $#
+      IMAGE_TAG="$2"
       shift 2
       ;;
     --platform-version)
-      PLATFORM_VERSION="${2:-}"
+      require_opt_arg "$1" $#
+      PLATFORM_VERSION="$2"
       shift 2
       ;;
     --keycloak-tag)
-      KEYCLOAK_TAG="${2:-}"
+      require_opt_arg "$1" $#
+      KEYCLOAK_TAG="$2"
       shift 2
       ;;
     --include-golden-image)
-      INCLUDE_GOLDEN_IMAGE="${2:-}"
+      require_opt_arg "$1" $#
+      INCLUDE_GOLDEN_IMAGE="$2"
       shift 2
       ;;
     --external-golden-image)
@@ -156,19 +169,23 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --seed-challenge-images)
-      SEED_CHALLENGE_IMAGES="${2:-}"
+      require_opt_arg "$1" $#
+      SEED_CHALLENGE_IMAGES="$2"
       shift 2
       ;;
     --provider-mirror-dir)
-      PROVIDER_MIRROR_DIR="${2:-}"
+      require_opt_arg "$1" $#
+      PROVIDER_MIRROR_DIR="$2"
       shift 2
       ;;
     --openstack-provider-version)
-      OPENSTACK_PROVIDER_VERSION="${2:-}"
+      require_opt_arg "$1" $#
+      OPENSTACK_PROVIDER_VERSION="$2"
       shift 2
       ;;
     --openstack-provider-sha256)
-      OPENSTACK_PROVIDER_SHA256="${2:-}"
+      require_opt_arg "$1" $#
+      OPENSTACK_PROVIDER_SHA256="$2"
       shift 2
       ;;
     --download-provider)
@@ -176,7 +193,8 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --images-dir)
-      IMAGES_DIR="${2:-}"
+      require_opt_arg "$1" $#
+      IMAGES_DIR="$2"
       shift 2
       ;;
     --include-upstream-keycloak)
@@ -208,11 +226,6 @@ if [[ -z "$OUTPUT_DIR" ]]; then
   exit 2
 fi
 
-if [[ -z "$IMAGE_TAG" ]]; then
-  log_err "--image-tag cannot be empty."
-  exit 2
-fi
-
 if [[ -z "$PLATFORM_VERSION" ]]; then
   if command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse --short HEAD >/dev/null 2>&1; then
     PLATFORM_VERSION="git-$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
@@ -221,7 +234,10 @@ if [[ -z "$PLATFORM_VERSION" ]]; then
   fi
 fi
 
-# Validate provider version format
+validate_safe_tag "--platform-version" "$PLATFORM_VERSION"
+validate_safe_tag "--image-tag" "$IMAGE_TAG"
+validate_safe_tag "--keycloak-tag" "$KEYCLOAK_TAG"
+
 if ! [[ "$OPENSTACK_PROVIDER_VERSION" =~ ^[0-9]+(\.[0-9]+)*([.-][0-9A-Za-z]+)*$ ]]; then
   log_err "Invalid --openstack-provider-version: ${OPENSTACK_PROVIDER_VERSION}"
   exit 2
@@ -293,7 +309,7 @@ locate_provider_zip() {
   )
   local c
   for c in "${candidates[@]}"; do
-    if [[ -f "$c" ]]; then
+    if [[ -f "$c" && ! -L "$c" ]]; then
       printf '%s\n' "$c"
       return 0
     fi

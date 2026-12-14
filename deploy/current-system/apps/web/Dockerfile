@@ -27,16 +27,18 @@ ENV NEXT_PUBLIC_OIDC_CLIENT_ID=$NEXT_PUBLIC_OIDC_CLIENT_ID
 ARG NEXT_PUBLIC_PLATFORM_AUTH_MODE=legacy
 ENV NEXT_PUBLIC_PLATFORM_AUTH_MODE=$NEXT_PUBLIC_PLATFORM_AUTH_MODE
 
-RUN if [ -n "${ALPINE_REPOSITORY}" ]; then \
-      repo="${ALPINE_REPOSITORY%/}"; \
+RUN alpine_repo=$(printf '%s' "${ALPINE_REPOSITORY}" | tr -d '[:space:]'); \
+    if [ -n "${alpine_repo}" ]; then \
+      repo="${alpine_repo%/}"; \
       case "$repo" in \
         http://*|https://*) ;; \
         */*) repo="https://${repo}" ;; \
         *) repo="https://${repo}/alpine" ;; \
       esac; \
+      escaped_repo=$(printf '%s' "$repo" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/|/\\|/g'); \
       sed -i \
-        -e "s|https://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
-        -e "s|http://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
+        -e "s|https://dl-cdn.alpinelinux.org/alpine|${escaped_repo}|g" \
+        -e "s|http://dl-cdn.alpinelinux.org/alpine|${escaped_repo}|g" \
         /etc/apk/repositories; \
     fi \
   && apk add --no-cache curl openssl libc6-compat \

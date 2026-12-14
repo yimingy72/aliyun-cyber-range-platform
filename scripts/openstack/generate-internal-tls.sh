@@ -49,8 +49,8 @@ Optional:
   --org <name>                  Certificate Organization (default: "${ORG_NAME}")
   --ca-days <days>              Root CA validity in days (default: ${CA_DAYS})
   --server-days <days>          Server cert validity in days (default: ${SERVER_DAYS})
-  --ca-key-bits <bits>          Root CA RSA key size (default: ${CA_KEY_BITS})
-  --server-key-bits <bits>      Server RSA key size (default: ${SERVER_KEY_BITS})
+  --ca-key-bits <bits>          Root CA RSA key size, >= 2048 (default: ${CA_KEY_BITS})
+  --server-key-bits <bits>      Server RSA key size, >= 2048 (default: ${SERVER_KEY_BITS})
 
 Import Customer Certificates:
   --import-ca-cert <path>       Existing customer internal CA certificate (PEM)
@@ -62,28 +62,6 @@ Control Flags:
   --force                       Overwrite existing certificates in --output-dir
   --dry-run                     Print plan without creating or modifying files
   -h, --help                    Show this help message
-
-Examples:
-  # 1. Generate new self-signed internal Root CA + server cert with DNS & IP SAN
-  ${SCRIPT_NAME} \\
-    --output-dir /data/cyber-range/tls \\
-    --host range.internal \\
-    --san "DNS:range.internal,IP:10.37.129.105"
-
-  # 2. Sign server cert with customer's existing internal CA
-  ${SCRIPT_NAME} \\
-    --output-dir /data/cyber-range/tls \\
-    --host range.internal \\
-    --san "DNS:range.internal,IP:10.37.129.105" \\
-    --import-ca-cert /etc/pki/org-ca.crt \\
-    --import-ca-key /etc/pki/org-ca.key
-
-  # 3. Import pre-issued customer server cert + key + CA chain
-  ${SCRIPT_NAME} \\
-    --output-dir /data/cyber-range/tls \\
-    --import-server-cert /tmp/server.crt \\
-    --import-server-key /tmp/server.key \\
-    --import-ca-cert /tmp/org-ca.crt
 EOF
 }
 
@@ -95,15 +73,46 @@ log_err() {
   printf '[tls] ERROR: %s\n' "$*" >&2
 }
 
+require_opt_arg() {
+  local opt="$1"
+  local argc="$2"
+  if [[ "$argc" -lt 2 ]]; then
+    log_err "Option ${opt} requires a value."
+    exit 2
+  fi
+}
+
+validate_no_openssl_injection() {
+  local label="$1"
+  local val="$2"
+  if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
+    log_err "${label} must not contain newline characters."
+    exit 2
+  fi
+  case "$val" in
+    *'#'*|*'$'*|*'['*|*']'*)
+      log_err "${label} contains forbidden OpenSSL config character (#, \$, [, or ]): ${val}"
+      exit 2
+      ;;
+  esac
+}
+
 is_ipv4() {
   local val="$1"
   [[ "$val" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
   local IFS='.'
   # shellcheck disable=SC2206
   local octets=($val)
+  if [[ ${#octets[@]} -ne 4 ]]; then
+    return 1
+  fi
   local o
   for o in "${octets[@]}"; do
-    if (( o < 0 || o > 255 )); then
+    # Reject leading zeros (e.g. 08, 09, 01) to avoid octal ambiguity and invalid IPv4 notation
+    if [[ "$o" =~ ^0[0-9]+$ ]]; then
+      return 1
+    fi
+    if (( 10#$o < 0 || 10#$o > 255 )); then
       return 1
     fi
   done
@@ -112,32 +121,98 @@ is_ipv4() {
 
 is_ipv6() {
   local val="$1"
-  [[ "$val" == *:* ]] && [[ "$val" =~ ^[0-9A-Fa-f:.]+$ ]]
+  # Must contain at least two colons (rules out IPv4:port like 10.37.129.105:8443)
+  case "$val" in
+    *:*:*) ;;
+    *) return 1 ;;
+  esac
+  # Must contain only hex digits, colons, and optional IPv4-mapped suffix
+  [[ "$val" =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
+  # If it contains dots, the trailing segment must be a valid IPv4 address
+  if [[ "$val" == *.* ]]; then
+    local last_seg="${val##*:}"
+    is_ipv4 "$last_seg" || return 1
+  fi
+  return 0
+}
+
+is_valid_dns() {
+  local val="$1"
+  [[ -n "$val" ]] || return 1
+  [[ ${#val} -le 253 ]] || return 1
+  # Disallow colon (ports), spaces, slashes, or dotted-numeric strings like 10.08.1.1
+  if [[ "$val" =~ ^[0-9.]+$ ]]; then
+    return 1
+  fi
+  # Optional single leading wildcard label "*."
+  local check="$val"
+  if [[ "$check" == "*."* ]]; then
+    check="${check#\*.}"
+    # Wildcard must have at least two labels remaining (e.g. *.range.internal)
+    [[ "$check" == *.* ]] || return 1
+  fi
+  [[ "$check" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
 }
 
 normalize_san_entry() {
   local raw="$1"
-  # Trim leading/trailing whitespace
+  validate_no_openssl_injection "SAN entry" "$raw"
   raw=$(printf '%s' "$raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-  [ -n "$raw" ] || return 0
+  if [[ -z "$raw" ]]; then
+    return 0
+  fi
+
+  local prefix=""
+  local value=""
   case "$raw" in
-    DNS:*|IP:*)
-      printf '%s\n' "$raw"
+    DNS:*|dns:*)
+      prefix="DNS"
+      value="${raw#*:}"
       ;;
-    dns:*)
-      printf 'DNS:%s\n' "${raw#dns:}"
+    IP:*|ip:*)
+      prefix="IP"
+      value="${raw#*:}"
       ;;
-    ip:*)
-      printf 'IP:%s\n' "${raw#ip:}"
+    *:*)
+      # Could be a bare IPv6 address or an invalid host:port / unknown SAN type
+      if is_ipv6 "$raw"; then
+        printf 'IP:%s\n' "$raw"
+        return 0
+      fi
+      log_err "Invalid SAN entry '${raw}'. Use DNS:<hostname> or IP:<ip> (ports are not valid in SANs)."
+      exit 2
       ;;
     *)
-      if is_ipv4 "$raw" || is_ipv6 "$raw"; then
-        printf 'IP:%s\n' "$raw"
-      else
+      if [[ "$raw" =~ ^[0-9.]+$ ]]; then
+        if is_ipv4 "$raw"; then
+          printf 'IP:%s\n' "$raw"
+          return 0
+        fi
+        log_err "Invalid IPv4 address in SAN/host (check octets and leading zeros): ${raw}"
+        exit 2
+      elif is_valid_dns "$raw"; then
         printf 'DNS:%s\n' "$raw"
+        return 0
+      else
+        log_err "Invalid hostname/IP in SAN/host: ${raw}"
+        exit 2
       fi
       ;;
   esac
+
+  if [[ "$prefix" == "DNS" ]]; then
+    if ! is_valid_dns "$value"; then
+      log_err "Invalid DNS SAN value: ${raw}"
+      exit 2
+    fi
+    printf 'DNS:%s\n' "$value"
+  else
+    if ! is_ipv4 "$value" && ! is_ipv6 "$value"; then
+      log_err "Invalid IP SAN value: ${raw}"
+      exit 2
+    fi
+    printf 'IP:%s\n' "$value"
+  fi
 }
 
 validate_positive_int() {
@@ -149,58 +224,95 @@ validate_positive_int() {
   fi
 }
 
+validate_key_bits() {
+  local name="$1"
+  local value="$2"
+  validate_positive_int "$name" "$value"
+  if (( 10#$value < 2048 || 10#$value > 8192 )); then
+    log_err "${name} must be between 2048 and 8192 bits, got: ${value}"
+    exit 2
+  fi
+}
+
+concat_pem_chain() {
+  local leaf="$1"
+  local ca="$2"
+  local out="$3"
+  cat "$leaf" > "$out"
+  if [[ -s "$leaf" ]] && [[ "$(tail -c 1 "$leaf" | wc -l | tr -d '[:space:]')" -eq 0 ]]; then
+    printf '\n' >> "$out"
+  fi
+  cat "$ca" >> "$out"
+  if [[ -s "$ca" ]] && [[ "$(tail -c 1 "$ca" | wc -l | tr -d '[:space:]')" -eq 0 ]]; then
+    printf '\n' >> "$out"
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --output-dir)
-      OUTPUT_DIR="${2:-}"
+      require_opt_arg "$1" $#
+      OUTPUT_DIR="$2"
       shift 2
       ;;
     --host)
-      PRIMARY_HOST="${2:-}"
+      require_opt_arg "$1" $#
+      PRIMARY_HOST="$2"
       shift 2
       ;;
     --san)
-      SAN_RAW="${2:-}"
+      require_opt_arg "$1" $#
+      SAN_RAW="$2"
       shift 2
       ;;
     --ca-cn)
-      CA_CN="${2:-}"
+      require_opt_arg "$1" $#
+      CA_CN="$2"
       shift 2
       ;;
     --org)
-      ORG_NAME="${2:-}"
+      require_opt_arg "$1" $#
+      ORG_NAME="$2"
       shift 2
       ;;
     --ca-days)
-      CA_DAYS="${2:-}"
+      require_opt_arg "$1" $#
+      CA_DAYS="$2"
       shift 2
       ;;
     --server-days)
-      SERVER_DAYS="${2:-}"
+      require_opt_arg "$1" $#
+      SERVER_DAYS="$2"
       shift 2
       ;;
     --ca-key-bits)
-      CA_KEY_BITS="${2:-}"
+      require_opt_arg "$1" $#
+      CA_KEY_BITS="$2"
       shift 2
       ;;
     --server-key-bits)
-      SERVER_KEY_BITS="${2:-}"
+      require_opt_arg "$1" $#
+      SERVER_KEY_BITS="$2"
       shift 2
       ;;
     --import-ca-cert)
-      IMPORT_CA_CERT="${2:-}"
+      require_opt_arg "$1" $#
+      IMPORT_CA_CERT="$2"
       shift 2
       ;;
     --import-ca-key)
-      IMPORT_CA_KEY="${2:-}"
+      require_opt_arg "$1" $#
+      IMPORT_CA_KEY="$2"
       shift 2
       ;;
     --import-server-cert)
-      IMPORT_SERVER_CERT="${2:-}"
+      require_opt_arg "$1" $#
+      IMPORT_SERVER_CERT="$2"
       shift 2
       ;;
     --import-server-key)
-      IMPORT_SERVER_KEY="${2:-}"
+      require_opt_arg "$1" $#
+      IMPORT_SERVER_KEY="$2"
       shift 2
       ;;
     --force)
@@ -233,10 +345,19 @@ if [[ -z "$OUTPUT_DIR" ]]; then
   exit 2
 fi
 
+validate_no_openssl_injection "--ca-cn" "$CA_CN"
+validate_no_openssl_injection "--org" "$ORG_NAME"
+if [[ -n "$PRIMARY_HOST" ]]; then
+  validate_no_openssl_injection "--host" "$PRIMARY_HOST"
+fi
+if [[ -n "$SAN_RAW" ]]; then
+  validate_no_openssl_injection "--san" "$SAN_RAW"
+fi
+
 validate_positive_int "--ca-days" "$CA_DAYS"
 validate_positive_int "--server-days" "$SERVER_DAYS"
-validate_positive_int "--ca-key-bits" "$CA_KEY_BITS"
-validate_positive_int "--server-key-bits" "$SERVER_KEY_BITS"
+validate_key_bits "--ca-key-bits" "$CA_KEY_BITS"
+validate_key_bits "--server-key-bits" "$SERVER_KEY_BITS"
 
 # Determine operating mode
 MODE="generate-self-ca"
@@ -261,11 +382,11 @@ if [[ "$MODE" != "import-server" ]]; then
   fi
 fi
 
-# Build deduplicated SAN list
+# Build deduplicated, strictly validated SAN list
 SAN_ITEMS=()
 add_san_unique() {
   local item="$1"
-  [ -n "$item" ] || return 0
+  [[ -n "$item" ]] || return 0
   local existing
   for existing in "${SAN_ITEMS[@]+"${SAN_ITEMS[@]}"}"; do
     if [[ "$existing" == "$item" ]]; then
@@ -276,7 +397,10 @@ add_san_unique() {
 }
 
 if [[ -n "$PRIMARY_HOST" ]]; then
-  add_san_unique "$(normalize_san_entry "$PRIMARY_HOST")"
+  norm_host=$(normalize_san_entry "$PRIMARY_HOST")
+  add_san_unique "$norm_host"
+  PRIMARY_HOST="${norm_host#DNS:}"
+  PRIMARY_HOST="${PRIMARY_HOST#IP:}"
 fi
 
 if [[ -n "$SAN_RAW" ]]; then
@@ -287,6 +411,11 @@ if [[ -n "$SAN_RAW" ]]; then
       add_san_unique "$norm"
     fi
   done
+fi
+
+if [[ "$MODE" != "import-server" && ${#SAN_ITEMS[@]} -eq 0 ]]; then
+  log_err "No valid SAN entries found."
+  exit 2
 fi
 
 if [[ -z "$PRIMARY_HOST" && ${#SAN_ITEMS[@]} -gt 0 ]]; then
@@ -356,12 +485,30 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
+run_openssl() {
+  local err_log="${TMP_DIR}/openssl.err"
+  if ! openssl "$@" >/dev/null 2>"$err_log"; then
+    log_err "openssl $1 failed:"
+    cat "$err_log" >&2
+    exit 1
+  fi
+}
+
 verify_key_matches_cert() {
   local cert_file="$1"
   local key_file="$2"
+  local err_log="${TMP_DIR}/openssl-verify.err"
   local cert_pub key_pub
-  cert_pub=$(openssl x509 -in "$cert_file" -pubkey -noout | openssl dgst -sha256 | awk '{print $NF}')
-  key_pub=$(openssl pkey -in "$key_file" -pubout 2>/dev/null | openssl dgst -sha256 | awk '{print $NF}')
+  if ! cert_pub=$(openssl x509 -in "$cert_file" -pubkey -noout 2>"$err_log" | openssl dgst -sha256 | awk '{print $NF}'); then
+    log_err "Invalid certificate PEM: ${cert_file}"
+    cat "$err_log" >&2
+    exit 1
+  fi
+  if ! key_pub=$(openssl pkey -in "$key_file" -pubout 2>"$err_log" | openssl dgst -sha256 | awk '{print $NF}'); then
+    log_err "Invalid private key PEM: ${key_file}"
+    cat "$err_log" >&2
+    exit 1
+  fi
   if [[ -z "$cert_pub" || "$cert_pub" != "$key_pub" ]]; then
     log_err "Private key ${key_file} does not match certificate ${cert_file}."
     exit 1
@@ -424,8 +571,8 @@ if [[ "$MODE" == "import-server" ]]; then
 
   if [[ -n "$IMPORT_CA_CERT" ]]; then
     cp "$IMPORT_CA_CERT" "${TMP_DIR}/ca.crt"
-    openssl verify -CAfile "${TMP_DIR}/ca.crt" "${TMP_DIR}/server.crt" >/dev/null
-    cat "${TMP_DIR}/server.crt" "${TMP_DIR}/ca.crt" > "${TMP_DIR}/fullchain.pem"
+    run_openssl verify -CAfile "${TMP_DIR}/ca.crt" "${TMP_DIR}/server.crt"
+    concat_pem_chain "${TMP_DIR}/server.crt" "${TMP_DIR}/ca.crt" "${TMP_DIR}/fullchain.pem"
     install -m 0644 "${TMP_DIR}/ca.crt" "${OUTPUT_DIR}/ca.crt"
   else
     cp "${TMP_DIR}/server.crt" "${TMP_DIR}/fullchain.pem"
@@ -441,9 +588,9 @@ else
   if [[ "$MODE" == "generate-self-ca" ]]; then
     log_info "Generating internal Root CA (${CA_KEY_BITS}-bit RSA, ${CA_DAYS} days)..."
     write_openssl_ca_conf "${TMP_DIR}/ca.cnf"
-    openssl genrsa -out "${TMP_DIR}/ca.key" "$CA_KEY_BITS" >/dev/null 2>&1
+    run_openssl genrsa -out "${TMP_DIR}/ca.key" "$CA_KEY_BITS"
     chmod 0600 "${TMP_DIR}/ca.key"
-    openssl req -x509 -new -nodes \
+    run_openssl req -x509 -new -nodes \
       -key "${TMP_DIR}/ca.key" \
       -sha256 \
       -days "$CA_DAYS" \
@@ -465,15 +612,15 @@ else
 
   log_info "Generating server certificate for CN=${PRIMARY_HOST} (SAN=${SAN_JOINED}, ${SERVER_DAYS} days)..."
   write_openssl_server_ext "${TMP_DIR}/server.cnf"
-  openssl genrsa -out "${TMP_DIR}/server.key" "$SERVER_KEY_BITS" >/dev/null 2>&1
+  run_openssl genrsa -out "${TMP_DIR}/server.key" "$SERVER_KEY_BITS"
   chmod 0600 "${TMP_DIR}/server.key"
 
-  openssl req -new \
+  run_openssl req -new \
     -key "${TMP_DIR}/server.key" \
     -config "${TMP_DIR}/server.cnf" \
     -out "${TMP_DIR}/server.csr"
 
-  openssl x509 -req \
+  run_openssl x509 -req \
     -in "${TMP_DIR}/server.csr" \
     -CA "$CA_SIGN_CERT" \
     -CAkey "$CA_SIGN_KEY" \
@@ -483,12 +630,12 @@ else
     -days "$SERVER_DAYS" \
     -sha256 \
     -extfile "${TMP_DIR}/server.cnf" \
-    -extensions v3_server >/dev/null 2>&1
+    -extensions v3_server
 
   verify_key_matches_cert "${TMP_DIR}/server.crt" "${TMP_DIR}/server.key"
-  openssl verify -CAfile "${OUTPUT_DIR}/ca.crt" "${TMP_DIR}/server.crt" >/dev/null
+  run_openssl verify -CAfile "${OUTPUT_DIR}/ca.crt" "${TMP_DIR}/server.crt"
 
-  cat "${TMP_DIR}/server.crt" "${OUTPUT_DIR}/ca.crt" > "${TMP_DIR}/fullchain.pem"
+  concat_pem_chain "${TMP_DIR}/server.crt" "${OUTPUT_DIR}/ca.crt" "${TMP_DIR}/fullchain.pem"
   install -m 0644 "${TMP_DIR}/server.crt" "${OUTPUT_DIR}/server.crt"
   install -m 0600 "${TMP_DIR}/server.key" "${OUTPUT_DIR}/server.key"
   install -m 0644 "${TMP_DIR}/fullchain.pem" "${OUTPUT_DIR}/fullchain.pem"

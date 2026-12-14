@@ -24,13 +24,13 @@
 | `web` | `cyber-range-web:<tag>` | 教学、竞赛与管理前端控制台 |
 | `mcp` | `cyber-range-mcp:<tag>` | OIDC 保护的 Streamable HTTP MCP 网关 |
 | `caddy` (`caddy-direct`) | `caddy:2.10-alpine` | 统一 HTTPS 入口、Keycloak/API/Web/MCP 及可选 noVNC 反向代理 |
-| `registry` | `registry:2` | 内网私有容器镜像仓库，承载种子题目镜像并供容器宿主机离线拉取 |
+| `registry` | `registry:2` | 内网私有 HTTPS 容器镜像仓库（复用内部 CA 证书），承载种子题目镜像并供容器宿主机离线拉取 |
 
 网络连通性要求：
 
-1. **浏览器 / 学员终端 → 平台宿主机**：TCP `443`（以及可选 `80` 跳转 HTTPS）。若使用内网 noVNC 控制台代理，统一复用平台 `443` 端口下的 `/novnc/*` WebSocket 路由，无需向学员网段暴露 OpenStack 控制面。
+1. **浏览器 / 学员终端 → 平台宿主机**：TCP `443`（以及可选 `80` 跳转 HTTPS）。若使用内网 noVNC 控制台代理，统一复用平台 `443` 端口下的 `/vnc-proxy/*` WebSocket 路由（对应 `OPENSTACK_NOVNC_PUBLIC_BASE_URL`），无需向学员网段暴露 OpenStack 控制面。
 2. **平台宿主机 → OpenStack API 端点**：仅需平台宿主机单向访问 Keystone、Nova、Glance、Neutron、Cinder、可选 Swift 及 noVNC Proxy（如 `6080`）端点。
-3. **靶场容器宿主机 VM → 平台私有 Registry**：允许靶场容器宿主机拉取平台内置 `registry:2`（默认 `5000` 端口或反代 HTTPS 端口），并信任内部 CA 证书。
+3. **靶场容器宿主机 VM → 平台私有 Registry**：允许靶场容器宿主机通过 **HTTPS** 拉取平台内置 `registry:2`（默认 `5000` 端口，使用内部/客户 CA 签发证书，**不向 `0.0.0.0` 暴露无鉴权明文 HTTP Registry**），并在容器宿主机配置信任内部 CA 证书。
 
 ---
 
@@ -46,6 +46,9 @@
 | **Neutron** | Networking API **v2.0** | 必需 | 租户网络、子网、路由器、端口、安全组与 Floating IP 管理（关键扩展见下表） |
 | **Cinder** | Block Storage API **v3** | 必需 | 数据盘、卷快照及可选卷启动（推荐 Ceph RBD 后端） |
 | **Swift** | Object Store API v1 + **`tempurl`** + **SLO** | 可选 | 教学附件、大镜像分片上传与平台加密备份存储；无 Swift 时自动降级至本地持久化卷/Cinder 挂盘 + API 流式代理 |
+| **Skyline** | OpenStack Dashboard（默认启用） | 推荐 | 替代传统 Horizon 作为 OpenStack 运维管理控制台（`enable_skyline: "yes"`、`enable_horizon: "no"`，优先监听 `80` 端口，端口冲突时改用 `9999` 端口） |
+
+> **OpenStack 管理控制台选型口径**：新部署与生产交付默认启用 **Skyline**，**不再默认启用 Horizon**。在 Kolla-Ansible 等部署工具的 `globals.yml` 中显式设置 `enable_skyline: "yes"` 与 `enable_horizon: "no"`；独立控制节点优先使用 `80` 端口（若控制节点 `80` 端口已被其他反代占用，则监听 `9999` 端口）。
 
 ### 2.1 Nova Microversion 要求与低版本降级
 
@@ -70,7 +73,7 @@
   - 必须启用 `slo`（Static Large Objects）中间件（支持大体积镜像与平台加密备份的分片上传，默认每片 64–256 MB）。
 - **无 Swift 时的降级方案**：
   - 在安装时传入 `--swift-enabled false`（默认值）；
-  - 教学附件写入平台宿主机 `${CYBER_RANGE_DATA_DIR}/attachments`（生产建议挂载独立 Cinder 卷或高可用 NFS），经由平台 API 鉴权后流式读取与下载；
+  - `.env` 自动写入 `TEACHING_ATTACHMENT_STORAGE=local`、`TEACHING_ATTACHMENT_ENVIRONMENT=production` 与 `TEACHING_ATTACHMENT_LOCAL_ROOT=${CYBER_RANGE_DATA_DIR}/attachments`（生产建议将此目录挂载独立 Cinder 卷或高可用 NFS），经由平台 API 鉴权后流式读取与下载；
   - 平台备份写入 `${CYBER_RANGE_DATA_DIR}/backups` 并按第 7 节定时离线同步至独立存储卷。
 
 ### 2.4 一键前置环境探测命令
@@ -144,7 +147,9 @@ openstack quota set \
 
 强烈建议使用 **受限 Application Credential（`--restricted`）** 替代个人账号密码，并通过 Keystone `access_rules` 精确收敛可执行 API 范围，禁止凭据被用于创建新凭据、提权或修改项目配额。
 
-将以下内容保存为 `access_rules.json`（若未部署 Swift，可移除 `object-store` 条目）：
+将以下内容保存为 `access_rules.json`（若未部署 Swift，可移除 `object-store` 条目）。
+
+> **Nova 路径前缀核对**：部分 OpenStack 发行版的 Compute Service Catalog URL 不带项目 ID（形如 `https://nova:8774/v2.1`），而另一些发行版（尤其老版本或部分 Kolla/DevStack 配置）包含 `{project_id}` 段（形如 `https://nova:8774/v2.1/%(tenant_id)s`）。执行 `openstack catalog show compute` 即可核对；下方示例同时兼容两种路径形态。
 
 ```json
 [
@@ -160,7 +165,17 @@ openstack quota set \
   },
   {
     "service": "compute",
+    "path": "/v2.1/*/servers",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
     "path": "/v2.1/servers/*",
+    "method": "PUT"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*",
     "method": "PUT"
   },
   {
@@ -170,7 +185,17 @@ openstack quota set \
   },
   {
     "service": "compute",
+    "path": "/v2.1/*/servers/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
     "path": "/v2.1/servers/*/action",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/action",
     "method": "POST"
   },
   {
@@ -180,7 +205,17 @@ openstack quota set \
   },
   {
     "service": "compute",
+    "path": "/v2.1/*/servers/*/remote-consoles",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
     "path": "/v2.1/servers/*/os-interface",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/os-interface",
     "method": "POST"
   },
   {
@@ -190,7 +225,17 @@ openstack quota set \
   },
   {
     "service": "compute",
+    "path": "/v2.1/*/servers/*/os-interface/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
     "path": "/v2.1/servers/*/os-volume_attachments",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/servers/*/os-volume_attachments",
     "method": "POST"
   },
   {
@@ -200,12 +245,27 @@ openstack quota set \
   },
   {
     "service": "compute",
+    "path": "/v2.1/*/servers/*/os-volume_attachments/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
     "path": "/v2.1/os-keypairs",
     "method": "POST"
   },
   {
     "service": "compute",
+    "path": "/v2.1/*/os-keypairs",
+    "method": "POST"
+  },
+  {
+    "service": "compute",
     "path": "/v2.1/os-keypairs/*",
+    "method": "DELETE"
+  },
+  {
+    "service": "compute",
+    "path": "/v2.1/*/os-keypairs/*",
     "method": "DELETE"
   },
   {
@@ -230,7 +290,17 @@ openstack quota set \
   },
   {
     "service": "image",
+    "path": "/v2/images",
+    "method": "GET"
+  },
+  {
+    "service": "image",
     "path": "/v2/images/**",
+    "method": "GET"
+  },
+  {
+    "service": "image",
+    "path": "/v2/schemas/**",
     "method": "GET"
   },
   {
@@ -311,14 +381,14 @@ openstack quota set \
 ]
 ```
 
-使用具有目标项目 `member` 角色的服务用户创建受限 Application Credential（设置明确有效期，便于按年度轮换）：
+使用具有目标项目 `member` 角色的服务用户创建受限 Application Credential（设置明确有效期，便于按年度轮换；注意 `python-openstackclient` 的 `--access-rules` 直接接收 JSON 文件路径，**不带 `@` 前缀**）：
 
 ```bash
 openstack application credential create cyber-range-prod \
   --role member \
   --restricted \
   --expiration "2027-12-31T23:59:59" \
-  --access-rules @access_rules.json
+  --access-rules access_rules.json
 ```
 
 > 凭据仅在创建时返回一次 `secret`，立即录入平台管理后台的 OpenStack 账号配置（平台使用 32 字节 AES-256-GCM 密钥 `CLOUD_CREDENTIALS_ENCRYPTION_KEY` 加密落库），勿明文写入脚本或提交至 Git。
@@ -329,7 +399,7 @@ openstack application credential create cyber-range-prod \
 
 1. **接口选择**：当平台宿主机部署在 OpenStack 内部管理网时，优先将接口类型设为 **`internal`**（避免流量绕行外部负载均衡或触发内网回环阻断）；当平台宿主机仅能访问外部管理 VIP 时，使用 **`public`**。
 2. **按服务覆盖端点地址（Endpoint Overrides）**：当个别服务在 Catalog 中地址错误或需要经过特定内网负载均衡时，在平台 OpenStack 账号配置中按服务键显式覆盖对应 URL（例如 `compute`、`network`、`image`、`volumev3`、`object-store`）。
-3. **noVNC 控制台域名分离**：Nova 返回的 `novnc` 控制台地址常为控制节点内网 IP（如 `http://10.37.129.20:6080/vnc_auto.html?token=...`），学员浏览器无法直连。生产中应配置 `OPENSTACK_NOVNC_UPSTREAM=http://10.37.129.20:6080`，由平台 Caddy 通过 `/novnc/*` 安全反向代理并统一走平台 HTTPS 证书。
+3. **noVNC 控制台域名分离**：Nova 返回的 `novnc` 控制台地址常为控制节点内网 IP（如 `http://10.37.129.20:6080/vnc_auto.html?token=...`），学员浏览器无法直连。生产中应配置 `OPENSTACK_NOVNC_UPSTREAM=http://10.37.129.20:6080` 与 `OPENSTACK_NOVNC_PUBLIC_BASE_URL=https://<平台域名>/vnc-proxy`，由平台 Caddy 通过 `/vnc-proxy/*` 安全反向代理并统一走平台 HTTPS 证书。
 
 ---
 
@@ -447,7 +517,7 @@ chronyc sources -v
 
 | 镜像类型 | `hw_machine_type` | `hw_disk_bus` | `hw_vif_model` | 其他推荐属性 |
 | --- | --- | --- | --- | --- |
-| **Windows XP / Server 2003** | `pc` (i440fx) | `ide` | `e1000` 或 `rtl8139` | `hw_video_model=cirrus`、`os_type=windows`、`hw_qemu_guest_agent=no` |
+| **Windows XP / Server 2003** | `pc` (i440fx) | `ide` | `e1000` 或 `rtl8139` | `hw_video_model=vga`（或 `cirrus`，二者均可）、`os_type=windows`、`hw_qemu_guest_agent=no` |
 | **Windows 7 / 2008 R2（未装 VirtIO）** | `pc` | `ide` 或 `sata` | `e1000` | `hw_video_model=vga`、`os_type=windows` |
 | **老版本 Linux（内核 < 2.6.25 / CentOS 5）** | `pc` | `ide` | `e1000` | `os_type=linux` |
 | **现代 Linux / 容器宿主机金镜像** | `q35` | `virtio`（或 `scsi` + `hw_scsi_model=virtio-scsi`） | `virtio` | `hw_qemu_guest_agent=yes`、`os_type=linux` |
@@ -500,6 +570,7 @@ openstack image set <win2003-image-id> \
 内网私有源构建示例：
 
 ```bash
+# 1. 构建 API 镜像
 docker build \
   -f apps/api/Dockerfile \
   --build-arg NODE_BASE_IMAGE=registry.internal/library/node:22-alpine \
@@ -508,11 +579,26 @@ docker build \
   --build-arg PNPM_REGISTRY=http://nexus.internal/repository/npm-group/ \
   --build-arg PRISMA_ENGINES_MIRROR=http://nexus.internal/repository/prisma/ \
   -t cyber-range-api:2026-12-14 .
+
+# 2. 构建 Web 镜像（重要：NEXT_PUBLIC_* 必须在构建期固化为客户目标域名/IP！）
+docker build \
+  -f apps/web/Dockerfile \
+  --build-arg NODE_BASE_IMAGE=registry.internal/library/node:22-alpine \
+  --build-arg ALPINE_REPOSITORY=http://mirror.internal/alpine \
+  --build-arg PNPM_REGISTRY=http://nexus.internal/repository/npm-group/ \
+  --build-arg PRISMA_ENGINES_MIRROR=http://nexus.internal/repository/prisma/ \
+  --build-arg NEXT_PUBLIC_API_BASE_URL=https://range.internal/api \
+  --build-arg NEXT_PUBLIC_OIDC_ISSUER=https://range.internal/realms/cyber-range \
+  --build-arg NEXT_PUBLIC_OIDC_CLIENT_ID=cyber-range \
+  --build-arg NEXT_PUBLIC_PLATFORM_AUTH_MODE=keycloak \
+  -t cyber-range-web:2026-12-14 .
 ```
+
+> **前端构建期固化强提醒（`cyber-range-web`）**：Next.js 在 `next build` 阶段会将 `NEXT_PUBLIC_API_BASE_URL`、`NEXT_PUBLIC_OIDC_ISSUER`、`NEXT_PUBLIC_OIDC_CLIENT_ID`（统一认证模式下为 `cyber-range`，旧模式为 `platform-web`）与 `NEXT_PUBLIC_PLATFORM_AUTH_MODE` 静态内联进浏览器端 JS 包。**离线打包构建 `cyber-range-web` 镜像前，必须通过 `--build-arg` 传入客户目标访问域名/IP**；部署宿主机上仅修改运行期 `.env` 不会改写已编译的前端 JS 产物。
 
 ### 5.2 在联网构建机制作离线交付包
 
-在已拉取/构建好全部平台服务镜像、且准备好 OpenTofu `terraform-provider-openstack/openstack v3.5.1`（`linux_amd64`）离线压缩包的构建机上执行：
+在联网构建机确认所有平台服务镜像（特别注意 `cyber-range-web:<tag>` 已按 5.1 节固化客户目标 `NEXT_PUBLIC_*` 地址）以及 OpenTofu `terraform-provider-openstack/openstack v3.5.1`（`linux_amd64`）离线压缩包均已就绪后执行：
 
 ```bash
 # 先干跑核对清单（不调用 docker save、不落盘）
@@ -601,12 +687,12 @@ sudo bash /opt/cyber-range-bundles/cyber-range-openstack-offline-v2.5.0-2026-12-
 
 安装脚本会自动完成：
 
-1. 逐文件核验 `SHA256SUMS`（任意文件被篡改或缺失立即中止）；
-2. 离线 `docker load` 全部平台服务镜像并补齐 `cyber-range-provisioner-worker:<tag>` 标签；
+1. 预检压缩包成员安全（拒绝绝对路径、`..`、符号链接/硬链接/设备节点）并严格核验 `SHA256SUMS` 与磁盘文件全集精确相等及必选成员齐全（任何文件篡改、新增未登记文件或删减必选条目均立即中止）；
+2. 离线 `docker load` 全部平台服务镜像，补齐 `cyber-range-provisioner-worker:<tag>` 标签，并将 `KEYCLOAK_IMAGE` 默认设为 `cyber-range-keycloak:26.8.2`（自带 `kcadm.sh`，使 `keycloak-bootstrap` 零公网拉取即可离线运行）；启动前逐一核验所有必需离线镜像（含 `docker-compose.openstack.yml` 中 `billing-worker` 复用的 `cyber-range-api:<tag>`）；
 3. 将 OpenTofu OpenStack Provider Mirror 部署至 `${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror`；
-4. 调用 `openssl rand` 生成全部高熵随机密钥（DB 密码、Keycloak 管理员与客户端密钥、32 字节 AES-256-GCM 加密密钥 `CLOUD_CREDENTIALS_ENCRYPTION_KEY` / `IDENTITY_CREDENTIAL_ENCRYPTION_KEY` / `OIDC_MCP_BROKER_KEY` 等），写入权限 `0600` 的 `.env`，杜绝弱密码；
-5. 按所选 `--tls-mode` 生成或导入 TLS 证书、渲染 Caddyfile 并对齐 Keycloak 主机名；
-6. 启动 `docker-compose.yml` + `docker-compose.images.yml` + `docker-compose.openstack.yml`，等待健康检查通过后，将 `seed-images/` 内的种子题目镜像幂等推送至平台内置私有 Registry。
+4. 调用 `openssl rand` 生成全部高熵随机密钥（DB 密码、Keycloak 管理员与客户端密钥、32 字节 AES-256-GCM 加密密钥 `CLOUD_CREDENTIALS_ENCRYPTION_KEY` / `IDENTITY_CREDENTIAL_ENCRYPTION_KEY` / `OIDC_MCP_BROKER_KEY` 等），经临时文件 `umask 077` 原子写入权限 `0600` 的 `.env`，杜绝弱密码；
+5. 按所选 `--tls-mode` 生成或导入 TLS 证书、自动将 `ca.crt` 写入平台宿主机 `/etc/docker/certs.d/<registry>/ca.crt`、渲染 Caddyfile（noVNC 路由统一为 `/vnc-proxy/*`）并对齐 Keycloak 主机名（`http-lab` 模式亦使用 `COMPOSE_PROFILES=direct-tls` 暴露 `:80`，绝不激活 `quick-tunnel` 拉取 `cloudflared`）；
+6. 启动 `docker-compose.yml` + `docker-compose.images.yml` + `docker-compose.openstack.yml`（其中 `docker-compose.openstack.yml` 负责 `billing-worker` 的离线 `image` 覆盖与 HTTPS 私有 `registry:2` 编排），等待健康检查通过后，通过 **HTTPS + 内部 CA** 将 `seed-images/` 内的种子题目镜像幂等推送至平台内置私有 Registry。
 
 ---
 
@@ -618,7 +704,7 @@ sudo bash /opt/cyber-range-bundles/cyber-range-openstack-offline-v2.5.0-2026-12-
 | --- | --- | --- |
 | `internal-ca`（默认推荐） | 完全断网、客户无现成企业 CA | 自动调用 `generate-internal-tls.sh` 生成 4096-bit 内部根 CA（10 年）+ 带 DNS/IP SAN 的服务端证书（825 天），私钥严格 `0600` |
 | `custom-ca` | 政企/高校已有统一内部 PKI CA | 支持两种方式：<br>① 传入 `--custom-ca-cert` + `--custom-ca-key` 现场签发带 SAN 的服务端证书；<br>② 传入 `--custom-server-cert` + `--custom-server-key`（+ 可选 `--custom-ca-cert`）直接导入已签发证书 |
-| `http-lab` | 仅限隔离实验室短期联调 | 明文 HTTP（不建议生产使用；部分浏览器 WebCrypto 与现代 OIDC 安全特性要求 HTTPS） |
+| `http-lab` | 仅限隔离实验室短期联调 | 明文 HTTP（使用 `COMPOSE_PROFILES=direct-tls` + 独立 `:80` Caddyfile，绝不拉取 `cloudflared`；私有 Registry 仅监听 `127.0.0.1:5000` 不对外网开放；不建议生产使用） |
 
 单独运行证书工具示例（支持域名 + IP 双 SAN）：
 
@@ -633,23 +719,23 @@ bash scripts/openstack/generate-internal-tls.sh \
 
 - **Windows 学员/教师终端**：将 `/data/cyber-range/tls/ca.crt` 改名为 `cyber-range-ca.cer`，双击安装或由域控 GPO 统一下发至「本地计算机 → 受信任的根证书颁发机构」。
 - **macOS 终端**：`sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.crt`。
-- **Ubuntu / Debian 容器宿主机与运维终端**：
+- **Ubuntu / Debian 容器宿主机与运维终端**（平台宿主机已由 `install-offline-bundle.sh` 自动安装 `/etc/docker/certs.d/<registry>/ca.crt`）：
   ```bash
   sudo cp ca.crt /usr/local/share/ca-certificates/cyber-range-internal-ca.crt
   sudo update-ca-certificates
-  # 同时让 Docker 客户端信任内置私有 Registry
+  # 让容器宿主机 Docker 客户端信任平台内置 HTTPS 私有 Registry（与平台 TLS 证书保持同一 CA）
   sudo mkdir -p /etc/docker/certs.d/range.internal:5000
   sudo cp ca.crt /etc/docker/certs.d/range.internal:5000/ca.crt
   ```
 
 ### 6.3 Keycloak 主机名与 OIDC 地址一致性要点
 
-离线内网中最常见的登录失败原因是 **外部浏览器地址、Keycloak `KC_HOSTNAME` 与后端 `OIDC_ISSUER` 不一致**：
+离线内网中最常见的登录失败原因是 **外部浏览器地址、Keycloak `KC_HOSTNAME`、`cyber-range-web` 构建期固化的 `NEXT_PUBLIC_*` 与后端 `OIDC_ISSUER` 不一致**：
 
-1. **外部地址三处严格一致**（假设通过 `https://range.internal` 访问）：
+1. **外部地址严格一致**（假设通过 `https://range.internal` 访问）：
    - `KEYCLOAK_HOSTNAME=https://range.internal`（若使用非 443 端口如 `https://range.internal:8443`，**必须**写完整含协议与端口的 URL）
    - `OIDC_ISSUER=https://range.internal/realms/cyber-range`
-   - `NEXT_PUBLIC_OIDC_ISSUER=https://range.internal/realms/cyber-range`
+   - `NEXT_PUBLIC_OIDC_ISSUER=https://range.internal/realms/cyber-range`（与 `NEXT_PUBLIC_API_BASE_URL`、`NEXT_PUBLIC_OIDC_CLIENT_ID` 一并需在 `cyber-range-web` 镜像 `docker build --build-arg` 阶段即传入并固化，切换域名必须重新构建 Web 镜像）
    - `WEB_PUBLIC_URL=https://range.internal`
    - `MCP_PUBLIC_URL=https://range.internal/mcp`
 2. **Compose 内部通信保持服务名**（严禁改为 `localhost` 或外部 IP）：
@@ -692,12 +778,13 @@ docker compose --env-file "${DEPLOY_DIR}/.env" -f "${DEPLOY_DIR}/docker-compose.
 docker compose --env-file "${DEPLOY_DIR}/.env" -f "${DEPLOY_DIR}/docker-compose.yml" \
   exec -T keycloak-postgres pg_dump -U keycloak -Fc keycloak > "${BACKUP_ROOT}/keycloak.dump"
 
-# 2. 打包加密密钥配置、TLS 证书、教学附件与私有 Registry 元数据
+# 2. 打包加密密钥配置、TLS 证书、教学附件与私有 Registry 数据
 tar -czf "${BACKUP_ROOT}/host-config-and-data.tar.gz" \
   "${DEPLOY_DIR}/.env" \
   "${DATA_DIR}/tls" \
   "${DATA_DIR}/caddy" \
-  "${DATA_DIR}/attachments"
+  "${DATA_DIR}/attachments" \
+  "${DATA_DIR}/registry"
 
 # 3. 导出 OpenTofu Workspaces 命名卷（保存运行中靶场 state）
 docker run --rm \
@@ -764,4 +851,4 @@ docker run --rm \
 | 登录无限重定向或 Keycloak 报错 `Invalid redirect_uri` | `KEYCLOAK_HOSTNAME`、`OIDC_ISSUER`、`WEB_PUBLIC_URL` 或反代 `X-Forwarded-Proto` 不一致 | 见 6.3 节，核对 `.env` 与 Caddyfile 并确保非 443 端口写完整 URL |
 | 突发大批量开机 10 分钟仍卡在 `BUILD` / `Creating volume` | 误用 LVM 卷启动或计算节点未预缓存镜像 | 切换为 Ephemeral/Ceph RBD 并按 4.4 节预缓存镜像 |
 | WinXP / Win2003 靶机启动蓝屏或找不到硬盘 | 镜像默认沿用 `q35` + `virtio` | 见 4.6 节，设置 `hw_machine_type=pc`、`hw_disk_bus=ide`、`hw_vif_model=e1000` |
-| 浏览器打开 noVNC 黑屏或 WebSocket 400/502 | 控制节点 noVNC 端口不可达、未配置 `OPENSTACK_NOVNC_UPSTREAM` 或时钟偏差过大 | 检查平台宿主机至控制节点 `6080` 连通性、Caddy `/novnc/*` 路由及双方 NTP 同步 |
+| 浏览器打开 noVNC 黑屏或 WebSocket 400/502 | 控制节点 noVNC 端口不可达、未配置 `OPENSTACK_NOVNC_UPSTREAM` 或时钟偏差过大 | 检查平台宿主机至控制节点 `6080` 连通性、Caddy `/vnc-proxy/*` 路由（`OPENSTACK_NOVNC_PUBLIC_BASE_URL`）及双方 NTP 同步 |

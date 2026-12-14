@@ -8,14 +8,19 @@ set -euo pipefail
 # intranet host.
 #
 # Responsibilities:
-#   1. Verify SHA256SUMS integrity of the offline delivery bundle (anti-tamper).
-#   2. Load all platform service Docker images offline (`docker load`).
+#   1. Safely validate archive entries (no absolute paths, '..', symlinks,
+#      hardlinks, or device nodes) and strictly verify SHA256SUMS exact file-set
+#      equality + mandatory bundle members (anti-tamper).
+#   2. Load all platform service Docker images offline (`docker load`), verify
+#      all required runtime images (including billing-worker via
+#      docker-compose.openstack.yml), and keep KEYCLOAK_IMAGE offline-safe.
 #   3. Deploy OpenTofu OpenStack Provider Mirror to ${CYBER_RANGE_DATA_DIR}/provider-mirror.
-#   4. Generate high-entropy .env interactively or non-interactively (no weak passwords).
-#   5. Configure internal-ca / custom-ca / http-lab TLS, Caddyfile, and Keycloak hostname.
+#   4. Atomically generate high-entropy .env (mode 0600, no weak passwords).
+#   5. Configure internal-ca / custom-ca / http-lab TLS, Caddyfile (/vnc-proxy/*),
+#      Keycloak hostname, and HTTPS Private Registry trust (/etc/docker/certs.d).
 #   6. Start platform containers (`docker-compose.yml` + `docker-compose.images.yml`
-#      + `docker-compose.openstack.yml`), wait for health checks, and idempotently
-#      push seed challenge images to the built-in private Registry.
+#      + `docker-compose.openstack.yml`), verify health checks, and idempotently
+#      push seed challenge images to the built-in HTTPS Private Registry.
 # ==============================================================================
 
 SCRIPT_NAME=$(basename "$0")
@@ -36,6 +41,7 @@ CUSTOM_SERVER_KEY=""
 OPENSTACK_NOVNC_UPSTREAM=""
 SWIFT_ENABLED="false"
 PRIVATE_REGISTRY=""
+DOCKER_CERTS_BASE_DIR="${DOCKER_CERTS_BASE_DIR:-/etc/docker/certs.d}"
 NON_INTERACTIVE=0
 SKIP_DOCKER_LOAD=0
 SKIP_SEED_PUSH=0
@@ -53,10 +59,10 @@ Install the Cyber Range Platform from an offline OpenStack delivery bundle.
 Bundle Source:
   --bundle-dir <dir>                  Path to extracted offline bundle directory
                                       (auto-detected if run from <bundle>/scripts/)
-  --bundle-archive <tar.gz>           Path to offline bundle .tar.gz (extracted & verified)
+  --bundle-archive <tar.gz>           Path to offline bundle .tar.gz (pre-checked & extracted)
 
 Configuration (interactive if omitted unless --non-interactive is set):
-  --public-host <host-or-ip>          Platform access hostname or IP (e.g. range.internal or 10.37.129.105)
+  --public-host <host[:port]>         Platform access hostname or IP (e.g. range.internal or 10.37.129.105)
   --keycloak-hostname <url-or-host>   Keycloak external URL/hostname (default: <scheme>://<public-host>)
   --data-dir <dir>                    Persistent host data directory (default: ${DATA_DIR})
   --deploy-dir <dir>                  Directory containing docker-compose.yml, docker-compose.images.yml,
@@ -69,28 +75,19 @@ Configuration (interactive if omitted unless --non-interactive is set):
   --custom-server-key <path>          Pre-issued server key (for --tls-mode custom-ca import)
   --openstack-novnc-upstream <url>    OpenStack noVNC proxy upstream URL (e.g. http://10.37.129.20:6080)
   --swift-enabled <true|false>        Enable OpenStack Swift storage mode (default: ${SWIFT_ENABLED})
-  --private-registry <host:port>      Built-in private registry push target (default: 127.0.0.1:5000)
+  --private-registry <host:port>      Built-in private registry endpoint (default: <public-host>:5000 over HTTPS,
+                                      or 127.0.0.1:5000 in http-lab mode)
+  --docker-certs-dir <dir>            Docker CA trust base directory (default: ${DOCKER_CERTS_BASE_DIR})
 
 Execution Controls:
   --non-interactive                   Fail instead of prompting for missing values
   --skip-docker-load                  Skip 'docker load' (useful on idempotent re-runs)
   --skip-seed-push                    Skip pushing seed challenge images to private registry
   --skip-start                        Prepare mirror, TLS, Caddyfile, and .env without starting Compose
-  --force-env                         Regenerate .env even if it already exists (backs up existing file)
-  --verify-only                       Only verify SHA256SUMS integrity and exit
+  --force-env                         Regenerate .env and Caddyfile even if they already exist (backs up .env)
+  --verify-only                       Only verify archive/SHA256SUMS integrity and exit
   --dry-run                           Verify SHA256SUMS and print planned steps without mutating system
   -h, --help                          Show this help message
-
-Example (Non-Interactive Production Install):
-  ${SCRIPT_NAME} \\
-    --bundle-dir /opt/bundles/cyber-range-openstack-offline-v2.5.0-2026-12-14 \\
-    --deploy-dir /opt/cyber-range/deploy/current-system \\
-    --public-host range.internal \\
-    --tls-mode internal-ca \\
-    --tls-san "DNS:range.internal,IP:10.37.129.105" \\
-    --openstack-novnc-upstream http://10.37.129.20:6080 \\
-    --swift-enabled false \\
-    --non-interactive
 EOF
 }
 
@@ -106,12 +103,46 @@ log_err() {
   printf '[install] ERROR: %s\n' "$*" >&2
 }
 
+require_opt_arg() {
+  local opt="$1"
+  local argc="$2"
+  if [[ "$argc" -lt 2 ]]; then
+    log_err "Option ${opt} requires a value."
+    exit 2
+  fi
+}
+
+validate_no_config_injection() {
+  local label="$1"
+  local val="$2"
+  if [[ "$val" == *$'\n'* || "$val" == *$'\r'* || "$val" == *$'\t'* || "$val" == *" "* ]]; then
+    log_err "${label} must not contain whitespace or newlines: ${val}"
+    exit 2
+  fi
+  case "$val" in
+    *'{'*|*'}'*|*';'*|*'#'*|*'$'*|*'['*|*']'*)
+      # Allow brackets ONLY when val is an IPv6 literal like [fd00::1] or [fd00::1]:8443 or http://[fd00::1]:6080
+      if [[ "$val" =~ ^(https?://)?\[[0-9A-Fa-f:]+\](:[0-9]{1,5})?(/.*)?$ ]]; then
+        case "$val" in
+          *'{'*|*'}'*|*';'*|*'#'*|*'$'*)
+            log_err "${label} contains forbidden configuration character: ${val}"
+            exit 2
+            ;;
+        esac
+      else
+        log_err "${label} contains forbidden configuration character ({, }, ;, #, \$, [, ]): ${val}"
+        exit 2
+      fi
+      ;;
+  esac
+}
+
 sha256_file() {
   local target="$1"
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$target" | awk '{print $1}'
+    sha256sum "$target" | awk '{print tolower($1)}'
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$target" | awk '{print $1}'
+    shasum -a 256 "$target" | awk '{print tolower($1)}'
   else
     log_err "Neither sha256sum nor shasum is installed."
     exit 1
@@ -123,7 +154,6 @@ rand_hex_32() {
 }
 
 rand_password() {
-  # 24 alphanumeric chars (>= 142 bits entropy), shell/URL/Postgres safe without special-char escaping pitfalls
   local raw=""
   while [[ ${#raw} -lt 24 ]]; do
     raw="${raw}$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9')"
@@ -134,63 +164,83 @@ rand_password() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle-dir)
-      BUNDLE_DIR="${2:-}"
+      require_opt_arg "$1" $#
+      BUNDLE_DIR="$2"
       shift 2
       ;;
     --bundle-archive)
-      BUNDLE_ARCHIVE="${2:-}"
+      require_opt_arg "$1" $#
+      BUNDLE_ARCHIVE="$2"
       shift 2
       ;;
     --public-host)
-      PUBLIC_HOST="${2:-}"
+      require_opt_arg "$1" $#
+      PUBLIC_HOST="$2"
       shift 2
       ;;
     --keycloak-hostname)
-      KEYCLOAK_HOSTNAME_ARG="${2:-}"
+      require_opt_arg "$1" $#
+      KEYCLOAK_HOSTNAME_ARG="$2"
       shift 2
       ;;
     --data-dir)
-      DATA_DIR="${2:-}"
+      require_opt_arg "$1" $#
+      DATA_DIR="$2"
       shift 2
       ;;
     --deploy-dir)
-      DEPLOY_DIR="${2:-}"
+      require_opt_arg "$1" $#
+      DEPLOY_DIR="$2"
       shift 2
       ;;
     --tls-mode)
-      TLS_MODE="${2:-}"
+      require_opt_arg "$1" $#
+      TLS_MODE="$2"
       shift 2
       ;;
     --tls-san)
-      TLS_SAN="${2:-}"
+      require_opt_arg "$1" $#
+      TLS_SAN="$2"
       shift 2
       ;;
     --custom-ca-cert)
-      CUSTOM_CA_CERT="${2:-}"
+      require_opt_arg "$1" $#
+      CUSTOM_CA_CERT="$2"
       shift 2
       ;;
     --custom-ca-key)
-      CUSTOM_CA_KEY="${2:-}"
+      require_opt_arg "$1" $#
+      CUSTOM_CA_KEY="$2"
       shift 2
       ;;
     --custom-server-cert)
-      CUSTOM_SERVER_CERT="${2:-}"
+      require_opt_arg "$1" $#
+      CUSTOM_SERVER_CERT="$2"
       shift 2
       ;;
     --custom-server-key)
-      CUSTOM_SERVER_KEY="${2:-}"
+      require_opt_arg "$1" $#
+      CUSTOM_SERVER_KEY="$2"
       shift 2
       ;;
     --openstack-novnc-upstream)
-      OPENSTACK_NOVNC_UPSTREAM="${2:-}"
+      require_opt_arg "$1" $#
+      OPENSTACK_NOVNC_UPSTREAM="$2"
       shift 2
       ;;
     --swift-enabled)
-      SWIFT_ENABLED="${2:-}"
+      require_opt_arg "$1" $#
+      SWIFT_ENABLED="$2"
       shift 2
       ;;
     --private-registry)
-      PRIVATE_REGISTRY="${2:-}"
+      require_opt_arg "$1" $#
+      PRIVATE_REGISTRY="$2"
+      shift 2
+      ;;
+    --docker-certs-dir)
+      require_opt_arg "$1" $#
+      DOCKER_CERTS_BASE_DIR="$2"
       shift 2
       ;;
     --non-interactive)
@@ -233,22 +283,89 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-TMP_EXTRACT_DIR=""
+TMP_WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cyber-range-install.XXXXXX")
 cleanup() {
-  if [[ -n "$TMP_EXTRACT_DIR" && -d "$TMP_EXTRACT_DIR" ]]; then
-    rm -rf "$TMP_EXTRACT_DIR"
+  if [[ -n "${TMP_WORK_DIR:-}" && -d "$TMP_WORK_DIR" ]]; then
+    rm -rf "$TMP_WORK_DIR"
   fi
 }
 trap cleanup EXIT HUP INT TERM
 
+# Safe pre-extraction validation of .tar.gz archive (P0-1)
+validate_tar_archive_safety() {
+  local archive="$1"
+  log_info "Inspecting bundle archive entries before extraction: ${archive}"
+  local listing="${TMP_WORK_DIR}/tar-verbose.txt"
+  local paths="${TMP_WORK_DIR}/tar-paths.txt"
+  if ! tar -tvzf "$archive" > "$listing" 2>"${TMP_WORK_DIR}/tar.err"; then
+    log_err "Failed to list tar archive ${archive}:"
+    cat "${TMP_WORK_DIR}/tar.err" >&2
+    exit 1
+  fi
+  if ! tar -tzf "$archive" > "$paths" 2>"${TMP_WORK_DIR}/tar.err"; then
+    log_err "Failed to read paths from tar archive ${archive}:"
+    cat "${TMP_WORK_DIR}/tar.err" >&2
+    exit 1
+  fi
+
+  # 1. Check member types: only regular files ('-') and directories ('d') allowed
+  while IFS= read -r vline || [[ -n "$vline" ]]; do
+    [[ -n "$vline" ]] || continue
+    local ftype="${vline:0:1}"
+    case "$ftype" in
+      -|d) ;;
+      *)
+        log_err "Unsafe tar archive member type '${ftype}' (symlinks, hardlinks, and device nodes are forbidden): ${vline}"
+        exit 1
+        ;;
+    esac
+  done < "$listing"
+
+  # 2. Check paths: no absolute paths, no '..' traversal, single top-level root
+  local top_root=""
+  local entry_count=0
+  while IFS= read -r mpath || [[ -n "$mpath" ]]; do
+    [[ -n "$mpath" ]] || continue
+    entry_count=$((entry_count + 1))
+    case "$mpath" in
+      /*|*\\*)
+        log_err "Unsafe tar archive path (absolute or backslash): ${mpath}"
+        exit 1
+        ;;
+      ..|../*|*/..|*/../*)
+        log_err "Unsafe tar archive path traversal ('..'): ${mpath}"
+        exit 1
+        ;;
+    esac
+    local clean_path="${mpath#./}"
+    [[ -n "$clean_path" ]] || continue
+    local first_seg="${clean_path%%/*}"
+    if [[ -z "$top_root" ]]; then
+      top_root="$first_seg"
+    elif [[ "$first_seg" != "$top_root" ]]; then
+      log_err "Tar archive must contain a single top-level bundle directory (found '${top_root}' and '${first_seg}')."
+      exit 1
+    fi
+  done < "$paths"
+
+  if [[ "$entry_count" -eq 0 || -z "$top_root" ]]; then
+    log_err "Tar archive is empty: ${archive}"
+    exit 1
+  fi
+}
+
 # Resolve bundle directory (from archive, explicit flag, or parent of script)
 if [[ -n "$BUNDLE_ARCHIVE" ]]; then
-  if [[ ! -r "$BUNDLE_ARCHIVE" ]]; then
-    log_err "Bundle archive not readable: ${BUNDLE_ARCHIVE}"
+  if [[ ! -r "$BUNDLE_ARCHIVE" || -L "$BUNDLE_ARCHIVE" ]]; then
+    log_err "Bundle archive must be a readable regular file (not a symlink): ${BUNDLE_ARCHIVE}"
     exit 1
   fi
   if [[ -r "${BUNDLE_ARCHIVE}.sha256" ]]; then
-    expected_arc_sha=$(awk '{print $1}' "${BUNDLE_ARCHIVE}.sha256")
+    expected_arc_sha=$(awk '{print tolower($1)}' "${BUNDLE_ARCHIVE}.sha256")
+    if ! [[ "$expected_arc_sha" =~ ^[0-9a-f]{64}$ ]]; then
+      log_err "Malformed archive checksum file: ${BUNDLE_ARCHIVE}.sha256"
+      exit 1
+    fi
     actual_arc_sha=$(sha256_file "$BUNDLE_ARCHIVE")
     if [[ "$expected_arc_sha" != "$actual_arc_sha" ]]; then
       log_err "Archive SHA-256 mismatch! Expected ${expected_arc_sha}, got ${actual_arc_sha}."
@@ -256,9 +373,11 @@ if [[ -n "$BUNDLE_ARCHIVE" ]]; then
     fi
     log_info "Verified archive checksum: ${BUNDLE_ARCHIVE}"
   fi
-  TMP_EXTRACT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cyber-range-bundle-extract.XXXXXX")
-  tar -xzf "$BUNDLE_ARCHIVE" -C "$TMP_EXTRACT_DIR"
-  BUNDLE_DIR=$(find "$TMP_EXTRACT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+  validate_tar_archive_safety "$BUNDLE_ARCHIVE"
+  EXTRACT_DIR="${TMP_WORK_DIR}/extracted"
+  mkdir -p "$EXTRACT_DIR"
+  tar -xzf "$BUNDLE_ARCHIVE" -C "$EXTRACT_DIR"
+  BUNDLE_DIR=$(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)
   if [[ -z "$BUNDLE_DIR" ]]; then
     log_err "Could not find extracted bundle root inside ${BUNDLE_ARCHIVE}"
     exit 1
@@ -273,40 +392,64 @@ elif [[ -z "$BUNDLE_DIR" ]]; then
   fi
 fi
 
-if [[ ! -d "$BUNDLE_DIR" ]]; then
-  log_err "Bundle directory does not exist: ${BUNDLE_DIR}"
+if [[ ! -d "$BUNDLE_DIR" || -L "$BUNDLE_DIR" ]]; then
+  log_err "Bundle directory does not exist or is a symlink: ${BUNDLE_DIR}"
   exit 1
 fi
 
-# 1. Verify SHA256SUMS integrity (strict anti-tamper check even in --dry-run!)
+# 1. Strict SHA256SUMS integrity & set-equality verification (P0-1)
 verify_bundle_checksums() {
   local dir="$1"
   local sums_file="${dir}/SHA256SUMS"
-  if [[ ! -r "$sums_file" ]]; then
-    log_err "Missing SHA256SUMS integrity manifest in bundle: ${sums_file}"
+  if [[ ! -r "$sums_file" || -L "$sums_file" ]]; then
+    log_err "Missing or unsafe SHA256SUMS integrity manifest in bundle: ${sums_file}"
     exit 1
   fi
   log_info "Verifying bundle integrity via ${sums_file}..."
+
+  # Reject ANY symlink anywhere inside the bundle directory
+  local symlinks_found
+  symlinks_found=$(find "$dir" -type l 2>/dev/null || true)
+  if [[ -n "$symlinks_found" ]]; then
+    log_err "Symlinks are forbidden inside an offline delivery bundle:"
+    printf '%s\n' "$symlinks_found" >&2
+    exit 1
+  fi
+
+  local manifest_paths_raw="${TMP_WORK_DIR}/manifest-paths.raw"
+  local manifest_paths_sorted="${TMP_WORK_DIR}/manifest-paths.sorted"
+  local disk_paths_sorted="${TMP_WORK_DIR}/disk-paths.sorted"
+  : > "$manifest_paths_raw"
+
   local checked=0
   local failed=0
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -n "$line" ]] || continue
-    local expected rel actual fullpath
-    expected=$(printf '%s' "$line" | awk '{print $1}')
-    rel=$(printf '%s' "$line" | sed -E 's/^[0-9a-fA-F]{64}[[:space:]]+\*?//')
-    if [[ -z "$expected" || -z "$rel" ]]; then
-      log_err "Malformed SHA256SUMS entry: ${line}"
+    local raw_hash expected rel actual fullpath
+    if ! [[ "$line" =~ ^([0-9a-fA-F]{64})[[:space:]]+\*?(.+)$ ]]; then
+      log_err "Malformed SHA256SUMS entry (must be 64-hex SHA-256 + path): ${line}"
       failed=$((failed + 1))
       continue
     fi
+    raw_hash="${BASH_REMATCH[1]}"
+    rel="${BASH_REMATCH[2]}"
+    expected=$(printf '%s' "$raw_hash" | tr '[:upper:]' '[:lower:]')
+
     case "$rel" in
-      /*|*..*)
-        log_err "Unsafe path in SHA256SUMS: ${rel}"
+      ""|/*|./*|*\\*|..|../*|*/..|*/../*|SHA256SUMS)
+        log_err "Unsafe or invalid relative path in SHA256SUMS: ${rel}"
         failed=$((failed + 1))
         continue
         ;;
     esac
+
+    printf '%s\n' "$rel" >> "$manifest_paths_raw"
     fullpath="${dir}/${rel}"
+    if [[ -L "$fullpath" ]]; then
+      log_err "Symlink rejected in SHA256SUMS: ${rel}"
+      failed=$((failed + 1))
+      continue
+    fi
     if [[ ! -f "$fullpath" ]]; then
       log_err "Missing file listed in SHA256SUMS: ${rel}"
       failed=$((failed + 1))
@@ -325,7 +468,52 @@ verify_bundle_checksums() {
     log_err "Bundle integrity verification FAILED (${failed} error(s), ${checked} valid file(s)). Refusing to install."
     exit 1
   fi
-  log_info "Bundle integrity verified: ${checked} file(s) matched SHA256SUMS."
+
+  # Check for duplicate paths in SHA256SUMS
+  LC_ALL=C sort "$manifest_paths_raw" > "$manifest_paths_sorted"
+  local dupes
+  dupes=$(LC_ALL=C uniq -d "$manifest_paths_sorted" || true)
+  if [[ -n "$dupes" ]]; then
+    log_err "Duplicate path entries detected in SHA256SUMS:"
+    printf '%s\n' "$dupes" >&2
+    exit 1
+  fi
+
+  # Exact set equality: every file on disk (excluding SHA256SUMS) MUST be in SHA256SUMS
+  (
+    cd "$dir"
+    LC_ALL=C find . -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort
+  ) > "$disk_paths_sorted"
+
+  if ! diff -u "$manifest_paths_sorted" "$disk_paths_sorted" > "${TMP_WORK_DIR}/set-diff.txt"; then
+    log_err "Bundle file set mismatch between SHA256SUMS and files on disk (unregistered extra files or deleted entries detected):"
+    cat "${TMP_WORK_DIR}/set-diff.txt" >&2
+    exit 1
+  fi
+
+  # Verify mandatory core bundle entries are present (prevents stripping entries from both disk & SHA256SUMS)
+  local req_exact
+  for req_exact in \
+    "bundle-manifest.json" \
+    "scripts/generate-internal-tls.sh" \
+    "templates/.env.openstack.example"; do
+    if ! grep -Fxq "$req_exact" "$manifest_paths_sorted"; then
+      log_err "Mandatory bundle entry missing from verified SHA256SUMS: ${req_exact}"
+      exit 1
+    fi
+  done
+
+  if ! grep -Eq '^images/[^/]+\.tar(\.gz)?$' "$manifest_paths_sorted"; then
+    log_err "Mandatory platform container image archive (images/*.tar) missing from verified SHA256SUMS."
+    exit 1
+  fi
+
+  if ! grep -Eq '^provider-mirror/registry\.opentofu\.org/terraform-provider-openstack/openstack/terraform-provider-openstack_[^/]+_linux_amd64\.zip$' "$manifest_paths_sorted"; then
+    log_err "Mandatory OpenStack OpenTofu provider archive missing from verified SHA256SUMS."
+    exit 1
+  fi
+
+  log_info "Bundle integrity verified: ${checked} file(s) matched SHA256SUMS (exact set equality + mandatory entries OK)."
 }
 
 verify_bundle_checksums "$BUNDLE_DIR"
@@ -353,6 +541,7 @@ case "$SWIFT_ENABLED" in
 esac
 
 if [[ -n "$OPENSTACK_NOVNC_UPSTREAM" ]]; then
+  validate_no_config_injection "--openstack-novnc-upstream" "$OPENSTACK_NOVNC_UPSTREAM"
   case "$OPENSTACK_NOVNC_UPSTREAM" in
     http://*|https://*) ;;
     *)
@@ -360,6 +549,18 @@ if [[ -n "$OPENSTACK_NOVNC_UPSTREAM" ]]; then
       exit 2
       ;;
   esac
+fi
+
+if [[ -n "$KEYCLOAK_HOSTNAME_ARG" ]]; then
+  validate_no_config_injection "--keycloak-hostname" "$KEYCLOAK_HOSTNAME_ARG"
+fi
+
+if [[ -n "$TLS_SAN" ]]; then
+  validate_no_config_injection "--tls-san" "$TLS_SAN"
+fi
+
+if [[ -n "$PRIVATE_REGISTRY" ]]; then
+  validate_no_config_injection "--private-registry" "$PRIVATE_REGISTRY"
 fi
 
 if [[ "$TLS_MODE" == "custom-ca" ]]; then
@@ -393,15 +594,44 @@ if [[ -z "$PUBLIC_HOST" ]]; then
   fi
 fi
 
-# Strip accidental scheme or trailing slash from PUBLIC_HOST
+# Strip accidental scheme or trailing slash and validate strictly (P1-1)
 PUBLIC_HOST="${PUBLIC_HOST#https://}"
 PUBLIC_HOST="${PUBLIC_HOST#http://}"
 PUBLIC_HOST="${PUBLIC_HOST%/}"
+validate_no_config_injection "--public-host" "$PUBLIC_HOST"
+if [[ "$PUBLIC_HOST" == *"/"* ]]; then
+  log_err "--public-host must be host or host:port without path: ${PUBLIC_HOST}"
+  exit 2
+fi
+
+# Separate host and optional port so default_sni and PRIVATE_REGISTRY never carry double ports
+PUBLIC_HOST_ONLY=""
+PUBLIC_PORT=""
+if [[ "$PUBLIC_HOST" =~ ^\[([0-9A-Fa-f:]+)\](:([0-9]{1,5}))?$ ]]; then
+  PUBLIC_HOST_ONLY="${BASH_REMATCH[1]}"
+  PUBLIC_PORT="${BASH_REMATCH[3]:-}"
+elif [[ "$PUBLIC_HOST" =~ ^([^:]+):([0-9]{1,5})$ ]]; then
+  PUBLIC_HOST_ONLY="${BASH_REMATCH[1]}"
+  PUBLIC_PORT="${BASH_REMATCH[2]}"
+else
+  PUBLIC_HOST_ONLY="$PUBLIC_HOST"
+fi
+
+if [[ -n "$PUBLIC_PORT" ]]; then
+  if (( 10#$PUBLIC_PORT < 1 || 10#$PUBLIC_PORT > 65535 )); then
+    log_err "Port in --public-host out of range (1-65535): ${PUBLIC_PORT}"
+    exit 2
+  fi
+fi
 
 if [[ "$TLS_MODE" == "http-lab" ]]; then
   PUBLIC_SCHEME="http"
+  PRIVATE_REGISTRY_SCHEME="http"
+  PRIVATE_REGISTRY_BIND_ADDR="127.0.0.1"
 else
   PUBLIC_SCHEME="https"
+  PRIVATE_REGISTRY_SCHEME="https"
+  PRIVATE_REGISTRY_BIND_ADDR="0.0.0.0"
 fi
 
 PUBLIC_ORIGIN="${PUBLIC_SCHEME}://${PUBLIC_HOST}"
@@ -420,11 +650,36 @@ case "$KEYCLOAK_HOSTNAME_VAL" in
     ;;
 esac
 
+# Unified PRIVATE_REGISTRY & PRIVATE_REGISTRY_ENDPOINT (P0-4)
 if [[ -z "$PRIVATE_REGISTRY" ]]; then
-  PRIVATE_REGISTRY="127.0.0.1:5000"
+  if [[ "$TLS_MODE" == "http-lab" ]]; then
+    PRIVATE_REGISTRY="127.0.0.1:5000"
+  elif [[ "$PUBLIC_HOST_ONLY" == *:* ]]; then
+    PRIVATE_REGISTRY="[${PUBLIC_HOST_ONLY}]:5000"
+  else
+    PRIVATE_REGISTRY="${PUBLIC_HOST_ONLY}:5000"
+  fi
 fi
 
-# Read metadata from bundle-manifest.json if present (pure POSIX awk/sed, no jq required)
+PRIVATE_REGISTRY_HOST=""
+if [[ "$PRIVATE_REGISTRY" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]{1,5})$ ]]; then
+  PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
+elif [[ "$PRIVATE_REGISTRY" =~ ^([^:]+):([0-9]{1,5})$ ]]; then
+  PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
+else
+  PRIVATE_REGISTRY_HOST="$PRIVATE_REGISTRY"
+fi
+
+# Build combined TLS SAN list (include PUBLIC_HOST_ONLY + PRIVATE_REGISTRY_HOST + optional --tls-san)
+COMBINED_TLS_SAN="$PUBLIC_HOST_ONLY"
+if [[ -n "$PRIVATE_REGISTRY_HOST" && "$PRIVATE_REGISTRY_HOST" != "$PUBLIC_HOST_ONLY" ]]; then
+  COMBINED_TLS_SAN="${COMBINED_TLS_SAN},${PRIVATE_REGISTRY_HOST}"
+fi
+if [[ -n "$TLS_SAN" ]]; then
+  COMBINED_TLS_SAN="${COMBINED_TLS_SAN},${TLS_SAN}"
+fi
+
+# Read metadata from bundle-manifest.json if present (no jq required)
 read_manifest_field() {
   local key="$1"
   local default_val="$2"
@@ -444,21 +699,31 @@ IMAGE_TAG=$(read_manifest_field "imageTag" "openstack-release")
 KEYCLOAK_TAG=$(read_manifest_field "keycloakTag" "26.8.2")
 OPENSTACK_PROVIDER_VERSION=$(read_manifest_field "version" "3.5.1")
 
+# Offline-safe KEYCLOAK_IMAGE selection (P0-2):
+# cyber-range-keycloak:<tag> extends quay.io/keycloak/keycloak:<tag> and includes kcadm.sh,
+# so keycloak-bootstrap works 100% offline without pulling from quay.io.
+KEYCLOAK_IMAGE_REF="cyber-range-keycloak:${KEYCLOAK_TAG}"
+if [[ -f "${BUNDLE_DIR}/images/keycloak-upstream.tar" || -f "${BUNDLE_DIR}/images/keycloak-upstream.tar.gz" ]]; then
+  KEYCLOAK_IMAGE_REF="quay.io/keycloak/keycloak:${KEYCLOAK_TAG}"
+fi
+
 # Locate TLS script (prefer bundle's verified copy)
 TLS_SCRIPT="${BUNDLE_DIR}/scripts/generate-internal-tls.sh"
 if [[ ! -x "$TLS_SCRIPT" ]]; then
   TLS_SCRIPT="${SCRIPT_DIR}/generate-internal-tls.sh"
 fi
 
-# Locate provider mirror source inside bundle
 BUNDLE_PROVIDER_MIRROR="${BUNDLE_DIR}/provider-mirror"
 TARGET_PROVIDER_MIRROR="${DATA_DIR%/}/provider-mirror"
 TARGET_TLS_DIR="${DATA_DIR%/}/tls"
 TARGET_CADDY_DIR="${DATA_DIR%/}/caddy"
-TARGET_CADDYFILE="${TARGET_CADDY_DIR}/Caddyfile.internal-tls"
+if [[ "$TLS_MODE" == "http-lab" ]]; then
+  TARGET_CADDYFILE="${TARGET_CADDY_DIR}/Caddyfile.http-lab"
+else
+  TARGET_CADDYFILE="${TARGET_CADDY_DIR}/Caddyfile.internal-tls"
+fi
 TARGET_ENV_FILE="${DEPLOY_DIR%/}/.env"
 
-# Detect compose file stack
 COMPOSE_FILES=(
   "${DEPLOY_DIR%/}/docker-compose.yml"
   "${DEPLOY_DIR%/}/docker-compose.images.yml"
@@ -466,12 +731,13 @@ COMPOSE_FILES=(
 )
 
 # Helper to build Caddyfile content for chosen TLS mode
+# Uses /vnc-proxy/* to align 100% with Item #52 Caddyfile.openstack & Item #55 OPENSTACK_NOVNC_PUBLIC_BASE_URL
 render_caddyfile() {
   local out_file="$1"
   local novnc_block=""
   if [[ -n "$OPENSTACK_NOVNC_UPSTREAM" ]]; then
     novnc_block=$(cat <<NOVNC
-  handle_path /novnc/* {
+  handle_path /vnc-proxy/* {
     reverse_proxy ${OPENSTACK_NOVNC_UPSTREAM}
   }
 NOVNC
@@ -481,6 +747,7 @@ NOVNC
   if [[ "$TLS_MODE" == "http-lab" ]]; then
     cat > "$out_file" <<EOF
 # Generated by ${SCRIPT_NAME} (tls-mode=http-lab — ISOLATED LAB ONLY)
+# Exposes :80 via caddy-direct (COMPOSE_PROFILES=direct-tls); never starts cloudflared.
 :80 {
   encode zstd gzip
 
@@ -531,10 +798,10 @@ EOF
 # Generated by ${SCRIPT_NAME} (tls-mode=${TLS_MODE})
 {
   auto_https disable_redirects
-  default_sni ${PUBLIC_HOST}
+  default_sni ${PUBLIC_HOST_ONLY}
 }
 
-http://${PUBLIC_HOST} {
+http://${PUBLIC_HOST_ONLY} {
   redir https://{host}{uri} 308
 }
 
@@ -592,17 +859,22 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "[dry-run] All SHA256SUMS checks passed."
   log_info "[dry-run] Installation plan:"
   log_info "  - Bundle dir:               ${BUNDLE_DIR}"
-  log_info "  - Image tag / Keycloak tag: ${IMAGE_TAG} / ${KEYCLOAK_TAG}"
-  log_info "  - Public host / Origin:     ${PUBLIC_HOST} (${PUBLIC_ORIGIN})"
+  log_info "  - Image tag / Keycloak:     ${IMAGE_TAG} / ${KEYCLOAK_IMAGE_REF}"
+  log_info "  - Public host / Origin:     ${PUBLIC_HOST} (${PUBLIC_ORIGIN}, SNI=${PUBLIC_HOST_ONLY})"
   log_info "  - Keycloak hostname:        ${KEYCLOAK_HOSTNAME_VAL} (OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range)"
   log_info "  - Data directory:           ${DATA_DIR}"
   log_info "  - Deploy directory:         ${DEPLOY_DIR}"
+  log_info "  - Compose profile:          direct-tls (never activates quick-tunnel/cloudflared)"
   log_info "  - TLS mode:                 ${TLS_MODE}"
+  log_info "  - TLS SANs:                 ${COMBINED_TLS_SAN}"
   log_info "  - TLS cert directory:       ${TARGET_TLS_DIR}"
   log_info "  - Caddyfile target:         ${TARGET_CADDYFILE}"
-  log_info "  - OpenStack noVNC upstream: ${OPENSTACK_NOVNC_UPSTREAM:-<disabled>}"
-  log_info "  - Swift storage enabled:    ${SWIFT_ENABLED}"
-  log_info "  - Private registry target:  ${PRIVATE_REGISTRY}"
+  log_info "  - OpenStack noVNC upstream: ${OPENSTACK_NOVNC_UPSTREAM:-<disabled>} (route: /vnc-proxy/*)"
+  log_info "  - Swift storage enabled:    ${SWIFT_ENABLED} (local fallback: TEACHING_ATTACHMENT_LOCAL_ROOT=${DATA_DIR%/}/attachments)"
+  log_info "  - Private registry target:  ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY} (bind=${PRIVATE_REGISTRY_BIND_ADDR})"
+  if [[ "$TLS_MODE" != "http-lab" ]]; then
+    log_info "  - Host Docker CA trust:     ${DOCKER_CERTS_BASE_DIR%/}/${PRIVATE_REGISTRY}/ca.crt"
+  fi
   log_info "  - Provider mirror target:   ${TARGET_PROVIDER_MIRROR}"
   log_info "  - Platform image tarballs:"
   if [[ -d "${BUNDLE_DIR}/images" ]]; then
@@ -610,13 +882,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       log_info "      * $(basename "$img_tar")"
     done
   fi
-  log_info "  - High-entropy secrets to generate in ${TARGET_ENV_FILE} (mode 0600):"
+  log_info "  - High-entropy secrets to generate in ${TARGET_ENV_FILE} (mode 0600, atomic write):"
   log_info "      POSTGRES_PASSWORD, KEYCLOAK_DB_PASSWORD, KEYCLOAK_ADMIN_PASSWORD, ADMIN_PASSWORD,"
   log_info "      ADMIN_TOKEN, PLATFORM_IMAGE_SECRET_KEY, CLOUD_CREDENTIALS_ENCRYPTION_KEY,"
   log_info "      IDENTITY_CREDENTIAL_ENCRYPTION_KEY, KEYCLOAK_ADMIN_CLIENT_SECRET, MCP_OIDC_CLIENT_SECRET,"
   log_info "      MCP_SMOKE_CLIENT_SECRET, MCP_SMOKE_OIDC_CLIENT_SECRET, OIDC_UNIFIED_CLIENT_SECRET,"
   log_info "      OIDC_MCP_DELEGATION_KEY, OIDC_MCP_BROKER_KEY"
-  log_info "  - Compose stack files:"
+  log_info "  - Compose stack files (docker-compose.openstack.yml pins offline billing-worker & registry):"
   for cf in "${COMPOSE_FILES[@]}"; do
     if [[ -f "$cf" ]]; then
       log_info "      * ${cf} [present]"
@@ -625,7 +897,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     fi
   done
   if [[ "$SKIP_SEED_PUSH" -eq 0 && -d "${BUNDLE_DIR}/seed-images" ]]; then
-    log_info "  - Seed challenge images would be loaded and pushed to ${PRIVATE_REGISTRY}"
+    log_info "  - Seed challenge images would be loaded and pushed to ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}"
   else
     log_info "  - Seed challenge images push: skipped or none bundled"
   fi
@@ -691,23 +963,26 @@ if [[ "$SKIP_DOCKER_LOAD" -eq 0 ]]; then
     docker tag "cyber-range-api:${IMAGE_TAG}" "cyber-range-provisioner-worker:${IMAGE_TAG}"
     log_info "Tagged cyber-range-provisioner-worker:${IMAGE_TAG} from cyber-range-api:${IMAGE_TAG}."
   fi
+
+  # Fallback KEYCLOAK_IMAGE_REF to cyber-range-keycloak:<tag> if upstream image is not loaded (P0-2)
+  if [[ "$KEYCLOAK_IMAGE_REF" != "cyber-range-keycloak:${KEYCLOAK_TAG}" ]] \
+     && ! docker image inspect "$KEYCLOAK_IMAGE_REF" >/dev/null 2>&1; then
+    KEYCLOAK_IMAGE_REF="cyber-range-keycloak:${KEYCLOAK_TAG}"
+    log_info "Upstream Keycloak image not loaded; using offline ${KEYCLOAK_IMAGE_REF} for keycloak-bootstrap."
+  fi
 else
   log_info "Skipping docker load (--skip-docker-load)."
 fi
 
-# 5. Configure TLS certificates & Caddyfile
+# 5. Configure TLS certificates, host Docker CA trust, and Caddyfile
 if [[ "$TLS_MODE" == "internal-ca" ]]; then
   if [[ -f "${TARGET_TLS_DIR}/server.crt" && -f "${TARGET_TLS_DIR}/server.key" ]]; then
     log_info "Reusing existing TLS certificates in ${TARGET_TLS_DIR} (idempotent)."
   else
-    tls_args=(
-      --output-dir "$TARGET_TLS_DIR"
-      --host "$PUBLIC_HOST"
-    )
-    if [[ -n "$TLS_SAN" ]]; then
-      tls_args+=(--san "$TLS_SAN")
-    fi
-    "$TLS_SCRIPT" "${tls_args[@]}"
+    "$TLS_SCRIPT" \
+      --output-dir "$TARGET_TLS_DIR" \
+      --host "$PUBLIC_HOST_ONLY" \
+      --san "$COMBINED_TLS_SAN"
   fi
 elif [[ "$TLS_MODE" == "custom-ca" ]]; then
   tls_args=(--output-dir "$TARGET_TLS_DIR" --force)
@@ -717,21 +992,38 @@ elif [[ "$TLS_MODE" == "custom-ca" ]]; then
       tls_args+=(--import-ca-cert "$CUSTOM_CA_CERT")
     fi
   else
-    tls_args+=(--host "$PUBLIC_HOST" --import-ca-cert "$CUSTOM_CA_CERT" --import-ca-key "$CUSTOM_CA_KEY")
-    if [[ -n "$TLS_SAN" ]]; then
-      tls_args+=(--san "$TLS_SAN")
-    fi
+    tls_args+=(--host "$PUBLIC_HOST_ONLY" --san "$COMBINED_TLS_SAN" --import-ca-cert "$CUSTOM_CA_CERT" --import-ca-key "$CUSTOM_CA_KEY")
   fi
   "$TLS_SCRIPT" "${tls_args[@]}"
 else
-  log_warn "TLS mode is 'http-lab'. Plain HTTP is intended ONLY for isolated lab testing, not production!"
+  log_warn "TLS mode is 'http-lab'. Plain HTTP is intended ONLY for isolated lab testing; Private Registry is bound to 127.0.0.1 only."
 fi
 
-render_caddyfile "$TARGET_CADDYFILE"
-chmod 0644 "$TARGET_CADDYFILE"
-log_info "Wrote Caddy configuration: ${TARGET_CADDYFILE}"
+# Install ca.crt into host Docker trust store for HTTPS Private Registry (P0-4)
+if [[ "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DIR}/ca.crt" ]]; then
+  HOST_DOCKER_CERT_DIR="${DOCKER_CERTS_BASE_DIR%/}/${PRIVATE_REGISTRY}"
+  if mkdir -p "$HOST_DOCKER_CERT_DIR" 2>/dev/null && install -m 0644 "${TARGET_TLS_DIR}/ca.crt" "${HOST_DOCKER_CERT_DIR}/ca.crt" 2>/dev/null; then
+    log_info "Installed internal CA into Docker trust store: ${HOST_DOCKER_CERT_DIR}/ca.crt"
+  else
+    log_warn "Could not write ${HOST_DOCKER_CERT_DIR}/ca.crt (run as root or pass --docker-certs-dir)."
+    log_warn "Manual command: sudo install -D -m 0644 ${TARGET_TLS_DIR}/ca.crt ${HOST_DOCKER_CERT_DIR}/ca.crt"
+    if [[ "$SKIP_SEED_PUSH" -eq 0 ]]; then
+      log_err "Docker CA trust is required before pushing seed images to https://${PRIVATE_REGISTRY}."
+      exit 1
+    fi
+  fi
+fi
 
-# 6. Securely generate .env with high-entropy random secrets (mode 0600)
+# Preserve existing customized Caddyfile when preserving existing .env (P1-1)
+if [[ -f "$TARGET_ENV_FILE" && -f "$TARGET_CADDYFILE" && "$FORCE_ENV" -ne 1 ]]; then
+  log_info "Existing ${TARGET_CADDYFILE} found alongside preserved .env; keeping existing Caddyfile (pass --force-env to regenerate)."
+else
+  render_caddyfile "$TARGET_CADDYFILE"
+  chmod 0644 "$TARGET_CADDYFILE"
+  log_info "Wrote Caddy configuration: ${TARGET_CADDYFILE}"
+fi
+
+# 6. Atomically generate .env with high-entropy random secrets (mode 0600)
 if [[ -f "$TARGET_ENV_FILE" && "$FORCE_ENV" -ne 1 ]]; then
   log_info "Existing ${TARGET_ENV_FILE} found; preserving secrets (pass --force-env to regenerate)."
 else
@@ -763,13 +1055,25 @@ else
     ATTACHMENT_STORAGE="swift"
   fi
 
-  COMPOSE_PROFILES_VAL="direct-tls"
-  if [[ "$TLS_MODE" == "http-lab" ]]; then
-    COMPOSE_PROFILES_VAL="quick-tunnel"
+  NOVNC_PUBLIC_BASE_URL=""
+  if [[ -n "$OPENSTACK_NOVNC_UPSTREAM" ]]; then
+    NOVNC_PUBLIC_BASE_URL="${PUBLIC_ORIGIN}/vnc-proxy"
   fi
 
-  umask 077
-  cat > "$TARGET_ENV_FILE" <<EOF
+  # Never activate quick-tunnel (cloudflared) in offline deployments (P0-3)
+  COMPOSE_PROFILES_VAL="direct-tls"
+
+  REGISTRY_TLS_CERT=""
+  REGISTRY_TLS_KEY=""
+  if [[ "$TLS_MODE" != "http-lab" ]]; then
+    REGISTRY_TLS_CERT="/certs/fullchain.pem"
+    REGISTRY_TLS_KEY="/certs/server.key"
+  fi
+
+  ENV_TMP="${DEPLOY_DIR%/}/.env.tmp.$$"
+  (
+    umask 077
+    cat > "$ENV_TMP" <<EOF
 # Generated by ${SCRIPT_NAME} at $(date -u +%Y-%m-%dT%H:%M:%SZ)
 # File permissions MUST remain 0600. Do NOT commit to Git.
 
@@ -778,7 +1082,7 @@ COMPOSE_PROJECT_NAME=cyber_range_openstack
 COMPOSE_PROFILES=${COMPOSE_PROFILES_VAL}
 
 CYBER_RANGE_IMAGE_TAG=${IMAGE_TAG}
-KEYCLOAK_IMAGE=quay.io/keycloak/keycloak:${KEYCLOAK_TAG}
+KEYCLOAK_IMAGE=${KEYCLOAK_IMAGE_REF}
 KEYCLOAK_THEME_IMAGE=cyber-range-keycloak:${KEYCLOAK_TAG}
 OPENTOFU_IMAGE=ghcr.io/opentofu/opentofu:1.13.1-minimal
 
@@ -873,32 +1177,47 @@ RANGE_CIDR_POOL=10.80.0.0/16,10.81.0.0/16
 BILLING_SYNC_INTERVAL_MS=21600000
 
 OPENSTACK_NOVNC_UPSTREAM=${OPENSTACK_NOVNC_UPSTREAM}
+OPENSTACK_NOVNC_PUBLIC_BASE_URL=${NOVNC_PUBLIC_BASE_URL}
 
-PRIVATE_REGISTRY_BIND_ADDRESS=0.0.0.0
+PRIVATE_REGISTRY_SCHEME=${PRIVATE_REGISTRY_SCHEME}
+PRIVATE_REGISTRY_BIND_ADDRESS=${PRIVATE_REGISTRY_BIND_ADDR}
 PRIVATE_REGISTRY_PORT=5000
 PRIVATE_REGISTRY_DATA_DIR=${DATA_DIR%/}/registry
-PRIVATE_REGISTRY_ENDPOINT=${PUBLIC_HOST}:5000
+PRIVATE_REGISTRY_ENDPOINT=${PRIVATE_REGISTRY}
+REGISTRY_HTTP_TLS_CERTIFICATE=${REGISTRY_TLS_CERT}
+REGISTRY_HTTP_TLS_KEY=${REGISTRY_TLS_KEY}
 
 OPENSTACK_SWIFT_ENABLED=${SWIFT_ENABLED}
 TEACHING_ATTACHMENT_STORAGE=${ATTACHMENT_STORAGE}
-TEACHING_ATTACHMENT_LOCAL_DIR=${DATA_DIR%/}/attachments
+TEACHING_ATTACHMENT_ENVIRONMENT=production
+TEACHING_ATTACHMENT_LOCAL_ROOT=${DATA_DIR%/}/attachments
 PLATFORM_BACKUP_LOCAL_DIR=${DATA_DIR%/}/backups
 EOF
-  chmod 0600 "$TARGET_ENV_FILE"
-  log_info "Generated ${TARGET_ENV_FILE} with high-entropy secrets (mode 0600)."
+    chmod 0600 "$ENV_TMP"
+  )
+  mv "$ENV_TMP" "$TARGET_ENV_FILE"
+  log_info "Atomically generated ${TARGET_ENV_FILE} with high-entropy secrets (mode 0600)."
 fi
 
-# 7. Start platform stack & verify health checks
+# 7. Verify loaded offline images, start platform stack & verify health checks (P1-2)
 wait_http_ok() {
   local label="$1"
   local url="$2"
   local retries="${3:-30}"
   local delay="${4:-2}"
+  local cacert="${5:-}"
   local attempt=1
   while [[ "$attempt" -le "$retries" ]]; do
-    if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then
-      log_info "Health check passed: ${label} (${url})"
-      return 0
+    if [[ -n "$cacert" ]]; then
+      if curl -fsS --max-time 5 --cacert "$cacert" "$url" >/dev/null 2>&1; then
+        log_info "Health check passed: ${label} (${url})"
+        return 0
+      fi
+    else
+      if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then
+        log_info "Health check passed: ${label} (${url})"
+        return 0
+      fi
     fi
     sleep "$delay"
     attempt=$((attempt + 1))
@@ -907,14 +1226,43 @@ wait_http_ok() {
   return 1
 }
 
+verify_required_docker_images() {
+  local required_images=(
+    "postgres:16-alpine"
+    "${KEYCLOAK_IMAGE_REF}"
+    "cyber-range-keycloak:${KEYCLOAK_TAG}"
+    "cyber-range-api:${IMAGE_TAG}"
+    "cyber-range-provisioner-worker:${IMAGE_TAG}"
+    "cyber-range-web:${IMAGE_TAG}"
+    "cyber-range-mcp:${IMAGE_TAG}"
+    "caddy:2.10-alpine"
+    "registry:2"
+  )
+  local missing=0
+  local img
+  for img in "${required_images[@]}"; do
+    if ! docker image inspect "$img" >/dev/null 2>&1; then
+      log_err "Required offline Docker image is not loaded locally: ${img}"
+      missing=$((missing + 1))
+    fi
+  done
+  if [[ "$missing" -gt 0 ]]; then
+    log_err "${missing} required offline image(s) missing. Run without --skip-docker-load or load them before startup."
+    exit 1
+  fi
+  log_info "All required offline runtime Docker images verified (including API image used by billing-worker via docker-compose.openstack.yml)."
+}
+
 if [[ "$SKIP_START" -eq 0 ]]; then
   for cf in "${COMPOSE_FILES[@]}"; do
     if [[ ! -f "$cf" ]]; then
       log_err "Required compose file missing: ${cf}"
-      log_err "Ensure --deploy-dir points to deploy/current-system with docker-compose.openstack.yml present."
+      log_err "Ensure --deploy-dir points to deploy/current-system with docker-compose.openstack.yml (which pins billing-worker and registry offline)."
       exit 1
     fi
   done
+
+  verify_required_docker_images
 
   log_info "Starting Cyber Range platform stack with Docker Compose..."
   docker compose \
@@ -932,7 +1280,7 @@ else
   log_info "Skipping Docker Compose startup (--skip-start)."
 fi
 
-# 8. Idempotently load and push seed challenge images to built-in private Registry
+# 8. Idempotently load and push seed challenge images to built-in HTTPS Private Registry (P0-4)
 if [[ "$SKIP_SEED_PUSH" -eq 0 && -d "${BUNDLE_DIR}/seed-images" ]]; then
   seed_archives=()
   while IFS= read -r sa; do
@@ -940,9 +1288,14 @@ if [[ "$SKIP_SEED_PUSH" -eq 0 && -d "${BUNDLE_DIR}/seed-images" ]]; then
   done < <(find "${BUNDLE_DIR}/seed-images" -maxdepth 1 -type f \( -name '*.tar' -o -name '*.tar.gz' -o -name '*.tgz' \) | sort)
 
   if [[ ${#seed_archives[@]} -gt 0 ]]; then
-    log_info "Loading and pushing seed challenge images to private registry (${PRIVATE_REGISTRY})..."
-    wait_http_ok "Private Registry" "http://${PRIVATE_REGISTRY}/v2/" 20 2 || {
-      log_warn "Private registry at http://${PRIVATE_REGISTRY}/v2/ is not reachable; skipping seed push (re-run once registry is up)."
+    REG_URL="${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}/v2/"
+    REG_CACERT=""
+    if [[ "$PRIVATE_REGISTRY_SCHEME" == "https" ]]; then
+      REG_CACERT="${TARGET_TLS_DIR}/ca.crt"
+    fi
+    log_info "Loading and pushing seed challenge images to private registry (${REG_URL})..."
+    wait_http_ok "Private Registry" "$REG_URL" 20 2 "$REG_CACERT" || {
+      log_warn "Private registry at ${REG_URL} is not reachable; skipping seed push (re-run once registry is up)."
       seed_archives=()
     }
     for archive in "${seed_archives[@]+"${seed_archives[@]}"}"; do
@@ -951,7 +1304,6 @@ if [[ "$SKIP_SEED_PUSH" -eq 0 && -d "${BUNDLE_DIR}/seed-images" ]]; then
       loaded_refs=$(printf '%s\n' "$load_output" | sed -n 's/^Loaded image: //p')
       while IFS= read -r src_ref; do
         [[ -n "$src_ref" ]] || continue
-        # Strip any existing registry host prefix if present, then re-tag under PRIVATE_REGISTRY
         first_seg="${src_ref%%/*}"
         if [[ "$src_ref" == */* && ( "$first_seg" == *.* || "$first_seg" == *:* || "$first_seg" == "localhost" ) ]]; then
           repo_path="${src_ref#*/}"
@@ -970,9 +1322,10 @@ else
 fi
 
 log_info "Installation complete."
-log_info "  - Platform URL:    ${PUBLIC_ORIGIN}"
-log_info "  - Keycloak Issuer: ${KEYCLOAK_ORIGIN}/realms/cyber-range"
-log_info "  - Environment:     ${TARGET_ENV_FILE} (mode 0600)"
+log_info "  - Platform URL:     ${PUBLIC_ORIGIN}"
+log_info "  - Keycloak Issuer:  ${KEYCLOAK_ORIGIN}/realms/cyber-range"
+log_info "  - Private Registry: ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}"
+log_info "  - Environment:      ${TARGET_ENV_FILE} (mode 0600)"
 if [[ "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DIR}/ca.crt" ]]; then
   log_info "  - Internal Root CA: ${TARGET_TLS_DIR}/ca.crt (distribute to client browsers and container hosts)"
 fi

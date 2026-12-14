@@ -21,16 +21,18 @@ ENV npm_config_fetch_retries=$PNPM_FETCH_RETRIES
 ENV npm_config_fetch_retry_mintimeout=$PNPM_FETCH_RETRY_MIN_TIMEOUT
 ENV npm_config_fetch_retry_maxtimeout=$PNPM_FETCH_RETRY_MAX_TIMEOUT
 
-RUN if [ -n "${ALPINE_REPOSITORY}" ]; then \
-      repo="${ALPINE_REPOSITORY%/}"; \
+RUN alpine_repo=$(printf '%s' "${ALPINE_REPOSITORY}" | tr -d '[:space:]'); \
+    if [ -n "${alpine_repo}" ]; then \
+      repo="${alpine_repo%/}"; \
       case "$repo" in \
         http://*|https://*) ;; \
         */*) repo="https://${repo}" ;; \
         *) repo="https://${repo}/alpine" ;; \
       esac; \
+      escaped_repo=$(printf '%s' "$repo" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/|/\\|/g'); \
       sed -i \
-        -e "s|https://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
-        -e "s|http://dl-cdn.alpinelinux.org/alpine|${repo}|g" \
+        -e "s|https://dl-cdn.alpinelinux.org/alpine|${escaped_repo}|g" \
+        -e "s|http://dl-cdn.alpinelinux.org/alpine|${escaped_repo}|g" \
         /etc/apk/repositories; \
     fi \
   && apk add --no-cache bash curl openssl libc6-compat unzip zip \
