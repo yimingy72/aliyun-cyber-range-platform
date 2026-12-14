@@ -17,7 +17,7 @@ import { TeachingClassService } from './teaching-class.service';
 import type { AttachmentSummary, PracticalSubquestion, TheoryChoice, TheoryCopyInput, TheoryListQuery, TheoryPage, TheoryPaperDetail, TheoryPaperInput, TheoryPaperRow,
   TheoryQuestionDetail, TheoryQuestionInput, TheoryQuestionRow, TheoryVisibility, TheoryVisibilityInput } from './theory-content-contract';
 import { attachmentSelect, checkedAttachment, type AttachmentUpload } from './practical-attachment';
-import { attachmentObject, attachmentStorage, objectSelect, readSavedAttachment, withVerifiedAttachmentObjects, type CheckAttachmentObjects, type ObjectReference, writeAttachmentObject } from './practical-attachment-store';
+import { attachmentObject, attachmentStorage, deleteAttachmentObject, objectSelect, openSavedAttachmentStream, withVerifiedAttachmentObjects, type CheckAttachmentObjects, type ObjectReference, writeAttachmentObject } from './practical-attachment-store';
 import { frozenTeachingImage, listTeachingImages, requireFrozenTeachingImages, requireTeachingImageSource } from './teaching-image-source';
 import { searchLibrary } from './teaching-library-search';
 import { contentCopyTitle, contentListQuery, contentVersionId, contentVisibility, contentVisibilityChange, expectContentVersion, maxPaperQuestions, newPaperVersion,
@@ -222,8 +222,27 @@ export class TeachingTheoryContentService {
       const file = await this.prisma.teachingQuestionAttachment.findFirst({ where: { id: attachmentId, cloudWorkspaceId: scope.workspaceId, linkedAt: { not: null } },
         select: { ...attachmentSelect, ...objectSelect } });
       if (!file) throw new NotFoundException('附件不存在或无权下载。');
-      return { ...file, bytes: await readSavedAttachment(file, this.storageForFile) };
+      const { stream } = await openSavedAttachmentStream(file, this.storageForFile);
+      return { ...file, stream };
     });
+  }
+
+  async deleteAttachment(request: AuthenticatedPlatformRequest, attachmentId: string) {
+    const removed = await this.write(async tx => {
+      const scope = await this.resolveScope(request, 'teaching.question.manage', tx, true);
+      const file = await tx.teachingQuestionAttachment.findFirst({
+        where: { id: attachmentId, cloudWorkspaceId: scope.workspaceId },
+        select: { ...attachmentSelect, ...objectSelect, uploadedByUserId: true, linkedAt: true },
+      });
+      if (!file) throw new NotFoundException('附件不存在或无权删除。');
+      if (!scope.platformAdmin && file.uploadedByUserId !== scope.actorId) throw new ForbiddenException('只有上传人或平台管理员可以删除未引用附件。');
+      if (file.linkedAt !== null) throw new ConflictException('附件已被题目引用，无法直接删除。');
+      await tx.teachingQuestionAttachment.delete({ where: { id: file.id } });
+      return file;
+    });
+    const storage = await this.storageForFile(removed);
+    await deleteAttachmentObject(storage, removed).catch(() => undefined);
+    return { id: removed.id, deleted: true as const };
   }
 
   async saveQuestion(request: AuthenticatedPlatformRequest, input: TheoryQuestionInput, id?: string) {
@@ -240,25 +259,35 @@ export class TeachingTheoryContentService {
     };
     const file = values.type === 'practical' ? input.teacherWpFile : undefined;
     const wpUpload = file && await this.storeQuestionWp(file.name, values.teacherWp, context);
-    return this.write(async (tx, checkObjects) => {
-      const { scope, current, visibility } = await context(tx);
-      if (current && input.learnerExplanation === undefined) values.learnerExplanation = current.version.learnerExplanation;
-      let teacherWpObjectId: string | null = null;
-      if (wpUpload) {
-        if (wpUpload.cloudWorkspaceId !== scope.workspaceId || wpUpload.uploadedByUserId !== scope.actorId) {
-          throw new ConflictException('当前教学空间发生变化，请重新上传 WP。');
+    try {
+      return await this.write(async (tx, checkObjects) => {
+        const { scope, current, visibility } = await context(tx);
+        if (current && input.learnerExplanation === undefined) values.learnerExplanation = current.version.learnerExplanation;
+        let teacherWpObjectId: string | null = null;
+        if (wpUpload) {
+          if (wpUpload.cloudWorkspaceId !== scope.workspaceId || wpUpload.uploadedByUserId !== scope.actorId) {
+            throw new ConflictException('当前教学空间发生变化，请重新上传 WP。');
+          }
+          const object = await tx.teachingQuestionWp.upsert({
+            where: { objectKey: wpUpload.objectKey }, create: wpUpload.record, update: {}, select: { id: true },
+          });
+          teacherWpObjectId = object.id;
+        } else if (values.type === 'practical' && current?.version.type === 'practical'
+          && (input.teacherWp === undefined || values.teacherWp === current.version.teacherWp)) {
+          values.teacherWp = current.version.teacherWp;
+          teacherWpObjectId = current.version.teacherWpObjectId;
         }
-        const object = await tx.teachingQuestionWp.upsert({
-          where: { objectKey: wpUpload.objectKey }, create: wpUpload, update: {}, select: { id: true },
-        });
-        teacherWpObjectId = object.id;
-      } else if (values.type === 'practical' && current?.version.type === 'practical'
-        && (input.teacherWp === undefined || values.teacherWp === current.version.teacherWp)) {
-        values.teacherWp = current.version.teacherWp;
-        teacherWpObjectId = current.version.teacherWpObjectId;
+        return this.appendQuestion(request, scope, tx, { ...values, teacherWpObjectId }, visibility, current, checkObjects);
+      });
+    } catch (error) {
+      if (wpUpload) {
+        await runInSystemCloudWorkspaceScope(async () => {
+          const referenced = await this.prisma.teachingQuestionWp.findUnique({ where: { objectKey: wpUpload.objectKey }, select: { id: true } });
+          if (!referenced) await deleteAttachmentObject(wpUpload.storage, wpUpload.reference);
+        }).catch(() => undefined);
       }
-      return this.appendQuestion(request, scope, tx, { ...values, teacherWpObjectId }, visibility, current, checkObjects);
-    });
+      throw error;
+    }
   }
 
   private async storeQuestionWp(name: string, markdown: string,
@@ -267,8 +296,10 @@ export class TeachingTheoryContentService {
     const storage = await (this.fileStorage?.forUpload(scope.workspaceId) ?? attachmentStorage());
     const bytes = Buffer.from(markdown, 'utf8');
     const object = attachmentObject(storage, scope.workspaceId, scope.actorId, name, bytes, 'teacher-wp');
-    await writeAttachmentObject(storage, object, bytes);
-    return { name, cloudWorkspaceId: scope.workspaceId, uploadedByUserId: scope.actorId, ...object };
+    const reference = { ...object, cloudWorkspaceId: scope.workspaceId };
+    await writeAttachmentObject(storage, reference, bytes);
+    const record = { name, cloudWorkspaceId: scope.workspaceId, uploadedByUserId: scope.actorId, ...object };
+    return { ...record, storage, reference, record };
   }
 
   setQuestionVisibility(request: AuthenticatedPlatformRequest, id: string, input: TheoryVisibilityInput) {
