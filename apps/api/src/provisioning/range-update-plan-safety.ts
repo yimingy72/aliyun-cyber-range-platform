@@ -57,18 +57,64 @@ export function assertRangeStateOwnership(state: WorkspaceState, prior: Variable
     || (isOpenStack && (typeof prior.region !== 'string' || prior.region !== account.defaultRegion || typeof prior.zone_id !== 'string'))) rejected('frozen cloud identity is incomplete');
   const owns = (value: unknown) => ownedTags(value, account, rangeId, tags);
   if (!owns(prior.tags) || account.provider === 'tencent_cloud' && (prior.region !== account.defaultRegion || prior.zone_id !== account.defaultZoneId)) rejected('Existing host startup data or frozen ownership cannot be verified');
+  const openStackTopLevelTypes = new Set([
+    'openstack_networking_network_v2',
+    'openstack_networking_subnet_v2',
+    'openstack_networking_router_v2',
+    'openstack_networking_secgroup_v2',
+    'openstack_networking_port_v2',
+    'openstack_networking_floatingip_v2',
+  ]);
+  const openStackAllowedTypes = new Set([
+    ...openStackTopLevelTypes,
+    'openstack_compute_instance_v2',
+    'openstack_networking_secgroup_rule_v2',
+    'openstack_networking_router_interface_v2',
+    'openstack_networking_subnet_route_v2',
+    'openstack_networking_floatingip_associate_v2',
+    'openstack_networking_portforwarding_v2',
+    'openstack_blockstorage_volume_v3',
+  ]);
+  const osOwnedIds = {
+    subnet: new Set<string>(),
+    router: new Set<string>(),
+    secgroup: new Set<string>(),
+    port: new Set<string>(),
+    fip: new Set<string>(),
+    fipAddress: new Set<string>(),
+  };
   const seen = new Set<string>();
   for (const resource of state.instances) {
     if (resource.module !== 'module.range' || !resource.address.startsWith('module.range.') || resource.tainted || seen.has(resource.address)) rejected('state has foreign, duplicate or tainted resources');
     seen.add(resource.address);
     if (isOpenStack) {
+      if (!openStackAllowedTypes.has(resource.type)) {
+        rejected('state has foreign, duplicate or tainted resources');
+      }
       if (resource.type === 'openstack_compute_instance_v2') {
         const key = rangeResourceKey(resource.address);
         if (!owns(resource.attributes.metadata) || !isOpenStackIdentifier(String(resource.attributes.id)) || prior.hosts.filter((host: any) => host?.key === key).length !== 1) {
           rejected('native host identity is not proven');
         }
-      } else if ((Array.isArray(resource.attributes.tags) && resource.attributes.tags.length > 0 || typeof resource.attributes.description === 'string') && !ownedOpenStackNeutronTags(resource.attributes.tags, account, rangeId, tags, resource.attributes.description)) {
-        rejected('state resource ownership does not match the range');
+      } else if (openStackTopLevelTypes.has(resource.type)) {
+        if (!ownedOpenStackNeutronTags(resource.attributes.tags, account, rangeId, tags, resource.attributes.description)) {
+          rejected('state resource ownership does not match the range');
+        }
+        const id = typeof resource.attributes.id === 'string' ? resource.attributes.id : '';
+        if (resource.type === 'openstack_networking_subnet_v2' && id) osOwnedIds.subnet.add(id);
+        if (resource.type === 'openstack_networking_router_v2' && id) osOwnedIds.router.add(id);
+        if (resource.type === 'openstack_networking_secgroup_v2' && id) osOwnedIds.secgroup.add(id);
+        if (resource.type === 'openstack_networking_port_v2' && id) osOwnedIds.port.add(id);
+        if (resource.type === 'openstack_networking_floatingip_v2' && id) {
+          osOwnedIds.fip.add(id);
+          if (typeof resource.attributes.address === 'string' && resource.attributes.address) {
+            osOwnedIds.fipAddress.add(resource.attributes.address);
+          }
+        }
+      } else if (resource.type === 'openstack_blockstorage_volume_v3') {
+        if (resource.attributes.metadata !== undefined && !owns(resource.attributes.metadata)) {
+          rejected('state resource ownership does not match the range');
+        }
       }
       continue;
     }
@@ -76,6 +122,50 @@ export function assertRangeStateOwnership(state: WorkspaceState, prior: Variable
     if (['alicloud_instance','tencentcloud_instance'].includes(resource.type)) {
       const key = rangeResourceKey(resource.address);
       if (resource.type !== vmType(account) || !owns(resource.attributes.tags) || resource.attributes.availability_zone !== prior.zone_id || !(account.provider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[a-z0-9]+$/).test(String(resource.attributes.id)) || prior.hosts.filter((host: any) => host?.key === key).length !== 1) rejected('native host identity is not proven');
+    }
+  }
+  if (isOpenStack) {
+    for (const resource of state.instances) {
+      const attrs = resource.attributes;
+      if (resource.type === 'openstack_networking_secgroup_rule_v2') {
+        if (
+          typeof attrs.security_group_id !== 'string' ||
+          !osOwnedIds.secgroup.has(attrs.security_group_id) ||
+          (typeof attrs.remote_group_id === 'string' && attrs.remote_group_id && !osOwnedIds.secgroup.has(attrs.remote_group_id))
+        ) {
+          rejected('state resource ownership does not match the range');
+        }
+      } else if (resource.type === 'openstack_networking_router_interface_v2') {
+        if (
+          typeof attrs.router_id !== 'string' ||
+          !osOwnedIds.router.has(attrs.router_id) ||
+          typeof attrs.subnet_id !== 'string' ||
+          !osOwnedIds.subnet.has(attrs.subnet_id)
+        ) {
+          rejected('state resource ownership does not match the range');
+        }
+      } else if (resource.type === 'openstack_networking_subnet_route_v2') {
+        if (typeof attrs.subnet_id !== 'string' || !osOwnedIds.subnet.has(attrs.subnet_id)) {
+          rejected('state resource ownership does not match the range');
+        }
+      } else if (resource.type === 'openstack_networking_floatingip_associate_v2') {
+        if (
+          typeof attrs.port_id !== 'string' ||
+          !osOwnedIds.port.has(attrs.port_id) ||
+          (typeof attrs.floating_ip === 'string' && attrs.floating_ip && osOwnedIds.fipAddress.size > 0 && !osOwnedIds.fipAddress.has(attrs.floating_ip))
+        ) {
+          rejected('state resource ownership does not match the range');
+        }
+      } else if (resource.type === 'openstack_networking_portforwarding_v2') {
+        if (
+          typeof attrs.floatingip_id !== 'string' ||
+          !osOwnedIds.fip.has(attrs.floatingip_id) ||
+          typeof attrs.internal_port_id !== 'string' ||
+          !osOwnedIds.port.has(attrs.internal_port_id)
+        ) {
+          rejected('state resource ownership does not match the range');
+        }
+      }
     }
   }
 }
@@ -90,7 +180,7 @@ export function assertRangeStateMatchesInventory(state: WorkspaceState, known: R
     alicloud_network_acl:'networkAclIds', tencentcloud_vpc_acl:'networkAclIds',
     alicloud_nat_gateway:'natGatewayIds', tencentcloud_nat_gateway:'natGatewayIds', openstack_networking_router_v2:'natGatewayIds',
     alicloud_eip_address:'eipAllocationIds', tencentcloud_eip:'eipAllocationIds', openstack_networking_floatingip_v2:'eipAllocationIds',
-    tencentcloud_route_table:'routeTableIds',
+    tencentcloud_route_table:'routeTableIds', openstack_networking_subnet_route_v2:'routeTableIds',
     alicloud_snat_entry:'snatEntryIds', tencentcloud_nat_gateway_snat:'snatEntryIds',
     alicloud_forward_entry:'dnatEntryIds', tencentcloud_dnat:'dnatEntryIds', openstack_networking_portforwarding_v2:'dnatEntryIds',
   };
@@ -100,6 +190,16 @@ export function assertRangeStateMatchesInventory(state: WorkspaceState, known: R
     if (['alicloud_vpc','tencentcloud_vpc'].includes(resource.type) && known.vpcId !== resource.attributes.id) rejected('state VPC differs from the platform inventory');
     if (resource.type === 'openstack_networking_network_v2' && typeof resource.attributes.id === 'string') {
       openStackNetworkIds.push(resource.attributes.id);
+    }
+    if (resource.type === 'openstack_networking_port_v2' && typeof resource.attributes.id === 'string') {
+      const portKey = rangeResourceKey(resource.address);
+      if (portKey && !portKey.endsWith('-0') && resource.address.includes('.nics[')) {
+        actual.set('secondaryNetworkInterfaceIds', [
+          ...(actual.get('secondaryNetworkInterfaceIds') ?? []),
+          resource.attributes.id,
+        ]);
+      }
+      continue;
     }
     const field = fields[resource.type]; if (!field) continue;
     actual.set(field,[...(actual.get(field) ?? []),resource.attributes.id as string]);

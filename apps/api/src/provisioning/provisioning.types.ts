@@ -79,6 +79,7 @@ export type ProvisioningAttemptedZoneSummary = {
 export type ProvisioningResourceSummary = RangeResourceSummary & {
   selectedZoneId?: string | null;
   attemptedZones?: ProvisioningAttemptedZoneSummary[] | null;
+  networkIds?: Record<string, string> | null;
   floatingIpIds?: Record<string, string> | null;
   routerIds?: Record<string, string> | null;
   portIds?: Record<string, string> | null;

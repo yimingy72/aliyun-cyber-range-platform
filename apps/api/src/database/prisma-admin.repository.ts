@@ -100,6 +100,7 @@ function workspaceProvider(): CloudProvider {
 
 const schedulingInstanceSelect = {
   cloudWorkspaceId: true,
+  cloudProvider: true,
   id: true, instanceMode: true, singleInstanceBatchId: true, status: true,
   lastJobId: true, ownerUserId: true, expiresAt: true,
 } as const;

@@ -220,15 +220,28 @@ export class SingleInstanceNetworkService {
   }
   private async verifyTencentNetworkAbsent(profile: SingleInstanceNetworkProfileRecord, account: SystemCloudAccountContext) {
     if (account.provider === 'openstack') {
-      if (!account.providerConfig) return;
+      if (!account.providerConfig) {
+        throw new ConflictException('OpenStack default network deletion cannot be verified without providerConfig; preserve the profile and audit');
+      }
       const client = createOpenStackClientForProvisioning(account);
-      const [networks, subnets, secgroups] = await Promise.all([
+      const [networks, subnets, secgroups, routers] = await Promise.all([
         profile.vpcId ? client.listNetworks({ id: profile.vpcId }, account.defaultRegion) : Promise.resolve([]),
         profile.vswitchIds.length ? client.listSubnets({ network_id: profile.vpcId }, account.defaultRegion) : Promise.resolve([]),
         profile.securityGroupId ? client.listSecurityGroups({ id: profile.securityGroupId }, account.defaultRegion) : Promise.resolve([]),
+        client.listRouters({}, account.defaultRegion),
       ]);
       const matchingSubnets = subnets.filter((subnet) => profile.vswitchIds.includes(subnet.id));
-      if (networks.length || matchingSubnets.length || secgroups.length) {
+      const profileTag = profile.workspaceKey
+        ? `SingleInstanceNetworkProfileId=${profile.workspaceKey}`.replace(/,/g, '_').slice(0, 60)
+        : null;
+      const matchingRouters = routers.filter((router) => {
+        if (profileTag && Array.isArray(router.tags) && router.tags.includes(profileTag)) return true;
+        if (profile.workspaceKey && typeof router.description === 'string' && router.description.includes(`(${profile.workspaceKey})`)) {
+          return true;
+        }
+        return false;
+      });
+      if (networks.length || matchingSubnets.length || secgroups.length || matchingRouters.length) {
         throw new ConflictException('OpenStack default network deletion is not confirmed; preserve the profile and audit');
       }
       return;

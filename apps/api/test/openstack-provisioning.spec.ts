@@ -13,7 +13,11 @@ import {
 import { RangeInstancesService } from '../src/admin/range-instances.service';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
 import { SingleInstanceBatchExecutionService } from '../src/admin/single-instance-batch-execution.service';
-import { buildOpenStackSingleBatchMemberTargets } from '../src/admin/single-instance-opentofu-execution.service';
+import { SingleInstanceNetworkService } from '../src/admin/single-instance-network.service';
+import {
+  buildOpenStackSingleBatchMemberTargets,
+  SingleInstanceOpenTofuExecutionService,
+} from '../src/admin/single-instance-opentofu-execution.service';
 import { SingleInstancesService } from '../src/admin/single-instances.service';
 import { isValidCloudDiskId } from '../src/admin/instance-disk-inventory';
 import { buildProvisionJobEvidence } from '../src/admin/provision-job-evidence';
@@ -92,14 +96,21 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
           PATH: '/usr/bin',
           ALICLOUD_ACCESS_KEY: 'should-be-stripped',
           TENCENTCLOUD_SECRET_ID: 'should-be-stripped',
+          OS_PROJECT_ID: 'host-leaked-project-must-be-stripped',
+          OS_PROJECT_NAME: 'host-leaked-name-must-be-stripped',
         },
         skipProviderMirror: true,
       });
 
       expect(appCredRes.env.OS_AUTH_URL).toBe('https://keystone.lab.local:5000/v3');
       expect(appCredRes.env.OS_REGION_NAME).toBe('RegionOne');
-      expect(appCredRes.env.OS_PROJECT_ID).toBe(PROJECT_ID);
+      // P0-1: application_credential must NEVER inject OS_PROJECT_ID / OS_PROJECT_NAME / OS_TENANT_*
+      expect(appCredRes.env.OS_PROJECT_ID).toBeUndefined();
+      expect(appCredRes.env.OS_PROJECT_NAME).toBeUndefined();
+      expect(appCredRes.env.OS_TENANT_ID).toBeUndefined();
+      // P1-1: both OS_INTERFACE and OS_ENDPOINT_TYPE are set
       expect(appCredRes.env.OS_INTERFACE).toBe('public');
+      expect(appCredRes.env.OS_ENDPOINT_TYPE).toBe('public');
       expect(appCredRes.env.OS_INSECURE).toBe('false');
       expect(appCredRes.env.OS_AUTH_TYPE).toBe('v3applicationcredential');
       expect(appCredRes.env.OS_APPLICATION_CREDENTIAL_ID).toBe('app-cred-id-123');
@@ -128,6 +139,7 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
             projectName: 'cyber-range',
             userDomainName: 'Default',
             projectDomainName: 'CorpDomain',
+            endpointInterface: 'internal',
             insecure: true,
           },
         },
@@ -141,6 +153,8 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
       expect(passRes.env.OS_PROJECT_NAME).toBe('cyber-range');
       expect(passRes.env.OS_USER_DOMAIN_NAME).toBe('Default');
       expect(passRes.env.OS_PROJECT_DOMAIN_NAME).toBe('CorpDomain');
+      expect(passRes.env.OS_INTERFACE).toBe('internal');
+      expect(passRes.env.OS_ENDPOINT_TYPE).toBe('internal');
       expect(passRes.env.OS_INSECURE).toBe('true');
       expect(passRes.caCertPath).toBeNull();
       await passRes.cleanup();
@@ -226,7 +240,9 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
     expect(verified.dmz.instanceId).toBe(SERVER_UUID);
   });
 
-  it('verifies OpenStack range state ownership, inventory match, and desiredResources without region-prefixed AZ or i-/ins- ID assumptions', () => {
+  it('verifies OpenStack range state ownership & inventory match including child SG rules, router interfaces, subnet routes, DNAT, and secondary NICs (P0-2)', () => {
+    const SEC_PORT_UUID = 'dd0e8400-e29b-41d4-a716-4466554400dd';
+    const ROUTE_ID = `${SUBNET_UUID}-route-10.99.0.0/24-10.10.1.254`;
     const vars = {
       resource_name_prefix: 'cr-os-1',
       range_instance_id: 'range-os-1',
@@ -238,7 +254,10 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
       default_egress_allow_all: true,
       network_zones: [{ key: 'dmz', name: 'DMZ', cidr: '10.10.1.0/24', enable_snat: true }],
       hosts: [{ key: 'dmz', name: 'DMZ', image_id: IMAGE_UUID, flavor_id: 'flv-1', zone_key: 'dmz', private_ip: '10.10.1.10' }],
-      network_interfaces: [{ key: 'dmz-0', host_key: 'dmz', device_index: 0, zone_key: 'dmz', private_ip: '10.10.1.10' }],
+      network_interfaces: [
+        { key: 'dmz-0', host_key: 'dmz', device_index: 0, zone_key: 'dmz', private_ip: '10.10.1.10' },
+        { key: 'dmz-1', host_key: 'dmz', device_index: 1, zone_key: 'dmz', private_ip: '10.10.1.11' },
+      ],
       security_group_rules: [],
       snat_entries: [],
       eips: [{ key: 'eip-1', mode: 'direct', bind_host_key: 'dmz' }],
@@ -251,6 +270,7 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
         CreatedBy: 'cyber-range-platform',
       },
     };
+    const neutronTags = ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-1', `CloudAccountUid=${openStackAccount.accountUid}`];
     const state = {
       lineage: 'lin-os',
       serial: 1,
@@ -258,68 +278,93 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
         {
           module: 'module.range',
           type: 'openstack_networking_network_v2',
-          name: 'zones',
           address: 'module.range.openstack_networking_network_v2.zones["dmz"]',
           tainted: false,
-          attributes: {
-            id: NET_UUID,
-            tags: ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-1', `CloudAccountUid=${openStackAccount.accountUid}`],
-          },
+          attributes: { id: NET_UUID, tags: neutronTags },
         },
         {
           module: 'module.range',
           type: 'openstack_networking_subnet_v2',
-          name: 'zones',
           address: 'module.range.openstack_networking_subnet_v2.zones["dmz"]',
           tainted: false,
-          attributes: {
-            id: SUBNET_UUID,
-            tags: ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-1', `CloudAccountUid=${openStackAccount.accountUid}`],
-          },
+          attributes: { id: SUBNET_UUID, tags: neutronTags },
+        },
+        {
+          module: 'module.range',
+          type: 'openstack_networking_subnet_route_v2',
+          address: 'module.range.openstack_networking_subnet_route_v2.zone_routes["dmz:000"]',
+          tainted: false,
+          attributes: { id: ROUTE_ID, subnet_id: SUBNET_UUID },
         },
         {
           module: 'module.range',
           type: 'openstack_networking_router_v2',
-          name: 'external',
           address: 'module.range.openstack_networking_router_v2.external[0]',
           tainted: false,
-          attributes: {
-            id: ROUTER_UUID,
-            tags: ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-1', `CloudAccountUid=${openStackAccount.accountUid}`],
-          },
+          attributes: { id: ROUTER_UUID, tags: neutronTags },
+        },
+        {
+          module: 'module.range',
+          type: 'openstack_networking_router_interface_v2',
+          address: 'module.range.openstack_networking_router_interface_v2.external_zones["dmz"]',
+          tainted: false,
+          attributes: { id: 'rif-1', router_id: ROUTER_UUID, subnet_id: SUBNET_UUID },
         },
         {
           module: 'module.range',
           type: 'openstack_networking_secgroup_v2',
-          name: 'nics',
           address: 'module.range.openstack_networking_secgroup_v2.nics["dmz-0"]',
           tainted: false,
-          attributes: {
-            id: SG_UUID,
-            tags: ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-1', `CloudAccountUid=${openStackAccount.accountUid}`],
-          },
+          attributes: { id: SG_UUID, tags: neutronTags },
+        },
+        {
+          module: 'module.range',
+          type: 'openstack_networking_secgroup_rule_v2',
+          address: 'module.range.openstack_networking_secgroup_rule_v2.default_egress["dmz-0"]',
+          tainted: false,
+          attributes: { id: 'sgr-egress-1', security_group_id: SG_UUID, description: 'Default allow all IPv4 egress' },
+        },
+        {
+          module: 'module.range',
+          type: 'openstack_networking_port_v2',
+          address: 'module.range.openstack_networking_port_v2.nics["dmz-0"]',
+          tainted: false,
+          attributes: { id: PORT_UUID, tags: neutronTags },
+        },
+        {
+          module: 'module.range',
+          type: 'openstack_networking_port_v2',
+          address: 'module.range.openstack_networking_port_v2.nics["dmz-1"]',
+          tainted: false,
+          attributes: { id: SEC_PORT_UUID, tags: neutronTags },
         },
         {
           module: 'module.range',
           type: 'openstack_compute_instance_v2',
-          name: 'hosts',
           address: 'module.range.openstack_compute_instance_v2.hosts["dmz"]',
           tainted: false,
-          attributes: {
-            id: SERVER_UUID,
-            metadata: { ...vars.tags },
-          },
+          attributes: { id: SERVER_UUID, metadata: { ...vars.tags } },
         },
         {
           module: 'module.range',
           type: 'openstack_networking_floatingip_v2',
-          name: 'eips',
           address: 'module.range.openstack_networking_floatingip_v2.eips["eip-1"]',
           tainted: false,
-          attributes: {
-            id: FIP_UUID,
-            tags: ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-1', `CloudAccountUid=${openStackAccount.accountUid}`],
-          },
+          attributes: { id: FIP_UUID, address: '203.0.113.10', tags: neutronTags },
+        },
+        {
+          module: 'module.range',
+          type: 'openstack_networking_floatingip_associate_v2',
+          address: 'module.range.openstack_networking_floatingip_associate_v2.direct["eip-1"]',
+          tainted: false,
+          attributes: { id: 'fipa-1', floating_ip: '203.0.113.10', port_id: PORT_UUID },
+        },
+        {
+          module: 'module.range',
+          type: 'openstack_networking_portforwarding_v2',
+          address: 'module.range.openstack_networking_portforwarding_v2.dnat["http"]',
+          tainted: false,
+          attributes: { id: DNAT_UUID, floatingip_id: FIP_UUID, internal_port_id: PORT_UUID, description: 'Range DNAT http' },
         },
       ],
     };
@@ -327,6 +372,13 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
     expect(() =>
       assertRangeStateOwnership(state, vars, openStackAccount, 'range-os-1'),
     ).not.toThrow();
+
+    // Foreign child security group rule referencing an unowned SG must be rejected
+    const badState = structuredClone(state);
+    badState.instances[6].attributes.security_group_id = 'foreign-sg-id';
+    expect(() =>
+      assertRangeStateOwnership(badState, vars, openStackAccount, 'range-os-1'),
+    ).toThrow('ownership does not match');
 
     expect(() =>
       assertRangeStateMatchesInventory(
@@ -342,10 +394,13 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
           },
           vpcId: NET_UUID,
           subnetIds: { dmz: SUBNET_UUID },
+          routeTableIds: { 'dmz:000': ROUTE_ID },
           securityGroupIds: { 'dmz-0': SG_UUID },
+          secondaryNetworkInterfaceIds: { 'dmz-1': SEC_PORT_UUID },
           hostIds: { dmz: SERVER_UUID },
           natGatewayIds: { external: ROUTER_UUID },
           eipAllocationIds: { 'eip-1': FIP_UUID },
+          dnatEntryIds: { http: DNAT_UUID },
         },
         openStackAccount,
       ),
@@ -418,6 +473,11 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
                     type: 'openstack_networking_network_v2',
                   },
                   {
+                    address: 'module.range.openstack_networking_router_v2.external[0]',
+                    mode: 'managed',
+                    type: 'openstack_networking_router_v2',
+                  },
+                  {
                     address: 'module.range.openstack_compute_instance_v2.hosts["dmz"]',
                     mode: 'managed',
                     type: 'openstack_compute_instance_v2',
@@ -432,6 +492,12 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
             address: 'module.range.openstack_networking_network_v2.zones["dmz"]',
             mode: 'managed',
             type: 'openstack_networking_network_v2',
+            change: { actions: ['create'] },
+          },
+          {
+            address: 'module.range.openstack_networking_router_v2.external[0]',
+            mode: 'managed',
+            type: 'openstack_networking_router_v2',
             change: { actions: ['create'] },
           },
           {
@@ -458,6 +524,21 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
                   index_key: 'dmz',
                   attributes: {
                     id: NET_UUID,
+                    tags: ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-e2e'],
+                  },
+                },
+              ],
+            },
+            {
+              module: 'module.range',
+              mode: 'managed',
+              type: 'openstack_networking_router_v2',
+              name: 'external',
+              instances: [
+                {
+                  index_key: 0,
+                  attributes: {
+                    id: ROUTER_UUID,
                     tags: ['CreatedBy=cyber-range-platform', 'CloudProvider=openstack', 'RangeInstanceId=range-os-e2e'],
                   },
                 },
@@ -613,11 +694,15 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
       expect(result.resourceSummary).toMatchObject({
         mode: 'opentofu',
         vpcId: NET_UUID,
+        networkIds: { dmz: NET_UUID },
         hostIds: { dmz: SERVER_UUID },
+        natGatewayIds: { external: ROUTER_UUID },
         eipAllocationIds: { 'eip-1': FIP_UUID },
         floatingIpIds: { 'eip-1': FIP_UUID },
         dnatEntryIds: { http: DNAT_UUID },
       });
+      // P2-1: Router UUID must not be duplicated under both 'external' and '0'
+      expect(Object.keys(result.resourceSummary.natGatewayIds ?? {})).toEqual(['external']);
       expect(result.resourceSummary.hostDetails?.dmz).toMatchObject({
         instanceId: SERVER_UUID,
         privateIp: '10.30.1.10',
@@ -1274,5 +1359,142 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
       if (prevLimit === undefined) delete process.env.OPENSTACK_MAX_CONCURRENT_PROVISION_JOBS;
       else process.env.OPENSTACK_MAX_CONCURRENT_PROVISION_JOBS = prevLimit;
     }
+  });
+
+  it('enforces fail-closed when providerConfig is missing, checks primary ports/multi-zone networks/routers, cleans partial Port/FIP on failed create, and validates OpenStack launch confirmation disk/password (P1-4, P1-5, P1-7)', async () => {
+    const accountWithoutProviderConfig = { ...openStackAccount, providerConfig: null } as any;
+
+    // 1. P1-5: Fail-closed when providerConfig is missing
+    const worker = new ProvisioningWorkerService(
+      {} as any,
+      { mode: 'opentofu' } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    await expect(
+      (worker as any).findResidualCloudResources({ mode: 'opentofu', vpcId: NET_UUID }, accountWithoutProviderConfig, 'range-1'),
+    ).rejects.toThrow('providerConfig');
+
+    const netService = new SingleInstanceNetworkService({} as any, {} as any, {} as any, {} as any);
+    await expect(
+      (netService as any).verifyTencentNetworkAbsent({ vpcId: NET_UUID, vswitchIds: [SUBNET_UUID], securityGroupId: SG_UUID, workspaceKey: 'ws-net-1' }, accountWithoutProviderConfig),
+    ).rejects.toThrow('providerConfig');
+
+    const batchExec = new SingleInstanceBatchExecutionService(
+      { getRangeInstanceById: jest.fn().mockResolvedValue(null) } as any,
+      {} as any,
+    );
+    await expect(
+      batchExec.assertInstanceDisksAbsent({ id: 'i1', resourceSummary: {} } as any, accountWithoutProviderConfig),
+    ).rejects.toThrow('providerConfig');
+    await expect(
+      batchExec.assertNetworkUnused({ vpcId: NET_UUID } as any, accountWithoutProviderConfig),
+    ).rejects.toThrow('providerConfig');
+
+    // 2. P1-5: findOpenStackResidualResources without rangeInstanceId (e.g., retiredResources) checks primary portIds & multi-zone networkIds
+    const NET_ZONE_2 = 'ee0e8400-e29b-41d4-a716-4466554400ee';
+    jest.spyOn(OpenStackClient.prototype, 'listNetworks').mockResolvedValue([
+      { id: NET_ZONE_2, name: 'zone-2-net', subnets: [], tags: [] },
+    ]);
+    jest.spyOn(OpenStackClient.prototype, 'listPorts').mockResolvedValue([
+      { id: PORT_UUID, name: 'dmz-0-port', networkId: NET_UUID, fixedIps: [], securityGroups: [] },
+    ]);
+    const retiredResiduals = await (worker as any).findResidualCloudResources(
+      {
+        mode: 'opentofu',
+        vpcId: NET_UUID,
+        networkIds: { dmz: NET_UUID, internal: NET_ZONE_2 },
+        portIds: { 'dmz-0': PORT_UUID },
+      } as any,
+      openStackAccount,
+    );
+    expect(retiredResiduals).toEqual(expect.arrayContaining([`vpc:${NET_ZONE_2}`, `port:${PORT_UUID}`]));
+
+    // 3. P1-5: SingleInstanceNetworkService also rejects when a Neutron router for the profile remains
+    jest.spyOn(OpenStackClient.prototype, 'listNetworks').mockResolvedValue([]);
+    jest.spyOn(OpenStackClient.prototype, 'listSubnets').mockResolvedValue([]);
+    jest.spyOn(OpenStackClient.prototype, 'listSecurityGroups').mockResolvedValue([]);
+    jest.spyOn(OpenStackClient.prototype, 'listRouters').mockResolvedValue([
+      { id: ROUTER_UUID, name: 'single-router', description: 'Platform-managed single-instance router (ws-net-1)', tags: [] },
+    ]);
+    await expect(
+      (netService as any).verifyTencentNetworkAbsent(
+        { vpcId: NET_UUID, vswitchIds: [SUBNET_UUID], securityGroupId: SG_UUID, workspaceKey: 'ws-net-1' },
+        openStackAccount,
+      ),
+    ).rejects.toThrow('deletion is not confirmed');
+
+    // 4. P1-4: SingleInstanceOpenTofuExecutionService readState detects orphaned Port + FIP when Nova VM failed
+    const tmpBatchRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'os-partial-batch-'));
+    try {
+      await fs.writeFile(
+        path.join(tmpBatchRoot, 'terraform.tfstate'),
+        JSON.stringify({
+          version: 4,
+          lineage: 'partial-lin',
+          serial: 1,
+          resources: [
+            {
+              module: 'module.single_batch',
+              mode: 'managed',
+              type: 'openstack_networking_port_v2',
+              name: 'members',
+              instances: [{ index_key: 'inst-orphan', attributes: { id: PORT_UUID, all_fixed_ips: ['10.0.1.9'] } }],
+            },
+            {
+              module: 'module.single_batch',
+              mode: 'managed',
+              type: 'openstack_networking_floatingip_v2',
+              name: 'members',
+              instances: [{ index_key: 'inst-orphan', attributes: { id: FIP_UUID, address: '203.0.113.99' } }],
+            },
+          ],
+        }),
+        'utf8',
+      );
+      const execService = new SingleInstanceOpenTofuExecutionService(
+        {} as any,
+        {} as any,
+        {} as any,
+        { projectRootDir: REPO_ROOT, workspacesRootDir: tmpBatchRoot, runner: {} as any },
+      );
+      const ctx: any = {
+        lease: { batchId: 'b1' },
+        workspace: tmpBatchRoot,
+        manifest: { identity: { provider: 'openstack', accountUid: openStackAccount.accountUid, contextId: openStackAccount.cloudAccountContextId, ownerId: 'u1' }, members: {} },
+        knownIds: new Map(),
+      };
+      const members = await (execService as any).readState(ctx);
+      expect(members.size).toBe(0);
+      expect(ctx.partialStateMemberIds.has('inst-orphan')).toBe(true);
+      expect(ctx.partialFloatingIpMemberIds.has('inst-orphan')).toBe(true);
+    } finally {
+      await fs.rm(tmpBatchRoot, { recursive: true, force: true });
+    }
+
+    // 5. P1-7 & P1-3: prepareLaunchConfirmation resolves OpenStack min_disk (default 40 GiB) & password validation
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue({
+      id: IMAGE_UUID,
+      name: 'ubuntu-min60',
+      status: 'active',
+      minDisk: 60,
+      tags: [],
+      properties: {},
+    } as OpenStackImage);
+    const singleService = new SingleInstancesService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    jest.spyOn(singleService as any, 'privateLaunchTarget').mockResolvedValue({
+      image: { id: 'asset-1', provider: 'openstack', imageId: IMAGE_UUID, displayName: 'Ubuntu', regionId: 'RegionOne' },
+      account: openStackAccount,
+    });
+    const confirmation = await singleService.prepareLaunchConfirmation(
+      { platformImageAssetId: 'asset-1', name: 'os-vm', cpu: 2, memory: 4, quantity: 1, expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+      'u1',
+    );
+    expect(confirmation.summary.systemDiskSize).toBe(60);
+    expect(() => (singleService as any).assertProvidedOpenStackPassword('123')).toThrow('6-128');
+    expect(() => (singleService as any).assertProvidedOpenStackPassword('GoodPass\nInjected')).toThrow('换行');
+    expect(() => (singleService as any).assertProvidedOpenStackPassword('GoodPass#2026')).not.toThrow();
   });
 });

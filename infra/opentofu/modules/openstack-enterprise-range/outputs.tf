@@ -95,7 +95,7 @@ output "hosts" {
           security_group_id     = try(openstack_networking_secgroup_v2.nics[nic.key].id, null)
           private_ip            = try(openstack_networking_port_v2.nics[nic.key].all_fixed_ips[0], nic.private_ip)
           secondary_ips         = nic.secondary_ips
-          allowed_address_pairs = local.nic_allowed_address_pairs[nic.key]
+          allowed_address_pairs = nic.port_security_enabled == false ? [] : local.nic_allowed_address_pairs[nic.key]
           mac_address           = openstack_networking_port_v2.nics[nic.key].mac_address
         }
       ]

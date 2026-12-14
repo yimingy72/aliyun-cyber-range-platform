@@ -16,7 +16,7 @@ export type BuildOpenStackUserDataInput = {
   isWindows?: boolean;
   hostName?: string;
   bootstrapScripts?: OpenStackBootstrapScriptPart[];
-  customUserData?: string | null;
+  customUserData?: string | string[] | null;
 };
 
 type MimePart = {
@@ -35,7 +35,8 @@ function assertValidCredentials(username: string, password: string): void {
 }
 
 function escapePowerShellSingleQuoted(value: string): string {
-  return value.replace(/'/g, "''");
+  // PowerShell treats both ASCII single quotes and Unicode curly single quotes (\u2018-\u201b) as string delimiters.
+  return value.replace(/['\u2018-\u201b]/g, '$&$&');
 }
 
 function buildLinuxCredentialCloudConfig(input: {
@@ -46,6 +47,11 @@ function buildLinuxCredentialCloudConfig(input: {
   const isRoot = input.username === 'root';
   const lines: string[] = [
     '#cloud-config',
+    'merge_how:',
+    '  - name: list',
+    '    settings: [append]',
+    '  - name: dict',
+    '    settings: [no_replace, recurse_list]',
     'ssh_pwauth: true',
   ];
 
@@ -78,7 +84,7 @@ function buildLinuxCredentialCloudConfig(input: {
     `  - [sh, -lc, ${JSON.stringify(
       [
         'mkdir -p /etc/ssh/sshd_config.d',
-        'printf "PasswordAuthentication yes\\n' + (isRoot ? 'PermitRootLogin yes\\n' : '') + '" > /etc/ssh/sshd_config.d/99-cyber-range-auth.conf',
+        'printf "PasswordAuthentication yes\\n' + (isRoot ? 'PermitRootLogin yes\\n' : '') + '" > /etc/ssh/sshd_config.d/00-cyber-range-auth.conf',
         'if [ -f /etc/ssh/sshd_config ]; then sed -i -E "s/^[#[:space:]]*PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config' +
           (isRoot ? '; sed -i -E "s/^[#[:space:]]*PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config' : '') +
           '; fi',
@@ -87,13 +93,14 @@ function buildLinuxCredentialCloudConfig(input: {
     )}]`,
   );
   // Security (#15): block non-root local users from reading OpenStack metadata (169.254.169.254)
-  // to prevent low-privilege shells in lab VMs from exfiltrating bootstrap passwords, and scrub cached user-data.
+  // to prevent low-privilege shells in lab VMs from exfiltrating bootstrap passwords, and scrub cached user-data
+  // without deleting /var/lib/cloud/instances/*/scripts/* before cc_scripts_user runs.
   lines.push(
     `  - [sh, -lc, ${JSON.stringify(
       [
         'if command -v iptables >/dev/null 2>&1; then iptables -C OUTPUT -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I OUTPUT 1 -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP; fi',
         'if command -v nft >/dev/null 2>&1; then nft add table inet cr_meta_guard 2>/dev/null || true; nft add chain inet cr_meta_guard output "{ type filter hook output priority 0; policy accept; }" 2>/dev/null || true; nft add rule inet cr_meta_guard output ip daddr 169.254.169.254 meta skuid != 0 drop 2>/dev/null || true; fi',
-        'rm -rf /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i /var/lib/cloud/instances/*/user-data.txt* /var/lib/cloud/instances/*/scripts/* 2>/dev/null || true',
+        'rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i /var/lib/cloud/instances/*/user-data.txt* 2>/dev/null || true',
       ].join(' ; '),
     )}]`,
   );
@@ -266,12 +273,18 @@ export function buildOpenStackUserData(input: BuildOpenStackUserDataInput): stri
   const scripts = (input.bootstrapScripts ?? []).filter(
     (script) => typeof script?.content === 'string' && script.content.trim().length > 0,
   );
-  const customUserData = input.customUserData?.trim() ? input.customUserData : null;
+  const customUserDataList = (
+    Array.isArray(input.customUserData)
+      ? input.customUserData
+      : input.customUserData
+        ? [input.customUserData]
+        : []
+  ).filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
 
   if (isWindows) {
     const extraScripts = [
       ...scripts.map((script) => script.content),
-      ...(customUserData ? [customUserData] : []),
+      ...customUserDataList,
     ];
     return assertUserDataWithinNovaLimit(
       buildWindowsCloudbaseInitScript({
@@ -289,7 +302,7 @@ export function buildOpenStackUserData(input: BuildOpenStackUserDataInput): stri
     hostName: input.hostName,
   });
 
-  if (scripts.length === 0 && !customUserData) {
+  if (scripts.length === 0 && customUserDataList.length === 0) {
     return assertUserDataWithinNovaLimit(credentialCloudConfig);
   }
 
@@ -316,17 +329,17 @@ export function buildOpenStackUserData(input: BuildOpenStackUserDataInput): stri
     });
   }
 
-  if (customUserData) {
-    const existingMultipart = extractExistingMultipartParts(customUserData);
+  for (const [index, customEntry] of customUserDataList.entries()) {
+    const existingMultipart = extractExistingMultipartParts(customEntry);
     if (existingMultipart) {
       parts.push(...existingMultipart);
     } else {
-      const contentType = detectLinuxPartContentType({ content: customUserData });
+      const contentType = detectLinuxPartContentType({ content: customEntry });
       const ext = contentType === 'text/cloud-config' ? 'yaml' : 'sh';
       parts.push({
         contentType,
-        filename: `90-custom-user-data.${ext}`,
-        body: normalizeLinuxPartBody(contentType, customUserData),
+        filename: `${90 + index}-custom-user-data.${ext}`,
+        body: normalizeLinuxPartBody(contentType, customEntry),
       });
     }
   }

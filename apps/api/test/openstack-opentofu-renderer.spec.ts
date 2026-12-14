@@ -316,6 +316,9 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
         'dmz-web': false,
         'app-srv': true,
       },
+      hostCustomUserData: {
+        'app-srv': '<powershell>\nWrite-Host "extra-win-script"\n</powershell>',
+      },
       hostPortSecurityEnabled: {
         'dmz-web': { 1: false },
       },
@@ -339,13 +342,16 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
     expect(nic1?.port_security_enabled).toBe(false);
     expect(nic1?.allowed_address_pairs).toEqual([]);
 
-    // Item #5: Windows DNS host merges #ps1_sysnative DNS config with password & 169.254.169.254 firewall rule
+    // Item #5 + P1-3: Windows DNS host merges #ps1_sysnative DNS config + customUserData with zero residual directives
     const winUserData = rendered.host_user_data['app-srv'];
     expect(winUserData.startsWith('#ps1_sysnative\n')).toBe(true);
     expect(winUserData).toContain('WinDnsPass#2026');
     expect(winUserData).toContain('10.20.2.5');
+    expect(winUserData).toContain('extra-win-script');
     expect(winUserData).toContain('169.254.169.254/32');
     expect(winUserData.match(/#ps1_sysnative/g)?.length).toBe(1);
+    expect(winUserData).not.toContain('<powershell>');
+    expect(winUserData).not.toContain('</powershell>');
 
     // Single-instance batch renderer also propagates enable_neutron_tags=false
     const batchVars = new OpenStackOpenTofuRenderer().render({
@@ -372,14 +378,23 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
     });
     expect(batchVars.enable_neutron_tags).toBe(false);
 
-    // Real OpenTofu module HCL implements port_security_enabled + no_security_groups + enable_neutron_tags
+    // Real OpenTofu module HCL implements port_security_enabled (omitted when true), no_security_groups, remote_group precondition, and enable_neutron_tags
     const rangeMainHcl = await fs.readFile(
       path.join(REPO_ROOT, 'infra/opentofu/modules/openstack-enterprise-range/main.tf'),
       'utf8',
     );
-    expect(rangeMainHcl).toContain('port_security_enabled = each.value.port_security_enabled != false');
+    expect(rangeMainHcl).toContain('port_security_enabled = each.value.port_security_enabled == false ? false : null');
     expect(rangeMainHcl).toContain('no_security_groups    = each.value.port_security_enabled == false ? true : null');
+    expect(rangeMainHcl).toContain('contains(keys(local.nics_with_port_security), each.value.remote_group_nic_key)');
     expect(rangeMainHcl).toContain('var.enable_neutron_tags');
+
+    // P0-3: single-instance batch FIP association uses member-scoped port reference, never collection-level depends_on
+    const batchMainHcl = await fs.readFile(
+      path.join(REPO_ROOT, 'infra/opentofu/modules/openstack-single-instance-batch/main.tf'),
+      'utf8',
+    );
+    expect(batchMainHcl).toContain('openstack_compute_instance_v2.members[each.key].network[0].port');
+    expect(batchMainHcl).not.toContain('depends_on = [openstack_compute_instance_v2.members]');
   });
 
   it('rejects DROP security group rules and DNAT when floating-ip-port-forwarding is unsupported', () => {

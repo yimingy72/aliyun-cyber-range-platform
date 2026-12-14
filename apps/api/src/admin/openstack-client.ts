@@ -1424,7 +1424,7 @@ export class OpenStackClient {
         securityGroupRule: parseQuotaDetail(quota.security_group_rule),
       };
     } catch (error) {
-      if (!(error instanceof OpenStackRequestError) || ![404, 405, 501].includes(error.status)) {
+      if (!(error instanceof OpenStackRequestError) || ![403, 404, 405, 501].includes(error.status)) {
         throw error;
       }
     }

@@ -55,7 +55,7 @@ type BeforeSingleCreate = (item: SingleInstanceExecutionItem) => Promise<boolean
 type StateMember = { id: string; diskId: string; privateIp: string | null; publicIp: string | null; floatingIpId?: string | null; status: string; tainted: boolean; tags: Record<string, string> };
 type Plan = { format_version: string; resource_changes?: Array<{ address: string; type: string; mode?: string; change: { actions: string[] } }> };
 type Context = { lease: SingleInstanceOpenTofuBatchLease; items: SingleInstanceExecutionItem[]; batch: SingleInstanceBatchWithInstancesRecord;
-  account: SystemCloudAccountContext; manifest: Manifest; workspace: string; secrets: string[]; env: NodeJS.ProcessEnv; cleanupRunnerEnv?: () => Promise<void>; neutronTagsSupported?: boolean; state: Map<string, StateMember>; knownIds: Map<string, string[]>; rejectedCreateIds?: Set<string> };
+  account: SystemCloudAccountContext; manifest: Manifest; workspace: string; secrets: string[]; env: NodeJS.ProcessEnv; cleanupRunnerEnv?: () => Promise<void>; neutronTagsSupported?: boolean; partialStateMemberIds?: Set<string>; partialFloatingIpMemberIds?: Set<string>; state: Map<string, StateMember>; knownIds: Map<string, string[]>; rejectedCreateIds?: Set<string> };
 const MODULE_PATH = 'infra/opentofu/modules/alicloud-single-instance-batch';
 const OPENSTACK_BATCH_RESOURCE_TYPES = new Set([
   'openstack_networking_port_v2',
@@ -677,7 +677,8 @@ export class SingleInstanceOpenTofuExecutionService {
       ? ids.flatMap((id) =>
           buildOpenStackSingleBatchMemberTargets(
             id,
-            openStackAllocateFip || Boolean(destroy && context.state.get(id)?.floatingIpId),
+            openStackAllocateFip ||
+              Boolean(destroy && (context.state.get(id)?.floatingIpId || context.partialFloatingIpMemberIds?.has(id))),
           ),
         )
       : ids.map(id => `module.single_batch.${resourceType(context)}.members[${JSON.stringify(id)}]`);
@@ -902,7 +903,9 @@ export class SingleInstanceOpenTofuExecutionService {
       const failed: SingleInstanceExecutionItem[] = [];
       for (const item of items) if (!completed.includes(item) && await this.itemCurrent(item)) failed.push(item);
       if (!failed.length) { await this.finishOperation(context); return; }
-      const tracked = failed.filter(item => context.state.has(item.instance.id));
+      const tracked = failed.filter(
+        item => context.state.has(item.instance.id) || context.partialStateMemberIds?.has(item.instance.id),
+      );
       if (tracked.length) {
         await this.rememberTrackedResources(context, tracked, true);
         await this.writeInputs(context);
@@ -911,7 +914,9 @@ export class SingleInstanceOpenTofuExecutionService {
         context.state = await this.readState(context);
       }
       for (const item of tracked) {
-        if (context.state.has(item.instance.id)) throw new Error('Partial OpenTofu cleanup left a tracked member');
+        if (context.state.has(item.instance.id) || context.partialStateMemberIds?.has(item.instance.id)) {
+          throw new Error('Partial OpenTofu cleanup left a tracked member');
+        }
         await this.assertAbsent(context, item);
         await this.markFailures([item], message, false, true);
       }
@@ -1061,6 +1066,8 @@ export class SingleInstanceOpenTofuExecutionService {
     await this.assertCompleteStateMaterial(context.workspace);
     const state = await readJson<{ version: number; lineage: string; resources?: Array<{ mode: string; type: string; name: string; module: string; instances: Array<{ index_key: string; status?: string; deposed?: string; attributes: Record<string, unknown> }> }> }>(path.join(context.workspace, 'terraform.tfstate'));
     const members = new Map<string, StateMember>();
+    context.partialStateMemberIds = new Set<string>();
+    context.partialFloatingIpMemberIds = new Set<string>();
     if (!state) return members;
     if (state.version !== 4 || !state.lineage || !Array.isArray(state.resources)) throw new Error('OpenTofu batch state identity is malformed');
     const isOpenStack = context.manifest.identity.provider === 'openstack';
@@ -1074,14 +1081,29 @@ export class SingleInstanceOpenTofuExecutionService {
         }
         if (resource.type === 'openstack_networking_port_v2') {
           for (const entry of resource.instances) {
+            if (typeof entry.index_key === 'string' && entry.index_key) {
+              context.partialStateMemberIds.add(entry.index_key);
+            }
             const fixedIps = Array.isArray(entry.attributes?.all_fixed_ips) ? entry.attributes.all_fixed_ips : [];
             if (typeof fixedIps[0] === 'string' && fixedIps[0]) portIpsByKey.set(entry.index_key, fixedIps[0]);
           }
         }
         if (resource.type === 'openstack_networking_floatingip_v2') {
           for (const entry of resource.instances) {
+            if (typeof entry.index_key === 'string' && entry.index_key) {
+              context.partialStateMemberIds.add(entry.index_key);
+              context.partialFloatingIpMemberIds.add(entry.index_key);
+            }
             if (typeof entry.attributes?.id === 'string' && typeof entry.attributes?.address === 'string') {
               floatingIpByKey.set(entry.index_key, { id: entry.attributes.id, address: entry.attributes.address });
+            }
+          }
+        }
+        if (resource.type === 'openstack_networking_floatingip_associate_v2') {
+          for (const entry of resource.instances) {
+            if (typeof entry.index_key === 'string' && entry.index_key) {
+              context.partialStateMemberIds.add(entry.index_key);
+              context.partialFloatingIpMemberIds.add(entry.index_key);
             }
           }
         }

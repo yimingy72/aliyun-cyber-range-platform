@@ -278,7 +278,9 @@ export class SingleInstancesService {
     const { image, account } = await this.privateLaunchTarget(input.platformImageAssetId, currentUserId);
     const systemDiskSize = image.provider === 'alibaba_cloud'
       ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, image.imageId, account)
-      : input.systemDiskSize ?? 50;
+      : image.provider === 'openstack'
+        ? await this.resolveOpenStackSystemDiskSize(input.systemDiskSize, image.imageId, account)
+        : input.systemDiskSize ?? 50;
     const ingress = 'All protocols and ports from 0.0.0.0/0';
     return {
       targetId: image.id,
@@ -360,6 +362,8 @@ export class SingleInstancesService {
     const password = input.password?.trim();
     if (password && accountContext.provider === 'alibaba_cloud') {
       this.assertProvidedLaunchPassword(password, await this.launchUsername(launchImage));
+    } else if (password && accountContext.provider === 'openstack') {
+      this.assertProvidedOpenStackPassword(password);
     }
     const [availabilityResult, diskSizeResult] = await Promise.allSettled([
       this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext),
@@ -474,6 +478,7 @@ export class SingleInstancesService {
     const runtimeUsername = await this.launchUsername(image);
     const sharedPassword = input.password?.trim() || null;
     if (sharedPassword && accountContext.provider === 'alibaba_cloud') this.assertProvidedLaunchPassword(sharedPassword, runtimeUsername);
+    else if (sharedPassword && accountContext.provider === 'openstack') this.assertProvidedOpenStackPassword(sharedPassword);
     const quantity = input.quantity;
     const preparedMembers: CreateRangeInstanceInput[] = [];
     for (let index = 0; index < quantity; index += 1) {
@@ -735,6 +740,12 @@ export class SingleInstancesService {
     if (image.runtimeUsername) return image.runtimeUsername;
     const snapshot = image.sourceSnapshotId ? await this.adminRepository.getImageSnapshotById(image.sourceSnapshotId) : null;
     return imageUsername(snapshot);
+  }
+
+  private assertProvidedOpenStackPassword(password: string) {
+    if (password.length < 6 || password.length > 128 || /[\r\n\0]/.test(password)) {
+      throw new BadRequestException('OpenStack 实例登录密码长度需在 6-128 字符之间，且不能包含换行符或空字节。');
+    }
   }
 
   private assertProvidedLaunchPassword(password: string, runtimeUsername: string) {

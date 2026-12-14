@@ -460,7 +460,7 @@ describe('OpenStack Flavor scheduler & Nova/Neutron/Cinder quota preflight', () 
         });
       }
       if (target.includes('/details.json')) {
-        return jsonResp({ NeutronError: { type: 'HTTPNotFound' } }, 404);
+        return jsonResp({ NeutronError: { type: 'PolicyNotAuthorized' } }, 403);
       }
       if (target.endsWith(`/v2.0/quotas/${PROJECT_ID}`)) {
         return jsonResp({

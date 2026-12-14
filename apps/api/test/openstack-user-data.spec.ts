@@ -16,16 +16,24 @@ describe('OpenStack cloud-init / cloudbase-init user_data injection & update pre
     });
 
     expect(userData.startsWith('#cloud-config\n')).toBe(true);
+    // P0-4: merge_how prevents template #cloud-config from clobbering runcmd/users/chpasswd
+    expect(userData).toContain('merge_how:');
+    expect(userData).toContain('settings: [append]');
+    expect(userData).toContain('settings: [no_replace, recurse_list]');
     expect(userData).toContain('ssh_pwauth: true');
     expect(userData).toContain('disable_root: false');
     expect(userData).toContain('hostname: "web-dmz-01"');
     expect(userData).toContain(`- ${JSON.stringify(`root:${specialPassword}`)}`);
     expect(userData).toContain('PasswordAuthentication yes');
     expect(userData).toContain('PermitRootLogin yes');
-    // Item #15: block non-root metadata reads (169.254.169.254) + scrub cached cloud-init user-data
+    // P0-4: 00-cyber-range-auth.conf wins over Ubuntu 60-cloudimg-settings.conf
+    expect(userData).toContain('/etc/ssh/sshd_config.d/00-cyber-range-auth.conf');
+    expect(userData).not.toContain('99-cyber-range-auth.conf');
+    // Item #15 + P0-4: block non-root metadata reads (169.254.169.254) + scrub user-data.txt without deleting scripts/*
     expect(userData).toContain('iptables -I OUTPUT 1 -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP');
     expect(userData).toContain('ip daddr 169.254.169.254 meta skuid != 0 drop');
     expect(userData).toContain('/var/lib/cloud/instance/user-data.txt');
+    expect(userData).not.toContain('/scripts/*');
   });
 
   it('creates non-root Linux user when username is not root', () => {
@@ -74,8 +82,8 @@ describe('OpenStack cloud-init / cloudbase-init user_data injection & update pre
     expect(first).toContain('"root:RangePassword123!"');
   });
 
-  it('generates Windows cloudbase-init #ps1_sysnative script with safe single-quote escaping and script merging', () => {
-    const passwordWithQuotes = `Win'Pass'123!$`;
+  it('generates Windows cloudbase-init #ps1_sysnative script with safe ASCII + Unicode smart-quote escaping and multi-script directive stripping', () => {
+    const passwordWithQuotes = `Win'Pass\u2018Curly\u2019123!$`;
     const userData = buildOpenStackUserData({
       username: 'Administrator',
       password: passwordWithQuotes,
@@ -88,16 +96,22 @@ describe('OpenStack cloud-init / cloudbase-init user_data injection & update pre
           content: '#ps1_sysnative\nInstall-WindowsFeature Web-Server',
         },
       ],
-      customUserData: '<powershell>\nNew-Item -Path C:\\range-ready.txt -ItemType File\n</powershell>',
+      customUserData: [
+        '#ps1_sysnative\nWrite-Host "dns-step"',
+        '<powershell>\nNew-Item -Path C:\\range-ready.txt -ItemType File\n</powershell>',
+      ],
     });
 
     expect(userData.startsWith('#ps1_sysnative\n')).toBe(true);
     expect(userData).toContain("$crUser = 'Administrator'");
-    expect(userData).toContain("$crPass = 'Win''Pass''123!$'");
+    expect(userData).toContain("$crPass = 'Win''Pass\u2018\u2018Curly\u2019\u2019123!$'");
     expect(userData).toContain("Rename-Computer -NewName 'WIN-DC01'");
     expect(userData).toContain('Install-WindowsFeature Web-Server');
+    expect(userData).toContain('Write-Host "dns-step"');
     expect(userData).toContain('New-Item -Path C:\\range-ready.txt -ItemType File');
     expect(userData.match(/#ps1_sysnative/g)?.length).toBe(1);
+    expect(userData).not.toContain('<powershell>');
+    expect(userData).not.toContain('</powershell>');
     // Item #15: Windows Firewall blocks outbound 169.254.169.254 + scrubs cloudbase-init logs
     expect(userData).toContain('New-NetFirewallRule');
     expect(userData).toContain('169.254.169.254/32');

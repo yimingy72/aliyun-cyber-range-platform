@@ -70,20 +70,17 @@ export async function buildOpenStackRunnerEnv(input: {
     throw new Error('OpenStack 区域（OS_REGION_NAME）缺失，无法构建 OpenTofu 运行环境。');
   }
 
+  const endpointInterface = config.endpointInterface ?? 'public';
   const osEnv: NodeJS.ProcessEnv = {
     OS_AUTH_URL: normalizeOpenStackKeystoneV3Url(config.authUrl),
     OS_REGION_NAME: runtimeConfig.defaultRegion.trim(),
-    OS_INTERFACE: config.endpointInterface ?? 'public',
+    OS_INTERFACE: endpointInterface,
+    OS_ENDPOINT_TYPE: endpointInterface,
     OS_INSECURE: config.insecure === true ? 'true' : 'false',
   };
 
-  if (config.projectId?.trim()) {
-    osEnv.OS_PROJECT_ID = config.projectId.trim();
-  } else if (config.projectName?.trim()) {
-    osEnv.OS_PROJECT_NAME = config.projectName.trim();
-  }
-
   if (config.authType === 'application_credential') {
+    // Keystone v3 rejects application_credential requests that also include project/tenant scope variables.
     osEnv.OS_AUTH_TYPE = 'v3applicationcredential';
     osEnv.OS_APPLICATION_CREDENTIAL_ID = runtimeConfig.accessKeyId.trim();
     osEnv.OS_APPLICATION_CREDENTIAL_SECRET = runtimeConfig.accessKeySecret;
@@ -94,6 +91,11 @@ export async function buildOpenStackRunnerEnv(input: {
     osEnv.OS_USER_DOMAIN_NAME = config.userDomainName?.trim() || 'Default';
     osEnv.OS_PROJECT_DOMAIN_NAME =
       config.projectDomainName?.trim() || config.userDomainName?.trim() || 'Default';
+    if (config.projectId?.trim()) {
+      osEnv.OS_PROJECT_ID = config.projectId.trim();
+    } else if (config.projectName?.trim()) {
+      osEnv.OS_PROJECT_NAME = config.projectName.trim();
+    }
   }
 
   let caCertPath: string | null = null;
@@ -139,6 +141,14 @@ export async function buildOpenStackRunnerEnv(input: {
       if (key.startsWith('ALICLOUD_') || key.startsWith('TENCENTCLOUD_')) {
         delete runnerEnv[key];
       }
+    }
+    if (config.authType === 'application_credential') {
+      delete runnerEnv.OS_PROJECT_ID;
+      delete runnerEnv.OS_PROJECT_NAME;
+      delete runnerEnv.OS_TENANT_ID;
+      delete runnerEnv.OS_TENANT_NAME;
+      delete runnerEnv.OS_PROJECT_DOMAIN_ID;
+      delete runnerEnv.OS_PROJECT_DOMAIN_NAME;
     }
 
     return { env: runnerEnv, caCertPath, cleanup };

@@ -455,9 +455,16 @@ resource "openstack_networking_secgroup_rule_v2" "nics" {
   port_range_min    = each.value.port_range_min
   port_range_max    = each.value.port_range_max
   remote_ip_prefix  = each.value.remote_ip_prefix
-  remote_group_id   = each.value.remote_group_nic_key != "" ? openstack_networking_secgroup_v2.nics[each.value.remote_group_nic_key].id : null
+  remote_group_id   = each.value.remote_group_nic_key != "" ? try(openstack_networking_secgroup_v2.nics[each.value.remote_group_nic_key].id, null) : null
   description       = each.value.description
   security_group_id = openstack_networking_secgroup_v2.nics[each.value.nic_key].id
+
+  lifecycle {
+    precondition {
+      condition     = each.value.remote_group_nic_key == "" || contains(keys(local.nics_with_port_security), each.value.remote_group_nic_key)
+      error_message = "Security group rule '${each.key}' references remote_group_nic_key '${each.value.remote_group_nic_key}', which does not have an active security group (missing NIC or port_security_enabled = false)."
+    }
+  }
 }
 
 resource "openstack_networking_secgroup_rule_v2" "default_egress" {
@@ -477,11 +484,12 @@ resource "openstack_networking_secgroup_rule_v2" "default_egress" {
 resource "openstack_networking_port_v2" "nics" {
   for_each = local.nics
 
-  name                  = substr("${var.resource_name_prefix}-${each.key}-port", 0, 64)
-  description           = each.value.description != "" ? "${each.value.description} (RangeInstanceId=${var.range_instance_id})" : "Range NIC ${each.key} (RangeInstanceId=${var.range_instance_id})"
-  network_id            = openstack_networking_network_v2.zones[each.value.zone_key].id
-  admin_state_up        = true
-  port_security_enabled = each.value.port_security_enabled != false
+  name           = substr("${var.resource_name_prefix}-${each.key}-port", 0, 64)
+  description    = each.value.description != "" ? "${each.value.description} (RangeInstanceId=${var.range_instance_id})" : "Range NIC ${each.key} (RangeInstanceId=${var.range_instance_id})"
+  network_id     = openstack_networking_network_v2.zones[each.value.zone_key].id
+  admin_state_up = true
+  # Omit port_security_enabled when true/default so clusters without the Neutron port-security extension do not return 400.
+  port_security_enabled = each.value.port_security_enabled == false ? false : null
   no_security_groups    = each.value.port_security_enabled == false ? true : null
   security_group_ids    = each.value.port_security_enabled == false ? null : toset([openstack_networking_secgroup_v2.nics[each.key].id])
   tags                  = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["HostKey=${each.value.host_key}", "NicKey=${each.key}", "PlatformResourceType=port"])) : null

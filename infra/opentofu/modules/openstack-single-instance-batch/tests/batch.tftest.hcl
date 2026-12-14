@@ -135,3 +135,42 @@ run "rejects_public_member_without_floating_ip_pool" {
   }
   expect_failures = [openstack_networking_floatingip_v2.members]
 }
+
+run "supports_neutron_tag_degradation_and_member_scoped_floatingip_dependency" {
+  command = apply
+  variables {
+    enable_neutron_tags = false
+    member_user_data = {
+      public_a = "#cloud-config\npassword: SecretA123!\n"
+      public_b = "#cloud-config\npassword: SecretB123!\n"
+    }
+    members = {
+      public_a = {
+        instance_name      = "os-pub-a"
+        image_id           = "img-ubuntu-2404"
+        flavor_name        = "m1.medium"
+        allocate_public_ip = true
+        creation_intent_id = "intent-a"
+        owner_user_id      = "user-a"
+      }
+      public_b = {
+        instance_name      = "os-pub-b"
+        image_id           = "img-ubuntu-2404"
+        flavor_name        = "m1.medium"
+        allocate_public_ip = true
+        creation_intent_id = "intent-b"
+        owner_user_id      = "user-b"
+      }
+    }
+  }
+
+  assert {
+    condition     = openstack_networking_port_v2.members["public_a"].tags == null && openstack_networking_floatingip_v2.members["public_a"].tags == null && strcontains(openstack_networking_port_v2.members["public_a"].description, "RangeInstanceId=public_a")
+    error_message = "enable_neutron_tags=false must omit Neutron tags and preserve RangeInstanceId in port/FIP descriptions."
+  }
+
+  assert {
+    condition     = length(openstack_networking_floatingip_associate_v2.members) == 2 && openstack_networking_floatingip_associate_v2.members["public_a"].port_id == openstack_networking_port_v2.members["public_a"].id && openstack_networking_floatingip_associate_v2.members["public_b"].port_id == openstack_networking_port_v2.members["public_b"].id
+    error_message = "Each public member must associate its Floating IP through its own member-scoped compute port reference."
+  }
+}

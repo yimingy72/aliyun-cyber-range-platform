@@ -433,8 +433,11 @@ export class SingleInstanceBatchExecutionService {
   async assertInstanceDisksAbsent(instance: RangeInstanceRecord, account: SystemCloudAccountContext) {
     const current = await this.adminRepository.getRangeInstanceById(instance.id);
     if (account.provider === 'openstack') {
+      if (!account.providerConfig) {
+        throw new Error('OpenStack Cinder volume absence verification requires providerConfig');
+      }
       const diskIds = inventoryDiskIds(current?.resourceSummary ?? instance.resourceSummary);
-      if (!diskIds.length || !account.providerConfig) return;
+      if (!diskIds.length) return;
       const client = createOpenStackClientForProvisioning(account);
       const volumes = await Promise.all(diskIds.map((id) => client.getVolume(id, account.defaultRegion)));
       const remaining = volumes.filter((vol): vol is NonNullable<typeof vol> => Boolean(vol)).map((vol) => vol.id);
@@ -627,7 +630,9 @@ export class SingleInstanceBatchExecutionService {
     if (!profile.vpcId)
       return;
     if (account.provider === 'openstack') {
-      if (!account.providerConfig) return;
+      if (!account.providerConfig) {
+        throw new Error('OpenStack network usage check requires providerConfig');
+      }
       const client = createOpenStackClientForProvisioning(account);
       const ports = await client.listPorts({ network_id: profile.vpcId }, account.defaultRegion);
       const computePorts = ports.filter((port) => typeof port.deviceOwner === 'string' && port.deviceOwner.startsWith('compute:'));

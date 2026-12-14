@@ -158,8 +158,8 @@ resource "openstack_networking_floatingip_associate_v2" "members" {
   for_each = local.public_members
 
   floating_ip = openstack_networking_floatingip_v2.members[each.key].address
-  port_id     = openstack_networking_port_v2.members[each.key].id
-  fixed_ip    = trimspace(each.value.fixed_ip) != "" ? trimspace(each.value.fixed_ip) : null
-
-  depends_on = [openstack_compute_instance_v2.members]
+  # Member-scoped reference via compute instance's bound port ensures per-member DAG ordering
+  # without a collection-level depends_on that would pull sibling members into a targeted destroy.
+  port_id  = openstack_compute_instance_v2.members[each.key].network[0].port
+  fixed_ip = trimspace(each.value.fixed_ip) != "" ? trimspace(each.value.fixed_ip) : null
 }

@@ -62,6 +62,7 @@ import {
   type ProvisioningAttemptedZoneSummary,
   type ProvisioningHostDnatEndpoint,
   type ProvisioningHostInventoryDetail,
+  type ProvisioningResourceSummary,
   type RangeProvisionCreateInput,
   type RangeProvisionCreateResult,
   type RangeProvisionDestroyInput,
@@ -691,7 +692,12 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           eipAllocationIds: mergeIds(resourceSummary?.eip_allocation_ids ?? resourceSummary?.floating_ip_ids, stateResources?.eipAllocationIds),
           ...(resourceSummary?.floating_ip_ids ? { floatingIpIds: resourceSummary.floating_ip_ids } : {}),
           ...(openStackRouterIds ? { routerIds: openStackRouterIds } : {}),
-          ...(resourceSummary?.port_ids ? { portIds: resourceSummary.port_ids } : {}),
+          ...(mergeIds(resourceSummary?.network_ids, (stateResources as ProvisioningResourceSummary | null)?.networkIds)
+            ? { networkIds: mergeIds(resourceSummary?.network_ids, (stateResources as ProvisioningResourceSummary | null)?.networkIds) }
+            : {}),
+          ...(mergeIds(resourceSummary?.port_ids, (stateResources as ProvisioningResourceSummary | null)?.portIds)
+            ? { portIds: mergeIds(resourceSummary?.port_ids, (stateResources as ProvisioningResourceSummary | null)?.portIds) }
+            : {}),
           ...(hostDetails ? { hostDetails } : {}),
           bootstrapHostKeys: resourceSummary?.bootstrap_host_keys ?? null,
           runtimeSelections: resourceSummary?.runtime_selections ?? null,
@@ -1233,9 +1239,26 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         if (!summary.vpcId) {
           summary.vpcId = instance.attributes.id;
         }
+        const netValues = ((summary as ProvisioningResourceSummary).networkIds ?? Object.create(null)) as Record<string, string>;
+        addResourceId(netValues, instance.address, instance.attributes.id);
+        (summary as ProvisioningResourceSummary).networkIds = netValues;
+      }
+      if (instance.type === 'openstack_networking_router_v2' && typeof instance.attributes.id === 'string') {
+        const values = (summary.natGatewayIds ?? Object.create(null)) as Record<string, string>;
+        const routerKey = instance.address.includes('.external[')
+          ? 'external'
+          : instance.address.includes('.internal[')
+            ? 'internal'
+            : resourceInstanceKey(instance.address);
+        values[routerKey] = instance.attributes.id;
+        summary.natGatewayIds = values;
+        continue;
       }
       if (instance.type === 'openstack_networking_port_v2' && typeof instance.attributes.id === 'string') {
         const portKey = resourceInstanceKey(instance.address);
+        const portValues = ((summary as ProvisioningResourceSummary).portIds ?? Object.create(null)) as Record<string, string>;
+        addResourceId(portValues, instance.address, instance.attributes.id);
+        (summary as ProvisioningResourceSummary).portIds = portValues;
         if (!portKey.endsWith('-0') && instance.address.includes('.nics[')) {
           const values = (summary.secondaryNetworkInterfaceIds ?? Object.create(null)) as Record<string, string>;
           addResourceId(values, instance.address, instance.attributes.id);
@@ -2169,6 +2192,12 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       ]),
     );
 
+    const { hostPortSecurityEnabled, hostAllowedAddressPairs } = extractOpenStackHostNicExtras({
+      compiledProvisionSpec: input.compiledProvisionSpec,
+      compiledSpec: input.compiledSpec,
+      topologyGraph: input.topologyGraph,
+    });
+
     const rendered = renderOpenStackRangeVariables({
       plan,
       rangeInstanceId: input.rangeInstanceId,
@@ -2179,6 +2208,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       hostUsernames,
       hostWindows,
       hostSystemDiskSizes,
+      hostPortSecurityEnabled,
+      hostAllowedAddressPairs,
       tags: input.billingTags ?? {},
       externalNetworkId: account.providerConfig?.externalNetworkId,
       externalNetworkName: account.providerConfig?.externalNetworkName,
@@ -3171,6 +3202,95 @@ function trimExcerpt(value: string | null | undefined, limit = 4000) {
 function resourceInstanceKey(address: string) {
   const indexed = address.match(/\[("(?:[^"\\]|\\.)*"|\d+)\]$/);
   return indexed ? String(JSON.parse(indexed[1])) : address;
+}
+
+function extractOpenStackHostNicExtras(input: {
+  compiledProvisionSpec?: Record<string, unknown> | null;
+  compiledSpec?: { resources?: Array<{ id?: string; type?: string; config?: Record<string, unknown> }> } | null;
+  topologyGraph?: Record<string, unknown> | null;
+}): {
+  hostPortSecurityEnabled: Record<string, Record<number, boolean>>;
+  hostAllowedAddressPairs: Record<string, Record<number, string[]>>;
+} {
+  const hostPortSecurityEnabled: Record<string, Record<number, boolean>> = {};
+  const hostAllowedAddressPairs: Record<string, Record<number, string[]>> = {};
+
+  const recordNic = (hostKey: string, deviceIndex: number, nic: Record<string, unknown>) => {
+    if (!hostKey || !Number.isInteger(deviceIndex) || deviceIndex < 0) return;
+    const rawPortSec = nic.portSecurityEnabled ?? nic.port_security_enabled;
+    if (typeof rawPortSec === 'boolean') {
+      (hostPortSecurityEnabled[hostKey] ??= {})[deviceIndex] = rawPortSec;
+    }
+    const rawPairs = nic.allowedAddressPairs ?? nic.allowed_address_pairs;
+    if (Array.isArray(rawPairs)) {
+      const pairs = rawPairs
+        .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+        .map((entry) => entry.trim());
+      if (pairs.length > 0) {
+        const existing = (hostAllowedAddressPairs[hostKey] ??= {})[deviceIndex] ?? [];
+        hostAllowedAddressPairs[hostKey][deviceIndex] = [...new Set([...existing, ...pairs])];
+      }
+    }
+  };
+
+  // 1. topologyGraph nodes
+  const graphNodes = Array.isArray(input.topologyGraph?.nodes) ? input.topologyGraph.nodes : [];
+  for (const node of graphNodes) {
+    if (!node || typeof node !== 'object') continue;
+    const rec = node as Record<string, unknown>;
+    const hostKey = typeof rec.hostKey === 'string' ? rec.hostKey : typeof rec.key === 'string' ? rec.key : typeof rec.id === 'string' ? rec.id : '';
+    if (!hostKey || !Array.isArray(rec.nics)) continue;
+    rec.nics.forEach((nic, idx) => {
+      if (!nic || typeof nic !== 'object') return;
+      const nicRec = nic as Record<string, unknown>;
+      const devIdx = typeof nicRec.deviceIndex === 'number' ? nicRec.deviceIndex : typeof nicRec.device_index === 'number' ? nicRec.device_index : idx;
+      recordNic(hostKey, devIdx, nicRec);
+    });
+  }
+
+  // 2. compiledSpec resources
+  const compiledResources = Array.isArray(input.compiledSpec?.resources) ? input.compiledSpec.resources : [];
+  for (const resource of compiledResources) {
+    if (!resource || resource.type !== 'host' || !resource.config || typeof resource.config !== 'object') continue;
+    const hostKey = typeof resource.id === 'string' ? resource.id : '';
+    const nics = Array.isArray(resource.config.nics) ? resource.config.nics : [];
+    nics.forEach((nic, idx) => {
+      if (!nic || typeof nic !== 'object') return;
+      const nicRec = nic as Record<string, unknown>;
+      const devIdx = typeof nicRec.deviceIndex === 'number' ? nicRec.deviceIndex : typeof nicRec.device_index === 'number' ? nicRec.device_index : idx;
+      recordNic(hostKey, devIdx, nicRec);
+    });
+  }
+
+  // 3. compiledProvisionSpec (highest precedence)
+  const spec = input.compiledProvisionSpec;
+  const specNics = Array.isArray(spec?.networkInterfaces)
+    ? spec.networkInterfaces
+    : Array.isArray(spec?.network_interfaces)
+      ? spec.network_interfaces
+      : [];
+  for (const nic of specNics) {
+    if (!nic || typeof nic !== 'object') continue;
+    const nicRec = nic as Record<string, unknown>;
+    const hostKey = typeof nicRec.hostKey === 'string' ? nicRec.hostKey : typeof nicRec.host_key === 'string' ? nicRec.host_key : '';
+    const devIdx = typeof nicRec.deviceIndex === 'number' ? nicRec.deviceIndex : typeof nicRec.device_index === 'number' ? nicRec.device_index : 0;
+    recordNic(hostKey, devIdx, nicRec);
+  }
+  const hostNicGroups = Array.isArray(spec?.hostNetworkInterfaces) ? spec.hostNetworkInterfaces : [];
+  for (const group of hostNicGroups) {
+    if (!group || typeof group !== 'object') continue;
+    const groupRec = group as Record<string, unknown>;
+    const hostKey = typeof groupRec.hostKey === 'string' ? groupRec.hostKey : typeof groupRec.host_key === 'string' ? groupRec.host_key : '';
+    const interfaces = Array.isArray(groupRec.interfaces) ? groupRec.interfaces : [];
+    interfaces.forEach((nic, idx) => {
+      if (!nic || typeof nic !== 'object') return;
+      const nicRec = nic as Record<string, unknown>;
+      const devIdx = typeof nicRec.deviceIndex === 'number' ? nicRec.deviceIndex : typeof nicRec.device_index === 'number' ? nicRec.device_index : idx;
+      recordNic(hostKey, devIdx, nicRec);
+    });
+  }
+
+  return { hostPortSecurityEnabled, hostAllowedAddressPairs };
 }
 
 function addResourceId(values: Record<string, string>, address: string, id: string) {

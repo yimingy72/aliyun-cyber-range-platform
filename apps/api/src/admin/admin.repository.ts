@@ -1271,7 +1271,9 @@ export type UpdateProvisionJobStepLogInput = Partial<{
 }>;
 
 export type ProvisionJobSchedulingRecord = Pick<ProvisionJobRecord, 'cloudWorkspaceId' | 'id' | 'rangeInstanceId' | 'jobType' | 'status' | 'createdAt'>;
-export type RangeInstanceSchedulingRecord = Pick<RangeInstanceRecord, 'cloudWorkspaceId' | 'id' | 'instanceMode' | 'singleInstanceBatchId' | 'status' | 'lastJobId' | 'ownerUserId' | 'expiresAt'>;
+export type RangeInstanceSchedulingRecord = Pick<RangeInstanceRecord, 'cloudWorkspaceId' | 'id' | 'instanceMode' | 'singleInstanceBatchId' | 'status' | 'lastJobId' | 'ownerUserId' | 'expiresAt'> & {
+  cloudProvider?: RangeInstanceRecord['cloudProvider'];
+};
 export type ListPendingProvisionJobsInput = {
   cloudWorkspaceId?: string;
   instanceMode?: RangeInstanceMode;

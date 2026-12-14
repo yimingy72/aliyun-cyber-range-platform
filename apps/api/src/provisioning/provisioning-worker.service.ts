@@ -1110,9 +1110,8 @@ export class ProvisioningWorkerService {
         const instance = instancesById.get(job.rangeInstanceId);
         if (!instance || instance.cloudWorkspaceId !== job.cloudWorkspaceId) continue;
         const slotScope = {
-          cloudProvider: (job.cloudWorkspaceId ? spaceProviderById?.get(job.cloudWorkspaceId) : undefined) as
-            | RangeInstanceRecord['cloudProvider']
-            | undefined,
+          cloudProvider: ((job.cloudWorkspaceId ? spaceProviderById?.get(job.cloudWorkspaceId) : undefined) ??
+            instance.cloudProvider) as RangeInstanceRecord['cloudProvider'] | undefined,
           cloudWorkspaceId: instance.cloudWorkspaceId,
         };
         if (instance.instanceMode === 'single') {
@@ -1910,19 +1909,56 @@ export class ProvisioningWorkerService {
     account: ResolvedProvisioningRuntimeConfig,
     rangeInstanceId?: string,
   ): Promise<string[]> {
-    if (!account.providerConfig) return [];
+    if (!account.providerConfig) {
+      throw new Error('OpenStack residual cloud resource verification requires providerConfig; absence cannot be confirmed');
+    }
     const client = createOpenStackClientForProvisioning(account);
     const region = account.defaultRegion;
     const residual = new Set<string>();
+    const extendedSummary = summary as RangeResourceSummary & {
+      networkIds?: Record<string, string> | null;
+      portIds?: Record<string, string> | null;
+      routerIds?: Record<string, string> | null;
+      floatingIpIds?: Record<string, string> | null;
+    };
 
     const hostIds = [...new Set(Object.values(summary.hostIds ?? {}).filter(Boolean))];
     const diskIds = [...new Set(inventoryDiskIds(summary))];
-    const floatingIpIds = [...new Set([summary.eipAllocationId, ...Object.values(summary.eipAllocationIds ?? {})].filter((id): id is string => Boolean(id)))];
-    const routerIds = [...new Set(Object.values(summary.natGatewayIds ?? {}).filter(Boolean))];
+    const floatingIpIds = [
+      ...new Set(
+        [
+          summary.eipAllocationId,
+          ...Object.values(summary.eipAllocationIds ?? {}),
+          ...Object.values(extendedSummary.floatingIpIds ?? {}),
+        ].filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const routerIds = [
+      ...new Set(
+        [
+          ...Object.values(summary.natGatewayIds ?? {}),
+          ...Object.values(extendedSummary.routerIds ?? {}),
+        ].filter(Boolean),
+      ),
+    ];
     const subnetIds = [...new Set(Object.values(summary.subnetIds ?? {}).filter(Boolean))];
     const sgIds = [...new Set(Object.values(summary.securityGroupIds ?? {}).filter(Boolean))];
-    const portIds = [...new Set(Object.values(summary.secondaryNetworkInterfaceIds ?? {}).filter(Boolean))];
-    const vpcId = summary.vpcId?.trim();
+    const portIds = [
+      ...new Set(
+        [
+          ...Object.values(extendedSummary.portIds ?? {}),
+          ...Object.values(summary.secondaryNetworkInterfaceIds ?? {}),
+        ].filter(Boolean),
+      ),
+    ];
+    const networkIds = [
+      ...new Set(
+        [
+          summary.vpcId?.trim(),
+          ...Object.values(extendedSummary.networkIds ?? {}),
+        ].filter((id): id is string => Boolean(id)),
+      ),
+    ];
 
     const expectedTag = rangeInstanceId
       ? `RangeInstanceId=${rangeInstanceId}`.replace(/,/g, '_').slice(0, 60)
@@ -1961,7 +1997,7 @@ export class ProvisioningWorkerService {
       routerIds.length || rangeInstanceId ? client.listRouters({}, region) : Promise.resolve([]),
       subnetIds.length || rangeInstanceId ? client.listSubnets({}, region) : Promise.resolve([]),
       sgIds.length || rangeInstanceId ? client.listSecurityGroups({}, region) : Promise.resolve([]),
-      vpcId || rangeInstanceId ? client.listNetworks({}, region) : Promise.resolve([]),
+      networkIds.length || rangeInstanceId ? client.listNetworks({}, region) : Promise.resolve([]),
       portIds.length || rangeInstanceId ? client.listPorts({}, region) : Promise.resolve([]),
     ]);
 
@@ -2006,7 +2042,7 @@ export class ProvisioningWorkerService {
       }
     }
     for (const net of networks) {
-      if ((vpcId && net.id === vpcId) || matchesRangeMarker(net.tags, net.description)) {
+      if (networkIds.includes(net.id) || matchesRangeMarker(net.tags, net.description)) {
         residual.add(`vpc:${net.id}`);
       }
     }

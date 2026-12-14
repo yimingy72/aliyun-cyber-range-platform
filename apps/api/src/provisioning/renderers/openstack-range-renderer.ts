@@ -622,7 +622,10 @@ export function renderOpenStackRangeVariables(
         content: script.content,
       }));
     let mergedScripts = hostScripts;
-    let customUserData = input.hostCustomUserData?.[host.key] ?? null;
+    const customUserDataParts: string[] = [];
+    const existingCustomUserData = input.hostCustomUserData?.[host.key]?.trim()
+      ? input.hostCustomUserData[host.key]
+      : null;
     if (host.dns) {
       if (!isWindows) {
         throw new Error(`OpenStack 主机 ${host.key} 的 Windows DNS 启动配置需要已确认的 Windows 镜像。`);
@@ -639,7 +642,10 @@ export function renderOpenStackRangeVariables(
         scripts: hostScripts,
       });
       mergedScripts = [];
-      customUserData = customUserData ? `${dnsUserData}\n${customUserData}` : dnsUserData;
+      customUserDataParts.push(dnsUserData);
+    }
+    if (existingCustomUserData) {
+      customUserDataParts.push(existingCustomUserData);
     }
     const renderedUserData = buildOpenStackUserData({
       username,
@@ -647,7 +653,7 @@ export function renderOpenStackRangeVariables(
       isWindows,
       hostName: host.hostName ?? undefined,
       bootstrapScripts: mergedScripts,
-      customUserData,
+      customUserData: customUserDataParts.length ? customUserDataParts : null,
     });
     hostUserData[host.key] = renderedUserData;
 
