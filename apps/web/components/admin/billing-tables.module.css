@@ -51,6 +51,7 @@
   .summary td[data-column-id='envs']::before { content: '环境数 '; }
   .summary td:is([data-column-id='tasks'], [data-column-id='envs']) [data-slot='admin-data-table-text'] { display: inline; }
   .summary td[data-column-id='actions'], .entries td[data-column-id='action'] { grid-column: 2; }
+  .entries td[data-column-id='name'] { grid-area: 1 / 1; }
   .entries td[data-column-id='creator'] {
     grid-area: 2 / 1 / auto / -1;
     display: flex;
@@ -67,7 +68,7 @@
   .entries td[data-column-id='creator'] [data-slot='admin-data-table-text'] { min-width: 0; }
   .entries td[data-column-id='status'] { grid-area: 3 / 1; }
   .entries td[data-column-id='action'] { grid-row: 3; text-align: right; }
-  .entries td[data-column-id='type'] { grid-column: 1 / -1; }
+  .entries td[data-column-id='type'], .entries td[data-column-id='created'] { grid-column: 1 / -1; }
   .items td[data-column-id='status'], .items td[data-column-id='resource'] { text-align: right; }
   .items td [data-slot='admin-data-table-text'] { white-space: normal; overflow-wrap: anywhere; }
   .alerts tr { grid-template-columns: minmax(0, 1fr) 7rem; }

@@ -249,7 +249,7 @@ it('keeps the seven question columns in order and rereads a conflicting status b
   });
   render(<ContentLibrary resource="questions" />);
   const table = within(screen.getByRole('table', { name: '理论题目' }));
-  expect(table.getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['题干', '标签', '题型', '状态', '创建时间', '分值', '操作']);
+  expect(table.getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['题干', '标签', '题型', '分值', '状态', '创建时间', '操作']);
   expect((await table.findByRole('button', { name: '删除' })).hasAttribute('disabled')).toBe(true);
   expect(table.getByLabelText('无法删除：题目已被试卷引用')).toBeTruthy();
   async function makePrivate() {

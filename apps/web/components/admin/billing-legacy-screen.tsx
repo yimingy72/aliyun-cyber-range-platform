@@ -802,11 +802,11 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
               <div
                 aria-hidden="true"
                 data-slot="billing-group-header"
-                className="hidden border-b border-border bg-muted px-3 py-2 text-xs font-semibold text-muted-foreground sm:grid sm:grid-cols-[1rem_9rem_minmax(0,1fr)_7rem_8.5rem] sm:items-center sm:gap-x-3"
+                className="hidden border-b border-border bg-muted px-3 py-2 text-xs font-semibold text-muted-foreground sm:grid sm:grid-cols-[1rem_minmax(12rem,1.4fr)_minmax(10rem,1fr)_minmax(7rem,0.75fr)_minmax(8.5rem,0.9fr)] sm:items-center sm:gap-x-3"
               >
                 <span />
-                <span data-col="time">时间</span>
                 <span data-col="primary">账目</span>
+                <span data-col="time">创建时间</span>
                 <span data-col="creator">创建人</span>
                 <span data-col="amount" className="text-right">金额</span>
               </div>
@@ -822,7 +822,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                 <article key={group.id} className="border-b border-border last:border-b-0">
                   <Button variant="ghost"
                     aria-expanded={isExpanded}
-                    className="grid h-auto! min-h-14 w-full rounded-none! border-0! whitespace-normal grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3! gap-y-1! px-3! py-2! text-left hover:bg-muted/60 focus-visible:bg-muted focus-visible:outline-none sm:grid-cols-[1rem_9rem_minmax(0,1fr)_7rem_8.5rem] sm:gap-y-0!"
+                    className="grid h-auto! min-h-12 w-full rounded-none! border-0! whitespace-normal grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3! gap-y-1! px-3! py-2! text-left hover:bg-muted/60 focus-visible:bg-muted focus-visible:outline-none sm:grid-cols-[1rem_minmax(12rem,1.4fr)_minmax(10rem,1fr)_minmax(7rem,0.75fr)_minmax(8.5rem,0.9fr)] sm:gap-y-0!"
                     onClick={() => toggleGroup(group.id)}
                     type="button"
                   >
@@ -830,16 +830,11 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
                       aria-hidden="true"
                       className={isExpanded ? 'size-4 rotate-90 text-primary transition-transform' : 'size-4 text-muted-foreground transition-transform'}
                     />
-                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block" data-slot="billing-group-time">{groupTime}</span>
-                    <span className="grid min-w-0 gap-1" data-slot="billing-group-primary">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <strong className="truncate text-sm font-medium text-foreground">{formatBillingGroupTitle(group)}</strong>
-                        {group.provisionJobStatus ? <StatusBadge status={group.provisionJobStatus} /> : null}
-                      </span>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {[group.instance?.name, `${group.resourceCount} 项资源`].filter(Boolean).join(' · ')}
-                      </span>
+                    <span className="flex min-w-0 items-center gap-2" data-slot="billing-group-primary">
+                      <strong className="truncate text-sm font-medium text-foreground">{formatBillingGroupTitle(group)}</strong>
+                      {group.provisionJobStatus ? <StatusBadge status={group.provisionJobStatus} /> : null}
                     </span>
+                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block" data-slot="billing-group-time">{groupTime}</span>
                     <span
                       className="col-start-2 col-end-4 row-start-2 flex min-w-0 items-baseline gap-1.5 text-xs sm:col-auto sm:row-auto sm:block"
                       data-slot="billing-group-creator"

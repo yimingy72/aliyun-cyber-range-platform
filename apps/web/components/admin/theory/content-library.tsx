@@ -40,19 +40,34 @@ function readHistory(key: string, source: string): History {
 }
 
 function listColumns(resource: Resource, mine: boolean, practical: boolean): AdminDataColumn[] {
-  const col = (id: string, label: string, width: string, priority: AdminDataColumn['priority'], align: AdminDataColumn['align'] = 'left'): AdminDataColumn =>
-    ({ id, label, width, align, priority });
+  const col = (id: string, label: string, width: string, priority: AdminDataColumn['priority'], minWidth?: string, align: AdminDataColumn['align'] = 'left'): AdminDataColumn =>
+    ({ id, label, width, minWidth, align, priority });
   if (resource === 'questions') return [
-    { id: 'title', label: practical ? '题目名称' : '题干', priority: 'primary', width: 'auto', minWidth: '8rem' },
-    col('tags', '标签', '10rem', 'secondary'), col('type', '题型', '5rem', 'secondary'), col('status', '状态', '5rem', 'secondary'),
-    col('createdAt', '创建时间', '10.5rem', 'tertiary'), col('points', '分值', '6rem', 'secondary'), col('actions', '操作', '10rem', 'primary'),
+    { id: 'title', label: practical ? '题目名称' : '题干', priority: 'primary', width: '31%', minWidth: '11rem' },
+    col('tags', '标签', '16%', 'secondary', '8rem'),
+    col('type', '题型', '9%', 'secondary', '5rem'),
+    col('points', '分值', '8%', 'secondary', '4.5rem'),
+    col('status', '状态', '8%', 'secondary', '5rem'),
+    col('createdAt', '创建时间', '14%', 'tertiary', '9.5rem'),
+    col('actions', '操作', '14%', 'primary', '9.5rem'),
   ];
-  return [
-    { id: 'title', label: '试卷名称', priority: 'primary', width: 'auto', minWidth: '8rem' },
-    col('theory', '理论题', '8.5rem', 'tertiary', 'right'), col('practical', '实操题', '8.5rem', 'tertiary', 'right'),
-    col('points', '总分', '7rem', 'secondary', 'right'),
-    ...(!mine ? [col('owner', '创建人', '9rem', 'detail')] : []), col('status', '状态', '5rem', 'secondary'),
-    col('createdAt', '创建时间', '10.5rem', 'tertiary'), col('actions', '操作', '11.5rem', 'primary'),
+  return mine ? [
+    { id: 'title', label: '试卷名称', priority: 'primary', width: '28%', minWidth: '10rem' },
+    col('theory', '理论题', '11%', 'tertiary', '6.5rem', 'right'),
+    col('practical', '实操题', '11%', 'tertiary', '6.5rem', 'right'),
+    col('points', '总分', '9%', 'secondary', '5rem', 'right'),
+    col('status', '状态', '9%', 'secondary', '5rem'),
+    col('createdAt', '创建时间', '16%', 'tertiary', '9.5rem'),
+    col('actions', '操作', '16%', 'primary', '11rem'),
+  ] : [
+    { id: 'title', label: '试卷名称', priority: 'primary', width: '24%', minWidth: '10rem' },
+    col('theory', '理论题', '10%', 'tertiary', '6.5rem', 'right'),
+    col('practical', '实操题', '10%', 'tertiary', '6.5rem', 'right'),
+    col('points', '总分', '8%', 'secondary', '5rem', 'right'),
+    col('owner', '创建人', '11%', 'detail', '6.5rem'),
+    col('status', '状态', '8%', 'secondary', '5rem'),
+    col('createdAt', '创建时间', '14%', 'tertiary', '9.5rem'),
+    col('actions', '操作', '15%', 'primary', '11rem'),
   ];
 }
 

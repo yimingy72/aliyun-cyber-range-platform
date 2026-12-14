@@ -29,37 +29,40 @@ import { TeacherWorkbenchModules, TeacherWorkbenchSchedule, WorkbenchModuleCard,
 import { WorkbenchInstanceActions, WorkbenchMaterialActions, workbenchImageHref, workbenchTemplateHref } from './workbench-resource-actions';
 
 const changedWorkspaceMessage = '当前管理范围已变更，请在基础配置核对后重试。';
-const instanceName = { id: 'name', label: '实例名称', priority: 'primary', width: 'auto', minWidth: '9rem' } as const;
-const instanceKind = { id: 'kind', label: '类型', priority: 'secondary', width: '5.75rem' } as const;
-const createdAt = { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '10.5rem' } as const;
-const expiry = { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '10.5rem' } as const;
-const actions = { id: 'actions', label: '操作', priority: 'primary', width: '9.5rem' } as const;
 const instanceColumns: readonly AdminDataColumn[] = [
-  instanceName, instanceKind, { ...createdAt, priority: 'tertiary' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '7rem' },
-  { ...expiry, label: '使用截止' }, { ...actions, width: '5.5rem' },
+  { id: 'name', label: '实例名称', priority: 'primary', width: '26%', minWidth: '9rem' },
+  { id: 'kind', label: '类型', priority: 'secondary', width: '11%', minWidth: '5.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '19%', minWidth: '10rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '14%', minWidth: '7rem' },
+  { id: 'expiresAt', label: '使用截止', priority: 'secondary', width: '19%', minWidth: '10rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '11%', minWidth: '5.5rem' },
 ];
 const materialColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '名称', priority: 'primary', width: 'auto', minWidth: '10rem' },
-  createdAt,
-  { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
+  { id: 'name', label: '名称', priority: 'primary', width: '48%', minWidth: '10rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '32%', minWidth: '10rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '20%', minWidth: '6rem' },
 ];
 const managedInstanceColumns: readonly AdminDataColumn[] = [
-  instanceName, instanceKind,
-  { id: 'createdBy', label: '创建人', priority: 'secondary', width: 'auto', minWidth: '8rem' },
-  { ...createdAt, priority: 'tertiary' }, { ...expiry, label: '回收时间' }, actions,
+  { id: 'name', label: '实例名称', priority: 'primary', width: '24%', minWidth: '9rem' },
+  { id: 'kind', label: '类型', priority: 'secondary', width: '11%', minWidth: '5.75rem' },
+  { id: 'createdBy', label: '创建人', priority: 'secondary', width: '14%', minWidth: '7rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '18%', minWidth: '10rem' },
+  { id: 'expiresAt', label: '回收时间', priority: 'secondary', width: '18%', minWidth: '10rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '15%', minWidth: '9.5rem' },
 ];
 const managedMaterialColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '名称', priority: 'primary', width: 'auto', minWidth: '9rem' },
-  { id: 'description', label: '简介', priority: 'secondary', width: 'auto', minWidth: '9rem' },
-  { id: 'createdBy', label: '创建人', priority: 'secondary', width: 'clamp(7rem, 12cqi, 10rem)', minWidth: '7rem' },
-  createdAt, actions,
+  { id: 'name', label: '名称', priority: 'primary', width: '22%', minWidth: '8.5rem' },
+  { id: 'description', label: '简介', priority: 'secondary', width: '27%', minWidth: '9rem' },
+  { id: 'createdBy', label: '创建人', priority: 'secondary', width: '14%', minWidth: '6.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '19%', minWidth: '9.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '18%', minWidth: '9rem' },
 ];
 const classColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '班级名称', priority: 'primary', width: 'auto', minWidth: '9rem' },
-  { id: 'learners', label: '学员数', priority: 'secondary', width: '5rem', align: 'right' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '6rem' },
-  expiry, actions,
+  { id: 'name', label: '班级名称', priority: 'primary', width: '30%', minWidth: '9rem' },
+  { id: 'learners', label: '学员数', priority: 'secondary', width: '12%', minWidth: '5rem', align: 'right' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '14%', minWidth: '6rem' },
+  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '24%', minWidth: '10.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '20%', minWidth: '9.5rem' },
 ];
 
 function dateTime(value: string | null) {
@@ -250,7 +253,7 @@ function WorkbenchHomeContent() {
           return <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
             {column.id === 'name' ? <>
               <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={href}>{row.name}</AdminRouteLink></AdminDataTableText>
-              {!columns.includes(instanceKind) && <div className={styles.rowDetails}>
+              {!columns.some(item => item.id === 'kind') && <div className={styles.rowDetails}>
                 <AdminDataTableText>{row.instanceMode === 'range' ? '编排实例' : '实例'} · {row.createdBy}</AdminDataTableText>
                 回收 {dateTime(row.expiresAt)}
               </div>}
@@ -284,7 +287,7 @@ function WorkbenchHomeContent() {
           {column.id === 'name' ? <>
             <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={'status' in row
               ? workbenchTemplateHref(row, returnTo) : workbenchImageHref(row, returnTo)}>{row.name}</AdminRouteLink></AdminDataTableText>
-            {!visible.includes(createdAt) && <div className={styles.rowDetails}>
+            {!visible.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>
               <AdminDataTableText>{row.createdBy || '未记录'}</AdminDataTableText>
               {dateTime(row.createdAt)}
             </div>}
@@ -311,7 +314,7 @@ function WorkbenchHomeContent() {
       : section.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column} className={column.id === 'status' ? '[&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:whitespace-normal' : undefined}>
         {column.id === 'name' ? <>
           <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={resourceHref(row, returnTo, personal, isPlatformManager)}>{row.name}</AdminRouteLink></AdminDataTableText>
-          {!columns.includes(instanceKind) && <div className={styles.rowDetails}>
+          {!columns.some(item => item.id === 'kind') && <div className={styles.rowDetails}>
             <div>{row.instanceMode === 'range' ? '编排实例' : '单实例'} <StatusBadge status={instanceStatus(row)} /></div>
             截止 {dateTime(row.expiresAt)}
           </div>}
@@ -342,7 +345,7 @@ function WorkbenchHomeContent() {
         ? <SectionState section={data?.templates} columns={columns} error={error} reload={retry} empty="暂无拓扑创建记录。" />
         : data.templates.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
           {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={`/admin/scenarios/${encodeURIComponent(row.id)}?returnTo=${encodeURIComponent(returnTo)}`}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
-          {column.id === 'name' && !columns.includes(createdAt) && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
+          {column.id === 'name' && !columns.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
           {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
           {column.id === 'status' ? <StatusBadge status={row.status} /> : null}
         </AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
@@ -352,7 +355,7 @@ function WorkbenchHomeContent() {
         ? <SectionState section={data?.images} columns={columns} error={error} reload={retry} empty="暂无镜像创建记录。" canOpenSettings={accessible('/admin/workbench/settings')} />
         : data.images.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
           {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={`/admin/image-center?view=mine&creator=me&assetId=${encodeURIComponent(row.id)}&returnTo=${encodeURIComponent(returnTo)}`}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
-          {column.id === 'name' && !columns.includes(createdAt) && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
+          {column.id === 'name' && !columns.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
           {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
           {column.id === 'status' ? <StatusBadge status={!row.enabled ? 'disabled' : row.visibility === 'platform' ? 'published' : 'private'} /> : null}
         </AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
@@ -363,7 +366,7 @@ function WorkbenchHomeContent() {
           ? <SectionState section={data?.classes} columns={columns} error={resourceError} reload={retry} empty="还没有绑定的班级。" />
           : data.classes.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
             {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={teachingClassHref(row.id, returnTo)}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
-            {column.id === 'name' && !columns.includes(expiry) && <div className={styles.rowDetails}>
+            {column.id === 'name' && !columns.some(item => item.id === 'expiresAt') && <div className={styles.rowDetails}>
               <div>{row.learnerCount} 名学员 · {row.status === 'active' ? '有效' : row.status === 'expired' ? '已到期' : '待确认'}</div>
               到期 {dateTime(row.expiresAt)}
             </div>}

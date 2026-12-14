@@ -237,6 +237,36 @@ describe('AdminDataTable', () => {
     expect(tableColumns[1].getAttribute('style') ?? '').toContain('width: 12rem');
   });
 
+  it('preserves proportional percentage widths in rangeDirectory tables while keeping rem min-widths for breakpoints', () => {
+    const columns = [
+      { id: 'template', label: '拓扑名称', priority: 'primary' as const, width: '22%', minWidth: '10rem' },
+      { id: 'description', label: '拓扑描述', priority: 'detail' as const, width: '64%', minWidth: '12rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '14%', minWidth: '9.5rem' },
+    ];
+
+    render(
+      <AdminDataTable rangeDirectory columns={columns} label="比例拓扑列表">
+        {(tableColumns) => (
+          <TableRow>
+            <AdminDataTableCell column={tableColumns[0]}>企业靶场</AdminDataTableCell>
+            <AdminDataTableCell column={tableColumns[1]}>描述内容</AdminDataTableCell>
+            <AdminDataTableCell column={tableColumns[2]}>操作</AdminDataTableCell>
+          </TableRow>
+        )}
+      </AdminDataTable>,
+    );
+
+    const table = screen.getByRole('table', { name: '比例拓扑列表' });
+    const frame = table.closest('[data-slot="admin-data-table-frame"]') as HTMLElement;
+    const cols = Array.from(table.querySelectorAll('col'));
+
+    expect(cols.map((col) => col.style.width)).toEqual(['22%', '64%', '14%']);
+    expect(cols.every((col) => col.dataset.proportional === 'true')).toBe(true);
+    expect(frame.style.getPropertyValue('--admin-table-min-primary')).toContain('10rem');
+    expect(frame.style.getPropertyValue('--admin-table-min-primary')).toContain('9.5rem');
+    expect(frame.style.getPropertyValue('--admin-table-min-detail')).toContain('12rem');
+  });
+
   it('uses the outer scrollport even when the table is wider than the available space', () => {
     const columns = (['primary', 'secondary', 'tertiary', 'detail'] as const).map(priority => ({ id: priority, priority, label: priority }));
     render(<div className="admin-table-scroll">

@@ -17,12 +17,12 @@ import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'repository', label: '镜像仓库', priority: 'primary', width: 'auto', minWidth: '9rem' },
-  { id: 'tag', label: '镜像标签', priority: 'primary', width: 'clamp(9rem, 25cqw, 17rem)' },
-  { id: 'instance', label: 'ACR 实例', priority: 'tertiary', width: '11rem' },
-  { id: 'region', label: '地域', priority: 'secondary', width: '10rem' },
-  { id: 'registry', label: '仓库域名', priority: 'detail', width: '26cqw' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '6rem' },
+  { id: 'repository', label: '镜像仓库', priority: 'primary', width: '24%', minWidth: '9.5rem' },
+  { id: 'tag', label: '镜像标签', priority: 'primary', width: '16%', minWidth: '7.5rem' },
+  { id: 'instance', label: 'ACR 实例', priority: 'tertiary', width: '15%', minWidth: '7.5rem' },
+  { id: 'region', label: '地域', priority: 'secondary', width: '11%', minWidth: '6.5rem' },
+  { id: 'registry', label: '仓库域名', priority: 'detail', width: '26%', minWidth: '11rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '8%', minWidth: '5rem' },
 ];
 
 export function AcrImageCatalogView({ apiBaseUrl, token, search, actionHost, readOnly, logout, onCatalogChanged }: {
