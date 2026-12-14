@@ -74,7 +74,7 @@ export function TeachingBillingItemsTable({ rows, error, retry, rangeDirectory }
     id={row => row.key} columns={[
       column('task', '任务 / 题目', '23%', 'left', '8rem'), column('instance', '环境 / 轮次', '19%', 'left', '7rem'),
       column('resource', '资源 / 计费项', '18%', 'left', '7rem'), column('date', '账期 / 计费日期', '14%', 'left', '8rem'),
-      column('amount', '税前金额', '16%', 'left', '9rem'), column('status', '状态', '10%', 'left', '6rem'),
+      column('status', '状态', '10%', 'left', '6rem'), column('amount', '税前金额', '16%', 'left', '9rem'),
     ]} cell={(row, key) => {
       if (key === 'task') return <><Text>{row.taskTitle ?? '—'}</Text>{row.questionTitle && <Text>{row.questionTitle}</Text>}</>;
       if (key === 'instance') return <><Text>{row.instanceName ?? '—'}</Text>{row.round !== null && <span className="text-xs text-muted-foreground">第 {row.round} 轮</span>}</>;

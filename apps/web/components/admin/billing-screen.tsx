@@ -38,8 +38,8 @@ const columns:readonly AdminDataColumn[]=[
   {id:'name',label:'账目',priority:'primary',width:'26%',minWidth:'10rem'},
   {id:'type',label:'类型',priority:'secondary',width:'10%',minWidth:'5.5rem'},
   {id:'created',label:'创建时间',priority:'tertiary',width:'16%',minWidth:'10.5rem',align:'left'},
-  {id:'status',label:'出账状态',priority:'primary',width:'11%',minWidth:'6.5rem'},
   {id:'creator',label:'创建人',priority:'primary',width:'13%',minWidth:'7rem'},
+  {id:'status',label:'出账状态',priority:'primary',width:'11%',minWidth:'6.5rem'},
   {id:'amount',label:'已出账金额',priority:'primary',width:'13%',minWidth:'9.5rem',align:'right'},
   {id:'action',label:'操作',priority:'primary',width:'11%',minWidth:'6.5rem'},
 ];

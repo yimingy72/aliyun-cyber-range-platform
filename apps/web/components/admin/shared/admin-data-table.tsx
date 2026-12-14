@@ -490,7 +490,7 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
     && visibleColumns.length < columns.length
     && visibleColumns.some(column => column.width?.endsWith('%'));
   const degradedFlexColumnId = degradedProportional
-    ? (visibleColumns.find(column => column.priority === 'primary' && column.id !== 'actions' && column.id !== 'action')?.id
+    ? (visibleColumns.find(column => column.priority === 'primary' && column.id !== 'selection' && column.id !== 'actions' && column.id !== 'action')?.id
       ?? visibleColumns[0]?.id)
     : undefined;
   return (

@@ -40,17 +40,23 @@ const IdentityOperationPanel = dynamic(() => import('./identity-operation-panel'
 const AccountPasswordRecord = dynamic(() => import('./account-password-record').then(module => module.AccountPasswordRecord),
   { loading: () => <ContentActivity label="正在打开密码记录" /> });
 
-const identityColumns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '选择', priority: 'primary', width: '3rem' },
-  { id: 'name', label: '用户名', priority: 'primary', width: 'auto', minWidth: '8.5rem' },
+const selectionColumn: AdminDataColumn = { id: 'selection', label: '选择', priority: 'primary', width: '4%', minWidth: '2.75rem' };
+const actionColumn: AdminDataColumn = { id: 'actions', label: '操作', priority: 'primary', width: '13%', minWidth: '7.5rem' };
+const platformColumns: readonly AdminDataColumn[] = [
+  selectionColumn,
+  { id: 'name', label: '用户名', priority: 'primary', width: '28%', minWidth: '9rem' },
+  { id: 'roles', label: '角色', priority: 'secondary', width: '42%', minWidth: '11rem' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '13%', minWidth: '7rem' },
+  actionColumn,
 ];
-const statusColumn = { id: 'status', label: '状态', priority: 'secondary', width: '7rem' } as const;
-const actionColumn = { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' } as const;
-const platformColumns: readonly AdminDataColumn[] = [...identityColumns,
-  { id: 'roles', label: '角色', priority: 'secondary', width: 'auto', minWidth: '10rem' }, statusColumn, actionColumn];
-const learnerColumns: readonly AdminDataColumn[] = [...identityColumns,
-  { id: 'classes', label: '班级', priority: 'secondary', width: 'auto', minWidth: '9rem' }, statusColumn,
-  { id: 'expiresAt', label: '到期时间', priority: 'tertiary', width: '12rem' }, actionColumn];
+const learnerColumns: readonly AdminDataColumn[] = [
+  selectionColumn,
+  { id: 'name', label: '用户名', priority: 'primary', width: '23%', minWidth: '8.5rem' },
+  { id: 'classes', label: '班级', priority: 'secondary', width: '28%', minWidth: '9rem' },
+  { id: 'expiresAt', label: '到期时间', priority: 'tertiary', width: '20%', minWidth: '11rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '12%', minWidth: '6.5rem' },
+  actionColumn,
+];
 const accountViews = [{ value: 'platform', label: '平台用户' }, { value: 'learners', label: '学员用户' }];
 
 export function accountSyncLabel(status?: string) {
@@ -279,7 +285,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
                 {column.id === 'name' && <>
                   {learnerView ? <span className="block font-semibold whitespace-normal [overflow-wrap:anywhere]">{username}</span>
                     : <AdminDataTableText asChild><button id={nameId} type="button" className="max-w-full text-left font-semibold underline-offset-4 hover:underline" onClick={() => openDetail(nameId)}>{username}</button></AdminDataTableText>}
-                  {!visible.includes(statusColumn) && <div className="text-xs font-normal whitespace-normal text-muted-foreground [overflow-wrap:anywhere]">
+                  {!visible.some(item => item.id === 'status') && <div className="text-xs font-normal whitespace-normal text-muted-foreground [overflow-wrap:anywhere]">
                     {state}{sync && ` · ${sync}`} · {affiliation}
                   </div>}
                   {learnerView && !visible.some(item => item.id === 'expiresAt') && <div className="text-xs font-normal whitespace-normal text-muted-foreground">到期 {formatAccountTime(currentClass?.expiresAt)}</div>}

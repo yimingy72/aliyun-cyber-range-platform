@@ -619,4 +619,32 @@ describe('AdminDataTable', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
     delete document.documentElement.dataset.platformTheme;
   });
+
+  it('skips selection column and promotes the primary label column to auto on narrow proportional degradation', () => {
+    const columns = [
+      { id: 'selection', label: '选择', priority: 'primary' as const, width: '4%', minWidth: '2.75rem' },
+      { id: 'name', label: '用户名', priority: 'primary' as const, width: '28%', minWidth: '9rem' },
+      { id: 'roles', label: '角色', priority: 'secondary' as const, width: '42%', minWidth: '11rem' },
+      { id: 'status', label: '状态', priority: 'secondary' as const, width: '13%', minWidth: '7rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '13%', minWidth: '7.5rem' },
+    ];
+    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(360);
+    try {
+      render(<AdminDataTable columns={columns} label="平台用户列表">{() => null}</AdminDataTable>);
+      const table = screen.getByRole('table', { name: '平台用户列表' });
+      const cols = Array.from(table.querySelectorAll('col')).map((col) => ({
+        id: col.getAttribute('data-dense-column'),
+        width: col.style.width,
+      }));
+      expect(cols).toEqual([
+        { id: 'selection', width: '2.75rem' },
+        { id: 'name', width: 'auto' },
+        { id: 'roles', width: '11rem' },
+        { id: 'status', width: '7rem' },
+        { id: 'actions', width: '7.5rem' },
+      ]);
+    } finally {
+      widthSpy.mockRestore();
+    }
+  });
 });

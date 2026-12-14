@@ -87,9 +87,9 @@ describe('lifecycle billing interactions', () => {
       expect(actionHeader.className).not.toContain('text-right');
       expect(row('无账单靶机').querySelector('[data-column-id="action"]')?.className).not.toContain('text-right');
       const headers = within(table).getAllByRole('columnheader').map(header => header.textContent?.trim());
-      expect(headers).toEqual(['账目', '类型', '创建时间', '出账状态', '创建人', '已出账金额', '操作']);
+      expect(headers).toEqual(['账目', '类型', '创建时间', '创建人', '出账状态', '已出账金额', '操作']);
       const colWidths = Array.from(table.querySelectorAll('col'), col => col.style.width);
-      expect(colWidths).toEqual(['26%', '10%', '16%', '11%', '13%', '13%', '11%']);
+      expect(colWidths).toEqual(['26%', '10%', '16%', '13%', '11%', '13%', '11%']);
     } finally {
       delete document.documentElement.dataset.platformTheme;
     }

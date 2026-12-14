@@ -26,12 +26,12 @@ const RoleEditor = dynamic(() => import('./authorization-role-detail-screen').th
 const DeleteRoleDialog = dynamic(() => import('./authorization-role-delete-dialog').then(module => module.DeleteRoleDialog));
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '角色名称', priority: 'primary', width: 'auto', minWidth: '10rem' },
-  { id: 'type', label: '类型', priority: 'secondary', width: '5.5rem' },
-  { id: 'description', label: '角色描述', priority: 'tertiary', width: 'auto', minWidth: '12rem' },
-  { id: 'permissions', label: '权限', priority: 'secondary', width: 'auto', minWidth: '13rem' },
-  { id: 'members', label: '关联用户', priority: 'secondary', width: '6.5rem', align: 'right' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' },
+  { id: 'name', label: '角色名称', priority: 'primary', width: '18%', minWidth: '9rem' },
+  { id: 'type', label: '类型', priority: 'secondary', width: '8%', minWidth: '5rem' },
+  { id: 'description', label: '角色描述', priority: 'tertiary', width: '28%', minWidth: '11rem' },
+  { id: 'permissions', label: '权限', priority: 'secondary', width: '25%', minWidth: '11rem' },
+  { id: 'members', label: '关联用户', priority: 'secondary', width: '10%', minWidth: '6rem', align: 'left' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '11%', minWidth: '7.5rem' },
 ];
 
 type RoleListProps = { initialSearch?: string; initialType?: string; initialPage?: number; initialPageSize?: number };

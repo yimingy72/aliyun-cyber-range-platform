@@ -12,10 +12,10 @@ import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 
-const accountColumn: AdminDataColumn = { id: 'login', label: '账号', priority: 'primary', minWidth: '10rem' };
+const singleAccountColumn: AdminDataColumn = { id: 'login', label: '账号', priority: 'primary', width: '100%', minWidth: '10rem' };
 const scopedAccountColumns: readonly AdminDataColumn[] = [
-  accountColumn,
-  { id: 'scope', label: '授权范围', priority: 'primary', width: '52%' },
+  { id: 'login', label: '账号', priority: 'primary', width: '48%', minWidth: '10rem' },
+  { id: 'scope', label: '授权范围', priority: 'primary', width: '52%', minWidth: '10rem' },
 ];
 const changedMessage = '角色或关联授权已变化，请重新核对受影响的账号。';
 
@@ -106,7 +106,7 @@ export function DeleteRoleDialog({ role, token, workspaceId, onClose, onDeleted,
   }
 
   const confirmLabel = impact && impact.total > 0 ? '强制删除角色' : '确认删除';
-  const columns = impact?.items.some(account => account.scopeLabels?.length) ? scopedAccountColumns : [accountColumn];
+  const columns = impact?.items.some(account => account.scopeLabels?.length) ? scopedAccountColumns : [singleAccountColumn];
   return <AdminDialog open title="删除角色" pending={deleting} initialFocusRef={cancel} returnFocusId={`role-actions-${role.id}`}
     onOpenChange={open => { if (!open) onClose(); }}
     footer={<><Button ref={cancel} variant="outline" disabled={deleting} onClick={onClose}>取消</Button>
@@ -123,7 +123,7 @@ export function DeleteRoleDialog({ role, token, workspaceId, onClose, onDeleted,
               isPending={loading} pagination={getPagination(impact.total, impact.page, impact.pageSize)} onPageSelect={page => { if (!deleting) void loadImpact(page, impact); }} /> : null}>
             <AdminDataTable label="受影响账号名单" columns={columns} isRefreshing={loading}>{visibleColumns => impact.items.map(account =>
               <TableRow key={account.id}>
-                <AdminDataTableCell column={accountColumn}><AdminDataTableText className="font-medium">
+                <AdminDataTableCell column={visibleColumns[0]!}><AdminDataTableText className="font-medium">
                   {account.loginUsername || account.displayName || '未记录账号名'}
                   {account.loginUsername && account.displayName && account.displayName !== account.loginUsername &&
                     <span className="ml-2 font-normal text-muted-foreground">{account.displayName}</span>}

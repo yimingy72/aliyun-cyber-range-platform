@@ -30,39 +30,39 @@ import { WorkbenchInstanceActions, WorkbenchMaterialActions, workbenchImageHref,
 
 const changedWorkspaceMessage = '当前管理范围已变更，请在基础配置核对后重试。';
 const instanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名称', priority: 'primary', width: '26%', minWidth: '9rem' },
-  { id: 'kind', label: '类型', priority: 'secondary', width: '11%', minWidth: '5.5rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '19%', minWidth: '10rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '14%', minWidth: '7rem' },
-  { id: 'expiresAt', label: '使用截止', priority: 'secondary', width: '19%', minWidth: '10rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '11%', minWidth: '5.5rem' },
+  { id: 'name', label: '实例名称', priority: 'primary', width: '28%', minWidth: '9.5rem' },
+  { id: 'kind', label: '类型', priority: 'secondary', width: '10%', minWidth: '5.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '20%', minWidth: '10rem', align: 'left' },
+  { id: 'expiresAt', label: '使用截止', priority: 'secondary', width: '20%', minWidth: '10rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '12%', minWidth: '6.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '10%', minWidth: '5.5rem' },
 ];
 const materialColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '名称', priority: 'primary', width: '48%', minWidth: '10rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '32%', minWidth: '10rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '20%', minWidth: '6rem' },
+  { id: 'name', label: '名称', priority: 'primary', width: '52%', minWidth: '10rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '30%', minWidth: '10rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'primary', width: '18%', minWidth: '6rem' },
 ];
 const managedInstanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名称', priority: 'primary', width: '24%', minWidth: '9rem' },
-  { id: 'kind', label: '类型', priority: 'secondary', width: '11%', minWidth: '5.75rem' },
-  { id: 'createdBy', label: '创建人', priority: 'secondary', width: '14%', minWidth: '7rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '18%', minWidth: '10rem' },
-  { id: 'expiresAt', label: '回收时间', priority: 'secondary', width: '18%', minWidth: '10rem' },
+  { id: 'name', label: '实例名称', priority: 'primary', width: '26%', minWidth: '9.5rem' },
+  { id: 'kind', label: '类型', priority: 'secondary', width: '9%', minWidth: '5.5rem' },
+  { id: 'createdBy', label: '创建人', priority: 'secondary', width: '12%', minWidth: '6.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'tertiary', width: '19%', minWidth: '10rem', align: 'left' },
+  { id: 'expiresAt', label: '回收时间', priority: 'secondary', width: '19%', minWidth: '10rem', align: 'left' },
   { id: 'actions', label: '操作', priority: 'primary', width: '15%', minWidth: '9.5rem' },
 ];
 const managedMaterialColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '名称', priority: 'primary', width: '22%', minWidth: '8.5rem' },
-  { id: 'description', label: '简介', priority: 'secondary', width: '27%', minWidth: '9rem' },
-  { id: 'createdBy', label: '创建人', priority: 'secondary', width: '14%', minWidth: '6.5rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '19%', minWidth: '9.5rem' },
+  { id: 'name', label: '名称', priority: 'primary', width: '24%', minWidth: '8.5rem' },
+  { id: 'description', label: '简介', priority: 'secondary', width: '26%', minWidth: '9rem' },
+  { id: 'createdBy', label: '创建人', priority: 'secondary', width: '12%', minWidth: '6.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '20%', minWidth: '10rem', align: 'left' },
   { id: 'actions', label: '操作', priority: 'primary', width: '18%', minWidth: '9rem' },
 ];
 const classColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '班级名称', priority: 'primary', width: '30%', minWidth: '9rem' },
-  { id: 'learners', label: '学员数', priority: 'secondary', width: '12%', minWidth: '5rem', align: 'right' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '14%', minWidth: '6rem' },
-  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '24%', minWidth: '10.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '20%', minWidth: '9.5rem' },
+  { id: 'name', label: '班级名称', priority: 'primary', width: '34%', minWidth: '9.5rem' },
+  { id: 'learners', label: '学员数', priority: 'secondary', width: '11%', minWidth: '5rem', align: 'left' },
+  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '26%', minWidth: '10.5rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '13%', minWidth: '6rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '16%', minWidth: '9.5rem' },
 ];
 
 function dateTime(value: string | null) {

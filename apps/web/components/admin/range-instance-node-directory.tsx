@@ -61,13 +61,21 @@ type RangeInstanceNodeDirectoryProps = {
   renderActions?: (nodeId: string) => React.ReactNode;
 };
 
-const COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名', priority: 'primary', width: 'clamp(8.5rem, 17cqw, 13.5rem)', minWidth: '8.5rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.5rem)' },
-  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '10.25rem' },
-  { id: 'account', label: '账号信息', priority: 'secondary', width: '9.5rem' },
-  { id: 'image', label: '镜像信息', priority: 'tertiary', width: 'auto', minWidth: '9.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
+const FULL_COLUMNS: readonly AdminDataColumn[] = [
+  { id: 'name', label: '实例名', priority: 'primary', width: '19%', minWidth: '8.5rem' },
+  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '18%', minWidth: '10rem' },
+  { id: 'account', label: '账号信息', priority: 'secondary', width: '16%', minWidth: '10rem' },
+  { id: 'image', label: '镜像信息', priority: 'tertiary', width: '21%', minWidth: '10rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '11%', minWidth: 'var(--instance-status-width, 6.5rem)' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '15%', minWidth: 'var(--instance-actions-width, 9.5rem)' },
+];
+
+const COMPACT_COLUMNS: readonly AdminDataColumn[] = [
+  { id: 'name', label: '实例名', priority: 'primary', width: '38%', minWidth: '8.5rem' },
+  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '30%', minWidth: '10rem' },
+  { id: 'account', label: '账号信息', priority: 'secondary', width: '16%', minWidth: '10rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '20%', minWidth: 'var(--instance-status-width, 6rem)' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '12%', minWidth: '4rem' },
 ];
 
 const DNS_STATUS = {
@@ -107,12 +115,23 @@ export function RangeInstanceNodeDirectory({
   const directoryRef = useRef<HTMLDivElement | null>(null);
   const hostNodes = nodes.filter((node) => node.kind === 'ecs');
   const hasActions = Boolean(renderActions) || allowActions && (allowControl || allowVnc || allowPackImage);
-  const actionWidth = compact ? '4rem' : allowControl && hostNodes.some(node => node.dns) ? '13rem' : allowVnc ? '9.5rem' : '4rem';
-  const columns = COLUMNS.filter(column => (!compact || column.id !== 'image')
-      && (column.id !== 'account' || allowCredentials) && (column.id !== 'actions' || hasActions))
+  const actionMinWidth = compact ? '4rem' : allowControl && hostNodes.some(node => node.dns) ? '13rem' : allowVnc ? '9.5rem' : '4rem';
+  const filteredColumns = (compact ? COMPACT_COLUMNS : FULL_COLUMNS)
+    .filter(column => (column.id !== 'account' || allowCredentials) && (column.id !== 'actions' || hasActions))
     .map(column => column.id === 'actions'
-      ? { ...column, width: compact ? actionWidth : `var(--instance-actions-width, ${actionWidth})` }
+      ? { ...column, minWidth: compact ? actionMinWidth : `var(--instance-actions-width, ${actionMinWidth})` }
       : column);
+  const totalPercent = filteredColumns.reduce((sum, column) => sum + (column.width?.endsWith('%') ? parseFloat(column.width) : 0), 0);
+  const columns = totalPercent > 0 && Math.abs(totalPercent - 100) > 0.01
+    ? filteredColumns.map((column, index, list) => {
+        if (!column.width?.endsWith('%')) return column;
+        if (index === 0) {
+          const rest = list.slice(1).reduce((sum, item) => sum + Math.round((parseFloat(item.width!) / totalPercent) * 100), 0);
+          return { ...column, width: `${100 - rest}%` };
+        }
+        return { ...column, width: `${Math.round((parseFloat(column.width) / totalPercent) * 100)}%` };
+      })
+    : filteredColumns;
 
   useEffect(() => { if (!allowCredentials) setCopiedPasswordNodeId(null); }, [allowCredentials]);
 

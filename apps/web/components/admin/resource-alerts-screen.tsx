@@ -25,9 +25,9 @@ const types: Record<string, string> = { ecs: '云主机', disk: '系统盘', eip
   vswitch: '交换机', security_group: '安全组', network_acl: 'ACL', route_table: '路由表', snat_entry: 'SNAT', dnat_entry: 'DNAT' };
 const columns: readonly AdminDataColumn[] = [
   { id: 'resource', label: '资源', priority: 'primary', width: '24%', minWidth: '11rem' },
-  { id: 'source', label: '所属实例 / 地域', priority: 'primary', width: '25%', minWidth: '10rem' },
-  { id: 'reason', label: '告警原因', priority: 'primary', width: 'auto', minWidth: '16rem' },
-  { id: 'action', label: '操作', priority: 'primary', width: '7.5rem', minWidth: '7.5rem', align: 'right' },
+  { id: 'source', label: '所属实例 / 地域', priority: 'primary', width: '23%', minWidth: '10rem' },
+  { id: 'reason', label: '告警原因', priority: 'primary', width: '41%', minWidth: '15rem' },
+  { id: 'action', label: '操作', priority: 'primary', width: '12%', minWidth: '7.5rem', align: 'left' },
 ];
 type Review = { preview: ResourceReclaimPreview; workspaceId: string; idempotencyKey: string };
 
