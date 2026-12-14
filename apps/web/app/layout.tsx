@@ -6,6 +6,7 @@ import { DEFAULT_PLATFORM_THEME, initializePlatformTheme } from '@/lib/platform-
 import './globals.css';
 import './cel-theme.css';
 import './data-dense-theme.css';
+import './kontur-paper-theme.css';
 import './admin-notice.css';
 
 export const metadata: Metadata = {

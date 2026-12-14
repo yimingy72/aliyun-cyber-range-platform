@@ -9,6 +9,7 @@ const assets = new Map([
   ['js/platform-theme.js', 'text/javascript; charset=utf-8'],
   ['img/platform-mark.svg', 'image/svg+xml'],
   ['img/platform-mark-cel.svg', 'image/svg+xml'],
+  ['img/platform-mark-kontur.svg', 'image/svg+xml'],
   ['img/platform-favicon.svg', 'image/svg+xml'],
 ].map(([name, type]) => [name, { type, bytes: readFileSync(join(assetRoot, name)) }] as const));
 
@@ -32,11 +33,11 @@ function render(res: ServerResponse, title: string, body: string, form: boolean,
     'Content-Security-Policy': "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; " +
       `form-action ${form ? "'self'" : "'none'"}; frame-ancestors 'none'; base-uri 'none'`,
   });
-  res.end(`<!doctype html><html lang="zh-CN" class="login-pf" data-platform-theme="cel">
+  res.end(`<!doctype html><html lang="zh-CN" class="login-pf" data-platform-theme="data-dense">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title><link rel="icon" type="image/svg+xml" href="${assetUrl}img/platform-favicon.svg">
-<script src="${assetUrl}js/platform-theme.js?v=1"></script>
-<link rel="stylesheet" href="${assetUrl}css/styles.css?v=4">${refresh}</head>
+<script src="${assetUrl}js/platform-theme.js?v=2"></script>
+<link rel="stylesheet" href="${assetUrl}css/styles.css?v=5">${refresh}</head>
 <body><div class="cr-login-shell cr-oauth-shell"><div class="cr-login-wrap">
 <main class="cr-login-card"><header class="cr-login-copy"><div class="cr-login-title-row">
 <img alt="" class="cr-login-title-mark" width="31" height="31" src="${assetUrl}img/platform-mark.svg">

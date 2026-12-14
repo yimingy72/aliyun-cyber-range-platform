@@ -390,3 +390,129 @@ html[data-platform-theme="cel"] .cr-class-options label:is(:hover, :has(input:ch
 html[data-platform-theme="cel"] .cr-class-options label:focus-within { outline-color: var(--cel-ink); }
 html[data-platform-theme="cel"] .cr-class-options input { accent-color: var(--cel-ink); }
 html[data-platform-theme="data-dense"] .cr-class-options label { padding: 5px 8px; font-size: 12px; }
+
+/* KONTUR Ledger warm paper login & OAuth styling. */
+html[data-platform-theme="kontur-paper"] {
+  --kontur-ink: #16150f;
+  --kontur-paper: #f4f2ec;
+  --kontur-card: #fbfaf6;
+  --kontur-line: #dad5c8;
+  --kontur-line-strong: #b5ae9c;
+  --kontur-muted: #5c594e;
+  --kontur-green: #1e5c42;
+  --kontur-green-strong: #174934;
+  --kontur-green-tint: #dfe8e3;
+  --kontur-amber-tint: #f0e6d2;
+  --kontur-amber-text: #8a5810;
+  --kontur-error: #9b2c2c;
+  --kontur-error-tint: #f5e6e4;
+}
+
+html[data-platform-theme="kontur-paper"] :is(body, .cr-login-shell) {
+  background: var(--kontur-paper);
+  color: var(--kontur-ink);
+  font-family: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+html[data-platform-theme="kontur-paper"] :is(.cr-login-card, .cr-form-input, .cr-login-button, .cr-alert, .cr-class-dialog, .cr-class-options label) {
+  border-radius: 0;
+}
+
+html[data-platform-theme="kontur-paper"] .cr-login-card {
+  padding: 28px 26px;
+  border: 1px solid var(--kontur-line);
+  background: var(--kontur-card);
+  box-shadow: inset 0 3px 0 var(--kontur-green), 2px 2px 0 rgb(22 21 15 / 10%);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-login-title {
+  color: var(--kontur-ink);
+  font-family: "Songti SC", "Noto Serif CJK SC", "STSong", Georgia, "Times New Roman", serif;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+html[data-platform-theme="kontur-paper"] .cr-login-title-mark {
+  box-sizing: border-box;
+  content: url("../img/platform-mark-kontur.svg");
+  border: 1px solid var(--kontur-ink);
+}
+
+html[data-platform-theme="kontur-paper"] :is(.cr-login-subtitle, .cr-form-label, .cr-login-info) {
+  color: var(--kontur-muted);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-login-info a { color: var(--kontur-green); }
+
+html[data-platform-theme="kontur-paper"] .cr-form-input {
+  height: 38px;
+  border: 1px solid var(--kontur-line);
+  background: var(--kontur-card);
+  color: var(--kontur-ink);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-form-input:hover { border-color: var(--kontur-line-strong); }
+html[data-platform-theme="kontur-paper"] .cr-form-input:focus,
+html[data-platform-theme="kontur-paper"] .cr-form-input:focus-visible {
+  border-color: var(--kontur-green);
+  box-shadow: none;
+  outline: 1px solid var(--kontur-green);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-login-button {
+  min-height: 38px;
+  background: var(--kontur-green);
+  color: var(--kontur-paper);
+  font-weight: 600;
+}
+
+html[data-platform-theme="kontur-paper"] .cr-login-button:not(.cr-oauth-deny):not(:disabled):hover {
+  background: var(--kontur-green-strong);
+  color: var(--kontur-card);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-oauth-body .cr-oauth-deny,
+html[data-platform-theme="kontur-paper"] .cr-class-actions .cr-login-secondary:not(:disabled) {
+  border: 1px solid var(--kontur-line);
+  background: var(--kontur-card);
+  color: var(--kontur-ink);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-oauth-body .cr-oauth-deny:hover,
+html[data-platform-theme="kontur-paper"] .cr-class-actions .cr-login-secondary:not(:disabled):hover {
+  background: var(--kontur-paper);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-alert {
+  border-color: color-mix(in srgb, var(--kontur-error) 30%, var(--kontur-line));
+  background: var(--kontur-error-tint);
+  color: var(--kontur-error);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-alert-success {
+  border-color: color-mix(in srgb, var(--kontur-green) 28%, var(--kontur-line));
+  background: var(--kontur-green-tint);
+  color: var(--kontur-green);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-alert-warning {
+  border-color: color-mix(in srgb, #b7791f 35%, var(--kontur-line));
+  background: var(--kontur-amber-tint);
+  color: var(--kontur-amber-text);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-class-options label {
+  border-color: var(--kontur-line);
+  background: var(--kontur-card);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-class-options label:is(:hover, :has(input:checked)) {
+  background: var(--kontur-green-tint);
+  border-color: var(--kontur-green);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-class-options label:focus-within {
+  outline: 2px solid var(--kontur-green);
+}
+
+html[data-platform-theme="kontur-paper"] .cr-class-options input { accent-color: var(--kontur-green); }
