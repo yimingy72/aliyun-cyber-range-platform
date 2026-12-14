@@ -26,13 +26,13 @@ import { AdminSelectField } from './shared/admin-select-field';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const CONTAINER_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'repo', label: '仓库 / Tag', priority: 'primary', width: '25%', minWidth: '11rem' },
+  { id: 'repo', label: '仓库 / Tag', priority: 'primary', width: '26%', minWidth: '8.5rem' },
   { id: 'digest', label: '摘要', priority: 'secondary', width: '16%', minWidth: '8rem' },
   { id: 'size', label: '大小', priority: 'tertiary', width: '9%', minWidth: '5.5rem' },
   { id: 'source', label: '来源', priority: 'tertiary', width: '11%', minWidth: '6rem' },
   { id: 'creator', label: '创建人', priority: 'secondary', width: '11%', minWidth: '6.5rem' },
-  { id: 'visibility', label: '状态', priority: 'primary', width: '10%', minWidth: '6rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '18%', minWidth: '7.5rem' },
+  { id: 'visibility', label: '状态', priority: 'primary', width: '10%', minWidth: '4.75rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '17%', minWidth: '5.5rem' },
 ];
 
 function formatBytes(raw?: string | null) {
@@ -54,6 +54,8 @@ export function OpenStackContainerImagesView({
   canWrite,
   canDelete,
   canSync,
+  canManagePlatform,
+  currentUserId,
   logout,
 }: {
   apiBaseUrl: string;
@@ -64,8 +66,11 @@ export function OpenStackContainerImagesView({
   canWrite: boolean;
   canDelete: boolean;
   canSync: boolean;
+  canManagePlatform?: boolean;
+  currentUserId?: string | null;
   logout: () => void;
 }) {
+  const allowPlatformManage = canManagePlatform ?? canSync;
   const [items, setItems] = useState<OpenStackContainerImage[]>([]);
   const [registryUrl, setRegistryUrl] = useState('');
   const [loading, setLoading] = useState(true);
@@ -119,8 +124,8 @@ export function OpenStackContainerImagesView({
     setNotice('');
     try {
       const result = await syncOpenStackContainerImages(apiBaseUrl, token);
-      setItems(result.items);
       setRegistryUrl(result.registryUrl);
+      await loadImages();
       setNotice(`已从私有仓库同步 ${result.syncedCount} 个容器镜像（扫描 ${result.repositoriesScanned} 个仓库）。`);
     } catch (failure) {
       if (isUnauthorizedAdminError(failure)) {
@@ -147,7 +152,7 @@ export function OpenStackContainerImagesView({
         tag: registerForm.tag.trim() || 'latest',
         displayName: registerForm.displayName.trim() || undefined,
         description: registerForm.description.trim() || undefined,
-        visibility: registerForm.visibility,
+        visibility: allowPlatformManage ? registerForm.visibility : 'private',
       });
       setItems(prev => [created, ...prev.filter(item => item.id !== created.id)]);
       setRegisterOpen(false);
@@ -202,7 +207,10 @@ export function OpenStackContainerImagesView({
 
   const pagination = getPagination(filtered.length, page, pageSize);
   const paged = filtered.slice(pagination.startIndex, pagination.endIndex);
-  const columns = canDelete && !readOnly ? CONTAINER_IMAGE_COLUMNS : CONTAINER_IMAGE_COLUMNS.filter(c => c.id !== 'actions');
+  const canDeleteItem = (item: OpenStackContainerImage) =>
+    canDelete && !readOnly && (allowPlatformManage || Boolean(currentUserId && item.ownerUserId === currentUserId));
+  const showActionsColumn = canDelete && !readOnly && (allowPlatformManage || filtered.some(canDeleteItem));
+  const columns = showActionsColumn ? CONTAINER_IMAGE_COLUMNS : CONTAINER_IMAGE_COLUMNS.filter(c => c.id !== 'actions');
 
   const toolbarActions = (
     <div className="flex flex-wrap items-center gap-2">
@@ -267,16 +275,22 @@ export function OpenStackContainerImagesView({
                 }
               />
             ) : (
-              paged.map(item => (
+              paged.map(item => {
+                const repoTag = `${item.repository}:${item.tag}`;
+                const customDisplayName = item.displayName?.trim();
+                const showSecondaryRepoTag = Boolean(customDisplayName && customDisplayName !== repoTag);
+                return (
                 <TableRow key={item.id}>
                   <AdminDataTableCell column={allColumns[0]!} className="font-medium">
                     <div className="grid min-w-0 gap-0.5">
-                      <AdminDataTableText className="font-medium">
-                        {item.displayName || `${item.repository}:${item.tag}`}
+                      <AdminDataTableText className={showSecondaryRepoTag ? 'font-medium' : 'font-mono font-medium'}>
+                        {customDisplayName || repoTag}
                       </AdminDataTableText>
-                      <AdminDataTableText className="font-mono text-xs text-muted-foreground">
-                        {item.repository}:{item.tag}
-                      </AdminDataTableText>
+                      {showSecondaryRepoTag ? (
+                        <AdminDataTableText className="font-mono text-xs text-muted-foreground">
+                          {repoTag}
+                        </AdminDataTableText>
+                      ) : null}
                     </div>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[1]!}>
@@ -300,23 +314,27 @@ export function OpenStackContainerImagesView({
                   </AdminDataTableCell>
                   {allColumns[6] ? (
                     <AdminDataTableCell column={allColumns[6]}>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        aria-label={`删除容器镜像 ${item.repository}:${item.tag}`}
-                        onClick={() => {
-                          setDeleting(item);
-                          setDeleteFromRegistry(false);
-                        }}
-                      >
-                        <Trash2 aria-hidden="true" className="size-3.5" />
-                        删除
-                      </Button>
+                      {canDeleteItem(item) ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="whitespace-nowrap"
+                          aria-label={`删除容器镜像 ${repoTag}`}
+                          onClick={() => {
+                            setDeleting(item);
+                            setDeleteFromRegistry(false);
+                          }}
+                        >
+                          <Trash2 aria-hidden="true" className="hidden size-3.5 sm:inline" />
+                          删除
+                        </Button>
+                      ) : null}
                     </AdminDataTableCell>
                   ) : null}
                 </TableRow>
-              ))
+                );
+              })
             )
           }
         </AdminDataTable>
@@ -385,16 +403,20 @@ export function OpenStackContainerImagesView({
             <AdminSelectField
               id="ctr-img-vis"
               ariaLabel="可见性"
-              disabled={registerSaving}
-              value={registerForm.visibility}
-              options={[
-                { label: '私有', value: 'private' },
-                { label: '平台可见', value: 'platform' },
-              ]}
+              disabled={registerSaving || !allowPlatformManage}
+              value={allowPlatformManage ? registerForm.visibility : 'private'}
+              options={
+                allowPlatformManage
+                  ? [
+                      { label: '私有', value: 'private' },
+                      { label: '平台可见', value: 'platform' },
+                    ]
+                  : [{ label: '私有', value: 'private' }]
+              }
               onValueChange={value =>
                 setRegisterForm(prev => ({
                   ...prev,
-                  visibility: value === 'platform' ? 'platform' : 'private',
+                  visibility: allowPlatformManage && value === 'platform' ? 'platform' : 'private',
                 }))
               }
             />

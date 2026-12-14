@@ -18,8 +18,9 @@ function readNodeIcon(kind: TemplateNode['kind']) {
     case 'switch':
       return '/topology-icons/switch.svg';
     case 'ecs':
-    case 'container':
       return '/topology-icons/server.svg';
+    case 'container':
+      return '/topology-icons/container.svg';
   }
 }
 

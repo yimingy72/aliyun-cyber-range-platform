@@ -3,8 +3,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compileTopologyGraph } from '@/lib/template-compiler';
 import { defaultTemplateModulePath } from '@/lib/admin-template-defaults';
-import { normalizeManualEdgePair } from '@/lib/scenario-graph-linking';
+import { normalizeManualEdgePair, reconcileHostNicConnections } from '@/lib/scenario-graph-linking';
 import type { ContainerTemplateNode, EcsTemplateNode, SwitchTemplateNode, TemplateNode } from '@/lib/scenario-graph';
+import { readTopologyNetworks } from './topology-network-model';
 import { TemplatePropertyPanel } from './template-property-panel';
 
 const switchNode: SwitchTemplateNode = {
@@ -161,5 +162,54 @@ describe('OpenStack topology compiler, NIC port security, and container node edi
     fireEvent.click(screen.getByLabelText('容器高权限模式'));
     expect(screen.getByText(/独占容器宿主机运行/)).toBeTruthy();
     expect((current as ContainerTemplateNode).privileged).toBe(true);
+
+    // Typing unfinished env key / newline in textarea does not swallow characters
+    const envInput = screen.getByLabelText('容器环境变量') as HTMLTextAreaElement;
+    fireEvent.change(envInput, { target: { value: 'FLAG=flag{test}\nNEW_KEY' } });
+    expect(envInput.value).toBe('FLAG=flag{test}\nNEW_KEY');
+    expect((current as ContainerTemplateNode).env).toEqual({ FLAG: 'flag{test}' });
+    fireEvent.change(envInput, { target: { value: 'FLAG=flag{test}\nNEW_KEY=123' } });
+    expect((current as ContainerTemplateNode).env).toEqual({ FLAG: 'flag{test}', NEW_KEY: '123' });
+  });
+
+  it('includes containers in topology subnet zones, DNAT target options, and reconciles switch->container edges', () => {
+    const model = readTopologyNetworks([switchNode, ecsNode, containerNode], [
+      { id: 'e1', fromNodeId: 'sw-1', toNodeId: 'ecs-1', relationType: 'manual' },
+      { id: 'e2', fromNodeId: 'sw-1', toNodeId: 'ctr-1', relationType: 'manual' },
+    ]);
+    expect(model.zones[0]?.localHosts.map(h => h.id)).toContain('ctr-1');
+
+    // Switch DNAT target options include connected container nodes
+    const switchWithDnat: SwitchTemplateNode = {
+      ...switchNode,
+      nat: {
+        snatEnabled: true,
+        dnatMappings: [{ key: 'd1', targetHostId: '', externalPort: 8080, internalPort: 80, protocol: 'tcp' }],
+      },
+    };
+    render(
+      <TemplatePropertyPanel
+        selectedNode={switchWithDnat}
+        allNodes={[switchWithDnat, ecsNode, containerNode]}
+        cloudProvider="openstack"
+        onUpdateNode={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('combobox', { name: 'DNAT 目标主机 1' }));
+    expect(screen.getByRole('option', { name: 'Web 漏洞容器' })).toBeTruthy();
+
+    // Changing container.switchId reconciles switch->container edges cleanly
+    const sw2: SwitchTemplateNode = { ...switchNode, id: 'sw-2', label: '隔离交换机', zoneKey: 'zone-2', cidr: '10.0.20.0/24' };
+    const updatedCtr: ContainerTemplateNode = { ...containerNode, switchId: 'sw-2' };
+    const reconciled = reconcileHostNicConnections(
+      [switchNode, sw2, containerNode],
+      [switchNode, sw2, updatedCtr],
+      [{ id: 'e2', fromNodeId: 'sw-1', toNodeId: 'ctr-1', relationType: 'manual' }],
+      'ctr-1',
+    );
+    expect(reconciled.edges).toEqual([
+      expect.objectContaining({ fromNodeId: 'sw-2', toNodeId: 'ctr-1' }),
+    ]);
+    expect((reconciled.nodes.find(n => n.id === 'ctr-1') as ContainerTemplateNode).zoneKey).toBe('zone-2');
   });
 });

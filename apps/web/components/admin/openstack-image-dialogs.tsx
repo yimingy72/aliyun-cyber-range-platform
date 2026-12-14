@@ -58,6 +58,16 @@ export const LEGACY_OS_GLANCE_FORM_PRESET: GlancePropertyFormValues = {
   hwQemuGuestAgent: 'no',
 };
 
+function matchesLegacyOsPreset(next: GlancePropertyFormValues): boolean {
+  return (
+    next.hwDiskBus === LEGACY_OS_GLANCE_FORM_PRESET.hwDiskBus &&
+    next.hwVifModel === LEGACY_OS_GLANCE_FORM_PRESET.hwVifModel &&
+    next.hwMachineType === LEGACY_OS_GLANCE_FORM_PRESET.hwMachineType &&
+    next.hwVideoModel === LEGACY_OS_GLANCE_FORM_PRESET.hwVideoModel &&
+    next.hwQemuGuestAgent === LEGACY_OS_GLANCE_FORM_PRESET.hwQemuGuestAgent
+  );
+}
+
 export function glancePropertiesToForm(
   props?: OpenStackGlanceHardwareProperties | null,
   osType?: 'linux' | 'windows',
@@ -67,15 +77,18 @@ export function glancePropertiesToForm(
   const hwMachineType = props?.hw_machine_type ?? '';
   const hwVideoModel = props?.hw_video_model ?? '';
   const hwQemuGuestAgent = props?.hw_qemu_guest_agent ?? '';
-  const isLegacy = hwDiskBus === 'ide' && hwVifModel === 'e1000' && hwMachineType === 'pc';
-  return {
-    compatibilityPreset: isLegacy ? 'legacy_os' : 'default',
+  const base: GlancePropertyFormValues = {
+    compatibilityPreset: 'default',
     hwDiskBus,
     hwVifModel,
     hwMachineType,
     hwVideoModel,
     osType: props?.os_type ?? osType,
     hwQemuGuestAgent,
+  };
+  return {
+    ...base,
+    compatibilityPreset: matchesLegacyOsPreset(base) ? 'legacy_os' : 'default',
   };
 }
 
@@ -90,6 +103,14 @@ export function OpenStackGlancePropertyFields({
   disabled?: boolean;
   showOsType?: boolean;
 }) {
+  function updateField(patch: Partial<GlancePropertyFormValues>) {
+    const next: GlancePropertyFormValues = { ...value, ...patch };
+    onChange({
+      ...next,
+      compatibilityPreset: matchesLegacyOsPreset(next) ? 'legacy_os' : 'default',
+    });
+  }
+
   return (
     <div className="grid gap-3 rounded-md border border-border/80 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -110,7 +131,7 @@ export function OpenStackGlancePropertyFields({
             <Sparkles aria-hidden="true" className="size-3.5" />
             老系统兼容（WinXP / 2003 / 老 Linux）
           </Button>
-          {value.compatibilityPreset === 'legacy_os' || value.hwDiskBus || value.hwVifModel ? (
+          {value.compatibilityPreset === 'legacy_os' || value.hwDiskBus || value.hwVifModel || value.hwMachineType || value.hwVideoModel || value.hwQemuGuestAgent ? (
             <Button
               type="button"
               size="sm"
@@ -124,15 +145,15 @@ export function OpenStackGlancePropertyFields({
         </div>
       </div>
 
-      <div className="grid gap-2.5 sm:grid-cols-2">
+      <div className="grid gap-2.5 sm:grid-cols-3">
         {showOsType ? (
-          <div className="grid gap-1">
+          <div className="grid min-w-0 gap-1">
             <Label htmlFor="glance-os-type" className="text-xs">os_type</Label>
             <AdminSelectField
               id="glance-os-type"
               ariaLabel="os_type"
               disabled={disabled}
-              className="h-8 w-full text-xs"
+              className="h-8 w-full min-w-0 text-xs"
               value={value.osType ?? 'linux'}
               options={[
                 { label: 'linux', value: 'linux' },
@@ -143,13 +164,13 @@ export function OpenStackGlancePropertyFields({
           </div>
         ) : null}
 
-        <div className="grid gap-1">
+        <div className="grid min-w-0 gap-1">
           <Label htmlFor="glance-disk-bus" className="text-xs">磁盘总线（hw_disk_bus）</Label>
           <AdminSelectField
             id="glance-disk-bus"
             ariaLabel="hw_disk_bus"
             disabled={disabled}
-            className="h-8 w-full text-xs"
+            className="h-8 w-full min-w-0 text-xs"
             emptyOptionLabel="默认（不指定）"
             value={value.hwDiskBus}
             options={[
@@ -158,22 +179,17 @@ export function OpenStackGlancePropertyFields({
               { label: 'ide', value: 'ide' },
               { label: 'scsi', value: 'scsi' },
             ]}
-            onValueChange={next =>
-              onChange({
-                ...value,
-                hwDiskBus: next as GlancePropertyFormValues['hwDiskBus'],
-              })
-            }
+            onValueChange={next => updateField({ hwDiskBus: next as GlancePropertyFormValues['hwDiskBus'] })}
           />
         </div>
 
-        <div className="grid gap-1">
+        <div className="grid min-w-0 gap-1">
           <Label htmlFor="glance-vif-model" className="text-xs">网卡型号（hw_vif_model）</Label>
           <AdminSelectField
             id="glance-vif-model"
             ariaLabel="hw_vif_model"
             disabled={disabled}
-            className="h-8 w-full text-xs"
+            className="h-8 w-full min-w-0 text-xs"
             emptyOptionLabel="默认（不指定）"
             value={value.hwVifModel}
             options={[
@@ -181,44 +197,34 @@ export function OpenStackGlancePropertyFields({
               { label: 'e1000', value: 'e1000' },
               { label: 'rtl8139', value: 'rtl8139' },
             ]}
-            onValueChange={next =>
-              onChange({
-                ...value,
-                hwVifModel: next as GlancePropertyFormValues['hwVifModel'],
-              })
-            }
+            onValueChange={next => updateField({ hwVifModel: next as GlancePropertyFormValues['hwVifModel'] })}
           />
         </div>
 
-        <div className="grid gap-1">
+        <div className="grid min-w-0 gap-1">
           <Label htmlFor="glance-machine-type" className="text-xs">机型架构（hw_machine_type）</Label>
           <AdminSelectField
             id="glance-machine-type"
             ariaLabel="hw_machine_type"
             disabled={disabled}
-            className="h-8 w-full text-xs"
+            className="h-8 w-full min-w-0 text-xs"
             emptyOptionLabel="默认（不指定）"
             value={value.hwMachineType}
             options={[
               { label: 'pc', value: 'pc' },
               { label: 'q35', value: 'q35' },
             ]}
-            onValueChange={next =>
-              onChange({
-                ...value,
-                hwMachineType: next as GlancePropertyFormValues['hwMachineType'],
-              })
-            }
+            onValueChange={next => updateField({ hwMachineType: next as GlancePropertyFormValues['hwMachineType'] })}
           />
         </div>
 
-        <div className="grid gap-1">
+        <div className="grid min-w-0 gap-1">
           <Label htmlFor="glance-video-model" className="text-xs">显卡型号（hw_video_model）</Label>
           <AdminSelectField
             id="glance-video-model"
             ariaLabel="hw_video_model"
             disabled={disabled}
-            className="h-8 w-full text-xs"
+            className="h-8 w-full min-w-0 text-xs"
             emptyOptionLabel="默认（不指定）"
             value={value.hwVideoModel}
             options={[
@@ -227,34 +233,24 @@ export function OpenStackGlancePropertyFields({
               { label: 'qxl', value: 'qxl' },
               { label: 'virtio', value: 'virtio' },
             ]}
-            onValueChange={next =>
-              onChange({
-                ...value,
-                hwVideoModel: next as GlancePropertyFormValues['hwVideoModel'],
-              })
-            }
+            onValueChange={next => updateField({ hwVideoModel: next as GlancePropertyFormValues['hwVideoModel'] })}
           />
         </div>
 
-        <div className="grid gap-1">
+        <div className="grid min-w-0 gap-1">
           <Label htmlFor="glance-qga" className="text-xs">QEMU Guest Agent</Label>
           <AdminSelectField
             id="glance-qga"
             ariaLabel="hw_qemu_guest_agent"
             disabled={disabled}
-            className="h-8 w-full text-xs"
+            className="h-8 w-full min-w-0 text-xs"
             emptyOptionLabel="默认（不指定）"
             value={value.hwQemuGuestAgent}
             options={[
               { label: 'yes', value: 'yes' },
               { label: 'no', value: 'no' },
             ]}
-            onValueChange={next =>
-              onChange({
-                ...value,
-                hwQemuGuestAgent: next as GlancePropertyFormValues['hwQemuGuestAgent'],
-              })
-            }
+            onValueChange={next => updateField({ hwQemuGuestAgent: next as GlancePropertyFormValues['hwQemuGuestAgent'] })}
           />
         </div>
       </div>
@@ -581,6 +577,10 @@ export function OpenStackImageExportsDialog({
 
   async function handleDownload(task: ImageExportTask) {
     if (task.mode === 'swift_temp_url' && task.downloadUrl) {
+      if (!/^https?:\/\//i.test(task.downloadUrl)) {
+        setError('下载链接协议无效，请刷新后重试。');
+        return;
+      }
       window.open(task.downloadUrl, '_blank', 'noopener,noreferrer');
       return;
     }

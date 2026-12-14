@@ -536,6 +536,7 @@ function ImageTagsDropdown({
 
 function ImageCenterDialog({
   title,
+  description,
   children,
   footer,
   pending = false,
@@ -543,6 +544,7 @@ function ImageCenterDialog({
   onClose,
 }: {
   title: string;
+  description?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
   pending?: boolean;
@@ -550,7 +552,7 @@ function ImageCenterDialog({
   onClose: () => void;
 }) {
   return (
-    <AdminDialog footer={footer} open pending={pending} size={size} title={title} onOpenChange={(open) => !open && onClose()}>
+    <AdminDialog description={description} footer={footer} open pending={pending} size={size} title={title} onOpenChange={(open) => !open && onClose()}>
       {children}
     </AdminDialog>
   );
@@ -1039,6 +1041,12 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   const hasCreatingImages = myAssets.some((asset) => /^Creating\b/i.test(asset.sourceSnapshotStatus?.trim() ?? ''));
 
   useEffect(() => {
+    if (isOpenStack) {
+      setPlatformContainers([]);
+      setContainersLoaded(true);
+      setContainerError('');
+      return;
+    }
     if (!isPageActive || !session.token || !canReadImages || activeTab !== 'platform' || showMogong) return;
     let active = true;
     setContainerError('');
@@ -1052,7 +1060,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
       else setContainerError(error instanceof Error ? error.message : '容器镜像加载失败');
     });
     return () => { active = false; };
-  }, [activeTab, apiBaseUrl, isPageActive, screenCache, session.token, showMogong, canReadImages, resourceSuffix, containerAttempt]);
+  }, [activeTab, apiBaseUrl, isOpenStack, isPageActive, screenCache, session.token, showMogong, canReadImages, resourceSuffix, containerAttempt]);
 
   useEffect(() => {
     if (!isPageActive || !session.token || !canReadPrivateImages || (!hasImportingJobs && !hasCreatingImages)) {
@@ -2034,10 +2042,16 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
 
   function renderContainerRows(items: PlatformContainerImage[], columns: readonly AdminDataColumn[], visible: readonly AdminDataColumn[]) {
     const [nameColumn, typeColumn, imageIdColumn, region, tagsColumn, createdByColumn, actionsColumn] = columns;
-    return items.map((asset) => (
+    return items.map((asset) => {
+      const fallbackRepoTag =
+        'repository' in asset && typeof (asset as { repository?: unknown }).repository === 'string'
+          ? `${(asset as { repository: string; tag?: string }).repository}:${(asset as { tag?: string }).tag || 'latest'}`
+          : '';
+      const displayName = asset.displayName?.trim() || fallbackRepoTag || asset.id;
+      return (
       <TableRow key={`container:${asset.id}`}>
         <AdminDataTableCell className="font-medium" column={nameColumn!}>
-          <ImageTableName name={asset.displayName} summary={visible.some(column => column.id === 'type') ? undefined : '容器'}
+          <ImageTableName name={displayName} summary={visible.some(column => column.id === 'type') ? undefined : '容器'}
             details={{ 镜像类型: '容器', 创建人: asset.creator || '—', 'ACR 匹配': asset.acrMatch ? acrMatchLabels[asset.acrMatch] : '—' }} />
         </AdminDataTableCell>
         <AdminDataTableCell column={typeColumn!}><span title={asset.acrMatch ? acrMatchLabels[asset.acrMatch] : undefined}>容器</span></AdminDataTableCell>
@@ -2048,13 +2062,14 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
         {actionsColumn ? <AdminDataTableCell column={actionsColumn}>
           {canManageCloud && !workspace?.isReadOnly ? (
             <DropdownMenu>
-              <DropdownMenuTrigger asChild><Button aria-label={`更多操作 ${asset.displayName}`} disabled={pendingActionKeys.includes(`remove:container:${asset.id}`)} size="icon-sm" type="button" variant="ghost"><MoreHorizontal aria-hidden="true" /></Button></DropdownMenuTrigger>
+              <DropdownMenuTrigger asChild><Button aria-label={`更多操作 ${displayName}`} disabled={pendingActionKeys.includes(`remove:container:${asset.id}`)} size="icon-sm" type="button" variant="ghost"><MoreHorizontal aria-hidden="true" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end"><DropdownMenuItem variant="destructive" onSelect={() => setConfirmState({ type: 'remove-container', asset })}>移除收录</DropdownMenuItem></DropdownMenuContent>
             </DropdownMenu>
           ) : null}
         </AdminDataTableCell> : null}
       </TableRow>
-    ));
+      );
+    });
   }
 
   function renderScopeRows(scope: 'custom' | 'public', snapshots: ImageSnapshot[], columns: readonly AdminDataColumn[], visible: readonly AdminDataColumn[]) {
@@ -2247,6 +2262,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
         <AdminPageHeader title="镜像中心"
           filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />}
           action={
+            showOpenStackContainers ? null : (
             <div className="flex flex-wrap items-center gap-2">
               {isOpenStack && workspace?.capabilities?.imageExport !== false ? (
                 <Button
@@ -2262,6 +2278,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
               ) : null}
               {canReadPrivateImages ? <Button type="button" variant="outline" onClick={() => setPackTasksOpen(true)}>镜像导出</Button> : null}
             </div>
+            )
           } />
         <WorkbenchResourceContext />
         {isPageActive && canReadPrivateImages && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.token}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} canVerifyImages={canWriteImages} /> : null}
@@ -2274,7 +2291,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           searchLabel={showOpenStackContainers ? '筛选容器镜像' : showAcr ? '筛选 ACR 镜像' : '筛选镜像名'}
           searchPlaceholder={showOpenStackContainers ? '搜索仓库名、Tag 或摘要' : showAcr ? '搜索仓库、标签或地域' : '搜索镜像名、ID 或区域'}
           searchValue={searchName}
-          searchControls={isCloudView ? (
+          searchControls={showOpenStackContainers ? null : isCloudView ? (
             <>
               <div className="inline-flex max-w-full overflow-x-auto" data-cel-view-buttons="" role="group" aria-label="云上镜像来源切换">
                 {cloudSourceOptions.map(({ label, value }) => (
@@ -2289,8 +2306,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
               ? showRegionFilter ? 'sm:w-[32rem]' : 'sm:w-[24rem]' : 'sm:w-[19rem]')}>
               {showMogong ? <div ref={setMogongFilterHost} /> : activeTab === 'platform' ? (
                 <div className={cn('grid w-full grid-cols-2 gap-2', showRegionFilter ? 'sm:grid-cols-4' : 'sm:grid-cols-3')}>
-                  <AdminSelectField ariaLabel="按镜像类型筛选" emptyOptionLabel="全部类型"
-                    onValueChange={setPlatformTypeFilter} options={[{ label: '虚拟机', value: 'vm' }, { label: '容器', value: 'container' }]} value={platformTypeFilter} />
+                  {!isOpenStack ? (
+                    <AdminSelectField ariaLabel="按镜像类型筛选" emptyOptionLabel="全部类型"
+                      onValueChange={setPlatformTypeFilter} options={[{ label: '虚拟机', value: 'vm' }, { label: '容器', value: 'container' }]} value={platformTypeFilter} />
+                  ) : null}
                   <AdminSelectField
                     ariaLabel="按创建人筛选"
                     className="w-full"
@@ -2384,7 +2403,9 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 readOnly={Boolean(workspace?.isReadOnly)}
                 canWrite={canWriteImages}
                 canDelete={canDeleteImages}
-                canSync={canManageCloud || canWriteImages}
+                canSync={canManageCloud}
+                canManagePlatform={canManageCloud}
+                currentUserId={session.profile?.id ?? null}
                 logout={session.logout}
               />
             ) : showMogong ? (
@@ -2525,7 +2546,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                               {revalidationErrorRow}
                               {actionErrorRow}
                               {renderAssetRows(pagedPlatformAssets, columns, 'platform', visible)}
-                              {renderContainerRows(pagedPlatformContainers, columns, visible)}
+                              {!isOpenStack ? renderContainerRows(pagedPlatformContainers, columns, visible) : null}
                               {platformPending && <TableRow><TableCell colSpan={columns.length}>
                                 <ContentActivity label={vmPending ? '正在加载虚拟机镜像' : '正在加载容器镜像'} />
                               </TableCell></TableRow>}
@@ -2622,6 +2643,14 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
 
           {imageImportDraft ? (
             <ImageCenterDialog
+              size={isOpenStack ? 'wide' : 'standard'}
+              description={
+                isOpenStack
+                  ? hasSwiftObjectStorage
+                    ? '将使用 OpenStack Swift SLO 分段临时链接断点续传，合并后导入 Glance。'
+                    : '当前环境未启用 Swift 对象存储，将自动通过服务端流式直传至 OpenStack Glance。'
+                  : undefined
+              }
               footer={
                 <>
                   <Button disabled={pendingActionKeys.includes('create:image-import')} type="button" variant="outline" onClick={closeImageImportDialog}>
@@ -2648,20 +2677,14 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                   void handleSubmitImageImport();
                 }}
               >
-                <p className="image-import-dialog-copy">
-                  {isOpenStack ? (
-                    hasSwiftObjectStorage
-                      ? '将使用 OpenStack Swift SLO 分段临时链接断点续传，合并后导入 Glance。'
-                      : '当前环境未启用 Swift 对象存储，将自动通过服务端流式直传至 OpenStack Glance。'
-                  ) : (
-                    <>
-                      {(!workspace || canManageCloud) && <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。</>}
-                      主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。
-                    </>
-                  )}
-                </p>
-                <fieldset className="grid gap-4 border-0 p-0" disabled={pendingActionKeys.includes('create:image-import')}>
-                  <div className="grid gap-1.5">
+                {!isOpenStack ? (
+                  <p className="image-import-dialog-copy">
+                    {(!workspace || canManageCloud) && <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。</>}
+                    主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。
+                  </p>
+                ) : null}
+                <fieldset className={cn('grid gap-3 border-0 p-0', isOpenStack ? 'sm:grid-cols-2' : 'gap-4')} disabled={pendingActionKeys.includes('create:image-import')}>
+                  <div className={cn('grid min-w-0 gap-1.5', isOpenStack ? 'sm:col-span-2' : undefined)}>
                     <Label htmlFor="image-import-file">系统盘镜像文件</Label>
                     <Input
                       autoFocus
@@ -2685,27 +2708,26 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                     />
                     <small>{isOpenStack ? '支持 QCOW2、RAW、VMDK、VHD、ISO 格式。' : '仅支持 QCOW2、RAW、VHD；首期只导入系统盘。'}</small>
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-name">镜像名</Label>
                     <Input aria-label="上传镜像名" id="image-import-name" value={imageImportDraft.displayName} onChange={(event) => updateImageImportDraft({ displayName: event.target.value })} required />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-host-name">默认主机名</Label>
                     <Input aria-label="上传镜像默认主机名" id="image-import-host-name" value={imageImportDraft.defaultHostName} onChange={(event) => updateImageImportDraft({ defaultHostName: event.target.value })} placeholder="可选，创建实例时使用" />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-password">默认登录密码</Label>
                     <Input aria-label="上传镜像默认登录密码" id="image-import-password" type="password" value={imageImportDraft.defaultPassword} onChange={(event) => updateImageImportDraft({ defaultPassword: event.target.value })} autoComplete="new-password" placeholder="可选，保存后不再回显" />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-description">备注</Label>
                     <Input aria-label="上传镜像备注" id="image-import-description" value={imageImportDraft.description} onChange={(event) => updateImageImportDraft({ description: event.target.value })} placeholder="镜像用途或来源说明" />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-os-type">操作系统</Label>
                     <AdminSelectField
                       ariaLabel="上传镜像操作系统"
-                      className="w-full"
                       id="image-import-os-type"
                       onValueChange={(value) =>
                         updateImageImportDraft({ osType: value as ImageImportDialogDraft['osType'] })
@@ -2717,7 +2739,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       value={imageImportDraft.osType}
                     />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-platform">{provider === 'tencent_cloud' ? '操作系统发行版' : '系统版本 / 平台'}</Label>
                     <Input aria-label="上传镜像系统版本" id="image-import-platform" value={imageImportDraft.platform} onChange={(event) => updateImageImportDraft({ platform: event.target.value })} placeholder={provider === 'tencent_cloud' ? '例如 Ubuntu' : '例如 Ubuntu 22.04'} required={provider === 'tencent_cloud'} />
                   </div>
@@ -2726,11 +2748,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                     <Input aria-label="上传镜像操作系统版本" id="image-import-os-version" value={imageImportDraft.osVersion} onChange={(event) => updateImageImportDraft({ osVersion: event.target.value })} placeholder="填写镜像实际系统版本" required />
                     <p className="text-sm text-muted-foreground">发行版和版本须与镜像一致，提交后由腾讯云核验支持矩阵。</p>
                   </div> : null}
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-architecture">架构</Label>
                     <AdminSelectField
                       ariaLabel="上传镜像架构"
-                      className="w-full"
                       id="image-import-architecture"
                       onValueChange={(value) =>
                         updateImageImportDraft({ architecture: value as ImageImportDialogDraft['architecture'] })
@@ -2742,11 +2763,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       value={imageImportDraft.architecture}
                     />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-boot-mode">启动模式</Label>
                     <AdminSelectField
                       ariaLabel="上传镜像启动模式"
-                      className="w-full"
                       id="image-import-boot-mode"
                       onValueChange={(value) =>
                         updateImageImportDraft({ bootMode: value as ImageImportDialogDraft['bootMode'] })
@@ -2758,11 +2778,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       value={imageImportDraft.bootMode}
                     />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-format">镜像格式</Label>
                     <AdminSelectField
                       ariaLabel="上传镜像格式"
-                      className="w-full"
                       id="image-import-format"
                       onValueChange={(value) =>
                         updateImageImportDraft({ imageFormat: value as ImageImportDialogDraft['imageFormat'] })
@@ -2785,16 +2804,18 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       value={imageImportDraft.imageFormat}
                     />
                   </div>
-                  <div className="grid gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-system-disk-size">系统盘大小（GiB）</Label>
                     <Input aria-label="上传镜像系统盘大小" id="image-import-system-disk-size" type="number" min="1" max="2048" value={imageImportDraft.systemDiskSize} onChange={(event) => updateImageImportDraft({ systemDiskSize: event.target.value })} required />
                   </div>
                   {isOpenStack ? (
-                    <OpenStackGlancePropertyFields
-                      value={imageImportDraft.glance}
-                      disabled={pendingActionKeys.includes('create:image-import')}
-                      onChange={next => updateImageImportDraft({ glance: next })}
-                    />
+                    <div className="sm:col-span-2">
+                      <OpenStackGlancePropertyFields
+                        value={imageImportDraft.glance}
+                        disabled={pendingActionKeys.includes('create:image-import')}
+                        onChange={next => updateImageImportDraft({ glance: next })}
+                      />
+                    </div>
                   ) : null}
                 </fieldset>
                 {imageImportProgress !== null ? (

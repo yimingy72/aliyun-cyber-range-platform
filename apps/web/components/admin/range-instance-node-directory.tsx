@@ -192,7 +192,9 @@ export function RangeInstanceNodeDirectory({
                   {node.ipAddresses?.length ? node.ipAddresses.map((ip) => <span key={ip}>私网 · {ip}</span>)
                     : !compact ? <span>暂无私网 IP</span> : !node.publicEntry ? <span>暂无记录</span> : null}
                 </div>,
-                account: allowCredentials && <div className="flex min-w-0 items-center gap-1">
+                account: allowCredentials && (node.kind === 'container' ? (
+                  <span className="text-muted-foreground">—</span>
+                ) : <div className="flex min-w-0 items-center gap-1">
                   {node.account?.trim() || node.password?.trim() ? <Tooltip>
                     <TooltipTrigger asChild>
                       <span className="min-w-0 truncate" tabIndex={0}>{node.account?.trim() || '暂无'} / {node.password?.trim() ? '******' : '暂无'}</span>
@@ -203,7 +205,7 @@ export function RangeInstanceNodeDirectory({
                     onClick={() => void handleCopyPassword(node)}>
                     {copiedPasswordNodeId === node.id ? '已复制' : '复制'}
                   </Button>}
-                </div>,
+                </div>),
                 status: <><span className="block">{node.statusLabel ?? '未知状态'}</span>{allowDnsVerify ? <DnsVerificationStatus node={node} /> : null}</>,
                 actions: renderActions ? renderActions(node.id) :
                 node.kind === 'container' ? (
@@ -213,7 +215,7 @@ export function RangeInstanceNodeDirectory({
                         <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
                       </Button>
                     ) : null}
-                    {onOpenContainerTerminal ? (
+                    {allowControl && onOpenContainerTerminal ? (
                       <Button size="sm" variant="outline" disabled={isPending || isStopped} onClick={() => onOpenContainerTerminal(node.id, node.label)}>
                         <Terminal aria-hidden="true" className="size-3.5" />终端
                       </Button>
@@ -225,7 +227,7 @@ export function RangeInstanceNodeDirectory({
                     {isPending && pendingAction?.action === 'verify-dns' ? '核验中...' : '核验 DNS'}
                   </Button> : null}
                   {allowVnc ? <Button size="sm" variant="outline" disabled={isPending || isStopped} onClick={() => onNodeAction?.(node.id, 'open-vnc')}>
-                    {isPending && pendingAction?.action === 'open-vnc' ? '处理中...' : '打开VNC'}
+                    {isPending && pendingAction?.action === 'open-vnc' ? '处理中...' : '打开 VNC'}
                   </Button> : null}
                   {allowControl || allowPackImage ? <DropdownMenu>
                     <DropdownMenuTrigger asChild>

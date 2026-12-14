@@ -90,6 +90,10 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
 
   async function handleOpenVnc(key: string, vncEndpoint: string, directUrl?: string | null) {
     if (directUrl) {
+      if (!/^https?:\/\//i.test(directUrl)) {
+        setAccessError('控制台地址协议无效，请刷新环境状态后重试。');
+        return;
+      }
       window.open(directUrl, '_blank', 'noopener,noreferrer');
       return;
     }
@@ -99,6 +103,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
       const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncEndpoint, 'POST', {});
       const targetUrl = result.vncUrl || result.webTerminalUrl;
       if (!targetUrl) throw new Error('暂未获取到控制台地址，请确认环境处于运行中后重试。');
+      if (!/^https?:\/\//i.test(targetUrl)) throw new Error('控制台地址协议无效，请稍后重试。');
       window.open(targetUrl, '_blank', 'noopener,noreferrer');
     } catch (failure) {
       setAccessError(failure instanceof Error ? failure.message : '打开控制台失败，请稍后重试。');
@@ -112,7 +117,15 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
     setBusyAccessKey(key);
     setAccessError('');
     try {
-      const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, instanceId);
+      const proxySession = await issueOpenStackContainerProxySession(
+        apiBaseUrl,
+        session.token,
+        instanceId,
+        `/learner/instances/${encodeURIComponent(instanceId)}/containers/proxy-session`,
+      );
+      if (!proxySession.proxyPath || !proxySession.proxyPath.startsWith('/container-proxy/')) {
+        throw new Error('容器访问路径无效，请刷新页面后重试。');
+      }
       window.open(proxySession.proxyPath, '_blank', 'noopener,noreferrer');
     } catch (failure) {
       setAccessError(failure instanceof Error ? failure.message : '打开容器服务失败，请稍后重试。');
@@ -149,14 +162,16 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
               return <li key={node.id} aria-label={node.name} className={styles.hostLine}>
                 <div className={styles.hostName}>
                   <strong className="break-words text-sm">{node.name}</strong>
-                  <Badge variant="outline">{nodeStates[node.state] ?? nodeStates.unknown}</Badge>
-                  {isContainerNode ? <Badge variant="secondary">容器</Badge> : null}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {node.state === 'running' ? <StatusBadge status="running" /> : <Badge variant="outline" data-status={node.state}>{nodeStates[node.state] ?? nodeStates.unknown}</Badge>}
+                    {isContainerNode ? <Badge variant="secondary">容器</Badge> : null}
+                  </div>
                 </div>
                 <Entries entries={node.entries} />
                 <div className="flex flex-wrap items-center gap-1.5">
                   {!isContainerNode && isRunningNode && (node.canOpenVnc || node.vncUrl) ? (
                     <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === nodeAccessKey}
-                      onClick={() => void handleOpenVnc(nodeAccessKey, `${address}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl)}>
+                      onClick={() => void handleOpenVnc(nodeAccessKey, `/learner/instances/${encodeURIComponent(row.id)}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl)}>
                       <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
                     </Button>
                   ) : null}
@@ -166,7 +181,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
                       <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
                     </Button>
                   ) : null}
-                  {isContainerNode && isRunningNode ? (
+                  {isContainerNode && isRunningNode && node.canExecTerminal ? (
                     <Button type="button" size="sm" variant="outline"
                       onClick={() => setTerminalTarget({ instanceId: row.id, nodeKey: node.id, label: node.name })}>
                       <Terminal aria-hidden="true" className="size-3.5" />终端
@@ -185,14 +200,16 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
         return <li key={`${scope}:${row.id}`} className={styles.hostLine}>
           <div className={styles.hostName}>
             <span className="break-all text-sm font-medium">{displayName}</span>
-            <StatusBadge status={row.state === 'stopped_standard' ? 'power_stopped_standard' : row.state} />
-            {isContainerInstance ? <Badge variant="secondary">容器</Badge> : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <StatusBadge status={row.state === 'stopped_standard' ? 'power_stopped_standard' : row.state} />
+              {isContainerInstance ? <Badge variant="secondary">容器</Badge> : null}
+            </div>
           </div>
           <Entries entries={row.entries} />
           <div className="flex flex-wrap items-center gap-1.5">
             {!isContainerInstance && isRunningInstance && (row.canOpenVnc || row.vncUrl) ? (
               <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === row.id}
-                onClick={() => void handleOpenVnc(row.id, `${address}/open-vnc`, row.vncUrl)}>
+                onClick={() => void handleOpenVnc(row.id, `/learner/instances/${encodeURIComponent(row.id)}/open-vnc`, row.vncUrl)}>
                 <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
               </Button>
             ) : null}
@@ -202,7 +219,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
                 <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
               </Button>
             ) : null}
-            {isContainerInstance && isRunningInstance ? (
+            {isContainerInstance && isRunningInstance && row.canExecTerminal ? (
               <Button type="button" size="sm" variant="outline"
                 onClick={() => setTerminalTarget({ instanceId: row.id, label: displayName })}>
                 <Terminal aria-hidden="true" className="size-3.5" />终端
@@ -221,6 +238,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
         instanceId={terminalTarget.instanceId}
         nodeKey={terminalTarget.nodeKey}
         containerLabel={terminalTarget.label}
+        execTokenPath={`/learner/instances/${encodeURIComponent(terminalTarget.instanceId)}/containers/exec-token`}
         open
         onOpenChange={open => { if (!open) setTerminalTarget(null); }}
       />

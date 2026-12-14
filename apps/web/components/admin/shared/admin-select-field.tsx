@@ -45,7 +45,11 @@ export function AdminSelectField({
       onValueChange={(nextValue) => onValueChange(nextValue === EMPTY_OPTION_VALUE ? '' : nextValue)}
       value={selectedValue}
     >
-      <SelectTrigger aria-label={ariaLabel} className={className ?? 'w-full min-w-0'} id={id}>
+      <SelectTrigger
+        aria-label={ariaLabel}
+        className={`${className ?? 'w-full min-w-0'} [&_[data-slot=select-value]]:block! [&_[data-slot=select-value]]:truncate [&_[data-slot=select-value]]:min-w-0`}
+        id={id}
+      >
         <SelectValue placeholder={emptyOptionLabel ?? '请选择'} />
       </SelectTrigger>
       <SelectContent position="popper">

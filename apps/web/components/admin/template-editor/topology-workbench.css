@@ -1172,6 +1172,10 @@
   border-color: #b3c9bd;
 }
 
+.topology-flow-node[data-kind='container'] {
+  border-color: #79b8b4;
+}
+
 .topology-flow-node[data-selected='true'] {
   border-color: #1f5fbf;
   background: #f1f7ff;
@@ -1524,6 +1528,7 @@ html[data-platform-theme='cel'] {
   }
   & .topology-resource-entry[data-kind='router'] > svg { background: var(--cel-yellow); }
   & .topology-resource-entry[data-kind='ecs'] > svg { background: var(--cel-green); }
+  & .topology-resource-entry[data-kind='container'] > svg { background: #4ecdc4; }
   & .topology-resource-entry :is(strong, small) { color: var(--cel-ink); }
   & .topology-resource-entry strong { font-weight: 850; }
   & .topology-flow-node[data-selected='true'] {
@@ -1534,6 +1539,7 @@ html[data-platform-theme='cel'] {
   & .topology-flow-node[data-kind='router'] .topology-flow-node-icon { content: url('/topology-icons/router-cel.svg'); }
   & .topology-flow-node[data-kind='switch'] .topology-flow-node-icon { content: url('/topology-icons/switch-cel.svg'); }
   & .topology-flow-node[data-kind='ecs'] .topology-flow-node-icon { content: url('/topology-icons/server-cel.svg'); }
+  & .topology-flow-node[data-kind='container'] .topology-flow-node-icon { content: url('/topology-icons/container-cel.svg'); }
   & .topology-flow-node-copy :is(span, strong) { color: var(--cel-ink); }
   & .topology-flow-node-copy strong { font-weight: 850; }
   & .topology-flow-network-memberships { border-top: var(--cel-outline); }

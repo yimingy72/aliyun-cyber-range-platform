@@ -50,6 +50,12 @@ const ENDPOINT_OVERRIDE_FIELDS: Array<{ key: OpenStackEndpointOverrideKey; label
   { key: 'objectStore', label: 'Object Store (Swift)', placeholder: 'https://swift.internal:8080/v1' },
 ];
 
+const OPENSTACK_UUID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i;
+
+function isOpenStackUuid(value: string) {
+  return OPENSTACK_UUID_RE.test(value.trim());
+}
+
 export function createEmptyOpenStackForm(context?: CloudAccountContext | null, displayName = ''): OpenStackFormState {
   const cfg = context?.providerConfig;
   const overrides = cfg?.endpointOverrides ?? {};
@@ -181,12 +187,13 @@ export function OpenStackAccountFormFields({
         setDiscovery(discovered);
         const firstZone = discovered.availabilityZones.find(z => z.available)?.zoneName ?? discovered.availabilityZones[0]?.zoneName ?? '';
         const firstExtNet = discovered.externalNetworks[0];
+        const hasExternalNet = Boolean(nextState.externalNetworkId.trim() || nextState.externalNetworkName.trim());
         nextState = {
           ...nextState,
           regionId: nextState.regionId || discovered.selectedRegionId || discovered.regions[0]?.id || '',
           zoneId: nextState.zoneId || firstZone,
-          externalNetworkId: nextState.externalNetworkId || firstExtNet?.id || '',
-          externalNetworkName: nextState.externalNetworkName || firstExtNet?.name || '',
+          externalNetworkId: hasExternalNet ? nextState.externalNetworkId : (firstExtNet?.id || ''),
+          externalNetworkName: hasExternalNet ? nextState.externalNetworkName : (firstExtNet?.name || ''),
         };
       } catch {
         // Discovery is best-effort after successful Keystone auth.
@@ -230,8 +237,8 @@ export function OpenStackAccountFormFields({
             disabled={disabled || testing}
             value={state.authType}
             options={[
-              { label: '应用凭据（Application Credential）', value: 'application_credential' },
-              { label: '用户名密码（Password）', value: 'password' },
+              { label: '应用凭据', value: 'application_credential' },
+              { label: '用户名密码', value: 'password' },
             ]}
             onValueChange={value =>
               onChange({
@@ -368,7 +375,14 @@ export function OpenStackAccountFormFields({
               emptyOptionLabel="请选择区域"
               value={state.regionId}
               options={regions.map(item => ({ label: item.id, value: item.id }))}
-              onValueChange={value => onChange({ ...state, regionId: value })}
+              onValueChange={value => {
+                if (value !== state.regionId) {
+                  setDiscovery(prev => (prev ? { ...prev, selectedRegionId: value, availabilityZones: [], externalNetworks: [] } : null));
+                  onChange({ ...state, regionId: value, zoneId: '', externalNetworkId: '', externalNetworkName: '' });
+                  return;
+                }
+                onChange({ ...state, regionId: value });
+              }}
             />
           ) : (
             <Input
@@ -377,7 +391,15 @@ export function OpenStackAccountFormFields({
               disabled={disabled || testing}
               placeholder="例如：RegionOne"
               value={state.regionId}
-              onChange={e => onChange({ ...state, regionId: e.target.value })}
+              onChange={e => {
+                const value = e.target.value;
+                if (discovery && value.trim() !== state.regionId.trim()) {
+                  setDiscovery(prev => (prev ? { ...prev, selectedRegionId: value, availabilityZones: [], externalNetworks: [] } : null));
+                  onChange({ ...state, regionId: value, zoneId: '', externalNetworkId: '', externalNetworkName: '' });
+                  return;
+                }
+                onChange({ ...state, regionId: value });
+              }}
             />
           )}
         </div>
@@ -419,7 +441,7 @@ export function OpenStackAccountFormFields({
               emptyOptionLabel="请选择外部网络"
               value={state.externalNetworkId}
               options={externalNetworks.map(net => ({
-                label: `${net.name} (${net.id.slice(0, 8)})`,
+                label: net.name || net.id,
                 value: net.id,
               }))}
               onValueChange={value => {
@@ -437,8 +459,15 @@ export function OpenStackAccountFormFields({
               name="externalNetworkName"
               disabled={disabled || testing}
               placeholder="外部网络名称或 UUID"
-              value={state.externalNetworkName || state.externalNetworkId}
-              onChange={e => onChange({ ...state, externalNetworkName: e.target.value, externalNetworkId: '' })}
+              value={state.externalNetworkId || state.externalNetworkName}
+              onChange={e => {
+                const raw = e.target.value;
+                if (isOpenStackUuid(raw)) {
+                  onChange({ ...state, externalNetworkId: raw.trim(), externalNetworkName: '' });
+                } else {
+                  onChange({ ...state, externalNetworkName: raw, externalNetworkId: '' });
+                }
+              }}
             />
           )}
         </div>

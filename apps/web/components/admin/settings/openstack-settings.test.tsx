@@ -144,7 +144,7 @@ describe('OpenStack settings & platform backup UI', () => {
     expect(screen.getByRole('tab', { name: 'OpenStack' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '绑定OpenStack账号' }));
-    const dialog = await screen.findByRole('dialog', { name: '绑定OpenStack账号' });
+    const dialog = await screen.findByRole('dialog', { name: '绑定 OpenStack 账号' });
 
     fireEvent.change(within(dialog).getByLabelText('Keystone v3 认证地址（Auth URL）'), {
       target: { value: 'https://keystone.lab.local:5000/v3' },
@@ -212,5 +212,62 @@ describe('OpenStack settings & platform backup UI', () => {
     expect(screen.getByText('20261214T080000Z')).toBeTruthy();
     expect(screen.getByRole('button', { name: '立即备份并同步 Swift' })).toBeTruthy();
     await waitFor(() => expect(backupMock).toHaveBeenCalledWith('https://api.test', 'test-token', 'os-ws-1', 'status'));
+  });
+
+  it('does not treat local backup directory as Swift container name in OpenStack local mode', async () => {
+    backupMock.mockResolvedValue({
+      state: 'saved',
+      message: '本地目录备份正常。',
+      location: { bucket: '/data/cyber-range/backups', regionId: 'RegionOne' },
+      storageMode: 'local',
+      backupDir: '/data/cyber-range/backups',
+      swiftContainer: null,
+      backups: [],
+    });
+
+    render(<SettingsScreen apiBaseUrl="https://api.test" />);
+    await screen.findByText('实验室 OpenStack 集群');
+    fireEvent.keyDown(screen.getByRole('button', { name: '账号“实验室 OpenStack 集群”的更多操作' }), { key: 'ArrowDown' });
+    await screen.findByRole('menu');
+    fireEvent.click(screen.getByRole('menuitem', { name: '平台数据备份' }));
+
+    expect(await screen.findByText('本地目录备份')).toBeTruthy();
+    expect(screen.getByText('未绑定（仅本地保留）')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '绑定 Swift 容器' }));
+    const input = screen.getByLabelText('Swift 备份容器名称') as HTMLInputElement;
+    expect(input.value).toBe('');
+    expect(input.maxLength).toBe(128);
+  });
+
+  it('recognizes manual External Network UUID vs name in OpenStack Keystone form', async () => {
+    render(<SettingsScreen apiBaseUrl="https://api.test" />);
+    await screen.findByText('实验室 OpenStack 集群');
+    fireEvent.click(screen.getByRole('button', { name: '绑定OpenStack账号' }));
+    const dialog = await screen.findByRole('dialog', { name: '绑定 OpenStack 账号' });
+
+    fireEvent.change(within(dialog).getByLabelText('Keystone v3 认证地址（Auth URL）'), {
+      target: { value: 'https://keystone.lab.local:5000/v3' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('应用凭据 ID'), {
+      target: { value: 'app-cred-id-02' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('应用凭据密钥'), {
+      target: { value: 'app-cred-secret-02' },
+    });
+    const uuid = 'a1b2c3d4-e5f6-4789-8012-3456789abcde';
+    fireEvent.change(within(dialog).getByLabelText('External Network'), {
+      target: { value: uuid },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '验证并保存' }));
+    await screen.findByText('账号已保存。');
+    expect(saveMock).toHaveBeenCalledWith(
+      'https://api.test',
+      'test-token',
+      expect.objectContaining({
+        providerConfig: expect.objectContaining({
+          externalNetworkId: uuid,
+        }),
+      }),
+    );
   });
 });

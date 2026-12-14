@@ -42,6 +42,7 @@ export function ContainerExecTerminalDialog({
   instanceId,
   containerLabel,
   nodeKey,
+  execTokenPath,
   open,
   onOpenChange,
 }: {
@@ -50,6 +51,7 @@ export function ContainerExecTerminalDialog({
   instanceId: string;
   containerLabel?: string;
   nodeKey?: string;
+  execTokenPath?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -89,6 +91,7 @@ export function ContainerExecTerminalDialog({
     if (!open || !token || !instanceId) return;
     let cancelled = false;
     setStatus('connecting');
+    setOutput('');
     setError('');
     setExitCode(null);
 
@@ -106,9 +109,15 @@ export function ContainerExecTerminalDialog({
 
     void (async () => {
       try {
-        const issued = await issueOpenStackContainerExecToken(apiBaseUrl, token, instanceId, {
-          ...(nodeKey ? { nodeKey } : {}),
-        });
+        const issued = await issueOpenStackContainerExecToken(
+          apiBaseUrl,
+          token,
+          instanceId,
+          {
+            ...(nodeKey ? { nodeKey } : {}),
+          },
+          execTokenPath,
+        );
         if (cancelled) return;
         const { url, protocols } = buildContainerExecWsConnection(apiBaseUrl, issued.wsPath, issued.token);
         const ws = new WebSocket(url, protocols);
@@ -174,7 +183,7 @@ export function ContainerExecTerminalDialog({
       cancelled = true;
       closeSocket();
     };
-  }, [open, apiBaseUrl, token, instanceId, nodeKey, reconnectSeq, appendOutput, measureAndResize]);
+  }, [open, apiBaseUrl, token, instanceId, nodeKey, execTokenPath, reconnectSeq, appendOutput, measureAndResize]);
 
   useEffect(() => {
     if (!open || typeof ResizeObserver === 'undefined') return;
@@ -254,7 +263,7 @@ export function ContainerExecTerminalDialog({
       open={open}
       size="wide"
       title={`容器终端 · ${containerLabel || instanceId}`}
-      description="通过一次性签名令牌与安全子协议建连（交互式 docker exec 终端）。"
+      description="交互式容器终端，支持键盘直接输入与命令行发送。"
       onOpenChange={next => {
         if (!next && wsRef.current) {
           try {

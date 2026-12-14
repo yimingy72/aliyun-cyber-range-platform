@@ -26,7 +26,7 @@ export function WorkbenchInstanceActions({ row, href, access, onChanged }: {
   const range = row.instanceMode === 'range';
   const permission = range ? 'range.orchestration.control' : 'range.instance.control';
   const canUsePower = canUseRangePermission(profile, permission, { workspaceId: workspace.id })
-    && row.source === 'private' && (workspace.capabilities?.powerControl ?? row.cloudProvider !== 'tencent_cloud') && !workspace.isReadOnly;
+    && row.source === 'private' && (row.cloudProvider ?? workspace.provider) !== 'tencent_cloud' && workspace.capabilities?.powerControl !== false && !workspace.isReadOnly;
   const rangeListHref = `/admin/ranges?${new URLSearchParams({ owner: 'all', instanceId: row.id, returnTo: access.returnTo })}`;
   const rangeListAction = <DropdownMenuItem asChild><AdminRouteLink href={rangeListHref}>查看编排实例操作</AdminRouteLink></DropdownMenuItem>;
   return <div className="inline-flex flex-nowrap items-center gap-1">

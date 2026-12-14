@@ -324,6 +324,11 @@ html[data-platform-theme='data-dense'] {
     background: var(--dense-info);
     color: var(--dense-info-text);
   }
+  & [data-slot='badge'][data-variant='secondary'] {
+    background: color-mix(in srgb, var(--dense-line) 55%, var(--card));
+    border: 1px solid var(--dense-line);
+    color: #334155;
+  }
   & :is([data-slot='badge'][data-status]:is([data-status='running'], [data-status='active'], [data-status='enabled'],
     [data-status='published'], [data-status='succeeded']), [data-dense-tone='success'], .admin-pill-success) {
     background: var(--dense-success);

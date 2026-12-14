@@ -84,19 +84,19 @@ export function PlatformBackupSheet({ apiBaseUrl, token, workspaceId, name, prov
     </> : location ? <><Button variant="outline" disabled={busy} onClick={() => void submit('discover')}>检测备份</Button>
       <Button disabled={busy} onClick={() => void submit('backup')}>备份到 OSS</Button></> : undefined}>
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm">
-      <dt>{cloudProviderLabel(provider)}账号</dt><dd className="break-words">{name}</dd>
+      <dt>{isOpenStack ? 'OpenStack 账号' : `${cloudProviderLabel(provider)}账号`}</dt><dd className="break-words">{name}</dd>
       {status && <><dt>存储模式</dt><dd><Badge variant="secondary">{storageModeLabel}</Badge></dd></>}
       {isOpenStack && status?.backupDir && <><dt>本地目录</dt><dd className="break-all font-mono text-xs">{status.backupDir}</dd></>}
       {isOpenStack && !editing && <>
         <dt>Swift 容器</dt>
         <dd className="flex flex-wrap items-center gap-2">
-          <span className="break-all font-mono text-xs">{status?.swiftContainer || location?.bucket || '未绑定（仅本地保留）'}</span>
+          <span className="break-all font-mono text-xs">{status?.swiftContainer || '未绑定（仅本地保留）'}</span>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => {
-            setBucket(status?.swiftContainer || location?.bucket || '');
+            setBucket(status?.swiftContainer || '');
             setRegion(location?.regionId || 'RegionOne');
             setEditing(true);
             setError('');
-          }}>{status?.swiftContainer || location?.bucket ? '更换容器' : '绑定 Swift 容器'}</Button>
+          }}>{status?.swiftContainer ? '更换容器' : '绑定 Swift 容器'}</Button>
         </dd>
       </>}
       {!isOpenStack && location && !editing && <><dt>备份桶</dt><dd className="flex flex-wrap items-center gap-2"><span className="break-all font-mono">{location.bucket}</span>
@@ -105,7 +105,7 @@ export function PlatformBackupSheet({ apiBaseUrl, token, workspaceId, name, prov
       {latestBackup && <><dt>最新备份</dt><dd className="font-mono text-xs tabular-nums">{formatAdminDateTime(latestBackup.createdAt)}（{latestBackup.timestamp}）</dd></>}
     </dl>
     {showForm && <form id="platform-backup-bucket" className="mt-4 grid gap-3" onSubmit={event => { event.preventDefault(); void submit('bind'); }}>
-      <div className="grid gap-1.5"><Label htmlFor="backup-bucket-name">{isOpenStack ? 'Swift 备份容器名称' : '备份桶名称'}</Label><Input id="backup-bucket-name" autoComplete="off" required maxLength={63} disabled={busy}
+      <div className="grid gap-1.5"><Label htmlFor="backup-bucket-name">{isOpenStack ? 'Swift 备份容器名称' : '备份桶名称'}</Label><Input id="backup-bucket-name" autoComplete="off" required maxLength={isOpenStack ? 128 : 63} disabled={busy}
         value={bucket} placeholder={isOpenStack ? '输入 Swift 容器名称（如 cyber-range-backups）' : '输入已有 OSS 桶的名称'} onChange={event => setBucket(event.target.value)} /></div>
       <div className="grid gap-1.5"><Label htmlFor="backup-bucket-region">{isOpenStack ? 'OpenStack 区域（Region）' : '桶所在地域'}</Label><Input id="backup-bucket-region" required maxLength={64} disabled={busy}
         value={region} placeholder={isOpenStack ? '例如 RegionOne' : '例如 cn-beijing'} onChange={event => setRegion(event.target.value)} /></div>

@@ -934,7 +934,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                             {detailAction}
                             {fullAccess && <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={actionScopeKey}
                               target={{ kind: 'range', id: instance.id }} name={getInstanceDisplayName(instance)} label="更多" sources={[instance]}
-                              showPowerActions={canControlInstances && instance.status === 'running' && !workspace?.isReadOnly && (workspace?.capabilities?.powerControl ?? workspace?.provider !== 'tencent_cloud')}
+                              showPowerActions={canControlInstances && instance.status === 'running' && !workspace?.isReadOnly && (instance.cloudProvider ?? workspace?.provider) !== 'tencent_cloud' && workspace?.capabilities?.powerControl !== false}
                               disabled={isSubmittingAction !== null} onChanged={retryListLoad}
                               destructive={actionLabel ? <DropdownMenuItem variant="destructive" disabled={workspace?.isReadOnly || Boolean(instance.powerControl?.phase)}
                                 onSelect={() => setConfirmDestroyTarget(instance)}><Trash2 aria-hidden="true" />{actionLabel}</DropdownMenuItem> : undefined}>
@@ -981,7 +981,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                             {fullBatchAccess && <Button aria-label={`导出批次 ${group.name}`} onClick={() => openExport(group)} size="sm" type="button" variant="outline">导出</Button>}
                             {fullBatchAccess && listMode === 'active' && first.launchBatch && (source === 'all' || group.instances.length === group.quantity) && (canControlInstances || canDestroyInstances) ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={actionScopeKey}
                               target={{ kind: 'range_batch', id: first.launchBatch.id }} name={group.name} label="更多" sources={group.instances}
-                              showPowerActions={canControlInstances && (workspace?.capabilities?.powerControl ?? workspace?.provider !== 'tencent_cloud')} disabled={workspace?.isReadOnly || isSubmittingAction !== null} onChanged={retryListLoad}
+                              showPowerActions={canControlInstances && workspace?.provider !== 'tencent_cloud' && workspace?.capabilities?.powerControl !== false} disabled={workspace?.isReadOnly || isSubmittingAction !== null} onChanged={retryListLoad}
                               destructive={canDestroyInstances ? <DropdownMenuItem aria-label={`销毁批次 ${group.name}`} variant="destructive" disabled={busy || !closeable}
                                 title={busy ? '创建、更新或启停任务完成后，才能整批销毁。' : '仅销毁本批次中可回收的编排实例。'}
                                 onSelect={() => openBatchDestroy(group)}><Trash2 aria-hidden="true" />销毁整批</DropdownMenuItem> : undefined} /> : null}

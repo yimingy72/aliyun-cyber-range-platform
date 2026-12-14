@@ -33,7 +33,7 @@ describe('range node DNS verification', () => {
     expect(within(table).getByRole('columnheader', { name: '账号信息' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: '操作' })).toBeTruthy();
     expect(within(table).getByRole('button', { name: '复制密码' })).toBeTruthy();
-    expect(within(table).getByRole('button', { name: '打开VNC' })).toBeTruthy();
+    expect(within(table).getByRole('button', { name: '打开 VNC' })).toBeTruthy();
   });
 
   it('shows image column directly at 1280px and 1440px desktop widths without any more-info toggle', () => {
@@ -54,7 +54,7 @@ describe('range node DNS verification', () => {
     const row = screen.getByText('域成员').closest('tr')!;
     expect(Array.from(row.cells, cell => cell.dataset.columnId)).toEqual(['name', 'status', 'actions']);
     expect(within(row).getByText('运行中')).toBeTruthy();
-    expect(within(row).getByRole('button', { name: '打开VNC' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '打开 VNC' })).toBeTruthy();
     expect(within(row).getByText('离线镜像')).toBeTruthy();
     expect(within(row).getByText(/192\.0\.2\.7/)).toBeTruthy();
     expect(within(row).queryByText('账号信息')).toBeNull();

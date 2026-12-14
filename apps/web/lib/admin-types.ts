@@ -872,7 +872,8 @@ export type OpenStackSloSegmentsStatusPayload = {
 };
 
 export type PlatformImageOpenStackPropertiesPayload = {
-  assetId: string;
+  platformImageAssetId?: string;
+  assetId?: string;
   imageId: string;
   regionId: string;
   glanceProperties: import('@aliyun-cyber-range/platform-api-client').OpenStackGlanceHardwareProperties;
@@ -920,6 +921,7 @@ export type OpenStackContainerLease = {
   containerCount?: number;
   cpuLimit?: number | null;
   memoryLimitMb?: number | null;
+  storageQuotaGb?: number | null;
   diskQuotaGb?: number | null;
   externalAccess?: OpenStackContainerPublicAccess | null;
   deploymentDetails?: Record<string, unknown> | null;
@@ -941,6 +943,7 @@ export type LaunchOpenStackSingleContainerInput = {
     env?: Record<string, string>;
     cpuLimit?: number;
     memoryLimitMb?: number;
+    storageQuotaGb?: number;
     diskQuotaGb?: number;
     privileged?: boolean;
     publicAccess?: {

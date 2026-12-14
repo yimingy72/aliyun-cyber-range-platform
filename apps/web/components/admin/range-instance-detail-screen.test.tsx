@@ -326,7 +326,7 @@ describe('RangeInstanceDetailScreen', () => {
     render(<RangeInstanceDetailScreen rangeId="range-1" />);
     await screen.findByText('只读节点');
     expect(screen.queryByRole('button', { name: '实例操作' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '打开VNC' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '打开 VNC' })).toBeNull();
     expect(screen.queryByRole('button', { name: '镜像导出' })).toBeNull();
     expect(screen.queryByRole('button', { name: '复制密码' })).toBeNull();
     fireEvent.mouseDown(screen.getByRole('tab', { name: '拓扑结构' }));
@@ -350,7 +350,7 @@ describe('RangeInstanceDetailScreen', () => {
     render(<RangeInstanceDetailScreen rangeId="range-1" />);
     await screen.findByText('checker');
     expect(screen.getByRole('button', { name: '实例操作' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '打开VNC' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '打开 VNC' })).toBeNull();
     fireEvent.keyDown(screen.getByRole('button', { name: '更多操作' }), { key: 'Enter', code: 'Enter' });
     await screen.findByRole('menuitem', { name: '重置系统盘' });
     expect(screen.queryByRole('menuitem', { name: '二次打包镜像' })).toBeNull();
@@ -446,14 +446,14 @@ describe('RangeInstanceDetailScreen', () => {
     fetchRangeInstanceDetailMock.mockResolvedValue({ id: 'range-1', status: 'running', runtimeTopologyGraph: createValidTopologyGraph(),
       runtimeCredentials: { 'host-1': { username: 'root', password: 'credential-only' } } });
     const view = render(<RangeInstanceDetailScreen rangeId="range-1" />);
-    await screen.findByRole('button', { name: '打开VNC' });
+    await screen.findByRole('button', { name: '打开 VNC' });
     expect(screen.getByRole('button', { name: '复制密码' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
     expect(screen.queryByRole('button', { name: '实例操作' })).toBeNull();
     useEnforcedPermissions();
     fetchRangeInstanceDetailMock.mockReturnValue(new Promise(() => {}));
     view.rerender(<RangeInstanceDetailScreen rangeId="range-1" />);
-    expect(screen.queryByRole('button', { name: '打开VNC' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '打开 VNC' })).toBeNull();
     expect(screen.queryByRole('button', { name: '复制密码' })).toBeNull();
     expect(document.body.textContent).not.toContain('credential-only');
   });
@@ -469,7 +469,7 @@ describe('RangeInstanceDetailScreen', () => {
     const overview = context.closest<HTMLElement>('.range-instance-overview-grid');
     expect(overview?.dataset.readOnly).toBe('true');
     expect(overview?.style.gridTemplateColumns).toBe('');
-    expect(screen.queryByRole('button', { name: /打开VNC|复制密码|实例操作|镜像导出/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /打开 VNC|复制密码|实例操作|镜像导出/ })).toBeNull();
     expect(screen.queryByRole('tab', { name: '拓扑结构' })).toBeNull();
     expect(document.body.textContent).not.toContain('private-value');
   });
@@ -946,7 +946,7 @@ describe('RangeInstanceDetailScreen', () => {
     expect(await screen.findByRole('tablist', { name: '实例详情视图切换' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '节点目录' })).toBeTruthy();
     expect((await screen.findAllByText('ECS 1')).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: '打开VNC' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '打开 VNC' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '更多操作' })).toBeTruthy();
     expect(screen.getAllByText('root / 暂无')).toHaveLength(1);
     fireEvent.mouseDown(screen.getByRole('tab', { name: '拓扑结构' }));
@@ -1758,7 +1758,7 @@ describe('RangeInstanceDetailScreen', () => {
 
     render(<RangeInstanceDetailScreen rangeId="range-1" apiBaseUrl="http://localhost:3001" />);
 
-    const button = await screen.findByRole('button', { name: '打开VNC' });
+    const button = await screen.findByRole('button', { name: '打开 VNC' });
     fireEvent.click(button);
 
     await waitFor(() =>

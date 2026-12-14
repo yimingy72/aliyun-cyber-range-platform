@@ -1,6 +1,6 @@
 import { topologyRegionFields } from '@aliyun-cyber-range/scenario-runtime';
 import { readHostDns } from '@/lib/host-dns';
-import { isPhaseOneNodeKind, type EcsTemplateNode, type ScenarioGraphDraft, type TemplateNode } from '@/lib/scenario-graph';
+import { isTemplateNodeKind, type ContainerTemplateNode, type EcsTemplateNode, type ScenarioGraphDraft, type TemplateNode } from '@/lib/scenario-graph';
 import { readTopologyViewport, writeTopologyViewport } from './template-editor/topology-flow-adapter';
 import type { TopologyViewport } from './template-editor/topology-flow-types';
 
@@ -25,7 +25,7 @@ export function readNodeLabel(node: Record<string, unknown>) {
 }
 
 function normalizeTopologyNode(value: Record<string, unknown>): TemplateNode | null {
-  if (typeof value.id !== 'string' || !isPhaseOneNodeKind(value.kind)) {
+  if (typeof value.id !== 'string' || !isTemplateNodeKind(value.kind)) {
     return null;
   }
 
@@ -76,6 +76,54 @@ function normalizeTopologyNode(value: Record<string, unknown>): TemplateNode | n
               dnatMappings: [],
             },
     };
+  }
+
+  if (value.kind === 'container') {
+    const diskQuota =
+      typeof value.diskQuotaGb === 'number'
+        ? value.diskQuotaGb
+        : typeof value.storageQuotaGb === 'number'
+          ? value.storageQuotaGb
+          : undefined;
+    return {
+      id: value.id,
+      kind: 'container',
+      label: readNodeLabel(value),
+      position,
+      image:
+        typeof value.image === 'string'
+          ? value.image
+          : typeof value.imageRef === 'string'
+            ? value.imageRef
+            : '',
+      ports: Array.isArray(value.ports) ? (value.ports as ContainerTemplateNode['ports']) : [],
+      env:
+        value.env && typeof value.env === 'object' && !Array.isArray(value.env)
+          ? (value.env as Record<string, string>)
+          : undefined,
+      cpuLimit: typeof value.cpuLimit === 'number' ? value.cpuLimit : undefined,
+      memoryLimitMb: typeof value.memoryLimitMb === 'number' ? value.memoryLimitMb : undefined,
+      diskQuotaGb: diskQuota,
+      switchId: typeof value.switchId === 'string' ? value.switchId : undefined,
+      zoneKey: typeof value.zoneKey === 'string' ? value.zoneKey : 'core',
+      fixedIp:
+        typeof value.fixedIp === 'string'
+          ? value.fixedIp
+          : typeof value.privateIp === 'string'
+            ? value.privateIp
+            : '',
+      privileged: typeof value.privileged === 'boolean' ? value.privileged : undefined,
+      command: Array.isArray(value.command) ? (value.command as string[]) : undefined,
+      entrypoint: Array.isArray(value.entrypoint) ? (value.entrypoint as string[]) : undefined,
+      securityGroupRules: Array.isArray(value.securityGroupRules)
+        ? (value.securityGroupRules as ContainerTemplateNode['securityGroupRules'])
+        : undefined,
+      publicAccess:
+        value.publicAccess && typeof value.publicAccess === 'object'
+          ? (value.publicAccess as ContainerTemplateNode['publicAccess'])
+          : undefined,
+      description: typeof value.description === 'string' ? value.description : undefined,
+    } as ContainerTemplateNode;
   }
 
   const imageName =

@@ -411,6 +411,61 @@ function TopologyFlowCanvasInner({
     return () => document.removeEventListener('fullscreenchange', syncFullscreenState);
   }, []);
 
+  const initialNodesFittedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (initialNodesFittedRef.current || flowNodes.length === 0) {
+      return;
+    }
+    initialNodesFittedRef.current = true;
+    const frame = window.requestAnimationFrame(() => {
+      const canvas = canvasRef.current;
+      if (!canvas || canvas.clientWidth <= 0 || canvas.clientHeight <= 0) {
+        if (!viewport) {
+          void fitView({ duration: 0, ...topologyFitViewOptions });
+        }
+        return;
+      }
+      const nodeBounds = getNodesBounds(flowNodes);
+      let minX = nodeBounds.x;
+      let minY = nodeBounds.y;
+      let maxX = nodeBounds.x + nodeBounds.width;
+      let maxY = nodeBounds.y + nodeBounds.height;
+      for (const region of canvasRegions) {
+        minX = Math.min(minX, region.x);
+        minY = Math.min(minY, region.y);
+        maxX = Math.max(maxX, region.x + region.width);
+        maxY = Math.max(maxY, region.y + region.height);
+      }
+      const combined = {
+        x: minX,
+        y: minY,
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+      };
+      const needsFit =
+        !viewport ||
+        combined.x * viewport.zoom + viewport.x < 4 ||
+        (combined.x + combined.width) * viewport.zoom + viewport.x > canvas.clientWidth - 4 ||
+        combined.y * viewport.zoom + viewport.y < 4 ||
+        (combined.y + combined.height) * viewport.zoom + viewport.y > canvas.clientHeight - 4;
+      if (!needsFit) {
+        return;
+      }
+      const fitted = getViewportForBounds(
+        combined,
+        canvas.clientWidth,
+        canvas.clientHeight,
+        0.1,
+        topologyFitViewOptions.maxZoom,
+        topologyFitViewOptions.padding,
+      );
+      pendingExternalViewportRef.current = fitted;
+      knownViewportRef.current = fitted;
+      void setViewport(fitted);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [canvasRegions, fitView, flowNodes, getNodesBounds, setViewport, viewport]);
+
   React.useEffect(() => {
     if (hasSameViewport(knownViewportRef.current, viewport)) {
       return;

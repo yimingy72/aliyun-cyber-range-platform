@@ -105,9 +105,15 @@ describe('OpenStack Glance legacy preset & Container Images tab', () => {
     expect(latest.hwMachineType).toBe('pc');
     expect(latest.hwVideoModel).toBe('vga');
     expect(latest.hwQemuGuestAgent).toBe('no');
+
+    // Modifying a single hardware attribute resets compatibilityPreset back to 'default'
+    fireEvent.click(screen.getByRole('combobox', { name: 'hw_disk_bus' }));
+    fireEvent.click(screen.getByRole('option', { name: 'virtio' }));
+    expect(latest.hwDiskBus).toBe('virtio');
+    expect(latest.compatibilityPreset).toBe('default');
   });
 
-  it('renders OpenStack container images with creator before status and supports Registry sync', async () => {
+  it('renders OpenStack container images with creator before status, reloads full list after Registry sync, and enforces RBAC', async () => {
     render(
       <OpenStackContainerImagesView
         apiBaseUrl="https://api.test"
@@ -118,6 +124,8 @@ describe('OpenStack Glance legacy preset & Container Images tab', () => {
         canWrite
         canDelete
         canSync
+        canManagePlatform
+        currentUserId="admin"
         logout={vi.fn()}
       />,
     );
@@ -128,6 +136,28 @@ describe('OpenStack Glance legacy preset & Container Images tab', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '同步 Registry' }));
     await waitFor(() => expect(syncContainerImagesMock).toHaveBeenCalledWith('https://api.test', 'test-token'));
+    await waitFor(() => expect(listContainerImagesMock).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(/已从私有仓库同步 1 个容器镜像/)).toBeTruthy();
+
+    cleanup();
+    // Non-platform manager cannot delete another user's container image
+    render(
+      <OpenStackContainerImagesView
+        apiBaseUrl="https://api.test"
+        token="test-token"
+        search=""
+        actionHost={null}
+        readOnly={false}
+        canWrite
+        canDelete
+        canSync={false}
+        canManagePlatform={false}
+        currentUserId="teacher-2"
+        logout={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText('DVWA 漏洞靶机')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '同步 Registry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /删除容器镜像/ })).toBeNull();
   });
 });

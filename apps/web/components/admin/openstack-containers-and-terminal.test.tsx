@@ -7,17 +7,25 @@ import {
   ContainerExecTerminalDialog,
 } from './container-exec-terminal-dialog';
 import { RangeInstanceNodeDirectory } from './range-instance-node-directory';
+import { OpenStackContainersPanel } from './openstack-containers-panel';
+import { readTopologyGraphDraft } from './range-runtime-graph';
 import { LearnerQuestionInstances } from './theory/learner-question-instances';
 
-const { execTokenMock, proxySessionMock } = vi.hoisted(() => ({
+const { execTokenMock, proxySessionMock, leasesMock, containerImagesMock, launchSingleMock } = vi.hoisted(() => ({
   execTokenMock: vi.fn(),
   proxySessionMock: vi.fn(),
+  leasesMock: vi.fn(),
+  containerImagesMock: vi.fn(),
+  launchSingleMock: vi.fn(),
 }));
 
 vi.mock('@/lib/admin-api', async () => ({
   ...(await vi.importActual<typeof import('@/lib/admin-api')>('@/lib/admin-api')),
   issueOpenStackContainerExecToken: execTokenMock,
   issueOpenStackContainerProxySession: proxySessionMock,
+  fetchOpenStackContainerLeases: leasesMock,
+  fetchOpenStackContainerImages: containerImagesMock,
+  launchOpenStackSingleContainer: launchSingleMock,
 }));
 vi.mock('./use-admin-session', () => ({
   useAdminSession: () => ({ token: 'learner-jwt', profile: { id: 'stu-1', username: 'student1', role: 'user' }, isAdmin: false, isReady: true, logout: vi.fn() }),
@@ -129,14 +137,130 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
     );
 
     expect(screen.queryByRole('button', { name: '核验 DNS' })).toBeNull();
-    expect(screen.getByRole('button', { name: '打开VNC' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '打开 VNC' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '访问服务' }));
     expect(onProxy).toHaveBeenCalledWith('ctr-web');
     fireEvent.click(screen.getByRole('button', { name: '终端' }));
     expect(onTerminal).toHaveBeenCalledWith('ctr-web', 'Web 容器');
+
+    cleanup();
+    // Without control permission, terminal button is hidden
+    render(
+      <RangeInstanceNodeDirectory
+        allowDnsVerify={false}
+        allowControl={false}
+        allowVnc
+        onOpenContainerTerminal={onTerminal}
+        nodes={[
+          {
+            id: 'ctr-web',
+            label: 'Web 容器',
+            kind: 'container',
+            statusLabel: '运行中',
+            cloudStatus: 'Running',
+            ipAddresses: ['10.0.10.101'],
+          },
+        ]}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: '终端' })).toBeNull();
   });
 
-  it('renders learner OpenStack VM noVNC and container proxy/terminal controls cleanly', async () => {
+  it('reads single container quotas from deploymentDetails and submits storageQuotaGb on create', async () => {
+    leasesMock.mockResolvedValue({
+      items: [
+        {
+          id: 'lease-1',
+          cloudWorkspaceId: 'os-ws-1',
+          instanceId: 'ctr-01',
+          leaseKind: 'single',
+          hostKey: 'host-1',
+          ownerUserId: 'u-1',
+          ownerUsername: 'os-admin',
+          status: 'active',
+          deploymentDetails: {
+            containerName: 'dvwa-lab',
+            image: 'registry.local/labs/dvwa:2.4',
+            cpuLimit: 2,
+            memoryLimitMb: 2048,
+            storageQuotaGb: 25,
+          },
+          externalAccess: { mode: 'http_proxy', containerPort: 80 },
+          createdAt: '2026-12-14T08:00:00Z',
+        },
+      ],
+    });
+    containerImagesMock.mockResolvedValue({
+      registryUrl: 'registry.local',
+      items: [],
+    });
+    launchSingleMock.mockResolvedValue({ ok: true });
+
+    render(
+      <OpenStackContainersPanel
+        apiBaseUrl="https://api.test"
+        token="admin-jwt"
+        search=""
+        readOnly={false}
+        canCreate
+        canControl
+        canDestroy
+        createDialogOpen
+        onCreateDialogOpenChange={vi.fn()}
+        logout={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('dvwa-lab')).toBeTruthy();
+    expect(screen.getByText('2C / 2048MB / 25G')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('容器实例名称'), { target: { value: 'web-lab' } });
+    fireEvent.change(screen.getByLabelText('容器镜像'), { target: { value: 'registry.local/web:1' } });
+    fireEvent.change(screen.getByLabelText('磁盘配额（GiB）'), { target: { value: '30' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认启动容器' }));
+
+    await waitFor(() =>
+      expect(launchSingleMock).toHaveBeenCalledWith(
+        'https://api.test',
+        'admin-jwt',
+        expect.objectContaining({
+          node: expect.objectContaining({
+            storageQuotaGb: 30,
+          }),
+        }),
+      ),
+    );
+  });
+
+  it('preserves container nodes in range runtime topology graph draft', () => {
+    const draft = readTopologyGraphDraft({
+      schemaVersion: '2.0.0',
+      nodes: [
+        { id: 'sw-1', kind: 'switch', label: '子网', cidr: '10.0.1.0/24', zoneKey: 'z1' },
+        {
+          id: 'ctr-1',
+          kind: 'container',
+          label: 'DVWA 容器',
+          image: 'registry/dvwa:latest',
+          switchId: 'sw-1',
+          zoneKey: 'z1',
+          fixedIp: '10.0.1.20',
+          diskQuotaGb: 15,
+        },
+      ],
+      edges: [{ id: 'e1', fromNodeId: 'sw-1', toNodeId: 'ctr-1' }],
+    });
+    expect(draft?.nodes.find(n => n.id === 'ctr-1')).toMatchObject({
+      kind: 'container',
+      label: 'DVWA 容器',
+      image: 'registry/dvwa:latest',
+      switchId: 'sw-1',
+      fixedIp: '10.0.1.20',
+      diskQuotaGb: 15,
+    });
+  });
+
+  it('renders learner OpenStack VM noVNC and container proxy/terminal using learner endpoints (never /admin/*)', async () => {
     proxySessionMock.mockResolvedValue({
       ok: true,
       instanceId: 'ctr-stu-1',
@@ -193,11 +317,27 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
     expect(openSpy).toHaveBeenCalledWith('https://novnc.lab.local/vnc_auto.html?token=abc', '_blank', 'noopener,noreferrer');
 
     fireEvent.click(screen.getByRole('button', { name: '访问服务' }));
-    await waitFor(() => expect(proxySessionMock).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(proxySessionMock).toHaveBeenCalledWith(
+        expect.any(String),
+        'learner-jwt',
+        'ctr-stu-1',
+        '/learner/instances/ctr-stu-1/containers/proxy-session',
+      ),
+    );
     expect(openSpy).toHaveBeenCalledWith('/container-proxy/ctr-stu-1/', '_blank', 'noopener,noreferrer');
 
     fireEvent.click(screen.getByRole('button', { name: '终端' }));
     expect(await screen.findByRole('dialog', { name: /容器终端 · OpenStack 实操容器/ })).toBeTruthy();
+    await waitFor(() =>
+      expect(execTokenMock).toHaveBeenCalledWith(
+        expect.any(String),
+        'learner-jwt',
+        'ctr-stu-1',
+        {},
+        '/learner/instances/ctr-stu-1/containers/exec-token',
+      ),
+    );
     openSpy.mockRestore();
   });
 });

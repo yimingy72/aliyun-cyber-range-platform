@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { Camera, ExternalLink, MoreHorizontal, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
 import {
   fetchOpenStackContainerImages,
@@ -29,12 +30,12 @@ import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const CONTAINER_LEASE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '容器实例', priority: 'primary', width: '24%', minWidth: '10rem' },
-  { id: 'access', label: '访问入口', priority: 'secondary', width: '18%', minWidth: '8.5rem' },
-  { id: 'quota', label: '配额', priority: 'tertiary', width: '13%', minWidth: '7rem' },
+  { id: 'name', label: '容器实例', priority: 'primary', width: '24%', minWidth: '9rem' },
+  { id: 'access', label: '访问入口', priority: 'secondary', width: '17%', minWidth: '8.5rem' },
+  { id: 'quota', label: '配额', priority: 'tertiary', width: '16%', minWidth: '9.5rem' },
   { id: 'creator', label: '创建人', priority: 'secondary', width: '11%', minWidth: '6.5rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '6rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '24%', minWidth: '11.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '4.75rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '22%', minWidth: '6.5rem' },
 ];
 
 function parseEnvLines(raw: string): Record<string, string> {
@@ -50,24 +51,83 @@ function parseEnvLines(raw: string): Record<string, string> {
   return env;
 }
 
+function readDeploymentRecord(lease: OpenStackContainerLease): Record<string, unknown> | null {
+  return lease.deploymentDetails && typeof lease.deploymentDetails === 'object'
+    ? (lease.deploymentDetails as Record<string, unknown>)
+    : null;
+}
+
+function readNestedSpec(details: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!details) return null;
+  if (details.spec && typeof details.spec === 'object') return details.spec as Record<string, unknown>;
+  if (details.node && typeof details.node === 'object') return details.node as Record<string, unknown>;
+  return null;
+}
+
+function readPositiveNumber(...candidates: unknown[]): number | null {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) return candidate;
+    if (typeof candidate === 'string' && candidate.trim() !== '') {
+      const parsed = Number(candidate);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return null;
+}
+
 function readLeaseImage(lease: OpenStackContainerLease): string {
-  const details = lease.deploymentDetails;
-  if (details && typeof details === 'object') {
-    if (typeof details.image === 'string' && details.image.trim()) return details.image;
-    const spec = details.spec as { image?: string } | undefined;
-    if (spec?.image) return spec.image;
+  const details = readDeploymentRecord(lease);
+  const spec = readNestedSpec(details);
+  const candidates = [details?.image, details?.imageRef, details?.imageReference, spec?.image, spec?.imageRef];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
   }
   return '—';
 }
 
 function readLeaseName(lease: OpenStackContainerLease): string {
-  const details = lease.deploymentDetails;
-  if (details && typeof details === 'object') {
-    if (typeof details.containerName === 'string' && details.containerName.trim()) return details.containerName;
-    const spec = details.spec as { name?: string } | undefined;
-    if (spec?.name) return spec.name;
+  const details = readDeploymentRecord(lease);
+  const spec = readNestedSpec(details);
+  const candidates = [details?.containerName, details?.name, spec?.name];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
   }
   return lease.instanceId;
+}
+
+function readLeaseQuota(lease: OpenStackContainerLease): { cpu: number; memoryMb: number; storageGb: number } {
+  const details = readDeploymentRecord(lease);
+  const spec = readNestedSpec(details);
+  return {
+    cpu: readPositiveNumber(details?.cpuLimit, spec?.cpuLimit, lease.cpuLimit) ?? 1,
+    memoryMb: readPositiveNumber(details?.memoryLimitMb, spec?.memoryLimitMb, lease.memoryLimitMb) ?? 512,
+    storageGb:
+      readPositiveNumber(
+        details?.storageQuotaGb,
+        details?.diskQuotaGb,
+        spec?.storageQuotaGb,
+        spec?.diskQuotaGb,
+        lease.storageQuotaGb,
+        lease.diskQuotaGb,
+      ) ?? 10,
+  };
+}
+
+function readLeaseOwner(lease: OpenStackContainerLease): string {
+  const details = readDeploymentRecord(lease);
+  const candidates = [lease.ownerUsername, details?.ownerUsername, lease.ownerUserId, details?.ownerUserId];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return '—';
+}
+
+function sanitizeSnapshotRepoSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'container';
 }
 
 const statusMap: Record<string, { label: string; variant: 'default' | 'secondary' | 'outline' }> = {
@@ -88,6 +148,7 @@ export function OpenStackContainersPanel({
   createDialogOpen,
   onCreateDialogOpenChange,
   hideCreateButton = false,
+  actionHost = null,
   logout,
 }: {
   apiBaseUrl: string;
@@ -100,6 +161,7 @@ export function OpenStackContainersPanel({
   createDialogOpen: boolean;
   onCreateDialogOpenChange: (open: boolean) => void;
   hideCreateButton?: boolean;
+  actionHost?: HTMLDivElement | null;
   logout: () => void;
 }) {
   const [leases, setLeases] = useState<OpenStackContainerLease[]>([]);
@@ -170,6 +232,10 @@ export function OpenStackContainersPanel({
     setError('');
     try {
       const session = await issueOpenStackContainerProxySession(apiBaseUrl, token, lease.instanceId);
+      if (!session.proxyPath || !session.proxyPath.startsWith('/container-proxy/')) {
+        setError('返回的容器访问路径无效，请联系管理员检查配置。');
+        return;
+      }
       window.open(session.proxyPath, '_blank', 'noopener,noreferrer');
     } catch (failure) {
       if (isUnauthorizedAdminError(failure)) {
@@ -235,6 +301,7 @@ export function OpenStackContainersPanel({
           env: parseEnvLines(createForm.envText),
           cpuLimit: Number(createForm.cpuLimit) || 1,
           memoryLimitMb: Number(createForm.memoryLimitMb) || 512,
+          storageQuotaGb: Number(createForm.diskQuotaGb) || 10,
           diskQuotaGb: Number(createForm.diskQuotaGb) || 10,
           publicAccess:
             createForm.accessMode === 'none'
@@ -314,20 +381,24 @@ export function OpenStackContainersPanel({
     [leases, keyword],
   );
 
+  const toolbarActions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" size="sm" variant="outline" disabled={refreshing} onClick={() => void loadLeases(true)}>
+        <RefreshCw aria-hidden="true" className={refreshing ? 'size-3.5 animate-spin' : 'size-3.5'} />
+        刷新容器列表
+      </Button>
+      {canCreate && !readOnly && !hideCreateButton ? (
+        <Button type="button" size="sm" onClick={() => onCreateDialogOpenChange(true)}>
+          <Plus aria-hidden="true" className="size-3.5" />
+          创建容器实例
+        </Button>
+      ) : null}
+    </div>
+  );
+
   return (
     <div className="grid gap-3">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button type="button" size="sm" variant="outline" disabled={refreshing} onClick={() => void loadLeases(true)}>
-          <RefreshCw aria-hidden="true" className={refreshing ? 'size-3.5 animate-spin' : 'size-3.5'} />
-          刷新容器列表
-        </Button>
-        {canCreate && !readOnly && !hideCreateButton ? (
-          <Button type="button" size="sm" onClick={() => onCreateDialogOpenChange(true)}>
-            <Plus aria-hidden="true" className="size-3.5" />
-            创建容器实例
-          </Button>
-        ) : null}
-      </div>
+      {actionHost ? createPortal(toolbarActions, actionHost) : <div className="flex flex-wrap items-center justify-end gap-2">{toolbarActions}</div>}
 
       <AdminActionNotice message={notice || null} onDismiss={() => setNotice('')} />
       {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
@@ -347,6 +418,8 @@ export function OpenStackContainersPanel({
             filtered.map(lease => {
               const name = readLeaseName(lease);
               const image = readLeaseImage(lease);
+              const quota = readLeaseQuota(lease);
+              const owner = readLeaseOwner(lease);
               const access = lease.externalAccess;
               const isHttpProxy = access?.mode === 'http_proxy';
               const isTcpForward = access?.mode === 'tcp_port_forward';
@@ -358,7 +431,9 @@ export function OpenStackContainersPanel({
                   <AdminDataTableCell column={allColumns[0]!}>
                     <div className="grid min-w-0 gap-0.5">
                       <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>
-                      <AdminDataTableText className="font-mono text-xs text-muted-foreground">{image}</AdminDataTableText>
+                      {image !== '—' ? (
+                        <AdminDataTableText className="font-mono text-xs text-muted-foreground">{image}</AdminDataTableText>
+                      ) : null}
                     </div>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[1]!}>
@@ -372,16 +447,18 @@ export function OpenStackContainersPanel({
                       <span className="text-xs text-muted-foreground">仅内网访问</span>
                     )}
                   </AdminDataTableCell>
-                  <AdminDataTableCell column={allColumns[2]!}>
-                    <span className="font-mono text-xs tabular-nums">
-                      {lease.cpuLimit ?? 1}C / {lease.memoryLimitMb ?? 512}MB / {lease.diskQuotaGb ?? 10}G
+                  <AdminDataTableCell column={allColumns[2]!} className="pr-3">
+                    <span className="font-mono text-xs tabular-nums whitespace-nowrap">
+                      {quota.cpu}C / {quota.memoryMb}MB / {quota.storageGb}G
                     </span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[3]!}>
-                    <span className="text-xs">{lease.ownerUsername || lease.ownerUserId || '—'}</span>
+                    <span className="text-xs">{owner}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[4]!}>
-                    <Badge variant={st.variant}>{st.label}</Badge>
+                    <Badge variant={st.variant} data-status={isRunning ? 'running' : lease.status}>
+                      {st.label}
+                    </Badge>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[5]!}>
                     <div className="inline-flex flex-nowrap items-center gap-1">
@@ -390,22 +467,24 @@ export function OpenStackContainersPanel({
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="whitespace-nowrap"
                           disabled={isBusy}
                           onClick={() => void handleOpenProxy(lease)}
                         >
-                          <ExternalLink aria-hidden="true" className="size-3.5" />
+                          <ExternalLink aria-hidden="true" className="hidden size-3.5 sm:inline" />
                           访问服务
                         </Button>
                       ) : null}
-                      {isRunning ? (
+                      {canControl && isRunning ? (
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="whitespace-nowrap"
                           disabled={isBusy}
                           onClick={() => setTerminalTarget({ instanceId: lease.instanceId, label: name })}
                         >
-                          <Terminal aria-hidden="true" className="size-3.5" />
+                          <Terminal aria-hidden="true" className="hidden size-3.5 sm:inline" />
                           终端
                         </Button>
                       ) : null}
@@ -431,7 +510,7 @@ export function OpenStackContainersPanel({
                                 onSelect={() => {
                                   setSnapshotTarget(lease);
                                   setSnapshotError('');
-                                  setSnapshotForm({ targetRepo: `custom/${name.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`, targetTag: 'v1', comment: '', push: true });
+                                  setSnapshotForm({ targetRepo: `custom/${sanitizeSnapshotRepoSlug(name)}`, targetTag: 'v1', comment: '', push: true });
                                 }}
                               >
                                 <Camera aria-hidden="true" className="size-3.5" />
@@ -458,6 +537,9 @@ export function OpenStackContainersPanel({
           )
         }
       </AdminDataTable>
+      {!loading && filtered.length > 0 ? (
+        <p className="text-xs text-muted-foreground tabular-nums">共 {filtered.length} 条</p>
+      ) : null}
 
       <AdminDialog
         open={createDialogOpen}
@@ -518,7 +600,7 @@ export function OpenStackContainersPanel({
             )}
           </div>
 
-          <div className="grid gap-1.5">
+          <div className="grid min-w-0 gap-1.5">
             <Label htmlFor="ctr-access-mode">暴露方式</Label>
             <AdminSelectField
               id="ctr-access-mode"
@@ -526,9 +608,9 @@ export function OpenStackContainersPanel({
               disabled={createBusy}
               value={createForm.accessMode}
               options={[
-                { label: 'HTTP 鉴权反代（推荐 Web 靶机）', value: 'http_proxy' },
+                { label: 'HTTP 鉴权反代', value: 'http_proxy' },
                 { label: '纯 TCP 端口转发', value: 'tcp_port_forward' },
-                { label: '仅内网隔离（不暴露公网）', value: 'none' },
+                { label: '仅内网隔离', value: 'none' },
               ]}
               onValueChange={value =>
                 setCreateForm(prev => ({
@@ -539,7 +621,7 @@ export function OpenStackContainersPanel({
             />
           </div>
 
-          <div className="grid gap-1.5">
+          <div className="grid min-w-0 gap-1.5">
             <Label htmlFor="ctr-port">容器服务端口</Label>
             <Input
               id="ctr-port"
@@ -552,43 +634,45 @@ export function OpenStackContainersPanel({
             />
           </div>
 
-          <div className="grid gap-1.5">
-            <Label htmlFor="ctr-cpu">CPU 配额（核）</Label>
-            <Input
-              id="ctr-cpu"
-              type="number"
-              min="0.25"
-              step="0.25"
-              disabled={createBusy}
-              value={createForm.cpuLimit}
-              onChange={e => setCreateForm(prev => ({ ...prev, cpuLimit: e.target.value }))}
-            />
-          </div>
+          <div className="grid gap-3 sm:col-span-2 sm:grid-cols-3">
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="ctr-cpu">CPU 配额（核）</Label>
+              <Input
+                id="ctr-cpu"
+                type="number"
+                min="0.25"
+                step="0.25"
+                disabled={createBusy}
+                value={createForm.cpuLimit}
+                onChange={e => setCreateForm(prev => ({ ...prev, cpuLimit: e.target.value }))}
+              />
+            </div>
 
-          <div className="grid gap-1.5">
-            <Label htmlFor="ctr-mem">内存配额（MiB）</Label>
-            <Input
-              id="ctr-mem"
-              type="number"
-              min="64"
-              step="64"
-              disabled={createBusy}
-              value={createForm.memoryLimitMb}
-              onChange={e => setCreateForm(prev => ({ ...prev, memoryLimitMb: e.target.value }))}
-            />
-          </div>
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="ctr-mem">内存配额（MiB）</Label>
+              <Input
+                id="ctr-mem"
+                type="number"
+                min="64"
+                step="64"
+                disabled={createBusy}
+                value={createForm.memoryLimitMb}
+                onChange={e => setCreateForm(prev => ({ ...prev, memoryLimitMb: e.target.value }))}
+              />
+            </div>
 
-          <div className="grid gap-1.5">
-            <Label htmlFor="ctr-disk">磁盘配额（GiB）</Label>
-            <Input
-              id="ctr-disk"
-              type="number"
-              min="1"
-              max="200"
-              disabled={createBusy}
-              value={createForm.diskQuotaGb}
-              onChange={e => setCreateForm(prev => ({ ...prev, diskQuotaGb: e.target.value }))}
-            />
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="ctr-disk">磁盘配额（GiB）</Label>
+              <Input
+                id="ctr-disk"
+                type="number"
+                min="1"
+                max="200"
+                disabled={createBusy}
+                value={createForm.diskQuotaGb}
+                onChange={e => setCreateForm(prev => ({ ...prev, diskQuotaGb: e.target.value }))}
+              />
+            </div>
           </div>
 
           <div className="grid gap-1.5 sm:col-span-2">

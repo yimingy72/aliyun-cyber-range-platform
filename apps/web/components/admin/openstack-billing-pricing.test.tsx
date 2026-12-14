@@ -162,6 +162,7 @@ describe('OpenStack internal estimate billing & versioned pricing config', () =>
         'https://api.test',
         'test-token',
         expect.objectContaining({
+          effectiveAt: undefined,
           flavorPricesJson: { 'm1.medium': '0.35' },
           containerPricingMode: 'host_share',
           chargeComputeWhenStopped: true,
@@ -169,6 +170,24 @@ describe('OpenStack internal estimate billing & versioned pricing config', () =>
         'os-ws-1',
       ),
     );
+  });
+
+  it('unwraps backend envelope from fetchOpenStackFlavors without crashing', async () => {
+    const actualApi = await vi.importActual<typeof import('@/lib/admin-api')>('@/lib/admin-api');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          provider: 'openstack',
+          cloudAccountContextId: 'ctx-os-1',
+          regionId: 'RegionOne',
+          flavors: [{ id: 'flv-1', name: 'm1.medium', vcpus: 4, ram: 8192, disk: 40 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const flavors = await actualApi.fetchOpenStackFlavors('https://api.test', 'test-token', 'ctx-os-1', 'RegionOne');
+    expect(flavors).toEqual([{ id: 'flv-1', name: 'm1.medium', vcpus: 4, ram: 8192, disk: 40 }]);
+    fetchSpy.mockRestore();
   });
 
   it('hides pricing config button for non-admin users', async () => {

@@ -197,6 +197,8 @@ const {
   fetchPublicImageCatalogScopeMock,
   fetchCustomImageCatalogScopeMock,
   fetchInstanceTypeAvailabilityMock,
+  fetchOpenStackFlavorsMock,
+  fetchOpenStackContainerImagesMock,
   replaceMock,
   pushMock,
 } = vi.hoisted(() => ({
@@ -209,6 +211,8 @@ const {
   fetchPublicImageCatalogScopeMock: vi.fn(),
   fetchCustomImageCatalogScopeMock: vi.fn(),
   fetchInstanceTypeAvailabilityMock: vi.fn(),
+  fetchOpenStackFlavorsMock: vi.fn(),
+  fetchOpenStackContainerImagesMock: vi.fn(),
   replaceMock: vi.fn(),
   pushMock: vi.fn(),
 }));
@@ -227,6 +231,8 @@ vi.mock('../../../lib/admin-api', async () => {
     fetchPublicImageCatalogScope: fetchPublicImageCatalogScopeMock,
     fetchCustomImageCatalogScope: fetchCustomImageCatalogScopeMock,
     fetchInstanceTypeAvailability: fetchInstanceTypeAvailabilityMock,
+    fetchOpenStackFlavors: fetchOpenStackFlavorsMock,
+    fetchOpenStackContainerImages: fetchOpenStackContainerImagesMock,
   };
 });
 vi.mock('next/navigation', () => ({
@@ -1150,7 +1156,7 @@ describe('TemplateEditorScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: /Router/ }));
     fireEvent.click(screen.getByRole('button', { name: /ECS 1/ }));
 
-    expect(screen.getByText('第一阶段仅允许 Router -> Switch 或 Switch -> ECS 连线')).toBeTruthy();
+    expect(screen.getByText('仅允许 路由器 -> 交换机 或 交换机 -> 主机 / 容器 连线')).toBeTruthy();
     expect(screen.queryByTestId('topology-flow-edge-edge-switch-1-ecs-2')).toBeNull();
   });
 
@@ -3424,5 +3430,158 @@ describe('template user-flow regressions', () => {
     expect(screen.queryByText(/old workspace failure/)).toBeNull();
     expect(screen.queryByText('拓扑已发布到平台。')).toBeNull();
     expect(screen.getByRole('button', { name: '发布到平台' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('preserves selected OpenStack Flavor with different CPU/memory on save and never injects ecs.* types', async () => {
+    writeAdminSession({ token: 'dev-admin-token', profile: editorSessionState.profile });
+    setCloudWorkspaceSelection(editorSessionState.profile.id, 'os-space-1');
+    workspaceState.value = {
+      workspace: {
+        id: 'os-space-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'os-ctx-1',
+        contexts: [{ id: 'os-ctx-1', regionId: 'RegionOne', provider: 'openstack', status: 'ready' }],
+        capabilities: { provisioning: true, containerTopology: true },
+      },
+    };
+    fetchOpenStackFlavorsMock.mockResolvedValue([
+      { id: 'flv-1', name: 'm1.small', vcpus: 2, ram: 2048, disk: 40 },
+      { id: 'flv-2', name: 'm1.large', vcpus: 8, ram: 16384, disk: 100 },
+    ]);
+    fetchOpenStackContainerImagesMock.mockResolvedValue({ registryUrl: 'registry.local', items: [] });
+
+    const osTemplate: RangeTemplate = {
+      ...templateFixture({
+        id: 'os-tpl-flv',
+        revision: 1,
+        status: 'private',
+        topologyGraph: {
+          schemaVersion: '2.0.0',
+          nodes: [
+            { id: 'router-1', kind: 'router', label: '核心路由器', routeRole: 'root', egressType: 'internet', bindEip: true, position: { x: 40, y: 100 } },
+            { id: 'sw-1', kind: 'switch', label: '业务子网', zoneKey: 'zone-1', cidr: '10.0.1.0/24', purpose: 'business-zone', position: { x: 180, y: 100 } },
+            {
+              id: 'ecs-1',
+              kind: 'ecs',
+              label: '靶机 1',
+              zoneKey: 'zone-1',
+              role: 'host',
+              privateIp: '10.0.1.10',
+              exposePublic: false,
+              image: 'Ubuntu 24.04 LTS',
+              imageId: 'ubuntu_24_04_x64_20G_alibase',
+              platformImageAssetId: 'platform-image-1',
+              cpu: 2,
+              memory: 2,
+              dnatMappings: [],
+              networkInterfaces: [{ zoneKey: 'zone-1', privateIp: '10.0.1.10' }],
+              portGroups: [],
+              nics: [{ id: 'nic-1', switchId: 'sw-1', privateIp: '10.0.1.10', secondaryIps: [], securityGroupRules: [] }],
+              initScript: '',
+              imageStrategy: { mode: 'fixed', imageId: 'ubuntu_24_04_x64_20G_alibase' },
+              instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+              position: { x: 320, y: 100 },
+            },
+          ],
+          edges: [
+            { id: 'e-0', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' },
+            { id: 'e-1', fromNodeId: 'sw-1', toNodeId: 'ecs-1', relationType: 'manual' },
+          ],
+        },
+      }),
+      cloudProvider: 'openstack',
+    };
+
+    render(<TemplateEditorScreen template={osTemplate} />);
+    await waitFor(() => expect(fetchOpenStackFlavorsMock).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: /靶机 1/ }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'OpenStack 规格' })).toBeTruthy());
+    selectAdminOption('OpenStack 规格', 'm1.large · 8 vCPU / 16 GiB');
+
+    fireEvent.click(screen.getByRole('button', { name: '检测与保存' }));
+    await waitFor(() => expect(validateAndSaveRangeTemplateMock).toHaveBeenCalledTimes(1));
+
+    const payload = validateAndSaveRangeTemplateMock.mock.calls[0]?.[3];
+    const savedHost = (payload?.topologyGraph as { nodes: Array<Record<string, unknown>> })?.nodes.find(n => n.id === 'ecs-1');
+    expect(savedHost?.instanceType).toBe('m1.large');
+    expect(savedHost?.instanceTypeStrategy).toEqual({ mode: 'fixed', instanceType: 'm1.large' });
+    expect(JSON.stringify(payload)).not.toContain('ecs.');
+  });
+
+  it('allows pure-container OpenStack topology and container DNAT mapping during validation and save', async () => {
+    writeAdminSession({ token: 'dev-admin-token', profile: editorSessionState.profile });
+    setCloudWorkspaceSelection(editorSessionState.profile.id, 'os-space-1');
+    workspaceState.value = {
+      workspace: {
+        id: 'os-space-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'os-ctx-1',
+        contexts: [{ id: 'os-ctx-1', regionId: 'RegionOne', provider: 'openstack', status: 'ready' }],
+        capabilities: { provisioning: true, containerTopology: true },
+      },
+    };
+    fetchOpenStackFlavorsMock.mockResolvedValue([]);
+    fetchOpenStackContainerImagesMock.mockResolvedValue({ registryUrl: 'registry.local', items: [] });
+
+    const pureCtrTemplate: RangeTemplate = {
+      ...templateFixture({
+        id: 'os-tpl-ctr',
+        revision: 1,
+        status: 'private',
+        topologyGraph: {
+          schemaVersion: '2.0.0',
+          nodes: [
+            { id: 'router-1', kind: 'router', label: '核心路由器', routeRole: 'root', egressType: 'internet', bindEip: true, position: { x: 40, y: 100 } },
+            {
+              id: 'sw-1',
+              kind: 'switch',
+              label: '容器子网',
+              zoneKey: 'zone-1',
+              cidr: '10.0.2.0/24',
+              purpose: 'business-zone',
+              nat: {
+                snatEnabled: true,
+                dnatMappings: [{ key: 'dnat-ctr', targetHostId: 'ctr-1', externalPort: 8080, internalPort: 80, protocol: 'tcp' }],
+              },
+              position: { x: 180, y: 100 },
+            },
+            {
+              id: 'ctr-1',
+              kind: 'container',
+              label: 'DVWA 容器',
+              image: 'registry.local/labs/dvwa:2.4',
+              zoneKey: 'zone-1',
+              switchId: 'sw-1',
+              fixedIp: '10.0.2.20',
+              ports: [{ containerPort: 80, protocol: 'tcp' }],
+              env: { FLAG: 'flag{ok}' },
+              command: ['/bin/sh', '-c', 'apache2-foreground'],
+              entrypoint: ['/docker-entrypoint.sh'],
+              cpuLimit: 1,
+              memoryLimitMb: 512,
+              diskQuotaGb: 10,
+              position: { x: 320, y: 100 },
+            },
+          ],
+          edges: [
+            { id: 'e-0', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' },
+            { id: 'e-1', fromNodeId: 'sw-1', toNodeId: 'ctr-1', relationType: 'manual' },
+          ],
+        },
+      }),
+      cloudProvider: 'openstack',
+    };
+
+    render(<TemplateEditorScreen template={pureCtrTemplate} />);
+    fireEvent.click(screen.getByRole('button', { name: '检测与保存' }));
+    await waitFor(() => expect(validateAndSaveRangeTemplateMock).toHaveBeenCalledTimes(1));
+
+    const payload = validateAndSaveRangeTemplateMock.mock.calls[0]?.[3];
+    const savedCtr = (payload?.topologyGraph as { nodes: Array<Record<string, unknown>> })?.nodes.find(n => n.id === 'ctr-1');
+    expect(savedCtr?.command).toEqual(['/bin/sh', '-c', 'apache2-foreground']);
+    expect(savedCtr?.entrypoint).toEqual(['/docker-entrypoint.sh']);
   });
 });

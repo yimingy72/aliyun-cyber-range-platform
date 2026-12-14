@@ -241,7 +241,7 @@
 
   :is(.list, .nodes) [data-slot='admin-data-table-frame'] {
     --admin-table-min-width: 100%;
-    --instance-actions-width: 5.75rem;
+    --instance-actions-width: 6.25rem;
     --instance-status-width: 5.5rem;
   }
 
@@ -272,7 +272,7 @@
     white-space: normal;
   }
 
-  .list [data-slot='instance-row-actions'] svg:first-child:not(:last-child) {
+  .list [data-slot='instance-row-actions'] [data-platform-button]:not([data-size^='icon']) > svg:first-child {
     display: none;
   }
 

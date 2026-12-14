@@ -221,8 +221,9 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
     if (api.allowed('teaching.instance.release', classId)) bulkActions.push('release');
     if (mode === 'single' && api.allowed('teaching.instance.power', classId)) bulkActions.push('economical_stop', 'resume');
     if (mode === 'single' && api.allowed('teaching.instance.reboot', classId)) bulkActions.push('reboot');
-    const supportsTimingSchedule = context.workspace?.capabilities?.powerControl ?? (context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack');
-    const supportsExpiryUpdate = context.workspace?.capabilities?.expiryUpdate ?? (context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack');
+    const supportsTimingByProvider = context.workspace?.provider !== 'tencent_cloud' && (context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack');
+    const supportsTimingSchedule = supportsTimingByProvider && context.workspace?.capabilities?.powerControl !== false;
+    const supportsExpiryUpdate = supportsTimingByProvider && context.workspace?.capabilities?.expiryUpdate !== false;
     if (mode === 'single' && (supportsTimingSchedule || supportsExpiryUpdate)) {
       if (supportsTimingSchedule && api.allowed('teaching.instance.schedule', classId)) bulkActions.push('schedule_stop', 'schedule_resume', 'cancel_schedule');
       if (supportsExpiryUpdate && api.allowed('teaching.instance.expiry', classId)) bulkActions.push('expiry');
@@ -329,9 +330,10 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
   const close = () => { setTiming(null); setSelection(null); setError(''); };
   const hostRights = selected && view === 'current' && selected.status === 'running' && context.writableWorkspace && Date.parse(selected.deadline) > Date.now()
     ? { credentials: api.allowed('teaching.instance.read_credentials', selected.classId), vnc: api.allowed('teaching.instance.open_vnc', selected.classId) } : null;
-  const supportsTimingByProvider = context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack';
-  const supportsTeachingTiming = (context.workspace?.capabilities?.expiryUpdate ?? supportsTimingByProvider)
-    || (context.workspace?.capabilities?.powerControl ?? supportsTimingByProvider);
+  const supportsTimingByProvider = context.workspace?.provider !== 'tencent_cloud' && (context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack');
+  const supportsTeachingTiming = supportsTimingByProvider && (
+    context.workspace?.capabilities?.expiryUpdate !== false || context.workspace?.capabilities?.powerControl !== false
+  );
   const teachingTiming = mode === 'single' && Boolean(selected && selected.status === 'running' && context.writableWorkspace
     && supportsTeachingTiming && Date.parse(selected.deadline) > Date.now());
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">

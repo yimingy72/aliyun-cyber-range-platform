@@ -537,10 +537,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [listMode, setListMode] = useState<ListMode>(() => readListMode(searchParams.get('view')));
   const isOpenStack = provider === 'openstack';
   const supportsSingleContainers = isOpenStack && workspace?.capabilities?.containerSingle !== false;
-  const supportsPowerControl = workspace?.capabilities?.powerControl ?? (workspace?.provider !== 'tencent_cloud');
-  const supportsExpiryUpdate = workspace?.capabilities?.expiryUpdate ?? (workspace?.provider !== 'tencent_cloud');
+  const supportsPowerControl = provider !== 'tencent_cloud' && workspace?.capabilities?.powerControl !== false;
+  const supportsExpiryUpdate = provider !== 'tencent_cloud' && workspace?.capabilities?.expiryUpdate !== false;
   const [showContainers, setShowContainers] = useState<boolean>(() => supportsSingleContainers && searchParams.get('view') === 'containers');
   const [containerCreateOpen, setContainerCreateOpen] = useState(false);
+  const [containerActionHost, setContainerActionHost] = useState<HTMLDivElement | null>(null);
   const [openStackFlavors, setOpenStackFlavors] = useState<OpenStackDiscoveryPayload['flavors']>([]);
   const [selectedOpenStackFlavorId, setSelectedOpenStackFlavorId] = useState('');
   const cachedActiveRows = listCache?.read<SingleInstanceRows>(apiBaseUrl, session.token, `single-instances:active${ownerSuffix}${authorizationSuffix}`);
@@ -1649,7 +1650,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     const managedPowerReview = canVerifyPower && !ownsInstance(instance) ? instance.workspacePowerReview : undefined;
     const managedRelease = canManageRelease && !ownsInstance(instance) ? instance.workspaceRelease : undefined;
     const canSetTime = canManageWorkspaceInstances && canControlInstances && instance.status === 'running'
-      && (supportsExpiryUpdate || (instance.cloudProvider ?? provider) !== 'tencent_cloud') && instance.source !== 'unknown'
+      && supportsExpiryUpdate && (instance.cloudProvider ?? provider) !== 'tencent_cloud' && instance.source !== 'unknown'
       && (instance.source === 'class' || !ownsInstance(instance)) && Boolean(instance.expiresAt);
     const delegatedSchedule = canSetTime && canUseRangePermission(session.profile, 'range.instance.schedule_all', permissionContext);
     const delegatedExpiry = canSetTime && canUseRangePermission(session.profile, 'range.instance.expiry_all', permissionContext);
@@ -1663,11 +1664,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
     return (
       <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
-        {canConnect ? <Button size="sm" id={`host-connect-${instance.id}`} variant="outline" onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>连接靶机</Button> : actions.includes('open-vnc') ? <Button disabled={isActionPending} onClick={() => void handleAction(instance, 'open-vnc')} size="sm" type="button" variant="outline"><Monitor aria-hidden="true" />打开 VNC</Button> : null}
+        {canConnect ? <Button size="sm" id={`host-connect-${instance.id}`} variant="outline" onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>连接靶机</Button> : actions.includes('open-vnc') ? <Button className="whitespace-nowrap shrink-0" disabled={isActionPending} onClick={() => void handleAction(instance, 'open-vnc')} size="sm" type="button" variant="outline"><Monitor aria-hidden="true" />打开 VNC</Button> : null}
         <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={`${launchScope}:${session.profile?.role}`}
           target={{ kind: 'single', id: instance.id }} name={instance.name || instance.id} label="更多" sources={[instance]}
           triggerId={triggerId} delegatedSchedule={delegatedSchedule} delegatedExpiry={delegatedExpiry}
-          showPowerActions={canControlInstances && ownsInstance(instance) && instance.status === 'running' && (workspace?.capabilities?.powerControl ?? (instance.cloudProvider ?? workspace?.provider) !== 'tencent_cloud')} disabled={isActionPending}
+          showPowerActions={canControlInstances && ownsInstance(instance) && instance.status === 'running' && (instance.cloudProvider ?? workspace?.provider) !== 'tencent_cloud' && workspace?.capabilities?.powerControl !== false} disabled={isActionPending}
           onChanged={() => { void refreshSingleInstanceRows(readAdminSession()?.token ?? session.token!, listMode, true, true); }}
           destructive={actions.includes('destroy') ? <DropdownMenuItem disabled={isActionPending} variant="destructive" onSelect={() => void handleAction(instance, 'destroy')}><Trash2 aria-hidden="true" />销毁实例</DropdownMenuItem>
             : managedRelease?.canRelease ? <DropdownMenuItem disabled={isActionPending} variant="destructive" onSelect={() => setReleaseTarget({ instance, showReceipt: false, triggerId })}>
@@ -1796,7 +1797,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
       <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
         <AdminPageHeader title="实例管理"
-          action={<>{createInstanceAction}{canReadPackTasks ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksSourceId(undefined); setPackTasksOpen(true); }}>镜像导出</Button> : null}</>}
+          action={<>{createInstanceAction}{canReadPackTasks && !(showContainers && supportsSingleContainers) ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksSourceId(undefined); setPackTasksOpen(true); }}>镜像导出</Button> : null}</>}
           overview={{ metrics: listMode === 'active' ? [
             { label: '运行中', tone: 'green', value: countOverview(instance => instancePowerStatus(instance) === 'running') },
             { label: '创建中', tone: 'blue', value: countOverview(instance => ['pending_create', 'creating'].includes(instance.status)) },
@@ -1826,6 +1827,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                 {onOwnerChange && !creator ? <InstanceOwnerSelect owner={owner} onChange={onOwnerChange} /> : null}
                 <InstanceSourceSelect source={source} onChange={onSourceChange} />
               </>}
+              action={showContainers && supportsSingleContainers ? <div className="flex items-center" ref={setContainerActionHost} /> : undefined}
               searchLabel={showContainers && supportsSingleContainers ? '筛选容器实例' : '筛选实例名'}
               searchPlaceholder={showContainers && supportsSingleContainers ? '搜索容器实例名或镜像' : source === 'class' ? '搜索实例、班级、学员或任务' : '搜索实例名'}
               searchValue={searchName}
@@ -1847,6 +1849,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                   createDialogOpen={containerCreateOpen}
                   onCreateDialogOpenChange={setContainerCreateOpen}
                   hideCreateButton
+                  actionHost={containerActionHost}
                   logout={session.logout}
                 />
               ) : (
@@ -2077,7 +2080,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                   emptyOptionLabel="选择 OpenStack Flavor 快速填充规格"
                   value={selectedOpenStackFlavorId}
                   options={openStackFlavors.map(flavor => ({
-                    label: `${flavor.name} · ${flavor.vcpus} vCPU / ${Math.max(1, Math.round(flavor.ram / 1024))} GiB${flavor.disk > 0 ? ` / ${flavor.disk} GiB 盘` : ''}`,
+                    label: `${flavor.name} · ${flavor.vcpus} vCPU / ${Math.max(1, Math.round((Number.isFinite(flavor.ram) ? flavor.ram : 1024) / 1024))} GiB${flavor.disk > 0 ? ` / ${flavor.disk} GiB 盘` : ''}`,
                     value: flavor.id,
                   }))}
                   onValueChange={flavorId => {

@@ -557,8 +557,10 @@ function normalizeInstanceTypeStrategy(
   cpu?: number,
   memory?: number,
   persistedInstanceType?: unknown,
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud',
 ): Pick<EcsTemplateNode, 'instanceType' | 'instanceTypeStrategy'> {
   const normalizedPersistedInstanceType = readConfiguredInstanceType(persistedInstanceType);
+  const isNonAlibaba = provider !== 'alibaba_cloud';
 
   if (value && typeof value === 'object' && 'mode' in value) {
     const candidate = value as Record<string, unknown>;
@@ -579,7 +581,7 @@ function normalizeInstanceTypeStrategy(
       if (candidate.mode === 'fixed') {
         const fixedInstanceType = strategyInstanceType ?? normalizedPersistedInstanceType;
 
-        if (fixedInstanceType) {
+        if (fixedInstanceType && (!isNonAlibaba || !fixedInstanceType.startsWith('ecs.'))) {
           return {
             instanceType: fixedInstanceType,
             instanceTypeStrategy: {
@@ -590,7 +592,7 @@ function normalizeInstanceTypeStrategy(
         }
       }
 
-      if (candidate.mode === 'prefer-list' && preferredInstanceTypes.length > 0) {
+      if (!isNonAlibaba && candidate.mode === 'prefer-list' && preferredInstanceTypes.length > 0) {
         return {
           ...(strategyInstanceType || normalizedPersistedInstanceType
             ? { instanceType: strategyInstanceType ?? normalizedPersistedInstanceType }
@@ -602,7 +604,7 @@ function normalizeInstanceTypeStrategy(
         };
       }
 
-      if (candidate.mode === 'prefer-family') {
+      if (!isNonAlibaba && candidate.mode === 'prefer-family') {
         return {
           ...(strategyInstanceType ? { instanceType: strategyInstanceType } : {}),
           instanceTypeStrategy: {
@@ -614,12 +616,22 @@ function normalizeInstanceTypeStrategy(
     }
   }
 
-  if (normalizedPersistedInstanceType) {
+  if (normalizedPersistedInstanceType && (!isNonAlibaba || !normalizedPersistedInstanceType.startsWith('ecs.'))) {
     return {
       instanceType: normalizedPersistedInstanceType,
       instanceTypeStrategy: {
         mode: 'fixed',
         instanceType: normalizedPersistedInstanceType,
+      },
+    };
+  }
+
+  if (isNonAlibaba) {
+    return {
+      instanceType: undefined,
+      instanceTypeStrategy: {
+        mode: 'auto',
+        preferredInstanceTypes: [],
       },
     };
   }
@@ -722,7 +734,16 @@ function cleanupNodeReferencesAfterDeletion(nodes: TemplateNode[], deletedNode: 
       } satisfies TemplateNode;
     }
 
-    if (deletedNode.kind === 'ecs' && node.kind === 'switch') {
+    if (deletedNode.kind === 'switch' && node.kind === 'container') {
+      return node.switchId === deletedNode.id
+        ? ({
+            ...node,
+            switchId: undefined,
+          } satisfies TemplateNode)
+        : node;
+    }
+
+    if ((deletedNode.kind === 'ecs' || deletedNode.kind === 'container') && node.kind === 'switch') {
       return {
         ...node,
         nat: {
@@ -755,26 +776,39 @@ function cleanupEdgeReferencesAfterDeletion(
       : targetNode?.kind === 'ecs'
         ? targetNode
         : null;
+  const containerNode =
+    sourceNode?.kind === 'container'
+      ? sourceNode
+      : targetNode?.kind === 'container'
+        ? targetNode
+        : null;
 
-  if (!switchNode || !hostNode) {
+  if (!switchNode || (!hostNode && !containerNode)) {
     return nodes;
   }
 
-  return nodes.map((node) =>
-    node.id === hostNode.id && node.kind === 'ecs'
-      ? {
-          ...node,
-          nics: (node.nics ?? []).map((nic) =>
-            nic.switchId === switchNode.id
-              ? {
-                  ...nic,
-                  switchId: '',
-                }
-              : nic,
-          ),
-        }
-      : node,
-  );
+  return nodes.map((node) => {
+    if (hostNode && node.id === hostNode.id && node.kind === 'ecs') {
+      return {
+        ...node,
+        nics: (node.nics ?? []).map((nic) =>
+          nic.switchId === switchNode.id
+            ? {
+                ...nic,
+                switchId: '',
+              }
+            : nic,
+        ),
+      };
+    }
+    if (containerNode && node.id === containerNode.id && node.kind === 'container' && node.switchId === switchNode.id) {
+      return {
+        ...node,
+        switchId: undefined,
+      };
+    }
+    return node;
+  });
 }
 
 function readPublishErrorMessage(error: unknown) {
@@ -944,11 +978,19 @@ function readInvalidCustomPasswordMessage(nodes: TemplateNode[], platformImageAs
   return null;
 }
 
-function readNodesFromTemplate(template: RangeTemplate | null, fallbackTemplateId?: string): TemplateNode[] {
-  return readNodesFromTopologyGraph(readResolvedTopologyGraph(template, fallbackTemplateId), template);
+function readNodesFromTemplate(
+  template: RangeTemplate | null,
+  fallbackTemplateId?: string,
+  fallbackProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack',
+): TemplateNode[] {
+  return readNodesFromTopologyGraph(readResolvedTopologyGraph(template, fallbackTemplateId), template, fallbackProvider);
 }
 
-function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | null, template: RangeTemplate | null): TemplateNode[] {
+function readNodesFromTopologyGraph(
+  topologyGraph: Record<string, unknown> | null,
+  template: RangeTemplate | null,
+  fallbackProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack',
+): TemplateNode[] {
   const rawNodes = topologyGraph && typeof topologyGraph === 'object' ? (topologyGraph as { nodes?: unknown }).nodes : [];
 
   if (!Array.isArray(rawNodes)) {
@@ -1037,6 +1079,18 @@ function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
       }
 
       if (kind === 'container') {
+        const diskQuota =
+          typeof candidateRecord.diskQuotaGb === 'number'
+            ? candidateRecord.diskQuotaGb
+            : typeof candidateRecord.storageQuotaGb === 'number'
+              ? candidateRecord.storageQuotaGb
+              : 10;
+        const fixedIp =
+          typeof candidateRecord.fixedIp === 'string'
+            ? candidateRecord.fixedIp
+            : typeof candidateRecord.privateIp === 'string'
+              ? candidateRecord.privateIp
+              : '';
         return {
           id: typeof candidate.id === 'string' ? candidate.id : `ctr-${kindOrdinal}`,
           kind: 'container',
@@ -1045,14 +1099,19 @@ function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
           image: typeof candidateRecord.image === 'string' ? candidateRecord.image : '',
           zoneKey: typeof candidateRecord.zoneKey === 'string' ? candidateRecord.zoneKey : 'core',
           switchId: typeof candidateRecord.switchId === 'string' ? candidateRecord.switchId : undefined,
-          fixedIp: typeof candidateRecord.fixedIp === 'string' ? candidateRecord.fixedIp : '',
+          fixedIp,
           ports: Array.isArray(candidateRecord.ports) ? (candidateRecord.ports as ContainerTemplateNode['ports']) : [{ containerPort: 80, protocol: 'tcp' }],
-          env: candidateRecord.env && typeof candidateRecord.env === 'object' ? (candidateRecord.env as Record<string, string>) : {},
+          env: candidateRecord.env && typeof candidateRecord.env === 'object' && !Array.isArray(candidateRecord.env) ? (candidateRecord.env as Record<string, string>) : {},
           cpuLimit: typeof candidateRecord.cpuLimit === 'number' ? candidateRecord.cpuLimit : 1,
           memoryLimitMb: typeof candidateRecord.memoryLimitMb === 'number' ? candidateRecord.memoryLimitMb : 512,
-          diskQuotaGb: typeof candidateRecord.diskQuotaGb === 'number' ? candidateRecord.diskQuotaGb : 10,
+          diskQuotaGb: diskQuota,
           privileged: Boolean(candidateRecord.privileged),
           capabilitiesAdd: Array.isArray(candidateRecord.capabilitiesAdd) ? (candidateRecord.capabilitiesAdd as string[]) : [],
+          ...(Array.isArray(candidateRecord.command) ? { command: candidateRecord.command as string[] } : {}),
+          ...(Array.isArray(candidateRecord.entrypoint) ? { entrypoint: candidateRecord.entrypoint as string[] } : {}),
+          ...(Array.isArray(candidateRecord.securityGroupRules)
+            ? { securityGroupRules: candidateRecord.securityGroupRules as ContainerTemplateNode['securityGroupRules'] }
+            : {}),
           publicAccess:
             candidateRecord.publicAccess && typeof candidateRecord.publicAccess === 'object'
               ? (candidateRecord.publicAccess as ContainerTemplateNode['publicAccess'])
@@ -1061,6 +1120,8 @@ function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
         } satisfies TemplateNode;
       }
 
+      const resolvedProvider =
+        template?.cloudProvider ?? template?.scenarioTemplateSpec?.metadata.cloudProvider ?? fallbackProvider ?? 'alibaba_cloud';
       const defaultNode = createDefaultEcsNode(
         typeof candidate.id === 'string' ? candidate.id : `node-${index + 1}`,
         typeof candidate.label === 'string' ? candidate.label : readDefaultNodeLabel('ecs', kindOrdinal),
@@ -1068,7 +1129,7 @@ function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
         typeof candidateRecord.privateIp === 'string' ? candidateRecord.privateIp : '',
         typeof candidateRecord.exposePublic === 'boolean' ? candidateRecord.exposePublic : false,
         kindOrdinal,
-        template?.cloudProvider ?? template?.scenarioTemplateSpec?.metadata.cloudProvider ?? 'alibaba_cloud',
+        resolvedProvider,
       );
 
       return {
@@ -1132,6 +1193,7 @@ function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
           typeof candidateRecord.cpu === 'number' ? candidateRecord.cpu : 1,
           typeof candidateRecord.memory === 'number' ? candidateRecord.memory : 2,
           candidateRecord.instanceType,
+          resolvedProvider,
         ),
       } satisfies TemplateEditorEcsNode;
     })
@@ -1208,7 +1270,7 @@ function TemplateEditorScreenContent({
   const canEdit = canWrite && canReadImages && (!workspace || (!workspace.isReadOnly && workspace.capabilities.provisioning)) &&
     (templateId === 'new' || (template?.canManage ?? Boolean(session.profile?.id && template?.ownerUserId === session.profile.id)));
   const [nodes, setNodes] = useState<TemplateNode[]>(() =>
-    readNodesFromTemplate(readInitialTemplate(providedTemplate, templateId), templateId),
+    readNodesFromTemplate(readInitialTemplate(providedTemplate, templateId), templateId, workspace?.provider),
   );
   const [edges, setEdges] = useState<TemplateEdge[]>(() =>
     readEdgesFromTemplate(readInitialTemplate(providedTemplate, templateId), templateId),
@@ -1270,8 +1332,8 @@ function TemplateEditorScreenContent({
   const savedGraphSignature = useMemo(() => {
     // Compare editor shapes, without treating a restored local draft as saved.
     const savedGraph = readTemplateTopologyGraph(template);
-    return readGraphSignature(readNodesFromTopologyGraph(savedGraph, template), readEdgesFromTopologyGraph(savedGraph), savedGraph?.regions);
-  }, [template]);
+    return readGraphSignature(readNodesFromTopologyGraph(savedGraph, template, workspace?.provider), readEdgesFromTopologyGraph(savedGraph), savedGraph?.regions);
+  }, [template, workspace?.provider]);
   const leave = useUnsavedChanges({
     when: () => Boolean(isPageVisible && session.token && canEdit && graphSignature !== savedGraphSignature),
     onClose: () => router.push(listReturnTo),
@@ -1295,7 +1357,7 @@ function TemplateEditorScreenContent({
 
   function applyTemplateState(nextTemplate: RangeTemplate | null) {
     if (!canWrite && nextTemplate) nextTemplate = { ...nextTemplate, canManage: false };
-    const nextNodes = readNodesFromTemplate(nextTemplate, templateId);
+    const nextNodes = readNodesFromTemplate(nextTemplate, templateId, workspace?.provider);
     const nextEdges = readEdgesFromTemplate(nextTemplate, templateId);
     const nextViewport = readViewportFromTemplate(nextTemplate, templateId);
     const nextRegions = readTopologyRegions(readResolvedTopologyGraph(nextTemplate, templateId)?.regions);
@@ -1338,6 +1400,7 @@ function TemplateEditorScreenContent({
         .map((node) => [node.id, node]),
     );
 
+    const provider = currentProvider();
     return currentNodes.map((node) =>
       node.kind === 'ecs'
         ? {
@@ -1345,7 +1408,9 @@ function TemplateEditorScreenContent({
             ...(node.nics?.[0]?.switchId && switchById.has(node.nics[0].switchId)
               ? { zoneKey: switchById.get(node.nics[0].switchId)!.zoneKey }
               : {}),
-            ...(currentProvider() === 'tencent_cloud' ? {} : applyEconomyInstanceType(node, { preserveExisting: true })),
+            ...(provider === 'tencent_cloud'
+              ? {}
+              : applyEconomyInstanceType(node, { preserveExisting: true, provider })),
           }
         : node,
     );
@@ -1362,6 +1427,7 @@ function TemplateEditorScreenContent({
     const topologyGraph = graphPayload.topologyGraph;
     const switchNodes = normalizedNodes.filter((node): node is SwitchTemplateNode => node.kind === 'switch');
     const hostNodes = normalizedNodes.filter((node): node is EcsTemplateNode => node.kind === 'ecs');
+    const containerNodes = normalizedNodes.filter((node): node is ContainerTemplateNode => node.kind === 'container');
     const switchById = new Map(switchNodes.map((node) => [node.id, node]));
     const nicIpUsage = new Map<string, string>();
     const validationErrors: string[] = [];
@@ -1394,8 +1460,31 @@ function TemplateEditorScreenContent({
       validationErrors.push('至少需要一个交换机');
     }
 
-    if (hostNodes.length === 0) {
+    if (currentProvider() === 'openstack') {
+      if (hostNodes.length === 0 && containerNodes.length === 0) {
+        validationErrors.push('至少需要一个主机或容器节点');
+      }
+    } else if (hostNodes.length === 0) {
       validationErrors.push('至少需要一个 ECS 主机');
+    }
+
+    for (const containerNode of containerNodes) {
+      if (!containerNode.image?.trim()) {
+        validationErrors.push(`${containerNode.label} 请填写或选择容器镜像`);
+      }
+      const linkedSwitch = containerNode.switchId ? switchById.get(containerNode.switchId) ?? null : null;
+      if (!containerNode.switchId) {
+        validationErrors.push(`${containerNode.label} 未绑定所属子网 / 交换机`);
+      } else if (!linkedSwitch) {
+        validationErrors.push(`${containerNode.label} 绑定了不存在的交换机`);
+      }
+      const fixedIp = containerNode.fixedIp?.trim() ?? '';
+      if (!fixedIp) {
+        validationErrors.push(`${containerNode.label} 未填写固定私网 IP`);
+      } else if (linkedSwitch && !isIpv4InCidr(fixedIp, linkedSwitch.cidr)) {
+        validationErrors.push(`${containerNode.label} 固定私网 IP 不在 ${linkedSwitch.cidr} 网段内`);
+      }
+      registerNicIpUsage(linkedSwitch, fixedIp, `${containerNode.label} 固定私网 IP`);
     }
 
     for (const hostNode of hostNodes) {
@@ -1464,10 +1553,14 @@ function TemplateEditorScreenContent({
     for (const switchNode of switchNodes) {
       for (const mapping of switchNode.nat?.dnatMappings ?? []) {
         const targetHost = hostNodes.find((hostNode) => hostNode.id === mapping.targetHostId);
-        if (!targetHost) {
-          validationErrors.push(`DNAT 目标 ECS 不存在：${mapping.targetHostId}`);
-        } else if (!(targetHost.nics ?? []).some((nic) => nic.switchId === switchNode.id)) {
-          validationErrors.push(`DNAT 目标 ECS 未连接到交换机：${mapping.key}`);
+        const targetContainer = containerNodes.find((containerNode) => containerNode.id === mapping.targetHostId);
+        const isOpenStack = currentProvider() === 'openstack';
+        if (!targetHost && !targetContainer) {
+          validationErrors.push(isOpenStack ? `DNAT 目标节点不存在：${mapping.targetHostId}` : `DNAT 目标 ECS 不存在：${mapping.targetHostId}`);
+        } else if (targetHost && !(targetHost.nics ?? []).some((nic) => nic.switchId === switchNode.id)) {
+          validationErrors.push(isOpenStack ? `DNAT 目标主机未连接到交换机：${mapping.key}` : `DNAT 目标 ECS 未连接到交换机：${mapping.key}`);
+        } else if (targetContainer && targetContainer.switchId !== switchNode.id) {
+          validationErrors.push(`DNAT 目标容器未连接到交换机：${mapping.key}`);
         }
       }
     }
@@ -1822,12 +1915,17 @@ function TemplateEditorScreenContent({
 
       const primaryPrivateIp = nextNode.nics?.[0]?.privateIp?.trim() || nextNode.privateIp.trim();
       const primarySwitch = nodes.find((candidate) => candidate.id === nextNode.nics?.[0]?.switchId && candidate.kind === 'switch');
+      const explicitFixedInstanceType =
+        nextNode.instanceTypeStrategy?.mode === 'fixed' &&
+        Boolean(nextNode.instanceType?.trim()) &&
+        nextNode.instanceType !== node.instanceType;
       return {
         ...nextNode,
         zoneKey: primarySwitch?.kind === 'switch' ? primarySwitch.zoneKey : nextNode.zoneKey,
         privateIp: primaryPrivateIp,
         ...applyEconomyInstanceType(nextNode, {
-          preserveExisting: node.cpu === nextNode.cpu && node.memory === nextNode.memory, provider: currentProvider(),
+          preserveExisting: explicitFixedInstanceType || (node.cpu === nextNode.cpu && node.memory === nextNode.memory),
+          provider: currentProvider(),
         }),
       };
     });

@@ -279,16 +279,19 @@ function TemplateImageCombobox({ selectedImageAsset, imageOptions, onSelectImage
 
 type EcsCustomPasswordFieldProps = {
   value: string | undefined;
+  isOpenStack?: boolean;
   onChange: (nextValue: string) => void;
 };
 
-function EcsCustomPasswordField({ value, onChange }: EcsCustomPasswordFieldProps) {
+function EcsCustomPasswordField({ value, isOpenStack = false, onChange }: EcsCustomPasswordFieldProps) {
   const customPassword = value ?? '';
   const validationResult =
     customPassword.length > 0 ? validateAliyunEcsPassword(customPassword) : { valid: true, code: null, message: null };
   const hint =
     customPassword.length === 0
-      ? '留空时，生成实例会为当前 ECS 自动生成随机密码'
+      ? isOpenStack
+        ? '留空时，生成实例会为当前主机自动生成随机密码'
+        : '留空时，生成实例会为当前 ECS 自动生成随机密码'
       : validationResult.message ?? undefined;
 
   return (
@@ -434,7 +437,7 @@ function renderHostFields(
       <PropertyGroup
         title="基础信息"
         disabled={options?.runtimeExistingNode}
-        action={<span className="template-property-group-badge">ECS</span>}
+        action={<span className="template-property-group-badge">{isOpenStack ? '云主机' : 'ECS'}</span>}
         actionClassName="template-property-group-action-badge"
         formClassName="template-property-form-grid"
         headClassName="template-property-group-head-badge"
@@ -478,14 +481,14 @@ function renderHostFields(
               emptyOptionLabel="自动匹配（按 CPU / 内存）"
               value={selectedNode.instanceType ?? selectedNode.instanceTypeStrategy?.instanceType ?? ''}
               options={openStackFlavors.map(flavor => ({
-                label: `${flavor.name} · ${flavor.vcpus} vCPU / ${Math.max(1, Math.round(flavor.ram / 1024))} GiB`,
+                label: `${flavor.name} · ${flavor.vcpus} vCPU / ${Math.max(1, Math.round((Number.isFinite(flavor.ram) ? flavor.ram : 1024) / 1024))} GiB`,
                 value: flavor.name,
               }))}
               onValueChange={flavorName => {
                 const found = openStackFlavors.find(f => f.name === flavorName);
                 onUpdateNode(selectedNode.id, {
                   ...selectedNode,
-                  ...(found ? { cpu: found.vcpus, memory: Math.max(1, Math.round(found.ram / 1024)) } : {}),
+                  ...(found ? { cpu: found.vcpus, memory: Math.max(1, Math.round((Number.isFinite(found.ram) ? found.ram : 1024) / 1024)) } : {}),
                   instanceType: flavorName || undefined,
                   instanceTypeStrategy: flavorName
                     ? { mode: 'fixed', instanceType: flavorName }
@@ -521,6 +524,7 @@ function renderHostFields(
         </PropertyField>
         <EcsCustomPasswordField
           value={selectedNode.customPassword}
+          isOpenStack={isOpenStack}
           onChange={(nextValue) =>
             onUpdateNode(selectedNode.id, {
               ...selectedNode,
@@ -648,9 +652,10 @@ function renderHostFields(
                 </PropertyField>
                 {isOpenStack ? (
                   <div className="template-property-field-full grid gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5 text-xs">
-                    <label className="flex items-center gap-2">
+                    <label className="flex items-start gap-2">
                       <input
                         type="checkbox"
+                        className="mt-0.5 shrink-0"
                         aria-label={`关闭端口安全 ${index + 1}`}
                         checked={nic.portSecurityEnabled === false}
                         onChange={event => {
@@ -675,11 +680,13 @@ function renderHostFields(
                         关闭端口安全后，该网卡不挂载安全组，适用于路由器 / 防火墙 VM 或二层攻击实验。
                       </AdminNotice>
                     ) : null}
-                    <label className="flex items-center gap-2">
+                    <label className={nic.portSecurityEnabled === false ? 'flex items-start gap-2 text-muted-foreground' : 'flex items-start gap-2'}>
                       <input
                         type="checkbox"
+                        className="mt-0.5 shrink-0"
                         aria-label={`允许任意源地址 ${index + 1}`}
-                        checked={(nic.allowedAddressPairs ?? []).includes('0.0.0.0/0')}
+                        disabled={nic.portSecurityEnabled === false}
+                        checked={nic.portSecurityEnabled !== false && (nic.allowedAddressPairs ?? []).includes('0.0.0.0/0')}
                         onChange={event => {
                           const enabled = event.target.checked;
                           const nextPairs = enabled
@@ -695,7 +702,10 @@ function renderHostFields(
                           });
                         }}
                       />
-                      <span>允许任意源地址放行（allowed_address_pairs: 0.0.0.0/0）</span>
+                      <span>
+                        允许任意源地址放行（allowed_address_pairs: 0.0.0.0/0）
+                        {nic.portSecurityEnabled === false ? '（关闭端口安全后无需配置）' : ''}
+                      </span>
                     </label>
                   </div>
                 ) : null}
@@ -925,7 +935,10 @@ function renderSwitchFields(
 ) {
   const aclRules = selectedNode.aclRules ?? [];
   const dnatMappings = selectedNode.nat?.dnatMappings ?? [];
-  const hostOptions = allNodes.filter((node): node is EcsTemplateNode => node.kind === 'ecs' && (node.nics?.length ? node.nics.some((nic) => nic.switchId === selectedNode.id) : node.zoneKey === selectedNode.zoneKey));
+  const hostOptions = allNodes.filter((node): node is EcsTemplateNode | ContainerTemplateNode =>
+    (node.kind === 'ecs' && (node.nics?.length ? node.nics.some((nic) => nic.switchId === selectedNode.id) : node.zoneKey === selectedNode.zoneKey)) ||
+    (node.kind === 'container' && (node.switchId ? node.switchId === selectedNode.id : node.zoneKey === selectedNode.zoneKey)),
+  );
   const cidrParts = parseCidrParts(selectedNode.cidr);
   const dnatPortConflictsByMappingKey = new Map<string, DnatExternalPortConflict>();
 
@@ -1430,19 +1443,32 @@ function renderRouterFields(
   );
 }
 
-function renderContainerFields(
-  selectedNode: ContainerTemplateNode,
-  allNodes: TemplateNode[],
-  openStackContainerImages: OpenStackContainerImage[],
-  onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void,
+function formatContainerEnvLines(env?: Record<string, string>) {
+  return Object.entries(env ?? {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+}
+
+function ContainerPropertyFields({
+  selectedNode,
+  allNodes,
+  openStackContainerImages,
+  onUpdateNode,
   runtimeExistingNode = false,
-) {
+}: {
+  selectedNode: ContainerTemplateNode;
+  allNodes: TemplateNode[];
+  openStackContainerImages: OpenStackContainerImage[];
+  onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void;
+  runtimeExistingNode?: boolean;
+}) {
   const switches = allNodes.filter((node): node is SwitchTemplateNode => node.kind === 'switch');
   const currentSwitch = switches.find(sw => sw.id === selectedNode.switchId || sw.zoneKey === selectedNode.zoneKey) ?? null;
   const ports = selectedNode.ports ?? [];
-  const envText = Object.entries(selectedNode.env ?? {})
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n');
+  const [rawEnvText, setRawEnvText] = useState(() => formatContainerEnvLines(selectedNode.env));
+  useEffect(() => {
+    setRawEnvText(formatContainerEnvLines(selectedNode.env));
+  }, [selectedNode.id]);
   const publicAccess = selectedNode.publicAccess ?? { mode: 'none' as const };
   const ipError =
     currentSwitch && selectedNode.fixedIp && isCompleteIpv4(selectedNode.fixedIp) && !isIpv4InCidr(selectedNode.fixedIp, currentSwitch.cidr)
@@ -1462,15 +1488,19 @@ function renderContainerFields(
           </PropertyField>
           <PropertyField label="容器镜像" className="template-property-field-full">
             {openStackContainerImages.length > 0 ? (
-              <div className="grid gap-1.5">
+              <div className="grid min-w-0 gap-1.5">
                 <PropertySelect
                   ariaLabel="选择容器镜像"
                   emptyOptionLabel="从内置仓库选择容器镜像"
                   value={openStackContainerImages.some(img => img.imageReference === selectedNode.image) ? selectedNode.image : ''}
-                  options={openStackContainerImages.map(img => ({
-                    label: `${img.displayName || `${img.repository}:${img.tag}`} (${img.imageReference})`,
-                    value: img.imageReference,
-                  }))}
+                  options={openStackContainerImages.map(img => {
+                    const repoTag = `${img.repository}:${img.tag}`;
+                    const label = img.displayName && img.displayName.trim() !== repoTag ? `${img.displayName} · ${repoTag}` : repoTag;
+                    return {
+                      label,
+                      value: img.imageReference,
+                    };
+                  })}
                   onValueChange={value => {
                     if (value) {
                       onUpdateNode(selectedNode.id, { ...selectedNode, image: value });
@@ -1530,9 +1560,10 @@ function renderContainerFields(
             />
           </PropertyField>
           <div className="template-property-field-full grid gap-2 text-xs">
-            <label className="flex items-center gap-2">
+            <label className="flex items-start gap-2">
               <input
                 type="checkbox"
+                className="mt-0.5 shrink-0"
                 aria-label="容器高权限模式"
                 checked={Boolean(selectedNode.privileged)}
                 onChange={event =>
@@ -1669,7 +1700,7 @@ function renderContainerFields(
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
+                className="template-property-inline-button is-danger shrink-0"
                 disabled={runtimeExistingNode}
                 onClick={() =>
                   onUpdateNode(selectedNode.id, {
@@ -1689,10 +1720,12 @@ function renderContainerFields(
               disabled={runtimeExistingNode}
               className="font-mono text-xs"
               placeholder={'FLAG=flag{demo}\nAPP_PORT=80'}
-              value={envText}
+              value={rawEnvText}
               onChange={event => {
+                const nextRaw = event.target.value;
+                setRawEnvText(nextRaw);
                 const env: Record<string, string> = {};
-                for (const line of event.target.value.split('\n')) {
+                for (const line of nextRaw.split('\n')) {
                   const trimmed = line.trim();
                   if (!trimmed) continue;
                   const eq = trimmed.indexOf('=');
@@ -1736,12 +1769,15 @@ function renderNodeGroups(
         options,
       );
     case 'container':
-      return renderContainerFields(
-        selectedNode,
-        allNodes,
-        options?.openStackContainerImages ?? [],
-        onUpdateNode,
-        options?.runtimeExistingNode,
+      return (
+        <ContainerPropertyFields
+          key={selectedNode.id}
+          selectedNode={selectedNode}
+          allNodes={allNodes}
+          openStackContainerImages={options?.openStackContainerImages ?? []}
+          onUpdateNode={onUpdateNode}
+          runtimeExistingNode={options?.runtimeExistingNode}
+        />
       );
     case 'switch':
       return renderSwitchFields(selectedNode, allNodes, onUpdateNode, options?.runtimeExistingNode);

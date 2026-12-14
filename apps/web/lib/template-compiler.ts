@@ -140,9 +140,13 @@ function compileNodeConfig(
         env: node.env ?? {},
         cpuLimit: node.cpuLimit,
         memoryLimitMb: node.memoryLimitMb,
+        storageQuotaGb: node.diskQuotaGb,
         diskQuotaGb: node.diskQuotaGb,
         privileged: Boolean(node.privileged),
         capabilitiesAdd: node.capabilitiesAdd ?? [],
+        ...(node.command?.length ? { command: node.command } : {}),
+        ...(node.entrypoint?.length ? { entrypoint: node.entrypoint } : {}),
+        ...(node.securityGroupRules?.length ? { securityGroupRules: node.securityGroupRules } : {}),
         publicAccess: node.publicAccess ?? { mode: 'none' },
         description: node.description,
       };

@@ -35,17 +35,12 @@ type PricingDraft = {
   flavorPrices: Record<string, string>;
 };
 
-function toLocalDateTimeInput(date = new Date()) {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 function createDraftFromVersion(
   version: OpenStackPricingVersion | null,
   flavors: OpenStackDiscoveryPayload['flavors'],
 ): PricingDraft {
   const flavorPrices: Record<string, string> = {};
-  for (const flavor of flavors) {
+  for (const flavor of Array.isArray(flavors) ? flavors : []) {
     flavorPrices[flavor.name] = version?.flavorPricesJson?.[flavor.name] ?? '';
   }
   if (version?.flavorPricesJson) {
@@ -55,7 +50,7 @@ function createDraftFromVersion(
   }
   return {
     currency: version?.currency ?? 'CNY',
-    effectiveAt: toLocalDateTimeInput(),
+    effectiveAt: '',
     note: '',
     defaultVcpuHourlyPrice: version?.defaultVcpuHourlyPrice ?? '0.08',
     defaultMemoryGbHourlyPrice: version?.defaultMemoryGbHourlyPrice ?? '0.04',
@@ -134,7 +129,8 @@ export function OpenStackPricingDialog({
           flavorPricesJson[name.trim()] = price.trim();
         }
       }
-      const effectiveAtIso = draft.effectiveAt ? new Date(draft.effectiveAt).toISOString() : undefined;
+      const effectiveAtTrimmed = draft.effectiveAt.trim();
+      const effectiveAtIso = effectiveAtTrimmed ? new Date(effectiveAtTrimmed).toISOString() : undefined;
       await createOpenStackPricingVersion(
         apiBaseUrl,
         token,
@@ -180,7 +176,7 @@ export function OpenStackPricingDialog({
   return (
     <AdminDialog
       open={open}
-      size="standard"
+      size="wide"
       title="OpenStack 内部估算单价配置"
       description="配置版本化资源单价。新版本仅对生效时间后的费用生效，历史已出账记录不受影响。"
       pending={saving}
@@ -212,7 +208,7 @@ export function OpenStackPricingDialog({
           </div>
           <div className="flex items-center gap-1.5">
             {data && data.versions.length > 0 ? (
-              <Button type="button" size="sm" variant="ghost" onClick={() => setShowHistory(prev => !prev)}>
+              <Button type="button" size="sm" variant="ghost" className="px-1.5" onClick={() => setShowHistory(prev => !prev)}>
                 {showHistory ? '隐藏历史版本' : `历史版本（${data.versions.length}）`}
               </Button>
             ) : null}
@@ -303,15 +299,15 @@ export function OpenStackPricingDialog({
                   onChange={e => setDraft(prev => ({ ...prev, swiftGbMonthlyPrice: e.target.value }))}
                 />
               </div>
-              <div className="grid gap-1">
+              <div className="grid min-w-0 gap-1">
                 <Label htmlFor="pricing-container-mode" className="text-xs">容器计价模式</Label>
                 <AdminSelectField
                   id="pricing-container-mode"
                   ariaLabel="容器计价模式"
                   value={draft.containerPricingMode}
                   options={[
-                    { label: 'host_share（按容器宿主机分摊）', value: 'host_share' },
-                    { label: 'quota（按容器 CPU/内存配额）', value: 'quota' },
+                    { label: '按容器宿主机分摊', value: 'host_share' },
+                    { label: '按容器配额计费', value: 'quota' },
                   ]}
                   onValueChange={value =>
                     setDraft(prev => ({
@@ -385,7 +381,7 @@ export function OpenStackPricingDialog({
                     return (
                       <div key={name} className="grid gap-1">
                         <Label htmlFor={`flavor-price-${name}`} className="font-mono text-xs">
-                          {name}{meta ? ` (${meta.vcpus}C/${Math.round(meta.ram / 1024)}G)` : ''}
+                          {name}{meta && Number.isFinite(meta.ram) ? ` (${meta.vcpus}C/${Math.max(1, Math.round(meta.ram / 1024))}G)` : ''}
                         </Label>
                         <Input
                           id={`flavor-price-${name}`}
@@ -412,7 +408,7 @@ export function OpenStackPricingDialog({
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1">
-                <Label htmlFor="pricing-effective-at" className="text-xs">生效时间</Label>
+                <Label htmlFor="pricing-effective-at" className="text-xs">生效时间（留空立即生效）</Label>
                 <Input
                   id="pricing-effective-at"
                   type="datetime-local"

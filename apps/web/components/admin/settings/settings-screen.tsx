@@ -184,7 +184,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
       action={bindAction} overview={{ metrics: [
         { label: '阿里云', tone: 'green', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'alibaba_cloud').length },
         { label: '腾讯云', tone: 'blue', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'tencent_cloud').length },
-        { label: 'OpenStack', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'openstack').length },
+        { label: 'OpenStack', tone: 'red', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'openstack').length },
       ] }} />
     <AdminWorkbenchControls title="云账号清单" views={providerTabs} actions={refreshAction} />
     {actionError && !showForm ? <AdminNotice tone="error" className="mt-4">{actionError}</AdminNotice> : null}
@@ -238,11 +238,11 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
         }
       }} />}
     <AdminDialog
-      size={provider === 'openstack' ? 'standard' : 'compact'}
+      size={provider === 'openstack' ? 'wide' : 'compact'}
       closeLabel="关闭弹窗"
       open={showForm && canBind && isPageActive}
       returnFocusId={editing ? `${isDense ? 'range-edit-cloud-account' : 'range-cloud-account-menu'}-${editing.id}` : 'range-bind-cloud-account'}
-      title={`${editing ? '编辑' : '绑定'}${cloudProviderLabel(provider)}账号`}
+      title={`${editing ? '编辑' : '绑定'}${provider === 'openstack' ? ' OpenStack ' : cloudProviderLabel(provider)}账号`}
       description={editing ? '请重新输入该账号凭据。' : undefined}
       initialFocusRef={accessKeyRef}
       pending={isSaving}

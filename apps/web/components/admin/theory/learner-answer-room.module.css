@@ -33,6 +33,7 @@
 .flagEntry { display: grid; gap: 8px; min-width: 0; }
 :global(html[data-platform-theme]) .flagEntry textarea { min-height: 2.5rem; max-height: 12rem; overflow-y: auto; font-family: var(--font-mono, monospace); caret-color: var(--primary); }
 .flagEntry .answerControls { justify-content: flex-end; }
+:global(html[data-platform-theme='cel']) .flagEntry .answerControls button:disabled { opacity: 1; background: #e5e7eb; color: #374151; border-color: #6b7280; }
 .flagEntry .verdict { margin-inline-end: auto; }
 .options { display: grid; gap: 8px; }
 .answerOption { display: grid; grid-template-columns: auto auto minmax(0,1fr); gap: 8px; align-items: baseline; min-height: 2.75rem; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }

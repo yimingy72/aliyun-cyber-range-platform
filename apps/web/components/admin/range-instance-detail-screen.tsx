@@ -1719,7 +1719,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   async function openResetDialog(nodeId:string) {
-    const canResetNode = workspace?.capabilities?.nodeReset ?? (detail?.cloudProvider === 'alibaba_cloud' || detail?.cloudProvider === 'openstack');
+    const canResetNode = detail?.cloudProvider !== 'tencent_cloud' && workspace?.capabilities?.nodeReset !== false && (detail?.cloudProvider === 'alibaba_cloud' || detail?.cloudProvider === 'openstack');
     if(!session.token||!detail||!canOperateNodes||trackedUpdateJobId||!canResetNode)return;
     const node=directoryNodes.find(node=>node.id===nodeId),request=++resetPreviewRequestRef.current;
     resetOperationRef.current={idempotencyKey:`node-reset:${crypto.randomUUID()}`};
@@ -2204,7 +2204,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       <section className="admin-workbench-surface range-instance-detail-workbench">
         <AdminPageHeader
           title="实例详情"
-          action={<div className="flex flex-wrap gap-2">{listReturn ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排实例</Button> : workbenchReturn ? <WorkbenchResourceContext onReturn={leave.close} /> : null}{detail?.status === 'running' && canControlOrchestration && privateInstance ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={identityKey} target={{ kind: 'range', id: rangeId }} name={detail.name || rangeId} label="实例操作" sources={[detail]} disabled={workspace?.isReadOnly || !(workspace?.capabilities?.powerControl ?? detail.cloudProvider !== 'tencent_cloud')} onChanged={() => { void reloadDetailSnapshot(); }} /> : null}{canReadImageExports ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksOpen(true); }}>镜像导出</Button> : null}</div>}
+          action={<div className="flex flex-wrap gap-2">{listReturn ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排实例</Button> : workbenchReturn ? <WorkbenchResourceContext onReturn={leave.close} /> : null}{detail?.status === 'running' && canControlOrchestration && privateInstance ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={identityKey} target={{ kind: 'range', id: rangeId }} name={detail.name || rangeId} label="实例操作" sources={[detail]} disabled={workspace?.isReadOnly || detail.cloudProvider === 'tencent_cloud' || workspace?.capabilities?.powerControl === false} onChanged={() => { void reloadDetailSnapshot(); }} /> : null}{canReadImageExports ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksOpen(true); }}>镜像导出</Button> : null}</div>}
         />
         {leave.confirmation}
         {isPageActive && canReadImageExports && packTasksOpen ? <PackedImageTasksDialog key={identityKey} apiBaseUrl={apiBaseUrl} token={session.token ?? ''} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={rangeId} initialTaskId={packTaskId} canVerifyImages={canWriteImage} /> : null}
@@ -2249,7 +2249,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                 </div>
                 <div className="range-instance-overview-item">
                   <span>网络规则</span>
-                  <strong>{formatNetworkRuleSummary(detail)}</strong>
+                  <strong className="break-keep">{formatNetworkRuleSummary(detail)}</strong>
                 </div></>}
             </section>
 
@@ -2389,6 +2389,10 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                       if (!session.token || !detail) return;
                       try {
                         const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, detail.id);
+                        if (!proxySession.proxyPath || !proxySession.proxyPath.startsWith('/container-proxy/')) {
+                          setErrorMessage('返回的容器访问路径无效，请刷新页面后重试。');
+                          return;
+                        }
                         window.open(proxySession.proxyPath, '_blank', 'noopener,noreferrer');
                       } catch (error) {
                         setErrorMessage(error instanceof Error ? error.message : '建立容器访问会话失败。');
@@ -2400,7 +2404,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                     allowVnc={canOpenVnc}
                     allowPackImage={canPackImage}
                     allowCredentials={canReadCredentials}
-                    allowReset={workspace?.capabilities?.nodeReset ?? (detail.cloudProvider === 'alibaba_cloud' || detail.cloudProvider === 'openstack')}
+                    allowReset={detail.cloudProvider !== 'tencent_cloud' && workspace?.capabilities?.nodeReset !== false && (detail.cloudProvider === 'alibaba_cloud' || detail.cloudProvider === 'openstack')}
                     pendingAction={pendingNodeAction}
                     isRefreshing={isRefreshingDetail}
                   />

@@ -257,7 +257,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
   const isPricingUnconfigured = showInternalEstimateBadge && effectivePricingStatus === 'unconfigured';
   const billedTotal = <div className="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto">
           {showInternalEstimateBadge ? <Badge variant="outline" className="shrink-0">内部估算</Badge> : null}
-          {isPricingUnconfigured ? <Badge variant="secondary" className="shrink-0">未配置单价</Badge> : null}
+          {isPricingUnconfigured ? <Badge variant="secondary" data-dense-tone="warning" className="shrink-0">未配置单价</Badge> : null}
           <span className="shrink-0 text-xs text-muted-foreground" title={showInternalEstimateBadge ? '基于内部单价版本估算的费用' : '仅统计当前筛选范围内已确认归属的官方费用'}>已出账合计</span>
           <strong className="min-w-0 max-w-72 text-sm font-semibold [overflow-wrap:anywhere] [&_span]:whitespace-normal"><BillingAmounts amounts={result?.filteredAmounts??[]}/></strong>
         </div>;
@@ -290,7 +290,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
       <>
         <AdminPageHeader title="账单费用" action={billingActions}
           overview={{ metrics: [
-            { label: '已出账', tone: 'green', value: counts?.issued ?? (result?.total === 0 ? 0 : null) },
+            { label: '已出账', tone: 'green', value: counts?.issued ?? (result ? (result.total === 0 ? 0 : result.total <= result.items.length ? result.items.filter(item => item.billingStatus === 'issued').length : null) : null) },
             { label: '当前账目', tone: 'blue', value: result?.rowTotal ?? result?.total },
             { label: '待核对资源', tone: 'red', value: result?.pendingResourceCount },
           ] }} />

@@ -1424,9 +1424,21 @@ export async function discoverOpenStackResources(apiBaseUrl: string, token: stri
 
 export async function fetchOpenStackFlavors(apiBaseUrl: string, token: string, contextId: string, regionId?: string) {
   const query = regionId ? `?regionId=${encodeURIComponent(regionId)}` : '';
-  return readJson<OpenStackDiscoveryPayload['flavors']>(await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/flavors${query}`, {
-    headers: createAdminHeaders(token),
-  }));
+  const payload = await readJson<
+    | OpenStackDiscoveryPayload['flavors']
+    | {
+        provider?: string;
+        cloudAccountContextId?: string;
+        regionId?: string;
+        flavors?: OpenStackDiscoveryPayload['flavors'];
+      }
+  >(
+    await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/flavors${query}`, {
+      headers: createAdminHeaders(token),
+    }),
+  );
+  if (Array.isArray(payload)) return payload;
+  return Array.isArray(payload?.flavors) ? payload.flavors : [];
 }
 
 export async function fetchPlatformImageOpenStackProperties(apiBaseUrl: string, token: string, assetId: string) {
@@ -1613,9 +1625,12 @@ export async function issueOpenStackContainerExecToken(
   token: string,
   instanceId: string,
   payload: { nodeKey?: string; shell?: string[]; user?: string; ttlSeconds?: number } = {},
+  execTokenPath?: string,
 ) {
+  const targetPath = execTokenPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/exec-token`;
+  const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
   return readJson<ContainerExecTokenResponse>(
-    await fetch(`${apiBaseUrl}/admin/openstack/containers/${encodeURIComponent(instanceId)}/exec-token`, {
+    await fetch(`${apiBaseUrl}${normalizedPath}`, {
       method: 'POST',
       headers: createAdminHeaders(token),
       body: JSON.stringify(payload),
@@ -1623,9 +1638,16 @@ export async function issueOpenStackContainerExecToken(
   );
 }
 
-export async function issueOpenStackContainerProxySession(apiBaseUrl: string, token: string, instanceId: string) {
+export async function issueOpenStackContainerProxySession(
+  apiBaseUrl: string,
+  token: string,
+  instanceId: string,
+  proxySessionPath?: string,
+) {
+  const targetPath = proxySessionPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/proxy-session`;
+  const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
   return readJson<ContainerProxySessionResponse>(
-    await fetch(`${apiBaseUrl}/admin/openstack/containers/${encodeURIComponent(instanceId)}/proxy-session`, {
+    await fetch(`${apiBaseUrl}${normalizedPath}`, {
       method: 'POST',
       headers: createAdminHeaders(token),
       credentials: 'include',
