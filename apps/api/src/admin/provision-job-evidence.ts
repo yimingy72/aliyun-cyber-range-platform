@@ -1,5 +1,6 @@
 import type { BillingLedgerResourceRecord, BillingSourceJob, ProvisionJobStepLogRecord, BillingSourceInstance } from './admin.repository';
 import { isIPv4 } from 'node:net';
+import { isOpenStackIdentifier } from './openstack-types';
 import { readSingleInstanceCreationRejection } from './single-instance-creation-rejection';
 
 const descriptions: Record<string, string> = {
@@ -23,9 +24,16 @@ const object = (value: unknown): value is Record<string, unknown> => Boolean(val
 const maps = ['routeTableIds', 'subnetIds', 'networkAclIds', 'securityGroupIds', 'hostIds', 'systemDiskIds', 'dataDiskIds',
   'unverifiedDiskIds', 'diskInventoryHostIds', 'secondaryNetworkInterfaceIds', 'natGatewayIds', 'snatEntryIds', 'dnatEntryIds', 'eipAllocationIds'];
 const resourceKey = (value: string) => identity(value) || value.length <= 1024
-  && /^(?:observed:)?module\.range\.(?:alicloud|tencentcloud|openstack)_[a-z0-9_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:_-]{0,255}"|\d+)\])?(?:#[1-9]\d*)?$/.test(value);
+  && /^(?:observed:)?module\.range\.(?:alicloud|tencentcloud|openstack)_[a-z0-9_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:._-]{0,255}"|\d+)\])?(?:#[1-9]\d*)?$/.test(value);
 
 function resourceIdentity(value: unknown, field: string, provider: unknown) {
+  if (provider === 'openstack') {
+    if (isOpenStackIdentifier(value)) return true;
+    if (field === 'routeTableIds' && typeof value === 'string' && value.length <= 256) {
+      return /^[0-9a-f-]+-route-[0-9./]+-[0-9.]+$/i.test(value);
+    }
+    return identity(value);
+  }
   if (identity(value)) return true;
   if (provider !== 'tencent_cloud' || typeof value !== 'string' || value.length > 256) return false;
   // Tencent NAT relation IDs are provider-generated composites, not plain cloud IDs.
@@ -60,7 +68,9 @@ function inventory(step: ProvisionJobStepLogRecord, rangeInstanceId: string) {
   if (!object(value) || value.version !== 1 || value.rangeInstanceId !== rangeInstanceId || !object(value.executionContext)) throw new Error('Invalid inventory source');
   const context = value.executionContext;
   if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(String(context.provider))
-    || ['cloudAccountContextId', 'cloudAccountUid', 'regionId', 'zoneId'].some(key => !identity(context[key]))) throw new Error('Invalid frozen context');
+    || ['cloudAccountContextId', 'cloudAccountUid', 'regionId'].some(key => !identity(context[key]))
+    || (context.provider !== 'openstack' && !identity(context.zoneId))
+    || (context.provider === 'openstack' && context.zoneId !== '' && context.zoneId !== undefined && !identity(context.zoneId))) throw new Error('Invalid frozen context');
   return { recordedAt: step.createdAt, executionContext: Object.fromEntries(['provider', 'cloudAccountContextId', 'cloudAccountUid', 'regionId', 'zoneId'].map(key => [key, context[key]])),
     resources: resourceIds(value.resources, context.provider) };
 }
@@ -80,9 +90,9 @@ export function buildProvisionJobEvidence(job: BillingSourceJob, steps: Provisio
     const output = typeof step.stdoutExcerpt === 'string' && step.stdoutExcerpt.length <= 64_000 ? step.stdoutExcerpt : '';
     const started = new Map<string, string>(), completedResourceIds = new Set<string>(), completedAddresses = new Set<string>();
     for (const line of output.split(/\r?\n/)) {
-      const start = /^(module\.range\.alicloud_[a-z_]+\.[A-Za-z0-9_]+(?:\["[A-Za-z0-9:_-]+"\])?): Destroying\.\.\. \[id=((?:i|d|eip|ngw)-[a-z0-9]+)\]$/.exec(line.trim());
+      const start = /^(module\.range\.(?:alicloud|openstack)_[a-z0-9_]+\.[A-Za-z0-9_]+(?:\["[A-Za-z0-9:._-]+"\]|\[\d+\])?): Destroying\.\.\. \[id=((?:i|d|eip|ngw)-[a-z0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[0-9a-f]{32})\]$/i.exec(line.trim());
       if (start && nativeIds.has(start[2])) started.set(start[1], start[2]);
-      const end = /^(module\.range\.alicloud_[a-z_]+\.[A-Za-z0-9_]+(?:\["[A-Za-z0-9:_-]+"\])?): Destruction complete after [0-9.hms]+$/.exec(line.trim());
+      const end = /^(module\.range\.(?:alicloud|openstack)_[a-z0-9_]+\.[A-Za-z0-9_]+(?:\["[A-Za-z0-9:._-]+"\]|\[\d+\])?): Destruction complete after [0-9.hms]+$/.exec(line.trim());
       if (end) { completedAddresses.add(end[1]); if (started.has(end[1])) completedResourceIds.add(started.get(end[1])!); }
     }
     const summary = /^Destroy complete! Resources: (\d{1,6}) destroyed\.$/m.exec(output);

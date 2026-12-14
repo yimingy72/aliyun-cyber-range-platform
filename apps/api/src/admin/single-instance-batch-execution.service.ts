@@ -6,7 +6,9 @@ import { releaseRangeInstanceBillingLedger, syncRangeInstanceBillingLedger } fro
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from './aliyun-error-code';
 import { describeTencentInstances, describeTencentResourceInventory, readTencentAttachedDiskInventory, assertTencentOwnedInstance, terminateTencentInstances } from './tencent-cloud-resources';
-import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, findExistingInventoryDiskIds, inventoryDiskIds } from './instance-disk-inventory';
+import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, findExistingInventoryDiskIds, inventoryDiskIds, type AttachedDiskInventory } from './instance-disk-inventory';
+import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
+import type { OpenStackServer } from './openstack-types';
 import { readProvenSingleInstanceIds } from './single-instance-resource-origin';
 import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate } from '../provisioning/cloud-release-deadlines';
 import {
@@ -113,7 +115,9 @@ export class SingleInstanceBatchExecutionService {
       const scopedInstance = instance ?? await this.adminRepository.getRangeInstanceById(rangeInstanceId);
       if (!scopedInstance || scopedInstance.id !== rangeInstanceId) throw new UnverifiedSingleInstanceAccountError('缺少原云账号绑定，需核验实例来源后才能继续。');
       const accountContext = await this.resolveInstanceAccount(scopedInstance);
-      const details = accountContext.provider === 'tencent_cloud'
+      const details = accountContext.provider === 'openstack'
+        ? await this.describeOpenStackInstancesByRangeTag(accountContext, rangeInstanceId)
+        : accountContext.provider === 'tencent_cloud'
         ? await describeTencentInstances(accountContext, { tags: { RangeInstanceId: rangeInstanceId } })
         : await this.findSingleInstanceDetailsByRangeInstanceTag({
         accessKeyId: accountContext.accessKeyId,
@@ -142,6 +146,7 @@ export class SingleInstanceBatchExecutionService {
           if (!config)
             throw new Error('Single instance config missing');
           const accountContext = await this.resolveInstanceAccount(first);
+          if (accountContext.provider === 'openstack') throw new Error('OpenStack instances must be created by OpenTofu; native creation is disabled');
           if (accountContext.provider !== 'alibaba_cloud') throw new Error('Tencent instances must be created by OpenTofu; native creation is disabled');
           const profile = config.networkProfileId
             ? await this.adminRepository.getSingleInstanceNetworkProfileById(config.networkProfileId)
@@ -260,6 +265,7 @@ export class SingleInstanceBatchExecutionService {
         try {
           await this.assertCurrent(item);
           const accountContext = await this.resolveInstanceAccount(item.instance);
+          if (accountContext.provider === 'openstack') throw new Error('OpenStack instances require their OpenTofu workspace for destruction');
           if (accountContext.provider !== 'alibaba_cloud') throw new Error('Tencent instances require their OpenTofu workspace for destruction');
           const taggedIds = await this.findSingleInstanceIdsByRangeInstanceTag({ accessKeyId: accountContext.accessKeyId,
             accessKeySecret: accountContext.accessKeySecret, regionId: accountContext.defaultRegion, rangeInstanceId: item.instance.id });
@@ -321,12 +327,14 @@ export class SingleInstanceBatchExecutionService {
     });
   }
   async resolveInstanceAccount(instance: RangeInstanceRecord) {
-    if (!['alibaba_cloud', 'tencent_cloud'].includes(instance.cloudProvider)) {
+    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(instance.cloudProvider)) {
       throw new UnverifiedSingleInstanceAccountError('该云厂商的单实例执行与回收尚未开放；已保留资源材料。');
     }
     const config = instance.singleInstanceConfig;
     if (instance.cloudProvider === 'tencent_cloud' && (config?.executionBackend !== 'opentofu' || !config.regionId?.trim() || !config.zoneId?.trim()))
       throw new UnverifiedSingleInstanceAccountError('腾讯云实例需要完整冻结的 OpenTofu 来源、地域和可用区；已保留资源材料。');
+    if (instance.cloudProvider === 'openstack' && (config?.executionBackend !== 'opentofu' || !config.regionId?.trim()))
+      throw new UnverifiedSingleInstanceAccountError('OpenStack 实例需要完整冻结的 OpenTofu 来源与区域；已保留资源材料。');
     if (!config?.cloudAccountContextId?.trim() || !config.cloudAccountUid?.trim()) {
       throw new UnverifiedSingleInstanceAccountError('缺少原云账号绑定，需核验实例来源后才能继续；已保留实例记录和资源材料。');
     }
@@ -371,7 +379,9 @@ export class SingleInstanceBatchExecutionService {
     const hostEntries = Object.entries(summary.hostIds ?? {});
     const hostInventories = await runWithBoundedConcurrency(hostEntries, DISK_INVENTORY_CONCURRENCY, async ([hostKey, instanceId]) => {
       await this.assertCurrent(item);
-      const disks = account.provider === 'tencent_cloud'
+      const disks: AttachedDiskInventory = account.provider === 'openstack'
+        ? await this.readOpenStackAttachedDiskInventory(account, instanceId)
+        : account.provider === 'tencent_cloud'
         ? await readTencentAttachedDiskInventory(account, instanceId, {
           systemDiskIds: knownSystemDiskIds,
           dataDiskIds: knownDataDiskIds,
@@ -422,6 +432,20 @@ export class SingleInstanceBatchExecutionService {
   }
   async assertInstanceDisksAbsent(instance: RangeInstanceRecord, account: SystemCloudAccountContext) {
     const current = await this.adminRepository.getRangeInstanceById(instance.id);
+    if (account.provider === 'openstack') {
+      if (!account.providerConfig) {
+        throw new Error('OpenStack Cinder volume absence verification requires providerConfig');
+      }
+      const diskIds = inventoryDiskIds(current?.resourceSummary ?? instance.resourceSummary);
+      if (!diskIds.length) return;
+      const client = createOpenStackClientForProvisioning(account);
+      const volumes = await Promise.all(diskIds.map((id) => client.getVolume(id, account.defaultRegion)));
+      const remaining = volumes.filter((vol): vol is NonNullable<typeof vol> => Boolean(vol)).map((vol) => vol.id);
+      if (remaining.length) {
+        throw new Error(`OpenStack Cinder volumes remain after instance deletion: ${remaining.join(', ')}`);
+      }
+      return;
+    }
     if (account.provider === 'tencent_cloud') {
       const summary = current?.resourceSummary ?? instance.resourceSummary;
       const [byId, byTag] = await Promise.all([
@@ -453,6 +477,7 @@ export class SingleInstanceBatchExecutionService {
   async readOpenTofuInstancesByTag(instance: RangeInstanceRecord) {
     return this.runWithSlot(async () => {
       const account = await this.resolveInstanceAccount(instance);
+      if (account.provider === 'openstack') return this.describeOpenStackInstancesByRangeTag(account, instance.id);
       if (account.provider === 'tencent_cloud') return describeTencentInstances(account, { tags: { RangeInstanceId: instance.id } });
       return this.findSingleInstanceDetailsByRangeInstanceTag({ accessKeyId: account.accessKeyId,
         accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, rangeInstanceId: instance.id }, true);
@@ -464,6 +489,7 @@ export class SingleInstanceBatchExecutionService {
       || !item.instance.singleInstanceConfig.cloudAccountContextId) throw new Error('Emergency cleanup requires a new bound OpenTofu member');
     const account = await this.resolveInstanceAccount(item.instance);
     const ids = [...new Set(instanceIds)];
+    if (account.provider === 'openstack') return this.deleteOwnedOpenStackOpenTofuInstances(item, account, ids, assertLease);
     if (account.provider === 'tencent_cloud') return this.deleteOwnedTencentOpenTofuInstances(item, account, ids, assertLease);
     const matches = (detail: NormalizedInstanceDetail) => ids.includes(detail.instanceId)
       && detail.tags.RangeInstanceId === item.instance.id && detail.tags.SingleInstanceBatchId === item.instance.singleInstanceBatchId
@@ -603,6 +629,18 @@ export class SingleInstanceBatchExecutionService {
   async assertNetworkUnused(profile: NonNullable<Awaited<ReturnType<AdminRepository['getSingleInstanceNetworkProfileById']>>>, account: SystemCloudAccountContext) {
     if (!profile.vpcId)
       return;
+    if (account.provider === 'openstack') {
+      if (!account.providerConfig) {
+        throw new Error('OpenStack network usage check requires providerConfig');
+      }
+      const client = createOpenStackClientForProvisioning(account);
+      const ports = await client.listPorts({ network_id: profile.vpcId }, account.defaultRegion);
+      const computePorts = ports.filter((port) => typeof port.deviceOwner === 'string' && port.deviceOwner.startsWith('compute:'));
+      if (computePorts.length) {
+        throw new Error('Default network still contains OpenStack Nova instances');
+      }
+      return;
+    }
     if (account.provider === 'tencent_cloud') {
       if ((await describeTencentInstances(account, { vpcId: profile.vpcId })).length) throw new Error('Default network still contains Tencent CVM instances');
       return;
@@ -728,6 +766,7 @@ export class SingleInstanceBatchExecutionService {
   }
   private async requestInstanceDetails(input: InstanceDescribeInput) {
     const account = input.accountContext;
+    if (account.provider === 'openstack') return this.describeOpenStackInstancesByIds(account, input.instanceIds);
     if (account.provider === 'tencent_cloud') return describeTencentInstances(account, { instanceIds: input.instanceIds });
     const response = await this.performAliyunRpcRequest<AliyunDescribeInstancesResponse>({ accessKeyId: account.accessKeyId,
       accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action: 'DescribeInstances', parameters: { InstanceIds: JSON.stringify(input.instanceIds), PageSize: '100' } });
@@ -1013,6 +1052,154 @@ export class SingleInstanceBatchExecutionService {
       isRetryable: (error) => error instanceof RetryableNativeAliyunReadError,
     });
   }
+
+  private async describeOpenStackInstancesByIds(
+    account: SystemCloudAccountContext,
+    instanceIds: string[],
+  ): Promise<NormalizedInstanceDetail[]> {
+    const uniqueIds = [...new Set(instanceIds.filter(Boolean))];
+    if (!uniqueIds.length) return [];
+    const client = createOpenStackClientForProvisioning(account);
+    const servers = await runWithBoundedConcurrency(uniqueIds, DISK_INVENTORY_CONCURRENCY, (id) =>
+      client.getServer(id, account.defaultRegion),
+    );
+    return servers
+      .filter((server): server is OpenStackServer => Boolean(server))
+      .map(normalizeOpenStackServerDetail);
+  }
+
+  private async describeOpenStackInstancesByRangeTag(
+    account: SystemCloudAccountContext,
+    rangeInstanceId: string,
+  ): Promise<NormalizedInstanceDetail[]> {
+    const client = createOpenStackClientForProvisioning(account);
+    const servers = await client.listServers({}, account.defaultRegion);
+    return servers
+      .filter((server) => server.metadata?.RangeInstanceId === rangeInstanceId)
+      .map(normalizeOpenStackServerDetail);
+  }
+
+  private async readOpenStackAttachedDiskInventory(
+    account: SystemCloudAccountContext,
+    instanceId: string,
+  ): Promise<AttachedDiskInventory> {
+    const client = createOpenStackClientForProvisioning(account);
+    const attachments = await client.listServerVolumeAttachments(instanceId, account.defaultRegion);
+    const systemDiskIds: string[] = [];
+    const dataDiskIds: string[] = [];
+    const proofs: AttachedDiskInventory['proofs'] = {};
+    const rootIndex = attachments.findIndex(
+      (att) => att.device && /^\/dev\/(?:vda|sda|hda|xvda)$/i.test(att.device.trim()),
+    );
+    attachments.forEach((att, idx) => {
+      if (!att.volumeId) return;
+      const isRoot = rootIndex >= 0 ? idx === rootIndex : idx === 0 && attachments.length === 1;
+      if (isRoot) systemDiskIds.push(att.volumeId);
+      else dataDiskIds.push(att.volumeId);
+      proofs[att.volumeId] = {
+        instanceId,
+        method: 'persisted',
+        deleteWithInstance: att.deleteOnTermination ?? true,
+      };
+    });
+    return {
+      complete: true,
+      systemDiskIds,
+      dataDiskIds,
+      unverifiedDisks: [],
+      proofs,
+    };
+  }
+
+  private async deleteOwnedOpenStackOpenTofuInstances(
+    item: SingleInstanceExecutionItem,
+    account: SystemCloudAccountContext,
+    ids: string[],
+    assertLease: () => Promise<void>,
+  ) {
+    if (!ids.length) {
+      throw new Error('OpenStack emergency cleanup requires a recorded physical creation identity');
+    }
+    const client = createOpenStackClientForProvisioning(account);
+    const original = (await this.adminRepository.getRangeInstanceById(item.instance.id)) ?? item.instance;
+    const proven = await readProvenSingleInstanceIds(this.adminRepository, original);
+    if (ids.some((id) => !proven.has(id))) {
+      throw new Error('OpenStack emergency cleanup ownership has no independent persisted physical creation identity');
+    }
+    const matches = (detail: NormalizedInstanceDetail) =>
+      ids.includes(detail.instanceId) &&
+      detail.tags.CloudProvider === 'openstack' &&
+      detail.tags.RangeInstanceId === item.instance.id &&
+      detail.tags.SingleInstanceBatchId === item.instance.singleInstanceBatchId &&
+      detail.tags.CloudAccountUid === item.instance.singleInstanceConfig?.cloudAccountUid &&
+      detail.tags.CloudAccountContextId === item.instance.singleInstanceConfig?.cloudAccountContextId &&
+      detail.tags.ExecutionBackend === 'opentofu' &&
+      detail.tags.CreatedBy === 'cyber-range-platform' &&
+      detail.tags.PlatformScope === (item.instance.ownerUserId ? 'user' : 'platform') &&
+      (detail.tags.PlatformUserId || null) === item.instance.ownerUserId;
+
+    await assertLease();
+    await this.assertCurrent(item);
+    const before = await this.describeOpenStackInstancesByIds(account, ids);
+    if (before.some((detail) => !matches(detail))) {
+      throw new Error('OpenStack emergency cleanup ownership could not be verified');
+    }
+    for (const serverId of ids) {
+      await assertLease();
+      await this.assertCurrent(item);
+      await client.deleteServer(serverId, { regionId: account.defaultRegion, ignoreNotFound: true });
+    }
+    let empty = 0;
+    for (let attempt = 0; attempt < DESTROY_RETRY_ATTEMPTS; attempt += 1) {
+      await assertLease();
+      await this.assertCurrent(item);
+      const [byId, byTag] = await Promise.all([
+        this.describeOpenStackInstancesByIds(account, ids),
+        this.describeOpenStackInstancesByRangeTag(account, item.instance.id),
+      ]);
+      if ([...byId, ...byTag].some((detail) => !matches(detail))) {
+        throw new Error('OpenStack emergency cleanup found an unproven additional resource');
+      }
+      if (!byId.length && !byTag.length) {
+        if (++empty >= 2) {
+          await this.assertInstanceDisksAbsent(item.instance, account);
+          return;
+        }
+      } else {
+        empty = 0;
+      }
+      if (attempt < DESTROY_RETRY_ATTEMPTS - 1) await sleep(readDestroyRetryIntervalMs());
+    }
+    throw new Error('OpenStack Nova server disappearance has not been verified; preserve recovery evidence');
+  }
+}
+
+function normalizeOpenStackServerStatus(status: string | undefined): string | null {
+  if (!status) return null;
+  const upper = status.trim().toUpperCase();
+  if (upper === 'ACTIVE') return 'Running';
+  if (upper === 'SHUTOFF' || upper === 'SHELVED' || upper === 'SHELVED_OFFLOADED') return 'Stopped';
+  if (upper === 'BUILD' || upper === 'REBOOT' || upper === 'HARD_REBOOT') return 'Starting';
+  if (upper === 'DELETED' || upper === 'SOFT_DELETED') return 'Terminated';
+  if (upper === 'ERROR') return 'Error';
+  return status.trim();
+}
+
+function normalizeOpenStackServerDetail(server: OpenStackServer): NormalizedInstanceDetail {
+  const allAddresses = Object.values(server.addresses ?? {})
+    .flat()
+    .filter((entry) => entry && entry.version === 4 && typeof entry.addr === 'string' && entry.addr.trim());
+  const fixed = allAddresses.find((entry) => entry.type === 'fixed') ?? allAddresses[0];
+  const floating = allAddresses.find((entry) => entry.type === 'floating');
+  return {
+    instanceId: server.id,
+    instanceName: server.name,
+    hostName: server.name,
+    privateIp: fixed?.addr ?? null,
+    publicIp: floating?.addr ?? null,
+    status: normalizeOpenStackServerStatus(server.status),
+    tags: { ...(server.metadata ?? {}) },
+  };
 }
 
 // Provider error bodies can echo request material; only the machine-readable error code

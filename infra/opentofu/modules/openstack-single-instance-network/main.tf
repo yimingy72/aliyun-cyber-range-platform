@@ -53,7 +53,7 @@ resource "openstack_networking_network_v2" "shared" {
   description             = "Platform-managed single-instance network (${var.network_profile_id})"
   admin_state_up          = true
   availability_zone_hints = length(local.availability_zone_hints) > 0 ? toset(local.availability_zone_hints) : null
-  tags                    = setunion(local.base_neutron_tags, toset(["PlatformResourceType=network"]))
+  tags                    = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["PlatformResourceType=network"])) : null
 }
 
 resource "openstack_networking_subnet_v2" "shared" {
@@ -64,7 +64,7 @@ resource "openstack_networking_subnet_v2" "shared" {
   ip_version      = 4
   enable_dhcp     = true
   dns_nameservers = var.dns_nameservers
-  tags            = setunion(local.base_neutron_tags, toset(["PlatformResourceType=subnet"]))
+  tags            = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["PlatformResourceType=subnet"])) : null
 
   lifecycle {
     precondition {
@@ -85,7 +85,7 @@ resource "openstack_networking_router_v2" "shared" {
   # Omit enable_snat when true so non-admin tenants rely on Neutron's default enable_snat_by_default = True without hitting 403 Forbidden.
   enable_snat             = var.enable_snat ? null : false
   availability_zone_hints = length(local.availability_zone_hints) > 0 ? local.availability_zone_hints : null
-  tags                    = setunion(local.base_neutron_tags, toset(["PlatformResourceType=router"]))
+  tags                    = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["PlatformResourceType=router"])) : null
 }
 
 resource "openstack_networking_router_interface_v2" "shared" {
@@ -97,7 +97,7 @@ resource "openstack_networking_secgroup_v2" "shared" {
   name                 = "${var.resource_name_prefix}-sg"
   description          = "Platform-managed single-instance security group (${var.network_profile_id})"
   delete_default_rules = true
-  tags                 = setunion(local.base_neutron_tags, toset(["PlatformResourceType=security-group"]))
+  tags                 = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["PlatformResourceType=security-group"])) : null
 }
 
 resource "openstack_networking_secgroup_rule_v2" "ingress" {

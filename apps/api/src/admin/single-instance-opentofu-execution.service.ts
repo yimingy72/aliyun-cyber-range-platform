@@ -12,6 +12,16 @@ import { assertTencentImagesAvailable } from '../provisioning/tencent-cloud-zone
 import { describeTencentResourceInventory } from './tencent-cloud-resources';
 import { buildTencentSingleCreationIntent } from '../provisioning/tencent-cloud-identity';
 import { TencentCloudOpenTofuRenderer, TENCENTCLOUD_PROVIDER_VERSION } from '../provisioning/renderers/tencent-cloud-opentofu-renderer';
+import { OpenStackOpenTofuRenderer, buildOpenStackSingleCreationIntent } from '../provisioning/renderers/openstack-opentofu-renderer';
+import { buildOpenStackSingleInstanceBatchRootWrapperFiles } from '../provisioning/single-instance-root-wrapper-template';
+import {
+  assertOpenStackImagesAvailable,
+  assertOpenStackNetworkAndVolumeQuotas,
+  createOpenStackClientForProvisioning,
+  selectOpenStackHostFlavors,
+} from '../provisioning/openstack-flavor-scheduler';
+import { buildOpenStackRunnerEnv } from '../provisioning/openstack-runner-env';
+import { isOpenStackIdentifier } from './openstack-types';
 import * as mirrors from '../provisioning/provider-mirror-publication';
 import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, verifyCloudReleaseDeadlines } from '../provisioning/cloud-release-deadlines';
 import { hasVerifiedSystemDiskReleasePolicy } from './instance-disk-inventory';
@@ -35,26 +45,55 @@ type BatchRunner = {
 };
 export type SingleInstanceOpenTofuExecutionOptions = { projectRootDir?: string; workspacesRootDir?: string; env?: NodeJS.ProcessEnv; runner?: BatchRunner };
 type Config = SingleInstanceConfig & { executionBackend?: string };
-type Identity = { provider?: 'tencent_cloud'; vpcId?: string; batchId: string; ownerId: string | null; contextId: string; accountUid: string; region: string; zone: string; profileId: string; securityGroupId: string };
+type Identity = { provider?: 'tencent_cloud' | 'openstack'; vpcId?: string; batchId: string; ownerId: string | null; contextId: string; accountUid: string; region: string; zone: string; profileId: string; securityGroupId: string };
 type Definition = { instance_name: string; host_name: string; instance_type: string; image_id: string; vswitch_id: string;
   system_disk_category: string; client_token?: string; system_disk_size: number; internet_max_bandwidth_out: number; auto_release_time: string; tags: Record<string, string> };
 type CatalogMember = { definition: Definition; password: string; hostKey: string; sourceJobId: string; cloudReleaseDeadline?: HostCloudReleaseDeadline };
 type PendingOperation = { submittedAt?: string; kind: 'create' | 'destroy'; ids: string[]; jobIds: string[]; recoveryIds?: string[]; createIds?: string[]; knownIds?: Record<string, string[]> };
 type Manifest = { schemaVersion: 1; identity: Identity; members: Record<string, CatalogMember>; pending?: PendingOperation };
 type BeforeSingleCreate = (item: SingleInstanceExecutionItem) => Promise<boolean>;
-type StateMember = { id: string; diskId: string; privateIp: string | null; publicIp: string | null; status: string; tainted: boolean; tags: Record<string, string> };
+type StateMember = { id: string; diskId: string; privateIp: string | null; publicIp: string | null; floatingIpId?: string | null; status: string; tainted: boolean; tags: Record<string, string> };
 type Plan = { format_version: string; resource_changes?: Array<{ address: string; type: string; mode?: string; change: { actions: string[] } }> };
 type Context = { lease: SingleInstanceOpenTofuBatchLease; items: SingleInstanceExecutionItem[]; batch: SingleInstanceBatchWithInstancesRecord;
-  account: SystemCloudAccountContext; manifest: Manifest; workspace: string; secrets: string[]; env: NodeJS.ProcessEnv; state: Map<string, StateMember>; knownIds: Map<string, string[]>; rejectedCreateIds?: Set<string> };
+  account: SystemCloudAccountContext; manifest: Manifest; workspace: string; secrets: string[]; env: NodeJS.ProcessEnv; cleanupRunnerEnv?: () => Promise<void>; neutronTagsSupported?: boolean; partialStateMemberIds?: Set<string>; partialFloatingIpMemberIds?: Set<string>; state: Map<string, StateMember>; knownIds: Map<string, string[]>; rejectedCreateIds?: Set<string> };
 const MODULE_PATH = 'infra/opentofu/modules/alicloud-single-instance-batch';
-function modulePath(context: Context) { return context.manifest.identity.provider === 'tencent_cloud' ? 'infra/opentofu/modules/tencentcloud-single-instance-batch' : MODULE_PATH; }
+const OPENSTACK_BATCH_RESOURCE_TYPES = new Set([
+  'openstack_networking_port_v2',
+  'openstack_compute_instance_v2',
+  'openstack_networking_floatingip_v2',
+  'openstack_networking_floatingip_associate_v2',
+]);
+export function buildOpenStackSingleBatchMemberTargets(id: string, includeFloatingIp: boolean): string[] {
+  const quoted = JSON.stringify(id);
+  const targets = [
+    `module.single_batch.openstack_networking_port_v2.members[${quoted}]`,
+    `module.single_batch.openstack_compute_instance_v2.members[${quoted}]`,
+  ];
+  if (includeFloatingIp) {
+    targets.push(
+      `module.single_batch.openstack_networking_floatingip_v2.members[${quoted}]`,
+      `module.single_batch.openstack_networking_floatingip_associate_v2.members[${quoted}]`,
+    );
+  }
+  return targets;
+}
+function modulePath(context: Context) {
+  if (context.manifest.identity.provider === 'openstack') return 'infra/opentofu/modules/openstack-single-instance-batch';
+  return context.manifest.identity.provider === 'tencent_cloud' ? 'infra/opentofu/modules/tencentcloud-single-instance-batch' : MODULE_PATH;
+}
 function batchResourceSummary(context: Context): RangeResourceSummary {
   const identity = context.manifest.identity;
   return { mode: 'opentofu', modulePath: modulePath(context), workspaceDir: context.workspace,
     executionContext: { provider: identity.provider ?? 'alibaba_cloud', cloudAccountContextId: identity.contextId, cloudAccountUid: identity.accountUid, regionId: identity.region, zoneId: identity.zone } };
 }
-function resourceType(context: Context) { return context.manifest.identity.provider === 'tencent_cloud' ? 'tencentcloud_instance' : 'alicloud_instance'; }
-function validCloudId(context: Context, id: string) { return (context.manifest.identity.provider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[A-Za-z0-9-]{1,125}$/).test(id); }
+function resourceType(context: Context) {
+  if (context.manifest.identity.provider === 'openstack') return 'openstack_compute_instance_v2';
+  return context.manifest.identity.provider === 'tencent_cloud' ? 'tencentcloud_instance' : 'alicloud_instance';
+}
+function validCloudId(context: Context, id: string) {
+  if (context.manifest.identity.provider === 'openstack') return isOpenStackIdentifier(id);
+  return (context.manifest.identity.provider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[A-Za-z0-9-]{1,125}$/).test(id);
+}
 const MANIFEST_FILE = 'single-batch-manifest.json';
 const APPLY_MARKER = '.single-batch-apply-started';
 const CURRENT_STATUSES = new Set(['pending_create', 'creating', 'running']);
@@ -93,6 +132,69 @@ export class SingleInstanceOpenTofuExecutionService {
         const metadata = await this.command(context, () => assertTencentImagesAvailable(context!.account,valid.map(item => item.instance.singleInstanceConfig!.imageId)));
         if (valid.some(item => item.instance.singleInstanceConfig!.systemDiskSize < metadata[item.instance.singleInstanceConfig!.imageId].minimumSystemDiskSize)) throw new Error('Frozen Tencent system disk is smaller than the current image minimum');
       }
+      if (context.account.provider === 'openstack') {
+        const osClient = createOpenStackClientForProvisioning(context.account);
+        const uniqueImageIds = [...new Set(valid.map(item => item.instance.singleInstanceConfig!.imageId))];
+        const metadata = await this.command(context, () =>
+          assertOpenStackImagesAvailable(context!.account, uniqueImageIds, { client: osClient }),
+        );
+        for (const item of valid) {
+          const cfg = item.instance.singleInstanceConfig!;
+          const minDisk = metadata[cfg.imageId]?.minimumSystemDiskSize ?? 0;
+          if (cfg.systemDiskSize < minDisk) {
+            throw new Error(`OpenStack 镜像至少需要 ${minDisk} GiB 系统盘，当前设置为 ${cfg.systemDiskSize} GiB。`);
+          }
+        }
+        const newItems = valid.filter(item => !context!.state.has(item.instance.id));
+        if (newItems.length > 0) {
+          const bootFromVolume = context.account.providerConfig?.bootFromVolume === true;
+          const allocatePublicIp = Boolean(
+            context.account.providerConfig?.externalNetworkName?.trim() ||
+              context.account.providerConfig?.externalNetworkId?.trim(),
+          );
+          await this.command(context, async () => {
+            await selectOpenStackHostFlavors(
+              context!.account,
+              newItems.map((item) => {
+                const cfg = item.instance.singleInstanceConfig!;
+                const explicit = cfg.resolvedInstanceType?.trim();
+                return {
+                  key: item.instance.id,
+                  vcpus: cfg.cpu,
+                  memoryGiB: cfg.memory,
+                  systemDiskGiB: cfg.systemDiskSize,
+                  bootFromVolume,
+                  ...(explicit
+                    ? isOpenStackIdentifier(explicit)
+                      ? { flavorId: explicit }
+                      : { flavorName: explicit }
+                    : {}),
+                };
+              }),
+              { client: osClient },
+            );
+            await assertOpenStackNetworkAndVolumeQuotas(
+              context!.account,
+              {
+                network: {
+                  port: newItems.length,
+                  floatingip: allocatePublicIp ? newItems.length : 0,
+                },
+                volume: bootFromVolume
+                  ? {
+                      volumes: newItems.length,
+                      gigabytes: newItems.reduce(
+                        (sum, item) => sum + Math.max(10, item.instance.singleInstanceConfig!.systemDiskSize),
+                        0,
+                      ),
+                    }
+                  : undefined,
+              },
+              { client: osClient },
+            );
+          });
+        }
+      }
       if (context.account.provider === 'alibaba_cloud') {
         const uniqueImageIds = [...new Set(valid.map(item => item.instance.singleInstanceConfig!.imageId))];
         const checkedImages = new Map(
@@ -127,6 +229,10 @@ export class SingleInstanceOpenTofuExecutionService {
           member.definition.client_token = buildTencentSingleCreationIntent(item.instance, item.job.id);
           member.definition.tags.CreationIntentId = member.definition.client_token;
         }
+        if (context.manifest.identity.provider === 'openstack') {
+          member.definition.client_token = buildOpenStackSingleCreationIntent(item.instance, item.job.id);
+          member.definition.tags.CreationIntentId = member.definition.client_token;
+        }
       }
       await this.writeInputs(context);
       const prepared = context;
@@ -144,6 +250,8 @@ export class SingleInstanceOpenTofuExecutionService {
       if (!context) { await this.assertLease(lease); await this.markFailures(items, 'OpenTofu batch preparation failed; frozen resource material was preserved', true); return; }
       await this.assertLease(context.lease);
       await this.recoverPartialCreate(context, items, sanitize(error, context.secrets));
+    } finally {
+      await context?.cleanupRunnerEnv?.();
     }
   }
 
@@ -185,6 +293,8 @@ export class SingleInstanceOpenTofuExecutionService {
       if (context) await this.assertLease(context.lease);
       await this.assertLease(lease);
       await this.markFailures(targets, context ? sanitize(error, context.secrets) : 'OpenTofu batch preparation failed; frozen resource material was preserved', true);
+    } finally {
+      await context?.cleanupRunnerEnv?.();
     }
   }
 
@@ -201,11 +311,24 @@ export class SingleInstanceOpenTofuExecutionService {
     const cfg = first.singleInstanceConfig as Config;
     if (!account.accountUid || !account.cloudAccountContextId || !account.accountUidResolved || !cfg.networkProfileId) throw new Error('OpenTofu launch must have a verified frozen account and network profile');
     const profile = await this.repository.getSingleInstanceNetworkProfileById(cfg.networkProfileId);
-    if (!['alibaba_cloud', 'tencent_cloud'].includes(account.provider) || first.cloudProvider !== account.provider) throw new Error('OpenTofu batch cloud provider differs from frozen account');
+    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(account.provider) || first.cloudProvider !== account.provider) throw new Error('OpenTofu batch cloud provider differs from frozen account');
     if (!profile || profile.provider !== account.provider || profile.status !== 'ready' || profile.cloudAccountUid !== account.accountUid || profile.regionId !== account.defaultRegion
       || profile.zoneId !== cfg.zoneId || profile.cloudAccountContextId !== account.cloudAccountContextId) throw new Error('OpenTofu network does not match frozen launch identity');
-    const identity: Identity = { ...(account.provider === 'tencent_cloud' ? { provider: 'tencent_cloud' as const, vpcId: profile.vpcId } : {}), batchId: lease.batchId, ownerId: batch.batch.ownerUserId, contextId: account.cloudAccountContextId,
-      accountUid: account.accountUid, region: account.defaultRegion, zone: profile.zoneId, profileId: profile.id, securityGroupId: profile.securityGroupId };
+    const identity: Identity = {
+      ...(account.provider === 'tencent_cloud'
+        ? { provider: 'tencent_cloud' as const, vpcId: profile.vpcId }
+        : account.provider === 'openstack'
+          ? { provider: 'openstack' as const, vpcId: profile.vpcId }
+          : {}),
+      batchId: lease.batchId,
+      ownerId: batch.batch.ownerUserId,
+      contextId: account.cloudAccountContextId,
+      accountUid: account.accountUid,
+      region: account.defaultRegion,
+      zone: profile.zoneId,
+      profileId: profile.id,
+      securityGroupId: profile.securityGroupId,
+    };
     for (const member of batch.instances) {
       const config = member.singleInstanceConfig as Config | null;
       if (member.cloudProvider !== account.provider || !config || backend(member) !== 'opentofu' || member.ownerUserId !== identity.ownerId || config.cloudAccountContextId !== identity.contextId
@@ -244,7 +367,7 @@ export class SingleInstanceOpenTofuExecutionService {
         || pending.ids.some(id => typeof id !== 'string' || !manifest!.members[id])
         || pending.createIds !== undefined && (!Array.isArray(pending.createIds) || pending.createIds.some(id => typeof id !== 'string' || !manifest!.members[id]))
         || pending.knownIds !== undefined && (!pending.knownIds || typeof pending.knownIds !== 'object' || Array.isArray(pending.knownIds)
-          || Object.entries(pending.knownIds).some(([id, values]) => !manifest!.members[id] || !Array.isArray(values) || values.some(value => typeof value !== 'string' || !(identity.provider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[A-Za-z0-9-]{1,125}$/).test(value))))
+          || Object.entries(pending.knownIds).some(([id, values]) => !manifest!.members[id] || !Array.isArray(values) || values.some(value => typeof value !== 'string' || (identity.provider === 'openstack' ? !isOpenStackIdentifier(value) : !(identity.provider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[A-Za-z0-9-]{1,125}$/).test(value)))))
         || pending.recoveryIds !== undefined && (!Array.isArray(pending.recoveryIds) || pending.recoveryIds.some(id => typeof id !== 'string' || !manifest!.members[id]))) {
         throw new Error('OpenTofu recovery marker is malformed');
       }
@@ -275,9 +398,21 @@ export class SingleInstanceOpenTofuExecutionService {
     await this.assertLease(lease);
     await fs.mkdir(workspace, { recursive: true, mode: 0o700 });
     await this.atomicJson(context, MANIFEST_FILE, manifest);
-    const providerEnv = this.env.RANGE_PROVISIONER_MODE === 'dry-run' ? {} : await mirrors.prepareOpenTofuProviderEnv({ provider: account.provider, providerZipPath: account.provider === 'tencent_cloud' ? this.env.TENCENTCLOUD_PROVIDER_ZIP_PATH : this.env.ALICLOUD_PROVIDER_ZIP_PATH,
-      workspacesRootDir: this.workspaceRoot, unpackedMirrorRootDir: account.provider === 'tencent_cloud' ? this.env.TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT : this.env.OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT });
-    context.env = { PATH: this.env.PATH, ...providerEnv, ...(account.provider === 'tencent_cloud' ? { TENCENTCLOUD_SECRET_ID: account.accessKeyId, TENCENTCLOUD_SECRET_KEY: account.accessKeySecret, TENCENTCLOUD_REGION: identity.region } : { ALICLOUD_ACCESS_KEY: account.accessKeyId, ALICLOUD_SECRET_KEY: account.accessKeySecret, ALICLOUD_REGION: identity.region }) };
+    if (account.provider === 'openstack') {
+      const osEnv = await buildOpenStackRunnerEnv({
+        runtimeConfig: account,
+        workspaceDir: workspace,
+        workspacesRootDir: this.workspaceRoot,
+        baseEnv: this.env,
+        skipProviderMirror: this.env.RANGE_PROVISIONER_MODE === 'dry-run',
+      });
+      context.env = osEnv.env;
+      context.cleanupRunnerEnv = osEnv.cleanup;
+    } else {
+      const providerEnv = this.env.RANGE_PROVISIONER_MODE === 'dry-run' ? {} : await mirrors.prepareOpenTofuProviderEnv({ provider: account.provider, providerZipPath: account.provider === 'tencent_cloud' ? this.env.TENCENTCLOUD_PROVIDER_ZIP_PATH : this.env.ALICLOUD_PROVIDER_ZIP_PATH,
+        workspacesRootDir: this.workspaceRoot, unpackedMirrorRootDir: account.provider === 'tencent_cloud' ? this.env.TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT : this.env.OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT });
+      context.env = { PATH: this.env.PATH, ...providerEnv, ...(account.provider === 'tencent_cloud' ? { TENCENTCLOUD_SECRET_ID: account.accessKeyId, TENCENTCLOUD_SECRET_KEY: account.accessKeySecret, TENCENTCLOUD_REGION: identity.region } : { ALICLOUD_ACCESS_KEY: account.accessKeyId, ALICLOUD_SECRET_KEY: account.accessKeySecret, ALICLOUD_REGION: identity.region }) };
+    }
     return context;
   }
 
@@ -286,15 +421,23 @@ export class SingleInstanceOpenTofuExecutionService {
     const password = item.instance.runtimeCredentials?.[config.hostKey]?.password;
     if (!password || !config.resolvedInstanceType) throw new Error('Frozen password and exact instance type are required');
     const sourceJobId = config.opentofuCreateJobId ?? item.job.id;
-    return { password, hostKey: config.hostKey, sourceJobId, ...(config.cloudReleaseDeadline ? { cloudReleaseDeadline: structuredClone(config.cloudReleaseDeadline) } : {}), definition: { instance_name: identity.provider === 'tencent_cloud' ? Array.from(instanceName(item.instance.name)).slice(0, 60).join('') : instanceName(item.instance.name),
+    const isTencent = identity.provider === 'tencent_cloud';
+    const isOpenStack = identity.provider === 'openstack';
+    const creationIntent = isTencent
+      ? buildTencentSingleCreationIntent(item.instance, sourceJobId)
+      : isOpenStack
+        ? buildOpenStackSingleCreationIntent(item.instance, sourceJobId)
+        : undefined;
+    return { password, hostKey: config.hostKey, sourceJobId, ...(config.cloudReleaseDeadline ? { cloudReleaseDeadline: structuredClone(config.cloudReleaseDeadline) } : {}), definition: { instance_name: isTencent ? Array.from(instanceName(item.instance.name)).slice(0, 60).join('') : instanceName(item.instance.name),
       host_name: config.hostName ?? '', instance_type: config.resolvedInstanceType, image_id: config.imageId, vswitch_id: config.assignedVswitchId!,
-      system_disk_category: identity.provider === 'tencent_cloud' ? this.env.TENCENTCLOUD_SYSTEM_DISK_TYPE ?? 'CLOUD_PREMIUM' : this.env.OPENTOFU_SYSTEM_DISK_CATEGORY ?? 'cloud_essd', system_disk_size: config.systemDiskSize,
-      internet_max_bandwidth_out: Number(this.env.OPENTOFU_INTERNET_MAX_BANDWIDTH_OUT ?? 10), auto_release_time: config.autoReleaseTime ?? '',
+      system_disk_category: isTencent ? this.env.TENCENTCLOUD_SYSTEM_DISK_TYPE ?? 'CLOUD_PREMIUM' : isOpenStack ? '' : this.env.OPENTOFU_SYSTEM_DISK_CATEGORY ?? 'cloud_essd', system_disk_size: config.systemDiskSize,
+      internet_max_bandwidth_out: isOpenStack ? 0 : Number(this.env.OPENTOFU_INTERNET_MAX_BANDWIDTH_OUT ?? 10), auto_release_time: isOpenStack ? '' : config.autoReleaseTime ?? '',
       tags: { ...buildBillingTags({ billingScope: item.instance.ownerUserId ? 'user' : 'platform', ownerUserId: item.instance.ownerUserId,
         rangeInstanceId: item.instance.id, singleInstanceBatchId: identity.batchId, platformResourceType: 'ecs', platformHostKey: config.hostKey, billingStartAt: item.instance.createdAt }),
         CloudAccountUid: identity.accountUid, CloudAccountContextId: identity.contextId, ExecutionBackend: 'opentofu', PlatformCreateJobId: sourceJobId,
-        ...(identity.provider === 'tencent_cloud' ? { CloudProvider: 'tencent_cloud', OwnerUserId: item.instance.ownerUserId ?? 'platform', PlatformResourceType: 'ecs', CreationIntentId: buildTencentSingleCreationIntent(item.instance, sourceJobId) } : {}) },
-      ...(identity.provider === 'tencent_cloud' ? { client_token: buildTencentSingleCreationIntent(item.instance, sourceJobId) } : {}) } };
+        ...(isTencent ? { CloudProvider: 'tencent_cloud', OwnerUserId: item.instance.ownerUserId ?? 'platform', PlatformResourceType: 'ecs', CreationIntentId: creationIntent! } : {}),
+        ...(isOpenStack ? { CloudProvider: 'openstack', OwnerUserId: item.instance.ownerUserId ?? 'platform', PlatformResourceType: 'ecs', CreationIntentId: creationIntent! } : {}) },
+      ...(creationIntent ? { client_token: creationIntent } : {}) } };
   }
   private validateFrozenDefinition(instance: RangeInstanceRecord, member: CatalogMember) {
     const config = instance.singleInstanceConfig!;
@@ -303,8 +446,9 @@ export class SingleInstanceOpenTofuExecutionService {
       || definition.host_name !== (config.hostName ?? '') || definition.image_id !== config.imageId
       || definition.instance_type !== config.resolvedInstanceType || definition.vswitch_id !== config.assignedVswitchId
       || instance.cloudProvider === 'tencent_cloud' && (definition.client_token !== buildTencentSingleCreationIntent(instance, member.sourceJobId) || definition.tags.CreationIntentId !== definition.client_token)
+      || instance.cloudProvider === 'openstack' && (definition.client_token !== buildOpenStackSingleCreationIntent(instance, member.sourceJobId) || definition.tags.CreationIntentId !== definition.client_token)
       || member.cloudReleaseDeadline && (!config.cloudReleaseDeadline || !sameDeadline(member.cloudReleaseDeadline, config.cloudReleaseDeadline))
-      || definition.system_disk_size !== config.systemDiskSize || definition.auto_release_time !== (config.autoReleaseTime ?? '')) {
+      || definition.system_disk_size !== config.systemDiskSize || (instance.cloudProvider !== 'openstack' && definition.auto_release_time !== (config.autoReleaseTime ?? ''))) {
       throw new Error('A member immutable launch definition changed after its workspace was frozen');
     }
   }
@@ -357,6 +501,16 @@ export class SingleInstanceOpenTofuExecutionService {
   private async freezeHostDeadlines(context: Context, items: SingleInstanceExecutionItem[]) {
     const added = items.filter(item => !context.state.has(item.instance.id));
     if (!added.length) return;
+    if (context.account.provider === 'openstack') {
+      // OpenStack Nova has no cloud-native auto-release timer; platform expiry worker triggers OpenTofu destroy.
+      for (const item of added) {
+        await this.assertLease(context.lease);
+        if (!await this.itemCurrent(item)) throw new SingleInstanceOpenTofuLeaseLostError('Host creation claim is no longer active');
+        const current = await this.repository.getRangeInstanceById(item.instance.id);
+        if (!current?.expiresAt || current.expiresAt <= new Date()) throw new Error('Single-instance launch expired before the host creation phase');
+      }
+      return;
+    }
     const startedAt = new Date().toISOString();
     for (const item of added) {
       await this.assertLease(context.lease);
@@ -368,7 +522,7 @@ export class SingleInstanceOpenTofuExecutionService {
       if (!existing && current.singleInstanceConfig?.opentofuCreateJobId) throw new Error('Previous host submission has no frozen deadline; recover its original resources before creating');
       member.cloudReleaseDeadline = existing ? { ...existing, status: 'unverified' } : createHostCloudReleaseDeadline({ provider: context.account.provider,
         platformExpiresAt: current.expiresAt.toISOString(), creationPhaseStartedAt: startedAt, sourceProvisionJobId: item.job.id });
-      const record = member.cloudReleaseDeadline;
+      const record: HostCloudReleaseDeadline = member.cloudReleaseDeadline;
       delete record.instanceId; delete record.verifiedAt; delete record.lastCheckedAt; delete record.reason;
       if (record.provider !== context.account.provider || Date.parse(record.platformExpiresAt) !== current.expiresAt.getTime()) throw new Error('Host deadline differs from the current immutable expiry');
       assertCloudReleaseDeadlineCanCreate(record);
@@ -412,6 +566,71 @@ export class SingleInstanceOpenTofuExecutionService {
       if (context.manifest.members[member.id]) this.validateFrozenDefinition(member, context.manifest.members[member.id]);
     }
     const members = Object.fromEntries(Object.entries(context.manifest.members).filter(([id]) => ids.has(id)));
+    if (context.manifest.identity.provider === 'openstack') {
+      const identity = context.manifest.identity;
+      const defaultSubnetId =
+        Object.values(members)[0]?.definition.vswitch_id ||
+        context.batch.instances[0]?.singleInstanceConfig?.assignedVswitchId ||
+        '';
+      const externalNetworkId = context.account.providerConfig?.externalNetworkId?.trim() ?? '';
+      const externalNetworkName = context.account.providerConfig?.externalNetworkName?.trim() ?? '';
+      const allocatePublicIp = Boolean(externalNetworkId || externalNetworkName);
+      const bootFromVolume = context.account.providerConfig?.bootFromVolume === true;
+      if (context.neutronTagsSupported === undefined && context.account.providerConfig) {
+        const osClient = createOpenStackClientForProvisioning(context.account);
+        context.neutronTagsSupported = await osClient
+          .hasExtension('tag', identity.region)
+          .catch(() => true);
+      }
+      const variables = new OpenStackOpenTofuRenderer().render({
+        batchId: identity.batchId,
+        cloudAccountUid: identity.accountUid,
+        cloudAccountContextId: identity.contextId,
+        region: identity.region,
+        zoneId: identity.zone,
+        networkId: identity.vpcId!,
+        subnetId: defaultSubnetId,
+        securityGroupId: identity.securityGroupId,
+        externalNetworkId,
+        externalNetworkName,
+        neutronTagsSupported: context.neutronTagsSupported ?? true,
+        members: Object.entries(members).map(([id, member]) => {
+          const instance = context.batch.instances.find((row) => row.id === id);
+          const credUsername = instance?.runtimeCredentials?.[member.hostKey]?.username;
+          const isWindows = credUsername === 'Administrator';
+          const flavorRef = member.definition.instance_type;
+          return {
+            rangeInstanceId: id,
+            ownerUserId: identity.ownerId ?? 'platform',
+            creationIntentId: member.definition.client_token!,
+            instanceName: member.definition.instance_name,
+            hostName: member.definition.host_name,
+            imageId: member.definition.image_id,
+            ...(isOpenStackIdentifier(flavorRef) ? { flavorId: flavorRef } : { flavorName: flavorRef }),
+            subnetId: member.definition.vswitch_id,
+            bootFromVolume,
+            systemDiskSize: member.definition.system_disk_size,
+            allocatePublicIp,
+            username: credUsername,
+            password: member.password,
+            windows: isWindows,
+            tags: member.definition.tags,
+          };
+        }),
+      });
+      if (!options.varsOnly) {
+        const wrapperFiles = buildOpenStackSingleInstanceBatchRootWrapperFiles(
+          path.join(this.projectRoot, modulePath(context)),
+        );
+        await Promise.all(
+          Object.entries(wrapperFiles).map(([fileName, content]) =>
+            this.atomicText(context, fileName, content),
+          ),
+        );
+      }
+      await this.atomicJson(context, 'terraform.tfvars.json', variables);
+      return;
+    }
     if (context.manifest.identity.provider === 'tencent_cloud') {
       const identity = context.manifest.identity;
       const variables = new TencentCloudOpenTofuRenderer().render({ batchId: identity.batchId, cloudAccountUid: identity.accountUid,
@@ -449,7 +668,20 @@ export class SingleInstanceOpenTofuExecutionService {
     await this.assertLease(context.lease);
     if (!this.runner.showPlan) throw new Error('OpenTofu plan JSON inspection runtime is required');
     const planFilePath = path.join(context.workspace, 'single-batch.tfplan');
-    const targets = ids.map(id => `module.single_batch.${resourceType(context)}.members[${JSON.stringify(id)}]`);
+    const isOpenStack = context.manifest.identity.provider === 'openstack';
+    const openStackAllocateFip = Boolean(
+      context.account.providerConfig?.externalNetworkId?.trim() ||
+        context.account.providerConfig?.externalNetworkName?.trim(),
+    );
+    const targets = isOpenStack
+      ? ids.flatMap((id) =>
+          buildOpenStackSingleBatchMemberTargets(
+            id,
+            openStackAllocateFip ||
+              Boolean(destroy && (context.state.get(id)?.floatingIpId || context.partialFloatingIpMemberIds?.has(id))),
+          ),
+        )
+      : ids.map(id => `module.single_batch.${resourceType(context)}.members[${JSON.stringify(id)}]`);
     const freshCreatePlan = !destroy && context.state.size === 0;
     await this.command(context, () => this.runner.plan({ ...this.commandOptions(context), varsFilePath: path.join(context.workspace, 'terraform.tfvars.json'), planFilePath, targets, destroy, ...(freshCreatePlan ? { refresh: false } : {}) }));
     const plan = await this.command(context, () => this.runner.showPlan!<Plan>({ ...this.commandOptions(context), planFilePath }));
@@ -459,15 +691,20 @@ export class SingleInstanceOpenTofuExecutionService {
       if (!change?.change || !Array.isArray(change.change.actions) || !change.change.actions.length
         || change.change.actions.some(action => !['no-op', 'read', 'create', 'update', 'delete'].includes(action))) throw new Error('OpenTofu plan actions are malformed');
       if (change.change.actions.every(action => action === 'no-op' || action === 'read')) continue;
-      if (change.type !== resourceType(context) || !targets.includes(change.address)
+      const typeAllowed = isOpenStack
+        ? OPENSTACK_BATCH_RESOURCE_TYPES.has(change.type)
+        : change.type === resourceType(context);
+      if (!typeAllowed || !targets.includes(change.address)
         || destroy && change.change.actions.some(action => action !== 'delete')) throw new Error('OpenTofu plan would change an unrequested batch resource');
       if (!destroy && change.change.actions.includes('delete')) throw new Error('Creation cannot replace a pre-existing batch member');
-      if (!destroy && change.change.actions.includes('create')) {
+      if (!destroy && change.change.actions.includes('create') && change.type === resourceType(context)) {
         const id = ids.find(id => change.address === `module.single_batch.${resourceType(context)}.members[${JSON.stringify(id)}]`)!;
         if (context.state.has(id) || context.knownIds.get(id)?.length) throw new Error('Creation cannot recreate a previously tracked batch member');
-        const record = context.manifest.members[id]?.cloudReleaseDeadline;
-        if (!record) throw new Error('Host creation has no frozen absolute cloud deadline');
-        assertCloudReleaseDeadlineCanCreate(record);
+        if (!isOpenStack) {
+          const record = context.manifest.members[id]?.cloudReleaseDeadline;
+          if (!record) throw new Error('Host creation has no frozen absolute cloud deadline');
+          assertCloudReleaseDeadlineCanCreate(record);
+        }
       }
     }
     if (!destroy && context.items.some(item => ids.includes(item.instance.id) && isExpired(item.instance))) {
@@ -492,7 +729,7 @@ export class SingleInstanceOpenTofuExecutionService {
     }
     const progress = destroy ? null : this.observeCreateProgress(context, ids);
     try {
-      if (!destroy) for (const change of plan.resource_changes ?? []) if (change.change.actions.includes('create')) {
+      if (!destroy && !isOpenStack) for (const change of plan.resource_changes ?? []) if (change.change.actions.includes('create')) {
         const id = ids.find(id => change.address === `module.single_batch.${resourceType(context)}.members[${JSON.stringify(id)}]`)!;
         assertCloudReleaseDeadlineCanCreate(context.manifest.members[id].cloudReleaseDeadline!);
       }
@@ -599,7 +836,14 @@ export class SingleInstanceOpenTofuExecutionService {
   }
 
   private async completeCreated(context: Context, items: SingleInstanceExecutionItem[], partial: boolean): Promise<SingleInstanceExecutionItem[]> {
-    const known = items.filter(item => { const state = context.state.get(item.instance.id); return state && !state.tainted && Boolean(state.diskId) && !isExpired(item.instance); });
+    const isOpenStack = context.account.provider === 'openstack';
+    const openStackExpectsPublicIp =
+      isOpenStack &&
+      Boolean(
+        context.account.providerConfig?.externalNetworkId?.trim() ||
+          context.account.providerConfig?.externalNetworkName?.trim(),
+      );
+    const known = items.filter(item => { const state = context.state.get(item.instance.id); return state && !state.tainted && (isOpenStack || Boolean(state.diskId)) && !isExpired(item.instance); });
     const intended = Object.fromEntries(known.flatMap(item => {
       const record = context.manifest.members[item.instance.id].cloudReleaseDeadline;
       return record ? [[item.instance.id, record]] : [];
@@ -617,8 +861,13 @@ export class SingleInstanceOpenTofuExecutionService {
       const detail = cloudById.get(state.id);
       if (!detail || !matchesCloud(detail, item.instance) || partial && detail.status !== 'Running') return null;
       const hostKey = item.instance.singleInstanceConfig!.hostKey;
+      const resolvedPublicIp = detail.publicIp ?? state.publicIp ?? null;
+      const resolvedPrivateIp = detail.privateIp ?? state.privateIp ?? null;
+      const effectiveDetail: NormalizedInstanceDetail = { ...detail, publicIp: resolvedPublicIp, privateIp: resolvedPrivateIp };
       let summary: RangeResourceSummary = { ...batchResourceSummary(context), workspaceDir: context.workspace,
-        hostIds: { [hostKey]: state.id }, systemDiskIds: { [hostKey]: state.diskId },
+        hostIds: { [hostKey]: state.id },
+        ...(state.diskId ? { systemDiskIds: { [hostKey]: state.diskId } } : {}),
+        ...(state.floatingIpId ? { eipAllocationIds: { [hostKey]: state.floatingIpId } } : {}),
         resolvedInstanceType: context.manifest.members[item.instance.id].definition.instance_type, resolvedImageId: item.instance.singleInstanceConfig!.imageId };
       summary = await this.native.captureInstanceDisks(item, context.account, summary, false, () => this.assertLease(context.lease));
       const verified = checked[item.instance.id];
@@ -629,11 +878,12 @@ export class SingleInstanceOpenTofuExecutionService {
         summary = { ...summary, cloudReleaseDeadlines: { [hostKey]: verified } };
       }
       const config = { ...item.instance.singleInstanceConfig!, ...(verified ? { cloudReleaseDeadline: verified } : {}) };
-      if (!await this.repository.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config, resourceSummary: summary, status: detail.status === 'Running' && detail.publicIp ? 'running' : 'creating',
-        runtimeTopologyGraph: patchRuntimeTopologyGraph(item.instance.runtimeTopologyGraph, hostKey, detail),
-        runtimeScenarioTemplateSpec: patchRuntimeScenarioTemplate(item.instance.runtimeScenarioTemplateSpec, hostKey, detail),
-        runtimeCompiledProvisionSpec: patchRuntimeCompiledProvisionSpec(item.instance.runtimeCompiledProvisionSpec, hostKey, detail),
-        accessEntry: { hostRole: hostKey, publicIp: detail.publicIp, privateIp: detail.privateIp, ssh: detail.publicIp && item.instance.runtimeCredentials?.[hostKey]?.username !== 'Administrator' ? `ssh ${item.instance.runtimeCredentials?.[hostKey]?.username ?? 'root'}@${detail.publicIp}` : null }, errorSummary: null })) return null;
+      const readyToRun = effectiveDetail.status === 'Running' && (Boolean(resolvedPublicIp) || (isOpenStack && !openStackExpectsPublicIp));
+      if (!await this.repository.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config, resourceSummary: summary, status: readyToRun ? 'running' : 'creating',
+        runtimeTopologyGraph: patchRuntimeTopologyGraph(item.instance.runtimeTopologyGraph, hostKey, effectiveDetail),
+        runtimeScenarioTemplateSpec: patchRuntimeScenarioTemplate(item.instance.runtimeScenarioTemplateSpec, hostKey, effectiveDetail),
+        runtimeCompiledProvisionSpec: patchRuntimeCompiledProvisionSpec(item.instance.runtimeCompiledProvisionSpec, hostKey, effectiveDetail),
+        accessEntry: { hostRole: hostKey, publicIp: resolvedPublicIp, privateIp: resolvedPrivateIp, ssh: resolvedPublicIp && item.instance.runtimeCredentials?.[hostKey]?.username !== 'Administrator' ? `ssh ${item.instance.runtimeCredentials?.[hostKey]?.username ?? 'root'}@${resolvedPublicIp}` : null }, errorSummary: null })) return null;
       await this.assertLease(context.lease);
       await syncRangeInstanceBillingLedger({ repository: this.repository, instance: item.instance, regionId: context.account.defaultRegion,
         cloudAccountUid: context.account.accountUid, resourceSummary: summary, sourceProvisionJobId: context.manifest.members[item.instance.id].sourceJobId, billingStartAt: item.instance.createdAt });
@@ -653,7 +903,9 @@ export class SingleInstanceOpenTofuExecutionService {
       const failed: SingleInstanceExecutionItem[] = [];
       for (const item of items) if (!completed.includes(item) && await this.itemCurrent(item)) failed.push(item);
       if (!failed.length) { await this.finishOperation(context); return; }
-      const tracked = failed.filter(item => context.state.has(item.instance.id));
+      const tracked = failed.filter(
+        item => context.state.has(item.instance.id) || context.partialStateMemberIds?.has(item.instance.id),
+      );
       if (tracked.length) {
         await this.rememberTrackedResources(context, tracked, true);
         await this.writeInputs(context);
@@ -662,7 +914,9 @@ export class SingleInstanceOpenTofuExecutionService {
         context.state = await this.readState(context);
       }
       for (const item of tracked) {
-        if (context.state.has(item.instance.id)) throw new Error('Partial OpenTofu cleanup left a tracked member');
+        if (context.state.has(item.instance.id) || context.partialStateMemberIds?.has(item.instance.id)) {
+          throw new Error('Partial OpenTofu cleanup left a tracked member');
+        }
         await this.assertAbsent(context, item);
         await this.markFailures([item], message, false, true);
       }
@@ -812,26 +1066,81 @@ export class SingleInstanceOpenTofuExecutionService {
     await this.assertCompleteStateMaterial(context.workspace);
     const state = await readJson<{ version: number; lineage: string; resources?: Array<{ mode: string; type: string; name: string; module: string; instances: Array<{ index_key: string; status?: string; deposed?: string; attributes: Record<string, unknown> }> }> }>(path.join(context.workspace, 'terraform.tfstate'));
     const members = new Map<string, StateMember>();
+    context.partialStateMemberIds = new Set<string>();
+    context.partialFloatingIpMemberIds = new Set<string>();
     if (!state) return members;
     if (state.version !== 4 || !state.lineage || !Array.isArray(state.resources)) throw new Error('OpenTofu batch state identity is malformed');
+    const isOpenStack = context.manifest.identity.provider === 'openstack';
+    const portIpsByKey = new Map<string, string>();
+    const floatingIpByKey = new Map<string, { id: string; address: string }>();
+    if (isOpenStack) {
+      for (const resource of state.resources) {
+        if (resource.mode === 'data' && resource.module === 'module.single_batch') continue;
+        if (resource.mode !== 'managed' || resource.module !== 'module.single_batch' || !OPENSTACK_BATCH_RESOURCE_TYPES.has(resource.type) || resource.name !== 'members' || !Array.isArray(resource.instances)) {
+          throw new Error('OpenTofu state contains resources outside this ECS batch');
+        }
+        if (resource.type === 'openstack_networking_port_v2') {
+          for (const entry of resource.instances) {
+            if (typeof entry.index_key === 'string' && entry.index_key) {
+              context.partialStateMemberIds.add(entry.index_key);
+            }
+            const fixedIps = Array.isArray(entry.attributes?.all_fixed_ips) ? entry.attributes.all_fixed_ips : [];
+            if (typeof fixedIps[0] === 'string' && fixedIps[0]) portIpsByKey.set(entry.index_key, fixedIps[0]);
+          }
+        }
+        if (resource.type === 'openstack_networking_floatingip_v2') {
+          for (const entry of resource.instances) {
+            if (typeof entry.index_key === 'string' && entry.index_key) {
+              context.partialStateMemberIds.add(entry.index_key);
+              context.partialFloatingIpMemberIds.add(entry.index_key);
+            }
+            if (typeof entry.attributes?.id === 'string' && typeof entry.attributes?.address === 'string') {
+              floatingIpByKey.set(entry.index_key, { id: entry.attributes.id, address: entry.attributes.address });
+            }
+          }
+        }
+        if (resource.type === 'openstack_networking_floatingip_associate_v2') {
+          for (const entry of resource.instances) {
+            if (typeof entry.index_key === 'string' && entry.index_key) {
+              context.partialStateMemberIds.add(entry.index_key);
+              context.partialFloatingIpMemberIds.add(entry.index_key);
+            }
+          }
+        }
+      }
+    }
     for (const resource of state.resources) {
+      if (isOpenStack && resource.mode === 'data' && resource.module === 'module.single_batch') continue;
+      if (isOpenStack && resource.type !== resourceType(context)) continue;
       if (resource.mode !== 'managed' || resource.type !== resourceType(context) || resource.name !== 'members' || resource.module !== 'module.single_batch' || !Array.isArray(resource.instances)) throw new Error('OpenTofu state contains resources outside this ECS batch');
       for (const entry of resource.instances) {
         const frozen = context.manifest.members[entry.index_key];
         const attrs = entry.attributes;
-        const tags = attrs?.tags as Record<string, string> | undefined;
+        const tags = (isOpenStack ? attrs?.metadata : attrs?.tags) as Record<string, string> | undefined;
         if (!frozen || typeof attrs?.id !== 'string' || !validCloudId(context,attrs.id) || !tags || tags.CloudAccountUid !== context.manifest.identity.accountUid
           || tags.CloudAccountContextId !== context.manifest.identity.contextId || tags.ExecutionBackend !== 'opentofu'
           || context.manifest.identity.provider === 'tencent_cloud' && (attrs.client_token !== frozen.definition.client_token || tags.CreationIntentId !== frozen.definition.client_token || tags.CloudProvider !== 'tencent_cloud')
+          || isOpenStack && (tags.CreationIntentId !== frozen.definition.client_token || tags.CloudProvider !== 'openstack')
           || tags.PlatformCreateJobId !== frozen.sourceJobId
           || tags.RangeInstanceId !== entry.index_key || tags.SingleInstanceBatchId !== context.lease.batchId
           || tags.PlatformScope !== (context.manifest.identity.ownerId ? 'user' : 'platform')
-          || (tags.PlatformUserId ?? null) !== context.manifest.identity.ownerId || tags.CreatedBy !== 'cyber-range-platform') throw new Error('OpenTofu member state ownership cannot be verified');
+          || (tags.PlatformUserId || null) !== context.manifest.identity.ownerId || tags.CreatedBy !== 'cyber-range-platform') throw new Error('OpenTofu member state ownership cannot be verified');
         if (members.has(entry.index_key)) throw new Error('OpenTofu member has multiple or deposed physical instances; recovery is required');
-        members.set(entry.index_key, { id: attrs.id, diskId: typeof attrs.system_disk_id === 'string' ? attrs.system_disk_id : '',
-          privateIp: typeof attrs.private_ip === 'string' && attrs.private_ip ? attrs.private_ip : null,
-          publicIp: typeof attrs.public_ip === 'string' && attrs.public_ip ? attrs.public_ip : null,
-          status: String(attrs.instance_status ?? attrs.status ?? ''), tainted: entry.status === 'tainted' || Boolean(entry.deposed), tags });
+        const fip = isOpenStack ? floatingIpByKey.get(entry.index_key) : undefined;
+        members.set(entry.index_key, {
+          id: attrs.id,
+          diskId: typeof attrs.system_disk_id === 'string' ? attrs.system_disk_id : '',
+          privateIp: isOpenStack
+            ? (portIpsByKey.get(entry.index_key) ?? (typeof attrs.access_ip_v4 === 'string' && attrs.access_ip_v4 ? attrs.access_ip_v4 : null))
+            : (typeof attrs.private_ip === 'string' && attrs.private_ip ? attrs.private_ip : null),
+          publicIp: isOpenStack
+            ? (fip?.address ?? null)
+            : (typeof attrs.public_ip === 'string' && attrs.public_ip ? attrs.public_ip : null),
+          ...(fip?.id ? { floatingIpId: fip.id } : {}),
+          status: String(attrs.instance_status ?? attrs.power_state ?? attrs.status ?? ''),
+          tainted: entry.status === 'tainted' || Boolean(entry.deposed),
+          tags,
+        });
       }
     }
     if (new Set([...members.values()].map(member => member.id)).size !== members.size) throw new Error('OpenTofu batch has duplicate cloud IDs');
@@ -901,7 +1210,8 @@ function matchesCloud(detail: NormalizedInstanceDetail, instance: RangeInstanceR
     && detail.tags.CloudAccountContextId === instance.singleInstanceConfig?.cloudAccountContextId && detail.tags.ExecutionBackend === 'opentofu'
     && detail.tags.PlatformCreateJobId === instance.singleInstanceConfig?.opentofuCreateJobId
     && (instance.cloudProvider !== 'tencent_cloud' || Boolean(instance.singleInstanceConfig?.opentofuCreateJobId) && detail.tags.PlatformCreateJobId === instance.singleInstanceConfig.opentofuCreateJobId && detail.tags.CreationIntentId === buildTencentSingleCreationIntent(instance,instance.singleInstanceConfig.opentofuCreateJobId) && detail.tags.CloudProvider === 'tencent_cloud')
-    && detail.tags.CreatedBy === 'cyber-range-platform' && (detail.tags.PlatformUserId ?? null) === instance.ownerUserId
+    && (instance.cloudProvider !== 'openstack' || Boolean(instance.singleInstanceConfig?.opentofuCreateJobId) && detail.tags.PlatformCreateJobId === instance.singleInstanceConfig.opentofuCreateJobId && detail.tags.CreationIntentId === buildOpenStackSingleCreationIntent(instance,instance.singleInstanceConfig.opentofuCreateJobId) && detail.tags.CloudProvider === 'openstack')
+    && detail.tags.CreatedBy === 'cyber-range-platform' && ((detail.tags.PlatformUserId || null) === instance.ownerUserId)
     && detail.tags.PlatformScope === (instance.ownerUserId ? 'user' : 'platform');
 }
 function collectSecrets(items: Array<{ instance: RangeInstanceRecord }>) { return items.flatMap(item => Object.values(item.instance.runtimeCredentials ?? {}).map(value => value.password)).filter(Boolean); }

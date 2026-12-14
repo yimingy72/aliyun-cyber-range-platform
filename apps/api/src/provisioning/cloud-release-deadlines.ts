@@ -1,4 +1,5 @@
 import type { CloudProvider, HostCloudReleaseDeadline } from '../admin/admin.repository';
+import { isOpenStackIdentifier } from '../admin/openstack-types';
 import { cloudItems, cloudTotal, imageRpc } from '../admin/aliyun-image-rpc';
 import { requestTencentCloud } from '../admin/tencent-cloud-client';
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';
@@ -7,6 +8,10 @@ const MINUTE = 60_000;
 const REQUEST_MARGIN_MS = 2 * MINUTE;
 // Conservative three-year bound, including leap years and minute rounding.
 export const ALIBABA_MAX_RELEASE_DELAY_MS = 1095 * 24 * 60 * MINUTE;
+
+export function providerSupportsNativeCloudReleaseDeadline(provider: CloudProvider): boolean {
+  return provider !== 'openstack';
+}
 
 function utcTime(value: string) {
   const time = Date.parse(value);
@@ -34,6 +39,17 @@ export function createHostCloudReleaseDeadline(input: { provider: CloudProvider;
   if (startedAt >= expiresAt) throw new Error('Platform expiry reached before host creation');
   assertPlatformExpirationSupportsCloudDeadline(input.provider, input.platformExpiresAt, new Date(startedAt));
   if (!input.sourceProvisionJobId) throw new Error('Cloud release deadline requires its original creation job');
+  if (input.provider === 'openstack') {
+    return {
+      provider: input.provider,
+      platformExpiresAt: new Date(expiresAt).toISOString(),
+      creationPhaseStartedAt: new Date(startedAt).toISOString(),
+      cloudReleaseAt: iso(expiresAt),
+      sourceProvisionJobId: input.sourceProvisionJobId,
+      status: 'not_configured',
+      reason: 'platform_managed_expiry',
+    };
+  }
   const deadline = input.provider === 'alibaba_cloud'
     ? Math.ceil(Math.max(expiresAt + 5 * MINUTE, startedAt + 30 * MINUTE + REQUEST_MARGIN_MS) / MINUTE) * MINUTE
     : expiresAt + 5 * MINUTE;
@@ -43,6 +59,7 @@ export function createHostCloudReleaseDeadline(input: { provider: CloudProvider;
 
 export function assertCloudReleaseDeadlineCanCreate(record: HostCloudReleaseDeadline, now = new Date()) {
   if (now.getTime() >= utcTime(record.platformExpiresAt)) throw new Error('Platform expiry reached before host creation');
+  if (record.provider === 'openstack') return;
   const remaining = utcTime(record.cloudReleaseAt) - now.getTime();
   if (record.provider === 'alibaba_cloud' && remaining > ALIBABA_MAX_RELEASE_DELAY_MS) throw new Error('Frozen Alibaba cloud release deadline exceeds the 1095-day provider limit');
   if (remaining < (record.provider === 'alibaba_cloud' ? 30 * MINUTE + 15_000 : 5 * MINUTE + 15_000))
@@ -54,6 +71,21 @@ export async function verifyCloudReleaseDeadlines(input: { account: ResolvedProv
   const now = input.now ?? new Date(), result = structuredClone(input.deadlines);
   const ids = Object.values(input.hostIds);
   const provider = input.account.provider ?? 'alibaba_cloud';
+  if (provider === 'openstack') {
+    const validOpenStackIdentity = new Set(ids).size === ids.length && ids.every((id) => isOpenStackIdentifier(id));
+    for (const [key, record] of Object.entries(result)) {
+      record.lastCheckedAt = now.toISOString();
+      record.status = 'not_configured';
+      delete record.verifiedAt;
+      record.reason = 'platform_managed_expiry';
+      if (validOpenStackIdentity && record.provider === 'openstack' && input.hostIds[key]) {
+        record.instanceId = input.hostIds[key];
+      } else {
+        delete record.instanceId;
+      }
+    }
+    return result;
+  }
   const validIdentity = new Set(ids).size === ids.length && ids.every(id => (provider === 'alibaba_cloud' ? /^i-[A-Za-z0-9-]+$/ : /^ins-[a-z0-9]+$/).test(id));
   for (const [key, record] of Object.entries(result)) {
     record.lastCheckedAt = now.toISOString();

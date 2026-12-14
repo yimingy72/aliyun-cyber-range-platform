@@ -352,3 +352,54 @@ run "rejects_duplicate_reserved_port_ip_in_same_zone" {
   }
   expect_failures = [var.reserved_ports]
 }
+
+run "supports_l2_port_security_disabled_and_0_0_0_0_allowed_address_pairs_and_neutron_tag_degradation" {
+  command = apply
+  variables {
+    enable_neutron_tags = false
+    network_interfaces = [
+      { key = "bastion-0", host_key = "bastion", device_index = 0, zone_key = "dmz", private_ip = "10.10.1.10", secondary_ips = [], allowed_address_pairs = ["0.0.0.0/0"], port_security_enabled = true },
+      { key = "bastion-1", host_key = "bastion", device_index = 1, zone_key = "internal", private_ip = "172.16.10.10", secondary_ips = [], allowed_address_pairs = ["0.0.0.0/0"], port_security_enabled = false },
+      { key = "app-0", host_key = "app", device_index = 0, zone_key = "internal", private_ip = "172.16.10.20", secondary_ips = [] },
+    ]
+    dnat_entries = [
+      { key = "bastion-ssh", eip_key = "dnat-entry", host_key = "bastion", external_port = 2222, internal_port = 22, protocol = "TCP" },
+    ]
+  }
+
+  assert {
+    condition     = openstack_networking_port_v2.nics["bastion-1"].port_security_enabled == false && openstack_networking_port_v2.nics["bastion-1"].no_security_groups == true && length(openstack_networking_port_v2.nics["bastion-1"].allowed_address_pairs) == 0 && !contains(keys(openstack_networking_secgroup_v2.nics), "bastion-1")
+    error_message = "port_security_enabled=false NIC must set no_security_groups=true, omit SG creation, and clear allowed_address_pairs."
+  }
+
+  assert {
+    condition     = openstack_networking_port_v2.nics["bastion-0"].no_security_groups != true && length(openstack_networking_port_v2.nics["bastion-0"].allowed_address_pairs) == 1 && contains(keys(openstack_networking_secgroup_v2.nics), "bastion-0")
+    error_message = "Default port_security_enabled=true NIC must attach its SG, avoid no_security_groups=true, and allow 0.0.0.0/0 allowed_address_pairs."
+  }
+
+  assert {
+    condition     = openstack_networking_network_v2.zones["dmz"].tags == null && strcontains(openstack_networking_network_v2.zones["dmz"].description, "RangeInstanceId=range-ent-001")
+    error_message = "enable_neutron_tags=false must omit Neutron tags and retain RangeInstanceId in description."
+  }
+
+  assert {
+    condition     = length([for p in output.hosts["bastion"].nic_ports : p if p.nic_key == "bastion-1" && p.port_security_enabled == false && p.security_group_id == null && length(p.allowed_address_pairs) == 0]) == 1
+    error_message = "hosts output must report port_security_enabled=false, null security_group_id, and empty allowed_address_pairs for L2 NICs."
+  }
+}
+
+run "rejects_remote_group_nic_key_referencing_port_security_disabled_nic" {
+  command = plan
+  variables {
+    network_interfaces = [
+      { key = "bastion-0", host_key = "bastion", device_index = 0, zone_key = "dmz", private_ip = "10.10.1.10" },
+      { key = "bastion-1", host_key = "bastion", device_index = 1, zone_key = "internal", private_ip = "172.16.10.10", port_security_enabled = false },
+      { key = "app-0", host_key = "app", device_index = 0, zone_key = "internal", private_ip = "172.16.10.20" },
+    ]
+    security_group_rules = [
+      { key = "bad-remote-sg", host_key = "app", device_index = 0, direction = "ingress", action = "ACCEPT", protocol = "TCP", port = "80", remote_group_nic_key = "bastion-1" },
+    ]
+    dnat_entries = []
+  }
+  expect_failures = [openstack_networking_secgroup_rule_v2.nics]
+}

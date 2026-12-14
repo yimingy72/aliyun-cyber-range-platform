@@ -88,6 +88,12 @@ variable "default_config_drive" {
   description = "Default Nova config_drive setting for cloud-init / cloudbase-init user_data delivery."
 }
 
+variable "enable_neutron_tags" {
+  type        = bool
+  default     = true
+  description = "When false (Neutron without 'tag' extension), omit Neutron tags and rely on resource descriptions."
+}
+
 variable "members" {
   description = "Frozen OpenStack VM definitions keyed by stable platform range-instance / member ID."
   type = map(object({

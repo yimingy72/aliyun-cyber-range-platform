@@ -78,7 +78,7 @@ export async function learnerEnvironmentState(tx: Prisma.TransactionClient, elig
       });
       networkReady = !profile || Boolean(profile.status === 'ready' && profile.cloudAccountContextId === source.cloudAccountContextId
         && profile.vpcId && profile.securityGroupId
-        && Array.isArray(profile.vswitchIds) && profile.vswitchIds.length === (source.provider === 'tencent_cloud' ? 1 : 3)
+        && Array.isArray(profile.vswitchIds) && profile.vswitchIds.length === (['tencent_cloud', 'openstack'].includes(source.provider) ? 1 : 3)
         && Array.isArray(profile.vswitchCidrs) && profile.vswitchCidrs.length === profile.vswitchIds.length
         && (!profile.cleanupRunId || Array.isArray(profile.cleanupOwnerUserIds) && profile.cleanupOwnerUserIds.includes(eligibility.userId)));
     }

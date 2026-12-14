@@ -110,6 +110,7 @@ locals {
       private_ip            = h.private_ip
       secondary_ips         = []
       allowed_address_pairs = []
+      port_security_enabled = true
       description           = "Auto-generated primary NIC for ${h.key}"
     }
     if !contains(local.explicit_nic_host_keys, h.key)
@@ -117,6 +118,11 @@ locals {
 
   all_nics_list = concat(var.network_interfaces, local.synthesized_primary_nics)
   nics          = { for nic in local.all_nics_list : nic.key => nic }
+
+  nics_with_port_security = {
+    for nkey, nic in local.nics : nkey => nic
+    if nic.port_security_enabled != false
+  }
 
   reserved_ports = { for p in var.reserved_ports : p.key => p }
 
@@ -170,7 +176,7 @@ locals {
   # Expand security group rules to concrete NIC security groups.
   # Track ALL matching egress rules (including DROP/DENY) before filtering to Neutron allow-only rules.
   matched_sg_rules_all = flatten([
-    for nkey, nic in local.nics : [
+    for nkey, nic in local.nics_with_port_security : [
       for ridx, rule in var.security_group_rules : {
         rule_id    = "${nkey}:${format("%03d", ridx)}:${rule.key}"
         nic_key    = nkey
@@ -221,7 +227,7 @@ locals {
   ])
 
   nics_needing_default_egress = var.default_egress_allow_all ? {
-    for nkey, nic in local.nics : nkey => nic
+    for nkey, nic in local.nics_with_port_security : nkey => nic
     if !contains(local.nics_with_explicit_egress, nkey)
   } : {}
 
@@ -344,23 +350,23 @@ resource "openstack_networking_network_v2" "zones" {
   for_each = local.zones
 
   name           = substr("${var.resource_name_prefix}-${each.key}-net", 0, 64)
-  description    = "Range network zone ${each.value.name} (${var.range_instance_id})"
+  description    = "Range network zone ${each.value.name} (RangeInstanceId=${var.range_instance_id})"
   admin_state_up = true
-  tags           = setunion(local.base_neutron_tags, toset(["ZoneKey=${each.key}", "PlatformResourceType=network"]))
+  tags           = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ZoneKey=${each.key}", "PlatformResourceType=network"])) : null
 }
 
 resource "openstack_networking_subnet_v2" "zones" {
   for_each = local.zones
 
   name            = substr("${var.resource_name_prefix}-${each.key}-sub", 0, 64)
-  description     = "Range subnet ${each.value.name} (${var.range_instance_id})"
+  description     = "Range subnet ${each.value.name} (RangeInstanceId=${var.range_instance_id})"
   network_id      = openstack_networking_network_v2.zones[each.key].id
   cidr            = each.value.cidr
   ip_version      = 4
   enable_dhcp     = true
   no_gateway      = local.zone_no_gateway[each.key]
   dns_nameservers = each.value.dns_nameservers != null ? each.value.dns_nameservers : var.default_dns_nameservers
-  tags            = setunion(local.base_neutron_tags, toset(["ZoneKey=${each.key}", "PlatformResourceType=subnet"]))
+  tags            = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ZoneKey=${each.key}", "PlatformResourceType=subnet"])) : null
 }
 
 resource "openstack_networking_subnet_route_v2" "zone_routes" {
@@ -375,12 +381,12 @@ resource "openstack_networking_router_v2" "external" {
   count = local.need_external_router ? 1 : 0
 
   name                = substr("${var.resource_name_prefix}-ext-router", 0, 64)
-  description         = "Range external SNAT/FIP router (${var.range_instance_id})"
+  description         = "Range external SNAT/FIP router (RangeInstanceId=${var.range_instance_id})"
   admin_state_up      = true
   external_network_id = var.external_network_id
   # Omit enable_snat so non-admin tenants use Neutron's default enable_snat_by_default = True without triggering 403 Forbidden.
   enable_snat = null
-  tags        = setunion(local.base_neutron_tags, toset(["RouterRole=external", "PlatformResourceType=router"]))
+  tags        = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["RouterRole=external", "PlatformResourceType=router"])) : null
 
   lifecycle {
     precondition {
@@ -415,9 +421,9 @@ resource "openstack_networking_router_v2" "internal" {
   count = local.need_internal_router ? 1 : 0
 
   name           = substr("${var.resource_name_prefix}-int-router", 0, 64)
-  description    = "Range isolated internal router without external gateway (${var.range_instance_id})"
+  description    = "Range isolated internal router without external gateway (RangeInstanceId=${var.range_instance_id})"
   admin_state_up = true
-  tags           = setunion(local.base_neutron_tags, toset(["RouterRole=internal", "PlatformResourceType=router"]))
+  tags           = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["RouterRole=internal", "PlatformResourceType=router"])) : null
 }
 
 resource "openstack_networking_router_interface_v2" "internal_zones" {
@@ -432,12 +438,12 @@ resource "openstack_networking_router_interface_v2" "internal_zones" {
 # -----------------------------------------------------------------------------
 
 resource "openstack_networking_secgroup_v2" "nics" {
-  for_each = local.nics
+  for_each = local.nics_with_port_security
 
   name                 = substr("${var.resource_name_prefix}-${each.key}-sg", 0, 64)
-  description          = "Range NIC security group ${each.key} (${var.range_instance_id})"
+  description          = "Range NIC security group ${each.key} (RangeInstanceId=${var.range_instance_id})"
   delete_default_rules = true
-  tags                 = setunion(local.base_neutron_tags, toset(["HostKey=${each.value.host_key}", "NicKey=${each.key}", "PlatformResourceType=security-group"]))
+  tags                 = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["HostKey=${each.value.host_key}", "NicKey=${each.key}", "PlatformResourceType=security-group"])) : null
 }
 
 resource "openstack_networking_secgroup_rule_v2" "nics" {
@@ -449,9 +455,16 @@ resource "openstack_networking_secgroup_rule_v2" "nics" {
   port_range_min    = each.value.port_range_min
   port_range_max    = each.value.port_range_max
   remote_ip_prefix  = each.value.remote_ip_prefix
-  remote_group_id   = each.value.remote_group_nic_key != "" ? openstack_networking_secgroup_v2.nics[each.value.remote_group_nic_key].id : null
+  remote_group_id   = each.value.remote_group_nic_key != "" ? try(openstack_networking_secgroup_v2.nics[each.value.remote_group_nic_key].id, null) : null
   description       = each.value.description
   security_group_id = openstack_networking_secgroup_v2.nics[each.value.nic_key].id
+
+  lifecycle {
+    precondition {
+      condition     = each.value.remote_group_nic_key == "" || contains(keys(local.nics_with_port_security), each.value.remote_group_nic_key)
+      error_message = "Security group rule '${each.key}' references remote_group_nic_key '${each.value.remote_group_nic_key}', which does not have an active security group (missing NIC or port_security_enabled = false)."
+    }
+  }
 }
 
 resource "openstack_networking_secgroup_rule_v2" "default_egress" {
@@ -471,12 +484,15 @@ resource "openstack_networking_secgroup_rule_v2" "default_egress" {
 resource "openstack_networking_port_v2" "nics" {
   for_each = local.nics
 
-  name               = substr("${var.resource_name_prefix}-${each.key}-port", 0, 64)
-  description        = each.value.description != "" ? each.value.description : "Range NIC ${each.key} (${var.range_instance_id})"
-  network_id         = openstack_networking_network_v2.zones[each.value.zone_key].id
-  admin_state_up     = true
-  security_group_ids = toset([openstack_networking_secgroup_v2.nics[each.key].id])
-  tags               = setunion(local.base_neutron_tags, toset(["HostKey=${each.value.host_key}", "NicKey=${each.key}", "PlatformResourceType=port"]))
+  name           = substr("${var.resource_name_prefix}-${each.key}-port", 0, 64)
+  description    = each.value.description != "" ? "${each.value.description} (RangeInstanceId=${var.range_instance_id})" : "Range NIC ${each.key} (RangeInstanceId=${var.range_instance_id})"
+  network_id     = openstack_networking_network_v2.zones[each.value.zone_key].id
+  admin_state_up = true
+  # Omit port_security_enabled when true/default so clusters without the Neutron port-security extension do not return 400.
+  port_security_enabled = each.value.port_security_enabled == false ? false : null
+  no_security_groups    = each.value.port_security_enabled == false ? true : null
+  security_group_ids    = each.value.port_security_enabled == false ? null : toset([openstack_networking_secgroup_v2.nics[each.key].id])
+  tags                  = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["HostKey=${each.value.host_key}", "NicKey=${each.key}", "PlatformResourceType=port"])) : null
 
   fixed_ip {
     subnet_id  = openstack_networking_subnet_v2.zones[each.value.zone_key].id
@@ -492,9 +508,10 @@ resource "openstack_networking_port_v2" "nics" {
     }
   }
 
-  # CIDR secondary_ips and explicit allowed_address_pairs (single IP or CIDR for container ipvlan L2 workloads).
+  # CIDR secondary_ips and explicit allowed_address_pairs (single IP, CIDR, or 0.0.0.0/0 for router/firewall/L2 lab VMs).
+  # Neutron rejects allowed_address_pairs when port_security_enabled = false.
   dynamic "allowed_address_pairs" {
-    for_each = toset(local.nic_allowed_address_pairs[each.key])
+    for_each = each.value.port_security_enabled == false ? toset([]) : toset(local.nic_allowed_address_pairs[each.key])
     content {
       ip_address = allowed_address_pairs.value
     }
@@ -511,11 +528,11 @@ resource "openstack_networking_port_v2" "reserved" {
   for_each = local.reserved_ports
 
   name               = trimspace(each.value.name) != "" ? trimspace(each.value.name) : substr("${var.resource_name_prefix}-rsv-${each.key}", 0, 64)
-  description        = trimspace(each.value.description) != "" ? trimspace(each.value.description) : "Reserved IPAM port ${each.key} (${var.range_instance_id})"
+  description        = trimspace(each.value.description) != "" ? "${trimspace(each.value.description)} (RangeInstanceId=${var.range_instance_id})" : "Reserved IPAM port ${each.key} (RangeInstanceId=${var.range_instance_id})"
   network_id         = openstack_networking_network_v2.zones[each.value.zone_key].id
   admin_state_up     = false
   no_security_groups = true
-  tags               = setunion(local.base_neutron_tags, toset(["ReservedPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "PlatformResourceType=reserved-port"]))
+  tags               = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ReservedPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "PlatformResourceType=reserved-port"])) : null
 
   fixed_ip {
     subnet_id  = openstack_networking_subnet_v2.zones[each.value.zone_key].id
@@ -622,8 +639,8 @@ resource "openstack_networking_floatingip_v2" "eips" {
   for_each = local.eips
 
   pool        = local.resolved_floating_ip_pool
-  description = each.value.name != "" ? each.value.name : "Range Floating IP ${each.key} (${var.range_instance_id})"
-  tags        = setunion(local.base_neutron_tags, toset(["EipKey=${each.key}", "PlatformResourceType=floating-ip"]))
+  description = each.value.name != "" ? "${each.value.name} (RangeInstanceId=${var.range_instance_id})" : "Range Floating IP ${each.key} (RangeInstanceId=${var.range_instance_id})"
+  tags        = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["EipKey=${each.key}", "PlatformResourceType=floating-ip"])) : null
 
   lifecycle {
     precondition {
