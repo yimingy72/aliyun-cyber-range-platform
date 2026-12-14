@@ -1019,13 +1019,22 @@ export class TeachingInstancesService {
       || job.jobType !== 'economical_stop' && job.jobType !== 'resume' || plan.hosts.length !== 1
       || !Number.isFinite(deadline)) throw new Error('POWER_ACTOR_NO_LONGER_AUTHORIZED');
     const action = job.jobType;
-    const workspace: CloudWorkspaceScope | undefined = plan.workspaceDelegated ? {
-      cloudWorkspaceId: plan.cloudWorkspaceId, provider: plan.provider ?? 'alibaba_cloud', accountUid: plan.accountUid,
-    } : undefined;
     let flight: Promise<T> | undefined;
     await runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {
       const actor = await tx.platformUser.findUnique({ where: { id: job.triggeredBy }, select: { id: true, username: true, role: true } });
       if (!actor) throw new Error('POWER_ACTOR_NO_LONGER_AUTHORIZED');
+      const resolvedWorkspaceProvider =
+        plan.provider ??
+        (typeof tx.cloudWorkspace?.findUnique === 'function'
+          ? (await tx.cloudWorkspace.findUnique({ where: { id: plan.cloudWorkspaceId }, select: { provider: true } }))?.provider
+          : undefined) ??
+        'alibaba_cloud';
+      if (!['alibaba_cloud', 'openstack'].includes(resolvedWorkspaceProvider)) {
+        throw new Error('POWER_ACTOR_NO_LONGER_AUTHORIZED');
+      }
+      const workspace: CloudWorkspaceScope | undefined = plan.workspaceDelegated ? {
+        cloudWorkspaceId: plan.cloudWorkspaceId, provider: resolvedWorkspaceProvider, accountUid: plan.accountUid,
+      } : undefined;
       const request = { adminUser: actor, headers: { 'x-cloud-workspace-id': plan.cloudWorkspaceId } };
       const row = await this.lockSingleTarget(tx, request, job.rangeInstanceId, 'power', binding?.actor === 'learner' ? binding : undefined, workspace);
       const ready = await this.readyPower(tx, row, action, job.id, binding?.actor === 'learner', workspace);
@@ -1034,6 +1043,7 @@ export class TeachingInstancesService {
         || !job.startedAt || currentJob.startedAt?.valueOf() !== job.startedAt.valueOf()
         || row.ownerUserId !== plan.ownerUserId || row.teachingAttempt?.id !== binding?.attemptId
         || row.teachingPaperItem?.id !== binding?.paperItemId || row.teachingAttempt?.participant.task.classId !== binding?.classId
+        || ready.account.provider !== resolvedWorkspaceProvider
         || ready.account.id !== plan.cloudAccountContextId || ready.account.accountUid !== plan.accountUid || ready.account.regionId !== plan.regionId
         || plan.hosts[0].nodeId !== settings.hostKey || jsonMap(jsonMap(row.resourceSummary).hostIds)[plan.hosts[0].nodeId] !== plan.hosts[0].instanceId
         || Date.now() >= Math.min(ready.deadline, deadline)) throw new Error('POWER_SOURCE_CHANGED_OR_EXPIRED');

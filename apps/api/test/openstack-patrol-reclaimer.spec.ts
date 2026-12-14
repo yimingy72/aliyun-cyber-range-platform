@@ -187,6 +187,35 @@ describe('OpenStack orphan patrol (#17 container resources + #18 shelved protect
             ],
           });
         }
+        if (url.includes('/v2.1/limits')) {
+          return jsonResponse({
+            limits: {
+              absolute: {
+                maxTotalCores: 100,
+                totalCoresUsed: 20,
+                maxTotalRAMSize: 102400,
+                totalRAMUsed: 20480,
+                maxTotalInstances: 50,
+                totalInstancesUsed: 10,
+              },
+            },
+          });
+        }
+        if (url.includes('cinder.patrol.local') && url.endsWith('/limits')) {
+          return jsonResponse({
+            limits: {
+              absolute: {
+                maxTotalVolumeGigabytes: 1000,
+                totalGigabytesUsed: 200,
+                maxTotalVolumes: 50,
+                totalVolumesUsed: 10,
+              },
+            },
+          });
+        }
+        if (url.includes('/v2/images?')) {
+          return jsonResponse({ images: [] });
+        }
         if (url.endsWith(`/v2/images/${SHELVED_IMAGE_ID}`) && method === 'GET') {
           return jsonResponse({ id: SHELVED_IMAGE_ID, name: 'vm-1-shelved', status: 'active' });
         }

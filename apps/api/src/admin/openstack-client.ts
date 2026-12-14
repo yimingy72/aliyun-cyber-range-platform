@@ -41,6 +41,7 @@ import {
   type OpenStackUploadStreamData,
   type OpenStackVolume,
   type OpenStackVolumeAttachment,
+  type OpenStackVolumeLimits,
 } from './openstack-types';
 
 export * from './openstack-types';
@@ -1646,6 +1647,59 @@ export class OpenStackClient {
   }
 
   // ==================== Volume (Cinder v3) ====================
+
+  async getVolumeLimits(regionId?: string): Promise<OpenStackVolumeLimits> {
+    const { url } = await this.serviceUrl('volumev3', '/limits', undefined, regionId);
+    const data = await this.authedJsonRequest<{ limits?: { absolute?: Record<string, unknown> } }>({
+      method: 'GET',
+      url,
+      service: 'volumev3',
+      operation: 'getVolumeLimits',
+    });
+    const abs = asRecord(data?.limits?.absolute) ?? {};
+    return {
+      maxTotalVolumeGigabytes: readNumber(abs.maxTotalVolumeGigabytes) ?? 0,
+      totalGigabytesUsed: readNumber(abs.totalGigabytesUsed) ?? 0,
+      maxTotalVolumes: readNumber(abs.maxTotalVolumes) ?? 0,
+      totalVolumesUsed: readNumber(abs.totalVolumesUsed) ?? 0,
+      maxTotalSnapshots: readNumber(abs.maxTotalSnapshots),
+      totalSnapshotsUsed: readNumber(abs.totalSnapshotsUsed),
+    };
+  }
+
+  async checkObjectStoreEndpoint(regionId?: string): Promise<{ configured: boolean; available: boolean }> {
+    const session = await this.authenticate();
+    const targetRegion = (regionId ?? this.config.regionId)?.trim();
+    const swiftServices = session.catalog.filter((svc) => svc.type === 'object-store');
+    if (swiftServices.length === 0) {
+      return { configured: false, available: true };
+    }
+    const endpoints = swiftServices.flatMap((svc) => svc.endpoints);
+    const regionMatched = targetRegion
+      ? endpoints.filter((ep) => (ep.region_id ?? ep.region) === targetRegion)
+      : endpoints;
+    const interfaceOrder =
+      this.config.endpointInterface === 'internal' ? ['internal', 'public'] : ['public', 'internal'];
+    let targetUrl: string | null = null;
+    for (const iface of interfaceOrder) {
+      const candidate = regionMatched.find((ep) => ep.interface === iface && ep.url.trim());
+      if (candidate && this.validateCatalogEndpointUrl(candidate.url)) {
+        targetUrl = candidate.url.trim().replace(/\/+$/, '');
+        break;
+      }
+    }
+    if (!targetUrl) {
+      return { configured: false, available: true };
+    }
+    const response = await this.authedRequest({
+      method: 'HEAD',
+      url: targetUrl,
+      service: 'object-store',
+      operation: 'checkObjectStoreEndpoint',
+    });
+    void response.body?.cancel();
+    return { configured: true, available: true };
+  }
 
   async getVolume(volumeId: string, regionId?: string): Promise<OpenStackVolume | null> {
     this.assertPathSegment(volumeId, 'volumeId', 'volumev3', 'getVolume');

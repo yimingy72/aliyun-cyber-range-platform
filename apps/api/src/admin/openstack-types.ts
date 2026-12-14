@@ -120,6 +120,15 @@ export type OpenStackComputeLimits = {
   maxTotalFloatingIps?: number;
 };
 
+export type OpenStackVolumeLimits = {
+  maxTotalVolumeGigabytes: number;
+  totalGigabytesUsed: number;
+  maxTotalVolumes: number;
+  totalVolumesUsed: number;
+  maxTotalSnapshots?: number;
+  totalSnapshotsUsed?: number;
+};
+
 export type OpenStackServerAddress = {
   addr: string;
   version: number;

@@ -10,6 +10,7 @@ import { readPatrolInventories, patrolResourceIdentities, patrolResourceKey, typ
 import type { ResourceAlertStatus, ResourceAlertView, ResourceIdentity, ResourceReclaimPreview, StoredResourceAlert } from './resource-alert-types';
 import { OpenStackRequestError } from './openstack-client';
 import { isProtectedOpenStackContainerHost } from './openstack-account-client';
+import { probeOpenStackWorkspaceHealth } from './openstack-health-patrol';
 
 const inactive = new Set(['destroyed','create_failed','destroy_failed']);
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -79,6 +80,9 @@ export class ResourceAlertsService {
     if (!rows.length) return [];
     const { inventories } = await this.inventoryData(scope.accountUid,scope.provider);
     return rows.flatMap(row => {
+      if (row.type === 'openstack_health' && row.provider === 'openstack' && row.accountUid === scope.accountUid && row.rangeInstanceId === null) {
+        return [this.view({ ...row, rangeName: 'OpenStack 私有云健康巡检', remainingResources: [] })];
+      }
       const owner = this.ownedAlertInventory(row,inventories);
       return owner ? [this.view({ ...row,rangeName:owner.instance.name,
         remainingResources:row.remainingResources.filter(resource => this.ownedAlertInventory(row,inventories,resource) === owner) })] : [];
@@ -136,6 +140,15 @@ export class ResourceAlertsService {
       };
       await this.systemConfig.runInWorkspace(target.cloudWorkspaceId, async () => {
         const account = await this.systemConfig.getExecutionAccountContext();
+        if (account.provider === 'openstack') {
+          stage = 'openstack_health';
+          const health = await this.patrolOpenStackHealth(account, new Date(), assertCurrent, token);
+          drifts += health.alertsRaised;
+          if (!health.keystoneAvailable) {
+            regions = account.defaultRegion ? [account.defaultRegion] : [];
+            return;
+          }
+        }
         stage = 'cloud_identity';
         await this.cloud.verifyAccount(account);
         stage = 'platform_inventory';
@@ -167,6 +180,69 @@ export class ResourceAlertsService {
       await this.store.finish(token, new Date(), regions, error, scanWorkspaceId);
     }
     return { recovered: 0, drifts, skipped: false, ...(error ? { error } : {}) };
+  }
+
+  async patrolOpenStackHealth(
+    account: SystemCloudAccountContext,
+    now = new Date(),
+    assertCurrent?: () => Promise<void>,
+    leaseToken?: string,
+    options: { quotaThreshold?: number } = {},
+  ): Promise<{ keystoneAvailable: boolean; alertsRaised: number; alertsResolved: number }> {
+    if (account.provider !== 'openstack' || !account.accountUid) {
+      return { keystoneAvailable: false, alertsRaised: 0, alertsResolved: 0 };
+    }
+    const region = account.defaultRegion;
+    const probe = await probeOpenStackWorkspaceHealth(account, {
+      regionId: region,
+      quotaThreshold: options.quotaThreshold,
+    });
+    const existingHealthAlerts = (await this.store.list()).filter(
+      (alert) =>
+        alert.type === 'openstack_health' &&
+        alert.provider === 'openstack' &&
+        alert.accountUid === account.accountUid &&
+        alert.regionId === region &&
+        alert.status !== 'resolved',
+    );
+    const existingById = new Map(existingHealthAlerts.map((alert) => [alert.resourceId, alert]));
+    let alertsRaised = 0;
+    let alertsResolved = 0;
+
+    for (const check of probe.checks) {
+      if (assertCurrent) await assertCurrent();
+      if (check.status === 'alert') {
+        await this.store.observe({
+          provider: 'openstack',
+          accountUid: account.accountUid,
+          regionId: region,
+          resource: { type: 'openstack_health', id: check.resourceId },
+          rangeInstanceId: null,
+          status: 'pending',
+          now,
+          leaseToken,
+          reason: check.reason,
+          evidence: {
+            alertCategory: 'openstack_health',
+            category: check.category,
+            component: check.component,
+            recordedInventory: false,
+            accountVerified: probe.keystoneAvailable,
+            rangeName: 'OpenStack 私有云健康巡检',
+            ...(check.metrics ? { metrics: check.metrics } : {}),
+          },
+        });
+        alertsRaised += 1;
+      } else {
+        const activeAlert = existingById.get(check.resourceId);
+        if (activeAlert) {
+          await this.store.resolve(activeAlert.id, now, leaseToken);
+          alertsResolved += 1;
+        }
+      }
+    }
+
+    return { keystoneAvailable: probe.keystoneAvailable, alertsRaised, alertsResolved };
   }
 
   private async inventoryData(accountUid: string, provider: string) {
@@ -276,6 +352,25 @@ export class ResourceAlertsService {
     const alert = await this.requireAlert(id);
     const scope = getCurrentCloudWorkspaceScope();
     if (!scope || 'system' in scope || scope.isReadOnly || scope.accountUid !== alert.accountUid || scope.provider !== alert.provider) throw new ConflictException('告警与当前云账号空间不一致。');
+    if (alert.type === 'openstack_health') {
+      const planDigest = digest({ cloudWorkspaceId: alert.cloudWorkspaceId, alertId: id, type: alert.type, resourceId: alert.resourceId });
+      return {
+        alert,
+        inventory: null,
+        preview: {
+          alertId: id,
+          cloudWorkspaceId: alert.cloudWorkspaceId,
+          provider: alert.provider,
+          accountUid: alert.accountUid,
+          regionId: alert.regionId,
+          rangeInstanceId: null,
+          resources: [],
+          planDigest,
+          reclaimable: false,
+          reason: 'OpenStack 健康与配额告警仅用于运维监控，不支持资源回收操作。',
+        },
+      };
+    }
     const data = await this.inventoryData(alert.accountUid,alert.provider);
     const inventory = this.ownedAlertInventory(alert,data.inventories);
     let reason: string | null = null;
