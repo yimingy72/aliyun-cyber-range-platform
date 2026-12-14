@@ -381,4 +381,68 @@ describe('OpenStack account binding, discovery, flavor availability, and capabil
       projectId: PROJECT_ID,
     });
   });
+
+  it('P1-1: sanitizes remote OpenStack error messages in test and discovery endpoints', async () => {
+    const { service } = fixture();
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      json({ error: { code: 403, title: 'Forbidden', message: 'INTERNAL_SECRET_DIAGNOSTIC_LEAK' } }, 403),
+    );
+
+    const err = await service
+      .testOpenStackConnection({
+        accessKeyId: baseInput.accessKeyId,
+        accessKeySecret: baseInput.accessKeySecret,
+        providerConfig: baseInput.providerConfig,
+      })
+      .catch((e) => e);
+    expect(err.message).toContain('OpenStack 连通性测试失败');
+    expect(err.message).not.toContain('INTERNAL_SECRET_DIAGNOSTIC_LEAK');
+
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      json({ error: { code: 403, title: 'Forbidden', message: 'ANOTHER_REMOTE_BODY_LEAK' } }, 403),
+    );
+    const discoverErr = await service
+      .discoverOpenStackResources({
+        accessKeyId: baseInput.accessKeyId,
+        accessKeySecret: baseInput.accessKeySecret,
+        providerConfig: baseInput.providerConfig,
+      })
+      .catch((e) => e);
+    expect(discoverErr.message).toContain('OpenStack 资源发现失败');
+    expect(discoverErr.message).not.toContain('ANOTHER_REMOTE_BODY_LEAK');
+  });
+
+  it('P2: syncs updated providerConfig to sibling regional OpenStack contexts when explicit regionId is saved', async () => {
+    const { db, service } = fixture();
+    mockValidOpenStackBind();
+    await service.saveAccountBinding(baseInput);
+
+    // Simulate a sibling regional context in the same workspace
+    db.cloudAccountContext.findMany.mockResolvedValueOnce([{ id: 'openstack-context-region-two' }]);
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(keystoneTokenResponse(['RegionOne', 'RegionTwo']))
+      .mockResolvedValueOnce(json({ regions: [{ id: 'RegionOne' }, { id: 'RegionTwo' }] }))
+      .mockResolvedValueOnce(json({ availabilityZoneInfo: [{ zoneName: 'nova', zoneState: { available: true } }] }))
+      .mockResolvedValueOnce(
+        json({ networks: [{ id: EXT_NET_ID, name: 'public-ext', 'router:external': true, subnets: [], tags: [] }] }),
+      );
+
+    await service.saveAccountBinding({
+      ...baseInput,
+      providerConfig: {
+        ...baseInput.providerConfig,
+        novncPublicBaseUrl: 'https://novnc-v2.lab.local',
+      },
+    });
+
+    expect(db.cloudAccountContext.update).toHaveBeenCalledWith({
+      where: { id: 'openstack-context-region-two' },
+      data: {
+        providerConfig: expect.objectContaining({
+          novncPublicBaseUrl: 'https://novnc-v2.lab.local',
+        }),
+      },
+    });
+  });
 });

@@ -59,8 +59,8 @@ export async function prepareOpenTofuProviderEnv(input: {
     : input.provider === 'openstack'
       ? OPENSTACK_PROVIDER_SOURCE
       : 'aliyun/alicloud';
-  const expectedOpenStackVersion = input.expectedVersion ?? process.env.OPENSTACK_PROVIDER_VERSION?.trim() ?? OPENSTACK_PROVIDER_VERSION;
-  const expectedOpenStackSha256 = input.expectedSha256 ?? process.env.OPENSTACK_PROVIDER_SHA256?.trim() ?? OPENSTACK_PROVIDER_LINUX_AMD64_SHA256;
+  const expectedOpenStackVersion = input.expectedVersion?.trim() || process.env.OPENSTACK_PROVIDER_VERSION?.trim() || OPENSTACK_PROVIDER_VERSION;
+  const expectedOpenStackSha256 = input.expectedSha256?.trim() || process.env.OPENSTACK_PROVIDER_SHA256?.trim() || OPENSTACK_PROVIDER_LINUX_AMD64_SHA256;
   if (input.provider === 'tencent_cloud' && input.providerZipPath && path.basename(input.providerZipPath) !== 'terraform-provider-tencentcloud_1.83.34-range.1_linux_amd64.zip') throw new Error('Tencent execution requires the pinned durable ClientToken provider');
   if (input.provider === 'openstack' && input.providerZipPath && path.basename(input.providerZipPath) !== `terraform-provider-openstack_${expectedOpenStackVersion}_linux_amd64.zip`) {
     throw new Error(`OpenStack execution requires pinned provider archive terraform-provider-openstack_${expectedOpenStackVersion}_linux_amd64.zip`);

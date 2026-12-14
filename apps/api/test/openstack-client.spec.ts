@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import * as http from 'node:http';
+import { Readable } from 'node:stream';
 import {
   clearOpenStackTokenCache,
+  nodeTlsRequest,
   OpenStackClient,
   OpenStackRequestError,
 } from '../src/admin/openstack-client';
@@ -123,22 +126,26 @@ describe('OpenStack types, identifiers, accountUid, and region/AZ validation', (
     expect(isOpenStackIdentifier('not-a-uuid')).toBe(false);
   });
 
-  it('normalizes authUrl and produces distinct collision-free accountUid per cluster', () => {
-    const a1 = buildOpenStackAccountUid('https://OS-A.example.com:443/v3/', PROJECT_ID);
+  it('normalizes authUrl (including /v3 and lowercase projectId) and blocks metadata endpoints', () => {
+    const a1 = buildOpenStackAccountUid('https://OS-A.example.com:443/v3/', PROJECT_ID.toUpperCase());
     const a2 = buildOpenStackAccountUid('https://os-a.example.com/v3', PROJECT_ID);
+    const a3 = buildOpenStackAccountUid('https://os-a.example.com', PROJECT_ID);
     const b1 = buildOpenStackAccountUid('https://os-b.example.com/v3', PROJECT_ID);
 
     expect(a1).toBe(a2);
+    expect(a1).toBe(a3);
     expect(a1).not.toBe(b1);
     const expectedPrefix = createHash('sha256')
       .update('https://os-a.example.com/v3')
       .digest('hex')
       .slice(0, 8);
-    expect(a1).toBe(`${expectedPrefix}:${PROJECT_ID}`);
+    expect(a1).toBe(`${expectedPrefix}:${PROJECT_ID.toLowerCase()}`);
 
     expect(() => normalizeOpenStackAuthUrl('ftp://bad.local/v3')).toThrow('http or https');
     expect(() => normalizeOpenStackAuthUrl('https://user:pass@os.local/v3')).toThrow('credentials');
     expect(() => normalizeOpenStackAuthUrl('https://os.local/v3?foo=bar')).toThrow('query');
+    expect(() => normalizeOpenStackAuthUrl('http://169.254.169.254/v3')).toThrow('metadata');
+    expect(() => rewriteNoVncConsoleUrl('javascript:alert(1)')).toThrow('http or https');
   });
 
   it('relaxes region and AZ validation for OpenStack while keeping Alibaba/Tencent strict', () => {
@@ -576,5 +583,242 @@ describe('OpenStackClient Keystone v3 auth, caching, catalog, and service method
     await client.deleteSnapshot(SNAPSHOT_UUID);
     await client.deleteVolume(VOLUME_UUID, { cascade: true });
     expect(String(fetchMock.mock.calls[12][0])).toContain(`volumes/${VOLUME_UUID}?cascade=true`);
+  });
+
+  it('P0-1: blocks cross-origin, protocol-downgrade, and credential-bearing pagination next links', async () => {
+    const crossOriginFetch = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse({
+          images: [{ id: IMAGE_UUID, name: 'u1', status: 'active' }],
+          next: 'https://attacker.evil.example/steal-token',
+        }),
+      );
+    const client = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: crossOriginFetch,
+    });
+    await expect(client.listImages()).rejects.toMatchObject({
+      status: 502,
+      code: 'UNTRUSTED_PAGINATION_URL',
+    });
+    // Must never send X-Auth-Token to attacker host (only 1 auth + 1 page-1 call)
+    expect(crossOriginFetch).toHaveBeenCalledTimes(2);
+
+    clearOpenStackTokenCache();
+    const downgradeFetch = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse({
+          flavors: [{ id: 'flv-1', name: 'm1.small', vcpus: 2, ram: 4096, disk: 40 }],
+          flavors_links: [{ rel: 'next', href: 'http://nova.regionone.local:8774/v2.1/flavors/detail?marker=flv-1' }],
+        }),
+      );
+    const downgradeClient = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: downgradeFetch,
+    });
+    await expect(downgradeClient.listFlavors()).rejects.toMatchObject({
+      status: 502,
+      code: 'UNTRUSTED_PAGINATION_URL',
+    });
+    expect(downgradeFetch).toHaveBeenCalledTimes(2);
+
+    clearOpenStackTokenCache();
+    const credLinkFetch = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse({
+          servers: [{ id: SERVER_UUID, name: 'vm-1', status: 'ACTIVE', addresses: {}, metadata: {} }],
+          servers_links: [{ rel: 'next', href: 'https://user:pass@nova.regionone.local:8774/v2.1/servers/detail?marker=1' }],
+        }),
+      );
+    const credClient = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: credLinkFetch,
+    });
+    await expect(credClient.listServers()).rejects.toMatchObject({
+      status: 502,
+      code: 'UNTRUSTED_PAGINATION_URL',
+    });
+    expect(credLinkFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('P1-1: scrubs active session token and rebuild adminPass from errors and constrains error.code', async () => {
+    const secretToken = 'tok-live-secret-987654';
+    const adminPass = 'RebuildAdminP@ss!99';
+    const fetchMock = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(tokenResponse({ token: secretToken }))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            'bad<injected>code with spaces': {
+              message: `Failed for token ${secretToken} with pass ${adminPass}`,
+            },
+          },
+          400,
+        ),
+      );
+
+    const client = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: fetchMock,
+    });
+
+    const err = await client
+      .serverAction(SERVER_UUID, 'rebuild', { rebuild: { imageRef: IMAGE_UUID, adminPass } })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(OpenStackRequestError);
+    expect(err.code).toBe('HTTP_400');
+    expect(err.message).not.toContain(secretToken);
+    expect(err.message).not.toContain(adminPass);
+  });
+
+  it('P1-3: blocks silent HTTPS to HTTP catalog endpoint downgrade and invalid catalog URLs', async () => {
+    const httpOnlyCatalog = [
+      {
+        type: 'compute',
+        name: 'nova',
+        endpoints: [
+          { interface: 'internal', region_id: 'RegionOne', region: 'RegionOne', url: 'http://nova-int.regionone.local:8774/v2.1' },
+        ],
+      },
+      {
+        type: 'network',
+        name: 'neutron',
+        endpoints: [
+          { interface: 'public', region_id: 'RegionOne', region: 'RegionOne', url: 'https://user:pass@neutron.regionone.local:9696' },
+          { interface: 'public', region_id: 'RegionOne', region: 'RegionOne', url: 'http://169.254.169.254/latest' },
+        ],
+      },
+    ];
+    const fetchMock = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(tokenResponse({ catalog: httpOnlyCatalog }));
+
+    const client = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: fetchMock,
+    });
+
+    await expect(client.listAvailabilityZones()).rejects.toMatchObject({
+      status: 502,
+      code: 'INSECURE_ENDPOINT_DOWNGRADE',
+    });
+    await expect(client.listExternalNetworks()).rejects.toMatchObject({
+      status: 404,
+      code: 'ENDPOINT_NOT_FOUND',
+    });
+  });
+
+  it('P1-5: does not retry Keystone 401 authentication failure and avoids evicting a concurrently refreshed token', async () => {
+    const auth401Fetch = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValue(jsonResponse({ error: { code: 401, title: 'Unauthorized', message: 'Bad credentials' } }, 401));
+    const badClient = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'bad-id',
+      accessKeySecret: 'bad-secret',
+      regionId: 'RegionOne',
+      fetchImpl: auth401Fetch,
+    });
+
+    await expect(badClient.listAvailabilityZones()).rejects.toMatchObject({
+      status: 401,
+      operation: 'authenticate',
+    });
+    // Must only call Keystone once (no futile retry on auth 401)
+    expect(auth401Fetch).toHaveBeenCalledTimes(1);
+
+    // Concurrent 401 does not wipe a freshly refreshed token
+    clearOpenStackTokenCache();
+    let authCalls = 0;
+    const concurrentFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>(async (url, init) => {
+      const target = String(url);
+      if (target.endsWith('/auth/tokens')) {
+        authCalls += 1;
+        return tokenResponse({ token: `tok-gen-${authCalls}` });
+      }
+      const tokenHeader = new Headers(init?.headers).get('X-Auth-Token');
+      if (tokenHeader === 'tok-gen-1') {
+        return jsonResponse({ error: { message: 'expired' } }, 401);
+      }
+      return jsonResponse({ availabilityZoneInfo: [{ zoneName: 'nova', zoneState: { available: true } }] });
+    });
+
+    const concurrentClient = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: concurrentFetch,
+    });
+
+    const [z1, z2] = await Promise.all([
+      concurrentClient.listAvailabilityZones(),
+      concurrentClient.listAvailabilityZones(),
+    ]);
+    expect(z1).toEqual([{ zoneName: 'nova', available: true }]);
+    expect(z2).toEqual([{ zoneName: 'nova', available: true }]);
+    // At most 2 auth calls (initial + single refresh, never wiped into a 3rd)
+    expect(authCalls).toBe(2);
+  });
+
+  it('P1-2: nodeTlsRequest enforces total timeout and destroys upload stream cleanly', async () => {
+    const server = http.createServer((_req, _res) => {
+      // Intentionally never respond to exercise total request timeout + upload stream cleanup.
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    const uploadStream = new Readable({
+      read() {
+        // Keep stream open until destroyed by timeout
+      },
+    });
+
+    try {
+      await expect(
+        nodeTlsRequest({
+          url: `http://127.0.0.1:${port}/upload`,
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: uploadStream,
+          timeoutMs: 80,
+          insecure: false,
+        }),
+      ).rejects.toThrow('timed out');
+      expect(uploadStream.destroyed).toBe(true);
+    } finally {
+      uploadStream.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

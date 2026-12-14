@@ -172,5 +172,25 @@ describe('provider mirror publication across concurrent jobs', () => {
     expect(await fs.readFile(unpackedEnv.TF_CLI_CONFIG_FILE!, 'utf8')).toContain(
       `registry.opentofu.org/${OPENSTACK_PROVIDER_SOURCE}`,
     );
+
+    // P2: Empty env overrides fall back to pinned defaults instead of treating '' as valid
+    const prevSha = process.env.OPENSTACK_PROVIDER_SHA256;
+    const prevVer = process.env.OPENSTACK_PROVIDER_VERSION;
+    try {
+      process.env.OPENSTACK_PROVIDER_SHA256 = '';
+      process.env.OPENSTACK_PROVIDER_VERSION = '';
+      const fallbackEnv = await prepareOpenTofuProviderEnv({
+        provider: 'openstack',
+        workspacesRootDir: root,
+        unpackedMirrorRootDir,
+        providerZipPath: source,
+      });
+      expect(fallbackEnv.TF_CLI_CONFIG_FILE).toContain(`tofu-openstack-unpacked-${OPENSTACK_PROVIDER_LINUX_AMD64_SHA256}.tfrc`);
+    } finally {
+      if (prevSha === undefined) delete process.env.OPENSTACK_PROVIDER_SHA256;
+      else process.env.OPENSTACK_PROVIDER_SHA256 = prevSha;
+      if (prevVer === undefined) delete process.env.OPENSTACK_PROVIDER_VERSION;
+      else process.env.OPENSTACK_PROVIDER_VERSION = prevVer;
+    }
   });
 });

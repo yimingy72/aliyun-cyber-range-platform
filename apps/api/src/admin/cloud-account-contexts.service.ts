@@ -400,7 +400,7 @@ export class CloudAccountContextsService {
       return { ok: true as const, provider: 'openstack' as const, ...result };
     } catch (error) {
       if (error instanceof OpenStackRequestError) {
-        throw new BadRequestException(`OpenStack 连通性测试失败（${error.code}）：${error.message}`);
+        throw new BadRequestException(`OpenStack 连通性测试失败（${error.code}），请检查 Keystone 端点、凭据与网络连通性。`);
       }
       throw error;
     }
@@ -414,7 +414,7 @@ export class CloudAccountContextsService {
       return { ok: true as const, provider: 'openstack' as const, cloudAccountContextId: context.id, ...result };
     } catch (error) {
       if (error instanceof OpenStackRequestError) {
-        throw new BadRequestException(`OpenStack 连通性测试失败（${error.code}）：${error.message}`);
+        throw new BadRequestException(`OpenStack 连通性测试失败（${error.code}），请检查 Keystone 端点、凭据与网络连通性。`);
       }
       throw error;
     }
@@ -475,7 +475,7 @@ export class CloudAccountContextsService {
       };
     } catch (error) {
       if (error instanceof OpenStackRequestError) {
-        throw new BadRequestException(`OpenStack 资源发现失败（${error.code}）：${error.message}`);
+        throw new BadRequestException(`OpenStack 资源发现失败（${error.code}），请检查 Keystone 端点、凭据与对应服务权限。`);
       }
       throw error;
     }
@@ -733,6 +733,27 @@ export class CloudAccountContextsService {
             await tx.cloudAccountContext.update({ where: { id: region.id }, data: { status: 'ready', accessKeyId: context.accessKeyId,
               accessKeySecret: encryptCloudCredential(input.accessKeySecret.trim(), { ...context, regionId: region.regionId }, encryptionKey),
               ...(data.providerConfig !== undefined ? { providerConfig: data.providerConfig } : {}) } });
+          }
+        } else if (
+          data.provider === 'openstack' &&
+          data.providerConfig !== undefined &&
+          JSON.stringify(existing?.providerConfig ?? null) !== JSON.stringify(data.providerConfig)
+        ) {
+          const siblingRegions = await tx.cloudAccountContext.findMany({
+            where: {
+              cloudWorkspaceId: workspace.id,
+              provider: 'openstack',
+              accountUid: data.accountUid,
+              id: { not: context.id },
+              status: 'ready',
+            },
+            select: { id: true },
+          });
+          for (const sibling of siblingRegions) {
+            await tx.cloudAccountContext.update({
+              where: { id: sibling.id },
+              data: { providerConfig: data.providerConfig },
+            });
           }
         }
         await tx.cloudWorkspace.update({ where: { id: workspace.id }, data: {

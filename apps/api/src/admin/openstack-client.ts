@@ -6,8 +6,10 @@ import { Readable } from 'node:stream';
 import { retryReadOnlyCloudRequest } from '../provisioning/provision-perf.utils';
 import {
   buildOpenStackAccountUid,
+  isBlockedMetadataHost,
   isOpenStackIdentifier,
   normalizeOpenStackAuthUrl,
+  normalizeOpenStackKeystoneV3Url,
   rewriteNoVncConsoleUrl,
   type OpenStackAuthSession,
   type OpenStackAvailabilityZone,
@@ -47,6 +49,8 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 300_000;
 const TOKEN_REFRESH_LEAD_MS = 60_000;
 const MAX_PAGINATION_PAGES = 100;
+const MAX_TOKEN_CACHE_ENTRIES = 128;
+const SAFE_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 const SERVICE_TYPE_ALIASES: Record<OpenStackServiceType, readonly string[]> = {
@@ -67,6 +71,22 @@ const inFlightAuth = new Map<string, Promise<OpenStackAuthSession>>();
 export function clearOpenStackTokenCache(): void {
   tokenCache.clear();
   inFlightAuth.clear();
+}
+
+function storeCachedToken(cacheKey: string, session: OpenStackAuthSession): void {
+  const now = Date.now();
+  for (const [key, entry] of tokenCache.entries()) {
+    if (entry.session.expiresAt.getTime() - now <= TOKEN_REFRESH_LEAD_MS) {
+      tokenCache.delete(key);
+    }
+  }
+  tokenCache.delete(cacheKey);
+  while (tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
+    const oldestKey = tokenCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    tokenCache.delete(oldestKey);
+  }
+  tokenCache.set(cacheKey, { session });
 }
 
 export class OpenStackRequestError extends Error {
@@ -108,6 +128,7 @@ type LowLevelRequestOptions = {
   retryable?: boolean;
   service: string;
   operation: string;
+  extraSecrets?: readonly string[];
 };
 
 function hashShort(value: string): string {
@@ -182,6 +203,9 @@ function toWebReadableStream(data: AsyncIterable<Uint8Array>): ReadableStream<Ui
 }
 
 function toNodeReadable(data: OpenStackUploadStreamData): Readable {
+  if (data instanceof Readable) {
+    return data;
+  }
   if (data instanceof Uint8Array || Buffer.isBuffer(data)) {
     return Readable.from([Buffer.from(data)]);
   }
@@ -191,7 +215,7 @@ function toNodeReadable(data: OpenStackUploadStreamData): Readable {
   return Readable.from(data);
 }
 
-async function nodeTlsRequest(input: {
+export async function nodeTlsRequest(input: {
   url: string;
   method: string;
   headers: Record<string, string>;
@@ -212,7 +236,52 @@ async function nodeTlsRequest(input: {
     : undefined;
 
   return new Promise<Response>((resolve, reject) => {
-    const req = transport.request(
+    let settled = false;
+    let readable: Readable | null = null;
+    let activeRes: http.IncomingMessage | null = null;
+    let req: http.ClientRequest | null = null;
+
+    const cleanup = (destroyStreams: boolean) => {
+      clearTimeout(totalTimer);
+      if (destroyStreams) {
+        if (readable) {
+          try {
+            if (req) readable.unpipe(req);
+          } catch {
+            // ignore unpipe error during teardown
+          }
+          if (!readable.destroyed) readable.destroy();
+        }
+        if (activeRes && !activeRes.destroyed) {
+          activeRes.destroy();
+        }
+        if (req && !req.destroyed) {
+          req.destroy();
+        }
+      }
+      agent?.destroy();
+    };
+
+    const finishResolve = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      cleanup(false);
+      resolve(response);
+    };
+
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup(true);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+
+    const totalTimer = setTimeout(() => {
+      finishReject(new Error('OpenStack request timed out'));
+    }, Math.max(1, input.timeoutMs));
+    totalTimer.unref?.();
+
+    req = transport.request(
       parsed,
       {
         method: input.method,
@@ -221,33 +290,56 @@ async function nodeTlsRequest(input: {
         timeout: input.timeoutMs,
       },
       (res) => {
+        activeRes = res;
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer | string) => {
           chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
         });
-        res.on('end', () => {
-          const status = res.statusCode ?? 500;
-          const headers = new Headers();
-          for (const [key, value] of Object.entries(res.headers)) {
-            if (value === undefined) continue;
-            if (Array.isArray(value)) {
-              for (const item of value) headers.append(key, item);
-            } else {
-              headers.set(key, value);
-            }
-          }
-          const rawBody = Buffer.concat(chunks);
-          const nullBodyStatus = status === 204 || status === 205 || status === 304;
-          resolve(new Response(nullBodyStatus ? null : rawBody, { status, headers }));
+        res.on('aborted', () => {
+          finishReject(new Error('OpenStack response stream aborted prematurely'));
         });
-        res.on('error', reject);
+        res.on('close', () => {
+          if (!settled && !res.complete) {
+            finishReject(new Error('OpenStack response closed before completion'));
+          }
+        });
+        res.on('end', () => {
+          try {
+            const status = res.statusCode ?? 500;
+            const headers = new Headers();
+            for (const [key, value] of Object.entries(res.headers)) {
+              if (value === undefined) continue;
+              if (Array.isArray(value)) {
+                for (const item of value) headers.append(key, item);
+              } else {
+                headers.set(key, value);
+              }
+            }
+            const rawBody = Buffer.concat(chunks);
+            const nullBodyStatus = status === 204 || status === 205 || status === 304;
+            finishResolve(new Response(nullBodyStatus ? null : rawBody, { status, headers }));
+          } catch (error) {
+            finishReject(error);
+          }
+        });
+        res.on('error', finishReject);
       },
     );
 
     req.on('timeout', () => {
-      req.destroy(new Error('OpenStack request timed out'));
+      finishReject(new Error('OpenStack request timed out'));
     });
-    req.on('error', reject);
+    req.on('error', finishReject);
+    req.on('close', () => {
+      if (!settled && readable && !readable.readableEnded) {
+        try {
+          if (req) readable.unpipe(req);
+        } catch {
+          // ignore
+        }
+        if (!readable.destroyed) readable.destroy();
+      }
+    });
 
     if (input.body === undefined) {
       req.end();
@@ -257,9 +349,13 @@ async function nodeTlsRequest(input: {
       req.end(input.body);
       return;
     }
-    const readable = toNodeReadable(input.body);
-    readable.on('error', (error) => req.destroy(error));
-    readable.pipe(req);
+    try {
+      readable = toNodeReadable(input.body);
+      readable.on('error', finishReject);
+      readable.pipe(req);
+    } catch (error) {
+      finishReject(error);
+    }
   });
 }
 
@@ -591,7 +687,7 @@ export class OpenStackClient {
 
   constructor(private readonly config: OpenStackClientConfig) {
     this.normalizedAuthUrl = normalizeOpenStackAuthUrl(config.authUrl);
-    this.keystoneBaseUrl = ensureVersionedBaseUrl(this.normalizedAuthUrl, 'v3');
+    this.keystoneBaseUrl = normalizeOpenStackKeystoneV3Url(this.normalizedAuthUrl);
     if (config.authType !== 'application_credential' && config.authType !== 'password') {
       throw new OpenStackRequestError({
         status: 400,
@@ -810,7 +906,7 @@ export class OpenStackClient {
       const link = Array.isArray(data?.flavors_links)
         ? data.flavors_links.find((entry) => entry?.rel === 'next' && typeof entry.href === 'string')
         : undefined;
-      nextUrl = link?.href && link.href !== currentUrl ? this.resolveNextLink(base, link.href) : null;
+      nextUrl = link?.href && link.href !== currentUrl ? this.resolveNextLink(base, link.href, 'compute', 'listFlavors') : null;
     }
 
     return results;
@@ -901,7 +997,7 @@ export class OpenStackClient {
       const link = Array.isArray(data?.servers_links)
         ? data.servers_links.find((entry) => entry?.rel === 'next' && typeof entry.href === 'string')
         : undefined;
-      nextUrl = link?.href && link.href !== currentUrl ? this.resolveNextLink(base, link.href) : null;
+      nextUrl = link?.href && link.href !== currentUrl ? this.resolveNextLink(base, link.href, 'compute', 'listServers') : null;
     }
 
     return results;
@@ -962,14 +1058,18 @@ export class OpenStackClient {
       }
     }
 
-    await this.authedRequest({
+    const response = await this.authedRequest({
       method: 'POST',
       url,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       service: 'compute',
       operation: `serverAction:${action}`,
+      ...(action === 'rebuild' && options.rebuild?.adminPass
+        ? { extraSecrets: [options.rebuild.adminPass] }
+        : {}),
     });
+    void response.body?.cancel();
   }
 
   async createServerImage(
@@ -1315,7 +1415,7 @@ export class OpenStackClient {
       options.regionId,
     );
     try {
-      await this.authedRequest({
+      const response = await this.authedRequest({
         method: 'PUT',
         url,
         headers: { 'Content-Type': 'application/json' },
@@ -1326,6 +1426,7 @@ export class OpenStackClient {
         service: 'network',
         operation: 'removeRouterInterface',
       });
+      void response.body?.cancel();
     } catch (error) {
       if (options.ignoreNotFound && error instanceof OpenStackRequestError && error.status === 404) {
         return;
@@ -1433,7 +1534,7 @@ export class OpenStackClient {
         results.push(parseImage(item));
       }
       const nextRaw = typeof data?.next === 'string' && data.next.trim() ? data.next.trim() : null;
-      const resolvedNext = nextRaw ? this.resolveNextLink(rawBase, nextRaw) : null;
+      const resolvedNext = nextRaw ? this.resolveNextLink(rawBase, nextRaw, 'image', 'listImages') : null;
       nextUrl = resolvedNext && resolvedNext !== currentUrl ? resolvedNext : null;
     }
 
@@ -1498,7 +1599,7 @@ export class OpenStackClient {
       undefined,
       options.regionId,
     );
-    await this.authedRequest({
+    const response = await this.authedRequest({
       method: 'PUT',
       url,
       headers: {
@@ -1513,6 +1614,7 @@ export class OpenStackClient {
       operation: 'uploadImageDataStream',
       allow401Retry: data instanceof Uint8Array || Buffer.isBuffer(data),
     });
+    void response.body?.cancel();
   }
 
   async deleteImage(imageId: string, options: OpenStackDeleteOptions = {}): Promise<void> {
@@ -1804,7 +1906,7 @@ export class OpenStackClient {
       resolvedRegion: this.config.regionId || catalogRegions[0],
     };
 
-    tokenCache.set(this.cacheKey, { session });
+    storeCachedToken(this.cacheKey, session);
     return session;
   }
 
@@ -1819,6 +1921,20 @@ export class OpenStackClient {
     return [...regions];
   }
 
+  private validateCatalogEndpointUrl(rawUrl: string): URL | null {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || /[\r\n\t\s]/.test(trimmed)) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (parsed.username !== '' || parsed.password !== '') return null;
+      if (isBlockedMetadataHost(parsed.hostname)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
   private tryResolveEndpoint(
     session: OpenStackAuthSession,
     serviceType: OpenStackServiceType,
@@ -1826,10 +1942,13 @@ export class OpenStackClient {
   ): string | null {
     const aliases = SERVICE_TYPE_ALIASES[serviceType];
     const targetRegion = (regionId ?? this.config.regionId)?.trim();
-    const interfaceOrder: readonly string[] =
-      this.config.endpointInterface === 'internal'
-        ? ['internal', 'public']
-        : ['public', 'internal'];
+    const authIsHttps = this.normalizedAuthUrl.startsWith('https://');
+    const explicitInternal = this.config.endpointInterface === 'internal';
+    const interfaceOrder: readonly string[] = explicitInternal
+      ? ['internal', 'public']
+      : ['public', 'internal'];
+
+    let sawInsecureFallback = false;
 
     for (const alias of aliases) {
       const matchingServices = session.catalog.filter((svc) => svc.type === alias);
@@ -1841,11 +1960,29 @@ export class OpenStackClient {
         : endpoints;
 
       for (const iface of interfaceOrder) {
-        const found = regionMatched.find((ep) => ep.interface === iface && ep.url.trim());
-        if (found) {
-          return found.url.trim().replace(/\/+$/, '');
+        const candidates = regionMatched.filter((ep) => ep.interface === iface && ep.url.trim());
+        for (const candidate of candidates) {
+          const parsed = this.validateCatalogEndpointUrl(candidate.url);
+          if (!parsed) continue;
+          // Prevent silent HTTPS -> HTTP downgrade when authUrl is HTTPS and internal interface was not explicitly opted into.
+          if (authIsHttps && !explicitInternal && parsed.protocol !== 'https:') {
+            sawInsecureFallback = true;
+            continue;
+          }
+          return candidate.url.trim().replace(/\/+$/, '');
         }
       }
+    }
+
+    if (sawInsecureFallback) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'INSECURE_ENDPOINT_DOWNGRADE',
+        message: `Refusing to downgrade HTTPS OpenStack session to plaintext HTTP endpoint for service '${serviceType}'`,
+        service: serviceType,
+        operation: 'resolveEndpoint',
+        retryable: false,
+      });
     }
     return null;
   }
@@ -1881,12 +2018,43 @@ export class OpenStackClient {
     return { url: appendQuery(base, path, query), session };
   }
 
-  private resolveNextLink(serviceBaseUrl: string, nextHref: string): string {
-    if (/^https?:\/\//i.test(nextHref)) {
-      return nextHref;
+  private resolveNextLink(
+    serviceBaseUrl: string,
+    nextHref: string,
+    service = 'openstack',
+    operation = 'paginate',
+  ): string {
+    let base: URL;
+    let resolved: URL;
+    try {
+      base = new URL(serviceBaseUrl);
+      resolved = new URL(nextHref, base);
+    } catch {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'UNTRUSTED_PAGINATION_URL',
+        message: `OpenStack ${service}:${operation} returned an invalid pagination URL`,
+        service,
+        operation,
+        retryable: false,
+      });
     }
-    const origin = new URL(serviceBaseUrl).origin;
-    return `${origin}${nextHref.startsWith('/') ? '' : '/'}${nextHref}`;
+    if (
+      resolved.origin !== base.origin ||
+      resolved.protocol !== base.protocol ||
+      resolved.username !== '' ||
+      resolved.password !== ''
+    ) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'UNTRUSTED_PAGINATION_URL',
+        message: `OpenStack ${service}:${operation} pagination URL crosses origin or protocol boundary`,
+        service,
+        operation,
+        retryable: false,
+      });
+    }
+    return resolved.toString();
   }
 
   private assertPathSegment(value: string, field: string, service: string, operation: string): void {
@@ -1909,12 +2077,13 @@ export class OpenStackClient {
     ignoreNotFound = false,
   ): Promise<void> {
     try {
-      await this.authedRequest({
+      const response = await this.authedRequest({
         method: 'DELETE',
         url,
         service,
         operation,
       });
+      void response.body?.cancel();
     } catch (error) {
       if (ignoreNotFound && error instanceof OpenStackRequestError && error.status === 404) {
         return;
@@ -1937,6 +2106,7 @@ export class OpenStackClient {
       headers: { Accept: 'application/json', ...(input.headers ?? {}) },
     });
     if (response.status === 204) {
+      void response.body?.cancel();
       return {} as T;
     }
     const text = await response.text();
@@ -1967,12 +2137,15 @@ export class OpenStackClient {
     operation: string;
     timeoutMs?: number;
     allow401Retry?: boolean;
+    extraSecrets?: readonly string[];
   }): Promise<Response> {
     const isIdempotentRead = input.method === 'GET' || input.method === 'HEAD';
     const allow401Retry = input.allow401Retry ?? true;
+    let usedToken: string | null = null;
 
     const runWithToken = async (forceRefresh: boolean): Promise<Response> => {
       const session = await this.authenticate({ forceRefresh });
+      usedToken = session.token;
       return this.executeRequest({
         method: input.method,
         url: input.url,
@@ -1985,21 +2158,35 @@ export class OpenStackClient {
         retryable: isIdempotentRead,
         service: input.service,
         operation: input.operation,
+        extraSecrets: [session.token, ...(input.extraSecrets ?? [])],
       });
     };
 
     try {
       return await runWithToken(false);
     } catch (error) {
-      if (allow401Retry && error instanceof OpenStackRequestError && error.status === 401) {
-        tokenCache.delete(this.cacheKey);
-        return runWithToken(true);
+      if (
+        allow401Retry &&
+        usedToken !== null &&
+        error instanceof OpenStackRequestError &&
+        error.status === 401 &&
+        error.operation !== 'authenticate'
+      ) {
+        const cached = tokenCache.get(this.cacheKey);
+        if (cached && cached.session.token === usedToken) {
+          tokenCache.delete(this.cacheKey);
+        }
+        return runWithToken(false);
       }
       throw error;
     }
   }
 
   private async executeRequest(options: LowLevelRequestOptions): Promise<Response> {
+    const activeSecrets = options.extraSecrets?.length
+      ? [...this.secrets, ...options.extraSecrets]
+      : this.secrets;
+
     const runOnce = async (): Promise<Response> => {
       const timeoutMs = options.timeoutMs ?? this.timeoutMs;
       let response: Response;
@@ -2009,7 +2196,7 @@ export class OpenStackClient {
         throw new OpenStackRequestError({
           status: 0,
           code: 'NETWORK_OR_TIMEOUT',
-          message: `OpenStack ${options.service}:${options.operation} network or timeout error: ${sanitizeErrorSnippet(error instanceof Error ? error.message : String(error), this.secrets)}`,
+          message: `OpenStack ${options.service}:${options.operation} network or timeout error: ${sanitizeErrorSnippet(error instanceof Error ? error.message : String(error), activeSecrets)}`,
           service: options.service,
           operation: options.operation,
           retryable: true,
@@ -2017,15 +2204,21 @@ export class OpenStackClient {
       }
 
       if (!response.ok) {
-        const requestId = readSafeRequestId(response.headers, this.secrets);
+        const requestId = readSafeRequestId(response.headers, activeSecrets);
         const bodyText = await response.text().catch(() => '');
         const detail = this.extractErrorDetail(bodyText);
-        const code = detail.code ?? `HTTP_${response.status}`;
-        const snippet = detail.message ? `: ${sanitizeErrorSnippet(detail.message, this.secrets)}` : '';
+        const rawCode = detail.code?.trim();
+        const safeCode =
+          rawCode &&
+          SAFE_ERROR_CODE_PATTERN.test(rawCode) &&
+          !activeSecrets.some((secret) => secret && secret.length >= 4 && rawCode.includes(secret))
+            ? rawCode
+            : `HTTP_${response.status}`;
+        const snippet = detail.message ? `: ${sanitizeErrorSnippet(detail.message, activeSecrets)}` : '';
         throw new OpenStackRequestError({
           status: response.status,
-          code,
-          message: `OpenStack ${options.service}:${options.operation} failed (HTTP ${response.status} ${code})${snippet}`,
+          code: safeCode,
+          message: `OpenStack ${options.service}:${options.operation} failed (HTTP ${response.status} ${safeCode})${snippet}`,
           service: options.service,
           operation: options.operation,
           requestId,

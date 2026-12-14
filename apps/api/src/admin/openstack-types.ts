@@ -390,6 +390,18 @@ export function isOpenStackZoneId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 80 && OPENSTACK_ZONE_PATTERN.test(value);
 }
 
+const METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  '::ffff:169.254.169.254',
+  '::ffff:a9fe:a9fe',
+  'fd00:ec2::254',
+]);
+
+export function isBlockedMetadataHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return METADATA_HOSTS.has(normalized);
+}
+
 export function normalizeOpenStackAuthUrl(authUrl: string): string {
   if (typeof authUrl !== 'string' || !authUrl.trim()) {
     throw new Error('OpenStack authUrl is required');
@@ -409,13 +421,24 @@ export function normalizeOpenStackAuthUrl(authUrl: string): string {
   if (parsed.search || parsed.hash) {
     throw new Error('OpenStack authUrl must not contain query parameters or fragments');
   }
+  if (isBlockedMetadataHost(parsed.hostname)) {
+    throw new Error('OpenStack authUrl must not target cloud metadata endpoints');
+  }
   const pathname = parsed.pathname.replace(/\/+$/, '');
   return `${parsed.origin}${pathname}`;
 }
 
+export function normalizeOpenStackKeystoneV3Url(authUrl: string): string {
+  const normalized = normalizeOpenStackAuthUrl(authUrl);
+  if (/\/v3(?:\/.*)?$/.test(normalized)) {
+    return normalized;
+  }
+  return `${normalized}/v3`;
+}
+
 export function buildOpenStackAccountUid(authUrl: string, projectId: string): string {
-  const normalizedUrl = normalizeOpenStackAuthUrl(authUrl);
-  const trimmedProjectId = typeof projectId === 'string' ? projectId.trim() : '';
+  const normalizedUrl = normalizeOpenStackKeystoneV3Url(authUrl);
+  const trimmedProjectId = typeof projectId === 'string' ? projectId.trim().toLowerCase() : '';
   if (!trimmedProjectId || /\s/.test(trimmedProjectId) || trimmedProjectId.length > 128) {
     throw new Error('OpenStack projectId is required to build accountUid');
   }
@@ -424,11 +447,22 @@ export function buildOpenStackAccountUid(authUrl: string, projectId: string): st
 }
 
 export function rewriteNoVncConsoleUrl(consoleUrl: string, novncPublicBaseUrl?: string): string {
-  if (!novncPublicBaseUrl?.trim()) {
-    return consoleUrl;
+  let target: URL;
+  try {
+    target = new URL(consoleUrl.trim());
+  } catch {
+    throw new Error('OpenStack noVNC console URL is invalid');
   }
-  const target = new URL(consoleUrl);
-  const publicBase = new URL(novncPublicBaseUrl.trim());
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    throw new Error('OpenStack noVNC console URL must use http or https protocol');
+  }
+  if (target.username || target.password) {
+    throw new Error('OpenStack noVNC console URL must not embed credentials');
+  }
+  if (!novncPublicBaseUrl?.trim()) {
+    return target.toString();
+  }
+  const publicBase = new URL(normalizeOpenStackAuthUrl(novncPublicBaseUrl));
   const basePath = publicBase.pathname.replace(/\/+$/, '');
   const rewrittenPath =
     basePath && !target.pathname.startsWith(`${basePath}/`) && target.pathname !== basePath

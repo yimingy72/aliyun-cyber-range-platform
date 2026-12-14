@@ -135,3 +135,84 @@ test('seed-provider-mirror.sh skips missing OpenStack archive gracefully and unp
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('P0-2: seed-provider-mirror.sh boots pure OpenStack host without Alibaba or Tencent ZIPs and respects *_PROVIDER_REQUIRED', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openstack-only-seed-'));
+  const emptyAliMirror = path.join(tempRoot, 'empty-ali-mirror');
+  const osMirror = path.join(tempRoot, 'os-mirror');
+  const workspacesRoot = path.join(tempRoot, 'workspaces');
+
+  try {
+    fs.mkdirSync(emptyAliMirror, { recursive: true });
+    const osZipDir = path.join(osMirror, 'registry.opentofu.org/terraform-provider-openstack/openstack');
+    fs.mkdirSync(osZipDir, { recursive: true });
+    const osBin = path.join(tempRoot, 'terraform-provider-openstack_v3.5.1');
+    fs.writeFileSync(osBin, '#!/bin/sh\necho os-only\n', { mode: 0o755 });
+    const osZip = path.join(osZipDir, 'terraform-provider-openstack_3.5.1_linux_amd64.zip');
+    execFileSync('zip', ['-j', '-q', osZip, osBin]);
+    const osSha = sha256(fs.readFileSync(osZip));
+
+    // Pure OpenStack host: Alibaba & Tencent archives do not exist, only OpenStack exists -> succeeds!
+    const out = execFileSync(
+      '/bin/sh',
+      [
+        seedScriptPath,
+        'node',
+        '-e',
+        'console.log(JSON.stringify({ ali: process.env.OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT || "", tc: process.env.TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT || "", os: process.env.OPENSTACK_PROVIDER_UNPACKED_MIRROR_ROOT || "" }))',
+      ],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          OPENTOFU_PROVIDER_MIRROR_ROOT: emptyAliMirror,
+          OPENTOFU_WORKSPACES_ROOT: workspacesRoot,
+          TENCENTCLOUD_PROVIDER_ZIP_PATH: path.join(tempRoot, 'missing-tencent.zip'),
+          OPENSTACK_PROVIDER_VERSION: '3.5.1',
+          OPENSTACK_PROVIDER_SHA256: osSha,
+          OPENSTACK_PROVIDER_ZIP_PATH: osZip,
+        },
+        encoding: 'utf8',
+      },
+    ).trim();
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.ali, '');
+    assert.equal(parsed.tc, '');
+    assert.ok(parsed.os.endsWith(osSha));
+
+    // Explicit ALICLOUD_PROVIDER_REQUIRED=1 fails fast when Alibaba archive is missing
+    assert.throws(() =>
+      execFileSync('/bin/sh', [seedScriptPath, 'true'], {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          OPENTOFU_PROVIDER_MIRROR_ROOT: emptyAliMirror,
+          OPENTOFU_WORKSPACES_ROOT: workspacesRoot,
+          ALICLOUD_PROVIDER_REQUIRED: '1',
+          OPENSTACK_PROVIDER_VERSION: '3.5.1',
+          OPENSTACK_PROVIDER_SHA256: osSha,
+          OPENSTACK_PROVIDER_ZIP_PATH: osZip,
+        },
+        stdio: 'pipe',
+      }),
+    );
+
+    // Zero providers present at all fails fast with clear error
+    assert.throws(() =>
+      execFileSync('/bin/sh', [seedScriptPath, 'true'], {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          OPENTOFU_PROVIDER_MIRROR_ROOT: emptyAliMirror,
+          OPENTOFU_WORKSPACES_ROOT: workspacesRoot,
+          TENCENTCLOUD_PROVIDER_ZIP_PATH: path.join(tempRoot, 'missing-tc.zip'),
+          OPENSTACK_PROVIDER_ZIP_PATH: path.join(tempRoot, 'missing-os.zip'),
+        },
+        stdio: 'pipe',
+      }),
+    );
+  } finally {
+    makeWritableRecursive(tempRoot);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
