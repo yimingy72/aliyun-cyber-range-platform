@@ -17,6 +17,11 @@ export class TeachingTheoryContentController {
     return this.content.uploadAttachment(request, file);
   }
 
+  @Delete('attachments/:attachmentId') @Header('Cache-Control', 'no-store')
+  deleteAttachment(@Req() request: AuthenticatedPlatformRequest, @Param('attachmentId') attachmentId: string) {
+    return this.content.deleteAttachment(request, attachmentId);
+  }
+
   @Get('template-candidates') @Header('Cache-Control', 'no-store')
   templateCandidates(@Req() request: AuthenticatedPlatformRequest, @Query() query: TheoryListQuery) {
     return this.content.templateCandidates(request, query);
@@ -57,7 +62,7 @@ export class TeachingTheoryContentController {
     return this.content.selectionScores(request, versionIds);
   }
 
-  @Get('questions/:id/attachments/:attachmentId') @Header('Cache-Control', 'no-store') @Header('X-Content-Type-Options', 'nosniff')
+  @Get('questions/:id/attachments/:attachmentId') @Header('Cache-Control', 'private, no-store') @Header('X-Content-Type-Options', 'nosniff')
   async attachment(@Req() request: AuthenticatedPlatformRequest, @Param('id') id: string, @Param('attachmentId') attachmentId: string,
     @Query('versionId') versionId?: string) {
     return attachmentFile(await this.content.questionAttachment(request, id, attachmentId, versionId));

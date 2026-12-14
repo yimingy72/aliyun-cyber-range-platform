@@ -1,0 +1,103 @@
+# OpenStack private-cloud Caddy reverse proxy configuration (HTTPS-only production default).
+#
+# Modes:
+# - Default (production): serves HTTPS on :443 with Caddy's persisted internal CA (`tls internal`,
+#   zero Let's Encrypt / internet dependency) and issues HTTP 308 permanent redirects on :80 so
+#   OIDC tokens, session cookies, and noVNC traffic are never exposed in plaintext.
+# - Enterprise custom certificate: mount cert/key into caddy-direct and replace
+#   `tls internal` with `tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem`.
+# - Private-network HTTP-only lab testing: explicitly opt in by setting
+#   `CADDY_OPENSTACK_CONFIG=./Caddyfile.openstack.http` in `.env`.
+{
+	auto_https {$CADDY_AUTO_HTTPS:disable_redirects}
+	default_sni {$CADDY_PUBLIC_HOST:localhost}
+}
+
+(cyber_range_routes) {
+	encode zstd gzip
+
+	# Streaming image import uploads (large qcow2/raw/vmdk bodies and extended timeouts).
+	handle /api/admin/image-imports/* {
+		request_body {
+			max_size {$CADDY_IMAGE_IMPORT_MAX_BODY:50GB}
+		}
+		uri strip_prefix /api
+		reverse_proxy api:3001 {
+			flush_interval -1
+			transport http {
+				dial_timeout 30s
+				read_timeout 2h
+				write_timeout 2h
+				response_header_timeout 2h
+			}
+		}
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:3001
+	}
+
+	# OpenStack Nova noVNC proxy (WebSocket Upgrade + prefix strip + Host/X-Forwarded-* passthrough).
+	# Production: set OPENSTACK_NOVNC_UPSTREAM to OpenStack controller nova-novncproxy (<ip>:6080).
+	handle_path /vnc-proxy/* {
+		reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
+			flush_interval -1
+			header_up Host {http.request.host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Host {http.request.host}
+			header_up X-Forwarded-Proto {http.request.scheme}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Prefix /vnc-proxy
+			transport http {
+				dial_timeout 15s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	handle /realms/* {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Proto {http.request.scheme}
+		}
+	}
+
+	handle /resources/* {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Proto {http.request.scheme}
+		}
+	}
+
+	handle /.well-known/oauth-protected-resource/mcp {
+		reverse_proxy mcp:8787
+	}
+
+	handle /mcp/oauth/* {
+		reverse_proxy mcp:8787
+	}
+
+	handle /.well-known/oauth-authorization-server {
+		reverse_proxy mcp:8787
+	}
+
+	handle /mcp {
+		reverse_proxy mcp:8787
+	}
+
+	handle /healthz {
+		reverse_proxy mcp:8787
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+https://{$CADDY_PUBLIC_HOST:localhost} {
+	tls internal
+	import cyber_range_routes
+}
+
+:80 {
+	redir https://{$CADDY_PUBLIC_HOST:localhost}{uri} 308
+}
