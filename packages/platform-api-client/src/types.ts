@@ -19,12 +19,58 @@ export type CloudWorkspaceCapabilities = {
   provisioning: boolean;
   rangeProvisioning?: boolean;
   imageImport: boolean;
+  imageExport?: boolean;
+  objectStorage?: boolean;
   billingSync: boolean;
   powerControl?: boolean;
   nodeReset?: boolean;
   expiryUpdate?: boolean;
   guestDnsCommand?: boolean;
   platformBackup?: boolean;
+};
+
+export type OpenStackCompatibilityPreset = 'default' | 'legacy_os';
+export type OpenStackGlanceHardwareProperties = {
+  hw_disk_bus?: 'virtio' | 'sata' | 'ide' | 'scsi';
+  hw_vif_model?: 'virtio' | 'e1000' | 'rtl8139';
+  hw_machine_type?: 'pc' | 'q35';
+  hw_video_model?: 'cirrus' | 'vga' | 'qxl' | 'virtio';
+  os_type?: 'linux' | 'windows';
+  hw_qemu_guest_agent?: 'yes' | 'no';
+};
+export type ImageImportUploadStrategy = 'auto' | 'stream' | 'swift_slo';
+export type ImageExportMode = 'swift_temp_url' | 'stream_proxy';
+export type ImageExportStatus = 'exporting' | 'ready' | 'failed' | 'cancelled' | 'expired';
+export type CreateImageExportInput = {
+  platformImageAssetId?: string;
+  snapshotId?: string;
+  ttlSeconds?: number;
+  fileName?: string;
+};
+export type ImageExportTask = {
+  id: string;
+  cloudProvider: 'openstack';
+  cloudWorkspaceId: string;
+  cloudAccountContextId: string;
+  regionId: string;
+  imageId: string;
+  sourceSnapshotId: string | null;
+  platformImageAssetId: string | null;
+  displayName: string;
+  diskFormat: string;
+  fileName: string;
+  mode: ImageExportMode;
+  status: ImageExportStatus;
+  downloadUrl: string | null;
+  sizeBytes: number | null;
+  expiresAt: string;
+  completedAt: string | null;
+  objectDeletedAt: string | null;
+  errorMessage: string | null;
+  ownerUserId: string;
+  creatorUserId: string | null;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type RangeTemplateView = 'platform' | 'mine';

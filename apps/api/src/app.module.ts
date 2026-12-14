@@ -68,6 +68,9 @@ import { ImageImportsController } from './admin/image-imports.controller';
 import { ImageImportsService } from './admin/image-imports.service';
 import { TencentCosManagedBucketService, TENCENT_COS_BUCKETS } from './admin/tencent-cos-managed-bucket.service';
 import { ImageImportsWorkerService } from './admin/image-imports-worker.service';
+import { ImageExportsController } from './admin/image-exports.controller';
+import { ImageExportsService } from './admin/image-exports.service';
+import { ImageExportsWorkerService } from './admin/image-exports-worker.service';
 import { PackedImagesService } from './admin/packed-images.service';
 import { PackedImagesController } from './admin/packed-images.controller';
 import { InstancePowerController } from './admin/instance-power.controller';
@@ -176,6 +179,7 @@ function resolveProjectRootDir() {
     TencentCloudCatalogController,
     OpenStackCatalogController,
     ImageImportsController,
+    ImageExportsController,
     PackedImagesController,
     InstancePowerController,
     InstanceExpiryController,
@@ -225,6 +229,8 @@ function resolveProjectRootDir() {
     TencentCosManagedBucketService,
     { provide: TENCENT_COS_BUCKETS, useExisting: TencentCosManagedBucketService },
     ImageImportsWorkerService,
+    ImageExportsService,
+    ImageExportsWorkerService,
     PackedImagesService,
     InstancePowerService,
     InstanceExpiryService,

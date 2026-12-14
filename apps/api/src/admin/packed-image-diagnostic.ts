@@ -3,6 +3,7 @@ import { tencentInventoryMatches } from './billing-platform-scope';
 import { readTencentPackBaseline } from './tencent-pack-snapshot-baseline';
 import { CREATE_IMAGE_PARAMETERS, CREATE_IMAGE_HINTS, TencentCloudRequestError, type TencentCreateImageParameter, type TencentCreateImageHint } from './tencent-cloud-client';
 import { AliyunImageRpcError } from './aliyun-image-rpc';
+import { OpenStackRequestError } from './openstack-client';
 
 const PHASES = ['unknown', 'source_disk_inventory', 'create_image', 'create_response', 'persist_image', 'persist_asset', 'account_context', 'describe_image', 'rejection_audit', 'verify_image', 'snapshot_verify', 'snapshot_ledger', 'snapshot_tagging', 'persist_catalog', 'cleanup'] as const;
 export type PackedImagePhase = typeof PHASES[number];
@@ -36,13 +37,27 @@ export function safePackedCloudCode(error: unknown, secrets: string[] = []) {
     '打包镜像资产的 owner、工作空间或来源不匹配，拒绝接管。': 'AssetOwnershipMismatch',
     '打包资产关联不匹配，拒绝替换原归属。': 'AssetBindingMismatch',
   };
-  return safeCode(error instanceof TencentCloudRequestError ? error.code : error instanceof AliyunImageRpcError ? error.cloudCode
-    : error instanceof Error ? localCodes[error.message] : null, secrets);
+  return safeCode(
+    error instanceof TencentCloudRequestError
+      ? error.code
+      : error instanceof AliyunImageRpcError
+        ? error.cloudCode
+        : error instanceof OpenStackRequestError
+          ? error.code
+          : error instanceof Error
+            ? localCodes[error.message]
+            : null,
+    secrets,
+  );
 }
 export function packedImageDiagnostic(error: unknown, phase: PackedImagePhase, secrets: string[] = []) {
   const evidence = error instanceof PackedImageCloudError ? error.evidence : error instanceof TencentCloudRequestError
     ? { cloudParameterName: error.parameterName, cloudErrorHint: error.hint, cloudRequestId: error.requestId }
-    : error instanceof AliyunImageRpcError ? { cloudRequestId: error.requestId } : undefined;
+    : error instanceof AliyunImageRpcError
+      ? { cloudRequestId: error.requestId }
+      : error instanceof OpenStackRequestError
+        ? { cloudRequestId: error.requestId }
+        : undefined;
   return { phase: error instanceof PackedImageCloudError ? error.phase : error instanceof PackedImageVerificationError && error.phase ? error.phase : phase,
     cloudErrorCode: error instanceof PackedImageCloudError ? safeCode(error.cloudErrorCode, secrets) : safePackedCloudCode(error, secrets), ...safeEvidence(evidence, secrets),
     ...safeVerification(error instanceof PackedImageVerificationError ? { verificationCheck: error.verificationCheck, ...error.details } : undefined, secrets) };
