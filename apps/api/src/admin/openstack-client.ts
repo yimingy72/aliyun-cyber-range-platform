@@ -478,6 +478,7 @@ function parseSubnet(raw: Record<string, unknown>): OpenStackSubnet {
     enableDhcp: typeof raw.enable_dhcp === 'boolean' ? raw.enable_dhcp : undefined,
     dnsNameservers: readStringArray(raw.dns_nameservers),
     projectId: readString(raw.project_id) ?? readString(raw.tenant_id),
+    tags: readStringArray(raw.tags),
   };
 }
 
@@ -500,6 +501,7 @@ function parsePort(raw: Record<string, unknown>): OpenStackPort {
       })),
     securityGroups: readStringArray(raw.security_groups),
     projectId: readString(raw.project_id) ?? readString(raw.tenant_id),
+    tags: readStringArray(raw.tags),
   };
 }
 
@@ -1207,6 +1209,22 @@ export class OpenStackClient {
           typeof item.delete_on_termination === 'boolean' ? item.delete_on_termination : undefined,
         tag: typeof item.tag === 'string' ? item.tag : null,
       }));
+  }
+
+  async detachServerInterface(
+    serverId: string,
+    portId: string,
+    options: OpenStackDeleteOptions = {},
+  ): Promise<void> {
+    this.assertPathSegment(serverId, 'serverId', 'compute', 'detachServerInterface');
+    this.assertPathSegment(portId, 'portId', 'compute', 'detachServerInterface');
+    const { url } = await this.serviceUrl(
+      'compute',
+      `/servers/${encodeURIComponent(serverId)}/os-interface/${encodeURIComponent(portId)}`,
+      undefined,
+      options.regionId,
+    );
+    await this.deleteResource(url, 'compute', 'detachServerInterface', options.ignoreNotFound);
   }
 
   async deleteServer(serverId: string, options: OpenStackDeleteOptions = {}): Promise<void> {

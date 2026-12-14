@@ -6,10 +6,12 @@ import { ResourcePatrolCloudClient,type PatrolCloudResource } from './resource-p
 import { readPatrolInventories,patrolResourceIdentities,patrolResourceKey,type ProvenInventory } from './resource-patrol-inventory';
 import type { ResourceIdentity,PatrolResourceType } from './resource-alert-types';
 import { ResourcePatrolRepository } from './resource-patrol.repository';
+import { isProtectedOpenStackContainerHost } from './openstack-account-client';
 
-type ConfirmedPlan={version:1;mode:'confirmed_inventory';cloudWorkspaceId:string;alertId:string;provider:'alibaba_cloud'|'tencent_cloud';
+type ConfirmedPlan={version:1;mode:'confirmed_inventory';cloudWorkspaceId:string;alertId:string;provider:'alibaba_cloud'|'tencent_cloud'|'openstack';
   accountUid:string;regionId:string;ownerUserId:string|null;executionContext:ProvenInventory['context'];resources:ResourceIdentity[];
   creationProofs:Record<string,string>;planDigest:string};
+const OPENSTACK_TOP_LEVEL_TAGGED_TYPES = new Set<PatrolResourceType>(['ecs', 'disk', 'eip', 'nat_gateway', 'vpc', 'security_group']);
 const supported=new Set<PatrolResourceType>(['ecs','disk','eip','nat_gateway','eni','vpc','vswitch','security_group','network_acl','route_table','snat_entry','dnat_entry']);
 const inactive=new Set(['destroyed','create_failed','destroy_failed']);
 
@@ -39,6 +41,9 @@ export class ResourceAlertReclaimer {
       for(const row of initial) if(row.type==='eni'&&row.isPrimary&&row.attachedInstanceId&&confirmed.has(`ecs:${row.attachedInstanceId}`)) {
         deferredPrimary.push({type:'eni',id:row.id});
       }
+      if (plan.provider === 'openstack') {
+        await this.executeOpenStackReclaim(account, plan, proof, confirmed, initial, recorded, instance, snapshot, assertClaim, job);
+      } else {
       const order:PatrolResourceType[]=plan.provider==='tencent_cloud'
         ? ['dnat_entry','snat_entry','eni','ecs','disk','nat_gateway','eip','security_group','network_acl','vswitch','route_table','vpc']
         : ['dnat_entry','snat_entry','eni','ecs','disk','eip','nat_gateway','security_group','network_acl','vswitch','route_table','vpc'];
@@ -72,6 +77,7 @@ export class ResourceAlertReclaimer {
       }
       if(type==='ecs') for(const resource of deferredPrimary) await this.waitGone(account,resource,recorded,assertClaim);
       }
+      }
       // Independent cloud reads, rather than delete responses or an empty local state, establish absence.
       const final=await snapshot();
       if((await this.cloud.exact(account,deferredPrimary,recorded)).length) throw new Error('Owned host primary interface cascade is not complete');
@@ -102,6 +108,231 @@ export class ResourceAlertReclaimer {
       await assertClaim();await this.alerts.failConfirmedCleanup(job.id,plan.accountUid,plan.regionId,remaining,systemDiskFailure);
       throw new Error('Confirmed inventory cleanup failed or is unverified; accurate remaining inventory was preserved');
     }
+  }
+
+  private async executeOpenStackReclaim(
+    account: SystemCloudAccountContext,
+    plan: ConfirmedPlan,
+    proof: ProvenInventory,
+    confirmed: Set<string>,
+    initial: PatrolCloudResource[],
+    recorded: ResourceIdentity[],
+    instance: RangeInstanceRecord,
+    snapshot: () => Promise<PatrolCloudResource[]>,
+    assertClaim: () => Promise<void>,
+    job: ProvisionJobRecord,
+  ) {
+    // Step 0: If container-associated resources are present, record container hook/marker cleanup first.
+    const containerResources = initial.filter(
+      (row) =>
+        confirmed.has(patrolResourceKey(row)) &&
+        (row.raw.containerPortKind === 'hotplug' ||
+          row.raw.containerPortKind === 'reserved' ||
+          Boolean(row.raw.containerHostPoolId) ||
+          Boolean(row.tags.ContainerHook)),
+    );
+    if (containerResources.length > 0) {
+      await assertClaim();
+      await this.log(job, 'confirmed_inventory_container_cleanup', {
+        rangeInstanceId: instance.id,
+        cloudWorkspaceId: plan.cloudWorkspaceId,
+        resources: containerResources.map((row) => ({
+          type: row.type,
+          id: row.id,
+          containerPortKind: row.raw.containerPortKind ?? null,
+        })),
+      });
+    }
+
+    const deleteSingle = async (resource: ResourceIdentity, type: PatrolResourceType) => {
+      await assertClaim();
+      await this.assertUnused(plan, instance, recorded);
+      const rows = await this.cloud.exact(account, [resource], recorded);
+      const current = rows.find((row) => patrolResourceKey(row) === patrolResourceKey(resource));
+      if (!current) return;
+      this.validate([current], proof, confirmed, instance);
+      if (['vpc', 'nat_gateway', 'security_group', 'vswitch', 'route_table', 'snat_entry'].includes(type)) {
+        await snapshot();
+      }
+      if (type === 'ecs') {
+        if (isProtectedOpenStackContainerHost(current.tags)) {
+          throw new Error('Protected container host pool VM cannot be deleted');
+        }
+        const interfaces = await this.cloud.attachedInterfaces(account, current.id);
+        for (const nic of interfaces) {
+          if (nic.tags.RangeInstanceId && nic.tags.RangeInstanceId !== instance.id) {
+            throw new Error('Host has an attached interface belonging to another range instance');
+          }
+        }
+        const disks = await this.cloud.attachedDisks(account, current.id);
+        for (const disk of disks) {
+          if (disk.tags.RangeInstanceId && disk.tags.RangeInstanceId !== instance.id) {
+            throw new Error('Host has an attached volume belonging to another range instance');
+          }
+          if (!proof.proven.has(patrolResourceKey(disk)) && disk.tags.RangeInstanceId !== instance.id) {
+            throw new Error('Host has an unconfirmed attached volume');
+          }
+        }
+      }
+      await this.removeOpenStack(account, current, proof, confirmed, assertClaim, job);
+      await this.waitGone(account, resource, recorded, assertClaim);
+    };
+
+    // Strict reverse-dependency order for OpenStack (#17 + core):
+    // 1) PortForwarding -> 2) FloatingIP
+    for (const type of ['dnat_entry', 'eip'] as PatrolResourceType[]) {
+      for (const resource of plan.resources.filter((row) => row.type === type)) {
+        await deleteSingle(resource, type);
+      }
+    }
+
+    // 3) Detach hot-plugged range NIC ports from container host VMs BEFORE deleting servers/ports
+    const hotplugPorts = initial.filter(
+      (row) =>
+        row.type === 'eni' &&
+        confirmed.has(patrolResourceKey(row)) &&
+        row.raw.containerPortKind === 'hotplug' &&
+        Boolean(row.attachedInstanceId),
+    );
+    for (const portRow of hotplugPorts) {
+      await assertClaim();
+      await this.assertUnused(plan, instance, recorded);
+      const exactRows = await this.cloud.exact(account, [{ type: 'eni', id: portRow.id }], recorded);
+      const current = exactRows.find((row) => row.type === 'eni' && row.id === portRow.id);
+      if (!current || !current.attachedInstanceId) continue;
+      this.validate([current], proof, confirmed, instance);
+      await this.writeOpenStack(account, current, 'detachServerInterface', {
+        serverId: current.attachedInstanceId,
+        portId: current.id,
+      }, assertClaim, job);
+      await this.waitDetached(account, { type: 'eni', id: current.id }, recorded, assertClaim);
+    }
+
+    // 4) Server -> 5) Port (normal + container reserved + detached hotplug) -> 6) RouterInterface -> 7) Router -> 8) Subnet -> 9) Network -> 10) SecurityGroup -> 11) Volume
+    const tailOrder: PatrolResourceType[] = [
+      'ecs',
+      'eni',
+      'snat_entry',
+      'route_table',
+      'nat_gateway',
+      'vswitch',
+      'vpc',
+      'security_group',
+      'disk',
+    ];
+    for (const type of tailOrder) {
+      for (const resource of plan.resources.filter((row) => row.type === type)) {
+        await deleteSingle(resource, type);
+      }
+    }
+  }
+
+  private async writeOpenStack(
+    account: SystemCloudAccountContext,
+    row: PatrolCloudResource,
+    action: Parameters<ResourcePatrolCloudClient['mutateOpenStack']>[1],
+    parameters: Record<string, string | undefined>,
+    assertClaim: () => Promise<void>,
+    job: ProvisionJobRecord,
+  ) {
+    await assertClaim();
+    await this.log(job, 'confirmed_inventory_delete_intent', {
+      resource: { type: row.type, id: row.id },
+      action,
+      regionId: account.defaultRegion,
+      accountUid: account.accountUid,
+    });
+    await assertClaim();
+    const response = await this.cloud.mutateOpenStack(account, action, parameters);
+    await this.log(job, 'confirmed_inventory_delete_receipt', {
+      resource: { type: row.type, id: row.id },
+      action,
+      requestId: response.requestId,
+    });
+    return response;
+  }
+
+  private async removeOpenStack(
+    account: SystemCloudAccountContext,
+    row: PatrolCloudResource,
+    proof: ProvenInventory,
+    confirmed: Set<string>,
+    assertClaim: () => Promise<void>,
+    job: ProvisionJobRecord,
+  ) {
+    if (row.type === 'dnat_entry') {
+      const floatingIpId = typeof row.raw.floatingIpId === 'string' ? row.raw.floatingIpId : row.parentId;
+      const portForwardingId = typeof row.raw.portForwardingId === 'string'
+        ? row.raw.portForwardingId
+        : (row.id.includes(':') ? row.id.split(':')[1] : row.id);
+      if (!floatingIpId || !portForwardingId) throw new Error('OpenStack port forwarding lacks floatingIpId or id');
+      await this.writeOpenStack(account, row, 'deletePortForwarding', { floatingIpId, portForwardingId }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'eip') {
+      await this.writeOpenStack(account, row, 'deleteFloatingIp', { floatingIpId: row.id }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'ecs') {
+      await this.writeOpenStack(account, row, 'deleteServer', { serverId: row.id }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'eni') {
+      if (row.attachedInstanceId) {
+        await this.writeOpenStack(account, row, 'detachServerInterface', {
+          serverId: row.attachedInstanceId,
+          portId: row.id,
+        }, assertClaim, job);
+        await this.waitDetached(account, { type: 'eni', id: row.id }, proof.resources, assertClaim);
+      }
+      await this.writeOpenStack(account, row, 'deletePort', { portId: row.id }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'route_table' || row.type === 'snat_entry') {
+      const routerId = typeof row.raw.routerId === 'string' ? row.raw.routerId : (row.parentId ?? row.id.split(':')[0]);
+      const subnetId = typeof row.raw.subnetId === 'string' ? row.raw.subnetId : undefined;
+      const portId = !subnetId && typeof row.raw.portId === 'string' ? row.raw.portId : undefined;
+      if (!routerId || (!subnetId && !portId)) throw new Error('OpenStack router interface lacks routerId/subnetId');
+      await this.writeOpenStack(account, row, 'removeRouterInterface', { routerId, subnetId, portId }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'nat_gateway') {
+      // Remove any remaining confirmed router interface ports before deleting router.
+      const attachedPorts = await this.cloud.attachedInterfaces(account, row.id);
+      for (const port of attachedPorts) {
+        const deviceOwner = String(port.raw.deviceOwner ?? '');
+        if (!deviceOwner.startsWith('network:router_interface')) continue;
+        const fixedSubnetId = Array.isArray(port.raw.fixedIps) ? (port.raw.fixedIps[0] as { subnetId?: string } | undefined)?.subnetId : undefined;
+        const ownsSubnet = Boolean(fixedSubnetId && (confirmed.has(`vswitch:${fixedSubnetId}`) || proof.proven.has(`vswitch:${fixedSubnetId}`)));
+        const ownsPort = confirmed.has(`eni:${port.id}`) || confirmed.has(`route_table:${row.id}:${fixedSubnetId ?? port.id}`);
+        if (!ownsSubnet && !ownsPort) {
+          throw new Error('OpenStack router still has an unconfirmed subnet interface');
+        }
+        await this.writeOpenStack(account, row, 'removeRouterInterface', {
+          routerId: row.id,
+          ...(fixedSubnetId ? { subnetId: fixedSubnetId } : { portId: port.id }),
+        }, assertClaim, job);
+      }
+      await this.writeOpenStack(account, row, 'deleteRouter', { routerId: row.id }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'vswitch') {
+      await this.writeOpenStack(account, row, 'deleteSubnet', { subnetId: row.id }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'vpc') {
+      await this.writeOpenStack(account, row, 'deleteNetwork', { networkId: row.id }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'security_group') {
+      await this.writeOpenStack(account, row, 'deleteSecurityGroup', { securityGroupId: row.id }, assertClaim, job);
+      return;
+    }
+    if (row.type === 'disk') {
+      await this.writeOpenStack(account, row, 'deleteVolume', { volumeId: row.id }, assertClaim, job);
+      return;
+    }
+    throw new Error('Unsupported confirmed OpenStack cleanup type');
   }
 
   private plan(job:ProvisionJobRecord,instance:RangeInstanceRecord):ConfirmedPlan {
@@ -138,20 +369,36 @@ export class ResourceAlertReclaimer {
       && [profile.vpcId,profile.securityGroupId,...profile.vswitchIds].some(id=>resources.some(row=>row.id===id)))) throw new Error('Shared network pools cannot be reclaimed as instance residuals');
   }
   private validate(rows:PatrolCloudResource[],proof:ProvenInventory,confirmed:Set<string>,instance:RangeInstanceRecord) {
+    const isOpenStack = proof.context.provider === 'openstack';
     const parentIds=new Set(proof.resources.filter(row=>['ecs','nat_gateway','vpc','eni'].includes(row.type)).map(row=>row.id));
     for(const row of rows) {
       const key=patrolResourceKey(row),owned=proof.proven.has(key);
       const primary=row.type==='eni'&&row.isPrimary&&row.attachedInstanceId&&proof.proven.has(`ecs:${row.attachedInstanceId}`);
       if(!owned) {if(row.parentId&&parentIds.has(row.parentId)&&!primary) throw new Error('Owned parent contains an unconfirmed cloud dependant');continue;}
       if(!confirmed.has(key)) throw new Error('Cloud inventory changed beyond the confirmed physical plan');
-      if(row.attachedInstanceId&&!parentIds.has(row.attachedInstanceId)||row.raw.shared===true||row.raw.IsShared===true) throw new Error('Confirmed resource is occupied by a foreign or shared cloud resource');
+      if (isOpenStack && row.type === 'ecs' && isProtectedOpenStackContainerHost(row.tags)) {
+        throw new Error('Protected container host pool VM cannot be reclaimed');
+      }
+      const isHotplugContainerPort = isOpenStack && row.type === 'eni' && row.raw.containerPortKind === 'hotplug';
+      if((row.attachedInstanceId&&!parentIds.has(row.attachedInstanceId)&&!isHotplugContainerPort)||row.raw.shared===true||row.raw.IsShared===true) throw new Error('Confirmed resource is occupied by a foreign or shared cloud resource');
       const tags=row.tags;
+      if (isOpenStack) {
+        if (tags.CloudWorkspaceId !== undefined && tags.CloudWorkspaceId !== instance.cloudWorkspaceId) {
+          throw new Error('Native resource conflicts with its frozen workspace identity');
+        }
+        if (OPENSTACK_TOP_LEVEL_TAGGED_TYPES.has(row.type) && tags.RangeInstanceId !== instance.id) {
+          throw new Error('OpenStack resource RangeInstanceId metadata/tag does not match target instance');
+        }
+        if (isHotplugContainerPort && tags.RangeInstanceId !== instance.id) {
+          throw new Error('OpenStack hot-plugged container port RangeInstanceId tag does not match target instance');
+        }
+      }
       for(const [name,value] of Object.entries({CloudAccountUid:proof.context.cloudAccountUid,CloudAccountContextId:proof.context.cloudAccountContextId,
         RangeInstanceId:instance.id,PlatformScope:instance.ownerUserId?'user':'platform',...(instance.ownerUserId?{PlatformUserId:instance.ownerUserId}:{})})) {
         if(tags[name]!==undefined&&tags[name]!==value) throw new Error('Native resource conflicts with its frozen creation identity');
       }
       if(!instance.ownerUserId&&tags.PlatformUserId || tags.PlatformCreateJobId&&!proof.sourceJobIds.includes(tags.PlatformCreateJobId)) throw new Error('Native resource creation source conflicts with original inventory');
-      if(row.type==='disk'&&!row.systemDisk) throw new Error('Confirmed system disk changed usage type');
+      if(!isOpenStack && row.type==='disk'&&!row.systemDisk) throw new Error('Confirmed system disk changed usage type');
       const linkedInterface=row.raw.networkInterfaceId??row.raw.NetworkInterfaceId;
       if(row.type==='eip'&&typeof linkedInterface==='string'&&linkedInterface&&!parentIds.has(linkedInterface)
         && !row.attachedInstanceId) throw new Error('Confirmed address is attached to a foreign interface');

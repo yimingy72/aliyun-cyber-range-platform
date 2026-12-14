@@ -88,7 +88,7 @@ export class ClassHostAccessService {
         source: current.source, accountVersion: current.accountVersion };
     }));
     const { scope, source } = current;
-    if (source.provider !== 'alibaba_cloud' && source.provider !== 'tencent_cloud') throw new ConflictException('当前云厂商未提供 VNC。');
+    if (source.provider !== 'alibaba_cloud' && source.provider !== 'tencent_cloud' && source.provider !== 'openstack') throw new ConflictException('当前云厂商未提供 VNC。');
     const webTerminalUrl = await runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, provider: source.provider,
       accountUid: source.cloudAccountUid, actorUserId: request.adminUser.id }, () => this.nodes.openVerifiedClassVnc({ instanceId: id,
       workspaceId: scope.workspaceId, ownerUserId: scope.learnerId, version: current.version, mode, nodeId: current.key, hostId: current.hostId }));

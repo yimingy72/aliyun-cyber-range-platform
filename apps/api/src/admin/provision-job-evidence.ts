@@ -23,7 +23,7 @@ const object = (value: unknown): value is Record<string, unknown> => Boolean(val
 const maps = ['routeTableIds', 'subnetIds', 'networkAclIds', 'securityGroupIds', 'hostIds', 'systemDiskIds', 'dataDiskIds',
   'unverifiedDiskIds', 'diskInventoryHostIds', 'secondaryNetworkInterfaceIds', 'natGatewayIds', 'snatEntryIds', 'dnatEntryIds', 'eipAllocationIds'];
 const resourceKey = (value: string) => identity(value) || value.length <= 1024
-  && /^(?:observed:)?module\.range\.(?:alicloud|tencentcloud)_[a-z_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:_-]{0,255}"|\d+)\])?(?:#[1-9]\d*)?$/.test(value);
+  && /^(?:observed:)?module\.range\.(?:alicloud|tencentcloud|openstack)_[a-z0-9_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:_-]{0,255}"|\d+)\])?(?:#[1-9]\d*)?$/.test(value);
 
 function resourceIdentity(value: unknown, field: string, provider: unknown) {
   if (identity(value)) return true;
@@ -59,7 +59,7 @@ function inventory(step: ProvisionJobStepLogRecord, rangeInstanceId: string) {
   const value: unknown = JSON.parse(step.message);
   if (!object(value) || value.version !== 1 || value.rangeInstanceId !== rangeInstanceId || !object(value.executionContext)) throw new Error('Invalid inventory source');
   const context = value.executionContext;
-  if (!['alibaba_cloud', 'tencent_cloud'].includes(String(context.provider))
+  if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(String(context.provider))
     || ['cloudAccountContextId', 'cloudAccountUid', 'regionId', 'zoneId'].some(key => !identity(context[key]))) throw new Error('Invalid frozen context');
   return { recordedAt: step.createdAt, executionContext: Object.fromEntries(['provider', 'cloudAccountContextId', 'cloudAccountUid', 'regionId', 'zoneId'].map(key => [key, context[key]])),
     resources: resourceIds(value.resources, context.provider) };

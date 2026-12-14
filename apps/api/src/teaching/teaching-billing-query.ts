@@ -20,7 +20,18 @@ export type TeachingBillingItem = { classId: string; className: string; learnerI
   taskId: string | null; taskTitle: string | null; instanceId: string | null; instanceName: string | null; round: number | null; questionTitle: string | null;
   status: 'billed' | 'pending' | 'shared' | 'needs_review'; resourceType: string | null; billItem: string | null;
   billCycle: string | null; billingDate: string | null; sourceFingerprint: string | null; amount: string | null; currency: string | null };
-export type TeachingBillingPage = { view: TeachingBillingView; items: (TeachingBillingSummary | TeachingBillingItem)[]; total: number; page: number; pageSize: number };
+export type TeachingBillingPage = {
+  view: TeachingBillingView;
+  items: (TeachingBillingSummary | TeachingBillingItem)[];
+  total: number;
+  page: number;
+  pageSize: number;
+  billingMode?: 'public_cloud' | 'private_cloud_unbilled';
+  currency?: string;
+  totalAmount?: string;
+  notice?: string;
+};
+export const OPENSTACK_TEACHING_BILLING_NOTICE = '私有云 OpenStack 工作空间不计费（零公有云账单费用）。';
 
 type Tx = Prisma.TransactionClient;
 type Environment = { classId: string; className: string; learnerId: string; username: string; taskId: string; taskTitle: string;
@@ -86,6 +97,7 @@ async function environmentLedgers(tx: Tx, workspaceId: string, ids: string[]) {
 }
 
 function feeMatches(f: Fee, l: Ledger) {
+  if (f.cloudProvider === 'openstack' || l.cloudProvider === 'openstack') return false;
   if (f.cloudProvider !== l.cloudProvider || f.cloudAccountUid !== l.cloudAccountUid || f.matchedLedgerId !== l.id ||
     f.cloudResourceId !== l.cloudResourceId || f.cloudResourceType !== l.cloudResourceType || !f.sourceFingerprint.trim() || !f.currency.trim()) return false;
   const raw = f.rawPayload;
@@ -184,6 +196,7 @@ async function readBatch(tx: Tx, workspaceId: string, environments: Environment[
       for (const f of fees) {
         if (f.financialGroupKey && currentRevisions.has(f.financialGroupKey) && currentRevisions.get(f.financialGroupKey) !== f.revisionId) continue;
         if (!f.matchedLedgerId) {
+          if (f.cloudProvider === 'openstack') continue;
           const raw = f.rawPayload;
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
           const region = f.cloudProvider === 'tencent_cloud' ? tencentBillRegionId(raw) : billRegionId(raw);
@@ -295,7 +308,88 @@ async function readCandidatePage(tx: Tx, scope: TeachingBillingScope, query: Tea
   return response;
 }
 
+async function readOpenStackPrivateCloudBilling(tx: Tx, scope: TeachingBillingScope, query: TeachingBillingQuery): Promise<TeachingBillingPage> {
+  const { view, page, pageSize } = query;
+  const offset = (page - 1) * pageSize;
+  const baseResponse: TeachingBillingPage = {
+    view,
+    items: [],
+    total: 0,
+    page,
+    pageSize,
+    billingMode: 'private_cloud_unbilled',
+    currency: 'CNY',
+    totalAmount: '0',
+    notice: OPENSTACK_TEACHING_BILLING_NOTICE,
+  };
+  if (scope.classIds?.length === 0 || view === 'items' || query.status) {
+    return baseResponse;
+  }
+  const base = environments(scope, query);
+  const learner = view === 'learners' ? Prisma.sql`"learnerId"` : Prisma.sql`NULL::text`;
+  const [meta] = await tx.$queryRaw<{ count: number; groups: { classId: string; learnerId: string | null }[] }[]>(Prisma.sql`
+    WITH env AS (${base}), groups AS (SELECT DISTINCT "classId", ${learner} AS "learnerId" FROM env ${view === 'learners' ? Prisma.sql`WHERE owned` : Prisma.empty}),
+    paged AS (SELECT * FROM groups ORDER BY "classId","learnerId" LIMIT ${pageSize} OFFSET ${offset})
+    SELECT (SELECT count(*)::int FROM groups) AS count, COALESCE((SELECT jsonb_agg(to_jsonb(paged) ORDER BY "classId","learnerId") FROM paged),'[]'::jsonb) AS groups`);
+  if (!meta?.groups?.length) {
+    return { ...baseResponse, total: meta?.count ?? 0 };
+  }
+  const selected = Prisma.sql`AND (${Prisma.join(meta.groups.map(g => g.learnerId
+    ? Prisma.sql`("classId"=${g.classId} AND "learnerId"=${g.learnerId} AND owned)` : Prisma.sql`"classId"=${g.classId}`), ' OR ')})`;
+  type PrivateAggregate = { row: TeachingBillingSummary; tasks: Set<string>; namedAt: number };
+  const groups = new Map<string, PrivateAggregate>();
+  for (const g of meta.groups) {
+    groups.set(groupKey(g.classId, g.learnerId), {
+      row: {
+        ...g,
+        className: '',
+        username: null,
+        taskCount: 0,
+        environmentCount: 0,
+        lineCount: 0,
+        pendingCount: 0,
+        reviewCount: 0,
+        sharedCount: 0,
+        amounts: [{ currency: 'CNY', amount: '0' }],
+        latestLineUpdatedAt: null,
+      },
+      tasks: new Set(),
+      namedAt: -Infinity,
+    });
+  }
+  let cursor = '';
+  do {
+    const batch = await tx.$queryRaw<Environment[]>(Prisma.sql`WITH env AS (${base}) SELECT * FROM env WHERE "instanceId" > ${cursor} ${selected} ORDER BY "instanceId" LIMIT 64`);
+    if (!batch.length) break;
+    for (const e of batch) {
+      const group = groups.get(groupKey(e.classId, view === 'learners' ? e.learnerId : null));
+      if (!group) continue;
+      if (e.createdAt.getTime() >= group.namedAt) {
+        group.namedAt = e.createdAt.getTime();
+        group.row.className = e.className;
+        group.row.username = view === 'learners' ? e.username : null;
+      }
+      if (e.owned) {
+        group.tasks.add(e.taskId);
+        group.row.environmentCount++;
+      }
+    }
+    cursor = batch.length === 64 ? batch[batch.length - 1].instanceId : '';
+  } while (cursor);
+  return {
+    ...baseResponse,
+    total: meta.count,
+    items: [...groups.values()].map(g => ({ ...g.row, taskCount: g.tasks.size })),
+  };
+}
+
 export async function readTeachingBilling(tx: Tx, scope: TeachingBillingScope, query: TeachingBillingQuery): Promise<TeachingBillingPage> {
+  const workspace = typeof tx.cloudWorkspace?.findUnique === 'function'
+    ? await tx.cloudWorkspace.findUnique({ where: { id: scope.workspaceId }, select: { provider: true } })
+    : null;
+  if (workspace?.provider === 'openstack') {
+    return readOpenStackPrivateCloudBilling(tx, scope, query);
+  }
   if (!query.status || query.view === 'items') return readCandidatePage(tx, scope, query);
   // A group's billing status exists only after checking source and coverage. Page candidate groups
   // separately from the matching groups so rows, total and amounts use the same verified facts.

@@ -1,6 +1,6 @@
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { BillingDecimal, billingAmountFields } from './billing-amount';
 import { billingExpenseScope } from './billing-expense-scope';
 import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
@@ -547,7 +547,15 @@ export class BillingService {
       .sort((left, right) => right.billingDate.getTime() - left.billingDate.getTime());
   }
 
+  private assertPublicCloudBillingExportSupported() {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && !('system' in scope) && scope.provider === 'openstack') {
+      throw new ConflictException('私有云 OpenStack 工作空间不提供公有云账单同步与账单导出。');
+    }
+  }
+
   async exportPlatformCsv(input: BillingWindowInput) {
+    this.assertPublicCloudBillingExportSupported();
     const { summary, items, unallocatedItems } = await this.summaryData(input);
     const currencies = [...new Set(items.map(item => item.currency))].sort();
     const byType = (item: BillingLineItemRecord) => item.productCode === 'snapshot' ? 'snapshot' : item.cloudResourceType;
@@ -581,6 +589,7 @@ export class BillingService {
   }
 
   async exportUsersCsv(input: BillingWindowInput) {
+    this.assertPublicCloudBillingExportSupported();
     const [platformUsers, allItems] = await Promise.all([this.adminRepository.listPlatformUsers(), this.readPlatformItems(input)]);
     const items = allItems.filter(item => item.billingScope === 'user');
     const usernames = new Map(platformUsers.map(user => [user.id, user.username]));
@@ -598,6 +607,7 @@ export class BillingService {
   }
 
   async exportUserItemsCsv(userId: string, input: BillingWindowInput) {
+    this.assertPublicCloudBillingExportSupported();
     const items = await this.listUserItems(userId, input);
 
     return toCsv([

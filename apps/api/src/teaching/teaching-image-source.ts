@@ -11,7 +11,7 @@ export function frozenTeachingImage(value: unknown): TeachingImageSource | null 
   if (typeof value !== 'object' || Array.isArray(value)) throw unavailable();
   const source = value as TeachingImageSource;
   if (!identity.every(key => typeof source[key] === 'string' && source[key].trim()) || typeof source.name !== 'string'
-    || !['alibaba_cloud','tencent_cloud'].includes(source.provider)) throw unavailable();
+    || !['alibaba_cloud','tencent_cloud','openstack'].includes(source.provider)) throw unavailable();
   return source;
 }
 

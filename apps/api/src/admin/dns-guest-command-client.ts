@@ -1,8 +1,20 @@
+import { ConflictException } from '@nestjs/common';
 import { imageRpc, cloudItems, cloudTags } from './aliyun-image-rpc';
 import { assertTencentOwnedInstance, describeTencentInstances } from './tencent-cloud-resources';
 import { requestTencentCloud } from './tencent-cloud-client';
 import type { RangeInstanceRecord } from './admin.repository';
 import type { SystemCloudAccountContext } from './system-config.service';
+
+export const OPENSTACK_DNS_UNSUPPORTED_CODE = 'DNS_OPENSTACK_AGENT_UNSUPPORTED';
+export const OPENSTACK_DNS_UNSUPPORTED_MESSAGE =
+  'OpenStack 私有云无原生云助手 Agent，不支持在线下发或回读 DNS 命令；DNS 由实例创建期通过 cloud-init 与子网 dns_nameservers 注入。';
+
+function throwOpenStackDnsUnsupported(): never {
+  throw new ConflictException({
+    code: OPENSTACK_DNS_UNSUPPORTED_CODE,
+    message: OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+  });
+}
 
 const receipt = (value: unknown): string => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(value)) throw new Error('DNS_CLOUD_RECEIPT_INVALID');
@@ -13,6 +25,9 @@ export type GuestCommandResult = { status: 'pending' | 'success' | 'failed'; out
 // Only the platform's fixed DNS reader is submitted; no caller-supplied command or cloud ID is accepted.
 export class DnsGuestCommandClient {
   async assertOwned(instance: RangeInstanceRecord, nodeId: string, id: string, account: SystemCloudAccountContext) {
+    if (account.provider === 'openstack') {
+      throwOpenStackDnsUnsupported();
+    }
     const source = instance.resourceSummary?.executionContext;
     if (!source || source.provider !== account.provider || source.cloudAccountContextId !== account.cloudAccountContextId
       || source.cloudAccountUid !== account.accountUid || source.regionId !== account.defaultRegion || !account.accountUidResolved)
@@ -38,6 +53,9 @@ export class DnsGuestCommandClient {
   }
 
   async submit(account: SystemCloudAccountContext, id: string, script: string, nonce: string) {
+    if (account.provider === 'openstack') {
+      throwOpenStackDnsUnsupported();
+    }
     const encoded = Buffer.from(script, 'utf8').toString('base64');
     if (encoded.length > 64 * 1024) throw new Error('DNS_COMMAND_TOO_LARGE');
     if (account.provider === 'tencent_cloud') {
@@ -55,6 +73,9 @@ export class DnsGuestCommandClient {
   }
 
   async read(account: SystemCloudAccountContext, invocationId: string, id: string): Promise<GuestCommandResult> {
+    if (account.provider === 'openstack') {
+      throwOpenStackDnsUnsupported();
+    }
     receipt(invocationId);
     if (account.provider === 'tencent_cloud') {
       const result = await this.tencent(account, 'DescribeInvocationTasks', { Filters: [{ Name: 'invocation-id', Values: [invocationId] }],

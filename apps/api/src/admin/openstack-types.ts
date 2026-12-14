@@ -18,6 +18,7 @@ export type OpenStackProviderConfig = {
   dnsNameservers?: string[];
   bootFromVolume?: boolean;
   endpointInterface?: OpenStackEndpointInterface;
+  powerStopMode?: 'os-stop' | 'shelve';
 };
 
 export type OpenStackClientConfig = {
@@ -216,6 +217,7 @@ export type OpenStackSubnet = {
   enableDhcp?: boolean;
   dnsNameservers: string[];
   projectId?: string;
+  tags?: string[];
 };
 
 export type OpenStackPort = {
@@ -229,6 +231,7 @@ export type OpenStackPort = {
   fixedIps: Array<{ subnetId: string; ipAddress: string }>;
   securityGroups: string[];
   projectId?: string;
+  tags?: string[];
 };
 
 export type OpenStackRouter = {
@@ -561,6 +564,14 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     endpointInterface = input.endpointInterface;
   }
 
+  let powerStopMode: 'os-stop' | 'shelve' | undefined;
+  if (input.powerStopMode !== undefined) {
+    if (input.powerStopMode !== 'os-stop' && input.powerStopMode !== 'shelve') {
+      throw new Error('OpenStack providerConfig.powerStopMode must be os-stop or shelve');
+    }
+    powerStopMode = input.powerStopMode;
+  }
+
   return {
     authUrl,
     authType,
@@ -576,5 +587,6 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     ...(dnsNameservers !== undefined ? { dnsNameservers } : {}),
     ...(bootFromVolume !== undefined ? { bootFromVolume } : {}),
     ...(endpointInterface ? { endpointInterface } : {}),
+    ...(powerStopMode ? { powerStopMode } : {}),
   };
 }

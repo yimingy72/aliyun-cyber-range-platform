@@ -205,7 +205,7 @@ function boundAccountId(row: Instance, action: SingleOperation, currentJobId?: s
       : !row.powerControl || power.state === 'running';
     if (!validState || power.phase || action !== 'reboot' && jsonMap(power.schedule).status === 'scheduled') return null;
   }
-  if (action !== 'reboot' && (row.cloudProvider !== 'alibaba_cloud' || !['opentofu', 'ecs-native'].includes(String(resource.mode))
+  if (action !== 'reboot' && (!['alibaba_cloud', 'openstack'].includes(row.cloudProvider) || !['opentofu', 'ecs-native'].includes(String(resource.mode))
     || Object.keys(hostIds).length !== 1)) return null;
   return typeof settings.cloudAccountContextId === 'string' && settings.cloudAccountContextId ? settings.cloudAccountContextId : null;
 }
@@ -502,7 +502,7 @@ export class TeachingInstancesService {
       let binding: TeachingPowerBinding | undefined;
       if (!options.cancel) {
         const ready = await this.readyPower(tx, row, action, options.jobId, false, options.classTiming ? undefined : scope);
-        if (ready.account.provider !== 'alibaba_cloud' || ready.account.accountUid !== scope.accountUid
+        if (!['alibaba_cloud', 'openstack'].includes(ready.account.provider) || ready.account.provider !== scope.provider || ready.account.accountUid !== scope.accountUid
           || ready.account.cloudWorkspaceId !== scope.cloudWorkspaceId
           || scope.cloudAccountContextId && ready.account.id !== scope.cloudAccountContextId)
           throw new ConflictException('实例的原云账号已变化。');
@@ -1020,7 +1020,7 @@ export class TeachingInstancesService {
       || !Number.isFinite(deadline)) throw new Error('POWER_ACTOR_NO_LONGER_AUTHORIZED');
     const action = job.jobType;
     const workspace: CloudWorkspaceScope | undefined = plan.workspaceDelegated ? {
-      cloudWorkspaceId: plan.cloudWorkspaceId, provider: 'alibaba_cloud', accountUid: plan.accountUid,
+      cloudWorkspaceId: plan.cloudWorkspaceId, provider: plan.provider ?? 'alibaba_cloud', accountUid: plan.accountUid,
     } : undefined;
     let flight: Promise<T> | undefined;
     await runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {

@@ -1,9 +1,10 @@
-import { BadGatewayException, Body, Controller, Get, Optional, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { BadGatewayException, Body, ConflictException, Controller, Get, Optional, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 
+import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { BillingService } from './billing.service';
-import { BillingSyncService } from './billing-sync.service';
+import { BillingSyncService, OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE } from './billing-sync.service';
 import { resolveBillingWindow } from './billing-window';
 import { BillingWindowDto } from './dto/billing.dto';
 import { BillingReconciliationService } from './billing-reconciliation.service';
@@ -71,6 +72,10 @@ export class BillingController {
 
   @Post('sync')
   async sync(@Body() body: BillingWindowDto) {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && !('system' in scope) && scope.provider === 'openstack') {
+      throw new ConflictException(OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE);
+    }
     const window = resolveBillingWindow(body, 7);
     try {
       if (this.resourceBilling && typeof this.billingSyncService.currentMode==='function' && await this.billingSyncService.currentMode() === 'resource') {

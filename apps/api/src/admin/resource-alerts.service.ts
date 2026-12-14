@@ -8,6 +8,8 @@ import { ResourcePatrolRepository } from './resource-patrol.repository';
 import { CloudPatrolReadError, ResourcePatrolCloudClient, type PatrolCloudResource } from './resource-patrol-cloud-client';
 import { readPatrolInventories, patrolResourceIdentities, patrolResourceKey, type ProvenInventory } from './resource-patrol-inventory';
 import type { ResourceAlertStatus, ResourceAlertView, ResourceIdentity, ResourceReclaimPreview, StoredResourceAlert } from './resource-alert-types';
+import { OpenStackRequestError } from './openstack-client';
+import { isProtectedOpenStackContainerHost } from './openstack-account-client';
 
 const inactive = new Set(['destroyed','create_failed','destroy_failed']);
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -27,6 +29,8 @@ const safeError = (error: unknown) => error instanceof CloudPatrolReadError && /
   ? '平台等待共享 VPC 查询额度超时，本轮巡检未完成；现有告警已保留，请稍后核验。'
   : error instanceof CloudPatrolReadError
   ? `阿里云 ${error.action} 检查失败（HTTP ${error.status}，${error.code}；${error.requestId ? `请求 ID ${error.requestId}` : '请求 ID 未核验'}），请检查账号权限与网络后重新核验。`
+  : error instanceof OpenStackRequestError
+  ? `OpenStack ${error.service ?? 'api'}:${error.operation ?? 'read'} 检查失败（HTTP ${error.status}，${error.code}${error.requestId ? `；请求 ID ${error.requestId}` : ''}），现有告警已保留，请检查账号权限与网络后重新核验。`
   : error instanceof Error && patrolValidationCodes.has(error.message)
   ? `巡检校验失败（${error.message}），现有告警已保留，请重新核验。`
   : '云端检查未完成或来源已变化，请检查账号权限与网络后重新核验。';
@@ -186,12 +190,59 @@ export class ResourceAlertsService {
     for (const resource of observations) {
       await assertCurrent();
       if (sharedIds.has(resource.id) || resource.parentId && sharedIds.has(resource.parentId)) continue;
+      if (account.provider === 'openstack' && resource.type === 'ecs' && isProtectedOpenStackContainerHost(resource.tags)) {
+        // Container host VMs in warm standby/idle pools or active leases MUST NEVER be treated as orphans.
+        continue;
+      }
       const owners = inventory.filter(row => row.proven.has(patrolResourceKey(resource)));
       const source = owners.length === 1 ? owners[0] : null;
       if (resource.type==='eni'&&resource.isPrimary&&resource.attachedInstanceId
         && inventory.some(row=>row.proven.has(`ecs:${resource.attachedInstanceId}`))) continue;
       if (!source || source.context.cloudAccountUid !== account.accountUid
-        || !source.birthSources.has(patrolResourceKey(resource))) continue;
+        || !source.birthSources.has(patrolResourceKey(resource))) {
+        if (account.provider === 'openstack' && resource.tags.RangeInstanceId) {
+          const matchedInstance = data.instances.find(
+            (inst) =>
+              inst.id === resource.tags.RangeInstanceId &&
+              inst.cloudProvider === 'openstack' &&
+              inactive.has(inst.status) &&
+              !busyInstances.has(inst.id),
+          );
+          const matchedSource = matchedInstance
+            ? (matchedInstance.instanceMode === 'single'
+                ? matchedInstance.singleInstanceConfig
+                : matchedInstance.resourceSummary?.executionContext)
+            : null;
+          if (
+            matchedInstance &&
+            (!matchedSource?.cloudAccountUid || matchedSource.cloudAccountUid === account.accountUid) &&
+            (await this.unchangedInactive(matchedInstance))
+          ) {
+            await this.store.observe({
+              provider: account.provider,
+              accountUid: account.accountUid!,
+              regionId: region,
+              resource,
+              rangeInstanceId: matchedInstance.id,
+              status: 'unverified',
+              now,
+              leaseToken,
+              reason: '通过 OpenStack 标签/元数据发现关联失效实例的孤儿资源，缺少完整创建库存证明，请人工核验后处理。',
+              evidence: {
+                recordedInventory: false,
+                sourceJobIds: [],
+                accountVerified: true,
+                rangeName: matchedInstance.name,
+                containerPortKind: resource.raw.containerPortKind ?? null,
+                parentId: resource.parentId,
+                identity: { type: resource.type, id: resource.id },
+              },
+            });
+            drifts++;
+          }
+        }
+        continue;
+      }
       if (busyInstances.has(source.instance.id) || !inactive.has(source.instance.status)) continue;
       if (!(await this.unchangedInactive(source.instance))) continue;
       await this.store.observe({ provider: account.provider, accountUid: account.accountUid!, regionId: region,
@@ -248,10 +299,16 @@ export class ResourceAlertsService {
       const foreign = observations.some(row => row.parentId && ownedVpc.has(row.parentId) && !inventory.proven.has(patrolResourceKey(row))
         && !(row.type==='eni'&&row.isPrimary&&row.attachedInstanceId&&inventory.proven.has(`ecs:${row.attachedInstanceId}`)));
       if (foreign) reason = '云端网络包含没有创建库存证明的关联资源，不能回收整套网络。';
-      const hostIds = new Set(inventory.resources.filter(resource => ['ecs','nat_gateway'].includes(resource.type)).map(resource => resource.id));
-      if (observations.some(row => inventory.proven.has(patrolResourceKey(row))
-        && (row.attachedInstanceId && !hostIds.has(row.attachedInstanceId) || row.raw.shared === true || row.raw.IsShared === true))) reason = '准确库存资源已被其他云主机使用或共享，不能回收。';
-      if (observations.some(row => inventory.proven.has(patrolResourceKey(row)) && row.type==='disk' && !row.systemDisk)) reason = '原系统盘的云端类型已变化，本轮不能作为系统盘回收。';
+      const hostIds = new Set(inventory.resources.filter(resource => ['ecs','nat_gateway','eni'].includes(resource.type)).map(resource => resource.id));
+      if (alert.provider === 'openstack' && observations.some(row => inventory.proven.has(patrolResourceKey(row))
+        && row.type === 'ecs' && isProtectedOpenStackContainerHost(row.tags))) {
+        reason = '容器宿主机处于热备空闲池或活跃租约中，受保护禁止回收。';
+      }
+      if (!reason && observations.some(row => inventory.proven.has(patrolResourceKey(row))
+        && (row.attachedInstanceId && !hostIds.has(row.attachedInstanceId)
+          && !(alert.provider === 'openstack' && row.type === 'eni' && row.raw.containerPortKind === 'hotplug')
+          || row.raw.shared === true || row.raw.IsShared === true))) reason = '准确库存资源已被其他云主机使用或共享，不能回收。';
+      if (!reason && alert.provider !== 'openstack' && observations.some(row => inventory.proven.has(patrolResourceKey(row)) && row.type==='disk' && !row.systemDisk)) reason = '原系统盘的云端类型已变化，本轮不能作为系统盘回收。';
       resources = sort(observations.filter(row => inventory.proven.has(patrolResourceKey(row))).map(({type,id}) => ({type,id})));
       const currentIds = patrolResourceIdentities(inventory.summary);
       if (currentIds.some(resource => !inventory.proven.has(patrolResourceKey(resource)))) reason = '运行状态包含未证明来源的物理资源，需要先核验。';
