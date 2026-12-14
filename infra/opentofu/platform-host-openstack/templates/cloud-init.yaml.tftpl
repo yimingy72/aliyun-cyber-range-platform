@@ -1,0 +1,176 @@
+#cloud-config
+timezone: ${timezone}
+package_update: ${install_docker ? "true" : "false"}
+package_upgrade: false
+
+%{ if length(admin_ssh_public_keys) > 0 ~}
+users:
+  - default
+  - name: ${ssh_user}
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys:
+%{ for key in admin_ssh_public_keys ~}
+      - ${key}
+%{ endfor ~}
+%{ endif ~}
+
+write_files:
+  - path: /etc/sysctl.d/99-cyber-range.conf
+    permissions: "0644"
+    content: |
+      # Baseline kernel tuning for Cyber Range platform (Postgres, Keycloak, Docker, OpenTofu)
+      vm.max_map_count = 262144
+      net.core.somaxconn = 4096
+      fs.inotify.max_user_watches = 524288
+      fs.inotify.max_user_instances = 1024
+      fs.file-max = 2097152
+
+  - path: /etc/logrotate.d/cyber-range
+    permissions: "0644"
+    content: |
+      ${data_mount_path}/backups/*.log /var/log/cyber-range-*.log {
+          daily
+          rotate 14
+          missingok
+          notifempty
+          compress
+          delaycompress
+          copytruncate
+      }
+
+  - path: /usr/local/sbin/cyber-range-bootstrap-host.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      LOG_FILE="/var/log/cyber-range-bootstrap.log"
+      exec > >(tee -a "$LOG_FILE") 2>&1
+
+      DATA_VOLUME_ID="${data_volume_id}"
+      DATA_VOLUME_DEVICE="${data_volume_device}"
+      DATA_MOUNT_PATH="${data_mount_path}"
+      SSH_USER="${ssh_user}"
+      INSTALL_DOCKER="${install_docker ? "true" : "false"}"
+      DOCKER_APT_REPO_URL="${docker_apt_repo_url}"
+      DOCKER_DATA_ROOT_ON_VOLUME="${docker_data_root_on_data_volume ? "true" : "false"}"
+
+      echo "[cyber-range-bootstrap] Applying sysctl parameters..."
+      sysctl --system || true
+
+      echo "[cyber-range-bootstrap] Waiting for Cinder data volume (id=$DATA_VOLUME_ID, fallback=$DATA_VOLUME_DEVICE)..."
+      VOL_PREFIX="$${DATA_VOLUME_ID:0:20}"
+      ROOT_SOURCE="$(findmnt -no SOURCE / || true)"
+      ROOT_DISK="$(lsblk -no PKNAME "$ROOT_SOURCE" 2>/dev/null | head -n 1 || true)"
+      DATA_DEV=""
+
+      for _ in $(seq 1 90); do
+        if [ -n "$VOL_PREFIX" ]; then
+          CANDIDATE="$(find /dev/disk/by-id -maxdepth 1 -name "*$${VOL_PREFIX}*" ! -name "*-part*" 2>/dev/null | head -n 1 || true)"
+          if [ -n "$CANDIDATE" ] && [ -b "$CANDIDATE" ]; then
+            DATA_DEV="$(readlink -f "$CANDIDATE")"
+            break
+          fi
+        fi
+        if [ -b "$DATA_VOLUME_DEVICE" ]; then
+          CANDIDATE="$(readlink -f "$DATA_VOLUME_DEVICE")"
+          if [ -z "$ROOT_DISK" ] || [ "$(basename "$CANDIDATE")" != "$ROOT_DISK" ]; then
+            DATA_DEV="$CANDIDATE"
+            break
+          fi
+        fi
+        sleep 2
+      done
+
+      if [ -z "$DATA_DEV" ] || [ ! -b "$DATA_DEV" ]; then
+        echo "[cyber-range-bootstrap] ERROR: Data volume device did not appear within timeout." >&2
+        exit 1
+      fi
+
+      if [ -n "$ROOT_DISK" ] && [ "$(basename "$DATA_DEV")" = "$ROOT_DISK" ]; then
+        echo "[cyber-range-bootstrap] REFUSING to touch root disk $DATA_DEV." >&2
+        exit 1
+      fi
+
+      echo "[cyber-range-bootstrap] Detected data volume at $DATA_DEV"
+
+      # CRITICAL SAFETY CHECK: Only format when blkid confirms there is NO existing filesystem.
+      EXISTING_FS="$(blkid -o value -s TYPE "$DATA_DEV" 2>/dev/null || true)"
+      if [ -z "$EXISTING_FS" ]; then
+        echo "[cyber-range-bootstrap] No filesystem detected on $DATA_DEV; formatting as ext4..."
+        mkfs.ext4 -F -L cyber-range-data "$DATA_DEV"
+        EXISTING_FS="ext4"
+      else
+        echo "[cyber-range-bootstrap] Existing filesystem '$EXISTING_FS' detected on $DATA_DEV; preserving data without formatting."
+      fi
+
+      FS_UUID="$(blkid -o value -s UUID "$DATA_DEV")"
+      mkdir -p "$DATA_MOUNT_PATH"
+
+      if ! grep -q "UUID=$${FS_UUID}" /etc/fstab; then
+        echo "UUID=$${FS_UUID} $${DATA_MOUNT_PATH} $${EXISTING_FS} defaults,nofail,x-systemd.device-timeout=30 0 2" >> /etc/fstab
+      fi
+
+      if ! mountpoint -q "$DATA_MOUNT_PATH"; then
+        mount "$DATA_MOUNT_PATH"
+      fi
+
+      echo "[cyber-range-bootstrap] Initializing persistent data directories under $DATA_MOUNT_PATH..."
+      for subdir in postgres keycloak-postgres opentofu-workspaces teaching-attachments provider-mirror backups; do
+        mkdir -p "$DATA_MOUNT_PATH/$subdir"
+      done
+
+      if [ "$DOCKER_DATA_ROOT_ON_VOLUME" = "true" ]; then
+        mkdir -p "$DATA_MOUNT_PATH/docker"
+      fi
+
+      if id -u "$SSH_USER" >/dev/null 2>&1; then
+        chown -R "$SSH_USER:$SSH_USER" "$DATA_MOUNT_PATH/opentofu-workspaces" "$DATA_MOUNT_PATH/teaching-attachments" "$DATA_MOUNT_PATH/provider-mirror" "$DATA_MOUNT_PATH/backups"
+      fi
+
+      if [ "$INSTALL_DOCKER" = "true" ]; then
+        if ! command -v docker >/dev/null 2>&1; then
+          echo "[cyber-range-bootstrap] Installing Docker Engine and Compose v2 plugin from $DOCKER_APT_REPO_URL..."
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y ca-certificates curl gnupg lsb-release
+          install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL "$${DOCKER_APT_REPO_URL}/gpg" | gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg
+          chmod a+r /etc/apt/keyrings/docker.gpg
+          ARCH="$(dpkg --print-architecture)"
+          CODENAME="$(. /etc/os-release && echo "$${VERSION_CODENAME}")"
+          echo "deb [arch=$${ARCH} signed-by=/etc/apt/keyrings/docker.gpg] $${DOCKER_APT_REPO_URL} $${CODENAME} stable" > /etc/apt/sources.list.d/docker.list
+          apt-get update -y
+          apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+        else
+          echo "[cyber-range-bootstrap] Docker already installed; skipping package installation."
+        fi
+      else
+        echo "[cyber-range-bootstrap] install_docker=false; skipping online Docker installation."
+      fi
+
+      if command -v docker >/dev/null 2>&1; then
+        mkdir -p /etc/docker
+        cat > /etc/docker/daemon.json <<'DAEMON_EOF'
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "50m",
+          "max-file": "5"
+        }%{ if docker_data_root_on_data_volume ~},
+        "data-root": "${data_mount_path}/docker"%{ endif ~}%{ if length(docker_registry_mirrors) > 0 ~},
+        "registry-mirrors": ${jsonencode(docker_registry_mirrors)}%{ endif ~}
+      }
+      DAEMON_EOF
+        systemctl enable docker
+        systemctl restart docker
+        if id -u "$SSH_USER" >/dev/null 2>&1; then
+          usermod -aG docker "$SSH_USER" || true
+        fi
+      fi
+
+      echo "[cyber-range-bootstrap] Platform host bootstrap completed successfully."
+
+runcmd:
+  - /usr/local/sbin/cyber-range-bootstrap-host.sh
