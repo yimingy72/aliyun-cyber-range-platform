@@ -89,7 +89,7 @@ describe('lifecycle billing interactions', () => {
       const headers = within(table).getAllByRole('columnheader').map(header => header.textContent?.trim());
       expect(headers).toEqual(['账目', '类型', '创建时间', '出账状态', '创建人', '已出账金额', '操作']);
       const colWidths = Array.from(table.querySelectorAll('col'), col => col.style.width);
-      expect(colWidths).toEqual(['25%', '10%', '16%', '11%', '12%', '16%', '10%']);
+      expect(colWidths).toEqual(['26%', '10%', '16%', '11%', '13%', '13%', '11%']);
     } finally {
       delete document.documentElement.dataset.platformTheme;
     }

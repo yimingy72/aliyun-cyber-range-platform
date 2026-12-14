@@ -486,6 +486,13 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
         return rangeDirectory ? rangeColumnWidth(column, min) : min;
       }).join(' + ') || '0px'})`,
   ])) as CSSProperties, [columns, rangeDirectory]);
+  const degradedProportional = responsive
+    && visibleColumns.length < columns.length
+    && visibleColumns.some(column => column.width?.endsWith('%'));
+  const degradedFlexColumnId = degradedProportional
+    ? (visibleColumns.find(column => column.priority === 'primary' && column.id !== 'actions' && column.id !== 'action')?.id
+      ?? visibleColumns[0]?.id)
+    : undefined;
   return (
     <TooltipProvider>
       <div
@@ -501,7 +508,17 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
         <Table aria-busy={isRefreshing || undefined} aria-label={label} className="min-w-full table-fixed" visibleColumnCount={visibleColumns.length}>
           <colgroup>
             {columns.map((column) => {
-              const width = rangeDirectory ? rangeColumnWidth(column, column.width ?? 'auto') : column.width ?? column.minWidth;
+              let width: string | undefined;
+              if (degradedProportional && column.width?.endsWith('%')) {
+                if (column.id === degradedFlexColumnId) {
+                  width = 'auto';
+                } else {
+                  const min = columnMinToken(column);
+                  width = rangeDirectory ? rangeColumnWidth(column, min) : min;
+                }
+              } else {
+                width = rangeDirectory ? rangeColumnWidth(column, column.width ?? 'auto') : column.width ?? column.minWidth;
+              }
               return <col
                 data-column-priority={column.priority}
                 data-dense-column={column.id}

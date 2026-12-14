@@ -413,7 +413,8 @@ describe('TemplatesScreen', () => {
       '操作',
     ]);
     expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="template"]')?.style.width).toBe('22%');
-    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="description"]')?.style.width).toBe('31%');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="topology"]')?.style.width).toBe('17%');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="description"]')?.style.width).toBe('29%');
     expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe('14%');
     expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.dataset.proportional).toBe('true');
     expect(screen.queryByText('模板')).toBeNull();

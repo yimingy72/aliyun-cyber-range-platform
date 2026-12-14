@@ -53,17 +53,17 @@ function listColumns(resource: Resource, mine: boolean, practical: boolean): Adm
   ];
   return mine ? [
     { id: 'title', label: '试卷名称', priority: 'primary', width: '28%', minWidth: '10rem' },
-    col('theory', '理论题', '11%', 'tertiary', '6.5rem', 'right'),
-    col('practical', '实操题', '11%', 'tertiary', '6.5rem', 'right'),
-    col('points', '总分', '9%', 'secondary', '5rem', 'right'),
+    col('theory', '理论题', '11%', 'tertiary', '6.5rem'),
+    col('practical', '实操题', '11%', 'tertiary', '6.5rem'),
+    col('points', '总分', '9%', 'secondary', '5rem'),
     col('status', '状态', '9%', 'secondary', '5rem'),
     col('createdAt', '创建时间', '16%', 'tertiary', '9.5rem'),
     col('actions', '操作', '16%', 'primary', '11rem'),
   ] : [
     { id: 'title', label: '试卷名称', priority: 'primary', width: '24%', minWidth: '10rem' },
-    col('theory', '理论题', '10%', 'tertiary', '6.5rem', 'right'),
-    col('practical', '实操题', '10%', 'tertiary', '6.5rem', 'right'),
-    col('points', '总分', '8%', 'secondary', '5rem', 'right'),
+    col('theory', '理论题', '10%', 'tertiary', '6.5rem'),
+    col('practical', '实操题', '10%', 'tertiary', '6.5rem'),
+    col('points', '总分', '8%', 'secondary', '5rem'),
     col('owner', '创建人', '11%', 'detail', '6.5rem'),
     col('status', '状态', '8%', 'secondary', '5rem'),
     col('createdAt', '创建时间', '14%', 'tertiary', '9.5rem'),

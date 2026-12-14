@@ -12,6 +12,12 @@
   .page .list > :global(.admin-paginated-list-body) { max-height: max(18rem, 55dvh); }
 }
 
+@container billing-list (width >= 45.5rem) {
+  .entries :is(th, td)[data-column-id='amount'] {
+    padding-inline-end: 1.75rem;
+  }
+}
+
 @container billing-list (width < 45.5rem) {
   .list [data-slot='admin-data-table-frame'],
   .alerts [data-slot='admin-data-table-frame'] {
@@ -50,6 +56,7 @@
   .summary td[data-column-id='tasks']::before { content: '任务数 '; }
   .summary td[data-column-id='envs']::before { content: '环境数 '; }
   .summary td:is([data-column-id='tasks'], [data-column-id='envs']) [data-slot='admin-data-table-text'] { display: inline; }
+  .summary [data-column-id='amount'], .summary td[data-column-id='actions'] { text-align: right; }
   .summary td[data-column-id='actions'], .entries td[data-column-id='action'] { grid-column: 2; }
   .entries td[data-column-id='name'] { grid-area: 1 / 1; }
   .entries td[data-column-id='creator'] {

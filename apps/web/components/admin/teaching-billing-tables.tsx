@@ -37,11 +37,11 @@ export function TeachingBillingSummaryTable({ rows, view, error, retry, target, 
   const precision = useMemo(() => Math.max(2, ...(rows ?? []).flatMap(row => row.amounts.map(item => fractionDigits(item.amount)))), [rows]);
   return <RecordsTable rangeDirectory={rangeDirectory} label={view === 'classes' ? '班级费用汇总' : '学员费用汇总'} rows={rows} error={error} retry={retry} empty="当前条件下没有费用记录。"
     id={row => JSON.stringify([row.classId, row.learnerId])} columns={[
-      { id: 'name', label: view === 'classes' ? '班级' : '学员', priority: 'primary', width: '24%', minWidth: '8rem' },
-      column('tasks', '任务数', '9%', 'right', '4.75rem'), column('envs', '环境数', '9%', 'right', '4.75rem'),
-      column('amount', '已归属税前金额', '20%', 'right', '9rem'),
-      column('status', '出账与归属', '26%', 'left', '10.75rem'),
-      column('actions', '操作', '12%', 'right', '7.5rem'),
+      { id: 'name', label: view === 'classes' ? '班级' : '学员', priority: 'primary', width: '24%', minWidth: '9rem', align: 'left' },
+      column('tasks', '任务数', '10%', 'left', '5rem'), column('envs', '环境数', '10%', 'left', '5rem'),
+      column('amount', '已归属税前金额', '18%', 'left', '9.5rem'),
+      column('status', '出账与归属', '26%', 'left', '11rem'),
+      column('actions', '操作', '12%', 'left', '7.5rem'),
     ]} cell={(row, key) => {
       if (key === 'name') return view === 'classes'
         ? <AdminQueryLink href={target(row, 'learners')} aria-label={`${row.className}的学员费用`} className="font-medium admin-list-link"><Text>{row.className}</Text></AdminQueryLink>
@@ -74,7 +74,7 @@ export function TeachingBillingItemsTable({ rows, error, retry, rangeDirectory }
     id={row => row.key} columns={[
       column('task', '任务 / 题目', '23%', 'left', '8rem'), column('instance', '环境 / 轮次', '19%', 'left', '7rem'),
       column('resource', '资源 / 计费项', '18%', 'left', '7rem'), column('date', '账期 / 计费日期', '14%', 'left', '8rem'),
-      column('amount', '税前金额', '17%', 'right', '9rem'), column('status', '状态', '9%', 'left', '6rem'),
+      column('amount', '税前金额', '16%', 'left', '9rem'), column('status', '状态', '10%', 'left', '6rem'),
     ]} cell={(row, key) => {
       if (key === 'task') return <><Text>{row.taskTitle ?? '—'}</Text>{row.questionTitle && <Text>{row.questionTitle}</Text>}</>;
       if (key === 'instance') return <><Text>{row.instanceName ?? '—'}</Text>{row.round !== null && <span className="text-xs text-muted-foreground">第 {row.round} 轮</span>}</>;

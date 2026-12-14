@@ -124,8 +124,8 @@ function matchesLaunchTarget(request: RangeLaunchBatchRequest, target: Pick<Laun
 
 const TEMPLATE_COLUMNS: readonly AdminDataColumn[] = [
   { id: 'template', label: '拓扑名称', priority: 'primary', width: '22%', minWidth: '10rem' },
-  { id: 'topology', label: '拓扑概览', priority: 'secondary', width: '15%', minWidth: '8.5rem' },
-  { id: 'description', label: '拓扑描述', priority: 'detail', width: '31%', minWidth: '12rem' },
+  { id: 'topology', label: '拓扑概览', priority: 'secondary', width: '17%', minWidth: '10.5rem' },
+  { id: 'description', label: '拓扑描述', priority: 'detail', width: '29%', minWidth: '12rem' },
   { id: 'creator', label: '创建人', priority: 'tertiary', width: '10%', minWidth: '6.5rem' },
   { id: 'status', label: '状态', priority: 'secondary', width: '8%', minWidth: '5.5rem' },
   { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '9.5rem' },
@@ -1061,7 +1061,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
                     const name = getScenarioDisplayName(template);
                     const status = <StatusBadge status={isPublished ? 'published' : 'private'} />;
                     const counts = (
-                      <span className="flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground">
+                      <span className="flex flex-wrap gap-x-1.5 text-xs tabular-nums text-muted-foreground">
                         <span>区域 {readZoneCount(template)}</span>
                         <span>主机 {readHostCount(template)}</span>
                         <span>节点 {readNodeCount(template)}</span>

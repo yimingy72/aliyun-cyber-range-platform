@@ -267,6 +267,48 @@ describe('AdminDataTable', () => {
     expect(frame.style.getPropertyValue('--admin-table-min-detail')).toContain('12rem');
   });
 
+  it('switches degraded proportional tables to auto primary width and minWidth action floor on narrow viewports', () => {
+    const columns = [
+      { id: 'template', label: '拓扑名称', priority: 'primary' as const, width: '22%', minWidth: '10rem' },
+      { id: 'description', label: '拓扑描述', priority: 'detail' as const, width: '64%', minWidth: '12rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '14%', minWidth: '9.5rem' },
+    ];
+
+    render(
+      <div className="admin-table-scroll">
+        <AdminDataTable rangeDirectory columns={columns} label="窄屏降级列表">
+          {(tableColumns) => (
+            <TableRow>
+              <AdminDataTableCell column={tableColumns[0]}>企业靶场</AdminDataTableCell>
+              <AdminDataTableCell column={tableColumns[1]}>描述内容</AdminDataTableCell>
+              <AdminDataTableCell column={tableColumns[2]}>操作</AdminDataTableCell>
+            </TableRow>
+          )}
+        </AdminDataTable>
+      </div>,
+    );
+
+    const table = screen.getByRole('table', { name: '窄屏降级列表' });
+    const frame = table.closest<HTMLElement>('[data-slot="admin-data-table-frame"]')!;
+    const viewport = frame.parentElement!;
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 360 });
+    act(() => ResizeObserverMock.notify(viewport));
+
+    expect(frame.dataset.columnLevel).toBe('primary');
+    const cols = Array.from(table.querySelectorAll('col'));
+    expect(cols[0]?.style.width).toBe('auto');
+    expect(cols[2]?.style.width).toBe('9.5rem');
+    expect(cols[2]?.dataset.proportional).toBeUndefined();
+
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1200 });
+    act(() => ResizeObserverMock.notify(viewport));
+
+    expect(frame.dataset.columnLevel).toBe('detail');
+    expect(cols.map((col) => col.style.width)).toEqual(['22%', '64%', '14%']);
+    expect(cols.every((col) => col.dataset.proportional === 'true')).toBe(true);
+  });
+
   it('uses the outer scrollport even when the table is wider than the available space', () => {
     const columns = (['primary', 'secondary', 'tertiary', 'detail'] as const).map(priority => ({ id: priority, priority, label: priority }));
     render(<div className="admin-table-scroll">
