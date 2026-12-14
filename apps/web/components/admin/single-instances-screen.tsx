@@ -26,6 +26,7 @@ import {
   createAdminHeaders,
   destroySingleInstanceBatch,
   fetchInstanceTypeAvailability,
+  fetchOpenStackFlavors,
   fetchPlatformImages,
   fetchSingleInstances,
   launchSingleInstances,
@@ -45,6 +46,7 @@ import { instancePowerStatus } from '@/lib/instance-power-state';
 import { packedImageTaskIdFromError, isPackedImageSubmissionUnconfirmed } from '../../lib/admin-api';
 import type {
   InstanceTypeAvailabilitySnapshot,
+  OpenStackDiscoveryPayload,
   PlatformImageAsset,
   PlatformImageAssetListPayload,
   ProvisionJob,
@@ -70,6 +72,7 @@ import {
 } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
 import { AdminDialog, type AdminDialogSize } from './shared/admin-dialog';
+import { AdminSelectField } from './shared/admin-select-field';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminActionNotice } from './shared/admin-action-notice';
@@ -86,6 +89,7 @@ import { BatchCountTag, BatchStatusBadges, CompactTimeRange, InstanceListRow } f
 const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').then(module => module.TeachingInstancePower));
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
 const TeachingInstanceReboot = dynamic(() => import('./teaching-instance-reboot').then(module => module.TeachingInstanceReboot));
+const OpenStackContainersPanel = dynamic(() => import('./openstack-containers-panel').then(module => module.OpenStackContainersPanel));
 
 type SingleInstancesScreenProps = {
   apiBaseUrl?: string;
@@ -417,7 +421,7 @@ function findPlatformImageAsset(query: string, images: PlatformImageAsset[]) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-function buildDefaultDialogState(platformImages: PlatformImageAsset[], provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud'): CreateDialogState {
+function buildDefaultDialogState(platformImages: PlatformImageAsset[], provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud'): CreateDialogState {
   const defaultImage = platformImages.find((item) => item.enabled) ?? platformImages[0] ?? null;
 
   return {
@@ -426,7 +430,7 @@ function buildDefaultDialogState(platformImages: PlatformImageAsset[], provider:
     platformImageQuery: defaultImage ? buildPlatformImageOptionLabel(defaultImage) : '',
     cpu: '2',
     memory: '2',
-    systemDiskSize: String(Math.max(provider === 'tencent_cloud' ? 50 : 40, minimumSystemDiskSize(provider, defaultImage))),
+    systemDiskSize: String(Math.max(provider === 'tencent_cloud' ? 50 : provider === 'openstack' ? 20 : 40, minimumSystemDiskSize(provider, defaultImage))),
     expiresAt: '',
     password: '',
     quantity: '1',
@@ -531,6 +535,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   }
   const isPageActive = useAdminRouteIsActive('/admin/instances');
   const [listMode, setListMode] = useState<ListMode>(() => readListMode(searchParams.get('view')));
+  const isOpenStack = provider === 'openstack';
+  const supportsSingleContainers = isOpenStack && workspace?.capabilities?.containerSingle !== false;
+  const supportsPowerControl = workspace?.capabilities?.powerControl ?? (workspace?.provider !== 'tencent_cloud');
+  const supportsExpiryUpdate = workspace?.capabilities?.expiryUpdate ?? (workspace?.provider !== 'tencent_cloud');
+  const [showContainers, setShowContainers] = useState<boolean>(() => supportsSingleContainers && searchParams.get('view') === 'containers');
+  const [containerCreateOpen, setContainerCreateOpen] = useState(false);
+  const [openStackFlavors, setOpenStackFlavors] = useState<OpenStackDiscoveryPayload['flavors']>([]);
+  const [selectedOpenStackFlavorId, setSelectedOpenStackFlavorId] = useState('');
   const cachedActiveRows = listCache?.read<SingleInstanceRows>(apiBaseUrl, session.token, `single-instances:active${ownerSuffix}${authorizationSuffix}`);
   const cachedHistoryRows = listCache?.read<SingleInstanceRows>(apiBaseUrl, session.token, `single-instances:history${ownerSuffix}${authorizationSuffix}`);
   const cachedPlatformImages = canProvision && canReadImages ? screenCache?.read<PlatformImageAssetListPayload>(
@@ -1028,7 +1040,22 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     }));
   }
 
+  const activeContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
+  const activeContextRegion = workspace?.contexts?.find(c => c.id === activeContextId)?.regionId;
+  useEffect(() => {
+    if (!isOpenStack || !isCreateOpen || !session.token || !activeContextId) return;
+    let live = true;
+    void fetchOpenStackFlavors(apiBaseUrl, session.token, activeContextId, activeContextRegion)
+      .then(items => { if (live) setOpenStackFlavors(items); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [isOpenStack, isCreateOpen, apiBaseUrl, session.token, activeContextId, activeContextRegion]);
+
   function openCreateDialog() {
+    if (showContainers && supportsSingleContainers) {
+      setContainerCreateOpen(true);
+      return;
+    }
     if (!canProvision) return;
     launchRequestRef.current = null;
     setCreateForm(buildDefaultDialogState(enabledPlatformImages, workspace?.provider ?? 'alibaba_cloud'));
@@ -1622,7 +1649,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     const managedPowerReview = canVerifyPower && !ownsInstance(instance) ? instance.workspacePowerReview : undefined;
     const managedRelease = canManageRelease && !ownsInstance(instance) ? instance.workspaceRelease : undefined;
     const canSetTime = canManageWorkspaceInstances && canControlInstances && instance.status === 'running'
-      && (instance.cloudProvider ?? provider) === 'alibaba_cloud' && instance.source !== 'unknown'
+      && (supportsExpiryUpdate || (instance.cloudProvider ?? provider) !== 'tencent_cloud') && instance.source !== 'unknown'
       && (instance.source === 'class' || !ownsInstance(instance)) && Boolean(instance.expiresAt);
     const delegatedSchedule = canSetTime && canUseRangePermission(session.profile, 'range.instance.schedule_all', permissionContext);
     const delegatedExpiry = canSetTime && canUseRangePermission(session.profile, 'range.instance.expiry_all', permissionContext);
@@ -1640,7 +1667,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={`${launchScope}:${session.profile?.role}`}
           target={{ kind: 'single', id: instance.id }} name={instance.name || instance.id} label="更多" sources={[instance]}
           triggerId={triggerId} delegatedSchedule={delegatedSchedule} delegatedExpiry={delegatedExpiry}
-          showPowerActions={canControlInstances && ownsInstance(instance) && instance.status === 'running' && (instance.cloudProvider ?? workspace?.provider) !== 'tencent_cloud'} disabled={isActionPending}
+          showPowerActions={canControlInstances && ownsInstance(instance) && instance.status === 'running' && (workspace?.capabilities?.powerControl ?? (instance.cloudProvider ?? workspace?.provider) !== 'tencent_cloud')} disabled={isActionPending}
           onChanged={() => { void refreshSingleInstanceRows(readAdminSession()?.token ?? session.token!, listMode, true, true); }}
           destructive={actions.includes('destroy') ? <DropdownMenuItem disabled={isActionPending} variant="destructive" onSelect={() => void handleAction(instance, 'destroy')}><Trash2 aria-hidden="true" />销毁实例</DropdownMenuItem>
             : managedRelease?.canRelease ? <DropdownMenuItem disabled={isActionPending} variant="destructive" onSelect={() => setReleaseTarget({ instance, showReceipt: false, triggerId })}>
@@ -1755,7 +1782,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const createInstanceAction = canCreateInstances ? (
     <RangeActionHint reason={createReason}>
       <Button aria-description={createReason} disabled={!canProvision} onClick={openCreateDialog} type="button">
-        <Plus aria-hidden="true" data-icon="inline-start" />创建实例
+        <Plus aria-hidden="true" data-icon="inline-start" />{showContainers && supportsSingleContainers ? '创建容器实例' : '创建实例'}
       </Button>
     </RangeActionHint>
   ) : null;
@@ -1784,22 +1811,45 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
         <div className="admin-workbench-list mt-4 flex min-h-0 flex-1 flex-col gap-4">
             <AdminListToolbar
-            listTitle="实例清单"
-              activeView={listMode}
+            listTitle={showContainers && supportsSingleContainers ? '容器实例清单' : '实例清单'}
+              activeView={showContainers && supportsSingleContainers ? 'containers' : listMode}
               onSearchChange={setSearchName}
-              onViewChange={(nextView) => setListModeWithUrl(nextView === 'history' ? 'history' : 'active')}
-              searchControls={<>
+              onViewChange={(nextView) => {
+                if (nextView === 'containers' && supportsSingleContainers) {
+                  setShowContainers(true);
+                  return;
+                }
+                setShowContainers(false);
+                setListModeWithUrl(nextView === 'history' ? 'history' : 'active');
+              }}
+              searchControls={showContainers && supportsSingleContainers ? null : <>
                 {onOwnerChange && !creator ? <InstanceOwnerSelect owner={owner} onChange={onOwnerChange} /> : null}
                 <InstanceSourceSelect source={source} onChange={onSourceChange} />
               </>}
-              searchLabel="筛选实例名"
-              searchPlaceholder={source === 'class' ? '搜索实例、班级、学员或任务' : '搜索实例名'}
+              searchLabel={showContainers && supportsSingleContainers ? '筛选容器实例' : '筛选实例名'}
+              searchPlaceholder={showContainers && supportsSingleContainers ? '搜索容器实例名或镜像' : source === 'class' ? '搜索实例、班级、学员或任务' : '搜索实例名'}
               searchValue={searchName}
               views={[
                 { value: 'active', label: '实例列表' },
+                ...(supportsSingleContainers ? [{ value: 'containers', label: '容器实例' }] : []),
                 { value: 'history', label: '实例历史' },
               ]}
             >
+              {showContainers && supportsSingleContainers ? (
+                <OpenStackContainersPanel
+                  apiBaseUrl={apiBaseUrl}
+                  token={session.token}
+                  search={searchName}
+                  readOnly={Boolean(workspace?.isReadOnly)}
+                  canCreate={canProvision}
+                  canControl={canControlInstances}
+                  canDestroy={canDestroyInstances}
+                  createDialogOpen={containerCreateOpen}
+                  onCreateDialogOpenChange={setContainerCreateOpen}
+                  hideCreateButton
+                  logout={session.logout}
+                />
+              ) : (
               <AdminPaginatedList
                 footer={
                   hasVisibleContent ? (
@@ -1956,7 +2006,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                           导出
                                         </Button>
                                         {group.instances.every(ownsInstance) && (canControlInstances || canDestroyInstances) ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={`${launchScope}:${session.profile?.role}`} target={{ kind: 'single_batch', id: group.batch.id }} name={group.batch.name || group.batch.id}
-                                          label="更多" sources={group.instances} showPowerActions={canControlInstances && group.instances.every(ownsInstance) && workspace?.provider !== 'tencent_cloud'} disabled={workspace?.isReadOnly}
+                                          label="更多" sources={group.instances} showPowerActions={canControlInstances && group.instances.every(ownsInstance) && supportsPowerControl} disabled={workspace?.isReadOnly}
                                           onChanged={() => { void refreshSingleInstanceRows(readAdminSession()?.token ?? session.token!, listMode, true, true); }}
                                           destructive={canDestroyInstances && group.instances.every(ownsInstance) ? <DropdownMenuItem variant="destructive" disabled={group.instances.some(item => Boolean(item.powerControl?.phase))} onSelect={() =>
                                             setConfirmAction({
@@ -1984,6 +2034,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                   }}
                 </AdminDataTable></div>
               </AdminPaginatedList>
+              )}
             </AdminListToolbar>
         </div>
       </section>
@@ -2018,6 +2069,31 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                 description: image.imageId,
               }))} value={createForm.platformImageQuery} onValueChange={(value) => updateCreateForm('platformImageQuery', value)} placeholder="搜索或选择平台镜像" disabled={!enabledPlatformImages.length} required />
             </AdminFormField>
+            {isOpenStack && openStackFlavors.length > 0 ? (
+              <AdminFormField className="sm:col-span-6" label="OpenStack 规格（Flavor）" htmlFor="single-instance-openstack-flavor">
+                <AdminSelectField
+                  id="single-instance-openstack-flavor"
+                  ariaLabel="OpenStack 规格"
+                  emptyOptionLabel="选择 OpenStack Flavor 快速填充规格"
+                  value={selectedOpenStackFlavorId}
+                  options={openStackFlavors.map(flavor => ({
+                    label: `${flavor.name} · ${flavor.vcpus} vCPU / ${Math.max(1, Math.round(flavor.ram / 1024))} GiB${flavor.disk > 0 ? ` / ${flavor.disk} GiB 盘` : ''}`,
+                    value: flavor.id,
+                  }))}
+                  onValueChange={flavorId => {
+                    setSelectedOpenStackFlavorId(flavorId);
+                    const found = openStackFlavors.find(item => item.id === flavorId);
+                    if (found) {
+                      updateCreateForm('cpu', String(found.vcpus));
+                      updateCreateForm('memory', String(Math.max(1, Math.round(found.ram / 1024))));
+                      if (found.disk > 0) {
+                        updateCreateForm('systemDiskSize', String(Math.max(found.disk, minimumSystemDiskSize('openstack', findPlatformImageAsset(createForm.platformImageQuery, enabledPlatformImages)))));
+                      }
+                    }
+                  }}
+                />
+              </AdminFormField>
+            ) : null}
             <AdminFormField className="sm:col-span-3" label="CPU / 内存" required>
               <div className="grid grid-cols-2 gap-2">
                 <div className="relative"><Input className="pr-8" aria-label="CPU" type="number" min="1" value={createForm.cpu} onChange={(event) => updateCreateForm('cpu', event.target.value)} required /><span className="pointer-events-none absolute top-2 right-3 text-xs text-muted-foreground">核</span></div>

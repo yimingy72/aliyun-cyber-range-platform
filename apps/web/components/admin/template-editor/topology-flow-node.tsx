@@ -18,6 +18,7 @@ function readNodeIcon(kind: TemplateNode['kind']) {
     case 'switch':
       return '/topology-icons/switch.svg';
     case 'ecs':
+    case 'container':
       return '/topology-icons/server.svg';
   }
 }
@@ -52,6 +53,8 @@ function readNodeMeta(node: TemplateNode) {
       return readFirstPrivateIp(node.nics)
         ?? readFirstPrivateIp(node.networkInterfaces)
         ?? (typeof node.privateIp === 'string' ? node.privateIp : '');
+    case 'container':
+      return `${node.fixedIp || '未配置 IP'} · 容器`;
   }
 }
 

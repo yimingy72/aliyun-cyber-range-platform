@@ -63,6 +63,10 @@ function TopologyFlowCanvasMock({
       return `${node.label} ${node.cidr}`;
     }
 
+    if (node.kind === 'container') {
+      return `${node.label} ${node.fixedIp || ''}`;
+    }
+
     return `${node.label} ${node.privateIp || node.nics?.[0]?.privateIp || node.networkInterfaces[0]?.privateIp || ''}`;
   }
 

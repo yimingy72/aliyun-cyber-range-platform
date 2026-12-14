@@ -23,12 +23,12 @@ export function normalizeManualEdgePair(sourceNode: TemplateNode, targetNode: Te
   }
 
   if (
-    (sourceNode.kind === 'switch' && targetNode.kind === 'ecs') ||
-    (sourceNode.kind === 'ecs' && targetNode.kind === 'switch')
+    (sourceNode.kind === 'switch' && (targetNode.kind === 'ecs' || targetNode.kind === 'container')) ||
+    ((sourceNode.kind === 'ecs' || sourceNode.kind === 'container') && targetNode.kind === 'switch')
   ) {
     return {
       fromNode: sourceNode.kind === 'switch' ? sourceNode : targetNode,
-      toNode: sourceNode.kind === 'ecs' ? sourceNode : targetNode,
+      toNode: sourceNode.kind === 'switch' ? targetNode : sourceNode,
     };
   }
 

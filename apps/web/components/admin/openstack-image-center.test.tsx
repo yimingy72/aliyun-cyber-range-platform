@@ -1,0 +1,133 @@
+import React from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_GLANCE_PROPERTY_FORM,
+  OpenStackGlancePropertyFields,
+  type GlancePropertyFormValues,
+} from './openstack-image-dialogs';
+import { OpenStackContainerImagesView } from './openstack-container-images-view';
+
+const {
+  listContainerImagesMock,
+  syncContainerImagesMock,
+  registerContainerImageMock,
+  deleteContainerImageMock,
+} = vi.hoisted(() => ({
+  listContainerImagesMock: vi.fn(),
+  syncContainerImagesMock: vi.fn(),
+  registerContainerImageMock: vi.fn(),
+  deleteContainerImageMock: vi.fn(),
+}));
+
+vi.mock('@/lib/admin-api', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/admin-api')>('@/lib/admin-api')),
+  fetchOpenStackContainerImages: listContainerImagesMock,
+  syncOpenStackContainerImages: syncContainerImagesMock,
+  registerOpenStackContainerImage: registerContainerImageMock,
+  deleteOpenStackContainerImage: deleteContainerImageMock,
+}));
+
+describe('OpenStack Glance legacy preset & Container Images tab', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    listContainerImagesMock.mockResolvedValue({
+      registryUrl: 'registry.internal:5000',
+      items: [
+        {
+          id: 'ci-1',
+          cloudWorkspaceId: 'os-ws-1',
+          registryUrl: 'registry.internal:5000',
+          repository: 'labs/dvwa',
+          tag: 'latest',
+          imageReference: 'registry.internal:5000/labs/dvwa:latest',
+          digest: 'sha256:abcdef1234567890',
+          sizeBytes: '268435456',
+          displayName: 'DVWA 漏洞靶机',
+          description: null,
+          sourceType: 'registry_sync',
+          ownerUserId: 'admin',
+          visibility: 'platform',
+          lastSyncedAt: '2026-12-14T08:00:00Z',
+          createdAt: '2026-12-14T08:00:00Z',
+          updatedAt: '2026-12-14T08:00:00Z',
+        },
+      ],
+    });
+    syncContainerImagesMock.mockResolvedValue({
+      registryUrl: 'registry.internal:5000',
+      repositoriesScanned: 3,
+      syncedCount: 1,
+      items: [
+        {
+          id: 'ci-1',
+          cloudWorkspaceId: 'os-ws-1',
+          registryUrl: 'registry.internal:5000',
+          repository: 'labs/dvwa',
+          tag: 'latest',
+          imageReference: 'registry.internal:5000/labs/dvwa:latest',
+          digest: 'sha256:abcdef1234567890',
+          sizeBytes: '268435456',
+          displayName: 'DVWA 漏洞靶机',
+          description: null,
+          sourceType: 'registry_sync',
+          ownerUserId: 'admin',
+          visibility: 'platform',
+          lastSyncedAt: '2026-12-14T08:05:00Z',
+          createdAt: '2026-12-14T08:00:00Z',
+          updatedAt: '2026-12-14T08:05:00Z',
+        },
+      ],
+    });
+  });
+
+  afterEach(cleanup);
+
+  it('fills IDE/e1000/pc/vga Glance hardware properties with one-click legacy OS preset', () => {
+    let latest: GlancePropertyFormValues = { ...DEFAULT_GLANCE_PROPERTY_FORM };
+    function Harness() {
+      const [val, setVal] = React.useState<GlancePropertyFormValues>(DEFAULT_GLANCE_PROPERTY_FORM);
+      return (
+        <OpenStackGlancePropertyFields
+          value={val}
+          onChange={next => {
+            latest = next;
+            setVal(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: /老系统兼容/ }));
+    expect(latest.compatibilityPreset).toBe('legacy_os');
+    expect(latest.hwDiskBus).toBe('ide');
+    expect(latest.hwVifModel).toBe('e1000');
+    expect(latest.hwMachineType).toBe('pc');
+    expect(latest.hwVideoModel).toBe('vga');
+    expect(latest.hwQemuGuestAgent).toBe('no');
+  });
+
+  it('renders OpenStack container images with creator before status and supports Registry sync', async () => {
+    render(
+      <OpenStackContainerImagesView
+        apiBaseUrl="https://api.test"
+        token="test-token"
+        search=""
+        actionHost={null}
+        readOnly={false}
+        canWrite
+        canDelete
+        canSync
+        logout={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('DVWA 漏洞靶机')).toBeTruthy();
+    const headers = Array.from(document.querySelectorAll('thead th')).map(th => th.textContent?.trim());
+    expect(headers.indexOf('创建人')).toBeLessThan(headers.indexOf('状态'));
+
+    fireEvent.click(screen.getByRole('button', { name: '同步 Registry' }));
+    await waitFor(() => expect(syncContainerImagesMock).toHaveBeenCalledWith('https://api.test', 'test-token'));
+    expect(await screen.findByText(/已从私有仓库同步 1 个容器镜像/)).toBeTruthy();
+  });
+});

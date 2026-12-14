@@ -100,6 +100,15 @@ import { useAdminSession } from './use-admin-session';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { cloudProviderLabel } from './cloud-workspace-provider';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
+import {
+  DEFAULT_GLANCE_PROPERTY_FORM,
+  OpenStackGlancePropertiesDialog,
+  OpenStackGlancePropertyFields,
+  OpenStackImageExportsDialog,
+  uploadOpenStackImageFile,
+  type GlancePropertyFormValues,
+} from './openstack-image-dialogs';
+import { OpenStackContainerImagesView } from './openstack-container-images-view';
 
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
 const AcrImageCatalogView = deferAdminScreen(() => import('./acr-image-catalog').then(module => module.AcrImageCatalogView));
@@ -132,8 +141,9 @@ type ImageImportDialogDraft = {
   osVersion: string;
   architecture: 'x86_64' | 'arm64';
   bootMode: 'BIOS' | 'UEFI';
-  imageFormat: 'qcow2' | 'raw' | 'vhd';
+  imageFormat: 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso';
   systemDiskSize: string;
+  glance: GlancePropertyFormValues;
 };
 
 const acrMatchLabels = {
@@ -172,7 +182,7 @@ const CLOUD_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
 ];
 const PUBLIC_IMAGE_COLUMNS = CLOUD_IMAGE_COLUMNS.map(column => column.id === 'actions' ? { ...column, minWidth: '8.5rem' } : column);
 
-function createImageImportDraft(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud'): ImageImportDialogDraft {
+function createImageImportDraft(provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud'): ImageImportDialogDraft {
   return {
     file: null,
     displayName: '',
@@ -185,14 +195,21 @@ function createImageImportDraft(provider: 'alibaba_cloud' | 'tencent_cloud' = 'a
     architecture: 'x86_64',
     bootMode: 'BIOS',
     imageFormat: 'qcow2',
-    systemDiskSize: provider === 'tencent_cloud' ? '50' : '40',
+    systemDiskSize: provider === 'tencent_cloud' ? '50' : provider === 'openstack' ? '20' : '40',
+    glance: { ...DEFAULT_GLANCE_PROPERTY_FORM },
   };
 }
 
-function inferImageFormat(fileName: string): ImageImportDialogDraft['imageFormat'] | null {
+function inferImageFormat(
+  fileName: string,
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud',
+): ImageImportDialogDraft['imageFormat'] | null {
   const extension = fileName.trim().split('.').pop()?.toLowerCase();
 
   if (extension === 'qcow2' || extension === 'raw' || extension === 'vhd') {
+    return extension;
+  }
+  if (provider === 'openstack' && (extension === 'vmdk' || extension === 'iso')) {
     return extension;
   }
 
@@ -577,8 +594,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   const metadataKey = `image-center:metadata:access:${permissionScope}`;
   const needsLegacyCloudContexts = !workspace && (canManageCloud || session.profile?.rbacMode !== 'enforce');
   const provider = workspace?.provider ?? 'alibaba_cloud';
+  const isOpenStack = provider === 'openstack';
+  const hasSwiftObjectStorage = workspace?.capabilities?.objectStorage === true;
   const providerName = cloudProviderLabel(provider);
-  const objectStorageName = provider === 'tencent_cloud' ? 'COS' : 'OSS';
+  const objectStorageName = provider === 'tencent_cloud' ? 'COS' : isOpenStack ? 'Swift' : 'OSS';
   const isPageActive = useAdminRouteIsActive('/admin/image-center');
   function verifyImageSpace(items: Array<{ provider: string; accountUid?: string | null }>) {
     if (workspace?.provider === 'tencent_cloud' && items.some(item => item.provider !== workspace.provider || workspace.accountUid && item.accountUid !== workspace.accountUid)) {
@@ -603,6 +622,12 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(canReadPrivateImages && (creator || query.get('view') === 'mine') ? 'mine' : 'platform');
   const [showMogong, setShowMogong] = useState(false);
+  const [showOpenStackContainers, setShowOpenStackContainers] = useState(false);
+  const [openStackContainerActionHost, setOpenStackContainerActionHost] = useState<HTMLDivElement | null>(null);
+  const [editingGlanceAsset, setEditingGlanceAsset] = useState<PlatformImageAsset | null>(null);
+  const [imageExportsDialogOpen, setImageExportsDialogOpen] = useState(false);
+  const [imageExportTargetAsset, setImageExportTargetAsset] = useState<PlatformImageAsset | null>(null);
+  const [imageImportProgressLabel, setImageImportProgressLabel] = useState('');
   const [acrSelected, setAcrSelected] = useState(false);
   const [acrActionHost, setAcrActionHost] = useState<HTMLDivElement | null>(null);
   const showAcr = acrSelected && !showMogong && activeTab !== 'platform' && activeTab !== 'mine' && provider === 'alibaba_cloud' && canManageCloud;
@@ -855,7 +880,9 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     ? workspace.capabilities.imageImport ? null : '当前镜像导入暂不可用，请联系管理员核对配置。'
     : !activeCloudContext
     ? '请联系平台管理员在工作台的「基础配置」完成镜像导入配置。'
-    : !activeCloudContext.imageImportBucket.trim() || activeCloudContext.bucketStatus === 'unconfigured'
+    : isOpenStack
+      ? null
+      : !activeCloudContext.imageImportBucket.trim() || activeCloudContext.bucketStatus === 'unconfigured'
       ? `镜像导入缺少 ${objectStorageName} 存储桶，请由平台管理员在工作台的「基础配置」填写桶名。`
       : activeCloudContext.bucketStatus !== 'ready'
         ? activeCloudContext.lastError?.trim() || '配置的镜像导入 Bucket 不可用，请检查名称、地域和权限。'
@@ -868,6 +895,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     setImageImportErrorMessage('');
     setImageImportSuccessMessage('');
     setImageImportProgress(null);
+    setImageImportProgressLabel('');
   }
 
   function closeImageImportDialog() {
@@ -877,6 +905,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     setImageImportDraft(null);
     setImageImportErrorMessage('');
     setImageImportProgress(null);
+    setImageImportProgressLabel('');
   }
 
   function updateImageImportDraft(patch: Partial<ImageImportDialogDraft>) {
@@ -1306,15 +1335,23 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     }
 
     const file = imageImportDraft.file;
-    const imageFormat = file ? inferImageFormat(file.name) : null;
+    const imageFormat = file ? inferImageFormat(file.name, provider) : null;
     const systemDiskSize = Number.parseInt(imageImportDraft.systemDiskSize, 10);
 
     if (!file) {
-      setImageImportErrorMessage('请选择 QCOW2、RAW 或 VHD 格式的系统盘镜像文件。');
+      setImageImportErrorMessage(
+        isOpenStack
+          ? '请选择 QCOW2、RAW、VMDK、VHD 或 ISO 格式的系统盘镜像文件。'
+          : '请选择 QCOW2、RAW 或 VHD 格式的系统盘镜像文件。',
+      );
       return;
     }
     if (!imageFormat) {
-      setImageImportErrorMessage('当前仅支持 .qcow2、.raw 和 .vhd 镜像文件。');
+      setImageImportErrorMessage(
+        isOpenStack
+          ? '当前仅支持 .qcow2、.raw、.vmdk、.vhd 和 .iso 镜像文件。'
+          : '当前仅支持 .qcow2、.raw 和 .vhd 镜像文件。',
+      );
       return;
     }
     if (imageImportDraft.imageFormat !== imageFormat) {
@@ -1358,14 +1395,39 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
         sourceFileName: file.name,
         sourceContentType: file.type || 'application/octet-stream',
         sourceSizeBytes: file.size,
+        ...(isOpenStack
+          ? {
+              uploadStrategy: hasSwiftObjectStorage ? 'swift_slo' : 'stream',
+              compatibilityPreset: imageImportDraft.glance.compatibilityPreset,
+              ...(imageImportDraft.glance.hwDiskBus ? { hwDiskBus: imageImportDraft.glance.hwDiskBus } : {}),
+              ...(imageImportDraft.glance.hwVifModel ? { hwVifModel: imageImportDraft.glance.hwVifModel } : {}),
+              ...(imageImportDraft.glance.hwMachineType ? { hwMachineType: imageImportDraft.glance.hwMachineType } : {}),
+              ...(imageImportDraft.glance.hwVideoModel ? { hwVideoModel: imageImportDraft.glance.hwVideoModel } : {}),
+              ...(imageImportDraft.glance.hwQemuGuestAgent ? { hwQemuGuestAgent: imageImportDraft.glance.hwQemuGuestAgent } : {}),
+            }
+          : {}),
       });
       setImageImportJobs((current) => [sessionPayload.job, ...current.filter((job) => job.id !== sessionPayload.job.id)]);
-      await uploadFileToOss({
-        url: sessionPayload.upload.url,
-        headers: sessionPayload.upload.headers,
-        file,
-        onProgress: setImageImportProgress,
-      });
+      if (isOpenStack || sessionPayload.upload.strategy === 'swift_slo' || sessionPayload.upload.strategy === 'stream') {
+        await uploadOpenStackImageFile({
+          apiBaseUrl,
+          token: session.token,
+          workspaceId: workspace?.id,
+          session: sessionPayload,
+          file,
+          onProgress: next => {
+            setImageImportProgress(next.percent);
+            setImageImportProgressLabel(next.label);
+          },
+        });
+      } else {
+        await uploadFileToOss({
+          url: sessionPayload.upload.url,
+          headers: sessionPayload.upload.headers,
+          file,
+          onProgress: setImageImportProgress,
+        });
+      }
       const completedJob = workspace
         ? await completeImageImport(apiBaseUrl, session.token, sessionPayload.job.id, workspace.id)
         : await completeImageImport(apiBaseUrl, session.token, sessionPayload.job.id);
@@ -1934,6 +1996,21 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                           </DropdownMenuItem>
                         ) : null}
                         {canWriteImages ? <DropdownMenuItem onSelect={() => openRenameDialog(asset)}>重命名</DropdownMenuItem> : null}
+                        {isOpenStack && canWriteImages ? (
+                          <DropdownMenuItem onSelect={() => setEditingGlanceAsset(asset)}>
+                            硬件属性
+                          </DropdownMenuItem>
+                        ) : null}
+                        {isOpenStack && workspace?.capabilities?.imageExport !== false ? (
+                          <DropdownMenuItem
+                            onSelect={() => {
+                              setImageExportTargetAsset(asset);
+                              setImageExportsDialogOpen(true);
+                            }}
+                          >
+                            导出镜像
+                          </DropdownMenuItem>
+                        ) : null}
                         {sourceView === 'platform' ? (canToggleVisibility ? (
                           <DropdownMenuItem variant="destructive" onSelect={() => setConfirmState({ type: 'unpublish-platform', asset })}>
                             删除(回退为私有)
@@ -2131,22 +2208,30 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     ...(provider === 'alibaba_cloud' ? [{ label: 'ACR 容器镜像', value: 'acr' }] : []),
   ];
   const cloudSource = showAcr ? 'acr' : activeTab === 'public' ? 'public' : 'custom';
-  const isCloudView = activeMainView === 'cloud' && !showMogong;
-  const sourceView = showMogong ? 'mogong' : activeMainView;
+  const isCloudView = activeMainView === 'cloud' && !showMogong && !showOpenStackContainers;
+  const sourceView = showOpenStackContainers ? 'openstack-containers' : showMogong ? 'mogong' : activeMainView;
   const sourceViews = creator && canReadPrivateImages ? [
     { label: '我创建的镜像', value: 'mine', icon: imageSourceIcons.mine },
   ] : [
     { label: '平台镜像', value: 'platform', icon: imageSourceIcons.platform },
     ...(canReadPrivateImages ? [{ label: '我的镜像', value: 'mine', icon: imageSourceIcons.mine }] : []),
+    ...(isOpenStack ? [{ label: '容器镜像', value: 'openstack-containers', icon: imageSourceIcons.mogong }] : []),
     ...(provider === 'alibaba_cloud' ? [{ label: '墨攻镜像中心', value: 'mogong', icon: imageSourceIcons.mogong }] : []),
     ...(canManageCloud ? [{ label: '云上镜像来源', value: 'cloud', icon: imageSourceIcons.cloud }] : []),
   ];
   function changeSourceView(view: string) {
+    if (view === 'openstack-containers' && isOpenStack) {
+      setShowOpenStackContainers(true);
+      setShowMogong(false);
+      return;
+    }
     if (view === 'mogong' && provider === 'alibaba_cloud') {
+      setShowOpenStackContainers(false);
       setShowMogong(true);
       return;
     }
     if (view === 'platform' || view === 'mine' || view === 'cloud') {
+      setShowOpenStackContainers(false);
       setShowMogong(false);
       setActiveMainView(view);
     }
@@ -2161,7 +2246,23 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
       <section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
         <AdminPageHeader title="镜像中心"
           filters={<AdminListViewTabs label="镜像来源" views={sourceViews} />}
-          action={canReadPrivateImages && <Button type="button" variant="outline" onClick={() => setPackTasksOpen(true)}>镜像导出</Button>} />
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              {isOpenStack && workspace?.capabilities?.imageExport !== false ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setImageExportTargetAsset(null);
+                    setImageExportsDialogOpen(true);
+                  }}
+                >
+                  下载导出任务
+                </Button>
+              ) : null}
+              {canReadPrivateImages ? <Button type="button" variant="outline" onClick={() => setPackTasksOpen(true)}>镜像导出</Button> : null}
+            </div>
+          } />
         <WorkbenchResourceContext />
         {isPageActive && canReadPrivateImages && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.token}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} canVerifyImages={canWriteImages} /> : null}
         {isPageActive ? <AdminActionNotice message={imageImportSuccessMessage || null} tone="info" onDismiss={() => setImageImportSuccessMessage('')} /> : null}
@@ -2170,8 +2271,8 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           compactViewAction
           filtersAtStart
           onSearchChange={setSearchName}
-          searchLabel={showAcr ? '筛选 ACR 镜像' : '筛选镜像名'}
-          searchPlaceholder={showAcr ? '搜索仓库、标签或地域' : '搜索镜像名、ID 或区域'}
+          searchLabel={showOpenStackContainers ? '筛选容器镜像' : showAcr ? '筛选 ACR 镜像' : '筛选镜像名'}
+          searchPlaceholder={showOpenStackContainers ? '搜索仓库名、Tag 或摘要' : showAcr ? '搜索仓库、标签或地域' : '搜索镜像名、ID 或区域'}
           searchValue={searchName}
           searchControls={isCloudView ? (
             <>
@@ -2234,8 +2335,9 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           )}
           action={
             <div className={session.isAdmin ? 'cel-image-toolbar-actions flex w-56 flex-wrap items-center gap-2' : 'flex flex-wrap items-center gap-2'}>
-              {canManageCloud && activeTab !== 'mine' ? <Button disabled={workspace?.isReadOnly || pendingActionKeys.length > 0} onClick={() => { setTagManagerError(''); setTagManagerOpen(true); }} size="sm" type="button" variant="outline">管理标签</Button> : null}
-              {showMogong ? <div data-slot="image-toolbar-portal" ref={setMogongActionHost} /> : showAcr ? <div data-slot="image-toolbar-portal" ref={setAcrActionHost} /> : canUploadImages && (activeTab === 'mine' || activeTab === 'platform' && session.isAdmin) ? (
+              {showOpenStackContainers ? <div data-slot="image-toolbar-portal" ref={setOpenStackContainerActionHost} /> : null}
+              {!showOpenStackContainers && canManageCloud && activeTab !== 'mine' ? <Button disabled={workspace?.isReadOnly || pendingActionKeys.length > 0} onClick={() => { setTagManagerError(''); setTagManagerOpen(true); }} size="sm" type="button" variant="outline">管理标签</Button> : null}
+              {showOpenStackContainers ? null : showMogong ? <div data-slot="image-toolbar-portal" ref={setMogongActionHost} /> : showAcr ? <div data-slot="image-toolbar-portal" ref={setAcrActionHost} /> : canUploadImages && (activeTab === 'mine' || activeTab === 'platform' && session.isAdmin) ? (
                 <Button
                   disabled={!canImportImages || pendingActionKeys.includes('create:image-import')}
                   title={imageImportUnavailableMessage ?? undefined}
@@ -2273,7 +2375,19 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           }
         >
           <TabsContent className="admin-list-toolbar-panel flex min-h-0 flex-1 flex-col" value={sourceView}>
-            {showMogong ? (
+            {showOpenStackContainers ? (
+              <OpenStackContainerImagesView
+                apiBaseUrl={apiBaseUrl}
+                token={session.token}
+                search={searchName}
+                actionHost={openStackContainerActionHost}
+                readOnly={Boolean(workspace?.isReadOnly)}
+                canWrite={canWriteImages}
+                canDelete={canDeleteImages}
+                canSync={canManageCloud || canWriteImages}
+                logout={session.logout}
+              />
+            ) : showMogong ? (
               <MogongImageCatalogView
                 apiBaseUrl={apiBaseUrl}
                 actionHost={mogongActionHost}
@@ -2535,8 +2649,16 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 }}
               >
                 <p className="image-import-dialog-copy">
-                  {(!workspace || canManageCloud) && <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。</>}
-                  主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。
+                  {isOpenStack ? (
+                    hasSwiftObjectStorage
+                      ? '将使用 OpenStack Swift SLO 分段临时链接断点续传，合并后导入 Glance。'
+                      : '当前环境未启用 Swift 对象存储，将自动通过服务端流式直传至 OpenStack Glance。'
+                  ) : (
+                    <>
+                      {(!workspace || canManageCloud) && <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。</>}
+                      主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。
+                    </>
+                  )}
                 </p>
                 <fieldset className="grid gap-4 border-0 p-0" disabled={pendingActionKeys.includes('create:image-import')}>
                   <div className="grid gap-1.5">
@@ -2547,10 +2669,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       className="h-auto py-2"
                       id="image-import-file"
                       type="file"
-                      accept=".qcow2,.raw,.vhd"
+                      accept={isOpenStack ? '.qcow2,.raw,.vmdk,.vhd,.iso' : '.qcow2,.raw,.vhd'}
                       onChange={(event) => {
                         const file = event.target.files?.[0] ?? null;
-                        const format = file ? inferImageFormat(file.name) : null;
+                        const format = file ? inferImageFormat(file.name, provider) : null;
                         updateImageImportDraft({
                           file,
                           ...(format ? { imageFormat: format } : {}),
@@ -2561,7 +2683,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       }}
                       required
                     />
-                    <small>仅支持 QCOW2、RAW、VHD；首期只导入系统盘。</small>
+                    <small>{isOpenStack ? '支持 QCOW2、RAW、VMDK、VHD、ISO 格式。' : '仅支持 QCOW2、RAW、VHD；首期只导入系统盘。'}</small>
                   </div>
                   <div className="grid gap-1.5">
                     <Label htmlFor="image-import-name">镜像名</Label>
@@ -2645,11 +2767,21 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       onValueChange={(value) =>
                         updateImageImportDraft({ imageFormat: value as ImageImportDialogDraft['imageFormat'] })
                       }
-                      options={[
-                        { label: 'QCOW2', value: 'qcow2' },
-                        { label: 'RAW', value: 'raw' },
-                        { label: 'VHD', value: 'vhd' },
-                      ]}
+                      options={
+                        isOpenStack
+                          ? [
+                              { label: 'QCOW2', value: 'qcow2' },
+                              { label: 'RAW', value: 'raw' },
+                              { label: 'VMDK', value: 'vmdk' },
+                              { label: 'VHD', value: 'vhd' },
+                              { label: 'ISO', value: 'iso' },
+                            ]
+                          : [
+                              { label: 'QCOW2', value: 'qcow2' },
+                              { label: 'RAW', value: 'raw' },
+                              { label: 'VHD', value: 'vhd' },
+                            ]
+                      }
                       value={imageImportDraft.imageFormat}
                     />
                   </div>
@@ -2657,10 +2789,22 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                     <Label htmlFor="image-import-system-disk-size">系统盘大小（GiB）</Label>
                     <Input aria-label="上传镜像系统盘大小" id="image-import-system-disk-size" type="number" min="1" max="2048" value={imageImportDraft.systemDiskSize} onChange={(event) => updateImageImportDraft({ systemDiskSize: event.target.value })} required />
                   </div>
+                  {isOpenStack ? (
+                    <OpenStackGlancePropertyFields
+                      value={imageImportDraft.glance}
+                      disabled={pendingActionKeys.includes('create:image-import')}
+                      onChange={next => updateImageImportDraft({ glance: next })}
+                    />
+                  ) : null}
                 </fieldset>
                 {imageImportProgress !== null ? (
                   <div className="image-import-progress" aria-live="polite">
-                    <span>{imageImportProgress < 100 ? `正在上传到 ${objectStorageName}：${imageImportProgress}%` : `文件上传完成，正在提交${providerName}导入任务…`}</span>
+                    <span>
+                      {imageImportProgressLabel ||
+                        (imageImportProgress < 100
+                          ? `正在上传到 ${objectStorageName}：${imageImportProgress}%`
+                          : `文件上传完成，正在提交${providerName}导入任务…`)}
+                    </span>
                     <progress value={imageImportProgress} max="100">{imageImportProgress}%</progress>
                   </div>
                 ) : null}
@@ -2691,7 +2835,9 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
               confirmLabel={confirmState.asset.sourceScope === 'public' ? '确认移除' : '确认删除'}
               description={confirmState.asset.sourceScope === 'public'
                 ? `移除“${confirmState.asset.displayName}”的个人收录，公共云镜像仍保留。`
-                : `将删除“${confirmState.asset.displayName}”在${providerName}的云镜像及其平台记录。云端删除不可恢复，关联快照保留。`}
+                : isOpenStack
+                  ? `将删除“${confirmState.asset.displayName}”在 OpenStack Glance 中的镜像及其平台记录，并连带清理关联的 Cinder 快照。云端删除不可恢复。`
+                  : `将删除“${confirmState.asset.displayName}”在${providerName}的云镜像及其平台记录。云端删除不可恢复，关联快照保留。`}
               open
               pending={pendingActionKeys.includes(`remove:platform:${confirmState.asset.id}`)}
               title={confirmState.asset.sourceScope === 'public' ? '移除镜像收录' : '删除云镜像'}
@@ -2736,12 +2882,37 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 </label> : null}
                 {confirmState.snapshot.ownedSnapshotCleanup ? <label className="flex items-start gap-2">
                   <RadioGroupItem value="snapshots" />
-                  <span>{confirmState.snapshot.status === 'Deleted' ? '回收所属快照' : '同时清理所属快照'}<span className="mt-1 block text-xs text-muted-foreground">{confirmState.snapshot.ownedSnapshotCleanup.snapshotCount} 个待回收。仅清理本平台打包生成且无其它引用的快照；回收后无法恢复。</span></span>
+                  <span>{confirmState.snapshot.status === 'Deleted' ? '回收所属快照' : '同时清理所属快照'}<span className="mt-1 block text-xs text-muted-foreground">{confirmState.snapshot.ownedSnapshotCleanup.snapshotCount} 个待回收。{isOpenStack ? '将连带清理关联的 Cinder 快照，回收后无法恢复。' : '仅清理本平台打包生成且无其它引用的快照；回收后无法恢复。'}</span></span>
                 </label> : <p className="text-xs text-muted-foreground">该镜像缺少可核验的打包快照来源，平台不会自动删除其快照。</p>}
                 </RadioGroup>
               </fieldset>
               {actionErrorMessage ? <AdminNotice tone="error" className="mt-3">{actionErrorMessage}</AdminNotice> : null}
             </AdminDialog>
+          ) : null}
+          {editingGlanceAsset && isOpenStack && session.token ? (
+            <OpenStackGlancePropertiesDialog
+              apiBaseUrl={apiBaseUrl}
+              token={session.token}
+              asset={editingGlanceAsset}
+              onClose={() => setEditingGlanceAsset(null)}
+              onSaved={updated => {
+                syncAssetAcrossViews(updated);
+                setImageImportSuccessMessage(`已更新“${updated.displayName}”的 Glance 硬件属性。`);
+              }}
+            />
+          ) : null}
+
+          {imageExportsDialogOpen && isOpenStack && session.token ? (
+            <OpenStackImageExportsDialog
+              apiBaseUrl={apiBaseUrl}
+              token={session.token}
+              open
+              initialAsset={imageExportTargetAsset}
+              onOpenChange={open => {
+                setImageExportsDialogOpen(open);
+                if (!open) setImageExportTargetAsset(null);
+              }}
+            />
           ) : null}
       </section>
     </Tabs>

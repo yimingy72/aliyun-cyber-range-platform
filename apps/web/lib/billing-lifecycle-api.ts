@@ -72,6 +72,10 @@ export type BillingEvent = {
 export type BillingEntriesResult = BillingRange & {
   version: 2;
   mode: 'legacy' | 'shadow' | 'resource';
+  billingSource?: 'internal_estimate' | string;
+  billingSourceLabel?: string;
+  pricingStatus?: 'configured' | 'unconfigured';
+  pricingStatusLabel?: string;
   items: BillingEntry[];
   page: number;
   pageSize: 20 | 50 | 100;

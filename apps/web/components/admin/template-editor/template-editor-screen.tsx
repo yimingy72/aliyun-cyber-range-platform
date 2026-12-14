@@ -23,6 +23,8 @@ import { Button } from '@/components/ui/button';
 import {
   AdminApiError,
   createRangeTemplate,
+  fetchOpenStackContainerImages,
+  fetchOpenStackFlavors,
   fetchRangeTemplateById,
   fetchInstanceTypeAvailability,
   fetchPlatformImages,
@@ -34,15 +36,22 @@ import { readAdminSession } from '../../../lib/admin-auth-storage';
 import { instanceTypeLookupError, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
 import { readCloudWorkspaceSelection, workspaceStorageKey } from '../../../lib/cloud-workspace-selection';
 import { useCloudWorkspace } from '../cloud-workspace-provider';
-import type { InstanceTypeAvailabilitySnapshot, PlatformImageAsset, RangeTemplate } from '../../../lib/admin-types';
+import type {
+  InstanceTypeAvailabilitySnapshot,
+  OpenStackContainerImage,
+  OpenStackDiscoveryPayload,
+  PlatformImageAsset,
+  RangeTemplate,
+} from '../../../lib/admin-types';
 import { resolvePreferredInstanceTypes } from '../../../lib/instance-type-catalog';
 import {
   findDuplicateDnatExternalPorts,
-  isPhaseOneNodeKind as isPhaseOneNodeKindTypeGuard,
+  isTemplateNodeKind as isPhaseOneNodeKindTypeGuard,
 } from '../../../lib/scenario-graph';
 import { nextAvailableSwitchCidr, normalizeManualEdgePair, reconcileHostNicConnections, validateManualEdge } from '../../../lib/scenario-graph-linking';
 import { hostDnsErrors, readHostDns } from '../../../lib/host-dns';
 import type {
+  ContainerTemplateNode,
   EcsTemplateNode,
   ScenarioGraphDraft,
   ScenarioGraphEdge,
@@ -416,6 +425,10 @@ function readDefaultNodeLabel(kind: TemplateNode['kind'], ordinal: number) {
 
   if (kind === 'switch') {
     return `交换机 ${ordinal}`;
+  }
+
+  if (kind === 'container') {
+    return `容器 ${ordinal}`;
   }
 
   return `ECS ${ordinal}`;
@@ -946,6 +959,7 @@ function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
     router: 0,
     switch: 0,
     ecs: 0,
+    container: 0,
   };
 
   const parsedNodes = rawNodes
@@ -1019,6 +1033,31 @@ function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown> | nul
           routeRole: typeof candidateRecord.routeRole === 'string' ? candidateRecord.routeRole : 'egress',
           egressType: typeof candidateRecord.egressType === 'string' ? candidateRecord.egressType : 'internet',
           bindEip: typeof candidateRecord.bindEip === 'boolean' ? candidateRecord.bindEip : false,
+        } satisfies TemplateNode;
+      }
+
+      if (kind === 'container') {
+        return {
+          id: typeof candidate.id === 'string' ? candidate.id : `ctr-${kindOrdinal}`,
+          kind: 'container',
+          label: typeof candidate.label === 'string' ? candidate.label : readDefaultNodeLabel('container', kindOrdinal),
+          position: readStoredPosition(candidateRecord.position, createNodePosition('container', kindOrdinal)),
+          image: typeof candidateRecord.image === 'string' ? candidateRecord.image : '',
+          zoneKey: typeof candidateRecord.zoneKey === 'string' ? candidateRecord.zoneKey : 'core',
+          switchId: typeof candidateRecord.switchId === 'string' ? candidateRecord.switchId : undefined,
+          fixedIp: typeof candidateRecord.fixedIp === 'string' ? candidateRecord.fixedIp : '',
+          ports: Array.isArray(candidateRecord.ports) ? (candidateRecord.ports as ContainerTemplateNode['ports']) : [{ containerPort: 80, protocol: 'tcp' }],
+          env: candidateRecord.env && typeof candidateRecord.env === 'object' ? (candidateRecord.env as Record<string, string>) : {},
+          cpuLimit: typeof candidateRecord.cpuLimit === 'number' ? candidateRecord.cpuLimit : 1,
+          memoryLimitMb: typeof candidateRecord.memoryLimitMb === 'number' ? candidateRecord.memoryLimitMb : 512,
+          diskQuotaGb: typeof candidateRecord.diskQuotaGb === 'number' ? candidateRecord.diskQuotaGb : 10,
+          privileged: Boolean(candidateRecord.privileged),
+          capabilitiesAdd: Array.isArray(candidateRecord.capabilitiesAdd) ? (candidateRecord.capabilitiesAdd as string[]) : [],
+          publicAccess:
+            candidateRecord.publicAccess && typeof candidateRecord.publicAccess === 'object'
+              ? (candidateRecord.publicAccess as ContainerTemplateNode['publicAccess'])
+              : { mode: 'none' },
+          description: typeof candidateRecord.description === 'string' ? candidateRecord.description : '',
         } satisfies TemplateNode;
       }
 
@@ -1206,9 +1245,26 @@ function TemplateEditorScreenContent({
     };
   }
   const [platformImageAssets, setPlatformImageAssets] = useState<PlatformImageAsset[]>([]);
+  const [openStackFlavors, setOpenStackFlavors] = useState<OpenStackDiscoveryPayload['flavors']>([]);
+  const [openStackContainerImages, setOpenStackContainerImages] = useState<OpenStackContainerImage[]>([]);
   const [instanceTypeAvailability, setInstanceTypeAvailability] = useState<InstanceTypeAvailabilitySnapshot | null>(
     null,
   );
+  const activeCloudContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
+  const activeCloudContextRegion = workspace?.contexts?.find(item => item.id === activeCloudContextId)?.regionId;
+  useEffect(() => {
+    if (!session.token || workspace?.provider !== 'openstack') return;
+    let live = true;
+    if (activeCloudContextId) {
+      void fetchOpenStackFlavors(apiBaseUrl, session.token, activeCloudContextId, activeCloudContextRegion)
+        .then(items => { if (live) setOpenStackFlavors(items); })
+        .catch(() => undefined);
+    }
+    void fetchOpenStackContainerImages(apiBaseUrl, session.token)
+      .then(res => { if (live) setOpenStackContainerImages(res.items ?? []); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [apiBaseUrl, session.token, workspace?.provider, activeCloudContextId, activeCloudContextRegion]);
   const topologyCacheKey = useMemo(() => readTopologyCacheKey(template, templateId), [template, templateId]);
   const graphSignature = useMemo(() => readGraphSignature(nodes, edges, regions), [edges, nodes, regions]);
   const savedGraphSignature = useMemo(() => {
@@ -1664,7 +1720,7 @@ function TemplateEditorScreenContent({
   }
 
   function handleAddNode(kind: string, position?: { x: number; y: number }) {
-    if (!canEdit || isSubmitting || (kind !== 'router' && kind !== 'switch' && kind !== 'ecs')) {
+    if (!canEdit || isSubmitting || (kind !== 'router' && kind !== 'switch' && kind !== 'ecs' && kind !== 'container')) {
       return;
     }
 
@@ -1707,15 +1763,35 @@ function TemplateEditorScreenContent({
               egressType: 'internet',
               bindEip: false,
             }
-          : createDefaultEcsNode(
-              nextNodeId,
-              readDefaultNodeLabel('ecs', kindCount),
-              'core',
-              '',
-              false,
-              kindCount,
-              currentProvider(),
-            );
+          : kind === 'container'
+            ? {
+                id: nextNodeId,
+                kind: 'container',
+                label: readDefaultNodeLabel('container', kindCount),
+                position: createNodePosition('container', kindCount),
+                image: openStackContainerImages[0]?.imageReference ?? '',
+                zoneKey: switches[0]?.zoneKey ?? 'core',
+                switchId: switches[0]?.id,
+                fixedIp: '',
+                ports: [{ containerPort: 80, protocol: 'tcp' }],
+                env: {},
+                cpuLimit: 1,
+                memoryLimitMb: 512,
+                diskQuotaGb: 10,
+                privileged: false,
+                capabilitiesAdd: [],
+                publicAccess: { mode: 'none' },
+                description: '',
+              }
+            : createDefaultEcsNode(
+                nextNodeId,
+                readDefaultNodeLabel('ecs', kindCount),
+                'core',
+                '',
+                false,
+                kindCount,
+                currentProvider(),
+              );
     const nextPosition =
       position && Number.isFinite(position.x) && Number.isFinite(position.y)
         ? position
@@ -1806,7 +1882,13 @@ function TemplateEditorScreenContent({
               ? syncHostNicsWithLinkedSwitch(node, canonicalSourceNode)
               : node,
           )
-        : nodes;
+        : canonicalSourceNode.kind === 'switch' && canonicalTargetNode.kind === 'container'
+          ? nodes.map((node) =>
+              node.id === canonicalTargetNode.id && node.kind === 'container'
+                ? { ...node, switchId: canonicalSourceNode.id, zoneKey: canonicalSourceNode.zoneKey }
+                : node,
+            )
+          : nodes;
 
     commitSnapshot(
       { nodes: nextNodes, edges: [...edges, nextEdge], viewport },
@@ -2142,6 +2224,7 @@ function TemplateEditorScreenContent({
         <TopologyFlowCanvas
           mode={canEdit ? 'edit' : 'readonly'}
           editingDisabled={isSubmitting}
+          showContainer={currentProvider() === 'openstack'}
           canUndo={history.past.length > 0}
           canRedo={history.future.length > 0}
           nodes={nodes}
@@ -2170,6 +2253,9 @@ function TemplateEditorScreenContent({
             platformImageAssets={platformImageAssets}
             instanceTypeAvailability={selectedEcsNode ? instanceTypeAvailability : null}
             linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
+            cloudProvider={currentProvider()}
+            openStackFlavors={openStackFlavors}
+            openStackContainerImages={openStackContainerImages}
             onUpdateNode={handleUpdateNode}
             onClose={() => panel.setOpen(false)}
           />

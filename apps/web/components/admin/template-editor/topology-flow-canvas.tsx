@@ -59,6 +59,7 @@ const topologyNodeTypes = {
   'topology-router': TopologyFlowNode,
   'topology-switch': TopologyFlowNode,
   'topology-ecs': TopologyFlowNode,
+  'topology-container': TopologyFlowNode,
 } satisfies NodeTypes;
 
 const topologyFitViewOptions = {
@@ -85,6 +86,7 @@ export type TopologyFlowCanvasProps = {
   fullscreenTargetSelector?: string;
   mode?: TopologyFlowCanvasMode;
   editingDisabled?: boolean;
+  showContainer?: boolean;
   canUndo?: boolean;
   canRedo?: boolean;
   viewport: TopologyViewport | null;
@@ -102,7 +104,7 @@ export type TopologyFlowCanvasProps = {
 };
 
 function isTopologyResourceKind(value: string): value is TopologyResourceKind {
-  return value === 'router' || value === 'switch' || value === 'ecs';
+  return value === 'router' || value === 'switch' || value === 'ecs' || value === 'container';
 }
 
 
@@ -205,6 +207,7 @@ function TopologyFlowCanvasInner({
   fullscreenTargetSelector = '.template-editor-grid',
   mode = 'edit',
   editingDisabled = false,
+  showContainer = false,
   canUndo = true,
   canRedo = true,
   nodes,
@@ -1017,6 +1020,7 @@ function TopologyFlowCanvasInner({
       {mode !== 'layout' && <TopologyFlowResourceRail
         disabled={isReadonly || editingDisabled}
         initialExpanded={nodes.length === 0}
+        showContainer={showContainer}
         onAddNode={handleResourceAddNode}
       />}
       <div className="topology-flow-canvas" data-testid="topology-flow-canvas" ref={canvasRef}>

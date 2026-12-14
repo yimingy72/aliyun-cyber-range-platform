@@ -29,9 +29,9 @@ function amount(value: string, currency: string, precision: number) {
 }
 function Text({ children }: { children: ReactNode }) { return <AdminDataTableText>{children}</AdminDataTableText>; }
 
-export function TeachingBillingSummaryTable({ rows, view, error, retry, target, rangeDirectory }: {
+export function TeachingBillingSummaryTable({ rows, view, error, retry, target, rangeDirectory, isInternalEstimate }: {
   rows?: TeachingBillingSummary[]; view: 'classes' | 'learners'; error?: string; retry: () => void;
-  rangeDirectory?: boolean;
+  rangeDirectory?: boolean; isInternalEstimate?: boolean;
   target: (row: TeachingBillingSummary, next: TeachingBillingView) => string;
 }) {
   const precision = useMemo(() => Math.max(2, ...(rows ?? []).flatMap(row => row.amounts.map(item => fractionDigits(item.amount)))), [rows]);
@@ -39,7 +39,7 @@ export function TeachingBillingSummaryTable({ rows, view, error, retry, target, 
     id={row => JSON.stringify([row.classId, row.learnerId])} columns={[
       { id: 'name', label: view === 'classes' ? '班级' : '学员', priority: 'primary', width: '24%', minWidth: '9rem', align: 'left' },
       column('tasks', '任务数', '10%', 'left', '5rem'), column('envs', '环境数', '10%', 'left', '5rem'),
-      column('amount', '已归属税前金额', '18%', 'left', '9.5rem'),
+      column('amount', isInternalEstimate ? '内部估算金额' : '已归属税前金额', '18%', 'left', '9.5rem'),
       column('status', '出账与归属', '26%', 'left', '11rem'),
       column('actions', '操作', '12%', 'left', '7.5rem'),
     ]} cell={(row, key) => {
@@ -58,7 +58,7 @@ export function TeachingBillingSummaryTable({ rows, view, error, retry, target, 
     }} />;
 }
 
-export function TeachingBillingItemsTable({ rows, error, retry, rangeDirectory }: { rows?: TeachingBillingItem[]; error?: string; retry: () => void; rangeDirectory?: boolean }) {
+export function TeachingBillingItemsTable({ rows, error, retry, rangeDirectory, isInternalEstimate }: { rows?: TeachingBillingItem[]; error?: string; retry: () => void; rangeDirectory?: boolean; isInternalEstimate?: boolean }) {
   const precision = useMemo(() => Math.max(2, ...(rows ?? []).map(row => fractionDigits(row.amount ?? ''))), [rows]);
   const items = useMemo(() => {
     const occurrences = new Map<string, number>();
@@ -74,7 +74,7 @@ export function TeachingBillingItemsTable({ rows, error, retry, rangeDirectory }
     id={row => row.key} columns={[
       column('task', '任务 / 题目', '23%', 'left', '8rem'), column('instance', '环境 / 轮次', '19%', 'left', '7rem'),
       column('resource', '资源 / 计费项', '18%', 'left', '7rem'), column('date', '账期 / 计费日期', '14%', 'left', '8rem'),
-      column('status', '状态', '10%', 'left', '6rem'), column('amount', '税前金额', '16%', 'left', '9rem'),
+      column('status', '状态', '10%', 'left', '6rem'), column('amount', isInternalEstimate ? '估算金额' : '税前金额', '16%', 'left', '9rem'),
     ]} cell={(row, key) => {
       if (key === 'task') return <><Text>{row.taskTitle ?? '—'}</Text>{row.questionTitle && <Text>{row.questionTitle}</Text>}</>;
       if (key === 'instance') return <><Text>{row.instanceName ?? '—'}</Text>{row.round !== null && <span className="text-xs text-muted-foreground">第 {row.round} 轮</span>}</>;

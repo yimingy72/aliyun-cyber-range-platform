@@ -18,6 +18,7 @@ import {
   fetchPlatformImages,
   fetchProvisionJobDetail,
   fetchRangeInstanceDetail,
+  issueOpenStackContainerProxySession,
   runRangeInstanceNodeAction,
   saveRangeInstanceDraft,
   previewRangeInstanceDraft,
@@ -57,6 +58,7 @@ import { INSTANCE_TOPOLOGY_SCHEMA_VERSION, readNodeLabel, readTopologyGraphDraft
 import { readHostDns } from '../../lib/host-dns';
 import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../lib/topology-draft-payload';
 import { RangeInstanceNodeDirectory, type RangeNodeDnsVerification } from './range-instance-node-directory';
+import { ContainerExecTerminalDialog } from './container-exec-terminal-dialog';
 import { RangeInstanceDetailContentLoading, RangeInstanceTopologyLoading } from './range-instance-detail-loading';
 import './template-editor/topology-workbench.css';
 import { AsyncContentState } from './shared/async-content-state';
@@ -133,6 +135,7 @@ type WorkbenchNode = {
   cloudStatus?: string;
   dns?: EcsTemplateNode['dns'];
   dnsVerification?: RangeNodeDnsVerification;
+  httpProxyEnabled?: boolean;
   ipAddresses?: string[];
   publicEntry?: { address: string; ports: string[] };
   subnetCidrs?: string[];
@@ -240,6 +243,10 @@ function getCloudStatusLabel(status?: string | null) {
 function getTypeLabel(kind: string) {
   if (kind === 'ecs') {
     return '虚拟主机';
+  }
+
+  if (kind === 'container') {
+    return '容器';
   }
 
   if (kind === 'switch') {
@@ -438,8 +445,8 @@ function createDefaultSwitchNode(id: string, label: string, ordinal: number): Sw
   };
 }
 
-function createDefaultEcsNode(id: string, label: string, ordinal: number, provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud'): EcsTemplateNode {
-  const preferredInstanceTypes = provider === 'tencent_cloud' ? [] : resolvePreferredInstanceTypes(2, 2);
+function createDefaultEcsNode(id: string, label: string, ordinal: number, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud'): EcsTemplateNode {
+  const preferredInstanceTypes = provider === 'tencent_cloud' || provider === 'openstack' ? [] : resolvePreferredInstanceTypes(2, 2);
 
   return {
     id,
@@ -665,13 +672,17 @@ function readWorkbenchNodesFromGraph(
     const ipAddresses =
       kind === 'ecs'
         ? readPrivateIps(node, hostSpec)
-        : kind === 'switch' && typeof node.cidr === 'string'
-          ? [node.cidr]
-          : [];
+        : kind === 'container' && typeof node.fixedIp === 'string' && node.fixedIp.trim()
+          ? [node.fixedIp.trim()]
+          : kind === 'switch' && typeof node.cidr === 'string'
+            ? [node.cidr]
+            : [];
     const cloudStatus = detail?.powerControl?.hosts?.[id]?.status ?? detail?.nodeStatuses?.[id] ?? undefined;
     const deployedNodes = Array.isArray(detail?.runtimeTopologyGraph?.nodes) ? detail.runtimeTopologyGraph.nodes as Array<Record<string, unknown>> : [];
     const deployedNode = deployedNodes.find((item) => item.id === id);
-    const statusLabel = kind === 'ecs' ? getCloudStatusLabel(cloudStatus) ?? getStatusLabel(detail?.status ?? 'unknown') : getStatusLabel(detail?.status ?? 'unknown');
+    const statusLabel = kind === 'ecs' || kind === 'container' ? getCloudStatusLabel(cloudStatus) ?? getStatusLabel(detail?.status ?? 'unknown') : getStatusLabel(detail?.status ?? 'unknown');
+    const publicAccess = node.publicAccess && typeof node.publicAccess === 'object' ? (node.publicAccess as { mode?: string }) : null;
+    const httpProxyEnabled = kind === 'container' && publicAccess?.mode === 'http_proxy';
 
     if (!id) {
       return [];
@@ -687,17 +698,23 @@ function readWorkbenchNodesFromGraph(
         ...(kind === 'ecs' ? { dns: readHostDns(deployedNode?.dns), dnsVerification: detail?.dnsVerification?.[id] } : {}),
         ipAddresses,
         ...(kind === 'ecs' ? readDirectoryNetwork(id, graph, detail) : {}),
+        ...(httpProxyEnabled ? { httpProxyEnabled: true } : {}),
         specLabel:
           kind === 'ecs'
             ? `${node.cpu ?? 0} 核 / ${node.memory ?? 0} G`
-            : kind === 'switch'
-              ? (typeof node.cidr === 'string' ? node.cidr : '网络节点')
-              : 'VPC 路由',
+            : kind === 'container'
+              ? `${node.cpuLimit ?? 1} 核 / ${node.memoryLimitMb ?? 512} MB`
+              : kind === 'switch'
+                ? (typeof node.cidr === 'string' ? node.cidr : '网络节点')
+                : 'VPC 路由',
         typeLabel: getTypeLabel(kind),
         account: kind === 'ecs' ? readNodeAccount(node, detail, id) : '-',
         password: kind === 'ecs' ? readNodeCredential(node, detail, id) : '-',
         hostName: typeof node.hostName === 'string' ? node.hostName : undefined,
-        imageName: typeof node.imageName === 'string' ? node.imageName : typeof node.imageId === 'string' ? node.imageId : undefined,
+        imageName:
+          kind === 'container'
+            ? (typeof node.image === 'string' ? node.image : undefined)
+            : (typeof node.imageName === 'string' ? node.imageName : typeof node.imageId === 'string' ? node.imageId : undefined),
         cpu: typeof node.cpu === 'number' ? node.cpu : undefined,
         memory: typeof node.memory === 'number' ? node.memory : undefined,
         subtitle:
@@ -839,6 +856,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const [packImageDialog, setPackImageDialog] = useState<PackImageDialogDraft | null>(null);
   const [packImageError, setPackImageError] = useState<string | null>(null);
   const [packTasksOpen, setPackTasksOpen] = useState(false);
+  const [containerTerminalTarget, setContainerTerminalTarget] = useState<{ nodeKey: string; label: string } | null>(null);
   const [packTaskId, setPackTaskId] = useState<string | null>(null);
   const [packImageUnconfirmed, setPackImageUnconfirmed] = useState(false);
   const [resetDialog,setResetDialog]=useState<{nodeId:string;nodeName:string;preview:RangeNodeResetPreview|null;loading:boolean;error:string|null;uncertain:boolean}|null>(null);
@@ -1381,7 +1399,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
               name?: string;
               slug?: string;
               version?: string;
-              cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
+              cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
               iacType?: 'opentofu' | 'terraform';
               description?: string;
             })
@@ -1701,7 +1719,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   async function openResetDialog(nodeId:string) {
-    if(!session.token||!detail||!canOperateNodes||trackedUpdateJobId||detail.cloudProvider!=='alibaba_cloud')return;
+    const canResetNode = workspace?.capabilities?.nodeReset ?? (detail?.cloudProvider === 'alibaba_cloud' || detail?.cloudProvider === 'openstack');
+    if(!session.token||!detail||!canOperateNodes||trackedUpdateJobId||!canResetNode)return;
     const node=directoryNodes.find(node=>node.id===nodeId),request=++resetPreviewRequestRef.current;
     resetOperationRef.current={idempotencyKey:`node-reset:${crypto.randomUUID()}`};
     setResetDialog({nodeId,nodeName:node?.label??nodeId,preview:null,loading:true,error:null,uncertain:false});
@@ -1741,7 +1760,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       return;
     }
 
-    if (action === 'verify-dns' && (!node.dns || node.cloudStatus !== 'Running')) return;
+    const allowDnsVerify = workspace?.capabilities?.guestDnsCommand ?? (detail.cloudProvider !== 'openstack');
+    if (action === 'verify-dns' && (!allowDnsVerify || !node.dns || node.cloudStatus !== 'Running')) return;
     if (['open-vnc', 'stop', 'reboot'].includes(action) && node.cloudStatus === 'Stopped') return;
 
     if (action === 'pack-image') {
@@ -1918,8 +1938,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     setSelection({ nodeIds: [nodeId], edgeIds: [] });
   }
 
-  function handleAddTopologyNode(kind: 'router' | 'switch' | 'ecs', position?: { x: number; y: number }) {
-    if (!canEditTopology) {
+  function handleAddTopologyNode(kind: 'router' | 'switch' | 'ecs' | 'container', position?: { x: number; y: number }) {
+    if (!canEditTopology || kind === 'container') {
       return;
     }
 
@@ -2090,7 +2110,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       }
 
       const privateIp = nextNode.nics?.[0]?.privateIp.trim() || nextNode.privateIp.trim();
-      const preferredInstanceTypes = (detail?.cloudProvider ?? workspace?.provider) === 'tencent_cloud' ? [] : resolvePreferredInstanceTypes(nextNode.cpu, nextNode.memory);
+      const preferredInstanceTypes = (detail?.cloudProvider ?? workspace?.provider) === 'tencent_cloud' || (detail?.cloudProvider ?? workspace?.provider) === 'openstack' ? [] : resolvePreferredInstanceTypes(nextNode.cpu, nextNode.memory);
       return {
         ...nextNode,
         privateIp,
@@ -2184,7 +2204,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       <section className="admin-workbench-surface range-instance-detail-workbench">
         <AdminPageHeader
           title="实例详情"
-          action={<div className="flex flex-wrap gap-2">{listReturn ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排实例</Button> : workbenchReturn ? <WorkbenchResourceContext onReturn={leave.close} /> : null}{detail?.status === 'running' && canControlOrchestration && privateInstance ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={identityKey} target={{ kind: 'range', id: rangeId }} name={detail.name || rangeId} label="实例操作" sources={[detail]} disabled={workspace?.isReadOnly || detail.cloudProvider === 'tencent_cloud'} onChanged={() => { void reloadDetailSnapshot(); }} /> : null}{canReadImageExports ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksOpen(true); }}>镜像导出</Button> : null}</div>}
+          action={<div className="flex flex-wrap gap-2">{listReturn ? <Button size="sm" variant="outline" onClick={leave.close}>返回编排实例</Button> : workbenchReturn ? <WorkbenchResourceContext onReturn={leave.close} /> : null}{detail?.status === 'running' && canControlOrchestration && privateInstance ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={identityKey} target={{ kind: 'range', id: rangeId }} name={detail.name || rangeId} label="实例操作" sources={[detail]} disabled={workspace?.isReadOnly || !(workspace?.capabilities?.powerControl ?? detail.cloudProvider !== 'tencent_cloud')} onChanged={() => { void reloadDetailSnapshot(); }} /> : null}{canReadImageExports ? <Button type="button" variant="outline" onClick={() => { setPackTaskId(null); setPackTasksOpen(true); }}>镜像导出</Button> : null}</div>}
         />
         {leave.confirmation}
         {isPageActive && canReadImageExports && packTasksOpen ? <PackedImageTasksDialog key={identityKey} apiBaseUrl={apiBaseUrl} token={session.token ?? ''} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={rangeId} initialTaskId={packTaskId} canVerifyImages={canWriteImage} /> : null}
@@ -2364,12 +2384,23 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                   <RangeInstanceNodeDirectory
                     nodes={displayedDirectoryNodes}
                     onNodeAction={handleNodeAction}
+                    onOpenContainerTerminal={(nodeId, label) => setContainerTerminalTarget({ nodeKey: nodeId, label })}
+                    onOpenContainerProxy={async () => {
+                      if (!session.token || !detail) return;
+                      try {
+                        const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, detail.id);
+                        window.open(proxySession.proxyPath, '_blank', 'noopener,noreferrer');
+                      } catch (error) {
+                        setErrorMessage(error instanceof Error ? error.message : '建立容器访问会话失败。');
+                      }
+                    }}
                     allowActions={canOperateNodes || canOpenVnc || canPackImage}
                     allowControl={canOperateNodes}
+                    allowDnsVerify={workspace?.capabilities?.guestDnsCommand ?? detail.cloudProvider !== 'openstack'}
                     allowVnc={canOpenVnc}
                     allowPackImage={canPackImage}
                     allowCredentials={canReadCredentials}
-                    allowReset={detail.cloudProvider==='alibaba_cloud'}
+                    allowReset={workspace?.capabilities?.nodeReset ?? (detail.cloudProvider === 'alibaba_cloud' || detail.cloudProvider === 'openstack')}
                     pendingAction={pendingNodeAction}
                     isRefreshing={isRefreshingDetail}
                   />
@@ -2409,6 +2440,17 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
 
       {canApplyInstance && changePreview ? (
         <RangeChangePreviewDialog preview={changePreview} pending={isSavingDraft} onClose={() => setChangePreview(null)} onConfirm={() => void handleConfirmApply()} />
+      ) : null}
+      {containerTerminalTarget && detail && session.token ? (
+        <ContainerExecTerminalDialog
+          apiBaseUrl={apiBaseUrl}
+          token={session.token}
+          instanceId={detail.id}
+          nodeKey={containerTerminalTarget.nodeKey}
+          containerLabel={containerTerminalTarget.label}
+          open
+          onOpenChange={open => { if (!open) setContainerTerminalTarget(null); }}
+        />
       ) : null}
       {canOperateNodes && resetDialog?<RangeNodeResetDialog key={resetDialog.nodeId} {...resetDialog} pending={pendingNodeAction?.action==='reset'}
         onClose={()=>{setResetDialog(null);resetOperationRef.current=null;resetPreviewRequestRef.current++;}}

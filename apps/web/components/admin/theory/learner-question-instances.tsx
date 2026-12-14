@@ -2,19 +2,55 @@
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { memo, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, ExternalLink, Monitor, Terminal } from 'lucide-react';
 import styles from './workspace.module.css';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { issueOpenStackContainerProxySession } from '@/lib/admin-api';
+import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
+import { ContainerExecTerminalDialog } from '../container-exec-terminal-dialog';
+import { AdminNotice } from '../shared/admin-notice';
 import { StatusBadge } from '../shared/status-badge';
 import { TeachingInstancePower, type TeachingPowerAction } from '../teaching-instance-power';
+import { useAdminSession } from '../use-admin-session';
 import { LearnerEnvironmentLaunch, type LearnerEnvironment } from './learner-environment-launch';
 import { ErrorMessage, useTheoryRead, type useTheoryRequest } from './workspace';
 
 type Entry = { ip: string; ports: number[] };
 const nodeStates = { running: '运行中', stopped: '已停机', starting: '启动中', stopping: '停机中', unknown: '状态待核对' };
-type Node = { id: string; name: string; state: keyof typeof nodeStates; entries: Entry[]; canStart: boolean; canStop: boolean; canReboot: boolean };
-type Instance = { id: string; name: string; state: string; version: string; mode?: 'single' | 'range'; action: TeachingPowerAction | null; canReboot?: boolean; canRelease?: boolean; entries?: Entry[]; nodes?: Node[] };
+type Node = {
+  id: string;
+  name: string;
+  state: keyof typeof nodeStates;
+  kind?: 'vm' | 'container';
+  entries: Entry[];
+  canStart: boolean;
+  canStop: boolean;
+  canReboot: boolean;
+  canOpenVnc?: boolean;
+  vncUrl?: string | null;
+  canExecTerminal?: boolean;
+  httpProxyEnabled?: boolean;
+  proxyPath?: string | null;
+};
+type Instance = {
+  id: string;
+  name: string;
+  state: string;
+  version: string;
+  mode?: 'single' | 'range';
+  kind?: 'vm' | 'container';
+  action: TeachingPowerAction | null;
+  canReboot?: boolean;
+  canRelease?: boolean;
+  canOpenVnc?: boolean;
+  vncUrl?: string | null;
+  canExecTerminal?: boolean;
+  httpProxyEnabled?: boolean;
+  proxyPath?: string | null;
+  entries?: Entry[];
+  nodes?: Node[];
+};
 
 function Entries({ entries }: { entries?: Entry[] }) {
   const [copied, setCopied] = useState<string | null>(null);
@@ -45,7 +81,46 @@ function Entries({ entries }: { entries?: Entry[] }) {
   </div>;
 }
 export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({ endpoint, api }: { endpoint: string; api: ReturnType<typeof useTheoryRequest> }) {
+  const session = useAdminSession();
+  const apiBaseUrl = resolveAdminApiBaseUrl();
   const { data, error, retry } = useTheoryRead<{ items: Instance[]; environment?: LearnerEnvironment }>(api.request, endpoint, true);
+  const [accessError, setAccessError] = useState('');
+  const [busyAccessKey, setBusyAccessKey] = useState<string | null>(null);
+  const [terminalTarget, setTerminalTarget] = useState<{ instanceId: string; nodeKey?: string; label: string } | null>(null);
+
+  async function handleOpenVnc(key: string, vncEndpoint: string, directUrl?: string | null) {
+    if (directUrl) {
+      window.open(directUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    setBusyAccessKey(key);
+    setAccessError('');
+    try {
+      const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncEndpoint, 'POST', {});
+      const targetUrl = result.vncUrl || result.webTerminalUrl;
+      if (!targetUrl) throw new Error('暂未获取到控制台地址，请确认环境处于运行中后重试。');
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    } catch (failure) {
+      setAccessError(failure instanceof Error ? failure.message : '打开控制台失败，请稍后重试。');
+    } finally {
+      setBusyAccessKey(null);
+    }
+  }
+
+  async function handleOpenContainerProxy(key: string, instanceId: string) {
+    if (!session.token) return;
+    setBusyAccessKey(key);
+    setAccessError('');
+    try {
+      const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, instanceId);
+      window.open(proxySession.proxyPath, '_blank', 'noopener,noreferrer');
+    } catch (failure) {
+      setAccessError(failure instanceof Error ? failure.message : '打开容器服务失败，请稍后重试。');
+    } finally {
+      setBusyAccessKey(null);
+    }
+  }
+
   if (error) return <ErrorMessage message={error} retry={retry} />;
   if (!data) return <ContentActivity label="正在读取本题环境" />;
   if (!data.items.length && (!data.environment || data.environment.source === 'none')) return null;
@@ -57,6 +132,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
     <div className={styles.envTools}><h3>本题环境</h3>
     {data.environment && <LearnerEnvironmentLaunch key={scope} endpoint={endpoint} scope={scope} request={api.request} refresh={retry} environment={data.environment} hasInstance={activeInstances.length > 0}
       waitingForEntry={data.environment.source === 'ready' && activeInstances.some(row => row.mode !== 'range' && ['pending_create', 'creating', 'running'].includes(row.state) && !row.entries?.length)} />}</div>
+    {accessError ? <AdminNotice tone="error">{accessError}</AdminNotice> : null}
     {data.items.length > 0 && <ul aria-label="本题靶机" className={styles.hostGroup}>
       {data.items.map(row => {
         const address = `${endpoint}/${encodeURIComponent(row.id)}`;
@@ -66,21 +142,88 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
             <TeachingInstancePower range request={api.request} scope={scope} instanceId={row.id} version={row.version} learnerBase={address} canRelease={row.canRelease} canRecreate={data.environment?.source === 'ready'} onRefresh={retry} />
           </div>
           {!!row.nodes?.length && <ul aria-label="题面节点" className={styles.hostGroup}>
-            {row.nodes.map(node => <li key={node.id} aria-label={node.name} className={styles.hostLine}>
-              <div className={styles.hostName}><strong className="break-words text-sm">{node.name}</strong><Badge variant="outline">{nodeStates[node.state] ?? nodeStates.unknown}</Badge></div>
-              <Entries entries={node.entries} />
-              <TeachingInstancePower request={api.request} scope={address + ':' + scope} instanceId={node.id} version={row.version}
-                learnerBase={`${address}/nodes/${encodeURIComponent(node.id)}`} node={node} canReboot={node.canReboot} onRefresh={retry} />
-            </li>)}
+            {row.nodes.map(node => {
+              const isContainerNode = node.kind === 'container' || Boolean(node.canExecTerminal);
+              const isRunningNode = node.state === 'running';
+              const nodeAccessKey = `${row.id}:${node.id}`;
+              return <li key={node.id} aria-label={node.name} className={styles.hostLine}>
+                <div className={styles.hostName}>
+                  <strong className="break-words text-sm">{node.name}</strong>
+                  <Badge variant="outline">{nodeStates[node.state] ?? nodeStates.unknown}</Badge>
+                  {isContainerNode ? <Badge variant="secondary">容器</Badge> : null}
+                </div>
+                <Entries entries={node.entries} />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!isContainerNode && isRunningNode && (node.canOpenVnc || node.vncUrl) ? (
+                    <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === nodeAccessKey}
+                      onClick={() => void handleOpenVnc(nodeAccessKey, `${address}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl)}>
+                      <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
+                    </Button>
+                  ) : null}
+                  {isContainerNode && isRunningNode && (node.httpProxyEnabled || node.proxyPath) ? (
+                    <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === nodeAccessKey}
+                      onClick={() => void handleOpenContainerProxy(nodeAccessKey, row.id)}>
+                      <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
+                    </Button>
+                  ) : null}
+                  {isContainerNode && isRunningNode ? (
+                    <Button type="button" size="sm" variant="outline"
+                      onClick={() => setTerminalTarget({ instanceId: row.id, nodeKey: node.id, label: node.name })}>
+                      <Terminal aria-hidden="true" className="size-3.5" />终端
+                    </Button>
+                  ) : null}
+                  <TeachingInstancePower request={api.request} scope={address + ':' + scope} instanceId={node.id} version={row.version}
+                    learnerBase={`${address}/nodes/${encodeURIComponent(node.id)}`} node={node} canReboot={node.canReboot} onRefresh={retry} />
+                </div>
+              </li>;
+            })}
           </ul>}
         </li>;
+        const isContainerInstance = row.kind === 'container' || Boolean(row.canExecTerminal);
+        const isRunningInstance = row.state === 'running' || row.state === 'active';
+        const displayName = row.id === generatedSingleId ? '本题靶机' : row.name;
         return <li key={`${scope}:${row.id}`} className={styles.hostLine}>
-          <div className={styles.hostName}><span className="break-all text-sm font-medium">{row.id === generatedSingleId ? '本题靶机' : row.name}</span>
-          <StatusBadge status={row.state === 'stopped_standard' ? 'power_stopped_standard' : row.state} /></div><Entries entries={row.entries} />
-          <TeachingInstancePower request={api.request} scope={scope} instanceId={row.id} version={row.version}
-            action={row.action} canReboot={row.canReboot} canRelease={row.canRelease} canRecreate={data.environment?.source === 'ready'} learnerBase={address} onRefresh={retry} />
+          <div className={styles.hostName}>
+            <span className="break-all text-sm font-medium">{displayName}</span>
+            <StatusBadge status={row.state === 'stopped_standard' ? 'power_stopped_standard' : row.state} />
+            {isContainerInstance ? <Badge variant="secondary">容器</Badge> : null}
+          </div>
+          <Entries entries={row.entries} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!isContainerInstance && isRunningInstance && (row.canOpenVnc || row.vncUrl) ? (
+              <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === row.id}
+                onClick={() => void handleOpenVnc(row.id, `${address}/open-vnc`, row.vncUrl)}>
+                <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
+              </Button>
+            ) : null}
+            {isContainerInstance && isRunningInstance && (row.httpProxyEnabled || row.proxyPath) ? (
+              <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === row.id}
+                onClick={() => void handleOpenContainerProxy(row.id, row.id)}>
+                <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
+              </Button>
+            ) : null}
+            {isContainerInstance && isRunningInstance ? (
+              <Button type="button" size="sm" variant="outline"
+                onClick={() => setTerminalTarget({ instanceId: row.id, label: displayName })}>
+                <Terminal aria-hidden="true" className="size-3.5" />终端
+              </Button>
+            ) : null}
+            <TeachingInstancePower request={api.request} scope={scope} instanceId={row.id} version={row.version}
+              action={row.action} canReboot={row.canReboot} canRelease={row.canRelease} canRecreate={data.environment?.source === 'ready'} learnerBase={address} onRefresh={retry} />
+          </div>
         </li>;
       })}
     </ul>}
+    {terminalTarget && session.token ? (
+      <ContainerExecTerminalDialog
+        apiBaseUrl={apiBaseUrl}
+        token={session.token}
+        instanceId={terminalTarget.instanceId}
+        nodeKey={terminalTarget.nodeKey}
+        containerLabel={terminalTarget.label}
+        open
+        onOpenChange={open => { if (!open) setTerminalTarget(null); }}
+      />
+    ) : null}
   </section>;
 });

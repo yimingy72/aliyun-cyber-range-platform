@@ -8,6 +8,7 @@ const nodeTypeByKind = {
   router: 'topology-router',
   switch: 'topology-switch',
   ecs: 'topology-ecs',
+  container: 'topology-container',
 } as const;
 
 const sourceHandlePrefix = 'source-';
