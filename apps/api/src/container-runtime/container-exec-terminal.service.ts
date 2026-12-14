@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
@@ -21,6 +22,7 @@ const MIN_SECRET_BYTES = 32;
 const MAX_TOKEN_TTL_SECONDS = 300;
 const DEFAULT_TOKEN_TTL_SECONDS = 60;
 const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
+const DEFAULT_MAX_INPUT_FRAME_BYTES = 64 * 1024;
 const CLOCK_SKEW_TOLERANCE_SECONDS = 5;
 
 export class ContainerExecAuthError extends Error {
@@ -37,6 +39,7 @@ export interface ContainerExecTerminalConfig {
   tokenSecret: string;
   defaultTtlSeconds?: number;
   defaultIdleTimeoutMs?: number;
+  maxInputFrameBytes?: number;
 }
 
 export interface ContainerExecClientResolver {
@@ -62,7 +65,8 @@ export interface IssuedContainerExecToken {
 
 export interface OpenContainerExecSessionRequest {
   token: string;
-  expectedContext?: ContainerExecTokenExpectedContext;
+  /** P1-7: Mandatory caller authorization binding context (userId, workspaceId, instanceId). */
+  expectedContext: ContainerExecTokenExpectedContext;
   transport: ContainerExecBridgeTransport;
   idleTimeoutMs?: number;
   onClosed?: (reason: string) => void;
@@ -78,6 +82,7 @@ export class ContainerExecTerminalService {
   private readonly secretKey: Buffer;
   private readonly defaultTtlSeconds: number;
   private readonly defaultIdleTimeoutMs: number;
+  private readonly maxInputFrameBytes: number;
   private readonly consumedJtis = new Map<string, number>();
   private readonly activeSessions = new Map<string, { info: ContainerExecSessionPublicInfo; close: (reason?: string) => void }>();
 
@@ -106,6 +111,12 @@ export class ContainerExecTerminalService {
       throw new Error('defaultIdleTimeoutMs must be an integer >= 100.');
     }
     this.defaultIdleTimeoutMs = idleMs;
+
+    const maxInput = config.maxInputFrameBytes ?? DEFAULT_MAX_INPUT_FRAME_BYTES;
+    if (!Number.isInteger(maxInput) || maxInput < 64) {
+      throw new Error('maxInputFrameBytes must be an integer >= 64.');
+    }
+    this.maxInputFrameBytes = maxInput;
   }
 
   issueExecToken(input: IssueContainerExecTokenInput): IssuedContainerExecToken {
@@ -160,9 +171,21 @@ export class ContainerExecTerminalService {
 
   verifyExecToken(
     token: string,
-    expectedContext?: ContainerExecTokenExpectedContext,
+    expectedContext: ContainerExecTokenExpectedContext,
     options?: { consume?: boolean },
   ): ContainerExecTokenPayload {
+    if (
+      !expectedContext ||
+      !expectedContext.userId?.trim() ||
+      !expectedContext.workspaceId?.trim() ||
+      !expectedContext.instanceId?.trim()
+    ) {
+      throw new ContainerExecAuthError(
+        'MISSING_EXPECTED_CONTEXT',
+        'userId, workspaceId, and instanceId expectedContext are required for exec verification.',
+      );
+    }
+
     const parts = typeof token === 'string' ? token.split('.') : [];
     if (parts.length !== 3) {
       throw new ContainerExecAuthError('MALFORMED_TOKEN', 'Container exec token is malformed.');
@@ -233,16 +256,16 @@ export class ContainerExecTerminalService {
       throw new ContainerExecAuthError('TOKEN_REPLAYED', 'Container exec token has already been used.');
     }
 
-    if (expectedContext?.userId && decoded.userId !== expectedContext.userId) {
+    if (decoded.userId !== expectedContext.userId.trim()) {
       throw new ContainerExecAuthError('CROSS_USER_DENIED', 'Container exec token does not belong to this user.');
     }
-    if (expectedContext?.workspaceId && decoded.workspaceId !== expectedContext.workspaceId) {
+    if (decoded.workspaceId !== expectedContext.workspaceId.trim()) {
       throw new ContainerExecAuthError('CROSS_WORKSPACE_DENIED', 'Container exec token workspace mismatch.');
     }
-    if (expectedContext?.instanceId && decoded.instanceId !== expectedContext.instanceId) {
+    if (decoded.instanceId !== expectedContext.instanceId.trim()) {
       throw new ContainerExecAuthError('CROSS_INSTANCE_DENIED', 'Container exec token instance mismatch.');
     }
-    if (expectedContext?.containerId && decoded.containerId !== expectedContext.containerId) {
+    if (expectedContext.containerId && decoded.containerId !== expectedContext.containerId.trim()) {
       throw new ContainerExecAuthError('CROSS_CONTAINER_DENIED', 'Container exec token container mismatch.');
     }
 
@@ -255,21 +278,64 @@ export class ContainerExecTerminalService {
 
   async openTerminalSession(request: OpenContainerExecSessionRequest): Promise<ActiveContainerExecSession> {
     const payload = this.verifyExecToken(request.token, request.expectedContext, { consume: true });
-    const dockerClient = await this.clientResolver.resolveDockerClient(payload.hostKey);
 
-    const exec = await dockerClient.createExec(payload.containerId, {
-      cmd: payload.shell && payload.shell.length > 0 ? payload.shell : ['/bin/sh'],
-      user: payload.user,
-      tty: true,
+    // P1-7: Register transport close listener BEFORE async handshake so mid-handshake disconnects never leak FDs.
+    let closed = false;
+    let closeHandler: ((reason: string) => void) | null = null;
+    request.transport.onClose(() => {
+      if (closeHandler) {
+        closeHandler('client_disconnected');
+      } else {
+        closed = true;
+      }
     });
 
+    let dockerClient: DockerMtlsClientLike;
+    let exec: { id: string };
     let streamHandle: DockerExecStreamHandle;
+
     try {
+      dockerClient = await this.clientResolver.resolveDockerClient(payload.hostKey);
+      if (closed) {
+        request.onClosed?.('client_disconnected_during_handshake');
+        throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected before terminal attach completed.');
+      }
+
+      // P1-2: Unconditionally forbid privileged exec sessions from interactive web terminal.
+      exec = await dockerClient.createExec(payload.containerId, {
+        cmd: payload.shell && payload.shell.length > 0 ? payload.shell : ['/bin/sh'],
+        user: payload.user,
+        tty: true,
+        privileged: false,
+      });
+      if (closed) {
+        request.onClosed?.('client_disconnected_during_handshake');
+        throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected before terminal stream started.');
+      }
+
       streamHandle = await dockerClient.startExecStream(exec.id, { tty: true });
-    } catch {
-      // Never forward host management IP, Docker endpoint URL, or TLS details to frontend clients.
-      request.transport.close(1011, 'Container terminal backend unavailable');
+    } catch (err) {
+      if (err instanceof ContainerExecAuthError) throw err;
+      // Never leak host management IP, Docker endpoint URL, or TLS details to frontend clients.
+      if (!closed) {
+        try {
+          request.transport.close(1011, 'Container terminal backend unavailable');
+        } catch {
+          // Ignore transport close error.
+        }
+      }
       throw new ContainerExecAuthError('EXEC_START_FAILED', 'Failed to attach container interactive terminal.');
+    }
+
+    // P1-7: If client disconnected while startExecStream was upgrading, immediately destroy upstream Docker stream!
+    if (closed) {
+      try {
+        streamHandle.close();
+      } catch {
+        // Ignore stream close errors.
+      }
+      request.onClosed?.('client_disconnected_during_handshake');
+      throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected during terminal handshake.');
     }
 
     const sessionId = randomBytes(12).toString('hex');
@@ -285,8 +351,8 @@ export class ContainerExecTerminalService {
     };
 
     const idleTimeoutMs = request.idleTimeoutMs ?? this.defaultIdleTimeoutMs;
+    const utf8Decoder = new StringDecoder('utf8');
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let closed = false;
 
     const sendServerMessage = (msg: ContainerExecServerMessage) => {
       if (closed) return;
@@ -327,18 +393,31 @@ export class ContainerExecTerminalService {
           // Ignore transport already-closed errors.
         }
       }
+      // P1-7: Best-effort post-disconnect exec status check to surface/observe lingering exec state.
+      if (reason === 'client_disconnected' || reason === 'idle_timeout') {
+        void dockerClient.inspectExec(exec.id).catch(() => undefined);
+      }
       request.onClosed?.(reason);
     };
+
+    closeHandler = (reason: string) => cleanup(reason);
 
     streamHandle.stream.on('data', (chunk: Buffer | string) => {
       if (closed) return;
       resetIdleTimer();
-      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-      sendServerMessage({ type: 'output', data: text });
+      // P1-7: Use StringDecoder('utf8') so multi-byte UTF-8 sequences split across TCP chunks never corrupt.
+      const text = Buffer.isBuffer(chunk) ? utf8Decoder.write(chunk) : String(chunk);
+      if (text.length > 0) {
+        sendServerMessage({ type: 'output', data: text });
+      }
     });
 
     streamHandle.stream.on('end', () => {
       if (closed) return;
+      const trailing = utf8Decoder.end();
+      if (trailing.length > 0) {
+        sendServerMessage({ type: 'output', data: trailing });
+      }
       void dockerClient
         .inspectExec(exec.id)
         .then((inspected) => {
@@ -380,6 +459,14 @@ export class ContainerExecTerminalService {
 
       if (message.type === 'input') {
         if (typeof message.data === 'string' && message.data.length > 0) {
+          if (Buffer.byteLength(message.data, 'utf8') > this.maxInputFrameBytes) {
+            sendServerMessage({
+              type: 'error',
+              code: 'INPUT_TOO_LARGE',
+              message: `Input frame exceeds maximum ${this.maxInputFrameBytes} bytes.`,
+            });
+            return;
+          }
           streamHandle.write(message.data);
         }
         return;
@@ -414,10 +501,6 @@ export class ContainerExecTerminalService {
       if (message.type === 'ping') {
         sendServerMessage({ type: 'pong', timestamp: this.clock().getTime() });
       }
-    });
-
-    request.transport.onClose(() => {
-      cleanup('client_disconnected');
     });
 
     const sessionHandle: ActiveContainerExecSession = {

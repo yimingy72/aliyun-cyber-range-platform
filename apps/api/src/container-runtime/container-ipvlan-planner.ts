@@ -8,15 +8,21 @@ import type {
   PlannedContainerBinding,
   PlannedContainerNftablesPolicy,
   PlannedHostZoneAttachment,
+  PlannedParentNetdevGuard,
   PlannedReservedNeutronPort,
   PlannedReservedPortFloatingIpBinding,
   RangeContainerIpvlanPlan,
   SingleContainerIsolationPlan,
 } from './container-runtime.types';
+import { DEFAULT_DOCKER_MTU } from './docker-mtls-client';
 
 const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const CIDR_PATTERN = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(\d{1,2})$/;
 const METADATA_SERVICE_CIDR = '169.254.169.254/32';
+
+const ALLOWED_RULE_DIRECTIONS = new Set(['ingress', 'egress']);
+const ALLOWED_RULE_PROTOCOLS = new Set(['tcp', 'udp', 'icmp', 'all']);
+const ALLOWED_RULE_ACTIONS = new Set(['accept', 'drop']);
 
 export interface ParsedIpv4Cidr {
   cidr: string;
@@ -90,13 +96,17 @@ function sanitizeSlug(raw: string, maxLength = 24): string {
   return fallback.slice(0, maxLength).replace(/-+$/g, '') || 'item';
 }
 
-function sanitizeNftIdentifier(raw: string, maxLength = 30): string {
+function sanitizeNftIdentifier(raw: string, maxLength = 22): string {
   const normalized = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '');
   return (normalized || 'ctr').slice(0, maxLength);
+}
+
+function shortHash(value: string, length = 6): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, length);
 }
 
 export function computeTenantIsolationKey(instanceId: string): string {
@@ -117,34 +127,47 @@ function validateRemoteCidr(cidr: string): string {
   return trimmed;
 }
 
-function renderNftablesRuleExpression(fixedIp: string, rule: OpenStackContainerSecurityRule): string {
+function validateSecurityRule(rule: OpenStackContainerSecurityRule): void {
+  if (!ALLOWED_RULE_DIRECTIONS.has(rule.direction)) {
+    throw new Error(`Invalid container security rule direction "${String(rule.direction)}"; expected ingress or egress.`);
+  }
+  if (!ALLOWED_RULE_PROTOCOLS.has(rule.protocol)) {
+    throw new Error(`Invalid container security rule protocol "${String(rule.protocol)}"; expected tcp, udp, icmp, or all.`);
+  }
+  if (!ALLOWED_RULE_ACTIONS.has(rule.action)) {
+    throw new Error(`Invalid container security rule action "${String(rule.action)}"; expected accept or drop.`);
+  }
+  if (rule.remoteIpPrefix) {
+    validateRemoteCidr(rule.remoteIpPrefix);
+  }
+  if (rule.portRangeMin !== undefined) {
+    const minPort = rule.portRangeMin;
+    const maxPort = rule.portRangeMax ?? minPort;
+    if (
+      !Number.isInteger(minPort) ||
+      !Number.isInteger(maxPort) ||
+      minPort < 1 ||
+      maxPort > 65535 ||
+      minPort > maxPort
+    ) {
+      throw new Error(`Invalid port range ${minPort}-${maxPort} in container security rule.`);
+    }
+  }
+}
+
+function renderNetnsNftablesRuleExpression(rule: OpenStackContainerSecurityRule): string {
+  validateSecurityRule(rule);
   const parts: string[] = [];
 
-  if (rule.direction === 'ingress') {
-    parts.push(`ip daddr ${fixedIp}`);
-    if (rule.remoteIpPrefix) {
-      parts.push(`ip saddr ${validateRemoteCidr(rule.remoteIpPrefix)}`);
-    }
-  } else {
-    parts.push(`ip saddr ${fixedIp}`);
-    if (rule.remoteIpPrefix) {
-      parts.push(`ip daddr ${validateRemoteCidr(rule.remoteIpPrefix)}`);
-    }
+  if (rule.remoteIpPrefix) {
+    const cidr = validateRemoteCidr(rule.remoteIpPrefix);
+    parts.push(rule.direction === 'ingress' ? `ip saddr ${cidr}` : `ip daddr ${cidr}`);
   }
 
   if (rule.protocol === 'tcp' || rule.protocol === 'udp') {
     if (rule.portRangeMin !== undefined) {
       const minPort = rule.portRangeMin;
       const maxPort = rule.portRangeMax ?? minPort;
-      if (
-        !Number.isInteger(minPort) ||
-        !Number.isInteger(maxPort) ||
-        minPort < 1 ||
-        maxPort > 65535 ||
-        minPort > maxPort
-      ) {
-        throw new Error(`Invalid port range ${minPort}-${maxPort} in container security rule.`);
-      }
       const portExpr = minPort === maxPort ? `${minPort}` : `${minPort}-${maxPort}`;
       parts.push(`${rule.protocol} dport ${portExpr}`);
     } else {
@@ -158,7 +181,27 @@ function renderNftablesRuleExpression(fixedIp: string, rule: OpenStackContainerS
   return parts.join(' ');
 }
 
-function buildContainerNftablesPolicy(options: {
+function buildForbiddenCidrs(managementSubnetCidr?: string, controlPlaneCidrs?: string[]): string[] {
+  const forbidden = new Set<string>([METADATA_SERVICE_CIDR]);
+  if (managementSubnetCidr?.trim()) {
+    forbidden.add(validateRemoteCidr(managementSubnetCidr));
+  }
+  for (const cidr of controlPlaneCidrs ?? []) {
+    if (cidr.trim()) {
+      forbidden.add(validateRemoteCidr(cidr));
+    }
+  }
+  return [...forbidden];
+}
+
+/**
+ * P0-2 & P1-6: Generates container-netns nftables rules (`hook input` + `hook output`),
+ * executed via `nsenter --net=/proc/<pid>/ns/net nft -f -`.
+ * Because ipvlan L2 bypasses host root netns `inet forward`, enforcing rules inside the
+ * container's own network namespace (where unprivileged containers lack CAP_NET_ADMIN)
+ * guarantees Redlines #4 and #8 hold for every packet.
+ */
+function buildContainerNetnsNftablesPolicy(options: {
   tenantIsolationKey: string;
   nodeKey: string;
   zoneKey: string;
@@ -167,99 +210,164 @@ function buildContainerNftablesPolicy(options: {
   managementSubnetCidr?: string;
   controlPlaneCidrs?: string[];
 }): PlannedContainerNftablesPolicy {
-  const tableName = `cyber_range_${sanitizeNftIdentifier(options.tenantIsolationKey, 16)}`;
-  const chainName = `ctr_${sanitizeNftIdentifier(options.nodeKey, 24)}`;
-  const forbiddenTargets = new Set<string>([METADATA_SERVICE_CIDR]);
-
-  if (options.managementSubnetCidr?.trim()) {
-    forbiddenTargets.add(validateRemoteCidr(options.managementSubnetCidr));
-  }
-  for (const cidr of options.controlPlaneCidrs ?? []) {
-    if (cidr.trim()) {
-      forbiddenTargets.add(validateRemoteCidr(cidr));
-    }
-  }
-
-  const rules: string[] = [];
-
-  // Mandatory Redline #4 guards: container IP can never reach metadata, host management CIDR, or control plane.
-  for (const forbidden of forbiddenTargets) {
-    rules.push(`ip saddr ${options.fixedIp} ip daddr ${forbidden} drop`);
-  }
-
-  // Allow established/related return flows for this container IP.
-  rules.push(`ip daddr ${options.fixedIp} ct state established,related accept`);
-  rules.push(`ip saddr ${options.fixedIp} ct state established,related accept`);
+  const nodeHash = shortHash(`${options.zoneKey}:${options.nodeKey}`, 6);
+  const tableName = `cr_ctr_${sanitizeNftIdentifier(options.tenantIsolationKey, 10)}_${nodeHash}`;
+  const inputChainName = `in_${sanitizeNftIdentifier(options.nodeKey, 16)}_${nodeHash}`;
+  const outputChainName = `out_${sanitizeNftIdentifier(options.nodeKey, 16)}_${nodeHash}`;
+  const forbiddenTargets = buildForbiddenCidrs(options.managementSubnetCidr, options.controlPlaneCidrs);
 
   const declaredRules = options.securityRules ?? [];
-  const hasIngressRules = declaredRules.some((r) => r.direction === 'ingress');
-  const hasEgressRules = declaredRules.some((r) => r.direction === 'egress');
-
   for (const rule of declaredRules) {
-    rules.push(renderNftablesRuleExpression(options.fixedIp, rule));
+    validateSecurityRule(rule);
   }
 
-  if (hasIngressRules) {
-    rules.push(`ip daddr ${options.fixedIp} drop`);
-  }
-  if (hasEgressRules) {
-    rules.push(`ip saddr ${options.fixedIp} drop`);
-  }
+  const ingressRules = declaredRules.filter((r) => r.direction === 'ingress');
+  const egressRules = declaredRules.filter((r) => r.direction === 'egress');
+  // P1-6: Only append default drop when explicit allowlist (`accept`) rules exist in that direction.
+  const ingressHasAccept = ingressRules.some((r) => r.action === 'accept');
+  const egressHasAccept = egressRules.some((r) => r.action === 'accept');
+
+  const inputRules: string[] = [
+    'iif "lo" accept',
+    'ct state established,related accept',
+    ...ingressRules.map((r) => renderNetnsNftablesRuleExpression(r)),
+    ...(ingressHasAccept ? ['drop'] : []),
+  ];
+
+  const outputRules: string[] = [
+    'oif "lo" accept',
+    // Mandatory Redline #4: block container egress to OpenStack metadata, host management CIDR, and control plane.
+    ...forbiddenTargets.map((cidr) => `ip daddr ${cidr} drop`),
+    'ct state established,related accept',
+    ...egressRules.map((r) => renderNetnsNftablesRuleExpression(r)),
+    ...(egressHasAccept ? ['drop'] : []),
+  ];
 
   const applyScript = [
+    `table inet ${tableName}`,
+    `flush table inet ${tableName}`,
     `table inet ${tableName} {`,
-    `  chain ${chainName} {`,
-    `    type filter hook forward priority -40; policy accept;`,
-    ...rules.map((r) => `    ${r}`),
+    `  chain ${inputChainName} {`,
+    `    type filter hook input priority 0; policy accept;`,
+    ...inputRules.map((r) => `    ${r}`),
+    `  }`,
+    `  chain ${outputChainName} {`,
+    `    type filter hook output priority 0; policy accept;`,
+    ...outputRules.map((r) => `    ${r}`),
     `  }`,
     `}`,
   ].join('\n');
 
   const teardownCommands = [
-    `nft flush chain inet ${tableName} ${chainName}`,
-    `nft delete chain inet ${tableName} ${chainName}`,
+    `nft flush table inet ${tableName}`,
+    `nft delete table inet ${tableName}`,
   ];
 
   return {
+    executionMode: 'container_netns',
     nodeKey: options.nodeKey,
     zoneKey: options.zoneKey,
     fixedIp: options.fixedIp,
     tableName,
-    chainName,
-    rules,
+    inputChainName,
+    outputChainName,
+    inputRules,
+    outputRules,
     applyScript,
     teardownCommands,
   };
 }
 
-function computeZoneNeutronUnionRules(zoneNodes: OpenStackContainerNodeSpec[]): OpenStackContainerSecurityRule[] {
-  // Redline #8: Shared host zone Neutron port carries union of allowed container rules (or allow-all if any
-  // container omits explicit rules), while exact per-container filtering is enforced by host nftables.
-  const anyUnrestricted = zoneNodes.some((node) => !node.securityRules || node.securityRules.length === 0);
-  if (anyUnrestricted) {
-    return [
-      { direction: 'ingress', protocol: 'all', remoteIpPrefix: '0.0.0.0/0', action: 'accept', description: 'Union allow (enforced per-container via host nftables)' },
-      { direction: 'egress', protocol: 'all', remoteIpPrefix: '0.0.0.0/0', action: 'accept', description: 'Union allow (enforced per-container via host nftables)' },
-    ];
-  }
+/**
+ * P0-2 defense-in-depth: Host-side `netdev` ingress/egress fallback guard on the range ipvlan parent NIC.
+ */
+function buildParentNetdevGuard(options: {
+  tenantIsolationKey: string;
+  zoneKey: string;
+  managementSubnetCidr?: string;
+  controlPlaneCidrs?: string[];
+}): PlannedParentNetdevGuard {
+  const zoneHash = shortHash(options.zoneKey, 6);
+  const tableName = `cr_ndev_${sanitizeNftIdentifier(options.tenantIsolationKey, 10)}_${zoneHash}`;
+  const forbiddenCidrs = buildForbiddenCidrs(options.managementSubnetCidr, options.controlPlaneCidrs);
 
-  const deduped = new Map<string, OpenStackContainerSecurityRule>();
-  for (const node of zoneNodes) {
-    for (const rule of node.securityRules ?? []) {
-      if (rule.action !== 'accept') continue;
-      const key = JSON.stringify([
-        rule.direction,
-        rule.protocol,
-        rule.portRangeMin ?? null,
-        rule.portRangeMax ?? null,
-        rule.remoteIpPrefix ?? '0.0.0.0/0',
-      ]);
-      if (!deduped.has(key)) {
-        deduped.set(key, { ...rule });
+  return {
+    zoneKey: options.zoneKey,
+    tableName,
+    forbiddenCidrs,
+    renderApplyScript(parentInterface: string): string {
+      const safeDev = parentInterface.trim();
+      if (!/^[a-zA-Z0-9_.:-]+$/.test(safeDev)) {
+        throw new Error(`Invalid parent interface name "${parentInterface}".`);
+      }
+      return [
+        `table netdev ${tableName}`,
+        `flush table netdev ${tableName}`,
+        `table netdev ${tableName} {`,
+        `  set forbidden_targets {`,
+        `    type ipv4_addr`,
+        `    flags interval`,
+        `    auto-merge`,
+        `    elements = { ${forbiddenCidrs.join(', ')} }`,
+        `  }`,
+        `  chain egress_guard {`,
+        `    type filter hook egress device "${safeDev}" priority 0; policy accept;`,
+        `    ip daddr @forbidden_targets drop`,
+        `  }`,
+        `  chain ingress_guard {`,
+        `    type filter hook ingress device "${safeDev}" priority 0; policy accept;`,
+        `    ip saddr ${METADATA_SERVICE_CIDR} drop`,
+        `  }`,
+        `}`,
+      ].join('\n');
+    },
+  };
+}
+
+/**
+ * P1-6: Computes Neutron union SG rules INDEPENDENTLY per direction (`ingress` vs `egress`)
+ * so a container configuring only ingress rules does not accidentally drop all egress traffic.
+ */
+function computeZoneNeutronUnionRules(zoneNodes: OpenStackContainerNodeSpec[]): OpenStackContainerSecurityRule[] {
+  const result: OpenStackContainerSecurityRule[] = [];
+
+  for (const direction of ['ingress', 'egress'] as const) {
+    const anyUnrestrictedInDirection = zoneNodes.some((node) => {
+      const dirRules = (node.securityRules ?? []).filter((r) => r.direction === direction);
+      return dirRules.length === 0 || !dirRules.some((r) => r.action === 'accept');
+    });
+
+    if (anyUnrestrictedInDirection) {
+      result.push({
+        direction,
+        protocol: 'all',
+        remoteIpPrefix: '0.0.0.0/0',
+        action: 'accept',
+        description: `Union ${direction} allow (enforced per-container via container netns nftables)`,
+      });
+      continue;
+    }
+
+    const deduped = new Map<string, OpenStackContainerSecurityRule>();
+    for (const node of zoneNodes) {
+      for (const rule of node.securityRules ?? []) {
+        if (rule.direction !== direction || rule.action !== 'accept') continue;
+        const key = JSON.stringify([
+          rule.direction,
+          rule.protocol,
+          rule.portRangeMin ?? null,
+          rule.portRangeMax ?? null,
+          rule.remoteIpPrefix ?? '0.0.0.0/0',
+        ]);
+        if (!deduped.has(key)) {
+          deduped.set(key, { ...rule });
+        }
       }
     }
+    result.push(...deduped.values());
   }
-  return [...deduped.values()];
+
+  return result;
 }
 
 export interface PlanRangeContainerIpvlanInput {
@@ -269,6 +377,9 @@ export interface PlanRangeContainerIpvlanInput {
   containerNodes: OpenStackContainerNodeSpec[];
   managementSubnetCidr?: string;
   controlPlaneCidrs?: string[];
+  dockerMtu?: number;
+  /** P1-4: Defaults to "" for ML2/OVN virtual-port Floating IP compatibility; may be overridden if needed. */
+  reservedPortDeviceOwner?: string;
 }
 
 export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): RangeContainerIpvlanPlan {
@@ -277,6 +388,11 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
     throw new Error('rangeInstanceId is required for container ipvlan planning.');
   }
   const ownerId = (input.ownerId ?? 'platform').trim() || 'platform';
+  const dockerMtu = input.dockerMtu ?? DEFAULT_DOCKER_MTU;
+  if (!Number.isInteger(dockerMtu) || dockerMtu < 1280 || dockerMtu > 9000) {
+    throw new Error(`Invalid dockerMtu "${dockerMtu}"; expected integer 1280..9000.`);
+  }
+  const reservedPortDeviceOwner = input.reservedPortDeviceOwner ?? '';
   const tenantIsolationKey = computeTenantIsolationKey(rangeInstanceId);
 
   const zonesByKey = new Map<string, { spec: OpenStackContainerNetworkZoneSpec; parsedCidr: ParsedIpv4Cidr }>();
@@ -378,6 +494,7 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
     const dockerNetworkName = `cr-ipvlan-${tenantIsolationKey}-${zoneSlug}`;
     const gatewayIp = zoneEntry.spec.gatewayIp ?? zoneNodes.find((n) => n.gatewayIp)?.gatewayIp;
     const hostPortName = `cr-hostnic-${tenantIsolationKey}-${zoneSlug}`;
+    const zoneMtu = zoneEntry.spec.mtu ?? dockerMtu;
 
     const allowedAddressPairs: PlannedAllowedAddressPair[] = [];
 
@@ -392,6 +509,7 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
         nodeKey: node.nodeKey,
       });
 
+      // P1-4: Empty deviceOwner default ensures ML2/OVN treats this unbound port as a valid FIP target.
       reservedPorts.push({
         portName: reservedPortName,
         zoneKey,
@@ -399,7 +517,8 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
         subnetId: zoneEntry.spec.subnetId,
         fixedIp,
         nodeKey: node.nodeKey,
-        deviceOwner: 'cyber-range:container-reserved',
+        deviceOwner: reservedPortDeviceOwner,
+        description: `Cyber Range container reserved IP (${rangeInstanceId}/${zoneKey}/${node.nodeKey})`,
         owner: 'opentofu_range_state',
         tags: [
           'CreatedBy=cyber-range-platform',
@@ -444,9 +563,9 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
         spec: node,
       });
 
-      // Redline #8: Exact per-container nftables ruleset matched by container fixed IP.
+      // P0-2 & Redline #8: Container-netns nftables policy (`hook input` + `hook output`).
       containerNftablesPolicies.push(
-        buildContainerNftablesPolicy({
+        buildContainerNetnsNftablesPolicy({
           tenantIsolationKey,
           nodeKey: node.nodeKey,
           zoneKey,
@@ -473,6 +592,12 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
 
     const hasExplicitIface = Boolean(zoneEntry.spec.hostInterfaceHint?.trim());
     const neutronUnionSecurityRules = computeZoneNeutronUnionRules(zoneNodes);
+    const parentNetdevGuard = buildParentNetdevGuard({
+      tenantIsolationKey,
+      zoneKey,
+      managementSubnetCidr: input.managementSubnetCidr,
+      controlPlaneCidrs: input.controlPlaneCidrs,
+    });
 
     zoneAttachments.push({
       zoneKey,
@@ -481,7 +606,6 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
       subnetCidr: zoneEntry.parsedCidr.cidr,
       gatewayIp,
       hostPortName,
-      // Redline #6: Host zone NIC port is owned by OpenTofu range state and allocates NO fixed topology IP.
       hostPortSpec: {
         portName: hostPortName,
         networkId: zoneEntry.spec.networkId,
@@ -499,7 +623,7 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
           `ZoneKey=${zoneKey}`,
         ],
       },
-      // Redline #9: Identify hot-attached NIC by MAC and link-up only; never run DHCP or add default route.
+      parentNetdevGuard,
       interfaceMatchStrategy: hasExplicitIface ? 'explicit_name' : 'mac_address',
       parentInterfaceHint: zoneEntry.spec.hostInterfaceHint?.trim() || undefined,
       disableDhcpOnHostInterface: true,
@@ -511,6 +635,8 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
         subnetCidr: zoneEntry.parsedCidr.cidr,
         gatewayIp,
         internal: Boolean(zoneEntry.spec.internalOnly),
+        ipvlanFlag: zoneEntry.spec.ipvlanFlag,
+        mtu: zoneMtu,
         labels: {
           'cyber-range.managed': 'true',
           'cyber-range.mode': 'range_hybrid',
@@ -528,6 +654,7 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
     rangeInstanceId,
     tenantIsolationKey,
     portOwnershipMode: 'opentofu_single_owner',
+    dockerMtu,
     zoneAttachments,
     reservedPorts,
     containerBindings,
@@ -542,6 +669,7 @@ export interface PlanSingleContainerIsolationInput {
   node: OpenStackContainerNodeSpec;
   internalOnly?: boolean;
   subnetCidr?: string;
+  dockerMtu?: number;
 }
 
 export function planSingleContainerIsolation(
@@ -560,6 +688,7 @@ export function planSingleContainerIsolation(
   const nodeSlug = sanitizeSlug(input.node.nodeKey || input.node.name, 20);
   const networkName = `cr-single-${tenantIsolationKey}`;
   const containerName = `cr-single-${tenantIsolationKey}-${nodeSlug}`;
+  const dockerMtu = input.dockerMtu ?? DEFAULT_DOCKER_MTU;
 
   let validatedSubnet: string | undefined;
   if (input.subnetCidr) {
@@ -585,6 +714,7 @@ export function planSingleContainerIsolation(
       subnetCidr: validatedSubnet,
       internal: Boolean(input.internalOnly),
       enableMasquerade: !input.internalOnly,
+      mtu: dockerMtu,
       labels: {
         'cyber-range.managed': 'true',
         'cyber-range.mode': 'single_isolated',

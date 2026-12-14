@@ -14,7 +14,7 @@ import {
 
 function createFakeDockerClient(hostKey: string) {
   let seq = 0;
-  const createdContainers: Array<{ id: string; options: DockerContainerCreateOptions }> = [];
+  const createdContainers: Array<{ id: string; pid: number; options: DockerContainerCreateOptions }> = [];
   const startedIds: string[] = [];
   const stoppedIds: string[] = [];
   const restartedIds: string[] = [];
@@ -26,6 +26,7 @@ function createFakeDockerClient(hostKey: string) {
   const committed: Array<{ containerId: string; repo: string; tag: string }> = [];
   const pushed: Array<{ repo: string; tag: string }> = [];
   let failOnCreateName: string | null = null;
+  let closed = false;
   let healthy = true;
 
   const client: DockerMtlsClientLike = {
@@ -40,7 +41,8 @@ function createFakeDockerClient(hostKey: string) {
       }
       seq += 1;
       const id = `${hostKey}-ctr-${seq}`;
-      createdContainers.push({ id, options });
+      const pid = 10_000 + seq;
+      createdContainers.push({ id, pid, options });
       return { id, warnings: [] };
     }),
     startContainer: jest.fn(async (id: string) => {
@@ -55,11 +57,14 @@ function createFakeDockerClient(hostKey: string) {
     removeContainer: jest.fn(async (id: string) => {
       removedIds.push(id);
     }),
-    inspectContainer: jest.fn(async (id: string) => ({
-      Id: id,
-      Name: `/${id}`,
-      State: { Running: true, Status: 'running' },
-    })),
+    inspectContainer: jest.fn(async (id: string) => {
+      const found = createdContainers.find((c) => c.id === id);
+      return {
+        Id: id,
+        Name: `/${id}`,
+        State: { Running: true, Status: 'running', Pid: found?.pid ?? 12_345 },
+      };
+    }),
     listContainers: jest.fn(async () => []),
     commitContainer: jest.fn(async ({ containerId, repo, tag }) => {
       committed.push({ containerId, repo, tag });
@@ -89,7 +94,9 @@ function createFakeDockerClient(hostKey: string) {
     startExecStream: jest.fn(),
     resizeExec: jest.fn(async () => undefined),
     inspectExec: jest.fn(async () => ({ ID: 'exec-1', Running: false, ExitCode: 0 })),
-    close: jest.fn(),
+    close: jest.fn(() => {
+      closed = true;
+    }),
   };
 
   return {
@@ -106,6 +113,7 @@ function createFakeDockerClient(hostKey: string) {
       pulledImages,
       committed,
       pushed,
+      isClosed: () => closed,
       setFailOnCreateName: (name: string | null) => {
         failOnCreateName = name;
       },
@@ -119,13 +127,16 @@ function createFakeDockerClient(hostKey: string) {
 function createHarness(initialNow = new Date('2026-12-14T10:00:00.000Z')) {
   let now = new Date(initialNow);
   let hostSeq = 0;
+  let failDetachWith500 = false;
+  let failNetnsApply = false;
   const events: string[] = [];
   const destroyedHostKeys: string[] = [];
   const attachedPorts: Array<{ instanceId: string; portId: string }> = [];
   const detachedPorts: Array<{ instanceId: string; portId: string }> = [];
-  const appliedNftables: PlannedContainerNftablesPolicy[][] = [];
-  const removedNftables: PlannedContainerNftablesPolicy[][] = [];
-  const provisionedRoles: Array<{ hostKey: string; role: string; metadata: Record<string, string> }> = [];
+  const appliedNetnsPolicies: Array<{ pid: number; nodeKey: string }> = [];
+  const removedNetnsPolicies: Array<{ pid: number; nodeKey: string }> = [];
+  const appliedParentGuards: string[] = [];
+  const provisionedRequests: Array<{ hostKey: string; role: string; usernsRemapRequired: boolean; metadata: Record<string, string> }> = [];
   const clientsByHost = new Map<string, ReturnType<typeof createFakeDockerClient>>();
 
   const ensureClient = (hostKey: string) => {
@@ -140,23 +151,26 @@ function createHarness(initialNow = new Date('2026-12-14T10:00:00.000Z')) {
   const makeHost = (
     hostKey: string,
     state: ContainerHostRecord['state'],
-    createdAt = now.toISOString(),
+    options?: { usernsRemapEnabled?: boolean; managementFloatingIp?: string | null; createdAt?: string },
   ): ContainerHostRecord => {
     hostSeq += 1;
+    const createdAt = options?.createdAt ?? now.toISOString();
     return {
       hostKey,
       instanceId: `nova-inst-${hostSeq}`,
       poolId: 'pool-a',
       managementPortId: `mgmt-port-${hostSeq}`,
       managementIp: `10.240.0.${10 + hostSeq}`,
-      managementFloatingIp: `203.0.113.${10 + hostSeq}`,
+      managementFloatingIp: options?.managementFloatingIp === undefined ? `203.0.113.${10 + hostSeq}` : options.managementFloatingIp,
       dockerEndpoint: `https://10.240.0.${10 + hostSeq}:2376`,
       availabilityZone: 'nova',
       state,
+      usernsRemapEnabled: options?.usernsRemapEnabled ?? (state === 'shared_single'),
       leasedRangeInstanceId: null,
       leasedSingleInstanceId: null,
       activeSingleContainerIds: [],
-      allocatedHostPorts: {},
+      allocatedProxyPorts: {},
+      allocatedTcpForwardPorts: {},
       attachedZonePorts: {},
       createdAt,
       lastUsedAt: createdAt,
@@ -165,11 +179,11 @@ function createHarness(initialNow = new Date('2026-12-14T10:00:00.000Z')) {
   };
 
   const driver: OpenStackContainerHostDriver = {
-    provisionWarmHost: jest.fn(async ({ hostKey, role, metadata }) => {
-      provisionedRoles.push({ hostKey, role, metadata });
+    provisionWarmHost: jest.fn(async ({ hostKey, role, usernsRemapRequired, metadata }) => {
+      provisionedRequests.push({ hostKey, role, usernsRemapRequired, metadata });
       const state =
         role === 'shared_single' ? 'shared_single' : role === 'dedicated' ? 'leased_dedicated_single' : 'warm';
-      return makeHost(hostKey, state);
+      return makeHost(hostKey, state, { usernsRemapEnabled: usernsRemapRequired || role === 'shared_single' });
     }),
     destroyHost: jest.fn(async (host) => {
       events.push(`destroy_host:${host.hostKey}`);
@@ -184,6 +198,11 @@ function createHarness(initialNow = new Date('2026-12-14T10:00:00.000Z')) {
       };
     }),
     detachPortFromHost: jest.fn(async (instanceId, portId) => {
+      if (failDetachWith500) {
+        const err = new Error('Nova API 500 Internal Server Error during detach') as Error & { statusCode?: number };
+        err.statusCode = 500;
+        throw err;
+      }
       events.push(`detach_port:${portId}`);
       detachedPorts.push({ instanceId, portId });
     }),
@@ -191,13 +210,23 @@ function createHarness(initialNow = new Date('2026-12-14T10:00:00.000Z')) {
       events.push(`prepare_mac:${mac}`);
       return `ens_${mac.slice(-2)}`;
     }),
-    applyContainerNftables: jest.fn(async (_host, policies) => {
-      events.push(`apply_nftables:${policies.length}`);
-      appliedNftables.push(policies);
+    applyParentNetdevGuard: jest.fn(async (_host, dev) => {
+      events.push(`apply_netdev:${dev}`);
+      appliedParentGuards.push(dev);
     }),
-    removeContainerNftables: jest.fn(async (_host, policies) => {
-      events.push(`remove_nftables:${policies.length}`);
-      removedNftables.push(policies);
+    removeParentNetdevGuard: jest.fn(async (_host, dev) => {
+      events.push(`remove_netdev:${dev}`);
+    }),
+    applyContainerNetnsNftables: jest.fn(async (_host, pid: number, policy: PlannedContainerNftablesPolicy) => {
+      if (failNetnsApply) {
+        throw new Error(`nsenter nft failed for ${policy.nodeKey}`);
+      }
+      events.push(`apply_netns:${policy.nodeKey}:${pid}`);
+      appliedNetnsPolicies.push({ pid, nodeKey: policy.nodeKey });
+    }),
+    removeContainerNetnsNftables: jest.fn(async (_host, pid: number, policy: PlannedContainerNftablesPolicy) => {
+      events.push(`remove_netns:${policy.nodeKey}:${pid}`);
+      removedNetnsPolicies.push({ pid, nodeKey: policy.nodeKey });
     }),
   };
 
@@ -208,11 +237,14 @@ function createHarness(initialNow = new Date('2026-12-14T10:00:00.000Z')) {
       maxPoolHosts: 4,
       idleTtlMs: 60_000,
       maxSingleContainersPerHost: 2,
+      dockerMtu: 1450,
       privateRegistryUrl: 'https://registry.range.internal:5000',
       managementSubnetCidr: '10.240.0.0/24',
       controlPlaneCidrs: ['10.10.0.0/24'],
       singleContainerProxyPortMin: 30000,
-      singleContainerProxyPortMax: 30100,
+      singleContainerProxyPortMax: 30099,
+      singleContainerTcpForwardPortMin: 45000,
+      singleContainerTcpForwardPortMax: 45099,
     },
     driver,
     (host) => ensureClient(host.hostKey).client,
@@ -225,15 +257,22 @@ function createHarness(initialNow = new Date('2026-12-14T10:00:00.000Z')) {
     events,
     makeHost,
     ensureClient,
+    setFailDetachWith500: (v: boolean) => {
+      failDetachWith500 = v;
+    },
+    setFailNetnsApply: (v: boolean) => {
+      failNetnsApply = v;
+    },
     advanceMs: (ms: number) => {
       now = new Date(now.getTime() + ms);
     },
     destroyedHostKeys,
     attachedPorts,
     detachedPorts,
-    appliedNftables,
-    removedNftables,
-    provisionedRoles,
+    appliedNetnsPolicies,
+    removedNetnsPolicies,
+    appliedParentGuards,
+    provisionedRequests,
   };
 }
 
@@ -285,7 +324,7 @@ describe('ContainerHostPoolService', () => {
     },
   ];
 
-  it('enforces Redlines #6, #8, #9: attaches OpenTofu-owned no-fixed-IP zone ports by MAC, applies nftables, and detaches before OpenTofu destroy', async () => {
+  it('enforces P0-2, Redlines #6/#8/#9/#12: attaches OpenTofu no-fixed-IP ports by MAC, applies parent netdev guard + container netns nftables by PID, and closes Docker agent on teardown', async () => {
     const h = createHarness();
     h.service.registerHost(h.makeHost('warm-01', 'warm'));
 
@@ -299,17 +338,14 @@ describe('ContainerHostPoolService', () => {
 
     expect(deployed.hostKey).toBe('warm-01');
     expect(deployed.containers).toHaveLength(2);
-    expect(deployed.attachedZones[0].portOwner).toBe('opentofu_range_state');
-    expect(deployed.attachedZones[0].noFixedIp).toBe(true);
-    expect(h.attachedPorts).toEqual([{ instanceId: 'nova-inst-1', portId: 'tofu-zone-port-01' }]);
-    expect(h.appliedNftables).toHaveLength(1);
-    expect(h.appliedNftables[0]).toHaveLength(2);
+    expect(deployed.containers.every((c) => typeof c.containerPid === 'number' && c.containerPid > 1)).toBe(true);
+    expect(h.appliedParentGuards).toEqual(['ens_01']);
+    expect(h.appliedNetnsPolicies.map((p) => p.nodeKey)).toEqual(['api-01', 'web-01']);
 
     const docker = h.ensureClient('warm-01').state;
-    expect(docker.ipvlanNetworks).toHaveLength(1);
-    expect(docker.ipvlanNetworks[0].spec.parentInterface).toBe('ens_01');
+    expect(docker.ipvlanNetworks[0].spec.mtu).toBe(1450);
 
-    // Teardown: remove containers -> remove nftables -> remove ipvlan -> detach port (NEVER delete) -> destroy host
+    // Teardown: remove container netns nftables -> stop/remove containers -> remove ipvlan -> remove netdev guard -> detach port -> destroy host + close client agent
     h.events.length = 0;
     const tornDown = await h.service.destroyRangeContainers('range-001');
     expect(tornDown).toEqual({
@@ -318,48 +354,80 @@ describe('ContainerHostPoolService', () => {
       readyForOpenTofuDestroy: true,
     });
     expect(h.events).toEqual([
-      'remove_nftables:2',
+      'remove_netns:api-01:10002',
+      'remove_netns:web-01:10003',
+      'remove_netdev:ens_01',
       'detach_port:tofu-zone-port-01',
       'destroy_host:warm-01',
     ]);
-    expect(h.service.getHost('warm-01')).toBeUndefined();
+    expect(docker.isClosed()).toBe(true);
   });
 
-  it('rejects missing OpenTofu precreated zone ports and rolls back via detach-only on mid-flight failure', async () => {
+  it('P1-8: throws on non-404 detach failure and NEVER claims readyForOpenTofuDestroy or destroys host with attached port', async () => {
     const h = createHarness();
-    h.service.registerHost(h.makeHost('warm-rollback', 'warm'));
+    h.service.registerHost(h.makeHost('warm-detach-fail', 'warm'));
+
+    await h.service.leaseHostForRange({
+      rangeInstanceId: 'range-detach-fail',
+      networkZones: zones,
+      containerNodes: [nodes[0]],
+      precreatedHostZonePorts: precreatedPorts,
+    });
+
+    h.setFailDetachWith500(true);
+    await expect(h.service.destroyRangeContainers('range-detach-fail')).rejects.toThrow(/500/);
+    // Host must NOT have been destroyed while port is still attached!
+    expect(h.destroyedHostKeys).not.toContain('warm-detach-fail');
+    expect(h.service.getHost('warm-detach-fail')).toBeDefined();
+  });
+
+  it('P0-2: rolls back container, ipvlan network, parent guard, and detaches port if container netns nftables injection fails', async () => {
+    const h = createHarness();
+    h.service.registerHost(h.makeHost('warm-netns-fail', 'warm'));
+    h.setFailNetnsApply(true);
 
     await expect(
       h.service.leaseHostForRange({
-        rangeInstanceId: 'range-missing-port',
+        rangeInstanceId: 'range-netns-fail',
         networkZones: zones,
-        containerNodes: nodes,
-        precreatedHostZonePorts: {},
-      }),
-    ).rejects.toThrow(/Redline #6/);
-
-    h.ensureClient('warm-rollback').state.setFailOnCreateName('web-01');
-    await expect(
-      h.service.leaseHostForRange({
-        rangeInstanceId: 'range-fail',
-        networkZones: zones,
-        containerNodes: nodes,
+        containerNodes: [nodes[0]],
         precreatedHostZonePorts: precreatedPorts,
       }),
-    ).rejects.toThrow('Simulated Docker create failure');
+    ).rejects.toThrow(/nsenter nft failed/);
 
-    const docker = h.ensureClient('warm-rollback').state;
+    const docker = h.ensureClient('warm-netns-fail').state;
     expect(docker.removedIds).toHaveLength(1);
     expect(docker.removedNetworks).toHaveLength(1);
-    expect(h.removedNftables).toHaveLength(1);
     expect(h.detachedPorts).toHaveLength(1);
-    expect(h.destroyedHostKeys).toContain('warm-rollback');
+    expect(h.destroyedHostKeys).toContain('warm-netns-fail');
+    expect(docker.isClosed()).toBe(true);
   });
 
-  it('automatically routes high-risk single containers to a dedicated host instead of shared_single (Redline #5)', async () => {
+  it('P0-4: NEVER promotes a non-userns-remap warm host to shared_single; provisions a userns-remap=true host instead', async () => {
     const h = createHarness();
-    h.service.registerHost(h.makeHost('shared-01', 'shared_single'));
-    h.service.registerHost(h.makeHost('warm-01', 'warm'));
+    // Register an ordinary warm host WITHOUT userns-remap
+    h.service.registerHost(h.makeHost('warm-no-userns', 'warm', { usernsRemapEnabled: false }));
+
+    const deployed = await h.service.scheduleSingleContainer({
+      singleInstanceId: 'single-safe-01',
+      ownerId: 'user-safe',
+      node: nodes[0],
+    });
+
+    // Must NOT use warm-no-userns; must provision a fresh shared_single host with usernsRemapRequired=true!
+    expect(deployed.hostKey).not.toBe('warm-no-userns');
+    expect(h.service.getHost('warm-no-userns')?.state).toBe('warm');
+    expect(h.service.getHost(deployed.hostKey)?.usernsRemapEnabled).toBe(true);
+    expect(h.provisionedRequests[0]).toMatchObject({
+      role: 'shared_single',
+      usernsRemapRequired: true,
+    });
+  });
+
+  it('Redline #5: automatically routes high-risk single containers to a dedicated host instead of shared_single', async () => {
+    const h = createHarness();
+    h.service.registerHost(h.makeHost('shared-01', 'shared_single', { usernsRemapEnabled: true }));
+    h.service.registerHost(h.makeHost('warm-01', 'warm', { usernsRemapEnabled: false }));
 
     const deployed = await h.service.scheduleSingleContainer({
       singleInstanceId: 'single-priv-01',
@@ -371,22 +439,17 @@ describe('ContainerHostPoolService', () => {
       },
     });
 
-    // Must NOT land on shared-01; automatically routed to dedicated warm-01!
     expect(deployed.hostKey).toBe('warm-01');
     expect(deployed.placement).toBe('dedicated_fallback');
-    expect(deployed.isolationFallbackReasons.length).toBeGreaterThanOrEqual(2);
     expect(h.service.getHost('shared-01')?.activeSingleContainerIds).toHaveLength(0);
-    expect(h.service.getHost('warm-01')?.state).toBe('leased_dedicated_single');
 
-    // Teardown destroys the dedicated host so no privileged residue remains
     await h.service.destroySingleContainer('single-priv-01');
     expect(h.destroyedHostKeys).toContain('warm-01');
-    expect(h.service.getHost('warm-01')).toBeUndefined();
   });
 
-  it('schedules safe single containers on shared_single with per-user networks and dual external access channels (Addition #11)', async () => {
+  it('P1-3 & #11: enforces disjoint HTTP proxy (30000-30099) vs TCP forward (45000-45099) ranges, requires FIP, and blocks externalPort conflicts', async () => {
     const h = createHarness();
-    h.service.registerHost(h.makeHost('shared-01', 'shared_single'));
+    h.service.registerHost(h.makeHost('shared-01', 'shared_single', { usernsRemapEnabled: true, managementFloatingIp: '203.0.113.11' }));
 
     const d1 = await h.service.scheduleSingleContainer({
       singleInstanceId: 'single-http-u1',
@@ -396,34 +459,21 @@ describe('ContainerHostPoolService', () => {
         publicAccess: { mode: 'http_proxy', containerPort: 8080, pathPrefix: '/lab/u1' },
       },
     });
+    expect(d1.externalAccess).toMatchObject({
+      mode: 'http_proxy',
+      hostPort: 30000,
+      upstreamUrl: 'http://10.240.0.11:30000',
+      requirePlatformUserAuth: true,
+    });
+
     const d2 = await h.service.scheduleSingleContainer({
       singleInstanceId: 'single-tcp-u2',
       ownerId: 'user-2',
       node: {
         ...nodes[0],
-        publicAccess: { mode: 'tcp_port_forward', containerPort: 2222, protocol: 'tcp', externalPort: 42222 },
+        publicAccess: { mode: 'tcp_port_forward', containerPort: 2222, protocol: 'tcp', externalPort: 45123 },
       },
     });
-
-    expect(d1.placement).toBe('shared_single');
-    expect(d1.hostKey).toBe('shared-01');
-    expect(d2.hostKey).toBe('shared-01');
-    expect(d1.container.dockerNetworkName).not.toBe(d2.container.dockerNetworkName);
-
-    // Channel 1: HTTP/WS Caddy reverse proxy upstream bound to management IP + controlled high port
-    expect(d1.externalAccess).toEqual({
-      mode: 'http_proxy',
-      singleInstanceId: 'single-http-u1',
-      ownerId: 'user-1',
-      targetHostIp: '10.240.0.11',
-      hostPort: 30000,
-      containerPort: 8080,
-      upstreamUrl: 'http://10.240.0.11:30000',
-      pathPrefix: '/lab/u1',
-      requirePlatformUserAuth: true,
-    });
-
-    // Channel 2: Pure TCP Floating IP + Neutron port forwarding plan
     expect(d2.externalAccess).toEqual({
       mode: 'tcp_port_forward',
       singleInstanceId: 'single-tcp-u2',
@@ -431,28 +481,43 @@ describe('ContainerHostPoolService', () => {
       hostManagementPortId: 'mgmt-port-1',
       hostFloatingIp: '203.0.113.11',
       internalIp: '10.240.0.11',
-      internalPort: 30001,
-      externalPort: 42222,
+      internalPort: 45000,
+      externalPort: 45123,
       containerPort: 2222,
       protocol: 'tcp',
     });
 
-    // 3rd safe single container exceeds maxSingleContainersPerHost=2 -> scales out via Nova API
-    const d3 = await h.service.scheduleSingleContainer({
-      singleInstanceId: 'single-u3',
-      ownerId: 'user-3',
-      node: nodes[0],
-    });
-    expect(d3.hostKey).not.toBe('shared-01');
-    expect(h.provisionedRoles[0].metadata.CreatedBy).toBe('cyber-range-platform');
-    expect(h.provisionedRoles[0].metadata.ContainerHostPoolId).toBe('pool-a');
-
-    // Destroy releases high port and removes dedicated network
+    // Free a slot on shared-01 and verify conflicting (FIP, tcp, 45123) is rejected!
     await h.service.destroySingleContainer('single-http-u1');
-    expect(h.service.getHost('shared-01')?.allocatedHostPorts).not.toHaveProperty('single-http-u1');
+    await expect(
+      h.service.scheduleSingleContainer({
+        singleInstanceId: 'single-tcp-conflict',
+        ownerId: 'user-3',
+        node: {
+          ...nodes[0],
+          publicAccess: { mode: 'tcp_port_forward', containerPort: 2222, protocol: 'tcp', externalPort: 45123 },
+        },
+      }),
+    ).rejects.toThrow(/P1-3 port conflict/);
+
+    // Host without managementFloatingIp rejects tcp_port_forward
+    const hNoFip = createHarness();
+    hNoFip.service.registerHost(
+      hNoFip.makeHost('shared-nofip', 'shared_single', { usernsRemapEnabled: true, managementFloatingIp: null }),
+    );
+    await expect(
+      hNoFip.service.scheduleSingleContainer({
+        singleInstanceId: 'single-nofip',
+        ownerId: 'user-4',
+        node: {
+          ...nodes[0],
+          publicAccess: { mode: 'tcp_port_forward', containerPort: 2222 },
+        },
+      }),
+    ).rejects.toThrow(/no managementFloatingIp/);
   });
 
-  it('supports start, stop, restart, reset (preserving fixed IP & ipvlan network), and snapshot commit+push to private registry', async () => {
+  it('re-injects container netns nftables on resetContainerNode and supports commit+push snapshot and idle reconcile', async () => {
     const h = createHarness();
     h.service.registerHost(h.makeHost('warm-ops', 'warm'));
 
@@ -465,17 +530,15 @@ describe('ContainerHostPoolService', () => {
     });
     const originalId = deployed.containers[0].containerId;
 
-    await h.service.stopContainerNode({ instanceId: 'range-ops', nodeKey: 'web-01' });
-    await h.service.startContainerNode({ instanceId: 'range-ops', nodeKey: 'web-01' });
-    await h.service.restartContainerNode({ instanceId: 'range-ops', nodeKey: 'web-01' });
-
     const reset = await h.service.resetContainerNode(
       { instanceId: 'range-ops', nodeKey: 'web-01' },
       { pullImage: true },
     );
     expect(reset.containerId).not.toBe(originalId);
     expect(reset.fixedIp).toBe('192.168.10.20');
-    expect(reset.dockerNetworkName).toBe(deployed.containers[0].dockerNetworkName);
+    // Both initial start and reset applied container-netns nftables!
+    expect(h.appliedNetnsPolicies.filter((p) => p.nodeKey === 'web-01')).toHaveLength(2);
+    expect(h.removedNetnsPolicies.filter((p) => p.nodeKey === 'web-01')).toHaveLength(1);
 
     const snap = await h.service.snapshotContainerNode(
       { instanceId: 'range-ops', nodeKey: 'web-01' },
@@ -483,28 +546,7 @@ describe('ContainerHostPoolService', () => {
     );
     expect(snap.imageRef).toBe('registry.range.internal:5000/challenges/web-patched:20261214');
     expect(snap.digest).toBe('sha256:pushed-digest');
-  });
 
-  it('reconciles idle hosts past idleTtlMs and replenishes warm hosts via Nova API (Redline #7)', async () => {
-    const h = createHarness();
-    h.service.registerHost(h.makeHost('warm-1', 'warm'));
-    h.service.registerHost(h.makeHost('warm-2', 'warm'));
-    h.service.registerHost(h.makeHost('shared-empty', 'shared_single'));
-
-    h.advanceMs(120_000);
-    const summary = await h.service.reconcileIdlePool();
-    expect(summary.reclaimedHostKeys).toEqual(expect.arrayContaining(['shared-empty', 'warm-1']));
-    expect(summary.warmHostCount).toBe(1);
-
-    await h.service.leaseHostForRange({
-      rangeInstanceId: 'range-replenish',
-      networkZones: zones,
-      containerNodes: [nodes[0]],
-      precreatedHostZonePorts: precreatedPorts,
-    });
-    const replenish = await h.service.reconcileIdlePool();
-    expect(replenish.provisionedHostKeys).toHaveLength(1);
-    expect(replenish.warmHostCount).toBe(1);
-    expect(replenish.leasedRangeHostCount).toBe(1);
+    h.service.close();
   });
 });

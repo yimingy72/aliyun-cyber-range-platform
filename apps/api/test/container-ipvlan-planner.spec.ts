@@ -99,10 +99,12 @@ describe('container-ipvlan-planner', () => {
       { ipAddress: '192.168.10.20', cidr: '192.168.10.20/32', nodeKey: 'web-nginx' },
     ]);
 
-    // One OpenTofu-owned unbound reserved port per container IP to block DHCP/VM IP conflicts.
+    // One OpenTofu-owned unbound reserved port per container IP with empty deviceOwner (P1-4 OVN virtual port FIP compat).
+    expect(plan.dockerMtu).toBe(1450);
     expect(plan.reservedPorts).toHaveLength(3);
-    expect(plan.reservedPorts.every((p) => p.deviceOwner === 'cyber-range:container-reserved')).toBe(true);
+    expect(plan.reservedPorts.every((p) => p.deviceOwner === '')).toBe(true);
     expect(plan.reservedPorts.every((p) => p.owner === 'opentofu_range_state')).toBe(true);
+    expect(plan.reservedPorts.every((p) => p.tags.includes('PlatformResourceType=container-reserved-port'))).toBe(true);
     expect(plan.reservedPorts.map((p) => p.fixedIp)).toEqual([
       '10.10.20.50',
       '192.168.10.21',
@@ -239,15 +241,17 @@ describe('container-ipvlan-planner', () => {
     expect(planUser2.network.labels?.['cyber-range.owner-id']).toBe('student-2');
   });
 
-  it('generates per-container nftables filter rules, Neutron union SG rules, and reserved-port Floating IP bindings (Redline #8 & Addition #11)', () => {
+  it('generates container-netns nftables (hook input/output), parent netdev guard, direction-split union SG, ipvlan_flag=private, and reserved-port FIP bindings (P0-2, P1-4, P1-6, #11, #12)', () => {
     const plan = planRangeContainerIpvlan({
       rangeInstanceId: 'range-nft-fip',
-      networkZones: [baseZones[0]],
+      dockerMtu: 1450,
+      networkZones: [{ ...baseZones[0], ipvlanFlag: 'private' }],
       managementSubnetCidr: '10.240.0.0/24',
       controlPlaneCidrs: ['10.10.0.0/24'],
       containerNodes: [
         {
           ...baseContainers[0],
+          // Only ingress allowlist specified; egress must remain unrestricted in union SG (P1-6)!
           securityRules: [
             { direction: 'ingress', protocol: 'tcp', portRangeMin: 80, portRangeMax: 80, remoteIpPrefix: '0.0.0.0/0', action: 'accept' },
           ],
@@ -261,23 +265,62 @@ describe('container-ipvlan-planner', () => {
           ...baseContainers[1],
           securityRules: [
             { direction: 'ingress', protocol: 'tcp', portRangeMin: 443, portRangeMax: 443, remoteIpPrefix: '192.168.10.0/24', action: 'accept' },
+            // Drop-only egress denylist must NOT append a blanket egress drop (P1-6)!
+            { direction: 'egress', protocol: 'tcp', portRangeMin: 25, portRangeMax: 25, remoteIpPrefix: '0.0.0.0/0', action: 'drop' },
           ],
         },
       ],
     });
 
-    // Neutron host zone port carries union of allowed rules across both containers (80 and 443)
-    const unionRules = plan.zoneAttachments[0].hostPortSpec.neutronUnionSecurityRules;
-    expect(unionRules.map((r) => r.portRangeMin).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([80, 443]);
+    // P0-2 & #12: ipvlan_flag=private + MTU 1450 + parent netdev guard
+    expect(plan.zoneAttachments[0].dockerIpvlanNetwork.ipvlanFlag).toBe('private');
+    expect(plan.zoneAttachments[0].dockerIpvlanNetwork.mtu).toBe(1450);
+    const parentScript = plan.zoneAttachments[0].parentNetdevGuard.renderApplyScript('ens4');
+    expect(parentScript).toContain('table netdev');
+    expect(parentScript).toContain('hook egress device "ens4"');
+    expect(parentScript).toContain('169.254.169.254/32');
 
-    // Exact per-container nftables policies block metadata/mgmt/control-plane and isolate container ports by fixed IP
+    // P1-6: Direction-split Neutron union SG: ingress has union [80, 443], egress stays allow-all
+    const unionRules = plan.zoneAttachments[0].hostPortSpec.neutronUnionSecurityRules;
+    const unionIngress = unionRules.filter((r) => r.direction === 'ingress');
+    const unionEgress = unionRules.filter((r) => r.direction === 'egress');
+    expect(unionIngress.map((r) => r.portRangeMin).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([80, 443]);
+    expect(unionEgress).toEqual([
+      expect.objectContaining({ direction: 'egress', protocol: 'all', action: 'accept' }),
+    ]);
+
+    // P0-2 & P1-6: Container-netns nftables (`hook input` + `hook output`, idempotent flush, metadata/mgmt/control-plane drop)
     const webNft = plan.containerNftablesPolicies.find((p) => p.nodeKey === 'web-nginx')!;
-    expect(webNft.rules).toContain('ip saddr 192.168.10.20 ip daddr 169.254.169.254/32 drop');
-    expect(webNft.rules).toContain('ip saddr 192.168.10.20 ip daddr 10.240.0.0/24 drop');
-    expect(webNft.rules).toContain('ip saddr 192.168.10.20 ip daddr 10.10.0.0/24 drop');
-    expect(webNft.rules).toContain('ip daddr 192.168.10.20 ip saddr 0.0.0.0/0 tcp dport 80 accept');
-    expect(webNft.rules).toContain('ip daddr 192.168.10.20 drop');
-    expect(webNft.teardownCommands.length).toBeGreaterThanOrEqual(2);
+    expect(webNft.executionMode).toBe('container_netns');
+    expect(webNft.applyScript).toContain(`flush table inet ${webNft.tableName}`);
+    expect(webNft.applyScript).toContain('type filter hook input');
+    expect(webNft.applyScript).toContain('type filter hook output');
+    expect(webNft.outputRules).toContain('ip daddr 169.254.169.254/32 drop');
+    expect(webNft.outputRules).toContain('ip daddr 10.240.0.0/24 drop');
+    expect(webNft.outputRules).toContain('ip daddr 10.10.0.0/24 drop');
+    expect(webNft.inputRules).toContain('ip saddr 0.0.0.0/0 tcp dport 80 accept');
+    expect(webNft.inputRules[webNft.inputRules.length - 1]).toBe('drop');
+
+    // Drop-only egress denylist on waf-proxy must NOT end with blanket `drop`
+    const wafNft = plan.containerNftablesPolicies.find((p) => p.nodeKey === 'waf-proxy')!;
+    expect(wafNft.outputRules).toContain('ip daddr 0.0.0.0/0 tcp dport 25 drop');
+    expect(wafNft.outputRules[wafNft.outputRules.length - 1]).not.toBe('drop');
+
+    // P1-6: Runtime whitelist rejects invalid rule protocol/direction/action
+    expect(() =>
+      planRangeContainerIpvlan({
+        rangeInstanceId: 'range-bad-rule',
+        networkZones: [baseZones[0]],
+        containerNodes: [
+          {
+            ...baseContainers[0],
+            securityRules: [
+              { direction: 'ingress', protocol: 'tcp; drop' as 'tcp', action: 'accept' },
+            ],
+          },
+        ],
+      }),
+    ).toThrow(/Invalid container security rule protocol/);
 
     // Addition #11: Floating IP binds to the container's Neutron reserved port
     expect(plan.floatingIpBindings).toHaveLength(1);

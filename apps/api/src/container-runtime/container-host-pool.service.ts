@@ -16,6 +16,7 @@ import type {
   OpenStackContainerNodeSpec,
   OpenStackContainerPortExposure,
   PlannedContainerNftablesPolicy,
+  PlannedParentNetdevGuard,
   PlannedSingleContainerExternalAccess,
   PoolInfrastructureContract,
   PrecreatedOpenTofuHostZonePort,
@@ -23,6 +24,7 @@ import type {
   SingleContainerDeploymentResult,
 } from './container-runtime.types';
 import {
+  DEFAULT_DOCKER_MTU,
   evaluateSharedHostCompatibility,
   type DockerMtlsClientLike,
 } from './docker-mtls-client';
@@ -32,12 +34,16 @@ export const OPENSTACK_CONTAINER_HOST_DRIVER = Symbol('OPENSTACK_CONTAINER_HOST_
 export const DOCKER_MTLS_CLIENT_FACTORY = Symbol('DOCKER_MTLS_CLIENT_FACTORY');
 
 const DEFAULT_PROXY_PORT_MIN = 30000;
-const DEFAULT_PROXY_PORT_MAX = 59999;
+const DEFAULT_PROXY_PORT_MAX = 44999;
+const DEFAULT_TCP_FORWARD_PORT_MIN = 45000;
+const DEFAULT_TCP_FORWARD_PORT_MAX = 59999;
 
 export interface ProvisionWarmHostRequest {
   poolId: string;
   hostKey: string;
   role: 'warm' | 'shared_single' | 'dedicated';
+  usernsRemapRequired: boolean;
+  dockerMtu: number;
   infrastructure?: PoolInfrastructureContract;
   metadata: Record<string, string>;
 }
@@ -49,10 +55,11 @@ export interface AttachedInterfaceResult {
 }
 
 /**
- * Redlines #6 & #7 OpenStack driver contract:
+ * Redlines #6 & #7 + P0-2 OpenStack driver contract:
  * - Pool VMs are created/destroyed/reconciled dynamically via Nova API (never in OpenTofu pool state).
- * - Range Neutron zone ports and reserved container IP ports are owned EXCLUSIVELY by OpenTofu range state;
+ * - Range Neutron zone ports & reserved container IP ports are owned EXCLUSIVELY by OpenTofu range state;
  *   runtime NEVER creates or deletes range Neutron ports — it only hot-attaches and detaches them via Nova.
+ * - Container-level nftables rules are injected into the container's own netns via `nsenter --net=/proc/<pid>/ns/net`.
  */
 export interface OpenStackContainerHostDriver {
   provisionWarmHost(request: ProvisionWarmHostRequest): Promise<ContainerHostRecord>;
@@ -60,15 +67,36 @@ export interface OpenStackContainerHostDriver {
   attachPortToHost(instanceId: string, portId: string): Promise<AttachedInterfaceResult>;
   detachPortFromHost(instanceId: string, portId: string): Promise<void>;
   /**
-   * Redline #9: Match hot-attached NIC strictly by MAC address, flush any accidental IP/route,
-   * execute `ip link set <dev> up` (NO DHCP, NO default route), and return the Linux interface name.
+   * Redline #9 & #12: Match hot-attached NIC strictly by MAC address (refusing MGMT_MAC),
+   * flush accidental IP/routes, align MTU <= parent MTU, and execute `ip link set <dev> up`.
    */
-  prepareIpvlanParentByMac?(host: ContainerHostRecord, macAddress: string): Promise<string>;
+  prepareIpvlanParentByMac?(host: ContainerHostRecord, macAddress: string, mtu?: number): Promise<string>;
   /**
-   * Redline #8: Apply and remove per-container nftables filter chains on the host.
+   * P0-2: Defense-in-depth host `netdev` ingress/egress fallback guard on the range ipvlan parent interface.
    */
-  applyContainerNftables?(host: ContainerHostRecord, policies: PlannedContainerNftablesPolicy[]): Promise<void>;
-  removeContainerNftables?(host: ContainerHostRecord, policies: PlannedContainerNftablesPolicy[]): Promise<void>;
+  applyParentNetdevGuard?(
+    host: ContainerHostRecord,
+    linuxInterfaceName: string,
+    guard: PlannedParentNetdevGuard,
+  ): Promise<void>;
+  removeParentNetdevGuard?(
+    host: ContainerHostRecord,
+    linuxInterfaceName: string,
+    guard: PlannedParentNetdevGuard,
+  ): Promise<void>;
+  /**
+   * P0-2 & Redline #8: Apply/remove container-netns nftables rules via `nsenter --net=/proc/<pid>/ns/net`.
+   */
+  applyContainerNetnsNftables?(
+    host: ContainerHostRecord,
+    containerPid: number,
+    policy: PlannedContainerNftablesPolicy,
+  ): Promise<void>;
+  removeContainerNetnsNftables?(
+    host: ContainerHostRecord,
+    containerPid: number,
+    policy: PlannedContainerNftablesPolicy,
+  ): Promise<void>;
 }
 
 export type DockerMtlsClientFactory = (host: ContainerHostRecord) => DockerMtlsClientLike;
@@ -78,10 +106,6 @@ export interface LeaseHostForRangeRequest {
   ownerId?: string;
   networkZones: OpenStackContainerNetworkZoneSpec[];
   containerNodes: OpenStackContainerNodeSpec[];
-  /**
-   * Redline #6: Pre-created Neutron host zone ports owned by OpenTofu range state (keyed by zoneKey).
-   * Runtime attaches these existing ports to the leased host via Nova and detaches them before tofu destroy.
-   */
   precreatedHostZonePorts: Record<string, PrecreatedOpenTofuHostZonePort>;
   pullImages?: boolean;
   registryAuth?: DockerRegistryAuth;
@@ -137,8 +161,20 @@ interface RangeLeaseState {
   rangeInstanceId: string;
   hostKey: string;
   attachedZones: AttachedZoneHostInterface[];
-  appliedNftablesPolicies: PlannedContainerNftablesPolicy[];
+  parentNetdevGuards: Array<{ linuxInterfaceName: string; guard: PlannedParentNetdevGuard }>;
+  policiesByNodeKey: Map<string, PlannedContainerNftablesPolicy>;
   deployments: Map<string, ManagedContainerDeployment>;
+}
+
+function isNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { statusCode?: unknown; status?: unknown; code?: unknown; message?: unknown };
+  if (record.statusCode === 404 || record.status === 404) return true;
+  if (record.code === 'NOT_FOUND' || record.code === 'ENOENT') return true;
+  if (typeof record.message === 'string' && /\b404\b|not\s+found|no\s+such\s+(container|network|interface|port)/i.test(record.message)) {
+    return true;
+  }
+  return false;
 }
 
 @Injectable()
@@ -146,6 +182,8 @@ export class ContainerHostPoolService {
   private readonly hosts = new Map<string, ContainerHostRecord>();
   private readonly rangeLeases = new Map<string, RangeLeaseState>();
   private readonly singleDeployments = new Map<string, ManagedContainerDeployment>();
+  private readonly clientCache = new Map<string, DockerMtlsClientLike>();
+  private readonly activeExternalTcpForwards = new Set<string>();
   private hostSequence = 0;
 
   constructor(
@@ -177,14 +215,36 @@ export class ContainerHostPoolService {
     if (!Number.isInteger(config.maxSingleContainersPerHost) || config.maxSingleContainersPerHost < 1) {
       throw new Error('ContainerHostPoolConfig.maxSingleContainersPerHost must be an integer >= 1.');
     }
+    const proxyMin = config.singleContainerProxyPortMin ?? config.infrastructure?.singleContainerProxyPortMin ?? DEFAULT_PROXY_PORT_MIN;
+    const proxyMax = config.singleContainerProxyPortMax ?? config.infrastructure?.singleContainerProxyPortMax ?? DEFAULT_PROXY_PORT_MAX;
+    const tcpMin = config.singleContainerTcpForwardPortMin ?? config.infrastructure?.singleContainerTcpForwardPortMin ?? DEFAULT_TCP_FORWARD_PORT_MIN;
+    const tcpMax = config.singleContainerTcpForwardPortMax ?? config.infrastructure?.singleContainerTcpForwardPortMax ?? DEFAULT_TCP_FORWARD_PORT_MAX;
+    if (proxyMin >= proxyMax || tcpMin >= tcpMax || tcpMin <= proxyMax) {
+      throw new Error(
+        `Single-container HTTP proxy port range (${proxyMin}-${proxyMax}) and TCP forward range (${tcpMin}-${tcpMax}) must be valid and disjoint.`,
+      );
+    }
+  }
+
+  close(): void {
+    for (const client of this.clientCache.values()) {
+      try {
+        client.close();
+      } catch {
+        // Best-effort cleanup of HTTP agents on shutdown.
+      }
+    }
+    this.clientCache.clear();
   }
 
   registerHost(host: ContainerHostRecord): void {
     this.hosts.set(host.hostKey, {
       ...host,
+      usernsRemapEnabled: Boolean(host.usernsRemapEnabled),
       leasedSingleInstanceId: host.leasedSingleInstanceId ?? null,
       activeSingleContainerIds: [...host.activeSingleContainerIds],
-      allocatedHostPorts: { ...(host.allocatedHostPorts ?? {}) },
+      allocatedProxyPorts: { ...(host.allocatedProxyPorts ?? {}) },
+      allocatedTcpForwardPorts: { ...(host.allocatedTcpForwardPorts ?? {}) },
       attachedZonePorts: { ...host.attachedZonePorts },
     });
   }
@@ -234,18 +294,19 @@ export class ContainerHostPoolService {
       throw new Error(`Range instance "${request.rangeInstanceId}" already owns a leased container host.`);
     }
 
+    const dockerMtu = this.resolveDockerMtu();
     const plan = planRangeContainerIpvlan({
       rangeInstanceId: request.rangeInstanceId,
       ownerId: request.ownerId,
       networkZones: request.networkZones,
       containerNodes: request.containerNodes,
+      dockerMtu,
       managementSubnetCidr:
         this.config.managementSubnetCidr ?? this.config.infrastructure?.managementSubnetCidr,
       controlPlaneCidrs:
         this.config.controlPlaneCidrs ?? this.config.infrastructure?.controlPlaneCidrs,
     });
 
-    // Redline #6: Every container-bearing zone must reference an OpenTofu-created Neutron host port (noFixedIp=true).
     for (const attachment of plan.zoneAttachments) {
       const precreated = request.precreatedHostZonePorts?.[attachment.zoneKey];
       if (!precreated || !precreated.portId?.trim()) {
@@ -261,14 +322,15 @@ export class ContainerHostPoolService {
     }
 
     const host = await this.acquireWarmHostForRange(request.rangeInstanceId);
-    const client = this.dockerClientFactory(host);
+    const client = this.getDockerClient(host);
 
     const attachedPortIds: string[] = [];
+    const appliedParentGuards: Array<{ linuxInterfaceName: string; guard: PlannedParentNetdevGuard }> = [];
     const createdDockerNetworkIds: string[] = [];
-    const createdContainerIds: string[] = [];
-    let nftablesApplied = false;
+    const createdContainers: Array<{ containerId: string; pid?: number; policy?: PlannedContainerNftablesPolicy }> = [];
     const attachedZones: AttachedZoneHostInterface[] = [];
     const deployments = new Map<string, ManagedContainerDeployment>();
+    const policiesByNodeKey = new Map(plan.containerNftablesPolicies.map((p) => [p.nodeKey, p]));
 
     try {
       const networkIdByName = new Map<string, string>();
@@ -281,13 +343,20 @@ export class ContainerHostPoolService {
         const attached = await this.driver.attachPortToHost(host.instanceId, precreated.portId);
         attachedPortIds.push(precreated.portId);
 
-        // Redline #9: Match hot-attached NIC strictly by MAC and bring link UP without DHCP or default route.
+        // Redline #9 & #12: Match hot-attached NIC strictly by MAC, align MTU, link UP only.
         const resolvedMac = attached.macAddress || precreated.macAddress;
         const linuxInterfaceName = await this.resolveParentInterfaceName(
           host,
           zoneAttachment.parentInterfaceHint,
           { ...attached, macAddress: resolvedMac },
+          zoneAttachment.dockerIpvlanNetwork.mtu,
         );
+
+        // P0-2: Apply host-side netdev ingress/egress fallback guard on range ipvlan parent NIC.
+        if (this.driver.applyParentNetdevGuard) {
+          await this.driver.applyParentNetdevGuard(host, linuxInterfaceName, zoneAttachment.parentNetdevGuard);
+          appliedParentGuards.push({ linuxInterfaceName, guard: zoneAttachment.parentNetdevGuard });
+        }
 
         const dockerNetwork = await client.createIpvlanNetwork({
           ...zoneAttachment.dockerIpvlanNetwork,
@@ -312,12 +381,6 @@ export class ContainerHostPoolService {
         };
         attachedZones.push(attachedZone);
         host.attachedZonePorts[zoneAttachment.zoneKey] = attachedZone;
-      }
-
-      // Redline #8: Apply per-container nftables policies on the host BEFORE starting containers.
-      if (this.driver.applyContainerNftables && plan.containerNftablesPolicies.length > 0) {
-        await this.driver.applyContainerNftables(host, plan.containerNftablesPolicies);
-        nftablesApplied = true;
       }
 
       const pulledImages = new Set<string>();
@@ -356,8 +419,28 @@ export class ContainerHostPoolService {
           readonlyRootfs: binding.spec.readonlyRootfs,
           labels: binding.labels,
         });
-        createdContainerIds.push(created.id);
+        const tracker: { containerId: string; pid?: number; policy?: PlannedContainerNftablesPolicy } = {
+          containerId: created.id,
+        };
+        createdContainers.push(tracker);
         await client.startContainer(created.id);
+
+        // P0-2: Immediately resolve container PID and inject container-netns nftables rules (`hook input` + `hook output`).
+        const policy = policiesByNodeKey.get(binding.nodeKey);
+        let containerPid: number | undefined;
+        if (this.driver.applyContainerNetnsNftables && policy) {
+          const inspected = await client.inspectContainer(created.id);
+          const pid = inspected.State?.Pid;
+          if (!Number.isInteger(pid) || (pid ?? 0) <= 1) {
+            throw new Error(
+              `P0-2 violation: unable to resolve running container PID for "${binding.nodeKey}" (${created.id}) to inject container-netns nftables rules.`,
+            );
+          }
+          containerPid = pid;
+          await this.driver.applyContainerNetnsNftables(host, pid!, policy);
+          tracker.pid = pid;
+          tracker.policy = policy;
+        }
 
         const deployment: ManagedContainerDeployment = {
           deploymentMode: 'range_hybrid',
@@ -367,6 +450,7 @@ export class ContainerHostPoolService {
           nodeKey: binding.nodeKey,
           zoneKey: binding.zoneKey,
           containerId: created.id,
+          containerPid,
           containerName: binding.containerName,
           dockerNetworkName: binding.dockerNetworkName,
           dockerNetworkId: networkIdByName.get(binding.dockerNetworkName) ?? '',
@@ -382,7 +466,8 @@ export class ContainerHostPoolService {
         rangeInstanceId: request.rangeInstanceId,
         hostKey: host.hostKey,
         attachedZones,
-        appliedNftablesPolicies: plan.containerNftablesPolicies,
+        parentNetdevGuards: appliedParentGuards,
+        policiesByNodeKey,
         deployments,
       });
 
@@ -400,8 +485,8 @@ export class ContainerHostPoolService {
       await this.rollbackRangeLease({
         host,
         client,
-        createdContainerIds,
-        nftablesPolicies: nftablesApplied ? plan.containerNftablesPolicies : [],
+        createdContainers,
+        appliedParentGuards,
         createdDockerNetworkIds,
         attachedPortIds,
       });
@@ -410,12 +495,12 @@ export class ContainerHostPoolService {
   }
 
   /**
-   * Redline #6 strict teardown sequence before `tofu destroy`:
-   * 1. Stop & remove all containers
-   * 2. Remove host container-level nftables rules
-   * 3. Remove Docker ipvlan networks
-   * 4. Detach ALL OpenTofu-owned Neutron zone ports via Nova (NEVER delete them here!)
-   * 5. Destroy leased host VM (strictly no reuse across range instances)
+   * Redline #6 + P1-8 strict teardown sequence before `tofu destroy`:
+   * 1. Remove container-netns nftables + stop & remove all containers (ignoring ONLY true 404s)
+   * 2. Remove Docker ipvlan networks & parent netdev guards
+   * 3. Detach ALL OpenTofu-owned Neutron zone ports via Nova — any non-404 detach failure throws
+   *    and NEVER returns `readyForOpenTofuDestroy: true` or destroys the host with dangling ports!
+   * 4. Destroy leased host VM and close cached Docker mTLS HTTP agent.
    */
   async destroyRangeContainers(rangeInstanceId: string): Promise<{
     destroyedHostKey: string;
@@ -428,37 +513,45 @@ export class ContainerHostPoolService {
     }
 
     const host = this.requireHost(lease.hostKey);
-    const client = this.dockerClientFactory(host);
+    const client = this.getDockerClient(host);
     const detachedPortIds: string[] = [];
 
     for (const deployment of lease.deployments.values()) {
-      await this.safeIgnoreNotFound(() => client.stopContainer(deployment.containerId, 5));
-      await this.safeIgnoreNotFound(() =>
+      const policy = lease.policiesByNodeKey.get(deployment.nodeKey);
+      if (this.driver.removeContainerNetnsNftables && policy && deployment.containerPid) {
+        await this.ignoreOnlyNotFound(() =>
+          this.driver.removeContainerNetnsNftables!(host, deployment.containerPid!, policy),
+        );
+      }
+      await this.ignoreOnlyNotFound(() => client.stopContainer(deployment.containerId, 5));
+      await this.ignoreOnlyNotFound(() =>
         client.removeContainer(deployment.containerId, { force: true, removeVolumes: true }),
       );
       deployment.status = 'removed';
     }
 
-    if (this.driver.removeContainerNftables && lease.appliedNftablesPolicies.length > 0) {
-      await this.safeIgnoreNotFound(() =>
-        this.driver.removeContainerNftables!(host, lease.appliedNftablesPolicies),
-      );
-    }
-
     for (const zone of lease.attachedZones) {
       if (zone.dockerNetworkId) {
-        await this.safeIgnoreNotFound(() => client.removeNetwork(zone.dockerNetworkId!));
+        await this.ignoreOnlyNotFound(() => client.removeNetwork(zone.dockerNetworkId!));
       }
-      // Redline #6: Detach ONLY — OpenTofu range state owns port deletion during `tofu destroy`.
-      await this.safeIgnoreNotFound(() => this.driver.detachPortFromHost(host.instanceId, zone.portId));
+    }
+
+    for (const item of lease.parentNetdevGuards) {
+      if (this.driver.removeParentNetdevGuard) {
+        await this.ignoreOnlyNotFound(() =>
+          this.driver.removeParentNetdevGuard!(host, item.linuxInterfaceName, item.guard),
+        );
+      }
+    }
+
+    // P1-8: Detach errors (non-404) MUST propagate — never claim readyForOpenTofuDestroy when ports remain attached!
+    for (const zone of lease.attachedZones) {
+      await this.ignoreOnlyNotFound(() => this.driver.detachPortFromHost(host.instanceId, zone.portId));
       detachedPortIds.push(zone.portId);
     }
 
     await this.driver.destroyHost(host);
-    host.state = 'destroyed';
-    host.leasedRangeInstanceId = null;
-    host.attachedZonePorts = {};
-    this.hosts.delete(host.hostKey);
+    this.releaseHostResources(host);
     this.rangeLeases.delete(rangeInstanceId);
 
     return {
@@ -481,15 +574,17 @@ export class ContainerHostPoolService {
       );
     }
 
+    const dockerMtu = this.resolveDockerMtu();
     const plan = planSingleContainerIsolation({
       singleInstanceId: request.singleInstanceId,
       ownerId: request.ownerId,
       node: request.node,
       internalOnly: request.internalOnly,
       subnetCidr: request.subnetCidr,
+      dockerMtu,
     });
 
-    // Redline #5: Automatically route high-risk container specs to a dedicated host instead of shared_single.
+    // Redline #5 & P0-4: High-risk specs auto-fallback to dedicated host; safe specs land ONLY on userns-remap shared_single hosts.
     const sharedCompatibility = evaluateSharedHostCompatibility(request.node);
     const requiresDedicatedHost = !sharedCompatibility.allowed;
     const host = requiresDedicatedHost
@@ -497,19 +592,23 @@ export class ContainerHostPoolService {
       : await this.acquireSharedSingleHost();
 
     const hostPlacement: ContainerHostPlacement = requiresDedicatedHost ? 'dedicated_single' : 'shared_single';
-    const client = this.dockerClientFactory(host);
+    const client = this.getDockerClient(host);
     let createdNetworkId: string | undefined;
     let createdContainerId: string | undefined;
-    let allocatedHostPort: number | undefined;
+    let allocatedProxyPort: number | undefined;
+    let allocatedTcpForwardPort: number | undefined;
+    let externalTcpForwardKey: string | undefined;
 
     try {
-      const { externalAccess, portExposures, hostPort } = this.planSingleContainerExternalAccess(
+      const accessPlan = this.planSingleContainerExternalAccess(
         host,
         request.singleInstanceId,
         request.ownerId,
         request.node,
       );
-      allocatedHostPort = hostPort;
+      allocatedProxyPort = accessPlan.allocatedProxyPort;
+      allocatedTcpForwardPort = accessPlan.allocatedTcpForwardPort;
+      externalTcpForwardKey = accessPlan.externalTcpForwardKey;
 
       const network = await client.createIsolatedBridgeNetwork(plan.network);
       createdNetworkId = network.id;
@@ -518,6 +617,7 @@ export class ContainerHostPoolService {
         await client.pullImage(plan.spec.image, request.registryAuth);
       }
 
+      // P1-2: Pass caller ports (stripped on shared_single) separately from scheduler-allocated platformAllocatedPorts.
       const created = await client.createContainer({
         name: plan.containerName,
         image: plan.spec.image,
@@ -526,7 +626,8 @@ export class ContainerHostPoolService {
         ownerId: request.ownerId,
         hostPlacement,
         networkName: plan.network.name,
-        ports: portExposures,
+        ports: plan.spec.ports,
+        platformAllocatedPorts: accessPlan.platformAllocatedPorts,
         env: plan.spec.env,
         command: plan.spec.command,
         entrypoint: plan.spec.entrypoint,
@@ -563,10 +664,12 @@ export class ContainerHostPoolService {
         containerName: plan.containerName,
         dockerNetworkName: plan.network.name,
         dockerNetworkId: network.id,
-        allocatedHostPort,
+        allocatedProxyPort,
+        allocatedTcpForwardPort,
+        externalTcpForwardKey,
         spec: {
           ...plan.spec,
-          ports: portExposures,
+          ports: plan.spec.ports,
         },
         status: 'running',
       };
@@ -582,26 +685,31 @@ export class ContainerHostPoolService {
         hostInstanceId: host.instanceId,
         placement: requiresDedicatedHost ? 'dedicated_fallback' : 'shared_single',
         isolationFallbackReasons: sharedCompatibility.reasons,
-        externalAccess,
+        externalAccess: accessPlan.externalAccess,
         plan,
         container: deployment,
       };
     } catch (error) {
       if (createdContainerId) {
-        await this.safeIgnoreNotFound(() =>
+        await this.bestEffortCleanup(() =>
           client.removeContainer(createdContainerId!, { force: true, removeVolumes: true }),
         );
       }
       if (createdNetworkId) {
-        await this.safeIgnoreNotFound(() => client.removeNetwork(createdNetworkId!));
+        await this.bestEffortCleanup(() => client.removeNetwork(createdNetworkId!));
       }
-      if (allocatedHostPort !== undefined && host.allocatedHostPorts) {
-        delete host.allocatedHostPorts[request.singleInstanceId];
+      if (allocatedProxyPort !== undefined && host.allocatedProxyPorts) {
+        delete host.allocatedProxyPorts[request.singleInstanceId];
+      }
+      if (allocatedTcpForwardPort !== undefined && host.allocatedTcpForwardPorts) {
+        delete host.allocatedTcpForwardPorts[request.singleInstanceId];
+      }
+      if (externalTcpForwardKey) {
+        this.activeExternalTcpForwards.delete(externalTcpForwardKey);
       }
       if (requiresDedicatedHost) {
-        await this.safeIgnoreNotFound(() => this.driver.destroyHost(host));
-        host.state = 'destroyed';
-        this.hosts.delete(host.hostKey);
+        await this.bestEffortCleanup(() => this.driver.destroyHost(host));
+        this.releaseHostResources(host);
       }
       throw error;
     }
@@ -614,28 +722,32 @@ export class ContainerHostPoolService {
     }
 
     const host = this.requireHost(deployment.hostKey);
-    const client = this.dockerClientFactory(host);
+    const client = this.getDockerClient(host);
 
-    await this.safeIgnoreNotFound(() => client.stopContainer(deployment.containerId, 5));
-    await this.safeIgnoreNotFound(() =>
+    await this.ignoreOnlyNotFound(() => client.stopContainer(deployment.containerId, 5));
+    await this.ignoreOnlyNotFound(() =>
       client.removeContainer(deployment.containerId, { force: true, removeVolumes: true }),
     );
-    await this.safeIgnoreNotFound(() => client.removeNetwork(deployment.dockerNetworkId));
+    await this.ignoreOnlyNotFound(() => client.removeNetwork(deployment.dockerNetworkId));
 
-    if (host.allocatedHostPorts) {
-      delete host.allocatedHostPorts[singleInstanceId];
+    if (host.allocatedProxyPorts) {
+      delete host.allocatedProxyPorts[singleInstanceId];
     }
+    if (host.allocatedTcpForwardPorts) {
+      delete host.allocatedTcpForwardPorts[singleInstanceId];
+    }
+    if (deployment.externalTcpForwardKey) {
+      this.activeExternalTcpForwards.delete(deployment.externalTcpForwardKey);
+    }
+
     host.activeSingleContainerIds = host.activeSingleContainerIds.filter((id) => id !== deployment.containerId);
     host.lastUsedAt = this.clock().toISOString();
     deployment.status = 'removed';
     this.singleDeployments.delete(singleInstanceId);
 
-    // High-risk single containers that fell back to a dedicated host destroy that dedicated host on teardown.
     if (deployment.deploymentMode === 'single_dedicated_fallback' || host.state === 'leased_dedicated_single') {
       await this.driver.destroyHost(host);
-      host.state = 'destroyed';
-      host.leasedSingleInstanceId = null;
-      this.hosts.delete(host.hostKey);
+      this.releaseHostResources(host);
     }
   }
 
@@ -666,9 +778,16 @@ export class ContainerHostPoolService {
   ): Promise<ManagedContainerDeployment> {
     const { deployment, host, client } = this.resolveDeployment(ref);
     const oldContainerId = deployment.containerId;
+    const lease = deployment.deploymentMode === 'range_hybrid' ? this.rangeLeases.get(deployment.instanceId) : undefined;
+    const netnsPolicy = lease?.policiesByNodeKey.get(deployment.nodeKey);
 
-    await this.safeIgnoreNotFound(() => client.stopContainer(oldContainerId, 5));
-    await this.safeIgnoreNotFound(() =>
+    if (this.driver.removeContainerNetnsNftables && netnsPolicy && deployment.containerPid) {
+      await this.ignoreOnlyNotFound(() =>
+        this.driver.removeContainerNetnsNftables!(host, deployment.containerPid!, netnsPolicy),
+      );
+    }
+    await this.ignoreOnlyNotFound(() => client.stopContainer(oldContainerId, 5));
+    await this.ignoreOnlyNotFound(() =>
       client.removeContainer(oldContainerId, { force: true, removeVolumes: true }),
     );
 
@@ -683,6 +802,18 @@ export class ContainerHostPoolService {
           ? 'dedicated_single'
           : 'dedicated_range';
 
+    const platformAllocatedPorts: OpenStackContainerPortExposure[] = [];
+    const allocatedPort = deployment.allocatedProxyPort ?? deployment.allocatedTcpForwardPort;
+    if (allocatedPort !== undefined) {
+      const containerPort = deployment.spec.publicAccess?.containerPort ?? deployment.spec.ports?.[0]?.containerPort ?? 80;
+      platformAllocatedPorts.push({
+        containerPort,
+        protocol: deployment.spec.publicAccess?.protocol ?? 'tcp',
+        hostIp: host.managementIp,
+        hostPort: allocatedPort,
+      });
+    }
+
     const recreated = await client.createContainer({
       name: deployment.containerName,
       image: deployment.spec.image,
@@ -693,6 +824,7 @@ export class ContainerHostPoolService {
       networkName: deployment.dockerNetworkName,
       fixedIp: deployment.fixedIp,
       ports: deployment.spec.ports,
+      platformAllocatedPorts: platformAllocatedPorts.length > 0 ? platformAllocatedPorts : undefined,
       env: deployment.spec.env,
       command: deployment.spec.command,
       entrypoint: deployment.spec.entrypoint,
@@ -717,6 +849,20 @@ export class ContainerHostPoolService {
       },
     });
     await client.startContainer(recreated.id);
+
+    // P0-2: Re-inject container-netns nftables on the recreated container's new PID!
+    if (this.driver.applyContainerNetnsNftables && netnsPolicy) {
+      const inspected = await client.inspectContainer(recreated.id);
+      const pid = inspected.State?.Pid;
+      if (!Number.isInteger(pid) || (pid ?? 0) <= 1) {
+        await this.bestEffortCleanup(() => client.removeContainer(recreated.id, { force: true, removeVolumes: true }));
+        throw new Error(
+          `P0-2 violation: unable to resolve recreated container PID for "${deployment.nodeKey}" during reset.`,
+        );
+      }
+      await this.driver.applyContainerNetnsNftables(host, pid!, netnsPolicy);
+      deployment.containerPid = pid;
+    }
 
     deployment.containerId = recreated.id;
     deployment.status = 'running';
@@ -772,20 +918,17 @@ export class ContainerHostPoolService {
     const reclaimedHostKeys: string[] = [];
     const provisionedHostKeys: string[] = [];
 
-    // 1. Reclaim empty idle shared_single hosts past idleTtlMs
     for (const host of [...this.hosts.values()]) {
       if (host.state !== 'shared_single') continue;
       if (host.activeSingleContainerIds.length > 0) continue;
       const idleMs = nowMs - new Date(host.lastUsedAt).getTime();
       if (idleMs >= this.config.idleTtlMs) {
         await this.driver.destroyHost(host);
-        host.state = 'destroyed';
-        this.hosts.delete(host.hostKey);
+        this.releaseHostResources(host);
         reclaimedHostKeys.push(host.hostKey);
       }
     }
 
-    // 2. Reclaim surplus idle warm hosts above minWarmHosts past idleTtlMs
     const warmHosts = [...this.hosts.values()]
       .filter((h) => h.state === 'warm')
       .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
@@ -796,20 +939,20 @@ export class ContainerHostPoolService {
       const idleMs = nowMs - new Date(host.lastUsedAt).getTime();
       if (idleMs >= this.config.idleTtlMs) {
         await this.driver.destroyHost(host);
-        host.state = 'destroyed';
-        this.hosts.delete(host.hostKey);
+        this.releaseHostResources(host);
         reclaimedHostKeys.push(host.hostKey);
         remainingWarm -= 1;
       }
     }
 
-    // 3. Replenish warm hosts up to minWarmHosts within maxPoolHosts via Nova API (Redline #7)
     while (this.countByState('warm') < this.config.minWarmHosts && this.countActiveHosts() < this.config.maxPoolHosts) {
       const hostKey = this.nextHostKey('warm');
       const created = await this.driver.provisionWarmHost({
         poolId: this.config.poolId,
         hostKey,
         role: 'warm',
+        usernsRemapRequired: false,
+        dockerMtu: this.resolveDockerMtu(),
         infrastructure: this.config.infrastructure,
         metadata: this.buildHostMetadata(hostKey, 'warm'),
       });
@@ -851,37 +994,35 @@ export class ContainerHostPoolService {
     node: OpenStackContainerNodeSpec,
   ): {
     externalAccess: PlannedSingleContainerExternalAccess;
-    portExposures: OpenStackContainerPortExposure[];
-    hostPort?: number;
+    platformAllocatedPorts: OpenStackContainerPortExposure[];
+    allocatedProxyPort?: number;
+    allocatedTcpForwardPort?: number;
+    externalTcpForwardKey?: string;
   } {
-    const basePorts = [...(node.ports ?? [])];
     const access = node.publicAccess;
 
     if (!access || access.mode === 'none') {
       return {
         externalAccess: { mode: 'none' },
-        portExposures: basePorts,
+        platformAllocatedPorts: [],
       };
     }
 
-    const containerPort = access.containerPort ?? basePorts[0]?.containerPort ?? 80;
+    const containerPort = access.containerPort ?? node.ports?.[0]?.containerPort ?? 80;
     const protocol = access.protocol ?? 'tcp';
-    const hostPort = this.allocateHostHighPort(host, singleInstanceId);
-
-    const updatedPorts: OpenStackContainerPortExposure[] = [
-      ...basePorts.filter((p) => p.containerPort !== containerPort),
-      {
-        containerPort,
-        protocol,
-        hostIp: host.managementIp,
-        hostPort,
-      },
-    ];
 
     if (access.mode === 'http_proxy') {
+      const hostPort = this.allocateProxyHighPort(host, singleInstanceId);
       return {
-        hostPort,
-        portExposures: updatedPorts,
+        allocatedProxyPort: hostPort,
+        platformAllocatedPorts: [
+          {
+            containerPort,
+            protocol,
+            hostIp: host.managementIp,
+            hostPort,
+          },
+        ],
         externalAccess: {
           mode: 'http_proxy',
           singleInstanceId,
@@ -896,25 +1037,54 @@ export class ContainerHostPoolService {
       };
     }
 
+    // P1-3: Validate host.managementFloatingIp and check (FIP, protocol, externalPort) conflicts for TCP forwarding.
+    const hostFloatingIp = host.managementFloatingIp?.trim();
+    if (!hostFloatingIp) {
+      throw new Error(
+        `P1-3 violation: host "${host.hostKey}" has no managementFloatingIp configured for single-container TCP port forwarding.`,
+      );
+    }
+
+    const internalPort = this.allocateTcpForwardHighPort(host, singleInstanceId);
+    const externalPort = access.externalPort ?? internalPort;
+    const forwardKey = `${hostFloatingIp}:${protocol}:${externalPort}`;
+    if (this.activeExternalTcpForwards.has(forwardKey)) {
+      if (host.allocatedTcpForwardPorts) {
+        delete host.allocatedTcpForwardPorts[singleInstanceId];
+      }
+      throw new Error(
+        `P1-3 port conflict: Floating IP ${hostFloatingIp} already has an active ${protocol.toUpperCase()} forwarding rule on external port ${externalPort}.`,
+      );
+    }
+    this.activeExternalTcpForwards.add(forwardKey);
+
     return {
-      hostPort,
-      portExposures: updatedPorts,
+      allocatedTcpForwardPort: internalPort,
+      externalTcpForwardKey: forwardKey,
+      platformAllocatedPorts: [
+        {
+          containerPort,
+          protocol,
+          hostIp: host.managementIp,
+          hostPort: internalPort,
+        },
+      ],
       externalAccess: {
         mode: 'tcp_port_forward',
         singleInstanceId,
         ownerId,
         hostManagementPortId: host.managementPortId,
-        hostFloatingIp: host.managementFloatingIp ?? null,
+        hostFloatingIp,
         internalIp: host.managementIp,
-        internalPort: hostPort,
-        externalPort: access.externalPort ?? hostPort,
+        internalPort,
+        externalPort,
         containerPort,
         protocol,
       },
     };
   }
 
-  private allocateHostHighPort(host: ContainerHostRecord, singleInstanceId: string): number {
+  private allocateProxyHighPort(host: ContainerHostRecord, singleInstanceId: string): number {
     const minPort =
       this.config.singleContainerProxyPortMin ??
       this.config.infrastructure?.singleContainerProxyPortMin ??
@@ -924,18 +1094,40 @@ export class ContainerHostPoolService {
       this.config.infrastructure?.singleContainerProxyPortMax ??
       DEFAULT_PROXY_PORT_MAX;
 
-    if (!host.allocatedHostPorts) {
-      host.allocatedHostPorts = {};
+    if (!host.allocatedProxyPorts) {
+      host.allocatedProxyPorts = {};
     }
-    const used = new Set(Object.values(host.allocatedHostPorts));
-
+    const used = new Set(Object.values(host.allocatedProxyPorts));
     for (let port = minPort; port <= maxPort; port += 1) {
       if (!used.has(port)) {
-        host.allocatedHostPorts[singleInstanceId] = port;
+        host.allocatedProxyPorts[singleInstanceId] = port;
         return port;
       }
     }
-    throw new Error(`No free single-container proxy high ports (${minPort}-${maxPort}) available on host "${host.hostKey}".`);
+    throw new Error(`No free Caddy HTTP/WS proxy ports (${minPort}-${maxPort}) available on host "${host.hostKey}".`);
+  }
+
+  private allocateTcpForwardHighPort(host: ContainerHostRecord, singleInstanceId: string): number {
+    const minPort =
+      this.config.singleContainerTcpForwardPortMin ??
+      this.config.infrastructure?.singleContainerTcpForwardPortMin ??
+      DEFAULT_TCP_FORWARD_PORT_MIN;
+    const maxPort =
+      this.config.singleContainerTcpForwardPortMax ??
+      this.config.infrastructure?.singleContainerTcpForwardPortMax ??
+      DEFAULT_TCP_FORWARD_PORT_MAX;
+
+    if (!host.allocatedTcpForwardPorts) {
+      host.allocatedTcpForwardPorts = {};
+    }
+    const used = new Set(Object.values(host.allocatedTcpForwardPorts));
+    for (let port = minPort; port <= maxPort; port += 1) {
+      if (!used.has(port)) {
+        host.allocatedTcpForwardPorts[singleInstanceId] = port;
+        return port;
+      }
+    }
+    throw new Error(`No free TCP forwarding high ports (${minPort}-${maxPort}) available on host "${host.hostKey}".`);
   }
 
   private async acquireWarmHostForRange(rangeInstanceId: string): Promise<ContainerHostRecord> {
@@ -944,8 +1136,7 @@ export class ContainerHostPoolService {
       .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
     for (const candidate of warmCandidates) {
-      const ok = await this.checkHostHealth(candidate);
-      if (ok) {
+      if (await this.checkHostHealth(candidate)) {
         candidate.state = 'leased_range';
         candidate.leasedRangeInstanceId = rangeInstanceId;
         candidate.lastUsedAt = this.clock().toISOString();
@@ -965,6 +1156,8 @@ export class ContainerHostPoolService {
       poolId: this.config.poolId,
       hostKey,
       role: 'warm',
+      usernsRemapRequired: false,
+      dockerMtu: this.resolveDockerMtu(),
       infrastructure: this.config.infrastructure,
       metadata: this.buildHostMetadata(hostKey, 'warm'),
     });
@@ -974,7 +1167,8 @@ export class ContainerHostPoolService {
       leasedRangeInstanceId: rangeInstanceId,
       leasedSingleInstanceId: null,
       activeSingleContainerIds: [],
-      allocatedHostPorts: {},
+      allocatedProxyPorts: {},
+      allocatedTcpForwardPorts: {},
       attachedZonePorts: {},
       lastUsedAt: this.clock().toISOString(),
     };
@@ -1008,6 +1202,8 @@ export class ContainerHostPoolService {
       poolId: this.config.poolId,
       hostKey,
       role: 'dedicated',
+      usernsRemapRequired: false,
+      dockerMtu: this.resolveDockerMtu(),
       infrastructure: this.config.infrastructure,
       metadata: this.buildHostMetadata(hostKey, 'dedicated'),
     });
@@ -1017,7 +1213,8 @@ export class ContainerHostPoolService {
       leasedRangeInstanceId: null,
       leasedSingleInstanceId: singleInstanceId,
       activeSingleContainerIds: [],
-      allocatedHostPorts: {},
+      allocatedProxyPorts: {},
+      allocatedTcpForwardPorts: {},
       attachedZonePorts: {},
       lastUsedAt: this.clock().toISOString(),
     };
@@ -1025,11 +1222,16 @@ export class ContainerHostPoolService {
     return hostRecord;
   }
 
+  /**
+   * P0-4: Hard-enforces `host.usernsRemapEnabled === true` for every `shared_single` host.
+   * NEVER promotes a plain `warm` host with `usernsRemapEnabled === false` into `shared_single`.
+   */
   private async acquireSharedSingleHost(): Promise<ContainerHostRecord> {
     const sharedCandidates = [...this.hosts.values()]
       .filter(
         (h) =>
           h.state === 'shared_single' &&
+          h.usernsRemapEnabled === true &&
           h.healthy &&
           h.activeSingleContainerIds.length < this.config.maxSingleContainersPerHost,
       )
@@ -1042,11 +1244,18 @@ export class ContainerHostPoolService {
       candidate.healthy = false;
     }
 
-    const warmCandidates = [...this.hosts.values()]
-      .filter((h) => h.state === 'warm' && h.healthy && h.activeSingleContainerIds.length === 0)
+    // Only pre-warmed hosts explicitly booted with userns-remap=true may be promoted to shared_single!
+    const prewarmedUsernsCandidates = [...this.hosts.values()]
+      .filter(
+        (h) =>
+          h.state === 'warm' &&
+          h.usernsRemapEnabled === true &&
+          h.healthy &&
+          h.activeSingleContainerIds.length === 0,
+      )
       .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
-    for (const candidate of warmCandidates) {
+    for (const candidate of prewarmedUsernsCandidates) {
       if (await this.checkHostHealth(candidate)) {
         candidate.state = 'shared_single';
         candidate.lastUsedAt = this.clock().toISOString();
@@ -1057,7 +1266,7 @@ export class ContainerHostPoolService {
 
     if (this.countActiveHosts() >= this.config.maxPoolHosts) {
       throw new Error(
-        `Container host pool "${this.config.poolId}" has reached capacity (maxPoolHosts=${this.config.maxPoolHosts}, maxSingleContainersPerHost=${this.config.maxSingleContainersPerHost}).`,
+        `Container host pool "${this.config.poolId}" has no userns-remap enabled shared_single capacity (maxPoolHosts=${this.config.maxPoolHosts}, maxSingleContainersPerHost=${this.config.maxSingleContainersPerHost}).`,
       );
     }
 
@@ -1066,16 +1275,28 @@ export class ContainerHostPoolService {
       poolId: this.config.poolId,
       hostKey,
       role: 'shared_single',
+      usernsRemapRequired: true,
+      dockerMtu: this.resolveDockerMtu(),
       infrastructure: this.config.infrastructure,
       metadata: this.buildHostMetadata(hostKey, 'shared_single'),
     });
+
+    if (created.usernsRemapEnabled !== true) {
+      await this.bestEffortCleanup(() => this.driver.destroyHost(created));
+      throw new Error(
+        `P0-4 violation: newly provisioned shared_single host "${created.hostKey}" did not enable userns-remap.`,
+      );
+    }
+
     const hostRecord: ContainerHostRecord = {
       ...created,
       state: 'shared_single',
+      usernsRemapEnabled: true,
       leasedRangeInstanceId: null,
       leasedSingleInstanceId: null,
       activeSingleContainerIds: [],
-      allocatedHostPorts: {},
+      allocatedProxyPorts: {},
+      allocatedTcpForwardPorts: {},
       attachedZonePorts: {},
       lastUsedAt: this.clock().toISOString(),
     };
@@ -1087,10 +1308,11 @@ export class ContainerHostPoolService {
     host: ContainerHostRecord,
     hint: string | undefined,
     attached: AttachedInterfaceResult,
+    mtu?: number,
   ): Promise<string> {
     if (hint?.trim()) return hint.trim();
     if (this.driver.prepareIpvlanParentByMac && attached.macAddress) {
-      const resolved = await this.driver.prepareIpvlanParentByMac(host, attached.macAddress);
+      const resolved = await this.driver.prepareIpvlanParentByMac(host, attached.macAddress, mtu);
       if (resolved?.trim()) return resolved.trim();
     }
     if (attached.linuxInterfaceName?.trim()) return attached.linuxInterfaceName.trim();
@@ -1102,33 +1324,66 @@ export class ContainerHostPoolService {
   private async rollbackRangeLease(context: {
     host: ContainerHostRecord;
     client: DockerMtlsClientLike;
-    createdContainerIds: string[];
-    nftablesPolicies: PlannedContainerNftablesPolicy[];
+    createdContainers: Array<{ containerId: string; pid?: number; policy?: PlannedContainerNftablesPolicy }>;
+    appliedParentGuards: Array<{ linuxInterfaceName: string; guard: PlannedParentNetdevGuard }>;
     createdDockerNetworkIds: string[];
     attachedPortIds: string[];
   }): Promise<void> {
-    for (const containerId of [...context.createdContainerIds].reverse()) {
-      await this.safeIgnoreNotFound(() =>
-        context.client.removeContainer(containerId, { force: true, removeVolumes: true }),
-      );
-    }
-    if (this.driver.removeContainerNftables && context.nftablesPolicies.length > 0) {
-      await this.safeIgnoreNotFound(() =>
-        this.driver.removeContainerNftables!(context.host, context.nftablesPolicies),
+    for (const item of [...context.createdContainers].reverse()) {
+      if (this.driver.removeContainerNetnsNftables && item.policy && item.pid) {
+        await this.bestEffortCleanup(() =>
+          this.driver.removeContainerNetnsNftables!(context.host, item.pid!, item.policy!),
+        );
+      }
+      await this.bestEffortCleanup(() =>
+        context.client.removeContainer(item.containerId, { force: true, removeVolumes: true }),
       );
     }
     for (const networkId of [...context.createdDockerNetworkIds].reverse()) {
-      await this.safeIgnoreNotFound(() => context.client.removeNetwork(networkId));
+      await this.bestEffortCleanup(() => context.client.removeNetwork(networkId));
     }
-    // Redline #6: Rollback detaches OpenTofu-owned ports without deleting them!
+    for (const item of [...context.appliedParentGuards].reverse()) {
+      if (this.driver.removeParentNetdevGuard) {
+        await this.bestEffortCleanup(() =>
+          this.driver.removeParentNetdevGuard!(context.host, item.linuxInterfaceName, item.guard),
+        );
+      }
+    }
     for (const portId of [...context.attachedPortIds].reverse()) {
-      await this.safeIgnoreNotFound(() => this.driver.detachPortFromHost(context.host.instanceId, portId));
+      await this.bestEffortCleanup(() => this.driver.detachPortFromHost(context.host.instanceId, portId));
     }
-    await this.safeIgnoreNotFound(() => this.driver.destroyHost(context.host));
-    context.host.state = 'destroyed';
-    context.host.leasedRangeInstanceId = null;
-    context.host.attachedZonePorts = {};
-    this.hosts.delete(context.host.hostKey);
+    await this.bestEffortCleanup(() => this.driver.destroyHost(context.host));
+    this.releaseHostResources(context.host);
+  }
+
+  private getDockerClient(host: ContainerHostRecord): DockerMtlsClientLike {
+    let cached = this.clientCache.get(host.hostKey);
+    if (!cached) {
+      cached = this.dockerClientFactory(host);
+      this.clientCache.set(host.hostKey, cached);
+    }
+    return cached;
+  }
+
+  private releaseHostResources(host: ContainerHostRecord): void {
+    const cached = this.clientCache.get(host.hostKey);
+    if (cached) {
+      try {
+        cached.close();
+      } catch {
+        // Ignore agent destroy errors.
+      }
+      this.clientCache.delete(host.hostKey);
+    }
+    host.state = 'destroyed';
+    host.leasedRangeInstanceId = null;
+    host.leasedSingleInstanceId = null;
+    host.attachedZonePorts = {};
+    this.hosts.delete(host.hostKey);
+  }
+
+  private resolveDockerMtu(): number {
+    return this.config.dockerMtu ?? this.config.infrastructure?.dockerMtu ?? DEFAULT_DOCKER_MTU;
   }
 
   private buildHostMetadata(hostKey: string, role: 'warm' | 'shared_single' | 'dedicated'): Record<string, string> {
@@ -1149,7 +1404,7 @@ export class ContainerHostPoolService {
     const single = this.singleDeployments.get(ref.instanceId);
     if (single && (!ref.nodeKey || single.nodeKey === ref.nodeKey)) {
       const host = this.requireHost(single.hostKey);
-      return { deployment: single, host, client: this.dockerClientFactory(host) };
+      return { deployment: single, host, client: this.getDockerClient(host) };
     }
 
     const lease = this.rangeLeases.get(ref.instanceId);
@@ -1163,7 +1418,7 @@ export class ContainerHostPoolService {
         throw new Error(`Container node "${nodeKey}" not found in range instance "${ref.instanceId}".`);
       }
       const host = this.requireHost(lease.hostKey);
-      return { deployment, host, client: this.dockerClientFactory(host) };
+      return { deployment, host, client: this.getDockerClient(host) };
     }
 
     throw new Error(`Container deployment not found for instance "${ref.instanceId}".`);
@@ -1185,7 +1440,7 @@ export class ContainerHostPoolService {
 
   private async checkHostHealth(host: ContainerHostRecord): Promise<boolean> {
     try {
-      const client = this.dockerClientFactory(host);
+      const client = this.getDockerClient(host);
       return await client.ping();
     } catch {
       return false;
@@ -1225,16 +1480,27 @@ export class ContainerHostPoolService {
     return {
       ...host,
       activeSingleContainerIds: [...host.activeSingleContainerIds],
-      allocatedHostPorts: { ...(host.allocatedHostPorts ?? {}) },
+      allocatedProxyPorts: { ...(host.allocatedProxyPorts ?? {}) },
+      allocatedTcpForwardPorts: { ...(host.allocatedTcpForwardPorts ?? {}) },
       attachedZonePorts: { ...host.attachedZonePorts },
     };
   }
 
-  private async safeIgnoreNotFound(fn: () => Promise<unknown>): Promise<void> {
+  private async ignoreOnlyNotFound(fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await fn();
+    } catch (error) {
+      if (!isNotFoundError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  private async bestEffortCleanup(fn: () => Promise<unknown>): Promise<void> {
     try {
       await fn();
     } catch {
-      // Best-effort cleanup during teardown or rollback.
+      // Best-effort cleanup during failure rollback so original error is preserved.
     }
   }
 }

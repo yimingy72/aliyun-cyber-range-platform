@@ -26,6 +26,11 @@ locals {
     for idx, cidr in var.control_plane_cidrs :
     format("cidr-%02d", idx) => cidr
   } : {}
+
+  tcp_forward_source_cidr_map = var.create_management_security_group && var.allow_single_container_tcp_forward_ports ? {
+    for idx, cidr in var.single_container_tcp_forward_source_cidrs :
+    format("tcp-src-%02d", idx) => cidr
+  } : {}
 }
 
 # NOTE (Architecture Redline #7):
@@ -76,7 +81,7 @@ resource "openstack_networking_secgroup_v2" "management" {
   count = var.create_management_security_group ? 1 : 0
 
   name                 = "${var.resource_name_prefix}-mgmt-sg"
-  description          = "Restricts Docker mTLS (${var.docker_tls_port}), Caddy proxy high-ports, and SSH to control plane CIDRs"
+  description          = "Restricts Docker mTLS (${var.docker_tls_port}), Caddy proxy ports (${var.single_container_proxy_port_min}-${var.single_container_proxy_port_max}), TCP forward ports (${var.single_container_tcp_forward_port_min}-${var.single_container_tcp_forward_port_max}), and SSH"
   delete_default_rules = false
   tags                 = local.base_neutron_tags
 }
@@ -104,7 +109,20 @@ resource "openstack_networking_secgroup_rule_v2" "single_container_proxy_ingress
   port_range_max    = var.single_container_proxy_port_max
   remote_ip_prefix  = each.value
   security_group_id = openstack_networking_secgroup_v2.management[0].id
-  description       = "Allow platform Caddy reverse proxy to single-container high ports from ${each.value}"
+  description       = "Allow platform Caddy reverse proxy to single-container HTTP/WS high ports from ${each.value}"
+}
+
+resource "openstack_networking_secgroup_rule_v2" "single_container_tcp_forward_ingress" {
+  for_each = local.tcp_forward_source_cidr_map
+
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "tcp"
+  port_range_min    = var.single_container_tcp_forward_port_min
+  port_range_max    = var.single_container_tcp_forward_port_max
+  remote_ip_prefix  = each.value
+  security_group_id = openstack_networking_secgroup_v2.management[0].id
+  description       = "Allow Neutron Floating IP TCP port-forwarding ingress to dedicated single-container TCP range from ${each.value}"
 }
 
 resource "openstack_networking_secgroup_rule_v2" "ssh_ingress" {

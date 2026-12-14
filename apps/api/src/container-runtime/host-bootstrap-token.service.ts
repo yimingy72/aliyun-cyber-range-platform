@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
@@ -9,6 +9,7 @@ import type {
 } from './container-runtime.types';
 
 export const HOST_BOOTSTRAP_TOKEN_CONFIG = Symbol('HOST_BOOTSTRAP_TOKEN_CONFIG');
+export const HOST_BOOTSTRAP_TOKEN_STORE = Symbol('HOST_BOOTSTRAP_TOKEN_STORE');
 
 const BOOTSTRAP_TOKEN_PREFIX = 'chboot-v1';
 const MIN_SECRET_BYTES = 32;
@@ -41,23 +42,113 @@ export interface IssueHostBootstrapTokenInput {
   ttlSeconds?: number;
 }
 
+/**
+ * P1-5 fail-closed context: caller MUST pass authenticated/observed poolId, hostKey, and sourceIp.
+ */
 export interface ConsumeHostBootstrapTokenContext {
-  poolId?: string;
-  hostKey?: string;
-  sourceIp?: string;
+  poolId: string;
+  hostKey: string;
+  sourceIp: string;
 }
 
-interface StoredBootstrapSecretEntry {
-  bundle: HostTlsBundle;
-  expMs: number;
+export interface BootstrapTokenStore {
+  putPending(jtiHash: string, bundle: HostTlsBundle, expMs: number): void;
+  takePendingOnce(jtiHash: string, expMs: number): HostTlsBundle | null;
+  revoke(jtiHash: string, expMs: number): boolean;
+  isConsumed(jtiHash: string): boolean;
+  pruneExpired(nowMs: number): { purgedBundles: number; purgedConsumed: number };
+  getPendingCount(): number;
 }
 
+/**
+ * Default single-node / test in-memory store keyed ONLY by SHA-256(jti).
+ * Production multi-replica deployments inject a Redis/Postgres-backed BootstrapTokenStore.
+ */
+export class InMemoryBootstrapTokenStore implements BootstrapTokenStore {
+  private readonly pending = new Map<string, { bundle: HostTlsBundle; expMs: number }>();
+  private readonly consumed = new Map<string, number>();
+
+  putPending(jtiHash: string, bundle: HostTlsBundle, expMs: number): void {
+    this.pending.set(jtiHash, { bundle, expMs });
+  }
+
+  takePendingOnce(jtiHash: string, expMs: number): HostTlsBundle | null {
+    const entry = this.pending.get(jtiHash);
+    if (!entry) return null;
+    this.pending.delete(jtiHash);
+    this.consumed.set(jtiHash, expMs);
+    return { ...entry.bundle };
+  }
+
+  revoke(jtiHash: string, expMs: number): boolean {
+    const existed = this.pending.delete(jtiHash);
+    if (existed) {
+      this.consumed.set(jtiHash, expMs);
+    }
+    return existed;
+  }
+
+  isConsumed(jtiHash: string): boolean {
+    return this.consumed.has(jtiHash);
+  }
+
+  pruneExpired(nowMs: number): { purgedBundles: number; purgedConsumed: number } {
+    let purgedBundles = 0;
+    let purgedConsumed = 0;
+
+    for (const [key, entry] of this.pending.entries()) {
+      if (entry.expMs <= nowMs) {
+        this.pending.delete(key);
+        purgedBundles += 1;
+      }
+    }
+    for (const [key, expMs] of this.consumed.entries()) {
+      if (expMs <= nowMs) {
+        this.consumed.delete(key);
+        purgedConsumed += 1;
+      }
+    }
+    return { purgedBundles, purgedConsumed };
+  }
+
+  getPendingCount(): number {
+    return this.pending.size;
+  }
+}
+
+function hashJti(jti: string): string {
+  return createHash('sha256').update(jti).digest('hex');
+}
+
+const PRIVATE_KEY_MARKER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
+
+/**
+ * Redline #4 + P2: Inspects both plaintext cloud-init text AND base64-encoded write_files entries
+ * (`encoding: b64` / `encoding: base64`) to guarantee no private key is ever embedded in user_data.
+ */
 export function assertNoPrivateKeyInCloudInit(userData: string): void {
-  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(userData)) {
+  if (PRIVATE_KEY_MARKER.test(userData)) {
     throw new HostBootstrapTokenError(
       'PRIVATE_KEY_IN_USER_DATA_FORBIDDEN',
       'Security Redline #4 violation: Docker TLS or CA private key must never be embedded into cloud-init user_data.',
     );
+  }
+
+  const b64BlockRegex = /encoding:\s*(?:b64|base64)[\s\S]*?content:\s*["']?([A-Za-z0-9+/=\s]+?)["']?(?:\r?\n\s*(?:-|\w+:)|\s*$)/gi;
+  for (const match of userData.matchAll(b64BlockRegex)) {
+    const rawB64 = match[1]?.replace(/\s+/g, '') ?? '';
+    if (!rawB64) continue;
+    try {
+      const decoded = Buffer.from(rawB64, 'base64').toString('utf8');
+      if (PRIVATE_KEY_MARKER.test(decoded)) {
+        throw new HostBootstrapTokenError(
+          'PRIVATE_KEY_IN_USER_DATA_FORBIDDEN',
+          'Security Redline #4 violation: base64-encoded private key detected in cloud-init user_data.',
+        );
+      }
+    } catch (err) {
+      if (err instanceof HostBootstrapTokenError) throw err;
+    }
   }
 }
 
@@ -65,14 +156,16 @@ export function assertNoPrivateKeyInCloudInit(userData: string): void {
 export class HostBootstrapTokenService {
   private readonly secretKey: Buffer;
   private readonly defaultTtlSeconds: number;
-  private readonly pendingBundles = new Map<string, StoredBootstrapSecretEntry>();
-  private readonly consumedJtis = new Map<string, number>();
+  private readonly store: BootstrapTokenStore;
 
   constructor(
     @Inject(HOST_BOOTSTRAP_TOKEN_CONFIG)
     config: HostBootstrapTokenConfig,
     @Optional()
     private readonly clock: () => Date = () => new Date(),
+    @Optional()
+    @Inject(HOST_BOOTSTRAP_TOKEN_STORE)
+    store?: BootstrapTokenStore,
   ) {
     const secretBytes = Buffer.from(config.tokenSecret ?? '', 'utf8');
     if (secretBytes.length < MIN_SECRET_BYTES) {
@@ -85,6 +178,7 @@ export class HostBootstrapTokenService {
       throw new Error(`Bootstrap token defaultTtlSeconds must be an integer between 1 and ${MAX_BOOTSTRAP_TTL_SECONDS}.`);
     }
     this.defaultTtlSeconds = ttl;
+    this.store = store ?? new InMemoryBootstrapTokenStore();
   }
 
   issueBootstrapToken(input: IssueHostBootstrapTokenInput): IssuedHostBootstrapToken {
@@ -109,7 +203,7 @@ export class HostBootstrapTokenService {
     }
 
     const nowMs = this.clock().getTime();
-    this.pruneExpired(nowMs);
+    this.store.pruneExpired(nowMs);
 
     const nowSec = Math.floor(nowMs / 1000);
     const jti = randomBytes(18).toString('base64url');
@@ -130,16 +224,16 @@ export class HostBootstrapTokenService {
       .update(`${BOOTSTRAP_TOKEN_PREFIX}.${encodedPayload}`)
       .digest('base64url');
 
-    // Private key material stays strictly server-side; token payload contains ONLY non-secret identity claims.
-    this.pendingBundles.set(jti, {
-      bundle: {
+    this.store.putPending(
+      hashJti(jti),
+      {
         poolId,
         hostKey,
         serverCertPem: input.serverCertPem,
         serverKeyPem: input.serverKeyPem,
       },
-      expMs: payload.exp * 1000,
-    });
+      payload.exp * 1000,
+    );
 
     return {
       token: `${BOOTSTRAP_TOKEN_PREFIX}.${encodedPayload}.${signature}`,
@@ -149,7 +243,17 @@ export class HostBootstrapTokenService {
     };
   }
 
-  consumeBootstrapToken(token: string, context?: ConsumeHostBootstrapTokenContext): HostTlsBundle {
+  /**
+   * P1-5 fail-closed verification: requires non-empty poolId, hostKey, and sourceIp in context.
+   */
+  consumeBootstrapToken(token: string, context: ConsumeHostBootstrapTokenContext): HostTlsBundle {
+    if (!context || !context.poolId?.trim() || !context.hostKey?.trim() || !context.sourceIp?.trim()) {
+      throw new HostBootstrapTokenError(
+        'MISSING_BOOTSTRAP_CONTEXT',
+        'Fail-closed bootstrap verification requires non-empty poolId, hostKey, and sourceIp.',
+      );
+    }
+
     const parts = typeof token === 'string' ? token.split('.') : [];
     if (parts.length !== 3) {
       throw new HostBootstrapTokenError('MALFORMED_TOKEN', 'Host bootstrap token is malformed.');
@@ -198,14 +302,14 @@ export class HostBootstrapTokenService {
 
     const nowMs = this.clock().getTime();
     const nowSec = Math.floor(nowMs / 1000);
-    this.pruneExpired(nowMs);
+    this.store.pruneExpired(nowMs);
 
-    if (this.consumedJtis.has(decoded.jti)) {
+    const jtiHash = hashJti(decoded.jti);
+    if (this.store.isConsumed(jtiHash)) {
       throw new HostBootstrapTokenError('TOKEN_ALREADY_CONSUMED', 'Host bootstrap token has already been consumed.');
     }
 
     if (decoded.exp! <= nowSec) {
-      this.pendingBundles.delete(decoded.jti);
       throw new HostBootstrapTokenError('TOKEN_EXPIRED', 'Host bootstrap token has expired.');
     }
     if (decoded.iat! > nowSec + CLOCK_SKEW_TOLERANCE_SECONDS) {
@@ -215,61 +319,36 @@ export class HostBootstrapTokenService {
       throw new HostBootstrapTokenError('TOKEN_TTL_EXCEEDED', 'Host bootstrap token TTL exceeds maximum 300s window.');
     }
 
-    if (context?.poolId && context.poolId !== decoded.poolId) {
+    if (context.poolId.trim() !== decoded.poolId) {
       throw new HostBootstrapTokenError('POOL_MISMATCH', 'Host bootstrap token poolId mismatch.');
     }
-    if (context?.hostKey && context.hostKey !== decoded.hostKey) {
+    if (context.hostKey.trim() !== decoded.hostKey) {
       throw new HostBootstrapTokenError('HOST_KEY_MISMATCH', 'Host bootstrap token hostKey mismatch.');
     }
-    if (decoded.expectedManagementIp && context?.sourceIp && context.sourceIp !== decoded.expectedManagementIp) {
+    if (decoded.expectedManagementIp && context.sourceIp.trim() !== decoded.expectedManagementIp) {
       throw new HostBootstrapTokenError(
         'SOURCE_IP_MISMATCH',
         'Host bootstrap token source IP does not match expected management IP.',
       );
     }
 
-    const stored = this.pendingBundles.get(decoded.jti);
-    if (!stored) {
+    const bundle = this.store.takePendingOnce(jtiHash, decoded.exp! * 1000);
+    if (!bundle) {
       throw new HostBootstrapTokenError('BUNDLE_UNAVAILABLE', 'Bootstrap TLS bundle is missing or already purged.');
     }
 
-    // Atomic single-use consumption: immediately wipe server-side secret bundle and record jti as consumed.
-    this.pendingBundles.delete(decoded.jti);
-    this.consumedJtis.set(decoded.jti, decoded.exp! * 1000);
-
-    return { ...stored.bundle };
+    return bundle;
   }
 
   revokeBootstrapToken(jti: string): boolean {
-    const existed = this.pendingBundles.delete(jti);
-    if (existed) {
-      this.consumedJtis.set(jti, this.clock().getTime() + MAX_BOOTSTRAP_TTL_SECONDS * 1000);
-    }
-    return existed;
+    return this.store.revoke(hashJti(jti), this.clock().getTime() + MAX_BOOTSTRAP_TTL_SECONDS * 1000);
   }
 
   pruneExpired(nowMs = this.clock().getTime()): { purgedBundles: number; purgedConsumed: number } {
-    let purgedBundles = 0;
-    let purgedConsumed = 0;
-
-    for (const [jti, entry] of this.pendingBundles.entries()) {
-      if (entry.expMs <= nowMs) {
-        this.pendingBundles.delete(jti);
-        purgedBundles += 1;
-      }
-    }
-
-    for (const [jti, expMs] of this.consumedJtis.entries()) {
-      if (expMs <= nowMs) {
-        this.consumedJtis.delete(jti);
-        purgedConsumed += 1;
-      }
-    }
-
-    return { purgedBundles, purgedConsumed };
+    return this.store.pruneExpired(nowMs);
   }
 
   getPendingCount(): number {
-    return this.pendingBundles.size;
+    return this.store.getPendingCount();
   }
 }

@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 # Golden image builder for OpenStack Ubuntu + Docker (containerd) container hosts.
-# Enforces architecture & security redlines #4, #5, #9, #10, and #13:
+# Enforces architecture & security redlines #4, #5, #9, #10, #12 (VXLAN MTU 1450), and #13:
 #   - Pre-installs Docker CE / containerd, nftables, xfsprogs, jq, curl (zero apt-get at VM boot)
+#   - Does NOT disable cloud-init network config in golden image (P0-5: first boot MUST get management IP first!)
 #   - Enables ipvlan, br_netfilter, overlay kernel modules
-#   - Configures XFS + pquota mount for /var/lib/docker so --storage-opt size=<N>G works
-#   - Pre-creates dockremap subuid/subgid mappings for shared_single userns-remap
-#   - Installs MAC-only hotplug NIC helper & anti-DHCP netplan/udev guards (Redline #9)
-#   - Optionally injects private registry mirror and pre-pulls challenge images into offline qcow2
+#   - Installs fail-fast XFS + pquota helper for /var/lib/docker on local/Cinder data disk (P0-6; never Swift)
+#   - Pre-creates dockremap subuid/subgid mappings and role config for shared_single userns-remap (P0-4/P1-9)
+#   - Installs 90-cyber-range-range-nic.rules (after 80-net-setup-link.rules) + MAC-only ipvlan parent helper refusing MGMT_MAC (P1-9)
+#   - Installs parent netdev nftables fallback guard for ipvlan L2 metadata isolation (P0-2)
+#   - Supports offline preloaded image tarballs (docker save on build host -> docker load on first boot into XFS /var/lib/docker, P1-9)
 
 set -euo pipefail
 
 BASE_IMAGE=""
 OUTPUT_IMAGE=""
 HOST_ROLE="warm"
+DOCKER_MTU="1450"
 PRIVATE_REGISTRY_MIRROR=""
 DRY_RUN="0"
 declare -a PREPULL_IMAGES=()
+declare -a PRELOADED_TARS=()
 
 usage() {
   cat <<'EOF'
@@ -24,9 +28,11 @@ Usage: build-container-host-image.sh --base-image <ubuntu-cloud.img> --output-im
 Options:
   --base-image <path>              Source Ubuntu 24.04 cloud qcow2/img file (required)
   --output-image <path>            Target golden qcow2 image path (required)
-  --host-role <warm|shared_single> Target pool role defaults (default: warm)
+  --host-role <warm|shared_single> Target pool role defaults baked into image (default: warm)
+  --docker-mtu <1280..9000>        Default Docker MTU aligned to OpenStack VXLAN MTU (default: 1450)
   --private-registry-mirror <url>  Optional private container registry mirror URL
-  --prepull-image <image:tag>      Image to pre-pull into image (repeatable)
+  --preloaded-image-tar <file.tar> Offline docker-save tarball baked into /var/lib/cyber-range/preloaded-images/ (repeatable)
+  --prepull-image <image:tag>      Pull & docker-save image on the build host into /var/lib/cyber-range/preloaded-images/ (repeatable)
   --dry-run                        Print customization plan without running virt-customize
   -h, --help                       Show this help
 EOF
@@ -46,8 +52,16 @@ while [ $# -gt 0 ]; do
       HOST_ROLE="${2:-}"
       shift 2
       ;;
+    --docker-mtu)
+      DOCKER_MTU="${2:-}"
+      shift 2
+      ;;
     --private-registry-mirror)
       PRIVATE_REGISTRY_MIRROR="${2:-}"
+      shift 2
+      ;;
+    --preloaded-image-tar)
+      PRELOADED_TARS+=("${2:-}")
       shift 2
       ;;
     --prepull-image)
@@ -81,11 +95,18 @@ if [ "$HOST_ROLE" != "warm" ] && [ "$HOST_ROLE" != "shared_single" ]; then
   exit 1
 fi
 
+if ! [[ "$DOCKER_MTU" =~ ^[0-9]+$ ]] || [ "$DOCKER_MTU" -lt 1280 ] || [ "$DOCKER_MTU" -gt 9000 ]; then
+  echo "Error: --docker-mtu must be an integer between 1280 and 9000." >&2
+  exit 1
+fi
+
 WORK_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
+
+mkdir -p "$WORK_DIR/preloaded-images"
 
 cat >"$WORK_DIR/cyber-range-container-host.conf" <<'EOF'
 overlay
@@ -100,8 +121,8 @@ net.ipv4.conf.default.rp_filter = 0
 net.bridge.bridge-nf-call-iptables = 1
 EOF
 
-# Redline #9: Never run DHCP or install default routes on hot-attached range NICs.
-cat >"$WORK_DIR/80-cyber-range-range-nic.rules" <<'EOF'
+# P1-9: Ordered at 90- (strictly after 80-net-setup-link.rules) so final predictable interface names exist.
+cat >"$WORK_DIR/90-cyber-range-range-nic.rules" <<'EOF'
 ACTION=="add", SUBSYSTEM=="net", KERNEL=="en*|eth*", RUN+="/usr/local/sbin/cyber-range-guard-hotplug-nic.sh %k"
 EOF
 
@@ -115,21 +136,29 @@ MGMT_MAC_FILE="/etc/cyber-range/mgmt-interface.mac"
 MGMT_MAC="$(tr '[:upper:]' '[:lower:]' <"$MGMT_MAC_FILE")"
 DEV_MAC="$(tr '[:upper:]' '[:lower:]' <"/sys/class/net/$DEV/address" 2>/dev/null || true)"
 if [ -n "$DEV_MAC" ] && [ "$DEV_MAC" != "$MGMT_MAC" ]; then
-  # Range NIC: ensure no DHCP client and no accidental IP/default route.
   ip -4 addr flush dev "$DEV" >/dev/null 2>&1 || true
   ip -6 addr flush dev "$DEV" >/dev/null 2>&1 || true
   ip link set dev "$DEV" up >/dev/null 2>&1 || true
 fi
 EOF
 
-# Redline #9: Match hot-attached Neutron port strictly by MAC and bring link UP only (ipvlan parent).
+# Redline #9 & P1-9: Match hot-attached Neutron port strictly by MAC, refuse to touch MGMT_MAC, bring link UP only.
 cat >"$WORK_DIR/cyber-range-prepare-ipvlan-parent.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 TARGET_MAC="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+REQUESTED_MTU="${2:-}"
 if [ -z "$TARGET_MAC" ]; then
-  echo "Usage: cyber-range-prepare-ipvlan-parent.sh <mac_address>" >&2
+  echo "Usage: cyber-range-prepare-ipvlan-parent.sh <mac_address> [mtu]" >&2
   exit 1
+fi
+
+if [ -f /etc/cyber-range/mgmt-interface.mac ]; then
+  MGMT_MAC="$(tr '[:upper:]' '[:lower:]' </etc/cyber-range/mgmt-interface.mac)"
+  if [ "$TARGET_MAC" = "$MGMT_MAC" ]; then
+    echo "Refusing to flush or repurpose primary management interface MAC $MGMT_MAC as ipvlan parent." >&2
+    exit 1
+  fi
 fi
 
 FOUND_DEV=""
@@ -150,61 +179,96 @@ fi
 
 ip -4 addr flush dev "$FOUND_DEV" || true
 ip -6 addr flush dev "$FOUND_DEV" || true
+if [ -n "$REQUESTED_MTU" ]; then
+  CURRENT_MTU="$(cat "/sys/class/net/$FOUND_DEV/mtu" 2>/dev/null || echo 1500)"
+  if [ "$REQUESTED_MTU" -le "$CURRENT_MTU" ]; then
+    ip link set dev "$FOUND_DEV" mtu "$REQUESTED_MTU" || true
+  fi
+fi
 ip link set dev "$FOUND_DEV" up
 printf '%s\n' "$FOUND_DEV"
 EOF
 
-# Redline #10: Ensure dedicated XFS + pquota backing filesystem for /var/lib/docker.
+# P0-2: Defense-in-depth netdev ingress/egress fallback guard on range ipvlan parent interface.
+cat >"$WORK_DIR/cyber-range-apply-parent-netdev-guard.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+PARENT_DEV="${1:-}"
+if [ -z "$PARENT_DEV" ]; then
+  echo "Usage: cyber-range-apply-parent-netdev-guard.sh <parent_dev> [forbidden_cidr...]" >&2
+  exit 1
+fi
+shift || true
+TABLE_NAME="cyber_range_netdev_${PARENT_DEV//[^a-zA-Z0-9_]/_}"
+
+ELEMENTS="169.254.169.254/32"
+for cidr in "$@"; do
+  [ -n "$cidr" ] && ELEMENTS="${ELEMENTS}, ${cidr}"
+done
+
+nft -f - <<NFTEOF
+table netdev ${TABLE_NAME}
+flush table netdev ${TABLE_NAME}
+table netdev ${TABLE_NAME} {
+  chain egress_guard {
+    type filter hook egress device "${PARENT_DEV}" priority 0; policy accept;
+    ip daddr { ${ELEMENTS} } drop
+  }
+  chain ingress_guard {
+    type filter hook ingress device "${PARENT_DEV}" priority 0; policy accept;
+    ip saddr 169.254.169.254/32 drop
+  }
+}
+NFTEOF
+EOF
+
+# P0-6 & Redline #10: Format/mount dedicated XFS + pquota volume for /var/lib/docker and fail-fast if missing.
 cat >"$WORK_DIR/cyber-range-ensure-xfs-pquota.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 DOCKER_ROOT="${1:-/var/lib/docker}"
+DATA_DEVICE="${2:-/dev/vdb}"
 mkdir -p "$DOCKER_ROOT"
+
 if findmnt -n -o FSTYPE,OPTIONS "$DOCKER_ROOT" 2>/dev/null | grep -qE 'xfs.*(pquota|prjquota)'; then
   exit 0
 fi
-if [ -b /dev/vdb ]; then
-  if ! blkid /dev/vdb >/dev/null 2>&1; then
-    mkfs.xfs -f -n ftype=1 /dev/vdb
+
+if [ -b "$DATA_DEVICE" ]; then
+  if ! blkid "$DATA_DEVICE" >/dev/null 2>&1; then
+    mkfs.xfs -f -n ftype=1 "$DATA_DEVICE"
   fi
-  mount -o defaults,pquota /dev/vdb "$DOCKER_ROOT"
-  grep -q "$DOCKER_ROOT" /etc/fstab || echo "/dev/vdb $DOCKER_ROOT xfs defaults,pquota 0 2" >>/etc/fstab
+  mount -o defaults,pquota "$DATA_DEVICE" "$DOCKER_ROOT"
+  grep -qE "[[:space:]]${DOCKER_ROOT}[[:space:]]" /etc/fstab || \
+    echo "${DATA_DEVICE} ${DOCKER_ROOT} xfs defaults,pquota 0 2" >>/etc/fstab
+fi
+
+if ! findmnt -n -o FSTYPE,OPTIONS "$DOCKER_ROOT" 2>/dev/null | grep -qE 'xfs.*(pquota|prjquota)'; then
+  echo "ERROR: ${DOCKER_ROOT} is not mounted as XFS with pquota/prjquota (checked ${DATA_DEVICE})." >&2
+  exit 1
 fi
 EOF
 
-# Disable cloud-init network DHCP auto-reconfiguration on secondary hot-attached interfaces.
-cat >"$WORK_DIR/99-disable-secondary-network-config.cfg" <<'EOF'
-network:
-  config: disabled
-EOF
+USERNS_JSON_LINE=""
+if [ "$HOST_ROLE" = "shared_single" ]; then
+  USERNS_JSON_LINE='  "userns-remap": "default",'
+fi
 
-PREPULL_SCRIPT="$WORK_DIR/prepull-images.sh"
-cat >"$PREPULL_SCRIPT" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-mkdir -p /etc/docker
-cat >/etc/docker/daemon.json <<'DAEMONEOF'
+cat >"$WORK_DIR/daemon.json" <<EOF
 {
   "storage-driver": "overlay2",
+  "mtu": $DOCKER_MTU,
+$USERNS_JSON_LINE
   "icc": false,
   "registry-mirrors": $([ -n "$PRIVATE_REGISTRY_MIRROR" ] && printf '["%s"]' "$PRIVATE_REGISTRY_MIRROR" || printf '[]')
 }
-DAEMONEOF
 EOF
 
-if [ "${#PREPULL_IMAGES[@]}" -gt 0 ]; then
-  {
-    echo 'systemctl start containerd docker || true'
-    for img in "${PREPULL_IMAGES[@]}"; do
-      printf 'docker pull %q\n' "$img"
-    done
-    echo 'systemctl stop docker containerd || true'
-  } >>"$PREPULL_SCRIPT"
-fi
+printf '%s\n' "$HOST_ROLE" >"$WORK_DIR/host-role"
 
 if [ "$DRY_RUN" = "1" ]; then
-  echo "[dry-run] base_image=$BASE_IMAGE output_image=$OUTPUT_IMAGE host_role=$HOST_ROLE"
-  echo "[dry-run] registry_mirror=${PRIVATE_REGISTRY_MIRROR:-none} prepull_count=${#PREPULL_IMAGES[@]}"
+  echo "[dry-run] base_image=$BASE_IMAGE output_image=$OUTPUT_IMAGE host_role=$HOST_ROLE docker_mtu=$DOCKER_MTU"
+  echo "[dry-run] registry_mirror=${PRIVATE_REGISTRY_MIRROR:-none} prepull_count=${#PREPULL_IMAGES[@]} tar_count=${#PRELOADED_TARS[@]}"
   echo "[dry-run] staged artifacts: $(ls -1 "$WORK_DIR" | tr '\n' ' ')"
   exit 0
 fi
@@ -219,24 +283,56 @@ if ! command -v virt-customize >/dev/null 2>&1; then
   exit 1
 fi
 
+# P1-9: Pull & docker-save requested images on the build host (never running systemctl inside virt-customize).
+for tar_path in "${PRELOADED_TARS[@]}"; do
+  [ -f "$tar_path" ] || { echo "Error: preloaded tar not found: $tar_path" >&2; exit 1; }
+  cp -f "$tar_path" "$WORK_DIR/preloaded-images/"
+done
+
+if [ "${#PREPULL_IMAGES[@]}" -gt 0 ]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Error: host 'docker' CLI is required to save --prepull-image tarballs offline." >&2
+    exit 1
+  fi
+  idx=0
+  for img in "${PREPULL_IMAGES[@]}"; do
+    idx=$((idx + 1))
+    docker pull "$img"
+    docker save -o "$WORK_DIR/preloaded-images/preloaded-${idx}.tar" "$img"
+  done
+fi
+
 cp -f "$BASE_IMAGE" "$OUTPUT_IMAGE"
 
-virt-customize -a "$OUTPUT_IMAGE" \
-  --install "ca-certificates,curl,jq,nftables,xfsprogs,containerd,docker.io" \
-  --copy-in "$WORK_DIR/cyber-range-container-host.conf:/etc/modules-load.d/" \
-  --copy-in "$WORK_DIR/99-cyber-range-container-host.conf:/etc/sysctl.d/" \
-  --copy-in "$WORK_DIR/80-cyber-range-range-nic.rules:/etc/udev/rules.d/" \
-  --copy-in "$WORK_DIR/cyber-range-guard-hotplug-nic.sh:/usr/local/sbin/" \
-  --copy-in "$WORK_DIR/cyber-range-prepare-ipvlan-parent.sh:/usr/local/sbin/" \
-  --copy-in "$WORK_DIR/cyber-range-ensure-xfs-pquota.sh:/usr/local/sbin/" \
-  --copy-in "$WORK_DIR/99-disable-secondary-network-config.cfg:/etc/cloud/cloud.cfg.d/" \
-  --run-command "chmod 0755 /usr/local/sbin/cyber-range-guard-hotplug-nic.sh /usr/local/sbin/cyber-range-prepare-ipvlan-parent.sh /usr/local/sbin/cyber-range-ensure-xfs-pquota.sh" \
-  --run-command "id -u dockremap >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin dockremap" \
-  --run-command "grep -q '^dockremap:' /etc/subuid || echo 'dockremap:165536:65536' >>/etc/subuid" \
-  --run-command "grep -q '^dockremap:' /etc/subgid || echo 'dockremap:165536:65536' >>/etc/subgid" \
-  --run-command "systemctl disable docker.socket || true" \
-  --run-command "systemctl enable nftables || true" \
-  --run "$PREPULL_SCRIPT" \
+CUSTOMIZE_ARGS=(
+  -a "$OUTPUT_IMAGE"
+  --install "ca-certificates,curl,jq,nftables,xfsprogs,containerd,docker.io"
+  --mkdir /etc/cyber-range
+  --mkdir /etc/docker
+  --mkdir /var/lib/cyber-range/preloaded-images
+  --copy-in "$WORK_DIR/cyber-range-container-host.conf:/etc/modules-load.d/"
+  --copy-in "$WORK_DIR/99-cyber-range-container-host.conf:/etc/sysctl.d/"
+  --copy-in "$WORK_DIR/90-cyber-range-range-nic.rules:/etc/udev/rules.d/"
+  --copy-in "$WORK_DIR/cyber-range-guard-hotplug-nic.sh:/usr/local/sbin/"
+  --copy-in "$WORK_DIR/cyber-range-prepare-ipvlan-parent.sh:/usr/local/sbin/"
+  --copy-in "$WORK_DIR/cyber-range-apply-parent-netdev-guard.sh:/usr/local/sbin/"
+  --copy-in "$WORK_DIR/cyber-range-ensure-xfs-pquota.sh:/usr/local/sbin/"
+  --copy-in "$WORK_DIR/daemon.json:/etc/docker/"
+  --copy-in "$WORK_DIR/host-role:/etc/cyber-range/"
+  --run-command "chmod 0755 /usr/local/sbin/cyber-range-guard-hotplug-nic.sh /usr/local/sbin/cyber-range-prepare-ipvlan-parent.sh /usr/local/sbin/cyber-range-apply-parent-netdev-guard.sh /usr/local/sbin/cyber-range-ensure-xfs-pquota.sh"
+  --run-command "id -u dockremap >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin dockremap"
+  --run-command "grep -q '^dockremap:' /etc/subuid || echo 'dockremap:165536:65536' >>/etc/subuid"
+  --run-command "grep -q '^dockremap:' /etc/subgid || echo 'dockremap:165536:65536' >>/etc/subgid"
+  --run-command "systemctl disable docker.socket || true"
+  --run-command "systemctl enable nftables || true"
   --run-command "rm -f /etc/docker/key.json && truncate -s 0 /etc/machine-id"
+)
 
-echo "Built golden container host image: $OUTPUT_IMAGE (role=$HOST_ROLE)"
+for tar_file in "$WORK_DIR"/preloaded-images/*.tar; do
+  [ -f "$tar_file" ] || continue
+  CUSTOMIZE_ARGS+=(--copy-in "$tar_file:/var/lib/cyber-range/preloaded-images/")
+done
+
+virt-customize "${CUSTOMIZE_ARGS[@]}"
+
+echo "Built golden container host image: $OUTPUT_IMAGE (role=$HOST_ROLE, mtu=$DOCKER_MTU)"

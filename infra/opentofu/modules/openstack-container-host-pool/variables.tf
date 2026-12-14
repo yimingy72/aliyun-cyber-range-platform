@@ -111,7 +111,7 @@ variable "management_router_id" {
 variable "create_management_security_group" {
   type        = bool
   default     = true
-  description = "When true, create a dedicated management security group restricting Docker mTLS and SSH strictly to control_plane_cidrs."
+  description = "When true, create a dedicated management security group restricting Docker mTLS, Caddy proxy ports, and SSH."
 }
 
 variable "existing_management_security_group_id" {
@@ -127,7 +127,7 @@ variable "existing_management_security_group_id" {
 
 variable "control_plane_cidrs" {
   type        = list(string)
-  description = "Authorized platform control-plane IPv4 CIDRs permitted to reach Docker mTLS and SSH on container hosts. Wildcard 0.0.0.0/0 is forbidden."
+  description = "Authorized platform control-plane IPv4 CIDRs permitted to reach Docker mTLS, Caddy HTTP proxy ports, and SSH on container hosts. Wildcard 0.0.0.0/0 is forbidden."
 
   validation {
     condition = length(var.control_plane_cidrs) > 0 && alltrue([
@@ -141,11 +141,22 @@ variable "control_plane_cidrs" {
 variable "docker_tls_port" {
   type        = number
   default     = 2376
-  description = "TCP port on the management interface where dockerd listens with mandatory mTLS (--tlsverify). Plaintext port 2375 is forbidden."
+  description = "TCP port on the management interface where dockerd listens with mandatory mTLS. Plaintext port 2375 is forbidden."
 
   validation {
     condition     = floor(var.docker_tls_port) == var.docker_tls_port && var.docker_tls_port >= 1024 && var.docker_tls_port <= 65535 && var.docker_tls_port != 2375
     error_message = "docker_tls_port must be an integer between 1024 and 65535 and must never be plaintext port 2375."
+  }
+}
+
+variable "docker_mtu" {
+  type        = number
+  default     = 1450
+  description = "Docker daemon and container network MTU aligned to OpenStack VXLAN tenant MTU (default 1450 to avoid large packet drops)."
+
+  validation {
+    condition     = floor(var.docker_mtu) == var.docker_mtu && var.docker_mtu >= 1280 && var.docker_mtu <= 9000
+    error_message = "docker_mtu must be an integer between 1280 and 9000."
   }
 }
 
@@ -175,28 +186,70 @@ variable "allow_icmp_from_control_plane" {
 variable "allow_single_container_proxy_ports" {
   type        = bool
   default     = true
-  description = "Whether to allow control_plane_cidrs (platform Caddy reverse proxy) to reach high ports (30000-59999) published by single containers on the management IP."
+  description = "Whether to allow control_plane_cidrs (platform Caddy reverse proxy) to reach HTTP/WS high ports published by single containers on the management IP."
 }
 
 variable "single_container_proxy_port_min" {
   type        = number
   default     = 30000
-  description = "Start of high-port range published on management IP for Caddy HTTP/WebSocket reverse proxy."
+  description = "Start of high-port range reserved strictly for control-plane Caddy HTTP/WebSocket reverse proxy."
 
   validation {
-    condition     = floor(var.single_container_proxy_port_min) == var.single_container_proxy_port_min && var.single_container_proxy_port_min >= 10000 && var.single_container_proxy_port_min <= 60000
-    error_message = "single_container_proxy_port_min must be an integer between 10000 and 60000."
+    condition     = floor(var.single_container_proxy_port_min) == var.single_container_proxy_port_min && var.single_container_proxy_port_min >= 10000 && var.single_container_proxy_port_min <= 44000
+    error_message = "single_container_proxy_port_min must be an integer between 10000 and 44000."
   }
 }
 
 variable "single_container_proxy_port_max" {
   type        = number
-  default     = 59999
-  description = "End of high-port range published on management IP for Caddy HTTP/WebSocket reverse proxy."
+  default     = 44999
+  description = "End of high-port range reserved strictly for control-plane Caddy HTTP/WebSocket reverse proxy (disjoint from TCP forward range)."
 
   validation {
-    condition     = floor(var.single_container_proxy_port_max) == var.single_container_proxy_port_max && var.single_container_proxy_port_max > var.single_container_proxy_port_min && var.single_container_proxy_port_max <= 65535
-    error_message = "single_container_proxy_port_max must be greater than single_container_proxy_port_min and <= 65535."
+    condition     = floor(var.single_container_proxy_port_max) == var.single_container_proxy_port_max && var.single_container_proxy_port_max > var.single_container_proxy_port_min && var.single_container_proxy_port_max <= 55000
+    error_message = "single_container_proxy_port_max must be greater than single_container_proxy_port_min and <= 55000."
+  }
+}
+
+variable "allow_single_container_tcp_forward_ports" {
+  type        = bool
+  default     = true
+  description = "Whether to allow external TCP Floating IP port-forwarding ingress to the dedicated TCP port range."
+}
+
+variable "single_container_tcp_forward_port_min" {
+  type        = number
+  default     = 45000
+  description = "Start of high-port range reserved strictly for Neutron Floating IP TCP port forwarding (must not overlap HTTP proxy range)."
+
+  validation {
+    condition     = floor(var.single_container_tcp_forward_port_min) == var.single_container_tcp_forward_port_min && var.single_container_tcp_forward_port_min > var.single_container_proxy_port_max && var.single_container_tcp_forward_port_min <= 64000
+    error_message = "single_container_tcp_forward_port_min must be strictly greater than single_container_proxy_port_max (disjoint ranges)."
+  }
+}
+
+variable "single_container_tcp_forward_port_max" {
+  type        = number
+  default     = 59999
+  description = "End of high-port range reserved strictly for Neutron Floating IP TCP port forwarding."
+
+  validation {
+    condition     = floor(var.single_container_tcp_forward_port_max) == var.single_container_tcp_forward_port_max && var.single_container_tcp_forward_port_max > var.single_container_tcp_forward_port_min && var.single_container_tcp_forward_port_max <= 65535
+    error_message = "single_container_tcp_forward_port_max must be greater than single_container_tcp_forward_port_min and <= 65535."
+  }
+}
+
+variable "single_container_tcp_forward_source_cidrs" {
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+  description = "Source IPv4 CIDRs allowed to reach single-container TCP port-forwarding high ports via Floating IP."
+
+  validation {
+    condition = !var.allow_single_container_tcp_forward_ports || (
+      length(var.single_container_tcp_forward_source_cidrs) > 0 &&
+      alltrue([for cidr in var.single_container_tcp_forward_source_cidrs : can(cidrnetmask(cidr))])
+    )
+    error_message = "single_container_tcp_forward_source_cidrs must contain valid IPv4 CIDRs when TCP forwarding is enabled."
   }
 }
 
@@ -282,11 +335,33 @@ variable "default_boot_from_volume" {
 variable "default_volume_size_gb" {
   type        = number
   default     = 100
-  description = "Default Cinder root/data volume size in GiB (XFS + pquota) for runtime-spawned hosts."
+  description = "Default Cinder root volume size in GiB for runtime-spawned hosts."
 
   validation {
     condition     = floor(var.default_volume_size_gb) == var.default_volume_size_gb && var.default_volume_size_gb >= 40 && var.default_volume_size_gb <= 2048
     error_message = "default_volume_size_gb must be an integer between 40 and 2048."
+  }
+}
+
+variable "docker_data_disk_device" {
+  type        = string
+  default     = "/dev/vdb"
+  description = "Block device path of the dedicated local or Cinder XFS+pquota data volume mounted at /var/lib/docker (never Swift)."
+
+  validation {
+    condition     = can(regex("^/dev/[a-zA-Z0-9/_-]+$", var.docker_data_disk_device))
+    error_message = "docker_data_disk_device must be a valid Linux block device path (e.g. /dev/vdb)."
+  }
+}
+
+variable "docker_data_disk_size_gb" {
+  type        = number
+  default     = 100
+  description = "Size in GiB of the dedicated XFS+pquota Docker data volume attached to each container host."
+
+  validation {
+    condition     = floor(var.docker_data_disk_size_gb) == var.docker_data_disk_size_gb && var.docker_data_disk_size_gb >= 40 && var.docker_data_disk_size_gb <= 4096
+    error_message = "docker_data_disk_size_gb must be an integer between 40 and 4096."
   }
 }
 

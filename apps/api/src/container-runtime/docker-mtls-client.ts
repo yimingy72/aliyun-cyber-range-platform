@@ -18,24 +18,35 @@ import type {
   DockerPushResult,
   DockerRegistryAuth,
   OpenStackContainerNodeSpec,
+  OpenStackContainerPortExposure,
 } from './container-runtime.types';
 
 const DEFAULT_DOCKER_API_VERSION = 'v1.45';
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_IMAGE_OPERATION_TIMEOUT_MS = 300_000;
 const DEFAULT_MEMORY_LIMIT_MB = 512;
 const DEFAULT_CPU_LIMIT = 1;
 const DEFAULT_PID_LIMIT = 256;
+export const DEFAULT_DOCKER_MTU = 1450;
 export const DEFAULT_SHARED_SINGLE_STORAGE_QUOTA_GB = 10;
 export const DEFAULT_DEDICATED_STORAGE_QUOTA_GB = 20;
 const MAX_STORAGE_QUOTA_GB = 500;
+const MAX_DEMUX_FRAME_BYTES = 16 * 1024 * 1024;
 
+// P2: Expanded dangerous capabilities rejected when privileged mode is false.
 const DANGEROUS_CAPABILITIES = new Set([
-  'SYS_ADMIN',
-  'SYS_MODULE',
-  'SYS_RAWIO',
-  'SYS_PTRACE',
-  'NET_ADMIN',
+  'ALL',
+  'BPF',
   'DAC_READ_SEARCH',
+  'MAC_ADMIN',
+  'MAC_OVERRIDE',
+  'NET_ADMIN',
+  'PERFMON',
+  'SYS_ADMIN',
+  'SYS_BOOT',
+  'SYS_MODULE',
+  'SYS_PTRACE',
+  'SYS_RAWIO',
 ]);
 
 // Redline #5: Strict minimal capability allowlist permitted on shared_single multi-tenant hosts.
@@ -162,6 +173,14 @@ export interface DockerMtlsClientLike {
   close(): void;
 }
 
+function validateMtu(mtu: number | undefined): number {
+  const resolved = mtu ?? DEFAULT_DOCKER_MTU;
+  if (!Number.isInteger(resolved) || resolved < 1280 || resolved > 9000) {
+    throw new Error(`Docker network MTU must be an integer between 1280 and 9000 (got ${resolved}).`);
+  }
+  return resolved;
+}
+
 function parseImageReference(image: string): { fromImage: string; tag: string } {
   const trimmed = image.trim();
   if (!trimmed) {
@@ -247,12 +266,26 @@ function parseNdjsonStream(raw: string, method: string, requestPath: string): { 
   return { statusLines, digest };
 }
 
-export function demuxDockerStreamChunk(buffer: Buffer): { frames: Buffer[]; remainder: Buffer } {
+/**
+ * P2: Validates Docker 8-byte multiplexed stream header (streamType 0..2, reserved bytes 0,0,0)
+ * and enforces MAX_DEMUX_FRAME_BYTES upper bound to prevent memory exhaustion on corrupt frames.
+ */
+export function demuxDockerStreamChunk(
+  buffer: Buffer,
+  maxFrameBytes = MAX_DEMUX_FRAME_BYTES,
+): { frames: Buffer[]; remainder: Buffer } {
   const frames: Buffer[] = [];
   let offset = 0;
 
   while (offset + 8 <= buffer.length) {
+    const streamType = buffer[offset];
+    if (streamType > 2 || buffer[offset + 1] !== 0 || buffer[offset + 2] !== 0 || buffer[offset + 3] !== 0) {
+      throw new Error(`Invalid Docker multiplexed stream frame header at offset ${offset}.`);
+    }
     const payloadSize = buffer.readUInt32BE(offset + 4);
+    if (payloadSize > maxFrameBytes) {
+      throw new Error(`Docker stream frame size ${payloadSize} exceeds maximum ${maxFrameBytes} bytes.`);
+    }
     if (offset + 8 + payloadSize > buffer.length) {
       break;
     }
@@ -270,6 +303,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   private readonly endpointUrl: URL;
   private readonly apiVersion: string;
   private readonly timeoutMs: number;
+  private readonly imageOperationTimeoutMs: number;
   private readonly agent: https.Agent;
   private readonly caCertPem: string;
   private readonly clientCertPem: string;
@@ -306,6 +340,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     this.endpointUrl = parsedUrl;
     this.apiVersion = (credentials.apiVersion ?? DEFAULT_DOCKER_API_VERSION).replace(/^\/+|\/+$/g, '');
     this.timeoutMs = credentials.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.imageOperationTimeoutMs = credentials.imageOperationTimeoutMs ?? DEFAULT_IMAGE_OPERATION_TIMEOUT_MS;
     this.caCertPem = credentials.caCertPem;
     this.clientCertPem = credentials.clientCertPem;
     this.clientKeyPem = credentials.clientKeyPem;
@@ -343,7 +378,10 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       headers['X-Registry-Auth'] = encodeRegistryAuthHeader(registryAuth);
     }
 
-    const res = await this.requestRaw('POST', requestPath, { headers });
+    const res = await this.requestRaw('POST', requestPath, {
+      headers,
+      timeoutMs: this.imageOperationTimeoutMs,
+    });
     const parsed = parseNdjsonStream(res.body, 'POST', requestPath);
     return { image, statusLines: parsed.statusLines };
   }
@@ -387,11 +425,11 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     const exposedPorts: Record<string, Record<string, never>> = {};
     const portBindings: Record<string, Array<{ HostIp: string; HostPort: string }>> = {};
 
-    for (const port of options.ports ?? []) {
+    const registerPort = (port: OpenStackContainerPortExposure, allowHostBinding: boolean) => {
       const proto = port.protocol ?? 'tcp';
       const key = `${port.containerPort}/${proto}`;
       exposedPorts[key] = {};
-      if (port.hostPort !== undefined) {
+      if (allowHostBinding && port.hostPort !== undefined) {
         portBindings[key] = [
           {
             HostIp: port.hostIp ?? '127.0.0.1',
@@ -399,6 +437,15 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
           },
         ];
       }
+    };
+
+    // P1-2: On shared_single hosts, strip caller-supplied hostPort/hostIp from options.ports;
+    // ONLY scheduler-allocated platformAllocatedPorts may bind host ports.
+    for (const port of options.ports ?? []) {
+      registerPort(port, hostPlacement !== 'shared_single');
+    }
+    for (const allocated of options.platformAllocatedPorts ?? []) {
+      registerPort(allocated, true);
     }
 
     const binds = (options.bindMounts ?? []).map(
@@ -443,6 +490,8 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       ExposedPorts: Object.keys(exposedPorts).length > 0 ? exposedPorts : undefined,
       HostConfig: {
         Memory: memoryBytes,
+        // P2: Explicitly disable Docker's default 2x swap headroom.
+        MemorySwap: memoryBytes,
         NanoCpus: nanoCpus,
         PidsLimit: pidsLimit,
         Privileged: privileged,
@@ -559,6 +608,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
 
     const res = await this.requestJson<{ Id: string }>('POST', `/commit?${params.toString()}`, {
       body: {},
+      timeoutMs: this.imageOperationTimeoutMs,
     });
     return {
       id: res.Id,
@@ -580,7 +630,10 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       headers['X-Registry-Auth'] = Buffer.from('{}', 'utf8').toString('base64');
     }
 
-    const res = await this.requestRaw('POST', requestPath, { headers });
+    const res = await this.requestRaw('POST', requestPath, {
+      headers,
+      timeoutMs: this.imageOperationTimeoutMs,
+    });
     const parsed = parseNdjsonStream(res.body, 'POST', requestPath);
     return {
       imageRef: `${options.repo}:${options.tag}`,
@@ -590,16 +643,23 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   }
 
   async createIpvlanNetwork(spec: DockerIpvlanNetworkCreateSpec): Promise<{ id: string; warning?: string }> {
+    const mtu = validateMtu(spec.mtu);
+    const networkOptions: Record<string, string> = {
+      parent: spec.parentInterface,
+      ipvlan_mode: 'l2',
+      'com.docker.network.driver.mtu': String(mtu),
+    };
+    if (spec.ipvlanFlag) {
+      networkOptions.ipvlan_flag = spec.ipvlanFlag;
+    }
+
     const payload = {
       Name: spec.name,
       CheckDuplicate: true,
       Driver: 'ipvlan',
       Internal: Boolean(spec.internal),
       Attachable: false,
-      Options: {
-        parent: spec.parentInterface,
-        ipvlan_mode: 'l2',
-      },
+      Options: networkOptions,
       IPAM: {
         Driver: 'default',
         Config: [
@@ -613,6 +673,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
         ...(spec.labels ?? {}),
         'cyber-range.managed': 'true',
         'cyber-range.network-driver': 'ipvlan-l2',
+        'cyber-range.mtu': String(mtu),
       },
     };
 
@@ -625,6 +686,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   async createIsolatedBridgeNetwork(
     spec: DockerIsolatedBridgeNetworkSpec,
   ): Promise<{ id: string; warning?: string }> {
+    const mtu = validateMtu(spec.mtu);
     const payload: Record<string, unknown> = {
       Name: spec.name,
       CheckDuplicate: true,
@@ -634,11 +696,13 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       Options: {
         'com.docker.network.bridge.enable_icc': 'false',
         'com.docker.network.bridge.enable_ip_masquerade': spec.enableMasquerade === false ? 'false' : 'true',
+        'com.docker.network.driver.mtu': String(mtu),
       },
       Labels: {
         ...(spec.labels ?? {}),
         'cyber-range.managed': 'true',
         'cyber-range.network-driver': 'isolated-bridge',
+        'cyber-range.mtu': String(mtu),
       },
     };
 
@@ -674,13 +738,18 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   }
 
   async createExec(containerId: string, options?: DockerExecCreateOptions): Promise<{ id: string }> {
+    // P1-2: Never permit privileged exec on shared_single hosts.
+    if (options?.hostPlacement === 'shared_single' && options?.privileged) {
+      throw new Error('P1-2 violation: privileged docker exec is forbidden on shared_single hosts.');
+    }
+
     const envList = Object.entries(options?.env ?? {}).map(([k, v]) => `${k}=${v}`);
     const payload = {
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
       Tty: options?.tty ?? true,
-      Privileged: Boolean(options?.privileged),
+      Privileged: options?.hostPlacement === 'shared_single' ? false : Boolean(options?.privileged),
       Cmd: options?.cmd && options.cmd.length > 0 ? options.cmd : ['/bin/sh'],
       User: options?.user,
       WorkingDir: options?.workingDir,
@@ -727,6 +796,18 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            reject(
+              new DockerMtlsError({
+                message: `Docker exec response error: ${err.message}`,
+                method: 'POST',
+                path: requestPath,
+                code: (err as NodeJS.ErrnoException).code,
+              }),
+            );
+          });
           res.on('end', () => {
             if (settled) return;
             settled = true;
@@ -788,21 +869,45 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
           pushIncoming(head);
         }
 
-        socket.on('data', (chunk: Buffer) => pushIncoming(chunk));
+        socket.on('data', (chunk: Buffer) => {
+          try {
+            pushIncoming(chunk);
+          } catch (err) {
+            socket.destroy();
+            const wrapped = new DockerMtlsError({
+              message: `Docker exec stream demux error: ${(err as Error).message}`,
+              method: 'POST',
+              path: requestPath,
+              code: 'DEMUX_ERROR',
+            });
+            setImmediate(() => {
+              if (outputStream.listenerCount('error') > 0) {
+                outputStream.emit('error', wrapped);
+              } else {
+                outputStream.destroy();
+              }
+            });
+          }
+        });
         socket.on('end', () => outputStream.end());
         socket.on('close', () => {
           if (!outputStream.writableEnded) outputStream.end();
         });
+        // P1-8: Defer error emission to avoid synchronous uncaught error if caller has not attached listeners yet.
         socket.on('error', (err) => {
-          outputStream.emit(
-            'error',
-            new DockerMtlsError({
-              message: `Docker exec stream error: ${err.message}`,
-              method: 'POST',
-              path: requestPath,
-              code: (err as NodeJS.ErrnoException).code,
-            }),
-          );
+          const wrapped = new DockerMtlsError({
+            message: `Docker exec stream error: ${err.message}`,
+            method: 'POST',
+            path: requestPath,
+            code: (err as NodeJS.ErrnoException).code,
+          });
+          setImmediate(() => {
+            if (outputStream.listenerCount('error') > 0) {
+              outputStream.emit('error', wrapped);
+            } else if (!outputStream.destroyed) {
+              outputStream.destroy();
+            }
+          });
         });
 
         resolve({
@@ -861,6 +966,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       body?: unknown;
       headers?: Record<string, string>;
       allowedStatusCodes?: number[];
+      timeoutMs?: number;
     },
   ): Promise<T> {
     const res = await this.requestRaw(method, path, options);
@@ -888,9 +994,11 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       headers?: Record<string, string>;
       allowedStatusCodes?: number[];
       skipApiPrefix?: boolean;
+      timeoutMs?: number;
     },
   ): Promise<{ statusCode: number; body: string; headers: http.IncomingHttpHeaders }> {
     const fullPath = options?.skipApiPrefix ? path : `/${this.apiVersion}${path}`;
+    const effectiveTimeoutMs = options?.timeoutMs ?? this.timeoutMs;
     const bodyString = options?.body !== undefined ? JSON.stringify(options.body) : undefined;
     const headers: Record<string, string> = {
       Accept: 'application/json',
@@ -918,6 +1026,33 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
         (res) => {
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          // P1-8: Handle response stream errors and premature socket closes cleanly.
+          res.on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            reject(
+              new DockerMtlsError({
+                message: `Docker API ${method} ${path} response stream error: ${err.message}`,
+                method,
+                path,
+                statusCode: res.statusCode,
+                code: (err as NodeJS.ErrnoException).code,
+              }),
+            );
+          });
+          res.on('close', () => {
+            if (settled || res.complete) return;
+            settled = true;
+            reject(
+              new DockerMtlsError({
+                message: `Docker API ${method} ${path} connection closed prematurely`,
+                method,
+                path,
+                statusCode: res.statusCode,
+                code: 'ECONNRESET',
+              }),
+            );
+          });
           res.on('end', () => {
             if (settled) return;
             settled = true;
@@ -953,11 +1088,11 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
         },
       );
 
-      req.setTimeout(this.timeoutMs, () => {
+      req.setTimeout(effectiveTimeoutMs, () => {
         if (settled) return;
         settled = true;
         const timeoutErr = new DockerMtlsError({
-          message: `Docker API ${method} ${path} timed out after ${this.timeoutMs}ms`,
+          message: `Docker API ${method} ${path} timed out after ${effectiveTimeoutMs}ms`,
           method,
           path,
           code: 'ETIMEDOUT',

@@ -346,12 +346,19 @@ describe('DockerMtlsClient', () => {
         parentInterface: 'ens4',
         subnetCidr: '192.168.10.0/24',
         gatewayIp: '192.168.10.1',
+        ipvlanFlag: 'private',
+        mtu: 1450,
         internal: false,
       });
       expect(ipvlanNet.id).toBe('net-001');
       expect(lastRequestBody).toMatchObject({
         Driver: 'ipvlan',
-        Options: { parent: 'ens4', ipvlan_mode: 'l2' },
+        Options: {
+          parent: 'ens4',
+          ipvlan_mode: 'l2',
+          ipvlan_flag: 'private',
+          'com.docker.network.driver.mtu': '1450',
+        },
         IPAM: { Config: [{ Subnet: '192.168.10.0/24', Gateway: '192.168.10.1' }] },
       });
 
@@ -362,7 +369,10 @@ describe('DockerMtlsClient', () => {
       expect(lastRequestBody).toMatchObject({
         Driver: 'bridge',
         Internal: true,
-        Options: { 'com.docker.network.bridge.enable_icc': 'false' },
+        Options: {
+          'com.docker.network.bridge.enable_icc': 'false',
+          'com.docker.network.driver.mtu': '1450',
+        },
       });
 
       const created = await client.createContainer({
@@ -387,6 +397,7 @@ describe('DockerMtlsClient', () => {
         },
         HostConfig: {
           Memory: 1024 * 1024 * 1024,
+          MemorySwap: 1024 * 1024 * 1024,
           NanoCpus: 1_500_000_000,
           PidsLimit: 128,
           Privileged: false,
@@ -403,7 +414,7 @@ describe('DockerMtlsClient', () => {
         },
       });
 
-      // Redline #5 & #10: shared_single enforces 10G default StorageOpt and rejects escape vectors
+      // Redline #5, #10 & P1-2: shared_single enforces 10G StorageOpt, strips caller hostPort/hostIp, and binds ONLY platformAllocatedPorts
       await client.createContainer({
         name: 'cr-shared-safe',
         image: 'nginx:1.27',
@@ -412,6 +423,8 @@ describe('DockerMtlsClient', () => {
         ownerId: 'user-1',
         hostPlacement: 'shared_single',
         networkName: 'cr-single-user1',
+        ports: [{ containerPort: 22, hostIp: '0.0.0.0', hostPort: 2222 }],
+        platformAllocatedPorts: [{ containerPort: 80, hostIp: '10.240.0.11', hostPort: 30005 }],
         capabilitiesAdd: ['NET_BIND_SERVICE'],
       });
       expect(lastRequestBody).toMatchObject({
@@ -420,8 +433,30 @@ describe('DockerMtlsClient', () => {
           CapDrop: ['ALL'],
           CapAdd: ['NET_BIND_SERVICE'],
           SecurityOpt: ['no-new-privileges:true'],
+          PortBindings: {
+            '80/tcp': [{ HostIp: '10.240.0.11', HostPort: '30005' }],
+          },
         },
       });
+      expect((lastRequestBody?.HostConfig as { PortBindings?: Record<string, unknown> })?.PortBindings).not.toHaveProperty('22/tcp');
+
+      // P1-2: shared_single forbids privileged exec
+      await expect(
+        client.createExec('ctr-001', { hostPlacement: 'shared_single', privileged: true }),
+      ).rejects.toThrow(/P1-2/);
+
+      // P2: Expanded dangerous capabilities (BPF, ALL) rejected when privileged=false
+      await expect(
+        client.createContainer({
+          name: 'bad-bpf',
+          image: 'alpine:3.20',
+          instanceId: 'rng-100',
+          nodeKey: 'bad-bpf',
+          ownerId: 'user-1',
+          networkName: 'cr-ipvlan-test-dmz',
+          capabilitiesAdd: ['BPF'],
+        }),
+      ).rejects.toThrow('BPF');
 
       // Custom XFS pquota size override
       await client.createContainer({
@@ -556,7 +591,7 @@ describe('DockerMtlsClient', () => {
       const inspected = await client.inspectExec(exec.id);
       expect(inspected).toMatchObject({ ID: 'exec-001', Running: false, ExitCode: 0 });
 
-      // Multiplexed stream demuxing check (non-TTY 8-byte Docker stream frames)
+      // Multiplexed stream demuxing check (non-TTY 8-byte Docker stream frames) + P2 header & size validation
       const payload = Buffer.from('hello-stderr', 'utf8');
       const header = Buffer.alloc(8);
       header[0] = 2; // stderr
@@ -565,6 +600,16 @@ describe('DockerMtlsClient', () => {
       expect(frames).toHaveLength(1);
       expect(frames[0].toString('utf8')).toBe('hello-stderr');
       expect(remainder.length).toBe(2);
+
+      // Corrupt stream header rejected
+      const badHeader = Buffer.from([9, 1, 2, 3, 0, 0, 0, 4, 65, 66, 67, 68]);
+      expect(() => demuxDockerStreamChunk(badHeader)).toThrow(/Invalid Docker multiplexed stream frame header/);
+
+      // Oversized frame rejected
+      const hugeHeader = Buffer.alloc(8);
+      hugeHeader[0] = 1;
+      hugeHeader.writeUInt32BE(1024, 4);
+      expect(() => demuxDockerStreamChunk(hugeHeader, 512)).toThrow(/exceeds maximum/);
     } finally {
       client.close();
     }

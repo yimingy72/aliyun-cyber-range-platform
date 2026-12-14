@@ -2,13 +2,14 @@ import {
   assertNoPrivateKeyInCloudInit,
   HostBootstrapTokenError,
   HostBootstrapTokenService,
+  InMemoryBootstrapTokenStore,
 } from '../src/container-runtime';
 
 const BOOTSTRAP_SECRET = '0123456789abcdef0123456789abcdef-host-bootstrap-secret';
 const SAMPLE_CERT = '-----BEGIN CERTIFICATE-----\nMIIBFjCBvaADAgECAgEAMAoGCCqGSM49BAMCMBIxEDAOBgNVBAMMB3Rlc3Q=\n-----END CERTIFICATE-----';
 const SAMPLE_KEY = '-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgAAAAAAAAAAAA\n-----END PRIVATE KEY-----';
 
-describe('HostBootstrapTokenService (Redline #4)', () => {
+describe('HostBootstrapTokenService (Redline #4 & P1-5)', () => {
   it('enforces >= 32-byte secret and <= 300s TTL', () => {
     expect(() => new HostBootstrapTokenService({ tokenSecret: 'short' })).toThrow('at least 32 bytes');
     expect(() => new HostBootstrapTokenService({ tokenSecret: BOOTSTRAP_SECRET, defaultTtlSeconds: 301 })).toThrow(
@@ -16,9 +17,10 @@ describe('HostBootstrapTokenService (Redline #4)', () => {
     );
   });
 
-  it('issues single-use bootstrap token without embedding private key, consumes once, and blocks replay', () => {
+  it('enforces fail-closed context (poolId, hostKey, sourceIp required) and blocks replay with pluggable store', () => {
     const now = new Date('2026-12-14T13:00:00.000Z');
-    const service = new HostBootstrapTokenService({ tokenSecret: BOOTSTRAP_SECRET }, () => now);
+    const store = new InMemoryBootstrapTokenStore();
+    const service = new HostBootstrapTokenService({ tokenSecret: BOOTSTRAP_SECRET }, () => now, store);
 
     const issued = service.issueBootstrapToken({
       poolId: 'pool-a',
@@ -30,13 +32,20 @@ describe('HostBootstrapTokenService (Redline #4)', () => {
       ttlSeconds: 180,
     });
 
-    // Token payload must NEVER contain the private key material.
+    // Token payload must NEVER contain private key material.
     const decodedPayload = Buffer.from(issued.token.split('.')[1], 'base64url').toString('utf8');
     expect(decodedPayload).not.toContain('PRIVATE KEY');
-    expect(decodedPayload).not.toContain('MIGHAgEA');
     expect(service.getPendingCount()).toBe(1);
 
-    // Source IP / hostKey / poolId mismatch rejected without leaking key
+    // P1-5 fail-closed: missing sourceIp / poolId / hostKey MUST be rejected
+    expect(() =>
+      service.consumeBootstrapToken(issued.token, {
+        poolId: 'pool-a',
+        hostKey: 'warm-01',
+        sourceIp: '',
+      }),
+    ).toThrow(/Fail-closed/);
+
     expect(() =>
       service.consumeBootstrapToken(issued.token, {
         poolId: 'pool-a',
@@ -53,7 +62,7 @@ describe('HostBootstrapTokenService (Redline #4)', () => {
       }),
     ).toThrow(/hostKey mismatch/);
 
-    // First valid consumption succeeds and atomically deletes server-side bundle
+    // First valid consumption succeeds and atomically wipes bundle
     const bundle = service.consumeBootstrapToken(issued.token, {
       poolId: 'pool-a',
       hostKey: 'warm-01',
@@ -67,7 +76,7 @@ describe('HostBootstrapTokenService (Redline #4)', () => {
     });
     expect(service.getPendingCount()).toBe(0);
 
-    // Replay attempt MUST fail with TOKEN_ALREADY_CONSUMED
+    // Replay MUST fail with TOKEN_ALREADY_CONSUMED
     expect(() =>
       service.consumeBootstrapToken(issued.token, {
         poolId: 'pool-a',
@@ -106,17 +115,34 @@ describe('HostBootstrapTokenService (Redline #4)', () => {
     });
 
     expect(service.revokeBootstrapToken(revToken.jti)).toBe(true);
-    expect(() => service.consumeBootstrapToken(revToken.token)).toThrow(/already been consumed/);
+    expect(() =>
+      service.consumeBootstrapToken(revToken.token, {
+        poolId: 'pool-a',
+        hostKey: 'warm-rev',
+        sourceIp: '10.240.0.20',
+      }),
+    ).toThrow(/already been consumed/);
 
     now = new Date(now.getTime() + 61_000);
-    expect(() => service.consumeBootstrapToken(expToken.token)).toThrow(/expired/);
+    expect(() =>
+      service.consumeBootstrapToken(expToken.token, {
+        poolId: 'pool-a',
+        hostKey: 'warm-exp',
+        sourceIp: '10.240.0.21',
+      }),
+    ).toThrow(/expired/);
     expect(service.getPendingCount()).toBe(0);
   });
 
-  it('assertNoPrivateKeyInCloudInit rejects private key leakage in cloud-init user_data', () => {
+  it('assertNoPrivateKeyInCloudInit rejects both plaintext and base64-encoded private keys (Redline #4 & P2)', () => {
     expect(() => assertNoPrivateKeyInCloudInit('#cloud-config\nwrite_files: []\n')).not.toThrow();
+
     expect(() =>
       assertNoPrivateKeyInCloudInit(`#cloud-config\ncontent: |\n${SAMPLE_KEY}\n`),
     ).toThrow(/Redline #4/);
+
+    const encodedKey = Buffer.from(SAMPLE_KEY, 'utf8').toString('base64');
+    const b64CloudInit = `#cloud-config\nwrite_files:\n  - path: /etc/docker/tls/server-key.pem\n    encoding: b64\n    content: ${encodedKey}\n`;
+    expect(() => assertNoPrivateKeyInCloudInit(b64CloudInit)).toThrow(/base64-encoded private key/);
   });
 });

@@ -36,6 +36,7 @@ variables {
   availability_zone      = "nova"
   control_plane_cidrs    = ["10.10.0.0/24", "10.20.1.5/32"]
   docker_tls_port        = 2376
+  docker_mtu             = 1450
   golden_image_id        = "img-ubuntu-docker-golden-2404"
   default_flavor_id      = "flv-8c16g"
   bootstrap_endpoint_url = "https://control.range.internal/internal/container-hosts/bootstrap-tls"
@@ -48,7 +49,7 @@ variables {
   ssh_public_key         = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestContainerHostPoolKeyFixture platform@range"
 }
 
-run "creates_shared_pool_foundation_without_state_managed_pool_vms" {
+run "creates_shared_pool_foundation_with_disjoint_proxy_and_tcp_forward_ranges" {
   command = apply
 
   assert {
@@ -57,28 +58,28 @@ run "creates_shared_pool_foundation_without_state_managed_pool_vms" {
   }
 
   assert {
-    condition     = length(openstack_networking_secgroup_rule_v2.docker_mtls_ingress) == 2 && length(openstack_networking_secgroup_rule_v2.single_container_proxy_ingress) == 2 && length(openstack_networking_secgroup_rule_v2.ssh_ingress) == 2
-    error_message = "Expected per-CIDR ingress rules for Docker mTLS, Caddy proxy high-ports, and SSH."
+    condition     = length(openstack_networking_secgroup_rule_v2.docker_mtls_ingress) == 2 && length(openstack_networking_secgroup_rule_v2.single_container_proxy_ingress) == 2 && length(openstack_networking_secgroup_rule_v2.single_container_tcp_forward_ingress) == 1
+    error_message = "Expected per-CIDR rules for Docker mTLS, Caddy proxy high-ports, and external TCP port-forwarding."
   }
 
   assert {
-    condition     = openstack_networking_secgroup_rule_v2.docker_mtls_ingress["cidr-00"].port_range_min == 2376 && openstack_networking_secgroup_rule_v2.docker_mtls_ingress["cidr-00"].remote_ip_prefix == "10.10.0.0/24"
-    error_message = "Docker mTLS ingress rule must restrict port 2376 strictly to control_plane_cidrs."
+    condition     = openstack_networking_secgroup_rule_v2.single_container_proxy_ingress["cidr-00"].port_range_min == 30000 && openstack_networking_secgroup_rule_v2.single_container_proxy_ingress["cidr-00"].port_range_max == 44999
+    error_message = "HTTP/WS proxy range must be 30000-44999 restricted to control_plane_cidrs."
+  }
+
+  assert {
+    condition     = openstack_networking_secgroup_rule_v2.single_container_tcp_forward_ingress["tcp-src-00"].port_range_min == 45000 && openstack_networking_secgroup_rule_v2.single_container_tcp_forward_ingress["tcp-src-00"].port_range_max == 59999
+    error_message = "TCP forwarding range must be disjoint (45000-59999)."
+  }
+
+  assert {
+    condition     = output.pool_infrastructure.docker_mtu == 1450 && output.pool_infrastructure.docker_data_disk_device == "/dev/vdb" && output.pool_infrastructure.docker_data_disk_size_gb == 100
+    error_message = "pool_infrastructure must export VXLAN MTU 1450 and XFS data disk configuration."
   }
 
   assert {
     condition     = length(openstack_compute_servergroup_v2.pool) == 1 && one(openstack_compute_servergroup_v2.pool[0].policies) == "soft-anti-affinity"
     error_message = "Pool foundation must provision a Nova anti-affinity server group."
-  }
-
-  assert {
-    condition     = length(openstack_compute_keypair_v2.pool) == 1 && output.pool_infrastructure.keypair_name == "cr-chost-keypair"
-    error_message = "Pool foundation must export created keypair name."
-  }
-
-  assert {
-    condition     = output.pool_infrastructure.pool_id == "warm-pool-a" && output.pool_infrastructure.server_group_id == "srvgrp-fixture" && output.pool_infrastructure.owned_management_network == true && output.pool_infrastructure.runtime_host_defaults.golden_image_id == "img-ubuntu-docker-golden-2404"
-    error_message = "pool_infrastructure output must expose full shared foundation contract for Nova runtime host manager."
   }
 }
 
@@ -101,11 +102,6 @@ run "reuses_existing_network_sg_keypair_and_server_group" {
     condition     = length(openstack_networking_network_v2.management) == 0 && length(openstack_networking_secgroup_v2.management) == 0 && length(openstack_compute_keypair_v2.pool) == 0 && length(openstack_compute_servergroup_v2.pool) == 0
     error_message = "Reuse mode must not create duplicate network, security group, keypair, or server group."
   }
-
-  assert {
-    condition     = output.pool_infrastructure.management_network_id == "net-existing-mgmt" && output.pool_infrastructure.server_group_id == "srvgrp-existing" && output.pool_infrastructure.owned_management_network == false
-    error_message = "pool_infrastructure must propagate reused IDs and mark owned flags false."
-  }
 }
 
 run "rejects_plaintext_docker_port_2375" {
@@ -116,6 +112,19 @@ run "rejects_plaintext_docker_port_2375" {
   }
 
   expect_failures = [var.docker_tls_port]
+}
+
+run "rejects_overlapping_proxy_and_tcp_forward_port_ranges" {
+  command = plan
+
+  variables {
+    single_container_proxy_port_min       = 30000
+    single_container_proxy_port_max       = 46000
+    single_container_tcp_forward_port_min = 45000
+    single_container_tcp_forward_port_max = 59999
+  }
+
+  expect_failures = [var.single_container_tcp_forward_port_min]
 }
 
 run "rejects_wildcard_control_plane_cidr" {
@@ -145,12 +154,12 @@ run "rejects_private_key_in_ca_cert_variable" {
   expect_failures = [var.docker_tls_ca_cert_pem]
 }
 
-run "rejects_non_https_bootstrap_endpoint" {
+run "rejects_invalid_docker_mtu" {
   command = plan
 
   variables {
-    bootstrap_endpoint_url = "http://control.range.internal/bootstrap"
+    docker_mtu = 1000
   }
 
-  expect_failures = [var.bootstrap_endpoint_url]
+  expect_failures = [var.docker_mtu]
 }

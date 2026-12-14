@@ -68,6 +68,8 @@ export interface OpenStackContainerNodeSpec {
   labels?: Record<string, string>;
 }
 
+export type DockerIpvlanFlag = 'bridge' | 'private' | 'vepa';
+
 export interface OpenStackContainerNetworkZoneSpec {
   zoneKey: string;
   name?: string;
@@ -78,6 +80,8 @@ export interface OpenStackContainerNetworkZoneSpec {
   vmFixedIps?: string[];
   internalOnly?: boolean;
   hostInterfaceHint?: string;
+  ipvlanFlag?: DockerIpvlanFlag;
+  mtu?: number;
 }
 
 export interface DockerMtlsCredentials {
@@ -88,6 +92,7 @@ export interface DockerMtlsCredentials {
   serverName?: string;
   apiVersion?: string;
   timeoutMs?: number;
+  imageOperationTimeoutMs?: number;
 }
 
 export interface DockerRegistryAuth {
@@ -103,6 +108,8 @@ export interface DockerIpvlanNetworkCreateSpec {
   subnetCidr: string;
   gatewayIp?: string;
   internal?: boolean;
+  ipvlanFlag?: DockerIpvlanFlag;
+  mtu?: number;
   labels?: Record<string, string>;
 }
 
@@ -112,6 +119,7 @@ export interface DockerIsolatedBridgeNetworkSpec {
   gatewayIp?: string;
   internal?: boolean;
   enableMasquerade?: boolean;
+  mtu?: number;
   labels?: Record<string, string>;
 }
 
@@ -133,7 +141,10 @@ export interface DockerContainerCreateOptions {
   networkName: string;
   hostPlacement?: ContainerHostPlacement;
   fixedIp?: string;
+  /** Caller-declared container ports. On shared_single hosts, hostPort/hostIp are stripped (P1-2). */
   ports?: OpenStackContainerPortExposure[];
+  /** Scheduler-allocated controlled host port bindings (sole PortBindings source on shared_single). */
+  platformAllocatedPorts?: OpenStackContainerPortExposure[];
   env?: Record<string, string>;
   command?: string[];
   entrypoint?: string[];
@@ -167,6 +178,7 @@ export interface DockerContainerInspectResult {
   State?: {
     Status?: string;
     Running?: boolean;
+    Pid?: number;
     ExitCode?: number;
     StartedAt?: string;
     FinishedAt?: string;
@@ -209,6 +221,7 @@ export interface DockerExecCreateOptions {
   env?: Record<string, string>;
   tty?: boolean;
   privileged?: boolean;
+  hostPlacement?: ContainerHostPlacement;
 }
 
 export interface DockerExecInspectResult {
@@ -257,11 +270,16 @@ export interface PoolInfrastructureContract {
   serverGroupId?: string | null;
   serverGroupPolicy?: 'soft-anti-affinity' | 'anti-affinity';
   dockerTlsPort: number;
+  dockerMtu?: number;
+  dockerDataDiskDevice?: string;
+  dockerDataDiskSizeGb?: number;
   controlPlaneCidrs: string[];
   bootstrapEndpointUrl: string;
   dockerTlsCaCertPem: string;
   singleContainerProxyPortMin?: number;
   singleContainerProxyPortMax?: number;
+  singleContainerTcpForwardPortMin?: number;
+  singleContainerTcpForwardPortMax?: number;
   goldenImageId?: string;
   flavorId?: string;
   flavorName?: string;
@@ -293,10 +311,13 @@ export interface ContainerHostRecord {
   dockerEndpoint: string;
   availabilityZone: string;
   state: ContainerHostState;
+  /** P0-4: Explicitly tracks whether dockerd on this host was booted with userns-remap enabled. */
+  usernsRemapEnabled: boolean;
   leasedRangeInstanceId: string | null;
   leasedSingleInstanceId?: string | null;
   activeSingleContainerIds: string[];
-  allocatedHostPorts?: Record<string, number>;
+  allocatedProxyPorts?: Record<string, number>;
+  allocatedTcpForwardPorts?: Record<string, number>;
   attachedZonePorts: Record<string, AttachedZoneHostInterface>;
   createdAt: string;
   lastUsedAt: string;
@@ -309,11 +330,14 @@ export interface ContainerHostPoolConfig {
   maxPoolHosts: number;
   idleTtlMs: number;
   maxSingleContainersPerHost: number;
+  dockerMtu?: number;
   privateRegistryUrl?: string;
   managementSubnetCidr?: string;
   controlPlaneCidrs?: string[];
   singleContainerProxyPortMin?: number;
   singleContainerProxyPortMax?: number;
+  singleContainerTcpForwardPortMin?: number;
+  singleContainerTcpForwardPortMax?: number;
   infrastructure?: PoolInfrastructureContract;
 }
 
@@ -330,7 +354,9 @@ export interface PlannedReservedNeutronPort {
   subnetId?: string;
   fixedIp: string;
   nodeKey: string;
-  deviceOwner: 'cyber-range:container-reserved';
+  /** P1-4: Empty string by default for ML2/OVN virtual-port FIP compatibility; ownership tracked via tags/description. */
+  deviceOwner: string;
+  description: string;
   owner: 'opentofu_range_state';
   tags: string[];
 }
@@ -347,13 +373,24 @@ export interface PlannedZoneHostPortSpec {
   tags: string[];
 }
 
+export interface PlannedParentNetdevGuard {
+  zoneKey: string;
+  tableName: string;
+  forbiddenCidrs: string[];
+  renderApplyScript(parentInterface: string): string;
+}
+
 export interface PlannedContainerNftablesPolicy {
+  executionMode: 'container_netns';
   nodeKey: string;
   zoneKey: string;
   fixedIp: string;
   tableName: string;
-  chainName: string;
-  rules: string[];
+  inputChainName: string;
+  outputChainName: string;
+  inputRules: string[];
+  outputRules: string[];
+  /** Executed inside container netns via `nsenter --net=/proc/<pid>/ns/net nft -f -`. */
   applyScript: string;
   teardownCommands: string[];
 }
@@ -386,7 +423,7 @@ export interface PlannedNeutronTcpPortForwarding {
   singleInstanceId: string;
   ownerId: string;
   hostManagementPortId: string;
-  hostFloatingIp: string | null;
+  hostFloatingIp: string;
   internalIp: string;
   internalPort: number;
   externalPort: number;
@@ -407,6 +444,7 @@ export interface PlannedHostZoneAttachment {
   gatewayIp?: string;
   hostPortName: string;
   hostPortSpec: PlannedZoneHostPortSpec;
+  parentNetdevGuard: PlannedParentNetdevGuard;
   interfaceMatchStrategy: 'explicit_name' | 'mac_address';
   parentInterfaceHint?: string;
   disableDhcpOnHostInterface: true;
@@ -433,6 +471,7 @@ export interface RangeContainerIpvlanPlan {
   rangeInstanceId: string;
   tenantIsolationKey: string;
   portOwnershipMode: 'opentofu_single_owner';
+  dockerMtu: number;
   zoneAttachments: PlannedHostZoneAttachment[];
   reservedPorts: PlannedReservedNeutronPort[];
   containerBindings: PlannedContainerBinding[];
@@ -468,11 +507,14 @@ export interface ManagedContainerDeployment {
   nodeKey: string;
   zoneKey: string;
   containerId: string;
+  containerPid?: number;
   containerName: string;
   dockerNetworkName: string;
   dockerNetworkId: string;
   fixedIp?: string;
-  allocatedHostPort?: number;
+  allocatedProxyPort?: number;
+  allocatedTcpForwardPort?: number;
+  externalTcpForwardKey?: string;
   spec: OpenStackContainerNodeSpec;
   status: 'running' | 'stopped' | 'removed';
 }
@@ -551,9 +593,9 @@ export interface ContainerExecTokenPayload {
 }
 
 export interface ContainerExecTokenExpectedContext {
-  userId?: string;
-  workspaceId?: string;
-  instanceId?: string;
+  userId: string;
+  workspaceId: string;
+  instanceId: string;
   containerId?: string;
 }
 

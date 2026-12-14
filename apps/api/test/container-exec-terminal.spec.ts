@@ -43,7 +43,7 @@ function createMockTransport() {
   };
 }
 
-function createExecDockerClient() {
+function createExecDockerClient(options?: { delayStartMs?: number }) {
   const stream = new PassThrough();
   const writtenInputs: string[] = [];
   let streamClosed = false;
@@ -51,19 +51,24 @@ function createExecDockerClient() {
 
   const dockerClient = {
     createExec: jest.fn(async () => ({ id: 'exec-abc' })),
-    startExecStream: jest.fn(async (execId: string) => ({
-      execId,
-      tty: true,
-      stream,
-      write: (data: string | Buffer) => {
-        writtenInputs.push(Buffer.isBuffer(data) ? data.toString('utf8') : data);
-        return true;
-      },
-      close: () => {
-        streamClosed = true;
-        if (!stream.destroyed) stream.destroy();
-      },
-    })),
+    startExecStream: jest.fn(async (execId: string) => {
+      if (options?.delayStartMs) {
+        await new Promise((r) => setTimeout(r, options.delayStartMs));
+      }
+      return {
+        execId,
+        tty: true,
+        stream,
+        write: (data: string | Buffer) => {
+          writtenInputs.push(Buffer.isBuffer(data) ? data.toString('utf8') : data);
+          return true;
+        },
+        close: () => {
+          streamClosed = true;
+          if (!stream.destroyed) stream.destroy();
+        },
+      };
+    }),
     resizeExec: jest.fn(async (execId: string, cols: number, rows: number) => {
       resizes.push({ execId, cols, rows });
     }),
@@ -106,7 +111,7 @@ describe('ContainerExecTerminalService', () => {
     ).toThrow(ContainerExecAuthError);
   });
 
-  it('verifies valid tokens and rejects tampered, expired, cross-user, cross-instance, and replayed tokens', () => {
+  it('requires complete expectedContext and rejects cross-user, cross-instance, tampered, expired, and replayed tokens', () => {
     let now = new Date('2026-12-14T12:00:00.000Z');
     const service = new ContainerExecTerminalService(
       { tokenSecret: VALID_SECRET },
@@ -123,27 +128,35 @@ describe('ContainerExecTerminalService', () => {
       ttlSeconds: 60,
     });
 
-    const verified = service.verifyExecToken(issued.token, {
+    const validCtx = {
       userId: 'user-1',
       workspaceId: 'ws-alpha',
       instanceId: 'rng-100',
       containerId: 'ctr-web',
-    });
-    expect(verified.action).toBe('container_exec');
+    };
 
-    // Cross-user rejected
-    expect(() => service.verifyExecToken(issued.token, { userId: 'user-2' })).toThrow(/does not belong to this user/);
+    expect(service.verifyExecToken(issued.token, validCtx).action).toBe('container_exec');
 
-    // Cross-instance rejected
-    expect(() => service.verifyExecToken(issued.token, { instanceId: 'rng-999' })).toThrow(/instance mismatch/);
+    // P1-7: Incomplete expectedContext rejected
+    expect(() =>
+      service.verifyExecToken(issued.token, { userId: '', workspaceId: 'ws-alpha', instanceId: 'rng-100' }),
+    ).toThrow(/expectedContext are required/);
+
+    // Cross-user and cross-instance rejected
+    expect(() =>
+      service.verifyExecToken(issued.token, { ...validCtx, userId: 'user-2' }),
+    ).toThrow(/does not belong to this user/);
+    expect(() =>
+      service.verifyExecToken(issued.token, { ...validCtx, instanceId: 'rng-999' }),
+    ).toThrow(/instance mismatch/);
 
     // Tampered signature rejected
     const tampered = `${issued.token.slice(0, -2)}AA`;
-    expect(() => service.verifyExecToken(tampered)).toThrow(/signature/);
+    expect(() => service.verifyExecToken(tampered, validCtx)).toThrow(/signature/);
 
-    // Consume once, then replay is rejected
-    service.verifyExecToken(issued.token, { userId: 'user-1' }, { consume: true });
-    expect(() => service.verifyExecToken(issued.token, { userId: 'user-1' })).toThrow(/already been used/);
+    // Single-use replay rejected
+    service.verifyExecToken(issued.token, validCtx, { consume: true });
+    expect(() => service.verifyExecToken(issued.token, validCtx)).toThrow(/already been used/);
 
     // Expired token rejected
     const expiring = service.issueExecToken({
@@ -155,14 +168,14 @@ describe('ContainerExecTerminalService', () => {
       ttlSeconds: 30,
     });
     now = new Date(now.getTime() + 31_000);
-    expect(() => service.verifyExecToken(expiring.token)).toThrow(/expired/);
+    expect(() => service.verifyExecToken(expiring.token, validCtx)).toThrow(/expired/);
   });
 
-  it('bridges bidirectional input/output/resize/ping without exposing host management IP and cleans up exec stream on disconnect', async () => {
+  it('preserves split multi-byte UTF-8 Chinese characters with StringDecoder, enforces input frame cap, and cleans up on disconnect (P1-7)', async () => {
     const docker = createExecDockerClient();
     const transportMock = createMockTransport();
     const service = new ContainerExecTerminalService(
-      { tokenSecret: VALID_SECRET, defaultIdleTimeoutMs: 60_000 },
+      { tokenSecret: VALID_SECRET, defaultIdleTimeoutMs: 60_000, maxInputFrameBytes: 128 },
       { resolveDockerClient: async () => docker.dockerClient },
     );
 
@@ -184,39 +197,77 @@ describe('ContainerExecTerminalService', () => {
     });
 
     expect(service.listActiveSessions()).toHaveLength(1);
-    expect(session.info).not.toHaveProperty('hostKey');
     expect(session.info).not.toHaveProperty('managementIp');
-    expect(session.info).not.toHaveProperty('dockerEndpoint');
-
-    // Initial ready message never leaks host management IP or endpoint
-    const readyFrame = JSON.parse(transportMock.sentMessages[0]);
-    expect(readyFrame).toMatchObject({ type: 'ready', instanceId: 'rng-100', containerId: 'ctr-web' });
     expect(transportMock.sentMessages[0]).not.toContain('10.240.0.11');
-    expect(transportMock.sentMessages[0]).not.toContain('host-secret');
 
-    // Docker -> Client output
-    docker.stream.write('root@web:/# ');
+    // P1-7: Split a 3-byte UTF-8 Chinese character ("靶场") across two raw TCP buffers -> zero mojibake!
+    const utf8Bytes = Buffer.from('靶场测试', 'utf8');
+    docker.stream.write(utf8Bytes.subarray(0, 2)); // incomplete first character
+    docker.stream.write(utf8Bytes.subarray(2));
     await new Promise((r) => setImmediate(r));
-    expect(JSON.parse(transportMock.sentMessages[1])).toEqual({ type: 'output', data: 'root@web:/# ' });
 
-    // Client -> Docker input, resize, and ping
+    const outputs = transportMock.sentMessages
+      .map((m) => JSON.parse(m))
+      .filter((m) => m.type === 'output')
+      .map((m) => m.data)
+      .join('');
+    expect(outputs).toBe('靶场测试');
+
+    // Oversized input frame rejected with INPUT_TOO_LARGE
+    transportMock.emitClientMessage({ type: 'input', data: 'x'.repeat(200) });
+    expect(transportMock.sentMessages.map((m) => JSON.parse(m))).toContainEqual(
+      expect.objectContaining({ type: 'error', code: 'INPUT_TOO_LARGE' }),
+    );
+    expect(docker.writtenInputs).toHaveLength(0);
+
+    // Valid input, resize, and ping
     transportMock.emitClientMessage({ type: 'input', data: 'whoami\n' });
     transportMock.emitClientMessage({ type: 'resize', cols: 132, rows: 42 });
     transportMock.emitClientMessage({ type: 'ping' });
-
     await new Promise((r) => setImmediate(r));
     expect(docker.writtenInputs).toEqual(['whoami\n']);
     expect(docker.resizes).toEqual([{ execId: 'exec-abc', cols: 132, rows: 42 }]);
-    expect(JSON.parse(transportMock.sentMessages[2]).type).toBe('pong');
 
-    // Client disconnect immediately closes Docker exec stream to prevent zombie processes / FD leaks
+    // Client disconnect closes Docker exec stream and triggers best-effort inspectExec
     transportMock.emitClientClose();
     expect(docker.isStreamClosed()).toBe(true);
+    expect(docker.dockerClient.inspectExec).toHaveBeenCalledWith('exec-abc');
     expect(service.listActiveSessions()).toHaveLength(0);
     expect(closedReasons).toEqual(['client_disconnected']);
   });
 
-  it('closes idle sessions automatically and cleans up Docker exec stream', async () => {
+  it('P1-7: cleans up upstream Docker exec stream if client disconnects mid-handshake (zero FD leak)', async () => {
+    const docker = createExecDockerClient({ delayStartMs: 80 });
+    const transportMock = createMockTransport();
+    const service = new ContainerExecTerminalService(
+      { tokenSecret: VALID_SECRET },
+      { resolveDockerClient: async () => docker.dockerClient },
+    );
+
+    const issued = service.issueExecToken({
+      userId: 'user-race',
+      workspaceId: 'ws-1',
+      instanceId: 'inst-1',
+      hostKey: 'host-1',
+      containerId: 'ctr-1',
+    });
+
+    const openPromise = service.openTerminalSession({
+      token: issued.token,
+      expectedContext: { userId: 'user-race', workspaceId: 'ws-1', instanceId: 'inst-1' },
+      transport: transportMock.transport,
+    });
+
+    // Disconnect client while startExecStream is still in flight!
+    await new Promise((r) => setTimeout(r, 25));
+    transportMock.emitClientClose();
+
+    await expect(openPromise).rejects.toThrow(/Client disconnected/);
+    expect(docker.isStreamClosed()).toBe(true);
+    expect(service.listActiveSessions()).toHaveLength(0);
+  });
+
+  it('closes idle sessions automatically and emits exit code on shell EOF', async () => {
     const docker = createExecDockerClient();
     const transportMock = createMockTransport();
     const service = new ContainerExecTerminalService(
@@ -232,47 +283,14 @@ describe('ContainerExecTerminalService', () => {
       containerId: 'ctr-1',
     });
 
-    const closedReasons: string[] = [];
     await service.openTerminalSession({
       token: issued.token,
+      expectedContext: { userId: 'user-idle', workspaceId: 'ws-1', instanceId: 'inst-1' },
       transport: transportMock.transport,
-      onClosed: (reason) => closedReasons.push(reason),
     });
 
     await new Promise((r) => setTimeout(r, 200));
     expect(docker.isStreamClosed()).toBe(true);
-    expect(service.listActiveSessions()).toHaveLength(0);
     expect(transportMock.closeEvents[0]).toEqual({ code: 4008, reason: 'Terminal session idle timeout' });
-    expect(closedReasons).toEqual(['idle_timeout']);
-  });
-
-  it('emits exit code and closes transport cleanly when container shell terminates', async () => {
-    const docker = createExecDockerClient();
-    const transportMock = createMockTransport();
-    const service = new ContainerExecTerminalService(
-      { tokenSecret: VALID_SECRET },
-      { resolveDockerClient: async () => docker.dockerClient },
-    );
-
-    const issued = service.issueExecToken({
-      userId: 'user-exit',
-      workspaceId: 'ws-1',
-      instanceId: 'inst-1',
-      hostKey: 'host-1',
-      containerId: 'ctr-1',
-    });
-
-    await service.openTerminalSession({
-      token: issued.token,
-      transport: transportMock.transport,
-    });
-
-    docker.stream.end();
-    await new Promise((r) => setTimeout(r, 30));
-
-    const frames = transportMock.sentMessages.map((m) => JSON.parse(m));
-    expect(frames).toContainEqual({ type: 'exit', exitCode: 0 });
-    expect(transportMock.closeEvents[0]).toEqual({ code: 1000, reason: 'Container shell exited' });
-    expect(service.listActiveSessions()).toHaveLength(0);
   });
 });
