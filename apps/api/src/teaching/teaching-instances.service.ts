@@ -83,6 +83,7 @@ const select = {
       state: true,
       startedAt: true,
       deadline: true,
+      environmentCloseRequestedAt: true,
       paperSnapshot: { select: { paperVersionId: true } },
       participant: {
         select: { username: true, revokedAt: true, task: { select: {
@@ -981,14 +982,15 @@ export class TeachingInstancesService {
         ? job?.jobType === 'destroy' ? learnerReleaseStatus(row.status, job.status) : 'needs_review'
         : row.status;
       const binding = jsonMap(jsonMap(row.resourceSummary).executionContext);
+      const vmNodeKeys = nodes.filter(node => node.kind !== 'container').map(node => node.key);
       const mayRead = !busy && row.status === 'running' && binding.cloudAccountContextId === source.cloudAccountContextId
         && binding.cloudAccountUid === source.cloudAccountUid && binding.regionId === source.regionId && binding.zoneId === source.zoneId
         && row.cloudProvider === source.provider && nodes.length > 0;
       let facts: Awaited<ReturnType<RangeInstanceNodeActionsService['readTeachingRangeNodes']>>['facts'] | undefined;
-      if (mayRead) {
+      if (mayRead && vmNodeKeys.length > 0) {
         facts = await runInCloudWorkspace({ cloudWorkspaceId: eligibility.workspaceId, cloudAccountContextId: source.cloudAccountContextId,
           provider: source.provider, accountUid: source.cloudAccountUid, actorUserId: eligibility.userId },
-        () => this.nodeActions.readTeachingRangeNodes(row as unknown as RangeInstanceRecord, nodes.map(node => node.key))).then(result => result.facts, () => undefined);
+        () => this.nodeActions.readTeachingRangeNodes(row as unknown as RangeInstanceRecord, vmNodeKeys)).then(result => result.facts, () => undefined);
         await runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {
           const current = await resolveLearnerInstanceTarget(tx, request.adminUser.id, request.headers['x-cloud-workspace-id'], target);
           const where = learnerRangeInstanceWhere(current, false);
@@ -999,8 +1001,9 @@ export class TeachingInstancesService {
       const pending = new Set(view.pendingNodeActions.map(operation => jsonMap(operation.result))
         .filter(result => result.instanceId === row.id).map(result => result.nodeId));
       const isOpenStack = row.cloudProvider === 'openstack';
-      const containerNodeKeys = new Set<string>();
+      const containerNodeKeys = new Set<string>(nodes.filter(node => node.kind === 'container').map(node => node.key));
       const containerDeploymentsByNode = new Map<string, { status: string }>();
+      const containerLeaseByNode = new Map<string, PersistedContainerHostLease>();
       let openStackRangeLease: PersistedContainerHostLease | undefined;
       if (isOpenStack) {
         if (this.containerPool) {
@@ -1033,14 +1036,21 @@ export class TeachingInstancesService {
         openStackRangeLease = instanceLeases[0];
         for (const lease of instanceLeases) {
           const details = jsonMap(lease.deploymentDetails as Prisma.JsonValue);
-          if (typeof details.nodeKey === 'string') containerNodeKeys.add(details.nodeKey);
-          if (Array.isArray(details.containers)) {
-            for (const item of details.containers) {
-              const rec = jsonMap(item as Prisma.JsonValue);
-              if (typeof rec.nodeKey === 'string') {
-                containerNodeKeys.add(rec.nodeKey);
-                if (!containerDeploymentsByNode.has(rec.nodeKey) && typeof rec.status === 'string') {
-                  containerDeploymentsByNode.set(rec.nodeKey, { status: rec.status });
+          if (typeof details.nodeKey === 'string') {
+            containerNodeKeys.add(details.nodeKey);
+            containerLeaseByNode.set(details.nodeKey, lease);
+          }
+          for (const listKey of ['deployments', 'containers'] as const) {
+            const detailItems = details[listKey];
+            if (Array.isArray(detailItems)) {
+              for (const item of detailItems) {
+                const rec = jsonMap(item as Prisma.JsonValue);
+                if (typeof rec.nodeKey === 'string') {
+                  containerNodeKeys.add(rec.nodeKey);
+                  containerLeaseByNode.set(rec.nodeKey, lease);
+                  if (!containerDeploymentsByNode.has(rec.nodeKey) && typeof rec.status === 'string') {
+                    containerDeploymentsByNode.set(rec.nodeKey, { status: rec.status });
+                  }
                 }
               }
             }
@@ -1057,9 +1067,10 @@ export class TeachingInstancesService {
             canStart: canOperate && fact?.state === 'stopped', canStop: canOperate && running, canReboot: canOperate && running };
           if (!isOpenStack) return baseNode;
           if (containerNodeKeys.has(node.key)) {
+            const nodeLease = containerLeaseByNode.get(node.key) ?? openStackRangeLease;
             const dep = containerDeploymentsByNode.get(node.key);
-            const containerRunning = dep ? dep.status === 'running' : row.status === 'running' && openStackRangeLease?.status === 'active';
-            const external = jsonMap(openStackRangeLease?.externalAccess as Prisma.JsonValue | undefined);
+            const containerRunning = dep ? dep.status === 'running' : row.status === 'running' && nodeLease?.status === 'active';
+            const external = jsonMap(nodeLease?.externalAccess as Prisma.JsonValue | undefined);
             const httpProxyEnabled = external.mode === 'http_proxy' && typeof external.upstreamUrl === 'string' && Boolean(external.upstreamUrl.trim());
             return {
               ...baseNode,
@@ -1601,17 +1612,20 @@ export class TeachingInstancesService {
       if (requestedWorkspace && requestedWorkspace !== row.cloudWorkspaceId) {
         throw new ForbiddenException('当前账号无权操作此环境。');
       }
-      if (row.teachingAttemptId) {
-        const deadline = restartBefore(row);
-        if (!deadline || deadline <= Date.now()) {
-          throw new ForbiddenException('当前作答已结束或无有效访问资格。');
+      if (!request.adminUser.isPlatformManager) {
+        if (!request.adminUser.cloudWorkspaceId || request.adminUser.cloudWorkspaceId !== row.cloudWorkspaceId) {
+          throw new ForbiddenException('当前账号无权操作此环境。');
         }
-      } else if (
-        request.adminUser.cloudWorkspaceId &&
-        request.adminUser.cloudWorkspaceId !== row.cloudWorkspaceId &&
-        !request.adminUser.isPlatformManager
-      ) {
+      }
+      if (!row.teachingAttemptId) {
         throw new ForbiddenException('当前账号无权操作此环境。');
+      }
+      if (row.teachingAttempt?.environmentCloseRequestedAt) {
+        throw new ForbiddenException('当前作答已结束或无有效访问资格。');
+      }
+      const deadline = restartBefore(row);
+      if (!deadline || deadline <= Date.now()) {
+        throw new ForbiddenException('当前作答已结束或无有效访问资格。');
       }
       if (row.cloudProvider !== 'openstack') {
         throw new ForbiddenException('当前实例不支持 OpenStack 学员端访问。');
@@ -1639,7 +1653,7 @@ export class TeachingInstancesService {
     request: Request,
     instanceId: string,
     nodeKey?: string,
-  ): Promise<{ workspaceId: string; lease: PersistedContainerHostLease }> {
+  ): Promise<{ workspaceId: string; lease: PersistedContainerHostLease; row: Instance }> {
     const trimmedId = instanceId?.trim();
     if (!trimmedId) throw new BadRequestException('实例编号无效。');
     if (!this.containerPersistence) {
@@ -1656,50 +1670,52 @@ export class TeachingInstancesService {
         ? await this.db.rangeInstance.findUnique({ where: { id: trimmedId }, select })
         : null;
 
-      let workspaceId: string | null = null;
-      if (row) {
-        if (!row.ownerUserId || row.ownerUserId !== actorId) {
-          throw new ForbiddenException('当前账号无权操作此环境。');
-        }
-        if (requestedWorkspace && requestedWorkspace !== row.cloudWorkspaceId) {
-          throw new ForbiddenException('当前账号无权操作此环境。');
-        }
-        if (row.teachingAttemptId) {
-          const deadline = restartBefore(row);
-          if (!deadline || deadline <= Date.now()) {
-            throw new ForbiddenException('当前作答已结束或无有效访问资格。');
-          }
-        } else if (
-          request.adminUser.cloudWorkspaceId &&
-          request.adminUser.cloudWorkspaceId !== row.cloudWorkspaceId &&
-          !request.adminUser.isPlatformManager
-        ) {
-          throw new ForbiddenException('当前账号无权操作此环境。');
-        }
-        if (row.cloudProvider !== 'openstack') {
-          throw new ForbiddenException('当前实例不支持 OpenStack 容器访问。');
-        }
-        if (row.status !== 'running') {
-          throw new ConflictException('环境当前未处于运行中状态。');
-        }
-        if (row.expiresAt && row.expiresAt.getTime() <= Date.now()) {
-          throw new ConflictException('环境已超过使用期限。');
-        }
-        workspaceId = row.cloudWorkspaceId;
+      if (!row) {
+        throw new ForbiddenException('当前账号无权操作此环境。');
       }
+      if (!row.ownerUserId || row.ownerUserId !== actorId) {
+        throw new ForbiddenException('当前账号无权操作此环境。');
+      }
+      if (requestedWorkspace && requestedWorkspace !== row.cloudWorkspaceId) {
+        throw new ForbiddenException('当前账号无权操作此环境。');
+      }
+      if (!request.adminUser.isPlatformManager) {
+        if (!request.adminUser.cloudWorkspaceId || request.adminUser.cloudWorkspaceId !== row.cloudWorkspaceId) {
+          throw new ForbiddenException('当前账号无权操作此环境。');
+        }
+      }
+      if (!row.teachingAttemptId) {
+        throw new ForbiddenException('当前账号无权操作此环境。');
+      }
+      if (row.teachingAttempt?.environmentCloseRequestedAt) {
+        throw new ForbiddenException('当前作答已结束或无有效访问资格。');
+      }
+      const deadline = restartBefore(row);
+      if (!deadline || deadline <= Date.now()) {
+        throw new ForbiddenException('当前作答已结束或无有效访问资格。');
+      }
+      if (row.cloudProvider !== 'openstack') {
+        throw new ForbiddenException('当前实例不支持 OpenStack 容器访问。');
+      }
+      if (row.status !== 'running') {
+        throw new ConflictException('环境当前未处于运行中状态。');
+      }
+      if (row.expiresAt && row.expiresAt.getTime() <= Date.now()) {
+        throw new ConflictException('环境已超过使用期限。');
+      }
+      const workspaceId = row.cloudWorkspaceId;
 
       const preferredHostKey =
         nodeKey?.trim() && this.containerPool
           ? this.containerPool.listRangeDeployments(trimmedId).find((d) => d.nodeKey === nodeKey.trim())?.hostKey
           : undefined;
 
-      let lease = workspaceId
-        ? (preferredHostKey
-            ? await this.containerPersistence!.findActiveLeaseByInstanceId(workspaceId, trimmedId, preferredHostKey)
-            : null) ?? (await this.containerPersistence!.findActiveLeaseByInstanceId(workspaceId, trimmedId))
-        : await this.containerPersistence!.findActiveLeaseByInstanceIdAnyWorkspace(trimmedId);
+      let lease =
+        (preferredHostKey
+          ? await this.containerPersistence!.findActiveLeaseByInstanceId(workspaceId, trimmedId, preferredHostKey)
+          : null) ?? (await this.containerPersistence!.findActiveLeaseByInstanceId(workspaceId, trimmedId));
 
-      if (nodeKey?.trim() && workspaceId && typeof this.containerPersistence?.listLeases === 'function') {
+      if (nodeKey?.trim() && typeof this.containerPersistence?.listLeases === 'function') {
         const allLeases = await this.containerPersistence.listLeases(workspaceId, { includeReleased: false });
         const byNode = allLeases.find((candidate) => {
           if (candidate.instanceId !== trimmedId) return false;
@@ -1725,26 +1741,21 @@ export class TeachingInstancesService {
       if (!lease.ownerUserId || lease.ownerUserId !== actorId) {
         throw new ForbiddenException('当前账号无权操作此环境。');
       }
-      if (requestedWorkspace && requestedWorkspace !== lease.cloudWorkspaceId) {
-        throw new ForbiddenException('当前账号无权操作此环境。');
-      }
-      if (
-        !row &&
-        request.adminUser.cloudWorkspaceId &&
-        request.adminUser.cloudWorkspaceId !== lease.cloudWorkspaceId &&
-        !request.adminUser.isPlatformManager
-      ) {
+      if (lease.cloudWorkspaceId !== workspaceId) {
         throw new ForbiddenException('当前账号无权操作此环境。');
       }
       if (lease.status !== 'active') {
         throw new ConflictException('容器当前未处于运行中状态。');
       }
 
-      return { workspaceId: lease.cloudWorkspaceId, lease };
+      return { workspaceId: lease.cloudWorkspaceId, lease, row };
     });
   }
 
   private async openLearnerOpenStackVncForRow(request: Request, row: Instance, nodeId: string) {
+    if (!row.teachingAttemptId) {
+      throw new ForbiddenException('当前账号无权操作此环境。');
+    }
     const resource = jsonMap(row.resourceSummary);
     const hosts = jsonMap(resource.hostIds);
     const hostId = hosts[nodeId];
@@ -1766,43 +1777,22 @@ export class TeachingInstancesService {
       actorUserId: request.adminUser.id,
     };
 
-    if (row.teachingAttemptId) {
-      const webTerminalUrl = await runInCloudWorkspace(scope, () =>
-        this.nodeActions.openVerifiedClassVnc({
-          instanceId: row.id,
-          workspaceId: row.cloudWorkspaceId,
-          ownerUserId: row.ownerUserId!,
-          version: row.updatedAt.toISOString(),
-          mode: row.instanceMode,
-          nodeId,
-          hostId,
-        }),
-      );
-      return {
-        status: 'accepted' as const,
-        action: 'open-vnc' as const,
-        vncUrl: webTerminalUrl,
-        webTerminalUrl,
-      };
-    }
-
-    const result = await runInCloudWorkspace(scope, () =>
-      this.nodeActions.run(row.id, nodeId, 'open-vnc', {}, request.adminUser),
+    const webTerminalUrl = await runInCloudWorkspace(scope, () =>
+      this.nodeActions.openVerifiedClassVnc({
+        instanceId: row.id,
+        workspaceId: row.cloudWorkspaceId,
+        ownerUserId: row.ownerUserId!,
+        version: row.updatedAt.toISOString(),
+        mode: row.instanceMode,
+        nodeId,
+        hostId,
+      }),
     );
-    const vncUrl =
-      result && typeof result === 'object' && 'vncUrl' in result && typeof result.vncUrl === 'string'
-        ? result.vncUrl
-        : result && typeof result === 'object' && 'webTerminalUrl' in result && typeof result.webTerminalUrl === 'string'
-          ? result.webTerminalUrl
-          : '';
-    if (!vncUrl) {
-      throw new ConflictException('暂未获取到控制台地址。');
-    }
     return {
       status: 'accepted' as const,
       action: 'open-vnc' as const,
-      vncUrl,
-      webTerminalUrl: vncUrl,
+      vncUrl: webTerminalUrl,
+      webTerminalUrl,
     };
   }
 
@@ -1820,9 +1810,9 @@ export class TeachingInstancesService {
     return this.openLearnerOpenStackVncForRow(request, row, nodeId);
   }
 
-  private async assertVisibleTeachingRangeNode(row: Instance, nodeId: string) {
+  private async resolveVisibleTeachingRangeNodeKeys(row: Instance): Promise<Set<string> | null> {
     if (!row.teachingAttemptId || !row.teachingPaperItemId || typeof this.db.theoryAssessmentAttempt?.findUnique !== 'function') {
-      return;
+      return null;
     }
     const attempt = await runInSystemCloudWorkspaceScope(() =>
       this.db.theoryAssessmentAttempt.findUnique({
@@ -1834,19 +1824,31 @@ export class TeachingInstancesService {
       }),
     );
     const questions = attempt?.paperSnapshot?.questions ?? attempt?.participant?.task?.questions;
-    if (!Array.isArray(questions)) return;
+    if (!Array.isArray(questions)) return null;
     const question = questions.find(
       (q): q is Prisma.JsonObject =>
         Boolean(q && typeof q === 'object' && !Array.isArray(q) && (q as Prisma.JsonObject).id === row.teachingPaperItemId),
     );
-    if (!question || !Array.isArray(question.visibleNodes)) return;
-    const visibleKeys = new Set(
+    if (!question || !Array.isArray(question.visibleNodes)) return null;
+    return new Set(
       question.visibleNodes
         .filter((n): n is Prisma.JsonObject => Boolean(n && typeof n === 'object' && !Array.isArray(n)))
         .map((n) => n.key)
         .filter((key): key is string => typeof key === 'string'),
     );
-    if (!visibleKeys.has(nodeId)) {
+  }
+
+  private async assertVisibleTeachingRangeNode(row: Instance, nodeId: string) {
+    const visibleKeys = await this.resolveVisibleTeachingRangeNodeKeys(row);
+    if (visibleKeys && !visibleKeys.has(nodeId)) {
+      throw new ForbiddenException('当前账号无权访问此隐藏节点。');
+    }
+  }
+
+  private async assertVisibleTeachingRangeContainerNodes(row: Instance, nodeKeys: string[]) {
+    const visibleKeys = await this.resolveVisibleTeachingRangeNodeKeys(row);
+    if (!visibleKeys) return;
+    if (nodeKeys.length === 0 || !nodeKeys.some((key) => visibleKeys.has(key))) {
       throw new ForbiddenException('当前账号无权访问此隐藏节点。');
     }
   }
@@ -1865,10 +1867,41 @@ export class TeachingInstancesService {
     forwardedProto: string | undefined,
     response: Response,
   ) {
-    const { workspaceId, lease } = await this.resolveOwnedRunningOpenStackContainerLease(request, instanceId);
-    const external = lease.externalAccess as { mode?: string; upstreamUrl?: string } | undefined;
+    const { workspaceId, lease, row } = await this.resolveOwnedRunningOpenStackContainerLease(request, instanceId);
+    const external = lease.externalAccess as { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined;
     if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
       throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
+    }
+    if (row.instanceMode === 'range') {
+      const details = jsonMap(lease.deploymentDetails as Prisma.JsonValue);
+      const explicitNodeKey =
+        typeof external.nodeKey === 'string' && external.nodeKey.trim()
+          ? external.nodeKey.trim()
+          : typeof details.nodeKey === 'string' && details.nodeKey.trim()
+            ? details.nodeKey.trim()
+            : undefined;
+      const candidateKeys = new Set<string>();
+      if (explicitNodeKey) {
+        candidateKeys.add(explicitNodeKey);
+      } else {
+        for (const listKey of ['deployments', 'containers'] as const) {
+          const items = details[listKey];
+          if (Array.isArray(items)) {
+            for (const item of items) {
+              const rec = jsonMap(item as Prisma.JsonValue);
+              if (typeof rec.nodeKey === 'string' && rec.nodeKey.trim()) {
+                candidateKeys.add(rec.nodeKey.trim());
+              }
+            }
+          }
+        }
+        if (this.containerPool) {
+          for (const dep of this.containerPool.listRangeDeployments(lease.instanceId)) {
+            if (dep.nodeKey) candidateKeys.add(dep.nodeKey);
+          }
+        }
+      }
+      await this.assertVisibleTeachingRangeContainerNodes(row, [...candidateKeys]);
     }
     const authSvc = this.containerProxyAuth ?? new ContainerProxyAuthService();
     const issued = authSvc.issueProxyCookieToken({
@@ -1903,7 +1936,7 @@ export class TeachingInstancesService {
     if (!this.containerExecTerminal) {
       throw new NotFoundException('容器终端服务不可用。');
     }
-    const { workspaceId, lease } = await this.resolveOwnedRunningOpenStackContainerLease(
+    const { workspaceId, lease, row } = await this.resolveOwnedRunningOpenStackContainerLease(
       request,
       instanceId,
       body?.nodeKey,
@@ -1924,13 +1957,21 @@ export class TeachingInstancesService {
       : Array.isArray(lease.deploymentDetails.containers)
         ? (lease.deploymentDetails.containers as Array<Record<string, unknown>>)
         : [];
-    if (!containerId && detailList.length > 0) {
-      const matched = body?.nodeKey
-        ? detailList.find((item) => item?.nodeKey === body.nodeKey)
-        : detailList[0];
-      if (typeof matched?.containerId === 'string') {
-        containerId = matched.containerId;
-      }
+    const matched = detailList.length > 0
+      ? (body?.nodeKey
+          ? detailList.find((item) => item?.nodeKey === body.nodeKey)
+          : detailList[0])
+      : undefined;
+    if (!containerId && typeof matched?.containerId === 'string') {
+      containerId = matched.containerId;
+    }
+    if (row.instanceMode === 'range') {
+      const targetNodeKey =
+        body?.nodeKey?.trim() ||
+        deployment?.nodeKey ||
+        (typeof matched?.nodeKey === 'string' ? matched.nodeKey.trim() : '') ||
+        (typeof lease.deploymentDetails.nodeKey === 'string' ? lease.deploymentDetails.nodeKey.trim() : '');
+      await this.assertVisibleTeachingRangeNode(row, targetNodeKey);
     }
     if (!containerId) {
       throw new NotFoundException('容器实例当前没有运行中的容器 ID。');

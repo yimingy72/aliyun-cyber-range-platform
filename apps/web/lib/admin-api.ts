@@ -929,10 +929,19 @@ export async function saveCloudConfig(
 }
 
 export async function fetchAdminUsers(apiBaseUrl: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()): Promise<AdminUser[]> {
-  const path = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? '/admin/billing/workspace-members' : '/admin/users';
+  const isKeycloak = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak';
+  const path = isKeycloak ? '/admin/billing/workspace-members' : '/admin/users';
   const response = await fetch(`${apiBaseUrl}${path}`, {
     headers: createAdminHeaders(token, workspaceId),
   });
+  if (!isKeycloak && (response.status === 403 || response.status === 404)) {
+    const fallback = await fetch(`${apiBaseUrl}/admin/billing/workspace-members`, {
+      headers: createAdminHeaders(token, workspaceId),
+    });
+    if (fallback.ok) {
+      return readJson<AdminUser[]>(fallback);
+    }
+  }
 
   return readJson<AdminUser[]>(response);
 }

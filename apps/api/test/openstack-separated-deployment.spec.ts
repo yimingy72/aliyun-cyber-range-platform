@@ -20,7 +20,7 @@ describe('OpenStack separated-deployment (externalPlatformMode) container host d
     managementSubnetCidr: '10.240.0.0/24',
     managementSecurityGroupId: 'sg-mgmt',
     dockerTlsPort: 2376,
-    controlPlaneCidrs: ['10.37.129.2/32'],
+    controlPlaneCidrs: ['10.211.55.0/24'],
     platformSourceCidrs: ['10.37.129.2/32'],
     bootstrapEndpointUrl: 'https://10.37.129.2:8443/internal/openstack/container-hosts/bootstrap-tls',
     dockerTlsCaCertPem: DUMMY_CA_CERT,
@@ -124,12 +124,16 @@ describe('OpenStack separated-deployment (externalPlatformMode) container host d
       }),
     );
 
-    // Verify user_data injects Registry CA cert and NEVER contains a private key
+    // Verify user_data injects Registry CA cert, merges BOTH controlPlaneCidrs & platformSourceCidrs into forbidden_targets, and NEVER contains a private key
     const serverCall = createServer.mock.calls[0][0] as { userDataBase64?: string };
     const decodedUserData = Buffer.from(serverCall.userDataBase64!, 'base64').toString('utf8');
     expect(decodedUserData).toContain('/etc/docker/certs.d/10.37.129.2:5050/ca.crt');
     expect(decodedUserData).toContain('/usr/local/share/ca-certificates/cyber-range-platform-ca.crt');
     expect(decodedUserData).not.toContain('PRIVATE KEY');
+    const forbiddenBlock = decodedUserData.match(/set forbidden_targets \{[\s\S]*?\}/)?.[0] ?? '';
+    expect(forbiddenBlock).toContain('10.211.55.0/24');
+    expect(forbiddenBlock).toContain('10.37.129.2/32');
+    expect(forbiddenBlock).toContain('169.254.169.254');
 
     await driver.destroyHost(host);
     expect(deleteServer).toHaveBeenCalledWith('srv-chost-1', expect.any(Object));

@@ -452,7 +452,7 @@ export class RangeInstancesService {
       const verifyTeaching = this.teachingAccess!.guard(actor.id, id, 'teaching.instance.topology_write', scope);
       const revision = instance.draftRevision ?? 0;
       const runtime = instance.runtimeTopologyGraph;
-      const originalImages = new Map('nodes' in source ? source.nodes.map(node => [node.key, node.imageSource.assetId]) : []);
+      const originalImages = new Map('nodes' in source ? source.nodes.flatMap(node => node.imageSource ? [[node.key, node.imageSource.assetId] as const] : []) : []);
       const allowedSources = new Set((Array.isArray(runtime.nodes) ? runtime.nodes : []).filter(node => node.kind === 'ecs' && originalImages.get(node.id) === node.platformImageAssetId
         && node.platformImageAssetId && Array.isArray(node.nics) && node.nics.length === 1).map(node => String(node.id)));
       const view = (graph: Record<string, unknown>, draftRevision: number, hasDraft: boolean) => ({

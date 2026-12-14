@@ -51,6 +51,27 @@
 - 私有 Registry 对容器宿主机开放独立 TLS 端口（如 `5050` 或通过内部网关 `443`/`8443`）并强制 `htpasswd` 鉴权，绝不暴露无鉴权明文 HTTP Registry；
 - **容器宿主机 `systemd-networkd` 与控制面防越权边界**：热插拔防抢占配置（`90-cyber-range-no-dhcp-hotplug.network`）须显式限定物理网卡（`Name=en* eth*` 且 `Kind=!*`），避免误管 Docker `veth*` 虚拟网卡导致桥接断开；`OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS` 应填写 OpenStack 控制面与管理网段，避免将外部学员/客户端源 IP 误加入控制面黑名单而拦截 FIP/DNAT 回包。
 
+**可选 Caddy 引导接口源 IP 收口片段（`@bootstrap_tls`）**：
+
+当容器宿主机经由平台 Caddy 入口调用一次性 TLS 引导回呼接口 `/api/internal/container-hosts/bootstrap-tls` 时，建议在反代层追加仅放行外部网段/宿主机出口 IP 的路由规则，防止公网或无关网段探测该接口（同时保持平台 `OPENSTACK_TRUSTED_PROXY_IPS` 与 `OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS` 对齐）：
+
+```caddyfile
+@bootstrap_tls {
+    path /api/internal/container-hosts/bootstrap-tls
+    remote_ip 10.37.129.0/24 10.211.55.0/24 127.0.0.1/32
+}
+handle @bootstrap_tls {
+    uri strip_prefix /api
+    reverse_proxy api:3001
+}
+@bootstrap_tls_denied {
+    path /api/internal/container-hosts/bootstrap-tls
+}
+handle @bootstrap_tls_denied {
+    respond "Forbidden" 403
+}
+```
+
 ---
 
 ## 2. 最低 OpenStack 版本与服务/扩展清单

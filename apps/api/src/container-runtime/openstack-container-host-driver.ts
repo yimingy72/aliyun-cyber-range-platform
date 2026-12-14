@@ -480,7 +480,12 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
         dockerMtu: request.dockerMtu,
         usernsRemapRequired: request.usernsRemapRequired,
         managementSubnetCidr: infra.managementSubnetCidr,
-        controlPlaneCidrs: infra.platformSourceCidrs?.length ? infra.platformSourceCidrs : infra.controlPlaneCidrs,
+        controlPlaneCidrs: [
+          ...new Set([
+            ...(infra.controlPlaneCidrs ?? []),
+            ...(infra.platformSourceCidrs ?? []),
+          ]),
+        ],
         privateRegistryEndpoint: infra.privateRegistryEndpoint,
         privateRegistryCaCertPem: infra.privateRegistryCaCertPem,
       });

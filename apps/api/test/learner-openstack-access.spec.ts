@@ -19,6 +19,13 @@ import type { PrismaService } from '../src/database/prisma.service';
 import { LearnerInstanceAccessController } from '../src/teaching/learner-instances.controller';
 import type { TeachingClassService } from '../src/teaching/teaching-class.service';
 import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
+import {
+  checkedVisibleNodes,
+  frozenTeachingTemplate,
+  requireTeachingTemplateSource,
+  teacherTemplate,
+} from '../src/teaching/teaching-template-source';
+import { rangeLaunchConfiguration } from '../src/teaching/learner-environment-state';
 
 function makeRequest(userId: string, workspaceId: string | null = 'ws-os-1', headerWorkspace?: string): AuthenticatedPlatformRequest {
   return {
@@ -88,6 +95,7 @@ function makeOpenStackInstanceRow(overrides: Record<string, unknown> = {}) {
       state: 'in_progress',
       startedAt: past,
       deadline: future,
+      environmentCloseRequestedAt: null,
       paperSnapshot: { paperVersionId: 'pv-1' },
       participant: {
         username: 'learner-1',
@@ -273,7 +281,7 @@ describe('Learner OpenStack VNC & Container Access Routes', () => {
 
   it('issues HttpOnly container proxy-session cookie for owner and rejects non-owner with 403', async () => {
     const { controller } = buildHarness({
-      row: null,
+      row: makeOpenStackInstanceRow({ id: 'inst-ctr-1' }),
       lease: makeContainerLease(),
     });
 
@@ -306,7 +314,7 @@ describe('Learner OpenStack VNC & Container Access Routes', () => {
 
   it('issues cexec-token WebSocket exec token for owner and rejects non-owner with 403', async () => {
     const { controller } = buildHarness({
-      row: null,
+      row: makeOpenStackInstanceRow({ id: 'inst-ctr-1' }),
       lease: makeContainerLease(),
     });
 
@@ -325,6 +333,406 @@ describe('Learner OpenStack VNC & Container Access Routes', () => {
     await expect(
       controller.issueContainerExecToken(makeRequest('learner-2'), 'inst-ctr-1', {}),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('rejects non-teaching OpenStack instances, closed attempts, and null-workspace non-managers with 403 (P1-1)', async () => {
+    const nonTeachingVm = makeOpenStackInstanceRow({ teachingAttemptId: null, teachingAttempt: null });
+    const { controller: nonTeachingVmCtrl } = buildHarness({ row: nonTeachingVm });
+    await expect(nonTeachingVmCtrl.openSingleVnc(makeRequest('learner-1'), 'inst-os-1')).rejects.toMatchObject({
+      status: 403,
+    });
+
+    const nonTeachingRange = makeOpenStackInstanceRow({
+      id: 'range-non-teach',
+      instanceMode: 'range',
+      teachingAttemptId: null,
+      teachingAttempt: null,
+    });
+    const { controller: nonTeachingRangeCtrl } = buildHarness({ row: nonTeachingRange });
+    await expect(
+      nonTeachingRangeCtrl.openNodeVnc(makeRequest('learner-1'), 'range-non-teach', 'vm1'),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const nonTeachingCtr = makeOpenStackInstanceRow({
+      id: 'inst-ctr-1',
+      teachingAttemptId: null,
+      teachingAttempt: null,
+    });
+    const { controller: nonTeachingCtrCtrl } = buildHarness({
+      row: nonTeachingCtr,
+      lease: makeContainerLease(),
+    });
+    const noopRes = { setHeader: jest.fn() } as unknown as Response;
+    await expect(
+      nonTeachingCtrCtrl.issueContainerProxySession(makeRequest('learner-1'), 'inst-ctr-1', 'https', noopRes),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      nonTeachingCtrCtrl.issueContainerExecToken(makeRequest('learner-1'), 'inst-ctr-1', {}),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const { controller: missingRowCtrCtrl } = buildHarness({
+      row: null,
+      lease: makeContainerLease(),
+    });
+    await expect(
+      missingRowCtrCtrl.issueContainerExecToken(makeRequest('learner-1'), 'inst-ctr-1', {}),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const baseRow = makeOpenStackInstanceRow({ id: 'inst-ctr-1' });
+    const closedRow = makeOpenStackInstanceRow({
+      id: 'inst-ctr-1',
+      teachingAttempt: {
+        ...(baseRow.teachingAttempt as Record<string, unknown>),
+        environmentCloseRequestedAt: new Date(),
+      },
+    });
+    const { controller: closedCtrl } = buildHarness({ row: closedRow, lease: makeContainerLease() });
+    await expect(closedCtrl.openSingleVnc(makeRequest('learner-1'), 'inst-ctr-1')).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(closedCtrl.issueContainerExecToken(makeRequest('learner-1'), 'inst-ctr-1', {})).rejects.toMatchObject({
+      status: 403,
+    });
+
+    const { controller: validCtrl } = buildHarness({
+      row: makeOpenStackInstanceRow({ id: 'inst-ctr-1' }),
+      lease: makeContainerLease(),
+    });
+    await expect(validCtrl.openSingleVnc(makeRequest('learner-1', null), 'inst-ctr-1')).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(
+      validCtrl.issueContainerExecToken(makeRequest('learner-1', null), 'inst-ctr-1', {}),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      validCtrl.issueContainerProxySession(makeRequest('learner-1', null), 'inst-ctr-1', 'https', noopRes),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('enforces visibleNodes for hybrid teaching range container exec-token and proxy-session (P2-2)', async () => {
+    const hybridRangeRow = makeOpenStackInstanceRow({
+      id: 'range-hybrid-1',
+      instanceMode: 'range',
+      resourceSummary: {
+        mode: 'opentofu',
+        hostIds: { vm_pub: 'nova-pub' },
+        executionContext: {
+          cloudAccountContextId: 'ctx-os-1',
+          cloudAccountUid: 'openstack:proj-1',
+          regionId: 'RegionOne',
+        },
+      },
+    });
+    const hybridLease = makeContainerLease({
+      instanceId: 'range-hybrid-1',
+      leaseKind: 'range_exclusive',
+      deploymentDetails: {
+        deployments: [
+          { nodeKey: 'ctr_pub', containerId: 'docker-ctr-pub', status: 'running' },
+          { nodeKey: 'ctr_hidden', containerId: 'docker-ctr-hidden', status: 'running' },
+        ],
+      },
+      externalAccess: {
+        mode: 'http_proxy',
+        upstreamUrl: 'http://10.240.0.10:30080',
+        nodeKey: 'ctr_hidden',
+      } as unknown as PersistedContainerHostLease['externalAccess'],
+    });
+    const { controller } = buildHarness({
+      row: hybridRangeRow,
+      lease: hybridLease,
+      visibleNodes: [
+        { key: 'vm_pub', ports: [22] },
+        { key: 'ctr_pub', ports: [80] },
+      ],
+    });
+
+    const okExec = await controller.issueContainerExecToken(makeRequest('learner-1'), 'range-hybrid-1', {
+      nodeKey: 'ctr_pub',
+    });
+    expect(okExec.wsPath).toBe('/ws/openstack/containers/range-hybrid-1/exec');
+
+    await expect(
+      controller.issueContainerExecToken(makeRequest('learner-1'), 'range-hybrid-1', { nodeKey: 'ctr_hidden' }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const noopRes = { setHeader: jest.fn() } as unknown as Response;
+    await expect(
+      controller.issueContainerProxySession(makeRequest('learner-1'), 'range-hybrid-1', 'https', noopRes),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('includes kind=container nodes in teaching-template-source and hybrid getLearnerView (P2-2)', async () => {
+    const version = {
+      id: 'ver-hybrid-1',
+      templateId: 'tpl-hybrid-1',
+      cloudWorkspaceId: 'ws-os-1',
+      version: '1.0.0',
+      status: 'published',
+      publishedAt: new Date('2026-12-14T00:00:00.000Z'),
+      modulePathOrRef: 'infra/opentofu/modules/openstack',
+      topologyGraph: {
+        nodes: [
+          { id: 'r1', kind: 'router', label: 'Router' },
+          { id: 'sw1', kind: 'switch', label: 'Subnet' },
+          {
+            id: 'vm_pub',
+            kind: 'ecs',
+            label: 'Target VM',
+            platformImageAssetId: 'asset-vm-1',
+            imageId: 'glance-img-1',
+            imageStrategy: { mode: 'fixed', imageId: 'glance-img-1' },
+          },
+          {
+            id: 'ctr_web',
+            kind: 'container',
+            label: 'Web Container',
+            image: '10.37.129.2:5050/lab/alpine-web:v1',
+          },
+        ],
+      },
+      topologySpec: {
+        hosts: [{ key: 'vm_pub', name: 'Target VM' }],
+        containers: [{ key: 'ctr_web', name: 'Web Container', image: '10.37.129.2:5050/lab/alpine-web:v1' }],
+      },
+      scenarioTemplateSpec: {
+        metadata: { cloudProvider: 'openstack' },
+        topology: { defaultRegion: 'RegionOne', defaultZoneId: 'nova' },
+        hosts: [
+          {
+            key: 'vm_pub',
+            platformImageAssetId: 'asset-vm-1',
+            imageId: 'glance-img-1',
+            imagePolicyRef: 'pol-vm',
+          },
+        ],
+        containers: [{ key: 'ctr_web', name: 'Web Container', image: '10.37.129.2:5050/lab/alpine-web:v1' }],
+        runtimePreferences: {
+          imagePolicies: [
+            {
+              key: 'pol-vm',
+              mode: 'fixed',
+              platformImageAssetId: 'asset-vm-1',
+              imageId: 'glance-img-1',
+            },
+          ],
+        },
+      },
+      compiledProvisionSpec: {
+        identity: { cloudProvider: 'openstack' },
+        hosts: [
+          {
+            key: 'vm_pub',
+            platformImageAssetId: 'asset-vm-1',
+            imageId: 'glance-img-1',
+            imagePolicyKey: 'pol-vm',
+          },
+        ],
+        containers: [{ key: 'ctr_web', name: 'Web Container', image: '10.37.129.2:5050/lab/alpine-web:v1' }],
+        runtimeSelections: {
+          imagePolicies: {
+            'pol-vm': {
+              mode: 'fixed',
+              platformImageAssetId: 'asset-vm-1',
+              imageId: 'glance-img-1',
+            },
+          },
+        },
+      },
+      compiledSpec: {
+        resources: [
+          {
+            id: 'vm_pub',
+            type: 'host',
+            config: {
+              platformImageAssetId: 'asset-vm-1',
+              imageId: 'glance-img-1',
+              imageStrategy: { mode: 'fixed', imageId: 'glance-img-1' },
+            },
+          },
+        ],
+      },
+      variableSchema: {},
+      outputSchema: {},
+      defaultNetworkPolicy: {},
+    };
+
+    const imgMod = await import('../src/teaching/teaching-image-source');
+    const imgSpy = jest.spyOn(imgMod, 'requireTeachingImageSource').mockResolvedValue({
+      assetId: 'asset-vm-1',
+      name: 'Ubuntu 24.04',
+      sourceSnapshotId: 'snap-1',
+      cloudWorkspaceId: 'ws-os-1',
+      provider: 'openstack',
+      cloudAccountUid: 'openstack:proj-1',
+      cloudAccountContextId: 'ctx-os-1',
+      regionId: 'RegionOne',
+      zoneId: 'nova',
+      imageId: 'glance-img-1',
+      sourceScope: 'public',
+    });
+
+    try {
+      const txMock = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'tpl-hybrid-1', name: 'Hybrid Lab', provider: 'openstack' }]),
+        rangeTemplateVersion: {
+          findFirstOrThrow: jest.fn().mockResolvedValue(version),
+        },
+      };
+      const source = await requireTeachingTemplateSource(
+        txMock as unknown as Parameters<typeof requireTeachingTemplateSource>[0],
+        'ws-os-1',
+        'ver-hybrid-1',
+      );
+      expect(source.nodes).toHaveLength(2);
+      expect(source.nodes[1]).toEqual({
+        key: 'ctr_web',
+        name: 'Web Container',
+        kind: 'container',
+        containerImage: '10.37.129.2:5050/lab/alpine-web:v1',
+      });
+      expect(frozenTeachingTemplate(source)).toEqual(source);
+      expect(teacherTemplate(source).nodes).toEqual([
+        { key: 'vm_pub', name: 'Target VM' },
+        { key: 'ctr_web', name: 'Web Container', kind: 'container' },
+      ]);
+      const visible = checkedVisibleNodes(
+        [
+          { key: 'vm_pub', ports: [22] },
+          { key: 'ctr_web', ports: [80] },
+        ],
+        source,
+      );
+      const launchCfg = rangeLaunchConfiguration({
+        userId: 'learner-1',
+        workspaceId: 'ws-os-1',
+        target: { attemptId: 'attempt-1', paperItemId: 'paper-item-1' },
+        taskId: 'task-1',
+        paperVersionId: 'pv-1',
+        classId: 'class-1',
+        environmentLimit: 2,
+        deadline: new Date(Date.now() + 3600_000),
+        question: { id: 'paper-item-1', type: 'practical', templateSource: source, visibleNodes: visible },
+      } as Parameters<typeof rangeLaunchConfiguration>[0]);
+      expect(launchCfg?.nodes).toEqual([
+        { key: 'vm_pub', name: 'Target VM', ports: [22] },
+        { key: 'ctr_web', name: 'Web Container', kind: 'container', ports: [80] },
+      ]);
+
+      // Verify getLearnerView returns both VM and container nodes with OpenStack capabilities
+      const hybridRow = makeOpenStackInstanceRow({
+        id: 'range-hybrid-view-1',
+        instanceMode: 'range',
+        resourceSummary: {
+          mode: 'opentofu',
+          hostIds: { vm_pub: 'nova-vm-1' },
+          executionContext: {
+            cloudAccountContextId: 'ctx-os-1',
+            cloudAccountUid: 'openstack:proj-1',
+            regionId: 'RegionOne',
+            zoneId: 'nova',
+          },
+        },
+      });
+      const hybridLease = makeContainerLease({
+        instanceId: 'range-hybrid-view-1',
+        leaseKind: 'range_exclusive',
+        deploymentDetails: {
+          deployments: [{ nodeKey: 'ctr_web', containerId: 'docker-ctr-web', status: 'running' }],
+        },
+        externalAccess: {
+          mode: 'http_proxy',
+          upstreamUrl: 'http://10.37.129.155:30080',
+        },
+      });
+      const readTeachingRangeNodes = jest.fn().mockResolvedValue({
+        facts: new Map([['vm_pub', { state: 'running', ip: '10.37.129.120' }]]),
+      });
+      const txView = {
+        rangeInstance: {
+          findMany: jest.fn().mockResolvedValue([hybridRow]),
+          count: jest.fn().mockResolvedValue(1),
+        },
+        provisionJob: { findMany: jest.fn().mockResolvedValue([]) },
+        idempotentOperation: { findMany: jest.fn().mockResolvedValue([]) },
+      };
+      const dbView = {
+        $transaction: jest.fn((cb: (txClient: typeof txView) => unknown) => cb(txView)),
+        rangeInstance: {
+          findUnique: jest.fn().mockResolvedValue({ runtimeTopologyGraph: version.topologyGraph }),
+        },
+      } as unknown as PrismaService;
+      const persistenceView = {
+        listLeases: jest.fn().mockResolvedValue([hybridLease]),
+      } as unknown as ContainerHostPoolPersistenceService;
+      const service = new TeachingInstancesService(
+        dbView,
+        {} as TeachingClassService,
+        { readTeachingRangeNodes } as unknown as RangeInstanceNodeActionsService,
+        undefined,
+        undefined,
+        persistenceView,
+        execTerminal,
+        proxyAuth,
+      );
+      const scopeMod = await import('../src/teaching/learner-instance-scope');
+      const envMod = await import('../src/teaching/learner-environment-state');
+      const resolveSpy = jest.spyOn(scopeMod, 'resolveLearnerInstanceTarget').mockResolvedValue({
+        userId: 'learner-1',
+        workspaceId: 'ws-os-1',
+        target: { attemptId: 'attempt-1', paperItemId: 'paper-item-1' },
+        taskId: 'task-1',
+        paperVersionId: 'pv-1',
+        classId: 'class-1',
+        environmentLimit: 2,
+        question: { id: 'paper-item-1', type: 'practical', templateSource: source, visibleNodes: visible },
+        deadline: new Date(Date.now() + 3600_000),
+      } as Awaited<ReturnType<typeof scopeMod.resolveLearnerInstanceTarget>>);
+      const envSpy = jest.spyOn(envMod, 'learnerEnvironmentState').mockResolvedValue({
+        ports: [],
+        nodes: launchCfg!.nodes,
+        configured: true,
+        environment: {
+          mode: 'range',
+          source: 'ready',
+          used: 1,
+          limit: 2,
+          deadline: new Date(Date.now() + 3600_000).toISOString(),
+          canLaunch: false,
+        },
+      });
+      try {
+        const view = await service.getLearnerView(makeRequest('learner-1'), {
+          attemptId: 'attempt-1',
+          paperItemId: 'paper-item-1',
+        });
+        expect(readTeachingRangeNodes).toHaveBeenCalledWith(expect.anything(), ['vm_pub']);
+        expect(view.items).toHaveLength(1);
+        const item = view.items[0] as { nodes: Array<Record<string, unknown>> };
+        expect(item.nodes).toHaveLength(2);
+        expect(item.nodes[0]).toMatchObject({
+          id: 'vm_pub',
+          kind: 'vm',
+          canOpenVnc: true,
+          canExecTerminal: false,
+          httpProxyEnabled: false,
+        });
+        expect(item.nodes[1]).toMatchObject({
+          id: 'ctr_web',
+          kind: 'container',
+          state: 'running',
+          canOpenVnc: false,
+          canExecTerminal: true,
+          httpProxyEnabled: true,
+          proxyPath: '/container-proxy/range-hybrid-view-1/',
+        });
+      } finally {
+        resolveSpy.mockRestore();
+        envSpy.mockRestore();
+      }
+    } finally {
+      imgSpy.mockRestore();
+    }
   });
 
   it('rejects non-running instances with 409 and cross-workspace headers with 403', async () => {

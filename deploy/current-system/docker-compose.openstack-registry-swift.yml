@@ -19,6 +19,7 @@ services:
       REGISTRY_STORAGE_SWIFT_REGION: ${REGISTRY_STORAGE_SWIFT_REGION:-RegionOne}
       REGISTRY_STORAGE_SWIFT_CONTAINER: ${REGISTRY_STORAGE_SWIFT_CONTAINER:-cyber-range-registry}
       REGISTRY_STORAGE_SWIFT_AUTHVERSION: ${REGISTRY_STORAGE_SWIFT_AUTHVERSION:-3}
+      REGISTRY_STORAGE_REDIRECT_DISABLE: ${REGISTRY_STORAGE_REDIRECT_DISABLE:-true}
     volumes: !override
       - ./registry-swift.yml:/etc/docker/registry/config.yml:ro
       - ${OPENSTACK_REGISTRY_HTPASSWD_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry-auth/htpasswd}:/etc/docker/registry/htpasswd:ro
