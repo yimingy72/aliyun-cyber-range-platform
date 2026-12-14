@@ -254,16 +254,16 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
         id={(row) => row.attemptId}
         empty={kind === 'practice' ? '暂无可查看的练习成绩。' : list.data?.nextCheckAt ? '开放时段结束并完成判分后，成绩会自动显示。' : '暂无可查看的成绩。'}
         columns={(!kind && !taskId ? [
-          { id: 'title', label: '任务', width: '24%', minWidth: '9.5rem', priority: 'primary' },
-          { id: 'class', label: '班级', width: '19%', minWidth: '8.5rem', priority: 'detail' },
-          { id: 'kind', label: '类型', width: '8%', minWidth: '4.5rem', priority: 'tertiary' },
+          { id: 'title', label: '任务', width: '23%', minWidth: '9.5rem', priority: 'primary' },
+          { id: 'class', label: '班级', width: '21%', minWidth: '8.5rem', priority: 'detail' },
+          { id: 'kind', label: '类型', width: '7%', minWidth: '4.5rem', priority: 'tertiary' },
           { id: 'number', label: '轮次', width: '9%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
           { id: 'score', label: '本轮得分', width: '11%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
           { id: 'aggregate', label: list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '13%', minWidth: '8.5rem', priority: 'tertiary', align: 'left' },
           { id: 'endedAt', label: '交卷时间', width: '16%', minWidth: '10.5rem', priority: 'secondary', align: 'left' },
         ] : [
-          { id: 'title', label: '任务', width: '27%', minWidth: '9.5rem', priority: 'primary' },
-          { id: 'class', label: '班级', width: '20%', minWidth: '8.5rem', priority: 'detail' },
+          { id: 'title', label: '任务', width: '25%', minWidth: '9.5rem', priority: 'primary' },
+          { id: 'class', label: '班级', width: '22%', minWidth: '8.5rem', priority: 'detail' },
           { id: 'number', label: '轮次', width: '10%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
           { id: 'score', label: '本轮得分', width: '12%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
           { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '14%', minWidth: '8.5rem', priority: 'tertiary', align: 'left' },

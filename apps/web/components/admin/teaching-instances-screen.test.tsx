@@ -62,7 +62,7 @@ it('sends the three drill-down filters and shows a read-only class with no relea
   const { rerender } = render(<TeachingInstancesScreen mode="range" />);
   expect(screen.getByRole('link', { name: '返回任务' }).getAttribute('href')).toBe(origin);
   expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['编排名称', '班级', '学员', '班级任务', '题目', '节点数', '使用截止', '状态', '操作']);
-  expect([...screen.getByRole('table', { name: '编排实例' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['15%', '14%', '12%', '13%', '13%', '6%', '12%', '8%', '7%']);
+  expect([...screen.getByRole('table', { name: '编排实例' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['16%', '14%', '12%', '12%', '13%', '6%', '12%', '8%', '7%']);
   expect(screen.getByRole('columnheader', { name: '节点数' }).getAttribute('data-align')).toBe('left');
   expect(screen.getByRole('columnheader', { name: '使用截止' }).getAttribute('data-align')).toBe('left');
   expect(screen.queryByRole('columnheader', { name: 'IP 地址' })).toBeNull();

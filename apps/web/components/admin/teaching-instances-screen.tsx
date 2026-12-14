@@ -137,10 +137,10 @@ function instanceColumns(mode: Mode): readonly AdminDataColumn[] {
     ];
   }
   return [
-    { id: 'name', label: '编排名称', priority: 'primary', width: '15%', minWidth: '8rem' },
+    { id: 'name', label: '编排名称', priority: 'primary', width: '16%', minWidth: '8rem' },
     { id: 'className', label: '班级', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
     { id: 'username', label: '学员', priority: 'secondary', width: '12%', minWidth: '7rem' },
-    { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '13%', minWidth: '7rem' },
+    { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '12%', minWidth: '7rem' },
     { id: 'questionName', label: '题目', priority: 'detail', width: '13%', minWidth: '7rem' },
     { id: 'connection', label: '节点数', priority: 'secondary', width: '6%', minWidth: '4.5rem', align: 'left' },
     { id: 'deadline', label: '使用截止', priority: 'secondary', width: '12%', minWidth: '8.5rem', align: 'left' },
