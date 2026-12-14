@@ -723,29 +723,40 @@ describe('ImageCenterScreen', () => {
     const widthsByField = (table: HTMLElement) => Object.fromEntries(
       Array.from(table.querySelectorAll('col'), col => [col.dataset.denseColumn, col.style.getPropertyValue('--admin-column-width')]),
     );
-    const platformWidths = widthsByField(screen.getByRole('table', { name: '平台镜像' }));
+    const platformTable = screen.getByRole('table', { name: '平台镜像' });
+    expect(within(platformTable).getAllByRole('columnheader').map(header => header.textContent?.trim())).toEqual([
+      '镜像名', '镜像类型', '镜像 ID', '区域', '标签', '创建人', '操作',
+    ]);
+    const platformWidths = widthsByField(platformTable);
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '我的镜像' }));
     expect(await screen.findByText('My Ubuntu 22.04')).toBeTruthy();
-    expect(within(screen.getByRole('table', { name: '我的镜像' })).queryByText(/来源：/)).toBeNull();
+    const mineTable = screen.getByRole('table', { name: '我的镜像' });
+    expect(within(mineTable).queryByText(/来源：/)).toBeNull();
+    expect(within(mineTable).getAllByRole('columnheader').map(header => header.textContent?.trim())).toEqual([
+      '镜像名', '镜像类型', '镜像 ID', '区域', '标签', '创建人', '状态', '操作',
+    ]);
     expect(screen.getByText('test')).toBeTruthy();
 
-    const mineWidths = widthsByField(screen.getByRole('table', { name: '我的镜像' }));
-    for (const field of ['name', 'type', 'imageId', 'createdBy', 'actions']) {
-      expect(mineWidths[field]).toBe(platformWidths[field]);
-    }
-    expect(platformWidths.name).toBe('auto');
-    expect(platformWidths.imageId).toContain('14rem');
-    expect(platformWidths.actions).toBe('9.5rem');
-    expect(platformWidths).not.toHaveProperty('status');
-    expect(mineWidths).toHaveProperty('status');
+    const mineWidths = widthsByField(mineTable);
+    expect(platformWidths).toEqual({
+      name: '22%', type: '8%', imageId: '20%', region: '9%', tags: '15%', createdBy: '12%', actions: '14%',
+    });
+    expect(mineWidths).toEqual({
+      name: '21%', type: '7%', imageId: '19%', region: '8%', tags: '13%', createdBy: '10%', status: '8%', actions: '14%',
+    });
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '云上镜像来源' }));
     expect(within(await screen.findByRole('group', { name: '云上镜像来源切换' })).getByRole('button', { name: '阿里云自定义镜像' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: '同步镜像' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '同步自定义镜像' })).toBeNull();
     const cloudTable = screen.getByRole('table', { name: '阿里云自定义镜像' });
-    expect(widthsByField(cloudTable)).toMatchObject({ imageId: platformWidths.imageId, actions: '10.5rem' });
+    expect(within(cloudTable).getAllByRole('columnheader').map(header => header.textContent?.trim())).toEqual([
+      '镜像名', '镜像 ID', '区域', '操作系统', '状态', '操作',
+    ]);
+    expect(widthsByField(cloudTable)).toEqual({
+      name: '28%', imageId: '22%', region: '10%', os: '16%', status: '10%', actions: '14%',
+    });
     expect(within(cloudTable).getByRole('columnheader', { name: '操作系统' })).toBeTruthy();
     expect(await within(cloudTable).findByRole('cell', { name: 'Ubuntu 22.04' })).toBeTruthy();
     expect(within(cloudTable).queryByText(/平台：/)).toBeNull();

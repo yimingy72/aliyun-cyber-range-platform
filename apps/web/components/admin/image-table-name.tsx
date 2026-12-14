@@ -16,7 +16,7 @@ export function ImageTableName({ name, summary, details, children }: {
     <Popover>
       <PopoverTrigger asChild>
         <button type="button" aria-label={`查看镜像详情 ${name}`} title={name}
-          className="block max-w-full cursor-pointer truncate text-left underline decoration-dotted underline-offset-4">
+          className="block max-w-full cursor-pointer truncate text-left no-underline underline-offset-4 hover:underline focus-visible:underline">
           {name}
         </button>
       </PopoverTrigger>

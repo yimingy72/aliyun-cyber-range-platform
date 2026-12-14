@@ -26,7 +26,7 @@ import { useAdminRouteIsActive } from './admin-page-cache';
 import { BillingAmounts, BillingDocumentBadge, billingDocumentLabels, canActivateBillingRow } from './billing-entry-badges';
 import { downloadCsv, getDefaultRange } from './billing-workbench-utils';
 import { useCloudWorkspace } from './cloud-workspace-provider';
-import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
 import { AdminWorkbenchControls } from './shared/admin-workbench-controls';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
@@ -35,16 +35,15 @@ import { useAdminSession } from './use-admin-session';
 import ledger from './billing-tables.module.css';
 
 const columns:readonly AdminDataColumn[]=[
-  {id:'name',label:'账目',priority:'primary',width:'auto',minWidth:'10rem'},
-  {id:'creator',label:'创建人',priority:'primary',width:'clamp(7rem, 11cqi, 10rem)',minWidth:'7rem'},
-  {id:'type',label:'类型',priority:'secondary',width:'6.75rem'},
-  {id:'amount',label:'已出账金额',priority:'primary',width:'clamp(10rem, 17cqi, 15rem)',minWidth:'10rem',align:'right'},
-  {id:'status',label:'出账状态',priority:'primary',width: ADMIN_TABLE_WIDTHS.status},
-  {id:'created',label:'创建时间',priority:'tertiary',width: ADMIN_TABLE_WIDTHS.dateTime},
-  {id:'action',label:'操作',priority:'primary',width:'6.5rem',minWidth:'6.5rem'},
+  {id:'name',label:'账目',priority:'primary',width:'26%',minWidth:'10rem'},
+  {id:'type',label:'类型',priority:'secondary',width:'10%',minWidth:'5.5rem'},
+  {id:'created',label:'创建时间',priority:'tertiary',width:'16%',minWidth:'10.5rem',align:'left'},
+  {id:'creator',label:'创建人',priority:'primary',width:'13%',minWidth:'7rem'},
+  {id:'status',label:'出账状态',priority:'primary',width:'11%',minWidth:'6.5rem'},
+  {id:'amount',label:'已出账金额',priority:'primary',width:'13%',minWidth:'9.5rem',align:'right'},
+  {id:'action',label:'操作',priority:'primary',width:'11%',minWidth:'6.5rem'},
 ];
 const kinds:Record<BillingEntry['kind'],string>={single:'单实例',range:'编排实例',platform_image:'镜像 / 快照',platform_bucket:'对象存储',resource:'独立资源',platform_import:'镜像上传'};
-const uses:Record<string,string>={creating:'创建中',active:'使用中',partially_released:'部分回收',released:'已回收',failed:'任务失败',allocation_ended:'费用归属结束'};
 const billStatuses=['','issued','partial','unissued','not_applicable','pending'] as const;
 const validBillingRange=({startAt,endAt}:BillingRange)=>Boolean(parseLocalDate(startAt,false)&&parseLocalDate(endAt,false)&&startAt<=endAt);
 const LegacyBillingScreen = dynamic(() => import('./billing-legacy-screen').then(module => module.LegacyBillingScreen), {
@@ -194,20 +193,20 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
     const kind=batch?entry.kind==='range'?'编排批次':'实例批次':kinds[entry.kind];
     const isPlatformEntry=view==='platform'||entry.kind==='platform_image'||entry.kind==='platform_bucket'||entry.kind==='platform_import';
     const creator=entry.ownerUsername?.trim()||entry.ownerUserId?.trim()||(isPlatformEntry?'平台公共':'');
-    const subtext=batch?`${entry.members?.length} 个实例`:entry.sourceInstanceName??uses[entry.lifecycleStatus];
     const created=formatAdminDateTime(entry.createdAt);
     const metadata=[!visibleColumns.some(column=>column.id==='type')&&kind,!visibleColumns.some(column=>column.id==='created')&&created].filter(Boolean).join(' · ');
     const values:Record<string,ReactNode>={
-      name:<div className={`grid min-w-0 gap-1 ${child?'pl-6':''}`}>
-        <AdminDataTableText className="font-medium">{entry.name}</AdminDataTableText>
-        {subtext&&<span className="truncate text-xs text-muted-foreground">{subtext}</span>}
-        {metadata&&<span className="whitespace-normal text-xs text-muted-foreground">{metadata}</span>}
-      </div>,
-      creator:creator||<span className="text-muted-foreground">—</span>,
+      name:metadata
+        ?<div className={`grid min-w-0 gap-1 ${child?'pl-6':''}`}>
+          <AdminDataTableText className="font-medium">{entry.name}</AdminDataTableText>
+          <span className="whitespace-normal text-xs text-muted-foreground">{metadata}</span>
+        </div>
+        :<AdminDataTableText className={child?'pl-6 font-medium':'font-medium'}>{entry.name}</AdminDataTableText>,
       type:kind,
+      created:<span className="text-xs tabular-nums text-muted-foreground">{created}</span>,
       status:<BillingDocumentBadge entry={entry}/>,
+      creator:creator||<span className="text-muted-foreground">—</span>,
       amount:<span className={batch?'font-semibold':'font-medium'}><BillingAmounts amounts={entry.amounts}/></span>,
-      created:<span className="text-xs text-muted-foreground">{created}</span>,
       action:<Button id={`${actionPrefix}-${entry.id}`} variant="outline" size="sm" type="button" className="min-w-16 px-2 text-xs"
         aria-label={batch?`${isExpanded?'收起':'展开'}批次 ${entry.name}`:`查看 ${entry.name} 账单详情`}
         aria-expanded={batch?isExpanded:undefined} aria-haspopup={batch?undefined:'dialog'} onClick={activate}>

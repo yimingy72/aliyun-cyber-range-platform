@@ -87,7 +87,9 @@ describe('lifecycle billing interactions', () => {
       expect(actionHeader.className).not.toContain('text-right');
       expect(row('无账单靶机').querySelector('[data-column-id="action"]')?.className).not.toContain('text-right');
       const headers = within(table).getAllByRole('columnheader').map(header => header.textContent?.trim());
-      expect(headers).toEqual(['账目', '创建人', '类型', '已出账金额', '出账状态', '创建时间', '操作']);
+      expect(headers).toEqual(['账目', '类型', '创建时间', '创建人', '出账状态', '已出账金额', '操作']);
+      const colWidths = Array.from(table.querySelectorAll('col'), col => col.style.width);
+      expect(colWidths).toEqual(['26%', '10%', '16%', '13%', '11%', '13%', '11%']);
     } finally {
       delete document.documentElement.dataset.platformTheme;
     }
@@ -111,23 +113,24 @@ describe('lifecycle billing interactions', () => {
     await screen.findByRole('button', { name: '查看 无账单靶机 账单详情' });
 
     const singleRow = row('无账单靶机');
-    expect(singleRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('alice');
+    expect(singleRow.querySelector('[data-column-id="name"]')?.textContent).toBe('无账单靶机');
     expect(singleRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('alice');
 
     const missingRow = row('缺失创建人靶机');
-    expect(missingRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('平台公共');
+    expect(missingRow.querySelector('[data-column-id="name"]')?.textContent).toBe('缺失创建人靶机');
     expect(missingRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('—');
 
+    const batchButtonRow = screen.getByRole('button', { name: '展开批次 演练批次' }).closest('tr')!;
+    expect(batchButtonRow.querySelector('[data-column-id="name"]')?.textContent).toBe('演练批次');
     fireEvent.click(screen.getByRole('button', { name: '展开批次 演练批次' }));
     const childRow = row('批次子实例');
-    expect(childRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('bob-id');
+    expect(childRow.querySelector('[data-column-id="name"]')?.textContent).toBe('批次子实例');
     expect(childRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('bob-id');
 
     fireEvent.click(screen.getByRole('button', { name: '平台费用' }));
     await screen.findByRole('button', { name: '查看 公共基础镜像 账单详情' });
     const platformRow = row('公共基础镜像');
-    expect(platformRow.querySelector('[data-column-id="name"]')?.textContent).not.toContain('平台公共');
-    expect(platformRow.querySelector('[data-column-id="name"]')?.textContent).toContain('母镜像打包机');
+    expect(platformRow.querySelector('[data-column-id="name"]')?.textContent).toBe('公共基础镜像');
     expect(platformRow.querySelector('[data-column-id="creator"]')?.textContent).toBe('平台公共');
   });
 
@@ -224,7 +227,7 @@ describe('lifecycle billing interactions', () => {
     expect(row('镜像校验失败').textContent).toContain('无需出账');
     expect(row('镜像校验失败').textContent).not.toContain('0.00');
     expect(row('历史创建待核验').textContent).toContain('待核验');
-    expect(row('历史创建待核验').textContent).toContain('已回收');
+    expect(row('历史创建待核验').querySelector('[data-column-id="name"]')?.textContent).toBe('历史创建待核验');
     fireEvent.keyDown(screen.getByRole('button',{name:'出账状态：全部状态'}),{key:'Enter'});
     fireEvent.click(await screen.findByRole('menuitemradio',{name:'无需出账 1'}));
     await waitFor(()=>expect(calls('/admin/billing/entries').at(-1)?.[0].toString()).toContain('billStatus=not_applicable'));

@@ -2,7 +2,7 @@
 
 import { AdminNotice } from './shared/admin-notice';
 import { TableLoadingState } from './shared/table-loading-state';
-import { ADMIN_TABLE_WIDTHS, AdminDataTable, AdminDataTableCell, TableEmptyState } from './shared/admin-data-table';
+import { AdminDataTable, AdminDataTableCell, TableEmptyState, type AdminDataColumn } from './shared/admin-data-table';
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -17,12 +17,12 @@ import { useCloudWorkspace } from './cloud-workspace-provider';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 
-const exportColumns = [
-  { id: 'name', label: '镜像 / 来源', priority: 'primary', width: 'auto', minWidth: '7rem' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '10rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: ADMIN_TABLE_WIDTHS.dateTime },
-  { id: 'actions', label: '操作', priority: 'primary', width: '7rem' },
-] as const;
+const exportColumns: readonly AdminDataColumn[] = [
+  { id: 'name', label: '镜像 / 来源', priority: 'primary', width: '38%', minWidth: '10rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '25%', minWidth: '10.5rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '22%', minWidth: '9rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '15%', minWidth: '7rem' },
+];
 
 const STATES: Record<PackedImageTask['state'], string> = {
   pending: '等待回执', creating: '创建 / 核验中', unconfirmed: '提交结果待确认', blocked: '核验受阻',
@@ -194,7 +194,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
       </section> : <>
       <div className="admin-table-scroll max-h-[min(28rem,54dvh)]" role="region" tabIndex={0} aria-label="镜像导出记录">
         <AdminDataTable label="镜像导出记录" columns={exportColumns}>
-          {([nameColumn, statusColumn, createdColumn, actionsColumn], visible) => <>
+          {([nameColumn, createdColumn, statusColumn, actionsColumn], visible) => <>
             {!filtered.length && (loading ? <TableLoadingState columnCount={exportColumns.length} rowCount={2} label="正在读取导出记录" />
               : error ? <TableRow><TableCell colSpan={exportColumns.length}>记录暂不可读，请刷新重试。</TableCell></TableRow>
               : <TableEmptyState columnCount={exportColumns.length} title={search ? '没有匹配的导出记录。' : '暂无导出记录。'} description={search ? undefined : '可从实例的“打包为镜像”操作创建。'} />)}
@@ -213,8 +213,8 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
                     <time className="block text-xs text-muted-foreground" dateTime={task.createdAt}><span className="sr-only">创建时间</span>{created}</time>
                   </div>}
                 </AdminDataTableCell>
-                <AdminDataTableCell column={statusColumn} className="whitespace-normal">{state}</AdminDataTableCell>
                 <AdminDataTableCell column={createdColumn} className="whitespace-normal text-xs"><time dateTime={task.createdAt}>{created}</time></AdminDataTableCell>
+                <AdminDataTableCell column={statusColumn} className="whitespace-normal">{state}</AdminDataTableCell>
                 <AdminDataTableCell column={actionsColumn}><Button type="button" size="sm" variant="outline" aria-label={`查看详情 ${task.displayName}`} onClick={() => setSelectedId(task.id)}>查看详情</Button></AdminDataTableCell>
               </TableRow>;
             })}

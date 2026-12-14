@@ -20,11 +20,11 @@ import { AdminSelectField } from './shared/admin-select-field';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const columns: readonly AdminDataColumn[] = [
-  imageNameColumn,
-  imageTypeColumn,
-  { ...imageIdColumn, label: '阿里云镜像 ID' },
-  { id: 'creator', label: '创建人', priority: 'tertiary', width: '11rem' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: '8.5rem' },
+  { ...imageNameColumn, width: '32%', minWidth: '10rem' },
+  { ...imageTypeColumn, width: '12%', minWidth: '5.5rem' },
+  { ...imageIdColumn, label: '阿里云镜像 ID', width: '26%', minWidth: '12rem' },
+  { id: 'creator', label: '创建人', priority: 'tertiary', width: '16%', minWidth: '7rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '8.5rem' },
 ];
 
 type MogongImage = MogongImageCatalog['items'][number];
@@ -215,7 +215,7 @@ export function MogongImageCatalogView({ apiBaseUrl, actionHost, filterHost, tok
             return (
               <TableRow key={item.id}>
                 <AdminDataTableCell column={nameColumn!}>
-                  <ImageTableName name={item.name} summary={displayed.includes(imageTypeColumn) ? undefined : `${type} · ${item.creator || '—'}`}
+                  <ImageTableName name={item.name} summary={displayed.some(column => column.id === 'type') ? undefined : `${type} · ${item.creator || '—'}`}
                     details={{ 镜像类型: type, '阿里云镜像 ID': item.imageId || '—', 创建人: item.creator || '—', 状态: status }} />
                 </AdminDataTableCell>
                 <AdminDataTableCell column={typeColumn!}>{type}</AdminDataTableCell>

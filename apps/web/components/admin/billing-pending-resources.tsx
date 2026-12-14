@@ -9,10 +9,10 @@ import { AdminDataTable, AdminDataTableCell, type AdminDataColumn } from './shar
 import { TableRow } from '@/components/ui/table';
 
 const COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'resource', label: '资源', priority: 'primary', width: '15rem' },
-  { id: 'owner', label: '所属用户 / 实例', priority: 'primary', width: '15rem' },
-  { id: 'period', label: '资源计费起止', priority: 'primary', width: '13rem' },
-  { id: 'reason', label: '待补齐原因', priority: 'primary' },
+  { id: 'resource', label: '资源', priority: 'primary', width: '26%', minWidth: '12rem' },
+  { id: 'owner', label: '所属用户 / 实例', priority: 'primary', width: '26%', minWidth: '12rem' },
+  { id: 'period', label: '资源计费起止', priority: 'primary', width: '20%', minWidth: '11rem', align: 'left' },
+  { id: 'reason', label: '待补齐原因', priority: 'primary', width: '28%', minWidth: '14rem' },
 ];
 
 export function formatBillingResourceType(type: string) {

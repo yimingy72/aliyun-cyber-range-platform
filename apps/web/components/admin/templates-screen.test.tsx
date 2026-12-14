@@ -251,7 +251,7 @@ describe('TemplatesScreen', () => {
     expect(screen.queryByRole('button', { name: '新建拓扑' })).toBeNull();
     expect(screen.queryByRole('button', { name: '创建实例' })).toBeNull();
     expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
-    expect(screen.getByRole('table', { name: '拓扑列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toContain('10.25rem');
+    expect(screen.getByRole('table', { name: '拓扑列表' }).querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe('14%');
     fireEvent.click(within(row).getByRole('button', { name: '查看拓扑' }));
     const url = new URL(pushMock.mock.calls[0][0], 'http://localhost');
     expect(url.pathname).toBe('/admin/scenarios/public-20');
@@ -404,8 +404,19 @@ describe('TemplatesScreen', () => {
     expect(screen.getByRole('columnheader', { name: '状态' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
     const table = screen.getByRole('table', { name: '拓扑列表' });
-    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="template"]')?.style.width).toBe('auto');
-    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toContain('--range-column-scale');
+    expect(within(table).getAllByRole('columnheader').map((header) => header.textContent?.trim())).toEqual([
+      '拓扑名称',
+      '拓扑概览',
+      '拓扑描述',
+      '创建人',
+      '状态',
+      '操作',
+    ]);
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="template"]')?.style.width).toBe('22%');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="topology"]')?.style.width).toBe('17%');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="description"]')?.style.width).toBe('29%');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.style.width).toBe('14%');
+    expect(table.querySelector<HTMLTableColElement>('col[data-dense-column="actions"]')?.dataset.proportional).toBe('true');
     expect(screen.queryByText('模板')).toBeNull();
     expect(screen.queryByText('状态与版本 / 操作')).toBeNull();
     expect(screen.queryByText('名称 / 标识 / 描述')).toBeNull();
@@ -433,16 +444,12 @@ describe('TemplatesScreen', () => {
 
     const publishedRow = screen.getByRole('row', { name: /企业攻防靶场/ });
     expect(publishedRow.querySelector('[data-column-id="status"] [data-status="published"]')?.textContent).toBe('已发布');
-    const expand = within(publishedRow).getByRole('button', { name: '展开拓扑详情 企业攻防靶场' });
-    fireEvent.click(expand);
-    const details = publishedRow.nextElementSibling!;
-    expect(details.textContent).toContain('区域 2');
-    expect(details.textContent).toContain('主机 2');
-    expect(details.textContent).toContain('节点 3');
-    expect(details.textContent).toContain('创建人 未记录');
-    expect(details.textContent).toContain('暂无描述');
-    fireEvent.click(expand);
-    expect(details.isConnected).toBe(false);
+    expect(within(publishedRow).queryByRole('button', { name: /展开拓扑详情/ })).toBeNull();
+    expect(publishedRow.querySelector('[data-column-id="topology"]')?.textContent).toContain('区域 2');
+    expect(publishedRow.querySelector('[data-column-id="topology"]')?.textContent).toContain('主机 2');
+    expect(publishedRow.querySelector('[data-column-id="topology"]')?.textContent).toContain('节点 3');
+    expect(publishedRow.querySelector('[data-column-id="creator"]')?.textContent).toContain('未记录');
+    expect(publishedRow.querySelector('[data-column-id="description"]')?.textContent).toContain('暂无描述');
 
     const searchField = screen.getByRole('searchbox', { name: '筛选拓扑名称' });
 
@@ -462,8 +469,7 @@ describe('TemplatesScreen', () => {
       expect(row.querySelector('[data-column-id="template"] [data-status="published"]')?.textContent).toBe('已发布');
       expect(within(row).getByRole('button', { name: '创建实例' })).toBeTruthy();
       expect(within(row).getByRole('button', { name: '更多操作' })).toBeTruthy();
-      fireEvent.click(within(row).getByRole('button', { name: /展开拓扑详情/ }));
-      expect(row.nextElementSibling?.querySelector('td')?.colSpan).toBe(2);
+      expect(within(row).queryByRole('button', { name: /展开拓扑详情/ })).toBeNull();
     } finally {
       width.mockRestore();
     }
