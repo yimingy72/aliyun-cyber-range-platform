@@ -45,7 +45,7 @@ function expectCredentialsOnly(dialog: HTMLElement, idLabel: string, secretLabel
 }
 describe('settings cloud workspaces', () => {
   beforeEach(() => { vi.clearAllMocks(); state.manager = true; state.sessionManager = true; state.active = true; state.workspaceId = 'ali'; list.mockResolvedValue([ali, tencent]); save.mockResolvedValue(tencent.contexts[0]); select.mockResolvedValue(undefined); remove.mockResolvedValue({ id: tencent.id, provider: tencent.provider, accountUid: tencent.accountUid, displayName: tencent.displayName, deletedAt: '2026-10-10T00:00:00Z', retainedData: true }); });
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); delete document.documentElement.dataset.platformTheme; });
   it('opens the short bucket form in a compact dialog and restores focus on cancel', async () => {
     render(<SettingsScreen />);
     await openMore(ali.displayName);
@@ -170,8 +170,7 @@ describe('settings cloud workspaces', () => {
     save.mockResolvedValue(workspace.contexts[0]);
     render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111');
     if (workspace.provider === 'tencent_cloud') openTencent();
-    await openMore(workspace.displayName);
-    fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
+    fireEvent.click(screen.getByRole('button', { name: '编辑配置' }));
     const dialog = await screen.findByRole('dialog', { name: `编辑${providerName}账号` });
     expectCredentialsOnly(dialog, idLabel, secretLabel);
     fireEvent.change(within(dialog).getByLabelText(idLabel), { target: { value: 'fixture-id' } });
@@ -181,9 +180,16 @@ describe('settings cloud workspaces', () => {
     expect(save).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledWith('https://fixture.invalid', 'fixture-token', { cloudWorkspaceId: workspace.id, provider: workspace.provider, accessKeyId: 'fixture-id', accessKeySecret: 'fixture-key' });
     expect(select).not.toHaveBeenCalled();
-    await openMore(workspace.displayName);
-    fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
+    fireEvent.click(screen.getByRole('button', { name: '编辑配置' }));
     expectCredentialsOnly(await screen.findByRole('dialog', { name: `编辑${providerName}账号` }), idLabel, secretLabel);
+  });
+  it.each(['cel', 'kontur-paper'])('keeps edit action inside the overflow menu in %s theme', async theme => {
+    document.documentElement.dataset.platformTheme = theme;
+    render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111');
+    expect(screen.queryByRole('button', { name: '编辑配置' })).toBeNull();
+    await openMore(ali.displayName);
+    fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
+    expectCredentialsOnly(await screen.findByRole('dialog', { name: '编辑阿里云账号' }), 'AccessKey ID', 'AccessKey Secret');
   });
   it('preserves current workspace on failed switch and reports its error', async () => {
     select.mockRejectedValue(new Error('账号不可切换'));

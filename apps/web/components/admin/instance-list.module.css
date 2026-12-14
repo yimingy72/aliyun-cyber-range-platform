@@ -79,6 +79,10 @@
   background: var(--dense-line);
 }
 
+:global(html[data-platform-theme='kontur-paper']) .list [data-slot='table'] td.member[data-column-id='name']::before {
+  background: var(--kontur-line);
+}
+
 .rangeNamePrimary {
   display: flex;
   min-width: 0;
@@ -148,6 +152,13 @@
   color: var(--dense-muted);
 }
 
+:global(html[data-platform-theme='kontur-paper']) .batchCountTag {
+  border: 1px solid var(--kontur-line);
+  border-radius: 0;
+  background: var(--kontur-sand);
+  color: var(--kontur-ink);
+}
+
 .rangeStatusCell {
   display: flex;
   min-height: 1.5rem;
@@ -189,6 +200,14 @@
 
 :global(html[data-platform-theme='data-dense']) .list [data-slot='table-body'] tr[data-row-kind='member']:hover {
   --admin-row-surface: var(--accent);
+}
+
+:global(html[data-platform-theme='kontur-paper']) .list [data-slot='table-body'] tr[data-row-kind='member'] {
+  --admin-row-surface: color-mix(in srgb, var(--kontur-paper) 65%, var(--kontur-card));
+}
+
+:global(html[data-platform-theme='kontur-paper']) .list [data-slot='table-body'] tr[data-row-kind='member']:hover {
+  --admin-row-surface: var(--kontur-paper);
 }
 
 .list [data-slot='table-body'] tr:has(td[data-column-id='name'] > :nth-child(2)) td[data-column-id] {

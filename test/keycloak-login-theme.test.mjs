@@ -51,3 +51,13 @@ test('uses the blue workbench login treatment instead of the retired green gradi
   assert.match(stylesheet, /\.cr-login-info\s*\{[^}]*text-align: start;/s);
   assert.doesNotMatch(stylesheet, /linear-gradient\(|#214d46|#183230|border-radius: 24px|border-radius: 14px/);
 });
+
+test('defaults Keycloak login theme to data-dense and supports kontur-paper', () => {
+  const themeScript = fs.readFileSync(
+    new URL('../infra/keycloak/themes/cyber-range/login/resources/js/platform-theme.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(template, /data-platform-theme="data-dense"/);
+  assert.match(themeScript, /'data-dense',\s*'cel',\s*'kontur-paper'/);
+  assert.match(stylesheet, /html\[data-platform-theme="kontur-paper"\]/);
+});

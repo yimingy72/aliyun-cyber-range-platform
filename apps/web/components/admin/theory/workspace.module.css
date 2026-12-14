@@ -358,5 +358,10 @@ a.rowTitle:hover {
 :global(html[data-platform-theme='cel']) :is(.answerCard, .questionPanel, .environment) { border: 2px solid var(--cel-ink); border-radius: 0; }
 :global(html[data-platform-theme='cel']) .envTools { background: var(--cel-paper); }
 :global(html[data-platform-theme='data-dense']) .hostLine:nth-child(even) { background: var(--muted); }
+:global(html[data-platform-theme='kontur-paper']) :is(.answerCard, .questionPanel, .environment, .taskSummary) { border: 1px solid var(--kontur-line); border-radius: 0; }
+:global(html[data-platform-theme='kontur-paper']) :is(.taskWindow, .answerClock, .envTools) { background: var(--kontur-table-head); border-color: var(--kontur-line); }
+:global(html[data-platform-theme='kontur-paper']) .answerCard [data-progress='partial'] { color: var(--kontur-amber-text); background: var(--kontur-amber-tint); border-color: var(--kontur-amber); }
+:global(html[data-platform-theme='kontur-paper']) .answerCard [data-progress='complete'] { color: var(--kontur-green); background: var(--kontur-green-tint); border-color: var(--kontur-green); }
+:global(html[data-platform-theme='kontur-paper']) .hostLine:nth-child(even) { background: var(--kontur-paper); }
 @container (max-width: 610px) { .hostLine { grid-template-columns: minmax(6rem,.75fr) minmax(10rem,1.25fr); gap: 6px; } .hostLine > :last-child { grid-column: 1/-1; } }
 @media (max-width: 850px) { .answerRoom { grid-template-columns: minmax(0,1fr); } .answerCard { position: static; } }
