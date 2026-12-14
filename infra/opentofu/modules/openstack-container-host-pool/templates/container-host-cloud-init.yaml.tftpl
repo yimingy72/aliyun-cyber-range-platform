@@ -78,16 +78,16 @@ write_files:
       # 1. Idempotent nftables isolation rules (auto-merged interval set, survives reboot via systemd unit)
       nft -f /etc/nftables.d/cyber-range-isolation.nft
 
-      # 2. Mirror critical blocks into iptables DOCKER-USER chain when iptables is active
+      # 2. Mirror critical blocks into iptables DOCKER-USER chain when iptables is active (P1-B: flush & append in strict order)
       if command -v iptables >/dev/null 2>&1; then
         iptables -N DOCKER-USER >/dev/null 2>&1 || true
-        # P0-3: Insert DNAT return acceptance ahead of DROP rules
-        iptables -C DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED --ctstatus DNAT -j RETURN >/dev/null 2>&1 || \
-          iptables -I DOCKER-USER 1 -m conntrack --ctstate ESTABLISHED,RELATED --ctstatus DNAT -j RETURN
+        iptables -F DOCKER-USER
+        # P0-3: Accept DNAT return packets first so authenticated Caddy HTTP/WS proxy & TCP port-forwarding work.
+        iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED --ctstatus DNAT -j RETURN
         for target in 169.254.169.254/32 "${management_subnet_cidr}"%{ for cidr in control_plane_cidrs ~} "${cidr}"%{ endfor ~}; do
-          iptables -C DOCKER-USER -d "$target" -j DROP >/dev/null 2>&1 || \
-            iptables -A DOCKER-USER -d "$target" -j DROP
+          iptables -A DOCKER-USER -d "$target" -j DROP
         done
+        iptables -A DOCKER-USER -j RETURN
       fi
 
   - path: /etc/systemd/system/docker.service.d/override.conf
@@ -154,6 +154,7 @@ write_files:
       LinkLocalAddressing=no
       ConfigureWithoutCarrier=yes
       NETEOF
+      networkctl reload >/dev/null 2>&1 || true
 
       # Only disable subsequent cloud-init network re-runs AFTER management IP & MAC are confirmed active.
       cat >/etc/cloud/cloud.cfg.d/99-disable-secondary-network-config.cfg <<'CFGEOF'

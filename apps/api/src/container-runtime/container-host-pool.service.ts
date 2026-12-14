@@ -425,23 +425,6 @@ export class ContainerHostPoolService {
         createdContainers.push(tracker);
         await client.startContainer(created.id);
 
-        // P0-2: Immediately resolve container PID and inject container-netns nftables rules (`hook input` + `hook output`).
-        const policy = policiesByNodeKey.get(binding.nodeKey);
-        let containerPid: number | undefined;
-        if (this.driver.applyContainerNetnsNftables && policy) {
-          const inspected = await client.inspectContainer(created.id);
-          const pid = inspected.State?.Pid;
-          if (!Number.isInteger(pid) || (pid ?? 0) <= 1) {
-            throw new Error(
-              `P0-2 violation: unable to resolve running container PID for "${binding.nodeKey}" (${created.id}) to inject container-netns nftables rules.`,
-            );
-          }
-          containerPid = pid;
-          await this.driver.applyContainerNetnsNftables(host, pid!, policy);
-          tracker.pid = pid;
-          tracker.policy = policy;
-        }
-
         const deployment: ManagedContainerDeployment = {
           deploymentMode: 'range_hybrid',
           instanceId: request.rangeInstanceId,
@@ -450,7 +433,6 @@ export class ContainerHostPoolService {
           nodeKey: binding.nodeKey,
           zoneKey: binding.zoneKey,
           containerId: created.id,
-          containerPid,
           containerName: binding.containerName,
           dockerNetworkName: binding.dockerNetworkName,
           dockerNetworkId: networkIdByName.get(binding.dockerNetworkName) ?? '',
@@ -458,6 +440,14 @@ export class ContainerHostPoolService {
           spec: binding.spec,
           status: 'running',
         };
+
+        // P0-2: Immediately resolve container PID and inject container-netns nftables rules (`hook input` + `hook output`).
+        const policy = policiesByNodeKey.get(binding.nodeKey);
+        if (policy) {
+          await this.injectRangeContainerNetnsNftables(host, client, deployment, policy);
+          tracker.pid = deployment.containerPid;
+          tracker.policy = policy;
+        }
         deployments.set(binding.nodeKey, deployment);
       }
 
@@ -752,8 +742,15 @@ export class ContainerHostPoolService {
   }
 
   async startContainerNode(ref: ContainerNodeReference): Promise<ManagedContainerDeployment> {
-    const { deployment, client } = this.resolveDeployment(ref);
+    const { deployment, host, client } = this.resolveDeployment(ref);
     await client.startContainer(deployment.containerId);
+    // P1-A: Docker stop -> start creates a fresh container netns and State.Pid; re-inject container-netns nftables.
+    if (deployment.deploymentMode === 'range_hybrid') {
+      const policy = this.rangeLeases.get(deployment.instanceId)?.policiesByNodeKey.get(deployment.nodeKey);
+      if (policy) {
+        await this.injectRangeContainerNetnsNftables(host, client, deployment, policy);
+      }
+    }
     deployment.status = 'running';
     return { ...deployment };
   }
@@ -766,8 +763,15 @@ export class ContainerHostPoolService {
   }
 
   async restartContainerNode(ref: ContainerNodeReference, timeoutSec = 10): Promise<ManagedContainerDeployment> {
-    const { deployment, client } = this.resolveDeployment(ref);
+    const { deployment, host, client } = this.resolveDeployment(ref);
     await client.restartContainer(deployment.containerId, timeoutSec);
+    // P1-A: Docker restart creates a fresh container netns and State.Pid; re-inject container-netns nftables.
+    if (deployment.deploymentMode === 'range_hybrid') {
+      const policy = this.rangeLeases.get(deployment.instanceId)?.policiesByNodeKey.get(deployment.nodeKey);
+      if (policy) {
+        await this.injectRangeContainerNetnsNftables(host, client, deployment, policy);
+      }
+    }
     deployment.status = 'running';
     return { ...deployment };
   }
@@ -850,22 +854,20 @@ export class ContainerHostPoolService {
     });
     await client.startContainer(recreated.id);
 
-    // P0-2: Re-inject container-netns nftables on the recreated container's new PID!
-    if (this.driver.applyContainerNetnsNftables && netnsPolicy) {
-      const inspected = await client.inspectContainer(recreated.id);
-      const pid = inspected.State?.Pid;
-      if (!Number.isInteger(pid) || (pid ?? 0) <= 1) {
-        await this.bestEffortCleanup(() => client.removeContainer(recreated.id, { force: true, removeVolumes: true }));
-        throw new Error(
-          `P0-2 violation: unable to resolve recreated container PID for "${deployment.nodeKey}" during reset.`,
-        );
-      }
-      await this.driver.applyContainerNetnsNftables(host, pid!, netnsPolicy);
-      deployment.containerPid = pid;
-    }
-
     deployment.containerId = recreated.id;
     deployment.status = 'running';
+
+    // P0-2 / P1-A: Re-inject container-netns nftables on the recreated container's new PID!
+    if (netnsPolicy) {
+      try {
+        await this.injectRangeContainerNetnsNftables(host, client, deployment, netnsPolicy);
+      } catch (err) {
+        await this.bestEffortCleanup(() =>
+          client.removeContainer(recreated.id, { force: true, removeVolumes: true }),
+        );
+        throw err;
+      }
+    }
 
     if (deployment.deploymentMode !== 'range_hybrid') {
       host.activeSingleContainerIds = host.activeSingleContainerIds.map((id) =>
@@ -1354,6 +1356,26 @@ export class ContainerHostPoolService {
     }
     await this.bestEffortCleanup(() => this.driver.destroyHost(context.host));
     this.releaseHostResources(context.host);
+  }
+
+  private async injectRangeContainerNetnsNftables(
+    host: ContainerHostRecord,
+    client: DockerMtlsClientLike,
+    deployment: ManagedContainerDeployment,
+    policy: PlannedContainerNftablesPolicy,
+  ): Promise<void> {
+    if (!this.driver.applyContainerNetnsNftables) {
+      return;
+    }
+    const inspected = await client.inspectContainer(deployment.containerId);
+    const pid = inspected.State?.Pid;
+    if (!Number.isInteger(pid) || (pid ?? 0) <= 1) {
+      throw new Error(
+        `P0-2 violation: unable to resolve running container PID for "${deployment.nodeKey}" (${deployment.containerId}) to inject container-netns nftables rules.`,
+      );
+    }
+    await this.driver.applyContainerNetnsNftables(host, pid!, policy);
+    deployment.containerPid = pid;
   }
 
   private getDockerClient(host: ContainerHostRecord): DockerMtlsClientLike {

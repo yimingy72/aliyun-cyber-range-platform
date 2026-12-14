@@ -65,15 +65,23 @@ describe('openstack-container-host-pool OpenTofu foundation module contract', ()
     expect(cloudInit).toContain('"tlsverify": true');
     expect(cloudInit).toContain('"mtu": $DOCKER_MTU');
 
-    // P0-3: DNAT return traffic accepted BEFORE drops in both nftables and DOCKER-USER
+    // P0-3 & P1-B: DNAT return traffic accepted BEFORE drops in nftables, and DOCKER-USER flushed + ordered with trailing RETURN
     const dnatNftIdx = cloudInit.indexOf('ct status dnat ct state established,related accept');
     const dropNftIdx = cloudInit.indexOf('ip daddr @forbidden_targets drop');
     expect(dnatNftIdx).toBeGreaterThan(-1);
     expect(dropNftIdx).toBeGreaterThan(dnatNftIdx);
-    expect(cloudInit).toContain('--ctstate ESTABLISHED,RELATED --ctstatus DNAT -j RETURN');
+    const flushIdx = cloudInit.indexOf('iptables -F DOCKER-USER');
+    const dnatIptIdx = cloudInit.indexOf('iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED --ctstatus DNAT -j RETURN');
+    const dropIptIdx = cloudInit.indexOf('iptables -A DOCKER-USER -d "$target" -j DROP');
+    const tailReturnIdx = cloudInit.indexOf('iptables -A DOCKER-USER -j RETURN');
+    expect(flushIdx).toBeGreaterThan(-1);
+    expect(dnatIptIdx).toBeGreaterThan(flushIdx);
+    expect(dropIptIdx).toBeGreaterThan(dnatIptIdx);
+    expect(tailReturnIdx).toBeGreaterThan(dropIptIdx);
 
-    // P0-5: Pins MGMT_MAC and writes 99-disable-secondary-network-config.cfg only AFTER getting management IP
+    // P0-5 & P1-B: Pins MGMT_MAC, reloads systemd-networkd, and writes 99-disable-secondary-network-config.cfg only AFTER getting management IP
     expect(cloudInit).toContain('MACAddress=!$MGMT_MAC');
+    expect(cloudInit).toContain('networkctl reload');
     expect(cloudInit).toContain('99-disable-secondary-network-config.cfg');
 
     // P0-6: Runs cyber-range-ensure-xfs-pquota.sh and fails fast if not XFS+pquota
@@ -141,9 +149,12 @@ describe('openstack-container-host-pool OpenTofu foundation module contract', ()
     expect(script).toContain('docker save -o');
     expect(script).toContain('preloaded-images');
 
-    // P0-2, P0-6, #12
+    // P0-2, P0-6, P1-B, #12
     expect(script).toContain('cyber-range-apply-parent-netdev-guard.sh');
     expect(script).toContain('table netdev');
+    expect(script).toContain('flags interval');
+    expect(script).toContain('auto-merge');
+    expect(script).toContain('systemctl disable docker.service docker.socket containerd.service || true');
     expect(script).toContain('DOCKER_MTU="1450"');
     expect(script).toContain('xfs.*(pquota|prjquota)');
     expect(script).toContain('dockremap');

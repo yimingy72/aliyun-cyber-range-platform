@@ -47,12 +47,16 @@ function createFakeDockerClient(hostKey: string) {
     }),
     startContainer: jest.fn(async (id: string) => {
       startedIds.push(id);
+      const found = createdContainers.find((c) => c.id === id);
+      if (found) found.pid += 100;
     }),
     stopContainer: jest.fn(async (id: string) => {
       stoppedIds.push(id);
     }),
     restartContainer: jest.fn(async (id: string) => {
       restartedIds.push(id);
+      const found = createdContainers.find((c) => c.id === id);
+      if (found) found.pid += 100;
     }),
     removeContainer: jest.fn(async (id: string) => {
       removedIds.push(id);
@@ -354,8 +358,8 @@ describe('ContainerHostPoolService', () => {
       readyForOpenTofuDestroy: true,
     });
     expect(h.events).toEqual([
-      'remove_netns:api-01:10002',
-      'remove_netns:web-01:10003',
+      'remove_netns:api-01:10102',
+      'remove_netns:web-01:10103',
       'remove_netdev:ens_01',
       'detach_port:tofu-zone-port-01',
       'destroy_host:warm-01',
@@ -517,7 +521,7 @@ describe('ContainerHostPoolService', () => {
     ).rejects.toThrow(/no managementFloatingIp/);
   });
 
-  it('re-injects container netns nftables on resetContainerNode and supports commit+push snapshot and idle reconcile', async () => {
+  it('re-injects container netns nftables on startContainerNode, restartContainerNode, and resetContainerNode with fresh PIDs (P1-A)', async () => {
     const h = createHarness();
     h.service.registerHost(h.makeHost('warm-ops', 'warm'));
 
@@ -529,6 +533,17 @@ describe('ContainerHostPoolService', () => {
       precreatedHostZonePorts: precreatedPorts,
     });
     const originalId = deployed.containers[0].containerId;
+    const initialPid = deployed.containers[0].containerPid!;
+    expect(initialPid).toBeGreaterThan(1);
+
+    // P1-A: stop -> start allocates a fresh netns & PID and re-injects container-netns nftables
+    await h.service.stopContainerNode({ instanceId: 'range-ops', nodeKey: 'web-01' });
+    const started = await h.service.startContainerNode({ instanceId: 'range-ops', nodeKey: 'web-01' });
+    expect(started.containerPid).toBe(initialPid + 100);
+
+    // P1-A: restart allocates another fresh netns & PID and re-injects container-netns nftables
+    const restarted = await h.service.restartContainerNode({ instanceId: 'range-ops', nodeKey: 'web-01' });
+    expect(restarted.containerPid).toBe(initialPid + 200);
 
     const reset = await h.service.resetContainerNode(
       { instanceId: 'range-ops', nodeKey: 'web-01' },
@@ -536,8 +551,11 @@ describe('ContainerHostPoolService', () => {
     );
     expect(reset.containerId).not.toBe(originalId);
     expect(reset.fixedIp).toBe('192.168.10.20');
-    // Both initial start and reset applied container-netns nftables!
-    expect(h.appliedNetnsPolicies.filter((p) => p.nodeKey === 'web-01')).toHaveLength(2);
+    // Initial start + stop/start + restart + reset = 4 container-netns nftables injections!
+    const webNetnsCalls = h.appliedNetnsPolicies.filter((p) => p.nodeKey === 'web-01');
+    expect(webNetnsCalls).toHaveLength(4);
+    expect(webNetnsCalls[1].pid).toBe(initialPid + 100);
+    expect(webNetnsCalls[2].pid).toBe(initialPid + 200);
     expect(h.removedNetnsPolicies.filter((p) => p.nodeKey === 'web-01')).toHaveLength(1);
 
     const snap = await h.service.snapshotContainerNode(

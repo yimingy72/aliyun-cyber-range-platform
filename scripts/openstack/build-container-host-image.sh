@@ -210,9 +210,15 @@ nft -f - <<NFTEOF
 table netdev ${TABLE_NAME}
 flush table netdev ${TABLE_NAME}
 table netdev ${TABLE_NAME} {
+  set forbidden_targets {
+    type ipv4_addr
+    flags interval
+    auto-merge
+    elements = { ${ELEMENTS} }
+  }
   chain egress_guard {
     type filter hook egress device "${PARENT_DEV}" priority 0; policy accept;
-    ip daddr { ${ELEMENTS} } drop
+    ip daddr @forbidden_targets drop
   }
   chain ingress_guard {
     type filter hook ingress device "${PARENT_DEV}" priority 0; policy accept;
@@ -323,7 +329,7 @@ CUSTOMIZE_ARGS=(
   --run-command "id -u dockremap >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin dockremap"
   --run-command "grep -q '^dockremap:' /etc/subuid || echo 'dockremap:165536:65536' >>/etc/subuid"
   --run-command "grep -q '^dockremap:' /etc/subgid || echo 'dockremap:165536:65536' >>/etc/subgid"
-  --run-command "systemctl disable docker.socket || true"
+  --run-command "systemctl disable docker.service docker.socket containerd.service || true"
   --run-command "systemctl enable nftables || true"
   --run-command "rm -f /etc/docker/key.json && truncate -s 0 /etc/machine-id"
 )
