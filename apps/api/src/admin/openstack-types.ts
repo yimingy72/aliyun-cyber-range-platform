@@ -1,0 +1,580 @@
+import { createHash } from 'node:crypto';
+
+export type OpenStackAuthType = 'application_credential' | 'password';
+export type OpenStackEndpointInterface = 'public' | 'internal';
+
+export type OpenStackProviderConfig = {
+  authUrl: string;
+  authType: OpenStackAuthType;
+  projectId?: string;
+  projectName?: string;
+  userDomainName?: string;
+  projectDomainName?: string;
+  externalNetworkId?: string;
+  externalNetworkName?: string;
+  insecure?: boolean;
+  caCert?: string;
+  novncPublicBaseUrl?: string;
+  dnsNameservers?: string[];
+  bootFromVolume?: boolean;
+  endpointInterface?: OpenStackEndpointInterface;
+};
+
+export type OpenStackClientConfig = {
+  authUrl: string;
+  authType: OpenStackAuthType;
+  /** Application Credential ID (for application_credential) or username (for password). */
+  accessKeyId: string;
+  /** Application Credential Secret (for application_credential) or password (for password). */
+  accessKeySecret: string;
+  regionId?: string;
+  projectId?: string;
+  projectName?: string;
+  userDomainName?: string;
+  projectDomainName?: string;
+  insecure?: boolean;
+  caCert?: string;
+  novncPublicBaseUrl?: string;
+  endpointInterface?: OpenStackEndpointInterface;
+  timeoutMs?: number;
+  maxRetries?: number;
+  fetchImpl?: typeof fetch;
+};
+
+export type OpenStackServiceType = 'identity' | 'compute' | 'network' | 'image' | 'volumev3';
+
+export type OpenStackCatalogEndpoint = {
+  id?: string;
+  interface: string;
+  region: string | null;
+  region_id?: string | null;
+  url: string;
+};
+
+export type OpenStackCatalogService = {
+  id?: string;
+  type: string;
+  name?: string;
+  endpoints: OpenStackCatalogEndpoint[];
+};
+
+export type OpenStackAuthSession = {
+  token: string;
+  expiresAt: Date;
+  issuedAt?: Date;
+  projectId: string;
+  projectName?: string;
+  userId?: string;
+  userName?: string;
+  catalog: OpenStackCatalogService[];
+  resolvedRegion?: string;
+};
+
+export type OpenStackCredentialValidationResult = {
+  valid: true;
+  projectId: string;
+  projectName?: string;
+  userId?: string;
+  userName?: string;
+  accountUid: string;
+  regions: string[];
+  services: string[];
+  expiresAt: string;
+};
+
+export type OpenStackRegion = {
+  id: string;
+  description?: string;
+  parentRegionId?: string | null;
+};
+
+export type OpenStackAvailabilityZone = {
+  zoneName: string;
+  available: boolean;
+  hosts?: Record<string, unknown>;
+};
+
+export type OpenStackFlavor = {
+  id: string;
+  name: string;
+  vcpus: number;
+  ram: number;
+  disk: number;
+  swap?: number | string;
+  ephemeral?: number;
+  isPublic?: boolean;
+  disabled?: boolean;
+  extraSpecs?: Record<string, string>;
+};
+
+export type OpenStackComputeLimits = {
+  maxTotalCores: number;
+  totalCoresUsed: number;
+  maxTotalRAMSize: number;
+  totalRAMUsed: number;
+  maxTotalInstances: number;
+  totalInstancesUsed: number;
+  maxTotalKeypairs?: number;
+  maxSecurityGroups?: number;
+  maxTotalFloatingIps?: number;
+};
+
+export type OpenStackServerAddress = {
+  addr: string;
+  version: number;
+  type?: string;
+  macAddr?: string;
+};
+
+export type OpenStackServer = {
+  id: string;
+  name: string;
+  status: string;
+  vmState?: string | null;
+  taskState?: string | null;
+  powerState?: number;
+  availabilityZone?: string | null;
+  hostId?: string | null;
+  flavor?: {
+    id?: string;
+    originalName?: string;
+    vcpus?: number;
+    ram?: number;
+    disk?: number;
+  };
+  imageId?: string | null;
+  addresses: Record<string, OpenStackServerAddress[]>;
+  metadata: Record<string, string>;
+  created?: string;
+  updated?: string;
+  fault?: {
+    code?: number;
+    message?: string;
+    details?: string;
+  };
+};
+
+export type OpenStackServerAction =
+  | 'os-start'
+  | 'os-stop'
+  | 'reboot'
+  | 'shelve'
+  | 'unshelve'
+  | 'rebuild';
+
+export type OpenStackServerActionOptions = {
+  rebootType?: 'SOFT' | 'HARD';
+  rebuild?: {
+    imageRef: string;
+    name?: string;
+    adminPass?: string;
+    metadata?: Record<string, string>;
+    userData?: string;
+  };
+};
+
+export type OpenStackCreateImageResult = {
+  imageId: string;
+  location?: string;
+};
+
+export type OpenStackNoVncConsole = {
+  type: string;
+  protocol?: string;
+  url: string;
+};
+
+export type OpenStackVolumeAttachment = {
+  id: string;
+  volumeId: string;
+  serverId: string;
+  device?: string;
+  deleteOnTermination?: boolean;
+  tag?: string | null;
+};
+
+export type OpenStackNetwork = {
+  id: string;
+  name: string;
+  status?: string;
+  adminStateUp?: boolean;
+  shared?: boolean;
+  external?: boolean;
+  projectId?: string;
+  subnets: string[];
+  tags: string[];
+  availabilityZones?: string[];
+};
+
+export type OpenStackSubnet = {
+  id: string;
+  name: string;
+  networkId: string;
+  cidr: string;
+  ipVersion: number;
+  gatewayIp?: string | null;
+  enableDhcp?: boolean;
+  dnsNameservers: string[];
+  projectId?: string;
+};
+
+export type OpenStackPort = {
+  id: string;
+  name: string;
+  networkId: string;
+  status?: string;
+  deviceId?: string;
+  deviceOwner?: string;
+  macAddress?: string;
+  fixedIps: Array<{ subnetId: string; ipAddress: string }>;
+  securityGroups: string[];
+  projectId?: string;
+};
+
+export type OpenStackRouter = {
+  id: string;
+  name: string;
+  status?: string;
+  adminStateUp?: boolean;
+  externalGatewayInfo?: {
+    networkId: string;
+    enableSnat?: boolean;
+    externalFixedIps?: Array<{ subnetId?: string; ipAddress?: string }>;
+  } | null;
+  projectId?: string;
+  tags: string[];
+};
+
+export type OpenStackFloatingIp = {
+  id: string;
+  floatingIpAddress: string;
+  fixedIpAddress?: string | null;
+  floatingNetworkId: string;
+  routerId?: string | null;
+  portId?: string | null;
+  status?: string;
+  description?: string;
+  projectId?: string;
+  tags: string[];
+};
+
+export type OpenStackPortForwarding = {
+  id: string;
+  protocol: string;
+  internalIpAddress: string;
+  internalPort: number;
+  internalPortId: string;
+  externalPort: number;
+  description?: string;
+};
+
+export type OpenStackSecurityGroup = {
+  id: string;
+  name: string;
+  description?: string;
+  projectId?: string;
+  securityGroupRules: Array<Record<string, unknown>>;
+  tags: string[];
+};
+
+export type OpenStackImage = {
+  id: string;
+  name: string;
+  status: string;
+  visibility?: string;
+  diskFormat?: string | null;
+  containerFormat?: string | null;
+  minDisk?: number;
+  minRam?: number;
+  size?: number | null;
+  virtualSize?: number | null;
+  checksum?: string | null;
+  osType?: string | null;
+  osDistro?: string | null;
+  architecture?: string | null;
+  hwFirmwareType?: string | null;
+  owner?: string | null;
+  protected?: boolean;
+  tags: string[];
+  createdAt?: string;
+  updatedAt?: string;
+  properties: Record<string, unknown>;
+};
+
+export type OpenStackCreateImageInput = {
+  name: string;
+  diskFormat: string;
+  containerFormat?: string;
+  visibility?: 'private' | 'shared' | 'community' | 'public';
+  minDisk?: number;
+  minRam?: number;
+  osType?: string;
+  osDistro?: string;
+  architecture?: string;
+  hwFirmwareType?: string;
+  tags?: string[];
+  properties?: Record<string, string | number | boolean>;
+};
+
+export type OpenStackVolume = {
+  id: string;
+  name?: string | null;
+  status: string;
+  size: number;
+  volumeType?: string | null;
+  availabilityZone?: string | null;
+  bootable?: boolean;
+  encrypted?: boolean;
+  snapshotId?: string | null;
+  attachments: Array<{
+    id?: string;
+    serverId?: string;
+    device?: string;
+    volumeId?: string;
+  }>;
+  metadata: Record<string, string>;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type OpenStackSnapshot = {
+  id: string;
+  name?: string | null;
+  status: string;
+  volumeId: string;
+  size: number;
+  description?: string | null;
+  metadata: Record<string, string>;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type OpenStackDeleteOptions = {
+  regionId?: string;
+  ignoreNotFound?: boolean;
+};
+
+export type OpenStackUploadStreamData =
+  | AsyncIterable<Uint8Array>
+  | ReadableStream<Uint8Array>
+  | Uint8Array
+  | Buffer;
+
+const OPENSTACK_UUID_V4_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const OPENSTACK_HEX_ID_PATTERN = /^[0-9a-f]{32}$/i;
+const OPENSTACK_REGION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+const OPENSTACK_ZONE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
+const IPV4_PATTERN =
+  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+export function isOpenStackUuidV4(value: unknown): value is string {
+  return typeof value === 'string' && OPENSTACK_UUID_V4_PATTERN.test(value.trim());
+}
+
+/**
+ * Validates standard OpenStack resource identifiers: canonical UUIDv4 (Nova/Neutron/Glance/Cinder)
+ * or 32-character hex UUIDs (commonly issued by Keystone v3 for projects/users/domains).
+ */
+export function isOpenStackIdentifier(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return OPENSTACK_UUID_V4_PATTERN.test(trimmed) || OPENSTACK_HEX_ID_PATTERN.test(trimmed);
+}
+
+export function isOpenStackRegionId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && OPENSTACK_REGION_PATTERN.test(value);
+}
+
+export function isOpenStackZoneId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 80 && OPENSTACK_ZONE_PATTERN.test(value);
+}
+
+const METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  '::ffff:169.254.169.254',
+  '::ffff:a9fe:a9fe',
+  'fd00:ec2::254',
+]);
+
+export function isBlockedMetadataHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return METADATA_HOSTS.has(normalized);
+}
+
+export function normalizeOpenStackAuthUrl(authUrl: string): string {
+  if (typeof authUrl !== 'string' || !authUrl.trim()) {
+    throw new Error('OpenStack authUrl is required');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(authUrl.trim());
+  } catch {
+    throw new Error('OpenStack authUrl must be a valid HTTP or HTTPS URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('OpenStack authUrl must use http or https protocol');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('OpenStack authUrl must not embed credentials');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('OpenStack authUrl must not contain query parameters or fragments');
+  }
+  if (isBlockedMetadataHost(parsed.hostname)) {
+    throw new Error('OpenStack authUrl must not target cloud metadata endpoints');
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${pathname}`;
+}
+
+export function normalizeOpenStackKeystoneV3Url(authUrl: string): string {
+  const normalized = normalizeOpenStackAuthUrl(authUrl);
+  if (/\/v3(?:\/.*)?$/.test(normalized)) {
+    return normalized;
+  }
+  return `${normalized}/v3`;
+}
+
+export function buildOpenStackAccountUid(authUrl: string, projectId: string): string {
+  const normalizedUrl = normalizeOpenStackKeystoneV3Url(authUrl);
+  const trimmedProjectId = typeof projectId === 'string' ? projectId.trim().toLowerCase() : '';
+  if (!trimmedProjectId || /\s/.test(trimmedProjectId) || trimmedProjectId.length > 128) {
+    throw new Error('OpenStack projectId is required to build accountUid');
+  }
+  const urlHash = createHash('sha256').update(normalizedUrl).digest('hex').slice(0, 8);
+  return `${urlHash}:${trimmedProjectId}`;
+}
+
+export function rewriteNoVncConsoleUrl(consoleUrl: string, novncPublicBaseUrl?: string): string {
+  let target: URL;
+  try {
+    target = new URL(consoleUrl.trim());
+  } catch {
+    throw new Error('OpenStack noVNC console URL is invalid');
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    throw new Error('OpenStack noVNC console URL must use http or https protocol');
+  }
+  if (target.username || target.password) {
+    throw new Error('OpenStack noVNC console URL must not embed credentials');
+  }
+  if (!novncPublicBaseUrl?.trim()) {
+    return target.toString();
+  }
+  const publicBase = new URL(normalizeOpenStackAuthUrl(novncPublicBaseUrl));
+  const basePath = publicBase.pathname.replace(/\/+$/, '');
+  const rewrittenPath =
+    basePath && !target.pathname.startsWith(`${basePath}/`) && target.pathname !== basePath
+      ? `${basePath}${target.pathname.startsWith('/') ? '' : '/'}${target.pathname}`
+      : target.pathname;
+  const rewritten = new URL(publicBase.origin);
+  rewritten.pathname = rewrittenPath;
+  rewritten.search = target.search;
+  rewritten.hash = target.hash;
+  return rewritten.toString();
+}
+
+export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProviderConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('OpenStack providerConfig must be an object');
+  }
+  const input = raw as Record<string, unknown>;
+  const authUrl = normalizeOpenStackAuthUrl(String(input.authUrl ?? ''));
+  const authType = input.authType;
+  if (authType !== 'application_credential' && authType !== 'password') {
+    throw new Error('OpenStack authType must be application_credential or password');
+  }
+
+  const readOptionalString = (key: string, maxLength = 256): string | undefined => {
+    const val = input[key];
+    if (val === undefined || val === null || val === '') return undefined;
+    if (typeof val !== 'string') throw new Error(`OpenStack providerConfig.${key} must be a string`);
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.length > maxLength) throw new Error(`OpenStack providerConfig.${key} exceeds maximum length`);
+    return trimmed;
+  };
+
+  const projectId = readOptionalString('projectId', 128);
+  if (projectId && !isOpenStackIdentifier(projectId)) {
+    throw new Error('OpenStack providerConfig.projectId must be a valid UUID or 32-char hex identifier');
+  }
+  const projectName = readOptionalString('projectName', 128);
+  const userDomainName = readOptionalString('userDomainName', 128);
+  const projectDomainName = readOptionalString('projectDomainName', 128);
+  const externalNetworkId = readOptionalString('externalNetworkId', 128);
+  if (externalNetworkId && !isOpenStackIdentifier(externalNetworkId)) {
+    throw new Error('OpenStack providerConfig.externalNetworkId must be a valid OpenStack UUID');
+  }
+  const externalNetworkName = readOptionalString('externalNetworkName', 128);
+
+  if (authType === 'password' && !projectId && !projectName) {
+    throw new Error('OpenStack password authentication requires projectId or projectName');
+  }
+
+  let insecure: boolean | undefined;
+  if (input.insecure !== undefined) {
+    if (typeof input.insecure !== 'boolean') {
+      throw new Error('OpenStack providerConfig.insecure must be a boolean');
+    }
+    insecure = input.insecure;
+  }
+
+  const caCert = readOptionalString('caCert', 32_768);
+  if (caCert && !/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(caCert)) {
+    throw new Error('OpenStack providerConfig.caCert must be a valid PEM certificate');
+  }
+
+  const novncPublicBaseUrlRaw = readOptionalString('novncPublicBaseUrl', 512);
+  let novncPublicBaseUrl: string | undefined;
+  if (novncPublicBaseUrlRaw) {
+    novncPublicBaseUrl = normalizeOpenStackAuthUrl(novncPublicBaseUrlRaw);
+  }
+
+  let dnsNameservers: string[] | undefined;
+  if (input.dnsNameservers !== undefined) {
+    if (!Array.isArray(input.dnsNameservers) || input.dnsNameservers.length > 8) {
+      throw new Error('OpenStack providerConfig.dnsNameservers must be an array of up to 8 IPv4 addresses');
+    }
+    dnsNameservers = input.dnsNameservers.map((entry) => {
+      if (typeof entry !== 'string' || !IPV4_PATTERN.test(entry.trim())) {
+        throw new Error('OpenStack providerConfig.dnsNameservers contains an invalid IPv4 address');
+      }
+      return entry.trim();
+    });
+  }
+
+  let bootFromVolume: boolean | undefined;
+  if (input.bootFromVolume !== undefined) {
+    if (typeof input.bootFromVolume !== 'boolean') {
+      throw new Error('OpenStack providerConfig.bootFromVolume must be a boolean');
+    }
+    bootFromVolume = input.bootFromVolume;
+  }
+
+  let endpointInterface: OpenStackEndpointInterface | undefined;
+  if (input.endpointInterface !== undefined) {
+    if (input.endpointInterface !== 'public' && input.endpointInterface !== 'internal') {
+      throw new Error('OpenStack providerConfig.endpointInterface must be public or internal');
+    }
+    endpointInterface = input.endpointInterface;
+  }
+
+  return {
+    authUrl,
+    authType,
+    ...(projectId ? { projectId } : {}),
+    ...(projectName ? { projectName } : {}),
+    ...(userDomainName ? { userDomainName } : {}),
+    ...(projectDomainName ? { projectDomainName } : {}),
+    ...(externalNetworkId ? { externalNetworkId } : {}),
+    ...(externalNetworkName ? { externalNetworkName } : {}),
+    ...(insecure !== undefined ? { insecure } : {}),
+    ...(caCert ? { caCert } : {}),
+    ...(novncPublicBaseUrl ? { novncPublicBaseUrl } : {}),
+    ...(dnsNameservers !== undefined ? { dnsNameservers } : {}),
+    ...(bootFromVolume !== undefined ? { bootFromVolume } : {}),
+    ...(endpointInterface ? { endpointInterface } : {}),
+  };
+}

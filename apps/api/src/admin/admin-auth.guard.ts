@@ -139,7 +139,8 @@ export class AdminAuthGuard implements CanActivate {
       const method = (request.method ?? 'GET').toUpperCase();
       const registryWrite = /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(path)
         || /^\/admin\/cloud-workspaces\/[^/]+$/.test(path) && method === 'DELETE'
-        || path === '/admin/cloud-contexts' || path === '/admin/tencent-cloud/regions/query';
+        || path === '/admin/cloud-contexts' || path === '/admin/tencent-cloud/regions/query'
+        || path === '/admin/openstack/test-connection' || path === '/admin/openstack/discover';
       if (request.cloudWorkspaceScope.isReadOnly && !['GET', 'HEAD', 'OPTIONS'].includes(method) && !registryWrite) {
         throw new ForbiddenException('历史待核验空间为只读，请选择已绑定的云账号。');
       }

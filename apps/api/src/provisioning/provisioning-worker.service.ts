@@ -1758,7 +1758,7 @@ export class ProvisioningWorkerService {
       accessKeyId: string;
       accessKeySecret: string;
       defaultRegion: string;
-      provider?: 'alibaba_cloud' | 'tencent_cloud';
+      provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
       accountUid?: string | null;
       cloudAccountContextId?: string | null;
     },
@@ -1830,7 +1830,7 @@ export class ProvisioningWorkerService {
       accessKeyId: string;
       accessKeySecret: string;
       defaultRegion: string;
-      provider?: 'alibaba_cloud' | 'tencent_cloud';
+      provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
       accountUid?: string | null;
       cloudAccountContextId?: string | null;
     },

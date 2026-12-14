@@ -11,6 +11,7 @@ datasource db {
 enum CloudProvider {
   alibaba_cloud
   tencent_cloud
+  openstack
 }
 
 enum IacType {
@@ -223,6 +224,7 @@ model CloudAccountContext {
   accessKeyId       String
   accessKeySecret   String
   imageImportBucket String
+  providerConfig    Json?
   isActive          Boolean                   @default(false)
   status            CloudAccountContextStatus @default(provisioning)
   bucketStatus      String                    @default("pending")

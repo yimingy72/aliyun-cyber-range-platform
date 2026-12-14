@@ -41,7 +41,7 @@ export class CloudAccountContextsController {
         targetType: 'cloud_account_context',
         resolveConfirmation: async () => ({
           targetId: payload.cloudWorkspaceId ?? null, targetSnapshot: { provider: payload.provider, regionId: payload.regionId, zoneId: payload.zoneId },
-          summary: { targetName: `${payload.provider === 'alibaba_cloud' ? '阿里云' : '腾讯云'}账号`, regionId: payload.regionId, zoneId: payload.zoneId, switchesWorkspace: false },
+          summary: { targetName: `${payload.provider === 'alibaba_cloud' ? '阿里云' : payload.provider === 'tencent_cloud' ? '腾讯云' : 'OpenStack'}账号`, regionId: payload.regionId, zoneId: payload.zoneId, switchesWorkspace: false },
         }),
         execute: async () => ({ result: await execute() }),
       });
@@ -86,5 +86,13 @@ export class CloudAccountContextsController {
     }
     const context = await this.systemConfigService.getAccountContextById(id);
     return this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu, memory }, context);
+  }
+
+  @Post(':id/test-connection')
+  async testConnection(@Req() request: AuthenticatedPlatformRequest, @Param('id') id: string) {
+    if (!request.adminUser.isPlatformManager) {
+      throw new ForbiddenException('仅管理员可测试云账号连通性。');
+    }
+    return this.cloudAccountContextsService.testSavedOpenStackConnection(id);
   }
 }

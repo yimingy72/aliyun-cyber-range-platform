@@ -3,7 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 
 const PREFIX = 'cloud-credential:v1:';
 export type CloudCredentialBinding = {
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid: string;
   regionId: string;
   accessKeyId: string;
@@ -12,7 +12,7 @@ export type CloudCredentialBinding = {
 export function readCloudCredentialEncryptionKey(): Buffer {
   const value = process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY;
   if (!value || !/^[a-fA-F0-9]{64}$/.test(value)) {
-    throw new BadRequestException('腾讯云凭据加密密钥未配置或格式无效，请配置 CLOUD_CREDENTIALS_ENCRYPTION_KEY 后重试。');
+    throw new BadRequestException('云凭据加密密钥未配置或格式无效，请配置 CLOUD_CREDENTIALS_ENCRYPTION_KEY 后重试。');
   }
   return Buffer.from(value, 'hex');
 }
@@ -42,6 +42,6 @@ export function decryptCloudCredential(value: string, binding: CloudCredentialBi
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch {
-    throw new BadRequestException('腾讯云凭据无法解密，请检查加密密钥或重新保存该账号。');
+    throw new BadRequestException('云凭据无法解密，请检查加密密钥或重新保存该账号。');
   }
 }

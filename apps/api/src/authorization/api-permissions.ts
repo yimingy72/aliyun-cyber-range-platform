@@ -81,7 +81,7 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   }),
   // Existing administrative services still apply their ownership and resource-state checks.
   ...['GET', 'POST', 'PATCH', 'DELETE'].map((method): ApiPermissionRule => ({ method,
-    path: /^\/admin\/(?:system-config|cloud-contexts|cloud-workspaces|tencent-cloud|resource-alerts|billing|image-catalog|platform-container-images|platform-image-tags)(?:\/.*)?$/,
+    path: /^\/admin\/(?:system-config|cloud-contexts|cloud-workspaces|tencent-cloud|openstack|resource-alerts|billing|image-catalog|platform-container-images|platform-image-tags)(?:\/.*)?$/,
     all: ['platform.settings.manage'], platform: true })),
 ];
 

@@ -142,9 +142,9 @@ const TopologyFlowCanvas = dynamic(
 
 function applyEconomyInstanceType(
   node: Pick<EcsTemplateNode, 'cpu' | 'memory' | 'instanceType' | 'instanceTypeStrategy'>,
-  options?: { preserveExisting?: boolean; provider?: 'alibaba_cloud' | 'tencent_cloud' },
+  options?: { preserveExisting?: boolean; provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' },
 ): Pick<EcsTemplateNode, 'instanceType' | 'instanceTypeStrategy'> {
-  if (options?.provider === 'tencent_cloud') {
+  if (options?.provider && options.provider !== 'alibaba_cloud') {
     const configured = readConfiguredInstanceType(node.instanceTypeStrategy.instanceType) ?? readConfiguredInstanceType(node.instanceType);
     return options.preserveExisting && configured && !configured.startsWith('ecs.')
       ? { instanceType: configured, instanceTypeStrategy: { mode: 'fixed', instanceType: configured } }
@@ -444,7 +444,7 @@ function createDefaultEcsNode(
   privateIp: string,
   exposePublic: boolean,
   ordinal: number,
-  provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud',
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud',
 ): EcsTemplateNode {
   return {
     id,
@@ -792,18 +792,23 @@ function readPublishErrorMessage(error: unknown) {
   return '编排发布失败，请检查拓扑与编译结果';
 }
 
-function buildScenarioTemplateMetadata(template: RangeTemplate, provider: 'alibaba_cloud' | 'tencent_cloud'): TemplateAuthoringMetadata {
+function buildScenarioTemplateMetadata(template: RangeTemplate, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'): TemplateAuthoringMetadata {
+  const effectiveProvider = template.cloudProvider ?? template.scenarioTemplateSpec?.metadata.cloudProvider ?? provider;
   return {
     name: template.name ?? template.slug,
     slug: template.slug,
     version: 'v1',
-    cloudProvider: template.cloudProvider ?? template.scenarioTemplateSpec?.metadata.cloudProvider ?? provider,
+    cloudProvider: effectiveProvider,
     iacType: template.iacType ?? 'opentofu',
-    modulePathOrRef: (template.cloudProvider ?? provider) === 'tencent_cloud' ? 'infra/opentofu/modules/tencentcloud-enterprise-range' : TEMPLATE_MODULE_PATH,
+    modulePathOrRef: effectiveProvider === 'tencent_cloud'
+      ? 'infra/opentofu/modules/tencentcloud-enterprise-range'
+      : effectiveProvider === 'openstack'
+        ? 'infra/opentofu/modules/openstack-enterprise-range'
+        : TEMPLATE_MODULE_PATH,
   };
 }
 
-function templateProvider(template: RangeTemplate | null | undefined, provider?: 'alibaba_cloud' | 'tencent_cloud'): 'alibaba_cloud' | 'tencent_cloud' {
+function templateProvider(template: RangeTemplate | null | undefined, provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'): 'alibaba_cloud' | 'tencent_cloud' | 'openstack' {
   return template?.cloudProvider ?? template?.scenarioTemplateSpec?.metadata.cloudProvider ?? provider ?? 'alibaba_cloud';
 }
 

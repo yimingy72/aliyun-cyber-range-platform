@@ -4,7 +4,7 @@ export type ScenarioTemplateMetadata = {
   name: string;
   slug: string;
   version: string;
-  cloudProvider: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   iacType: 'opentofu' | 'terraform';
   description?: string;
   tags?: string[];

@@ -1,4 +1,84 @@
-import { IsIn, IsOptional, IsString, Matches, MaxLength, NotEquals } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  NotEquals,
+  ValidateNested,
+} from 'class-validator';
+
+export class OpenStackProviderConfigDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(512)
+  authUrl!: string;
+
+  @IsIn(['application_credential', 'password'])
+  authType!: 'application_credential' | 'password';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  projectId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  projectName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  userDomainName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  projectDomainName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  externalNetworkId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  externalNetworkName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  insecure?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32768)
+  caCert?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  novncPublicBaseUrl?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(8)
+  @IsString({ each: true })
+  dnsNameservers?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  bootFromVolume?: boolean;
+
+  @IsOptional()
+  @IsIn(['public', 'internal'])
+  endpointInterface?: 'public' | 'internal';
+}
 
 export class BackupBucketDto {
   @IsOptional()
@@ -14,8 +94,8 @@ export class BackupBucketDto {
 }
 
 export class SaveCloudAccountContextDto {
-  @IsIn(['alibaba_cloud', 'tencent_cloud'])
-  provider!: 'alibaba_cloud' | 'tencent_cloud';
+  @IsIn(['alibaba_cloud', 'tencent_cloud', 'openstack'])
+  provider!: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
 
   @IsOptional()
   @IsString()
@@ -33,6 +113,11 @@ export class SaveCloudAccountContextDto {
   @IsString()
   @MaxLength(63)
   imageImportBucket?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OpenStackProviderConfigDto)
+  providerConfig?: OpenStackProviderConfigDto;
 
   @IsOptional()
   @IsString()

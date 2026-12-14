@@ -2,7 +2,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { copyProviderArchiveAtomically, writeProviderConfigAtomically, prepareOpenTofuProviderEnv, migrateAliCloudWorkspaceProvider } from '../src/provisioning/provider-mirror-publication';
+import {
+  copyProviderArchiveAtomically,
+  writeProviderConfigAtomically,
+  prepareOpenTofuProviderEnv,
+  migrateAliCloudWorkspaceProvider,
+  OPENSTACK_PROVIDER_VERSION,
+  OPENSTACK_PROVIDER_LINUX_AMD64_SHA256,
+  OPENSTACK_PROVIDER_SOURCE,
+} from '../src/provisioning/provider-mirror-publication';
 
 const checksum = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 describe('provider mirror publication across concurrent jobs', () => {
@@ -92,5 +100,97 @@ describe('provider mirror publication across concurrent jobs', () => {
     await expect(prepareOpenTofuProviderEnv({ ...options, providerZipPath: '/different_1.0.0.zip' })).rejects.toThrow('differs');
     await fs.chmod(binary, 0o755);
     await expect(prepareOpenTofuProviderEnv(options)).rejects.toThrow('read-only');
+  });
+
+  it('publishes and validates OpenStack packed archive and unpacked read-only mirror', async () => {
+    const mockBytes = Buffer.from('synthetic-openstack-provider-zip');
+    const mockSha = checksum(mockBytes);
+    const archiveName = `terraform-provider-openstack_${OPENSTACK_PROVIDER_VERSION}_linux_amd64.zip`;
+    const source = path.join(root, archiveName);
+    await fs.writeFile(source, mockBytes);
+
+    // Rejects wrong checksum against default pinned SHA-256
+    await expect(
+      prepareOpenTofuProviderEnv({ provider: 'openstack', providerZipPath: source, workspacesRootDir: root }),
+    ).rejects.toThrow('checksum mismatch');
+
+    // Rejects unpinned archive filename
+    await expect(
+      prepareOpenTofuProviderEnv({
+        provider: 'openstack',
+        providerZipPath: path.join(root, 'terraform-provider-openstack_0.0.1_linux_amd64.zip'),
+        workspacesRootDir: root,
+      }),
+    ).rejects.toThrow('pinned provider archive');
+
+    // Publishes when checksum matches expectedSha256
+    const packedEnv = await prepareOpenTofuProviderEnv({
+      provider: 'openstack',
+      providerZipPath: source,
+      workspacesRootDir: root,
+      expectedSha256: mockSha,
+    });
+    expect(Object.keys(packedEnv)).toEqual(['TF_CLI_CONFIG_FILE']);
+    expect(packedEnv.TF_CLI_CONFIG_FILE).toContain('tofu-openstack.tfrc');
+    const tfrc = await fs.readFile(packedEnv.TF_CLI_CONFIG_FILE!, 'utf8');
+    expect(tfrc).toContain(`registry.opentofu.org/${OPENSTACK_PROVIDER_SOURCE}`);
+    expect(
+      await fs.readFile(
+        path.join(root, `provider-mirror/registry.opentofu.org/${OPENSTACK_PROVIDER_SOURCE}`, archiveName),
+      ),
+    ).toEqual(mockBytes);
+
+    // Unpacked read-only mirror verification
+    const unpackedMirrorRootDir = path.join(root, 'unpacked', OPENSTACK_PROVIDER_LINUX_AMD64_SHA256);
+    const executable = `terraform-provider-openstack_v${OPENSTACK_PROVIDER_VERSION}`;
+    const binary = path.join(
+      unpackedMirrorRootDir,
+      `registry.opentofu.org/${OPENSTACK_PROVIDER_SOURCE}`,
+      OPENSTACK_PROVIDER_VERSION,
+      'linux_amd64',
+      executable,
+    );
+    await fs.mkdir(path.dirname(binary), { recursive: true });
+    await fs.writeFile(binary, 'openstack-binary', { mode: 0o555 });
+    await fs.writeFile(
+      path.join(unpackedMirrorRootDir, '.provider-ready.json'),
+      JSON.stringify({
+        sha256: OPENSTACK_PROVIDER_LINUX_AMD64_SHA256,
+        version: OPENSTACK_PROVIDER_VERSION,
+        platform: 'linux_amd64',
+        executable,
+      }),
+    );
+
+    const unpackedEnv = await prepareOpenTofuProviderEnv({
+      provider: 'openstack',
+      workspacesRootDir: root,
+      unpackedMirrorRootDir,
+      providerZipPath: source,
+    });
+    expect(unpackedEnv.TF_CLI_CONFIG_FILE).toContain(`tofu-openstack-unpacked-${OPENSTACK_PROVIDER_LINUX_AMD64_SHA256}.tfrc`);
+    expect(await fs.readFile(unpackedEnv.TF_CLI_CONFIG_FILE!, 'utf8')).toContain(
+      `registry.opentofu.org/${OPENSTACK_PROVIDER_SOURCE}`,
+    );
+
+    // P2: Empty env overrides fall back to pinned defaults instead of treating '' as valid
+    const prevSha = process.env.OPENSTACK_PROVIDER_SHA256;
+    const prevVer = process.env.OPENSTACK_PROVIDER_VERSION;
+    try {
+      process.env.OPENSTACK_PROVIDER_SHA256 = '';
+      process.env.OPENSTACK_PROVIDER_VERSION = '';
+      const fallbackEnv = await prepareOpenTofuProviderEnv({
+        provider: 'openstack',
+        workspacesRootDir: root,
+        unpackedMirrorRootDir,
+        providerZipPath: source,
+      });
+      expect(fallbackEnv.TF_CLI_CONFIG_FILE).toContain(`tofu-openstack-unpacked-${OPENSTACK_PROVIDER_LINUX_AMD64_SHA256}.tfrc`);
+    } finally {
+      if (prevSha === undefined) delete process.env.OPENSTACK_PROVIDER_SHA256;
+      else process.env.OPENSTACK_PROVIDER_SHA256 = prevSha;
+      if (prevVer === undefined) delete process.env.OPENSTACK_PROVIDER_VERSION;
+      else process.env.OPENSTACK_PROVIDER_VERSION = prevVer;
+    }
   });
 });

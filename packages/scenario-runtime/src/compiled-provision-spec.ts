@@ -10,7 +10,7 @@ export type CompiledProvisionSpec = {
   identity: {
     templateSlug: string;
     templateVersion: string;
-    cloudProvider: 'alibaba_cloud' | 'tencent_cloud';
+    cloudProvider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
     iacType: 'opentofu' | 'terraform';
   };
   topology: {

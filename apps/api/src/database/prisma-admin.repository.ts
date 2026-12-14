@@ -93,7 +93,7 @@ import {
 import { toAccountScopeKey } from '../admin/image-account-scope';
 import { PrismaService } from './prisma.service';
 
-function workspaceProvider(): 'alibaba_cloud' | 'tencent_cloud' {
+function workspaceProvider(): CloudProvider {
   const scope = getCurrentCloudWorkspaceScope();
   return scope && !('system' in scope) ? scope.provider : 'alibaba_cloud';
 }
@@ -2796,7 +2796,7 @@ export class PrismaAdminRepository implements AdminRepository {
 
   async getSingleInstanceNetworkProfile(input: {
     cloudAccountUid?: string;
-    provider: 'alibaba_cloud' | 'tencent_cloud';
+    provider: CloudProvider;
     regionId: string;
     zoneId: string;
   }) {

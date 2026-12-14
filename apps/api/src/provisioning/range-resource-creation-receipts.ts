@@ -37,7 +37,7 @@ export function hasAliyunRangeStockRejection(output: string, address: string, re
   });
 }
 
-export function validRangeResourceCreatedEvent(event: RangeResourceCreatedEvent, provider: 'alibaba_cloud' | 'tencent_cloud') {
+export function validRangeResourceCreatedEvent(event: RangeResourceCreatedEvent, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack') {
   const prefix = provider === 'alibaba_cloud' ? 'alicloud_' : 'tencentcloud_';
   if (!event || typeof event.providerResourceType !== 'string' || typeof event.address !== 'string'
     || !event.providerResourceType.startsWith(prefix) || TYPES[event.providerResourceType] !== event.type
@@ -57,7 +57,7 @@ export function validRangeResourceCreatedEvent(event: RangeResourceCreatedEvent,
 }
 
 /** Only completion hooks for approved create actions confer origin; observations never do. */
-export function createRangeResourceReceiptObserver(input: { plan: unknown; priorState: WorkspaceState | null; provider: 'alibaba_cloud' | 'tencent_cloud';
+export function createRangeResourceReceiptObserver(input: { plan: unknown; priorState: WorkspaceState | null; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   onCreated: (event: RangeResourceCreatedEvent) => Promise<void> }) {
   const creates = new Map<string, string>();
   for (const resource of (input.plan as any)?.resource_changes ?? []) if (resource?.mode === 'managed'

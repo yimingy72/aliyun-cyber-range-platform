@@ -34,7 +34,7 @@ export class AliyunResourceRequestError extends Error {
 }
 
 export type AliyunEcsCredentials = {
-  provider?: 'alibaba_cloud' | 'tencent_cloud';
+  provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accessKeyId: string;
   accessKeySecret: string;
   regionId: string;

@@ -1,3 +1,32 @@
+export type CloudProvider = 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
+export type OpenStackProviderConfig = {
+  authUrl: string;
+  authType: 'application_credential' | 'password';
+  projectId?: string;
+  projectName?: string;
+  userDomainName?: string;
+  projectDomainName?: string;
+  externalNetworkId?: string;
+  externalNetworkName?: string;
+  insecure?: boolean;
+  caCert?: string;
+  novncPublicBaseUrl?: string;
+  dnsNameservers?: string[];
+  bootFromVolume?: boolean;
+  endpointInterface?: 'public' | 'internal';
+};
+export type CloudWorkspaceCapabilities = {
+  provisioning: boolean;
+  rangeProvisioning?: boolean;
+  imageImport: boolean;
+  billingSync: boolean;
+  powerControl?: boolean;
+  nodeReset?: boolean;
+  expiryUpdate?: boolean;
+  guestDnsCommand?: boolean;
+  platformBackup?: boolean;
+};
+
 export type RangeTemplateView = 'platform' | 'mine';
 export type InstanceOwnerFilter = 'mine' | 'all';
 export type PlatformImageView = 'platform' | 'mine';
@@ -123,7 +152,7 @@ export type BillingReconciliationResource = {
   resourceKey: string;
   ledgerId: string | null;
   cloudWorkspaceId: string | null;
-  cloudProvider: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider: CloudProvider;
   cloudResourceId: string | null;
   cloudResourceType: 'ecs' | 'disk' | 'eip' | 'nat_gateway' | 'snat_entry' | 'dnat_entry' | 'image' | 'snapshot' | 'snapshot_region' | 'oss_bucket' | 'unknown';
   rangeInstanceId: string | null;
@@ -194,7 +223,7 @@ type NetworkDiagnosticRows = ReadonlyArray<Readonly<Record<string, unknown>>>;
 /** Server allowlisted facts for this instance only; excludes credentials and raw provider responses. */
 export type RangeInstanceNetworkDiagnostics = Readonly<{
   status: 'succeeded';
-  provider?: 'alibaba_cloud' | 'tencent_cloud';
+  provider?: CloudProvider;
   cloudAccountContextId?: string;
   evidence?: ReadonlyArray<Readonly<{ action: string; requestId: string }>>;
   guestConfigurationVerified?: boolean;
@@ -235,21 +264,21 @@ export type RangeNodeDnsVerification = {
 };
 export type ProvisionJobEvidence = {
   coverage: 'platform_recorded_job_evidence';
-  inventories: Array<{ recordedAt: string; executionContext: { provider: 'alibaba_cloud' | 'tencent_cloud'; cloudAccountContextId: string; cloudAccountUid: string; regionId: string; zoneId: string }; resources: Record<string, unknown> }>;
+  inventories: Array<{ recordedAt: string; executionContext: { provider: CloudProvider; cloudAccountContextId: string; cloudAccountUid: string; regionId: string; zoneId: string }; resources: Record<string, unknown> }>;
   invalidInventoryCount: number;
   destroyCommands?: Array<{ stepName: string; status: string; completedBy: string; coverage: 'recorded_opentofu_output'; commandReportedComplete: boolean;
     reportedDestroyedCount: number | null; completedResourceIds: string[]; completedAddresses: string[] }>;
   eipAllocationIntents?: Array<{ cloudResourceId: string; key: string; bindTargetType: string; bindTargetKey: string; bandwidthMbps: number }>;
   steps: Array<{ stepName: string; status: string; description: string; startedAt: string | null; finishedAt: string | null }>;
   relatedJobs: Array<{ id: string; jobType: string; status: string; createdAt: string; startedAt: string | null; finishedAt: string | null }>;
-  billingResources: Array<{ cloudProvider: 'alibaba_cloud' | 'tencent_cloud'; cloudAccountUid: string | null; regionId: string; cloudResourceId: string; cloudResourceType: string; sourceProvisionJobId: string | null; billingStartAt: string; releasedAt: string | null }>;
+  billingResources: Array<{ cloudProvider: CloudProvider; cloudAccountUid: string | null; regionId: string; cloudResourceId: string; cloudResourceType: string; sourceProvisionJobId: string | null; billingStartAt: string; releasedAt: string | null }>;
 };
 export type ProvisionJob = Record<string, unknown> & { id: string; evidence?: ProvisionJobEvidence };
 export type CloudConfigSnapshot = Record<string, unknown>;
 export type CloudAccountContext = {
   cloudWorkspaceId?: string;
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: CloudProvider;
   displayName: string;
   accountUid: string;
   regionId: string;
@@ -257,6 +286,7 @@ export type CloudAccountContext = {
   isActive: boolean;
   status: 'provisioning' | 'ready' | 'degraded' | 'disabled';
   imageImportBucket: string;
+  providerConfig?: OpenStackProviderConfig | null;
   bucketStatus: string;
   lastVerifiedAt?: string | null;
 };
@@ -268,24 +298,25 @@ export type SaveTencentCloudAccountInput = {
   accessKeySecret: string;
 };
 export type SaveCloudAccountInput = Omit<SaveTencentCloudAccountInput, 'provider'> & {
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: CloudProvider;
   cloudWorkspaceId?: string;
   displayName?: string;
   imageImportBucket?: string;
+  providerConfig?: OpenStackProviderConfig;
 };
 export type CloudWorkspaceView = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: CloudProvider;
   accountUid: string | null;
   displayName: string;
   isReadOnly: boolean;
   activeCloudAccountContextId: string | null;
   contexts: CloudAccountContext[];
-  capabilities: { provisioning: boolean; rangeProvisioning?: boolean; imageImport: boolean; billingSync: boolean };
+  capabilities: CloudWorkspaceCapabilities;
 };
 export type CloudAccountRemovalResult = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: CloudProvider;
   accountUid: string;
   displayName: string;
   deletedAt: string;
