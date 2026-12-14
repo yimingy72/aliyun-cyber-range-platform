@@ -1,0 +1,44 @@
+# Example variable values for deploying the Cyber Range platform host on OpenStack.
+# Copy to terraform.tfvars (never commit real secrets or production IPs/keys).
+# Authenticate via OS_* environment variables or clouds.yaml (`openstack_cloud`).
+
+# openstack_cloud      = "my-openstack"
+region                 = "RegionOne"
+availability_zone      = "nova"
+resource_name_prefix   = "cyber-range-platform"
+instance_name          = "cyber-range-platform-host"
+
+# Network: create a dedicated Neutron network/subnet/router (or set create_network = false and pass existing IDs).
+create_network         = true
+subnet_cidr            = "10.200.0.0/24"
+dns_nameservers        = ["223.5.5.5", "114.114.114.114"]
+external_network_id    = "00000000-0000-0000-0000-000000000001"
+external_network_name  = "public"
+
+# Security group ingress (restrict ssh_allowed_cidrs to your admin/office IP in production)
+ssh_allowed_cidrs      = ["0.0.0.0/0"]
+http_allowed_cidrs     = ["0.0.0.0/0"]
+https_allowed_cidrs    = ["0.0.0.0/0"]
+
+# Compute (recommended: 8 vCPU / 16 GiB RAM, Ubuntu 24.04 LTS cloud image)
+image_id               = "00000000-0000-0000-0000-000000000002"
+flavor_name            = "8c16g"
+boot_from_volume       = false
+key_pair               = "platform-ops-key"
+ssh_user               = "ubuntu"
+
+# Persistent Cinder data volume (100-200 GiB recommended)
+data_volume_size_gb    = 150
+data_volume_device     = "/dev/vdb"
+data_mount_path        = "/data/cyber-range"
+
+# Floating IP & URL
+allocate_floating_ip   = true
+public_scheme          = "https"
+# public_hostname      = "range.example.edu.cn"
+
+# Cloud-init & Docker
+install_docker                  = true
+docker_apt_repo_url             = "https://download.docker.com/linux/ubuntu"
+docker_registry_mirrors         = []
+docker_data_root_on_data_volume = false
