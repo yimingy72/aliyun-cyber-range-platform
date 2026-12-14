@@ -4,7 +4,7 @@ import type { HostDnsConfig } from '@aliyun-cyber-range/scenario-runtime/compile
 
 export const ADMIN_REPOSITORY = Symbol('ADMIN_REPOSITORY');
 
-export type CloudProvider = 'alibaba_cloud' | 'tencent_cloud';
+export type CloudProvider = 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
 export type IacType = 'opentofu' | 'terraform';
 export type UserRole = 'admin' | 'user';
 export type UserStatus = 'active' | 'disabled';

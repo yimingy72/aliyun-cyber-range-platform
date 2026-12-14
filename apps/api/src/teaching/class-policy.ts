@@ -5,7 +5,7 @@ export type ClassSnapshot = {
   code?: string;
   expiresAt?: string | null;
   cloudWorkspaceId?: string | null;
-  cloudWorkspace?: { id: string; displayName: string; provider: 'alibaba_cloud' | 'tencent_cloud' } | null;
+  cloudWorkspace?: { id: string; displayName: string; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' } | null;
   createdByUserId: string;
   deletedAt: string | null;
   teacherIds: string[];

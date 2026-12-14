@@ -370,7 +370,7 @@ export function applyTemplateChangeset(topologyGraph: ScenarioGraphDraft, change
 }
 
 export function metadataFromTemplate(template: Record<string, unknown>): TemplateAuthoringMetadata {
-  if (template.cloudProvider !== undefined && template.cloudProvider !== 'alibaba_cloud' && template.cloudProvider !== 'tencent_cloud') {
+  if (template.cloudProvider !== undefined && template.cloudProvider !== 'alibaba_cloud' && template.cloudProvider !== 'tencent_cloud' && template.cloudProvider !== 'openstack') {
     throw new Error('Unsupported template cloud provider');
   }
   const required = ['name', 'slug', 'version', 'modulePathOrRef'] as const;
@@ -391,7 +391,7 @@ export function metadataFromTemplate(template: Record<string, unknown>): Templat
     slug: String(template.slug),
     version: String(template.version),
     modulePathOrRef: String(template.modulePathOrRef),
-    cloudProvider: template.cloudProvider === 'tencent_cloud' ? 'tencent_cloud' : 'alibaba_cloud',
+    cloudProvider: template.cloudProvider === 'tencent_cloud' ? 'tencent_cloud' : template.cloudProvider === 'openstack' ? 'openstack' : 'alibaba_cloud',
     iacType: template.iacType === 'terraform' ? 'terraform' : 'opentofu',
     ...(typeof template.description === 'string' ? { description: template.description } : {}),
     ...(typeof topologySpec?.vpcCidr === 'string' ? { primaryVpcCidr: topologySpec.vpcCidr } : {}),
@@ -418,7 +418,7 @@ export function graphFromTemplate(template: Record<string, unknown>): ScenarioGr
 }
 
 function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMetadata, imageOsHints: TemplateImageOsHints = {}) {
-  if (metadata.cloudProvider !== 'alibaba_cloud' && metadata.cloudProvider !== 'tencent_cloud') {
+  if (metadata.cloudProvider !== 'alibaba_cloud' && metadata.cloudProvider !== 'tencent_cloud' && metadata.cloudProvider !== 'openstack') {
     throw new Error('Unsupported template cloud provider');
   }
   if (!metadata.modulePathOrRef.trim()) {

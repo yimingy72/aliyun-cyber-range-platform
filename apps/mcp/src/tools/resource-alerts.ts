@@ -6,7 +6,7 @@ import type { ResourceAlertStatus } from '@aliyun-cyber-range/platform-api-clien
 
 const id = z.string().trim().min(1).max(192);
 const status = z.enum(['pending', 'unverified', 'reclaiming', 'failed', 'resolved']);
-const provider = z.enum(['alibaba_cloud', 'tencent_cloud']);
+const provider = z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']);
 const resource = z.object({ type: z.string(), id });
 const alert = z.object({ id, cloudWorkspaceId: id, provider, accountUid: z.string(), regionId: z.string(),
   type: z.string(), resourceId: id, rangeInstanceId: id.nullable(), rangeName: z.string().nullable(),

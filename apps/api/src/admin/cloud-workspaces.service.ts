@@ -13,7 +13,7 @@ export const LEGACY_CLOUD_WORKSPACE_ID = 'legacy-unbound';
 const contextMetadata = {
   select: {
     id: true, cloudWorkspaceId: true, provider: true, accountUid: true, displayName: true,
-    regionId: true, zoneId: true, imageImportBucket: true, status: true, bucketStatus: true, lastVerifiedAt: true,
+    regionId: true, zoneId: true, imageImportBucket: true, providerConfig: true, status: true, bucketStatus: true, lastVerifiedAt: true,
   },
   orderBy: [{ regionId: 'asc' }, { id: 'asc' }],
 } satisfies Prisma.CloudAccountContextFindManyArgs;
@@ -207,21 +207,37 @@ export class CloudWorkspacesService {
   private view(space: CloudWorkspace, contexts: ContextMetadata[] | null, discloseDetails: boolean) {
     if (!contexts) return { id: space.id, provider: space.provider, displayName: space.displayName, isReadOnly: space.isReadOnly,
       accountUid: null, activeCloudAccountContextId: null, contexts: [],
-      capabilities: { provisioning: false, rangeProvisioning: false, imageImport: false, billingSync: false } };
+      capabilities: {
+        provisioning: false, rangeProvisioning: false, imageImport: false, billingSync: false,
+        powerControl: false, nodeReset: false, expiryUpdate: false, guestDnsCommand: false, platformBackup: false,
+      } };
     const active = contexts.find(context => context.id === space.activeCloudAccountContextId && context.status === 'ready'
       && context.provider === space.provider && context.accountUid === space.accountUid);
+    const activeReady = !space.isReadOnly && Boolean(active);
+    const isAlibaba = space.provider === 'alibaba_cloud';
+    const isTencent = space.provider === 'tencent_cloud';
+    const isOpenStack = space.provider === 'openstack';
     return {
       ...(discloseDetails ? space : { id: space.id, provider: space.provider, displayName: space.displayName, isReadOnly: space.isReadOnly, accountUid: null, activeCloudAccountContextId: null }),
       contexts: discloseDetails ? contexts.map(context => ({ id: context.id, cloudWorkspaceId: context.cloudWorkspaceId, provider: context.provider,
         displayName: context.displayName, accountUid: context.accountUid, regionId: context.regionId, zoneId: context.zoneId,
-        imageImportBucket: context.imageImportBucket, isActive: context.id === space.activeCloudAccountContextId,
+        imageImportBucket: context.imageImportBucket,
+        ...(context.providerConfig !== null && context.providerConfig !== undefined ? { providerConfig: context.providerConfig } : {}),
+        isActive: context.id === space.activeCloudAccountContextId,
         status: context.status, bucketStatus: context.bucketStatus, lastVerifiedAt: context.lastVerifiedAt })) : [],
-      capabilities: { provisioning: !space.isReadOnly && Boolean(active),
-        rangeProvisioning: !space.isReadOnly && Boolean(active)
-          && (space.provider === 'alibaba_cloud' || process.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED === '1'),
-        imageImport: !space.isReadOnly && Boolean(active) && (space.provider === 'tencent_cloud'
+      capabilities: {
+        provisioning: activeReady,
+        rangeProvisioning: activeReady
+          && (isAlibaba || isOpenStack || (isTencent && process.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED === '1')),
+        imageImport: activeReady && (isTencent || isOpenStack
           || Boolean(active?.imageImportBucket && active.bucketStatus === 'ready')),
-        billingSync: !space.isReadOnly && Boolean(active) },
+        billingSync: activeReady && !isOpenStack,
+        powerControl: activeReady,
+        nodeReset: activeReady,
+        expiryUpdate: activeReady,
+        guestDnsCommand: activeReady && !isOpenStack,
+        platformBackup: activeReady && isAlibaba,
+      },
     };
   }
 }

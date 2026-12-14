@@ -1,7 +1,9 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
-import { getCurrentCloudWorkspaceScope, runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceScope, runInCloudWorkspace, runInSystemCloudWorkspaceScope, type CloudWorkspaceProvider } from '../auth/cloud-workspace-scope';
 
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
+import { OpenStackClient, OpenStackRequestError } from './openstack-client';
+import type { OpenStackProviderConfig } from './openstack-types';
 import { resolvePreferredInstanceTypes } from '../provisioning/instance-type-catalog';
 import { PrismaService } from '../database/prisma.service';
 import {
@@ -21,10 +23,11 @@ export type SystemCloudConfig = {
 };
 
 export type SystemCloudAccountContext = Omit<SystemCloudConfig, 'provider'> & {
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: CloudWorkspaceProvider;
   cloudAccountContextId?: string | null;
   accountUid: string | null;
   accountUidResolved: boolean;
+  providerConfig?: OpenStackProviderConfig | null;
 };
 
 export type InstanceTypeAvailabilityMatch = {
@@ -247,6 +250,9 @@ export class SystemConfigService {
     if (accountContext.provider === 'tencent_cloud') {
       return this.getTencentInstanceTypeAvailability(input, accountContext);
     }
+    if (accountContext.provider === 'openstack') {
+      return this.getOpenStackInstanceTypeAvailability(input, accountContext);
+    }
     const supportedInstanceTypeIds = new Set(resolvePreferredInstanceTypes(input.cpu, input.memory));
 
     if (supportedInstanceTypeIds.size === 0) {
@@ -323,7 +329,8 @@ export class SystemConfigService {
       accountUid: context.accountUid, accountUidResolved: true,
       defaultRegion: context.regionId, defaultZoneId: context.zoneId,
       accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret,
-      imageImportBucket: context.imageImportBucket };
+      imageImportBucket: context.imageImportBucket,
+      ...(context.providerConfig ? { providerConfig: context.providerConfig } : {}) };
   }
 
   async getSelectedAccountContext(): Promise<SystemCloudAccountContext> {
@@ -386,7 +393,7 @@ export class SystemConfigService {
 
   async listExecutionCloudWorkspaces() {
     return runInSystemCloudWorkspaceScope(() => this.prisma.cloudWorkspace.findMany({
-      where: { archivedAt: null, isReadOnly: false, provider: { in: ['alibaba_cloud', 'tencent_cloud'] }, accountUid: { not: null }, activeCloudAccountContextId: { not: null } },
+      where: { archivedAt: null, isReadOnly: false, provider: { in: ['alibaba_cloud', 'tencent_cloud', 'openstack'] }, accountUid: { not: null }, activeCloudAccountContextId: { not: null } },
       select: { id: true, provider: true, accountUid: true, isReadOnly: true }, orderBy: { id: 'asc' },
     }));
   }
@@ -489,6 +496,55 @@ export class SystemConfigService {
     process.env.ALICLOUD_ZONE_ID = snapshot.defaultZoneId;
     process.env.ALICLOUD_ACCESS_KEY = snapshot.accessKeyId;
     process.env.ALICLOUD_SECRET_KEY = snapshot.accessKeySecret;
+  }
+
+  private async getOpenStackInstanceTypeAvailability(
+    input: { cpu: number; memory: number },
+    context: SystemCloudAccountContext,
+  ): Promise<InstanceTypeAvailabilitySnapshot> {
+    if (!Number.isSafeInteger(input.cpu) || input.cpu <= 0 || !Number.isSafeInteger(input.memory) || input.memory <= 0) {
+      throw new BadRequestException('cpu 和 memory 必须是大于 0 的整数');
+    }
+    if (!context.providerConfig) {
+      throw new BadRequestException('OpenStack 账号缺少端点配置，无法查询 Nova Flavor。');
+    }
+    const client = new OpenStackClient({
+      ...context.providerConfig,
+      accessKeyId: context.accessKeyId,
+      accessKeySecret: context.accessKeySecret,
+      regionId: context.defaultRegion,
+    });
+    let flavors;
+    try {
+      flavors = await client.listFlavors(context.defaultRegion);
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack Flavor 查询失败（${error.code}）。`);
+      }
+      throw error;
+    }
+    const targetRamMiB = input.memory * 1024;
+    const matches: InstanceTypeAvailabilityMatch[] = flavors
+      .filter((flavor) => !flavor.disabled && flavor.vcpus === input.cpu && flavor.ram === targetRamMiB)
+      .map((flavor) => ({
+        instanceTypeId: flavor.name || flavor.id,
+        cpu: flavor.vcpus,
+        memoryGiB: input.memory,
+        family: 'openstack',
+        generation: '',
+        architecture: 'X86_64',
+      }));
+    return {
+      cpu: input.cpu,
+      memory: input.memory,
+      regionId: context.defaultRegion,
+      zoneId: context.defaultZoneId,
+      exactAvailable: matches.length > 0,
+      matches,
+      warning: matches.length > 0
+        ? null
+        : `当前 OpenStack 区域 ${context.defaultRegion} 未找到精确匹配 ${input.cpu}C${input.memory}G 的可用 Flavor。`,
+    };
   }
 
   private async getTencentInstanceTypeAvailability(input: { cpu: number; memory: number }, context: SystemCloudAccountContext): Promise<InstanceTypeAvailabilitySnapshot> {

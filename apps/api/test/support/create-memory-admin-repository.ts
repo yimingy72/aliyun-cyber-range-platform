@@ -70,7 +70,7 @@ import {
 import { toAccountScopeKey } from '../../src/admin/image-account-scope';
 import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope } from '../../src/auth/cloud-workspace-scope';
 
-function workspaceProvider(): 'alibaba_cloud' | 'tencent_cloud' {
+function workspaceProvider(): 'alibaba_cloud' | 'tencent_cloud' | 'openstack' {
   const scope = getCurrentCloudWorkspaceScope();
   return scope && !('system' in scope) ? scope.provider : 'alibaba_cloud';
 }

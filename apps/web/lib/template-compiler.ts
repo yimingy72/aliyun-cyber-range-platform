@@ -6,7 +6,7 @@ import type { EcsTemplateNode, SwitchTemplateNode, TemplateNode } from './scenar
 type CompileTopologyGraphInput = {
   topologySpec?: RangeTemplateTopologySpec | null;
   nodes: TemplateNode[];
-  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
 };
 
 type GraphNode = Extract<TemplateNode, { kind: 'router' | 'switch' | 'ecs' }>;
@@ -123,7 +123,7 @@ function compileNodeConfig(
   }
 }
 
-function buildDerivedNatResources(nodes: GraphNode[], provider: 'alibaba_cloud' | 'tencent_cloud') {
+function buildDerivedNatResources(nodes: GraphNode[], provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack') {
   const natEnabledSwitches = nodes.filter((node): node is SwitchTemplateNode => {
     if (node.kind !== 'switch') {
       return false;

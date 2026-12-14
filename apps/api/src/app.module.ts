@@ -35,6 +35,7 @@ import { PlatformContainerImagesService } from './admin/platform-container-image
 import { ImageCatalogService } from './admin/image-catalog.service';
 import { TencentCloudCatalogController } from './admin/tencent-cloud-catalog.controller';
 import { TencentCloudCatalogService } from './admin/tencent-cloud-catalog.service';
+import { OpenStackCatalogController } from './admin/openstack-catalog.controller';
 import { CloudAccountContextsController } from './admin/cloud-account-contexts.controller';
 import { CloudAccountContextsService } from './admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from './admin/cloud-workspaces.service';
@@ -173,6 +174,7 @@ function resolveProjectRootDir() {
     AcrCatalogController,
     PlatformContainerImagesController,
     TencentCloudCatalogController,
+    OpenStackCatalogController,
     ImageImportsController,
     PackedImagesController,
     InstancePowerController,

@@ -98,7 +98,7 @@ export class ResourcePatrolRepository {
     return row ? storedResourceAlert(row) : null;
   }
 
-  async observe(input: { provider: 'alibaba_cloud' | 'tencent_cloud'; accountUid: string; regionId: string; resource: ResourceIdentity;
+  async observe(input: { provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'; accountUid: string; regionId: string; resource: ResourceIdentity;
     rangeInstanceId: string | null; status: 'pending' | 'unverified'; reason: string; evidence: Record<string, unknown>; now: Date; leaseToken?: string }) {
     return this.withScanLease(input.leaseToken,async db => {
     const cloudWorkspaceId = requireCurrentCloudWorkspaceId();
@@ -177,7 +177,7 @@ export class ResourcePatrolRepository {
   }
 
   async reconcileBillingObservation(input: { leaseToken: string; instance: RangeInstanceRecord; resource: ResourceIdentity;
-    sourceJobId: string; provider: 'alibaba_cloud'|'tencent_cloud'; accountUid: string; regionId: string; observedAt: Date; present: boolean }) {
+    sourceJobId: string; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'; accountUid: string; regionId: string; observedAt: Date; present: boolean }) {
     if (!['ecs','disk','eip','nat_gateway','snat_entry','dnat_entry'].includes(input.resource.type)) return;
     const workspace=requireCurrentCloudWorkspaceId();
     await this.withScanLease(input.leaseToken,async db=>{

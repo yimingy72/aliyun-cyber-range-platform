@@ -47,7 +47,7 @@ export class SingleInstanceNetworkBootstrapService {
     this.workspacesRootDir = resolveWorkspacesRootDir(this.projectRootDir, this.env);
   }
   async bootstrapDefaultProfile(input: {
-    provider: 'alibaba_cloud' | 'tencent_cloud';
+    provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
     onApplyStart?: () => Promise<void>;
     onCleanupStart?: (profile: UpsertSingleInstanceNetworkProfileInput) => Promise<void>;
     onCleanupVerified?: () => Promise<void>;
@@ -180,7 +180,7 @@ export class SingleInstanceNetworkBootstrapService {
     cloudAccountContextId: string;
     regionId: string;
     zoneId: string;
-    provider: 'alibaba_cloud' | 'tencent_cloud';
+    provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   }): Promise<UpsertSingleInstanceNetworkProfileInput | null> {
     const workspaceKey = singleNetworkWorkspaceKey(input.cloudAccountUid, input.regionId, input.zoneId, input.provider, input.cloudAccountContextId);
     const dir = path.join(this.workspacesRootDir, workspaceKey);
@@ -294,7 +294,7 @@ export class SingleInstanceNetworkBootstrapService {
     await onCleanupVerified?.();
     await fs.rm(dir, { recursive: true, force: true });
   }
-  private async assertOwnedState(dir: string, accountUid: string, provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud', contextId?: string) {
+  private async assertOwnedState(dir: string, accountUid: string, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud', contextId?: string) {
     const strictState = (await readWorkspaceState(dir, true))!;
     const state = { resources: strictState.instances.map(instance => ({ module: instance.module, mode: 'managed', type: instance.type, instances: [{ attributes: instance.attributes as Record<string, any> }] })) };
     const identity = provider === 'tencent_cloud' ? JSON.parse(await fs.readFile(path.join(dir, 'single-network-identity.json'), 'utf8')) : null;
@@ -508,7 +508,7 @@ function pathExists(targetPath: string) {
 function sanitizeName(value: string) {
   return value.replace(/[^a-zA-Z0-9-]+/g, '-');
 }
-export function singleNetworkWorkspaceKey(accountUid: string, region: string, zone: string, provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud', contextId?: string) {
+export function singleNetworkWorkspaceKey(accountUid: string, region: string, zone: string, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud', contextId?: string) {
   if (provider === 'tencent_cloud') {
     if (!contextId) throw new Error('Tencent network requires a frozen account context');
     return `single-instance-network-tencent-${createHash('sha256').update(JSON.stringify([provider, accountUid, contextId, region, zone])).digest('hex').slice(0,40)}`;

@@ -18,17 +18,38 @@ function maskCloudConfig(snapshot: Record<string, unknown>) {
   };
 }
 
+const providerEnum = z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']);
+const openStackProviderConfigSchema = z.object({
+  authUrl: z.string().trim().min(1).max(512),
+  authType: z.enum(['application_credential', 'password']),
+  projectId: z.string().trim().min(1).max(128).optional(),
+  projectName: z.string().trim().min(1).max(128).optional(),
+  userDomainName: z.string().trim().min(1).max(128).optional(),
+  projectDomainName: z.string().trim().min(1).max(128).optional(),
+  externalNetworkId: z.string().trim().min(1).max(128).optional(),
+  externalNetworkName: z.string().trim().min(1).max(128).optional(),
+  insecure: z.boolean().optional(),
+  caCert: z.string().max(32768).optional(),
+  novncPublicBaseUrl: z.string().trim().min(1).max(512).optional(),
+  dnsNameservers: z.array(z.string()).max(8).optional(),
+  bootFromVolume: z.boolean().optional(),
+  endpointInterface: z.enum(['public', 'internal']).optional(),
+}).strict();
 const cloudContextSchema = z.object({
   cloudWorkspaceId: z.string().optional(),
-  id: z.string(), provider: z.enum(['alibaba_cloud', 'tencent_cloud']), displayName: z.string(), accountUid: z.string(),
+  id: z.string(), provider: providerEnum, displayName: z.string(), accountUid: z.string(),
   regionId: z.string(), zoneId: z.string(), isActive: z.boolean(), status: z.enum(['provisioning', 'ready', 'degraded', 'disabled']),
-  imageImportBucket: z.string(), bucketStatus: z.string(), lastVerifiedAt: z.string().nullable().optional(),
+  imageImportBucket: z.string(), providerConfig: openStackProviderConfigSchema.nullable().optional(), bucketStatus: z.string(), lastVerifiedAt: z.string().nullable().optional(),
 });
 const tencentAccountSchema = cloudContextSchema.extend({ provider: z.literal('tencent_cloud') });
 const sensitiveKey = z.string().trim().min(1).refine(value => value !== '********', 'Masked access keys cannot be reused').describe('敏感凭据，仅用于明确授权的云账号操作；不得回显。');
-const cloudWorkspaceSchema = z.object({ id: z.string(), provider: z.enum(['alibaba_cloud', 'tencent_cloud']), accountUid: z.string().nullable(),
+const cloudWorkspaceSchema = z.object({ id: z.string(), provider: providerEnum, accountUid: z.string().nullable(),
   displayName: z.string(), isReadOnly: z.boolean(), activeCloudAccountContextId: z.string().nullable(), contexts: z.array(cloudContextSchema),
-  capabilities: z.object({ provisioning: z.boolean(), rangeProvisioning: z.boolean().optional(), imageImport: z.boolean(), billingSync: z.boolean() }) });
+  capabilities: z.object({
+    provisioning: z.boolean(), rangeProvisioning: z.boolean().optional(), imageImport: z.boolean(), billingSync: z.boolean(),
+    powerControl: z.boolean().optional(), nodeReset: z.boolean().optional(), expiryUpdate: z.boolean().optional(),
+    guestDnsCommand: z.boolean().optional(), platformBackup: z.boolean().optional(),
+  }) });
 function safeCloudContext(value: CloudAccountContext) {
   return cloudContextSchema.parse(value);
 }
@@ -52,9 +73,10 @@ export const settingsTools: ToolDefinition[] = [
     name: 'cloud_account_bind', title: '绑定或更新云厂商账号',
     description: '由管理员使用云厂商和账号凭据绑定独立工作空间，镜像覆盖有权读取的区域。保存不切换当前数据；编辑时传目标cloudWorkspaceId，凭据必须属于该账号。平台确认后才验证与保存。',
     requiredScopes: ['settings:write'], adminOnly: true,
-    inputSchema: operationSchema.extend({ provider: z.enum(['alibaba_cloud', 'tencent_cloud']), cloudWorkspaceId: z.string().trim().min(1).max(192).optional(),
+    inputSchema: operationSchema.extend({ provider: providerEnum, cloudWorkspaceId: z.string().trim().min(1).max(192).optional(),
       displayName: z.string().trim().min(1).max(80).optional(), regionId: z.string().trim().min(1).optional(), zoneId: z.string().trim().min(1).optional(),
-      accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey, imageImportBucket: z.string().max(63).optional() }).strict(),
+      accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey, imageImportBucket: z.string().max(63).optional(),
+      providerConfig: openStackProviderConfigSchema.optional() }).strict(),
     outputSchema: resultOutputSchema(cloudContextSchema),
     async call(context, args) {
       const { idempotencyKey, confirmationId, ...payload } = args;
@@ -67,12 +89,12 @@ export const settingsTools: ToolDefinition[] = [
     description: '仅管理员可删除非当前账号绑定。清除已保存凭据，保留数据与账单历史；重新绑定同厂商同主账号可恢复。未回收资源、失败实例及清理任务会阻止删除。不会调用云端资源删除。',
     requiredScopes: ['settings:write'], adminOnly: true, annotations: { destructiveHint: true, idempotentHint: true },
     inputSchema: operationSchema.extend({ cloudWorkspaceId: z.string().trim().min(1).max(192) }).strict(),
-    outputSchema: resultOutputSchema(z.object({ id: z.string(), provider: z.enum(['alibaba_cloud', 'tencent_cloud']), accountUid: z.string(),
+    outputSchema: resultOutputSchema(z.object({ id: z.string(), provider: providerEnum, accountUid: z.string(),
       displayName: z.string(), deletedAt: z.string(), retainedData: z.literal(true) })),
     async call(context, args) {
       const result = await context.client.deleteCloudWorkspace(args.cloudWorkspaceId as string,
         operation({ idempotencyKey: args.idempotencyKey as string | undefined, confirmationId: args.confirmationId as string | undefined }));
-      return z.object({ id: z.string(), provider: z.enum(['alibaba_cloud', 'tencent_cloud']), accountUid: z.string(), displayName: z.string(),
+      return z.object({ id: z.string(), provider: providerEnum, accountUid: z.string(), displayName: z.string(),
         deletedAt: z.string(), retainedData: z.literal(true) }).parse(result);
     },
   },
@@ -133,7 +155,7 @@ export const settingsTools: ToolDefinition[] = [
     inputSchema: cloudConfigGetInputSchema,
     outputSchema: resultOutputSchema(
       z.object({
-        provider: z.enum(['alibaba_cloud', 'tencent_cloud']).describe('当前数据空间的云厂商。'),
+        provider: providerEnum.describe('当前数据空间的云厂商。'),
         defaultRegion: z.string().describe('默认地域。'),
         defaultZoneId: z.string().describe('默认可用区。'),
       }).passthrough(),
@@ -150,7 +172,7 @@ export const settingsTools: ToolDefinition[] = [
     inputSchema: cloudConfigUpdateInputSchema,
     outputSchema: resultOutputSchema(
       z.object({
-        provider: z.enum(['alibaba_cloud', 'tencent_cloud']).describe('当前云厂商。'),
+        provider: providerEnum.describe('当前云厂商。'),
         defaultRegion: z.string().describe('更新后的默认地域。'),
         defaultZoneId: z.string().describe('更新后的默认可用区。'),
       }).passthrough(),

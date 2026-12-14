@@ -32,7 +32,7 @@ export const imageTagListOutputSchema = resultOutputSchema(z.array(imageTagSchem
 export const rangeInstanceDetailOutputSchema = resultOutputSchema(resourceSchema.extend({
   networkDiagnostics: z.object({
     status: z.literal('succeeded').describe('本次网络诊断已完成；不代表网络连通性通过。'),
-    provider: z.enum(['alibaba_cloud','tencent_cloud']).optional().describe('实例冻结的云服务商。'),
+    provider: z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']).optional().describe('实例冻结的云服务商。'),
     cloudAccountContextId: z.string().optional().describe('实例冻结的账户工作空间上下文 ID。'),
     evidence: z.array(z.object({ action: z.string(), requestId: z.string() })).optional().describe('只读云 API 操作及脱敏请求 ID，可用于定位云端问题。'),
     guestConfigurationVerified: z.boolean().optional().describe('是否已核验来宾系统网卡配置；云端只读诊断为 false。'),
@@ -125,7 +125,7 @@ export const billingReconciliationResourceSchema = z.object({
   resourceKey: nonEmptyString,
   ledgerId: nonEmptyString.nullable(),
   cloudWorkspaceId: nonEmptyString.nullable(),
-  cloudProvider: z.enum(['alibaba_cloud', 'tencent_cloud']),
+  cloudProvider: z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']),
   cloudResourceId: nonEmptyString.nullable(),
   cloudResourceType: z.enum(['ecs', 'disk', 'eip', 'nat_gateway', 'snat_entry', 'dnat_entry', 'image', 'snapshot', 'snapshot_region', 'oss_bucket', 'unknown']),
   rangeInstanceId: nonEmptyString.nullable(),

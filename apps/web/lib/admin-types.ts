@@ -2,7 +2,12 @@ import type { CompiledProvisionSpec } from './compiled-provision-spec';
 import type { ScenarioTemplateSpec } from './scenario-template-spec';
 import type { HostDnsConfig } from '@aliyun-cyber-range/scenario-runtime';
 import type { RangeNodeDnsVerification } from '../components/admin/range-instance-node-directory';
-export type { RangeNodeResetPreview } from '@aliyun-cyber-range/platform-api-client';
+export type {
+  CloudProvider,
+  CloudWorkspaceCapabilities,
+  OpenStackProviderConfig,
+  RangeNodeResetPreview,
+} from '@aliyun-cyber-range/platform-api-client';
 
 export type AdminProfile = {
   id: string;
@@ -78,7 +83,7 @@ export type RangeTemplate = {
   revision: number;
   description?: string | null;
   slug: string;
-  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   iacType?: 'opentofu' | 'terraform';
   topologySpec?: RangeTemplateTopologySpec | null;
   topologyGraph?: Record<string, unknown> | null;
@@ -96,7 +101,7 @@ export type RangeTemplate = {
 export type RangeTemplateCompiledResource = {
   id: string;
   type: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   config: Record<string, unknown>;
 };
 
@@ -592,7 +597,7 @@ export type InstanceTypeAvailabilitySnapshot = {
 
 export type ImageSnapshot = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid?: string | null;
   regionId: string;
   scope: 'public' | 'custom' | string;
@@ -614,7 +619,7 @@ export type ImageCatalogItem = {
   id: string;
   displayName: string;
   imageId: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   scope: 'public' | 'custom' | string;
   accountUid?: string | null;
   regionId: string;
@@ -631,7 +636,7 @@ export type PlatformImageTag = {
 
 export type PlatformImageAsset = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid?: string | null;
   ownerUserId?: string | null;
   createdBy?: string | null;
@@ -686,11 +691,12 @@ export type CloudAccountContext = {
   id: string;
   cloudWorkspaceId?: string;
   displayName: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid: string;
   regionId: string;
   zoneId: string;
   imageImportBucket: string;
+  providerConfig?: import('@aliyun-cyber-range/platform-api-client').OpenStackProviderConfig | null;
   isActive: boolean;
   status: 'provisioning' | 'ready' | 'degraded' | 'disabled';
   bucketStatus: string;
@@ -708,23 +714,24 @@ export type CloudWorkspaceView = {
   isReadOnly: boolean;
   activeCloudAccountContextId: string | null;
   contexts: CloudAccountContext[];
-  capabilities: { provisioning: boolean; rangeProvisioning?: boolean; imageImport: boolean; billingSync: boolean };
+  capabilities: import('@aliyun-cyber-range/platform-api-client').CloudWorkspaceCapabilities;
 };
 
 export type SaveCloudAccountInput = {
   cloudWorkspaceId?: string;
-  provider: CloudWorkspaceView['provider'];
+  provider: import('@aliyun-cyber-range/platform-api-client').CloudProvider;
   regionId?: string;
   zoneId?: string;
   accessKeyId: string;
   accessKeySecret: string;
   imageImportBucket?: string;
+  providerConfig?: import('@aliyun-cyber-range/platform-api-client').OpenStackProviderConfig;
   displayName?: string;
 };
 
 export type DeleteCloudAccountResult = {
   id: string;
-  provider: CloudWorkspaceView['provider'];
+  provider: import('@aliyun-cyber-range/platform-api-client').CloudProvider;
   accountUid: string;
   displayName: string;
   deletedAt: string;

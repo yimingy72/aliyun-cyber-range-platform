@@ -35,7 +35,7 @@ export type RangeResourceCreatedEvent = {
 };
 
 export type ResolvedProvisioningRuntimeConfig = {
-  provider?: 'alibaba_cloud' | 'tencent_cloud';
+  provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid?: string | null;
   cloudAccountContextId?: string | null;
   accessKeyId: string;

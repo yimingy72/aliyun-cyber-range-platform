@@ -33,7 +33,7 @@ const DEFAULT_IMAGE_IMPORT_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 
 type ImageImportJobRow = {
   creatorUserId?: string | null;
-  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   managedBucketId?: string | null;
   sourceObjectProof?: unknown;
   sourceDiskIds?: unknown;
@@ -452,7 +452,7 @@ export class ImageImportsService {
     accountUid: string;
     billingStartAt: Date;
     imageImportJobId: string;
-    cloudProvider: 'alibaba_cloud' | 'tencent_cloud';
+    cloudProvider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   }) {
     const tagsSnapshot = buildBillingTags({
       billingScope: 'platform',

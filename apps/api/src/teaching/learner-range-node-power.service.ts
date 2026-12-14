@@ -22,7 +22,7 @@ const opSelect = { id: true, argumentsHash: true, status: true, result: true } s
 type Operation = Prisma.IdempotentOperationGetPayload<{ select: typeof opSelect }>;
 export type WorkspaceNodeResolver = (tx: Prisma.TransactionClient, nodeId: string | undefined, lock: boolean) => Promise<{
   eligibility: { workspaceId: string; deadline: Date }; row: RangeInstanceRecord;
-  source: { cloudAccountContextId: string; cloudAccountUid: string; provider: 'alibaba_cloud' | 'tencent_cloud'; versionFingerprint: string };
+  source: { cloudAccountContextId: string; cloudAccountUid: string; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'; versionFingerprint: string };
   nodes: { key: string; name: string }[]; accountVersion: string; hostId?: string; cloudWorkspaceId: string; actorUserId: string; toolName: string;
 }>;
 type InstanceTarget = (LearnerInstanceTarget | { teaching: true } | { resolveWorkspaceNode: WorkspaceNodeResolver }) & { id: string };
