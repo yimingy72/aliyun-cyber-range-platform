@@ -48,11 +48,11 @@ export function TaskPaperPicker({ current, onClose, onSelect }: {
       <RecordsTable<PaperRow> label="候选试卷" rows={list.data?.items} id={row => row.id}
         footer={<Paging label="候选试卷分页" page={page} total={list.data?.total} isPending={!list.data && !list.error} onPageSelect={setPage} />}
         error={list.error} retry={list.retry} empty="没有符合条件的试卷。" columns={[
-          { id: 'pick', label: '选择', width: '4rem', priority: 'primary' },
-          { id: 'title', label: '试卷', width: 'auto', minWidth: '9rem', priority: 'primary' },
-          { id: 'category', label: '题卷类型', width: '8rem', priority: 'secondary' },
-          { id: 'count', label: '题数', width: '4.5rem', priority: 'secondary', align: 'right' },
-          { id: 'points', label: '总分', width: '7rem', priority: 'secondary', align: 'right' },
+          { id: 'pick', label: '选择', width: '7%', minWidth: '3.5rem', priority: 'primary' },
+          { id: 'title', label: '试卷', width: '49%', minWidth: '12rem', priority: 'primary' },
+          { id: 'category', label: '题卷类型', width: '18%', minWidth: '7rem', priority: 'secondary' },
+          { id: 'count', label: '题数', width: '12%', minWidth: '4.5rem', priority: 'secondary', align: 'left' },
+          { id: 'points', label: '总分', width: '14%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
         ]} cell={(row, column) => {
           if (column === 'pick') return <input type="radio" id={`task-paper-${row.versionId}`} name="task-paper-version" aria-label={`选择 ${row.title}`}
             checked={selection?.id === row.versionId} onChange={() => setSelection({ id: row.versionId, title: row.title, hasEnvironmentQuestions: row.hasEnvironmentQuestions })} />;

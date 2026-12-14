@@ -22,17 +22,17 @@ import styles from './teaching-import-credential-recovery-panel.module.css';
 import lists from './teaching-lists.module.css';
 
 const candidateColumns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '选择', priority: 'primary', width: '3.25rem' },
-  { id: 'username', label: '学员', priority: 'primary', width: 'auto', minWidth: '7rem' },
-  { id: 'result', label: '领取状态', priority: 'primary', width: '10rem', minWidth: '8rem' },
-  { id: 'reason', label: '可恢复情况', priority: 'secondary', width: 'auto', minWidth: '13rem' },
+  { id: 'selection', label: '选择', priority: 'primary', width: '7%', minWidth: '3.25rem' },
+  { id: 'username', label: '学员', priority: 'primary', width: '26%', minWidth: '7rem', align: 'left' },
+  { id: 'result', label: '领取状态', priority: 'primary', width: '22%', minWidth: '8rem', align: 'left' },
+  { id: 'reason', label: '可恢复情况', priority: 'secondary', width: '45%', minWidth: '12rem', align: 'left' },
 ];
 const recoveryColumns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '领取', priority: 'primary', width: '3rem' },
-  { id: 'username', label: '学员', priority: 'primary', width: 'auto', minWidth: '5rem' },
-  { id: 'result', label: '凭据恢复', priority: 'primary', width: 'auto', minWidth: '5rem' },
-  { id: 'delivery', label: '交付状态与截止', priority: 'secondary', width: '38%', minWidth: '14rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '7.5rem' },
+  { id: 'selection', label: '领取', priority: 'primary', width: '6%', minWidth: '3rem' },
+  { id: 'username', label: '学员', priority: 'primary', width: '20%', minWidth: '6rem', align: 'left' },
+  { id: 'result', label: '凭据恢复', priority: 'primary', width: '18%', minWidth: '6rem', align: 'left' },
+  { id: 'delivery', label: '交付状态与截止', priority: 'secondary', width: '40%', minWidth: '13rem', align: 'left' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '16%', minWidth: '7.5rem', align: 'left' },
 ];
 const stateLabels: Record<string, string> = { preparing: '等待核验', queued: '等待重设', pending: '待恢复', running: '正在重设', completed: '已完成', failed: '失败待处理', identity_unconfirmed: '目录结果待核验', superseded: '已停止', stopped: '已停止', needs_attention: '需处理' };
 const deliveryLabels: Record<string, string> = { available: '待领取', claimed: '已领取', expired: '领取窗口已过期', unavailable: '暂无可领取凭据', other_recipient: '由指定接收人领取' };

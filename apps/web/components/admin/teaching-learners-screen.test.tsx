@@ -130,6 +130,9 @@ describe('R0.3 learner list and stable details', () => {
     const row = await screen.findByRole('row', { name: /中文学员/ });
     expect(Boolean(screen.queryByRole('columnheader', { name: '当前班级' }))).toBe(!embedded);
     expect(Boolean(screen.queryByRole('columnheader', { name: '到期时间' }))).toBe(!embedded);
+    const learnerCols = [...screen.getByRole('table', { name: '学员列表' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width);
+    expect(learnerCols.reduce((sum, width) => sum + Number.parseFloat(width), 0)).toBe(100);
+    if (!embedded) expect(screen.getByRole('columnheader', { name: '到期时间' }).getAttribute('data-align')).toBe('left');
     expect(Boolean(within(row).queryByText(/2099-12-31/))).toBe(!embedded);
     expect(within(row).getByText('已停用')).toBeTruthy();
     expect(within(row).getByRole('button', { name: '重置密码' })).toBeTruthy();

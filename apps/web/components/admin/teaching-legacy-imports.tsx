@@ -21,11 +21,11 @@ import { useAdminData } from './use-admin-data';
 import styles from './teaching-lists.module.css';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'learner', label: '原学员 / 行号', priority: 'primary', width: 'auto', minWidth: '7rem' },
-  { id: 'class', label: '原班级', priority: 'secondary', width: 'auto', minWidth: '8rem' },
-  { id: 'result', label: '状态', priority: 'primary', width: '9rem', minWidth: '6rem' },
-  { id: 'message', label: '核验情况', priority: 'secondary', width: 'auto', minWidth: '10rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '12rem', minWidth: '6.25rem' },
+  { id: 'learner', label: '原学员 / 行号', priority: 'primary', width: '18%', minWidth: '7rem', align: 'left' },
+  { id: 'class', label: '原班级', priority: 'secondary', width: '20%', minWidth: '8rem', align: 'left' },
+  { id: 'result', label: '状态', priority: 'primary', width: '14%', minWidth: '6.5rem', align: 'left' },
+  { id: 'message', label: '核验情况', priority: 'secondary', width: '30%', minWidth: '10rem', align: 'left' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '18%', minWidth: '8.5rem', align: 'left' },
 ];
 const statusLabels: Record<string, string> = { pending: '待核验', failed: '失败待核验', running: '处理中', identity_unconfirmed: '目录结果待核验', queued: '等待绑定', completed: '已完成' };
 

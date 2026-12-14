@@ -58,10 +58,10 @@ const jobTypes: Record<string, string> = {
   reset: '重置', economical_stop: '节省停机', resume: '恢复开机', change_expiry: '调整期限',
 };
 const activityColumns: readonly AdminDataColumn[] = [
-  { id: 'kind', label: '作业', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
-  { id: 'created', label: '发起时间', priority: 'secondary', width: '10.5rem', align: 'right' },
-  { id: 'finished', label: '完成时间', priority: 'secondary', width: '10.5rem', align: 'right' },
+  { id: 'kind', label: '作业', priority: 'primary', width: '24%', minWidth: '6rem', align: 'left' },
+  { id: 'created', label: '发起时间', priority: 'secondary', width: '30%', minWidth: '10rem', align: 'left' },
+  { id: 'finished', label: '完成时间', priority: 'secondary', width: '30%', minWidth: '10rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'primary', width: '16%', minWidth: '6rem', align: 'left' },
 ];
 type InstanceActivityData = {
   nodes: InstanceNode[];
@@ -86,18 +86,16 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
   const table = <AdminDataTable columns={activityColumns} label="作业记录">{columns =>
     !jobs ? <TableLoadingState columnCount={columns.length} rowCount={2} label="正在读取作业记录" />
       : !jobs.items.length ? <AdminDataTableState columns={columns} title="暂无作业记录" variant="empty" />
-        : jobs.items.map(job => <TableRow key={job.id}>
-          <AdminDataTableCell column={columns[0]}>
+        : jobs.items.map(job => <TableRow key={job.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
+          {column.id === 'kind' ? <>
             <span>{jobTypes[job.jobType] ?? '实例作业'}</span>
             <div className="text-xs text-muted-foreground whitespace-normal @min-[45rem]:hidden">
               发起 {dateLabel(job.createdAt)}{job.finishedAt && <div>完成 {dateLabel(job.finishedAt)}</div>}
             </div>
-          </AdminDataTableCell>
-          <AdminDataTableCell column={columns[1]}><StatusBadge status={job.status} /></AdminDataTableCell>
-          <AdminDataTableCell column={columns[2]}><time className="font-mono" dateTime={job.createdAt}>{dateLabel(job.createdAt)}</time></AdminDataTableCell>
-          <AdminDataTableCell column={columns[3]}>{job.finishedAt
-            ? <time className="font-mono" dateTime={job.finishedAt}>{dateLabel(job.finishedAt)}</time> : '—'}</AdminDataTableCell>
-        </TableRow>)
+          </> : column.id === 'created' ? <time className="font-mono" dateTime={job.createdAt}>{dateLabel(job.createdAt)}</time>
+          : column.id === 'finished' ? (job.finishedAt ? <time className="font-mono" dateTime={job.finishedAt}>{dateLabel(job.finishedAt)}</time> : '—')
+          : <StatusBadge status={job.status} />}
+        </AdminDataTableCell>)}</TableRow>)
   }</AdminDataTable>;
   const jobsPanel = readError || <>
     <div className={`admin-table-scroll max-h-72 ${lists.list}`}>{table}</div>
@@ -125,16 +123,29 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
 }
 
 function instanceColumns(mode: Mode): readonly AdminDataColumn[] {
+  if (mode === 'single') {
+    return [
+      { id: 'name', label: '实例名称', priority: 'primary', width: '16%', minWidth: '8.5rem' },
+      { id: 'className', label: '班级', priority: 'tertiary', width: '10%', minWidth: '6.5rem' },
+      { id: 'username', label: '学员', priority: 'secondary', width: '9%', minWidth: '6rem' },
+      { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '13%', minWidth: '7.5rem' },
+      { id: 'questionName', label: '题目', priority: 'detail', width: '13%', minWidth: '7.5rem' },
+      { id: 'connection', label: 'IP 地址', priority: 'secondary', width: '11%', minWidth: '9rem', align: 'left' },
+      { id: 'deadline', label: '使用截止', priority: 'secondary', width: '13%', minWidth: '10rem', align: 'left' },
+      { id: 'status', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '6rem' },
+    ];
+  }
   return [
-    { id: 'name', label: mode === 'single' ? '实例名称' : '编排名称', priority: 'primary', width: 'auto', minWidth: '8rem' },
-    { id: 'className', label: '班级', priority: 'tertiary', width: 'auto', minWidth: '7rem' },
-    { id: 'username', label: '学员', priority: 'secondary', width: 'auto', minWidth: '6rem' },
-    { id: 'taskName', label: '班级任务', priority: 'tertiary', width: 'auto', minWidth: '8rem' },
-    { id: 'questionName', label: '题目', priority: 'detail', width: 'auto', minWidth: '8rem' },
-    { id: 'connection', label: mode === 'single' ? 'IP 地址' : '节点数', priority: 'secondary', width: mode === 'single' ? '10rem' : '5rem', align: mode === 'single' ? 'left' : 'right' },
-    { id: 'status', label: '状态', priority: 'primary', width: '6rem' },
-    { id: 'deadline', label: '使用截止', priority: 'secondary', width: '10.5rem', align: 'right' },
-    { id: 'actions', label: '操作', priority: 'primary', width: '5.5rem' },
+    { id: 'name', label: '编排名称', priority: 'primary', width: '17%', minWidth: '8.5rem' },
+    { id: 'className', label: '班级', priority: 'tertiary', width: '11%', minWidth: '6.5rem' },
+    { id: 'username', label: '学员', priority: 'secondary', width: '10%', minWidth: '6rem' },
+    { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
+    { id: 'questionName', label: '题目', priority: 'detail', width: '14%', minWidth: '7.5rem' },
+    { id: 'connection', label: '节点数', priority: 'secondary', width: '6%', minWidth: '4.5rem', align: 'left' },
+    { id: 'deadline', label: '使用截止', priority: 'secondary', width: '13%', minWidth: '10rem', align: 'left' },
+    { id: 'status', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
+    { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '6rem' },
   ];
 }
 const views = [{ value: 'current', label: '当前实例' }, { value: 'history', label: '历史实例' }];

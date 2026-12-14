@@ -22,14 +22,15 @@ import { teachingErrorMessage } from './teaching-workspace-scope';
 import styles from './teaching-lists.module.css';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'selected', label: '选择', priority: 'primary', width: '3rem' },
-  { id: 'username', label: '用户名', priority: 'primary', width: 'auto', minWidth: '4.5rem' },
-  { id: 'class', label: '当前班级', priority: 'secondary', width: 'auto', minWidth: '7rem' },
-  { id: 'result', label: '重置结果', priority: 'primary', width: 'auto', minWidth: '5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '6.25rem' },
+  { id: 'selected', label: '选择', priority: 'primary', width: '6%', minWidth: '3rem' },
+  { id: 'username', label: '用户名', priority: 'primary', width: '22%', minWidth: '6rem', align: 'left' },
+  { id: 'class', label: '当前班级', priority: 'secondary', width: '24%', minWidth: '7.5rem', align: 'left' },
+  { id: 'result', label: '重置结果', priority: 'primary', width: '32%', minWidth: '8rem', align: 'left' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '16%', minWidth: '6.5rem', align: 'left' },
 ];
 const confirmationColumns: readonly AdminDataColumn[] = [
-  columns[1], { ...columns[2], priority: 'primary' },
+  { id: 'username', label: '用户名', priority: 'primary', width: '46%', minWidth: '7rem', align: 'left' },
+  { id: 'class', label: '当前班级', priority: 'primary', width: '54%', minWidth: '8rem', align: 'left' },
 ];
 
 export function TeachingPasswordResetDialog({ learners = [], initialBatchId, actorId, token, workspaceId, isPlatformAdmin, returnTo, onClose, onAccepted, onRevoked }: {

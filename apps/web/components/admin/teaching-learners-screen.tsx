@@ -43,14 +43,34 @@ import {
 const TeachingPasswordResetDialog = dynamic(() => import('./teaching-password-reset-dialog').then(module => module.TeachingPasswordResetDialog));
 const TeachingLearnerCreateDialog = dynamic(() => import('./teaching-learner-create-dialog').then(module => module.TeachingLearnerCreateDialog));
 
-const columns: readonly AdminDataColumn[] = [
-  { id: 'selected', label: '选择', priority: 'primary', width: '2.75rem' },
-  { id: 'name', label: '用户名', priority: 'primary', width: 'auto', minWidth: '6.5rem' },
-  { id: 'classes', label: '当前班级', priority: 'secondary', width: 'auto', minWidth: '8rem' },
-  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '11rem', align: 'right' },
-  { id: 'status', label: '状态', priority: 'primary', width: '5.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '11.25rem', minWidth: '5.75rem' },
-];
+function learnerColumns(embedded: boolean, canSelect: boolean): readonly AdminDataColumn[] {
+  if (embedded) {
+    return canSelect ? [
+      { id: 'selected', label: '选择', priority: 'primary', width: '5%', minWidth: '2.75rem' },
+      { id: 'name', label: '用户名', priority: 'primary', width: '47%', minWidth: '8rem' },
+      { id: 'status', label: '状态', priority: 'primary', width: '18%', minWidth: '5.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary', width: '30%', minWidth: '11rem' },
+    ] : [
+      { id: 'name', label: '用户名', priority: 'primary', width: '50%', minWidth: '8rem' },
+      { id: 'status', label: '状态', priority: 'primary', width: '18%', minWidth: '5.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary', width: '32%', minWidth: '11rem' },
+    ];
+  }
+  return canSelect ? [
+    { id: 'selected', label: '选择', priority: 'primary', width: '4%', minWidth: '2.75rem' },
+    { id: 'name', label: '用户名', priority: 'primary', width: '23%', minWidth: '8rem' },
+    { id: 'classes', label: '当前班级', priority: 'secondary', width: '25%', minWidth: '9rem' },
+    { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '19%', minWidth: '10.5rem', align: 'left' },
+    { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '5.5rem' },
+    { id: 'actions', label: '操作', priority: 'primary', width: '19%', minWidth: '11rem' },
+  ] : [
+    { id: 'name', label: '用户名', priority: 'primary', width: '25%', minWidth: '8rem' },
+    { id: 'classes', label: '当前班级', priority: 'secondary', width: '27%', minWidth: '9rem' },
+    { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '19%', minWidth: '10.5rem', align: 'left' },
+    { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '5.5rem' },
+    { id: 'actions', label: '操作', priority: 'primary', width: '19%', minWidth: '11rem' },
+  ];
+}
 
 export function TeachingLearnersScreen({ routeClassId = 'all', embedded = false, embeddedClass, onChanged }: {
   routeClassId?: string;
@@ -284,7 +304,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   const pageCheckbox = <Checkbox aria-label="全选本页可操作学员" title="全选本页可操作学员" checked={pageChecked}
     disabled={exporting || Boolean(listError) || !pageTargets.length || selected.length >= 500 && pageChecked !== true}
     onCheckedChange={value => togglePage(value === true)} />;
-  const visibleColumns = columns.filter(column => (canSelect || column.id !== 'selected') && (!embedded || column.id !== 'classes' && column.id !== 'expiresAt'))
+  const visibleColumns = learnerColumns(embedded, canSelect)
     .map(column => column.id === 'selected' ? { ...column, header: pageCheckbox } : column);
   if (awaitingClass) return null;
   return <div className={embedded ? "flex min-h-0 flex-1 flex-col" : "admin-screen admin-pagination-screen"}><section className={embedded ? "admin-pagination-surface min-h-0 flex-1" : "admin-workbench-surface admin-pagination-surface"}>

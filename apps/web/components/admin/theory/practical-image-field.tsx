@@ -174,10 +174,12 @@ function SourceDialog({
             footer={<Paging label="候选靶场资源分页" page={page} pageSize={10} total={list.data?.total}
               isPending={!list.data && !list.error} onPageSelect={setPage} />}
             id={item => 'versionId' in item ? item.versionId : item.id}
-            columns={[
-              { id: 'name', label: '名称', width: 'auto', minWidth: '8rem', priority: 'primary' },
-              kind === 'template' ? { id: 'publishedAt', label: '发布时间', width: '10.5rem', minWidth: '9rem', priority: 'primary' }
-                : { id: 'region', label: '区域', width: '9rem', priority: 'primary' },
+            columns={kind === 'template' ? [
+              { id: 'name', label: '名称', width: '62%', minWidth: '10rem', priority: 'primary' },
+              { id: 'publishedAt', label: '发布时间', width: '38%', minWidth: '9.5rem', priority: 'primary', align: 'left' },
+            ] : [
+              { id: 'name', label: '名称', width: '68%', minWidth: '10rem', priority: 'primary' },
+              { id: 'region', label: '区域', width: '32%', minWidth: '8rem', priority: 'primary', align: 'left' },
             ]}
             cell={(item, column) => {
               if ('versionId' in item) {

@@ -41,12 +41,12 @@ const TeachingClassDetailDialog = dynamic(() => import('./teaching-class-detail-
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '班级名称', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'teachers', label: '任课老师', priority: 'secondary', width: 'auto', minWidth: '7rem' },
-  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '11rem', align: 'right' },
-  { id: 'learners', label: '学员数', priority: 'secondary', width: '5rem', align: 'right' },
-  { id: 'status', label: '状态', priority: 'primary', width: '5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '9rem' },
+  { id: 'name', label: '班级名称', priority: 'primary', width: '26%', minWidth: '9rem' },
+  { id: 'teachers', label: '任课老师', priority: 'secondary', width: '22%', minWidth: '8rem' },
+  { id: 'learners', label: '学员数', priority: 'secondary', width: '9%', minWidth: '5rem', align: 'left' },
+  { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '19%', minWidth: '10.5rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '9rem' },
 ];
 
 export function TeachingClassesScreen({ initialQuery, routeReady = true }: { initialQuery?: string; routeReady?: boolean } = {}) {

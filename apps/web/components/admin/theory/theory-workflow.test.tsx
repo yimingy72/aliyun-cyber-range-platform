@@ -829,10 +829,10 @@ it('keeps the agenda window, authorized back link, task search and page through 
   });
   const view = render(<TeacherTasks />);
   const link = await screen.findByRole('link', { name: '网络考核' });
-  expect(screen.getByRole('columnheader', { name: '类型' })).toBeTruthy();
-  expect(screen.getByRole('columnheader', { name: /^试卷$/ })).toBeTruthy();
+  expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['任务名称', '班级', '类型', '试卷', '开放时段', '已开卷人数', '状态']);
+  expect([...screen.getByRole('table', { name: '班级任务列表' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['23%', '14%', '7%', '20%', '18%', '9%', '9%']);
+  expect(screen.getByRole('columnheader', { name: '已开卷人数' }).getAttribute('data-align')).toBe('left');
   expect(screen.getByRole('cell', { name: '网络协议复习试卷' })).toBeTruthy();
-  expect(screen.getByRole('columnheader', { name: '已开卷人数' })).toBeTruthy();
   expect(within(screen.getByRole('cell', { name: '2' })).getByTitle('开始过本任务的学员，多轮只计一次')).toBeTruthy();
   const listUrl = new URL(calls.mock.calls[0][0]);
   expect(listUrl.pathname).toBe('/admin/teaching/theory/tasks');
@@ -1229,8 +1229,9 @@ it('shows the current practice list, a resumable round, and unlimited repeat ent
   expect(screen.getByRole('link', { name: '再次练习' }).getAttribute('href')).toBe('/admin/assessment/t1?kind=practice');
   expect(screen.getByRole('link', { name: '继续作答' }).getAttribute('href')).toBe('/admin/assessment/running?kind=practice');
   expect(screen.getAllByRole('link', { name: '查看成绩' })).toHaveLength(2);
-  expect(screen.getByRole('columnheader', { name: '已练次数' })).toBeTruthy();
-  expect(screen.getByRole('columnheader', { name: '题目构成' })).toBeTruthy();
+  expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['练习', '班级', '题目构成', '开放时段', '已练次数', '成绩', '状态', '操作']);
+  expect([...screen.getByRole('table', { name: '我的练习列表' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['24%', '13%', '9%', '18%', '8%', '9%', '10%', '9%']);
+  expect(screen.getByRole('columnheader', { name: '已练次数' }).getAttribute('data-align')).toBe('left');
   const times = screen.getByRole('row', { name: /可再次进入/ }).querySelectorAll('time');
   expect(times[0].textContent).toMatch(/2030.*21:05$/);
   expect(times[1].textContent).toMatch(/2030.*01:02$/);

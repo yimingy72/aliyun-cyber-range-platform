@@ -15,10 +15,10 @@ import { localDateTime } from './teaching-display';
 import styles from './teaching-lists.module.css';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'learner', label: '学员 / 班级', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'state', label: '账号操作 / 结果', priority: 'primary', width: 'auto', minWidth: '6.5rem' },
-  { id: 'time', label: '创建时间', priority: 'secondary', width: '11rem' },
-  { id: 'actions', label: '回执', priority: 'primary', width: '6.25rem' },
+  { id: 'learner', label: '学员 / 班级', priority: 'primary', width: '28%', minWidth: '7.5rem', align: 'left' },
+  { id: 'state', label: '账号操作 / 结果', priority: 'primary', width: '34%', minWidth: '8.5rem', align: 'left' },
+  { id: 'time', label: '创建时间', priority: 'secondary', width: '24%', minWidth: '10.5rem', align: 'left' },
+  { id: 'actions', label: '回执', priority: 'primary', width: '14%', minWidth: '6.5rem', align: 'left' },
 ];
 
 export function TeachingLearnerOperationsDialog({ token, workspaceId, isPlatformAdmin, userId, classId, actorId, onClose, onSelect }: {

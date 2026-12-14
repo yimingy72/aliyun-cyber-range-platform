@@ -64,7 +64,10 @@ describe('R0.3 class workflow', () => {
     expect(screen.queryByText('CLASS-A')).toBeNull();
     expect(screen.queryByLabelText('班级名称')).toBeNull();
     expect(new URL(screen.getByRole('link', { name: '学员管理' }).getAttribute('href')!, 'https://platform.test').searchParams.get('tab')).toBe('learners');
-    expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['班级名称', '任课老师', '到期时间', '学员数', '状态', '操作']);
+    expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['班级名称', '任课老师', '学员数', '到期时间', '状态', '操作']);
+    expect([...screen.getByRole('table', { name: '班级' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['26%', '22%', '9%', '19%', '10%', '14%']);
+    expect(screen.getByRole('columnheader', { name: '学员数' }).getAttribute('data-align')).toBe('left');
+    expect(screen.getByRole('columnheader', { name: '到期时间' }).getAttribute('data-align')).toBe('left');
     const more = screen.getByRole('button', { name: '班级“中文培训班”的更多操作' });
     expect(more.textContent).toBe('');
     expect(screen.queryByRole('link', { name: '老师管理' })).toBeNull();
@@ -72,6 +75,7 @@ describe('R0.3 class workflow', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '老师管理' }));
     const drawer = await screen.findByRole('dialog', { name: '中文培训班 · 老师管理' });
     expect(drawer.getAttribute('data-slot')).toBe('dialog-content');
+    expect([...within(drawer).getByRole('table', { name: '任课老师' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['64%', '18%', '18%']);
     expect(await within(drawer).findByRole('button', { name: '解除绑定' })).toHaveProperty('disabled', true);
     fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
     await waitFor(() => expect(document.activeElement).toBe(more));

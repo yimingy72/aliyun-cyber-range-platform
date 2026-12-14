@@ -61,7 +61,10 @@ it('sends the three drill-down filters and shows a read-only class with no relea
   vi.stubGlobal('fetch', fetch);
   const { rerender } = render(<TeachingInstancesScreen mode="range" />);
   expect(screen.getByRole('link', { name: '返回任务' }).getAttribute('href')).toBe(origin);
-  expect(screen.getByRole('columnheader', { name: '节点数' })).toBeTruthy();
+  expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['编排名称', '班级', '学员', '班级任务', '题目', '节点数', '使用截止', '状态', '操作']);
+  expect([...screen.getByRole('table', { name: '编排实例' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['17%', '11%', '10%', '14%', '14%', '6%', '13%', '8%', '7%']);
+  expect(screen.getByRole('columnheader', { name: '节点数' }).getAttribute('data-align')).toBe('left');
+  expect(screen.getByRole('columnheader', { name: '使用截止' }).getAttribute('data-align')).toBe('left');
   expect(screen.queryByRole('columnheader', { name: 'IP 地址' })).toBeNull();
   fireEvent.click(await screen.findByRole('button', { name: '练习环境' }));
   expect(within(screen.getByRole('dialog')).getByText('第 2 轮')).toBeTruthy();
@@ -99,7 +102,10 @@ it('confirms release with the exact version and checks its pending job through a
   vi.stubGlobal('fetch', fetch);
   render(<TeachingInstancesScreen mode="single" />);
   expect(await screen.findByText('192.0.2.1')).toBeTruthy();
-  expect(screen.getByRole('columnheader', { name: '使用截止' })).toBeTruthy();
+  expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['实例名称', '班级', '学员', '班级任务', '题目', 'IP 地址', '使用截止', '状态', '操作']);
+  expect([...screen.getByRole('table', { name: '实例管理' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['16%', '10%', '9%', '13%', '13%', '11%', '13%', '8%', '7%']);
+  expect(screen.getByRole('columnheader', { name: 'IP 地址' }).getAttribute('data-align')).toBe('left');
+  expect(screen.getByRole('columnheader', { name: '使用截止' }).getAttribute('data-align')).toBe('left');
   fireEvent.click(await screen.findByRole('button', { name: '回收' }));
   const panel = within(screen.getByRole('dialog'));
   expect(panel.getByText(/林同学 将失去/)).toBeTruthy();
