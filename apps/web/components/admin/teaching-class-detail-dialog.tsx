@@ -27,9 +27,9 @@ import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { useUnsavedChanges } from './use-unsaved-changes';
 
 const teacherColumns: readonly AdminDataColumn[] = [
-  { id: 'teacher', label: '任课老师', priority: 'primary', width: 'auto', minWidth: '6rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '6.75rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '6.5rem' },
+  { id: 'teacher', label: '任课老师', priority: 'primary', width: '64%', minWidth: '10rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '18%', minWidth: '6.75rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '18%', minWidth: '7rem' },
 ];
 
 export function TeachingClassDetailDialog({ classRow, token, profile, workspaceId, isPlatformAdmin, writable, onClose, onChanged, onNotice, presentation = 'dialog', initiallyLoaded = false, initialTab = 'learners', returnLabel = '返回班级列表', returnFocusId }: {

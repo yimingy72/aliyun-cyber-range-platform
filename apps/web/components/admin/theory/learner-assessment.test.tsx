@@ -46,6 +46,10 @@ it('distinguishes same-score practice attempts in the task cell and opens the se
   render(<LearnerAssessment records />);
   const buttons = await screen.findAllByRole('button', { name: '同场练习' });
   expect(buttons).toHaveLength(2);
+  const recordTable = screen.getByRole('table', { name: '我的任务成绩' });
+  expect([...recordTable.querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width).reduce((sum, width) => sum + Number.parseFloat(width), 0)).toBe(100);
+  expect(within(recordTable).getByRole('columnheader', { name: '交卷时间' }).getAttribute('data-align')).toBe('left');
+  expect(within(recordTable).getByRole('columnheader', { name: '本轮得分' }).getAttribute('data-align')).toBe('left');
   items.forEach(({ number, endedAt }, index) => {
     expect(within(buttons[index]).getByText(`第 ${number} 轮`)).toBeTruthy();
     expect(within(buttons[index]).getByText(/交卷/).getAttribute('datetime')).toBe(endedAt);

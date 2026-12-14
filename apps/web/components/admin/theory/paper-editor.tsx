@@ -35,17 +35,36 @@ type Picked = {
   subquestions?: { id: string; prompt: string; points: string }[];
 };
 
-const columns: AdminDataColumn[] = [
-  { id: 'position', label: '序号', width: '4rem', priority: 'secondary' },
-  { id: 'question', label: '题目', width: 'auto', minWidth: '8rem', priority: 'primary' },
-  { id: 'type', label: '题型', width: '5.5rem', priority: 'secondary' },
-  { id: 'tags', label: '标签', width: '10rem', priority: 'secondary' },
-];
-const pointsColumn: AdminDataColumn = { id: 'points', label: '卷内分值', width: '8rem', priority: 'primary', align: 'right' };
-const editColumn: AdminDataColumn = {
-  id: 'actions', label: '卷内分值与操作', width: '15rem', minWidth: '8rem', priority: 'primary',
-  header: <div className={styles.editCell}><span>卷内分值</span><span>操作</span></div>,
-};
+const editHeader = <div className={styles.editCell}><span>卷内分值</span><span>操作</span></div>;
+
+function paperQuestionColumns(category: QuestionCategory, writable: boolean): AdminDataColumn[] {
+  if (category === 'theory') {
+    return writable ? [
+      { id: 'position', label: '序号', width: '7%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
+      { id: 'question', label: '题干', width: '41%', minWidth: '11rem', priority: 'primary' },
+      { id: 'type', label: '题型', width: '10%', minWidth: '5.5rem', priority: 'secondary' },
+      { id: 'tags', label: '标签', width: '18%', minWidth: '8rem', priority: 'secondary' },
+      { id: 'actions', label: '卷内分值与操作', width: '24%', minWidth: '13rem', priority: 'primary', header: editHeader },
+    ] : [
+      { id: 'position', label: '序号', width: '8%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
+      { id: 'question', label: '题干', width: '48%', minWidth: '11rem', priority: 'primary' },
+      { id: 'type', label: '题型', width: '11%', minWidth: '5.5rem', priority: 'secondary' },
+      { id: 'tags', label: '标签', width: '20%', minWidth: '8rem', priority: 'secondary' },
+      { id: 'points', label: '卷内分值', width: '13%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
+    ];
+  }
+  return writable ? [
+    { id: 'position', label: '序号', width: '7%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
+    { id: 'question', label: '题目', width: '48%', minWidth: '12rem', priority: 'primary' },
+    { id: 'tags', label: '标签', width: '21%', minWidth: '8.5rem', priority: 'secondary' },
+    { id: 'actions', label: '卷内分值与操作', width: '24%', minWidth: '13rem', priority: 'primary', header: editHeader },
+  ] : [
+    { id: 'position', label: '序号', width: '8%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
+    { id: 'question', label: '题目', width: '55%', minWidth: '12rem', priority: 'primary' },
+    { id: 'tags', label: '标签', width: '23%', minWidth: '8.5rem', priority: 'secondary' },
+    { id: 'points', label: '卷内分值', width: '14%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
+  ];
+}
 
 export function PaperEditor({ id }: { id: string }) {
   const router = useAdminRouter();
@@ -231,11 +250,7 @@ function PaperForm({ paper, back, initialTitle, writable }: {
       <ErrorMessage message={error || mutation.error} />
       <RecordsTable label="卷内题目" rows={visible} retry={() => undefined}
         empty={picked.length ? `本卷暂无${category === 'theory' ? '理论题' : '实操题'}。` : '尚未添加题目。'} id={item => item.questionId}
-        columns={[
-          ...columns.filter(column => category === 'theory' || column.id !== 'type')
-            .map(column => column.id === 'question' ? { ...column, label: category === 'theory' ? '题干' : '题目' } : column),
-          writable ? editColumn : pointsColumn,
-        ]}
+        columns={paperQuestionColumns(category, writable)}
         cell={(item, key) => {
           const index = picked.indexOf(item);
           const visibleIndex = visible.indexOf(item);

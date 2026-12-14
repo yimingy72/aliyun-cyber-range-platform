@@ -25,12 +25,16 @@ type Receipt = { text: string; retry?: 'lookup' | 'submit' };
 type Request = ReturnType<typeof useTheoryRequest>['request'];
 type NodeView = { version: string; nodes: { id: string; name: string; canStart: boolean; canStop: boolean; canReboot: boolean }[] };
 const columns = [
-  { id: 'selected', label: '选择', priority: 'primary', width: '3rem' },
-  { id: 'name', label: '操作对象', priority: 'primary', width: 'auto', minWidth: '7rem' },
-  { id: 'username', label: '学员', priority: 'secondary', width: 'auto', minWidth: '7rem' },
-  { id: 'status', label: '处理状态', priority: 'primary', width: 'auto', minWidth: '7rem' },
+  { id: 'selected', label: '选择', priority: 'primary', width: '8%', minWidth: '3rem' },
+  { id: 'name', label: '操作对象', priority: 'primary', width: '40%', minWidth: '8rem', align: 'left' },
+  { id: 'username', label: '学员', priority: 'secondary', width: '24%', minWidth: '7rem', align: 'left' },
+  { id: 'status', label: '处理状态', priority: 'primary', width: '28%', minWidth: '7.5rem', align: 'left' },
 ] as const;
-const resultColumns = columns.slice(1);
+const resultColumns = [
+  { id: 'name', label: '操作对象', priority: 'primary', width: '44%', minWidth: '8rem', align: 'left' },
+  { id: 'username', label: '学员', priority: 'secondary', width: '26%', minWidth: '7rem', align: 'left' },
+  { id: 'status', label: '处理状态', priority: 'primary', width: '30%', minWidth: '7.5rem', align: 'left' },
+] as const;
 
 function bulkTarget(item: Pick<Target, 'name' | 'username'>) {
   return <div className="grid gap-1 whitespace-normal wrap-anywhere">

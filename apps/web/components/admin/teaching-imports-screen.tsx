@@ -39,19 +39,19 @@ const batchLabels = { confirming: '确认核验中', rejected: '确认未受理'
 const rowLabels = { skipped: '已跳过', queued: '等待创建', running: '创建中', completed: '已创建', pending: '待重试', failed: '失败', identity_unconfirmed: '目录结果待核验', stopped: '已停止' };
 const credentialLabels = { forbidden: '当前无权查看密码', pending: '密码操作待核验', available: '可查看密码', unavailable: '无密码保存记录' };
 const batchColumns: readonly AdminDataColumn[] = [
-  { id: 'class', label: '班级', priority: 'primary', width: 'auto', minWidth: '7rem' },
-  { id: 'result', label: '状态', priority: 'primary', width: '7rem' },
-  { id: 'counts', label: '创建 / 跳过 / 待处理', priority: 'secondary', width: '12rem' },
-  { id: 'time', label: '确认时间', priority: 'secondary', width: '11rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '7rem' },
+  { id: 'class', label: '班级', priority: 'primary', width: '32%', minWidth: '9rem', align: 'left' },
+  { id: 'counts', label: '创建 / 跳过 / 待处理', priority: 'secondary', width: '22%', minWidth: '10rem', align: 'left' },
+  { id: 'time', label: '确认时间', priority: 'secondary', width: '20%', minWidth: '10.5rem', align: 'left' },
+  { id: 'result', label: '状态', priority: 'primary', width: '13%', minWidth: '6.5rem', align: 'left' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '13%', minWidth: '7rem', align: 'left' },
 ];
 const rowColumns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '选择', priority: 'primary', width: '3rem' },
-  { id: 'line', label: '行号', priority: 'secondary', width: '4rem', align: 'right' },
-  { id: 'name', label: '用户名', priority: 'primary', width: 'auto', minWidth: '5rem' },
-  { id: 'result', label: '执行状态', priority: 'primary', width: '9rem', minWidth: '5.5rem' },
-  { id: 'message', label: '原因与密码状态', priority: 'secondary', width: 'auto', minWidth: '10rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '14rem', minWidth: '6.25rem' },
+  { id: 'selection', label: '选择', priority: 'primary', width: '5%', minWidth: '3rem' },
+  { id: 'line', label: '行号', priority: 'secondary', width: '7%', minWidth: '4rem', align: 'left' },
+  { id: 'name', label: '用户名', priority: 'primary', width: '20%', minWidth: '7rem', align: 'left' },
+  { id: 'result', label: '执行状态', priority: 'primary', width: '14%', minWidth: '6.5rem', align: 'left' },
+  { id: 'message', label: '原因与密码状态', priority: 'secondary', width: '32%', minWidth: '10rem', align: 'left' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '22%', minWidth: '9.5rem', align: 'left' },
 ];
 const TeachingLegacyImports = dynamic(() => import('./teaching-legacy-imports').then(module => module.TeachingLegacyImports), {
   loading: () => <ContentActivity label="正在加载历史导入记录" />,

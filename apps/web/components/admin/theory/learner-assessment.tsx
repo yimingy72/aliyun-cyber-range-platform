@@ -13,7 +13,7 @@ import { DateTimePicker, parseLocalDate } from '@/components/ui/date-time-picker
 import { Input } from '@/components/ui/input';
 import { AdminNotice } from '../shared/admin-notice';
 import { AdminDialog } from '../shared/admin-dialog';
-import { AdminDataTableText } from '../shared/admin-data-table';
+import { AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
 import { TeachingConfigSheet } from '../teaching-config-sheet';
 import { pageNumber, useLearnerTaskNavigation, useResultRefresh } from './learner-task-navigation';
 import {
@@ -174,14 +174,14 @@ function MyTasks({ kind }: { kind: TaskKind }) {
         id={(row) => row.id}
         empty={filtered ? `没有符合筛选条件的${label}。` : `暂无已发布给你的${label}。`}
         columns={[
-          { id: 'title', label, width: 'auto', minWidth: 'min(12rem, 100cqi - 7rem)', priority: 'primary' },
-          { id: 'class', label: '班级', width: '10rem', priority: 'detail' },
-          { id: 'category', label: '题目构成', width: '6.5rem', priority: 'tertiary' },
-          { id: 'window', label: '开放时段', width: 'clamp(11rem, 24cqi, 13rem)', minWidth: '11rem', priority: 'secondary' },
-          { id: 'state', label: '状态', width: '8rem', priority: 'secondary' },
-          { id: 'attempt', label: kind === 'practice' ? '已练次数' : '已用次数', width: '6.25rem', priority: 'tertiary', align: 'right' },
-          { id: 'result', label: '成绩', width: '7rem', priority: 'secondary' },
-          { id: 'actions', label: '操作', width: '7rem', priority: 'primary' },
+          { id: 'title', label, width: '20%', minWidth: '9.5rem', priority: 'primary' },
+          { id: 'class', label: '班级', width: '16%', minWidth: '8rem', priority: 'detail' },
+          { id: 'category', label: '题目构成', width: '9%', minWidth: '6rem', priority: 'tertiary' },
+          { id: 'window', label: '开放时段', width: '20%', minWidth: '11.5rem', priority: 'secondary', align: 'left' },
+          { id: 'attempt', label: kind === 'practice' ? '已练次数' : '已用次数', width: '8%', minWidth: '5.5rem', priority: 'tertiary', align: 'left' },
+          { id: 'result', label: '成绩', width: '9%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+          { id: 'state', label: '状态', width: '9%', minWidth: '6rem', priority: 'secondary' },
+          { id: 'actions', label: '操作', width: '9%', minWidth: '6.5rem', priority: 'primary' },
         ]}
         cell={(row, key) => {
           const params = new URLSearchParams({ ...originQuery(location), ...(kind === 'practice' ? { kind } : {}) });
@@ -253,15 +253,22 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
         retry={list.retry}
         id={(row) => row.attemptId}
         empty={kind === 'practice' ? '暂无可查看的练习成绩。' : list.data?.nextCheckAt ? '开放时段结束并完成判分后，成绩会自动显示。' : '暂无可查看的成绩。'}
-        columns={[
-          { id: 'title', label: '任务', width: 'auto', minWidth: 'min(12rem, 100cqi - 7rem)', priority: 'primary' },
-          { id: 'class', label: '班级', width: '10rem', priority: 'detail' },
-          ...(!kind && !taskId ? [{ id: 'kind', label: '类型', width: '5rem', priority: 'tertiary' as const }] : []),
-          { id: 'number', label: '轮次', width: '6rem', priority: 'secondary', align: 'right' },
-          { id: 'score', label: '本轮得分', width: '7rem', priority: 'primary', align: 'right' },
-          { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '10rem', priority: 'tertiary', align: 'right' },
-          { id: 'endedAt', label: '交卷时间', width: '11.5rem', priority: 'secondary', align: 'right' },
-        ]}
+        columns={(!kind && !taskId ? [
+          { id: 'title', label: '任务', width: '23%', minWidth: '9.5rem', priority: 'primary' },
+          { id: 'class', label: '班级', width: '21%', minWidth: '8.5rem', priority: 'detail' },
+          { id: 'kind', label: '类型', width: '7%', minWidth: '4.5rem', priority: 'tertiary' },
+          { id: 'number', label: '轮次', width: '9%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
+          { id: 'score', label: '本轮得分', width: '11%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
+          { id: 'aggregate', label: list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '13%', minWidth: '8.5rem', priority: 'tertiary', align: 'left' },
+          { id: 'endedAt', label: '交卷时间', width: '16%', minWidth: '10.5rem', priority: 'secondary', align: 'left' },
+        ] : [
+          { id: 'title', label: '任务', width: '25%', minWidth: '9.5rem', priority: 'primary' },
+          { id: 'class', label: '班级', width: '22%', minWidth: '8.5rem', priority: 'detail' },
+          { id: 'number', label: '轮次', width: '10%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
+          { id: 'score', label: '本轮得分', width: '12%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
+          { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '14%', minWidth: '8.5rem', priority: 'tertiary', align: 'left' },
+          { id: 'endedAt', label: '交卷时间', width: '17%', minWidth: '10.5rem', priority: 'secondary', align: 'left' },
+        ]) satisfies readonly AdminDataColumn[]}
         cell={(row, key) => {
           if (key === 'title')
             return (

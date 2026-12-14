@@ -26,12 +26,12 @@ import { useTeachingClassCatalog } from './use-teaching-class-catalog';
 import { useUnsavedChanges } from './use-unsaved-changes';
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'selection', label: '新建', priority: 'primary', width: '3.25rem' },
-  { id: 'lineNumber', label: '行号', priority: 'secondary', width: '4rem', align: 'right' },
-  { id: 'username', label: '用户名', priority: 'primary', width: 'auto', minWidth: '7rem' },
-  { id: 'passwordSource', label: '密码来源', priority: 'secondary', width: '7rem' },
-  { id: 'result', label: '处理结果', priority: 'primary', width: '8rem' },
-  { id: 'issues', label: '说明', priority: 'secondary', width: 'auto', minWidth: '10rem' },
+  { id: 'selection', label: '新建', priority: 'primary', width: '6%', minWidth: '3.25rem' },
+  { id: 'lineNumber', label: '行号', priority: 'secondary', width: '7%', minWidth: '4rem', align: 'left' },
+  { id: 'username', label: '用户名', priority: 'primary', width: '22%', minWidth: '7rem', align: 'left' },
+  { id: 'passwordSource', label: '密码来源', priority: 'secondary', width: '14%', minWidth: '7rem', align: 'left' },
+  { id: 'result', label: '处理结果', priority: 'primary', width: '15%', minWidth: '7.5rem', align: 'left' },
+  { id: 'issues', label: '说明', priority: 'secondary', width: '36%', minWidth: '10rem', align: 'left' },
 ];
 const outcomes = { create: ['可创建', 'success'], already_enrolled: ['已在本班', 'neutral'],
   pending: ['原开通待处理', 'warning'], review: ['待管理员核验', 'warning'], invalid: ['需修正', 'warning'] } as const;
