@@ -3,6 +3,7 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
 import type { SessionUserProfile } from '../admin/admin-user-auth';
 import { CloudWorkspacesService } from '../admin/cloud-workspaces.service';
+import { resolveCreatorDisplay } from '../admin/creator-display';
 import { instanceListSource } from '../admin/instance-list-source';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { hasCurrentOidcIdentity } from '../authorization/authorization-invariants';
@@ -60,15 +61,21 @@ export class WorkbenchHomeService {
         capabilities.personalInstances && !manager && includeInstances ? this.section(() => this.instances(workspaceId!, actor, instanceModes, view, false)) : null,
         personalTemplates ? this.section(async () => {
           const published = { visibility: 'platform' as const, currentPublishedVersionId: { not: null } };
-          const where: Prisma.RangeTemplateWhereInput = { cloudWorkspaceId: workspaceId!, ...(!manager ? { creatorUserId: actor.id } : {}),
-            OR: [published, ...(can('range.template.private.read') ? [{ ownerUserId: actor.id }] : [])] };
+          const visible: Prisma.RangeTemplateWhereInput[] = [published, ...(can('range.template.private.read') ? [{ ownerUserId: actor.id }] : [])];
+          const where: Prisma.RangeTemplateWhereInput = {
+            cloudWorkspaceId: workspaceId!,
+            AND: [
+              ...(!manager ? [{ OR: [{ creatorUserId: actor.id }, { creatorUserId: null, ownerUserId: actor.id }] }] : []),
+              { OR: visible },
+            ],
+          };
           const [rows, total] = await Promise.all([this.db.rangeTemplate.findMany({ where, orderBy: newest, take: materialLimit,
-            select: { id: true, name: true, slug: true, description: true, creatorUserId: true, ownerUserId: true,
+            select: { id: true, name: true, slug: true, description: true, createdBy: true, creatorUserId: true, ownerUserId: true,
               visibility: true, createdAt: true, revision: true, currentPublishedVersionId: true } }), this.db.rangeTemplate.count({ where })]);
-          const creators = manager ? await this.creatorNames(rows) : null;
+          const creators = manager ? await this.creatorNames(workspaceId!, rows) : null;
           return { items: rows.map(row => ({ id: row.id, name: row.name || row.slug, visibility: row.visibility, createdAt: row.createdAt,
             status: row.visibility === 'platform' && row.currentPublishedVersionId ? 'published' : 'private',
-            ...(creators ? { description: row.description, createdBy: creators.get(row.creatorUserId ?? '') ?? '未记录',
+            ...(creators ? { description: row.description, createdBy: resolveCreatorDisplay(row, creators),
               owned: row.ownerUserId === actor.id, revision: row.revision } : {}) })), total };
         }) : null,
         personalImages ? this.section(async () => {
@@ -82,16 +89,24 @@ export class WorkbenchHomeService {
                 ? '请检查当前云账号的镜像配置。' : '镜像目录尚未就绪，请联系平台管理员。' },
             };
           }
-          const where: Prisma.PlatformImageAssetWhereInput = { cloudWorkspaceId: workspaceId!, ...(!manager ? { creatorUserId: actor.id } : {}),
+          const visibleImages: Prisma.PlatformImageAssetWhereInput[] = [
+            ...(can('range.image.private.read') ? [{ ownerUserId: actor.id }] : []),
+            { visibility: 'platform', ...(actor.role === 'admin' ? {} : { sourceSnapshot: { is: { isAvailable: true, cloudWorkspaceId: workspaceId! } } }) },
+          ];
+          const where: Prisma.PlatformImageAssetWhereInput = {
+            cloudWorkspaceId: workspaceId!,
             ...(scope!.isReadOnly ? {} : { provider: scope!.provider, regionId: active?.regionId ?? '__no_active_region__' }),
-            OR: [...(can('range.image.private.read') ? [{ ownerUserId: actor.id }] : []),
-              { visibility: 'platform', ...(actor.role === 'admin' ? {} : { sourceSnapshot: { is: { isAvailable: true, cloudWorkspaceId: workspaceId! } } }) }] };
+            AND: [
+              ...(!manager ? [{ OR: [{ creatorUserId: actor.id }, { creatorUserId: null, ownerUserId: actor.id }] }] : []),
+              { OR: visibleImages },
+            ],
+          };
           const [rows, total] = await Promise.all([this.db.platformImageAsset.findMany({ where, orderBy: newest, take: materialLimit,
             select: { id: true, imageId: true, displayName: true, visibility: true, enabled: true, createdAt: true, creatorUserId: true,
               ownerUserId: true, description: true, sourceSnapshot: { select: { isAvailable: true, status: true } } } }),
             this.db.platformImageAsset.count({ where })]);
           const [creators, imports] = await Promise.all([
-            manager ? this.creatorNames(rows) : null,
+            manager ? this.creatorNames(workspaceId!, rows) : null,
             manager && rows.length ? this.db.imageImportJob.findMany({
               where: { cloudWorkspaceId: workspaceId!, status: 'importing', cloudProvider: scope!.provider,
                 ...(active ? { regionId: active.regionId } : {}),
@@ -101,7 +116,7 @@ export class WorkbenchHomeService {
           ]);
           const importingIds = new Set(imports.flatMap(job => [job.platformImageAssetId, job.imageId]));
           return { items: rows.map(row => ({ id: row.id, name: row.displayName, visibility: row.visibility, enabled: row.enabled, createdAt: row.createdAt,
-            ...(creators ? { description: row.description, createdBy: creators.get(row.creatorUserId ?? '') ?? '未记录',
+            ...(creators ? { description: row.description, createdBy: resolveCreatorDisplay(row, creators),
               owned: row.ownerUserId === actor.id,
               sourceSnapshotAvailable: row.sourceSnapshot?.isAvailable === true,
               importing: importingIds.has(row.id) || importingIds.has(row.imageId) || /^Creating\b/i.test(row.sourceSnapshot?.status ?? '') } : {}) })), total };
@@ -145,10 +160,18 @@ export class WorkbenchHomeService {
           SELECT instance."id", instance."name", instance."instanceMode", instance."status",
             instance."powerControl"->>'state' AS "powerState", instance."createdAt", instance."expiresAt",
             instance."cloudProvider", instance."teachingAttemptId", instance."teachingPaperItemId",
-            COALESCE(NULLIF(creator."username", ''), '未记录') AS "createdBy"
+            COALESCE(
+              NULLIF(BTRIM(creator."username"), ''),
+              NULLIF(BTRIM(owner."username"), ''),
+              NULLIF(NULLIF(BTRIM(instance."createdBy"), ''), '未记录'),
+              '未记录'
+            ) AS "createdBy"
           FROM (SELECT * FROM "RangeInstance" WHERE ${where}
             ORDER BY "createdAt" DESC, "id" DESC LIMIT ${INSTANCE_PAGE_SIZE} OFFSET ${offset}) instance
           LEFT JOIN "PlatformUser" creator ON creator."id" = instance."creatorUserId"
+            AND (creator."cloudWorkspaceId" = ${workspaceId} OR (creator."isPlatformManager" = true AND creator."cloudWorkspaceId" IS NULL))
+          LEFT JOIN "PlatformUser" owner ON owner."id" = instance."ownerUserId"
+            AND (owner."cloudWorkspaceId" = ${workspaceId} OR (owner."isPlatformManager" = true AND owner."cloudWorkspaceId" IS NULL))
           ORDER BY instance."createdAt" DESC, instance."id" DESC`;
         const items = rows.map(({ teachingAttemptId, teachingPaperItemId, ...row }) => ({
           ...row, powerPhase: null, source: instanceListSource({ teachingAttemptId, teachingPaperItemId }),
@@ -203,9 +226,15 @@ export class WorkbenchHomeService {
     return { single, orchestration, instanceModes: [...(single ? ['single'] : []), ...(orchestration ? ['range'] : [])] };
   }
 
-  private async creatorNames(rows: { creatorUserId: string | null }[]) {
-    const ids = [...new Set(rows.flatMap(row => row.creatorUserId ? [row.creatorUserId] : []))];
-    const users = ids.length ? await this.db.platformUser.findMany({ where: { id: { in: ids } }, select: { id: true, username: true } }) : [];
+  private async creatorNames(workspaceId: string, rows: { creatorUserId: string | null; ownerUserId?: string | null }[]) {
+    const ids = [...new Set(rows.flatMap(row => [
+      ...(row.creatorUserId ? [row.creatorUserId] : []),
+      ...(row.ownerUserId ? [row.ownerUserId] : []),
+    ]))];
+    const users = ids.length ? await this.db.platformUser.findMany({
+      where: { id: { in: ids }, OR: [{ cloudWorkspaceId: workspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }] },
+      select: { id: true, username: true },
+    }) : [];
     return new Map(users.map(user => [user.id, user.username]));
   }
 
@@ -215,7 +244,7 @@ export class WorkbenchHomeService {
       ${actor.role === 'admin' ? Prisma.empty : Prisma.sql`AND "ownerUserId" = ${actor.id}`}
       ${exceptions ? Prisma.sql`AND ("status" IN ('create_failed', 'destroy_failed') OR "powerControl"->>'state' IN ('unknown', 'partial'))
         ${actor.role === 'admin' ? Prisma.empty : Prisma.sql`AND "teachingAttemptId" IS NULL AND "teachingPaperItemId" IS NULL`}`
-        : Prisma.sql`AND "creatorUserId" = ${actor.id}`}
+        : Prisma.sql`AND ("creatorUserId" = ${actor.id} OR ("creatorUserId" IS NULL AND "ownerUserId" = ${actor.id}))`}
       ${view === 'running' ? runningInstances : Prisma.empty}`;
     const [items, counts] = await Promise.all([
       this.db.$queryRaw<InstanceItem[]>(Prisma.sql`SELECT "id", "name", "instanceMode", "status", "powerControl"->>'state' AS "powerState",

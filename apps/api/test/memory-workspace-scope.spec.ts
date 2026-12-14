@@ -12,6 +12,11 @@ describe('memory repository cloud workspaces', () => {
     await runInCloudWorkspace(b, () => repo.createPlatformUser({ id: 'b-alice', username: 'alice', loginUsername: 'alice-b', passwordHash: 'fixture', role: 'user' }));
     await runInCloudWorkspace(a, async () => {
       expect((await repo.listPlatformUsers()).map(user => user.id)).toEqual(['a-alice']);
+      expect(await repo.listCreatorUsernames(['root', 'a-alice', 'b-alice'])).toEqual(expect.arrayContaining([
+        { id: 'root', username: 'root' },
+        { id: 'a-alice', username: 'alice' },
+      ]));
+      expect(await repo.listCreatorUsernames(['root', 'a-alice', 'b-alice'])).toHaveLength(2);
       expect(await repo.getPlatformUserById('b-alice')).toBeNull();
       expect(await repo.getPlatformUserByUsername('alice')).toMatchObject({ id: 'a-alice', loginUsername: 'alice-a' });
       expect(await repo.getPlatformUserById('root')).toMatchObject({ isPlatformManager: true });

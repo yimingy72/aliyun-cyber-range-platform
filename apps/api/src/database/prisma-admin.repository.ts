@@ -480,9 +480,14 @@ export class PrismaAdminRepository implements AdminRepository {
     const visible: Prisma.RangeTemplateWhereInput[] = [];
     if (filter.published) visible.push({ visibility: 'platform', currentPublishedVersionId: { not: null } });
     if (filter.ownerUserId !== undefined) visible.push({ ownerUserId: filter.ownerUserId });
+    const conditions: Prisma.RangeTemplateWhereInput[] = [];
+    if (filter.creatorUserId !== undefined) {
+      conditions.push({ OR: [{ creatorUserId: filter.creatorUserId }, { creatorUserId: null, ownerUserId: filter.creatorUserId }] });
+    }
+    if (visible.length) conditions.push({ OR: visible });
     const topology = { topologyGraph: true, topologySpec: true } as const;
     return this.prisma.rangeTemplate.findMany({
-      where: { id: filter.id, creatorUserId: filter.creatorUserId, ...(visible.length ? { OR: visible } : {}) },
+      where: { id: filter.id, ...(conditions.length ? { AND: conditions } : {}) },
       select: { id: true, name: true, createdBy: true, creatorUserId: true, ownerUserId: true, description: true,
         slug: true, cloudProvider: true, iacType: true, visibility: true, revision: true, currentPublishedVersionId: true,
         createdAt: true, updatedAt: true, ...topology, currentPublishedVersion: { select: topology }, currentDraftVersion: { select: topology } },
@@ -2422,7 +2427,10 @@ export class PrismaAdminRepository implements AdminRepository {
   async listPlatformImageAssets(filter: ListPlatformImageAssetsFilter = {}): Promise<PlatformImageAssetRecord[]> {
     const assets = await this.prisma.platformImageAsset.findMany({
       where: {
-        id: filter.id, creatorUserId: filter.creatorUserId,
+        id: filter.id,
+        ...(filter.creatorUserId !== undefined
+          ? { OR: [{ creatorUserId: filter.creatorUserId }, { creatorUserId: null, ownerUserId: filter.creatorUserId }] }
+          : {}),
         ...(filter.provider !== undefined ? { provider: filter.provider } : {}),
         ...(filter.accountUid !== undefined ? { accountUid: filter.accountUid } : {}),
         ...(filter.accountScopeKey !== undefined ? { accountScopeKey: filter.accountScopeKey } : {}),

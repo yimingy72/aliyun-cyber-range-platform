@@ -14,7 +14,7 @@ import { describeAliyunEcsPasswordFailure, validateAliyunEcsPassword } from '@al
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { SessionUserProfile } from './admin-user-auth';
-import { loadCreatorDisplay } from './creator-display';
+import { loadCreatorDisplay, matchesCreatorFilter } from './creator-display';
 import { generateAliyunEcsPassword } from './ecs-password-generator';
 import {
   ADMIN_REPOSITORY,
@@ -77,7 +77,7 @@ export class SingleInstancesService {
     const canSee = (instance: { ownerUserId: string | null; createdBy: string | null }) =>
       allOwners || this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id);
     const matchesSource = (instance: RangeInstanceRecord) => filter.source === 'all' || instanceListSource(instance) === filter.source;
-    const matchesCreator = (instance: RangeInstanceRecord) => !filter.creatorUserId || instance.creatorUserId === filter.creatorUserId;
+    const matchesCreator = (instance: RangeInstanceRecord) => matchesCreatorFilter(instance, filter.creatorUserId);
     const matchesId = (instance: RangeInstanceRecord) => !filter.id || instance.id === filter.id;
     const matchesView = (instance: RangeInstanceRecord) => isSingleInstanceHistoryStatus(instance.status) === (view === 'history');
     const standaloneInstances = instances.filter(instance => canSee(instance) && matchesSource(instance)

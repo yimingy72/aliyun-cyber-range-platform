@@ -20,28 +20,34 @@ describe('R0.5 original resource list creator context', () => {
 
   it('lists creator templates using the same public and own union without granting management', async () => {
     const repo = createMemoryAdminRepository();
+    await repo.createPlatformUser({ id: actor.id, username: actor.username, passwordHash: 'fixture', role: 'user' });
     const own = await repo.createRangeTemplate({ ...templateInput, slug: 'own', ownerUserId: actor.id, creatorUserId: actor.id });
     const publicOther = await repo.createRangeTemplate({ ...templateInput, slug: 'public', ownerUserId: 'other', creatorUserId: actor.id });
     await repo.publishRangeTemplateToPlatform(publicOther.id, publicOther.revision);
     await repo.createRangeTemplate({ ...templateInput, slug: 'private-other', ownerUserId: 'other', creatorUserId: actor.id });
-    await repo.createRangeTemplate({ ...templateInput, slug: 'unknown', ownerUserId: actor.id, createdBy: 'admin' });
+    const legacyOwned = await repo.createRangeTemplate({ ...templateInput, slug: 'unknown', ownerUserId: actor.id, createdBy: 'admin' });
     await repo.createRangeTemplate({ ...templateInput, slug: 'owned-not-created', ownerUserId: actor.id, creatorUserId: 'other' });
     const service = new RangeTemplatesService(repo);
     const found = await service.list(actor, 'mine', { creator: 'me' });
-    expect(found.map(x => x.id).sort()).toEqual([own.id, publicOther.id].sort());
+    expect(found.map(x => x.id).sort()).toEqual([own.id, publicOther.id, legacyOwned.id].sort());
+    expect(found.find(x => x.id === legacyOwned.id)?.createdBy).toBe(actor.username);
     expect(found.find(x => x.id === publicOther.id)?.canManage).toBe(false);
     const publicOnly = await service.list({ ...actor, rbacMode: 'enforce', permissions: ['range.template.read'] }, 'mine', { creator: 'me' });
     expect(publicOnly.map(x => x.id)).toEqual([publicOther.id]);
   });
 
-  it('does not equate an instance creator with its owner or widen a member to all owners', async () => {
+  it('matches legacy owner-fallback instances for creator=me while keeping explicit other creators excluded and member scope intact', async () => {
     const repo = createMemoryAdminRepository();
+    await repo.createPlatformUser({ id: actor.id, username: actor.username, passwordHash: 'fixture', role: 'user' });
     const own = await repo.createRangeInstance({ name: 'Own', ownerUserId: actor.id, creatorUserId: actor.id, status: 'running' });
     const other = await repo.createRangeInstance({ name: 'Created for other', ownerUserId: 'other', creatorUserId: actor.id, status: 'running' });
-    await repo.createRangeInstance({ name: 'Legacy', ownerUserId: actor.id, createdBy: 'admin', status: 'running' });
+    const legacy = await repo.createRangeInstance({ name: 'Legacy', ownerUserId: actor.id, createdBy: 'admin', status: 'running' });
+    await repo.createRangeInstance({ name: 'Owned not created', ownerUserId: actor.id, creatorUserId: 'other', status: 'running' });
     const service = new RangeInstancesService(repo, {} as never, {} as never, {} as never, {} as never);
-    expect((await service.list(actor, 'active', undefined, { creator: 'me' })).map(x => x.id)).toEqual([own.id]);
-    expect((await service.list({ ...actor, role: 'admin' }, 'active', 'mine', { creator: 'me' })).map(x => x.id).sort()).toEqual([own.id, other.id].sort());
+    const memberFound = await service.list(actor, 'active', undefined, { creator: 'me' });
+    expect(memberFound.map(x => x.id).sort()).toEqual([own.id, legacy.id].sort());
+    expect(memberFound.find(x => x.id === legacy.id)?.createdBy).toBe(actor.username);
+    expect((await service.list({ ...actor, role: 'admin' }, 'active', 'mine', { creator: 'me' })).map(x => x.id).sort()).toEqual([own.id, other.id, legacy.id].sort());
     await expect(service.list(actor, 'active', 'all', { creator: 'me' })).rejects.toThrow();
     expect(await service.list(actor, 'active', undefined, { id: other.id })).toEqual([]);
   });
@@ -119,18 +125,32 @@ describe('R0.5 original resource list creator context', () => {
       const [snapshot] = await repo.listImageSnapshots({ imageId: name });
       return repo.collectPlatformImageAsset({ snapshotId: snapshot.id, displayName: name, ownerUserId, creatorUserId, visibility });
     };
+    await repo.createPlatformUser({ id: actor.id, username: actor.username, passwordHash: 'fixture', role: 'user' });
     const own = await image('own', actor.id, actor.id, 'private');
     const publicOther = await image('published', 'other', actor.id, 'platform');
     await image('private-other', 'other', actor.id, 'private');
     await image('unavailable', 'other', actor.id, 'platform', false);
-    await image('unknown', actor.id, undefined, 'private');
+    const legacyOwned = await image('unknown', actor.id, undefined, 'private');
     await image('not-created', actor.id, 'other', 'private');
     const config = { getAccountContext: async () => ({ provider: 'alibaba_cloud', accountUid: 'account', defaultRegion: 'cn-test', accountUidResolved: false }) };
     const service = new ImageCatalogService(repo, config as never);
     const found = await service.listPlatformAssets(actor, 'mine', { creator: 'me' });
-    expect(found.items.map(x => x.id).sort()).toEqual([own.id, publicOther.id].sort());
+    expect(found.items.map(x => x.id).sort()).toEqual([own.id, publicOther.id, legacyOwned.id].sort());
+    expect(found.items.find(x => x.id === legacyOwned.id)?.createdBy).toBe(actor.username);
     expect(found.items.find(x => x.id === publicOther.id)).toMatchObject({ canManage: false, canChangeVisibility: false });
     expect(found.items.some(x => 'defaultPassword' in x)).toBe(false);
     expect((await service.listPlatformAssets(actor, 'mine', { creator: 'me', id: publicOther.id })).items.map(x => x.id)).toEqual([publicOther.id]);
+  });
+
+  it('includes legacy owner-fallback single instances in creator=me while excluding instances created by another user', async () => {
+    const repo = createMemoryAdminRepository();
+    await repo.createPlatformUser({ id: actor.id, username: actor.username, passwordHash: 'fixture', role: 'user' });
+    const legacy = await repo.createRangeInstance({ name: 'Legacy single', instanceMode: 'single', ownerUserId: actor.id, creatorUserId: null, createdBy: 'admin', status: 'running' });
+    await repo.createRangeInstance({ name: 'Other creator single', instanceMode: 'single', ownerUserId: actor.id, creatorUserId: 'other', status: 'running' });
+    const service = new SingleInstancesService(repo, {} as never, {} as never, {} as never, {} as never, {} as never);
+    const result = await service.list(actor, 'active', undefined, { creator: 'me' });
+    expect(result.standaloneInstances.map(row => ({ id: row.id, createdBy: row.createdBy }))).toEqual([
+      { id: legacy.id, createdBy: actor.username },
+    ]);
   });
 });

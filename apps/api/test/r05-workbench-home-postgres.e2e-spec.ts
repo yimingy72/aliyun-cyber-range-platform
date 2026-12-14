@@ -142,12 +142,12 @@ const databaseUrl = process.env.R05_TEST_DATABASE_URL;
     await scoped(async () => {
       await instance('running'); await instance('stopped', { powerControl: { version: 1, state: 'economical_stopped' } });
       await instance('starting', { powerControl: { version: 1, state: 'running', phase: 'starting' } });
-      await instance('old-admin', { creatorUserId: null }); await instance('other-creator', { creatorUserId: id('other') });
+      await instance('old-admin', { creatorUserId: null, ownerUserId: null }); await instance('other-creator', { creatorUserId: id('other') });
       await instance('other-owner', { ownerUserId: id('other') }); await instance('history', { status: 'destroyed' });
       await instance('outside', { cloudWorkspaceId: id('space-a'), ownerUserId: null });
-      await image('mine-image'); await image('unproven-image', { creatorUserId: null });
+      await image('mine-image'); await image('unproven-image', { creatorUserId: null, ownerUserId: null });
       await image('other-region', { regionId: 'cn-other' });
-      await template('mine-template'); await template('unknown-template', { creatorUserId: null });
+      await template('mine-template'); await template('unknown-template', { creatorUserId: null, ownerUserId: null });
     });
     const running = await get().expect(200);
     expect(running.headers['cache-control']).toBe('private, no-store');
@@ -258,7 +258,7 @@ const databaseUrl = process.env.R05_TEST_DATABASE_URL;
   it('bounds each list while preserving the real total and excludes unproven records', async () => {
     await scoped(async () => {
       for (let index = 0; index < 9; index += 1) await instance(`bounded-${index}`);
-      await instance('unproven-newest', { creatorUserId: null, createdAt: new Date('2030-01-01T00:00:00Z') });
+      await instance('unproven-newest', { creatorUserId: null, ownerUserId: null, createdAt: new Date('2030-01-01T00:00:00Z') });
     });
     const result = await get().expect(200);
     expect(result.body.instances.total).toBe(9);
@@ -296,7 +296,7 @@ const databaseUrl = process.env.R05_TEST_DATABASE_URL;
     expect(first.items[1].instanceMode).toBe('range');
     expect(JSON.stringify(first)).not.toMatch(/secret-|ownerUserId|runtimeCredentials/);
     const last = (await getInstancePage('admin', '20').expect(200)).body;
-    expect(last).toMatchObject({ page: 2, total: 11, items: [{ name: 'running-00', createdBy: '未记录' }] });
+    expect(last).toMatchObject({ page: 2, total: 11, items: [{ name: 'running-00', createdBy: id('author') }] });
     await getInstancePage('admin', '1', 'space-a').expect(409);
     await scoped(() => db.platformUser.update({ where: { id: id('admin') }, data: { selectedCloudWorkspaceId: id('space-a') } }));
     await get('admin', undefined, 'space-b').expect(409);
@@ -328,12 +328,12 @@ const databaseUrl = process.env.R05_TEST_DATABASE_URL;
     const { images, templates } = (await get('admin').expect(200)).body;
     expect(images.total).toBe(2);
     expect(images.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: 'private-mine', createdBy: '未记录', owned: true }),
+      expect.objectContaining({ name: 'private-mine', createdBy: id('admin'), owned: true }),
       expect.objectContaining({ name: 'platform-other', createdBy: id('author'), description: '公开镜像简介', owned: false }),
     ]));
     expect(templates.total).toBe(2);
     expect(templates.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: 'private-mine-template', createdBy: '未记录', owned: true }),
+      expect.objectContaining({ name: 'private-mine-template', createdBy: id('admin'), owned: true }),
       expect.objectContaining({ name: 'published-template', createdBy: id('author'), description: '公开拓扑简介', owned: false }),
     ]));
     expect(JSON.stringify({ images, templates })).not.toMatch(/secret-/);

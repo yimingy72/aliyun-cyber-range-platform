@@ -348,7 +348,7 @@ describe('Admin image catalog APIs', () => {
           sourceSnapshotId: privateSnapshot!.id,
           imageId: 'm-private-image',
           displayName: 'Ubuntu Private',
-          createdBy: '未记录',
+          createdBy: 'admin',
           visibility: 'private',
           ownerUserId: 'admin',
           enabled: true,
