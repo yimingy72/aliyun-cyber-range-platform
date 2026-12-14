@@ -1,0 +1,990 @@
+import * as http from 'node:http';
+import * as https from 'node:https';
+import type { Duplex } from 'node:stream';
+import { PassThrough } from 'node:stream';
+
+import type {
+  DockerCommitResult,
+  DockerContainerCreateOptions,
+  DockerContainerInspectResult,
+  DockerContainerSummary,
+  DockerExecCreateOptions,
+  DockerExecInspectResult,
+  DockerExecStreamHandle,
+  DockerIpvlanNetworkCreateSpec,
+  DockerIsolatedBridgeNetworkSpec,
+  DockerMtlsCredentials,
+  DockerNetworkInspectResult,
+  DockerPushResult,
+  DockerRegistryAuth,
+  OpenStackContainerNodeSpec,
+} from './container-runtime.types';
+
+const DEFAULT_DOCKER_API_VERSION = 'v1.45';
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_MEMORY_LIMIT_MB = 512;
+const DEFAULT_CPU_LIMIT = 1;
+const DEFAULT_PID_LIMIT = 256;
+export const DEFAULT_SHARED_SINGLE_STORAGE_QUOTA_GB = 10;
+export const DEFAULT_DEDICATED_STORAGE_QUOTA_GB = 20;
+const MAX_STORAGE_QUOTA_GB = 500;
+
+const DANGEROUS_CAPABILITIES = new Set([
+  'SYS_ADMIN',
+  'SYS_MODULE',
+  'SYS_RAWIO',
+  'SYS_PTRACE',
+  'NET_ADMIN',
+  'DAC_READ_SEARCH',
+]);
+
+// Redline #5: Strict minimal capability allowlist permitted on shared_single multi-tenant hosts.
+export const SHARED_SINGLE_ALLOWED_CAPABILITIES = new Set([
+  'CHOWN',
+  'DAC_OVERRIDE',
+  'FOWNER',
+  'FSETID',
+  'KILL',
+  'SETGID',
+  'SETUID',
+  'SETPCAP',
+  'NET_BIND_SERVICE',
+]);
+
+export interface SharedHostCompatibilityResult {
+  allowed: boolean;
+  reasons: string[];
+}
+
+export function evaluateSharedHostCompatibility(
+  spec: Pick<
+    OpenStackContainerNodeSpec,
+    'privileged' | 'hostNetwork' | 'hostPid' | 'hostIpc' | 'bindMounts' | 'devices' | 'capabilitiesAdd'
+  >,
+): SharedHostCompatibilityResult {
+  const reasons: string[] = [];
+
+  if (spec.privileged) {
+    reasons.push('privileged=true is forbidden on shared_single hosts');
+  }
+  if (spec.hostNetwork) {
+    reasons.push('hostNetwork=true is forbidden on shared_single hosts');
+  }
+  if (spec.hostPid) {
+    reasons.push('hostPid=true is forbidden on shared_single hosts');
+  }
+  if (spec.hostIpc) {
+    reasons.push('hostIpc=true is forbidden on shared_single hosts');
+  }
+  if (spec.bindMounts && spec.bindMounts.length > 0) {
+    reasons.push('host bindMounts are forbidden on shared_single hosts');
+  }
+  if (spec.devices && spec.devices.length > 0) {
+    reasons.push('host device passthrough is forbidden on shared_single hosts');
+  }
+
+  for (const cap of spec.capabilitiesAdd ?? []) {
+    const normalized = cap.trim().toUpperCase().replace(/^CAP_/, '');
+    if (!SHARED_SINGLE_ALLOWED_CAPABILITIES.has(normalized)) {
+      reasons.push(`capability "${cap}" is outside the shared_single minimal allowlist`);
+    }
+  }
+
+  return {
+    allowed: reasons.length === 0,
+    reasons,
+  };
+}
+
+export function sanitizeDockerErrorMessage(input: string): string {
+  return input
+    .replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, '[REDACTED_PEM]')
+    .replace(
+      /("?(?:password|passwd|secret|token|privateKey|clientKeyPem|X-Registry-Auth)"?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      '$1[REDACTED]',
+    )
+    .replace(/\b([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|PRIVATE_KEY|API_KEY)[A-Z0-9_]*)=([^\s,"']+)/g, '$1=[REDACTED]');
+}
+
+export class DockerMtlsError extends Error {
+  readonly statusCode?: number;
+  readonly method: string;
+  readonly path: string;
+  readonly code?: string;
+
+  constructor(options: {
+    message: string;
+    method: string;
+    path: string;
+    statusCode?: number;
+    code?: string;
+  }) {
+    super(sanitizeDockerErrorMessage(options.message));
+    this.name = 'DockerMtlsError';
+    this.statusCode = options.statusCode;
+    this.method = options.method;
+    this.path = options.path;
+    this.code = options.code;
+  }
+}
+
+export interface DockerMtlsClientLike {
+  ping(): Promise<boolean>;
+  pullImage(image: string, registryAuth?: DockerRegistryAuth): Promise<{ image: string; statusLines: string[] }>;
+  createContainer(options: DockerContainerCreateOptions): Promise<{ id: string; warnings: string[] }>;
+  startContainer(containerId: string): Promise<void>;
+  stopContainer(containerId: string, timeoutSec?: number): Promise<void>;
+  restartContainer(containerId: string, timeoutSec?: number): Promise<void>;
+  removeContainer(containerId: string, options?: { force?: boolean; removeVolumes?: boolean }): Promise<void>;
+  inspectContainer(containerId: string): Promise<DockerContainerInspectResult>;
+  listContainers(options?: { all?: boolean; labelFilters?: Record<string, string> }): Promise<DockerContainerSummary[]>;
+  commitContainer(options: {
+    containerId: string;
+    repo: string;
+    tag: string;
+    comment?: string;
+    author?: string;
+    pause?: boolean;
+  }): Promise<DockerCommitResult>;
+  pushImage(options: {
+    repo: string;
+    tag: string;
+    registryAuth?: DockerRegistryAuth;
+  }): Promise<DockerPushResult>;
+  createIpvlanNetwork(spec: DockerIpvlanNetworkCreateSpec): Promise<{ id: string; warning?: string }>;
+  createIsolatedBridgeNetwork(spec: DockerIsolatedBridgeNetworkSpec): Promise<{ id: string; warning?: string }>;
+  inspectNetwork(networkIdOrName: string): Promise<DockerNetworkInspectResult>;
+  removeNetwork(networkIdOrName: string): Promise<void>;
+  createExec(containerId: string, options?: DockerExecCreateOptions): Promise<{ id: string }>;
+  startExecStream(execId: string, options?: { tty?: boolean }): Promise<DockerExecStreamHandle>;
+  resizeExec(execId: string, cols: number, rows: number): Promise<void>;
+  inspectExec(execId: string): Promise<DockerExecInspectResult>;
+  close(): void;
+}
+
+function parseImageReference(image: string): { fromImage: string; tag: string } {
+  const trimmed = image.trim();
+  if (!trimmed) {
+    throw new Error('Container image reference must not be empty.');
+  }
+
+  const digestIdx = trimmed.indexOf('@');
+  if (digestIdx !== -1) {
+    return {
+      fromImage: trimmed.slice(0, digestIdx),
+      tag: trimmed.slice(digestIdx + 1),
+    };
+  }
+
+  const lastSlash = trimmed.lastIndexOf('/');
+  const lastColon = trimmed.lastIndexOf(':');
+  if (lastColon > lastSlash) {
+    return {
+      fromImage: trimmed.slice(0, lastColon),
+      tag: trimmed.slice(lastColon + 1),
+    };
+  }
+
+  return {
+    fromImage: trimmed,
+    tag: 'latest',
+  };
+}
+
+function encodeRegistryAuthHeader(auth: DockerRegistryAuth): string {
+  return Buffer.from(
+    JSON.stringify({
+      username: auth.username,
+      password: auth.password,
+      serveraddress: auth.serveraddress,
+      ...(auth.email ? { email: auth.email } : {}),
+    }),
+    'utf8',
+  ).toString('base64');
+}
+
+function parseNdjsonStream(raw: string, method: string, requestPath: string): { statusLines: string[]; digest?: string } {
+  const statusLines: string[] = [];
+  let digest: string | undefined;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      statusLines.push(trimmed);
+      continue;
+    }
+
+    const errorMessage =
+      typeof parsed.error === 'string'
+        ? parsed.error
+        : typeof (parsed.errorDetail as { message?: unknown } | undefined)?.message === 'string'
+          ? String((parsed.errorDetail as { message: string }).message)
+          : undefined;
+    if (errorMessage) {
+      throw new DockerMtlsError({
+        message: `Docker stream operation failed: ${errorMessage}`,
+        method,
+        path: requestPath,
+        code: 'DOCKER_STREAM_ERROR',
+      });
+    }
+
+    if (typeof parsed.status === 'string') {
+      statusLines.push(parsed.status);
+    }
+
+    const auxDigest = (parsed.aux as { Digest?: unknown } | undefined)?.Digest;
+    if (typeof auxDigest === 'string' && auxDigest.length > 0) {
+      digest = auxDigest;
+    }
+  }
+
+  return { statusLines, digest };
+}
+
+export function demuxDockerStreamChunk(buffer: Buffer): { frames: Buffer[]; remainder: Buffer } {
+  const frames: Buffer[] = [];
+  let offset = 0;
+
+  while (offset + 8 <= buffer.length) {
+    const payloadSize = buffer.readUInt32BE(offset + 4);
+    if (offset + 8 + payloadSize > buffer.length) {
+      break;
+    }
+    frames.push(buffer.subarray(offset + 8, offset + 8 + payloadSize));
+    offset += 8 + payloadSize;
+  }
+
+  return {
+    frames,
+    remainder: buffer.subarray(offset),
+  };
+}
+
+export class DockerMtlsClient implements DockerMtlsClientLike {
+  private readonly endpointUrl: URL;
+  private readonly apiVersion: string;
+  private readonly timeoutMs: number;
+  private readonly agent: https.Agent;
+  private readonly caCertPem: string;
+  private readonly clientCertPem: string;
+  private readonly clientKeyPem: string;
+  private readonly serverName?: string;
+
+  constructor(credentials: DockerMtlsCredentials) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(credentials.endpoint);
+    } catch {
+      throw new Error('Docker mTLS endpoint must be a valid https:// URL.');
+    }
+
+    if (parsedUrl.protocol !== 'https:') {
+      throw new Error('Docker API endpoint must use https:// with mTLS; plaintext HTTP/TCP is forbidden.');
+    }
+
+    const resolvedPort = parsedUrl.port ? Number(parsedUrl.port) : 443;
+    if (resolvedPort === 2375) {
+      throw new Error('Docker API plaintext port 2375 is forbidden; use mTLS port (e.g. 2376).');
+    }
+
+    if (!credentials.caCertPem?.includes('BEGIN CERTIFICATE')) {
+      throw new Error('Docker mTLS client requires a valid PEM caCertPem.');
+    }
+    if (!credentials.clientCertPem?.includes('BEGIN CERTIFICATE')) {
+      throw new Error('Docker mTLS client requires a valid PEM clientCertPem.');
+    }
+    if (!credentials.clientKeyPem?.includes('PRIVATE KEY')) {
+      throw new Error('Docker mTLS client requires a valid PEM clientKeyPem.');
+    }
+
+    this.endpointUrl = parsedUrl;
+    this.apiVersion = (credentials.apiVersion ?? DEFAULT_DOCKER_API_VERSION).replace(/^\/+|\/+$/g, '');
+    this.timeoutMs = credentials.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.caCertPem = credentials.caCertPem;
+    this.clientCertPem = credentials.clientCertPem;
+    this.clientKeyPem = credentials.clientKeyPem;
+    this.serverName = credentials.serverName;
+
+    this.agent = new https.Agent({
+      ca: this.caCertPem,
+      cert: this.clientCertPem,
+      key: this.clientKeyPem,
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.2',
+      keepAlive: true,
+      servername: this.serverName,
+    });
+  }
+
+  close(): void {
+    this.agent.destroy();
+  }
+
+  async ping(): Promise<boolean> {
+    const res = await this.requestRaw('GET', '/_ping', { skipApiPrefix: true });
+    return res.statusCode === 200 && res.body.trim() === 'OK';
+  }
+
+  async pullImage(
+    image: string,
+    registryAuth?: DockerRegistryAuth,
+  ): Promise<{ image: string; statusLines: string[] }> {
+    const { fromImage, tag } = parseImageReference(image);
+    const query = new URLSearchParams({ fromImage, tag }).toString();
+    const requestPath = `/images/create?${query}`;
+    const headers: Record<string, string> = {};
+    if (registryAuth) {
+      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(registryAuth);
+    }
+
+    const res = await this.requestRaw('POST', requestPath, { headers });
+    const parsed = parseNdjsonStream(res.body, 'POST', requestPath);
+    return { image, statusLines: parsed.statusLines };
+  }
+
+  async createContainer(options: DockerContainerCreateOptions): Promise<{ id: string; warnings: string[] }> {
+    const hostPlacement = options.hostPlacement ?? 'dedicated_range';
+    const privileged = Boolean(options.privileged);
+    const capabilitiesAdd = options.capabilitiesAdd ?? [];
+
+    // Redline #5: Hard-reject high-risk container options on shared_single multi-tenant hosts.
+    if (hostPlacement === 'shared_single') {
+      const compatibility = evaluateSharedHostCompatibility(options);
+      if (!compatibility.allowed) {
+        throw new Error(
+          `Security Redline #5 violation on shared_single host: ${compatibility.reasons.join('; ')}`,
+        );
+      }
+    } else if (!privileged) {
+      const forbidden = capabilitiesAdd.find((cap) =>
+        DANGEROUS_CAPABILITIES.has(cap.trim().toUpperCase().replace(/^CAP_/, '')),
+      );
+      if (forbidden) {
+        throw new Error(`Capability "${forbidden}" is rejected when privileged mode is disabled.`);
+      }
+    }
+
+    // Redline #10: Enforce XFS pquota --storage-opt size=<N>G disk quota on every container.
+    const defaultQuotaGb =
+      hostPlacement === 'shared_single'
+        ? DEFAULT_SHARED_SINGLE_STORAGE_QUOTA_GB
+        : DEFAULT_DEDICATED_STORAGE_QUOTA_GB;
+    const storageQuotaGb = options.storageQuotaGb ?? defaultQuotaGb;
+    if (!Number.isInteger(storageQuotaGb) || storageQuotaGb < 1 || storageQuotaGb > MAX_STORAGE_QUOTA_GB) {
+      throw new Error(`storageQuotaGb must be an integer between 1 and ${MAX_STORAGE_QUOTA_GB}.`);
+    }
+
+    const memoryBytes = Math.round((options.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB) * 1024 * 1024);
+    const nanoCpus = Math.round((options.cpuLimit ?? DEFAULT_CPU_LIMIT) * 1_000_000_000);
+    const pidsLimit = options.pidLimit ?? DEFAULT_PID_LIMIT;
+
+    const exposedPorts: Record<string, Record<string, never>> = {};
+    const portBindings: Record<string, Array<{ HostIp: string; HostPort: string }>> = {};
+
+    for (const port of options.ports ?? []) {
+      const proto = port.protocol ?? 'tcp';
+      const key = `${port.containerPort}/${proto}`;
+      exposedPorts[key] = {};
+      if (port.hostPort !== undefined) {
+        portBindings[key] = [
+          {
+            HostIp: port.hostIp ?? '127.0.0.1',
+            HostPort: String(port.hostPort),
+          },
+        ];
+      }
+    }
+
+    const binds = (options.bindMounts ?? []).map(
+      (mount) => `${mount.source}:${mount.target}${mount.readonly ? ':ro' : ''}`,
+    );
+    const devices = (options.devices ?? []).map((dev) => ({
+      PathOnHost: dev.hostPath,
+      PathInContainer: dev.containerPath,
+      CgroupPermissions: dev.permissions ?? 'rwm',
+    }));
+
+    const envList = Object.entries(options.env ?? {}).map(([k, v]) => `${k}=${v}`);
+    const labels: Record<string, string> = {
+      ...(options.labels ?? {}),
+      'cyber-range.managed': 'true',
+      'cyber-range.instance-id': options.instanceId,
+      'cyber-range.node-key': options.nodeKey,
+      'cyber-range.owner-id': options.ownerId,
+      'cyber-range.host-placement': hostPlacement,
+      'cyber-range.storage-quota-gb': String(storageQuotaGb),
+    };
+
+    const useHostNetwork = hostPlacement !== 'shared_single' && Boolean(options.hostNetwork);
+    const endpointConfig = options.fixedIp ? { IPAMConfig: { IPv4Address: options.fixedIp } } : {};
+
+    const securityOpt =
+      hostPlacement === 'shared_single'
+        ? ['no-new-privileges:true']
+        : privileged
+          ? undefined
+          : ['no-new-privileges:true'];
+
+    const payload = {
+      Image: options.image,
+      Cmd: options.command,
+      Entrypoint: options.entrypoint,
+      WorkingDir: options.workingDir,
+      Env: envList.length > 0 ? envList : undefined,
+      Labels: labels,
+      Tty: options.tty ?? true,
+      OpenStdin: options.openStdin ?? true,
+      ExposedPorts: Object.keys(exposedPorts).length > 0 ? exposedPorts : undefined,
+      HostConfig: {
+        Memory: memoryBytes,
+        NanoCpus: nanoCpus,
+        PidsLimit: pidsLimit,
+        Privileged: privileged,
+        ReadonlyRootfs: Boolean(options.readonlyRootfs),
+        StorageOpt: {
+          size: `${storageQuotaGb}G`,
+        },
+        CapDrop:
+          hostPlacement === 'shared_single'
+            ? ['ALL']
+            : options.capabilitiesDrop ?? (privileged ? undefined : ['ALL']),
+        CapAdd: capabilitiesAdd.length > 0 ? capabilitiesAdd : undefined,
+        SecurityOpt: securityOpt,
+        PidMode: hostPlacement !== 'shared_single' && options.hostPid ? 'host' : undefined,
+        IpcMode: hostPlacement !== 'shared_single' && options.hostIpc ? 'host' : undefined,
+        Binds: hostPlacement !== 'shared_single' && binds.length > 0 ? binds : undefined,
+        Devices: hostPlacement !== 'shared_single' && devices.length > 0 ? devices : undefined,
+        NetworkMode: useHostNetwork ? 'host' : options.networkName,
+        PortBindings: Object.keys(portBindings).length > 0 ? portBindings : undefined,
+      },
+      NetworkingConfig: useHostNetwork
+        ? undefined
+        : {
+            EndpointsConfig: {
+              [options.networkName]: endpointConfig,
+            },
+          },
+    };
+
+    const query = new URLSearchParams({ name: options.name }).toString();
+    const res = await this.requestJson<{ Id: string; Warnings?: string[] | null }>(
+      'POST',
+      `/containers/create?${query}`,
+      { body: payload },
+    );
+    return {
+      id: res.Id,
+      warnings: res.Warnings ?? [],
+    };
+  }
+
+  async startContainer(containerId: string): Promise<void> {
+    await this.requestRaw('POST', `/containers/${encodeURIComponent(containerId)}/start`, {
+      allowedStatusCodes: [204, 304],
+    });
+  }
+
+  async stopContainer(containerId: string, timeoutSec = 10): Promise<void> {
+    const query = new URLSearchParams({ t: String(timeoutSec) }).toString();
+    await this.requestRaw('POST', `/containers/${encodeURIComponent(containerId)}/stop?${query}`, {
+      allowedStatusCodes: [204, 304],
+    });
+  }
+
+  async restartContainer(containerId: string, timeoutSec = 10): Promise<void> {
+    const query = new URLSearchParams({ t: String(timeoutSec) }).toString();
+    await this.requestRaw('POST', `/containers/${encodeURIComponent(containerId)}/restart?${query}`, {
+      allowedStatusCodes: [204],
+    });
+  }
+
+  async removeContainer(
+    containerId: string,
+    options?: { force?: boolean; removeVolumes?: boolean },
+  ): Promise<void> {
+    const query = new URLSearchParams({
+      force: String(Boolean(options?.force)),
+      v: String(Boolean(options?.removeVolumes ?? true)),
+    }).toString();
+    await this.requestRaw('DELETE', `/containers/${encodeURIComponent(containerId)}?${query}`, {
+      allowedStatusCodes: [204],
+    });
+  }
+
+  async inspectContainer(containerId: string): Promise<DockerContainerInspectResult> {
+    return this.requestJson<DockerContainerInspectResult>(
+      'GET',
+      `/containers/${encodeURIComponent(containerId)}/json`,
+    );
+  }
+
+  async listContainers(options?: {
+    all?: boolean;
+    labelFilters?: Record<string, string>;
+  }): Promise<DockerContainerSummary[]> {
+    const params = new URLSearchParams({
+      all: String(Boolean(options?.all ?? true)),
+    });
+    if (options?.labelFilters && Object.keys(options.labelFilters).length > 0) {
+      const filters = {
+        label: Object.entries(options.labelFilters).map(([k, v]) => `${k}=${v}`),
+      };
+      params.set('filters', JSON.stringify(filters));
+    }
+    return this.requestJson<DockerContainerSummary[]>('GET', `/containers/json?${params.toString()}`);
+  }
+
+  async commitContainer(options: {
+    containerId: string;
+    repo: string;
+    tag: string;
+    comment?: string;
+    author?: string;
+    pause?: boolean;
+  }): Promise<DockerCommitResult> {
+    const params = new URLSearchParams({
+      container: options.containerId,
+      repo: options.repo,
+      tag: options.tag,
+      pause: String(options.pause ?? true),
+    });
+    if (options.comment) params.set('comment', options.comment);
+    if (options.author) params.set('author', options.author);
+
+    const res = await this.requestJson<{ Id: string }>('POST', `/commit?${params.toString()}`, {
+      body: {},
+    });
+    return {
+      id: res.Id,
+      imageRef: `${options.repo}:${options.tag}`,
+    };
+  }
+
+  async pushImage(options: {
+    repo: string;
+    tag: string;
+    registryAuth?: DockerRegistryAuth;
+  }): Promise<DockerPushResult> {
+    const params = new URLSearchParams({ tag: options.tag }).toString();
+    const requestPath = `/images/${encodeURIComponent(options.repo)}/push?${params}`;
+    const headers: Record<string, string> = {};
+    if (options.registryAuth) {
+      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(options.registryAuth);
+    } else {
+      headers['X-Registry-Auth'] = Buffer.from('{}', 'utf8').toString('base64');
+    }
+
+    const res = await this.requestRaw('POST', requestPath, { headers });
+    const parsed = parseNdjsonStream(res.body, 'POST', requestPath);
+    return {
+      imageRef: `${options.repo}:${options.tag}`,
+      digest: parsed.digest,
+      statusLines: parsed.statusLines,
+    };
+  }
+
+  async createIpvlanNetwork(spec: DockerIpvlanNetworkCreateSpec): Promise<{ id: string; warning?: string }> {
+    const payload = {
+      Name: spec.name,
+      CheckDuplicate: true,
+      Driver: 'ipvlan',
+      Internal: Boolean(spec.internal),
+      Attachable: false,
+      Options: {
+        parent: spec.parentInterface,
+        ipvlan_mode: 'l2',
+      },
+      IPAM: {
+        Driver: 'default',
+        Config: [
+          {
+            Subnet: spec.subnetCidr,
+            ...(spec.gatewayIp ? { Gateway: spec.gatewayIp } : {}),
+          },
+        ],
+      },
+      Labels: {
+        ...(spec.labels ?? {}),
+        'cyber-range.managed': 'true',
+        'cyber-range.network-driver': 'ipvlan-l2',
+      },
+    };
+
+    const res = await this.requestJson<{ Id: string; Warning?: string }>('POST', '/networks/create', {
+      body: payload,
+    });
+    return { id: res.Id, warning: res.Warning || undefined };
+  }
+
+  async createIsolatedBridgeNetwork(
+    spec: DockerIsolatedBridgeNetworkSpec,
+  ): Promise<{ id: string; warning?: string }> {
+    const payload: Record<string, unknown> = {
+      Name: spec.name,
+      CheckDuplicate: true,
+      Driver: 'bridge',
+      Internal: Boolean(spec.internal),
+      Attachable: false,
+      Options: {
+        'com.docker.network.bridge.enable_icc': 'false',
+        'com.docker.network.bridge.enable_ip_masquerade': spec.enableMasquerade === false ? 'false' : 'true',
+      },
+      Labels: {
+        ...(spec.labels ?? {}),
+        'cyber-range.managed': 'true',
+        'cyber-range.network-driver': 'isolated-bridge',
+      },
+    };
+
+    if (spec.subnetCidr) {
+      payload.IPAM = {
+        Driver: 'default',
+        Config: [
+          {
+            Subnet: spec.subnetCidr,
+            ...(spec.gatewayIp ? { Gateway: spec.gatewayIp } : {}),
+          },
+        ],
+      };
+    }
+
+    const res = await this.requestJson<{ Id: string; Warning?: string }>('POST', '/networks/create', {
+      body: payload,
+    });
+    return { id: res.Id, warning: res.Warning || undefined };
+  }
+
+  async inspectNetwork(networkIdOrName: string): Promise<DockerNetworkInspectResult> {
+    return this.requestJson<DockerNetworkInspectResult>(
+      'GET',
+      `/networks/${encodeURIComponent(networkIdOrName)}`,
+    );
+  }
+
+  async removeNetwork(networkIdOrName: string): Promise<void> {
+    await this.requestRaw('DELETE', `/networks/${encodeURIComponent(networkIdOrName)}`, {
+      allowedStatusCodes: [204],
+    });
+  }
+
+  async createExec(containerId: string, options?: DockerExecCreateOptions): Promise<{ id: string }> {
+    const envList = Object.entries(options?.env ?? {}).map(([k, v]) => `${k}=${v}`);
+    const payload = {
+      AttachStdin: true,
+      AttachStdout: true,
+      AttachStderr: true,
+      Tty: options?.tty ?? true,
+      Privileged: Boolean(options?.privileged),
+      Cmd: options?.cmd && options.cmd.length > 0 ? options.cmd : ['/bin/sh'],
+      User: options?.user,
+      WorkingDir: options?.workingDir,
+      Env: envList.length > 0 ? envList : undefined,
+    };
+
+    const res = await this.requestJson<{ Id: string }>(
+      'POST',
+      `/containers/${encodeURIComponent(containerId)}/exec`,
+      { body: payload },
+    );
+    return { id: res.Id };
+  }
+
+  async startExecStream(execId: string, options?: { tty?: boolean }): Promise<DockerExecStreamHandle> {
+    const tty = options?.tty ?? true;
+    const requestPath = `/${this.apiVersion}/exec/${encodeURIComponent(execId)}/start`;
+    const bodyString = JSON.stringify({ Detach: false, Tty: tty });
+
+    return new Promise<DockerExecStreamHandle>((resolve, reject) => {
+      let settled = false;
+
+      const req = https.request(
+        {
+          protocol: 'https:',
+          hostname: this.endpointUrl.hostname,
+          port: this.endpointUrl.port ? Number(this.endpointUrl.port) : 443,
+          path: requestPath,
+          method: 'POST',
+          agent: false,
+          ca: this.caCertPem,
+          cert: this.clientCertPem,
+          key: this.clientKeyPem,
+          rejectUnauthorized: true,
+          minVersion: 'TLSv1.2',
+          servername: this.serverName,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(bodyString),
+            Connection: 'Upgrade',
+            Upgrade: 'tcp',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => {
+            if (settled) return;
+            settled = true;
+            const detail = Buffer.concat(chunks).toString('utf8');
+            reject(
+              new DockerMtlsError({
+                message: `Docker exec start expected HTTP 101 Upgrade, got ${res.statusCode ?? 'unknown'}: ${detail}`,
+                method: 'POST',
+                path: requestPath,
+                statusCode: res.statusCode,
+              }),
+            );
+          });
+        },
+      );
+
+      req.setTimeout(this.timeoutMs, () => {
+        if (settled) return;
+        settled = true;
+        const timeoutErr = new DockerMtlsError({
+          message: `Docker exec upgrade timed out after ${this.timeoutMs}ms`,
+          method: 'POST',
+          path: requestPath,
+          code: 'ETIMEDOUT',
+        });
+        req.destroy();
+        reject(timeoutErr);
+      });
+
+      req.on('upgrade', (_res: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+        if (settled) {
+          socket.destroy();
+          return;
+        }
+        settled = true;
+        req.setTimeout(0);
+        if ('setTimeout' in socket && typeof (socket as { setTimeout?: unknown }).setTimeout === 'function') {
+          (socket as { setTimeout: (msecs: number) => void }).setTimeout(0);
+        }
+
+        const outputStream = new PassThrough();
+        let demuxRemainder: Buffer = Buffer.alloc(0);
+
+        const pushIncoming = (chunk: Buffer) => {
+          if (chunk.length === 0) return;
+          if (tty) {
+            outputStream.write(chunk);
+            return;
+          }
+          const combined = demuxRemainder.length > 0 ? Buffer.concat([demuxRemainder, chunk]) : chunk;
+          const { frames, remainder } = demuxDockerStreamChunk(combined);
+          demuxRemainder = remainder;
+          for (const frame of frames) {
+            outputStream.write(frame);
+          }
+        };
+
+        if (head && head.length > 0) {
+          pushIncoming(head);
+        }
+
+        socket.on('data', (chunk: Buffer) => pushIncoming(chunk));
+        socket.on('end', () => outputStream.end());
+        socket.on('close', () => {
+          if (!outputStream.writableEnded) outputStream.end();
+        });
+        socket.on('error', (err) => {
+          outputStream.emit(
+            'error',
+            new DockerMtlsError({
+              message: `Docker exec stream error: ${err.message}`,
+              method: 'POST',
+              path: requestPath,
+              code: (err as NodeJS.ErrnoException).code,
+            }),
+          );
+        });
+
+        resolve({
+          execId,
+          tty,
+          stream: outputStream,
+          write: (data: string | Buffer) => {
+            if (socket.destroyed || !socket.writable) return false;
+            return socket.write(data);
+          },
+          close: () => {
+            if (!socket.destroyed) socket.destroy();
+            if (!outputStream.destroyed) outputStream.destroy();
+          },
+        });
+      });
+
+      req.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        reject(
+          err instanceof DockerMtlsError
+            ? err
+            : new DockerMtlsError({
+                message: `Docker exec request failed: ${err.message}`,
+                method: 'POST',
+                path: requestPath,
+                code: (err as NodeJS.ErrnoException).code,
+              }),
+        );
+      });
+
+      req.write(bodyString);
+      req.end();
+    });
+  }
+
+  async resizeExec(execId: string, cols: number, rows: number): Promise<void> {
+    if (!Number.isInteger(cols) || cols < 1 || cols > 500 || !Number.isInteger(rows) || rows < 1 || rows > 500) {
+      throw new Error('Terminal resize dimensions must be integers between 1 and 500.');
+    }
+    const params = new URLSearchParams({ w: String(cols), h: String(rows) }).toString();
+    await this.requestRaw('POST', `/exec/${encodeURIComponent(execId)}/resize?${params}`, {
+      allowedStatusCodes: [200, 201, 204],
+    });
+  }
+
+  async inspectExec(execId: string): Promise<DockerExecInspectResult> {
+    return this.requestJson<DockerExecInspectResult>('GET', `/exec/${encodeURIComponent(execId)}/json`);
+  }
+
+  private async requestJson<T>(
+    method: string,
+    path: string,
+    options?: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      allowedStatusCodes?: number[];
+    },
+  ): Promise<T> {
+    const res = await this.requestRaw(method, path, options);
+    if (!res.body.trim()) {
+      return {} as T;
+    }
+    try {
+      return JSON.parse(res.body) as T;
+    } catch {
+      throw new DockerMtlsError({
+        message: 'Docker API returned invalid JSON payload',
+        method,
+        path,
+        statusCode: res.statusCode,
+        code: 'INVALID_JSON',
+      });
+    }
+  }
+
+  private async requestRaw(
+    method: string,
+    path: string,
+    options?: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      allowedStatusCodes?: number[];
+      skipApiPrefix?: boolean;
+    },
+  ): Promise<{ statusCode: number; body: string; headers: http.IncomingHttpHeaders }> {
+    const fullPath = options?.skipApiPrefix ? path : `/${this.apiVersion}${path}`;
+    const bodyString = options?.body !== undefined ? JSON.stringify(options.body) : undefined;
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...(options?.headers ?? {}),
+    };
+
+    if (bodyString !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = String(Buffer.byteLength(bodyString));
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+
+      const req = https.request(
+        {
+          protocol: 'https:',
+          hostname: this.endpointUrl.hostname,
+          port: this.endpointUrl.port ? Number(this.endpointUrl.port) : 443,
+          path: fullPath,
+          method,
+          agent: this.agent,
+          headers,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => {
+            if (settled) return;
+            settled = true;
+
+            const statusCode = res.statusCode ?? 0;
+            const body = Buffer.concat(chunks).toString('utf8');
+            const allowed = options?.allowedStatusCodes;
+            const ok = allowed ? allowed.includes(statusCode) : statusCode >= 200 && statusCode < 300;
+
+            if (!ok) {
+              let detail = body;
+              try {
+                const parsed = JSON.parse(body) as { message?: string };
+                if (typeof parsed.message === 'string') {
+                  detail = parsed.message;
+                }
+              } catch {
+                // Keep raw body text, sanitized by DockerMtlsError.
+              }
+              reject(
+                new DockerMtlsError({
+                  message: `Docker API ${method} ${path} failed (${statusCode}): ${detail}`,
+                  method,
+                  path,
+                  statusCode,
+                }),
+              );
+              return;
+            }
+
+            resolve({ statusCode, body, headers: res.headers });
+          });
+        },
+      );
+
+      req.setTimeout(this.timeoutMs, () => {
+        if (settled) return;
+        settled = true;
+        const timeoutErr = new DockerMtlsError({
+          message: `Docker API ${method} ${path} timed out after ${this.timeoutMs}ms`,
+          method,
+          path,
+          code: 'ETIMEDOUT',
+        });
+        req.destroy();
+        reject(timeoutErr);
+      });
+
+      req.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        reject(
+          err instanceof DockerMtlsError
+            ? err
+            : new DockerMtlsError({
+                message: `Docker API ${method} ${path} transport error: ${err.message}`,
+                method,
+                path,
+                code: (err as NodeJS.ErrnoException).code,
+              }),
+        );
+      });
+
+      if (bodyString !== undefined) {
+        req.write(bodyString);
+      }
+      req.end();
+    });
+  }
+}

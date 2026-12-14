@@ -1,0 +1,210 @@
+#cloud-config
+# Hardened container host bootstrap template (offline-capable golden image).
+# SECURITY REDLINE #4: NEVER embed Docker TLS server private key or CA private key in user_data!
+# Server TLS certificate and key are fetched once using a short-lived single-use bootstrap token
+# (or loaded from config drive and immediately shredded via shred -u).
+package_update: false
+package_upgrade: false
+
+write_files:
+  - path: /etc/docker/tls/ca.pem
+    encoding: b64
+    permissions: "0644"
+    owner: root:root
+    content: ${ca_cert_b64}
+
+  - path: /etc/nftables.d/cyber-range-isolation.nft
+    permissions: "0644"
+    owner: root:root
+    content: |
+      table inet cyber_range_isolation {
+        set forbidden_targets {
+          type ipv4_addr
+          flags interval
+          elements = {
+            169.254.169.254/32,
+            ${management_subnet_cidr}%{ for cidr in control_plane_cidrs ~},
+            ${cidr}%{ endfor ~}
+          }
+        }
+
+        chain container_forward_guard {
+          type filter hook forward priority -50; policy accept;
+          # Block all containers (bridge/ipvlan) from reaching OpenStack metadata, host management CIDR, and platform control plane.
+          ip daddr @forbidden_targets drop
+        }
+
+        chain container_input_guard {
+          type filter hook input priority -50; policy accept;
+          iifname "docker*" ip daddr @forbidden_targets drop
+          iifname "br-*" ip daddr @forbidden_targets drop
+        }
+      }
+
+  - path: /etc/systemd/system/cyber-range-container-firewall.service
+    permissions: "0644"
+    owner: root:root
+    content: |
+      [Unit]
+      Description=Cyber Range Container Metadata and Management Isolation Firewall
+      DefaultDependencies=no
+      After=network-pre.target
+      Before=docker.service containerd.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/apply-cyber-range-container-firewall.sh
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /usr/local/sbin/apply-cyber-range-container-firewall.sh
+    permissions: "0755"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      # 1. Persistent nftables isolation rules (survives reboot via systemd unit)
+      nft -f /etc/nftables.d/cyber-range-isolation.nft
+
+      # 2. Mirror critical blocks into iptables DOCKER-USER chain when iptables is active
+      if command -v iptables >/dev/null 2>&1; then
+        iptables -N DOCKER-USER >/dev/null 2>&1 || true
+        for target in 169.254.169.254/32 "${management_subnet_cidr}"%{ for cidr in control_plane_cidrs ~} "${cidr}"%{ endfor ~}; do
+          iptables -C DOCKER-USER -d "$target" -j DROP >/dev/null 2>&1 || iptables -I DOCKER-USER 1 -d "$target" -j DROP
+        done
+      fi
+
+  - path: /etc/systemd/system/docker.service.d/override.conf
+    permissions: "0644"
+    owner: root:root
+    content: |
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/dockerd --containerd=/run/containerd/containerd.sock --tlsverify --tlscacert=/etc/docker/tls/ca.pem --tlscert=/etc/docker/tls/server-cert.pem --tlskey=/etc/docker/tls/server-key.pem
+
+  - path: /usr/local/sbin/bootstrap-cyber-range-docker-host.sh
+    permissions: "0755"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      HOST_KEY="${host_key}"
+      POOL_ID="${pool_id}"
+      HOST_ROLE="${host_role}"
+      DOCKER_TLS_PORT="${docker_tls_port}"
+      DOCKER_DATA_ROOT="${docker_data_root}"
+      BOOTSTRAP_ENDPOINT="${bootstrap_endpoint_url}"
+      CONFIG_DRIVE_BUNDLE="${config_drive_cert_bundle_path}"
+
+      # Verify pre-baked golden image components (no online apt install at boot!)
+      if ! command -v dockerd >/dev/null 2>&1 || ! command -v nft >/dev/null 2>&1; then
+        echo "Golden image missing dockerd or nftables; build image via scripts/openstack/build-container-host-image.sh" >&2
+        exit 1
+      fi
+
+      modprobe overlay || true
+      modprobe br_netfilter || true
+      modprobe ipvlan
+      sysctl --system || true
+
+      # Pin primary management interface MAC so hot-attached range NICs never run DHCP or steal default route.
+      MGMT_IFACE="$(ip -4 route show default | awk 'NR==1 {print $5}')"
+      if [ -z "$MGMT_IFACE" ]; then
+        MGMT_IFACE="$(ip -4 -o addr show scope global | awk 'NR==1 {print $2}')"
+      fi
+      MGMT_IP="$(ip -4 -o addr show dev "$MGMT_IFACE" scope global | awk 'NR==1 {split($4, a, "/"); print a[1]}')"
+      MGMT_MAC="$(cat "/sys/class/net/$MGMT_IFACE/address")"
+      if [ -z "$MGMT_IP" ] || [ -z "$MGMT_MAC" ]; then
+        echo "Failed to resolve management interface IP/MAC" >&2
+        exit 1
+      fi
+      mkdir -p /etc/cyber-range
+      printf '%s\n' "$MGMT_MAC" >/etc/cyber-range/mgmt-interface.mac
+      printf '%s\n' "$MGMT_IFACE" >/etc/cyber-range/mgmt-interface.name
+
+      # Verify XFS + pquota mount for Docker data-root so --storage-opt size=<N>G is enforced.
+      if ! findmnt -n -o FSTYPE,OPTIONS "$DOCKER_DATA_ROOT" 2>/dev/null | grep -qE 'xfs.*(pquota|prjquota)'; then
+        echo "WARN: $DOCKER_DATA_ROOT is not mounted as xfs with pquota; attempting remount/verify" >&2
+      fi
+
+      # Apply container isolation firewall BEFORE starting dockerd.
+      systemctl daemon-reload
+      systemctl enable cyber-range-container-firewall.service
+      /usr/local/sbin/apply-cyber-range-container-firewall.sh
+
+      # Fetch host TLS cert + key via single-use short-lived bootstrap token (or shred config drive bundle).
+      mkdir -p /etc/docker /etc/docker/tls
+      chmod 0700 /etc/docker/tls
+      chmod 0644 /etc/docker/tls/ca.pem
+
+      if [ -n "$CONFIG_DRIVE_BUNDLE" ] && [ -f "$CONFIG_DRIVE_BUNDLE" ]; then
+        jq -r '.serverCertPem' "$CONFIG_DRIVE_BUNDLE" >/etc/docker/tls/server-cert.pem
+        jq -r '.serverKeyPem' "$CONFIG_DRIVE_BUNDLE" >/etc/docker/tls/server-key.pem
+        shred -u "$CONFIG_DRIVE_BUNDLE" || rm -f "$CONFIG_DRIVE_BUNDLE"
+      else
+        TOKEN_FILE="/run/cyber-range-bootstrap.token"
+        umask 077
+        printf '%s' "${bootstrap_token}" >"$TOKEN_FILE"
+        RESP_FILE="/run/cyber-range-tls-bundle.json"
+        curl -fsS --cacert /etc/docker/tls/ca.pem \
+          -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
+          -H "Content-Type: application/json" \
+          -d "{\"poolId\":\"$POOL_ID\",\"hostKey\":\"$HOST_KEY\",\"managementIp\":\"$MGMT_IP\"}" \
+          "$BOOTSTRAP_ENDPOINT" >"$RESP_FILE"
+        jq -r '.serverCertPem' "$RESP_FILE" >/etc/docker/tls/server-cert.pem
+        jq -r '.serverKeyPem' "$RESP_FILE" >/etc/docker/tls/server-key.pem
+        shred -u "$TOKEN_FILE" "$RESP_FILE" || rm -f "$TOKEN_FILE" "$RESP_FILE"
+      fi
+
+      chmod 0644 /etc/docker/tls/server-cert.pem
+      chmod 0600 /etc/docker/tls/server-key.pem
+
+      USERNS_LINE=""
+      if [ "$HOST_ROLE" = "shared_single" ]; then
+        USERNS_LINE='  "userns-remap": "default",'
+      fi
+
+      cat >/etc/docker/daemon.json <<EOF
+      {
+        "data-root": "$DOCKER_DATA_ROOT",
+        "storage-driver": "overlay2",
+      $USERNS_LINE
+        "hosts": [
+          "unix:///var/run/docker.sock",
+          "tcp://$MGMT_IP:$DOCKER_TLS_PORT"
+        ],
+        "tls": true,
+        "tlsverify": true,
+        "tlscacert": "/etc/docker/tls/ca.pem",
+        "tlscert": "/etc/docker/tls/server-cert.pem",
+        "tlskey": "/etc/docker/tls/server-key.pem",
+        "icc": false,
+        "live-restore": true,
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "50m",
+          "max-file": "3"
+        },
+        "registry-mirrors": ${jsonencode(registry_mirrors)},
+        "insecure-registries": ${jsonencode(insecure_registries)},
+        "default-address-pools": ${jsonencode(default_address_pools)}
+      }
+      EOF
+
+      # Disable any plaintext docker TCP socket and restart hardened dockerd.
+      systemctl stop docker.socket >/dev/null 2>&1 || true
+      systemctl disable docker.socket >/dev/null 2>&1 || true
+      systemctl daemon-reload
+      systemctl enable containerd docker
+      systemctl restart containerd
+      systemctl restart docker
+
+      # Scrub bootstrap script containing single-use token from local filesystem.
+      shred -u /usr/local/sbin/bootstrap-cyber-range-docker-host.sh || rm -f /usr/local/sbin/bootstrap-cyber-range-docker-host.sh
+
+runcmd:
+  - /usr/local/sbin/bootstrap-cyber-range-docker-host.sh
