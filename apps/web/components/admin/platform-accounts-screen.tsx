@@ -40,19 +40,19 @@ const IdentityOperationPanel = dynamic(() => import('./identity-operation-panel'
 const AccountPasswordRecord = dynamic(() => import('./account-password-record').then(module => module.AccountPasswordRecord),
   { loading: () => <ContentActivity label="正在打开密码记录" /> });
 
-const selectionColumn: AdminDataColumn = { id: 'selection', label: '选择', priority: 'primary', width: '4%', minWidth: '2.75rem' };
+const selectionColumn: AdminDataColumn = { id: 'selection', label: '选择', priority: 'primary', width: '5.5%', minWidth: '3.75rem' };
 const actionColumn: AdminDataColumn = { id: 'actions', label: '操作', priority: 'primary', width: '13%', minWidth: '7.5rem' };
 const platformColumns: readonly AdminDataColumn[] = [
   selectionColumn,
   { id: 'name', label: '用户名', priority: 'primary', width: '28%', minWidth: '9rem' },
-  { id: 'roles', label: '角色', priority: 'secondary', width: '42%', minWidth: '11rem' },
+  { id: 'roles', label: '角色', priority: 'secondary', width: '40.5%', minWidth: '11rem' },
   { id: 'status', label: '状态', priority: 'secondary', width: '13%', minWidth: '7rem' },
   actionColumn,
 ];
 const learnerColumns: readonly AdminDataColumn[] = [
   selectionColumn,
   { id: 'name', label: '用户名', priority: 'primary', width: '23%', minWidth: '8.5rem' },
-  { id: 'classes', label: '班级', priority: 'secondary', width: '28%', minWidth: '9rem' },
+  { id: 'classes', label: '班级', priority: 'secondary', width: '26.5%', minWidth: '9rem' },
   { id: 'expiresAt', label: '到期时间', priority: 'tertiary', width: '20%', minWidth: '11rem', align: 'left' },
   { id: 'status', label: '状态', priority: 'secondary', width: '12%', minWidth: '6.5rem' },
   actionColumn,
