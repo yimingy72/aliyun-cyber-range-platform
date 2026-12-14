@@ -200,13 +200,13 @@ function TaskList({ initialCreate }: { initialCreate: boolean }) {
         id={(row) => row.id}
         empty={calendar || ['search', 'classId', 'kind', 'category'].some(key => listParams.has(key)) ? '没有符合条件的任务。' : grade ? '暂无可查看成绩的任务。' : '暂无班级任务。'}
         columns={[
-          { id: 'title', label: '任务名称', priority: 'primary', width: '23%', minWidth: '9.5rem' },
-          { id: 'class', label: '班级', priority: 'secondary', width: '14%', minWidth: '8rem' },
-          { id: 'kind', label: '类型', priority: 'secondary', width: '7%', minWidth: '4.5rem' },
-          { id: 'paper', label: '试卷', priority: 'tertiary', width: '20%', minWidth: '9.5rem' },
-          { id: 'window', label: '开放时段', priority: 'secondary', width: '18%', minWidth: '11.5rem', align: 'left' },
+          { id: 'title', label: '任务名称', priority: 'primary', width: '20%', minWidth: '9.5rem' },
+          { id: 'class', label: '班级', priority: 'secondary', width: '17%', minWidth: '8.5rem' },
+          { id: 'kind', label: '类型', priority: 'secondary', width: '6%', minWidth: '4.5rem' },
+          { id: 'paper', label: '试卷', priority: 'tertiary', width: '19%', minWidth: '9.5rem' },
+          { id: 'window', label: '开放时段', priority: 'secondary', width: '21%', minWidth: '11.5rem', align: 'left' },
           { id: 'count', label: '已开卷人数', priority: 'tertiary', width: '9%', minWidth: '6.5rem', align: 'left' },
-          { id: 'phase', label: '状态', priority: 'primary', width: '9%', minWidth: '6rem' },
+          { id: 'phase', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
         ]}
         cell={(row, key) => {
           if (key === 'title') return <>

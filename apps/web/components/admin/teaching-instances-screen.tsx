@@ -125,27 +125,27 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
 function instanceColumns(mode: Mode): readonly AdminDataColumn[] {
   if (mode === 'single') {
     return [
-      { id: 'name', label: '实例名称', priority: 'primary', width: '16%', minWidth: '8.5rem' },
-      { id: 'className', label: '班级', priority: 'tertiary', width: '10%', minWidth: '6.5rem' },
-      { id: 'username', label: '学员', priority: 'secondary', width: '9%', minWidth: '6rem' },
-      { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '13%', minWidth: '7.5rem' },
-      { id: 'questionName', label: '题目', priority: 'detail', width: '13%', minWidth: '7.5rem' },
-      { id: 'connection', label: 'IP 地址', priority: 'secondary', width: '11%', minWidth: '9rem', align: 'left' },
-      { id: 'deadline', label: '使用截止', priority: 'secondary', width: '13%', minWidth: '10rem', align: 'left' },
+      { id: 'name', label: '实例名称', priority: 'primary', width: '14%', minWidth: '8rem' },
+      { id: 'className', label: '班级', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
+      { id: 'username', label: '学员', priority: 'secondary', width: '11%', minWidth: '7rem' },
+      { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '12%', minWidth: '7rem' },
+      { id: 'questionName', label: '题目', priority: 'detail', width: '12%', minWidth: '7rem' },
+      { id: 'connection', label: 'IP 地址', priority: 'secondary', width: '10%', minWidth: '7.5rem', align: 'left' },
+      { id: 'deadline', label: '使用截止', priority: 'secondary', width: '12%', minWidth: '8.5rem', align: 'left' },
       { id: 'status', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
-      { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '6rem' },
+      { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '5.5rem' },
     ];
   }
   return [
-    { id: 'name', label: '编排名称', priority: 'primary', width: '17%', minWidth: '8.5rem' },
-    { id: 'className', label: '班级', priority: 'tertiary', width: '11%', minWidth: '6.5rem' },
-    { id: 'username', label: '学员', priority: 'secondary', width: '10%', minWidth: '6rem' },
-    { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
-    { id: 'questionName', label: '题目', priority: 'detail', width: '14%', minWidth: '7.5rem' },
+    { id: 'name', label: '编排名称', priority: 'primary', width: '15%', minWidth: '8rem' },
+    { id: 'className', label: '班级', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
+    { id: 'username', label: '学员', priority: 'secondary', width: '12%', minWidth: '7rem' },
+    { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '13%', minWidth: '7rem' },
+    { id: 'questionName', label: '题目', priority: 'detail', width: '13%', minWidth: '7rem' },
     { id: 'connection', label: '节点数', priority: 'secondary', width: '6%', minWidth: '4.5rem', align: 'left' },
-    { id: 'deadline', label: '使用截止', priority: 'secondary', width: '13%', minWidth: '10rem', align: 'left' },
+    { id: 'deadline', label: '使用截止', priority: 'secondary', width: '12%', minWidth: '8.5rem', align: 'left' },
     { id: 'status', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
-    { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '6rem' },
+    { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '5.5rem' },
   ];
 }
 const views = [{ value: 'current', label: '当前实例' }, { value: 'history', label: '历史实例' }];

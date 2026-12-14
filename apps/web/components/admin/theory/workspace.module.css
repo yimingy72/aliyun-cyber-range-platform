@@ -169,7 +169,7 @@ a.rowTitle:hover {
 .taskWindow > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .taskWindow h2, .taskRosterHeading { font-size: var(--ui-font-section-title); font-weight: var(--ui-weight-section-title); }
 .windowTime { font: 500 var(--ui-font-row-body)/1.4 var(--font-mono, monospace); font-variant-numeric: tabular-nums; white-space: normal; }
-.paginatedPage :global([data-column-id='window']) .windowTime { display: block; }
+.paginatedPage :global([data-column-id='window']) .windowTime { display: block; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 :global(html[data-platform-theme='data-dense']) .paginatedPage :global(col:is([data-dense-column='window'], [data-dense-column='paper'])) { width: var(--admin-column-width) !important; }
 .paginatedPage :global([data-column-id='state'] .admin-pill) { white-space: normal; }
 .windowTime time { white-space: nowrap; }
