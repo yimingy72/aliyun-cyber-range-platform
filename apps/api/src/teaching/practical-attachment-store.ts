@@ -8,7 +8,10 @@ import { pipeline } from 'node:stream/promises';
 
 export const DEFAULT_LOCAL_ATTACHMENT_ROOT = '/var/lib/cyber-range/teaching-attachments';
 export const DEFAULT_LOCAL_ATTACHMENT_ENVIRONMENT = 'production';
+export const MIN_ATTACHMENT_TOKEN_SECRET_BYTES = 32;
+export const MAX_ATTACHMENT_TOKEN_TTL_SECONDS = 3600;
 
+export type AttachmentAccessAction = 'download' | 'upload';
 export type ObjectReference = { cloudWorkspaceId?: string; objectKey: string; size: number; sha256: string };
 export type LocalStorage = { environment: string; root: string; mode?: 'local' | 'local-preview' };
 export type OssStorage = { environment: string; binding?: string; bucket: string; region: string; accessKeyId: string; secret: string; token: string | undefined };
@@ -17,6 +20,7 @@ export const objectSelect = { cloudWorkspaceId: true, objectKey: true, sha256: t
 
 const namespacePattern = /^[a-z0-9][a-z0-9-]{0,30}$/;
 const keyPattern = /^training\/[a-z0-9][a-z0-9-]{0,30}\/(?:question-attachments|teacher-wp)\/[a-f0-9]{32}\/(?:[0-9]{1,32}\.[a-z0-9-]{2,40}\.[a-z0-9-]{3,63}(?:\.\d{1,15})?\/)?[a-f0-9]{64}$/;
+const base64UrlPattern = /^[A-Za-z0-9_-]+$/;
 
 export function attachmentStorage(): Storage {
   const mode = process.env.TEACHING_ATTACHMENT_STORAGE;
@@ -112,7 +116,8 @@ export async function withVerifiedAttachmentObjects<T>(transaction: (check: Chec
 
 export async function writeAttachmentStream(storage: Storage, reference: ObjectReference, source: Readable,
   options?: { maxBytes?: number }) {
-  if (!Number.isInteger(reference.size) || reference.size < 1 || (options?.maxBytes && reference.size > options.maxBytes)) {
+  if (!Number.isInteger(reference.size) || reference.size < 1) throw unavailable();
+  if (options?.maxBytes !== undefined && (!Number.isInteger(options.maxBytes) || options.maxBytes < 1 || reference.size > options.maxBytes)) {
     throw unavailable();
   }
   if ('root' in storage) {
@@ -120,7 +125,7 @@ export async function writeAttachmentStream(storage: Storage, reference: ObjectR
     const temporary = `${target}.${randomUUID()}.upload`;
     const hash = createHash('sha256');
     let written = 0;
-    const limit = options?.maxBytes ? Math.min(options.maxBytes, reference.size) : reference.size;
+    const limit = options?.maxBytes !== undefined ? Math.min(options.maxBytes, reference.size) : reference.size;
     const verifier = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         written += chunk.length;
@@ -151,7 +156,7 @@ export async function writeAttachmentStream(storage: Storage, reference: ObjectR
   for await (const chunk of source) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buffer.length;
-    if (total > reference.size || (options?.maxBytes && total > options.maxBytes)) throw unavailable();
+    if (total > reference.size || (options?.maxBytes !== undefined && total > options.maxBytes)) throw unavailable();
     chunks.push(buffer);
   }
   await writeAttachmentObject(storage, reference, Buffer.concat(chunks));
@@ -262,7 +267,7 @@ export async function requireAttachmentObject(reference: ObjectReference, storag
 
 export async function deleteAttachmentObject(storage: Storage, reference: ObjectReference): Promise<{ deleted: boolean }> {
   if ('root' in storage) {
-    let resolved: { realRoot: string; target: string };
+    let resolved: { realRoot: string; workspaceRoot: string; target: string };
     try {
       resolved = await resolveSafeLocalPath(storage, reference, 'delete');
     } catch (error) {
@@ -277,7 +282,8 @@ export async function deleteAttachmentObject(storage: Storage, reference: Object
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { deleted: false };
       throw unavailable();
     }
-    await pruneEmptyParentDirs(dirname(resolved.target), resolved.realRoot);
+    // Preserve the workspace hash directory itself so concurrent uploads in the same workspace never race with rmdir.
+    await pruneEmptyParentDirs(dirname(resolved.target), resolved.workspaceRoot);
     return { deleted: true };
   }
   const response = await ossObject(storage, reference, 'DELETE');
@@ -288,6 +294,7 @@ export async function deleteAttachmentObject(storage: Storage, reference: Object
 }
 
 export type AttachmentAccessTokenClaims = {
+  action: AttachmentAccessAction;
   cloudWorkspaceId: string;
   objectKey: string;
   sha256: string;
@@ -297,13 +304,20 @@ export type AttachmentAccessTokenClaims = {
 
 export type AttachmentAccessTokenVerification =
   | { valid: true; expiresAt: number }
-  | { valid: false; reason: 'malformed' | 'invalid_signature' | 'expired' | 'scope_mismatch' };
+  | { valid: false; reason: 'malformed' | 'invalid_secret' | 'invalid_signature' | 'expired' | 'scope_mismatch' };
 
-export function signAttachmentAccessToken(claims: AttachmentAccessTokenClaims, secret: string): string {
-  if (!secret || !claims.cloudWorkspaceId || !claims.objectKey || !claims.sha256 || !Number.isFinite(claims.expiresAt)) {
+export function signAttachmentAccessToken(claims: AttachmentAccessTokenClaims, secret: string, nowMs = Date.now()): string {
+  if (typeof secret !== 'string' || Buffer.byteLength(secret, 'utf8') < MIN_ATTACHMENT_TOKEN_SECRET_BYTES) {
+    throw new ServiceUnavailableException('附件下载签名密钥长度不足。');
+  }
+  if ((claims.action !== 'download' && claims.action !== 'upload')
+    || !claims.cloudWorkspaceId || !claims.objectKey || !claims.sha256
+    || !Number.isFinite(claims.expiresAt) || claims.expiresAt <= nowMs
+    || claims.expiresAt - nowMs > MAX_ATTACHMENT_TOKEN_TTL_SECONDS * 1000) {
     throw new ServiceUnavailableException('附件下载签名配置无效。');
   }
   const payload = Buffer.from(JSON.stringify({
+    act: claims.action,
     w: claims.cloudWorkspaceId,
     k: claims.objectKey,
     h: claims.sha256,
@@ -320,17 +334,18 @@ export function verifyAttachmentAccessToken(
   secret: string,
   nowMs = Date.now(),
 ): AttachmentAccessTokenVerification {
-  if (!secret || typeof token !== 'string') return { valid: false, reason: 'malformed' };
+  if (typeof secret !== 'string' || Buffer.byteLength(secret, 'utf8') < MIN_ATTACHMENT_TOKEN_SECRET_BYTES) {
+    return { valid: false, reason: 'invalid_secret' };
+  }
+  if (typeof token !== 'string') return { valid: false, reason: 'malformed' };
   const parts = token.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) return { valid: false, reason: 'malformed' };
   const [payload, signature] = parts;
-  const expectedSig = createHmac('sha256', secret).update(payload).digest();
-  let actualSig: Buffer;
-  try {
-    actualSig = Buffer.from(signature, 'base64url');
-  } catch {
+  if (!base64UrlPattern.test(payload) || !base64UrlPattern.test(signature) || signature.length !== 43) {
     return { valid: false, reason: 'malformed' };
   }
+  const expectedSig = createHmac('sha256', secret).update(payload).digest();
+  const actualSig = Buffer.from(signature, 'base64url');
   if (actualSig.length !== expectedSig.length || !timingSafeEqual(actualSig, expectedSig)) {
     return { valid: false, reason: 'invalid_signature' };
   }
@@ -342,11 +357,16 @@ export function verifyAttachmentAccessToken(
   }
   if (!parsed || typeof parsed !== 'object') return { valid: false, reason: 'malformed' };
   const record = parsed as Record<string, unknown>;
-  if (typeof record.w !== 'string' || typeof record.k !== 'string' || typeof record.h !== 'string' || typeof record.e !== 'number') {
+  if ((record.act !== 'download' && record.act !== 'upload')
+    || typeof record.w !== 'string' || typeof record.k !== 'string'
+    || typeof record.h !== 'string' || typeof record.e !== 'number') {
     return { valid: false, reason: 'malformed' };
   }
-  if (record.e <= nowMs) return { valid: false, reason: 'expired' };
-  if (record.w !== expected.cloudWorkspaceId || record.k !== expected.objectKey || record.h !== expected.sha256) {
+  if (record.e <= nowMs || record.e - nowMs > MAX_ATTACHMENT_TOKEN_TTL_SECONDS * 1000) {
+    return { valid: false, reason: 'expired' };
+  }
+  if (record.act !== expected.action || record.w !== expected.cloudWorkspaceId
+    || record.k !== expected.objectKey || record.h !== expected.sha256) {
     return { valid: false, reason: 'scope_mismatch' };
   }
   if ((expected.actorId !== undefined || record.a !== undefined) && record.a !== expected.actorId) {
@@ -421,7 +441,7 @@ async function resolveSafeLocalPath(storage: LocalStorage, reference: ObjectRefe
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     if (mode === 'read') throw unavailable();
   }
-  return { realRoot, target };
+  return { realRoot, workspaceRoot: join(realRoot, segments[0], segments[1], segments[2], segments[3]), target };
 }
 
 async function verifyStreamDigest(target: string, reference: ObjectReference) {

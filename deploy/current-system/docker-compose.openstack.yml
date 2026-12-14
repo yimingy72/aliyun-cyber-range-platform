@@ -1,4 +1,6 @@
 # OpenStack self-hosted deployment overlay.
+# Requires Docker Compose >= 2.24.4 (for !override and !reset merge tags).
+#
 # Usage (offline images):
 #   docker compose \
 #     -f deploy/current-system/docker-compose.yml \
@@ -14,47 +16,71 @@
 
 services:
   postgres:
-    volumes:
+    ports: !override
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes: !override
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/postgres:/var/lib/postgresql/data
 
   keycloak-postgres:
-    volumes:
+    volumes: !override
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/keycloak-postgres:/var/lib/postgresql/data
 
   api:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
       TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
       TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
       TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud}
       OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
       OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
       OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
       OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
       BILLING_SYNC_INTERVAL_MS: ${BILLING_SYNC_INTERVAL_MS:-0}
-    volumes:
+    volumes: !override
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
+      - ${PLATFORM_BACKUP_SOCKET_MOUNT:-platform-backup-socket}:/run/cyber-range-backup:ro
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/mogong:/var/lib/cyber-range/mogong
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/teaching-attachments:/var/lib/cyber-range/teaching-attachments
-      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror:/var/lib/cyber-range/provider-mirror:ro
+      - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
 
   provisioner-worker:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
       TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
       TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
       TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud}
       OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
       OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
       OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
       OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
-    volumes:
+    volumes: !override
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/teaching-attachments:/var/lib/cyber-range/teaching-attachments
-      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror:/var/lib/cyber-range/provider-mirror:ro
+      - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
+
+  billing-worker:
+    profiles: ["billing"]
+    image: cyber-range-api:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
+    build: !reset null
+    environment:
+      PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
+      TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
+      TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
+      TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud}
 
   caddy-direct:
     profiles: !reset []
@@ -64,9 +90,10 @@ services:
       CADDY_PUBLIC_HOST: ${CADDY_PUBLIC_HOST:-localhost}
       CADDY_AUTO_HTTPS: ${CADDY_AUTO_HTTPS:-disable_redirects}
       CADDY_IMAGE_IMPORT_MAX_BODY: ${CADDY_IMAGE_IMPORT_MAX_BODY:-50GB}
-      OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-127.0.0.1:6080}
+      # Production: set to OpenStack controller nova-novncproxy address, e.g. 10.0.0.10:6080.
+      OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-host.docker.internal:6080}
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.openstack", "--adapter", "caddyfile"]
-    volumes:
-      - ./Caddyfile.openstack:/etc/caddy/Caddyfile.openstack:ro
+    volumes: !override
+      - ${CADDY_OPENSTACK_CONFIG:-./Caddyfile.openstack}:/etc/caddy/Caddyfile.openstack:ro
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-data:/data
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-config:/config

@@ -1,12 +1,13 @@
-# OpenStack private-cloud Caddy reverse proxy configuration.
+# OpenStack private-cloud Caddy reverse proxy configuration (HTTPS-only production default).
 #
 # Modes:
-# - Default: serves HTTPS on :443 with Caddy's persisted internal CA (`tls internal`,
-#   zero Let's Encrypt / internet dependency) AND HTTP on :80 for private-network testing.
-# - Production HTTPS-only redirect: replace the `:80` block body with
-#   `redir https://{$CADDY_PUBLIC_HOST:localhost}{uri} permanent` (or set CADDY_AUTO_HTTPS=ignore_loaded_certs).
+# - Default (production): serves HTTPS on :443 with Caddy's persisted internal CA (`tls internal`,
+#   zero Let's Encrypt / internet dependency) and issues HTTP 308 permanent redirects on :80 so
+#   OIDC tokens, session cookies, and noVNC traffic are never exposed in plaintext.
 # - Enterprise custom certificate: mount cert/key into caddy-direct and replace
 #   `tls internal` with `tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem`.
+# - Private-network HTTP-only lab testing: explicitly opt in by setting
+#   `CADDY_OPENSTACK_CONFIG=./Caddyfile.openstack.http` in `.env`.
 {
 	auto_https {$CADDY_AUTO_HTTPS:disable_redirects}
 	default_sni {$CADDY_PUBLIC_HOST:localhost}
@@ -37,8 +38,9 @@
 	}
 
 	# OpenStack Nova noVNC proxy (WebSocket Upgrade + prefix strip + Host/X-Forwarded-* passthrough).
+	# Production: set OPENSTACK_NOVNC_UPSTREAM to OpenStack controller nova-novncproxy (<ip>:6080).
 	handle_path /vnc-proxy/* {
-		reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:127.0.0.1:6080} {
+		reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
 			flush_interval -1
 			header_up Host {http.request.host}
 			header_up X-Real-IP {remote_host}
@@ -97,5 +99,5 @@ https://{$CADDY_PUBLIC_HOST:localhost} {
 }
 
 :80 {
-	import cyber_range_routes
+	redir https://{$CADDY_PUBLIC_HOST:localhost}{uri} 308
 }

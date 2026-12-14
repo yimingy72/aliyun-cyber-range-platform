@@ -238,10 +238,21 @@ export class TeachingTheoryContentService {
       if (!scope.platformAdmin && file.uploadedByUserId !== scope.actorId) throw new ForbiddenException('只有上传人或平台管理员可以删除未引用附件。');
       if (file.linkedAt !== null) throw new ConflictException('附件已被题目引用，无法直接删除。');
       await tx.teachingQuestionAttachment.delete({ where: { id: file.id } });
+      await recordPlatformAudit(tx, request, 'teaching_attachment_delete', file.id,
+        { objectKey: file.objectKey, name: file.name, size: file.size }, 'teaching_question_attachment');
       return file;
     });
-    const storage = await this.storageForFile(removed);
-    await deleteAttachmentObject(storage, removed).catch(() => undefined);
+    try {
+      const stillReferenced = await runInSystemCloudWorkspaceScope(() =>
+        this.prisma.teachingQuestionAttachment.findUnique({ where: { objectKey: removed.objectKey }, select: { id: true } }),
+      );
+      if (!stillReferenced) {
+        const storage = await this.storageForFile(removed);
+        await deleteAttachmentObject(storage, removed);
+      }
+    } catch {
+      // Best-effort physical cleanup after DB deletion & audit commit.
+    }
     return { id: removed.id, deleted: true as const };
   }
 

@@ -1,0 +1,89 @@
+# OpenStack private-network HTTP-ONLY testing Caddyfile (OPT-IN ONLY).
+# WARNING: Serves OIDC, API, and noVNC in plaintext on :80. Use ONLY in isolated
+# private lab networks where TLS cannot be configured; for production use
+# Caddyfile.openstack (HTTPS + HTTP 308 redirect).
+#
+# Enable via `.env`:
+#   CADDY_OPENSTACK_CONFIG=./Caddyfile.openstack.http
+{
+	auto_https off
+}
+
+:80 {
+	encode zstd gzip
+
+	# Streaming image import uploads (large qcow2/raw/vmdk bodies and extended timeouts).
+	handle /api/admin/image-imports/* {
+		request_body {
+			max_size {$CADDY_IMAGE_IMPORT_MAX_BODY:50GB}
+		}
+		uri strip_prefix /api
+		reverse_proxy api:3001 {
+			flush_interval -1
+			transport http {
+				dial_timeout 30s
+				read_timeout 2h
+				write_timeout 2h
+				response_header_timeout 2h
+			}
+		}
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:3001
+	}
+
+	# OpenStack Nova noVNC proxy (WebSocket Upgrade + prefix strip + Host/X-Forwarded-* passthrough).
+	handle_path /vnc-proxy/* {
+		reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
+			flush_interval -1
+			header_up Host {http.request.host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Host {http.request.host}
+			header_up X-Forwarded-Proto http
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Prefix /vnc-proxy
+			transport http {
+				dial_timeout 15s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	handle /realms/* {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Proto http
+		}
+	}
+
+	handle /resources/* {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Proto http
+		}
+	}
+
+	handle /.well-known/oauth-protected-resource/mcp {
+		reverse_proxy mcp:8787
+	}
+
+	handle /mcp/oauth/* {
+		reverse_proxy mcp:8787
+	}
+
+	handle /.well-known/oauth-authorization-server {
+		reverse_proxy mcp:8787
+	}
+
+	handle /mcp {
+		reverse_proxy mcp:8787
+	}
+
+	handle /healthz {
+		reverse_proxy mcp:8787
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

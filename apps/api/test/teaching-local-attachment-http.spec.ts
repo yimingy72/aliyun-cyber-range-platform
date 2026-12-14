@@ -430,7 +430,7 @@ describe('Teaching practical attachments HTTP integration (TEACHING_ATTACHMENT_S
       .set('x-cloud-workspace-id', 'ws-openstack-a')
       .expect(404);
 
-    // Uploader deletes unlinked attachment -> disk file and workspace B empty dir cleaned up.
+    // Uploader deletes unlinked attachment -> disk file removed while workspace hash dir is preserved for concurrent uploads.
     await request(server)
       .delete(`/admin/teaching/theory/attachments/${tempStored.id}`)
       .set('Authorization', 'Bearer teacher-b-token')
@@ -438,10 +438,45 @@ describe('Teaching practical attachments HTTP integration (TEACHING_ATTACHMENT_S
       .expect(200)
       .expect({ id: tempStored.id, deleted: true });
     await expect(stat(tempDiskPath)).rejects.toThrow();
-    await expect(stat(dirname(tempDiskPath))).rejects.toThrow();
+    expect((await stat(dirname(tempDiskPath))).isDirectory()).toBe(true);
+    expect(await readdir(dirname(tempDiskPath))).toEqual([]);
 
     // Workspace A's files are completely unaffected.
     expect(await readFile(diskPath)).toEqual(payload);
+
+    // 8b. Concurrent re-upload of identical content-addressed objectKey prevents physical deletion of active file.
+    const dupUpload = await request(server)
+      .post('/admin/teaching/theory/attachments')
+      .set('Authorization', 'Bearer teacher-b-token')
+      .set('x-cloud-workspace-id', 'ws-openstack-b')
+      .attach('file', Buffer.from('concurrent-same-content'), { filename: 'same.txt', contentType: 'text/plain' })
+      .expect(201);
+    const dupStored = attachments.get(dupUpload.body.id)!;
+    const dupDiskPath = join(storageRoot, dupStored.objectKey);
+    // Simulate a concurrent re-upload inserting a fresh DB row for the same objectKey immediately after delete.
+    const originalDelete = (app.get(PrismaService) as unknown as { teachingQuestionAttachment: { delete: jest.Mock } }).teachingQuestionAttachment.delete;
+    originalDelete.mockImplementationOnce(async ({ where }: { where: { id: string } }) => {
+      const removedRow = attachments.get(where.id)!;
+      attachments.delete(where.id);
+      attachments.set('att-concurrent-reupload', { ...removedRow, id: 'att-concurrent-reupload' });
+      return removedRow;
+    });
+    await request(server)
+      .delete(`/admin/teaching/theory/attachments/${dupStored.id}`)
+      .set('Authorization', 'Bearer teacher-b-token')
+      .set('x-cloud-workspace-id', 'ws-openstack-b')
+      .expect(200)
+      .expect({ id: dupStored.id, deleted: true });
+    expect(await readFile(dupDiskPath, 'utf8')).toBe('concurrent-same-content');
+    expect((app.get(PrismaService) as unknown as { platformAuditEvent: { create: jest.Mock } }).platformAuditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'teaching_attachment_delete',
+          targetId: dupStored.id,
+          targetType: 'teaching_question_attachment',
+        }),
+      }),
+    );
 
     // 9. Another teacher in same workspace cannot delete teacher-a's unlinked attachment.
     const unlinkedA = await request(server)

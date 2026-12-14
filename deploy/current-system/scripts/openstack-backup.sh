@@ -11,37 +11,46 @@ RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
 KEEP_MIN="${BACKUP_MIN_KEEP:-3}"
 CINDER_VOLUME="${OPENSTACK_CINDER_VOLUME_ID:-}"
 COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-}"
-POSTGRES_DB_NAME="${POSTGRES_DB:-cyber_range}"
-POSTGRES_DB_USER="${POSTGRES_USER:-postgres}"
-KEYCLOAK_DB_NAME_VAL="${KEYCLOAK_DB_NAME:-keycloak}"
-KEYCLOAK_DB_USER_VAL="${KEYCLOAK_DB_USER:-keycloak}"
+POSTGRES_DB_OVERRIDE=""
+POSTGRES_USER_OVERRIDE=""
+KEYCLOAK_DB_OVERRIDE=""
+KEYCLOAK_USER_OVERRIDE=""
 ENV_FILE=""
 SKIP_DB=0
 DRY_RUN=0
 TIMESTAMP="${BACKUP_TIMESTAMP:-$(date -u +%Y%m%dT%H%M%SZ)}"
 COMPOSE_FILES=()
 
+LOCK_MODE=""
+LOCK_DIR=""
+STAGING_DIR=""
+
 usage() {
   cat <<'EOF'
 Usage: openstack-backup.sh [options]
 
-Atomically backs up Cyber Range OpenStack deployment state:
-  - postgres (pg_dump custom format)
-  - keycloak-postgres (pg_dump custom format)
+Atomically backs up Cyber Range OpenStack deployment state with concurrency lock:
+  - postgres (pg_dump custom format using container DB env)
+  - keycloak-postgres (pg_dump custom format using container DB env)
   - opentofu-workspaces (OpenTofu state/workspaces)
   - teaching-attachments (local practical attachments & teacher WriteUps)
-  - non-secret deployment manifest + SHA256SUMS
+  - caddy-data (optional internal CA / TLS state if present)
+  - non-secret deployment manifest + env key names only + SHA256SUMS
 
 Options:
   --data-dir <path>         Persistent data directory (default: $CYBER_RANGE_DATA_DIR or /data/cyber-range)
   --backup-dir <path>       Backup output root (default: <data-dir>/backups)
   --deploy-dir <path>       Deploy directory containing Compose/Caddy files (default: deploy/current-system)
-  --env-file <path>         Optional .env file for non-secret key inventory (values are NEVER copied)
+  --env-file <path>         Optional .env file for compose and key-name inventory (values are NEVER copied)
   --compose-file <path>     Compose file (repeatable; defaults to yml + images + openstack)
   --compose-project <name>  Optional Docker Compose project name
+  --postgres-db <name>      Override platform PostgreSQL database name (default: container POSTGRES_DB)
+  --postgres-user <user>    Override platform PostgreSQL user (default: container POSTGRES_USER)
+  --keycloak-db <name>      Override Keycloak PostgreSQL database name (default: container POSTGRES_DB)
+  --keycloak-user <user>    Override Keycloak PostgreSQL user (default: container POSTGRES_USER)
   --retention-days <days>   Delete backups older than N days (default: 14)
   --keep-min <count>        Always keep at least N newest backups (default: 3)
-  --cinder-volume <id>      Optional OpenStack Cinder volume ID/name to snapshot after backup
+  --cinder-volume <id>      Optional OpenStack Cinder volume ID/name to snapshot after publish
   --timestamp <utc>         Override backup timestamp (format: YYYYMMDDTHHMMSSZ)
   --skip-db                 Skip pg_dump (for filesystem-only / offline drills)
   --dry-run                 Print planned actions without writing or deleting files
@@ -58,9 +67,52 @@ die() {
   exit 1
 }
 
+require_arg() {
+  local opt="$1" remaining="$2"
+  [[ "$remaining" -ge 2 ]] || die "Option ${opt} requires a value"
+}
+
 require_nonneg_int() {
   local name="$1" value="$2"
   [[ "$value" =~ ^[0-9]+$ ]] || die "${name} must be a non-negative integer (got: ${value})"
+}
+
+acquire_lock() {
+  mkdir -p "$BACKUP_DIR"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"${BACKUP_DIR}/.backup.lock"
+    flock -n 9 || die "Another backup process holds ${BACKUP_DIR}/.backup.lock"
+    LOCK_MODE="flock"
+  else
+    LOCK_DIR="${BACKUP_DIR}/.backup.lock.d"
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+      die "Another backup process holds ${LOCK_DIR}"
+    fi
+    printf '%s\n' "$$" > "${LOCK_DIR}/pid"
+    LOCK_MODE="mkdir"
+  fi
+}
+
+cleanup() {
+  if [[ -n "$STAGING_DIR" && -d "$STAGING_DIR" ]]; then
+    rm -rf -- "$STAGING_DIR"
+  fi
+  if [[ "$LOCK_MODE" == "mkdir" && -n "$LOCK_DIR" && -d "$LOCK_DIR" ]]; then
+    rm -rf -- "$LOCK_DIR"
+  fi
+}
+
+archive_dir() {
+  local subdir="$1"
+  local out_file="$2"
+  local rc=0
+  COPYFILE_DISABLE=1 tar -C "$DATA_DIR" -czf "$out_file" "$subdir" || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    log "WARNING: tar reported files changed while archiving ${subdir} (exit 1); verifying archive readability..."
+    tar -tzf "$out_file" >/dev/null || die "Archive verification failed after concurrent change: ${out_file}"
+  elif [[ "$rc" -ne 0 ]]; then
+    die "tar failed while archiving ${subdir} (exit ${rc})"
+  fi
 }
 
 sha256_tree() {
@@ -86,16 +138,20 @@ sha256_tree() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --data-dir) DATA_DIR="$2"; shift 2 ;;
-    --backup-dir) BACKUP_DIR="$2"; shift 2 ;;
-    --deploy-dir) DEPLOY_DIR="$2"; shift 2 ;;
-    --env-file) ENV_FILE="$2"; shift 2 ;;
-    --compose-file) COMPOSE_FILES+=("$2"); shift 2 ;;
-    --compose-project) COMPOSE_PROJECT="$2"; shift 2 ;;
-    --retention-days) RETENTION_DAYS="$2"; shift 2 ;;
-    --keep-min) KEEP_MIN="$2"; shift 2 ;;
-    --cinder-volume) CINDER_VOLUME="$2"; shift 2 ;;
-    --timestamp) TIMESTAMP="$2"; shift 2 ;;
+    --data-dir) require_arg "$1" "$#"; DATA_DIR="$2"; shift 2 ;;
+    --backup-dir) require_arg "$1" "$#"; BACKUP_DIR="$2"; shift 2 ;;
+    --deploy-dir) require_arg "$1" "$#"; DEPLOY_DIR="$2"; shift 2 ;;
+    --env-file) require_arg "$1" "$#"; ENV_FILE="$2"; shift 2 ;;
+    --compose-file) require_arg "$1" "$#"; COMPOSE_FILES+=("$2"); shift 2 ;;
+    --compose-project) require_arg "$1" "$#"; COMPOSE_PROJECT="$2"; shift 2 ;;
+    --postgres-db) require_arg "$1" "$#"; POSTGRES_DB_OVERRIDE="$2"; shift 2 ;;
+    --postgres-user) require_arg "$1" "$#"; POSTGRES_USER_OVERRIDE="$2"; shift 2 ;;
+    --keycloak-db) require_arg "$1" "$#"; KEYCLOAK_DB_OVERRIDE="$2"; shift 2 ;;
+    --keycloak-user) require_arg "$1" "$#"; KEYCLOAK_USER_OVERRIDE="$2"; shift 2 ;;
+    --retention-days) require_arg "$1" "$#"; RETENTION_DAYS="$2"; shift 2 ;;
+    --keep-min) require_arg "$1" "$#"; KEEP_MIN="$2"; shift 2 ;;
+    --cinder-volume) require_arg "$1" "$#"; CINDER_VOLUME="$2"; shift 2 ;;
+    --timestamp) require_arg "$1" "$#"; TIMESTAMP="$2"; shift 2 ;;
     --skip-db) SKIP_DB=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -106,6 +162,7 @@ done
 [[ "$TIMESTAMP" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "Invalid timestamp format (expected YYYYMMDDTHHMMSSZ): ${TIMESTAMP}"
 require_nonneg_int "retention-days" "$RETENTION_DAYS"
 require_nonneg_int "keep-min" "$KEEP_MIN"
+command -v python3 >/dev/null 2>&1 || die "python3 is required for safe manifest generation"
 
 if [[ -z "$BACKUP_DIR" ]]; then
   BACKUP_DIR="${DATA_DIR}/backups"
@@ -125,6 +182,9 @@ COMPOSE_CMD=(docker compose)
 if [[ -n "$COMPOSE_PROJECT" ]]; then
   COMPOSE_CMD+=(-p "$COMPOSE_PROJECT")
 fi
+if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
+  COMPOSE_CMD+=(--env-file "$ENV_FILE")
+fi
 for f in "${COMPOSE_FILES[@]}"; do
   COMPOSE_CMD+=(-f "$f")
 done
@@ -133,145 +193,161 @@ FINAL_DIR="${BACKUP_DIR}/${TIMESTAMP}"
 STAGING_DIR="${BACKUP_DIR}/.staging-${TIMESTAMP}-$$"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  log "DRY-RUN mode enabled; no files or snapshots will be modified."
+  log "DRY-RUN mode enabled; no files, locks, or snapshots will be modified."
   log "Data dir: ${DATA_DIR}"
   log "Backup target: ${FINAL_DIR}"
   log "Compose command: ${COMPOSE_CMD[*]}"
-  log "DB dump: $([[ "$SKIP_DB" -eq 1 ]] && echo 'skipped (--skip-db)' || echo "postgres (${POSTGRES_DB_NAME}) + keycloak-postgres (${KEYCLOAK_DB_NAME_VAL})")"
-  log "Persistent dirs: opentofu-workspaces, teaching-attachments"
+  log "DB dump: $([[ "$SKIP_DB" -eq 1 ]] && echo 'skipped (--skip-db)' || echo 'postgres + keycloak-postgres (via container env)')"
+  log "Persistent dirs: opentofu-workspaces, teaching-attachments, caddy-data (if present)"
   log "Retention: ${RETENTION_DAYS} days (keep at least ${KEEP_MIN})"
   if [[ -n "$CINDER_VOLUME" ]]; then
-    log "Cinder snapshot: openstack volume snapshot create --force --volume ${CINDER_VOLUME} cyber-range-${TIMESTAMP}"
+    log "Cinder snapshot: openstack volume snapshot create --force --volume ${CINDER_VOLUME} cyber-range-${TIMESTAMP} (sidecar: ${BACKUP_DIR}/${TIMESTAMP}.cinder-snapshot.txt)"
   fi
   exit 0
 fi
 
 [[ -d "$DATA_DIR" ]] || die "Data directory does not exist: ${DATA_DIR}"
 [[ -d "${DATA_DIR}/opentofu-workspaces" ]] || die "Core OpenTofu state directory missing: ${DATA_DIR}/opentofu-workspaces"
-[[ ! -e "$FINAL_DIR" ]] || die "Backup directory already exists: ${FINAL_DIR}"
 
-mkdir -p "$BACKUP_DIR"
+trap cleanup EXIT
+acquire_lock
+
+[[ ! -e "$FINAL_DIR" ]] || die "Backup directory already exists: ${FINAL_DIR}"
 mkdir -p "$STAGING_DIR/deploy-config"
 
-cleanup() {
-  if [[ -d "$STAGING_DIR" ]]; then
-    rm -rf -- "$STAGING_DIR"
-  fi
-}
-trap cleanup EXIT
-
-# 1. Database dumps
-POSTGRES_INCLUDED=false
-KEYCLOAK_INCLUDED=false
+# 1. Database dumps using container environment (or explicit CLI overrides)
+POSTGRES_INCLUDED=0
+KEYCLOAK_INCLUDED=0
 if [[ "$SKIP_DB" -eq 0 ]]; then
   command -v docker >/dev/null 2>&1 || die "docker CLI not found (use --skip-db for offline filesystem backup)"
-  log "Dumping postgres (${POSTGRES_DB_NAME})..."
-  "${COMPOSE_CMD[@]}" exec -T postgres \
-    pg_dump -U "$POSTGRES_DB_USER" -d "$POSTGRES_DB_NAME" --format=custom --no-owner --no-privileges \
+
+  log "Dumping postgres..."
+  "${COMPOSE_CMD[@]}" exec -T postgres sh -eu -c \
+    'u="${1:-${POSTGRES_USER:-postgres}}"; d="${2:-${POSTGRES_DB:-cyber_range}}"; exec pg_dump -U "$u" -d "$d" --format=custom --no-owner --no-privileges' \
+    -- "$POSTGRES_USER_OVERRIDE" "$POSTGRES_DB_OVERRIDE" \
     > "${STAGING_DIR}/postgres.dump"
   [[ -s "${STAGING_DIR}/postgres.dump" ]] || die "postgres.dump is empty"
-  POSTGRES_INCLUDED=true
+  POSTGRES_INCLUDED=1
 
-  log "Dumping keycloak-postgres (${KEYCLOAK_DB_NAME_VAL})..."
-  "${COMPOSE_CMD[@]}" exec -T keycloak-postgres \
-    pg_dump -U "$KEYCLOAK_DB_USER_VAL" -d "$KEYCLOAK_DB_NAME_VAL" --format=custom --no-owner --no-privileges \
+  log "Dumping keycloak-postgres..."
+  "${COMPOSE_CMD[@]}" exec -T keycloak-postgres sh -eu -c \
+    'u="${1:-${POSTGRES_USER:-keycloak}}"; d="${2:-${POSTGRES_DB:-keycloak}}"; exec pg_dump -U "$u" -d "$d" --format=custom --no-owner --no-privileges' \
+    -- "$KEYCLOAK_USER_OVERRIDE" "$KEYCLOAK_DB_OVERRIDE" \
     > "${STAGING_DIR}/keycloak-postgres.dump"
   [[ -s "${STAGING_DIR}/keycloak-postgres.dump" ]] || die "keycloak-postgres.dump is empty"
-  KEYCLOAK_INCLUDED=true
+  KEYCLOAK_INCLUDED=1
 else
   log "Skipping database dumps (--skip-db)."
 fi
 
 # 2. Core OpenTofu workspaces archive
 log "Archiving opentofu-workspaces..."
-tar -C "$DATA_DIR" -czf "${STAGING_DIR}/opentofu-workspaces.tar.gz" opentofu-workspaces
+archive_dir "opentofu-workspaces" "${STAGING_DIR}/opentofu-workspaces.tar.gz"
 
 # 3. Teaching attachments archive
-ATTACHMENTS_INCLUDED=false
+ATTACHMENTS_INCLUDED=0
 if [[ -d "${DATA_DIR}/teaching-attachments" ]]; then
   log "Archiving teaching-attachments..."
-  tar -C "$DATA_DIR" -czf "${STAGING_DIR}/teaching-attachments.tar.gz" teaching-attachments
-  ATTACHMENTS_INCLUDED=true
+  archive_dir "teaching-attachments" "${STAGING_DIR}/teaching-attachments.tar.gz"
+  ATTACHMENTS_INCLUDED=1
 else
   log "WARNING: ${DATA_DIR}/teaching-attachments does not exist; recording absent in manifest."
 fi
 
-# 4. Non-secret deployment configuration snapshot & manifest
-for cfg in docker-compose.openstack.yml Caddyfile.openstack; do
+# 4. Optional Caddy TLS CA/state archive
+CADDY_DATA_INCLUDED=0
+if [[ -d "${DATA_DIR}/caddy-data" ]]; then
+  log "Archiving caddy-data..."
+  archive_dir "caddy-data" "${STAGING_DIR}/caddy-data.tar.gz"
+  CADDY_DATA_INCLUDED=1
+fi
+
+# 5. Non-secret deployment configuration snapshot & key-names-only env inventory
+for cfg in docker-compose.openstack.yml Caddyfile.openstack Caddyfile.openstack.http; do
   if [[ -f "${DEPLOY_DIR}/${cfg}" ]]; then
     cp -- "${DEPLOY_DIR}/${cfg}" "${STAGING_DIR}/deploy-config/${cfg}"
   fi
 done
 
 if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
-  # Record only non-secret config entries; redact anything sensitive.
-  awk -F= '
+  # Record ONLY sorted variable key names; values are NEVER copied.
+  awk '
     /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
     {
-      key = $1
+      line = $0
+      sub(/^[[:space:]]*export[[:space:]]+/, "", line)
+      idx = index(line, "=")
+      if (idx == 0) next
+      key = substr(line, 1, idx - 1)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-      if (key == "") next
-      upper = toupper(key)
-      if (upper ~ /(PASSWORD|SECRET|TOKEN|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|ENCRYPTION_KEY|API_KEY)/) {
-        printf "%s=<REDACTED>\n", key
-      } else {
-        val = substr($0, index($0, "=") + 1)
-        printf "%s=%s\n", key, val
-      }
+      if (key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print key
     }
-  ' "$ENV_FILE" | LC_ALL=C sort > "${STAGING_DIR}/deploy-config/env-sanitized.txt"
+  ' "$ENV_FILE" | LC_ALL=C sort -u > "${STAGING_DIR}/deploy-config/env-sanitized.txt"
 fi
 
 GIT_COMMIT="unknown"
 if command -v git >/dev/null 2>&1 && git -C "$DEPLOY_DIR" rev-parse --short HEAD >/dev/null 2>&1; then
   GIT_COMMIT="$(git -C "$DEPLOY_DIR" rev-parse HEAD)"
 fi
-
 HOST_NAME="$(hostname 2>/dev/null || echo unknown)"
-cat > "${STAGING_DIR}/deployment-manifest.json" <<EOF
-{
-  "formatVersion": 1,
-  "timestampUtc": "${TIMESTAMP}",
-  "hostname": "${HOST_NAME}",
-  "gitCommit": "${GIT_COMMIT}",
-  "dataDir": "${DATA_DIR}",
-  "artifacts": {
-    "postgresDump": ${POSTGRES_INCLUDED},
-    "keycloakPostgresDump": ${KEYCLOAK_INCLUDED},
-    "opentofuWorkspaces": true,
-    "teachingAttachments": ${ATTACHMENTS_INCLUDED}
-  },
-  "databases": {
-    "postgresDb": "${POSTGRES_DB_NAME}",
-    "keycloakDb": "${KEYCLOAK_DB_NAME_VAL}"
-  }
-}
-EOF
 
-# 5. Generate SHA-256 manifest
+MANIFEST_PATH="${STAGING_DIR}/deployment-manifest.json" \
+MANIFEST_TS="$TIMESTAMP" \
+MANIFEST_HOST="$HOST_NAME" \
+MANIFEST_COMMIT="$GIT_COMMIT" \
+MANIFEST_DATA_DIR="$DATA_DIR" \
+MANIFEST_PG="$POSTGRES_INCLUDED" \
+MANIFEST_KC="$KEYCLOAK_INCLUDED" \
+MANIFEST_ATT="$ATTACHMENTS_INCLUDED" \
+MANIFEST_CADDY="$CADDY_DATA_INCLUDED" \
+python3 - <<'PY'
+import json, os
+
+manifest = {
+    "formatVersion": 2,
+    "timestampUtc": os.environ["MANIFEST_TS"],
+    "hostname": os.environ["MANIFEST_HOST"],
+    "gitCommit": os.environ["MANIFEST_COMMIT"],
+    "dataDir": os.environ["MANIFEST_DATA_DIR"],
+    "artifacts": {
+        "postgresDump": os.environ["MANIFEST_PG"] == "1",
+        "keycloakPostgresDump": os.environ["MANIFEST_KC"] == "1",
+        "opentofuWorkspaces": True,
+        "teachingAttachments": os.environ["MANIFEST_ATT"] == "1",
+        "caddyData": os.environ["MANIFEST_CADDY"] == "1",
+    },
+}
+with open(os.environ["MANIFEST_PATH"], "w", encoding="utf-8") as fh:
+    json.dump(manifest, fh, indent=2, ensure_ascii=False)
+    fh.write("\n")
+PY
+
+# 6. Generate SHA-256 manifest
 log "Generating SHA256SUMS..."
 sha256_tree "$STAGING_DIR"
 
-# 6. Atomic publish
+# 7. Atomic publish (directory sealed with SHA256SUMS)
 mv -- "$STAGING_DIR" "$FINAL_DIR"
+STAGING_DIR=""
 ln -sfn -- "$TIMESTAMP" "${BACKUP_DIR}/.latest.tmp.$$"
 mv -f -- "${BACKUP_DIR}/.latest.tmp.$$" "${BACKUP_DIR}/latest"
 log "Backup published atomically: ${FINAL_DIR}"
 
-# 7. Optional OpenStack Cinder volume snapshot
+# 8. Optional OpenStack Cinder volume snapshot (recorded in external sidecar outside sealed backup dir)
 if [[ -n "$CINDER_VOLUME" ]]; then
   command -v openstack >/dev/null 2>&1 || die "openstack CLI not found; cannot create Cinder snapshot for ${CINDER_VOLUME}"
   log "Creating OpenStack Cinder snapshot for volume ${CINDER_VOLUME}..."
   SNAP_NAME="cyber-range-${TIMESTAMP}"
+  SIDECAR="${BACKUP_DIR}/${TIMESTAMP}.cinder-snapshot.txt"
   openstack volume snapshot create \
     --force \
     --description "Cyber Range backup ${TIMESTAMP} on ${HOST_NAME}" \
     --volume "$CINDER_VOLUME" \
-    "$SNAP_NAME" > "${FINAL_DIR}/cinder-snapshot.txt"
-  log "Cinder snapshot recorded in ${FINAL_DIR}/cinder-snapshot.txt"
+    "$SNAP_NAME" > "$SIDECAR"
+  log "Cinder snapshot sidecar recorded in ${SIDECAR}"
 fi
 
-# 8. Retention rotation cleanup
+# 9. Retention rotation cleanup
 if [[ "$RETENTION_DAYS" -gt 0 ]]; then
   NOW_EPOCH="$(date -u +%s)"
   CUTOFF_EPOCH="$(( NOW_EPOCH - RETENTION_DAYS * 86400 ))"
@@ -286,7 +362,6 @@ if [[ "$RETENTION_DAYS" -gt 0 ]]; then
     if [[ "$COUNT" -le "$KEEP_MIN" ]]; then
       continue
     fi
-    # Parse YYYYMMDDTHHMMSSZ to UTC epoch (GNU date or BSD date)
     YEAR="${name:0:4}"
     MON="${name:4:2}"
     DAY="${name:6:2}"
@@ -301,7 +376,7 @@ if [[ "$RETENTION_DAYS" -gt 0 ]]; then
     fi
     if [[ -n "$DIR_EPOCH" && "$DIR_EPOCH" -lt "$CUTOFF_EPOCH" ]]; then
       log "Pruning expired backup: ${BACKUP_DIR}/${name}"
-      rm -rf -- "${BACKUP_DIR}/${name}"
+      rm -rf -- "${BACKUP_DIR}/${name}" "${BACKUP_DIR}/${name}.cinder-snapshot.txt"
     fi
   done
 fi

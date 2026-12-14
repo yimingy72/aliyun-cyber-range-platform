@@ -190,21 +190,23 @@ describe('teaching attachment object storage', () => {
         await writeFile(targetPath, tampered);
         await expect(openAttachmentStream(refA, storage)).rejects.toThrow('教学附件暂时无法读取');
 
-        // Restore valid file, add sibling in workspace B, then delete A and verify pruning.
+        // Restore valid file, add sibling in workspace B, then delete A and verify workspace dir is preserved.
         await writeAttachmentObject(storage, refA, fullBytes);
         await writeAttachmentObject(storage, refB, fullBytes);
         await expect(deleteAttachmentObject(storage, refA)).resolves.toEqual({ deleted: true });
         await expect(deleteAttachmentObject(storage, refA)).resolves.toEqual({ deleted: false });
-        // Workspace A dir pruned while workspace B and storage root remain intact.
-        await expect(stat(dirname(targetPath))).rejects.toThrow();
+        // File A deleted, workspace A hash dir preserved to avoid concurrent upload ENOENT races, sibling B intact.
+        await expect(stat(targetPath)).rejects.toThrow();
+        expect((await stat(dirname(targetPath))).isDirectory()).toBe(true);
+        expect(await readdir(dirname(targetPath))).toEqual([]);
         await expect(readAttachmentObject(refB, storage)).resolves.toEqual(fullBytes);
 
         await expect(deleteAttachmentObject(storage, refB)).resolves.toEqual({ deleted: true });
-        expect(await readdir(tempDir)).toEqual([]);
+        expect(await readdir(dirname(join(tempDir, refB.objectKey)))).toEqual([]);
       },
     );
 
-    it('rejects oversized or mismatched streams and cleans up temporary upload files', async () => {
+    it('rejects oversized, zero-limit, or mismatched streams and cleans up temporary upload files', async () => {
       Object.assign(process.env, {
         TEACHING_ATTACHMENT_STORAGE: 'local',
         TEACHING_ATTACHMENT_LOCAL_ROOT: tempDir,
@@ -213,6 +215,7 @@ describe('teaching attachment object storage', () => {
       const expected = Buffer.from('small');
       const ref = { ...attachmentObject(storage, 'ws-a', 'teacher', 'a.txt', expected), cloudWorkspaceId: 'ws-a' };
 
+      await expect(writeAttachmentStream(storage, ref, Readable.from([expected]), { maxBytes: 0 })).rejects.toThrow('教学附件暂时无法读取');
       await expect(writeAttachmentStream(storage, ref, Readable.from([Buffer.from('much-larger-payload')]), { maxBytes: 4 })).rejects.toThrow('教学附件暂时无法读取');
       await expect(writeAttachmentStream(storage, ref, Readable.from([Buffer.from('wrong')]))).rejects.toThrow('教学附件暂时无法读取');
 
@@ -274,24 +277,36 @@ describe('teaching attachment object storage', () => {
       }
     });
 
-    it('signs and verifies short-lived HMAC attachment access tokens and rejects expired or tampered tokens', () => {
+    it('signs and verifies short-lived HMAC attachment access tokens with action binding, secret length, TTL cap, and strict base64url checks', () => {
       const secret = 'test-hmac-secret-at-least-32-bytes-long';
       const claims = {
+        action: 'download' as const,
         cloudWorkspaceId: 'ws-openstack-1',
         objectKey: `training/production/question-attachments/${workspaceKeySegment('ws-openstack-1')}/${'b'.repeat(64)}`,
         sha256: 'c'.repeat(64),
         actorId: 'teacher-1',
       };
       const now = 1_700_000_000_000;
-      const token = signAttachmentAccessToken({ ...claims, expiresAt: now + 60_000 }, secret);
+      const token = signAttachmentAccessToken({ ...claims, expiresAt: now + 60_000 }, secret, now);
 
       expect(verifyAttachmentAccessToken(token, claims, secret, now + 1_000)).toEqual({ valid: true, expiresAt: now + 60_000 });
       expect(verifyAttachmentAccessToken(token, claims, secret, now + 60_000)).toEqual({ valid: false, reason: 'expired' });
-      expect(verifyAttachmentAccessToken(`${token}x`, claims, secret, now + 1_000)).toEqual({ valid: false, reason: 'invalid_signature' });
-      expect(verifyAttachmentAccessToken(token, claims, 'different-secret', now + 1_000)).toEqual({ valid: false, reason: 'invalid_signature' });
+      expect(verifyAttachmentAccessToken(token, { ...claims, action: 'upload' }, secret, now + 1_000)).toEqual({ valid: false, reason: 'scope_mismatch' });
+      expect(verifyAttachmentAccessToken(`${token}!`, claims, secret, now + 1_000)).toEqual({ valid: false, reason: 'malformed' });
+      expect(verifyAttachmentAccessToken(`${token}=`, claims, secret, now + 1_000)).toEqual({ valid: false, reason: 'malformed' });
+      const [payloadPart, sigPart] = token.split('.');
+      const flippedSig = `${sigPart[0] === 'A' ? 'B' : 'A'}${sigPart.slice(1)}`;
+      expect(verifyAttachmentAccessToken(`${payloadPart}.${flippedSig}`, claims, secret, now + 1_000)).toEqual({ valid: false, reason: 'invalid_signature' });
+      expect(verifyAttachmentAccessToken(token, claims, 'different-secret-that-is-also-at-least-32-bytes', now + 1_000)).toEqual({ valid: false, reason: 'invalid_signature' });
+      expect(verifyAttachmentAccessToken(token, claims, 'short-secret', now + 1_000)).toEqual({ valid: false, reason: 'invalid_secret' });
       expect(verifyAttachmentAccessToken(token, { ...claims, cloudWorkspaceId: 'ws-other' }, secret, now + 1_000)).toEqual({ valid: false, reason: 'scope_mismatch' });
       expect(verifyAttachmentAccessToken(token, { ...claims, actorId: 'teacher-2' }, secret, now + 1_000)).toEqual({ valid: false, reason: 'scope_mismatch' });
       expect(verifyAttachmentAccessToken('not-a-valid-token', claims, secret, now + 1_000)).toEqual({ valid: false, reason: 'malformed' });
+
+      // Short secret and excessive TTL rejected on sign.
+      expect(() => signAttachmentAccessToken({ ...claims, expiresAt: now + 60_000 }, 'too-short', now)).toThrow('附件下载签名密钥长度不足');
+      expect(() => signAttachmentAccessToken({ ...claims, expiresAt: now + 7_200_000 }, secret, now)).toThrow('附件下载签名配置无效');
+      expect(() => signAttachmentAccessToken({ ...claims, expiresAt: now }, secret, now)).toThrow('附件下载签名配置无效');
     });
 
     it('enforces attachment size, extension, magic bytes, and Content-Type policies', () => {
