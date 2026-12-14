@@ -43,11 +43,18 @@ export class ImageExportsController {
   ) {
     const controller = new AbortController();
     const onAborted = () => controller.abort();
+    const onResponseClose = () => {
+      if (!response.writableEnded) {
+        controller.abort();
+      }
+    };
     request.once('aborted', onAborted);
+    response.once('close', onResponseClose);
     return this.imageExportsService
       .streamFallbackDownload(id, currentUser, response, controller.signal)
       .finally(() => {
         request.off('aborted', onAborted);
+        response.off('close', onResponseClose);
       });
   }
 }

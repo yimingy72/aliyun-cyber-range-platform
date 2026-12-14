@@ -125,6 +125,7 @@ type LowLevelRequestOptions = {
   headers?: Record<string, string>;
   body?: string | OpenStackUploadStreamData;
   timeoutMs?: number;
+  abortSignal?: AbortSignal;
   retryable?: boolean;
   service: string;
   operation: string;
@@ -221,9 +222,13 @@ export async function nodeTlsRequest(input: {
   headers: Record<string, string>;
   body?: string | OpenStackUploadStreamData;
   timeoutMs: number;
+  abortSignal?: AbortSignal;
   insecure: boolean;
   caCert?: string;
 }): Promise<Response> {
+  if (input.abortSignal?.aborted) {
+    throw new Error('OpenStack request aborted');
+  }
   const parsed = new URL(input.url);
   const isHttps = parsed.protocol === 'https:';
   const transport = isHttps ? https : http;
@@ -241,8 +246,13 @@ export async function nodeTlsRequest(input: {
     let activeRes: http.IncomingMessage | null = null;
     let req: http.ClientRequest | null = null;
 
+    const onAbort = () => {
+      finishReject(new Error('OpenStack request aborted'));
+    };
+
     const cleanup = (destroyStreams: boolean) => {
       clearTimeout(totalTimer);
+      input.abortSignal?.removeEventListener('abort', onAbort);
       if (destroyStreams) {
         if (readable) {
           try {
@@ -275,6 +285,12 @@ export async function nodeTlsRequest(input: {
       cleanup(true);
       reject(error instanceof Error ? error : new Error(String(error)));
     };
+
+    input.abortSignal?.addEventListener('abort', onAbort, { once: true });
+    if (input.abortSignal?.aborted) {
+      finishReject(new Error('OpenStack request aborted'));
+      return;
+    }
 
     const totalTimer = setTimeout(() => {
       finishReject(new Error('OpenStack request timed out'));
@@ -1591,7 +1607,7 @@ export class OpenStackClient {
   async uploadImageDataStream(
     imageId: string,
     data: OpenStackUploadStreamData,
-    options: { contentLength?: number; regionId?: string; timeoutMs?: number } = {},
+    options: { contentLength?: number; regionId?: string; timeoutMs?: number; abortSignal?: AbortSignal } = {},
   ): Promise<void> {
     this.assertPathSegment(imageId, 'imageId', 'image', 'uploadImageDataStream');
     const { url } = await this.glanceUrl(
@@ -1610,11 +1626,93 @@ export class OpenStackClient {
       },
       body: data,
       timeoutMs: options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS,
+      abortSignal: options.abortSignal,
       service: 'image',
       operation: 'uploadImageDataStream',
       allow401Retry: data instanceof Uint8Array || Buffer.isBuffer(data),
     });
     void response.body?.cancel();
+  }
+
+  async updateImageProperties(
+    imageId: string,
+    properties: Record<string, string | null>,
+    regionId?: string,
+  ): Promise<OpenStackImage> {
+    this.assertPathSegment(imageId, 'imageId', 'image', 'updateImageProperties');
+    const entries = Object.entries(properties);
+    if (entries.length === 0) {
+      const current = await this.getImage(imageId, regionId);
+      if (!current) {
+        throw new OpenStackRequestError({
+          status: 404,
+          code: 'IMAGE_NOT_FOUND',
+          message: 'OpenStack Glance image not found',
+          service: 'image',
+          operation: 'updateImageProperties',
+          retryable: false,
+        });
+      }
+      return current;
+    }
+
+    const current = await this.getImage(imageId, regionId);
+    if (!current) {
+      throw new OpenStackRequestError({
+        status: 404,
+        code: 'IMAGE_NOT_FOUND',
+        message: 'OpenStack Glance image not found',
+        service: 'image',
+        operation: 'updateImageProperties',
+        retryable: false,
+      });
+    }
+
+    const existingKeys = new Set<string>(Object.keys(current.properties));
+    if (current.osType) existingKeys.add('os_type');
+    if (current.osDistro) existingKeys.add('os_distro');
+    if (current.architecture) existingKeys.add('architecture');
+    if (current.hwFirmwareType) existingKeys.add('hw_firmware_type');
+
+    const patchOps: Array<{ op: 'add' | 'replace' | 'remove'; path: string; value?: string }> = [];
+    for (const [key, value] of entries) {
+      if (!/^[a-z][a-z0-9_]{0,63}$/.test(key)) {
+        throw new OpenStackRequestError({
+          status: 400,
+          code: 'INVALID_IMAGE_PROPERTY',
+          message: `Invalid Glance image property name: ${key}`,
+          service: 'image',
+          operation: 'updateImageProperties',
+          retryable: false,
+        });
+      }
+      if (value === null) {
+        if (existingKeys.has(key)) {
+          patchOps.push({ op: 'remove', path: `/${key}` });
+        }
+      } else {
+        patchOps.push({
+          op: existingKeys.has(key) ? 'replace' : 'add',
+          path: `/${key}`,
+          value,
+        });
+      }
+    }
+
+    if (patchOps.length === 0) {
+      return current;
+    }
+
+    const { url } = await this.glanceUrl(`/images/${encodeURIComponent(imageId)}`, undefined, regionId);
+    const data = await this.authedJsonRequest<Record<string, unknown>>({
+      method: 'PATCH',
+      url,
+      headers: { 'Content-Type': 'application/openstack-images-v2.1-json-patch' },
+      body: JSON.stringify(patchOps),
+      service: 'image',
+      operation: 'updateImageProperties',
+    });
+    return parseImage(data);
   }
 
   async deleteImage(imageId: string, options: OpenStackDeleteOptions = {}): Promise<void> {
@@ -2136,6 +2234,7 @@ export class OpenStackClient {
     service: string;
     operation: string;
     timeoutMs?: number;
+    abortSignal?: AbortSignal;
     allow401Retry?: boolean;
     extraSecrets?: readonly string[];
   }): Promise<Response> {
@@ -2155,6 +2254,7 @@ export class OpenStackClient {
         },
         body: input.body,
         timeoutMs: input.timeoutMs,
+        abortSignal: input.abortSignal,
         retryable: isIdempotentRead,
         service: input.service,
         operation: input.operation,
@@ -2193,13 +2293,14 @@ export class OpenStackClient {
       try {
         response = await this.dispatchHttp(options, timeoutMs);
       } catch (error) {
+        const aborted = Boolean(options.abortSignal?.aborted);
         throw new OpenStackRequestError({
           status: 0,
-          code: 'NETWORK_OR_TIMEOUT',
-          message: `OpenStack ${options.service}:${options.operation} network or timeout error: ${sanitizeErrorSnippet(error instanceof Error ? error.message : String(error), activeSecrets)}`,
+          code: aborted ? 'REQUEST_ABORTED' : 'NETWORK_OR_TIMEOUT',
+          message: `OpenStack ${options.service}:${options.operation} ${aborted ? 'aborted' : 'network or timeout error'}: ${sanitizeErrorSnippet(error instanceof Error ? error.message : String(error), activeSecrets)}`,
           service: options.service,
           operation: options.operation,
-          retryable: true,
+          retryable: !aborted,
         });
       }
 
@@ -2253,6 +2354,7 @@ export class OpenStackClient {
         headers,
         body: options.body,
         timeoutMs,
+        abortSignal: options.abortSignal,
         insecure: this.config.insecure === true,
         caCert: this.config.caCert,
       });
@@ -2276,12 +2378,17 @@ export class OpenStackClient {
       }
     }
 
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = options.abortSignal
+      ? AbortSignal.any([options.abortSignal, timeoutSignal])
+      : timeoutSignal;
+
     const init: RequestInit & { duplex?: 'half' } = {
       method: options.method,
       headers,
       body,
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
       ...(needsDuplex ? { duplex: 'half' } : {}),
     };
 

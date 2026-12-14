@@ -823,14 +823,44 @@ export class PackedImagesService {
     context: LeasedContext,
     token: string,
   ): Promise<PackedImageArtifactRecord> {
+    const client = createOpenStackImageClient(context, artifact.regionId);
     if (!artifact.imageId) {
-      return this.updateClaimed(artifact.id, token, {
-        errorMessage: encodePackedImageDiagnostic({ phase: 'describe_image', cloudErrorCode: 'ImageNotVisible' }),
-      });
+      const candidates = await client.listImages({ visibility: 'private' }, artifact.regionId);
+      const matched = candidates.filter(
+        (img) =>
+          img.properties?.PackedImageArtifactId === artifact.id ||
+          img.properties?.PlatformPackedImageArtifactId === artifact.id,
+      );
+      if (matched.length > 1) {
+        throw new PackedImageCloudError('verify_image', 'MultipleImagesMatched');
+      }
+      if (matched.length === 1) {
+        artifact = await this.updateClaimed(artifact.id, token, {
+          imageId: matched[0].id,
+          status: 'creating',
+          errorMessage: null,
+        });
+      } else {
+        const timeoutMs = Number(process.env.OPENSTACK_PACK_ORPHAN_TIMEOUT_MS);
+        const orphanTimeout =
+          Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15 * 60_000;
+        if (Date.now() - artifact.createdAt.getTime() >= orphanTimeout) {
+          return this.updateClaimed(artifact.id, token, {
+            status: 'failed',
+            completedAt: new Date(),
+            errorMessage: encodePackedImageDiagnostic({
+              phase: 'describe_image',
+              cloudErrorCode: 'ImageNotFound',
+            }),
+          });
+        }
+        return this.updateClaimed(artifact.id, token, {
+          errorMessage: encodePackedImageDiagnostic({ phase: 'describe_image', cloudErrorCode: 'ImageNotVisible' }),
+        });
+      }
     }
 
-    const client = createOpenStackImageClient(context, artifact.regionId);
-    const glanceImage = await client.getImage(artifact.imageId, artifact.regionId);
+    const glanceImage = await client.getImage(artifact.imageId!, artifact.regionId);
 
     if (!glanceImage) {
       return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
@@ -1047,7 +1077,8 @@ export class PackedImagesService {
       await this.repository.disableCloudImageAssets(source);
       if (glanceImage) {
         const afterDelete = await client.getImage(source.imageId, artifact.regionId);
-        if (afterDelete && afterDelete.status.trim().toLowerCase() !== 'deleted') {
+        const afterStatus = afterDelete?.status.trim().toLowerCase();
+        if (afterDelete && afterStatus !== 'deleted' && afterStatus !== 'pending_delete') {
           throw new ConflictException('云镜像删除尚未确认。');
         }
       }

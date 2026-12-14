@@ -11,6 +11,8 @@ import { CloudAccountContextsService, type CloudAccountContextCredentials } from
 import { ImageImportsController } from '../src/admin/image-imports.controller';
 import { ImageImportsService } from '../src/admin/image-imports.service';
 import { OpenStackClient, OpenStackRequestError } from '../src/admin/openstack-client';
+import { OpenStackSwiftClient } from '../src/admin/openstack-swift-client';
+import { BadRequestException, PayloadTooLargeException } from '@nestjs/common';
 import type { OpenStackImage, OpenStackProviderConfig } from '../src/admin/openstack-types';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { assertDelegatedApiScopes } from '../src/auth/delegated-api-scopes';
@@ -395,7 +397,20 @@ describe('OpenStack Glance v2 streaming image import & worker convergence', () =
         }),
       );
 
-      // 1) Missing session token -> 401
+      // 1) JSON Content-Type rejected to prevent body parser from consuming stream (P1-4)
+      const jsonContentRes = await sendRawHttpPut({
+        port: address.port,
+        path: created.upload.url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(expectedPayload.length),
+          'X-Upload-Session-Token': uploadToken,
+        },
+        chunks: payloadChunks,
+      });
+      expect(jsonContentRes.status).toBe(400);
+
+      // 1b) Missing session token -> 401
       const noTokenRes = await sendRawHttpPut({
         port: address.port,
         path: created.upload.url,
@@ -746,6 +761,298 @@ describe('OpenStack Glance v2 streaming image import & worker convergence', () =
       await service.refreshPendingImports();
       expect(jobs.get(expiredJob.job.id).status).toBe('cancelled');
       expect(jobs.get(expiredJob.job.id).temporaryObjectDeletedAt).toBeInstanceOf(Date);
+    });
+  });
+
+  it('prevents ERR_UNHANDLED_ERROR on early client abort, returns exact 413 when wrapped, keeps completed image on tail reconcile error, and cleans crash orphans (P0-1 & P1-4)', async () => {
+    // 1) P0-1: Early abort BEFORE createImageRecord completes must not crash process and returns 400
+    const createdAbort = await runInCloudWorkspace(SPACE, () =>
+      service.createUpload(
+        {
+          cloudContextId: CONTEXT.id,
+          displayName: 'Early Abort',
+          osType: 'linux',
+          architecture: 'x86_64',
+          bootMode: 'BIOS',
+          imageFormat: 'qcow2',
+          systemDiskSize: 20,
+          sourceFileName: 'abort.qcow2',
+          sourceSizeBytes: 16,
+        },
+        OWNER,
+      ),
+    );
+    const abortCtrl = new AbortController();
+    jest.spyOn(OpenStackClient.prototype, 'createImageRecord').mockImplementation(async () => {
+      abortCtrl.abort();
+      return makeGlanceImage({ id: '99999999-9999-4999-8999-999999999995', status: 'queued' });
+    });
+    const deleteSpy = jest.spyOn(OpenStackClient.prototype, 'deleteImage').mockResolvedValue(undefined);
+
+    await runInCloudWorkspace(SPACE, async () => {
+      let caught: unknown;
+      try {
+        await service.uploadOpenStackStream(
+          createdAbort.job.id,
+          Readable.from([Buffer.alloc(16, 1)]),
+          {
+            contentLengthHeader: '16',
+            uploadSessionToken: (createdAbort.upload as { headers: Record<string, string> }).headers['X-Upload-Session-Token'],
+            abortSignal: abortCtrl.signal,
+          },
+          OWNER,
+        );
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect(deleteSpy).toHaveBeenCalledWith('99999999-9999-4999-8999-999999999995', {
+        regionId: 'RegionOne',
+        ignoreNotFound: true,
+      });
+    });
+
+    // 2) P1-4: StreamLimitExceeded wrapped in OpenStackRequestError still returns 413 PayloadTooLargeException
+    const created413 = await runInCloudWorkspace(SPACE, () =>
+      service.createUpload(
+        {
+          cloudContextId: CONTEXT.id,
+          displayName: 'Wrapped 413',
+          osType: 'linux',
+          architecture: 'x86_64',
+          bootMode: 'BIOS',
+          imageFormat: 'raw',
+          systemDiskSize: 20,
+          sourceFileName: 'wrap.raw',
+          sourceSizeBytes: 8,
+        },
+        OWNER,
+      ),
+    );
+    jest.spyOn(OpenStackClient.prototype, 'createImageRecord').mockResolvedValue(
+      makeGlanceImage({ id: '99999999-9999-4999-8999-999999999996', status: 'queued' }),
+    );
+    jest.spyOn(OpenStackClient.prototype, 'uploadImageDataStream').mockImplementation(async (_id, data) => {
+      try {
+        for await (const _chunk of data as AsyncIterable<Uint8Array>) {
+          // consume until transform rejects
+        }
+      } catch (err) {
+        throw new OpenStackRequestError({
+          status: 0,
+          code: 'NETWORK_OR_TIMEOUT',
+          service: 'image',
+          operation: 'uploadImageDataStream',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
+
+    await runInCloudWorkspace(SPACE, async () => {
+      let caught: unknown;
+      try {
+        await service.uploadOpenStackStream(
+          created413.job.id,
+          Readable.from([Buffer.alloc(6), Buffer.alloc(6)]), // 12 > 8
+          {
+            uploadSessionToken: (created413.upload as { headers: Record<string, string> }).headers['X-Upload-Session-Token'],
+          },
+          OWNER,
+        );
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PayloadTooLargeException);
+    });
+
+    // 3) P1-4: Tail-step reconcile failure after uploadCompletedAt does NOT delete the completed Glance image
+    deleteSpy.mockClear();
+    const createdTail = await runInCloudWorkspace(SPACE, () =>
+      service.createUpload(
+        {
+          cloudContextId: CONTEXT.id,
+          displayName: 'Tail Reconcile',
+          osType: 'linux',
+          architecture: 'x86_64',
+          bootMode: 'BIOS',
+          imageFormat: 'qcow2',
+          systemDiskSize: 20,
+          sourceFileName: 'tail.qcow2',
+          sourceSizeBytes: 10,
+        },
+        OWNER,
+      ),
+    );
+    jest.spyOn(OpenStackClient.prototype, 'createImageRecord').mockResolvedValue(
+      makeGlanceImage({ id: '99999999-9999-4999-8999-999999999997', status: 'queued' }),
+    );
+    jest.spyOn(OpenStackClient.prototype, 'uploadImageDataStream').mockImplementation(async (_id, data) => {
+      for await (const _chunk of data as AsyncIterable<Uint8Array>) {
+        // consume cleanly
+      }
+    });
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockRejectedValueOnce(new Error('Glance transient 503'));
+
+    await runInCloudWorkspace(SPACE, async () => {
+      const view = await service.uploadOpenStackStream(
+        createdTail.job.id,
+        Readable.from([Buffer.alloc(10, 0xaa)]),
+        {
+          contentLengthHeader: '10',
+          uploadSessionToken: (createdTail.upload as { headers: Record<string, string> }).headers['X-Upload-Session-Token'],
+        },
+        OWNER,
+      );
+      expect(view.status).toBe('importing');
+      expect(deleteSpy).not.toHaveBeenCalled();
+    });
+
+    // 4) P1-4: Crash orphan recovery when uploadCompletedAt === null && uploadExpiresAt <= now
+    const orphanRow = jobs.get(createdTail.job.id);
+    orphanRow.uploadCompletedAt = null;
+    orphanRow.uploadExpiresAt = new Date(Date.now() - 60_000);
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(
+      makeGlanceImage({ id: orphanRow.imageId, status: 'saving' }),
+    );
+    await runInCloudWorkspace(SPACE, async () => {
+      await service.refreshImport(orphanRow.id);
+      expect(jobs.get(orphanRow.id).status).toBe('failed');
+      expect(deleteSpy).toHaveBeenCalledWith(orphanRow.imageId, {
+        regionId: 'RegionOne',
+        ignoreNotFound: true,
+      });
+    });
+  });
+
+  it('applies legacy_os compatibility preset and supports Swift SLO resumable multipart upload + merge + cleanup (#13 & #17)', async () => {
+    const swiftSegments = new Map<string, { bytes: number; hash: string; body: Buffer }>();
+    let manifestWritten = false;
+    let sloDeleted = false;
+
+    jest.spyOn(OpenStackSwiftClient.prototype, 'hasObjectStorage').mockResolvedValue(true);
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureContainer').mockResolvedValue(undefined);
+    jest.spyOn(OpenStackSwiftClient.prototype, 'ensureAccountTempUrlKey').mockResolvedValue('slo-temp-key');
+    jest
+      .spyOn(OpenStackSwiftClient.prototype, 'getEndpointUrl')
+      .mockResolvedValue('https://swift.example.internal:8080/v1/AUTH_test');
+    jest.spyOn(OpenStackSwiftClient.prototype, 'listObjects').mockImplementation(async (_container, opts) => {
+      return [...swiftSegments.entries()]
+        .filter(([name]) => !opts?.prefix || name.startsWith(opts.prefix))
+        .map(([name, meta]) => ({ name, bytes: meta.bytes, hash: meta.hash }));
+    });
+    jest.spyOn(OpenStackSwiftClient.prototype, 'putSloManifest').mockImplementation(async (_c, _k, segments) => {
+      expect(segments).toHaveLength(2);
+      manifestWritten = true;
+      return { etag: 'manifest-etag' };
+    });
+    jest.spyOn(OpenStackSwiftClient.prototype, 'openObjectDownloadStream').mockImplementation(async () => {
+      const combined = Buffer.concat([...swiftSegments.values()].map((s) => s.body));
+      return {
+        stream: Readable.from([combined]),
+        contentLength: combined.length,
+        contentType: 'application/octet-stream',
+        abort: () => undefined,
+      };
+    });
+    jest.spyOn(OpenStackSwiftClient.prototype, 'deleteSloObject').mockImplementation(async () => {
+      sloDeleted = true;
+      swiftSegments.clear();
+    });
+
+    const createRecordSpy = jest.spyOn(OpenStackClient.prototype, 'createImageRecord').mockResolvedValue(
+      makeGlanceImage({ id: GLANCE_IMAGE_ID, name: 'Win2003 Legacy SLO', status: 'queued' }),
+    );
+    const uploadedBytes: Buffer[] = [];
+    jest.spyOn(OpenStackClient.prototype, 'uploadImageDataStream').mockImplementation(async (_id, data) => {
+      for await (const chunk of data as AsyncIterable<Uint8Array>) {
+        uploadedBytes.push(Buffer.from(chunk));
+      }
+    });
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(
+      makeGlanceImage({ id: GLANCE_IMAGE_ID, name: 'Win2003 Legacy SLO', status: 'active', minDisk: 40 }),
+    );
+
+    await runInCloudWorkspace(SPACE, async () => {
+      const created = await service.createUpload(
+        {
+          cloudContextId: CONTEXT.id,
+          displayName: 'Win2003 Legacy SLO',
+          osType: 'windows',
+          architecture: 'x86_64',
+          bootMode: 'BIOS',
+          imageFormat: 'qcow2',
+          systemDiskSize: 40,
+          sourceFileName: 'win2003.qcow2',
+          sourceSizeBytes: 1500,
+          compatibilityPreset: 'legacy_os',
+          hwVideoModel: 'cirrus',
+          hwQemuGuestAgent: 'no',
+          uploadStrategy: 'swift_slo',
+          segmentSizeBytes: 1024,
+        },
+        OWNER,
+      );
+
+      expect(created.upload).toMatchObject({
+        strategy: 'swift_slo',
+        segmentSizeBytes: 1024,
+        segmentCount: 2,
+        signSegmentUrl: `/admin/image-imports/${created.job.id}/slo/segment-url`,
+        segmentsStatusUrl: `/admin/image-imports/${created.job.id}/slo/segments`,
+        completeUrl: `/admin/image-imports/${created.job.id}/complete`,
+      });
+      expect(created.job.compatibilityPreset).toBe('legacy_os');
+      expect(created.job.glanceProperties).toEqual({
+        hw_disk_bus: 'ide',
+        hw_vif_model: 'e1000',
+        hw_machine_type: 'pc',
+        hw_video_model: 'cirrus',
+        os_type: 'windows',
+        hw_qemu_guest_agent: 'no',
+      });
+
+      // Sign part 1 & part 2 PUT TempURLs
+      const part1 = await service.signOpenStackSloSegmentUrl(created.job.id, 1, OWNER);
+      const part2 = await service.signOpenStackSloSegmentUrl(created.job.id, 2, OWNER);
+      expect(part1).toMatchObject({ partNumber: 1, method: 'PUT', expectedSizeBytes: 1024 });
+      expect(part2).toMatchObject({ partNumber: 2, method: 'PUT', expectedSizeBytes: 476 });
+      expect(part1.url).toContain('temp_url_sig=');
+
+      const proof = jobs.get(created.job.id).sourceObjectProof;
+      // Upload only part 1 first -> resume check shows [1] and complete rejects missing part 2
+      swiftSegments.set(`${proof.segmentPrefix}/000001`, {
+        bytes: 1024,
+        hash: 'etag-part-1',
+        body: Buffer.alloc(1024, 0x31),
+      });
+      const resumeList = await service.listOpenStackSloSegments(created.job.id, OWNER);
+      expect(resumeList.uploadedParts).toEqual([{ partNumber: 1, sizeBytes: 1024, etag: 'etag-part-1' }]);
+      await expect(service.completeUpload(created.job.id, OWNER)).rejects.toThrow('缺少第 2 个分片');
+
+      // Upload part 2 and complete -> merges SLO, transfers to Glance with legacy_os properties, cleans up Swift
+      swiftSegments.set(`${proof.segmentPrefix}/000002`, {
+        bytes: 476,
+        hash: 'etag-part-2',
+        body: Buffer.alloc(476, 0x32),
+      });
+      const completed = await service.completeUpload(created.job.id, OWNER);
+      expect(completed.status).toBe('available');
+      expect(manifestWritten).toBe(true);
+      expect(sloDeleted).toBe(true);
+      expect(Buffer.concat(uploadedBytes).length).toBe(1500);
+      expect(createRecordSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          osType: 'windows',
+          properties: expect.objectContaining({
+            hw_disk_bus: 'ide',
+            hw_vif_model: 'e1000',
+            hw_machine_type: 'pc',
+            hw_video_model: 'cirrus',
+            hw_qemu_guest_agent: 'no',
+          }),
+        }),
+        'RegionOne',
+      );
     });
   });
 });

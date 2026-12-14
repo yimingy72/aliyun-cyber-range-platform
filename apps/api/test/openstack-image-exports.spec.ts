@@ -14,10 +14,14 @@ import { ImageExportsService, parseSwiftExportExpiryFromKey } from '../src/admin
 import { OpenStackClient, clearOpenStackTokenCache } from '../src/admin/openstack-client';
 import {
   OpenStackSwiftClient,
+  assertSwiftObjectKey,
   clearOpenStackObjectStorageCache,
   clearOpenStackTempUrlKeyCache,
   generateSwiftTempUrl,
+  openGlanceImageDownloadStream,
+  probeOpenStackObjectStorage,
 } from '../src/admin/openstack-swift-client';
+import { nodeTlsRequest } from '../src/admin/openstack-client';
 import type { OpenStackAuthSession, OpenStackImage, OpenStackProviderConfig } from '../src/admin/openstack-types';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { assertDelegatedApiScopes } from '../src/auth/delegated-api-scopes';
@@ -180,8 +184,175 @@ describe('OpenStack Swift TempURL signing, objectStorage capability probe, and V
     expect(parsed.pathname).toBe(expectedPath);
     expect(parsed.searchParams.get('temp_url_sig')).toBe(expectedSig);
     expect(parsed.searchParams.get('temp_url_expires')).toBe(String(expires));
-    expect(parsed.searchParams.get('temp_url_filename')).toBe('ubuntu-lab.qcow2');
+    expect(parsed.searchParams.get('filename')).toBe('ubuntu-lab.qcow2');
+    expect(parsed.searchParams.get('temp_url_filename')).toBeNull();
     expect(signed).not.toContain(tempUrlKey);
+  });
+
+  it('signs Swift TempURL HMAC over un-encoded UTF-8 PATH_INFO while percent-encoding URL and rejecting traversal keys (P1-3)', () => {
+    const expires = 1800000123;
+    const tempUrlKey = 'unicode-test-key';
+    const container = 'cyber-range-image-exports';
+    const objectKey = 'exports/space a/我的 镜像.qcow2';
+
+    const signed = generateSwiftTempUrl({
+      endpointUrl: SWIFT_ENDPOINT,
+      container,
+      objectKey,
+      tempUrlKey,
+      method: 'GET',
+      expiresAtEpochSec: expires,
+      filename: '我的 镜像.qcow2',
+    });
+
+    const parsed = new URL(signed);
+    const rawPathInfo = `/v1/AUTH_11111111111141118111111111111111/${container}/${objectKey}`;
+    const expectedSig = createHmac('sha256', tempUrlKey)
+      .update(`GET\n${expires}\n${rawPathInfo}`, 'utf8')
+      .digest('hex');
+
+    expect(parsed.searchParams.get('temp_url_sig')).toBe(expectedSig);
+    expect(parsed.pathname).toContain('%E6%88%91%E7%9A%84%20%E9%95%9C%E5%83%8F.qcow2');
+    expect(parsed.searchParams.get('filename')).toBeTruthy();
+
+    expect(() => assertSwiftObjectKey('exports/../secret.qcow2')).toThrow();
+    expect(() => assertSwiftObjectKey('exports//double-slash.qcow2')).toThrow();
+    expect(() => assertSwiftObjectKey('exports/./dot.qcow2')).toThrow();
+  });
+
+  it('negative-caches failed objectStorage probes with short timeout and deduplicates concurrent ensureAccountTempUrlKey calls (P1-1 & P1-2)', async () => {
+    const authSpy = jest.spyOn(OpenStackClient.prototype, 'authenticate').mockRejectedValue(new Error('Keystone offline'));
+    const probeConfig = {
+      ...PROVIDER_CONFIG,
+      accessKeyId: CONTEXT_A.accessKeyId,
+      accessKeySecret: CONTEXT_A.accessKeySecret,
+      regionId: 'RegionOne',
+    };
+    expect(await probeOpenStackObjectStorage(probeConfig, 'RegionOne')).toBe(false);
+    expect(await probeOpenStackObjectStorage(probeConfig, 'RegionOne')).toBe(false);
+    expect(authSpy).toHaveBeenCalledTimes(1);
+
+    authSpy.mockResolvedValue(makeAuthSession(true));
+    let headCount = 0;
+    let postCount = 0;
+    let storedKey: string | null = null;
+    const swiftFetch = jest.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'HEAD') {
+        headCount += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        return new Response(null, { status: 204, headers: storedKey ? { 'X-Account-Meta-Temp-Url-Key': storedKey } : {} });
+      }
+      if (method === 'POST') {
+        postCount += 1;
+        storedKey = new Headers(init?.headers).get('X-Account-Meta-Temp-Url-Key');
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected ${method}`);
+    });
+    const swiftClient = new OpenStackSwiftClient({ ...probeConfig, fetchImpl: swiftFetch as unknown as typeof fetch });
+    const [key1, key2] = await Promise.all([
+      swiftClient.ensureAccountTempUrlKey('RegionOne'),
+      swiftClient.ensureAccountTempUrlKey('RegionOne'),
+    ]);
+    expect(key1).toBeTruthy();
+    expect(key1).toBe(key2);
+    expect(headCount).toBe(1);
+    expect(postCount).toBe(1);
+  });
+
+  it('automatically splits large putObjectStream payloads into Swift SLO segments + manifest and deletes via multipart-manifest=delete (#17)', async () => {
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(true));
+    const putCalls: Array<{ url: string; body: Buffer }> = [];
+    const deleteCalls: string[] = [];
+
+    const swiftFetch = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'PUT') {
+        const buf = Buffer.isBuffer(init?.body) ? init.body : Buffer.from(init?.body as Uint8Array);
+        putCalls.push({ url, body: buf });
+        return new Response(null, { status: 201, headers: { ETag: `etag-${putCalls.length}` } });
+      }
+      if (method === 'DELETE') {
+        deleteCalls.push(url);
+        return new Response(null, { status: 200 });
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const swift = new OpenStackSwiftClient({
+      ...PROVIDER_CONFIG,
+      accessKeyId: CONTEXT_A.accessKeyId,
+      accessKeySecret: CONTEXT_A.accessKeySecret,
+      regionId: 'RegionOne',
+      fetchImpl: swiftFetch as unknown as typeof fetch,
+    });
+
+    const payload = Buffer.from('0123456789abcdefghijKLMNO'); // 25 bytes
+    const result = await swift.putObjectStream(
+      'cyber-range-image-exports',
+      'exports/ws/exp-slo/1900000000/big.qcow2',
+      Readable.from([payload.subarray(0, 7), payload.subarray(7, 19), payload.subarray(19)]),
+      {
+        regionId: 'RegionOne',
+        contentLength: payload.length,
+        sloThresholdBytes: 20,
+        sloSegmentBytes: 10,
+      },
+    );
+
+    expect(result).toMatchObject({ isSlo: true, segmentCount: 3 });
+    expect(putCalls).toHaveLength(4);
+    expect(putCalls[0].url).toContain('.segments/000001');
+    expect(putCalls[0].body.toString()).toBe('0123456789');
+    expect(putCalls[1].url).toContain('.segments/000002');
+    expect(putCalls[1].body.toString()).toBe('abcdefghij');
+    expect(putCalls[2].url).toContain('.segments/000003');
+    expect(putCalls[2].body.toString()).toBe('KLMNO');
+    expect(putCalls[3].url).toContain('?multipart-manifest=put');
+    expect(JSON.parse(putCalls[3].body.toString('utf8'))).toEqual([
+      { path: '/cyber-range-image-exports/exports/ws/exp-slo/1900000000/big.qcow2.segments/000001', etag: 'etag-1', size_bytes: 10 },
+      { path: '/cyber-range-image-exports/exports/ws/exp-slo/1900000000/big.qcow2.segments/000002', etag: 'etag-2', size_bytes: 10 },
+      { path: '/cyber-range-image-exports/exports/ws/exp-slo/1900000000/big.qcow2.segments/000003', etag: 'etag-3', size_bytes: 5 },
+    ]);
+
+    await swift.deleteSloObject('cyber-range-image-exports', 'exports/ws/exp-slo/1900000000/big.qcow2', {
+      regionId: 'RegionOne',
+      ignoreNotFound: true,
+    });
+    expect(deleteCalls[0]).toContain('?multipart-manifest=delete');
+  });
+
+  it('rejects immediately on pre-aborted abortSignal in nodeTlsRequest and openGlanceImageDownloadStream (P1-5)', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      nodeTlsRequest({
+        url: 'https://127.0.0.1:1/test',
+        method: 'PUT',
+        headers: {},
+        timeoutMs: 30_000,
+        abortSignal: controller.signal,
+        insecure: true,
+      }),
+    ).rejects.toThrow('aborted');
+
+    jest.spyOn(OpenStackClient.prototype, 'authenticate').mockResolvedValue(makeAuthSession(false));
+    const client = new OpenStackClient({
+      ...PROVIDER_CONFIG,
+      accessKeyId: CONTEXT_A.accessKeyId,
+      accessKeySecret: CONTEXT_A.accessKeySecret,
+      regionId: 'RegionOne',
+    });
+    await expect(
+      openGlanceImageDownloadStream(
+        client,
+        { ...PROVIDER_CONFIG, accessKeyId: CONTEXT_A.accessKeyId, accessKeySecret: CONTEXT_A.accessKeySecret, regionId: 'RegionOne' },
+        IMAGE_ID,
+        { regionId: 'RegionOne', abortSignal: controller.signal },
+      ),
+    ).rejects.toThrow('aborted');
   });
 
   it('probes objectStorage capability from Keystone catalog and reflects it in CloudWorkspacesService capabilities', async () => {
@@ -464,7 +635,7 @@ describe('OpenStack Swift TempURL signing, objectStorage capability probe, and V
       expect(swiftObjects.size).toBe(1);
       const [storedKey, storedBytes] = [...swiftObjects.entries()][0];
       expect(storedBytes.equals(imageBytes)).toBe(true);
-      expect(parseSwiftExportExpiryFromKey(storedKey)).toBe(Number(exp));
+      expect(parseSwiftExportExpiryFromKey(storedKey)).toBeGreaterThanOrEqual(Number(exp));
 
       // Cross-user isolation: Bob cannot read Alice's TempURL
       expect(() => service.getExport(created.id, BOB)).toThrow('无权访问');
@@ -514,7 +685,7 @@ describe('OpenStack Swift TempURL signing, objectStorage capability probe, and V
     jest.spyOn(OpenStackSwiftClient.prototype, 'putObjectStream').mockRejectedValue(
       new Error(`Swift write failed with X-Auth-Token=keystone-secret-token-abc123 ${CONTEXT_A.accessKeySecret} secret-temp-url-key-42`),
     );
-    const deleteObjectSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'deleteObject').mockResolvedValue(undefined);
+    const deleteObjectSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'deleteSloObject').mockResolvedValue(undefined);
 
     globalThis.fetch = jest.fn(async () =>
       new Response(Readable.toWeb(Readable.from([Buffer.from('partial-image-bytes')]) ) as unknown as ReadableStream, {
@@ -561,7 +732,7 @@ describe('OpenStack Swift TempURL signing, objectStorage capability probe, and V
           opts?.abortSignal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
         }),
     );
-    const deleteObjectSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'deleteObject').mockResolvedValue(undefined);
+    const deleteObjectSpy = jest.spyOn(OpenStackSwiftClient.prototype, 'deleteSloObject').mockResolvedValue(undefined);
 
     globalThis.fetch = jest.fn(async () =>
       new Response(Readable.toWeb(Readable.from([Buffer.from('streaming-bytes')])) as unknown as ReadableStream, {

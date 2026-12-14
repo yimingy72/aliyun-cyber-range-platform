@@ -36,10 +36,14 @@ import {
   isOpenStackImageCreatingStatus,
   isOpenStackImageFailedStatus,
   mapOpenStackImageToSnapshot,
+  resolveOpenStackHardwareProperties,
   resolveOpenStackImageDiskSizeGiB,
   sanitizeOpenStackErrorMessage,
+  type OpenStackCompatibilityPreset,
+  type OpenStackGlanceHardwareProperties,
 } from './openstack-image-helpers';
-import type { OpenStackImage } from './openstack-types';
+import { OpenStackSwiftClient, type OpenStackSwiftSloSegment } from './openstack-swift-client';
+import type { OpenStackClientConfig, OpenStackImage } from './openstack-types';
 type ManagedCosBucket = { id: string; bucketName: string; cloudWorkspaceId: string; cloudAccountContextId: string; cloudAccountUid: string; appId: string; regionId: string; cloudProvider: 'tencent_cloud' };
 type CosObjectInput = { contextCredentials: CloudAccountContextCredentials; bucketName: string; objectKey: string; method: 'PUT' | 'GET' | 'HEAD' | 'DELETE'; headers?: Record<string,string>; expiresAt?: Date };
 type ManagedCosBuckets = { withImportBucket<T>(input: { cloudAccountContextId: string; creatorUserId: string }, work: (bucket: ManagedCosBucket) => Promise<T>): Promise<T>;
@@ -55,6 +59,8 @@ const IMAGE_IMPORT_UPLOAD_DRAIN_MS = 5 * 60 * 1000;
 const DEFAULT_IMAGE_IMPORT_MAX_BYTES = 4 * 1024 * 1024 * 1024;
 const DEFAULT_IMAGE_IMPORT_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_OPENSTACK_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+const DEFAULT_OPENSTACK_SWIFT_IMPORT_CONTAINER = 'cyber-range-image-imports';
+const DEFAULT_OPENSTACK_SLO_SEGMENT_BYTES = 64 * 1024 * 1024; // 64 MiB
 const STREAM_LEASE_RENEW_INTERVAL_MS = 60_000;
 
 class StreamUploadLimitExceededError extends Error {
@@ -129,6 +135,9 @@ type ImageImportJobRow = {
 
 export type ImageImportJobView = Omit<ImageImportJobRow, 'sourceObjectProof' | 'defaultPassword' | 'objectKey' | 'sourceSizeBytes' | 'leaseToken' | 'leaseExpiresAt'> & {
   sourceSizeBytes: number;
+  uploadMode?: 'stream_proxy' | 'swift_slo';
+  compatibilityPreset?: OpenStackCompatibilityPreset;
+  glanceProperties?: OpenStackGlanceHardwareProperties;
 };
 
 @Injectable()
@@ -190,6 +199,105 @@ export class ImageImportsService {
       if (input.displayName.trim().length > 255) {
         throw new BadRequestException('镜像名称长度不能超过 255 个字符。');
       }
+
+      const glanceProperties = resolveOpenStackHardwareProperties({
+        compatibilityPreset: input.compatibilityPreset,
+        hwDiskBus: input.hwDiskBus,
+        hwVifModel: input.hwVifModel,
+        hwMachineType: input.hwMachineType,
+        hwVideoModel: input.hwVideoModel,
+        hwQemuGuestAgent: input.hwQemuGuestAgent,
+        osType: input.osType,
+      });
+      const compatibilityPreset: OpenStackCompatibilityPreset = input.compatibilityPreset ?? 'default';
+
+      const requestedStrategy = input.uploadStrategy ?? 'stream';
+      const segmentSizeBytes = this.resolveOpenStackSloSegmentBytes(input.segmentSizeBytes);
+      let useSwiftSlo = false;
+      let swiftClient: OpenStackSwiftClient | null = null;
+      if (requestedStrategy === 'swift_slo' || requestedStrategy === 'auto') {
+        swiftClient = new OpenStackSwiftClient(this.toOpenStackClientConfig(initial, initial.regionId));
+        const hasSwift = await swiftClient.hasObjectStorage(initial.regionId).catch(() => false);
+        if (requestedStrategy === 'swift_slo' && !hasSwift) {
+          throw new BadRequestException('当前 OpenStack 环境未检测到 Swift 对象存储，无法启用分段断点续传，请改用流式上传。');
+        }
+        useSwiftSlo = requestedStrategy === 'swift_slo' || (hasSwift && sourceSizeBytes > segmentSizeBytes);
+      }
+
+      if (useSwiftSlo && swiftClient) {
+        const segmentCount = Math.ceil(sourceSizeBytes / segmentSizeBytes);
+        if (segmentCount > 1000) {
+          throw new BadRequestException('分片总数超过 Swift SLO 单对象 1000 片上限，请增大分片大小。');
+        }
+        const containerName = this.readOpenStackImportContainer();
+        await swiftClient.ensureContainer(containerName, initial.regionId);
+        await swiftClient.ensureAccountTempUrlKey(initial.regionId);
+
+        const workspaceTag = initial.cloudWorkspaceId ?? 'legacy-unbound';
+        const uploadSessionId = randomUUID();
+        const segmentPrefix = `imports/${workspaceTag}/${uploadSessionId}/segments`;
+        const manifestKey = `imports/${workspaceTag}/${uploadSessionId}/manifest/${sourceFileName}`;
+
+        const job = await this.prisma.imageImportJob.create({
+          data: {
+            cloudProvider: 'openstack',
+            osVersion: input.osVersion?.trim() || null,
+            cloudAccountContextId: initial.id,
+            cloudAccountUid: initial.accountUid,
+            regionId: initial.regionId,
+            imageImportBucket: containerName,
+            sourceObjectProof: {
+              provider: 'openstack',
+              uploadMode: 'swift_slo',
+              containerName,
+              segmentPrefix,
+              manifestKey,
+              segmentSizeBytes,
+              segmentCount,
+              compatibilityPreset,
+              glanceProperties,
+              uploadExpiresAt: uploadExpiresAt.toISOString(),
+              jobOwnerUserId: currentUser.id,
+              cloudAccountContextId: initial.id,
+              cloudWorkspaceId: initial.cloudWorkspaceId ?? null,
+            },
+            ownerUserId: currentUser.id,
+            creatorUserId: currentUser.id,
+            displayName: input.displayName.trim(),
+            defaultHostName: input.defaultHostName?.trim() || null,
+            defaultPassword: password,
+            description: input.description?.trim() || null,
+            osType: input.osType,
+            platform: input.platform?.trim() || null,
+            architecture: input.architecture,
+            bootMode: input.bootMode,
+            imageFormat: input.imageFormat,
+            systemDiskSize: input.systemDiskSize,
+            sourceFileName,
+            sourceContentType: contentType,
+            sourceSizeBytes: String(sourceSizeBytes),
+            objectKey,
+            uploadExpiresAt,
+          },
+        });
+        return {
+          job: this.toView(job),
+          upload: {
+            strategy: 'swift_slo' as const,
+            method: 'PUT' as const,
+            url: `/admin/image-imports/${job.id}/slo/segment-url`,
+            headers: {} as Record<string, string>,
+            containerName,
+            segmentSizeBytes,
+            segmentCount,
+            signSegmentUrl: `/admin/image-imports/${job.id}/slo/segment-url`,
+            segmentsStatusUrl: `/admin/image-imports/${job.id}/slo/segments`,
+            completeUrl: `/admin/image-imports/${job.id}/complete`,
+            expiresAt: uploadExpiresAt,
+          },
+        };
+      }
+
       const uploadSessionToken = randomBytes(24).toString('base64url');
       const uploadTokenHash = createHash('sha256').update(uploadSessionToken).digest('hex');
       const job = await this.prisma.imageImportJob.create({
@@ -204,6 +312,8 @@ export class ImageImportsService {
             provider: 'openstack',
             uploadMode: 'stream_proxy',
             uploadTokenHash,
+            compatibilityPreset,
+            glanceProperties,
             uploadExpiresAt: uploadExpiresAt.toISOString(),
             jobOwnerUserId: currentUser.id,
             cloudAccountContextId: initial.id,
@@ -231,6 +341,7 @@ export class ImageImportsService {
       return {
         job: this.toView(job),
         upload: {
+          strategy: 'stream' as const,
           method: 'PUT' as const,
           url: `/admin/image-imports/${job.id}/upload-stream`,
           headers: {
@@ -331,29 +442,28 @@ export class ImageImportsService {
     let createdImageId: string | null = null;
     let transferredBytes = 0;
     let aborted = Boolean(options.abortSignal?.aborted);
+    let sourceError: Error | null = null;
+    let limitExceededError: StreamUploadLimitExceededError | null = null;
+    let streamUploadActive = false;
+    let counterStream: Transform | null = null;
     let leaseTimer: NodeJS.Timeout | null = null;
+    const uploadAbortController = new AbortController();
 
     const byteLimit = Math.min(maxUploadBytes, expectedSizeBytes);
-    const counterStream = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        const size = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
-        transferredBytes += size;
-        if (transferredBytes > byteLimit) {
-          callback(new StreamUploadLimitExceededError(byteLimit));
-          return;
-        }
-        callback(null, chunk);
-      },
-    });
 
+    // P0-1: Never destroy an unattached Transform before a consumer subscribes.
+    // Record abort/error flags first; only abort/destroy the live Transform once streaming starts.
     const onAbort = () => {
       aborted = true;
-      if (!counterStream.destroyed) {
+      uploadAbortController.abort();
+      if (streamUploadActive && counterStream && !counterStream.destroyed) {
         counterStream.destroy(new StreamUploadAbortedError());
       }
     };
     const onSourceError = (err: Error) => {
-      if (!counterStream.destroyed) {
+      sourceError = err;
+      uploadAbortController.abort();
+      if (streamUploadActive && counterStream && !counterStream.destroyed) {
         counterStream.destroy(err);
       }
     };
@@ -367,8 +477,15 @@ export class ImageImportsService {
       if (aborted) {
         throw new StreamUploadAbortedError();
       }
+      if (sourceError) {
+        throw sourceError;
+      }
       context = await this.boundContext(job);
+      if (aborted) throw new StreamUploadAbortedError();
+      if (sourceError) throw sourceError;
+
       client = createOpenStackImageClient(context, context.regionId);
+      const hardwareProperties = this.readOpenStackGlanceProperties(job);
 
       const createdImage = await client.createImageRecord(
         {
@@ -377,7 +494,7 @@ export class ImageImportsService {
           containerFormat: 'bare',
           visibility: 'private',
           minDisk: job.systemDiskSize,
-          osType: job.osType,
+          osType: hardwareProperties.os_type ?? job.osType,
           ...(job.platform ? { osDistro: job.platform } : {}),
           architecture: job.architecture,
           ...(job.bootMode === 'UEFI' ? { hwFirmwareType: 'uefi' } : {}),
@@ -386,6 +503,7 @@ export class ImageImportsService {
             platform_image_import_job_id: job.id,
             cyber_range_owner_user_id: job.ownerUserId,
             cyber_range_cloud_context_id: job.cloudAccountContextId,
+            ...hardwareProperties,
           },
         },
         context.regionId,
@@ -395,6 +513,9 @@ export class ImageImportsService {
       }
       createdImageId = createdImage.id.trim();
       job = await this.updateJob(job, { imageId: createdImageId, errorMessage: null });
+
+      if (aborted) throw new StreamUploadAbortedError();
+      if (sourceError) throw sourceError;
 
       leaseTimer = setInterval(() => {
         void this.prisma.imageImportJob
@@ -406,15 +527,40 @@ export class ImageImportsService {
       }, STREAM_LEASE_RENEW_INTERVAL_MS);
       leaseTimer.unref?.();
 
-      stream.pipe(counterStream);
-      await client.uploadImageDataStream(createdImageId, counterStream, {
+      const liveCounter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          const size = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+          transferredBytes += size;
+          if (transferredBytes > byteLimit) {
+            limitExceededError = new StreamUploadLimitExceededError(byteLimit);
+            uploadAbortController.abort();
+            callback(limitExceededError);
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      // Explicit error listener guarantees Node can never crash with ERR_UNHANDLED_ERROR.
+      liveCounter.on('error', () => undefined);
+      counterStream = liveCounter;
+      streamUploadActive = true;
+
+      stream.pipe(liveCounter);
+      await client.uploadImageDataStream(createdImageId, liveCounter, {
         ...(declaredContentLength !== undefined ? { contentLength: declaredContentLength } : {}),
         regionId: context.regionId,
         timeoutMs: this.readOpenStackUploadTimeoutMs(),
+        abortSignal: uploadAbortController.signal,
       });
 
+      if (limitExceededError) {
+        throw limitExceededError;
+      }
       if (aborted) {
         throw new StreamUploadAbortedError();
+      }
+      if (sourceError) {
+        throw sourceError;
       }
       if (transferredBytes <= 0 || transferredBytes !== expectedSizeBytes) {
         throw new StreamUploadSizeMismatchError();
@@ -426,15 +572,30 @@ export class ImageImportsService {
         errorMessage: null,
       });
 
-      return this.toView(await this.reconcileOpenStackImport(context, job, client));
-    } catch (error) {
+      // P1-4: Once uploadCompletedAt is durably persisted, tail-step reconcile errors MUST NOT
+      // delete the completed Glance image; keep job in 'importing' so Worker retries idempotently.
       try {
-        stream.unpipe(counterStream);
-      } catch {
-        // ignore unpipe errors on teardown
+        return this.toView(await this.reconcileOpenStackImport(context, job, client));
+      } catch (reconcileError) {
+        const reconcileMsg = sanitizeOpenStackErrorMessage(
+          reconcileError,
+          [context.accessKeyId, context.accessKeySecret],
+          '镜像数据已上传至 Glance，状态收敛待后台重试',
+        );
+        const pending = await this.updateJob(job, { errorMessage: reconcileMsg }).catch(() => job!);
+        return this.toView(pending);
       }
-      if (!counterStream.destroyed) {
-        counterStream.destroy();
+    } catch (error) {
+      streamUploadActive = false;
+      if (counterStream) {
+        try {
+          stream.unpipe(counterStream);
+        } catch {
+          // ignore unpipe errors on teardown
+        }
+        if (!counterStream.destroyed) {
+          counterStream.destroy();
+        }
       }
 
       let residualDeleted = false;
@@ -447,9 +608,10 @@ export class ImageImportsService {
         }
       }
 
+      const effectiveError = limitExceededError ?? (aborted ? new StreamUploadAbortedError() : error);
       const secrets = context ? [context.accessKeyId, context.accessKeySecret] : [];
       const sanitizedMessage = sanitizeOpenStackErrorMessage(
-        error,
+        effectiveError,
         secrets,
         'OpenStack 镜像流式上传失败',
       );
@@ -468,19 +630,23 @@ export class ImageImportsService {
         })
         .catch(() => undefined);
 
-      if (error instanceof StreamUploadLimitExceededError) {
+      if (effectiveError instanceof StreamUploadLimitExceededError) {
         throw new PayloadTooLargeException(sanitizedMessage);
       }
       if (
-        error instanceof StreamUploadAbortedError ||
-        error instanceof StreamUploadSizeMismatchError ||
-        error instanceof BadRequestException ||
-        error instanceof ConflictException ||
-        error instanceof ForbiddenException ||
-        error instanceof UnauthorizedException ||
-        error instanceof PayloadTooLargeException
+        effectiveError instanceof StreamUploadAbortedError ||
+        effectiveError instanceof StreamUploadSizeMismatchError
       ) {
-        throw error;
+        throw new BadRequestException(sanitizedMessage);
+      }
+      if (
+        effectiveError instanceof BadRequestException ||
+        effectiveError instanceof ConflictException ||
+        effectiveError instanceof ForbiddenException ||
+        effectiveError instanceof UnauthorizedException ||
+        effectiveError instanceof PayloadTooLargeException
+      ) {
+        throw effectiveError;
       }
       throw new BadGatewayException(sanitizedMessage);
     } finally {
@@ -499,6 +665,112 @@ export class ImageImportsService {
     }
   }
 
+  async signOpenStackSloSegmentUrl(
+    id: string,
+    partNumber: number,
+    currentUser: SessionUserProfile,
+  ): Promise<{
+    partNumber: number;
+    method: 'PUT';
+    url: string;
+    headers: Record<string, string>;
+    expectedSizeBytes: number;
+    expiresAt: Date;
+  }> {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && !('system' in scope) && scope.isReadOnly) {
+      throw new ForbiddenException('历史待核验空间为只读，不能上传镜像分片。');
+    }
+    const job = await this.getAccessibleJob(id, currentUser);
+    if (scope && !('system' in scope) && job.cloudWorkspaceId && job.cloudWorkspaceId !== scope.cloudWorkspaceId) {
+      throw new NotFoundException('Image import job not found');
+    }
+    const slo = this.requireOpenStackSloProof(job);
+    if (job.status !== 'awaiting_upload' || job.imageId || job.uploadCompletedAt) {
+      throw new ConflictException('该镜像导入任务已进入合并或终态，不能继续签发分片上传地址。');
+    }
+    if (job.uploadExpiresAt <= new Date()) {
+      throw new BadRequestException('分段上传会话已过期，请重新发起镜像导入。');
+    }
+    if (!Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > slo.segmentCount) {
+      throw new BadRequestException(`分片序号无效（有效范围 1-${slo.segmentCount}）。`);
+    }
+
+    const context = await this.cloudAccountContextsService.getCredentials(job.cloudAccountContextId, {
+      requireReady: true,
+    });
+    if (context.provider !== 'openstack' || !context.providerConfig) {
+      throw new ConflictException('OpenStack 账号配置不可用，无法签发分片地址。');
+    }
+
+    const swiftClient = new OpenStackSwiftClient(this.toOpenStackClientConfig(context, job.regionId ?? context.regionId));
+    const endpointUrl = await swiftClient.getEndpointUrl(job.regionId ?? context.regionId);
+    const tempUrlKey = await swiftClient.ensureAccountTempUrlKey(job.regionId ?? context.regionId);
+
+    const segmentKey = `${slo.segmentPrefix}/${String(partNumber).padStart(6, '0')}`;
+    const totalBytes = Number(job.sourceSizeBytes);
+    const offset = (partNumber - 1) * slo.segmentSizeBytes;
+    const expectedSizeBytes = Math.min(slo.segmentSizeBytes, totalBytes - offset);
+    const expiresAt = job.uploadExpiresAt;
+    const expiresAtEpochSec = Math.floor(expiresAt.getTime() / 1000);
+
+    const url = swiftClient.generateTempUrl({
+      endpointUrl,
+      container: slo.containerName,
+      objectKey: segmentKey,
+      tempUrlKey,
+      method: 'PUT',
+      expiresAtEpochSec,
+      publicBaseUrl: process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL?.trim() || undefined,
+    });
+
+    return {
+      partNumber,
+      method: 'PUT',
+      url,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      expectedSizeBytes,
+      expiresAt,
+    };
+  }
+
+  async listOpenStackSloSegments(
+    id: string,
+    currentUser: SessionUserProfile,
+  ): Promise<{
+    jobId: string;
+    segmentCount: number;
+    segmentSizeBytes: number;
+    uploadedParts: Array<{ partNumber: number; sizeBytes: number; etag: string }>;
+  }> {
+    const scope = getCurrentCloudWorkspaceScope();
+    const job = await this.getAccessibleJob(id, currentUser);
+    if (scope && !('system' in scope) && job.cloudWorkspaceId && job.cloudWorkspaceId !== scope.cloudWorkspaceId) {
+      throw new NotFoundException('Image import job not found');
+    }
+    const slo = this.requireOpenStackSloProof(job);
+    const context = await this.cloudAccountContextsService.getCredentials(job.cloudAccountContextId, {
+      requireReady: true,
+    });
+    if (context.provider !== 'openstack' || !context.providerConfig) {
+      throw new ConflictException('OpenStack 账号配置不可用。');
+    }
+    const swiftClient = new OpenStackSwiftClient(this.toOpenStackClientConfig(context, job.regionId ?? context.regionId));
+    const objects = await swiftClient.listObjects(slo.containerName, {
+      prefix: `${slo.segmentPrefix}/`,
+      regionId: job.regionId ?? context.regionId,
+    });
+    const uploadedParts = this.parseSwiftSloUploadedParts(objects, slo.segmentPrefix);
+    return {
+      jobId: job.id,
+      segmentCount: slo.segmentCount,
+      segmentSizeBytes: slo.segmentSizeBytes,
+      uploadedParts,
+    };
+  }
+
   async completeUpload(id: string, currentUser: SessionUserProfile) {
     await this.getAccessibleJob(id, currentUser);
     return this.withClaim(id, job => this.completeUploadClaimed(job));
@@ -506,6 +778,10 @@ export class ImageImportsService {
 
   private async completeUploadClaimed(job: ImageImportJobRow) {
     if ((job.cloudProvider ?? 'alibaba_cloud') === 'openstack') {
+      const proof = this.readOpenStackProof(job);
+      if (proof?.uploadMode === 'swift_slo') {
+        return this.completeOpenStackSloUpload(job);
+      }
       if (job.status === 'awaiting_upload') {
         throw new BadRequestException('OpenStack 镜像请通过流式上传端点 PUT /admin/image-imports/:id/upload-stream 直接上传。');
       }
@@ -1173,6 +1449,12 @@ export class ImageImportsService {
   private async cancelExpiredUpload(job: ImageImportJobRow) {
     if (!((job.status === 'awaiting_upload' && (!job.uploadCompletedAt || job.submissionRejected)) || (job.status === 'failed' && job.submissionRejected)) || job.imageId || job.uploadExpiresAt > new Date()) return;
     if ((job.cloudProvider ?? 'alibaba_cloud') === 'openstack') {
+      if (this.readOpenStackProof(job)?.uploadMode === 'swift_slo') {
+        const context = await this.boundContext(job).catch(() => null);
+        if (context) {
+          await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+        }
+      }
       await this.updateJob(job, {
         status: 'cancelled',
         temporaryObjectDeletedAt: new Date(),
@@ -1487,6 +1769,9 @@ export class ImageImportsService {
   private async refreshOpenStackImport(context: ImportContext, job: ImageImportJobRow): Promise<ImageImportJobRow> {
     if (!job.imageId) {
       if (job.uploadExpiresAt <= new Date() || this.hasExceededImportDuration(job)) {
+        if (this.readOpenStackProof(job)?.uploadMode === 'swift_slo') {
+          await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+        }
         return this.updateJob(job, {
           status: 'failed',
           temporaryObjectDeletedAt: new Date(),
@@ -1541,6 +1826,16 @@ export class ImageImportsService {
     const active = isOpenStackImageActiveStatus(glanceImage.status);
     const creating = isOpenStackImageCreatingStatus(glanceImage.status);
     const failed = isOpenStackImageFailedStatus(glanceImage.status) || (!active && !creating);
+
+    // P1-4: Recover orphaned queued/saving images left behind by an API crash mid-upload.
+    if (creating && job.uploadCompletedAt === null && job.uploadExpiresAt <= new Date()) {
+      return this.finalizeImport(
+        context,
+        job,
+        'failed',
+        'OpenStack 镜像流式上传中断超时，正在清理残留 Glance 镜像。',
+      );
+    }
 
     if (creating && this.hasExceededImportDuration(job)) {
       return this.failTimedOutImport(job);
@@ -1642,6 +1937,9 @@ export class ImageImportsService {
     job: ImageImportJobRow,
   ): Promise<ImageImportJobRow> {
     const client = createOpenStackImageClient(context, context.regionId);
+    if (this.readOpenStackProof(job)?.uploadMode === 'swift_slo') {
+      await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+    }
     if (!job.cloudImageDeletedAt && job.imageId) {
       await client.deleteImage(job.imageId, { regionId: context.regionId, ignoreNotFound: true });
       job = await this.updateJob(job, { cloudImageDeletedAt: new Date() });
@@ -1674,6 +1972,264 @@ export class ImageImportsService {
       temporaryObjectDeletedAt: job.temporaryObjectDeletedAt ?? new Date(),
       errorMessage: this.withoutTerminalCleanupErrors(job.errorMessage),
     });
+  }
+
+  private async completeOpenStackSloUpload(job: ImageImportJobRow): Promise<ImageImportJobView> {
+    if (job.status !== 'awaiting_upload') {
+      if (job.status === 'importing') {
+        return this.refreshImportClaimed(job);
+      }
+      return this.toView(job);
+    }
+    if (job.uploadExpiresAt <= new Date()) {
+      throw new BadRequestException('分段上传会话已过期，请重新发起镜像导入。');
+    }
+
+    const slo = this.requireOpenStackSloProof(job);
+    const context = await this.boundContext(job);
+    const swiftClient = new OpenStackSwiftClient(this.toOpenStackClientConfig(context, context.regionId));
+    const objects = await swiftClient.listObjects(slo.containerName, {
+      prefix: `${slo.segmentPrefix}/`,
+      regionId: context.regionId,
+    });
+    const uploadedParts = this.parseSwiftSloUploadedParts(objects, slo.segmentPrefix);
+    const byPart = new Map(uploadedParts.map((part) => [part.partNumber, part]));
+    const expectedTotalBytes = Number(job.sourceSizeBytes);
+
+    const manifestSegments: OpenStackSwiftSloSegment[] = [];
+    let actualTotalBytes = 0;
+    for (let partNumber = 1; partNumber <= slo.segmentCount; partNumber += 1) {
+      const part = byPart.get(partNumber);
+      if (!part) {
+        throw new BadRequestException(`分段上传不完整：缺少第 ${partNumber} 个分片，请续传后再提交合并。`);
+      }
+      const expectedPartSize = Math.min(slo.segmentSizeBytes, expectedTotalBytes - (partNumber - 1) * slo.segmentSizeBytes);
+      if (part.sizeBytes !== expectedPartSize) {
+        throw new BadRequestException(`第 ${partNumber} 个分片大小不一致（期望 ${expectedPartSize} 字节，实际 ${part.sizeBytes} 字节），请重传该分片。`);
+      }
+      const segmentKey = `${slo.segmentPrefix}/${String(partNumber).padStart(6, '0')}`;
+      manifestSegments.push({
+        path: `/${slo.containerName}/${segmentKey}`,
+        etag: part.etag,
+        sizeBytes: part.sizeBytes,
+      });
+      actualTotalBytes += part.sizeBytes;
+    }
+
+    if (actualTotalBytes !== expectedTotalBytes) {
+      throw new BadRequestException('已上传分片总大小与镜像声明大小不一致，请检查分片后重试。');
+    }
+
+    job = await this.updateJob(job, { status: 'importing', submissionRejected: false, errorMessage: null });
+
+    const osClient = createOpenStackImageClient(context, context.regionId);
+    const hardwareProperties = this.readOpenStackGlanceProperties(job);
+    const deleteAtEpochSec = Math.floor(Date.now() / 1000) + 7200;
+    let createdImageId: string | null = null;
+    let swiftStream: Awaited<ReturnType<OpenStackSwiftClient['openObjectDownloadStream']>> | null = null;
+
+    try {
+      await swiftClient.putSloManifest(slo.containerName, slo.manifestKey, manifestSegments, {
+        regionId: context.regionId,
+        contentType: job.sourceContentType || 'application/octet-stream',
+        deleteAtEpochSec,
+      });
+
+      const createdImage = await osClient.createImageRecord(
+        {
+          name: job.displayName,
+          diskFormat: job.imageFormat,
+          containerFormat: 'bare',
+          visibility: 'private',
+          minDisk: job.systemDiskSize,
+          osType: hardwareProperties.os_type ?? job.osType,
+          ...(job.platform ? { osDistro: job.platform } : {}),
+          architecture: job.architecture,
+          ...(job.bootMode === 'UEFI' ? { hwFirmwareType: 'uefi' } : {}),
+          properties: {
+            created_by: 'cyber-range-platform',
+            platform_image_import_job_id: job.id,
+            cyber_range_owner_user_id: job.ownerUserId,
+            cyber_range_cloud_context_id: job.cloudAccountContextId,
+            ...hardwareProperties,
+          },
+        },
+        context.regionId,
+      );
+      if (!createdImage.id?.trim()) {
+        throw new BadGatewayException('OpenStack Glance 未返回有效的镜像 ID。');
+      }
+      createdImageId = createdImage.id.trim();
+      job = await this.updateJob(job, { imageId: createdImageId, errorMessage: null });
+
+      swiftStream = await swiftClient.openObjectDownloadStream(slo.containerName, slo.manifestKey, {
+        regionId: context.regionId,
+        timeoutMs: this.readOpenStackUploadTimeoutMs(),
+      });
+      await osClient.uploadImageDataStream(createdImageId, swiftStream.stream, {
+        contentLength: expectedTotalBytes,
+        regionId: context.regionId,
+        timeoutMs: this.readOpenStackUploadTimeoutMs(),
+      });
+
+      await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+      job = await this.updateJob(job, {
+        uploadCompletedAt: new Date(),
+        temporaryObjectDeletedAt: new Date(),
+        errorMessage: null,
+      });
+
+      try {
+        return this.toView(await this.reconcileOpenStackImport(context, job, osClient));
+      } catch (reconcileError) {
+        const msg = sanitizeOpenStackErrorMessage(
+          reconcileError,
+          [context.accessKeyId, context.accessKeySecret],
+          '分段镜像已导入 Glance，状态收敛待后台重试',
+        );
+        return this.toView(await this.updateJob(job, { errorMessage: msg }).catch(() => job));
+      }
+    } catch (error) {
+      swiftStream?.abort();
+      let residualDeleted = false;
+      if (createdImageId) {
+        try {
+          await osClient.deleteImage(createdImageId, { regionId: context.regionId, ignoreNotFound: true });
+          residualDeleted = true;
+        } catch {
+          residualDeleted = false;
+        }
+      }
+      await this.cleanupOpenStackSloObjects(context, job).catch(() => undefined);
+      const sanitized = sanitizeOpenStackErrorMessage(
+        error,
+        [context.accessKeyId, context.accessKeySecret],
+        'OpenStack Swift 分段合并导入 Glance 失败',
+      );
+      await this.updateJob(job, {
+        status: 'failed',
+        errorMessage: sanitized,
+        temporaryObjectDeletedAt: new Date(),
+        ...(createdImageId && residualDeleted
+          ? { cloudImageDeletedAt: new Date(), snapshotCleanupCompletedAt: new Date() }
+          : {}),
+      }).catch(() => undefined);
+      throw new BadGatewayException(sanitized);
+    }
+  }
+
+  private async cleanupOpenStackSloObjects(context: ImportContext, job: ImageImportJobRow): Promise<void> {
+    const slo = this.readOpenStackProof(job);
+    if (!slo || slo.uploadMode !== 'swift_slo') return;
+    const containerName = typeof slo.containerName === 'string' ? slo.containerName : '';
+    const manifestKey = typeof slo.manifestKey === 'string' ? slo.manifestKey : '';
+    const segmentPrefix = typeof slo.segmentPrefix === 'string' ? slo.segmentPrefix : '';
+    if (!containerName) return;
+
+    const swiftClient = new OpenStackSwiftClient(this.toOpenStackClientConfig(context, context.regionId));
+    if (manifestKey) {
+      await swiftClient.deleteSloObject(containerName, manifestKey, {
+        regionId: context.regionId,
+        ignoreNotFound: true,
+      });
+    }
+    if (segmentPrefix) {
+      const remaining = await swiftClient
+        .listObjects(containerName, { prefix: `${segmentPrefix}/`, regionId: context.regionId })
+        .catch(() => []);
+      for (const obj of remaining) {
+        await swiftClient
+          .deleteObject(containerName, obj.name, { regionId: context.regionId, ignoreNotFound: true })
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  private toOpenStackClientConfig(
+    context: Pick<CloudAccountContextCredentials, 'providerConfig' | 'accessKeyId' | 'accessKeySecret' | 'regionId'>,
+    regionId: string,
+  ): OpenStackClientConfig {
+    return {
+      ...context.providerConfig!,
+      accessKeyId: context.accessKeyId,
+      accessKeySecret: context.accessKeySecret,
+      regionId,
+    };
+  }
+
+  private readOpenStackProof(job: ImageImportJobRow): Record<string, unknown> | null {
+    const raw = job.sourceObjectProof;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    return rec.provider === 'openstack' ? rec : null;
+  }
+
+  private readOpenStackGlanceProperties(job: ImageImportJobRow): OpenStackGlanceHardwareProperties {
+    const proof = this.readOpenStackProof(job);
+    const raw = proof?.glanceProperties;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return raw as OpenStackGlanceHardwareProperties;
+  }
+
+  private requireOpenStackSloProof(job: ImageImportJobRow): {
+    containerName: string;
+    segmentPrefix: string;
+    manifestKey: string;
+    segmentSizeBytes: number;
+    segmentCount: number;
+  } {
+    const proof = this.readOpenStackProof(job);
+    if (
+      !proof ||
+      proof.uploadMode !== 'swift_slo' ||
+      typeof proof.containerName !== 'string' ||
+      typeof proof.segmentPrefix !== 'string' ||
+      typeof proof.manifestKey !== 'string' ||
+      typeof proof.segmentSizeBytes !== 'number' ||
+      typeof proof.segmentCount !== 'number'
+    ) {
+      throw new BadRequestException('该导入任务不是 OpenStack Swift SLO 分段上传任务。');
+    }
+    return {
+      containerName: proof.containerName,
+      segmentPrefix: proof.segmentPrefix,
+      manifestKey: proof.manifestKey,
+      segmentSizeBytes: proof.segmentSizeBytes,
+      segmentCount: proof.segmentCount,
+    };
+  }
+
+  private parseSwiftSloUploadedParts(
+    objects: ReadonlyArray<{ name: string; bytes: number; hash?: string }>,
+    segmentPrefix: string,
+  ): Array<{ partNumber: number; sizeBytes: number; etag: string }> {
+    const prefix = `${segmentPrefix.replace(/\/+$/, '')}/`;
+    const parts: Array<{ partNumber: number; sizeBytes: number; etag: string }> = [];
+    for (const obj of objects) {
+      if (!obj.name.startsWith(prefix)) continue;
+      const suffix = obj.name.slice(prefix.length);
+      if (!/^\d{1,6}$/.test(suffix)) continue;
+      const partNumber = Number(suffix);
+      if (!Number.isSafeInteger(partNumber) || partNumber < 1) continue;
+      parts.push({
+        partNumber,
+        sizeBytes: obj.bytes,
+        etag: (obj.hash ?? '').replace(/^"|"$/g, ''),
+      });
+    }
+    return parts.sort((a, b) => a.partNumber - b.partNumber);
+  }
+
+  private resolveOpenStackSloSegmentBytes(requested?: number): number {
+    if (typeof requested === 'number' && Number.isSafeInteger(requested) && requested >= 1024) {
+      return requested;
+    }
+    const envVal = Number(process.env.OPENSTACK_SWIFT_IMPORT_SEGMENT_BYTES);
+    return Number.isSafeInteger(envVal) && envVal >= 1024 ? envVal : DEFAULT_OPENSTACK_SLO_SEGMENT_BYTES;
+  }
+
+  private readOpenStackImportContainer(): string {
+    return process.env.OPENSTACK_SWIFT_IMPORT_CONTAINER?.trim() || DEFAULT_OPENSTACK_SWIFT_IMPORT_CONTAINER;
   }
 
   private async assertClaim(context: ImportContext) {
@@ -1713,10 +2269,34 @@ export class ImageImportsService {
   }
 
   private toView(job: ImageImportJobRow): ImageImportJobView {
-    const { sourceObjectProof: _sourceObjectProof, defaultPassword: _defaultPassword, objectKey: _objectKey, leaseToken: _leaseToken, leaseExpiresAt: _leaseExpiresAt, sourceSizeBytes, ...rest } = job;
+    const { sourceObjectProof, defaultPassword: _defaultPassword, objectKey: _objectKey, leaseToken: _leaseToken, leaseExpiresAt: _leaseExpiresAt, sourceSizeBytes, ...rest } = job;
+    const osProof =
+      sourceObjectProof &&
+      typeof sourceObjectProof === 'object' &&
+      !Array.isArray(sourceObjectProof) &&
+      (sourceObjectProof as Record<string, unknown>).provider === 'openstack'
+        ? (sourceObjectProof as Record<string, unknown>)
+        : null;
+    const uploadMode =
+      osProof?.uploadMode === 'stream_proxy' || osProof?.uploadMode === 'swift_slo'
+        ? (osProof.uploadMode as 'stream_proxy' | 'swift_slo')
+        : undefined;
+    const compatibilityPreset =
+      osProof?.compatibilityPreset === 'default' || osProof?.compatibilityPreset === 'legacy_os'
+        ? (osProof.compatibilityPreset as OpenStackCompatibilityPreset)
+        : undefined;
+    const glanceProperties =
+      osProof?.glanceProperties &&
+      typeof osProof.glanceProperties === 'object' &&
+      !Array.isArray(osProof.glanceProperties)
+        ? (osProof.glanceProperties as OpenStackGlanceHardwareProperties)
+        : undefined;
     return {
       ...rest,
       sourceSizeBytes: Number(sourceSizeBytes),
+      ...(uploadMode ? { uploadMode } : {}),
+      ...(compatibilityPreset ? { compatibilityPreset } : {}),
+      ...(glanceProperties && Object.keys(glanceProperties).length > 0 ? { glanceProperties } : {}),
     };
   }
 }

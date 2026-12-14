@@ -158,6 +158,23 @@ describe('OpenStack Glance image catalog sync and deletion', () => {
     const listImagesSpy = jest
       .spyOn(OpenStackClient.prototype, 'listImages')
       .mockImplementation(async (filters, regionId) => {
+        if (filters?.visibility === 'community') {
+          return regionId === 'RegionOne'
+            ? [
+                makeImage({
+                  id: '10000000-0000-4000-8000-000000000003',
+                  name: 'Windows Community',
+                  visibility: 'community',
+                  minDisk: 0,
+                  virtualSize: null,
+                  size: 0,
+                  osType: null,
+                  osDistro: 'windows',
+                  properties: { hw_architecture: 'x86_64' },
+                }),
+              ]
+            : [];
+        }
         expect(filters).toEqual({ status: 'active' });
         return regionId === 'RegionTwo' ? regionTwoImages : regionOneImages;
       });
@@ -222,7 +239,7 @@ describe('OpenStack Glance image catalog sync and deletion', () => {
       expect(customById.has('20000000-0000-4000-8000-000000000099')).toBe(false);
     });
 
-    expect(listImagesSpy).toHaveBeenCalledTimes(4);
+    expect(listImagesSpy).toHaveBeenCalledTimes(6);
 
     // Cross-workspace isolation
     await runInCloudWorkspace(
@@ -391,6 +408,163 @@ describe('OpenStack Glance image catalog sync and deletion', () => {
       await expect(service.deleteCustomSnapshot(snapshot.id, {}, ADMIN)).rejects.toThrow('Image is protected');
       expect(deleteSnapshotSpy).not.toHaveBeenCalled();
       expect((await repository.getImageSnapshotById(snapshot.id))?.isAvailable).toBe(true);
+    });
+  });
+
+  it('persists pending Cinder snapshot IDs across retry after transient Cinder failure even across service restart (P1-6)', async () => {
+    const { repository, service } = createFixture();
+    const imageId = '20000000-0000-4000-8000-000000000030';
+    const snap1 = '30000000-0000-4000-8000-000000000031';
+    const snap2 = '30000000-0000-4000-8000-000000000032';
+    let glanceExists = true;
+    let failSnap2Once = true;
+    const deletedSnaps: string[] = [];
+
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockImplementation(async () =>
+      glanceExists
+        ? makeImage({
+            id: imageId,
+            visibility: 'private',
+            properties: {
+              block_device_mapping: JSON.stringify([
+                { snapshot_id: snap1, volume_size: 20, boot_index: 0 },
+                { snapshot_id: snap2, volume_size: 100, boot_index: 1 },
+              ]),
+            },
+          })
+        : null,
+    );
+    jest.spyOn(OpenStackClient.prototype, 'deleteImage').mockImplementation(async () => {
+      glanceExists = false;
+    });
+    jest.spyOn(OpenStackClient.prototype, 'deleteSnapshot').mockImplementation(async (sid) => {
+      if (sid === snap2 && failSnap2Once) {
+        failSnap2Once = false;
+        throw new Error('Cinder 503 transient failure');
+      }
+      deletedSnaps.push(sid);
+    });
+
+    await runInCloudWorkspace(SPACE, async () => {
+      await repository.upsertImageSnapshots({
+        provider: 'openstack',
+        accountUid: CONTEXT.accountUid,
+        regionId: 'RegionOne',
+        scope: 'custom',
+        snapshots: [
+          {
+            imageId,
+            sourceImageName: 'External BFV Image',
+            status: 'Available',
+            isAvailable: true,
+            minimumSystemDiskSize: 20,
+            lastSyncedAt: new Date(),
+          },
+        ],
+      });
+      const [snapshot] = await repository.listImageSnapshots({ imageId });
+
+      await expect(service.deleteCustomSnapshot(snapshot.id, {}, ADMIN)).rejects.toThrow('Cinder 503');
+      expect(glanceExists).toBe(false);
+      expect(deletedSnaps).toEqual([snap1]);
+
+      // Brand-new service instance simulates process restart before retry
+      const freshService = new ImageCatalogService(repository, {
+        getSelectedAccountContext: async () => CONTEXT,
+        prepareImageRegion: async () => undefined,
+      } as never);
+      const retryResult = await freshService.deleteCustomSnapshot(snapshot.id, {}, ADMIN);
+      expect(retryResult).toEqual({ removed: true, snapshotId: snapshot.id });
+      expect(deletedSnaps).toEqual([snap1, snap2]);
+      expect((await repository.getImageSnapshotById(snapshot.id))?.status).toBe('Deleted');
+    });
+  });
+
+  it('patches OpenStack Glance hardware properties with legacy_os preset and reads them back (#13)', async () => {
+    const { repository, service } = createFixture();
+    const imageId = '20000000-0000-4000-8000-000000000040';
+    const updatedGlanceImage = makeImage({
+      id: imageId,
+      name: 'WinXP Target',
+      visibility: 'private',
+      osType: 'windows',
+      properties: {
+        hw_disk_bus: 'ide',
+        hw_vif_model: 'e1000',
+        hw_machine_type: 'pc',
+        hw_video_model: 'cirrus',
+        hw_qemu_guest_agent: 'no',
+      },
+    });
+    const updatePropsSpy = jest
+      .spyOn(OpenStackClient.prototype, 'updateImageProperties')
+      .mockResolvedValue(updatedGlanceImage);
+    jest.spyOn(OpenStackClient.prototype, 'getImage').mockResolvedValue(updatedGlanceImage);
+
+    await runInCloudWorkspace(SPACE, async () => {
+      await repository.upsertImageSnapshots({
+        provider: 'openstack',
+        accountUid: CONTEXT.accountUid,
+        regionId: 'RegionOne',
+        scope: 'custom',
+        snapshots: [
+          {
+            imageId,
+            sourceImageName: 'WinXP Target',
+            osType: 'linux',
+            status: 'Available',
+            isAvailable: true,
+            minimumSystemDiskSize: 20,
+            lastSyncedAt: new Date(),
+          },
+        ],
+      });
+      const [snapshot] = await repository.listImageSnapshots({ imageId });
+      const asset = await repository.collectPlatformImageAsset({
+        snapshotId: snapshot.id,
+        displayName: 'WinXP Target',
+        ownerUserId: ADMIN.id,
+        visibility: 'private',
+      });
+
+      const updated = await service.updatePlatformAsset(
+        asset.id,
+        {
+          compatibilityPreset: 'legacy_os',
+          hwVideoModel: 'cirrus',
+          osType: 'windows',
+          hwQemuGuestAgent: 'no',
+        },
+        ADMIN,
+      );
+      expect(updatePropsSpy).toHaveBeenCalledWith(
+        imageId,
+        {
+          hw_disk_bus: 'ide',
+          hw_vif_model: 'e1000',
+          hw_machine_type: 'pc',
+          hw_video_model: 'cirrus',
+          os_type: 'windows',
+          hw_qemu_guest_agent: 'no',
+        },
+        'RegionOne',
+      );
+      expect((updated as { glanceProperties?: unknown }).glanceProperties).toEqual({
+        hw_disk_bus: 'ide',
+        hw_vif_model: 'e1000',
+        hw_machine_type: 'pc',
+        hw_video_model: 'cirrus',
+        os_type: 'windows',
+        hw_qemu_guest_agent: 'no',
+      });
+      expect((await repository.getImageSnapshotById(snapshot.id))?.osType).toBe('windows');
+
+      const props = await service.getPlatformAssetOpenStackProperties(asset.id, ADMIN);
+      expect(props.glanceProperties).toMatchObject({
+        hw_disk_bus: 'ide',
+        hw_vif_model: 'e1000',
+        hw_video_model: 'cirrus',
+      });
     });
   });
 });

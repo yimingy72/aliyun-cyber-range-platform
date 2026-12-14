@@ -8,6 +8,113 @@ const GIB_BYTES = 1024 * 1024 * 1024;
 const DEFAULT_OPENSTACK_MIN_DISK_GIB = 20;
 
 export const OPENSTACK_IMAGE_FORMATS = ['qcow2', 'raw', 'vmdk', 'vhd', 'iso'] as const;
+export const OPENSTACK_HW_DISK_BUS_VALUES = ['virtio', 'sata', 'ide', 'scsi'] as const;
+export const OPENSTACK_HW_VIF_MODEL_VALUES = ['virtio', 'e1000', 'rtl8139'] as const;
+export const OPENSTACK_HW_MACHINE_TYPE_VALUES = ['pc', 'q35'] as const;
+export const OPENSTACK_HW_VIDEO_MODEL_VALUES = ['cirrus', 'vga', 'qxl', 'virtio'] as const;
+export const OPENSTACK_OS_TYPE_VALUES = ['linux', 'windows'] as const;
+export const OPENSTACK_QEMU_GUEST_AGENT_VALUES = ['yes', 'no'] as const;
+export const OPENSTACK_COMPATIBILITY_PRESETS = ['default', 'legacy_os'] as const;
+
+export type OpenStackCompatibilityPreset = (typeof OPENSTACK_COMPATIBILITY_PRESETS)[number];
+
+export type OpenStackGlanceHardwareProperties = {
+  hw_disk_bus?: (typeof OPENSTACK_HW_DISK_BUS_VALUES)[number];
+  hw_vif_model?: (typeof OPENSTACK_HW_VIF_MODEL_VALUES)[number];
+  hw_machine_type?: (typeof OPENSTACK_HW_MACHINE_TYPE_VALUES)[number];
+  hw_video_model?: (typeof OPENSTACK_HW_VIDEO_MODEL_VALUES)[number];
+  os_type?: (typeof OPENSTACK_OS_TYPE_VALUES)[number];
+  hw_qemu_guest_agent?: (typeof OPENSTACK_QEMU_GUEST_AGENT_VALUES)[number];
+};
+
+export type OpenStackHardwarePropertiesInput = {
+  compatibilityPreset?: OpenStackCompatibilityPreset;
+  osType?: string;
+  hwDiskBus?: string;
+  hwVifModel?: string;
+  hwMachineType?: string;
+  hwVideoModel?: string;
+  hwQemuGuestAgent?: string;
+};
+
+export const LEGACY_OS_GLANCE_PROPERTIES: Readonly<Pick<
+  OpenStackGlanceHardwareProperties,
+  'hw_disk_bus' | 'hw_vif_model' | 'hw_machine_type' | 'hw_video_model'
+>> = {
+  hw_disk_bus: 'ide',
+  hw_vif_model: 'e1000',
+  hw_machine_type: 'pc',
+  hw_video_model: 'vga',
+};
+
+function assertAllowedProperty<T extends string>(
+  value: string | undefined,
+  allowed: readonly T[],
+  fieldName: string,
+): T | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (!(allowed as readonly string[]).includes(normalized)) {
+    throw new BadRequestException(`无效的 Glance 硬件属性 ${fieldName}：允许值 ${allowed.join(' / ')}。`);
+  }
+  return normalized as T;
+}
+
+export function resolveOpenStackHardwareProperties(
+  input: OpenStackHardwarePropertiesInput,
+): OpenStackGlanceHardwareProperties {
+  const result: OpenStackGlanceHardwareProperties = {};
+  if (input.compatibilityPreset !== undefined) {
+    assertAllowedProperty(input.compatibilityPreset, OPENSTACK_COMPATIBILITY_PRESETS, 'compatibilityPreset');
+    if (input.compatibilityPreset === 'legacy_os') {
+      Object.assign(result, LEGACY_OS_GLANCE_PROPERTIES);
+    }
+  }
+  const hwDiskBus = assertAllowedProperty(input.hwDiskBus, OPENSTACK_HW_DISK_BUS_VALUES, 'hw_disk_bus');
+  const hwVifModel = assertAllowedProperty(input.hwVifModel, OPENSTACK_HW_VIF_MODEL_VALUES, 'hw_vif_model');
+  const hwMachineType = assertAllowedProperty(input.hwMachineType, OPENSTACK_HW_MACHINE_TYPE_VALUES, 'hw_machine_type');
+  const hwVideoModel = assertAllowedProperty(input.hwVideoModel, OPENSTACK_HW_VIDEO_MODEL_VALUES, 'hw_video_model');
+  const osType = assertAllowedProperty(input.osType, OPENSTACK_OS_TYPE_VALUES, 'os_type');
+  const hwQemuGuestAgent = assertAllowedProperty(
+    input.hwQemuGuestAgent,
+    OPENSTACK_QEMU_GUEST_AGENT_VALUES,
+    'hw_qemu_guest_agent',
+  );
+
+  if (hwDiskBus) result.hw_disk_bus = hwDiskBus;
+  if (hwVifModel) result.hw_vif_model = hwVifModel;
+  if (hwMachineType) result.hw_machine_type = hwMachineType;
+  if (hwVideoModel) result.hw_video_model = hwVideoModel;
+  if (osType) result.os_type = osType;
+  if (hwQemuGuestAgent) result.hw_qemu_guest_agent = hwQemuGuestAgent;
+  return result;
+}
+
+export function extractOpenStackHardwareProperties(
+  image: Pick<OpenStackImage, 'osType' | 'properties'>,
+): OpenStackGlanceHardwareProperties {
+  const props = image.properties ?? {};
+  const pick = <T extends string>(raw: unknown, allowed: readonly T[]): T | undefined => {
+    if (typeof raw !== 'string') return undefined;
+    const normalized = raw.trim().toLowerCase();
+    return (allowed as readonly string[]).includes(normalized) ? (normalized as T) : undefined;
+  };
+  const hw_disk_bus = pick(props.hw_disk_bus, OPENSTACK_HW_DISK_BUS_VALUES);
+  const hw_vif_model = pick(props.hw_vif_model, OPENSTACK_HW_VIF_MODEL_VALUES);
+  const hw_machine_type = pick(props.hw_machine_type, OPENSTACK_HW_MACHINE_TYPE_VALUES);
+  const hw_video_model = pick(props.hw_video_model, OPENSTACK_HW_VIDEO_MODEL_VALUES);
+  const os_type = pick(image.osType ?? props.os_type, OPENSTACK_OS_TYPE_VALUES);
+  const hw_qemu_guest_agent = pick(props.hw_qemu_guest_agent, OPENSTACK_QEMU_GUEST_AGENT_VALUES);
+  return {
+    ...(hw_disk_bus ? { hw_disk_bus } : {}),
+    ...(hw_vif_model ? { hw_vif_model } : {}),
+    ...(hw_machine_type ? { hw_machine_type } : {}),
+    ...(hw_video_model ? { hw_video_model } : {}),
+    ...(os_type ? { os_type } : {}),
+    ...(hw_qemu_guest_agent ? { hw_qemu_guest_agent } : {}),
+  };
+}
 
 export type OpenStackImageClientContext = {
   accessKeyId: string;
@@ -20,6 +127,7 @@ export type OpenStackImageClientContext = {
 
 export type OpenStackBlockDeviceMappingInfo = {
   snapshotIds: string[];
+  bootVolumeSizeGiB: number | null;
   maxVolumeSizeGiB: number | null;
 };
 
@@ -168,6 +276,7 @@ export function parseOpenStackBlockDeviceMapping(
 
   const snapshotIds: string[] = [];
   const seen = new Set<string>();
+  let bootVolumeSizeGiB: number | null = null;
   let maxVolumeSizeGiB: number | null = null;
 
   const addSnapshotId = (rawId: unknown) => {
@@ -183,20 +292,24 @@ export function parseOpenStackBlockDeviceMapping(
     const volumeSize = readPositiveNumber(entry.volume_size ?? entry.volumeSize);
     if (volumeSize !== null) {
       const ceiled = Math.ceil(volumeSize);
+      const bootIndex = entry.boot_index ?? entry.bootIndex;
+      if (bootIndex === 0 || bootIndex === '0') {
+        bootVolumeSizeGiB = ceiled;
+      }
       maxVolumeSizeGiB = maxVolumeSizeGiB === null ? ceiled : Math.max(maxVolumeSizeGiB, ceiled);
     }
   }
 
   addSnapshotId(properties.snapshot_id ?? properties.cinder_snapshot_id);
 
-  return { snapshotIds, maxVolumeSizeGiB };
+  return { snapshotIds, bootVolumeSizeGiB, maxVolumeSizeGiB };
 }
 
 /**
  * Computes minimum system disk size (GiB) for an OpenStack Glance image, guaranteeing >= 1 GiB
  * (never persisting 0 GiB which would fail downstream flavor/volume launches):
  * 1. Glance `min_disk` (> 0)
- * 2. Cinder `block_device_mapping[].volume_size` (> 0, critical for 0-byte BFV snapshot images)
+ * 2. Cinder `block_device_mapping` root (`boot_index === 0`) or max `volume_size` (> 0)
  * 3. `Math.ceil((virtual_size || size) / 1GiB)` (> 0)
  * 4. Explicit fallback disk size (e.g. source volume/flavor size or import systemDiskSize, > 0)
  * 5. Floor default of 20 GiB
@@ -211,8 +324,9 @@ export function resolveOpenStackImageDiskSizeGiB(
   }
 
   const bdm = parseOpenStackBlockDeviceMapping(image);
-  if (bdm.maxVolumeSizeGiB !== null && bdm.maxVolumeSizeGiB > 0) {
-    return bdm.maxVolumeSizeGiB;
+  const bdmSize = bdm.bootVolumeSizeGiB ?? bdm.maxVolumeSizeGiB;
+  if (bdmSize !== null && bdmSize > 0) {
+    return bdmSize;
   }
 
   const virtualBytes = readPositiveNumber(image.virtualSize);

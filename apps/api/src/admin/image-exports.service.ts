@@ -4,6 +4,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -38,6 +39,9 @@ const DEFAULT_EXPORT_CONTAINER = 'cyber-range-image-exports';
 const DEFAULT_EXPORT_TTL_SECONDS = 3600;
 const MIN_EXPORT_TTL_SECONDS = 60;
 const MAX_EXPORT_TTL_SECONDS = 86_400;
+const EXPORT_TRANSFER_GRACE_SECONDS = 1800;
+const MAX_EXPORT_TASKS = 500;
+const MAX_CONCURRENT_EXPORTS_PER_USER = 3;
 
 export type ImageExportMode = 'swift_temp_url' | 'stream_proxy';
 export type ImageExportStatus = 'exporting' | 'ready' | 'failed' | 'cancelled' | 'expired';
@@ -61,6 +65,7 @@ type ImageExportTaskRecord = {
   objectKey: string | null;
   downloadUrl: string | null;
   sizeBytes: number | null;
+  ttlSeconds: number;
   expiresAt: Date;
   completedAt: Date | null;
   objectDeletedAt: Date | null;
@@ -163,10 +168,17 @@ export class ImageExportsService {
     const defaultFileName = `${displayName}.${diskFormat}`;
     const fileName = sanitizeDownloadFilename(input.fileName?.trim() || defaultFileName);
 
+    this.pruneStaleTasks();
+    const activeForUser = [...this.tasks.values()].filter(
+      (existing) => existing.ownerUserId === currentUser.id && existing.status === 'exporting',
+    ).length;
+    if (activeForUser >= MAX_CONCURRENT_EXPORTS_PER_USER) {
+      throw new ConflictException(`当前已有 ${MAX_CONCURRENT_EXPORTS_PER_USER} 个正在进行的镜像导出任务，请等待完成后再发起新导出。`);
+    }
+
     const ttlSeconds = this.resolveExportTtlSeconds(input.ttlSeconds);
     const now = new Date();
     const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
-    const expiresAtEpochSec = Math.floor(expiresAt.getTime() / 1000);
     const id = `imgexp-${randomUUID()}`;
 
     const hasSwift = await swiftClient.hasObjectStorage(snapshot.regionId).catch(() => false);
@@ -191,6 +203,7 @@ export class ImageExportsService {
         objectKey: null,
         downloadUrl: `/admin/image-exports/${id}/download-stream`,
         sizeBytes: typeof glanceImage.size === 'number' && glanceImage.size > 0 ? glanceImage.size : null,
+        ttlSeconds,
         expiresAt,
         completedAt: now,
         objectDeletedAt: null,
@@ -205,7 +218,10 @@ export class ImageExportsService {
     }
 
     const containerName = this.readExportContainerName();
-    const objectKey = `exports/${workspaceId}/${id}/${expiresAtEpochSec}/${fileName}`;
+    // Object expiry embeds transfer grace so large multi-GB transfers do not expire mid-upload;
+    // TempURL expiresAt is recomputed once transfer completes so the user always gets the full ttlSeconds.
+    const objectDeleteAtEpochSec = Math.floor(now.getTime() / 1000) + ttlSeconds + EXPORT_TRANSFER_GRACE_SECONDS;
+    const objectKey = `exports/${workspaceId}/${id}/${objectDeleteAtEpochSec}/${fileName}`;
     const task: ImageExportTaskRecord = {
       id,
       cloudProvider: 'openstack',
@@ -225,6 +241,7 @@ export class ImageExportsService {
       objectKey,
       downloadUrl: null,
       sizeBytes: typeof glanceImage.size === 'number' && glanceImage.size > 0 ? glanceImage.size : null,
+      ttlSeconds,
       expiresAt,
       completedAt: null,
       objectDeletedAt: null,
@@ -244,7 +261,7 @@ export class ImageExportsService {
       clientConfig,
       osClient,
       swiftClient,
-      expiresAtEpochSec,
+      objectDeleteAtEpochSec,
       abortController,
     }).finally(() => {
       this.activeControllers.delete(id);
@@ -342,10 +359,21 @@ export class ImageExportsService {
 
     const clientConfig = this.toClientConfig(context, task.regionId);
     const osClient = createOpenStackImageClient(context, task.regionId);
-    const glanceDownload = await openGlanceImageDownloadStream(osClient, clientConfig, task.imageId, {
-      regionId: task.regionId,
-      abortSignal,
-    });
+    let glanceDownload: Awaited<ReturnType<typeof openGlanceImageDownloadStream>>;
+    try {
+      glanceDownload = await openGlanceImageDownloadStream(osClient, clientConfig, task.imageId, {
+        regionId: task.regionId,
+        abortSignal,
+      });
+    } catch (error) {
+      throw new BadGatewayException(
+        sanitizeOpenStackErrorMessage(
+          error,
+          [context.accessKeyId, context.accessKeySecret],
+          'OpenStack Glance 镜像流下载启动失败',
+        ),
+      );
+    }
 
     res.setHeader('Content-Type', glanceDownload.contentType || 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="${task.fileName}"`);
@@ -367,7 +395,7 @@ export class ImageExportsService {
     } catch (error) {
       glanceDownload.abort();
       if (!res.headersSent) {
-        throw new BadRequestException(
+        throw new BadGatewayException(
           sanitizeOpenStackErrorMessage(
             error,
             [context.accessKeyId, context.accessKeySecret],
@@ -444,7 +472,7 @@ export class ImageExportsService {
                 const expirySec = parseSwiftExportExpiryFromKey(obj.name);
                 if (expirySec !== null && expirySec <= nowEpochSec) {
                   await swiftClient
-                    .deleteObject(containerName, obj.name, { regionId: context.regionId, ignoreNotFound: true })
+                    .deleteSloObject(containerName, obj.name, { regionId: context.regionId, ignoreNotFound: true })
                     .catch(() => undefined);
                   cleanedSwiftObjects += 1;
                 }
@@ -468,12 +496,13 @@ export class ImageExportsService {
     clientConfig: OpenStackClientConfig;
     osClient: ReturnType<typeof createOpenStackImageClient>;
     swiftClient: OpenStackSwiftClient;
-    expiresAtEpochSec: number;
+    objectDeleteAtEpochSec: number;
     abortController: AbortController;
   }): Promise<void> {
-    const { task, context, clientConfig, osClient, swiftClient, expiresAtEpochSec, abortController } = input;
+    const { task, context, clientConfig, osClient, swiftClient, objectDeleteAtEpochSec, abortController } = input;
     let tempUrlKey: string | undefined;
     let glanceDownload: Awaited<ReturnType<typeof openGlanceImageDownloadStream>> | null = null;
+    let byteCounter: Transform | null = null;
     let transferredBytes = 0;
 
     const isCancelled = () => abortController.signal.aborted || task.status === 'cancelled';
@@ -483,43 +512,80 @@ export class ImageExportsService {
         return;
       }
       await swiftClient.ensureContainer(task.containerName!, task.regionId);
+      if (isCancelled()) return;
       tempUrlKey = await swiftClient.ensureAccountTempUrlKey(task.regionId);
+      if (isCancelled()) return;
       const endpointUrl = await swiftClient.getEndpointUrl(task.regionId);
+      if (isCancelled()) return;
 
       glanceDownload = await openGlanceImageDownloadStream(osClient, clientConfig, task.imageId, {
         regionId: task.regionId,
         abortSignal: abortController.signal,
       });
+      if (isCancelled()) {
+        glanceDownload.abort();
+        return;
+      }
 
-      const byteCounter = new Transform({
+      const sourceStream = glanceDownload.stream;
+      let sourceFailed: Error | null = null;
+      const counter = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           transferredBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
           callback(null, chunk);
         },
       });
-      glanceDownload.stream.on('error', (err) => {
-        if (!byteCounter.destroyed) byteCounter.destroy(err);
-      });
-      glanceDownload.stream.pipe(byteCounter);
+      byteCounter = counter;
+      // Guard prevents ERR_UNHANDLED_ERROR if source errors before consumer attaches its listener.
+      counter.on('error', () => undefined);
 
-      await swiftClient.putObjectStream(task.containerName!, task.objectKey!, byteCounter, {
-        regionId: task.regionId,
-        contentType: glanceDownload.contentType || 'application/octet-stream',
-        ...(glanceDownload.contentLength !== undefined ? { contentLength: glanceDownload.contentLength } : {}),
-        deleteAtEpochSec: expiresAtEpochSec,
-        metadata: {
-          'export-id': task.id,
-          'workspace-id': task.cloudWorkspaceId,
-          'owner-user-id': task.ownerUserId,
-          'expires-at': task.expiresAt.toISOString(),
-        },
-        abortSignal: abortController.signal,
-      });
+      const onSourceError = (err: Error) => {
+        sourceFailed = err;
+        if (!counter.destroyed) counter.destroy(err);
+      };
+      const onSourceClose = () => {
+        if (!sourceStream.readableEnded && !counter.destroyed) {
+          const err = new Error('OpenStack Glance 镜像源流提前中断');
+          sourceFailed = err;
+          counter.destroy(err);
+        }
+      };
+      sourceStream.on('error', onSourceError);
+      sourceStream.once('close', onSourceClose);
+      sourceStream.pipe(counter);
+
+      try {
+        await swiftClient.putObjectStream(task.containerName!, task.objectKey!, counter, {
+          regionId: task.regionId,
+          contentType: glanceDownload.contentType || 'application/octet-stream',
+          ...(glanceDownload.contentLength !== undefined ? { contentLength: glanceDownload.contentLength } : {}),
+          deleteAtEpochSec: objectDeleteAtEpochSec,
+          metadata: {
+            'export-id': task.id,
+            'workspace-id': task.cloudWorkspaceId,
+            'owner-user-id': task.ownerUserId,
+            'expires-at': new Date(objectDeleteAtEpochSec * 1000).toISOString(),
+          },
+          abortSignal: abortController.signal,
+        });
+      } finally {
+        sourceStream.off('error', onSourceError);
+        sourceStream.off('close', onSourceClose);
+      }
+
+      if (sourceFailed) {
+        throw sourceFailed;
+      }
 
       if (isCancelled()) {
         await this.deleteSwiftObjectBestEffort(task);
         return;
       }
+
+      // Compute final TempURL expiry AFTER upload completes so large transfers never eat download TTL.
+      const completedAt = new Date();
+      const readyExpiresAt = new Date(completedAt.getTime() + task.ttlSeconds * 1000);
+      const readyExpiresEpochSec = Math.floor(readyExpiresAt.getTime() / 1000);
 
       const tempUrl = swiftClient.generateTempUrl({
         endpointUrl,
@@ -527,18 +593,22 @@ export class ImageExportsService {
         objectKey: task.objectKey!,
         tempUrlKey,
         method: 'GET',
-        expiresAtEpochSec,
+        expiresAtEpochSec: readyExpiresEpochSec,
         filename: task.fileName,
         publicBaseUrl: process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL?.trim() || undefined,
       });
 
       task.status = 'ready';
+      task.expiresAt = readyExpiresAt;
       task.downloadUrl = tempUrl;
       task.sizeBytes = transferredBytes > 0 ? transferredBytes : glanceDownload.contentLength ?? task.sizeBytes;
-      task.completedAt = new Date();
+      task.completedAt = completedAt;
       task.errorMessage = null;
-      task.updatedAt = new Date();
+      task.updatedAt = completedAt;
     } catch (error) {
+      if (byteCounter && !byteCounter.destroyed) {
+        byteCounter.destroy();
+      }
       glanceDownload?.abort();
       await this.deleteSwiftObjectBestEffort(task);
 
@@ -568,7 +638,7 @@ export class ImageExportsService {
       );
       if (context.provider !== 'openstack' || !context.providerConfig) return false;
       const swiftClient = new OpenStackSwiftClient(this.toClientConfig(context, task.regionId));
-      await swiftClient.deleteObject(task.containerName, task.objectKey, {
+      await swiftClient.deleteSloObject(task.containerName, task.objectKey, {
         regionId: task.regionId,
         ignoreNotFound: true,
       });
@@ -577,6 +647,24 @@ export class ImageExportsService {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private pruneStaleTasks(): void {
+    const now = new Date();
+    for (const [id, task] of this.tasks.entries()) {
+      if (task.status === 'ready' && task.expiresAt <= now) {
+        task.status = 'expired';
+        task.downloadUrl = null;
+      }
+    }
+    if (this.tasks.size < MAX_EXPORT_TASKS) return;
+    const removable = [...this.tasks.values()]
+      .filter((task) => task.status !== 'exporting' && (task.objectDeletedAt !== null || task.mode === 'stream_proxy' || task.status === 'failed' || task.status === 'cancelled'))
+      .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime());
+    for (const candidate of removable) {
+      if (this.tasks.size < MAX_EXPORT_TASKS) break;
+      this.tasks.delete(candidate.id);
     }
   }
 
@@ -693,6 +781,9 @@ export class ImageExportsService {
     }
     if (credentials.cloudWorkspaceId && credentials.cloudWorkspaceId !== workspaceId) {
       throw new ForbiddenException('云账号上下文与当前工作空间不匹配。');
+    }
+    if (snapshot.accountUid && credentials.accountUid !== snapshot.accountUid) {
+      throw new ForbiddenException('云账号上下文与镜像归属账号不一致。');
     }
     return credentials;
   }

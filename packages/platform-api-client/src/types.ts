@@ -29,6 +29,16 @@ export type CloudWorkspaceCapabilities = {
   platformBackup?: boolean;
 };
 
+export type OpenStackCompatibilityPreset = 'default' | 'legacy_os';
+export type OpenStackGlanceHardwareProperties = {
+  hw_disk_bus?: 'virtio' | 'sata' | 'ide' | 'scsi';
+  hw_vif_model?: 'virtio' | 'e1000' | 'rtl8139';
+  hw_machine_type?: 'pc' | 'q35';
+  hw_video_model?: 'cirrus' | 'vga' | 'qxl' | 'virtio';
+  os_type?: 'linux' | 'windows';
+  hw_qemu_guest_agent?: 'yes' | 'no';
+};
+export type ImageImportUploadStrategy = 'auto' | 'stream' | 'swift_slo';
 export type ImageExportMode = 'swift_temp_url' | 'stream_proxy';
 export type ImageExportStatus = 'exporting' | 'ready' | 'failed' | 'cancelled' | 'expired';
 export type CreateImageExportInput = {

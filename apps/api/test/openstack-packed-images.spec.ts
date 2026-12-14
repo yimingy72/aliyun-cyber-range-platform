@@ -487,4 +487,70 @@ describe('OpenStack packed-image lifecycle (ephemeral & Cinder boot-from-volume)
       expect(artifact.errorMessage).not.toContain(CONTEXT.accessKeySecret);
     });
   });
+
+  it('recovers missing imageId by PackedImageArtifactId Glance metadata and fails orphaned tasks after timeout (P1-7)', async () => {
+    const { repository, service, range } = await createFixture();
+    const listImagesSpy = jest.spyOn(OpenStackClient.prototype, 'listImages');
+    const getImageSpy = jest.spyOn(OpenStackClient.prototype, 'getImage');
+
+    await runInCloudWorkspace(SPACE, async () => {
+      const artifact = await repository.createPackedImageArtifact({
+        cloudProvider: 'openstack',
+        cloudAccountContextId: CONTEXT.id,
+        cloudAccountUid: CONTEXT.accountUid,
+        regionId: CONTEXT.regionId,
+        ownerUserId: OWNER.id,
+        sourceRangeInstanceId: range.id,
+        sourceHostKey: 'web',
+        sourceInstanceId: SERVER_ID,
+        sourceDiskIds: [],
+      });
+      await repository.updatePackedImageArtifact(artifact.id, { status: 'creating' });
+
+      const recoveredImage = makeGlanceImage({
+        id: PACKED_IMAGE_ID,
+        name: 'Recovered Packed Image',
+        status: 'active',
+        minDisk: 20,
+        properties: { PackedImageArtifactId: artifact.id },
+      });
+      listImagesSpy.mockResolvedValueOnce([recoveredImage]);
+      getImageSpy.mockResolvedValueOnce(recoveredImage);
+
+      await service.refresh(artifact.id);
+      const recovered = (await repository.getPackedImageArtifact(artifact.id))!;
+      expect(recovered.imageId).toBe(PACKED_IMAGE_ID);
+      expect(recovered.status).toBe('available');
+      expect(listImagesSpy).toHaveBeenCalledWith({ visibility: 'private' }, 'RegionOne');
+
+      const originalTimeout = process.env.OPENSTACK_PACK_ORPHAN_TIMEOUT_MS;
+      process.env.OPENSTACK_PACK_ORPHAN_TIMEOUT_MS = '1';
+      try {
+        const orphan = await repository.createPackedImageArtifact({
+          cloudProvider: 'openstack',
+          cloudAccountContextId: CONTEXT.id,
+          cloudAccountUid: CONTEXT.accountUid,
+          regionId: CONTEXT.regionId,
+          ownerUserId: OWNER.id,
+          sourceRangeInstanceId: range.id,
+          sourceHostKey: 'web',
+          sourceInstanceId: SERVER_ID,
+          sourceDiskIds: [],
+        });
+        await repository.updatePackedImageArtifact(orphan.id, { status: 'creating' });
+        await new Promise((r) => setTimeout(r, 10));
+        listImagesSpy.mockResolvedValueOnce([]);
+
+        await service.refresh(orphan.id);
+        const failedOrphan = (await repository.getPackedImageArtifact(orphan.id))!;
+        expect(failedOrphan.status).toBe('failed');
+        expect(readPackedImageDiagnostic(failedOrphan.errorMessage)).toMatchObject({
+          cloudErrorCode: 'ImageNotFound',
+        });
+      } finally {
+        if (originalTimeout === undefined) delete process.env.OPENSTACK_PACK_ORPHAN_TIMEOUT_MS;
+        else process.env.OPENSTACK_PACK_ORPHAN_TIMEOUT_MS = originalTimeout;
+      }
+    });
+  });
 });

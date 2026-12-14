@@ -228,6 +228,10 @@ export class AdminAuthGuard implements CanActivate {
     }
     if (/^\/admin\/image-catalog\/custom\/[^/]+$/.test(pathname) && method === 'DELETE') return true;
 
+    if (/^\/admin\/platform-images\/[^/]+\/openstack-properties$/.test(pathname) && method === 'GET') {
+      return true;
+    }
+
     if (/^\/admin\/platform-images\/[^/]+$/.test(pathname) && (method === 'PATCH' || method === 'DELETE')) {
       return true;
     }

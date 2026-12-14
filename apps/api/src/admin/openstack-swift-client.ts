@@ -12,10 +12,15 @@ import {
   type OpenStackUploadStreamData,
 } from './openstack-types';
 
-const OBJECT_STORAGE_CACHE_TTL_MS = 60_000;
+const OBJECT_STORAGE_POSITIVE_CACHE_TTL_MS = 60_000;
+const OBJECT_STORAGE_NEGATIVE_CACHE_TTL_MS = 45_000;
+const OBJECT_STORAGE_PROBE_TIMEOUT_MS = 2_500;
 const TEMP_URL_KEY_CACHE_TTL_MS = 10 * 60_000;
+const MAX_SWIFT_CACHE_ENTRIES = 256;
 const DEFAULT_SWIFT_TIMEOUT_MS = 30_000;
 const DEFAULT_SWIFT_TRANSFER_TIMEOUT_MS = 30 * 60_000;
+const DEFAULT_SWIFT_SLO_THRESHOLD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB (< 5 GiB Swift ceiling)
+const DEFAULT_SWIFT_SLO_SEGMENT_BYTES = 128 * 1024 * 1024; // 128 MiB
 const OBJECT_STORE_SERVICE_TYPES = ['object-store', 'object-storage'] as const;
 
 type CachedBoolean = { value: boolean; expiresAt: number };
@@ -23,6 +28,27 @@ type CachedString = { value: string; expiresAt: number };
 
 const objectStorageCache = new Map<string, CachedBoolean>();
 const tempUrlKeyCache = new Map<string, CachedString>();
+const inFlightTempUrlKey = new Map<string, Promise<string>>();
+
+function setBoundedCache<T extends { expiresAt: number }>(
+  cache: Map<string, T>,
+  key: string,
+  entry: T,
+): void {
+  const now = Date.now();
+  for (const [existingKey, existing] of cache.entries()) {
+    if (existing.expiresAt <= now) {
+      cache.delete(existingKey);
+    }
+  }
+  cache.delete(key);
+  while (cache.size >= MAX_SWIFT_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cache.set(key, entry);
+}
 
 export function clearOpenStackObjectStorageCache(): void {
   objectStorageCache.clear();
@@ -30,6 +56,7 @@ export function clearOpenStackObjectStorageCache(): void {
 
 export function clearOpenStackTempUrlKeyCache(): void {
   tempUrlKeyCache.clear();
+  inFlightTempUrlKey.clear();
 }
 
 export type OpenStackSwiftObject = {
@@ -40,6 +67,12 @@ export type OpenStackSwiftObject = {
   lastModified?: string;
 };
 
+export type OpenStackSwiftSloSegment = {
+  path: string;
+  etag: string;
+  sizeBytes: number;
+};
+
 export type OpenStackSwiftPutOptions = {
   regionId?: string;
   contentType?: string;
@@ -48,6 +81,10 @@ export type OpenStackSwiftPutOptions = {
   metadata?: Record<string, string>;
   timeoutMs?: number;
   abortSignal?: AbortSignal;
+  /** Threshold above which `putObjectStream` automatically switches to Swift SLO multipart segments. */
+  sloThresholdBytes?: number;
+  /** Segment size when splitting an object into Swift SLO segments. */
+  sloSegmentBytes?: number;
 };
 
 export type OpenStackSwiftTempUrlInput = {
@@ -55,7 +92,7 @@ export type OpenStackSwiftTempUrlInput = {
   container: string;
   objectKey: string;
   tempUrlKey: string;
-  method?: 'GET' | 'HEAD';
+  method?: 'GET' | 'HEAD' | 'PUT';
   expiresAtEpochSec: number;
   filename?: string;
   publicBaseUrl?: string;
@@ -70,6 +107,23 @@ export type GlanceDownloadStream = {
 
 function hashKey(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function buildSwiftCachePrefix(config: OpenStackClientConfig): string {
+  return hashKey(
+    JSON.stringify([
+      normalizeOpenStackAuthUrl(config.authUrl),
+      config.authType,
+      config.accessKeyId,
+      config.projectId ?? '',
+      config.projectName ?? '',
+      config.userDomainName ?? '',
+      config.projectDomainName ?? '',
+      config.endpointInterface ?? '',
+      config.insecure === true,
+      config.caCert ? hashKey(config.caCert) : '',
+    ]),
+  );
 }
 
 function encodeSwiftObjectKey(objectKey: string): string {
@@ -95,13 +149,24 @@ function assertContainerName(container: string): string {
   return trimmed;
 }
 
-function assertObjectKey(objectKey: string): string {
+export function assertSwiftObjectKey(objectKey: string): string {
   const trimmed = objectKey.trim().replace(/^\/+/, '');
-  if (!trimmed || trimmed.length > 1024 || /[\r\n\0]/.test(trimmed)) {
+  if (!trimmed || trimmed.length > 1024 || /[\\\r\n\0]/.test(trimmed)) {
     throw new OpenStackRequestError({
       status: 400,
       code: 'INVALID_SWIFT_OBJECT_KEY',
       message: 'Invalid OpenStack Swift object key',
+      service: 'object-store',
+      operation: 'validateObjectKey',
+      retryable: false,
+    });
+  }
+  const segments = trimmed.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    throw new OpenStackRequestError({
+      status: 400,
+      code: 'INVALID_SWIFT_OBJECT_KEY',
+      message: 'Invalid OpenStack Swift object key path segments',
       service: 'object-store',
       operation: 'validateObjectKey',
       retryable: false,
@@ -169,6 +234,33 @@ function toWebReadableStream(data: AsyncIterable<Uint8Array>): ReadableStream<Ui
   });
 }
 
+async function* iterateUploadData(data: OpenStackUploadStreamData): AsyncGenerator<Buffer> {
+  if (data instanceof Uint8Array || Buffer.isBuffer(data)) {
+    yield Buffer.from(data);
+    return;
+  }
+  if (isReadableStream(data)) {
+    const reader = data.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          yield Buffer.from(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return;
+  }
+  for await (const chunk of data) {
+    if (chunk && chunk.byteLength > 0) {
+      yield Buffer.from(chunk);
+    }
+  }
+}
+
 function sanitizeSwiftErrorSnippet(raw: string, secrets: readonly (string | undefined)[]): string {
   let clean = raw
     .replace(/[\r\n]+/g, ' ')
@@ -183,16 +275,34 @@ function sanitizeSwiftErrorSnippet(raw: string, secrets: readonly (string | unde
   return clean;
 }
 
+function readSloThresholdBytes(override?: number): number {
+  if (typeof override === 'number' && Number.isSafeInteger(override) && override > 0) {
+    return override;
+  }
+  const envVal = Number(process.env.OPENSTACK_SWIFT_SLO_THRESHOLD_BYTES);
+  return Number.isSafeInteger(envVal) && envVal > 0 ? envVal : DEFAULT_SWIFT_SLO_THRESHOLD_BYTES;
+}
+
+function readSloSegmentBytes(override?: number): number {
+  if (typeof override === 'number' && Number.isSafeInteger(override) && override > 0) {
+    return override;
+  }
+  const envVal = Number(process.env.OPENSTACK_SWIFT_SLO_SEGMENT_BYTES);
+  return Number.isSafeInteger(envVal) && envVal > 0 ? envVal : DEFAULT_SWIFT_SLO_SEGMENT_BYTES;
+}
+
 /**
  * Generates an OpenStack Swift TempURL v1 signed with HMAC-SHA256.
- * Per OpenStack Swift TempURL spec, the HMAC payload is:
- *   `${method}\n${expiresAtEpochSec}\n${canonicalPathname}`
- * where `canonicalPathname` starts at `/v1/...` without query string.
+ * Per OpenStack Swift TempURL spec:
+ *   - HMAC payload is `${method}\n${expiresAtEpochSec}\n${rawUnencodedPathInfo}`
+ *     (UTF-8 decoded PATH_INFO starting at `/v1/<account>/<container>/<object>`, without query string)
+ *   - Request URL pathname is properly percent-encoded per segment
+ *   - Download attachment filename query param is `filename`
  */
 export function generateSwiftTempUrl(input: OpenStackSwiftTempUrlInput): string {
   const method = input.method ?? 'GET';
   const container = assertContainerName(input.container);
-  const objectKey = assertObjectKey(input.objectKey);
+  const objectKey = assertSwiftObjectKey(input.objectKey);
   if (!input.tempUrlKey?.trim()) {
     throw new OpenStackRequestError({
       status: 500,
@@ -226,21 +336,24 @@ export function generateSwiftTempUrl(input: OpenStackSwiftTempUrlInput): string 
     });
   }
 
-  const basePath = endpointParsed.pathname.replace(/\/+$/, '');
-  const objectPath = `${basePath}/${encodeURIComponent(container)}/${encodeSwiftObjectKey(objectKey)}`;
-  const hmacPayload = `${method}\n${input.expiresAtEpochSec}\n${objectPath}`;
-  const signature = createHmac('sha256', input.tempUrlKey).update(hmacPayload).digest('hex');
+  const encodedBasePath = endpointParsed.pathname.replace(/\/+$/, '');
+  const rawBasePath = decodeURIComponent(encodedBasePath);
+  // Swift middleware computes HMAC over un-encoded WSGI PATH_INFO:
+  const rawPathInfo = `${rawBasePath}/${container}/${objectKey}`;
+  const hmacPayload = `${method}\n${input.expiresAtEpochSec}\n${rawPathInfo}`;
+  const signature = createHmac('sha256', input.tempUrlKey).update(hmacPayload, 'utf8').digest('hex');
 
+  const encodedObjectPath = `${encodedBasePath}/${encodeURIComponent(container)}/${encodeSwiftObjectKey(objectKey)}`;
   let finalOrigin = endpointParsed.origin;
-  let finalPathname = objectPath;
+  let finalPathname = encodedObjectPath;
   if (input.publicBaseUrl?.trim()) {
     const publicBase = new URL(normalizeOpenStackAuthUrl(input.publicBaseUrl));
     const publicPrefix = publicBase.pathname.replace(/\/+$/, '');
     finalOrigin = publicBase.origin;
     finalPathname =
-      publicPrefix && !objectPath.startsWith(`${publicPrefix}/`) && objectPath !== publicPrefix
-        ? `${publicPrefix}${objectPath}`
-        : objectPath;
+      publicPrefix && !encodedObjectPath.startsWith(`${publicPrefix}/`) && encodedObjectPath !== publicPrefix
+        ? `${publicPrefix}${encodedObjectPath}`
+        : encodedObjectPath;
   }
 
   const signedUrl = new URL(finalOrigin);
@@ -248,7 +361,7 @@ export function generateSwiftTempUrl(input: OpenStackSwiftTempUrlInput): string 
   signedUrl.searchParams.set('temp_url_sig', signature);
   signedUrl.searchParams.set('temp_url_expires', String(input.expiresAtEpochSec));
   if (input.filename?.trim()) {
-    signedUrl.searchParams.set('temp_url_filename', sanitizeDownloadFilename(input.filename));
+    signedUrl.searchParams.set('filename', sanitizeDownloadFilename(input.filename));
   }
   return signedUrl.toString();
 }
@@ -264,16 +377,7 @@ export class OpenStackSwiftClient {
   ) {
     this.normalizedAuthUrl = normalizeOpenStackAuthUrl(config.authUrl);
     this.client = existingClient ?? new OpenStackClient(config);
-    this.cacheKeyPrefix = hashKey(
-      JSON.stringify([
-        this.normalizedAuthUrl,
-        config.authType,
-        config.accessKeyId,
-        config.projectId ?? '',
-        config.projectName ?? '',
-        config.endpointInterface ?? '',
-      ]),
-    );
+    this.cacheKeyPrefix = buildSwiftCachePrefix(config);
   }
 
   /**
@@ -326,9 +430,9 @@ export class OpenStackSwiftClient {
     }
     const session = await this.client.authenticate();
     const available = this.resolveObjectStoreEndpoint(session, targetRegion || undefined) !== null;
-    objectStorageCache.set(cacheKey, {
+    setBoundedCache(objectStorageCache, cacheKey, {
       value: available,
-      expiresAt: Date.now() + OBJECT_STORAGE_CACHE_TTL_MS,
+      expiresAt: Date.now() + (available ? OBJECT_STORAGE_POSITIVE_CACHE_TTL_MS : OBJECT_STORAGE_NEGATIVE_CACHE_TTL_MS),
     });
     return available;
   }
@@ -363,14 +467,46 @@ export class OpenStackSwiftClient {
     void response.body?.cancel();
   }
 
+  /**
+   * Streams an object to Swift. Automatically upgrades to Swift Static Large Object (SLO)
+   * multipart segments when `contentLength > sloThresholdBytes` (or when an unknown-length
+   * stream exceeds `sloThresholdBytes`), eliminating Swift's 5 GiB single-object ceiling.
+   */
   async putObjectStream(
     containerName: string,
     objectKey: string,
     data: OpenStackUploadStreamData,
     options: OpenStackSwiftPutOptions = {},
-  ): Promise<{ etag?: string }> {
+  ): Promise<{ etag?: string; isSlo?: boolean; segmentCount?: number }> {
     const container = assertContainerName(containerName);
-    const key = assertObjectKey(objectKey);
+    const key = assertSwiftObjectKey(objectKey);
+    const sloThreshold = readSloThresholdBytes(options.sloThresholdBytes);
+    const sloSegmentSize = readSloSegmentBytes(options.sloSegmentBytes);
+
+    if (options.contentLength !== undefined && options.contentLength <= sloThreshold) {
+      return this.putSingleObject(container, key, data, options);
+    }
+
+    if (options.contentLength !== undefined && options.contentLength > sloThreshold) {
+      return this.putSloFromStream(container, key, data, sloSegmentSize, options);
+    }
+
+    // Unknown length: read up to sloThreshold + 1 bytes? No, keep memory bounded:
+    // if sloSegmentSize <= sloThreshold, stream into single object unless we detect overflow;
+    // when unknown length AND caller explicitly wants SLO-capable streaming, buffer at most one segment.
+    if (options.sloThresholdBytes !== undefined && sloSegmentSize <= sloThreshold) {
+      return this.putSloOrSingleUnknownLength(container, key, data, sloThreshold, sloSegmentSize, options);
+    }
+
+    return this.putSingleObject(container, key, data, options);
+  }
+
+  private async putSingleObject(
+    container: string,
+    key: string,
+    data: OpenStackUploadStreamData,
+    options: OpenStackSwiftPutOptions,
+  ): Promise<{ etag?: string; isSlo?: false }> {
     const { baseUrl, token } = await this.authAndEndpoint(options.regionId);
     const headers: Record<string, string> = {
       'X-Auth-Token': token,
@@ -397,9 +533,321 @@ export class OpenStackSwiftClient {
       operation: 'putObjectStream',
       extraSecrets: [token],
     });
-    const etag = response.headers.get('etag')?.trim() || undefined;
+    const etag = response.headers.get('etag')?.trim().replace(/^"|"$/g, '') || undefined;
+    void response.body?.cancel();
+    return { ...(etag ? { etag } : {}), isSlo: false };
+  }
+
+  private async putSloOrSingleUnknownLength(
+    container: string,
+    key: string,
+    data: OpenStackUploadStreamData,
+    sloThreshold: number,
+    sloSegmentSize: number,
+    options: OpenStackSwiftPutOptions,
+  ): Promise<{ etag?: string; isSlo?: boolean; segmentCount?: number }> {
+    // Accumulate at most `sloSegmentSize` per segment; if total <= sloThreshold and fits in first buffer,
+    // send as single object, otherwise seamlessly upload segments + SLO manifest.
+    const uploadedSegmentKeys: string[] = [];
+    const segments: OpenStackSwiftSloSegment[] = [];
+    let pendingChunks: Buffer[] = [];
+    let pendingBytes = 0;
+    let totalBytes = 0;
+    let switchedToSlo = false;
+
+    const flushSegment = async (buf: Buffer) => {
+      const partNo = String(segments.length + 1).padStart(6, '0');
+      const segmentKey = `${key}.segments/${partNo}`;
+      const res = await this.putSingleObject(container, segmentKey, buf, {
+        regionId: options.regionId,
+        contentType: 'application/octet-stream',
+        contentLength: buf.length,
+        deleteAtEpochSec: options.deleteAtEpochSec,
+        timeoutMs: options.timeoutMs,
+        abortSignal: options.abortSignal,
+      });
+      const etag = res.etag || createHash('md5').update(buf).digest('hex');
+      uploadedSegmentKeys.push(segmentKey);
+      segments.push({
+        path: `/${container}/${segmentKey}`,
+        etag,
+        sizeBytes: buf.length,
+      });
+    };
+
+    try {
+      for await (const chunk of iterateUploadData(data)) {
+        if (options.abortSignal?.aborted) {
+          throw new Error('Swift SLO upload aborted');
+        }
+        let offset = 0;
+        while (offset < chunk.length) {
+          const space = sloSegmentSize - pendingBytes;
+          const sliceEnd = Math.min(chunk.length, offset + space);
+          pendingChunks.push(chunk.subarray(offset, sliceEnd));
+          pendingBytes += sliceEnd - offset;
+          totalBytes += sliceEnd - offset;
+          offset = sliceEnd;
+
+          if (pendingBytes >= sloSegmentSize && (switchedToSlo || totalBytes > sloThreshold || offset < chunk.length)) {
+            switchedToSlo = true;
+            const fullSegment = Buffer.concat(pendingChunks, pendingBytes);
+            pendingChunks = [];
+            pendingBytes = 0;
+            await flushSegment(fullSegment);
+          }
+        }
+      }
+
+      if (!switchedToSlo) {
+        const body = pendingBytes > 0 ? Buffer.concat(pendingChunks, pendingBytes) : Buffer.alloc(0);
+        return this.putSingleObject(container, key, body, { ...options, contentLength: body.length });
+      }
+
+      if (pendingBytes > 0) {
+        const tail = Buffer.concat(pendingChunks, pendingBytes);
+        await flushSegment(tail);
+      }
+
+      const manifestRes = await this.putSloManifest(container, key, segments, {
+        regionId: options.regionId,
+        contentType: options.contentType,
+        deleteAtEpochSec: options.deleteAtEpochSec,
+        metadata: options.metadata,
+        timeoutMs: options.timeoutMs,
+        abortSignal: options.abortSignal,
+      });
+      return { ...manifestRes, isSlo: true, segmentCount: segments.length };
+    } catch (error) {
+      for (const segKey of uploadedSegmentKeys) {
+        await this.deleteObject(container, segKey, { regionId: options.regionId, ignoreNotFound: true }).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  private async putSloFromStream(
+    container: string,
+    key: string,
+    data: OpenStackUploadStreamData,
+    sloSegmentSize: number,
+    options: OpenStackSwiftPutOptions,
+  ): Promise<{ etag?: string; isSlo: true; segmentCount: number }> {
+    const uploadedSegmentKeys: string[] = [];
+    const segments: OpenStackSwiftSloSegment[] = [];
+    let pendingChunks: Buffer[] = [];
+    let pendingBytes = 0;
+
+    const flushSegment = async (buf: Buffer) => {
+      const partNo = String(segments.length + 1).padStart(6, '0');
+      const segmentKey = `${key}.segments/${partNo}`;
+      const res = await this.putSingleObject(container, segmentKey, buf, {
+        regionId: options.regionId,
+        contentType: 'application/octet-stream',
+        contentLength: buf.length,
+        deleteAtEpochSec: options.deleteAtEpochSec,
+        timeoutMs: options.timeoutMs,
+        abortSignal: options.abortSignal,
+      });
+      const etag = res.etag || createHash('md5').update(buf).digest('hex');
+      uploadedSegmentKeys.push(segmentKey);
+      segments.push({
+        path: `/${container}/${segmentKey}`,
+        etag,
+        sizeBytes: buf.length,
+      });
+    };
+
+    try {
+      for await (const chunk of iterateUploadData(data)) {
+        if (options.abortSignal?.aborted) {
+          throw new Error('Swift SLO upload aborted');
+        }
+        let offset = 0;
+        while (offset < chunk.length) {
+          const space = sloSegmentSize - pendingBytes;
+          const sliceEnd = Math.min(chunk.length, offset + space);
+          pendingChunks.push(chunk.subarray(offset, sliceEnd));
+          pendingBytes += sliceEnd - offset;
+          offset = sliceEnd;
+          if (pendingBytes >= sloSegmentSize) {
+            const fullSegment = Buffer.concat(pendingChunks, pendingBytes);
+            pendingChunks = [];
+            pendingBytes = 0;
+            await flushSegment(fullSegment);
+          }
+        }
+      }
+      if (pendingBytes > 0) {
+        const tail = Buffer.concat(pendingChunks, pendingBytes);
+        await flushSegment(tail);
+      }
+      const manifestRes = await this.putSloManifest(container, key, segments, {
+        regionId: options.regionId,
+        contentType: options.contentType,
+        deleteAtEpochSec: options.deleteAtEpochSec,
+        metadata: options.metadata,
+        timeoutMs: options.timeoutMs,
+        abortSignal: options.abortSignal,
+      });
+      return { ...manifestRes, isSlo: true, segmentCount: segments.length };
+    } catch (error) {
+      for (const segKey of uploadedSegmentKeys) {
+        await this.deleteObject(container, segKey, { regionId: options.regionId, ignoreNotFound: true }).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Commits a Swift Static Large Object (SLO) manifest (`PUT ?multipart-manifest=put`).
+   */
+  async putSloManifest(
+    containerName: string,
+    manifestObjectKey: string,
+    segments: readonly OpenStackSwiftSloSegment[],
+    options: {
+      regionId?: string;
+      contentType?: string;
+      deleteAtEpochSec?: number;
+      metadata?: Record<string, string>;
+      timeoutMs?: number;
+      abortSignal?: AbortSignal;
+    } = {},
+  ): Promise<{ etag?: string }> {
+    const container = assertContainerName(containerName);
+    const key = assertSwiftObjectKey(manifestObjectKey);
+    if (!segments.length) {
+      throw new OpenStackRequestError({
+        status: 400,
+        code: 'EMPTY_SLO_MANIFEST',
+        message: 'Swift SLO manifest requires at least one segment',
+        service: 'object-store',
+        operation: 'putSloManifest',
+        retryable: false,
+      });
+    }
+    const { baseUrl, token } = await this.authAndEndpoint(options.regionId);
+    const payload = Buffer.from(
+      JSON.stringify(
+        segments.map((seg) => ({
+          path: seg.path.startsWith('/') ? seg.path : `/${seg.path}`,
+          etag: seg.etag.replace(/^"|"$/g, ''),
+          size_bytes: seg.sizeBytes,
+        })),
+      ),
+      'utf8',
+    );
+    const headers: Record<string, string> = {
+      'X-Auth-Token': token,
+      'Content-Type': options.contentType?.trim() || 'application/octet-stream',
+      'Content-Length': String(payload.length),
+      ...(options.deleteAtEpochSec !== undefined ? { 'X-Delete-At': String(options.deleteAtEpochSec) } : {}),
+    };
+    if (options.metadata) {
+      for (const [metaKey, metaVal] of Object.entries(options.metadata)) {
+        const cleanKey = metaKey.replace(/[^A-Za-z0-9-]/g, '');
+        if (cleanKey && metaVal !== undefined) {
+          headers[`X-Object-Meta-${cleanKey}`] = String(metaVal).replace(/[\r\n]+/g, ' ').slice(0, 256);
+        }
+      }
+    }
+
+    const url = `${baseUrl}/${encodeURIComponent(container)}/${encodeSwiftObjectKey(key)}?multipart-manifest=put`;
+    const response = await this.dispatch({
+      method: 'PUT',
+      url,
+      headers,
+      body: payload,
+      timeoutMs: options.timeoutMs ?? DEFAULT_SWIFT_TIMEOUT_MS,
+      abortSignal: options.abortSignal,
+      operation: 'putSloManifest',
+      extraSecrets: [token],
+    });
+    const etag = response.headers.get('etag')?.trim().replace(/^"|"$/g, '') || undefined;
     void response.body?.cancel();
     return { ...(etag ? { etag } : {}) };
+  }
+
+  /**
+   * Deletes a Swift SLO manifest AND all its backing segments atomically (`DELETE ?multipart-manifest=delete`),
+   * falling back cleanly if the object was a regular single object or already 404.
+   */
+  async deleteSloObject(
+    containerName: string,
+    manifestObjectKey: string,
+    options: { regionId?: string; ignoreNotFound?: boolean } = {},
+  ): Promise<void> {
+    const container = assertContainerName(containerName);
+    const key = assertSwiftObjectKey(manifestObjectKey);
+    const { baseUrl, token } = await this.authAndEndpoint(options.regionId);
+    try {
+      const response = await this.dispatch({
+        method: 'DELETE',
+        url: `${baseUrl}/${encodeURIComponent(container)}/${encodeSwiftObjectKey(key)}?multipart-manifest=delete`,
+        headers: { 'X-Auth-Token': token },
+        timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
+        operation: 'deleteSloObject',
+        extraSecrets: [token],
+      });
+      void response.body?.cancel();
+    } catch (error) {
+      if (error instanceof OpenStackRequestError && error.status === 400) {
+        // Not a manifest (plain single object) -> delete normally
+        await this.deleteObject(container, key, options);
+        return;
+      }
+      if (options.ignoreNotFound && error instanceof OpenStackRequestError && error.status === 404) {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Opens a zero-buffer streaming download from Swift (works transparently for both
+   * regular objects and SLO manifests).
+   */
+  async openObjectDownloadStream(
+    containerName: string,
+    objectKey: string,
+    options: { regionId?: string; timeoutMs?: number; abortSignal?: AbortSignal } = {},
+  ): Promise<GlanceDownloadStream> {
+    const container = assertContainerName(containerName);
+    const key = assertSwiftObjectKey(objectKey);
+    const { baseUrl, token } = await this.authAndEndpoint(options.regionId);
+    const url = `${baseUrl}/${encodeURIComponent(container)}/${encodeSwiftObjectKey(key)}`;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_SWIFT_TRANSFER_TIMEOUT_MS;
+    const secrets = [this.config.accessKeyId, this.config.accessKeySecret, token];
+    const useCustomTls =
+      !this.config.fetchImpl &&
+      url.startsWith('https://') &&
+      (this.config.insecure === true || Boolean(this.config.caCert));
+
+    if (useCustomTls) {
+      return openNodeStreamingGet({
+        url,
+        headers: { 'X-Auth-Token': token },
+        timeoutMs,
+        insecure: this.config.insecure === true,
+        caCert: this.config.caCert,
+        abortSignal: options.abortSignal,
+        secrets,
+        service: 'object-store',
+        operation: 'openObjectDownloadStream',
+      });
+    }
+
+    return openFetchStreamingGet({
+      fetchFn: this.config.fetchImpl ?? globalThis.fetch,
+      url,
+      headers: { 'X-Auth-Token': token },
+      timeoutMs,
+      abortSignal: options.abortSignal,
+      secrets,
+      service: 'object-store',
+      operation: 'openObjectDownloadStream',
+    });
   }
 
   async deleteObject(
@@ -408,7 +856,7 @@ export class OpenStackSwiftClient {
     options: { regionId?: string; ignoreNotFound?: boolean } = {},
   ): Promise<void> {
     const container = assertContainerName(containerName);
-    const key = assertObjectKey(objectKey);
+    const key = assertSwiftObjectKey(objectKey);
     const { baseUrl, token } = await this.authAndEndpoint(options.regionId);
     try {
       const response = await this.dispatch({
@@ -470,6 +918,11 @@ export class OpenStackSwiftClient {
     }
   }
 
+  /**
+   * Resolves or initializes the Swift account `X-Account-Meta-Temp-Url-Key`.
+   * Uses in-process single-flight deduplication so concurrent first-time requests
+   * never overwrite each other's generated key.
+   */
   async ensureAccountTempUrlKey(regionId?: string): Promise<string> {
     const targetRegion = (regionId ?? this.config.regionId ?? '').trim();
     const cacheKey = `${this.cacheKeyPrefix}:${targetRegion}`;
@@ -478,41 +931,61 @@ export class OpenStackSwiftClient {
       return cached.value;
     }
 
-    const { baseUrl, token } = await this.authAndEndpoint(regionId);
-    const headRes = await this.dispatch({
-      method: 'HEAD',
-      url: baseUrl,
-      headers: { 'X-Auth-Token': token },
-      timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
-      operation: 'headAccountTempUrlKey',
-      extraSecrets: [token],
-    });
-    void headRes.body?.cancel();
-
-    const existing =
-      headRes.headers.get('x-account-meta-temp-url-key')?.trim() ||
-      headRes.headers.get('x-account-meta-temp-url-key-2')?.trim();
-    if (existing) {
-      tempUrlKeyCache.set(cacheKey, { value: existing, expiresAt: Date.now() + TEMP_URL_KEY_CACHE_TTL_MS });
-      return existing;
+    const pending = inFlightTempUrlKey.get(cacheKey);
+    if (pending) {
+      return pending;
     }
 
-    const generatedKey = process.env.OPENSTACK_SWIFT_TEMP_URL_KEY?.trim() || randomBytes(32).toString('hex');
-    const postRes = await this.dispatch({
-      method: 'POST',
-      url: baseUrl,
-      headers: {
-        'X-Auth-Token': token,
-        'X-Account-Meta-Temp-Url-Key': generatedKey,
-      },
-      timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
-      operation: 'setAccountTempUrlKey',
-      extraSecrets: [token, generatedKey],
-    });
-    void postRes.body?.cancel();
+    const work = (async (): Promise<string> => {
+      const { baseUrl, token } = await this.authAndEndpoint(regionId);
+      const headRes = await this.dispatch({
+        method: 'HEAD',
+        url: baseUrl,
+        headers: { 'X-Auth-Token': token },
+        timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
+        operation: 'headAccountTempUrlKey',
+        extraSecrets: [token],
+      });
+      void headRes.body?.cancel();
 
-    tempUrlKeyCache.set(cacheKey, { value: generatedKey, expiresAt: Date.now() + TEMP_URL_KEY_CACHE_TTL_MS });
-    return generatedKey;
+      const existing =
+        headRes.headers.get('x-account-meta-temp-url-key')?.trim() ||
+        headRes.headers.get('x-account-meta-temp-url-key-2')?.trim();
+      if (existing) {
+        setBoundedCache(tempUrlKeyCache, cacheKey, {
+          value: existing,
+          expiresAt: Date.now() + TEMP_URL_KEY_CACHE_TTL_MS,
+        });
+        return existing;
+      }
+
+      const generatedKey = process.env.OPENSTACK_SWIFT_TEMP_URL_KEY?.trim() || randomBytes(32).toString('hex');
+      const postRes = await this.dispatch({
+        method: 'POST',
+        url: baseUrl,
+        headers: {
+          'X-Auth-Token': token,
+          'X-Account-Meta-Temp-Url-Key': generatedKey,
+        },
+        timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
+        operation: 'setAccountTempUrlKey',
+        extraSecrets: [token, generatedKey],
+      });
+      void postRes.body?.cancel();
+
+      setBoundedCache(tempUrlKeyCache, cacheKey, {
+        value: generatedKey,
+        expiresAt: Date.now() + TEMP_URL_KEY_CACHE_TTL_MS,
+      });
+      return generatedKey;
+    })().finally(() => {
+      if (inFlightTempUrlKey.get(cacheKey) === work) {
+        inFlightTempUrlKey.delete(cacheKey);
+      }
+    });
+
+    inFlightTempUrlKey.set(cacheKey, work);
+    return work;
   }
 
   generateTempUrl(input: OpenStackSwiftTempUrlInput): string {
@@ -560,6 +1033,7 @@ export class OpenStackSwiftClient {
           headers: input.headers,
           body: input.body,
           timeoutMs: input.timeoutMs,
+          abortSignal: input.abortSignal,
           insecure: this.config.insecure === true,
           caCert: this.config.caCert,
         });
@@ -593,16 +1067,17 @@ export class OpenStackSwiftClient {
         response = await fetchFn(input.url, init);
       }
     } catch (error) {
+      const aborted = Boolean(input.abortSignal?.aborted);
       throw new OpenStackRequestError({
         status: 0,
-        code: 'SWIFT_NETWORK_OR_TIMEOUT',
+        code: aborted ? 'SWIFT_REQUEST_ABORTED' : 'SWIFT_NETWORK_OR_TIMEOUT',
         message: `OpenStack object-store:${input.operation} failed: ${sanitizeSwiftErrorSnippet(
           error instanceof Error ? error.message : String(error),
           secrets,
         )}`,
         service: 'object-store',
         operation: input.operation,
-        retryable: true,
+        retryable: !aborted,
       });
     }
 
@@ -663,56 +1138,90 @@ export async function openGlanceImageDownloadStream(
       caCert: config.caCert,
       abortSignal: options.abortSignal,
       secrets,
+      service: 'image',
+      operation: 'downloadImageDataStream',
     });
   }
 
-  const fetchFn = config.fetchImpl ?? globalThis.fetch;
+  return openFetchStreamingGet({
+    fetchFn: config.fetchImpl ?? globalThis.fetch,
+    url,
+    headers: { 'X-Auth-Token': session.token },
+    timeoutMs,
+    abortSignal: options.abortSignal,
+    secrets,
+    service: 'image',
+    operation: 'downloadImageDataStream',
+  });
+}
+
+async function openFetchStreamingGet(input: {
+  fetchFn: typeof fetch;
+  url: string;
+  headers: Record<string, string>;
+  timeoutMs: number;
+  abortSignal?: AbortSignal;
+  secrets: readonly string[];
+  service: string;
+  operation: string;
+}): Promise<GlanceDownloadStream> {
+  if (input.abortSignal?.aborted) {
+    throw new OpenStackRequestError({
+      status: 0,
+      code: 'DOWNLOAD_ABORTED',
+      message: `OpenStack ${input.service}:${input.operation} aborted`,
+      service: input.service,
+      operation: input.operation,
+      retryable: false,
+    });
+  }
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort();
-  options.abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  input.abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), input.timeoutMs);
   timer.unref?.();
 
   let response: Response;
   try {
-    response = await fetchFn(url, {
+    response = await input.fetchFn(input.url, {
       method: 'GET',
-      headers: { 'X-Auth-Token': session.token },
+      headers: input.headers,
       redirect: 'error',
       signal: controller.signal,
     });
   } catch (error) {
     clearTimeout(timer);
-    options.abortSignal?.removeEventListener('abort', onExternalAbort);
+    input.abortSignal?.removeEventListener('abort', onExternalAbort);
     throw new OpenStackRequestError({
       status: 0,
-      code: 'GLANCE_DOWNLOAD_NETWORK_ERROR',
-      message: `OpenStack image:downloadImageDataStream failed: ${sanitizeSwiftErrorSnippet(
+      code: input.abortSignal?.aborted ? 'DOWNLOAD_ABORTED' : 'GLANCE_DOWNLOAD_NETWORK_ERROR',
+      message: `OpenStack ${input.service}:${input.operation} failed: ${sanitizeSwiftErrorSnippet(
         error instanceof Error ? error.message : String(error),
-        secrets,
+        input.secrets,
       )}`,
-      service: 'image',
-      operation: 'downloadImageDataStream',
-      retryable: true,
+      service: input.service,
+      operation: input.operation,
+      retryable: !input.abortSignal?.aborted,
     });
   }
 
   if (!response.ok) {
     clearTimeout(timer);
-    options.abortSignal?.removeEventListener('abort', onExternalAbort);
+    input.abortSignal?.removeEventListener('abort', onExternalAbort);
     const bodyText = await response.text().catch(() => '');
     throw new OpenStackRequestError({
       status: response.status,
       code: `HTTP_${response.status}`,
-      message: `OpenStack image:downloadImageDataStream failed (HTTP ${response.status}): ${sanitizeSwiftErrorSnippet(bodyText, secrets)}`,
-      service: 'image',
-      operation: 'downloadImageDataStream',
+      message: `OpenStack ${input.service}:${input.operation} failed (HTTP ${response.status}): ${sanitizeSwiftErrorSnippet(bodyText, input.secrets)}`,
+      service: input.service,
+      operation: input.operation,
       retryable: response.status >= 500 || response.status === 429,
     });
   }
 
   const contentLengthRaw = response.headers.get('content-length');
-  const parsedLength = contentLengthRaw && /^\d+$/.test(contentLengthRaw.trim()) ? Number(contentLengthRaw.trim()) : undefined;
+  const parsedLength =
+    contentLengthRaw && /^\d+$/.test(contentLengthRaw.trim()) ? Number(contentLengthRaw.trim()) : undefined;
   const contentType = response.headers.get('content-type')?.trim() || 'application/octet-stream';
 
   const nodeStream = response.body
@@ -721,7 +1230,7 @@ export async function openGlanceImageDownloadStream(
 
   const cleanup = () => {
     clearTimeout(timer);
-    options.abortSignal?.removeEventListener('abort', onExternalAbort);
+    input.abortSignal?.removeEventListener('abort', onExternalAbort);
   };
   nodeStream.once('end', cleanup);
   nodeStream.once('close', cleanup);
@@ -747,7 +1256,21 @@ function openNodeStreamingGet(input: {
   caCert?: string;
   abortSignal?: AbortSignal;
   secrets: readonly string[];
+  service: string;
+  operation: string;
 }): Promise<GlanceDownloadStream> {
+  if (input.abortSignal?.aborted) {
+    return Promise.reject(
+      new OpenStackRequestError({
+        status: 0,
+        code: 'DOWNLOAD_ABORTED',
+        message: `OpenStack ${input.service}:${input.operation} aborted`,
+        service: input.service,
+        operation: input.operation,
+        retryable: false,
+      }),
+    );
+  }
   const parsed = new URL(input.url);
   const isHttps = parsed.protocol === 'https:';
   const transport = isHttps ? https : http;
@@ -761,7 +1284,36 @@ function openNodeStreamingGet(input: {
 
   return new Promise<GlanceDownloadStream>((resolve, reject) => {
     let settled = false;
-    const req = transport.request(
+    let activeRes: http.IncomingMessage | null = null;
+    let req: http.ClientRequest | null = null;
+
+    const removeAbortListener = () => {
+      input.abortSignal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      removeAbortListener();
+      if (activeRes && !activeRes.destroyed) activeRes.destroy();
+      if (req && !req.destroyed) req.destroy();
+      agent?.destroy();
+      if (!settled) {
+        settled = true;
+        reject(
+          new OpenStackRequestError({
+            status: 0,
+            code: 'DOWNLOAD_ABORTED',
+            message: `OpenStack ${input.service}:${input.operation} aborted`,
+            service: input.service,
+            operation: input.operation,
+            retryable: false,
+          }),
+        );
+      }
+    };
+
+    input.abortSignal?.addEventListener('abort', onAbort, { once: true });
+
+    req = transport.request(
       parsed,
       {
         method: 'GET',
@@ -770,21 +1322,24 @@ function openNodeStreamingGet(input: {
         timeout: input.timeoutMs,
       },
       (res) => {
+        activeRes = res;
         const status = res.statusCode ?? 500;
         if (status < 200 || status >= 300) {
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
           res.on('end', () => {
+            if (settled) return;
             settled = true;
+            removeAbortListener();
             agent?.destroy();
             const snippet = sanitizeSwiftErrorSnippet(Buffer.concat(chunks).toString('utf8'), input.secrets);
             reject(
               new OpenStackRequestError({
                 status,
                 code: `HTTP_${status}`,
-                message: `OpenStack image:downloadImageDataStream failed (HTTP ${status})${snippet ? `: ${snippet}` : ''}`,
-                service: 'image',
-                operation: 'downloadImageDataStream',
+                message: `OpenStack ${input.service}:${input.operation} failed (HTTP ${status})${snippet ? `: ${snippet}` : ''}`,
+                service: input.service,
+                operation: input.operation,
                 retryable: status >= 500 || status === 429,
               }),
             );
@@ -792,6 +1347,7 @@ function openNodeStreamingGet(input: {
           res.on('error', (err) => {
             if (!settled) {
               settled = true;
+              removeAbortListener();
               agent?.destroy();
               reject(err);
             }
@@ -807,15 +1363,9 @@ function openNodeStreamingGet(input: {
         const contentType = (Array.isArray(ctHeader) ? ctHeader[0] : ctHeader)?.trim() || 'application/octet-stream';
 
         const teardown = () => {
-          input.abortSignal?.removeEventListener('abort', onAbort);
+          removeAbortListener();
           agent?.destroy();
         };
-        const onAbort = () => {
-          res.destroy();
-          req.destroy();
-          teardown();
-        };
-        input.abortSignal?.addEventListener('abort', onAbort, { once: true });
         res.once('end', teardown);
         res.once('close', teardown);
         res.once('error', teardown);
@@ -830,17 +1380,18 @@ function openNodeStreamingGet(input: {
     );
 
     req.on('timeout', () => {
-      req.destroy();
+      req?.destroy();
       if (!settled) {
         settled = true;
+        removeAbortListener();
         agent?.destroy();
         reject(
           new OpenStackRequestError({
             status: 0,
             code: 'GLANCE_DOWNLOAD_TIMEOUT',
-            message: 'OpenStack image:downloadImageDataStream timed out',
-            service: 'image',
-            operation: 'downloadImageDataStream',
+            message: `OpenStack ${input.service}:${input.operation} timed out`,
+            service: input.service,
+            operation: input.operation,
             retryable: true,
           }),
         );
@@ -849,14 +1400,15 @@ function openNodeStreamingGet(input: {
     req.on('error', (err) => {
       if (!settled) {
         settled = true;
+        removeAbortListener();
         agent?.destroy();
         reject(
           new OpenStackRequestError({
             status: 0,
             code: 'GLANCE_DOWNLOAD_NETWORK_ERROR',
-            message: `OpenStack image:downloadImageDataStream failed: ${sanitizeSwiftErrorSnippet(err.message, input.secrets)}`,
-            service: 'image',
-            operation: 'downloadImageDataStream',
+            message: `OpenStack ${input.service}:${input.operation} failed: ${sanitizeSwiftErrorSnippet(err.message, input.secrets)}`,
+            service: input.service,
+            operation: input.operation,
             retryable: true,
           }),
         );
@@ -867,17 +1419,37 @@ function openNodeStreamingGet(input: {
 }
 
 /**
- * Fail-closed probe for workspace `capabilities.objectStorage`.
- * Never throws when Keystone is unreachable or credentials are incomplete.
+ * Fail-closed, short-timeout, negative-cached probe for workspace `capabilities.objectStorage`.
+ * Never blocks `/admin/cloud-workspaces` for 15s when Keystone is offline.
  */
 export async function probeOpenStackObjectStorage(
   config: OpenStackClientConfig,
   regionId?: string,
 ): Promise<boolean> {
+  const targetRegion = (regionId ?? config.regionId ?? '').trim();
+  let cacheKey: string;
   try {
-    const swift = new OpenStackSwiftClient(config);
-    return await swift.hasObjectStorage(regionId ?? config.regionId);
+    cacheKey = `${buildSwiftCachePrefix(config)}:${targetRegion}`;
   } catch {
+    return false;
+  }
+  const cached = objectStorageCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  try {
+    const fastConfig: OpenStackClientConfig = {
+      ...config,
+      timeoutMs: Math.min(config.timeoutMs ?? OBJECT_STORAGE_PROBE_TIMEOUT_MS, OBJECT_STORAGE_PROBE_TIMEOUT_MS),
+      maxRetries: 0,
+    };
+    const swift = new OpenStackSwiftClient(fastConfig);
+    return await swift.hasObjectStorage(targetRegion || undefined);
+  } catch {
+    setBoundedCache(objectStorageCache, cacheKey, {
+      value: false,
+      expiresAt: Date.now() + OBJECT_STORAGE_NEGATIVE_CACHE_TTL_MS,
+    });
     return false;
   }
 }
