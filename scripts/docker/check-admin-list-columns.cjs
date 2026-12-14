@@ -90,7 +90,10 @@ const cases = [
         });
         assert.deepEqual(columns.heads.map(h => h.id), columns.cells.map(c => c.id), `${test.id}: header/data mismatch`);
         assert(!columns.overflow, `${test.id}: page overflows at ${width}`);
-        const proportionalTables = new Set(['templates', 'billing', 'image-platform', 'image-mine', 'image-mogong']);
+        const proportionalTables = new Set([
+          'templates', 'ranges', 'range-history', 'instances', 'instance-history',
+          'billing', 'image-platform', 'image-mine', 'image-mogong',
+        ]);
         const creator = columns.heads.findIndex(h => h.label === '创建人');
         if (creator >= 0) {
           assert(columns.cells[creator].text.includes(profile.username), `${test.id}: wrong value in creator column`);
