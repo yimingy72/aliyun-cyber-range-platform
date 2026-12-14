@@ -336,14 +336,15 @@ fi
 if [[ "$SKIP_SERVICE_STOP" -eq 0 ]]; then
   command -v docker >/dev/null 2>&1 || die "docker CLI not found (pass --skip-service-stop only when containers are already stopped)"
   log "Checking running application services to stop before restore..."
+  RUNNING_SVCS="$("${COMPOSE_CMD[@]}" ps --status running --services)"
   RUNNING_WRITERS=()
   while IFS= read -r svc; do
     case "$svc" in
-      api|provisioner-worker|billing-worker|keycloak|web|mcp)
+      api|provisioner-worker|billing-worker|keycloak|web|mcp|caddy-direct)
         RUNNING_WRITERS+=("$svc")
         ;;
     esac
-  done < <("${COMPOSE_CMD[@]}" ps --status running --services)
+  done <<< "$RUNNING_SVCS"
   if [[ ${#RUNNING_WRITERS[@]} -gt 0 ]]; then
     log "Stopping application containers: ${RUNNING_WRITERS[*]}..."
     "${COMPOSE_CMD[@]}" stop "${RUNNING_WRITERS[@]}"
