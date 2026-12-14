@@ -550,7 +550,7 @@ export class RangeNodeResetService {
       message,startedAt:new Date(),...(status==='started'?{}:{finishedAt:new Date()})});
   }
   private failure(error:unknown,mayHaveReset:boolean) {
-    const providerLabel = error instanceof NodeResetCloudError && ['RebuildServer', 'GetServer', 'StopServer', 'StartServer'].includes(error.action)
+    const providerLabel = error instanceof NodeResetCloudError && ['RebuildServer', 'GetServer', 'StopServer', 'StartServer', 'ListPorts'].includes(error.action)
       ? 'OpenStack' : '阿里云';
     const cloud=error instanceof NodeResetCloudError?`${providerLabel} ${error.action}：${error.code}${error.requestId?`（请求 ID ${error.requestId}）`:''}。`:'';
     const code=error instanceof Error&&/^RESET_[A-Z_]+$/.test(error.message)?`（${error.message}）`:'';

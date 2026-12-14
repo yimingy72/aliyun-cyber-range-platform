@@ -25,26 +25,87 @@ services:
     volumes: !override
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/keycloak-postgres:/var/lib/postgresql/data
 
+  # Built-in private OCI Registry (Distribution v2) for OpenStack container target images.
+  # Supports switchable backend:
+  # - REGISTRY_STORAGE=swift (default when Swift is deployed; set REGISTRY_STORAGE_SWIFT_* env vars)
+  # - REGISTRY_STORAGE=filesystem (fallback to Cinder local directory /var/lib/registry)
+  # NOTE: Container host /var/lib/docker MUST stay on local disk/Cinder and NEVER on Swift.
+  registry:
+    image: ${OPENSTACK_REGISTRY_IMAGE:-registry:2}
+    restart: unless-stopped
+    ports:
+      - "${OPENSTACK_REGISTRY_BIND_ADDRESS:-127.0.0.1}:${OPENSTACK_REGISTRY_PORT:-5000}:5000"
+    environment:
+      REGISTRY_STORAGE: ${REGISTRY_STORAGE:-filesystem}
+      REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY: /var/lib/registry
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+      REGISTRY_STORAGE_SWIFT_AUTHURL: ${REGISTRY_STORAGE_SWIFT_AUTHURL:-}
+      REGISTRY_STORAGE_SWIFT_USERNAME: ${REGISTRY_STORAGE_SWIFT_USERNAME:-}
+      REGISTRY_STORAGE_SWIFT_PASSWORD: ${REGISTRY_STORAGE_SWIFT_PASSWORD:-}
+      REGISTRY_STORAGE_SWIFT_TENANT: ${REGISTRY_STORAGE_SWIFT_TENANT:-}
+      REGISTRY_STORAGE_SWIFT_TENANTID: ${REGISTRY_STORAGE_SWIFT_TENANTID:-}
+      REGISTRY_STORAGE_SWIFT_DOMAIN: ${REGISTRY_STORAGE_SWIFT_DOMAIN:-Default}
+      REGISTRY_STORAGE_SWIFT_REGION: ${REGISTRY_STORAGE_SWIFT_REGION:-RegionOne}
+      REGISTRY_STORAGE_SWIFT_CONTAINER: ${REGISTRY_STORAGE_SWIFT_CONTAINER:-cyber-range-registry}
+      REGISTRY_STORAGE_SWIFT_AUTHVERSION: ${REGISTRY_STORAGE_SWIFT_AUTHVERSION:-3}
+      REGISTRY_HTTP_ADDR: 0.0.0.0:5000
+    volumes:
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry:/var/lib/registry
+
   api:
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      registry:
+        condition: service_started
     environment:
       PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
       TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
       TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
       TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      PLATFORM_BACKUP_LOCAL_DIR: ${PLATFORM_BACKUP_LOCAL_DIR:-/var/lib/cyber-range/backups}
+      OPENSTACK_BACKUP_TARGET: ${OPENSTACK_BACKUP_TARGET:-auto}
+      OPENSTACK_BACKUP_SWIFT_CONTAINER: ${OPENSTACK_BACKUP_SWIFT_CONTAINER:-cyber-range-backups}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
+      OPENSTACK_REGISTRY_USERNAME: ${OPENSTACK_REGISTRY_USERNAME:-}
+      OPENSTACK_REGISTRY_PASSWORD: ${OPENSTACK_REGISTRY_PASSWORD:-}
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
-      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud}
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
       OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
       OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
       OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
       OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
-      BILLING_SYNC_INTERVAL_MS: ${BILLING_SYNC_INTERVAL_MS:-0}
+      # Billing estimation, patrol, and health checks are owned by billing-worker.
+      BILLING_SYNC_INTERVAL_MS: "0"
+      # Strip unused Alibaba Cloud / OSS / Mogong variables inherited from base compose.
+      ALICLOUD_ACCESS_KEY: null
+      ALICLOUD_SECRET_KEY: null
+      ALICLOUD_REGION: null
+      ALICLOUD_ZONE_ID: null
+      ALICLOUD_IMAGE_ID: null
+      ALICLOUD_INSTANCE_TYPE: null
+      ALICLOUD_INSTANCE_TYPE_PREFERENCES: null
+      ALICLOUD_RANGE_VPC_CIDR: null
+      ALICLOUD_RANGE_DMZ_CIDR: null
+      ALICLOUD_RANGE_OFFICE_CIDR: null
+      ALICLOUD_RANGE_SERVER_CIDR: null
+      ALICLOUD_RANGE_DMZ_PRIVATE_IP: null
+      ALICLOUD_RANGE_OFFICE_PRIVATE_IP: null
+      ALICLOUD_RANGE_SERVER_PRIVATE_IP: null
+      ALICLOUD_PROVIDER_ZIP_PATH: null
+      ALICLOUD_PROVIDER_VERSION: null
+      ALICLOUD_PROVIDER_SHA256: null
+      TEACHING_ATTACHMENT_OSS_BUCKET: null
+      TEACHING_ATTACHMENT_OSS_REGION: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_ID: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_SECRET: null
+      TEACHING_ATTACHMENT_OSS_SESSION_TOKEN: null
+      MOGONG_CATALOG_WORKSPACE_ID: null
     volumes: !override
       - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
       - ${PLATFORM_BACKUP_SOCKET_MOUNT:-platform-backup-socket}:/run/cyber-range-backup:ro
-      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/mogong:/var/lib/cyber-range/mogong
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/backups:/var/lib/cyber-range/backups
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/teaching-attachments:/var/lib/cyber-range/teaching-attachments
       - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
@@ -52,40 +113,100 @@ services:
   provisioner-worker:
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      registry:
+        condition: service_started
     environment:
       PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
       TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
       TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
       TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
-      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud}
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
       OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
       OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
       OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
       OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
+      ALICLOUD_ACCESS_KEY: null
+      ALICLOUD_SECRET_KEY: null
+      ALICLOUD_REGION: null
+      ALICLOUD_ZONE_ID: null
+      ALICLOUD_IMAGE_ID: null
+      ALICLOUD_INSTANCE_TYPE: null
+      ALICLOUD_INSTANCE_TYPE_PREFERENCES: null
+      ALICLOUD_RANGE_VPC_CIDR: null
+      ALICLOUD_RANGE_DMZ_CIDR: null
+      ALICLOUD_RANGE_OFFICE_CIDR: null
+      ALICLOUD_RANGE_SERVER_CIDR: null
+      ALICLOUD_RANGE_DMZ_PRIVATE_IP: null
+      ALICLOUD_RANGE_OFFICE_PRIVATE_IP: null
+      ALICLOUD_RANGE_SERVER_PRIVATE_IP: null
+      ALICLOUD_PROVIDER_ZIP_PATH: null
+      ALICLOUD_PROVIDER_VERSION: null
+      ALICLOUD_PROVIDER_SHA256: null
+      TEACHING_ATTACHMENT_OSS_BUCKET: null
+      TEACHING_ATTACHMENT_OSS_REGION: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_ID: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_SECRET: null
+      TEACHING_ATTACHMENT_OSS_SESSION_TOKEN: null
+      MOGONG_CATALOG_WORKSPACE_ID: null
     volumes: !override
       - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/teaching-attachments:/var/lib/cyber-range/teaching-attachments
       - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
 
+  # Default-enabled worker for OpenStack internal cost estimation billing, orphan patrol, and health monitoring.
   billing-worker:
-    profiles: ["billing"]
-    image: cyber-range-api:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
-    build: !reset null
+    profiles: !reset []
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
       TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
       TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
       TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      BILLING_SYNC_INTERVAL_MS: ${BILLING_SYNC_INTERVAL_MS:-3600000}
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
-      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud}
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
+      OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
+      ALICLOUD_ACCESS_KEY: null
+      ALICLOUD_SECRET_KEY: null
+      ALICLOUD_REGION: null
+      ALICLOUD_ZONE_ID: null
+      ALICLOUD_IMAGE_ID: null
+      ALICLOUD_INSTANCE_TYPE: null
+      ALICLOUD_INSTANCE_TYPE_PREFERENCES: null
+      ALICLOUD_RANGE_VPC_CIDR: null
+      ALICLOUD_RANGE_DMZ_CIDR: null
+      ALICLOUD_RANGE_OFFICE_CIDR: null
+      ALICLOUD_RANGE_SERVER_CIDR: null
+      ALICLOUD_RANGE_DMZ_PRIVATE_IP: null
+      ALICLOUD_RANGE_OFFICE_PRIVATE_IP: null
+      ALICLOUD_RANGE_SERVER_PRIVATE_IP: null
+      ALICLOUD_PROVIDER_ZIP_PATH: null
+      ALICLOUD_PROVIDER_VERSION: null
+      ALICLOUD_PROVIDER_SHA256: null
+      TEACHING_ATTACHMENT_OSS_BUCKET: null
+      TEACHING_ATTACHMENT_OSS_REGION: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_ID: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_SECRET: null
+      TEACHING_ATTACHMENT_OSS_SESSION_TOKEN: null
+      MOGONG_CATALOG_WORKSPACE_ID: null
+    volumes: !override
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
+      - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
 
   caddy-direct:
     profiles: !reset []
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      registry:
+        condition: service_started
     environment:
       CADDY_PUBLIC_HOST: ${CADDY_PUBLIC_HOST:-localhost}
       CADDY_AUTO_HTTPS: ${CADDY_AUTO_HTTPS:-disable_redirects}

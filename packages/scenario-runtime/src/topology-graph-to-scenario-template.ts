@@ -173,12 +173,16 @@ export function buildScenarioTemplateSpecFromTopologyGraph(input: {
   const hostNodes = input.topologyGraph.nodes.filter(
     (node): node is Extract<TemplateNode, { kind: 'ecs' }> => node.kind === 'ecs',
   );
+  const containerNodes = input.topologyGraph.nodes.filter(
+    (node): node is Extract<TemplateNode, { kind: 'container' }> => node.kind === 'container',
+  );
   const switchById = new Map(switchNodes.map((node) => [node.id, node]));
   const entryResolution = resolveUniqueDnatEntryHost(input.topologyGraph.nodes);
   const dnatHostIds = new Set(entryResolution.kind === 'single' ? [entryResolution.targetHostId] : entryResolution.kind === 'multiple' ? entryResolution.targetHostIds : []);
   // Keep a management host for legacy access summaries without implying a public mapping.
-  const entryHostId = [...dnatHostIds][0] ?? hostNodes[0]?.id;
+  const entryHostId = [...dnatHostIds][0] ?? hostNodes[0]?.id ?? containerNodes[0]?.id;
   const entryHost = hostNodes.find((node) => node.id === entryHostId) ?? null;
+  const entryContainer = !entryHost ? containerNodes.find((node) => node.id === entryHostId) ?? null : null;
 
   const derivedNatSwitches = switchNodes.filter((node) => {
     const candidate = readRecord(node);
@@ -330,7 +334,7 @@ export function buildScenarioTemplateSpecFromTopologyGraph(input: {
     metadata: input.metadata,
     topology: {
       vpcCidr: input.defaults?.vpcCidr ?? '10.0.0.0/16',
-      entryHostKey: entryHost?.id ?? '',
+      entryHostKey: entryHost?.id ?? entryContainer?.id ?? '',
       defaultRegion: input.defaults?.defaultRegion,
       defaultZoneId: input.defaults?.defaultZoneId,
     },
@@ -468,6 +472,51 @@ export function buildScenarioTemplateSpecFromTopologyGraph(input: {
             : undefined,
       };
     }),
+    ...(containerNodes.length > 0
+      ? {
+          containers: containerNodes.map((node) => {
+            const linkedSwitch = node.switchId ? switchById.get(node.switchId) : switchNodes.find((s) => s.zoneKey === node.zoneKey);
+            return {
+              key: node.id,
+              name: node.label.trim() || node.id,
+              image: node.image.trim(),
+              zoneKey: linkedSwitch?.zoneKey ?? node.zoneKey,
+              fixedIp: node.fixedIp.trim(),
+              ports: (node.ports ?? []).map((port) => ({
+                containerPort: port.containerPort,
+                protocol: port.protocol === 'udp' ? 'udp' : 'tcp',
+                ...(port.hostPort !== undefined ? { hostPort: port.hostPort } : {}),
+              })),
+              env: { ...(node.env ?? {}) },
+              ...(node.cpuLimit !== undefined ? { cpuLimit: node.cpuLimit } : {}),
+              ...(node.memoryLimitMb !== undefined ? { memoryLimitMb: node.memoryLimitMb } : {}),
+              ...(node.diskQuotaGb !== undefined ? { diskQuotaGb: node.diskQuotaGb } : {}),
+              privileged: Boolean(node.privileged),
+              capabilitiesAdd: [...(node.capabilitiesAdd ?? [])],
+              publicAccess: node.publicAccess ?? { mode: 'none' as const },
+              ...(node.command ? { command: [...node.command] } : {}),
+              ...(node.entrypoint ? { entrypoint: [...node.entrypoint] } : {}),
+              ...(node.securityGroupRules?.length
+                ? {
+                    securityGroupRules: node.securityGroupRules.map((rule, index) => ({
+                      key: `${node.id}-${rule.key ?? index + 1}`,
+                      targetHostKey: node.id,
+                      direction: readIngressDirection(rule.direction),
+                      protocol: typeof rule.protocol === 'string' ? rule.protocol : 'all',
+                      portRange: normalizeAlibabaCloudPortRange(
+                        typeof rule.portRange === 'string' ? rule.portRange : '-1/-1',
+                        typeof rule.protocol === 'string' ? rule.protocol : 'all',
+                      ),
+                      sourceCidr: typeof rule.sourceCidr === 'string' ? rule.sourceCidr : '0.0.0.0/0',
+                      policy: readAcceptPolicy(rule.policy),
+                      priority: typeof rule.priority === 'number' ? rule.priority : 1,
+                    })),
+                  }
+                : {}),
+            };
+          }),
+        }
+      : {}),
     nat,
     access,
     bootstrap: bootstrapScripts,

@@ -388,6 +388,14 @@ export class OpenStackSwiftClient {
     const targetRegion = (regionId ?? this.config.regionId)?.trim();
     const authIsHttps = this.normalizedAuthUrl.startsWith('https://');
     const explicitInternal = this.config.endpointInterface === 'internal';
+    const overrideUrl = this.config.endpointOverrides?.objectStore?.trim();
+    if (overrideUrl) {
+      const parsed = validateEndpointUrl(overrideUrl);
+      if (parsed && (!authIsHttps || explicitInternal || parsed.protocol === 'https:')) {
+        return overrideUrl.replace(/\/+$/, '');
+      }
+      return null;
+    }
     const interfaceOrder: readonly string[] = explicitInternal
       ? ['internal', 'public']
       : ['public', 'internal'];

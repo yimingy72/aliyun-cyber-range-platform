@@ -403,3 +403,41 @@ run "rejects_remote_group_nic_key_referencing_port_security_disabled_nic" {
   }
   expect_failures = [openstack_networking_secgroup_rule_v2.nics]
 }
+
+run "provisions_container_host_ports_no_fixed_ip_and_reserved_port_fip_and_dnat" {
+  command = apply
+  variables {
+    reserved_ports = [
+      { key = "ctr-web-1", zone_key = "dmz", ip_address = "10.10.1.101", description = "Container web-1 IPAM reservation" },
+      { key = "ctr-api-1", zone_key = "dmz", ip_address = "10.10.1.102", description = "Container api-1 IPAM reservation" },
+    ]
+    container_host_ports = [
+      {
+        key                   = "dmz-chp"
+        zone_key              = "dmz"
+        allowed_address_pairs = ["10.10.1.101", "10.10.1.102"]
+        security_group_rules = [
+          { key = "http-in", direction = "ingress", protocol = "tcp", port_range_min = 80, port_range_max = 80, cidr_block = "0.0.0.0/0" },
+          { key = "api-in", direction = "ingress", protocol = "tcp", port_range_min = 8080, port_range_max = 8080, cidr_block = "0.0.0.0/0" },
+        ]
+      },
+    ]
+    eips = [
+      { key = "ctr-direct-fip", name = "Container Direct FIP", mode = "direct", bind_reserved_port_key = "ctr-web-1" },
+      { key = "ctr-dnat-fip", name = "Container Shared DNAT FIP", mode = "dnat" },
+    ]
+    dnat_entries = [
+      { key = "ctr-api-dnat", eip_key = "ctr-dnat-fip", reserved_port_key = "ctr-api-1", external_port = 18080, internal_port = 8080, protocol = "tcp" },
+    ]
+  }
+
+  assert {
+    condition     = length(openstack_networking_port_v2.container_host_ports) == 1 && openstack_networking_port_v2.container_host_ports["dmz-chp"].no_fixed_ip == true && length(openstack_networking_port_v2.container_host_ports["dmz-chp"].allowed_address_pairs) == 2 && length(output.container_host_port_ids) == 1 && output.container_host_ports["dmz-chp"].no_fixed_ip == true && length(output.resource_summary.container_host_port_ids) == 1
+    error_message = "container_host_ports must create no_fixed_ip=true range-state ports with allowed_address_pairs and union security groups, and export container_host_port_ids/container_host_ports."
+  }
+
+  assert {
+    condition     = length(openstack_networking_floatingip_associate_v2.direct) == 1 && openstack_networking_floatingip_associate_v2.direct["ctr-direct-fip"].fixed_ip == "10.10.1.101" && length(openstack_networking_portforwarding_v2.dnat) == 1 && openstack_networking_portforwarding_v2.dnat["ctr-api-dnat"].internal_ip_address == "10.10.1.102"
+    error_message = "Direct Floating IP and DNAT port-forwarding must bind cleanly to container reserved_ports."
+  }
+}

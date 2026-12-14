@@ -414,7 +414,7 @@ export class ResourceAlertReclaimer {
       const primary=row.type==='eni'&&row.isPrimary&&row.attachedInstanceId&&proof.proven.has(`ecs:${row.attachedInstanceId}`);
       if(!owned) {if(row.parentId&&parentIds.has(row.parentId)&&!primary) throw new Error('Owned parent contains an unconfirmed cloud dependant');continue;}
       if(!confirmed.has(key)) throw new Error('Cloud inventory changed beyond the confirmed physical plan');
-      if (isOpenStack && expectedOpenStackProjectId && typeof row.raw.projectId === 'string' && row.raw.projectId !== expectedOpenStackProjectId) {
+      if (isOpenStack && expectedOpenStackProjectId && typeof row.raw.projectId === 'string' && row.raw.projectId.toLowerCase() !== expectedOpenStackProjectId.toLowerCase()) {
         throw new Error('OpenStack resource projectId conflicts with target workspace project');
       }
       if (isOpenStack && row.type === 'ecs' && isProtectedOpenStackContainerHost(row.tags)) {

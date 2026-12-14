@@ -10,6 +10,9 @@ BACKUP_DIR=""
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
 KEEP_MIN="${BACKUP_MIN_KEEP:-3}"
 CINDER_VOLUME="${OPENSTACK_CINDER_VOLUME_ID:-}"
+BACKUP_TARGET="${OPENSTACK_BACKUP_TARGET:-auto}"
+SWIFT_CONTAINER="${OPENSTACK_BACKUP_SWIFT_CONTAINER:-cyber-range-backups}"
+SWIFT_PREFIX="${OPENSTACK_BACKUP_SWIFT_PREFIX:-backups}"
 COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-}"
 POSTGRES_DB_OVERRIDE=""
 POSTGRES_USER_OVERRIDE=""
@@ -50,6 +53,9 @@ Options:
   --keycloak-user <user>    Override Keycloak PostgreSQL user (default: container POSTGRES_USER)
   --retention-days <days>   Delete backups older than N days (default: 14)
   --keep-min <count>        Always keep at least N newest backups (default: 3)
+  --target <auto|local|swift> Backup target mode (default: $OPENSTACK_BACKUP_TARGET or auto)
+  --swift-container <name>  Swift container for remote backups (default: cyber-range-backups)
+  --swift-prefix <prefix>   Object prefix inside Swift container (default: backups)
   --cinder-volume <id>      Optional OpenStack Cinder volume ID/name to snapshot after publish
   --timestamp <utc>         Override backup timestamp (format: YYYYMMDDTHHMMSSZ)
   --skip-db                 Skip pg_dump (for filesystem-only / offline drills)
@@ -150,6 +156,9 @@ while [[ $# -gt 0 ]]; do
     --keycloak-user) require_arg "$1" "$#"; KEYCLOAK_USER_OVERRIDE="$2"; shift 2 ;;
     --retention-days) require_arg "$1" "$#"; RETENTION_DAYS="$2"; shift 2 ;;
     --keep-min) require_arg "$1" "$#"; KEEP_MIN="$2"; shift 2 ;;
+    --target) require_arg "$1" "$#"; BACKUP_TARGET="$2"; shift 2 ;;
+    --swift-container) require_arg "$1" "$#"; SWIFT_CONTAINER="$2"; shift 2 ;;
+    --swift-prefix) require_arg "$1" "$#"; SWIFT_PREFIX="$2"; shift 2 ;;
     --cinder-volume) require_arg "$1" "$#"; CINDER_VOLUME="$2"; shift 2 ;;
     --timestamp) require_arg "$1" "$#"; TIMESTAMP="$2"; shift 2 ;;
     --skip-db) SKIP_DB=1; shift ;;
@@ -160,9 +169,37 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TIMESTAMP" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "Invalid timestamp format (expected YYYYMMDDTHHMMSSZ): ${TIMESTAMP}"
+[[ "$BACKUP_TARGET" =~ ^(auto|local|swift)$ ]] || die "Invalid --target (expected auto|local|swift): ${BACKUP_TARGET}"
+[[ "$SWIFT_CONTAINER" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "Invalid --swift-container: ${SWIFT_CONTAINER}"
+[[ "$SWIFT_PREFIX" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || die "Invalid --swift-prefix: ${SWIFT_PREFIX}"
 require_nonneg_int "retention-days" "$RETENTION_DAYS"
 require_nonneg_int "keep-min" "$KEEP_MIN"
 command -v python3 >/dev/null 2>&1 || die "python3 is required for safe manifest generation"
+
+detect_swift_available() {
+  if [[ "$BACKUP_TARGET" == "local" ]]; then
+    return 1
+  fi
+  if [[ -z "${OS_AUTH_URL:-}" ]]; then
+    if [[ "$BACKUP_TARGET" == "swift" ]]; then
+      die "OPENSTACK_BACKUP_TARGET=swift requires OS_AUTH_URL and OpenStack credentials in environment"
+    fi
+    return 1
+  fi
+  if ! command -v openstack >/dev/null 2>&1; then
+    if [[ "$BACKUP_TARGET" == "swift" ]]; then
+      die "OPENSTACK_BACKUP_TARGET=swift requires openstack CLI to be installed"
+    fi
+    return 1
+  fi
+  if openstack catalog show object-store >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ "$BACKUP_TARGET" == "swift" ]]; then
+    die "OpenStack Swift (object-store) endpoint is unavailable for --target swift"
+  fi
+  return 1
+}
 
 if [[ -z "$BACKUP_DIR" ]]; then
   BACKUP_DIR="${DATA_DIR}/backups"
@@ -193,9 +230,18 @@ FINAL_DIR="${BACKUP_DIR}/${TIMESTAMP}"
 STAGING_DIR="${BACKUP_DIR}/.staging-${TIMESTAMP}-$$"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
+  RESOLVED_TARGET="local"
+  if [[ "$BACKUP_TARGET" == "swift" ]]; then
+    RESOLVED_TARGET="swift"
+  elif [[ "$BACKUP_TARGET" == "auto" && -n "${OS_AUTH_URL:-}" ]] && command -v openstack >/dev/null 2>&1 && openstack catalog show object-store >/dev/null 2>&1; then
+    RESOLVED_TARGET="swift"
+  fi
   log "DRY-RUN mode enabled; no files, locks, or snapshots will be modified."
   log "Data dir: ${DATA_DIR}"
-  log "Backup target: ${FINAL_DIR}"
+  log "Backup target: ${FINAL_DIR} (mode=${RESOLVED_TARGET}, requested=${BACKUP_TARGET})"
+  if [[ "$RESOLVED_TARGET" == "swift" ]]; then
+    log "Swift destination: container=${SWIFT_CONTAINER}, prefix=${SWIFT_PREFIX}/${TIMESTAMP}/ (bundle + SHA256SUMS + manifest)"
+  fi
   log "Compose command: ${COMPOSE_CMD[*]}"
   log "DB dump: $([[ "$SKIP_DB" -eq 1 ]] && echo 'skipped (--skip-db)' || echo 'postgres + keycloak-postgres (via container env)')"
   log "Persistent dirs: opentofu-workspaces, teaching-attachments, caddy-data (if present)"
@@ -333,7 +379,65 @@ ln -sfn -- "$TIMESTAMP" "${BACKUP_DIR}/.latest.tmp.$$"
 mv -f -- "${BACKUP_DIR}/.latest.tmp.$$" "${BACKUP_DIR}/latest"
 log "Backup published atomically: ${FINAL_DIR}"
 
-# 8. Optional OpenStack Cinder volume snapshot (recorded in external sidecar outside sealed backup dir)
+# 8. Optional OpenStack Swift remote backup upload & rotation (falls back cleanly to local + Cinder)
+SWIFT_UPLOADED=0
+if detect_swift_available; then
+  log "Uploading verified backup ${TIMESTAMP} to OpenStack Swift container ${SWIFT_CONTAINER}/${SWIFT_PREFIX}/${TIMESTAMP}/..."
+  SWIFT_BUNDLE="${BACKUP_DIR}/.${TIMESTAMP}.swift-bundle.tar.gz"
+  COPYFILE_DISABLE=1 tar -C "$BACKUP_DIR" -czf "$SWIFT_BUNDLE" "$TIMESTAMP"
+  openstack container create "$SWIFT_CONTAINER" >/dev/null 2>&1 || true
+  openstack object create --name "${SWIFT_PREFIX}/${TIMESTAMP}/backup.tar.gz" "$SWIFT_CONTAINER" "$SWIFT_BUNDLE" >/dev/null
+  openstack object create --name "${SWIFT_PREFIX}/${TIMESTAMP}/SHA256SUMS" "$SWIFT_CONTAINER" "${FINAL_DIR}/SHA256SUMS" >/dev/null
+  openstack object create --name "${SWIFT_PREFIX}/${TIMESTAMP}/deployment-manifest.json" "$SWIFT_CONTAINER" "${FINAL_DIR}/deployment-manifest.json" >/dev/null
+  rm -f -- "$SWIFT_BUNDLE"
+  SWIFT_UPLOADED=1
+
+  # Record Swift receipt sidecar outside sealed backup directory.
+  SWIFT_SIDECAR="${BACKUP_DIR}/${TIMESTAMP}.swift-backup.json" \
+  SWIFT_CONT="$SWIFT_CONTAINER" SWIFT_PREF="$SWIFT_PREFIX" SWIFT_TS="$TIMESTAMP" \
+  python3 - <<'PY'
+import json, os, datetime
+with open(os.environ["SWIFT_SIDECAR"], "w", encoding="utf-8") as fh:
+    json.dump({
+        "container": os.environ["SWIFT_CONT"],
+        "prefix": f"{os.environ['SWIFT_PREF']}/{os.environ['SWIFT_TS']}",
+        "timestampUtc": os.environ["SWIFT_TS"],
+        "uploadedAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+    }, fh, indent=2)
+    fh.write("\n")
+PY
+  log "Swift upload complete and sidecar written: ${BACKUP_DIR}/${TIMESTAMP}.swift-backup.json"
+
+  # Prune expired backup timestamps in Swift respecting RETENTION_DAYS and KEEP_MIN.
+  if [[ "$RETENTION_DAYS" -gt 0 ]]; then
+    NOW_EPOCH="$(date -u +%s)"
+    CUTOFF_EPOCH="$(( NOW_EPOCH - RETENTION_DAYS * 86400 ))"
+    SWIFT_TIMESTAMPS=()
+    while IFS= read -r ts; do
+      [[ -n "$ts" ]] && SWIFT_TIMESTAMPS+=("$ts")
+    done < <(openstack object list "$SWIFT_CONTAINER" --prefix "${SWIFT_PREFIX}/" -f value -c Name 2>/dev/null \
+      | awk -F/ '{print $(NF-1)}' | grep -E '^[0-9]{8}T[0-9]{6}Z$' | LC_ALL=C sort -ru)
+    SCOUNT=0
+    for ts in "${SWIFT_TIMESTAMPS[@]}"; do
+      SCOUNT="$((SCOUNT + 1))"
+      [[ "$SCOUNT" -le "$KEEP_MIN" ]] && continue
+      S_EPOCH=""
+      if date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s >/dev/null 2>&1; then
+        S_EPOCH="$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s)"
+      elif date -u -j -f "%Y%m%dT%H%M%SZ" "$ts" +%s >/dev/null 2>&1; then
+        S_EPOCH="$(date -u -j -f "%Y%m%dT%H%M%SZ" "$ts" +%s)"
+      fi
+      if [[ -n "$S_EPOCH" && "$S_EPOCH" -lt "$CUTOFF_EPOCH" ]]; then
+        log "Pruning expired Swift backup: ${SWIFT_CONTAINER}/${SWIFT_PREFIX}/${ts}/"
+        for obj in backup.tar.gz SHA256SUMS deployment-manifest.json; do
+          openstack object delete "$SWIFT_CONTAINER" "${SWIFT_PREFIX}/${ts}/${obj}" >/dev/null 2>&1 || true
+        done
+      fi
+    done
+  fi
+fi
+
+# 9. Optional OpenStack Cinder volume snapshot (recorded in external sidecar outside sealed backup dir)
 if [[ -n "$CINDER_VOLUME" ]]; then
   command -v openstack >/dev/null 2>&1 || die "openstack CLI not found; cannot create Cinder snapshot for ${CINDER_VOLUME}"
   log "Creating OpenStack Cinder snapshot for volume ${CINDER_VOLUME}..."
@@ -376,7 +480,7 @@ if [[ "$RETENTION_DAYS" -gt 0 ]]; then
     fi
     if [[ -n "$DIR_EPOCH" && "$DIR_EPOCH" -lt "$CUTOFF_EPOCH" ]]; then
       log "Pruning expired backup: ${BACKUP_DIR}/${name}"
-      rm -rf -- "${BACKUP_DIR}/${name}" "${BACKUP_DIR}/${name}.cinder-snapshot.txt"
+      rm -rf -- "${BACKUP_DIR}/${name}" "${BACKUP_DIR}/${name}.cinder-snapshot.txt" "${BACKUP_DIR}/${name}.swift-backup.json"
     fi
   done
 fi

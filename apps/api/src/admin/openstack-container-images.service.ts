@@ -1,0 +1,346 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+
+import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { PrismaService } from '../database/prisma.service';
+import type { SessionUserProfile } from './admin-user-auth';
+import { normalizeOpenStackAuthUrl } from './openstack-types';
+
+export type OpenStackContainerImageRecord = {
+  id: string;
+  cloudWorkspaceId: string;
+  registryUrl: string;
+  repository: string;
+  tag: string;
+  imageReference: string;
+  digest: string | null;
+  sizeBytes: string | null;
+  displayName: string;
+  description: string | null;
+  sourceType: string;
+  ownerUserId: string | null;
+  visibility: 'private' | 'platform';
+  lastSyncedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type RegisterOpenStackContainerImageInput = {
+  repository: string;
+  tag?: string;
+  displayName?: string;
+  description?: string;
+  registryUrl?: string;
+  digest?: string;
+  sizeBytes?: string | number;
+  visibility?: 'private' | 'platform';
+};
+
+export type SyncOpenStackRegistryResult = {
+  registryUrl: string;
+  repositoriesScanned: number;
+  syncedCount: number;
+  items: OpenStackContainerImageRecord[];
+};
+
+const REPO_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/;
+const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+
+function resolveDefaultRegistryUrl(): string {
+  const configured =
+    process.env.OPENSTACK_REGISTRY_URL?.trim() ||
+    process.env.PRIVATE_REGISTRY_URL?.trim() ||
+    'http://registry:5000';
+  return normalizeOpenStackAuthUrl(configured);
+}
+
+function buildRegistryAuthHeader(): string | undefined {
+  const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
+  const password = process.env.OPENSTACK_REGISTRY_PASSWORD;
+  if (!username || !password) return undefined;
+  return `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
+}
+
+function formatImageReference(registryUrl: string, repository: string, tag: string): string {
+  const host = new URL(registryUrl).host;
+  return `${host}/${repository}:${tag}`;
+}
+
+@Injectable()
+export class OpenStackContainerImagesService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  private requireOpenStackScope(writable = false) {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (!scope || 'system' in scope) {
+      throw new ForbiddenException('Cloud workspace scope is required.');
+    }
+    if (scope.provider !== 'openstack') {
+      throw new ConflictException('仅 OpenStack 工作空间支持内置私有 OCI Registry 容器镜像管理。');
+    }
+    if (writable && scope.isReadOnly) {
+      throw new ForbiddenException('当前工作空间不可写。');
+    }
+    return scope;
+  }
+
+  async list(actor?: SessionUserProfile, query?: { search?: string }) {
+    const scope = this.requireOpenStackScope(false);
+    const isAdmin = !actor || actor.role === 'admin' || actor.isPlatformManager === true;
+    const rows = await this.prisma.openStackContainerImage.findMany({
+      where: {
+        cloudWorkspaceId: scope.cloudWorkspaceId,
+        ...(isAdmin
+          ? {}
+          : {
+              OR: [{ visibility: 'platform' }, { ownerUserId: actor.id }],
+            }),
+      },
+      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+    });
+    const search = query?.search?.trim().toLowerCase();
+    const filtered = search
+      ? rows.filter(
+          (row) =>
+            row.displayName.toLowerCase().includes(search) ||
+            row.repository.toLowerCase().includes(search) ||
+            row.tag.toLowerCase().includes(search) ||
+            row.imageReference.toLowerCase().includes(search),
+        )
+      : rows;
+    return {
+      registryUrl: resolveDefaultRegistryUrl(),
+      items: filtered as OpenStackContainerImageRecord[],
+    };
+  }
+
+  async register(
+    input: RegisterOpenStackContainerImageInput,
+    actor: SessionUserProfile,
+  ): Promise<OpenStackContainerImageRecord> {
+    const scope = this.requireOpenStackScope(true);
+    const repository = String(input.repository ?? '').trim().toLowerCase();
+    if (!REPO_PATTERN.test(repository) || repository.length > 255) {
+      throw new BadRequestException('容器镜像仓库名（repository）格式无效，仅允许小写字母、数字、/、._-。');
+    }
+    const tag = String(input.tag ?? 'latest').trim();
+    if (!TAG_PATTERN.test(tag)) {
+      throw new BadRequestException('容器镜像标签（tag）格式无效。');
+    }
+    const registryUrl = input.registryUrl?.trim()
+      ? normalizeOpenStackAuthUrl(input.registryUrl.trim())
+      : resolveDefaultRegistryUrl();
+
+    const isAdmin = actor.role === 'admin' || actor.isPlatformManager === true;
+    const requestedVisibility = input.visibility ?? (isAdmin ? 'platform' : 'private');
+    if (requestedVisibility === 'platform' && !isAdmin) {
+      throw new ForbiddenException('仅平台管理员可将容器镜像发布为平台共享可见。');
+    }
+
+    const displayName = (input.displayName?.trim() || `${repository}:${tag}`).slice(0, 160);
+    const description = input.description?.trim() ? input.description.trim().slice(0, 1000) : null;
+    const imageReference = formatImageReference(registryUrl, repository, tag);
+    const sizeBytes =
+      input.sizeBytes !== undefined && input.sizeBytes !== null && String(input.sizeBytes).trim() !== ''
+        ? String(input.sizeBytes).trim()
+        : null;
+    if (sizeBytes !== null && !/^\d+$/.test(sizeBytes)) {
+      throw new BadRequestException('sizeBytes 必须为非负整数。');
+    }
+
+    const row = await this.prisma.openStackContainerImage.upsert({
+      where: {
+        cloudWorkspaceId_repository_tag: {
+          cloudWorkspaceId: scope.cloudWorkspaceId,
+          repository,
+          tag,
+        },
+      },
+      create: {
+        cloudWorkspaceId: scope.cloudWorkspaceId,
+        registryUrl,
+        repository,
+        tag,
+        imageReference,
+        digest: input.digest?.trim() || null,
+        sizeBytes,
+        displayName,
+        description,
+        sourceType: 'manual',
+        ownerUserId: actor.id,
+        visibility: requestedVisibility,
+      },
+      update: {
+        registryUrl,
+        imageReference,
+        displayName,
+        description,
+        ...(input.digest?.trim() ? { digest: input.digest.trim() } : {}),
+        ...(sizeBytes !== null ? { sizeBytes } : {}),
+        visibility: requestedVisibility,
+      },
+    });
+    return row as OpenStackContainerImageRecord;
+  }
+
+  async syncFromRegistry(
+    actor: SessionUserProfile,
+    options: { registryUrl?: string; fetchImpl?: typeof fetch } = {},
+  ): Promise<SyncOpenStackRegistryResult> {
+    const scope = this.requireOpenStackScope(true);
+    if (actor.role !== 'admin' && actor.isPlatformManager !== true) {
+      throw new ForbiddenException('仅平台管理员可以同步内置私有 OCI Registry 容器镜像目录。');
+    }
+
+    const registryUrl = options.registryUrl?.trim()
+      ? normalizeOpenStackAuthUrl(options.registryUrl.trim())
+      : resolveDefaultRegistryUrl();
+    const fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const authHeader = buildRegistryAuthHeader();
+    const baseHeaders: Record<string, string> = {
+      Accept: 'application/json',
+      ...(authHeader ? { Authorization: authHeader } : {}),
+    };
+
+    const catalogResp = await fetchFn(`${registryUrl}/v2/_catalog?n=500`, {
+      method: 'GET',
+      headers: baseHeaders,
+    });
+    if (!catalogResp.ok) {
+      throw new BadRequestException(
+        `无法从内置私有 Registry (${registryUrl}) 获取镜像目录（HTTP ${catalogResp.status}）。`,
+      );
+    }
+    const catalogJson = (await catalogResp.json()) as { repositories?: unknown };
+    const repositories = Array.isArray(catalogJson?.repositories)
+      ? catalogJson.repositories.filter(
+          (repo): repo is string => typeof repo === 'string' && REPO_PATTERN.test(repo.trim()),
+        )
+      : [];
+
+    const now = new Date();
+    const syncedItems: OpenStackContainerImageRecord[] = [];
+
+    for (const repo of repositories) {
+      const tagsResp = await fetchFn(`${registryUrl}/v2/${repo}/tags/list`, {
+        method: 'GET',
+        headers: baseHeaders,
+      });
+      if (!tagsResp.ok) continue;
+      const tagsJson = (await tagsResp.json()) as { tags?: unknown };
+      const tags = Array.isArray(tagsJson?.tags)
+        ? tagsJson.tags.filter((t): t is string => typeof t === 'string' && TAG_PATTERN.test(t.trim()))
+        : [];
+
+      for (const tag of tags) {
+        let digest: string | null = null;
+        let sizeBytes: string | null = null;
+        try {
+          const manifestResp = await fetchFn(`${registryUrl}/v2/${repo}/manifests/${encodeURIComponent(tag)}`, {
+            method: 'HEAD',
+            headers: {
+              ...baseHeaders,
+              Accept:
+                'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
+            },
+          });
+          if (manifestResp.ok) {
+            digest = manifestResp.headers.get('docker-content-digest')?.trim() || null;
+            const len = manifestResp.headers.get('content-length')?.trim();
+            if (len && /^\d+$/.test(len)) sizeBytes = len;
+          }
+        } catch {
+          // Best-effort manifest HEAD metadata.
+        }
+
+        const imageReference = formatImageReference(registryUrl, repo, tag);
+        const row = await this.prisma.openStackContainerImage.upsert({
+          where: {
+            cloudWorkspaceId_repository_tag: {
+              cloudWorkspaceId: scope.cloudWorkspaceId,
+              repository: repo,
+              tag,
+            },
+          },
+          create: {
+            cloudWorkspaceId: scope.cloudWorkspaceId,
+            registryUrl,
+            repository: repo,
+            tag,
+            imageReference,
+            digest,
+            sizeBytes,
+            displayName: `${repo}:${tag}`,
+            sourceType: 'registry_sync',
+            ownerUserId: actor.id,
+            visibility: 'platform',
+            lastSyncedAt: now,
+          },
+          update: {
+            registryUrl,
+            imageReference,
+            ...(digest ? { digest } : {}),
+            ...(sizeBytes ? { sizeBytes } : {}),
+            lastSyncedAt: now,
+          },
+        });
+        syncedItems.push(row as OpenStackContainerImageRecord);
+      }
+    }
+
+    return {
+      registryUrl,
+      repositoriesScanned: repositories.length,
+      syncedCount: syncedItems.length,
+      items: syncedItems,
+    };
+  }
+
+  async remove(
+    id: string,
+    actor: SessionUserProfile,
+    options: { deleteFromRegistry?: boolean; fetchImpl?: typeof fetch } = {},
+  ) {
+    const scope = this.requireOpenStackScope(true);
+    const existing = await this.prisma.openStackContainerImage.findFirst({
+      where: { id, cloudWorkspaceId: scope.cloudWorkspaceId },
+    });
+    if (!existing) {
+      throw new NotFoundException('OpenStack 容器镜像记录不存在。');
+    }
+    const isAdmin = actor.role === 'admin' || actor.isPlatformManager === true;
+    if (!isAdmin && existing.ownerUserId !== actor.id) {
+      throw new ForbiddenException('无权删除其他用户创建的容器镜像记录。');
+    }
+
+    let deletedFromRegistry = false;
+    if (options.deleteFromRegistry && existing.digest) {
+      const fetchFn = options.fetchImpl ?? globalThis.fetch;
+      const authHeader = buildRegistryAuthHeader();
+      const resp = await fetchFn(
+        `${existing.registryUrl}/v2/${existing.repository}/manifests/${encodeURIComponent(existing.digest)}`,
+        {
+          method: 'DELETE',
+          headers: authHeader ? { Authorization: authHeader } : undefined,
+        },
+      );
+      deletedFromRegistry = resp.ok || resp.status === 404;
+    }
+
+    await this.prisma.openStackContainerImage.deleteMany({
+      where: { id: existing.id, cloudWorkspaceId: scope.cloudWorkspaceId },
+    });
+
+    return {
+      removed: true,
+      id: existing.id,
+      imageReference: existing.imageReference,
+      deletedFromRegistry,
+    };
+  }
+}

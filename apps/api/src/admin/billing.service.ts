@@ -1,7 +1,15 @@
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { BillingDecimal, billingAmountFields } from './billing-amount';
+import {
+  isOpenStackEstimatePayload,
+  OPENSTACK_BILLING_ESTIMATE_LABEL,
+  OPENSTACK_BILLING_SOURCE,
+  OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+  type OpenStackPricingStatus,
+} from './openstack-billing-estimator';
+import { OpenStackPricingService } from './openstack-pricing.service';
 import { billingExpenseScope } from './billing-expense-scope';
 import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
 import { isProvisionResourceCreationJob } from './provision-job-intent';
@@ -116,7 +124,9 @@ export function platformBillingItems(items: BillingLineItemRecord[], proof: Plat
       || (item.cloudProvider ?? 'alibaba_cloud') !== ledger.cloudProvider
       || (ledger.cloudProvider === 'alibaba_cloud'
         ? !isAlibabaBillingPayload(item.rawPayload) || !alibabaInstanceBillingTagsAgree(ledger, item.rawPayload)
-        : !verifiedTencentItem(item, ledger))
+        : ledger.cloudProvider === 'openstack'
+          ? !verifiedOpenStackEstimateItem(item, ledger)
+          : !verifiedTencentItem(item, ledger))
       || item.cloudResourceId !== ledger.cloudResourceId || item.cloudResourceType !== ledger.cloudResourceType
       || item.cloudAccountUid && item.cloudAccountUid !== ledger.cloudAccountUid
       || item.rawPayload.OwnerID != null && String(item.rawPayload.OwnerID) !== ledger.cloudAccountUid
@@ -133,6 +143,18 @@ export function platformBillingItems(items: BillingLineItemRecord[], proof: Plat
     // Validate the original creator/source first, then apply the current expense responsibility.
     return [{ ...item, cloudAccountUid: ledger.cloudAccountUid, ...billingExpenseScope(ledger, item.productCode) }];
   });
+}
+
+function verifiedOpenStackEstimateItem(item: BillingLineItemRecord, ledger: BillingLedgerResourceRecord) {
+  const raw = item.rawPayload;
+  return isOpenStackEstimatePayload(raw)
+    && raw.cloudResourceId === ledger.cloudResourceId
+    && raw.cloudResourceType === ledger.cloudResourceType
+    && raw.regionId === ledger.regionId
+    && raw.billingDate === toIsoDate(item.billingDate)
+    && typeof raw.pricingVersion === 'number'
+    && Number.isInteger(raw.pricingVersion)
+    && raw.pricingVersion > 0;
 }
 
 function verifiedTencentItem(item: BillingLineItemRecord, ledger: BillingLedgerResourceRecord) {
@@ -192,7 +214,10 @@ function toCsv(rows: Array<Array<string | number | Prisma.Decimal | null | undef
 @Injectable()
 export class BillingService {
   private readonly platformBillingStartedAt = readPlatformBillingStartedAt();
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository) {}
+  constructor(
+    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    @Optional() private readonly openStackPricing?: OpenStackPricingService,
+  ) {}
 
   async listWorkspaceMembers() {
     return (await this.adminRepository.listPlatformUsers()).map(({ id, username }) => ({ id, username }));
@@ -330,10 +355,33 @@ export class BillingService {
 
     const platformTotals = new Map(currencyAmounts(trackedLineItems.filter(item => item.billingScope === 'platform')).map(amount => [amount.currency, amount]));
     const platformTotal = money.currency ? platformTotals.get(money.currency) : null;
+    const scope = getCurrentCloudWorkspaceScope();
+    const isOpenStack = Boolean(scope && !('system' in scope) && scope.provider === 'openstack');
+    let openStackMeta: {
+      billingSource: typeof OPENSTACK_BILLING_SOURCE;
+      billingSourceLabel: string;
+      pricingStatus: OpenStackPricingStatus;
+      pricingStatusLabel: string;
+    } | null = null;
+    if (isOpenStack && scope && !('system' in scope)) {
+      const statusResult = this.openStackPricing
+        ? await this.openStackPricing.getPricingStatusForWorkspace(scope.cloudWorkspaceId)
+        : { pricingStatus: (trackedLineItems.length > 0 ? 'configured' : 'unconfigured') as OpenStackPricingStatus };
+      openStackMeta = {
+        billingSource: OPENSTACK_BILLING_SOURCE,
+        billingSourceLabel: OPENSTACK_BILLING_ESTIMATE_LABEL,
+        pricingStatus: statusResult.pricingStatus,
+        pricingStatusLabel:
+          statusResult.pricingStatus === 'configured'
+            ? OPENSTACK_BILLING_ESTIMATE_LABEL
+            : OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+      };
+    }
     return { items: trackedLineItems, unallocatedItems, summary: {
       startAt: window.startAtText,
       endAt: window.endAtText,
       billingScope: 'platform_resources' as const,
+      ...(openStackMeta ?? {}),
       ...(this.platformBillingStartedAt ? { platformBillingStartedAt: this.platformBillingStartedAt.toISOString() } : {}),
       currency: money.currency,
       totalPretaxAmount: money.pretaxAmount,
@@ -547,15 +595,7 @@ export class BillingService {
       .sort((left, right) => right.billingDate.getTime() - left.billingDate.getTime());
   }
 
-  private assertPublicCloudBillingExportSupported() {
-    const scope = getCurrentCloudWorkspaceScope();
-    if (scope && !('system' in scope) && scope.provider === 'openstack') {
-      throw new ConflictException('私有云 OpenStack 工作空间不提供公有云账单同步与账单导出。');
-    }
-  }
-
   async exportPlatformCsv(input: BillingWindowInput) {
-    this.assertPublicCloudBillingExportSupported();
     const { summary, items, unallocatedItems } = await this.summaryData(input);
     const currencies = [...new Set(items.map(item => item.currency))].sort();
     const byType = (item: BillingLineItemRecord) => item.productCode === 'snapshot' ? 'snapshot' : item.cloudResourceType;
@@ -564,6 +604,7 @@ export class BillingService {
       ['startAt', summary.startAt],
       ['endAt', summary.endAt],
       ['billingScope', summary.billingScope],
+      ...('billingSource' in summary && summary.billingSource ? [['billingSource', summary.billingSource], ['pricingStatus', summary.pricingStatus]] : []),
       ['totalPretaxAmount', currencies.length <= 1 ? sumExact(items) : null],
       ['platformPretaxAmount', currencies.length <= 1 ? sumExact(items.filter(item => item.billingScope === 'platform')) : null],
       ['currency', summary.currency ?? 'MULTIPLE'],
@@ -589,7 +630,6 @@ export class BillingService {
   }
 
   async exportUsersCsv(input: BillingWindowInput) {
-    this.assertPublicCloudBillingExportSupported();
     const [platformUsers, allItems] = await Promise.all([this.adminRepository.listPlatformUsers(), this.readPlatformItems(input)]);
     const items = allItems.filter(item => item.billingScope === 'user');
     const usernames = new Map(platformUsers.map(user => [user.id, user.username]));
@@ -607,7 +647,6 @@ export class BillingService {
   }
 
   async exportUserItemsCsv(userId: string, input: BillingWindowInput) {
-    this.assertPublicCloudBillingExportSupported();
     const items = await this.listUserItems(userId, input);
 
     return toCsv([

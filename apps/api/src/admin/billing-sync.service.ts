@@ -29,6 +29,15 @@ import { repairAlibabaLedgerOrigins } from './billing-ledger-origin-repair';
 import { aliyunSnapshotHistoryStartAt, aliyunPackSnapshotBaselineIssue, collectAliyunSnapshotHistory, readAliyunSnapshotEcsScope, verifyAliyunSnapshotEcsBillEvidence, type AliyunSnapshotHistory } from './aliyun-snapshot-ecs-evidence';
 import { readAliyunOssDedicatedBilling, aliyunOssBindingCoversBillingDay, refreshAliyunOssBindingVerification } from './billing-oss-binding-proof';
 import { BILLING_REASONS, billingKey, financialGroupKey, type ScopedBillingResult } from './billing-reconciliation-types';
+import {
+  estimateOpenStackLedgerDay,
+  extractOpenStackLedgerMetadata,
+  OPENSTACK_BILLING_ESTIMATE_LABEL,
+  OPENSTACK_BILLING_SOURCE,
+  OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+  type OpenStackPricingStatus,
+} from './openstack-billing-estimator';
+import { OpenStackPricingService } from './openstack-pricing.service';
 
 export const OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE = '私有云 OpenStack 工作空间不提供公有云账单同步。';
 
@@ -86,6 +95,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     private readonly billingBssClient: BillingBssClient,
     private readonly systemConfigService: SystemConfigService,
     @Optional() private readonly tencentBillingClient?: TencentBillingClient,
+    @Optional() private readonly openStackPricing?: OpenStackPricingService,
   ) {}
 
   onModuleInit() {
@@ -131,23 +141,22 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     try {
       const spaces = await listExecutionCloudWorkspaces(this.systemConfigService);
       if (!spaces) {
-        const currentScope = getCurrentCloudWorkspaceScope();
-        if (currentScope && !('system' in currentScope) && currentScope.provider === 'openstack') {
-          this.logger.log(JSON.stringify({ event: 'billing_sync_skipped_private_cloud', cloudWorkspaceId: currentScope.cloudWorkspaceId, provider: currentScope.provider }));
-          return { syncedDays: 0, importedLineItems: 0, anomalyCount: 0, deferredCount: 0 };
-        }
         return this.syncRecentDays(days);
       }
       let failed = false;
       for (const space of spaces) {
         const capabilities = (space as { capabilities?: { billingSync?: boolean } }).capabilities;
-        if (space.provider === 'openstack' || capabilities?.billingSync === false) {
-          this.logger.log(JSON.stringify({ event: 'billing_sync_skipped_private_cloud', cloudWorkspaceId: space.id, provider: space.provider }));
+        if (capabilities?.billingSync === false) {
+          this.logger.log(JSON.stringify({ event: 'billing_sync_skipped_capability_disabled', cloudWorkspaceId: space.id, provider: space.provider }));
           continue;
         }
         try {
           await runInExecutionCloudWorkspace(this.systemConfigService, space.id,
             async () => {
+              if (space.provider === 'openstack') {
+                await this.syncRecentDays(days);
+                return;
+              }
               const mode = typeof this.systemConfigService.getBillingReconciliationMode === 'function'
                 ? await this.systemConfigService.getBillingReconciliationMode() : 'legacy';
               if (mode !== 'resource') await this.syncRecentDays(days);
@@ -160,9 +169,6 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
 
   async syncRange(input: { startAt: string | Date; endAt: string | Date }) {
     const activeScope = getCurrentCloudWorkspaceScope();
-    if (activeScope && !('system' in activeScope) && activeScope.provider === 'openstack') {
-      throw new ConflictException(OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE);
-    }
     const cloudWorkspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-test';
     if (this.runningWorkspaces.has(cloudWorkspaceId)) {
       return {
@@ -180,14 +186,30 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       const window = resolveBillingWindow(input);
       const scopeStart = this.platformBillingStartedAt ? new Date(`${billingDayText(this.platformBillingStartedAt)}T00:00:00.000Z`) : window.startAt;
       const startAt = window.startAt > scopeStart ? window.startAt : scopeStart;
-      const lastCompleteDay = new Date(resolveBillingWindow({}, 1).endAt.getTime() - 86_400_000);
+      const isOpenStackScope = Boolean(activeScope && !('system' in activeScope) && activeScope.provider === 'openstack');
+      const todayEnd = resolveBillingWindow({}, 1).endAt;
+      const lastCompleteDay = isOpenStackScope ? todayEnd : new Date(todayEnd.getTime() - 86_400_000);
       const endAt = window.endAt < lastCompleteDay ? window.endAt : lastCompleteDay;
       const deferredDates = window.endAt > endAt ? enumerateDates(new Date(Math.max(window.startAt.getTime(), endAt.getTime() + 86_400_000)), window.endAt) : [];
       if (startAt > endAt) return { syncedDays: 0, importedLineItems: 0, anomalyCount: 0,
         deferredCount: deferredDates.length, ...(deferredDates.length ? { deferredDates } : {}) };
       const cloudConfig = { ...await (typeof this.systemConfigService.getExecutionAccountContext === 'function'
         ? this.systemConfigService.getExecutionAccountContext() : this.systemConfigService.getAccountContext()) };
-      if (cloudConfig.provider === 'openstack') throw new ConflictException(OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE);
+      if (cloudConfig.provider === 'openstack') {
+        const scope = getCurrentCloudWorkspaceScope();
+        if (scope && !('system' in scope) && (scope.provider !== cloudConfig.provider || (scope.accountUid && cloudConfig.accountUid && scope.accountUid !== cloudConfig.accountUid))) {
+          throw new Error('Billing synchronization account does not match its cloud workspace');
+        }
+        const dates = enumerateDates(startAt, endAt);
+        const proof = await this.loadCurrentProof();
+        return await this.syncOpenStackDates({
+          cloudWorkspaceId,
+          dates,
+          deferredDates,
+          cloudAccountUid: cloudConfig.accountUid || (scope && !('system' in scope) ? scope.accountUid ?? 'openstack-local' : 'openstack-local'),
+          proof,
+        });
+      }
       if (!['alibaba_cloud', 'tencent_cloud'].includes(cloudConfig.provider)) throw new Error('当前云厂商尚未接入平台账单同步；原有账单已保留。');
       if (cloudConfig.provider === 'alibaba_cloud') assertAlibabaBillingContext(cloudConfig);
       if (cloudConfig.provider === 'tencent_cloud' && !this.tencentBillingClient) throw new Error('腾讯云尚未接入账单客户端；原有账单已保留。');
@@ -640,6 +662,99 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
   private buildSourceFingerprint(syncBatchId: string, line: RawBillLine) {
     // BSS has no row ID; the complete row preserves charge/refund, commodity, pricing and currency dimensions.
     return `${syncBatchId}:${createHash('sha256').update(JSON.stringify(stableJson(line))).digest('hex')}`;
+  }
+
+  private async syncOpenStackDates(input: {
+    cloudWorkspaceId: string;
+    dates: string[];
+    deferredDates: string[];
+    cloudAccountUid: string;
+    proof: PlatformBillingProof;
+  }) {
+    const versions = this.openStackPricing
+      ? await this.openStackPricing.listVersionsForWorkspace(input.cloudWorkspaceId)
+      : [];
+    const pricingStatus: OpenStackPricingStatus = versions.length > 0 ? 'configured' : 'unconfigured';
+    if (versions.length === 0) {
+      return {
+        syncedDays: input.dates.length,
+        importedLineItems: 0,
+        anomalyCount: 0,
+        deferredCount: input.deferredDates.length,
+        ...(input.deferredDates.length ? { deferredDates: input.deferredDates } : {}),
+        billingSource: OPENSTACK_BILLING_SOURCE,
+        billingSourceLabel: OPENSTACK_BILLING_ESTIMATE_LABEL,
+        pricingStatus,
+        pricingStatusLabel: OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+      };
+    }
+
+    const instancesById = new Map((input.proof.sourceInstances ?? []).map((inst) => [inst.id, inst]));
+    const jobsByInstanceId = new Map<string, NonNullable<PlatformBillingProof['sourceJobs']>>();
+    for (const job of input.proof.sourceJobs ?? []) {
+      const list = jobsByInstanceId.get(job.rangeInstanceId) ?? [];
+      list.push(job);
+      jobsByInstanceId.set(job.rangeInstanceId, list);
+    }
+
+    const activeLedgers = input.proof.ledgers.filter(
+      (ledger) =>
+        ledger.cloudProvider === 'openstack' &&
+        isPlatformCreatedLedger(ledger, input.proof) &&
+        (!ledger.cloudAccountUid || ledger.cloudAccountUid === input.cloudAccountUid),
+    );
+
+    const asOf = new Date();
+    let importedLineItems = 0;
+
+    for (const billingDate of input.dates) {
+      const syncBatchId = currentBillingSyncBatchId(
+        `billing-sync:openstack:${input.cloudAccountUid}:${billingDate}`,
+        this.platformBillingStartedAt,
+      );
+      const dayItems = new Map<string, CreateBillingLineItemInput>();
+
+      for (const ledger of activeLedgers) {
+        const instance = ledger.rangeInstanceId ? instancesById.get(ledger.rangeInstanceId) ?? null : null;
+        const jobs = ledger.rangeInstanceId ? jobsByInstanceId.get(ledger.rangeInstanceId) ?? [] : [];
+        const metadata = extractOpenStackLedgerMetadata(ledger, instance, jobs);
+        const estimated = estimateOpenStackLedgerDay({
+          cloudWorkspaceId: input.cloudWorkspaceId,
+          cloudAccountUid: input.cloudAccountUid,
+          syncBatchId,
+          billingDate,
+          ledger,
+          versions,
+          metadata,
+          asOf,
+        });
+        for (const item of estimated.lineItems) {
+          dayItems.set(item.sourceFingerprint, item);
+        }
+      }
+
+      await this.adminRepository.replaceBillingDay({
+        cloudProvider: 'openstack',
+        cloudAccountUid: input.cloudAccountUid,
+        billingDate,
+        ...(this.platformBillingStartedAt ? { replacementSyncBatchId: syncBatchId } : {}),
+        lineItems: [...dayItems.values()],
+        anomalies: [],
+      });
+      importedLineItems += dayItems.size;
+    }
+
+    return {
+      syncedDays: input.dates.length,
+      importedLineItems,
+      anomalyCount: 0,
+      deferredCount: input.deferredDates.length,
+      ...(input.deferredDates.length ? { deferredDates: input.deferredDates } : {}),
+      billingSource: OPENSTACK_BILLING_SOURCE,
+      billingSourceLabel: OPENSTACK_BILLING_ESTIMATE_LABEL,
+      pricingStatus,
+      pricingStatusLabel: OPENSTACK_BILLING_ESTIMATE_LABEL,
+    };
   }
 
   private findActiveLedgerResource(

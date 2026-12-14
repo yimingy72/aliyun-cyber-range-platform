@@ -65,6 +65,8 @@ export type OpenStackDiscoveryPayload = {
   externalNetworks: OpenStackNetwork[];
   flavors: OpenStackFlavor[];
   computeLimits?: OpenStackComputeLimits;
+  clockSkewSeconds?: number;
+  clockSkewWarning?: string;
 };
 
 export type CloudAccountContextView = Omit<CloudAccountContextCredentials, 'accessKeyId' | 'accessKeySecret'> & {
@@ -472,6 +474,8 @@ export class CloudAccountContextsService {
         externalNetworks,
         flavors,
         ...(computeLimits ? { computeLimits } : {}),
+        ...(validation.clockSkewSeconds !== undefined ? { clockSkewSeconds: validation.clockSkewSeconds } : {}),
+        ...(validation.clockSkewWarning ? { clockSkewWarning: validation.clockSkewWarning } : {}),
       };
     } catch (error) {
       if (error instanceof OpenStackRequestError) {

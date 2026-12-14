@@ -9,6 +9,10 @@ DATA_DIR="${CYBER_RANGE_DATA_DIR:-/data/cyber-range}"
 BACKUP_DIR=""
 BACKUP_SOURCE=""
 USE_LATEST=0
+FROM_SWIFT=""
+SWIFT_CONTAINER="${OPENSTACK_BACKUP_SWIFT_CONTAINER:-cyber-range-backups}"
+SWIFT_PREFIX="${OPENSTACK_BACKUP_SWIFT_PREFIX:-backups}"
+SWIFT_TEMP_DIR=""
 COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-}"
 ENV_FILE=""
 POSTGRES_DB_OVERRIDE=""
@@ -38,6 +42,9 @@ directories automatically if a later step fails.
 Options:
   --backup <path>           Path to a specific backup timestamp directory
   --latest                  Resolve backup from <backup-dir>/latest
+  --from-swift <ts|latest>  Pull and verify backup bundle from OpenStack Swift container
+  --swift-container <name>  Swift container name (default: $OPENSTACK_BACKUP_SWIFT_CONTAINER or cyber-range-backups)
+  --swift-prefix <prefix>   Object prefix inside Swift container (default: backups)
   --backup-dir <path>       Backup root directory for --latest (default: <data-dir>/backups)
   --data-dir <path>         Target persistent data directory (default: $CYBER_RANGE_DATA_DIR or /data/cyber-range)
   --deploy-dir <path>       Deploy directory containing Compose files (default: deploy/current-system)
@@ -226,12 +233,18 @@ cleanup_and_rollback() {
   if [[ -n "$STAGING_DIR" && -d "$STAGING_DIR" ]]; then
     rm -rf -- "$STAGING_DIR"
   fi
+  if [[ -n "$SWIFT_TEMP_DIR" && -d "$SWIFT_TEMP_DIR" ]]; then
+    rm -rf -- "$SWIFT_TEMP_DIR"
+  fi
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --backup) require_arg "$1" "$#"; BACKUP_SOURCE="$2"; shift 2 ;;
     --latest) USE_LATEST=1; shift ;;
+    --from-swift) require_arg "$1" "$#"; FROM_SWIFT="$2"; shift 2 ;;
+    --swift-container) require_arg "$1" "$#"; SWIFT_CONTAINER="$2"; shift 2 ;;
+    --swift-prefix) require_arg "$1" "$#"; SWIFT_PREFIX="$2"; shift 2 ;;
     --backup-dir) require_arg "$1" "$#"; BACKUP_DIR="$2"; shift 2 ;;
     --data-dir) require_arg "$1" "$#"; DATA_DIR="$2"; shift 2 ;;
     --deploy-dir) require_arg "$1" "$#"; DEPLOY_DIR="$2"; shift 2 ;;
@@ -258,6 +271,31 @@ if [[ -z "$BACKUP_DIR" ]]; then
 fi
 if [[ -z "$ENV_FILE" && -f "${DEPLOY_DIR}/.env" ]]; then
   ENV_FILE="${DEPLOY_DIR}/.env"
+fi
+
+if [[ -n "$FROM_SWIFT" ]]; then
+  [[ -z "$BACKUP_SOURCE" && "$USE_LATEST" -eq 0 ]] || die "Do not combine --from-swift with --backup or --latest"
+  [[ "$SWIFT_CONTAINER" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "Invalid --swift-container: ${SWIFT_CONTAINER}"
+  [[ "$SWIFT_PREFIX" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || die "Invalid --swift-prefix: ${SWIFT_PREFIX}"
+  if [[ "$DRY_RUN" -eq 1 ]] && { ! command -v openstack >/dev/null 2>&1 || [[ -z "${OS_AUTH_URL:-}" ]]; }; then
+    log "DRY-RUN mode: would download ${SWIFT_CONTAINER}/${SWIFT_PREFIX}/${FROM_SWIFT}/backup.tar.gz and verify SHA256SUMS + tar safety."
+    exit 0
+  fi
+  command -v openstack >/dev/null 2>&1 || die "openstack CLI is required for --from-swift"
+  SWIFT_TS="$FROM_SWIFT"
+  if [[ "$SWIFT_TS" == "latest" ]]; then
+    SWIFT_TS="$(openstack object list "$SWIFT_CONTAINER" --prefix "${SWIFT_PREFIX}/" -f value -c Name \
+      | awk -F/ '{print $(NF-1)}' | grep -E '^[0-9]{8}T[0-9]{6}Z$' | LC_ALL=C sort -ru | head -n 1)"
+    [[ -n "$SWIFT_TS" ]] || die "No timestamped backups found in Swift ${SWIFT_CONTAINER}/${SWIFT_PREFIX}/"
+  fi
+  [[ "$SWIFT_TS" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "Invalid Swift backup timestamp: ${SWIFT_TS}"
+  SWIFT_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cyber-range-swift-restore.XXXXXX")"
+  trap cleanup_and_rollback EXIT
+  log "Downloading Swift backup ${SWIFT_CONTAINER}/${SWIFT_PREFIX}/${SWIFT_TS}/backup.tar.gz..."
+  openstack object save --file "${SWIFT_TEMP_DIR}/backup.tar.gz" "$SWIFT_CONTAINER" "${SWIFT_PREFIX}/${SWIFT_TS}/backup.tar.gz"
+  verify_tar_archive "${SWIFT_TEMP_DIR}/backup.tar.gz" "$SWIFT_TS" 1
+  tar -C "$SWIFT_TEMP_DIR" -xzf "${SWIFT_TEMP_DIR}/backup.tar.gz"
+  BACKUP_SOURCE="${SWIFT_TEMP_DIR}/${SWIFT_TS}"
 fi
 
 if [[ "$USE_LATEST" -eq 1 ]]; then

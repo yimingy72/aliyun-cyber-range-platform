@@ -270,7 +270,9 @@ export class SingleInstanceOpenTofuExecutionService {
       const valid: SingleInstanceExecutionItem[] = [];
       for (const item of targets) if (await this.itemCurrent(item)) valid.push(item);
       if (!valid.length) return;
-      const tracked = valid.filter(item => context!.state.has(item.instance.id));
+      const tracked = valid.filter(
+        item => context!.state.has(item.instance.id) || context!.partialStateMemberIds?.has(item.instance.id),
+      );
       if (tracked.length) {
         await this.rememberTrackedResources(context, tracked, true);
         await this.writeInputs(context);
@@ -282,7 +284,7 @@ export class SingleInstanceOpenTofuExecutionService {
       for (const item of tracked) {
         await this.assertLease(lease);
         if (!await this.itemCurrent(item)) continue;
-        if (context.state.has(item.instance.id)) throw new Error('OpenTofu state still contains the requested member');
+        if (context.state.has(item.instance.id) || context.partialStateMemberIds?.has(item.instance.id)) throw new Error('OpenTofu state still contains the requested member');
         await this.assertAbsent(context, item);
         await this.finishDestroyed(item, true);
       }

@@ -22,6 +22,7 @@ import { WorkbenchHomeService } from './workbench/workbench-home.service';
 import { RangeDnsVerificationService } from './admin/range-dns-verification.service';
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
@@ -36,6 +37,26 @@ import { ImageCatalogService } from './admin/image-catalog.service';
 import { TencentCloudCatalogController } from './admin/tencent-cloud-catalog.controller';
 import { TencentCloudCatalogService } from './admin/tencent-cloud-catalog.service';
 import { OpenStackCatalogController } from './admin/openstack-catalog.controller';
+import { OpenStackContainerImagesController } from './admin/openstack-container-images.controller';
+import { OpenStackContainerImagesService } from './admin/openstack-container-images.service';
+import { OpenStackPricingService } from './admin/openstack-pricing.service';
+import {
+  CONTAINER_EXEC_CLIENT_RESOLVER,
+  CONTAINER_EXEC_TERMINAL_CONFIG,
+  CONTAINER_HOST_POOL_CONFIG,
+  ContainerExecTerminalService,
+  ContainerExecWsGateway,
+  ContainerHostBootstrapController,
+  ContainerHostPoolPersistenceService,
+  ContainerHostPoolService,
+  ContainerRuntimeController,
+  DOCKER_MTLS_CLIENT_FACTORY,
+  DockerMtlsClient,
+  HOST_BOOTSTRAP_TOKEN_CONFIG,
+  HostBootstrapTokenService,
+  OPENSTACK_CONTAINER_HOST_DRIVER,
+  RealOpenStackContainerHostDriver,
+} from './container-runtime';
 import { CloudAccountContextsController } from './admin/cloud-account-contexts.controller';
 import { CloudAccountContextsService } from './admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from './admin/cloud-workspaces.service';
@@ -97,7 +118,7 @@ import { ResourceAlertsService } from './admin/resource-alerts.service';
 import { ResourcePatrolRepository } from './admin/resource-patrol.repository';
 import { ResourcePatrolCloudClient } from './admin/resource-patrol-cloud-client';
 import { AliyunVpcReadPacingService } from './admin/aliyun-vpc-read-pacing.service';
-import { ResourceAlertReclaimer } from './admin/resource-alert-reclaimer';
+import { OPENSTACK_CONTAINER_CLEANUP_HOOK, ResourceAlertReclaimer } from './admin/resource-alert-reclaimer';
 import { PlatformImagesController } from './admin/platform-images.controller';
 import { PlatformImageTagsController } from './admin/platform-image-tags.controller';
 import { AdminUsersController } from './admin/admin-users.controller';
@@ -178,6 +199,9 @@ function resolveProjectRootDir() {
     PlatformContainerImagesController,
     TencentCloudCatalogController,
     OpenStackCatalogController,
+    OpenStackContainerImagesController,
+    ContainerHostBootstrapController,
+    ContainerRuntimeController,
     ImageImportsController,
     ImageExportsController,
     PackedImagesController,
@@ -241,6 +265,62 @@ function resolveProjectRootDir() {
     PackedImagesWorkerService,
     BillingService,
     BillingSyncService,
+    OpenStackPricingService,
+    OpenStackContainerImagesService,
+    {
+      provide: CONTAINER_HOST_POOL_CONFIG,
+      useFactory: () => ({
+        poolId: process.env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
+        minWarmHosts: Math.max(0, Number.parseInt(process.env.OPENSTACK_CONTAINER_MIN_WARM_HOSTS ?? '0', 10) || 0),
+        maxPoolHosts: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_POOL_HOSTS ?? '20', 10) || 20),
+        idleTtlMs: Math.max(60_000, Number.parseInt(process.env.OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS ?? '1800000', 10) || 1_800_000),
+        maxSingleContainersPerHost: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST ?? '16', 10) || 16),
+        privateRegistryUrl: process.env.OPENSTACK_REGISTRY_URL?.trim() || 'http://registry:5000',
+      }),
+    },
+    RealOpenStackContainerHostDriver,
+    { provide: OPENSTACK_CONTAINER_HOST_DRIVER, useExisting: RealOpenStackContainerHostDriver },
+    {
+      provide: DOCKER_MTLS_CLIENT_FACTORY,
+      useFactory: () => (host: { dockerEndpoint: string }) =>
+        new DockerMtlsClient({
+          endpoint: host.dockerEndpoint,
+          caCertPem: process.env.OPENSTACK_DOCKER_CA_CERT_PEM ?? '',
+          clientCertPem: process.env.OPENSTACK_DOCKER_CLIENT_CERT_PEM ?? '',
+          clientKeyPem: process.env.OPENSTACK_DOCKER_CLIENT_KEY_PEM ?? '',
+        }),
+    },
+    ContainerHostPoolService,
+    ContainerHostPoolPersistenceService,
+    { provide: OPENSTACK_CONTAINER_CLEANUP_HOOK, useExisting: ContainerHostPoolPersistenceService },
+    {
+      provide: HOST_BOOTSTRAP_TOKEN_CONFIG,
+      useFactory: () => ({
+        tokenSecret:
+          process.env.OPENSTACK_CONTAINER_BOOTSTRAP_SECRET?.trim() ||
+          process.env.PLATFORM_IMAGE_SECRET_KEY?.trim()?.padEnd(32, '0') ||
+          randomBytes(32).toString('hex'),
+      }),
+    },
+    HostBootstrapTokenService,
+    {
+      provide: CONTAINER_EXEC_TERMINAL_CONFIG,
+      useFactory: () => ({
+        tokenSecret:
+          process.env.OPENSTACK_CONTAINER_EXEC_SECRET?.trim() ||
+          process.env.PLATFORM_IMAGE_SECRET_KEY?.trim()?.padEnd(32, '0') ||
+          randomBytes(32).toString('hex'),
+      }),
+    },
+    {
+      provide: CONTAINER_EXEC_CLIENT_RESOLVER,
+      useFactory: (pool: ContainerHostPoolService) => ({
+        resolveDockerClient: async (hostKey: string) => pool.getDockerClientForHost(hostKey),
+      }),
+      inject: [ContainerHostPoolService],
+    },
+    ContainerExecTerminalService,
+    ContainerExecWsGateway,
     BillingOssBindingService,
     AliyunOssManagedBucketService,
     ResourceAlertsService,

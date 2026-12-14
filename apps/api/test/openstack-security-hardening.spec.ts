@@ -1030,17 +1030,29 @@ describe('OpenStack Security & Reliability Hardening (P0-1, P1-1..P1-8, P2-1..P2
       });
     });
 
-    it('does not set text/csv headers when BillingController CSV export throws 409 on OpenStack (P2-5)', async () => {
+    it('exports OpenStack CSV normally in Stage 4B and still avoids setting text/csv headers before service resolution (P2-5)', async () => {
       await runInCloudWorkspace(SCOPE, async () => {
         const repo = createMemoryAdminRepository();
         const billingService = new BillingService(repo);
         const controller = new BillingController(billingService, {} as any);
-        const response = { setHeader: jest.fn() };
+        const okResponse = { setHeader: jest.fn() };
 
-        await expect(controller.exportPlatformCsv({} as any, response as any)).rejects.toThrow(ConflictException);
-        await expect(controller.exportUsersCsv({} as any, response as any)).rejects.toThrow(ConflictException);
-        await expect(controller.exportUserItemsCsv('u1', {} as any, response as any)).rejects.toThrow(ConflictException);
-        expect(response.setHeader).not.toHaveBeenCalled();
+        const platformCsv = await controller.exportPlatformCsv({} as any, okResponse as any);
+        expect(platformCsv).toContain('internal_estimate');
+        expect(okResponse.setHeader).toHaveBeenCalledWith('Content-Type', 'text/csv; charset=utf-8');
+
+        const failingBillingService = {
+          exportPlatformCsv: jest.fn().mockRejectedValue(new ConflictException('simulated failure')),
+          exportUsersCsv: jest.fn().mockRejectedValue(new ConflictException('simulated failure')),
+          exportUserItemsCsv: jest.fn().mockRejectedValue(new ConflictException('simulated failure')),
+        };
+        const failingController = new BillingController(failingBillingService as any, {} as any);
+        const failedResponse = { setHeader: jest.fn() };
+
+        await expect(failingController.exportPlatformCsv({} as any, failedResponse as any)).rejects.toThrow(ConflictException);
+        await expect(failingController.exportUsersCsv({} as any, failedResponse as any)).rejects.toThrow(ConflictException);
+        await expect(failingController.exportUserItemsCsv('u1', {} as any, failedResponse as any)).rejects.toThrow(ConflictException);
+        expect(failedResponse.setHeader).not.toHaveBeenCalled();
       });
     });
   });

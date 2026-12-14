@@ -581,7 +581,7 @@ export class InstancePowerService {
     if (error instanceof ConflictException || error instanceof ForbiddenException) return error.message;
     if (error instanceof AliyunImageRpcError) return '阿里云 ' + error.action + '：' + (error.cloudCode ?? 'UNKNOWN') + (error.requestId ? '；请求 ID ' + error.requestId : '；未取得官方回执');
     if (error instanceof NodeResetCloudError) {
-      const vendor = ['ShelveServer', 'StopServer', 'StartServer', 'GetServer'].includes(error.action) ? 'OpenStack' : '阿里云';
+      const vendor = ['ShelveServer', 'StopServer', 'StartServer', 'GetServer', 'ListPorts'].includes(error.action) ? 'OpenStack' : '阿里云';
       return vendor + ' ' + error.action + '：' + error.code + (error.requestId ? '；请求 ID ' + error.requestId : '；结果未确认');
     }
     if (error instanceof OpenStackRequestError) {

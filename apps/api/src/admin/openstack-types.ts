@@ -3,6 +3,16 @@ import { createHash } from 'node:crypto';
 export type OpenStackAuthType = 'application_credential' | 'password';
 export type OpenStackEndpointInterface = 'public' | 'internal';
 
+export type OpenStackEndpointOverrideKey =
+  | 'identity'
+  | 'compute'
+  | 'network'
+  | 'image'
+  | 'volumev3'
+  | 'objectStore';
+
+export type OpenStackEndpointOverrides = Partial<Record<OpenStackEndpointOverrideKey, string>>;
+
 export type OpenStackProviderConfig = {
   authUrl: string;
   authType: OpenStackAuthType;
@@ -19,6 +29,7 @@ export type OpenStackProviderConfig = {
   bootFromVolume?: boolean;
   endpointInterface?: OpenStackEndpointInterface;
   powerStopMode?: 'os-stop' | 'shelve';
+  endpointOverrides?: OpenStackEndpointOverrides;
 };
 
 export type OpenStackClientConfig = {
@@ -37,6 +48,7 @@ export type OpenStackClientConfig = {
   caCert?: string;
   novncPublicBaseUrl?: string;
   endpointInterface?: OpenStackEndpointInterface;
+  endpointOverrides?: OpenStackEndpointOverrides;
   timeoutMs?: number;
   maxRetries?: number;
   fetchImpl?: typeof fetch;
@@ -69,6 +81,8 @@ export type OpenStackAuthSession = {
   userName?: string;
   catalog: OpenStackCatalogService[];
   resolvedRegion?: string;
+  clockSkewSeconds?: number;
+  clockSkewWarning?: string;
 };
 
 export type OpenStackCredentialValidationResult = {
@@ -81,6 +95,8 @@ export type OpenStackCredentialValidationResult = {
   regions: string[];
   services: string[];
   expiresAt: string;
+  clockSkewSeconds?: number;
+  clockSkewWarning?: string;
 };
 
 export type OpenStackRegion = {
@@ -601,6 +617,42 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     powerStopMode = input.powerStopMode;
   }
 
+  let endpointOverrides: OpenStackEndpointOverrides | undefined;
+  if (input.endpointOverrides !== undefined) {
+    if (!input.endpointOverrides || typeof input.endpointOverrides !== 'object' || Array.isArray(input.endpointOverrides)) {
+      throw new Error('OpenStack providerConfig.endpointOverrides must be an object');
+    }
+    const allowedKeys = new Set<OpenStackEndpointOverrideKey>([
+      'identity',
+      'compute',
+      'network',
+      'image',
+      'volumev3',
+      'objectStore',
+    ]);
+    const sanitizedOverrides: OpenStackEndpointOverrides = {};
+    const authIsHttps = authUrl.startsWith('https://');
+    for (const [key, rawUrl] of Object.entries(input.endpointOverrides as Record<string, unknown>)) {
+      if (!allowedKeys.has(key as OpenStackEndpointOverrideKey)) {
+        throw new Error(`OpenStack providerConfig.endpointOverrides contains unsupported service key '${key}'`);
+      }
+      if (rawUrl === undefined || rawUrl === null || rawUrl === '') continue;
+      if (typeof rawUrl !== 'string') {
+        throw new Error(`OpenStack providerConfig.endpointOverrides.${key} must be a URL string`);
+      }
+      const normalizedOverride = normalizeOpenStackAuthUrl(rawUrl);
+      if (authIsHttps && endpointInterface !== 'internal' && !normalizedOverride.startsWith('https://')) {
+        throw new Error(
+          `OpenStack providerConfig.endpointOverrides.${key} cannot downgrade an HTTPS authUrl to plaintext HTTP without endpointInterface='internal'`,
+        );
+      }
+      sanitizedOverrides[key as OpenStackEndpointOverrideKey] = normalizedOverride;
+    }
+    if (Object.keys(sanitizedOverrides).length > 0) {
+      endpointOverrides = sanitizedOverrides;
+    }
+  }
+
   return {
     authUrl,
     authType,
@@ -617,5 +669,6 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     ...(bootFromVolume !== undefined ? { bootFromVolume } : {}),
     ...(endpointInterface ? { endpointInterface } : {}),
     ...(powerStopMode ? { powerStopMode } : {}),
+    ...(endpointOverrides ? { endpointOverrides } : {}),
   };
 }

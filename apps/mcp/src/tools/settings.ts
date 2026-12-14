@@ -19,6 +19,14 @@ function maskCloudConfig(snapshot: Record<string, unknown>) {
 }
 
 const providerEnum = z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']);
+const openStackEndpointOverridesSchema = z.object({
+  identity: z.string().trim().min(1).max(512).optional(),
+  compute: z.string().trim().min(1).max(512).optional(),
+  network: z.string().trim().min(1).max(512).optional(),
+  image: z.string().trim().min(1).max(512).optional(),
+  volumev3: z.string().trim().min(1).max(512).optional(),
+  objectStore: z.string().trim().min(1).max(512).optional(),
+}).strict();
 const openStackProviderConfigSchema = z.object({
   authUrl: z.string().trim().min(1).max(512),
   authType: z.enum(['application_credential', 'password']),
@@ -34,6 +42,8 @@ const openStackProviderConfigSchema = z.object({
   dnsNameservers: z.array(z.string()).max(8).optional(),
   bootFromVolume: z.boolean().optional(),
   endpointInterface: z.enum(['public', 'internal']).optional(),
+  powerStopMode: z.enum(['os-stop', 'shelve']).optional(),
+  endpointOverrides: openStackEndpointOverridesSchema.optional(),
 }).strict();
 const cloudContextSchema = z.object({
   cloudWorkspaceId: z.string().optional(),
@@ -46,9 +56,11 @@ const sensitiveKey = z.string().trim().min(1).refine(value => value !== '*******
 const cloudWorkspaceSchema = z.object({ id: z.string(), provider: providerEnum, accountUid: z.string().nullable(),
   displayName: z.string(), isReadOnly: z.boolean(), activeCloudAccountContextId: z.string().nullable(), contexts: z.array(cloudContextSchema),
   capabilities: z.object({
-    provisioning: z.boolean(), rangeProvisioning: z.boolean().optional(), imageImport: z.boolean(), billingSync: z.boolean(),
+    provisioning: z.boolean(), rangeProvisioning: z.boolean().optional(), imageImport: z.boolean(),
+    imageExport: z.boolean().optional(), objectStorage: z.boolean().optional(), billingSync: z.boolean(),
     powerControl: z.boolean().optional(), nodeReset: z.boolean().optional(), expiryUpdate: z.boolean().optional(),
     guestDnsCommand: z.boolean().optional(), platformBackup: z.boolean().optional(),
+    containerSingle: z.boolean().optional(), containerNetwork: z.boolean().optional(), containerMixedNetwork: z.boolean().optional(),
   }) });
 function safeCloudContext(value: CloudAccountContext) {
   return cloudContextSchema.parse(value);
@@ -183,6 +195,128 @@ export const settingsTools: ToolDefinition[] = [
         confirmationId?: string;
       };
       return maskCloudConfig(await context.client.saveCloudConfig(payload, operation({ idempotencyKey, confirmationId })));
+    },
+  },
+  {
+    name: 'openstack_account_save',
+    title: '验证并保存 OpenStack 账号',
+    description: '验证 OpenStack Keystone v3 凭据并加密保存绑定独立工作空间，支持 Application Credential 或密码鉴权、CA 证书、noVNC 代理地址与端点覆盖。写入前需要平台确认。',
+    requiredScopes: ['settings:write'],
+    adminOnly: true,
+    inputSchema: operationSchema.extend({
+      cloudWorkspaceId: z.string().trim().min(1).max(192).optional(),
+      displayName: z.string().trim().min(1).max(80).optional(),
+      regionId: z.string().trim().min(1).optional(),
+      zoneId: z.string().trim().min(1).optional(),
+      accessKeyId: sensitiveKey,
+      accessKeySecret: sensitiveKey,
+      providerConfig: openStackProviderConfigSchema,
+    }).strict(),
+    outputSchema: resultOutputSchema(cloudContextSchema),
+    async call(context, args) {
+      const { idempotencyKey, confirmationId, ...rest } = args;
+      return safeCloudContext(
+        await context.client.saveCloudAccountBinding(
+          { ...(rest as Omit<SaveCloudAccountInput, 'provider'>), provider: 'openstack' },
+          operation({ idempotencyKey: idempotencyKey as string | undefined, confirmationId: confirmationId as string | undefined }),
+        ),
+      );
+    },
+  },
+  {
+    name: 'openstack_connection_test',
+    title: '测试 OpenStack 连通性与时钟偏差',
+    description: '只读测试 OpenStack Keystone v3 连通性（可传入已保存 cloudAccountContextId 或临时凭据），返回已发现区域、服务目录与 NTP 时钟偏差检测结果；不保存凭据、不创建资源。',
+    requiredScopes: ['settings:read'],
+    adminOnly: true,
+    readOnlyHint: true,
+    inputSchema: z.object({
+      cloudAccountContextId: z.string().trim().min(1).optional(),
+      accessKeyId: sensitiveKey.optional(),
+      accessKeySecret: sensitiveKey.optional(),
+      regionId: z.string().trim().min(1).optional(),
+      providerConfig: openStackProviderConfigSchema.optional(),
+    }).strict(),
+    outputSchema: resultOutputSchema(
+      z.object({
+        ok: z.literal(true),
+        provider: z.literal('openstack'),
+        valid: z.literal(true),
+        projectId: z.string(),
+        accountUid: z.string(),
+        regions: z.array(z.string()),
+        services: z.array(z.string()),
+        expiresAt: z.string(),
+        clockSkewSeconds: z.number().optional(),
+        clockSkewWarning: z.string().optional(),
+      }).passthrough(),
+    ),
+    async call(context, args) {
+      if (typeof args.cloudAccountContextId === 'string' && args.cloudAccountContextId.trim()) {
+        if (!context.client.testSavedOpenStackConnection) throw new Error('OpenStack 连通性测试接口不可用。');
+        return context.client.testSavedOpenStackConnection(args.cloudAccountContextId.trim());
+      }
+      if (!context.client.testOpenStackConnection) throw new Error('OpenStack 连通性测试接口不可用。');
+      return context.client.testOpenStackConnection({
+        accessKeyId: String(args.accessKeyId ?? ''),
+        accessKeySecret: String(args.accessKeySecret ?? ''),
+        regionId: args.regionId as string | undefined,
+        providerConfig: args.providerConfig as NonNullable<SaveCloudAccountInput['providerConfig']>,
+      });
+    },
+  },
+  {
+    name: 'openstack_resource_discover',
+    title: '发现 OpenStack 区域/可用区/外网与 Flavor',
+    description: '只读查询 OpenStack 集群的 Region、Availability Zone、外部网络（Floating IP 池）、Flavor 列表与计算配额；不保存凭据、不创建资源。',
+    requiredScopes: ['settings:read'],
+    adminOnly: true,
+    readOnlyHint: true,
+    inputSchema: z.object({
+      cloudAccountContextId: z.string().trim().min(1).optional(),
+      accessKeyId: sensitiveKey.optional(),
+      accessKeySecret: sensitiveKey.optional(),
+      regionId: z.string().trim().min(1).optional(),
+      providerConfig: openStackProviderConfigSchema.optional(),
+    }).strict(),
+    outputSchema: resultOutputSchema(
+      z.object({
+        provider: z.literal('openstack'),
+        accountUid: z.string(),
+        projectId: z.string(),
+        selectedRegionId: z.string(),
+        regions: z.array(z.object({ id: z.string() }).passthrough()),
+        availabilityZones: z.array(z.object({ zoneName: z.string(), available: z.boolean() }).passthrough()),
+        externalNetworks: z.array(z.object({ id: z.string(), name: z.string() }).passthrough()),
+        flavors: z.array(z.object({ id: z.string(), name: z.string(), vcpus: z.number(), ram: z.number(), disk: z.number() }).passthrough()),
+      }).passthrough(),
+    ),
+    async call(context, args) {
+      if (!context.client.discoverOpenStackResources) throw new Error('OpenStack 资源发现接口不可用。');
+      return context.client.discoverOpenStackResources(args as Record<string, unknown>);
+    },
+  },
+  {
+    name: 'openstack_pricing_get',
+    title: '查看 OpenStack 内部估算价格表',
+    description: '只读查看当前 OpenStack 工作空间的生效单价版本与历史价格版本列表（按 Flavor、vCPU/内存、Cinder 硬盘、Floating IP、Swift 与容器计费单价），以及是否已配置单价状态。',
+    requiredScopes: ['billing:read'],
+    adminOnly: true,
+    readOnlyHint: true,
+    inputSchema: z.object({}).strict(),
+    outputSchema: resultOutputSchema(
+      z.object({
+        billingSource: z.literal('internal_estimate'),
+        billingSourceLabel: z.string(),
+        pricingStatus: z.enum(['configured', 'unconfigured']),
+        pricingStatusLabel: z.string(),
+        currentVersion: z.record(z.string(), z.unknown()).nullable(),
+        versions: z.array(z.record(z.string(), z.unknown())),
+      }).passthrough(),
+    ),
+    async call(context) {
+      if (!context.client.getOpenStackPricing) throw new Error('OpenStack 价格表查询接口不可用。');
+      return context.client.getOpenStackPricing();
     },
   },
 ];

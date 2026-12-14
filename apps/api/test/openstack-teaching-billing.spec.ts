@@ -3,14 +3,11 @@ import { frozenTeachingImage } from '../src/teaching/teaching-image-source';
 import { ClassHostAccessService } from '../src/teaching/class-host-access.service';
 import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
 import {
-  OPENSTACK_TEACHING_BILLING_NOTICE,
+  OPENSTACK_TEACHING_BILLING_UNCONFIGURED_NOTICE,
   readTeachingBilling,
 } from '../src/teaching/teaching-billing-query';
 import { canManageClass, type ClassSnapshot } from '../src/teaching/class-policy';
-import {
-  BillingSyncService,
-  OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE,
-} from '../src/admin/billing-sync.service';
+import { BillingSyncService } from '../src/admin/billing-sync.service';
 import { BillingController } from '../src/admin/billing.controller';
 import { BillingService } from '../src/admin/billing.service';
 import {
@@ -123,7 +120,7 @@ describe('OpenStack teaching whitelist, private cloud billing, and UUIDv4 asset 
     );
   });
 
-  it('returns zero-cost private cloud summary in readTeachingBilling for OpenStack without public-cloud bill parsing', async () => {
+  it('returns internal_estimate unconfigured status in readTeachingBilling for OpenStack without public-cloud bill API calls', async () => {
     const queryRaw = jest
       .fn()
       .mockResolvedValueOnce([{ count: 1, groups: [{ classId: 'class-1', learnerId: null }] }])
@@ -142,11 +139,15 @@ describe('OpenStack teaching whitelist, private cloud billing, and UUIDv4 asset 
           questionTitle: 'Q1',
           owned: true,
         },
-      ]);
+      ])
+      .mockResolvedValueOnce([]);
     const tx = {
       cloudWorkspace: { findUnique: jest.fn(async () => ({ provider: 'openstack' })) },
+      openStackPricingVersion: { count: jest.fn(async () => 0) },
       $queryRaw: queryRaw,
-      billingLineItem: { findMany: jest.fn() },
+      billingLineItem: { findMany: jest.fn(async () => []) },
+      billingCoverageUnit: { findMany: jest.fn(async () => []) },
+      billingReconcileTask: { findMany: jest.fn(async () => []) },
     };
 
     const page = await readTeachingBilling(
@@ -154,37 +155,24 @@ describe('OpenStack teaching whitelist, private cloud billing, and UUIDv4 asset 
       { workspaceId: OS_SCOPE.cloudWorkspaceId, classIds: null },
       { view: 'classes', page: 1, pageSize: 20 },
     );
-    expect(page.billingMode).toBe('private_cloud_unbilled');
-    expect(page.currency).toBe('CNY');
-    expect(page.totalAmount).toBe('0');
-    expect(page.notice).toBe(OPENSTACK_TEACHING_BILLING_NOTICE);
+    expect(page.billingMode).toBe('internal_estimate');
+    expect(page.billingSource).toBe('internal_estimate');
+    expect(page.pricingStatus).toBe('unconfigured');
+    expect(page.notice).toBe(OPENSTACK_TEACHING_BILLING_UNCONFIGURED_NOTICE);
     expect(page.total).toBe(1);
     expect(page.items[0]).toMatchObject({
       classId: 'class-1',
       className: 'OpenStack Class',
       taskCount: 1,
       environmentCount: 1,
-      lineCount: 0,
-      pendingCount: 0,
-      reviewCount: 0,
-      amounts: [{ currency: 'CNY', amount: '0' }],
     });
-    expect(tx.billingLineItem.findMany).not.toHaveBeenCalled();
-
-    const itemsPage = await readTeachingBilling(
-      tx as any,
-      { workspaceId: OS_SCOPE.cloudWorkspaceId, classIds: null },
-      { view: 'items', page: 1, pageSize: 20 },
-    );
-    expect(itemsPage.items).toEqual([]);
-    expect(itemsPage.billingMode).toBe('private_cloud_unbilled');
   });
 
-  it('skips OpenStack workspaces in scheduled billing sync and returns 409 on manual sync/export', async () => {
+  it('runs OpenStack internal estimation in scheduled/manual billing sync and allows CSV export without calling public-cloud BSS APIs', async () => {
     const repo = createMemoryAdminRepository();
     const bssClient = { listDailyBillingItems: jest.fn(async () => []) };
     const spaces = [
-      { id: 'ws-os', provider: 'openstack' as const, accountUid: OS_SCOPE.accountUid, isReadOnly: false, capabilities: { billingSync: false } },
+      { id: 'ws-os', provider: 'openstack' as const, accountUid: OS_SCOPE.accountUid, isReadOnly: false, capabilities: { billingSync: true } },
       { id: 'ws-ali', provider: 'alibaba_cloud' as const, accountUid: '1234567890', isReadOnly: false },
     ];
     const syncedWorkspaceIds: string[] = [];
@@ -208,25 +196,29 @@ describe('OpenStack teaching whitelist, private cloud billing, and UUIDv4 asset 
 
     const syncService = new BillingSyncService(repo, bssClient as any, systemConfig as any);
     await (syncService as any).syncScheduledWorkspaces(7);
-    expect(syncedWorkspaceIds).toEqual(['ws-ali']);
+    expect(syncedWorkspaceIds).toEqual(['ws-os', 'ws-ali']);
+    expect(bssClient.listDailyBillingItems).not.toHaveBeenCalled();
 
-    // Manual sync in OpenStack workspace throws 409 ConflictException
     await runInCloudWorkspace(OS_SCOPE, async () => {
-      await expect(
-        syncService.syncRange({ startAt: '2026-12-01', endAt: '2026-12-02' }),
-      ).rejects.toThrow(ConflictException);
-      await expect(
-        syncService.syncRange({ startAt: '2026-12-01', endAt: '2026-12-02' }),
-      ).rejects.toThrow(OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE);
+      const syncResult = await syncService.syncRange({ startAt: '2026-12-01', endAt: '2026-12-02' });
+      expect(syncResult).toMatchObject({
+        billingSource: 'internal_estimate',
+        pricingStatus: 'unconfigured',
+        importedLineItems: 0,
+      });
 
       const billingService = new BillingService(repo);
       const controller = new BillingController(billingService, syncService);
-      await expect(controller.sync({ startAt: '2026-12-01', endAt: '2026-12-02' } as any)).rejects.toThrow(
-        ConflictException,
-      );
-      await expect(billingService.exportPlatformCsv({})).rejects.toThrow(ConflictException);
-      await expect(billingService.exportUsersCsv({})).rejects.toThrow(ConflictException);
-      await expect(billingService.exportUserItemsCsv('u1', {})).rejects.toThrow(ConflictException);
+      const ctrlRes = await controller.sync({ startAt: '2026-12-01', endAt: '2026-12-02' } as any);
+      expect(ctrlRes).toMatchObject({ billingSource: 'internal_estimate', pricingStatus: 'unconfigured' });
+
+      const platformCsv = await billingService.exportPlatformCsv({});
+      expect(platformCsv).toContain('billingSource,internal_estimate');
+      expect(platformCsv).toContain('pricingStatus,unconfigured');
+      const usersCsv = await billingService.exportUsersCsv({});
+      expect(usersCsv).toContain('userId,username,currency,pretaxAmount,itemCount');
+      const userItemsCsv = await billingService.exportUserItemsCsv('u1', {});
+      expect(userItemsCsv).toContain('billingDate,billCycle,productCode');
     });
   });
 

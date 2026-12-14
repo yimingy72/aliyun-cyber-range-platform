@@ -25,7 +25,18 @@ export type BillingCharge = {
   amounts: Amount[]; usage: string | null; usageUnit: string | null; billingFrom: string | null; billingTo: string | null;
   transactionType: string | null; message: string | null; rowCount: number;
 };
-const typeNames: Record<string,string> = { ecs: '云服务器费用', disk: '磁盘费用', eip: '弹性公网 IP 费用', snapshot: '快照存储', image: '镜像费用', nat_gateway: 'NAT 网关费用', oss_bucket: '对象存储费用' };
+const typeNames: Record<string,string> = {
+  ecs: '云服务器费用',
+  disk: '磁盘费用',
+  eip: '弹性公网 IP 费用',
+  snapshot: '快照存储',
+  image: '镜像费用',
+  nat_gateway: 'NAT 网关费用',
+  oss_bucket: '对象存储费用',
+  container_host: '容器宿主机费用',
+  container_instance: '容器实例费用',
+  container_reserved_port: '容器预留端口费用',
+};
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 
 export type BillingEcsSpec = { cpu?: number; memory?: string; systemDisk?: string; instanceType?: string; os?: string };

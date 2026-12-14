@@ -52,7 +52,7 @@ export type CompiledTopologySpec = {
   publicEntry: { hostKey: string };
 };
 
-type GraphNode = Extract<TemplateNode, { kind: 'router' | 'switch' | 'ecs' }>;
+type GraphNode = Extract<TemplateNode, { kind: 'router' | 'switch' | 'ecs' | 'container' }>;
 
 const DEFAULT_PUBLIC_ENTRY_PROTOCOLS = [
   { protocol: 'ssh', port: 22 },
@@ -98,8 +98,12 @@ export function compileTemplateTopology(
   });
   scenarioTemplateSpec.topology.secondaryVpcCidrs = secondaryVpcCidrs;
   const entryHost = scenarioTemplateSpec.hosts.find((host) => host.key === scenarioTemplateSpec.topology.entryHostKey);
-  if (!entryHost) {
-    throw new Error('拓扑缺少 ECS 节点');
+  const entryContainer = !entryHost
+    ? (scenarioTemplateSpec.containers ?? []).find((container) => container.key === scenarioTemplateSpec.topology.entryHostKey)
+    : undefined;
+  const entryKey = entryHost?.key ?? entryContainer?.key;
+  if (!entryKey) {
+    throw new Error('拓扑缺少 ECS 或容器节点');
   }
 
   const topologySpec = {
@@ -121,8 +125,21 @@ export function compileTemplateTopology(
       exposePublic: host.exposePublic,
       ...(host.dns !== undefined ? { dns: host.dns } : {}),
     })),
+    ...(scenarioTemplateSpec.containers?.length
+      ? {
+          containers: scenarioTemplateSpec.containers.map((container) => ({
+            key: container.key,
+            name: container.name,
+            image: container.image,
+            zoneKey: container.zoneKey,
+            fixedIp: container.fixedIp,
+            ...(container.ports?.length ? { ports: container.ports } : {}),
+            ...(container.publicAccess ? { publicAccess: container.publicAccess } : {}),
+          })),
+        }
+      : {}),
     publicEntry: {
-      hostKey: entryHost.key,
+      hostKey: entryKey,
       protocols: metadata.publicEntryProtocols ?? DEFAULT_PUBLIC_ENTRY_PROTOCOLS,
     },
     executionPolicies: {
@@ -143,7 +160,7 @@ export function compileTemplateTopology(
 
 export function compileTopologyGraph(nodes: TemplateNode[], topologySpec: CompiledTopologySpec, cloudProvider: ScenarioTemplateMetadata['cloudProvider'] = 'alibaba_cloud') {
   const graphNodes: GraphNode[] = nodes.map((node) => {
-    if (node.kind !== 'router' && node.kind !== 'switch' && node.kind !== 'ecs') {
+    if (node.kind !== 'router' && node.kind !== 'switch' && node.kind !== 'ecs' && node.kind !== 'container') {
       throw new Error(`Unsupported template node kind: ${String((node as { kind?: unknown }).kind)}`);
     }
 
@@ -219,6 +236,26 @@ function compileNodeConfig(
     case 'router':
       return {
         label: node.label,
+        description: node.description,
+      };
+    case 'container':
+      return {
+        label: node.label,
+        image: node.image,
+        zoneKey: node.zoneKey,
+        switchId: node.switchId,
+        fixedIp: node.fixedIp,
+        ports: node.ports ?? [],
+        env: node.env ?? {},
+        cpuLimit: node.cpuLimit,
+        memoryLimitMb: node.memoryLimitMb,
+        diskQuotaGb: node.diskQuotaGb,
+        privileged: Boolean(node.privileged),
+        capabilitiesAdd: node.capabilitiesAdd ?? [],
+        publicAccess: node.publicAccess ?? { mode: 'none' },
+        command: node.command,
+        entrypoint: node.entrypoint,
+        securityGroupRules: node.securityGroupRules,
         description: node.description,
       };
   }
@@ -462,23 +499,29 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
   const routers = graph.nodes.filter((node): node is RouterNode => node.kind === 'router');
   const switches = graph.nodes.filter((node): node is SwitchNode => node.kind === 'switch');
   const hosts = graph.nodes.filter((node): node is EcsNode => node.kind === 'ecs');
+  const containers = graph.nodes.filter((node): node is ContainerNode => node.kind === 'container');
   if (routers.length !== 1) {
     throw new Error('拓扑必须且只能包含一个 Router 节点');
   }
   const router = routers[0]!;
-  if (switches.length === 0 || hosts.length === 0) {
-    throw new Error('拓扑至少需要一个交换机和一个 ECS 节点');
+  if (switches.length === 0 || (hosts.length === 0 && containers.length === 0)) {
+    throw new Error('拓扑至少需要一个交换机和一个 ECS 或容器节点');
+  }
+  if (containers.length > 0 && metadata.cloudProvider !== 'openstack') {
+    throw new Error('仅 OpenStack 工作空间支持拓扑内容器节点与混合组网');
   }
 
   const switchById = new Map(switches.map((node) => [node.id, node]));
+  const switchByZoneKey = new Map(switches.map((node) => [node.zoneKey, node]));
   const hostById = new Map(hosts.map((node) => [node.id, node]));
+  const containerById = new Map(containers.map((node) => [node.id, node]));
   const switchZoneKeys = new Set<string>();
   const nicIds = new Set<string>();
   const ipUsage = new Map<string, string>();
 
   for (const node of graph.nodes) {
     const nodeKind = (node as { kind?: unknown }).kind;
-    if (nodeKind !== 'router' && nodeKind !== 'switch' && nodeKind !== 'ecs') {
+    if (nodeKind !== 'router' && nodeKind !== 'switch' && nodeKind !== 'ecs' && nodeKind !== 'container') {
       throw new Error(`不支持的节点类型：${String(nodeKind)}`);
     }
     if (!node.id || nodeIds.has(node.id)) {
@@ -595,6 +638,42 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
         }
       }
     }
+    if (node.kind === 'container') {
+      if (!node.image?.trim()) {
+        throw new Error(`容器节点缺少镜像：${node.id}`);
+      }
+      const linkedSwitch = (node.switchId ? switchById.get(node.switchId) : undefined) ?? switchByZoneKey.get(node.zoneKey);
+      if (!linkedSwitch) {
+        throw new Error(`容器节点引用了不存在的交换机或网段：${node.id}`);
+      }
+      if (!isIpv4(node.fixedIp)) {
+        throw new Error(`容器固定 IP 无效：${node.id}`);
+      }
+      if (!isIpv4InCidr(node.fixedIp, linkedSwitch.cidr)) {
+        throw new Error(`容器 ${node.id} 的固定 IP 不在 ${linkedSwitch.cidr} 网段内`);
+      }
+      if (!isUsableHostIp(node.fixedIp, linkedSwitch.cidr)) {
+        throw new Error(`容器 ${node.id} 的固定 IP 不能使用网段地址或广播地址`);
+      }
+      registerIpUsage(ipUsage, linkedSwitch.id, node.fixedIp, `容器 ${node.id}`);
+      if (node.cpuLimit !== undefined && (!Number.isFinite(node.cpuLimit) || node.cpuLimit <= 0 || node.cpuLimit > 64)) {
+        throw new Error(`容器 CPU 限额无效：${node.id}`);
+      }
+      if (node.memoryLimitMb !== undefined && (!Number.isInteger(node.memoryLimitMb) || node.memoryLimitMb < 32 || node.memoryLimitMb > 262144)) {
+        throw new Error(`容器内存限额无效：${node.id}`);
+      }
+      if (node.diskQuotaGb !== undefined && (!Number.isFinite(node.diskQuotaGb) || node.diskQuotaGb <= 0 || node.diskQuotaGb > 2048)) {
+        throw new Error(`容器磁盘限额无效：${node.id}`);
+      }
+      for (const port of node.ports ?? []) {
+        if (!isPort(port.containerPort) || (port.hostPort !== undefined && !isPort(port.hostPort))) {
+          throw new Error(`容器端口配置无效：${node.id}`);
+        }
+      }
+      for (const rule of node.securityGroupRules ?? []) {
+        validateNetworkRule(rule, 'security-group', `${node.id}/${rule.key}`);
+      }
+    }
   }
 
   for (let index = 0; index < switches.length; index += 1) {
@@ -610,7 +689,8 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
   for (const switchNode of switches) {
     for (const mapping of switchNode.nat?.dnatMappings ?? []) {
       const targetHost = hostById.get(mapping.targetHostId);
-      if (!targetHost) {
+      const targetContainer = !targetHost ? containerById.get(mapping.targetHostId) : undefined;
+      if (!targetHost && !targetContainer) {
         throw new Error(`DNAT 引用了不存在的 ECS：${mapping.targetHostId}`);
       }
       if (!isPort(mapping.externalPort) || !isPort(mapping.internalPort)) {
@@ -625,15 +705,23 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
         throw new Error(`DNAT 公网协议和端口重复：${externalPortKey}（${existingMappingKey}、${mapping.key}）`);
       }
       dnatExternalPorts.set(externalPortKey, mapping.key);
-      const targetNic = (targetHost.nics ?? []).find((nic) => nic.switchId === switchNode.id);
-      if (!targetNic) {
-        throw new Error(`DNAT 目标 ECS 未连接到交换机：${mapping.key}`);
-      }
-      if (metadata.cloudProvider === 'alibaba_cloud') {
-        const backend = `${mapping.protocol}:${targetNic.privateIp}:${mapping.internalPort}`;
-        const prior = dnatAlibabaBackends.get(backend);
-        if (prior) throw new Error(`阿里云 DNAT 后端协议、IP 和端口重复：${backend}（${prior}、${mapping.key}）`);
-        dnatAlibabaBackends.set(backend, mapping.key);
+      if (targetHost) {
+        const targetNic = (targetHost.nics ?? []).find((nic) => nic.switchId === switchNode.id);
+        if (!targetNic) {
+          throw new Error(`DNAT 目标 ECS 未连接到交换机：${mapping.key}`);
+        }
+        if (metadata.cloudProvider === 'alibaba_cloud') {
+          const backend = `${mapping.protocol}:${targetNic.privateIp}:${mapping.internalPort}`;
+          const prior = dnatAlibabaBackends.get(backend);
+          if (prior) throw new Error(`阿里云 DNAT 后端协议、IP 和端口重复：${backend}（${prior}、${mapping.key}）`);
+          dnatAlibabaBackends.set(backend, mapping.key);
+        }
+      } else if (targetContainer) {
+        const containerSwitch = (targetContainer.switchId ? switchById.get(targetContainer.switchId) : undefined)
+          ?? switchByZoneKey.get(targetContainer.zoneKey);
+        if (containerSwitch?.id !== switchNode.id) {
+          throw new Error(`DNAT 目标容器未连接到交换机：${mapping.key}`);
+        }
       }
     }
   }
@@ -646,7 +734,9 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
     if (!source || !target) {
       throw new Error(`连线引用了不存在的节点：${edge.id}`);
     }
-    const allowed = (source.kind === 'router' && target.kind === 'switch') || (source.kind === 'switch' && target.kind === 'ecs');
+    const allowed =
+      (source.kind === 'router' && target.kind === 'switch') ||
+      (source.kind === 'switch' && (target.kind === 'ecs' || target.kind === 'container'));
     if (!edge.id?.trim() || edgeIds.has(edge.id)) {
       throw new Error(`连线 ID 无效或重复：${edge.id || '(empty)'}`);
     }
@@ -689,6 +779,7 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
 type SwitchNode = Extract<TemplateNode, { kind: 'switch' }>;
 type EcsNode = Extract<TemplateNode, { kind: 'ecs' }>;
 type RouterNode = Extract<TemplateNode, { kind: 'router' }>;
+type ContainerNode = Extract<TemplateNode, { kind: 'container' }>;
 
 function normalizeTopologyGraph(topologyGraph: ScenarioGraphDraft): ScenarioGraphDraft {
   const graph = cloneGraph(topologyGraph);
@@ -716,6 +807,20 @@ function normalizeTopologyGraph(topologyGraph: ScenarioGraphDraft): ScenarioGrap
             dnatMappings: node.nat?.dnatMappings ?? [],
           },
         } as SwitchNode;
+      }
+      if (node.kind === 'container') {
+        return {
+          ...node,
+          ports: node.ports ?? [],
+          env: node.env ?? {},
+          privileged: Boolean(node.privileged),
+          capabilitiesAdd: node.capabilitiesAdd ?? [],
+          publicAccess: node.publicAccess ?? { mode: 'none' as const },
+          securityGroupRules: (node.securityGroupRules ?? []).map((rule) => ({
+            ...rule,
+            portRange: normalizeAlibabaCloudPortRange(rule.portRange, rule.protocol),
+          })),
+        } as ContainerNode;
       }
 
       const imageStrategy = node.imageStrategy ?? { mode: 'fixed' as const, imageId: node.image };

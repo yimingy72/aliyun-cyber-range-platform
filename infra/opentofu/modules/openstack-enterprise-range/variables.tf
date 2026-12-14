@@ -238,6 +238,48 @@ variable "reserved_ports" {
   }
 }
 
+variable "container_host_ports" {
+  description = "Optional no-fixed-IP Neutron ports created in range state for hotplug attachment onto a dedicated container host VM (carrying container allowed_address_pairs and union security group)."
+  type = list(object({
+    key                   = string
+    zone_key              = string
+    name                  = optional(string, "")
+    description           = optional(string, "")
+    allowed_address_pairs = list(string)
+    security_group_rules = optional(list(object({
+      key            = string
+      direction      = string
+      protocol       = optional(string, "all")
+      port_range_min = optional(number)
+      port_range_max = optional(number)
+      cidr_block     = optional(string, "0.0.0.0/0")
+      description    = optional(string, "")
+    })), [])
+  }))
+  default = []
+  validation {
+    condition = (
+      length(distinct([for p in var.container_host_ports : p.key])) == length(var.container_host_ports) &&
+      alltrue([
+        for p in var.container_host_ports :
+        can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", p.key)) &&
+        length(p.allowed_address_pairs) > 0 &&
+        alltrue([for ip in p.allowed_address_pairs : can(cidrnetmask("${trimspace(ip)}/32")) || can(cidrnetmask(trimspace(ip)))]) &&
+        alltrue([
+          for r in p.security_group_rules :
+          contains(["ingress", "egress", "inbound", "outbound"], lower(r.direction)) &&
+          contains(["tcp", "udp", "icmp", "all", "any", ""], r.protocol != null ? lower(trimspace(r.protocol)) : "") &&
+          can(cidrnetmask(r.cidr_block)) &&
+          (r.port_range_min == null || (r.port_range_min >= 1 && r.port_range_min <= 65535 && floor(r.port_range_min) == r.port_range_min)) &&
+          (r.port_range_max == null || (r.port_range_max >= 1 && r.port_range_max <= 65535 && floor(r.port_range_max) == r.port_range_max)) &&
+          (r.port_range_min == null || r.port_range_max == null || r.port_range_min <= r.port_range_max)
+        ])
+      ])
+    )
+    error_message = "Every container_host_ports entry requires a unique key, non-empty valid IPv4/CIDR allowed_address_pairs, and valid security_group_rules."
+  }
+}
+
 variable "security_group_rules" {
   description = "Per-host / per-NIC security group rules. Neutron security groups are allow-only (delete_default_rules = true); rules with action ACCEPT/ALLOW are materialized and DROP/DENY rules suppress default allow-all egress without creating rules."
   type = list(object({
@@ -305,15 +347,16 @@ variable "snat_entries" {
 }
 
 variable "eips" {
-  description = "Floating IP allocations. Set mode = 'direct' (or specify bind_host_key/bind_nic_key) for 1:1 Floating IP association, or mode = 'dnat' for shared port-forwarding entrypoints."
+  description = "Floating IP allocations. Set mode = 'direct' (or specify bind_host_key/bind_nic_key/bind_reserved_port_key) for 1:1 Floating IP association, or mode = 'dnat' for shared port-forwarding entrypoints."
   type = list(object({
-    key                = string
-    name               = optional(string, "")
-    mode               = optional(string, "")
-    bind_host_key      = optional(string, "")
-    bind_device_index  = optional(number, 0)
-    bind_nic_key       = optional(string, "")
-    creation_intent_id = optional(string, "")
+    key                    = string
+    name                   = optional(string, "")
+    mode                   = optional(string, "")
+    bind_host_key          = optional(string, "")
+    bind_device_index      = optional(number, 0)
+    bind_nic_key           = optional(string, "")
+    bind_reserved_port_key = optional(string, "")
+    creation_intent_id     = optional(string, "")
   }))
   default = []
   validation {
@@ -327,18 +370,19 @@ variable "eips" {
 }
 
 variable "dnat_entries" {
-  description = "Neutron port-forwarding rules mapping (eip_key, external_port, protocol) to a target host NIC (internal_port_id, internal_ip_address, internal_port). Multiple rules may reuse one DNAT Floating IP on distinct (external_port, protocol) pairs."
+  description = "Neutron port-forwarding rules mapping (eip_key, external_port, protocol) to a target host NIC or container reserved port (internal_port_id, internal_ip_address, internal_port). Multiple rules may reuse one DNAT Floating IP on distinct (external_port, protocol) pairs."
   type = list(object({
-    key           = string
-    eip_key       = string
-    host_key      = string
-    nic_key       = optional(string, "")
-    device_index  = optional(number)
-    private_ip    = optional(string)
-    external_port = number
-    internal_port = number
-    protocol      = string
-    description   = optional(string, "")
+    key               = string
+    eip_key           = string
+    host_key          = optional(string, "")
+    nic_key           = optional(string, "")
+    reserved_port_key = optional(string, "")
+    device_index      = optional(number)
+    private_ip        = optional(string)
+    external_port     = number
+    internal_port     = number
+    protocol          = string
+    description       = optional(string, "")
   }))
   default = []
   validation {
@@ -348,13 +392,14 @@ variable "dnat_entries" {
       alltrue([
         for d in var.dnat_entries :
         can(regex("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}$", d.key)) &&
+        (trimspace(d.host_key) != "" || trimspace(d.reserved_port_key) != "") &&
         contains(["tcp", "udp"], lower(d.protocol)) &&
         d.external_port >= 1 && d.external_port <= 65535 && floor(d.external_port) == d.external_port &&
         d.internal_port >= 1 && d.internal_port <= 65535 && floor(d.internal_port) == d.internal_port &&
         (d.private_ip == null || d.private_ip == "" || can(cidrnetmask("${d.private_ip}/32")))
       ])
     )
-    error_message = "Every DNAT entry requires a unique key, unique (eip_key, external_port, protocol), tcp/udp protocol, valid 1..65535 ports, and optional valid IPv4 private_ip."
+    error_message = "Every DNAT entry requires a unique key, host_key or reserved_port_key, unique (eip_key, external_port, protocol), tcp/udp protocol, valid 1..65535 ports, and optional valid IPv4 private_ip."
   }
 }
 

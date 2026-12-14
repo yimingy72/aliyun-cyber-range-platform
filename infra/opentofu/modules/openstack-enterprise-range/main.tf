@@ -124,7 +124,35 @@ locals {
     if nic.port_security_enabled != false
   }
 
-  reserved_ports = { for p in var.reserved_ports : p.key => p }
+  reserved_ports       = { for p in var.reserved_ports : p.key => p }
+  container_host_ports = { for p in var.container_host_ports : p.key => p }
+
+  container_host_sg_rules = {
+    for item in flatten([
+      for pkey, port in local.container_host_ports : [
+        for ridx, rule in port.security_group_rules : {
+          rule_id          = "${pkey}:${format("%03d", ridx)}:${rule.key}"
+          port_key         = pkey
+          direction        = contains(["ingress", "inbound"], lower(rule.direction)) ? "ingress" : "egress"
+          protocol         = contains(["all", "any", ""], rule.protocol != null ? lower(trimspace(rule.protocol)) : "") ? null : lower(trimspace(rule.protocol))
+          port_range_min   = rule.port_range_min
+          port_range_max   = rule.port_range_max
+          remote_ip_prefix = rule.cidr_block
+          description      = rule.description != "" ? rule.description : "Container host port union rule ${rule.key}"
+        }
+      ]
+    ]) : item.rule_id => item
+  }
+
+  container_host_ports_with_egress = toset([
+    for _, rule in local.container_host_sg_rules : rule.port_key
+    if rule.direction == "egress"
+  ])
+
+  container_host_ports_needing_default_egress = var.default_egress_allow_all ? {
+    for pkey, port in local.container_host_ports : pkey => port
+    if !contains(local.container_host_ports_with_egress, pkey)
+  } : {}
 
   # Split secondary_ips into single IPv4 addresses (Neutron fixed_ip) vs CIDR prefixes (allowed_address_pairs),
   # and union explicit allowed_address_pairs (single IP or CIDR, e.g. container ipvlan L2 workloads).
@@ -246,20 +274,23 @@ locals {
     ) : ""
   )
 
-  # Direct 1:1 Floating IP associations.
+  # Direct 1:1 Floating IP associations (VM NIC or container reserved port).
   direct_eips = {
     for ekey, eip in local.eips : ekey => merge(eip, {
+      target_reserved_port_key = trimspace(eip.bind_reserved_port_key)
       target_nic_key = (
-        eip.bind_nic_key != "" ? eip.bind_nic_key : (
-          eip.bind_host_key != "" ? (
-            try(one([for nic in local.ordered_host_nics[eip.bind_host_key] : nic.key if nic.device_index == eip.bind_device_index]), null) != null
-            ? one([for nic in local.ordered_host_nics[eip.bind_host_key] : nic.key if nic.device_index == eip.bind_device_index])
-            : try(local.primary_nic_key_by_host[eip.bind_host_key], "")
-          ) : ""
+        trimspace(eip.bind_reserved_port_key) != "" ? "" : (
+          eip.bind_nic_key != "" ? eip.bind_nic_key : (
+            eip.bind_host_key != "" ? (
+              try(one([for nic in local.ordered_host_nics[eip.bind_host_key] : nic.key if nic.device_index == eip.bind_device_index]), null) != null
+              ? one([for nic in local.ordered_host_nics[eip.bind_host_key] : nic.key if nic.device_index == eip.bind_device_index])
+              : try(local.primary_nic_key_by_host[eip.bind_host_key], "")
+            ) : ""
+          )
         )
       )
     })
-    if lower(eip.mode) == "direct" || (lower(eip.mode) == "" && (eip.bind_host_key != "" || eip.bind_nic_key != ""))
+    if lower(eip.mode) == "direct" || (lower(eip.mode) == "" && (eip.bind_host_key != "" || eip.bind_nic_key != "" || trimspace(eip.bind_reserved_port_key) != ""))
   }
 
   direct_eip_by_host = {
@@ -278,25 +309,28 @@ locals {
     )
   }
 
-  # DNAT port forwarding resolution (null-safe; falls back cleanly to primary NIC when private_ip is unmatched so precondition reports the clear error).
+  # DNAT port forwarding resolution (supports both VM NICs and container reserved_ports).
   resolved_dnat_entries = {
     for entry in var.dnat_entries : entry.key => merge(entry, {
+      resolved_reserved_port_key = trimspace(entry.reserved_port_key)
       resolved_nic_key = (
-        entry.nic_key != "" ? entry.nic_key : (
-          entry.private_ip != null && trimspace(entry.private_ip) != "" ? (
-            try(one([
-              for nic in local.ordered_host_nics[entry.host_key] : nic.key
-              if trimspace(nic.private_ip) == trimspace(entry.private_ip) || contains(local.nic_secondary_fixed_ips[nic.key], trimspace(entry.private_ip))
-              ]), null) != null ? one([
-              for nic in local.ordered_host_nics[entry.host_key] : nic.key
-              if trimspace(nic.private_ip) == trimspace(entry.private_ip) || contains(local.nic_secondary_fixed_ips[nic.key], trimspace(entry.private_ip))
-            ]) : try(local.primary_nic_key_by_host[entry.host_key], "")
-            ) : (
-            entry.device_index != null ? (
-              try(one([for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index]), null) != null
-              ? one([for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index])
-              : try(local.primary_nic_key_by_host[entry.host_key], "")
-            ) : try(local.primary_nic_key_by_host[entry.host_key], "")
+        trimspace(entry.reserved_port_key) != "" ? "" : (
+          entry.nic_key != "" ? entry.nic_key : (
+            entry.private_ip != null && trimspace(entry.private_ip) != "" ? (
+              try(one([
+                for nic in local.ordered_host_nics[entry.host_key] : nic.key
+                if trimspace(nic.private_ip) == trimspace(entry.private_ip) || contains(local.nic_secondary_fixed_ips[nic.key], trimspace(entry.private_ip))
+                ]), null) != null ? one([
+                for nic in local.ordered_host_nics[entry.host_key] : nic.key
+                if trimspace(nic.private_ip) == trimspace(entry.private_ip) || contains(local.nic_secondary_fixed_ips[nic.key], trimspace(entry.private_ip))
+              ]) : try(local.primary_nic_key_by_host[entry.host_key], "")
+              ) : (
+              entry.device_index != null ? (
+                try(one([for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index]), null) != null
+                ? one([for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index])
+                : try(local.primary_nic_key_by_host[entry.host_key], "")
+              ) : try(local.primary_nic_key_by_host[entry.host_key], "")
+            )
           )
         )
       )
@@ -547,6 +581,71 @@ resource "openstack_networking_port_v2" "reserved" {
   }
 }
 
+# Union security groups and no-fixed-IP hotplug ports for dedicated container host VMs (range-owned single-owner state).
+resource "openstack_networking_secgroup_v2" "container_host_ports" {
+  for_each = local.container_host_ports
+
+  name                 = substr("${var.resource_name_prefix}-chp-${each.key}-sg", 0, 64)
+  description          = "Range container host port union security group ${each.key} (RangeInstanceId=${var.range_instance_id})"
+  delete_default_rules = true
+  tags                 = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ContainerHostPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "PlatformResourceType=security-group"])) : null
+}
+
+resource "openstack_networking_secgroup_rule_v2" "container_host_ports" {
+  for_each = local.container_host_sg_rules
+
+  direction         = each.value.direction
+  ethertype         = "IPv4"
+  protocol          = each.value.protocol
+  port_range_min    = each.value.port_range_min
+  port_range_max    = each.value.port_range_max
+  remote_ip_prefix  = each.value.remote_ip_prefix
+  description       = each.value.description
+  security_group_id = openstack_networking_secgroup_v2.container_host_ports[each.value.port_key].id
+}
+
+resource "openstack_networking_secgroup_rule_v2" "container_host_default_egress" {
+  for_each = local.container_host_ports_needing_default_egress
+
+  direction         = "egress"
+  ethertype         = "IPv4"
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Default IPv4 egress for container host port ${each.key}"
+  security_group_id = openstack_networking_secgroup_v2.container_host_ports[each.key].id
+}
+
+resource "openstack_networking_port_v2" "container_host_ports" {
+  for_each = local.container_host_ports
+
+  name               = trimspace(each.value.name) != "" ? trimspace(each.value.name) : substr("${var.resource_name_prefix}-chp-${each.key}", 0, 64)
+  description        = trimspace(each.value.description) != "" ? "${trimspace(each.value.description)} (RangeInstanceId=${var.range_instance_id})" : "Container host hotplug port ${each.key} (RangeInstanceId=${var.range_instance_id})"
+  network_id         = openstack_networking_network_v2.zones[each.value.zone_key].id
+  admin_state_up     = true
+  no_fixed_ip        = true
+  security_group_ids = toset([openstack_networking_secgroup_v2.container_host_ports[each.key].id])
+  tags               = var.enable_neutron_tags ? setunion(local.base_neutron_tags, toset(["ContainerHostPortKey=${each.key}", "ZoneKey=${each.value.zone_key}", "ContainerPortKind=hotplug", "PlatformResourceType=container-host-port"])) : null
+
+  dynamic "allowed_address_pairs" {
+    for_each = toset([for ip in each.value.allowed_address_pairs : trimspace(ip)])
+    content {
+      ip_address = allowed_address_pairs.value
+    }
+  }
+
+  depends_on = [
+    openstack_networking_subnet_v2.zones,
+    openstack_networking_secgroup_rule_v2.container_host_ports,
+    openstack_networking_secgroup_rule_v2.container_host_default_egress,
+  ]
+
+  lifecycle {
+    precondition {
+      condition     = contains(keys(local.zones), each.value.zone_key)
+      error_message = "Container host port '${each.key}' references undeclared zone_key '${each.value.zone_key}'."
+    }
+  }
+}
+
 # -----------------------------------------------------------------------------
 # Nova Compute Instances
 # -----------------------------------------------------------------------------
@@ -654,13 +753,22 @@ resource "openstack_networking_floatingip_associate_v2" "direct" {
   for_each = local.direct_eips
 
   floating_ip = openstack_networking_floatingip_v2.eips[each.key].address
-  port_id     = openstack_networking_port_v2.nics[each.value.target_nic_key].id
-  fixed_ip    = trimspace(local.nics[each.value.target_nic_key].private_ip) != "" ? trimspace(local.nics[each.value.target_nic_key].private_ip) : null
+  port_id = (
+    each.value.target_reserved_port_key != ""
+    ? openstack_networking_port_v2.reserved[each.value.target_reserved_port_key].id
+    : openstack_networking_port_v2.nics[each.value.target_nic_key].id
+  )
+  fixed_ip = (
+    each.value.target_reserved_port_key != ""
+    ? trimspace(local.reserved_ports[each.value.target_reserved_port_key].ip_address)
+    : (trimspace(local.nics[each.value.target_nic_key].private_ip) != "" ? trimspace(local.nics[each.value.target_nic_key].private_ip) : null)
+  )
 
   depends_on = [
     openstack_networking_router_interface_v2.external_zones,
     openstack_networking_router_interface_v2.shared_non_snat_zones,
     openstack_compute_instance_v2.hosts,
+    openstack_networking_port_v2.reserved,
   ]
 
   lifecycle {
@@ -669,12 +777,21 @@ resource "openstack_networking_floatingip_associate_v2" "direct" {
       error_message = "Floating IP '${each.key}' cannot be directly associated with a port and simultaneously used for Neutron port forwarding (DNAT)."
     }
     precondition {
-      condition     = contains(keys(local.nics), each.value.target_nic_key)
-      error_message = "Direct Floating IP '${each.key}' must target a declared NIC."
+      condition = (
+        each.value.target_reserved_port_key != ""
+        ? contains(keys(local.reserved_ports), each.value.target_reserved_port_key)
+        : contains(keys(local.nics), each.value.target_nic_key)
+      )
+      error_message = "Direct Floating IP '${each.key}' must target a declared NIC or reserved_port."
     }
     precondition {
-      condition     = contains(local.external_attached_zone_keys, local.nics[each.value.target_nic_key].zone_key)
-      error_message = "Direct Floating IP '${each.key}' target NIC '${each.value.target_nic_key}' must reside in a subnet attached to the external router (enable_snat = true or non_snat_zone_mode = 'shared_router')."
+      condition = contains(
+        local.external_attached_zone_keys,
+        each.value.target_reserved_port_key != ""
+        ? try(local.reserved_ports[each.value.target_reserved_port_key].zone_key, "")
+        : try(local.nics[each.value.target_nic_key].zone_key, ""),
+      )
+      error_message = "Direct Floating IP '${each.key}' target port must reside in a subnet attached to the external router (enable_snat = true or non_snat_zone_mode = 'shared_router')."
     }
   }
 }
@@ -682,18 +799,31 @@ resource "openstack_networking_floatingip_associate_v2" "direct" {
 resource "openstack_networking_portforwarding_v2" "dnat" {
   for_each = local.resolved_dnat_entries
 
-  floatingip_id       = openstack_networking_floatingip_v2.eips[each.value.eip_key].id
-  internal_port_id    = openstack_networking_port_v2.nics[each.value.resolved_nic_key].id
-  internal_ip_address = each.value.private_ip != null && trimspace(each.value.private_ip) != "" ? trimspace(each.value.private_ip) : (trimspace(local.nics[each.value.resolved_nic_key].private_ip) != "" ? trimspace(local.nics[each.value.resolved_nic_key].private_ip) : openstack_networking_port_v2.nics[each.value.resolved_nic_key].all_fixed_ips[0])
-  internal_port       = each.value.internal_port
-  external_port       = each.value.external_port
-  protocol            = lower(each.value.protocol)
-  description         = each.value.description != "" ? each.value.description : "Range DNAT ${each.key}"
+  floatingip_id = openstack_networking_floatingip_v2.eips[each.value.eip_key].id
+  internal_port_id = (
+    each.value.resolved_reserved_port_key != ""
+    ? openstack_networking_port_v2.reserved[each.value.resolved_reserved_port_key].id
+    : openstack_networking_port_v2.nics[each.value.resolved_nic_key].id
+  )
+  internal_ip_address = (
+    each.value.resolved_reserved_port_key != ""
+    ? trimspace(local.reserved_ports[each.value.resolved_reserved_port_key].ip_address)
+    : (
+      each.value.private_ip != null && trimspace(each.value.private_ip) != ""
+      ? trimspace(each.value.private_ip)
+      : (trimspace(local.nics[each.value.resolved_nic_key].private_ip) != "" ? trimspace(local.nics[each.value.resolved_nic_key].private_ip) : openstack_networking_port_v2.nics[each.value.resolved_nic_key].all_fixed_ips[0])
+    )
+  )
+  internal_port = each.value.internal_port
+  external_port = each.value.external_port
+  protocol      = lower(each.value.protocol)
+  description   = each.value.description != "" ? each.value.description : "Range DNAT ${each.key}"
 
   depends_on = [
     openstack_networking_router_interface_v2.external_zones,
     openstack_networking_router_interface_v2.shared_non_snat_zones,
     openstack_compute_instance_v2.hosts,
+    openstack_networking_port_v2.reserved,
   ]
 
   lifecycle {
@@ -706,12 +836,21 @@ resource "openstack_networking_portforwarding_v2" "dnat" {
       error_message = "Floating IP '${each.value.eip_key}' cannot be directly associated with a port and simultaneously used for Neutron port forwarding (DNAT)."
     }
     precondition {
-      condition     = each.value.private_ip == null || trimspace(each.value.private_ip) == "" || contains(local.host_fixed_ips[each.value.host_key], trimspace(each.value.private_ip))
-      error_message = "DNAT entry '${each.key}' private_ip must belong to an IPAM fixed_ip (primary or single-IP secondary_ips) of host '${each.value.host_key}'."
+      condition = (
+        each.value.resolved_reserved_port_key != ""
+        ? contains(keys(local.reserved_ports), each.value.resolved_reserved_port_key)
+        : (each.value.private_ip == null || trimspace(each.value.private_ip) == "" || contains(local.host_fixed_ips[each.value.host_key], trimspace(each.value.private_ip)))
+      )
+      error_message = "DNAT entry '${each.key}' must target a declared reserved_port or an IPAM fixed_ip owned by host '${each.value.host_key}'."
     }
     precondition {
-      condition     = contains(local.external_attached_zone_keys, local.nics[each.value.resolved_nic_key].zone_key)
-      error_message = "DNAT entry '${each.key}' target NIC '${each.value.resolved_nic_key}' must reside in a subnet attached to the external router (enable_snat = true or non_snat_zone_mode = 'shared_router')."
+      condition = contains(
+        local.external_attached_zone_keys,
+        each.value.resolved_reserved_port_key != ""
+        ? try(local.reserved_ports[each.value.resolved_reserved_port_key].zone_key, "")
+        : try(local.nics[each.value.resolved_nic_key].zone_key, ""),
+      )
+      error_message = "DNAT entry '${each.key}' target port must reside in a subnet attached to the external router (enable_snat = true or non_snat_zone_mode = 'shared_router')."
     }
   }
 }

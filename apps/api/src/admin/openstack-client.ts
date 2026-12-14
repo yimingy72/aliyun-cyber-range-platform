@@ -760,6 +760,7 @@ export class OpenStackClient {
         config.insecure === true,
         config.caCert ? hashShort(config.caCert) : '',
         config.endpointInterface ?? '',
+        config.endpointOverrides ? JSON.stringify(config.endpointOverrides) : '',
       ]),
     );
   }
@@ -805,6 +806,8 @@ export class OpenStackClient {
       regions: regionIds,
       services,
       expiresAt: session.expiresAt.toISOString(),
+      ...(session.clockSkewSeconds !== undefined ? { clockSkewSeconds: session.clockSkewSeconds } : {}),
+      ...(session.clockSkewWarning ? { clockSkewWarning: session.clockSkewWarning } : {}),
     };
   }
 
@@ -1253,6 +1256,86 @@ export class OpenStackClient {
       }));
   }
 
+  async createServer(
+    input: {
+      name: string;
+      imageRef: string;
+      flavorRef: string;
+      availabilityZone?: string;
+      keyName?: string;
+      networks: Array<{ port?: string; uuid?: string }>;
+      metadata?: Record<string, string>;
+      userDataBase64?: string;
+      configDrive?: boolean;
+      schedulerHints?: { group?: string };
+    },
+    regionId?: string,
+  ): Promise<{ id: string; adminPass?: string }> {
+    const { url } = await this.serviceUrl('compute', '/servers', undefined, regionId);
+    const serverBody: Record<string, unknown> = {
+      name: input.name,
+      imageRef: input.imageRef,
+      flavorRef: input.flavorRef,
+      networks: input.networks,
+      ...(input.availabilityZone ? { availability_zone: input.availabilityZone } : {}),
+      ...(input.keyName ? { key_name: input.keyName } : {}),
+      ...(input.metadata ? { metadata: input.metadata } : {}),
+      ...(input.userDataBase64 ? { user_data: input.userDataBase64 } : {}),
+      ...(input.configDrive !== undefined ? { config_drive: input.configDrive } : {}),
+    };
+    const payload: Record<string, unknown> = {
+      server: serverBody,
+      ...(input.schedulerHints?.group ? { 'os:scheduler_hints': { group: input.schedulerHints.group } } : {}),
+    };
+    const data = await this.authedJsonRequest<{ server?: { id?: string; adminPass?: string } }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify(payload),
+      service: 'compute',
+      operation: 'createServer',
+    });
+    const id = readString(data?.server?.id);
+    if (!id) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'MISSING_SERVER_ID',
+        message: 'Nova createServer response missing server.id',
+        service: 'compute',
+        operation: 'createServer',
+        retryable: false,
+      });
+    }
+    return { id, ...(data?.server?.adminPass ? { adminPass: data.server.adminPass } : {}) };
+  }
+
+  async attachServerInterface(
+    serverId: string,
+    portId: string,
+    regionId?: string,
+  ): Promise<{ portId: string; macAddr: string; netId?: string }> {
+    this.assertPathSegment(serverId, 'serverId', 'compute', 'attachServerInterface');
+    this.assertPathSegment(portId, 'portId', 'compute', 'attachServerInterface');
+    const { url } = await this.serviceUrl(
+      'compute',
+      `/servers/${encodeURIComponent(serverId)}/os-interface`,
+      undefined,
+      regionId,
+    );
+    const data = await this.authedJsonRequest<{ interfaceAttachment?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({ interfaceAttachment: { port_id: portId } }),
+      service: 'compute',
+      operation: 'attachServerInterface',
+    });
+    const attachment = asRecord(data?.interfaceAttachment) ?? {};
+    return {
+      portId: readString(attachment.port_id) ?? portId,
+      macAddr: readString(attachment.mac_addr) ?? '',
+      netId: readString(attachment.net_id),
+    };
+  }
+
   async detachServerInterface(
     serverId: string,
     portId: string,
@@ -1613,6 +1696,57 @@ export class OpenStackClient {
     await this.deleteResource(url, 'network', 'deleteRouter', options.ignoreNotFound);
   }
 
+  async createPort(
+    input: {
+      name: string;
+      networkId: string;
+      subnetId?: string;
+      ipAddress?: string;
+      securityGroups?: string[];
+      description?: string;
+      adminStateUp?: boolean;
+    },
+    regionId?: string,
+  ): Promise<OpenStackPort> {
+    const { url } = await this.neutronUrl('/ports', undefined, regionId);
+    const portPayload: Record<string, unknown> = {
+      name: input.name,
+      network_id: input.networkId,
+      admin_state_up: input.adminStateUp ?? true,
+      ...(input.description ? { description: input.description } : {}),
+      ...(input.securityGroups ? { security_groups: input.securityGroups } : {}),
+      ...(input.subnetId
+        ? {
+            fixed_ips: [
+              {
+                subnet_id: input.subnetId,
+                ...(input.ipAddress ? { ip_address: input.ipAddress } : {}),
+              },
+            ],
+          }
+        : {}),
+    };
+    const data = await this.authedJsonRequest<{ port?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({ port: portPayload }),
+      service: 'network',
+      operation: 'createPort',
+    });
+    const raw = asRecord(data?.port);
+    if (!raw || !readString(raw.id)) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'MISSING_PORT_ID',
+        message: 'Neutron createPort response missing port.id',
+        service: 'network',
+        operation: 'createPort',
+        retryable: false,
+      });
+    }
+    return parsePort(raw);
+  }
+
   async deletePort(portId: string, options: OpenStackDeleteOptions = {}): Promise<void> {
     this.assertPathSegment(portId, 'portId', 'network', 'deletePort');
     const { url } = await this.neutronUrl(
@@ -1899,6 +2033,28 @@ export class OpenStackClient {
   }
 
   async checkObjectStoreEndpoint(regionId?: string): Promise<{ configured: boolean; available: boolean }> {
+    const overrideUrl = this.config.endpointOverrides?.objectStore?.trim();
+    if (overrideUrl) {
+      const parsed = this.validateCatalogEndpointUrl(overrideUrl);
+      if (!parsed) {
+        throw new OpenStackRequestError({
+          status: 400,
+          code: 'INVALID_ENDPOINT_OVERRIDE',
+          message: 'OpenStack endpointOverrides.objectStore is invalid or targets a blocked metadata host',
+          service: 'object-store',
+          operation: 'checkObjectStoreEndpoint',
+          retryable: false,
+        });
+      }
+      const response = await this.authedRequest({
+        method: 'HEAD',
+        url: overrideUrl.replace(/\/+$/, ''),
+        service: 'object-store',
+        operation: 'checkObjectStoreEndpoint',
+      });
+      void response.body?.cancel();
+      return { configured: true, available: true };
+    }
     const session = await this.authenticate();
     const targetRegion = (regionId ?? this.config.regionId)?.trim();
     const swiftServices = session.catalog.filter((svc) => svc.type === 'object-store');
@@ -2193,6 +2349,19 @@ export class OpenStackClient {
           })),
       }));
 
+    const dateHeader = response.headers.get('date');
+    let clockSkewSeconds: number | undefined;
+    let clockSkewWarning: string | undefined;
+    if (dateHeader) {
+      const remoteMs = Date.parse(dateHeader);
+      if (Number.isFinite(remoteMs)) {
+        clockSkewSeconds = Math.round((remoteMs - Date.now()) / 1000);
+        if (Math.abs(clockSkewSeconds) > 30) {
+          clockSkewWarning = `检测到平台主机与 OpenStack 控制面时钟偏差 ${clockSkewSeconds} 秒（阈值 ±30 秒），可能导致 Keystone Token 过期异常或签名失败，请尽快配置 NTP/Chrony 时间同步。`;
+        }
+      }
+    }
+
     const catalogRegions = this.extractCatalogRegions(catalog);
     const session: OpenStackAuthSession = {
       token,
@@ -2206,6 +2375,8 @@ export class OpenStackClient {
       userName: readString(userObj?.name),
       catalog,
       resolvedRegion: this.config.regionId || catalogRegions[0],
+      ...(clockSkewSeconds !== undefined ? { clockSkewSeconds } : {}),
+      ...(clockSkewWarning ? { clockSkewWarning } : {}),
     };
 
     storeCachedToken(this.cacheKey, session);
@@ -2242,10 +2413,36 @@ export class OpenStackClient {
     serviceType: OpenStackServiceType,
     regionId?: string,
   ): string | null {
-    const aliases = SERVICE_TYPE_ALIASES[serviceType];
-    const targetRegion = (regionId ?? this.config.regionId)?.trim();
     const authIsHttps = this.normalizedAuthUrl.startsWith('https://');
     const explicitInternal = this.config.endpointInterface === 'internal';
+    const overrideUrl = this.config.endpointOverrides?.[serviceType]?.trim();
+    if (overrideUrl) {
+      const parsed = this.validateCatalogEndpointUrl(overrideUrl);
+      if (!parsed) {
+        throw new OpenStackRequestError({
+          status: 400,
+          code: 'INVALID_ENDPOINT_OVERRIDE',
+          message: `OpenStack endpointOverrides.${serviceType} is invalid or targets a blocked metadata host`,
+          service: serviceType,
+          operation: 'resolveEndpoint',
+          retryable: false,
+        });
+      }
+      if (authIsHttps && !explicitInternal && parsed.protocol !== 'https:') {
+        throw new OpenStackRequestError({
+          status: 502,
+          code: 'INSECURE_ENDPOINT_DOWNGRADE',
+          message: `Refusing to downgrade HTTPS OpenStack session to plaintext HTTP endpoint override for service '${serviceType}'`,
+          service: serviceType,
+          operation: 'resolveEndpoint',
+          retryable: false,
+        });
+      }
+      return overrideUrl.replace(/\/+$/, '');
+    }
+
+    const aliases = SERVICE_TYPE_ALIASES[serviceType];
+    const targetRegion = (regionId ?? this.config.regionId)?.trim();
     const interfaceOrder: readonly string[] = explicitInternal
       ? ['internal', 'public']
       : ['public', 'internal'];

@@ -68,6 +68,16 @@ import type {
   UpdateAdminUserRoleInput,
   UpdateAdminUserStatusInput,
   UpdateRangeTemplateInput,
+  OpenStackConnectionTestInput,
+  OpenStackConnectionTestResult,
+  OpenStackDiscoverInput,
+  OpenStackDiscoveryPayload,
+  OpenStackPricingListResponse,
+  CreateOpenStackPricingVersionInput,
+  OpenStackPricingVersion,
+  OpenStackContainerImage,
+  OpenStackContainerImageListResponse,
+  RegisterOpenStackContainerImageInput,
 } from './types';
 
 export class PlatformApiError extends Error {
@@ -463,6 +473,94 @@ export class PlatformApiClient implements PlatformApiClientLike {
     if (input.offset !== undefined) params.set('offset', String(input.offset));
     if (input.limit !== undefined) params.set('limit', String(input.limit));
     return this.request<TencentCloudImagesPayload>(`/admin/tencent-cloud/contexts/${encodeURIComponent(input.cloudAccountContextId)}/images?${params}`);
+  }
+
+  testOpenStackConnection(payload: OpenStackConnectionTestInput) {
+    return this.request<OpenStackConnectionTestResult>('/admin/openstack/test-connection', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  testSavedOpenStackConnection(contextId: string) {
+    return this.request<OpenStackConnectionTestResult>(
+      `/admin/openstack/contexts/${encodeURIComponent(contextId)}/test-connection`,
+      { method: 'POST' },
+    );
+  }
+
+  discoverOpenStackResources(payload: OpenStackDiscoverInput) {
+    return this.request<OpenStackDiscoveryPayload>('/admin/openstack/discover', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getOpenStackPricing() {
+    return this.request<OpenStackPricingListResponse>('/admin/billing/openstack-pricing');
+  }
+
+  createOpenStackPricingVersion(
+    payload: CreateOpenStackPricingVersionInput,
+    operation?: OperationRequest,
+  ) {
+    return this.request<OpenStackPricingVersion>('/admin/billing/openstack-pricing', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      operation,
+    });
+  }
+
+  listOpenStackContainerImages(search?: string) {
+    const query = search ? `?search=${encodeURIComponent(search)}` : '';
+    return this.request<OpenStackContainerImageListResponse>(
+      `/admin/openstack/container-images${query}`,
+    );
+  }
+
+  syncOpenStackContainerImages(registryUrl?: string) {
+    return this.request<{
+      registryUrl: string;
+      repositoriesScanned: number;
+      syncedCount: number;
+      items: OpenStackContainerImage[];
+    }>('/admin/openstack/container-images/sync', {
+      method: 'POST',
+      body: JSON.stringify(registryUrl ? { registryUrl } : {}),
+    });
+  }
+
+  registerOpenStackContainerImage(payload: RegisterOpenStackContainerImageInput) {
+    return this.request<OpenStackContainerImage>('/admin/openstack/container-images', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteOpenStackContainerImage(id: string, deleteFromRegistry = false) {
+    const query = deleteFromRegistry ? '?deleteFromRegistry=true' : '';
+    return this.request<{
+      removed: boolean;
+      id: string;
+      imageReference: string;
+      deletedFromRegistry: boolean;
+    }>(`/admin/openstack/container-images/${encodeURIComponent(id)}${query}`, {
+      method: 'DELETE',
+    });
+  }
+
+  listOpenStackContainerHosts(poolId?: string) {
+    const query = poolId ? `?poolId=${encodeURIComponent(poolId)}` : '';
+    return this.request<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>(
+      `/admin/openstack/containers/hosts${query}`,
+    );
+  }
+
+  listOpenStackContainerLeases(includeReleased = false) {
+    const query = includeReleased ? '?includeReleased=true' : '';
+    return this.request<{ items: Record<string, unknown>[] }>(
+      `/admin/openstack/containers/leases${query}`,
+    );
   }
 
   getCloudAccountInstanceTypeAvailability(id: string, cpu: number, memory: number) {

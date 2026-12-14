@@ -1,4 +1,12 @@
 export type CloudProvider = 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
+export type OpenStackEndpointOverrideKey =
+  | 'identity'
+  | 'compute'
+  | 'network'
+  | 'image'
+  | 'volumev3'
+  | 'objectStore';
+export type OpenStackEndpointOverrides = Partial<Record<OpenStackEndpointOverrideKey, string>>;
 export type OpenStackProviderConfig = {
   authUrl: string;
   authType: 'application_credential' | 'password';
@@ -14,6 +22,8 @@ export type OpenStackProviderConfig = {
   dnsNameservers?: string[];
   bootFromVolume?: boolean;
   endpointInterface?: 'public' | 'internal';
+  powerStopMode?: 'os-stop' | 'shelve';
+  endpointOverrides?: OpenStackEndpointOverrides;
 };
 export type CloudWorkspaceCapabilities = {
   provisioning: boolean;
@@ -27,6 +37,140 @@ export type CloudWorkspaceCapabilities = {
   expiryUpdate?: boolean;
   guestDnsCommand?: boolean;
   platformBackup?: boolean;
+  containerSingle?: boolean;
+  containerNetwork?: boolean;
+  containerMixedNetwork?: boolean;
+};
+
+export type OpenStackConnectionTestInput = {
+  accessKeyId: string;
+  accessKeySecret: string;
+  regionId?: string;
+  providerConfig: OpenStackProviderConfig;
+};
+
+export type OpenStackConnectionTestResult = {
+  ok: true;
+  provider: 'openstack';
+  valid: true;
+  cloudAccountContextId?: string;
+  projectId: string;
+  projectName?: string;
+  userId?: string;
+  userName?: string;
+  accountUid: string;
+  regions: string[];
+  services: string[];
+  expiresAt: string;
+  clockSkewSeconds?: number;
+  clockSkewWarning?: string;
+};
+
+export type OpenStackDiscoverInput = {
+  cloudAccountContextId?: string;
+  accessKeyId?: string;
+  accessKeySecret?: string;
+  regionId?: string;
+  providerConfig?: OpenStackProviderConfig;
+};
+
+export type OpenStackDiscoveryPayload = {
+  provider: 'openstack';
+  accountUid: string;
+  projectId: string;
+  projectName?: string;
+  selectedRegionId: string;
+  regions: Array<{ id: string; description?: string; parentRegionId?: string | null }>;
+  availabilityZones: Array<{ zoneName: string; available: boolean }>;
+  externalNetworks: Array<{ id: string; name: string; status?: string; isExternal?: boolean }>;
+  flavors: Array<{ id: string; name: string; vcpus: number; ram: number; disk: number; isPublic?: boolean }>;
+  computeLimits?: Record<string, unknown>;
+  clockSkewSeconds?: number;
+  clockSkewWarning?: string;
+};
+
+export type OpenStackPricingVersion = {
+  id: string;
+  cloudWorkspaceId: string;
+  version: number;
+  effectiveAt: string;
+  createdByUserId: string | null;
+  note: string | null;
+  currency: string;
+  flavorPricesJson: Record<string, string>;
+  defaultVcpuHourlyPrice: string;
+  defaultMemoryGbHourlyPrice: string;
+  cinderGbHourlyPrice: string;
+  floatingIpHourlyPrice: string;
+  swiftGbMonthlyPrice: string;
+  containerPricingMode: 'host_share' | 'quota';
+  containerCpuHourlyPrice: string;
+  containerMemoryGbHourlyPrice: string;
+  containerHostHourlyPrice: string;
+  chargeComputeWhenStopped: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateOpenStackPricingVersionInput = {
+  effectiveAt?: string;
+  note?: string;
+  currency?: string;
+  flavorPricesJson?: Record<string, string | number>;
+  defaultVcpuHourlyPrice?: string | number;
+  defaultMemoryGbHourlyPrice?: string | number;
+  cinderGbHourlyPrice?: string | number;
+  floatingIpHourlyPrice?: string | number;
+  swiftGbMonthlyPrice?: string | number;
+  containerPricingMode?: 'host_share' | 'quota';
+  containerCpuHourlyPrice?: string | number;
+  containerMemoryGbHourlyPrice?: string | number;
+  containerHostHourlyPrice?: string | number;
+  chargeComputeWhenStopped?: boolean;
+};
+
+export type OpenStackPricingListResponse = {
+  billingSource: 'internal_estimate';
+  billingSourceLabel: string;
+  pricingStatus: 'configured' | 'unconfigured';
+  pricingStatusLabel: string;
+  currentVersion: OpenStackPricingVersion | null;
+  versions: OpenStackPricingVersion[];
+};
+
+export type OpenStackContainerImage = {
+  id: string;
+  cloudWorkspaceId: string;
+  registryUrl: string;
+  repository: string;
+  tag: string;
+  imageReference: string;
+  digest: string | null;
+  sizeBytes: string | null;
+  displayName: string;
+  description: string | null;
+  sourceType: string;
+  ownerUserId: string | null;
+  visibility: 'private' | 'platform';
+  lastSyncedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type OpenStackContainerImageListResponse = {
+  registryUrl: string;
+  items: OpenStackContainerImage[];
+};
+
+export type RegisterOpenStackContainerImageInput = {
+  repository: string;
+  tag?: string;
+  displayName?: string;
+  description?: string;
+  registryUrl?: string;
+  digest?: string;
+  sizeBytes?: string | number;
+  visibility?: 'private' | 'platform';
 };
 
 export type OpenStackCompatibilityPreset = 'default' | 'legacy_os';
@@ -200,7 +344,21 @@ export type BillingReconciliationResource = {
   cloudWorkspaceId: string | null;
   cloudProvider: CloudProvider;
   cloudResourceId: string | null;
-  cloudResourceType: 'ecs' | 'disk' | 'eip' | 'nat_gateway' | 'snat_entry' | 'dnat_entry' | 'image' | 'snapshot' | 'snapshot_region' | 'oss_bucket' | 'unknown';
+  cloudResourceType:
+    | 'ecs'
+    | 'disk'
+    | 'eip'
+    | 'nat_gateway'
+    | 'snat_entry'
+    | 'dnat_entry'
+    | 'image'
+    | 'snapshot'
+    | 'snapshot_region'
+    | 'oss_bucket'
+    | 'container_host'
+    | 'container_instance'
+    | 'container_reserved_port'
+    | 'unknown';
   rangeInstanceId: string | null;
   sourceProvisionJobId: string | null;
   ownerUserId: string | null;
@@ -648,6 +806,17 @@ export type PlatformApiClientLike = {
   cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest): Promise<Record<string, unknown>>;
   openSingleInstanceVnc(id: string, payload?: SingleInstanceActionPayload): Promise<Record<string, unknown>>;
   packSingleInstanceImage(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
+  testOpenStackConnection?(payload: OpenStackConnectionTestInput): Promise<OpenStackConnectionTestResult>;
+  testSavedOpenStackConnection?(contextId: string): Promise<OpenStackConnectionTestResult>;
+  discoverOpenStackResources?(payload: OpenStackDiscoverInput): Promise<OpenStackDiscoveryPayload>;
+  getOpenStackPricing?(): Promise<OpenStackPricingListResponse>;
+  createOpenStackPricingVersion?(payload: CreateOpenStackPricingVersionInput, operation?: OperationRequest): Promise<OpenStackPricingVersion>;
+  listOpenStackContainerImages?(search?: string): Promise<OpenStackContainerImageListResponse>;
+  syncOpenStackContainerImages?(registryUrl?: string): Promise<{ registryUrl: string; repositoriesScanned: number; syncedCount: number; items: OpenStackContainerImage[] }>;
+  registerOpenStackContainerImage?(payload: RegisterOpenStackContainerImageInput): Promise<OpenStackContainerImage>;
+  deleteOpenStackContainerImage?(id: string, deleteFromRegistry?: boolean): Promise<{ removed: boolean; id: string; imageReference: string; deletedFromRegistry: boolean }>;
+  listOpenStackContainerHosts?(poolId?: string): Promise<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>;
+  listOpenStackContainerLeases?(includeReleased?: boolean): Promise<{ items: Record<string, unknown>[] }>;
 };
 
 export type AcrMatch = 'matched' | 'candidate' | 'ambiguous' | 'unmatched' | 'not_checked';

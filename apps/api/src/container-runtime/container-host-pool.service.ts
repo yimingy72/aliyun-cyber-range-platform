@@ -258,6 +258,20 @@ export class ContainerHostPoolService {
     return [...this.hosts.values()].map((host) => this.cloneHost(host));
   }
 
+  getSingleDeployment(singleInstanceId: string): ManagedContainerDeployment | undefined {
+    const deployment = this.singleDeployments.get(singleInstanceId);
+    return deployment ? { ...deployment } : undefined;
+  }
+
+  listRangeDeployments(rangeInstanceId: string): ManagedContainerDeployment[] {
+    const lease = this.rangeLeases.get(rangeInstanceId);
+    return lease ? [...lease.deployments.values()].map((d) => ({ ...d })) : [];
+  }
+
+  getDockerClientForHost(hostKey: string): DockerMtlsClientLike {
+    return this.getDockerClient(this.requireHost(hostKey));
+  }
+
   getPoolStats(): ContainerHostPoolStats {
     let warm = 0;
     let leasedRange = 0;

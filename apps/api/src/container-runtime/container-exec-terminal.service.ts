@@ -169,6 +169,42 @@ export class ContainerExecTerminalService {
     };
   }
 
+  inspectTokenUnconsumed(token: string): ContainerExecTokenPayload {
+    const raw = (token ?? '').trim();
+    const parts = raw.split('.');
+    if (parts.length !== 3 || parts[0] !== TOKEN_PREFIX || !parts[1] || !parts[2]) {
+      throw new ContainerExecAuthError('INVALID_TOKEN_FORMAT', 'Malformed container exec token.');
+    }
+    const payloadB64 = parts[1];
+    const providedSig = parts[2];
+    const expectedSigBuf = createHmac('sha256', this.secretKey)
+      .update(`${TOKEN_PREFIX}.${payloadB64}`)
+      .digest();
+    const providedSigBuf = Buffer.from(providedSig, 'base64url');
+    if (providedSigBuf.length !== expectedSigBuf.length || !timingSafeEqual(expectedSigBuf, providedSigBuf)) {
+      throw new ContainerExecAuthError('INVALID_TOKEN_SIGNATURE', 'Container exec token signature verification failed.');
+    }
+    let decoded: Partial<ContainerExecTokenPayload>;
+    try {
+      decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    } catch {
+      throw new ContainerExecAuthError('INVALID_TOKEN_PAYLOAD', 'Container exec token payload is not valid JSON.');
+    }
+    if (
+      decoded.v !== 1 ||
+      decoded.action !== 'container_exec' ||
+      typeof decoded.jti !== 'string' ||
+      typeof decoded.userId !== 'string' ||
+      typeof decoded.workspaceId !== 'string' ||
+      typeof decoded.instanceId !== 'string' ||
+      typeof decoded.hostKey !== 'string' ||
+      typeof decoded.containerId !== 'string'
+    ) {
+      throw new ContainerExecAuthError('INVALID_TOKEN_CLAIMS', 'Container exec token claims are missing or invalid.');
+    }
+    return decoded as ContainerExecTokenPayload;
+  }
+
   verifyExecToken(
     token: string,
     expectedContext: ContainerExecTokenExpectedContext,

@@ -29,8 +29,13 @@ const resourceKey = (value: string) => identity(value) || value.length <= 1024
 function resourceIdentity(value: unknown, field: string, provider: unknown) {
   if (provider === 'openstack') {
     if (isOpenStackIdentifier(value)) return true;
-    if (field === 'routeTableIds' && typeof value === 'string' && value.length <= 256) {
-      return /^[0-9a-f-]+-route-[0-9./]+-[0-9.]+$/i.test(value);
+    if (
+      field === 'routeTableIds' &&
+      typeof value === 'string' &&
+      value.length <= 256 &&
+      /^[0-9a-f-]+-route-[0-9./]+-[0-9.]+$/i.test(value)
+    ) {
+      return true;
     }
     return identity(value);
   }

@@ -275,6 +275,7 @@ export class CloudWorkspacesService {
       capabilities: {
         provisioning: false, rangeProvisioning: false, imageImport: false, imageExport: false, objectStorage: false, billingSync: false,
         powerControl: false, nodeReset: false, expiryUpdate: false, guestDnsCommand: false, platformBackup: false,
+        containerSingle: false, containerNetwork: false, containerMixedNetwork: false,
       } };
     const active = contexts.find(context => context.id === space.activeCloudAccountContextId && context.status === 'ready'
       && context.provider === space.provider && context.accountUid === space.accountUid);
@@ -300,12 +301,15 @@ export class CloudWorkspacesService {
         objectStorage: activeReady && (isOpenStack
           ? openStackObjectStorage
           : isTencent || Boolean(active?.imageImportBucket && active.bucketStatus === 'ready')),
-        billingSync: activeReady && !isOpenStack,
+        billingSync: activeReady,
         powerControl: activeReady,
         nodeReset: activeReady,
         expiryUpdate: activeReady,
         guestDnsCommand: activeReady && !isOpenStack,
-        platformBackup: activeReady && isAlibaba,
+        platformBackup: activeReady && (isAlibaba || isOpenStack),
+        containerSingle: activeReady && isOpenStack,
+        containerNetwork: activeReady && isOpenStack,
+        containerMixedNetwork: activeReady && isOpenStack,
       },
     };
   }

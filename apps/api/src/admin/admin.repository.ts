@@ -40,6 +40,9 @@ export type BillingLedgerResourceType =
   | 'snapshot'
   | 'snapshot_region'
   | 'oss_bucket'
+  | 'container_host'
+  | 'container_instance'
+  | 'container_reserved_port'
   | 'unknown';
 export type CloudResourceDriftSeverity = 'warning' | 'critical';
 

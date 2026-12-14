@@ -33,6 +33,56 @@
 		reverse_proxy api:3001
 	}
 
+	# OpenStack container interactive WebSocket exec terminal (single-use HMAC exec token).
+	handle /ws/openstack/containers/* {
+		reverse_proxy api:3001 {
+			flush_interval -1
+			transport http {
+				dial_timeout 15s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# Authenticated single-container HTTP/WebSocket reverse proxy.
+	handle /container-proxy/* {
+		forward_auth api:3001 {
+			uri /admin/openstack/containers/proxy-auth
+			header_up X-Forwarded-Uri {http.request.uri}
+			copy_headers X-Container-Upstream X-Container-Owner-Id
+		}
+		uri path_regexp ^/container-proxy/[^/]+/? /
+		reverse_proxy {http.request.header.X-Container-Upstream} {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto http
+			header_up X-Forwarded-For {remote_host}
+			transport http {
+				dial_timeout 15s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# Built-in private OCI Registry v2 endpoint.
+	handle /v2/* {
+		request_body {
+			max_size {$CADDY_REGISTRY_MAX_BODY:20GB}
+		}
+		reverse_proxy registry:5000 {
+			flush_interval -1
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Proto http
+			transport http {
+				dial_timeout 15s
+				read_timeout 1h
+				write_timeout 1h
+			}
+		}
+	}
+
 	# OpenStack Nova noVNC proxy (WebSocket Upgrade + prefix strip + Host/X-Forwarded-* passthrough).
 	handle_path /vnc-proxy/* {
 		reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {

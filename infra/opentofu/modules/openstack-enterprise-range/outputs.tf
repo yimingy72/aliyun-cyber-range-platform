@@ -43,6 +43,28 @@ output "reserved_port_ids" {
   value       = { for key, port in openstack_networking_port_v2.reserved : key => port.id }
 }
 
+output "container_host_port_ids" {
+  description = "Created no-fixed-IP container host hotplug Neutron port IDs keyed by container_host_port key."
+  value       = { for key, port in openstack_networking_port_v2.container_host_ports : key => port.id }
+}
+
+output "container_host_ports" {
+  description = "Structured metadata for range-owned no-fixed-IP container host hotplug ports."
+  value = {
+    for pkey, port in openstack_networking_port_v2.container_host_ports : pkey => {
+      key                   = pkey
+      zone_key              = local.container_host_ports[pkey].zone_key
+      network_id            = openstack_networking_network_v2.zones[local.container_host_ports[pkey].zone_key].id
+      subnet_id             = openstack_networking_subnet_v2.zones[local.container_host_ports[pkey].zone_key].id
+      port_id               = port.id
+      mac_address           = port.mac_address
+      no_fixed_ip           = true
+      security_group_id     = openstack_networking_secgroup_v2.container_host_ports[pkey].id
+      allowed_address_pairs = [for ip in local.container_host_ports[pkey].allowed_address_pairs : trimspace(ip)]
+    }
+  }
+}
+
 output "host_ids" {
   description = "Created Nova instance IDs keyed by host_key."
   value       = { for key, host in openstack_compute_instance_v2.hosts : key => host.id }
@@ -165,6 +187,7 @@ output "resource_summary" {
     security_group_ids              = { for key, sg in openstack_networking_secgroup_v2.nics : key => sg.id }
     port_ids                        = { for key, port in openstack_networking_port_v2.nics : key => port.id }
     reserved_port_ids               = { for key, port in openstack_networking_port_v2.reserved : key => port.id }
+    container_host_port_ids         = { for key, port in openstack_networking_port_v2.container_host_ports : key => port.id }
     secondary_network_interface_ids = { for key, nic in local.nics : key => openstack_networking_port_v2.nics[key].id if nic.device_index > 0 }
     host_ids                        = { for key, host in openstack_compute_instance_v2.hosts : key => host.id }
     floating_ip_ids                 = { for key, fip in openstack_networking_floatingip_v2.eips : key => fip.id }
@@ -176,6 +199,7 @@ output "resource_summary" {
   depends_on = [
     openstack_networking_subnet_route_v2.zone_routes,
     openstack_networking_port_v2.reserved,
+    openstack_networking_port_v2.container_host_ports,
     openstack_networking_router_interface_v2.external_zones,
     openstack_networking_router_interface_v2.shared_non_snat_zones,
     openstack_networking_router_interface_v2.internal_zones,

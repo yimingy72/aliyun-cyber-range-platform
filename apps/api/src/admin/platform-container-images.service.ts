@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { AcrCatalogService } from './acr-catalog.service';
+import { OpenStackContainerImagesService } from './openstack-container-images.service';
 import { PrismaService } from '../database/prisma.service';
 import type { SessionUserProfile } from './admin-user-auth';
 import { containerReferenceStatus, isBoundMogongWorkspace, isCollectableMogongContainer, mogongContainerDigest, readMogongImageCatalog, type MogongImage } from './mogong-image-catalog';
@@ -9,11 +10,33 @@ const publicFields = { id: true, sourceId: true, displayName: true, creator: tru
 
 @Injectable()
 export class PlatformContainerImagesService {
-  constructor(private readonly prisma: PrismaService, @Optional() private readonly acr?: AcrCatalogService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly acr?: AcrCatalogService,
+    @Optional() private readonly openStackContainerImages?: OpenStackContainerImagesService,
+  ) {}
 
   async list() {
     const scope = getCurrentCloudWorkspaceScope();
     if (!scope || 'system' in scope) throw new ForbiddenException('Cloud workspace scope is required');
+    if (scope.provider === 'openstack' && this.openStackContainerImages) {
+      const result = await this.openStackContainerImages.list();
+      return {
+        items: result.items.map((item) => ({
+          id: item.id,
+          sourceId: 0,
+          displayName: item.displayName,
+          creator: item.ownerUserId,
+          referenceStatus: 'ready',
+          createdAt: item.createdAt,
+          imageReference: item.imageReference,
+          repository: item.repository,
+          tag: item.tag,
+          digest: item.digest,
+          registryUrl: item.registryUrl,
+        })),
+      };
+    }
     const match = this.acr?.matcher();
     if (!match) return { items: await this.prisma.platformContainerImage.findMany({ select: publicFields, orderBy: { createdAt: 'desc' } }) };
     const assets = await this.prisma.platformContainerImage.findMany({ select: { ...publicFields, imageReference: true }, orderBy: { createdAt: 'desc' } });

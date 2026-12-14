@@ -5,6 +5,40 @@ import type {
   ScenarioTemplateInstanceTypePolicy,
 } from './scenario-template-spec';
 
+export type CompiledContainerPort = {
+  containerPort: number;
+  protocol: 'tcp' | 'udp';
+  hostPort?: number;
+};
+
+export type CompiledContainerPublicAccess = {
+  mode: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip';
+  containerPort?: number;
+  protocol?: 'tcp' | 'udp';
+  pathPrefix?: string;
+  externalPort?: number;
+};
+
+export type CompiledContainerNode = {
+  key: string;
+  name: string;
+  image: string;
+  zoneKey: string;
+  fixedIp: string;
+  ports: CompiledContainerPort[];
+  env: Record<string, string>;
+  cpuLimit?: number;
+  memoryLimitMb?: number;
+  diskQuotaGb?: number;
+  privileged: boolean;
+  capabilitiesAdd: string[];
+  publicAccess: CompiledContainerPublicAccess;
+  command?: string[];
+  entrypoint?: string[];
+  securityGroupRules?: CompiledSecurityGroupRule[];
+  tags?: string[];
+};
+
 export type CompiledProvisionSpec = {
   schemaVersion: '1.0.0';
   identity: {
@@ -20,6 +54,7 @@ export type CompiledProvisionSpec = {
   };
   networkZones: CompiledNetworkZone[];
   hosts: CompiledHost[];
+  containers?: CompiledContainerNode[];
   natGateways: CompiledNatGateway[];
   eips: CompiledEip[];
   snatEntries: CompiledSnatEntry[];

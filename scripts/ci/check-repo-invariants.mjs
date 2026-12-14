@@ -20,6 +20,7 @@ const SCREEN_POLLING_ALLOWLIST = new Set([
 const PUBLIC_CONTROLLER_ALLOWLIST = new Set([
   'apps/api/src/app.controller.ts',
   'apps/api/src/identity/learner-auth.controller.ts',
+  'apps/api/src/container-runtime/container-host-bootstrap.controller.ts',
 ]);
 
 function walkFiles(dir, predicate, out = []) {
