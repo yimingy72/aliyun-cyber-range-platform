@@ -6,7 +6,7 @@ const userScopes = [
   'images:read', 'images:write',
   'ranges:read', 'ranges:create', 'ranges:write', 'ranges:control', 'ranges:destroy',
   'instances:read', 'instances:create', 'instances:control', 'instances:destroy', 'instances:credentials:read',
-  'jobs:read',
+  'jobs:read', 'teaching:read',
 ];
 const adminScopes = [...userScopes, 'users:read', 'users:write', 'billing:read', 'billing:sync', 'settings:read', 'settings:write'];
 
@@ -29,7 +29,10 @@ const rules: ScopeRule[] = [
   { method: 'POST', path: /^\/admin\/resource-alerts\/patrol$/, all: ['settings:write'] },
   { method: 'POST', path: /^\/admin\/resource-alerts\/[^/]+\/reclaim$/, all: ['settings:write', 'ranges:destroy', 'instances:destroy'] },
   // Own session/workspace metadata is required to resolve the target before a composite tool operates.
-  { method: 'GET', path: /^\/admin\/(?:session|cloud-workspaces\/current)$/ },
+  { method: 'GET', path: /^\/admin\/(?:session|cloud-workspaces\/current|mcp\/runtime-policy)$/ },
+  { method: 'GET', path: /^\/admin\/teaching\/(?:classes|learners)$/, all: ['teaching:read'] },
+  { method: 'GET', path: /^\/admin\/teaching\/theory\/(?:questions|papers|tasks)$/, all: ['teaching:read'] },
+  { method: 'GET', path: /^\/admin\/teaching\/instances\/(?:single|range)$/, all: ['teaching:read'] },
   { method: 'GET', path: /^\/admin\/cloud-workspaces$/, all: ['settings:read'] },
   { method: 'POST', path: /^\/admin\/cloud-workspaces\/[^/]+\/switch$/, all: ['settings:write'] },
   { method: 'DELETE', path: /^\/admin\/cloud-workspaces\/[^/]+$/, all: ['settings:write'] },

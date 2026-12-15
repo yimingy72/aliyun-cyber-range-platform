@@ -124,5 +124,5 @@ export function internallyAuthorizedRoute(method: string, path: string) {
     || ['GET', 'POST'].includes(method) && /^\/admin\/instance-(?:power|expiry)\/teaching_single\/[^/]+(?:\/preview|\/cancel|\/jobs\/[^/]+\/verify)?$/.test(path)
     || /^\/admin\/learning\/theory(?:\/|$)/.test(path)
     || method === 'POST' && /^\/learner\/instances\/[^/]+\/(?:open-vnc|nodes\/[^/]+\/open-vnc|containers\/(?:proxy-session|exec-token))$/.test(path)
-    || /^\/admin\/(?:authorization|teaching|identity)(?:\/|$)/.test(path);
+    || /^\/admin\/(?:authorization|teaching|identity|mcp)(?:\/|$)/.test(path);
 }

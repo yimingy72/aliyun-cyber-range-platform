@@ -28,6 +28,7 @@ export const auditActionLabels: Record<string, string> = {
   teaching_question_visibility_update: '修改题目公开状态', teaching_paper_visibility_update: '修改试卷公开状态',
   theory_assessment_create: '创建班级任务', theory_assessment_update_draft: '编辑班级任务草稿', theory_assessment_update_published: '更新已发布任务', theory_assessment_publish: '发布班级任务',
   theory_assessment_revoke_participant: '撤销任务参与资格', theory_assessment_publish_results: '发布历史成绩',
+  mcp_server_toggle: '开关 MCP 服务', mcp_tools_update: '调整 MCP 工具开关', mcp_agent_prompt_update: '更新 MCP 引导语', mcp_config_update: '更新 MCP 配置',
 };
 export function auditActionLabel(action: string) { return auditActionLabels[action] ?? action; }
 
