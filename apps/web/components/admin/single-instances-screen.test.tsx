@@ -2113,6 +2113,8 @@ describe('single instance user-flow regressions', () => {
       ok: true,
       instanceId: 'ctr-dvwa-01',
       proxyPath: '/container-proxy/ctr-dvwa-01/',
+      // Even if a backend response ever included a cross-host URL, UI must open strictly same-origin.
+      proxyUrl: 'https://127.0.0.1:8443/container-proxy/ctr-dvwa-01/',
       expiresAt: '2026-12-15T10:00:00Z',
     });
 
@@ -2148,7 +2150,11 @@ describe('single instance user-flow regressions', () => {
       await waitFor(() =>
         expect(issueOpenStackContainerProxySessionMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'ctr-dvwa-01'),
       );
-      expect(openSpy).toHaveBeenCalledWith('/container-proxy/ctr-dvwa-01/', '_blank', 'noopener,noreferrer');
+      expect(openSpy).toHaveBeenCalledWith(
+        new URL('/container-proxy/ctr-dvwa-01/', window.location.origin).toString(),
+        '_blank',
+        'noopener,noreferrer',
+      );
       fireEvent.keyDown(within(rows[0]!).getByRole('button', { name: '更多操作 DVWA Web 靶机容器' }), { key: 'Enter' });
       expect(await screen.findByRole('menuitem', { name: '终端' })).toBeTruthy();
     } finally {

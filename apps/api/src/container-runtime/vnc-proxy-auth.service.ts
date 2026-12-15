@@ -289,7 +289,8 @@ export class VncProxyAuthService {
     forwardedProto?: string,
   ): void {
     if (!response || typeof response.setHeader !== 'function') return;
-    const isHttps = (forwardedProto ?? 'https').toLowerCase() !== 'http';
+    const primaryProto = (forwardedProto ?? 'https').split(',')[0]?.trim().toLowerCase() ?? 'https';
+    const isHttps = primaryProto !== 'http';
     const cookieValue = [
       `${VNC_PROXY_COOKIE_NAME}=${token}`,
       'HttpOnly',

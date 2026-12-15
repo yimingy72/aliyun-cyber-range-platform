@@ -19,6 +19,8 @@ import {
   fetchProvisionJobDetail,
   fetchRangeInstanceDetail,
   issueOpenStackContainerProxySession,
+  resolveSameOriginContainerProxyUrl,
+  resolveSameOriginVncUrl,
   runRangeInstanceNodeAction,
   saveRangeInstanceDraft,
   previewRangeInstanceDraft,
@@ -1836,12 +1838,13 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
 
       if (action === 'open-vnc') {
         const nextUrl = result.webTerminalUrl ?? result.vncUrl ?? null;
+        const alignedVncUrl = resolveSameOriginVncUrl(nextUrl, apiBaseUrl);
 
-        if (!nextUrl) {
+        if (!alignedVncUrl) {
           throw new Error('当前未获取到可用的 VNC 访问地址。');
         }
 
-        vncWindow!.location.href = nextUrl;
+        vncWindow!.location.href = alignedVncUrl;
         setSuccessMessage('VNC 页面已在新标签页打开。');
       }
 
@@ -2393,11 +2396,12 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                       if (!session.token || !detail) return;
                       try {
                         const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, detail.id);
-                        if (!proxySession.proxyPath || !proxySession.proxyPath.startsWith('/container-proxy/')) {
+                        const targetUrl = resolveSameOriginContainerProxyUrl(proxySession.proxyPath);
+                        if (!targetUrl) {
                           setErrorMessage('返回的容器访问路径无效，请刷新页面后重试。');
                           return;
                         }
-                        window.open(proxySession.proxyPath, '_blank', 'noopener,noreferrer');
+                        window.open(targetUrl, '_blank', 'noopener,noreferrer');
                       } catch (error) {
                         setErrorMessage(error instanceof Error ? error.message : '建立容器访问会话失败。');
                       }

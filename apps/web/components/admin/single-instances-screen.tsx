@@ -38,6 +38,8 @@ import {
   launchOpenStackSingleContainer,
   launchSingleInstances,
   readJson,
+  resolveSameOriginContainerProxyUrl,
+  resolveSameOriginVncUrl,
   runOpenStackContainerAction,
   snapshotOpenStackContainer,
   triggerSingleInstanceAction,
@@ -1600,11 +1602,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     setErrorMessage(null);
     try {
       const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, lease.instanceId);
-      if (!proxySession.proxyPath || !proxySession.proxyPath.startsWith('/container-proxy/')) {
+      const targetUrl = resolveSameOriginContainerProxyUrl(proxySession.proxyPath);
+      if (!targetUrl) {
         setErrorMessage('返回的容器访问路径无效，请联系管理员检查配置。');
         return;
       }
-      window.open(proxySession.proxyPath, '_blank', 'noopener,noreferrer');
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     } catch (failure: unknown) {
       if (!isCurrentLaunch()) return;
       if (isUnauthorizedError(failure)) {
@@ -1876,13 +1879,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
               ? (result as { vncUrl: string }).vncUrl.trim()
             : '';
 
-        if (!nextUrl) {
+        const alignedVncUrl = resolveSameOriginVncUrl(nextUrl, apiBaseUrl);
+        if (!alignedVncUrl) {
           vncWindow.close();
           setErrorMessage('VNC 地址未返回，请稍后重试。');
           return;
         }
 
-        vncWindow.location.href = nextUrl;
+        vncWindow.location.href = alignedVncUrl;
         return;
       }
 

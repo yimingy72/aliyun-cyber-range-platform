@@ -6,7 +6,11 @@ import { Check, Copy, ExternalLink, Monitor, Terminal } from 'lucide-react';
 import styles from './workspace.module.css';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { issueOpenStackContainerProxySession } from '@/lib/admin-api';
+import {
+  issueOpenStackContainerProxySession,
+  resolveSameOriginContainerProxyUrl,
+  resolveSameOriginVncUrl,
+} from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { ContainerExecTerminalDialog } from '../container-exec-terminal-dialog';
 import { AdminNotice } from '../shared/admin-notice';
@@ -90,11 +94,12 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
 
   async function handleOpenVnc(key: string, vncEndpoint: string, directUrl?: string | null) {
     if (directUrl) {
-      if (!/^https?:\/\//i.test(directUrl)) {
+      const alignedDirectUrl = resolveSameOriginVncUrl(directUrl, apiBaseUrl);
+      if (!alignedDirectUrl) {
         setAccessError('控制台地址协议无效，请刷新环境状态后重试。');
         return;
       }
-      window.open(directUrl, '_blank', 'noopener,noreferrer');
+      window.open(alignedDirectUrl, '_blank', 'noopener,noreferrer');
       return;
     }
     setBusyAccessKey(key);
@@ -103,8 +108,9 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
       const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncEndpoint, 'POST', {});
       const targetUrl = result.vncUrl || result.webTerminalUrl;
       if (!targetUrl) throw new Error('暂未获取到控制台地址，请确认环境处于运行中后重试。');
-      if (!/^https?:\/\//i.test(targetUrl)) throw new Error('控制台地址协议无效，请稍后重试。');
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      const alignedTargetUrl = resolveSameOriginVncUrl(targetUrl, apiBaseUrl);
+      if (!alignedTargetUrl) throw new Error('控制台地址协议无效，请稍后重试。');
+      window.open(alignedTargetUrl, '_blank', 'noopener,noreferrer');
     } catch (failure) {
       setAccessError(failure instanceof Error ? failure.message : '打开控制台失败，请稍后重试。');
     } finally {
@@ -123,10 +129,11 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
         instanceId,
         `/learner/instances/${encodeURIComponent(instanceId)}/containers/proxy-session`,
       );
-      if (!proxySession.proxyPath || !proxySession.proxyPath.startsWith('/container-proxy/')) {
+      const targetUrl = resolveSameOriginContainerProxyUrl(proxySession.proxyPath);
+      if (!targetUrl) {
         throw new Error('容器访问路径无效，请刷新页面后重试。');
       }
-      window.open(proxySession.proxyPath, '_blank', 'noopener,noreferrer');
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     } catch (failure) {
       setAccessError(failure instanceof Error ? failure.message : '打开容器服务失败，请稍后重试。');
     } finally {

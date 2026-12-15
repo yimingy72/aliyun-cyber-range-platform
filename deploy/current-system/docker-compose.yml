@@ -115,6 +115,7 @@ services:
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/certs}
       OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/token}
       MCP_GATEWAY_CLIENT_ID: ${MCP_OIDC_CLIENT_ID:-mcp-gateway}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
       PLATFORM_API_AUDIENCE: ${PLATFORM_API_AUDIENCE:-platform-api}
       KEYCLOAK_ADMIN_BASE_URL: ${KEYCLOAK_ADMIN_BASE_URL:-http://keycloak:8080}
       KEYCLOAK_PROVISIONER_CLIENT_ID: ${KEYCLOAK_PROVISIONER_CLIENT_ID:-}

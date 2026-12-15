@@ -8,6 +8,7 @@ import {
   fetchOpenStackContainerLeases,
   issueOpenStackContainerProxySession,
   launchOpenStackSingleContainer,
+  resolveSameOriginContainerProxyUrl,
   runOpenStackContainerAction,
   snapshotOpenStackContainer,
 } from '@/lib/admin-api';
@@ -232,11 +233,12 @@ export function OpenStackContainersPanel({
     setError('');
     try {
       const session = await issueOpenStackContainerProxySession(apiBaseUrl, token, lease.instanceId);
-      if (!session.proxyPath || !session.proxyPath.startsWith('/container-proxy/')) {
+      const targetUrl = resolveSameOriginContainerProxyUrl(session.proxyPath);
+      if (!targetUrl) {
         setError('返回的容器访问路径无效，请联系管理员检查配置。');
         return;
       }
-      window.open(session.proxyPath, '_blank', 'noopener,noreferrer');
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     } catch (failure) {
       if (isUnauthorizedAdminError(failure)) {
         logout();

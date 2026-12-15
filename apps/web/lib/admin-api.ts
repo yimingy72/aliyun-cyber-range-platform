@@ -408,13 +408,16 @@ export async function triggerSingleInstanceAction(
   action: SingleInstanceAction,
   payload: Record<string, unknown>,
 ) {
+  const effectiveApiBaseUrl =
+    action === 'open-vnc' ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
   const endpoint =
     action === 'destroy' || action === 'retry'
-      ? `${apiBaseUrl}/admin/instances/${id}/${action}`
-      : `${apiBaseUrl}/admin/instances/${id}/actions/${action}`;
+      ? `${effectiveApiBaseUrl}/admin/instances/${id}/${action}`
+      : `${effectiveApiBaseUrl}/admin/instances/${id}/actions/${action}`;
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: createAdminHeaders(token),
+    ...(action === 'open-vnc' ? { credentials: 'include' as const } : {}),
     body: JSON.stringify(payload),
   });
 
@@ -517,9 +520,12 @@ export async function runRangeInstanceNodeAction(
   action: 'start' | 'stop' | 'reboot' | 'open-vnc' | 'pack-image' | 'verify-dns',
   payload: Record<string, string>,
 ) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/actions/${action}`, {
+  const effectiveApiBaseUrl =
+    action === 'open-vnc' ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
+  const response = await fetch(`${effectiveApiBaseUrl}/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/actions/${action}`, {
     method: 'POST',
     headers: createAdminHeaders(token),
+    ...(action === 'open-vnc' ? { credentials: 'include' as const } : {}),
     body: JSON.stringify(payload),
     ...(action === 'verify-dns' ? { signal: AbortSignal.timeout(180_000) } : {}),
   });
@@ -1655,16 +1661,104 @@ export async function issueOpenStackContainerExecToken(
   );
 }
 
+/**
+ * Keeps reverse-proxied `/api` session-cookie calls (`proxy-session`, `open-vnc`) on
+ * `window.location.origin` when the page is opened via a host alias (e.g. `127.0.0.1:8443` vs
+ * build-time `NEXT_PUBLIC_API_BASE_URL=https://localhost:8443/api`), so HttpOnly cookies are
+ * planted on the exact origin the new tab will open.
+ */
+export function resolveSameOriginProxyApiBaseUrl(apiBaseUrl: string): string {
+  const trimmed = apiBaseUrl.trim().replace(/\/+$/, '');
+  if (typeof window === 'undefined' || !window.location?.origin || !/^https?:\/\//i.test(window.location.origin)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/')) {
+    return `${window.location.origin}${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    if (normalizedPath === '/api' && parsed.origin !== window.location.origin) {
+      return `${window.location.origin}/api`;
+    }
+  } catch {
+    // Keep original apiBaseUrl when unparseable.
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a relative `/container-proxy/<id>/...` path and resolves it strictly against
+ * `window.location.origin` so the browser never navigates cross-host and drops `cr_cproxy`.
+ */
+export function resolveSameOriginContainerProxyUrl(proxyPath: string | null | undefined): string | null {
+  if (typeof proxyPath !== 'string') return null;
+  const trimmed = proxyPath.trim();
+  if (!trimmed.startsWith('/container-proxy/') || trimmed.startsWith('//') || /[\r\n\\]/.test(trimmed)) {
+    return null;
+  }
+  if (typeof window !== 'undefined' && window.location?.origin && /^https?:\/\//i.test(window.location.origin)) {
+    const resolved = new URL(trimmed, window.location.origin);
+    if (resolved.origin !== window.location.origin || !resolved.pathname.startsWith('/container-proxy/')) {
+      return null;
+    }
+    return resolved.toString();
+  }
+  return trimmed;
+}
+
+/**
+ * Aligns platform-hosted `/vnc-proxy/...` console URLs with `window.location.origin` when the
+ * user accesses the same Caddy gateway via an alias host, preserving external VNC hosts untouched.
+ */
+export function resolveSameOriginVncUrl(vncUrl: string | null | undefined, apiBaseUrl: string): string | null {
+  if (typeof vncUrl !== 'string') return null;
+  const trimmed = vncUrl.trim();
+  if (!trimmed) return null;
+  let parsedVnc: URL;
+  try {
+    parsedVnc = new URL(
+      trimmed,
+      typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin ?? '')
+        ? window.location.origin
+        : undefined,
+    );
+  } catch {
+    return null;
+  }
+  if (parsedVnc.protocol !== 'http:' && parsedVnc.protocol !== 'https:') {
+    return null;
+  }
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin) &&
+    parsedVnc.pathname.startsWith('/vnc-proxy/')
+  ) {
+    try {
+      const parsedApi = new URL(apiBaseUrl, window.location.origin);
+      const isReverseProxyApi = parsedApi.pathname.replace(/\/+$/, '') === '/api';
+      if (isReverseProxyApi && parsedVnc.origin === parsedApi.origin && parsedVnc.origin !== window.location.origin) {
+        return new URL(`${parsedVnc.pathname}${parsedVnc.search}${parsedVnc.hash}`, window.location.origin).toString();
+      }
+    } catch {
+      // Keep parsedVnc as-is if apiBaseUrl is not a valid URL.
+    }
+  }
+  return parsedVnc.toString();
+}
+
 export async function issueOpenStackContainerProxySession(
   apiBaseUrl: string,
   token: string,
   instanceId: string,
   proxySessionPath?: string,
 ) {
+  const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
   const targetPath = proxySessionPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/proxy-session`;
   const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
   return readJson<ContainerProxySessionResponse>(
-    await fetch(`${apiBaseUrl}${normalizedPath}`, {
+    await fetch(`${effectiveApiBaseUrl}${normalizedPath}`, {
       method: 'POST',
       headers: createAdminHeaders(token),
       credentials: 'include',

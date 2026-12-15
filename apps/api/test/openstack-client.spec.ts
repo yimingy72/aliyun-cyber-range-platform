@@ -185,7 +185,61 @@ describe('OpenStack types, identifiers, accountUid, and region/AZ validation', (
         'http://10.0.0.10:6080/vnc_auto.html?token=abc-123',
         'https://novnc.public.example.com/console',
       ),
-    ).toBe('https://novnc.public.example.com/console/vnc_auto.html?token=abc-123');
+    ).toBe(
+      'https://novnc.public.example.com/console/vnc_auto.html?token=abc-123&path=console%2Fwebsockify%3Ftoken%3Dabc-123',
+    );
+
+    // OpenStack 2025.2 vnc_lite.html with subpath proxy: prefix path=?token=... so WebSocket hits /vnc-proxy/
+    expect(
+      rewriteNoVncConsoleUrl(
+        'http://10.211.55.50:6080/vnc_lite.html?path=%3Ftoken%3D04fd0eb8-9b3c',
+        'https://localhost:8443/vnc-proxy',
+      ),
+    ).toBe(
+      'https://localhost:8443/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3D04fd0eb8-9b3c',
+    );
+
+    // Prefix websockify?token=... and /websockify?token=...
+    expect(
+      rewriteNoVncConsoleUrl(
+        'http://10.211.55.50:6080/vnc_lite.html?path=websockify%3Ftoken%3Dtok-1',
+        'https://range.school.edu/vnc-proxy/',
+      ),
+    ).toBe(
+      'https://range.school.edu/vnc-proxy/vnc_lite.html?path=vnc-proxy%2Fwebsockify%3Ftoken%3Dtok-1',
+    );
+    expect(
+      rewriteNoVncConsoleUrl(
+        'http://10.211.55.50:6080/vnc_lite.html?path=%2Fwebsockify%3Ftoken%3Dtok-2',
+        'https://range.school.edu/vnc-proxy',
+      ),
+    ).toBe(
+      'https://range.school.edu/vnc-proxy/vnc_lite.html?path=vnc-proxy%2Fwebsockify%3Ftoken%3Dtok-2',
+    );
+
+    // Idempotent: already prefixed path is never double-prefixed
+    expect(
+      rewriteNoVncConsoleUrl(
+        'https://localhost:8443/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Dtok-3',
+        'https://localhost:8443/vnc-proxy',
+      ),
+    ).toBe(
+      'https://localhost:8443/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Dtok-3',
+    );
+
+    // Root-mounted novncPublicBaseUrl (no subpath) preserves original path untouched
+    expect(
+      rewriteNoVncConsoleUrl(
+        'http://10.211.55.50:6080/vnc_lite.html?path=%3Ftoken%3Dtok-root',
+        'https://novnc.public.example.com',
+      ),
+    ).toBe('https://novnc.public.example.com/vnc_lite.html?path=%3Ftoken%3Dtok-root');
+    expect(
+      rewriteNoVncConsoleUrl(
+        'http://10.211.55.50:6080/vnc_auto.html?token=tok-root',
+        'https://novnc.public.example.com/',
+      ),
+    ).toBe('https://novnc.public.example.com/vnc_auto.html?token=tok-root');
 
     expect(() =>
       sanitizeOpenStackProviderConfig({
@@ -456,7 +510,9 @@ describe('OpenStackClient Keystone v3 auth, caching, catalog, and service method
     expect(snap2.imageId).toBe(IMAGE_UUID);
 
     const consoleInfo = await client.createNoVncConsole(SERVER_UUID);
-    expect(consoleInfo.url).toBe('https://vnc.campus.edu/novnc/vnc_auto.html?token=xyz');
+    expect(consoleInfo.url).toBe(
+      'https://vnc.campus.edu/novnc/vnc_auto.html?token=xyz&path=novnc%2Fwebsockify%3Ftoken%3Dxyz',
+    );
     expect(new Headers(fetchMock.mock.calls[8][1]?.headers).get('OpenStack-API-Version')).toBe('compute 2.6');
 
     const attachments = await client.listServerVolumeAttachments(SERVER_UUID);

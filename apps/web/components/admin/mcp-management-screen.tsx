@@ -488,45 +488,48 @@ export function McpManagementScreen() {
                         客户端 JSON
                       </button>
                     </div>
-                    {connectTab === 'json' ? (
+                  </div>
+                </div>
+
+                <div className={styles.connectTabBody}>
+                  {connectTab === 'cli' ? (
+                    <div className={styles.cliList}>
+                      {cliCommands.map((item) => (
+                        <div className={styles.cliRow} key={item.id}>
+                          <span className={styles.cliLabel}>
+                            <Terminal aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
+                            {item.label}
+                          </span>
+                          <code className={styles.cliCode}>{item.command}</code>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label={`复制 ${item.label} 命令`}
+                            onClick={() => void handleCopy(`cli-${item.id}`, item.command, ` ${item.label} 命令`)}
+                          >
+                            {copiedId === `cli-${item.id}` ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
+                            {copiedId === `cli-${item.id}` ? '已复制' : '复制'}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className={styles.jsonContainer}>
                       <Button
                         size="sm"
                         variant="outline"
+                        className={styles.jsonCopyButton}
                         onClick={() => void handleCopy('client-json', clientJson, '客户端 JSON 配置')}
                       >
                         {copiedId === 'client-json' ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
                         {copiedId === 'client-json' ? '已复制' : '复制 JSON'}
                       </Button>
-                    ) : null}
-                  </div>
+                      <pre className={styles.jsonBlock} data-testid="mcp-client-json">
+                        {clientJson}
+                      </pre>
+                    </div>
+                  )}
                 </div>
-
-                {connectTab === 'cli' ? (
-                  <div className={styles.cliList}>
-                    {cliCommands.map((item) => (
-                      <div className={styles.cliRow} key={item.id}>
-                        <span className={styles.cliLabel}>
-                          <Terminal aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
-                          {item.label}
-                        </span>
-                        <code className={styles.cliCode}>{item.command}</code>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          aria-label={`复制 ${item.label} 命令`}
-                          onClick={() => void handleCopy(`cli-${item.id}`, item.command, ` ${item.label} 命令`)}
-                        >
-                          {copiedId === `cli-${item.id}` ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
-                          {copiedId === `cli-${item.id}` ? '已复制' : '复制'}
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <pre className={styles.jsonBlock} data-testid="mcp-client-json">
-                    {clientJson}
-                  </pre>
-                )}
               </section>
             </div>
 

@@ -191,7 +191,7 @@ describe('OpenStack runtime controls, noVNC, power (#18), reset, expiry, DNS, an
       expect(vnc1).toMatchObject({
         status: 'accepted',
         action: 'open-vnc',
-        webTerminalUrl: 'https://portal.example.com/vnc-proxy/os1/vnc_auto.html?path=%3Ftoken%3Dabc123',
+        webTerminalUrl: 'https://portal.example.com/vnc-proxy/os1/vnc_auto.html?path=vnc-proxy%2Fos1%2F%3Ftoken%3Dabc123',
       });
 
       // 2. noVNC fallback to OPENSTACK_NOVNC_PUBLIC_BASE_URL when providerConfig omits it
@@ -202,7 +202,7 @@ describe('OpenStack runtime controls, noVNC, power (#18), reset, expiry, DNS, an
       configService.getAccountContextById.mockResolvedValue(accountNoBase);
       const vnc2 = await service.run(instance.id, 'web', 'open-vnc', {}, user);
       expect(vnc2).toMatchObject({
-        webTerminalUrl: 'https://env-portal.example.com/vnc-proxy/vnc_auto.html?path=%3Ftoken%3Dabc123',
+        webTerminalUrl: 'https://env-portal.example.com/vnc-proxy/vnc_auto.html?path=vnc-proxy%2F%3Ftoken%3Dabc123',
       });
 
       // 3. stop -> start (os-start) -> reboot (SOFT)

@@ -620,7 +620,8 @@ export class ContainerRuntimeController {
       instanceId: lease.instanceId,
     });
     const proxyPath = `/container-proxy/${encodeURIComponent(lease.instanceId)}`;
-    const isHttps = (forwardedProto ?? 'https').toLowerCase() !== 'http';
+    const primaryProto = (forwardedProto ?? 'https').split(',')[0]?.trim().toLowerCase() ?? 'https';
+    const isHttps = primaryProto !== 'http';
     const cookieParts = [
       `${CONTAINER_PROXY_COOKIE_NAME}=${issued.token}`,
       'HttpOnly',
@@ -629,7 +630,16 @@ export class ContainerRuntimeController {
       `Max-Age=${issued.ttlSeconds}`,
       ...(isHttps ? ['Secure'] : []),
     ];
-    response.setHeader('Set-Cookie', cookieParts.join('; '));
+    const cookieValue = cookieParts.join('; ');
+    const existingCookie =
+      typeof response.getHeader === 'function' ? response.getHeader('Set-Cookie') : undefined;
+    if (Array.isArray(existingCookie)) {
+      response.setHeader('Set-Cookie', [...existingCookie, cookieValue]);
+    } else if (typeof existingCookie === 'string' && existingCookie) {
+      response.setHeader('Set-Cookie', [existingCookie, cookieValue]);
+    } else {
+      response.setHeader('Set-Cookie', cookieValue);
+    }
     return {
       ok: true,
       instanceId: lease.instanceId,

@@ -873,6 +873,28 @@ export function rewriteNoVncConsoleUrl(consoleUrl: string, novncPublicBaseUrl?: 
   rewritten.pathname = rewrittenPath;
   rewritten.search = target.search;
   rewritten.hash = target.hash;
+
+  // When novncPublicBaseUrl mounts nova-novncproxy under a subpath (e.g. /vnc-proxy),
+  // noVNC's client JS connects WebSockets to `wss://<host>/<path>` where `path` defaults to
+  // `websockify` or comes from the `?path=` query param (e.g. `?token=...` in OpenStack 2025.2).
+  // Prefix `path` with the subpath so the WebSocket upgrade hits Caddy's subpath route instead of `/`.
+  const subpathPrefix = basePath.replace(/^\/+|\/+$/g, '');
+  if (subpathPrefix) {
+    if (rewritten.searchParams.has('path')) {
+      const rawWsPath = rewritten.searchParams.get('path') ?? '';
+      const trimmedWsPath = rawWsPath.replace(/^\/+/, '');
+      if (trimmedWsPath !== subpathPrefix && !trimmedWsPath.startsWith(`${subpathPrefix}/`)) {
+        rewritten.searchParams.set('path', `${subpathPrefix}/${trimmedWsPath}`);
+      }
+    } else if (rewritten.searchParams.has('token')) {
+      const token = rewritten.searchParams.get('token') ?? '';
+      const wsTarget = token
+        ? `${subpathPrefix}/websockify?token=${encodeURIComponent(token)}`
+        : `${subpathPrefix}/websockify`;
+      rewritten.searchParams.set('path', wsTarget);
+    }
+  }
+
   return rewritten.toString();
 }
 

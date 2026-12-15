@@ -10,6 +10,11 @@ import { RangeInstanceNodeDirectory } from './range-instance-node-directory';
 import { OpenStackContainersPanel } from './openstack-containers-panel';
 import { readTopologyGraphDraft } from './range-runtime-graph';
 import { LearnerQuestionInstances } from './theory/learner-question-instances';
+import {
+  resolveSameOriginContainerProxyUrl,
+  resolveSameOriginProxyApiBaseUrl,
+  resolveSameOriginVncUrl,
+} from '@/lib/admin-api';
 
 const { execTokenMock, proxySessionMock, leasesMock, containerImagesMock, launchSingleMock } = vi.hoisted(() => ({
   execTokenMock: vi.fn(),
@@ -325,7 +330,11 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
         '/learner/instances/ctr-stu-1/containers/proxy-session',
       ),
     );
-    expect(openSpy).toHaveBeenCalledWith('/container-proxy/ctr-stu-1/', '_blank', 'noopener,noreferrer');
+    expect(openSpy).toHaveBeenCalledWith(
+      new URL('/container-proxy/ctr-stu-1/', window.location.origin).toString(),
+      '_blank',
+      'noopener,noreferrer',
+    );
 
     fireEvent.click(screen.getByRole('button', { name: '终端' }));
     expect(await screen.findByRole('dialog', { name: /容器终端 · OpenStack 实操容器/ })).toBeTruthy();
@@ -339,5 +348,33 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
       ),
     );
     openSpy.mockRestore();
+  });
+
+  it('keeps container proxy URLs strictly same-origin with window.location.origin and never navigates to 127.0.0.1 or cross-host URLs', () => {
+    const expected = new URL('/container-proxy/ctr-demo-1/', window.location.origin).toString();
+    expect(resolveSameOriginContainerProxyUrl('/container-proxy/ctr-demo-1/')).toBe(expected);
+    expect(resolveSameOriginContainerProxyUrl('https://127.0.0.1:8443/container-proxy/ctr-demo-1/')).toBeNull();
+    expect(resolveSameOriginContainerProxyUrl('//127.0.0.1:8443/container-proxy/ctr-demo-1/')).toBeNull();
+    expect(resolveSameOriginContainerProxyUrl('/container-proxy/../admin')).toBeNull();
+
+    // Reverse-proxied /api base URL aligns to window.location.origin so Set-Cookie stays same-origin;
+    // direct non-/api dev URLs remain untouched.
+    expect(resolveSameOriginProxyApiBaseUrl('https://127.0.0.1:8443/api')).toBe(`${window.location.origin}/api`);
+    expect(resolveSameOriginProxyApiBaseUrl('http://localhost:3001')).toBe('http://localhost:3001');
+
+    // Platform /vnc-proxy URLs align to window.location.origin when served behind the same /api gateway,
+    // while external VNC hosts remain untouched.
+    expect(
+      resolveSameOriginVncUrl(
+        'https://127.0.0.1:8443/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Dabc',
+        'https://127.0.0.1:8443/api',
+      ),
+    ).toBe(`${window.location.origin}/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Dabc`);
+    expect(
+      resolveSameOriginVncUrl(
+        'https://novnc.external.edu/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Dabc',
+        'https://127.0.0.1:8443/api',
+      ),
+    ).toBe('https://novnc.external.edu/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Dabc');
   });
 });
