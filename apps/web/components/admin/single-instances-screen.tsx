@@ -2413,8 +2413,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                             >
                               <ExternalLink aria-hidden="true" />访问服务
                             </Button>
-                          ) : null}
-                          {canControlInstances && isRunning ? (
+                          ) : canControlInstances && isRunning ? (
                             <Button
                               className="whitespace-nowrap shrink-0"
                               disabled={isBusy}
@@ -2434,6 +2433,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                 </Button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
+                                {isHttpProxy && canControlInstances && isRunning ? (
+                                  <DropdownMenuItem onSelect={() => setContainerTerminalTarget({ instanceId: lease.instanceId, label: name })}>
+                                    <Terminal aria-hidden="true" />终端
+                                  </DropdownMenuItem>
+                                ) : null}
                                 {canControlInstances && !isRunning ? (
                                   <DropdownMenuItem onSelect={() => void handleContainerAction(lease, 'start')}>
                                     <Play aria-hidden="true" />启动
@@ -2509,7 +2513,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                             image: renderImageSpec(imageSpecLabel),
                             'public-ip': renderContainerAccess(lease),
                             credentials: !history && <span className="text-muted-foreground">—</span>,
-                            'expires-at': <AdminDataTableText tooltipContent={`创建时间：${createdText}`}>{createdText}</AdminDataTableText>,
+                            'expires-at': <AdminDataTableText className="text-muted-foreground" tooltipContent={`创建时间：${createdText}`}>—</AdminDataTableText>,
                             'time-range': <CompactTimeRange startAt={lease.createdAt} endAt={endedAt} />,
                             duration: formatDuration(lease.createdAt, endedAt),
                             'created-by': readContainerLeaseOwner(lease),

@@ -282,11 +282,12 @@ export class SingleInstancesService {
       : null;
     const cpu = explicitFlavor?.cpu ?? input.cpu;
     const memory = explicitFlavor?.memory ?? input.memory;
-    const requestedOpenStackDisk = input.systemDiskSize ?? (explicitFlavor && explicitFlavor.flavor.disk > 0 ? explicitFlavor.flavor.disk : undefined);
     const systemDiskSize = image.provider === 'alibaba_cloud'
       ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, image.imageId, account)
       : image.provider === 'openstack'
-        ? await this.resolveOpenStackSystemDiskSize(requestedOpenStackDisk, image.imageId, account)
+        ? explicitFlavor
+          ? await this.resolveOpenStackExplicitFlavorDiskSize(input.systemDiskSize, explicitFlavor.flavor, image.imageId, account)
+          : await this.resolveOpenStackSystemDiskSize(input.systemDiskSize, image.imageId, account)
         : input.systemDiskSize ?? 50;
     const ingress = 'All protocols and ports from 0.0.0.0/0';
     return {
@@ -388,14 +389,12 @@ export class SingleInstancesService {
         memory: explicit.memory,
       };
       availability = explicit.availability;
-      const bootFromVolume = accountContext.providerConfig?.bootFromVolume === true;
-      const requestedDisk = input.systemDiskSize ?? (explicit.flavor.disk > 0 ? explicit.flavor.disk : undefined);
-      diskSize = await this.resolveOpenStackSystemDiskSize(requestedDisk, launchImage.imageId, accountContext);
-      if (!bootFromVolume && explicit.flavor.disk > 0 && diskSize > explicit.flavor.disk) {
-        throw new ConflictException(
-          `OpenStack Flavor「${explicit.flavor.name || explicit.flavor.id}」本地根盘（${explicit.flavor.disk} GiB）小于所需系统盘（${diskSize} GiB），请选择更大规格或启用从卷启动。`,
-        );
-      }
+      diskSize = await this.resolveOpenStackExplicitFlavorDiskSize(
+        input.systemDiskSize,
+        explicit.flavor,
+        launchImage.imageId,
+        accountContext,
+      );
     } else {
       const [availabilityResult, diskSizeResult] = await Promise.allSettled([
         this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext),
@@ -791,9 +790,31 @@ export class SingleInstancesService {
 
   private async resolveAliyunSystemDiskSize(requested: number | undefined, imageId: string, account: SystemCloudAccountContext) {
     const { minimumSystemDiskSize } = await readAliyunImageSystemDisk(account, imageId);
-    if (requested !== undefined && requested < minimumSystemDiskSize)
-      throw new ConflictException(`阿里云镜像至少需要 ${minimumSystemDiskSize} GiB 系统盘，当前设置为 ${requested} GiB。`);
-    return requested ?? Math.max(40, minimumSystemDiskSize);
+    const effectiveMinimum = Math.max(20, minimumSystemDiskSize);
+    if (requested !== undefined && requested < effectiveMinimum)
+      throw new ConflictException(`阿里云镜像至少需要 ${effectiveMinimum} GiB 系统盘，当前设置为 ${requested} GiB。`);
+    return requested ?? Math.max(40, effectiveMinimum);
+  }
+
+  private async resolveOpenStackExplicitFlavorDiskSize(
+    inputDisk: number | undefined,
+    flavor: { id: string; name: string; disk: number },
+    imageId: string,
+    account: SystemCloudAccountContext,
+  ) {
+    const bootFromVolume = account.providerConfig?.bootFromVolume === true;
+    const requestedDisk = inputDisk ?? (!bootFromVolume && flavor.disk > 0 ? flavor.disk : undefined);
+    const resolvedDisk = await this.resolveOpenStackSystemDiskSize(requestedDisk, imageId, account);
+    const diskSize =
+      bootFromVolume && inputDisk === undefined && flavor.disk > 0
+        ? Math.max(resolvedDisk, flavor.disk)
+        : resolvedDisk;
+    if (!bootFromVolume && flavor.disk > 0 && diskSize > flavor.disk) {
+      throw new ConflictException(
+        `OpenStack Flavor「${flavor.name || flavor.id}」本地根盘（${flavor.disk} GiB）小于所需系统盘（${diskSize} GiB），请选择更大规格或启用从卷启动。`,
+      );
+    }
+    return diskSize;
   }
 
   private async resolveExplicitOpenStackFlavor(account: SystemCloudAccountContext, requestedFlavor: string) {

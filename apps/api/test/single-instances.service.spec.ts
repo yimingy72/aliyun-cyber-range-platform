@@ -497,5 +497,21 @@ describe('SingleInstancesService', () => {
       [expect.objectContaining({ flavorName: 'cr.2c2g.40g', vcpus: 2, memoryGiB: 2, systemDiskGiB: 40 })],
       expect.anything(),
     );
+
+    // bootFromVolume=true must NOT be blocked by a smaller flavor.disk (10 < image minDisk 25)
+    const bfvAccount = {
+      ...osAccount,
+      providerConfig: { ...osAccount.providerConfig, bootFromVolume: true },
+    };
+    f.config.getExecutionAccountContext.mockImplementation(async () => ({ ...bfvAccount }));
+    fakeOsClient.listFlavors.mockResolvedValue([
+      { id: 'flv-small', name: 'cr.1c1g.10g', vcpus: 1, ram: 1024, disk: 10, disabled: false },
+    ]);
+    const bfvLaunched = await f.service.launch(
+      { ...f.input, cpu: 1, memory: 1, quantity: 1, flavorName: 'cr.1c1g.10g' },
+      f.actor.id,
+    );
+    expect(bfvLaunched.batch.systemDiskSize).toBe(40);
+    expect(bfvLaunched.instances[0]?.singleInstanceConfig?.resolvedInstanceType).toBe('cr.1c1g.10g');
   });
 });

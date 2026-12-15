@@ -65,7 +65,13 @@ export function resolveOpenStackVpcCidrs(
     return parsed;
   });
   assertNetworkZonesDoNotOverlap(networkZoneCidrs);
-  return [];
+  return [
+    ...new Set(
+      networkZoneCidrs
+        .filter((zoneCidr) => !contains(primaryVpcCidr, zoneCidr))
+        .map((zoneCidr) => zoneCidr.value),
+    ),
+  ];
 }
 
 export function assertIpv4AddressInCidr(

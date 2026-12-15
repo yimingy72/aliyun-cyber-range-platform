@@ -648,6 +648,13 @@ describe('ContainerHostPoolService', () => {
     );
 
     const leases = await persistence.listLeases('ws-os-1');
+    expect(prismaStub.platformUser.findMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: expect.arrayContaining(['user-alice-uuid', 'missing-uuid-999']) },
+        OR: [{ cloudWorkspaceId: 'ws-os-1' }, { isPlatformManager: true, cloudWorkspaceId: null }],
+      },
+      select: { id: true, username: true },
+    });
     expect(leases[0]).toMatchObject({
       instanceId: 'ctr-dvwa-1',
       ownerUsername: 'alice',

@@ -860,7 +860,7 @@ function buildScenarioTemplateMetadata(template: RangeTemplate, provider: 'aliba
         ? 'infra/opentofu/modules/openstack-enterprise-range'
         : TEMPLATE_MODULE_PATH,
     ...(existingPrimaryVpcCidr ? { primaryVpcCidr: existingPrimaryVpcCidr } : {}),
-    ...(existingSecondaryVpcCidrs ? { secondaryVpcCidrs: existingSecondaryVpcCidrs } : {}),
+    ...(existingSecondaryVpcCidrs && existingSecondaryVpcCidrs.length > 0 ? { secondaryVpcCidrs: existingSecondaryVpcCidrs } : {}),
   };
 }
 

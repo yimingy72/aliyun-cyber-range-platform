@@ -3,6 +3,7 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
 import type { OpenStackContainerCleanupHook } from '../admin/resource-alert-reclaimer';
 import { createOpenStackClient } from '../admin/openstack-account-client';
+import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import { ContainerHostPoolService } from './container-host-pool.service';
 import type {
@@ -452,10 +453,15 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     const ownerIds = [...new Set(rows.map((row) => row.ownerUserId?.trim()).filter((id): id is string => Boolean(id)))];
     const usernames = new Map<string, string>();
     if (ownerIds.length > 0 && typeof this.prisma.platformUser?.findMany === 'function') {
-      const users = await this.prisma.platformUser.findMany({
-        where: { id: { in: ownerIds } },
-        select: { id: true, username: true },
-      });
+      const users = await runInSystemCloudWorkspaceScope(() =>
+        this.prisma.platformUser.findMany({
+          where: {
+            id: { in: ownerIds },
+            OR: [{ cloudWorkspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }],
+          },
+          select: { id: true, username: true },
+        }),
+      );
       for (const user of users) {
         if (user?.id && typeof user.username === 'string' && user.username.trim()) {
           usernames.set(user.id, user.username.trim());

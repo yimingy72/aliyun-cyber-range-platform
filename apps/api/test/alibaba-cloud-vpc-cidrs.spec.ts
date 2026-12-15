@@ -66,7 +66,7 @@ describe('resolveAlibabaCloudVpcCidrs', () => {
         vpcCidr: '10.40.0.0/16',
         networkZoneCidrs: ['10.40.1.0/24', '10.88.1.0/24', '172.22.5.0/24', '192.168.50.0/24'],
       }),
-    ).toEqual([]);
+    ).toEqual(['10.88.1.0/24', '172.22.5.0/24', '192.168.50.0/24']);
     expect(() =>
       resolveOpenStackVpcCidrs({
         vpcCidr: '10.40.0.0/16',

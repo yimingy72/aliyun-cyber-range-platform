@@ -606,4 +606,57 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
       }
     }
   });
+
+  it('includes every multi-subnet CIDR in container host ingress security rules for OpenStack hybrid ranges', () => {
+    const basePlan = buildSamplePlan();
+    const multiSubnetPlan = {
+      ...basePlan,
+      network: {
+        ...basePlan.network,
+        vpcCidr: '10.88.0.0/16',
+        secondaryVpcCidrs: ['172.22.5.0/24'],
+      },
+      networkZones: [
+        { key: 'dmz', name: 'DMZ', purpose: 'dmz', cidr: '10.88.1.0/24', isPublicEntry: true },
+        { key: 'app', name: 'App', purpose: 'business', cidr: '172.22.5.0/24', isPublicEntry: false },
+      ],
+      hostDefinitions: basePlan.hostDefinitions.map((host) =>
+        host.key === 'dmz-web'
+          ? { ...host, zoneKey: 'dmz', privateIp: '10.88.1.10' }
+          : { ...host, zoneKey: 'app', privateIp: '172.22.5.10' },
+      ),
+      hostNetworkInterfaces: basePlan.hostNetworkInterfaces.map((item) => ({
+        ...item,
+        interfaces: item.interfaces.map((iface) =>
+          iface.zoneKey === 'dmz'
+            ? { ...iface, privateIp: '10.88.1.10' }
+            : { ...iface, privateIp: '172.22.5.10' },
+        ),
+      })),
+    };
+    const vars = renderOpenStackRangeVariables({
+      plan: multiSubnetPlan,
+      rangeInstanceId: 'range-multi-subnet-hybrid',
+      account: openStackAccount,
+      hostFlavors: { 'dmz-web': { flavorId: 'flv-1' }, 'app-srv': { flavorId: 'flv-2' } },
+      hostImageIds: { 'dmz-web': IMAGE_UUID, 'app-srv': IMAGE_UUID },
+      hostPasswords: { 'dmz-web': 'WebSecret#2026!', 'app-srv': 'AppSecret#2026!' },
+      compiledContainers: [
+        {
+          key: 'ctr-app',
+          name: 'App Container',
+          image: 'registry.local/labs/dvwa:latest',
+          zoneKey: 'app',
+          fixedIp: '172.22.5.20',
+          cpuLimit: 1,
+          memoryLimitMb: 512,
+          diskQuotaGb: 10,
+        },
+      ],
+    });
+    const containerIngressCidrs = (vars.container_host_ports ?? [])
+      .flatMap((port) => port.security_group_rules ?? [])
+      .map((rule) => rule.remote_ip_prefix);
+    expect(containerIngressCidrs).toEqual(expect.arrayContaining(['10.88.0.0/16', '10.88.1.0/24', '172.22.5.0/24']));
+  });
 });

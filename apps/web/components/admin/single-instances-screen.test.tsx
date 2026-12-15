@@ -2045,7 +2045,7 @@ describe('single instance user-flow regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认打包' }));
     await waitFor(() => expect(triggerSingleInstanceActionMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(cache!.read('http://localhost:3001', 'dev-admin-token', 'image-center:mine')).toBeNull());
-    expect(screen.queryByRole('dialog', { name: '创建实例' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '打包为镜像' })).toBeNull();
   });
 
   it('merges OpenStack VM and standalone containers into one unified list without a standalone 容器实例 tab', async () => {
@@ -2135,19 +2135,22 @@ describe('single instance user-flow regressions', () => {
     expect(rows[0]?.textContent).toContain('容器');
     expect(rows[0]?.textContent).toContain('1C / 512MB / 10G');
     expect(rows[0]?.textContent).toContain('alice');
+    expect(rows[0]?.querySelector('td[data-column-id="expires-at"]')?.textContent).toBe('—');
     expect(rows[0]?.querySelector('[data-status="running"]')?.textContent).toBe('运行中');
     expect(rows[1]?.textContent).toContain('OpenStack 靶机 VM');
     expect(rows[1]?.textContent).toContain('VM');
 
-    // Container row exposes 访问服务 and 终端 buttons
+    // Container row keeps 2-control action budget: 访问服务 + 更多 (终端 inside 更多 menu)
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     try {
+      expect(within(rows[0]!).queryByRole('button', { name: '终端' })).toBeNull();
       fireEvent.click(within(rows[0]!).getByRole('button', { name: '访问服务' }));
       await waitFor(() =>
         expect(issueOpenStackContainerProxySessionMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'ctr-dvwa-01'),
       );
       expect(openSpy).toHaveBeenCalledWith('/container-proxy/ctr-dvwa-01/', '_blank', 'noopener,noreferrer');
-      expect(within(rows[0]!).getByRole('button', { name: '终端' })).toBeTruthy();
+      fireEvent.keyDown(within(rows[0]!).getByRole('button', { name: '更多操作 DVWA Web 靶机容器' }), { key: 'Enter' });
+      expect(await screen.findByRole('menuitem', { name: '终端' })).toBeTruthy();
     } finally {
       openSpy.mockRestore();
     }
@@ -2179,6 +2182,7 @@ describe('single instance user-flow regressions', () => {
       ],
     });
     fetchOpenStackFlavorsMock.mockResolvedValue([
+      { id: 'flv-10', name: 'cr.1c1g.10g', vcpus: 1, ram: 1024, disk: 10 },
       { id: 'flv-20', name: 'cr.2c2g.20g', vcpus: 2, ram: 2048, disk: 20 },
       { id: 'flv-40', name: 'cr.2c2g.40g', vcpus: 2, ram: 2048, disk: 40 },
       { id: 'flv-zero', name: 'cr.custom.disk0', vcpus: 4, ram: 4096, disk: 0 },
@@ -2219,6 +2223,11 @@ describe('single instance user-flow regressions', () => {
     fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
     fireEvent.click(screen.getByRole('option', { name: /cr\.custom\.disk0/ }));
     expect(within(dialog).getByLabelText('磁盘大小')).toBeTruthy();
+
+    // Small-disk OpenStack flavor (< 20 GiB) is allowed when image minDisk permits
+    fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
+    fireEvent.click(screen.getByRole('option', { name: /cr\.1c1g\.10g/ }));
+    expect(within(dialog).queryByLabelText('磁盘大小')).toBeNull();
 
     fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
     fireEvent.click(screen.getByRole('option', { name: /cr\.2c2g\.40g/ }));

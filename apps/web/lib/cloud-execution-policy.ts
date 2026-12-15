@@ -8,7 +8,8 @@ export function instanceTypeLookupError(error: unknown) {
 }
 
 export function minimumSystemDiskSize(provider: CloudProvider, image?: Pick<PlatformImageAsset, 'minimumSystemDiskSize'> | null) {
-  return Math.max(provider === 'tencent_cloud' ? 50 : 20, Math.ceil(image?.minimumSystemDiskSize ?? 0));
+  const floor = provider === 'tencent_cloud' ? 50 : provider === 'openstack' ? 1 : 20;
+  return Math.max(floor, Math.ceil(image?.minimumSystemDiskSize ?? 0));
 }
 
 export function cloudExpiryError(expiresAt: string, provider: CloudProvider, now = Date.now()) {

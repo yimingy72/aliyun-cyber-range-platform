@@ -426,7 +426,15 @@ export function renderOpenStackRangeVariables(
             },
           ];
     const zoneCidrByKey = new Map(plan.networkZones.map((z) => [z.key, z.cidr]));
-    const rangeCidrs = [plan.network.vpcCidr, ...(plan.network.secondaryVpcCidrs ?? [])].filter(Boolean);
+    const rangeCidrs = [
+      ...new Set(
+        [
+          plan.network.vpcCidr,
+          ...(plan.network.secondaryVpcCidrs ?? []),
+          ...plan.networkZones.map((z) => z.cidr),
+        ].filter(Boolean),
+      ),
+    ];
     const placementNodes: OpenStackContainerNodeSpec[] = compiledContainers.map((c) => {
       const securityRules: NonNullable<OpenStackContainerNodeSpec['securityRules']> = [
         ...rangeCidrs.map((cidr) => ({
