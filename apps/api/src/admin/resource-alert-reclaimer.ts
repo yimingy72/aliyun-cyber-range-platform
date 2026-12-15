@@ -7,6 +7,7 @@ import { readPatrolInventories,patrolResourceIdentities,patrolResourceKey,type P
 import type { ResourceIdentity,PatrolResourceType } from './resource-alert-types';
 import { ResourcePatrolRepository } from './resource-patrol.repository';
 import { isProtectedOpenStackContainerHost } from './openstack-account-client';
+import { PlatformPortMappingService } from './platform-port-mapping.service';
 
 type ConfirmedPlan={version:1;mode:'confirmed_inventory';cloudWorkspaceId:string;alertId:string;provider:'alibaba_cloud'|'tencent_cloud'|'openstack';
   accountUid:string;regionId:string;ownerUserId:string|null;executionContext:ProvenInventory['context'];resources:ResourceIdentity[];
@@ -41,6 +42,7 @@ export class ResourceAlertReclaimer {
     private readonly cloud:ResourcePatrolCloudClient,
     private readonly alerts:ResourcePatrolRepository,
     @Optional() @Inject(OPENSTACK_CONTAINER_CLEANUP_HOOK) private readonly containerCleanupHook?: OpenStackContainerCleanupHook,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {}
   static handles(job:ProvisionJobRecord) { return Boolean((job.topologySnapshot as any)?.resourceAlertPlan); }
 
@@ -106,6 +108,9 @@ export class ResourceAlertReclaimer {
       remaining=plan.resources.filter(resource=>final.some(row=>patrolResourceKey(row)===patrolResourceKey(resource)));
       if(remaining.length) throw new Error('Confirmed resources remain after native cleanup');
       await assertClaim();await this.closeLedgers(plan,instance,plan.resources,new Date());
+      if (plan.provider === 'openstack' && this.portMappings) {
+        await this.portMappings.releaseAllMappingsForResourceId(plan.cloudWorkspaceId, instance.id).catch(() => undefined);
+      }
       await this.log(job,'confirmed_inventory_absence',{cloudWorkspaceId:plan.cloudWorkspaceId,accountUid:plan.accountUid,
         regionId:plan.regionId,resources:plan.resources,verifiedAbsentAt:new Date().toISOString()});
       await assertClaim();await this.alerts.completeConfirmedCleanup(job.id,plan.accountUid,plan.regionId,new Date());
@@ -119,6 +124,9 @@ export class ResourceAlertReclaimer {
         await this.closeLedgers(plan,instance,plan.resources.filter(resource=>!remaining.some(row=>patrolResourceKey(row)===patrolResourceKey(resource))),new Date());
         if(!remaining.length) {
           await snapshot();
+          if (plan.provider === 'openstack' && this.portMappings) {
+            await this.portMappings.releaseAllMappingsForResourceId(plan.cloudWorkspaceId, instance.id).catch(() => undefined);
+          }
           await this.log(job,'confirmed_inventory_absence',{resources:plan.resources,verifiedAbsentAt:new Date().toISOString(),recoveredUnknownResponse:true});
           await assertClaim();await this.alerts.completeConfirmedCleanup(job.id,plan.accountUid,plan.regionId,new Date());
           return {verifiedAt:new Date(),resources:plan.resources};

@@ -206,6 +206,7 @@ model CloudWorkspace {
   containerHostLeases ContainerHostLease[]
   openStackPricingVersions OpenStackPricingVersion[]
   openStackContainerImages OpenStackContainerImage[]
+  platformPortMappings PlatformPortMapping[]
 
 }
 
@@ -1926,4 +1927,27 @@ model McpRuntimeConfig {
   updatedByUserId String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+}
+
+model PlatformPortMapping {
+  id               String         @id @default(cuid())
+  cloudWorkspaceId String
+  resourceType     String
+  resourceId       String
+  nodeKey          String?
+  label            String
+  protocol         String         @default("tcp")
+  publicHost       String
+  publicPort       Int
+  targetIp         String
+  targetPort       Int
+  status           String         @default("active")
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  releasedAt       DateTime?
+  cloudWorkspace   CloudWorkspace @relation(fields: [cloudWorkspaceId], references: [id], onDelete: Restrict)
+
+  @@index([cloudWorkspaceId, resourceType, resourceId, status], map: "PlatformPortMapping_ws_res_status_idx")
+  @@index([status, publicPort])
+  @@index([cloudWorkspaceId])
 }

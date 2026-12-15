@@ -1,9 +1,11 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
 import { ADMIN_REPOSITORY, type AdminRepository, type ProvisionJobRecord, type RangeInstanceRecord, type RangeResourceSummary, } from './admin.repository';
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
 import { releaseRangeInstanceBillingLedger, syncRangeInstanceBillingLedger } from './billing-ledger-sync';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
+import { PlatformPortMappingService } from './platform-port-mapping.service';
+import { getCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from './aliyun-error-code';
 import { describeTencentInstances, describeTencentResourceInventory, readTencentAttachedDiskInventory, assertTencentOwnedInstance, terminateTencentInstances } from './tencent-cloud-resources';
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, findExistingInventoryDiskIds, inventoryDiskIds, type AttachedDiskInventory } from './instance-disk-inventory';
@@ -92,6 +94,7 @@ export class SingleInstanceBatchExecutionService {
   constructor(
     @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
     private readonly systemConfigService: SystemConfigService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {}
   async runWithSlot<T>(work: () => Promise<T>): Promise<T> {
     if (this.inFlight >= this.maxConcurrency) {
@@ -318,6 +321,23 @@ export class SingleInstanceBatchExecutionService {
           runtimeScenarioTemplateSpec: patchRuntimeScenarioTemplate(item.instance.runtimeScenarioTemplateSpec, hostKey, detail),
           runtimeCompiledProvisionSpec: patchRuntimeCompiledProvisionSpec(item.instance.runtimeCompiledProvisionSpec, hostKey, detail), errorSummary: null,
         }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
+        if (accountContext.provider === 'openstack' && detail.publicIp && this.portMappings) {
+          const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
+          if (wsId) {
+            await this.portMappings
+              .ensureSingleVmMappings({
+                cloudWorkspaceId: wsId,
+                instanceId: item.instance.id,
+                hostKey,
+                targetIp: detail.publicIp,
+                username,
+                imageDisplayName: item.instance.singleInstanceConfig?.imageDisplayName,
+                extraMappedPorts: item.instance.singleInstanceConfig?.extraMappedPorts,
+                providerConfig: accountContext.providerConfig,
+              })
+              .catch(() => undefined);
+          }
+        }
       }
       catch (error) {
         if (error instanceof LostSingleInstanceClaimError)
@@ -858,7 +878,15 @@ export class SingleInstanceBatchExecutionService {
       if (!(await this.isCurrent(item))) continue;
       const clearedConfig = { ...item.instance.singleInstanceConfig! };
       delete clearedConfig.nativeCreateJobId;
-      if (clearRecoveredResourceState) await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance, new Date());
+      if (clearRecoveredResourceState) {
+        await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance, new Date());
+        if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
+          const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
+          if (wsId) {
+            await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
+          }
+        }
+      }
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           await this.adminRepository.commitSingleInstanceClaim(item.job, { status: cleanupFailed ? 'destroy_failed' : 'create_failed', errorSummary: message,
@@ -951,6 +979,12 @@ export class SingleInstanceBatchExecutionService {
     for (const item of items) {
       await this.assertCurrent(item);
       await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance, new Date());
+      if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
+        const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
+        if (wsId) {
+          await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
+        }
+      }
       await this.adminRepository.commitSingleInstanceClaim(item.job, { status: 'destroyed', errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
     }
   }

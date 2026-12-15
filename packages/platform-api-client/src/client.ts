@@ -649,6 +649,34 @@ export class PlatformApiClient implements PlatformApiClientLike {
     );
   }
 
+  listOpenStackPortMappings(query?: {
+    resourceType?: import('./types').PlatformPortMappingResourceType;
+    resourceId?: string;
+  }) {
+    const params = new URLSearchParams();
+    if (query?.resourceType) params.set('resourceType', query.resourceType);
+    if (query?.resourceId) params.set('resourceId', query.resourceId);
+    const suffix = params.toString() ? `?${params.toString()}` : '';
+    return this.request<{
+      targetAccessMode: import('./types').OpenStackTargetAccessMode;
+      items: import('./types').PlatformAccessEntry[];
+    }>(`/admin/openstack/port-mappings${suffix}`);
+  }
+
+  createOpenStackPortMapping(payload: import('./types').CreatePlatformPortMappingInput) {
+    return this.request<import('./types').PlatformAccessEntry>('/admin/openstack/port-mappings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteOpenStackPortMapping(id: string) {
+    return this.request<{ ok: true; id: string; released: boolean }>(
+      `/admin/openstack/port-mappings/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  }
+
   getCloudAccountInstanceTypeAvailability(id: string, cpu: number, memory: number) {
     return this.request<InstanceTypeAvailabilitySnapshot>(`/admin/cloud-contexts/${encodeURIComponent(id)}/instance-type-availability?${new URLSearchParams({ cpu: String(cpu), memory: String(memory) })}`);
   }

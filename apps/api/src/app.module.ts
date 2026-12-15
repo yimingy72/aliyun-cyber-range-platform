@@ -39,6 +39,8 @@ import { OpenStackCatalogController } from './admin/openstack-catalog.controller
 import { OpenStackContainerImagesController } from './admin/openstack-container-images.controller';
 import { OpenStackContainerImagesService } from './admin/openstack-container-images.service';
 import { OpenStackPricingService } from './admin/openstack-pricing.service';
+import { PlatformPortMappingController } from './admin/platform-port-mapping.controller';
+import { PlatformPortMappingService } from './admin/platform-port-mapping.service';
 import {
   CONTAINER_EXEC_CLIENT_RESOLVER,
   CONTAINER_EXEC_JTI_STORE,
@@ -213,6 +215,7 @@ function resolveProjectRootDir() {
     TencentCloudCatalogController,
     OpenStackCatalogController,
     OpenStackContainerImagesController,
+    PlatformPortMappingController,
     ContainerHostBootstrapController,
     ContainerRuntimeController,
     ImageImportsController,
@@ -281,6 +284,7 @@ function resolveProjectRootDir() {
     BillingSyncService,
     OpenStackPricingService,
     OpenStackContainerImagesService,
+    PlatformPortMappingService,
     {
       provide: CONTAINER_HOST_POOL_CONFIG,
       useFactory: () => {
@@ -447,9 +451,17 @@ function resolveProjectRootDir() {
     SingleInstanceBatchExecutionService,
     {
       provide: SingleInstanceOpenTofuExecutionService,
-      useFactory: (repository: PrismaAdminRepository, config: SystemConfigService, native: SingleInstanceBatchExecutionService) =>
-        new SingleInstanceOpenTofuExecutionService(repository, config, native, { projectRootDir: resolveProjectRootDir() }),
-      inject: [ADMIN_REPOSITORY, SystemConfigService, SingleInstanceBatchExecutionService],
+      useFactory: (
+        repository: PrismaAdminRepository,
+        config: SystemConfigService,
+        native: SingleInstanceBatchExecutionService,
+        portMappings: PlatformPortMappingService,
+      ) =>
+        new SingleInstanceOpenTofuExecutionService(repository, config, native, {
+          projectRootDir: resolveProjectRootDir(),
+          portMappings,
+        }),
+      inject: [ADMIN_REPOSITORY, SystemConfigService, SingleInstanceBatchExecutionService, PlatformPortMappingService],
     },
     SingleInstancesService,
     LearnerEnvironmentService,

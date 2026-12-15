@@ -866,4 +866,122 @@ describe('Learner OpenStack VNC & Container Access Routes', () => {
       envSpy.mockRestore();
     }
   });
+
+  it('P0-4: masks raw OpenStack FIP entries in getLearnerView when targetAccessMode is platform_port_mapping', async () => {
+    const openStackRow = makeOpenStackInstanceRow({
+      id: 'inst-os-mapped',
+      cloudProvider: 'openstack',
+      accessEntry: { hostRole: 'vm1', publicIp: '10.37.129.120' },
+    });
+
+    const tx = {
+      rangeInstance: {
+        findMany: jest.fn().mockResolvedValueOnce([openStackRow]).mockResolvedValueOnce([]),
+      },
+      provisionJob: { findMany: jest.fn().mockResolvedValue([]) },
+      idempotentOperation: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const db = {
+      $transaction: jest.fn((cb: (txClient: typeof tx) => unknown) => cb(tx)),
+    } as unknown as PrismaService;
+    const persistence = {
+      listLeases: jest.fn().mockResolvedValue([]),
+    } as unknown as ContainerHostPoolPersistenceService;
+    const portMappings = {
+      resolveWorkspaceAccessConfig: jest.fn().mockResolvedValue({
+        provider: 'openstack',
+        targetAccessMode: 'platform_port_mapping',
+        publicHost: '39.107.114.93',
+        providerConfig: null,
+        controlPlaneIps: new Set<string>(),
+      }),
+      listActiveMappingsForResources: jest.fn().mockResolvedValue(
+        new Map([
+          [
+            'inst-os-mapped',
+            [
+              {
+                id: 'pm-1',
+                resourceType: 'single_vm',
+                resourceId: 'inst-os-mapped',
+                nodeKey: 'vm1',
+                label: 'SSH',
+                protocol: 'tcp',
+                publicHost: '39.107.114.93',
+                publicPort: 32001,
+                targetPort: 22,
+                accessAddress: '39.107.114.93:32001',
+              },
+            ],
+          ],
+        ]),
+      ),
+    };
+
+    const service = new TeachingInstancesService(
+      db,
+      {} as TeachingClassService,
+      {} as RangeInstanceNodeActionsService,
+      undefined,
+      undefined,
+      persistence,
+      execTerminal,
+      proxyAuth,
+      undefined,
+      portMappings as never,
+    );
+
+    const svcAny = service as unknown as Record<string, jest.Mock>;
+    svcAny.powerList = jest.fn().mockResolvedValue(new Map());
+    svcAny.rebootList = jest.fn().mockResolvedValue(new Map());
+
+    const scopeMod = await import('../src/teaching/learner-instance-scope');
+    const envMod = await import('../src/teaching/learner-environment-state');
+    const resolveSpy = jest.spyOn(scopeMod, 'resolveLearnerInstanceTarget').mockResolvedValue({
+      userId: 'learner-1',
+      workspaceId: 'ws-os-1',
+      target: { attemptId: 'attempt-1', paperItemId: 'paper-item-1' },
+      taskId: 'task-1',
+      paperVersionId: 'pv-1',
+      classId: 'class-1',
+      environmentLimit: 2,
+      question: { id: 'paper-item-1', type: 'practical' },
+      deadline: new Date(Date.now() + 3600_000),
+    });
+    const envSpy = jest.spyOn(envMod, 'learnerEnvironmentState').mockResolvedValue({
+      ports: [22, 80],
+      nodes: [],
+      configured: true,
+      environment: {
+        mode: 'single',
+        source: 'ready',
+        used: 1,
+        limit: 2,
+        deadline: new Date(Date.now() + 3600_000).toISOString(),
+        canLaunch: false,
+      },
+    });
+
+    try {
+      const view = await service.getLearnerView(makeRequest('learner-1'), {
+        attemptId: 'attempt-1',
+        paperItemId: 'paper-item-1',
+      });
+      expect(view.items).toHaveLength(1);
+      const item = view.items[0] as Record<string, unknown>;
+      // Raw OpenStack FIP MUST NOT leak in entries under platform_port_mapping
+      expect(item.entries).toEqual([]);
+      expect(item.targetAccessMode).toBe('platform_port_mapping');
+      expect(item.platformPortMappings).toEqual([
+        expect.objectContaining({
+          publicHost: '39.107.114.93',
+          publicPort: 32001,
+          accessAddress: '39.107.114.93:32001',
+        }),
+      ]);
+    } finally {
+      resolveSpy.mockRestore();
+      envSpy.mockRestore();
+    }
+  });
 });

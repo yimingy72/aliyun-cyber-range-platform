@@ -1102,3 +1102,139 @@ docker run --rm \
 | 突发大批量开机 10 分钟仍卡在 `BUILD` / `Creating volume` | 误用 LVM 卷启动或计算节点未预缓存镜像 | 切换为 Ephemeral/Ceph RBD 并按 4.4 节预缓存镜像 |
 | WinXP / Win2003 靶机启动蓝屏或找不到硬盘 | 镜像默认沿用 `q35` + `virtio` | 见 4.6 节，设置 `hw_machine_type=pc`、`hw_disk_bus=ide`、`hw_vif_model=e1000` |
 | 浏览器打开 noVNC 黑屏或 WebSocket 400/502 | 控制节点 noVNC 端口不可达、未配置 `OPENSTACK_NOVNC_UPSTREAM` 或时钟偏差过大 | 检查平台宿主机至控制节点 `6080` 连通性、Caddy `/vnc-proxy/*` 路由（`OPENSTACK_NOVNC_PUBLIC_BASE_URL`）及双方 NTP 同步 |
+
+---
+
+## 10. 云上平台 + 机房远程 OpenStack：统一平台端口映射与反向加密隧道
+
+当综合靶场平台部署在云端（如阿里云 ECS / 学校 DMZ 出口服务器），而 OpenStack 算力集群位于校内/企业机房内网（无公网 IP、且无法改动机房核心路由器）时，可通过**「反向加密隧道 + 平台动态 TCP 端口映射网关（`platform-ingress-gateway`）」**实现零暴露机房内网、学员与教师仅需访问平台单一域名/公网 IP 即可直连所有靶机（SSH / RDP / Web / 容器 TCP / 编排 DNAT）。
+
+### 10.1 整体网络拓扑
+
+```text
+  [学员 / 教师浏览器 & SSH/RDP 客户端]
+        │
+        ├── HTTPS 443 (Web UI / noVNC / HTTP 容器反代)
+        └── TCP 30000-39999 (单机 VM SSH/RDP/自定义端口、单容器 TCP、编排 DNAT/节点 EIP)
+        ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│  云上平台服务器（公网 IP / 域名，如 39.107.114.93 / range.school.edu）   │
+│  ┌──────────────┐   ┌───────────────────────────┐   ┌─────────────┐  │
+│  │ Caddy (443)  │   │ platform-ingress-gateway  │   │ API/Worker  │  │
+│  │ Web/VNC/HTTP │   │ 动态监听 0.0.0.0:<高端口>    │◄──┤ Prisma 映射表│  │
+│  └──────┬───────┘   └─────────────┬─────────────┘   └──────┬──────┘  │
+│         └─────────────────────────┼────────────────────────┘         │
+│                                   ▼                                  │
+│                     WireGuard Hub (wg0: 10.250.0.1)                  │
+│                     UDP 51820 入站监听（公网唯一隧道口）                 │
+└───────────────────────────────────▲──────────────────────────────────┘
+                                    │ 加密隧道（Spoke 主动向外拨号，PersistentKeepalive=25）
+                                    │ 机房侧无需公网 IP、无需端口映射、无需改路由器
+┌───────────────────────────────────┴──────────────────────────────────┐
+│  机房内网 OpenStack 宿主机 / 跳板节点（NAT 后）                          │
+│                     WireGuard Spoke (wg0: 10.250.0.2)                │
+│                     自动配置 IP Forward + iptables MASQUERADE         │
+│          ┌────────────────────────┴────────────────────────┐         │
+│          ▼                                                 ▼         │
+│  OpenStack 控制面管理网段                           OpenStack 浮动 IP 网段│
+│  Keystone:5000 / Nova:8774 / Neutron:9696         例：10.37.129.0/24 │
+│  Glance:9292 / Swift:8080 / noVNC:6080            (VM FIP / 容器宿主机)│
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 10.2 开放端口清单
+
+| 位置 | 方向 | 协议/端口 | 用途 | 安全建议 |
+| --- | --- | --- | --- | --- |
+| 云上平台服务器 | 入站 | `TCP 443` | Web 管理台、学员端、noVNC WebSocket、容器 HTTP 反代 | 对师生开放 |
+| 云上平台服务器 | 入站 | `TCP 30000-39999`（或自定义小段如 `32000-32099`） | `platform-ingress-gateway` 动态端口映射（SSH/RDP/Web/TCP 靶机） | 仅放行端口池区间；网关严格拒绝 `127/8`、`169.254/16`、`2376` 及控制面端口 |
+| 云上平台服务器 | 入站 | `UDP 51820` | 方案 1：WireGuard 反向隧道 | 如机房有固定出口公网 IP，安全组限制仅允许该出口 IP |
+| 云上平台服务器 | 仅本机 | `TCP 127.0.0.1:3099` | 网关健康检查 `/healthz`（严禁对公网或其他容器裸暴露） | 仅本机回环访问，网关默认每 1.5s 自动同步数据库映射表 |
+| 机房内网 OpenStack 节点 | 出站 | `UDP 51820`（方案 1）或 `TCP 443`（方案 2） | 主动连接云上平台隧道 Hub | 机房侧**零入站端口** |
+
+### 10.3 方案 1：WireGuard 反向加密隧道（推荐）
+
+仓库已内置三段式一键脚本（位于 [scripts/openstack/tunnel/](../scripts/openstack/tunnel/setup-platform-wg-hub.sh)，私钥强制 `0600` 且绝不打印到终端）：
+
+1. **在云上平台服务器初始化 WireGuard Hub**：
+   ```bash
+   sudo PLATFORM_PUBLIC_HOST=39.107.114.93 \
+        OPENSTACK_MGMT_CIDR=192.168.100.0/24 \
+        OPENSTACK_FIP_CIDR=10.37.129.0/24 \
+        bash scripts/openstack/tunnel/setup-platform-wg-hub.sh
+   ```
+   记录输出的 `Hub Public Key` 与 `Hub Endpoint`（如 `39.107.114.93:51820`）。
+
+2. **在机房内网 OpenStack 节点初始化 WireGuard Spoke**（主动向外连，无需改机房路由器）：
+   ```bash
+   sudo WG_HUB_PUBLIC_KEY='<步骤 1 输出的 Hub 公钥>' \
+        WG_HUB_ENDPOINT='39.107.114.93:51820' \
+        OPENSTACK_MGMT_CIDR=192.168.100.0/24 \
+        OPENSTACK_FIP_CIDR=10.37.129.0/24 \
+        bash scripts/openstack/tunnel/setup-openstack-wg-spoke.sh
+   ```
+   记录输出的 `Spoke Public Key`。
+
+3. **回到云上平台服务器注册 Spoke 公钥**：
+   ```bash
+   sudo PLATFORM_PUBLIC_HOST=39.107.114.93 \
+        OPENSTACK_MGMT_CIDR=192.168.100.0/24 \
+        OPENSTACK_FIP_CIDR=10.37.129.0/24 \
+        WG_SPOKE_PUBLIC_KEY='<步骤 2 输出的 Spoke 公钥>' \
+        bash scripts/openstack/tunnel/setup-platform-wg-hub.sh
+   ```
+
+4. **在云上平台服务器一键端到端验收**：
+   ```bash
+   OPENSTACK_CONTROLLER_IP=192.168.100.10 \
+   OPENSTACK_FIP_PROBE_IP=10.37.129.10 \
+   bash scripts/openstack/tunnel/verify-tunnel.sh
+   ```
+   确认 WireGuard 握手正常、隧道延迟稳定、Keystone/Nova/Neutron/Glance 返回 HTTP 状态码，且 `ip route get 10.37.129.10` 指向 `dev wg0`。
+
+### 10.4 方案 2：机房防火墙禁用 UDP 时的纯 TCP/HTTPS 反向隧道备选方案
+
+若机房出口防火墙严格阻断 `UDP 51820`（仅允许 `TCP 443` 出站），可采用以下两种纯 TCP 承载方式，平台侧动态端口映射机制与业务代码**完全零改动**：
+
+1. **推荐备选：`WireGuard over wstunnel`（WSS/TLS 443 封装 UDP）**：
+   - 在云上平台 Caddy 的 `443` 端口反代专用 WebSocket 路径（例如 `/wg-tunnel`）到本机 `wstunnel server --restrict-to 127.0.0.1:51820 ws://127.0.0.1:18443`；
+   - 在机房 OpenStack 节点运行 `wstunnel client -L udp://127.0.0.1:51820:127.0.0.1:51820 wss://range.school.edu/wg-tunnel`，再将 `wg0.conf` 中的 `Endpoint` 指向 `127.0.0.1:51820` 即可复用完整的三层路由能力（所有控制面 API 与浮动 IP 网段透明可达，建议将 `WG_MTU` 调至 `1360` 避免分片）。
+2. **轻量备选：`frp`（TLS 443 + `sudp`/`tcpmux`）或 `autossh` 反向隧道**：
+   - 仅当靶机数量较少、且只需要暴露控制面与少量固定转发口时使用；大规模动态浮动 IP 网段仍优先选 `WireGuard` 或 `WireGuard over wstunnel`。
+
+### 10.5 启用平台动态端口映射与 `platform-ingress-gateway`
+
+1. **配置环境变量（`.env`）**：
+   ```env
+   # 生产推荐分配充足端口段（如 30000-39999，需同步设置 OPENSTACK_PORT_MAPPING_PUBLISH_RANGE 或 Linux host 网络）；
+   # 默认小段为 32000-32049（与 Compose 默认端口段一致，兼容 macOS Docker Desktop）
+   OPENSTACK_PORT_MAPPING_RANGE_START=32000
+   OPENSTACK_PORT_MAPPING_RANGE_END=32049
+   OPENSTACK_PORT_MAPPING_PUBLIC_HOST=39.107.114.93
+   ```
+2. **启动 `platform-ingress-gateway` 服务**：
+   - **Linux 生产环境（万级端口池 `30000-39999` 强烈推荐 `network_mode: host`）**：
+     - 避免 Docker userland proxy 为每个端口派生进程；在覆盖 compose 中为 `platform-ingress-gateway` 设置 `network_mode: host`、移除 `ports:`，并将 `DATABASE_URL` 指向 `127.0.0.1:5432`、`OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST=127.0.0.1`（保持健康检查端点仅本机可达，网关通过 1.5s 周期同步或 `SIGUSR1` 自动刷新映射）。
+   - **macOS Docker Desktop / 小规模验证（默认 bridge + 小段端口）**：
+     ```bash
+     docker compose \
+       -f deploy/current-system/docker-compose.yml \
+       -f deploy/current-system/docker-compose.openstack.yml \
+       --profile ingress-gateway up -d
+     ```
+3. **在 OpenStack 云账号配置中开启映射模式**：
+   - 将对应工作空间的 `providerConfig.targetAccessMode` 设为 `'platform_port_mapping'`（默认 `'direct_fip'`，保持原有直连浮动 IP 行为完全兼容）；
+   - 按需填写 `providerConfig.platformIngressHost`（如 `39.107.114.93` 或 `range.school.edu`，留空则自动回退 `OPENSTACK_PORT_MAPPING_PUBLIC_HOST` 或平台访问域名）；
+   - 开启后：
+     - **单实例 VM**：创建拿到浮动 IP 后自动映射默认 `SSH (:22)` / Windows `RDP (:3389)` 及启动时指定的 `extraMappedPorts`，运行中亦可通过 `POST/DELETE /admin/openstack/port-mappings` 动态追加或回收最多 5 个自定义端口；
+     - **单容器 TCP 模式**：`tcp_port_forward` 自动映射宿主机高端口到平台统一入口；
+     - **编排靶场**：OpenTofu 每次创建/更新自动同步全部 DNAT 外部入口与带独立 EIP 的 VM 节点，销毁/拓扑删除/孤儿清理后 `<2s` 内立即回收端口并断开旧连接。
+
+### 10.6 带宽与端口容量规划参考
+
+| 教学/竞赛场景 | 单学员并发带宽估算 | 100 人并发峰值带宽 | 建议端口池大小 | 备注 |
+| --- | --- | --- | --- | --- |
+| Linux SSH 命令行实训 | `20-100 Kbps` | `~10 Mbps` | `>= 200`（如 `32000-32499`） | 延迟敏感，优先 WireGuard 直连 |
+| Web / CTF 容器 & HTTP 靶机 | `0.5-2 Mbps`（突发） | `50-150 Mbps` | `>= 500`（如 `32000-32999`） | 静态大文件建议开启压缩或内网缓存 |
+| Windows RDP / noVNC 图形桌面 | `1-3 Mbps` | `100-300 Mbps` | `>= 500` | 云服务器公网出带宽与机房上行带宽需按峰值 1.5x 预留 |
+| 综合多网段攻防演练（多 DNAT + 多节点） | `1-4 Mbps` | `150-400 Mbps` | `1000-10000`（`30000-39999`） | Linux 生产必须为网关启用 `network_mode: host` 并调高 `ulimit -n 65536` |

@@ -264,6 +264,8 @@ export class AdminAuthGuard implements CanActivate {
       (/^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/.test(pathname) && method === 'GET') ||
       (/^\/admin\/openstack\/containers\/(?:single|[^/]+\/(?:proxy-session|start|stop|reset|snapshot|exec-token|destroy))$/.test(pathname) &&
         method === 'POST') ||
+      (pathname === '/admin/openstack/port-mappings' && (method === 'GET' || method === 'POST')) ||
+      (/^\/admin\/openstack\/port-mappings\/[^/]+$/.test(pathname) && method === 'DELETE') ||
       (/^\/learner\/instances\/[^/]+\/(?:open-vnc|nodes\/[^/]+\/open-vnc|containers\/(?:proxy-session|exec-token))$/.test(pathname) &&
         method === 'POST')
     ) {
