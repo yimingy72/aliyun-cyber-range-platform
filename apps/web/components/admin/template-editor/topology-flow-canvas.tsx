@@ -4,7 +4,7 @@ import './topology-flow-vendor.css';
 import { Button } from '@/components/ui/button';
 
 import React from 'react';
-import { MAX_TOPOLOGY_REGIONS, readTopologyRegions, type TopologyRegion, type TopologyRegionAppearance, type TopologyRegionBounds } from '@aliyun-cyber-range/scenario-runtime';
+import { MAX_TOPOLOGY_REGIONS, readTopologyRegions, type TopologyRegion, type TopologyRegionBounds } from '@aliyun-cyber-range/scenario-runtime';
 import {
   Background,
   Controls,
@@ -39,7 +39,7 @@ import { fromFlowNodes, toFlowEdges, toFlowNodes } from './topology-flow-adapter
 import { TopologyNetworkEdge } from './topology-network-edge';
 import { buildCanvasRegions, regionKey, TopologyNetworkRegions, type CanvasRegion } from './topology-network-regions';
 import { TopologyRegionDrawing } from './topology-region-drawing';
-import { TopologyRegionProperties } from './topology-region-properties';
+import { TopologyRegionProperties, type RegionPatch } from './topology-region-properties';
 import { TopologyFlowNode } from './topology-flow-node';
 import {
   TopologyFlowResourceRail,
@@ -229,6 +229,7 @@ function TopologyFlowCanvasInner({
     : (isFullscreen ? '退出全屏编辑模式' : '进入全屏编辑模式');
   const [isMiniMapVisible, setIsMiniMapVisible] = React.useState(false);
   const [drawingRegion, setDrawingRegion] = React.useState(false);
+  const [editingRegionKey, setEditingRegionKey] = React.useState<string | null>(null);
   const [gestureHintOpen, setGestureHintOpen] = React.useState(false);
   const gestureHintId = React.useId();
   const selectedRegionKey = selection.regionKey ?? null;
@@ -508,39 +509,96 @@ function TopologyFlowCanvasInner({
     reportSelectionChange(nextSelection);
   }, [reportSelectionChange]);
 
+  React.useEffect(() => {
+    if (editingRegionKey && editingRegionKey !== selectedRegionKey) {
+      setEditingRegionKey(null);
+    }
+  }, [editingRegionKey, selectedRegionKey]);
+
   function selectRegion(region: Pick<TopologyRegion, 'id' | 'kind'>) {
-    reportSelectionChange({ edgeIds: [], nodeIds: [], regionKey: regionKey(region) }, true);
+    const nextKey = regionKey(region);
+    if (editingRegionKey && editingRegionKey !== nextKey) setEditingRegionKey(null);
+    reportSelectionChange({ edgeIds: [], nodeIds: [], regionKey: nextKey }, true);
   }
 
   function closeRegionSelection() {
+    setEditingRegionKey(null);
     if (selectionRef.current.regionKey) reportSelectionChange({ edgeIds: [], nodeIds: [] }, true);
   }
 
-  function updateRegion(region: CanvasRegion, patch: Partial<TopologyRegionAppearance & TopologyRegionBounds>) {
+  function updateRegion(region: CanvasRegion, patch: RegionPatch) {
     if (!canEditRegions) return;
-    const [next] = readTopologyRegions([{ ...region, ...patch }]);
-    if (!next) return;
-    const key = regionKey(next);
+    const key = regionKey(region);
     const index = regions.findIndex(item => regionKey(item) === key);
+    const existing = index >= 0 ? regions[index] : undefined;
+    const patchingBounds = 'x' in patch || 'y' in patch || 'width' in patch || 'height' in patch;
+    const baseCandidate = region.kind === 'network'
+      ? {
+          kind: 'network' as const,
+          id: region.id,
+          title: region.title,
+          color: region.color,
+          borderStyle: region.borderStyle,
+          fill: region.fill,
+          ...(region.hasCustomBounds || patchingBounds
+            ? { x: region.x, y: region.y, width: region.width, height: region.height }
+            : {}),
+          ...patch,
+        }
+      : {
+          kind: 'manual' as const,
+          id: region.id,
+          title: region.title,
+          color: region.color,
+          borderStyle: region.borderStyle,
+          fill: region.fill,
+          x: region.x,
+          y: region.y,
+          width: region.width,
+          height: region.height,
+          ...(region.content !== undefined ? { content: region.content } : {}),
+          ...patch,
+        };
+    const [next] = readTopologyRegions([baseCandidate]);
+    if (!next) return;
+    if (existing && JSON.stringify(existing) === JSON.stringify(next)) return;
+    if (!existing && next.kind === 'network' && region.defaultAppearance) {
+      const sameAppearance = next.title === region.defaultAppearance.title
+        && next.color === region.defaultAppearance.color
+        && next.borderStyle === region.defaultAppearance.borderStyle
+        && next.fill === region.defaultAppearance.fill;
+      const sameBounds = next.x === undefined || (
+        region.minBounds
+        && next.x === region.minBounds.x
+        && next.y === region.minBounds.y
+        && next.width === region.minBounds.width
+        && next.height === region.minBounds.height
+      );
+      if (sameAppearance && sameBounds) return;
+    }
     if (index < 0 && regions.length >= MAX_TOPOLOGY_REGIONS) return;
     onRegionsChange?.(index < 0 ? [...regions, next] : regions.map((item, i) => i === index ? next : item));
   }
 
   function removeRegion(region: CanvasRegion) {
     if (!canEditRegions) return;
-    onRegionsChange?.(regions.filter(item => regionKey(item) !== regionKey(region)));
+    setEditingRegionKey(null);
+    const key = regionKey(region);
+    if (!regions.some(item => regionKey(item) === key)) return;
+    onRegionsChange?.(regions.filter(item => regionKey(item) !== key));
     if (region.kind === 'manual') closeRegionSelection();
   }
 
   function createRegion(bounds: TopologyRegionBounds) {
     if (!canEditRegions || regions.length >= MAX_TOPOLOGY_REGIONS) return;
     const region: TopologyRegion = {
-      kind: 'manual', id: crypto.randomUUID(), title: '手绘区域',
+      kind: 'manual', id: crypto.randomUUID(), title: '画布说明',
       color: '#1f5fbf', borderStyle: 'dashed', fill: 'tint', ...bounds,
     };
     onRegionsChange?.([...regions, region]);
     setDrawingRegion(false);
     selectRegion(region);
+    setEditingRegionKey(regionKey(region));
   }
 
   function startRegionMove(region: CanvasRegion) {
@@ -578,7 +636,16 @@ function TopologyFlowCanvasInner({
     if (region.kind === 'manual') {
       onPositionsCommit(positions, regions.map(item => regionKey(item) === regionKey(region) ? { ...item, ...bounds } : item));
     } else if (positions.length) {
-      onPositionsCommit(positions);
+      const key = regionKey(region);
+      const existing = regions.find(item => regionKey(item) === key);
+      if (existing && existing.kind === 'network' && typeof existing.x === 'number' && typeof existing.y === 'number') {
+        const nextRegions = regions.map(item => regionKey(item) === key
+          ? { ...item, x: existing.x! + delta.x, y: existing.y! + delta.y }
+          : item);
+        onPositionsCommit(positions, nextRegions);
+      } else {
+        onPositionsCommit(positions);
+      }
     }
   }
 
@@ -813,6 +880,7 @@ function TopologyFlowCanvasInner({
 
       if (
         event.defaultPrevented ||
+        editingRegionKey !== null ||
         workbenchRef.current?.closest('[hidden], [inert]') ||
         isEditableKeyboardTarget(event.target) ||
         (event.target instanceof Element && event.target.closest('[role="dialog"]'))
@@ -833,11 +901,11 @@ function TopologyFlowCanvasInner({
 
     window.addEventListener('keydown', handleWindowKeyDown);
     return () => window.removeEventListener('keydown', handleWindowKeyDown);
-  }, [isReadonly, editingDisabled, onDeleteSelection, selectedRegion, canEditRegions, regions, onRegionsChange]);
+  }, [isReadonly, editingDisabled, editingRegionKey, onDeleteSelection, selectedRegion, canEditRegions, regions, onRegionsChange]);
 
   function handleKeyboardShortcut(event: React.KeyboardEvent<HTMLElement>) {
     keyboardMoveRef.current = false;
-    if (event.defaultPrevented || isEditableKeyboardTarget(event.target)
+    if (event.defaultPrevented || editingRegionKey !== null || isEditableKeyboardTarget(event.target)
       || (event.target instanceof Element && event.target.closest('[role="dialog"]'))) return;
     if (event.key === 'Escape') {
       setDrawingRegion(false);
@@ -939,11 +1007,11 @@ function TopologyFlowCanvasInner({
               <GitBranch aria-hidden="true" />
             </Button>}
             {canEditRegions && <Button variant="ghost"
-              aria-label="绘制区域" aria-pressed={isDrawingRegion}
+              aria-label="说明画布" aria-pressed={isDrawingRegion}
               data-active={isDrawingRegion ? 'true' : 'false'}
               className="topology-flow-tool-button" type="button"
               disabled={editingDisabled || regions.length >= MAX_TOPOLOGY_REGIONS}
-              title="绘制区域：拖拽框选，或按 Enter 添加默认区域"
+              title="说明画布：拖拽划定区域并输入说明，或按 Enter 添加"
               onClick={() => { setConnectMode(false); closeRegionSelection(); setDrawingRegion(value => !value); }}>
               <SquareDashed aria-hidden="true" />
             </Button>}
@@ -1011,7 +1079,7 @@ function TopologyFlowCanvasInner({
           <MapIcon aria-hidden="true" />
         </Button>
         {gestureHintOpen && <p className="topology-flow-gesture-hint" id={gestureHintId} role="tooltip">
-          空白处左键拖动框选，Shift 增选。按住空格或鼠标中键拖动平移。拖动区域标题可一起移动成员。
+          空白处左键拖动平移画布，按住 Shift 拖动框选。拖动区域标题可一起移动成员。
         </p>}
       </div>
       {mode !== 'layout' && <TopologyFlowResourceRail
@@ -1048,13 +1116,19 @@ function TopologyFlowCanvasInner({
           onSelectionChange={handleSelectionChange}
           multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
           panActivationKeyCode="Space"
-          panOnDrag={[1, 2]}
-          selectionOnDrag={!isConnectMode && !isDrawingRegion}
+          panOnDrag={!isDrawingRegion}
+          selectionKeyCode={isConnectMode || isDrawingRegion ? null : 'Shift'}
+          selectionOnDrag={false}
           selectionMode={SelectionMode.Partial}
         >
           <Background gap={20} size={1} />
-          <TopologyNetworkRegions regions={visibleRegions} selectedKey={selectedRegionKey} canEdit={canMoveRegions}
-            toFlow={screenToFlowPosition} onSelect={selectRegion} onBoundsChange={updateRegion}
+          <TopologyNetworkRegions regions={visibleRegions} selectedKey={selectedRegionKey}
+            editingKey={editingRegionKey} canEdit={canMoveRegions}
+            toFlow={screenToFlowPosition} onSelect={selectRegion}
+            onStartEdit={setEditingRegionKey}
+            onFinishEdit={() => setEditingRegionKey(null)}
+            onContentChange={(region, content) => updateRegion(region, { content })}
+            onBoundsChange={updateRegion}
             onMoveStart={startRegionMove} onMovePreview={previewRegionMove} onMoveEnd={finishRegionMove} />
           <Controls showInteractive={false} />
           {isMiniMapVisible ? (

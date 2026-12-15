@@ -3421,4 +3421,43 @@ describe('template user-flow regressions', () => {
     expect(screen.queryByText('拓扑已发布到平台。')).toBeNull();
     expect(screen.getByRole('button', { name: '发布到平台' }).hasAttribute('disabled')).toBe(false);
   });
+
+  it('leaves cleanly with no false dirty state on legacy/note/resized regions and clears cache on discard', async () => {
+    const templateWithRegions = {
+      ...userFlowTemplate('template-clean-regions'),
+      topologyGraph: {
+        ...userFlowTemplate('template-clean-regions').topologyGraph,
+        nodes: userFlowTemplate('template-clean-regions').topologyGraph.nodes.map((node: any) =>
+          node.kind === 'ecs' ? { ...node, icon: 'firewall' } : node,
+        ),
+        regions: [
+          { kind: 'manual', id: 'legacy-note', title: '你好', color: '#1f5fbf', borderStyle: 'dashed', fill: 'tint', x: 100, y: 100, width: 320, height: 180 },
+          { kind: 'network', id: 'zone/switch-1', title: '10.0.0.0/24', color: '#2765a8', borderStyle: 'solid', fill: 'tint', x: 40, y: 20, width: 700, height: 420 },
+        ],
+      },
+    };
+    const { unmount } = render(<TemplateEditorScreen template={templateWithRegions} />);
+    expect(screen.queryByText('已更新画布区域。')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'flow commit viewport' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios');
+
+    // Now make a real change, discard it, and verify reopening has zero dirty state and no stale banner.
+    pushMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'flow commit positions' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(await screen.findByRole('dialog', { name: '放弃未保存的修改' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改并离开' }));
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/scenarios'));
+    expect(window.localStorage.getItem(workspaceStorageKey('template-editor:topology-cache:template-clean-regions:1'))).toBeNull();
+
+    unmount();
+    pushMock.mockClear();
+    render(<TemplateEditorScreen template={templateWithRegions} />);
+    expect(screen.queryByText('已更新画布区域。')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios');
+  });
 });

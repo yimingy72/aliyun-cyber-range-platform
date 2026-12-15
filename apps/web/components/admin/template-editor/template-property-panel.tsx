@@ -10,6 +10,7 @@ import { Combobox } from '@/components/ui/combobox';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { TopologyPropertyPanelShell } from './topology-property-panel-shell';
+import { TopologyNodeIconPicker } from './topology-node-icons';
 
 import React, { type ReactNode, createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { nextAvailableGraphId, validateAliyunEcsPassword } from '@aliyun-cyber-range/scenario-runtime';
@@ -295,6 +296,26 @@ function EcsCustomPasswordField({ value, onChange }: EcsCustomPasswordFieldProps
   );
 }
 
+function renderNodeIconGroup(
+  selectedNode: TemplateNode,
+  onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void,
+  readOnly = false,
+) {
+  return (
+    <PropertyGroup title="节点图标" formClassName="template-property-form">
+      <TopologyNodeIconPicker
+        kind={selectedNode.kind}
+        value={selectedNode.icon}
+        disabled={readOnly}
+        onChange={(nextIcon) => {
+          const { icon: _prevIcon, ...rest } = selectedNode;
+          onUpdateNode(selectedNode.id, (nextIcon ? { ...rest, icon: nextIcon } : rest) as TemplateNode);
+        }}
+      />
+    </PropertyGroup>
+  );
+}
+
 function renderHostFields(
   selectedNode: EcsTemplateNode,
   allNodes: TemplateNode[],
@@ -305,6 +326,7 @@ function renderHostFields(
   options?: {
     runtimeNodeStatus?: string | null;
     runtimeExistingNode?: boolean;
+    readOnly?: boolean;
   },
 ) {
   const nicItems = selectedNode.nics ?? [];
@@ -493,6 +515,8 @@ function renderHostFields(
           <AdminNotice tone="warning">{instanceTypeAvailability.warning}</AdminNotice>
         ) : null}
       </PropertyGroup>
+
+      {renderNodeIconGroup(selectedNode, onUpdateNode, options?.readOnly)}
 
       <PropertyGroup
         title="网卡配置"
@@ -830,6 +854,7 @@ function renderSwitchFields(
   allNodes: TemplateNode[],
   onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void,
   runtimeExistingNode = false,
+  readOnly = false,
 ) {
   const aclRules = selectedNode.aclRules ?? [];
   const dnatMappings = selectedNode.nat?.dnatMappings ?? [];
@@ -918,6 +943,8 @@ function renderSwitchFields(
           />
         </PropertyField>
       </PropertyGroup>
+
+      {renderNodeIconGroup(selectedNode, onUpdateNode, readOnly)}
 
       <PropertyGroup disabled={runtimeExistingNode} title="网段配置" formClassName="template-property-form">
         <div className="template-switch-cidr-field">
@@ -1296,6 +1323,7 @@ function renderRouterFields(
   selectedNode: RouterTemplateNode,
   onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void,
   runtimeExistingNode = false,
+  readOnly = false,
 ) {
   return (
     <>
@@ -1334,6 +1362,7 @@ function renderRouterFields(
           />
         </PropertyField>
       </PropertyGroup>
+      {renderNodeIconGroup(selectedNode, onUpdateNode, readOnly)}
     </>
   );
 }
@@ -1349,6 +1378,7 @@ function renderNodeGroups(
     instanceDetailMode?: boolean;
     runtimeNodeStatus?: string | null;
     runtimeExistingNode?: boolean;
+    readOnly?: boolean;
   },
 ) {
   switch (selectedNode.kind) {
@@ -1363,9 +1393,9 @@ function renderNodeGroups(
         options,
       );
     case 'switch':
-      return renderSwitchFields(selectedNode, allNodes, onUpdateNode, options?.runtimeExistingNode);
+      return renderSwitchFields(selectedNode, allNodes, onUpdateNode, options?.runtimeExistingNode, options?.readOnly);
     case 'router':
-      return renderRouterFields(selectedNode, onUpdateNode, options?.runtimeExistingNode);
+      return renderRouterFields(selectedNode, onUpdateNode, options?.runtimeExistingNode, options?.readOnly);
     default:
       return null;
   }
@@ -1395,13 +1425,17 @@ export function TemplatePropertyPanel({
     if (readOnly || !selectedNode || nodeId !== selectedNode.id) return;
     if (!runtimeExistingNode) { onUpdateNode(nodeId, nextNode); return; }
     let allowedNode: TemplateNode = selectedNode;
+    const { icon: _prevIcon, ...selectedWithoutIcon } = selectedNode;
+    const iconPatch = nextNode.icon ? { icon: nextNode.icon } : {};
     if (selectedNode.kind === 'ecs' && nextNode.kind === 'ecs') {
-      allowedNode = { ...selectedNode, nics: selectedNode.nics?.map((nic) => ({ ...nic,
+      allowedNode = { ...selectedWithoutIcon, ...iconPatch, nics: selectedNode.nics?.map((nic) => ({ ...nic,
         securityGroupRules: nextNode.nics?.find((item) => item.id === nic.id)?.securityGroupRules ?? nic.securityGroupRules,
         securityGroupRulesMode: nextNode.nics?.find((item) => item.id === nic.id)?.securityGroupRulesMode ?? nic.securityGroupRulesMode,
-      })) };
+      })) } as TemplateNode;
     } else if (selectedNode.kind === 'switch' && nextNode.kind === 'switch') {
-      allowedNode = { ...selectedNode, aclRules: nextNode.aclRules, nat: nextNode.nat };
+      allowedNode = { ...selectedWithoutIcon, ...iconPatch, aclRules: nextNode.aclRules, nat: nextNode.nat } as TemplateNode;
+    } else if (selectedNode.kind === 'router' && nextNode.kind === 'router') {
+      allowedNode = { ...selectedWithoutIcon, ...iconPatch } as TemplateNode;
     }
     if (JSON.stringify(allowedNode) !== JSON.stringify(selectedNode)) onUpdateNode(nodeId, allowedNode);
   }
@@ -1421,6 +1455,7 @@ export function TemplatePropertyPanel({
               {
                 runtimeNodeStatus,
                 runtimeExistingNode,
+                readOnly,
               },
             )}
             </div>

@@ -1,7 +1,7 @@
 import { topologyRegionFields, type ScenarioGraphDraft } from '@aliyun-cyber-range/scenario-runtime/compiled';
 
 const select = (value: Record<string, any>, keys: string[]) => Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, structuredClone(value[key])]));
-const base = ['id', 'kind', 'label', 'position'];
+const base = ['id', 'kind', 'label', 'position', 'icon'];
 const rule = ['key', 'direction', 'protocol', 'portRange', 'sourceCidr', 'destinationCidr', 'policy', 'priority', 'description'];
 const mapping = ['key', 'targetHostId', 'externalPort', 'internalPort', 'protocol', 'description'];
 

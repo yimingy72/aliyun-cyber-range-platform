@@ -6,6 +6,7 @@ import React from 'react';
 
 import type { TemplateEdge } from './template-editor-screen';
 import type { TemplateNode } from './template-property-panel';
+import { resolveTopologyNodeIcon } from './topology-node-icons';
 
 type TemplateCanvasProps = {
   topologyGraph: Record<string, unknown> | null;
@@ -88,17 +89,8 @@ function readNodeMeta(node: TemplateNode) {
   return '';
 }
 
-function readNodeIconSrc(kind: TemplateNode['kind']) {
-  switch (kind) {
-    case 'router':
-      return '/topology-icons/router.svg';
-    case 'switch':
-      return '/topology-icons/switch.svg';
-    case 'ecs':
-      return '/topology-icons/server.svg';
-    default:
-      return '/topology-icons/server.svg';
-  }
+function readNodeIconSrc(node: TemplateNode) {
+  return resolveTopologyNodeIcon(node).src;
 }
 
 function buildManualRelations(nodes: TemplateNode[], edges: TemplateEdge[]): TopologyRelation[] {
@@ -514,7 +506,7 @@ export function TemplateCanvas({
                 }}
               >
                 <img
-                  src={readNodeIconSrc(node.kind)}
+                  src={readNodeIconSrc(node)}
                   alt=""
                   aria-hidden="true"
                   className="template-canvas-node-icon"

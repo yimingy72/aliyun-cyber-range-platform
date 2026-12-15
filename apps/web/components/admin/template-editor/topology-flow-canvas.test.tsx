@@ -299,8 +299,9 @@ describe('TopologyFlowCanvas', () => {
       minZoom: 0.1,
       onlyRenderVisibleElements: true,
       panActivationKeyCode: 'Space',
-      panOnDrag: [1, 2],
-      selectionOnDrag: true,
+      panOnDrag: true,
+      selectionKeyCode: 'Shift',
+      selectionOnDrag: false,
       selectionMode: 'partial',
     });
   });
@@ -529,8 +530,9 @@ describe('TopologyFlowCanvas', () => {
     fireEvent.click(screen.getByRole('button', { name: '连线模式' }));
     expect(title().getAttribute('data-movable')).toBe('false');
     tryMove();
-    fireEvent.click(screen.getByRole('button', { name: '绘制区域' }));
+    fireEvent.click(screen.getByRole('button', { name: '说明画布' }));
     expect(flowState.props?.nodesDraggable).toBe(false);
+    expect(flowState.props?.panOnDrag).toBe(false);
     tryMove();
     rerender(<TopologyFlowCanvas {...props} editingDisabled onRegionsChange={vi.fn()} />);
     tryMove();
@@ -902,15 +904,17 @@ describe('TopologyFlowCanvas', () => {
 
     expect(workbench.getAttribute('data-connect-mode')).toBe('true');
     expect(flowState.props?.nodes[0].data.connectMode).toBe(true);
-    expect(flowState.props?.panOnDrag).toEqual([1, 2]);
+    expect(flowState.props?.panOnDrag).toBe(true);
     expect(flowState.props?.selectionOnDrag).toBe(false);
+    expect(flowState.props?.selectionKeyCode).toBeNull();
     expect(screen.getByRole('button', { name: '选择模式' }).getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByRole('button', { name: '连线模式' }).getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.click(screen.getByRole('button', { name: '选择模式' }));
     expect(screen.getByRole('button', { name: '选择模式' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: '连线模式' }).getAttribute('aria-pressed')).toBe('false');
-    expect(flowState.props?.panOnDrag).toEqual([1, 2]);
+    expect(flowState.props?.panOnDrag).toBe(true);
+    expect(flowState.props?.selectionKeyCode).toBe('Shift');
 
     fireEvent.click(screen.getByRole('button', { name: '全部自动布局' }));
 
@@ -937,8 +941,7 @@ describe('TopologyFlowCanvas', () => {
     }
     fireEvent.focus(screen.getByRole('button', { name: '选择模式' }));
     const hint = await screen.findByRole('tooltip');
-    expect(hint.textContent).toContain('空白处左键拖动框选，Shift 增选');
-    expect(hint.textContent).toContain('按住空格或鼠标中键拖动平移');
+    expect(hint.textContent).toContain('空白处左键拖动平移画布，按住 Shift 拖动框选');
     expect(hint.textContent).toContain('拖动区域标题可一起移动成员');
     const toolbar = screen.getByRole('toolbar', { name: '拓扑工具' });
     expect(screen.getByRole('button', { name: '显示导航图' }).closest('[role="toolbar"]')).toBe(toolbar);
@@ -991,7 +994,8 @@ describe('TopologyFlowCanvas', () => {
     expect(flowState.props).toMatchObject({
       nodesConnectable: false,
       nodesDraggable: false,
-      panOnDrag: [1, 2],
+      panOnDrag: true,
+      selectionOnDrag: false,
     });
     expect(screen.queryByRole('button', { name: '连线模式' })).toBeNull();
     expect(screen.queryByRole('button', { name: '全部自动布局' })).toBeNull();
@@ -1242,5 +1246,67 @@ describe('TopologyFlowCanvas', () => {
     expect(screen.getByTestId('topology-resource-rail').getAttribute('data-expanded')).toBe('true');
     expect(flowState.props?.defaultViewport).toBe(defaultViewport);
     expect(canvasProps.onViewportCommit).not.toHaveBeenCalled();
+  });
+
+  it('resizes a network zone container while clamping to enclosed nodes and persisting custom bounds', () => {
+    const props = createCanvasProps();
+    const onRegionsChange = vi.fn();
+    render(<TopologyFlowCanvas {...props} onRegionsChange={onRegionsChange}
+      selection={{ nodeIds: [], edgeIds: [], regionKey: 'network:zone/switch-1' }} />);
+    const resizeSe = screen.getByRole('button', { name: '拖动调整区域大小' });
+    // Expanding outward succeeds
+    fireEvent.pointerDown(resizeSe, { pointerId: 2, clientX: 100, clientY: 100, button: 0 });
+    fireEvent.pointerUp(resizeSe, { pointerId: 2, clientX: 240, clientY: 190, button: 0 });
+    expect(onRegionsChange).toHaveBeenCalledTimes(1);
+    const saved = onRegionsChange.mock.calls[0]![0][0];
+    expect(saved).toMatchObject({ kind: 'network', id: 'zone/switch-1' });
+    expect(saved.width).toBeGreaterThan(590);
+    expect(saved.height).toBeGreaterThan(290);
+
+    // Trying to shrink smaller than enclosed nodes clamps cleanly and produces no-op
+    onRegionsChange.mockClear();
+    fireEvent.pointerDown(resizeSe, { pointerId: 3, clientX: 300, clientY: 300, button: 0 });
+    fireEvent.pointerUp(resizeSe, { pointerId: 3, clientX: -500, clientY: -500, button: 0 });
+    expect(onRegionsChange).not.toHaveBeenCalled();
+  });
+
+  it('supports inline multiline editing on manual note canvas without Backspace/Delete removing nodes', () => {
+    const props = createCanvasProps();
+    const onRegionsChange = vi.fn();
+    const note = {
+      kind: 'manual' as const, id: 'note-1', title: '靶场说明', color: '#1f5fbf',
+      borderStyle: 'dashed' as const, fill: 'tint' as const, x: 20, y: 20, width: 320, height: 180,
+      content: '初始说明',
+    };
+    render(<TopologyFlowCanvas {...props} regions={[note]} onRegionsChange={onRegionsChange}
+      selection={{ nodeIds: [], edgeIds: [], regionKey: 'manual:note-1' }} />);
+
+    fireEvent.doubleClick(screen.getByTestId('topology-region-body-note-1'));
+    const editor = screen.getByRole('textbox', { name: '说明画布正文' }) as HTMLTextAreaElement;
+    expect(editor.value).toBe('初始说明');
+
+    fireEvent.keyDown(editor, { key: 'Backspace' });
+    fireEvent.keyDown(editor, { key: 'Delete' });
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    expect(props.onDeleteSelection).not.toHaveBeenCalled();
+    expect(onRegionsChange).not.toHaveBeenCalled();
+
+    fireEvent.change(editor, { target: { value: '第一行说明\n第二行攻防路线' } });
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    expect(onRegionsChange).toHaveBeenCalledExactlyOnceWith([{
+      ...note, content: '第一行说明\n第二行攻防路线',
+    }]);
+  });
+
+  it('ignores sub-threshold pointer jitter on region title clicks so opening properties stays clean', () => {
+    const props = createCanvasProps();
+    const onRegionsChange = vi.fn();
+    render(<TopologyFlowCanvas {...props} onRegionsChange={onRegionsChange} />);
+    const title = screen.getByRole('button', { name: '10.70.10.0/24，查看区域属性' });
+    fireEvent.pointerDown(title, { pointerId: 9, clientX: 100, clientY: 200, button: 0 });
+    fireEvent.pointerMove(title, { pointerId: 9, clientX: 101, clientY: 201 });
+    fireEvent.pointerUp(title, { pointerId: 9, clientX: 101, clientY: 201, button: 0 });
+    expect(props.onPositionsCommit).not.toHaveBeenCalled();
+    expect(onRegionsChange).not.toHaveBeenCalled();
   });
 });

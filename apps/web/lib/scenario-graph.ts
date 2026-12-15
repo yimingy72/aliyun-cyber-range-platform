@@ -1,4 +1,4 @@
-import type { TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
+import type { TopologyNodeIconKey, TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
 import type { HostDnsConfig } from '@aliyun-cyber-range/scenario-runtime';
 
 export const PHASE_ONE_NODE_KINDS = ['router', 'switch', 'ecs'] as const;
@@ -130,6 +130,7 @@ type TemplateNodeBase = {
   kind: TemplateNodeKind;
   label: string;
   position?: ScenarioGraphPosition;
+  icon?: TopologyNodeIconKey;
 };
 
 export type EcsTemplateNode = TemplateNodeBase & {

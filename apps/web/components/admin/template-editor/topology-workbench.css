@@ -1258,6 +1258,132 @@
   background: #f6f9fd;
 }
 
+.topology-network-region[data-region-kind='manual'] {
+  display: flex;
+  flex-direction: column;
+  z-index: 1;
+}
+
+.topology-network-region[data-selected='true'] {
+  z-index: 2;
+}
+
+.topology-network-region[data-region-kind='manual'] header {
+  flex: none;
+}
+
+.topology-region-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 14px 12px;
+  pointer-events: auto;
+  cursor: text;
+  overflow: auto;
+}
+
+.topology-region-content {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.topology-region-placeholder {
+  display: block;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  opacity: 0.78;
+  user-select: none;
+}
+
+.topology-region-editor {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 52px;
+  padding: 6px 8px;
+  border: 1px solid var(--ring);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+}
+
+.topology-icon-picker {
+  display: grid;
+  gap: 6px;
+}
+
+.topology-icon-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.topology-icon-picker-reset {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.topology-icon-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.topology-icon-option {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 6px 3px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 10px;
+  line-height: 1.2;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.topology-icon-option:hover:not(:disabled) {
+  border-color: var(--ring);
+  background: color-mix(in srgb, var(--ring) 8%, var(--card));
+}
+
+.topology-icon-option[data-selected='true'] {
+  border-color: var(--ring);
+  background: color-mix(in srgb, var(--ring) 14%, var(--card));
+  box-shadow: inset 0 0 0 1px var(--ring);
+}
+
+.topology-icon-option:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.topology-icon-option-img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.topology-icon-option span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .topology-network-region header {
   font-size: 12px;
   color: #304965;
@@ -1531,9 +1657,26 @@ html[data-platform-theme='cel'] {
     outline: 2px solid var(--cel-ink);
     outline-offset: 2px;
   }
-  & .topology-flow-node[data-kind='router'] .topology-flow-node-icon { content: url('/topology-icons/router-cel.svg'); }
-  & .topology-flow-node[data-kind='switch'] .topology-flow-node-icon { content: url('/topology-icons/switch-cel.svg'); }
-  & .topology-flow-node[data-kind='ecs'] .topology-flow-node-icon { content: url('/topology-icons/server-cel.svg'); }
+  & .topology-flow-node[data-custom-icon='false'][data-kind='router'] .topology-flow-node-icon { content: url('/topology-icons/router-cel.svg'); }
+  & .topology-flow-node[data-custom-icon='false'][data-kind='switch'] .topology-flow-node-icon { content: url('/topology-icons/switch-cel.svg'); }
+  & .topology-flow-node[data-custom-icon='false'][data-kind='ecs'] .topology-flow-node-icon { content: url('/topology-icons/server-cel.svg'); }
+  & .topology-icon-option {
+    border: var(--cel-outline);
+    border-radius: 0;
+    background: #fff;
+    color: var(--cel-ink);
+  }
+  & .topology-icon-option[data-selected='true'] {
+    background: var(--cel-yellow);
+    box-shadow: 2px 2px 0 var(--cel-ink);
+  }
+  & .topology-region-editor {
+    border: var(--cel-outline);
+    border-radius: 0;
+    background: #fff;
+    color: var(--cel-ink);
+  }
+  & .topology-region-content { color: var(--cel-ink); }
   & .topology-flow-node-copy :is(span, strong) { color: var(--cel-ink); }
   & .topology-flow-node-copy strong { font-weight: 850; }
   & .topology-flow-network-memberships { border-top: var(--cel-outline); }
@@ -1708,9 +1851,41 @@ html[data-platform-theme='kontur-paper'] {
   & .topology-flow-node[data-kind='router'] { border-color: color-mix(in srgb, var(--kontur-amber) 55%, var(--kontur-line)); }
   & .topology-flow-node[data-kind='switch'] { border-color: var(--kontur-line-strong); }
   & .topology-flow-node[data-kind='ecs'] { border-color: color-mix(in srgb, var(--kontur-green) 48%, var(--kontur-line)); }
-  & .topology-flow-node-icon {
+  & .topology-flow-node-icon,
+  & .topology-icon-option-img {
     filter: grayscale(1) sepia(0.32) brightness(0.45) contrast(1.22);
   }
+  & .topology-icon-option {
+    border-color: var(--kontur-line);
+    border-radius: 0;
+    background: var(--kontur-card);
+    color: var(--kontur-ink);
+  }
+  & .topology-icon-option:hover:not(:disabled) {
+    border-color: var(--kontur-line-strong);
+    background: var(--kontur-sand);
+  }
+  & .topology-icon-option[data-selected='true'] {
+    border-color: var(--kontur-green);
+    background: var(--kontur-green-tint);
+    color: var(--kontur-green);
+    box-shadow: inset 0 0 0 1px var(--kontur-green);
+  }
+  & .topology-region-editor {
+    border-color: var(--kontur-green);
+    border-radius: 0;
+    background: var(--kontur-card);
+    color: var(--kontur-ink);
+  }
+  & .topology-region-content { color: var(--kontur-ink); }
+  & .topology-region-placeholder { color: var(--kontur-muted); }
+  & :is(.topology-region-resize-nw, .topology-region-resize-ne, .topology-region-resize-sw, .topology-region-resize-se) {
+    border-color: var(--kontur-green);
+    border-radius: 0;
+    background: var(--kontur-card);
+  }
+  & .topology-region-swatch { border-radius: 0; border-color: var(--kontur-line-strong); }
+  & .topology-region-swatch[data-selected='true'] { outline-color: var(--kontur-green); }
   & .topology-network-region header i,
   & .topology-flow-network-row i {
     filter: sepia(0.45) saturate(0.75) brightness(0.85);
