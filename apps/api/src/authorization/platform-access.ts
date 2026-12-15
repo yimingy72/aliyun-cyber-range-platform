@@ -191,7 +191,7 @@ export function compatibleRoleScope(roleKey: string, preset: boolean, permission
   if (hasBilling && scopeType !== 'workspace') return false;
   const hasRange = permissions.some(key => key.startsWith('range.') || key === 'module.range.access');
   const hasTeaching = permissions.some(key => key.startsWith('teaching.') && key !== 'teaching.billing.read' || key === 'module.teaching.access' || key === 'iam.user.create_learner');
-  const hasGlobalAccounts = permissions.includes('iam.user.read');
+  const hasGlobalAccounts = permissions.includes('iam.user.read') || permissions.includes('platform.mcp.manage');
   const hasLearning = permissions.some(key => key === 'module.assessment.access' || key === 'learning.task.participate');
   if (hasLearning) return scopeType === 'platform' && !hasRange;
   if (hasRange) return scopeType === 'workspace' && !hasTeaching && !hasGlobalAccounts;

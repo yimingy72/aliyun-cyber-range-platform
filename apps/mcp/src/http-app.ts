@@ -9,17 +9,35 @@ import { PlatformApiClient } from '@aliyun-cyber-range/platform-api-client';
 import type { McpConfig } from './config';
 import { authenticateRequest } from './auth';
 import { PlatformAuthenticationError, resolvePlatformApiToken } from './platform-session';
-import { createSdkServer, pickRole } from './sdk-server';
+import { createRuntimePolicyCache, type McpRuntimePolicy } from './runtime-policy';
+import { MCP_SERVER_DISABLED_MESSAGE } from './server';
+import { createSdkServer, pickAccessContext, pickRole } from './sdk-server';
 import { createOAuthBroker } from './oauth-broker';
 
 type HttpAppDependencies = {
   authenticateRequest?: typeof authenticateRequest;
   client?: PlatformApiClientLike;
   resolvePlatformApiToken?: typeof resolvePlatformApiToken;
+  getRuntimePolicy?: (client?: PlatformApiClientLike) => Promise<McpRuntimePolicy>;
+  getHealthRuntimePolicy?: () => Promise<McpRuntimePolicy>;
+  enableRuntimePolicySync?: boolean;
+  runtimePolicyTtlMs?: number;
 };
 
 export function createHttpApp(config: McpConfig, dependencies: HttpAppDependencies = {}) {
   const authenticate = dependencies.authenticateRequest ?? authenticateRequest;
+  const syncRuntimePolicy = dependencies.enableRuntimePolicySync ?? (process.env.NODE_ENV !== 'test');
+  const runtimePolicyCache = createRuntimePolicyCache({ ttlMs: dependencies.runtimePolicyTtlMs });
+  const resolveRuntimePolicy = dependencies.getRuntimePolicy
+    ?? (syncRuntimePolicy
+      ? (client?: PlatformApiClientLike) => runtimePolicyCache.getForClient(client)
+      : async () => ({ enabled: true, disabledTools: [] }));
+  const resolveHealthPolicy = dependencies.getHealthRuntimePolicy
+    ?? (dependencies.getRuntimePolicy
+      ? () => dependencies.getRuntimePolicy!(dependencies.client)
+      : syncRuntimePolicy
+        ? () => runtimePolicyCache.getForHealthz()
+        : async () => ({ enabled: true, disabledTools: [] }));
   const publicUrl = config.publicUrl ? new URL(config.publicUrl) : undefined;
   const oauthBroker = process.env.PLATFORM_AUTH_MODE === 'keycloak' ? createOAuthBroker(config) : undefined;
   if (publicUrl && (publicUrl.username || publicUrl.password || publicUrl.search || publicUrl.hash || publicUrl.pathname !== '/mcp' || !['http:', 'https:'].includes(publicUrl.protocol))) {
@@ -44,8 +62,9 @@ export function createHttpApp(config: McpConfig, dependencies: HttpAppDependenci
     }
 
     if (req.url === '/healthz') {
+      const policy = await resolveHealthPolicy().catch(() => ({ enabled: true, disabledTools: [] }));
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ ok: true }));
+      res.end(JSON.stringify({ ok: true, service: 'mcp', mcpEnabled: policy.enabled !== false }));
       return;
     }
 
@@ -104,7 +123,16 @@ export function createHttpApp(config: McpConfig, dependencies: HttpAppDependenci
         });
       }
 
-      server = createSdkServer(client, auth.scopes, pickRole(auth));
+      const runtimePolicy = await resolveRuntimePolicy(client);
+      if (runtimePolicy.enabled === false) {
+        sendError(res, 503, -32003, MCP_SERVER_DISABLED_MESSAGE);
+        return;
+      }
+
+      server = createSdkServer(client, auth.scopes, pickRole(auth), {
+        runtimePolicy,
+        accessContext: pickAccessContext(auth),
+      });
       transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await server.connect(transport);
       await transport.handleRequest(req, res);

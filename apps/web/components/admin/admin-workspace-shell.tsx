@@ -8,7 +8,7 @@ import { AdminRouteIntentContext, AdminRouteLink as Link } from './shared/admin-
 import { AdminRoutePlaceholder, AdminRouteTitleContext, ContentActivity } from './shared/content-activity';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from 'react';
-import { BookOpen, ClipboardList, Boxes, ChevronRight, FileText, House, Layers, LayoutGrid, MenuIcon, Receipt, Server, Settings, ShieldCheck, CircleUserRound, KeyRound, LogOut, Users, Workflow } from 'lucide-react';
+import { BookOpen, ClipboardList, Boxes, ChevronRight, FileText, House, Layers, LayoutGrid, MenuIcon, Plug, Receipt, Server, Settings, ShieldCheck, CircleUserRound, KeyRound, LogOut, Users, Workflow } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
@@ -74,6 +74,7 @@ const NAV_ICONS = {
   '/admin/workbench/roles': ShieldCheck,
   '/admin/workbench/audit': FileText,
   '/admin/workbench/settings': Settings,
+  '/admin/mcp': Plug,
   '/admin/teaching/classes': Users,
   '/admin/teaching/learners': Users,
   '/admin/teaching/teachers': Users,
@@ -121,6 +122,7 @@ function loginHrefForPage(pathname: string) {
 function isNavigationItemActive(pathname: string, href: string) {
   if (pathname === '/admin/teaching/imports' || pathname.startsWith('/admin/teaching/imports/')) return href === '/admin/teaching/learners';
   if (pathname === '/admin/settings/cloud') return href === '/admin/workbench/settings';
+  if (pathname === '/admin/workbench/mcp') return href === '/admin/mcp';
   if (href === '/admin/assessment' && ['/admin/assessment/records', '/admin/assessment/practice'].includes(pathname)) return false;
   if (href === '/admin' || href === '/admin/workbench') {
     return pathname === href;

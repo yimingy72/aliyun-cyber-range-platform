@@ -439,6 +439,86 @@ export class PlatformApiClient implements PlatformApiClientLike {
     return this.request<CloudConfigSnapshot>('/admin/system-config');
   }
 
+  getMcpConfig() {
+    return this.request<import('./mcp-management').McpManagementConfigView>('/admin/mcp/config');
+  }
+
+  getMcpStatus() {
+    return this.request<{ enabled: boolean; serviceStatus: import('./mcp-management').McpServiceHealthStatus; updatedAt: string | null }>('/admin/mcp/status');
+  }
+
+  getMcpTools() {
+    return this.request<{ enabled: boolean; canManage: boolean; summary: import('./mcp-management').McpManagementConfigView['summary']; groups: import('./mcp-management').McpToolGroupSummary[]; tools: import('./mcp-management').McpToolStateItem[] }>('/admin/mcp/tools');
+  }
+
+  getMcpRuntimePolicy() {
+    return this.request<import('./mcp-management').McpRuntimePolicySnapshot>('/admin/mcp/runtime-policy');
+  }
+
+  updateMcpConfig(payload: import('./mcp-management').UpdateMcpConfigInput) {
+    return this.request<import('./mcp-management').McpManagementConfigView>('/admin/mcp/config', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  listTeachingClasses(query?: { search?: string; status?: string; page?: number; pageSize?: number }) {
+    const params = new URLSearchParams();
+    if (query?.search) params.set('search', query.search);
+    if (query?.status) params.set('status', query.status);
+    if (query?.page) params.set('page', String(query.page));
+    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
+    return this.request<unknown>(`/admin/teaching/classes${params.size ? `?${params}` : ''}`);
+  }
+
+  listTeachingLearners(query?: { classId?: string; search?: string; status?: string; page?: number; pageSize?: number }) {
+    const params = new URLSearchParams();
+    if (query?.classId) params.set('classId', query.classId);
+    if (query?.search) params.set('search', query.search);
+    if (query?.status) params.set('status', query.status);
+    if (query?.page) params.set('page', String(query.page));
+    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
+    return this.request<unknown>(`/admin/teaching/learners${params.size ? `?${params}` : ''}`);
+  }
+
+  listTeachingQuestions(query?: { search?: string; type?: string; visibility?: string; page?: number; pageSize?: number }) {
+    const params = new URLSearchParams();
+    if (query?.search) params.set('search', query.search);
+    if (query?.type) params.set('type', query.type);
+    if (query?.visibility) params.set('visibility', query.visibility);
+    if (query?.page) params.set('page', String(query.page));
+    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
+    return this.request<unknown>(`/admin/teaching/theory/questions${params.size ? `?${params}` : ''}`);
+  }
+
+  listTeachingPapers(query?: { search?: string; visibility?: string; page?: number; pageSize?: number }) {
+    const params = new URLSearchParams();
+    if (query?.search) params.set('search', query.search);
+    if (query?.visibility) params.set('visibility', query.visibility);
+    if (query?.page) params.set('page', String(query.page));
+    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
+    return this.request<unknown>(`/admin/teaching/theory/papers${params.size ? `?${params}` : ''}`);
+  }
+
+  listTeachingTasks(query?: { classId?: string; search?: string; kind?: string; page?: number; pageSize?: number }) {
+    const params = new URLSearchParams();
+    if (query?.classId) params.set('classId', query.classId);
+    if (query?.search) params.set('search', query.search);
+    if (query?.kind) params.set('kind', query.kind);
+    if (query?.page) params.set('page', String(query.page));
+    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
+    return this.request<unknown>(`/admin/teaching/theory/tasks${params.size ? `?${params}` : ''}`);
+  }
+
+  listTeachingInstances(mode: 'single' | 'range', query?: { classId?: string; search?: string; page?: number; pageSize?: number }) {
+    const params = new URLSearchParams();
+    if (query?.classId) params.set('classId', query.classId);
+    if (query?.search) params.set('search', query.search);
+    if (query?.page) params.set('page', String(query.page));
+    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
+    return this.request<unknown>(`/admin/teaching/instances/${mode}${params.size ? `?${params}` : ''}`);
+  }
+
   listCloudAccountContexts(includeInactive = false) {
     return this.request<CloudAccountContext[]>(`/admin/cloud-contexts${includeInactive ? '?includeInactive=true' : ''}`);
   }

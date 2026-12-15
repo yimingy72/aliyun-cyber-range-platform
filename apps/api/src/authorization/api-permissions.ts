@@ -108,5 +108,5 @@ export function internallyAuthorizedRoute(method: string, path: string) {
     || /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(path) && method === 'POST'
     || ['GET', 'POST'].includes(method) && /^\/admin\/instance-(?:power|expiry)\/teaching_single\/[^/]+(?:\/preview|\/cancel|\/jobs\/[^/]+\/verify)?$/.test(path)
     || /^\/admin\/learning\/theory(?:\/|$)/.test(path)
-    || /^\/admin\/(?:authorization|teaching|identity)(?:\/|$)/.test(path);
+    || /^\/admin\/(?:authorization|teaching|identity|mcp)(?:\/|$)/.test(path);
 }

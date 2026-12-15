@@ -49,7 +49,7 @@ describe('http app', () => {
     const body = await response.json();
     expect(body.error.code).toBe(stage === 'authentication' ? -32603 : -32001);
     expect(JSON.stringify(body)).not.toContain('Authentication service unavailable');
-    await expect(fetch(`${baseUrl}/healthz`).then((result) => result.json())).resolves.toEqual({ ok: true });
+    await expect(fetch(`${baseUrl}/healthz`).then((result) => result.json())).resolves.toEqual({ ok: true, service: 'mcp', mcpEnabled: true });
   });
 
   it('serves healthz', async () => {
@@ -69,7 +69,7 @@ describe('http app', () => {
     const response = await fetch(`http://127.0.0.1:${address.port}/healthz`);
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
+    await expect(response.json()).resolves.toEqual({ ok: true, service: 'mcp', mcpEnabled: true });
   });
 
   it('rejects unauthenticated mcp requests', async () => {

@@ -119,5 +119,12 @@ export function createClientStub() {
       matches: [{ instanceTypeId: 'ecs.e-c1m2.large', cpu: 2, memoryGiB: 4, family: 'ecs.e', generation: 'c1', architecture: 'x86' }],
       warning: null,
     }),
+    getMcpRuntimePolicy: vi.fn().mockResolvedValue({ enabled: true, disabledTools: [], updatedAt: null }),
+    listTeachingClasses: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    listTeachingLearners: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    listTeachingQuestions: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    listTeachingPapers: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    listTeachingTasks: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    listTeachingInstances: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   } satisfies PlatformApiClientLike;
 }

@@ -1783,3 +1783,13 @@ model TheoryAssessmentResult {
   items         Json?
   attempt       TheoryAssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
 }
+
+model McpRuntimeConfig {
+  id              String   @id @default("default")
+  enabled         Boolean  @default(true)
+  agentPrompt     String?  @db.Text
+  disabledTools   Json     @default("[]")
+  updatedByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
