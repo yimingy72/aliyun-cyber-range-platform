@@ -15,10 +15,16 @@ import { provisioningBlocksAccess } from '../identity/import-policy';
 
 const LIMIT = 6;
 const INSTANCE_PAGE_SIZE = 10;
+const MATERIAL_PAGE_SIZE = 10;
+const MAX_MATERIAL_PAGE_SIZE = 50;
+const MAX_SEARCH_LENGTH = 200;
 const newest = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
 const runningInstances = Prisma.sql`AND "status" = 'running' AND COALESCE("powerControl"->>'state', 'running') = 'running'
   AND "powerControl"->>'phase' IS NULL`;
 export type WorkbenchSection<T> = { items: T[]; total: number | null; error?: { code: string; message: string } };
+export type WorkbenchMaterialPage<T> = WorkbenchSection<T> & { page: number; pageSize: number };
+type DbClient = Prisma.TransactionClient | PrismaService;
+type ResolvedWorkbenchAccess = Awaited<ReturnType<WorkbenchHomeService['resolveAccess']>>;
 type InstanceItem = { id: string; name: string; instanceMode: 'single' | 'range'; status: string; powerState: string | null;
   powerPhase: string | null; createdAt: Date; expiresAt: Date | null };
 type ManagedInstance = Omit<InstanceItem, 'powerPhase'> & {
@@ -33,10 +39,11 @@ export class WorkbenchHomeService {
   constructor(private readonly db: PrismaService, private readonly access: PlatformAccessService,
     private readonly workspaces: CloudWorkspacesService) {}
 
-  async get(session: SessionUserProfile, requestedWorkspace?: string, view = 'running', includeInstances = true) {
+  async get(session: SessionUserProfile, requestedWorkspace?: string, view = 'running', includeInstances = true, includeMaterials = true) {
     if (!['running', 'current'].includes(view)) throw new BadRequestException('实例视图无效。');
     return runInSystemCloudWorkspaceScope(async () => {
-      const { actor, can, enforce, grants, scope, workspaceId, manager } = await this.resolveAccess(session, requestedWorkspace);
+      const access = await this.resolveAccess(session, requestedWorkspace);
+      const { actor, can, enforce, grants, scope, workspaceId, manager } = access;
       const { single, orchestration, instanceModes } = this.instanceAccess(can, Boolean(scope) && can('module.range.access'));
       const rangeAccess = Boolean(scope) && can('module.range.access');
       const personalTemplates = rangeAccess && can('range.template.read');
@@ -56,70 +63,16 @@ export class WorkbenchHomeService {
       const managementExceptions = exceptionModes.length > 0;
       const capabilities = { personalInstances: single || orchestration, personalTemplates, personalImages, teachingClasses,
         managementExceptions, materialsFirst: !manager && (personalTemplates && can('range.template.write') || personalImages && can('range.image.write')) };
-      const materialLimit = manager ? INSTANCE_PAGE_SIZE : LIMIT;
+      const materialLimit = manager ? MATERIAL_PAGE_SIZE : LIMIT;
       const [instances, templates, images, classes, exceptions] = await Promise.all([
         capabilities.personalInstances && !manager && includeInstances ? this.section(() => this.instances(workspaceId!, actor, instanceModes, view, false)) : null,
-        personalTemplates ? this.section(async () => {
-          const published = { visibility: 'platform' as const, currentPublishedVersionId: { not: null } };
-          const visible: Prisma.RangeTemplateWhereInput[] = [published, ...(can('range.template.private.read') ? [{ ownerUserId: actor.id }] : [])];
-          const where: Prisma.RangeTemplateWhereInput = {
-            cloudWorkspaceId: workspaceId!,
-            AND: [
-              ...(!manager ? [{ OR: [{ creatorUserId: actor.id }, { creatorUserId: null, ownerUserId: actor.id }] }] : []),
-              { OR: visible },
-            ],
-          };
-          const [rows, total] = await Promise.all([this.db.rangeTemplate.findMany({ where, orderBy: newest, take: materialLimit,
-            select: { id: true, name: true, slug: true, description: true, createdBy: true, creatorUserId: true, ownerUserId: true,
-              visibility: true, createdAt: true, revision: true, currentPublishedVersionId: true } }), this.db.rangeTemplate.count({ where })]);
-          const creators = manager ? await this.creatorNames(workspaceId!, rows) : null;
-          return { items: rows.map(row => ({ id: row.id, name: row.name || row.slug, visibility: row.visibility, createdAt: row.createdAt,
-            status: row.visibility === 'platform' && row.currentPublishedVersionId ? 'published' : 'private',
-            ...(creators ? { description: row.description, createdBy: resolveCreatorDisplay(row, creators),
-              owned: row.ownerUserId === actor.id, revision: row.revision } : {}) })), total };
+        personalTemplates && includeMaterials ? this.section(async () => {
+          const { items, total } = await this.queryTemplates(this.db, access, { page: 1, pageSize: materialLimit });
+          return { items, total };
         }) : null,
-        personalImages ? this.section(async () => {
-          const space = scope!.isReadOnly ? null : await this.db.cloudWorkspace.findUnique({ where: { id: workspaceId! }, select: { activeCloudAccountContextId: true } });
-          const active = space?.activeCloudAccountContextId ? await this.db.cloudAccountContext.findFirst({ where: { id: space.activeCloudAccountContextId,
-            cloudWorkspaceId: workspaceId!, provider: scope!.provider, accountUid: scope!.accountUid ?? '', status: 'ready' }, select: { regionId: true } }) : null;
-          if (!scope!.isReadOnly && !active) {
-            return {
-              items: [], total: null,
-              error: { code: 'image_catalog_unconfigured', message: manager && can('platform.settings.manage')
-                ? '请检查当前云账号的镜像配置。' : '镜像目录尚未就绪，请联系平台管理员。' },
-            };
-          }
-          const visibleImages: Prisma.PlatformImageAssetWhereInput[] = [
-            ...(can('range.image.private.read') ? [{ ownerUserId: actor.id }] : []),
-            { visibility: 'platform', ...(actor.role === 'admin' ? {} : { sourceSnapshot: { is: { isAvailable: true, cloudWorkspaceId: workspaceId! } } }) },
-          ];
-          const where: Prisma.PlatformImageAssetWhereInput = {
-            cloudWorkspaceId: workspaceId!,
-            ...(scope!.isReadOnly ? {} : { provider: scope!.provider, regionId: active?.regionId ?? '__no_active_region__' }),
-            AND: [
-              ...(!manager ? [{ OR: [{ creatorUserId: actor.id }, { creatorUserId: null, ownerUserId: actor.id }] }] : []),
-              { OR: visibleImages },
-            ],
-          };
-          const [rows, total] = await Promise.all([this.db.platformImageAsset.findMany({ where, orderBy: newest, take: materialLimit,
-            select: { id: true, imageId: true, displayName: true, visibility: true, enabled: true, createdAt: true, creatorUserId: true,
-              ownerUserId: true, description: true, sourceSnapshot: { select: { isAvailable: true, status: true } } } }),
-            this.db.platformImageAsset.count({ where })]);
-          const [creators, imports] = await Promise.all([
-            manager ? this.creatorNames(workspaceId!, rows) : null,
-            manager && rows.length ? this.db.imageImportJob.findMany({
-              where: { cloudWorkspaceId: workspaceId!, status: 'importing', cloudProvider: scope!.provider,
-                ...(active ? { regionId: active.regionId } : {}),
-                OR: [{ platformImageAssetId: { in: rows.map(row => row.id) } }, { imageId: { in: rows.map(row => row.imageId) } }] },
-              select: { platformImageAssetId: true, imageId: true },
-            }) : [],
-          ]);
-          const importingIds = new Set(imports.flatMap(job => [job.platformImageAssetId, job.imageId]));
-          return { items: rows.map(row => ({ id: row.id, name: row.displayName, visibility: row.visibility, enabled: row.enabled, createdAt: row.createdAt,
-            ...(creators ? { description: row.description, createdBy: resolveCreatorDisplay(row, creators),
-              owned: row.ownerUserId === actor.id,
-              sourceSnapshotAvailable: row.sourceSnapshot?.isAvailable === true,
-              importing: importingIds.has(row.id) || importingIds.has(row.imageId) || /^Creating\b/i.test(row.sourceSnapshot?.status ?? '') } : {}) })), total };
+        personalImages && includeMaterials ? this.section(async () => {
+          const { items, total, error } = await this.queryImages(this.db, access, { page: 1, pageSize: materialLimit });
+          return error ? { items, total, error } : { items, total };
         }) : null,
         teachingClasses ? this.section(async () => {
           const showAllTeachingClasses = !manager && classPermission('teaching.class.scope_all');
@@ -134,6 +87,36 @@ export class WorkbenchHomeService {
         managementExceptions ? this.section(() => this.instances(workspaceId!, actor, exceptionModes, 'current', true)) : null,
       ]);
       return { instanceView: view, capabilities, instances, templates, images, classes, exceptions };
+    });
+  }
+
+  async getTemplatePage(session: SessionUserProfile, requestedWorkspace: string | undefined, pageText = '1', pageSizeText = String(MATERIAL_PAGE_SIZE), q?: string) {
+    const { requestedPage, pageSize, keyword } = this.parseMaterialQuery(pageText, pageSizeText, q);
+    return runInSystemCloudWorkspaceScope(async () => {
+      const access = await this.resolveAccess(session, requestedWorkspace);
+      const canRead = Boolean(access.scope) && access.can('module.range.access') && access.can('range.template.read');
+      if (!access.workspaceId || !canRead) {
+        throw new ForbiddenException('当前账号无权查看该拓扑范围。');
+      }
+      return this.db.$transaction(
+        tx => this.queryTemplates(tx, access, { page: requestedPage, pageSize, keyword, clampPage: true }),
+        { isolationLevel: 'RepeatableRead' },
+      );
+    });
+  }
+
+  async getImagePage(session: SessionUserProfile, requestedWorkspace: string | undefined, pageText = '1', pageSizeText = String(MATERIAL_PAGE_SIZE), q?: string) {
+    const { requestedPage, pageSize, keyword } = this.parseMaterialQuery(pageText, pageSizeText, q);
+    return runInSystemCloudWorkspaceScope(async () => {
+      const access = await this.resolveAccess(session, requestedWorkspace);
+      const canRead = Boolean(access.scope) && access.can('module.range.access') && access.can('range.image.read');
+      if (!access.workspaceId || !canRead) {
+        throw new ForbiddenException('当前账号无权查看该镜像范围。');
+      }
+      return this.db.$transaction(
+        tx => this.queryImages(tx, access, { page: requestedPage, pageSize, keyword, clampPage: true }),
+        { isolationLevel: 'RepeatableRead' },
+      );
     });
   }
 
@@ -226,12 +209,163 @@ export class WorkbenchHomeService {
     return { single, orchestration, instanceModes: [...(single ? ['single'] : []), ...(orchestration ? ['range'] : [])] };
   }
 
-  private async creatorNames(workspaceId: string, rows: { creatorUserId: string | null; ownerUserId?: string | null }[]) {
+  private parseMaterialQuery(pageText = '1', pageSizeText = String(MATERIAL_PAGE_SIZE), rawQuery?: string) {
+    const requestedPage = Number(pageText);
+    if (typeof pageText !== 'string' || !/^\d+$/.test(pageText) || !Number.isSafeInteger(requestedPage) || requestedPage < 1) {
+      throw new BadRequestException('页码无效。');
+    }
+    const pageSize = Number(pageSizeText);
+    if (typeof pageSizeText !== 'string' || !/^\d+$/.test(pageSizeText) || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > MAX_MATERIAL_PAGE_SIZE) {
+      throw new BadRequestException('每页条数无效。');
+    }
+    const keyword = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, MAX_SEARCH_LENGTH) : '';
+    return { requestedPage, pageSize, keyword };
+  }
+
+  private async queryTemplates(
+    db: DbClient,
+    access: ResolvedWorkbenchAccess,
+    options: { page: number; pageSize: number; keyword?: string; clampPage?: boolean },
+  ) {
+    const { actor, can, workspaceId, manager } = access;
+    const published = { visibility: 'platform' as const, currentPublishedVersionId: { not: null } };
+    const visible: Prisma.RangeTemplateWhereInput[] = [published, ...(can('range.template.private.read') ? [{ ownerUserId: actor.id }] : [])];
+    const keyword = options.keyword?.trim() ?? '';
+    const where: Prisma.RangeTemplateWhereInput = {
+      cloudWorkspaceId: workspaceId!,
+      AND: [
+        ...(!manager ? [{ OR: [{ creatorUserId: actor.id }, { creatorUserId: null, ownerUserId: actor.id }] }] : []),
+        { OR: visible },
+        ...(keyword ? [{
+          OR: [
+            { name: { contains: keyword, mode: 'insensitive' as const } },
+            { name: '', slug: { contains: keyword, mode: 'insensitive' as const } },
+            { description: { contains: keyword, mode: 'insensitive' as const } },
+          ],
+        }] : []),
+      ],
+    };
+    const select = {
+      id: true, name: true, slug: true, description: true, createdBy: true, creatorUserId: true, ownerUserId: true,
+      visibility: true, createdAt: true, revision: true, currentPublishedVersionId: true,
+    };
+    let rows;
+    let total: number;
+    let page = options.page;
+    if (options.clampPage) {
+      total = await db.rangeTemplate.count({ where });
+      page = Math.min(options.page, Math.max(1, Math.ceil(total / options.pageSize)));
+      const skip = (page - 1) * options.pageSize;
+      rows = await db.rangeTemplate.findMany({ where, orderBy: newest, take: options.pageSize, ...(skip > 0 ? { skip } : {}), select });
+    } else {
+      [rows, total] = await Promise.all([
+        db.rangeTemplate.findMany({ where, orderBy: newest, take: options.pageSize, select }),
+        db.rangeTemplate.count({ where }),
+      ]);
+    }
+    const creators = manager ? await this.creatorNames(workspaceId!, rows, db) : null;
+    const items = rows.map(row => ({
+      id: row.id, name: row.name || row.slug, visibility: row.visibility, createdAt: row.createdAt,
+      status: row.visibility === 'platform' && row.currentPublishedVersionId ? 'published' : 'private',
+      ...(creators ? {
+        description: row.description, createdBy: resolveCreatorDisplay(row, creators),
+        owned: row.ownerUserId === actor.id, revision: row.revision,
+      } : {}),
+    }));
+    return { items, total, page, pageSize: options.pageSize };
+  }
+
+  private async queryImages(
+    db: DbClient,
+    access: ResolvedWorkbenchAccess,
+    options: { page: number; pageSize: number; keyword?: string; clampPage?: boolean },
+  ) {
+    const { actor, can, scope, workspaceId, manager } = access;
+    const space = scope!.isReadOnly ? null : await db.cloudWorkspace.findUnique({ where: { id: workspaceId! }, select: { activeCloudAccountContextId: true } });
+    const active = space?.activeCloudAccountContextId ? await db.cloudAccountContext.findFirst({
+      where: {
+        id: space.activeCloudAccountContextId,
+        cloudWorkspaceId: workspaceId!, provider: scope!.provider, accountUid: scope!.accountUid ?? '', status: 'ready',
+      },
+      select: { regionId: true },
+    }) : null;
+    if (!scope!.isReadOnly && !active) {
+      return {
+        items: [], total: null, page: 1, pageSize: options.pageSize,
+        error: {
+          code: 'image_catalog_unconfigured',
+          message: manager && can('platform.settings.manage')
+            ? '请检查当前云账号的镜像配置。' : '镜像目录尚未就绪，请联系平台管理员。',
+        },
+      };
+    }
+    const visibleImages: Prisma.PlatformImageAssetWhereInput[] = [
+      ...(can('range.image.private.read') ? [{ ownerUserId: actor.id }] : []),
+      { visibility: 'platform', ...(actor.role === 'admin' ? {} : { sourceSnapshot: { is: { isAvailable: true, cloudWorkspaceId: workspaceId! } } }) },
+    ];
+    const keyword = options.keyword?.trim() ?? '';
+    const where: Prisma.PlatformImageAssetWhereInput = {
+      cloudWorkspaceId: workspaceId!,
+      ...(scope!.isReadOnly ? {} : { provider: scope!.provider, regionId: active?.regionId ?? '__no_active_region__' }),
+      AND: [
+        ...(!manager ? [{ OR: [{ creatorUserId: actor.id }, { creatorUserId: null, ownerUserId: actor.id }] }] : []),
+        { OR: visibleImages },
+        ...(keyword ? [{
+          OR: [
+            { displayName: { contains: keyword, mode: 'insensitive' as const } },
+            { description: { contains: keyword, mode: 'insensitive' as const } },
+          ],
+        }] : []),
+      ],
+    };
+    const select = {
+      id: true, imageId: true, displayName: true, visibility: true, enabled: true, createdAt: true, creatorUserId: true,
+      ownerUserId: true, description: true, sourceSnapshot: { select: { isAvailable: true, status: true } },
+    };
+    let rows;
+    let total: number;
+    let page = options.page;
+    if (options.clampPage) {
+      total = await db.platformImageAsset.count({ where });
+      page = Math.min(options.page, Math.max(1, Math.ceil(total / options.pageSize)));
+      const skip = (page - 1) * options.pageSize;
+      rows = await db.platformImageAsset.findMany({ where, orderBy: newest, take: options.pageSize, ...(skip > 0 ? { skip } : {}), select });
+    } else {
+      [rows, total] = await Promise.all([
+        db.platformImageAsset.findMany({ where, orderBy: newest, take: options.pageSize, select }),
+        db.platformImageAsset.count({ where }),
+      ]);
+    }
+    const [creators, imports] = await Promise.all([
+      manager ? this.creatorNames(workspaceId!, rows, db) : null,
+      manager && rows.length ? db.imageImportJob.findMany({
+        where: {
+          cloudWorkspaceId: workspaceId!, status: 'importing', cloudProvider: scope!.provider,
+          ...(active ? { regionId: active.regionId } : {}),
+          OR: [{ platformImageAssetId: { in: rows.map(row => row.id) } }, { imageId: { in: rows.map(row => row.imageId) } }],
+        },
+        select: { platformImageAssetId: true, imageId: true },
+      }) : [],
+    ]);
+    const importingIds = new Set(imports.flatMap(job => [job.platformImageAssetId, job.imageId]));
+    const items = rows.map(row => ({
+      id: row.id, name: row.displayName, visibility: row.visibility, enabled: row.enabled, createdAt: row.createdAt,
+      ...(creators ? {
+        description: row.description, createdBy: resolveCreatorDisplay(row, creators),
+        owned: row.ownerUserId === actor.id,
+        sourceSnapshotAvailable: row.sourceSnapshot?.isAvailable === true,
+        importing: importingIds.has(row.id) || importingIds.has(row.imageId) || /^Creating\b/i.test(row.sourceSnapshot?.status ?? ''),
+      } : {}),
+    }));
+    return { items, total, page, pageSize: options.pageSize };
+  }
+
+  private async creatorNames(workspaceId: string, rows: { creatorUserId: string | null; ownerUserId?: string | null }[], db: DbClient = this.db) {
     const ids = [...new Set(rows.flatMap(row => [
       ...(row.creatorUserId ? [row.creatorUserId] : []),
       ...(row.ownerUserId ? [row.ownerUserId] : []),
     ]))];
-    const users = ids.length ? await this.db.platformUser.findMany({
+    const users = ids.length ? await db.platformUser.findMany({
       where: { id: { in: ids }, OR: [{ cloudWorkspaceId: workspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }] },
       select: { id: true, username: true },
     }) : [];

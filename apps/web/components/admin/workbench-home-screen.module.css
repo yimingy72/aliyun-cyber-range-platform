@@ -36,11 +36,165 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
+  gap: 8px 12px;
   min-height: 49px;
   padding: 9px 16px;
   border-bottom: 1px solid var(--border);
+}
+.heading > h2 {
+  margin: 0;
+  flex: none;
+  white-space: nowrap;
+}
+.headingActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  flex: none;
+}
+.sectionSearch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 15.5rem;
+  width: 100%;
+  min-width: 10.5rem;
+  max-width: 16.5rem;
+}
+.sectionSearchIcon {
+  position: absolute;
+  inset-inline-start: 9px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.sectionSearchInput {
+  padding-inline: 28px 26px;
+  font-size: 12px;
+}
+.sectionSearchInput::-webkit-search-cancel-button,
+.sectionSearchInput::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.sectionSearchClear {
+  position: absolute;
+  inset-inline-end: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.sectionSearchClear:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+.sectionSearchClear:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 0;
+  color: var(--foreground);
+}
+.sectionSearchClear svg {
+  width: 13px;
+  height: 13px;
+}
+.materialSection {
+  --workbench-material-body-min-height: 332px;
+}
+:global(html[data-platform-theme='kontur-paper']) .materialSection {
+  --workbench-material-body-min-height: 404px;
+}
+:global(html[data-platform-theme='data-dense']) .materialSection {
+  --workbench-material-body-min-height: 332px;
+}
+:global(html[data-platform-theme='cel']) .materialSection {
+  --workbench-material-body-min-height: 424px;
+}
+:global(html[data-platform-theme='cel']) .sectionSearchInput {
+  border: 2px solid var(--cel-ink);
+  height: 30px;
+  min-height: 30px;
+  font-size: 12px;
+  font-weight: 650;
+}
+:global(html[data-platform-theme='cel']) .sectionSearchClear {
+  border-radius: 0;
+  color: var(--cel-ink);
+}
+:global(html[data-platform-theme='cel']) .sectionSearchClear:hover {
+  background: var(--cel-yellow);
+}
+:global(html[data-platform-theme='data-dense']) .heading {
+  min-height: 44px;
+  padding: 8px 14px;
+}
+:global(html[data-platform-theme]) .home .materialSection .materialList {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.home .materialSection .materialList > :global(.admin-paginated-list-body) {
+  flex: 1 1 auto;
+  min-height: var(--workbench-material-body-min-height);
+}
+.home .materialSection .materialList > :global(.admin-paginated-list-footer) {
+  flex: none;
+  margin-top: auto;
+}
+.home .materialSection :global(.admin-pagination),
+.home .materialSection :global(.admin-pagination[data-count-only]) {
+  --pagination-inset: 16px;
+  min-height: calc(var(--pagination-control-height, 30px) + 16px);
+  padding: 8px var(--pagination-inset);
+  background: var(--pagination-surface, var(--card));
+}
+.home .materialSection :global(.admin-pagination-summary) {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+@container (max-width: 30rem) {
+  .heading {
+    padding: 9px 12px;
+    gap: 8px 10px;
+  }
+  .heading > h2 {
+    order: 1;
+  }
+  .headingActions {
+    order: 2;
+  }
+  .sectionSearch {
+    order: 3;
+    flex: 1 0 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .materialSection {
+    --workbench-material-body-min-height: 240px;
+  }
+  .home .materialSection :global(.admin-pagination),
+  .home .materialSection :global(.admin-pagination[data-count-only]) {
+    --pagination-inset: 12px;
+    gap: 6px 10px;
+  }
+  .home .materialSection :global(.admin-pagination[data-compact] .admin-pagination-actions) {
+    width: auto;
+    justify-content: flex-end;
+  }
 }
 .materials,
 .managedResources {
