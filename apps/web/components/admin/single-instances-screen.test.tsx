@@ -2586,4 +2586,161 @@ describe('single instance user-flow regressions', () => {
     expect(memberRow?.querySelector('td[data-column-id="status"] [data-status="destroyed"]')?.textContent).toBe('已销毁');
     expect(memberRow?.querySelector('td[data-column-id="actions"]')?.textContent).toBe('—');
   });
+
+  it('renders platform port mapping entries for VM and TCP container without leaking raw FIP, and submits extraMappedPorts on VM create', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'admin', role: 'admin' };
+    searchParamsState.value = '';
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-pm',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-pm',
+        contexts: [{ id: 'ctx-os-pm', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true, powerControl: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [],
+      standaloneInstances: [
+        {
+          id: 'os-vm-pm-1',
+          name: 'mapped-ubuntu',
+          instanceMode: 'single',
+          cloudProvider: 'openstack',
+          status: 'running',
+          ownerUserId: 'os-admin-1',
+          createdBy: 'admin',
+          createdAt: '2026-12-15T06:00:00.000Z',
+          expiresAt: '2026-12-16T06:00:00.000Z',
+          accessMode: 'platform_port_mapping',
+          targetAccessMode: 'platform_port_mapping',
+          accessEntry: { publicIp: '10.37.129.55', privateIp: '192.168.10.5' },
+          platformPortMappings: [
+            {
+              id: 'pm-vm-ssh',
+              resourceType: 'single_vm',
+              resourceId: 'os-vm-pm-1',
+              nodeKey: 'single-ecs',
+              label: 'SSH',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32001,
+              targetPort: 22,
+              accessAddress: 'localhost:32001',
+            },
+            {
+              id: 'pm-vm-80',
+              resourceType: 'single_vm',
+              resourceId: 'os-vm-pm-1',
+              nodeKey: 'single-ecs',
+              label: 'TCP :80',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32002,
+              targetPort: 80,
+              accessAddress: 'localhost:32002',
+            },
+          ],
+          singleInstanceConfig: {
+            baseName: 'mapped-ubuntu',
+            quantityIndex: 1,
+            hostKey: 'single-ecs',
+            hostName: 'mapped-ubuntu',
+            platformImageAssetId: 'os-img-1',
+            imageId: 'glance-1',
+            imageDisplayName: 'Ubuntu 24.04',
+            cpu: 2,
+            memory: 2,
+            systemDiskSize: 20,
+          },
+        },
+      ],
+    });
+    fetchOpenStackContainerLeasesMock.mockResolvedValue({
+      targetAccessMode: 'platform_port_mapping',
+      items: [
+        {
+          id: 'lease-tcp-1',
+          cloudWorkspaceId: 'ws-os-pm',
+          instanceId: 'ctr-tcp-01',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'active',
+          targetAccessMode: 'platform_port_mapping',
+          deploymentDetails: { displayName: 'TCP Alpine', image: 'lab/alpine-web:v1', cpuLimit: 1, memoryLimitMb: 512, storageQuotaGb: 10 },
+          externalAccess: { mode: 'tcp_port_forward', containerPort: 80, externalPort: 45000, hostFloatingIp: '10.37.129.66' },
+          platformPortMappings: [
+            {
+              id: 'pm-ctr-tcp',
+              resourceType: 'single_container',
+              resourceId: 'lease-tcp-1',
+              nodeKey: 'single-container',
+              label: 'TCP :80',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32003,
+              targetPort: 45000,
+              accessAddress: 'localhost:32003',
+            },
+          ],
+          createdAt: '2026-12-15T06:01:00.000Z',
+        },
+        {
+          id: 'lease-http-1',
+          cloudWorkspaceId: 'ws-os-pm',
+          instanceId: 'ctr-http-01',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'active',
+          targetAccessMode: 'platform_port_mapping',
+          deploymentDetails: { displayName: 'HTTP Alpine', image: 'lab/alpine-web:v1', cpuLimit: 1, memoryLimitMb: 512, storageQuotaGb: 10 },
+          externalAccess: { mode: 'http_proxy', containerPort: 80, pathPrefix: '/container-proxy/ctr-http-01/' },
+          platformPortMappings: [],
+          createdAt: '2026-12-15T06:02:00.000Z',
+        },
+      ],
+    });
+    fetchPlatformImagesMock.mockResolvedValue({
+      items: [{ id: 'os-img-1', provider: 'openstack', imageId: 'glance-1', displayName: 'Ubuntu 24.04', enabled: true, tags: [], architecture: 'x86_64', minimumSystemDiskSize: 20 }],
+    });
+    fetchOpenStackFlavorsMock.mockResolvedValue([
+      { id: 'flav-2c2g', name: 'cr.2c2g', vcpus: 2, ram: 2048, disk: 20 },
+    ]);
+    launchSingleInstancesMock.mockResolvedValue({ batch: null, instances: [] });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    expect(await screen.findByText('mapped-ubuntu')).toBeTruthy();
+    expect(screen.getByText('localhost:32001 (SSH)')).toBeTruthy();
+    expect(screen.getByText('+1')).toBeTruthy();
+    expect(screen.getByText('localhost:32003 (TCP)')).toBeTruthy();
+    expect(screen.getByText('HTTP 反代 :80')).toBeTruthy();
+    expect(screen.queryByText(/10\.37\.129\.55/)).toBeNull();
+    expect(screen.queryByText(/10\.37\.129\.66/)).toBeNull();
+
+    // Open Create VM dialog -> verify compact extraMappedPorts input and submission payload
+    await openCreateDialog();
+    const extraPortsInput = await screen.findByLabelText('额外映射端口（可选）');
+    fireEvent.change(screen.getByLabelText('实例名'), { target: { value: 'pm-test-vm' } });
+    fireEvent.change(screen.getByLabelText('到期时间'), { target: { value: '2026-12-20T12:00' } });
+    fireEvent.change(extraPortsInput, { target: { value: '80, 8080' } });
+    fireEvent.submit(document.getElementById('single-instance-create-form')!);
+
+    await waitFor(() =>
+      expect(launchSingleInstancesMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({
+          name: 'pm-test-vm',
+          extraMappedPorts: [80, 8080],
+        }),
+        expect.any(String),
+      ),
+    );
+  });
 });

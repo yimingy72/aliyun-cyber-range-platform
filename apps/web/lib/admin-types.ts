@@ -7,6 +7,7 @@ export type {
   CloudWorkspaceCapabilities,
   CreateImageExportInput,
   CreateOpenStackPricingVersionInput,
+  CreatePlatformPortMappingInput,
   ImageExportMode,
   ImageExportStatus,
   ImageExportTask,
@@ -25,6 +26,9 @@ export type {
   OpenStackPricingListResponse,
   OpenStackPricingVersion,
   OpenStackProviderConfig,
+  OpenStackTargetAccessMode,
+  PlatformAccessEntry,
+  PlatformPortMappingResourceType,
   RangeNodeResetPreview,
   RegisterOpenStackContainerImageInput,
 } from '@aliyun-cyber-range/platform-api-client';
@@ -249,6 +253,7 @@ export type SingleInstanceConfig = {
   cpu: number;
   memory: number;
   systemDiskSize: number;
+  extraMappedPorts?: number[];
   remark?: string | null;
   assignedVswitchId?: string | null;
 };
@@ -321,6 +326,9 @@ export type RangeInstance = {
   ownerUserId?: string | null;
   dnatPublicIp?: string | null;
   cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
+  accessMode?: import('@aliyun-cyber-range/platform-api-client').OpenStackTargetAccessMode;
+  targetAccessMode?: import('@aliyun-cyber-range/platform-api-client').OpenStackTargetAccessMode;
+  platformPortMappings?: import('@aliyun-cyber-range/platform-api-client').PlatformAccessEntry[];
   id: string;
   name?: string | null;
   createdBy?: string | null;
@@ -402,6 +410,7 @@ export type SingleInstanceLaunchInput = {
   password?: string;
   quantity: number;
   remark?: string;
+  extraMappedPorts?: number[];
 };
 
 export type SingleInstanceLaunchResult = {
@@ -926,6 +935,8 @@ export type OpenStackContainerLease = {
   storageQuotaGb?: number | null;
   diskQuotaGb?: number | null;
   externalAccess?: OpenStackContainerPublicAccess | null;
+  targetAccessMode?: import('@aliyun-cyber-range/platform-api-client').OpenStackTargetAccessMode;
+  platformPortMappings?: import('@aliyun-cyber-range/platform-api-client').PlatformAccessEntry[];
   deploymentDetails?: Record<string, unknown> | null;
   createdAt: string;
   updatedAt?: string;

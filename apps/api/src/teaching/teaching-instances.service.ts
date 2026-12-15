@@ -1312,8 +1312,56 @@ export class TeachingInstancesService {
           });
           const restart = mode === 'single' ? await this.rebootList(tx, request, rows) : new Map();
           const power = mode === 'single' && query.view !== 'history' ? await this.powerList(tx, request, rows) : new Map<string, PowerAction>();
-          return { items: rows.map(row => ({ ...present(row), canReboot: false, rebootOperation: null, ...restart.get(row.id),
-            powerAction: restart.get(row.id)?.rebootOperation?.status === 'needs_review' ? null : power.get(row.id) ?? null })), total, page, pageSize };
+          const openStackRows = rows.filter(row => row.cloudProvider === 'openstack');
+          const openStackAccessByWorkspace = new Map<string, { targetAccessMode: OpenStackTargetAccessMode; grouped: Map<string, PlatformAccessEntry[]> }>();
+          if (openStackRows.length > 0 && this.portMappings) {
+            const byWs = new Map<string, string[]>();
+            for (const row of openStackRows) {
+              if (!row.cloudWorkspaceId) continue;
+              const list = byWs.get(row.cloudWorkspaceId) ?? [];
+              list.push(row.id);
+              byWs.set(row.cloudWorkspaceId, list);
+            }
+            const resourceTypes: Array<'single_vm' | 'single_container' | 'range_dnat' | 'range_vm'> =
+              mode === 'single' ? ['single_vm', 'single_container'] : ['range_dnat', 'range_vm'];
+            await Promise.all(
+              [...byWs.entries()].map(async ([wsId, ids]) => {
+                const [cfg, grouped] = await Promise.all([
+                  this.portMappings!.resolveWorkspaceAccessConfig(wsId),
+                  this.portMappings!.listActiveMappingsForResources(wsId, resourceTypes, ids),
+                ]).catch(() => [null, null] as const);
+                if (cfg && grouped) {
+                  openStackAccessByWorkspace.set(wsId, { targetAccessMode: cfg.targetAccessMode, grouped });
+                }
+              }),
+            );
+          }
+          return {
+            items: rows.map(row => {
+              const base = present(row);
+              const osState = row.cloudProvider === 'openstack' && row.cloudWorkspaceId
+                ? openStackAccessByWorkspace.get(row.cloudWorkspaceId)
+                : undefined;
+              const hideRawFip = osState?.targetAccessMode === 'platform_port_mapping';
+              const rowMappings = osState ? (osState.grouped.get(row.id) ?? []) : [];
+              return {
+                ...base,
+                ...(hideRawFip ? { ip: null } : {}),
+                ...(osState ? {
+                  accessMode: osState.targetAccessMode,
+                  targetAccessMode: osState.targetAccessMode,
+                  platformPortMappings: rowMappings,
+                } : {}),
+                canReboot: false,
+                rebootOperation: null,
+                ...restart.get(row.id),
+                powerAction: restart.get(row.id)?.rebootOperation?.status === 'needs_review' ? null : power.get(row.id) ?? null,
+              };
+            }),
+            total,
+            page,
+            pageSize,
+          };
         },
         { isolationLevel: 'RepeatableRead' },
       ),
@@ -1405,16 +1453,33 @@ export class TeachingInstancesService {
     return runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {
       const scope = await this.where(tx, request, mode);
       const row = await tx.rangeInstance.findFirst({ where: { id, ...scope }, select: {
-        cloudWorkspaceId: true, status: true, resourceSummary: true, powerControl: true, runtimeTopologyGraph: true,
+        cloudWorkspaceId: true, cloudProvider: true, status: true, resourceSummary: true, powerControl: true, runtimeTopologyGraph: true,
       } });
       if (!row) throw new NotFoundException('未找到可查看的班级实例。');
       const where = { cloudWorkspaceId: row.cloudWorkspaceId, rangeInstanceId: id };
-      const [total, items] = await Promise.all([
+      const [total, items, openStackPortState] = await Promise.all([
         tx.provisionJob.count({ where }),
         tx.provisionJob.findMany({ where, select: { id: true, jobType: true, status: true, createdAt: true, finishedAt: true },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: pageSize, skip: (page - 1) * pageSize }),
+        mode === 'range' && row.cloudProvider === 'openstack' && row.cloudWorkspaceId && this.portMappings
+          ? Promise.all([
+              this.portMappings.resolveWorkspaceAccessConfig(row.cloudWorkspaceId),
+              this.portMappings.listActiveMappingsForResources(row.cloudWorkspaceId, ['range_dnat', 'range_vm'], [id]),
+            ])
+              .then(([cfg, grouped]) => ({ targetAccessMode: cfg.targetAccessMode, entries: grouped.get(id) ?? [] }))
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
-      return { nodes: mode === 'range' ? teachingRangeNodes(row) : [], jobs: { total, items, page, pageSize } };
+      const rawNodes = mode === 'range' ? teachingRangeNodes(row) : [];
+      const nodes = openStackPortState
+        ? rawNodes.map(node => ({
+            ...node,
+            ...(openStackPortState.targetAccessMode === 'platform_port_mapping' ? { ip: null } : {}),
+            targetAccessMode: openStackPortState.targetAccessMode,
+            platformPortMappings: openStackPortState.entries.filter(m => m.nodeKey === node.id),
+          }))
+        : rawNodes;
+      return { nodes, jobs: { total, items, page, pageSize } };
     }, { isolationLevel: 'RepeatableRead' }));
   }
 

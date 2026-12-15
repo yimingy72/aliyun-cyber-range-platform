@@ -244,8 +244,11 @@ export class PlatformPortMappingService {
 
   private async runScopedForWorkspace<T>(cloudWorkspaceId: string, work: () => Promise<T>): Promise<T> {
     const scope = getCurrentCloudWorkspaceScope();
-    if (scope && ('system' in scope || scope.cloudWorkspaceId === cloudWorkspaceId)) {
-      return work();
+    if (scope) {
+      if ('system' in scope || scope.cloudWorkspaceId === cloudWorkspaceId) {
+        return work();
+      }
+      throw new ForbiddenException('禁止跨云工作空间访问平台端口映射。');
     }
     return runInSystemCloudWorkspaceScope(work);
   }

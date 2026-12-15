@@ -10,7 +10,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { AdminDataTable, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
 import { InstanceListRow } from './instance-list-row';
 import styles from './instance-list.module.css';
+import { CopyAddressButton } from './shared/platform-port-mappings';
 import { TableLoadingState } from './shared/table-loading-state';
+import type { PlatformAccessEntry } from '@/lib/admin-types';
 
 type NodeActionName = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'reset' | 'pack-image' | 'verify-dns';
 
@@ -34,6 +36,8 @@ type RangeInstanceWorkbenchNode = {
   statusLabel?: string;
   cloudStatus?: string;
   publicEntry?: { address: string; ports: string[] };
+  mappedEntries?: PlatformAccessEntry[];
+  hideRawPublicEntry?: boolean;
   subnetCidrs?: string[];
   ipAddresses?: string[];
   account?: string;
@@ -185,12 +189,20 @@ export function RangeInstanceNodeDirectory({
                 name: <strong className="block min-w-0 truncate" title={node.label}>{node.label}</strong>,
                 image: node.imageName || '暂无',
                 address: <div className="range-instance-address-cell">
-                  {node.publicEntry ? <>
+                  {node.mappedEntries?.length ? node.mappedEntries.map((entry) => (
+                    <span key={entry.id} className="flex min-w-0 items-center gap-1 font-mono text-xs text-foreground">
+                      <span className="truncate font-medium" title={`${entry.label} · ${entry.accessAddress} → :${entry.targetPort}`}>
+                        {entry.accessAddress}
+                        {entry.label ? ` (${entry.label})` : ''}
+                      </span>
+                      <CopyAddressButton value={entry.accessAddress} ariaLabel={`复制访问入口 ${entry.accessAddress}`} />
+                    </span>
+                  )) : !node.hideRawPublicEntry && node.publicEntry ? <>
                     <span className="font-medium text-foreground">{node.publicEntry.address}</span>
                     {node.publicEntry.ports.map((port) => <span key={port}>{port}</span>)}
                   </> : null}
                   {node.ipAddresses?.length ? node.ipAddresses.map((ip) => <span key={ip}>私网 · {ip}</span>)
-                    : !compact ? <span>暂无私网 IP</span> : !node.publicEntry ? <span>暂无记录</span> : null}
+                    : !compact ? <span>暂无私网 IP</span> : !(node.mappedEntries?.length || (!node.hideRawPublicEntry && node.publicEntry)) ? <span>暂无记录</span> : null}
                 </div>,
                 account: allowCredentials && (node.kind === 'container' ? (
                   <span className="text-muted-foreground">—</span>

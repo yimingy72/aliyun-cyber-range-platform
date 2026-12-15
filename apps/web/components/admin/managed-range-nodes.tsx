@@ -11,6 +11,8 @@ import { AdminNotice } from './shared/admin-notice';
 import { TeachingInstancePower } from './teaching-instance-power';
 import { teachingErrorMessage } from './teaching-workspace-scope';
 import { useTheoryRead, type useTheoryRequest } from './theory/workspace';
+import { isPlatformPortMappingMode } from './shared/platform-port-mappings';
+import type { OpenStackTargetAccessMode, PlatformAccessEntry } from '@/lib/admin-types';
 
 const ClassHostDialog = dynamic(() => import('./class-host-access').then(module => module.ClassHostDialog));
 const Recovery = dynamic(() => import('./teaching-environment-recovery').then(module => module.TeachingEnvironmentRecovery));
@@ -18,7 +20,14 @@ const TeachingNodeDirectory = dynamic(() => import('./range-instance-node-direct
 const nodeStates: Record<string, string> = { running: '运行中', stopped: '已停机', starting: '开机中', stopping: '停机中', destroyed: '已回收' };
 const nodePowerLabels = { start: '开机', stop: '停机', reboot: '重启' };
 type NodePowerAction = keyof typeof nodePowerLabels;
-export type InstanceNode = { id: string; label: string; state: string | null; ip: string | null };
+export type InstanceNode = {
+  id: string;
+  label: string;
+  state: string | null;
+  ip: string | null;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
+};
 type NodePowerView = {
   version: string;
   nodes: { id: string; name?: string; state: string; ip?: string | null; canStart: boolean; canStop: boolean; canReboot: boolean;
@@ -36,7 +45,7 @@ export function ManagedRangeNodes({ nodes, endpoint, request, canControl, resetD
   const [observe, setObserve] = useState(openWithFacts);
   const [selection, setSelection] = useState<{ node: NodePowerView['nodes'][number]; version: string; action?: NodePowerAction } | null>(null);
   const live = useTheoryRead<NodePowerView>(request, observe && canControl ? `${endpoint}/node-power` : null, true);
-  const displayed = nodes ?? (openWithFacts && live.data ? live.data.nodes.map(node => ({ id: node.id, label: node.name || node.id, state: node.state, ip: null })) : undefined);
+  const displayed: InstanceNode[] | undefined = nodes ?? (openWithFacts && live.data ? live.data.nodes.map(node => ({ id: node.id, label: node.name || node.id, state: node.state, ip: null })) : undefined);
   const displayedById = new Map(displayed?.map(node => [node.id, node]));
   const current = new Map(live.data?.nodes.map(node => [node.id, node]));
   const selected = selection?.node;
@@ -58,9 +67,17 @@ export function ManagedRangeNodes({ nodes, endpoint, request, canControl, resetD
       nodes={(displayed ?? []).map(node => {
         const liveNode = current.get(node.id);
         const state = liveNode?.state ?? node.state;
-        const ip = liveNode ? liveNode.ip : node.ip;
-        return { id: node.id, label: node.label, kind: 'ecs', statusLabel: state && nodeStates[state] || '待核验',
-          publicEntry: ip ? { address: ip, ports: [] } : undefined };
+        const hideRaw = isPlatformPortMappingMode(node);
+        const ip = hideRaw ? null : (liveNode ? liveNode.ip : node.ip);
+        return {
+          id: node.id,
+          label: node.label,
+          kind: 'ecs',
+          statusLabel: state && nodeStates[state] || '待核验',
+          publicEntry: ip ? { address: ip, ports: [] } : undefined,
+          ...(hideRaw ? { hideRawPublicEntry: true } : {}),
+          ...(node.platformPortMappings?.length ? { mappedEntries: node.platformPortMappings } : {}),
+        };
       })}
       renderActions={connect || resetDeadline || (canControl && live.data && !live.error) ? nodeId => {
         const node = current.get(nodeId);

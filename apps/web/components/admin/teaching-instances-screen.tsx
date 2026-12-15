@@ -33,6 +33,8 @@ import { teachingErrorMessage, useTeachingWorkspaceScope } from './teaching-work
 import { taskKindLabel, type TaskKind } from './theory/assessment-model';
 import { dateLabel, reason, useTheoryRead, useTheoryRequest, type PageData } from './theory/workspace';
 import { useTeachingClassCatalog } from './use-teaching-class-catalog';
+import { PlatformMappedEntryCell, isPlatformPortMappingMode } from './shared/platform-port-mappings';
+import type { OpenStackTargetAccessMode, PlatformAccessEntry } from '@/lib/admin-types';
 
 const ClassHostDialog = dynamic(() => import('./class-host-access').then(module => module.ClassHostDialog));
 const InstanceExpiryDialog = dynamic(() => import('./instance-expiry-dialog').then(module => module.InstanceExpiryDialog));
@@ -49,6 +51,7 @@ export type TeachingInstanceRow = {
   id: string; name: string; status: string; classId: string; className: string; username: string;
   questionName: string; taskId: string; taskName: string; taskKind?: TaskKind; round: number; deadline: string; version: string;
   powerState: string | null; powerAction?: TeachingPowerAction | null; ip: string | null; nodeCount: number | null;
+  accessMode?: OpenStackTargetAccessMode; targetAccessMode?: OpenStackTargetAccessMode; platformPortMappings?: PlatformAccessEntry[];
   canReboot?: boolean; rebootOperation?: RebootReceipt | null;
   job: { type: string; status: string; updatedAt: string } | null;
 };
@@ -403,7 +406,9 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
                 <time className="whitespace-normal" dateTime={row.deadline}>截止 {dateLabel(row.deadline)}</time>
               </div></>
             : column.id === 'status' ? <InstanceStatus row={row} />
-            : column.id === 'connection' ? <AdminDataTableText className={styles.connection}>{(mode === 'single' ? row.ip : row.nodeCount) ?? '—'}</AdminDataTableText>
+            : column.id === 'connection' ? (mode === 'single' && isPlatformPortMappingMode(row)
+              ? <PlatformMappedEntryCell entries={row.platformPortMappings} emptyText="—" />
+              : <AdminDataTableText className={styles.connection}>{(mode === 'single' ? row.ip : row.nodeCount) ?? '—'}</AdminDataTableText>)
             : column.id === 'deadline' ? <AdminDataTableText asChild className="font-mono text-xs"><time dateTime={row.deadline}>{dateLabel(row.deadline)}</time></AdminDataTableText>
             : column.id === 'actions' ? <div className="flex items-center gap-1.5">
               <Button id={`teaching-detail-${row.id}`} type="button" size="xs" variant="link" className="font-semibold text-[var(--brand-primary)]"
@@ -440,11 +445,13 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
         : !list.data ? <p role="status">正在核对实例状态…</p>
         : !selected ? <AdminNotice tone="info">此实例已不在当前列表，请返回核对当前或历史实例。</AdminNotice>
         : (() => {
-          const extraMetric: [string, React.ReactNode] | null = mode === 'single' && selected.ip
-            ? ['IP 地址', <span key="ip" className="font-mono text-xs tabular-nums">{selected.ip}</span>]
-            : mode === 'range' && selected.nodeCount !== null
-              ? ['节点数', <span key="nodes" className="font-mono text-xs tabular-nums">{selected.nodeCount}</span>]
-              : null;
+          const extraMetric: [string, React.ReactNode] | null = mode === 'single' && isPlatformPortMappingMode(selected)
+            ? ['平台映射入口', <PlatformMappedEntryCell key="pm" entries={selected.platformPortMappings} showAll emptyText="暂无" />]
+            : mode === 'single' && selected.ip
+              ? ['IP 地址', <span key="ip" className="font-mono text-xs tabular-nums">{selected.ip}</span>]
+              : mode === 'range' && selected.nodeCount !== null
+                ? ['节点数', <span key="nodes" className="font-mono text-xs tabular-nums">{selected.nodeCount}</span>]
+                : null;
           const canRebuild = selection.version === undefined && context.writableWorkspace && api.allowed('teaching.instance.rebuild', selected.classId);
           const canSchedule = teachingTiming && api.allowed('teaching.instance.schedule', selected.classId);
           const canExpiry = teachingTiming && api.allowed('teaching.instance.expiry', selected.classId);

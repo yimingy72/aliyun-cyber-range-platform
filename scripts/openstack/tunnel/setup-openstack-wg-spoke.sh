@@ -188,18 +188,18 @@ validate_inputs() {
   fi
 }
 
-detect_outbound_interface() {
+detect_outbound_interface_for_cidr() {
+  local target_cidr="${1:-}"
   if [[ -n "$OPENSTACK_OUT_IFACE" ]]; then
     printf '%s' "$OPENSTACK_OUT_IFACE"
     return
   fi
-  local first_fip="${OPENSTACK_FIP_CIDR%%,*}"
-  local probe_ip="${first_fip%%/*}"
+  local probe_ip="${target_cidr%%/*}"
+  if [[ -z "$probe_ip" ]]; then
+    return
+  fi
   local detected=""
   detected="$(ip -4 route get "$probe_ip" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}' || true)"
-  if [[ -z "$detected" ]]; then
-    detected="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}' || true)"
-  fi
   if [[ -n "$detected" && "$detected" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$ && "$detected" != "$WG_INTERFACE" ]]; then
     printf '%s' "$detected"
   fi
@@ -265,16 +265,9 @@ write_config() {
   local spoke_private
   spoke_private="$(tr -d '\r\n' < "$priv_key")"
 
-  local out_iface
-  out_iface="$(detect_outbound_interface)"
-  local out_flag=""
-  if [[ -n "$out_iface" ]]; then
-    validate_iface_name "detected outbound interface" "$out_iface"
-    out_flag="-o ${out_iface} "
-  fi
-  log "Outbound interface toward OpenStack subnets: ${out_iface:-<auto by routing table>}"
-
   # Split comma-separated CIDRs and emit one explicit iptables rule per validated CIDR.
+  # Probe outbound interface per CIDR (unless OPENSTACK_OUT_IFACE is explicitly pinned)
+  # so dual-NIC OpenStack Spokes with separate mgmt and FIP networks route accurately.
   local all_cidrs=()
   local mgmt_items=() fip_items=()
   IFS=',' read -r -a mgmt_items <<< "$OPENSTACK_MGMT_CIDR"
@@ -285,6 +278,14 @@ write_config() {
   local post_down_lines=()
   local cidr
   for cidr in "${all_cidrs[@]}"; do
+    local cidr_out_iface=""
+    cidr_out_iface="$(detect_outbound_interface_for_cidr "$cidr")"
+    local out_flag=""
+    if [[ -n "$cidr_out_iface" ]]; then
+      validate_iface_name "detected outbound interface for ${cidr}" "$cidr_out_iface"
+      out_flag="-o ${cidr_out_iface} "
+    fi
+    log "Outbound interface for ${cidr}: ${cidr_out_iface:-<auto by routing table>}"
     post_up_lines+=("iptables -C FORWARD -i %i ${out_flag}-d ${cidr} -j ACCEPT 2>/dev/null || iptables -A FORWARD -i %i ${out_flag}-d ${cidr} -j ACCEPT")
     post_up_lines+=("iptables -t nat -C POSTROUTING ${out_flag}-s ${WG_HUB_TUNNEL_SUBNET} -d ${cidr} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING ${out_flag}-s ${WG_HUB_TUNNEL_SUBNET} -d ${cidr} -j MASQUERADE")
     post_down_lines+=("iptables -D FORWARD -i %i ${out_flag}-d ${cidr} -j ACCEPT 2>/dev/null || true")

@@ -56,12 +56,16 @@ import type {
   DeleteCloudAccountResult,
   ImageExportTask,
   LaunchOpenStackSingleContainerInput,
+  CreatePlatformPortMappingInput,
   OpenStackBackupEntry,
   OpenStackConnectionTestInput,
   OpenStackConnectionTestResult,
   OpenStackContainerImage,
   OpenStackContainerImageListResponse,
   OpenStackContainerLease,
+  OpenStackTargetAccessMode,
+  PlatformAccessEntry,
+  PlatformPortMappingResourceType,
   OpenStackDiscoverInput,
   OpenStackDiscoveryPayload,
   OpenStackPricingListResponse,
@@ -1594,9 +1598,52 @@ export async function fetchOpenStackContainerHosts(apiBaseUrl: string, token: st
 
 export async function fetchOpenStackContainerLeases(apiBaseUrl: string, token: string, includeReleased = false) {
   const query = includeReleased ? '?includeReleased=true' : '';
-  return readJson<{ items: OpenStackContainerLease[] }>(await fetch(`${apiBaseUrl}/admin/openstack/containers/leases${query}`, {
+  return readJson<{ targetAccessMode?: OpenStackTargetAccessMode; items: OpenStackContainerLease[] }>(await fetch(`${apiBaseUrl}/admin/openstack/containers/leases${query}`, {
     headers: createAdminHeaders(token),
   }));
+}
+
+export async function fetchOpenStackPortMappings(
+  apiBaseUrl: string,
+  token: string,
+  query?: { resourceType?: PlatformPortMappingResourceType; resourceId?: string },
+) {
+  const params = new URLSearchParams();
+  if (query?.resourceType) params.set('resourceType', query.resourceType);
+  if (query?.resourceId) params.set('resourceId', query.resourceId);
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return readJson<{ targetAccessMode: OpenStackTargetAccessMode; items: PlatformAccessEntry[] }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings${suffix}`, {
+      headers: createAdminHeaders(token),
+    }),
+  );
+}
+
+export async function createOpenStackPortMapping(
+  apiBaseUrl: string,
+  token: string,
+  payload: CreatePlatformPortMappingInput,
+) {
+  return readJson<PlatformAccessEntry>(
+    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings`, {
+      method: 'POST',
+      headers: createAdminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function deleteOpenStackPortMapping(
+  apiBaseUrl: string,
+  token: string,
+  id: string,
+) {
+  return readJson<{ ok: true; id: string; released: boolean }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: createAdminHeaders(token),
+    }),
+  );
 }
 
 export async function launchOpenStackSingleContainer(apiBaseUrl: string, token: string, payload: LaunchOpenStackSingleContainerInput) {

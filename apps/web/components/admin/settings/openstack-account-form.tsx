@@ -10,6 +10,7 @@ import type {
   OpenStackDiscoveryPayload,
   OpenStackEndpointOverrideKey,
   OpenStackProviderConfig,
+  OpenStackTargetAccessMode,
   SaveCloudAccountInput,
 } from '@/lib/admin-types';
 import { Button } from '@/components/ui/button';
@@ -34,6 +35,8 @@ export type OpenStackFormState = {
   externalNetworkName: string;
   endpointInterface: 'public' | 'internal';
   powerStopMode: 'os-stop' | 'shelve';
+  targetAccessMode: OpenStackTargetAccessMode;
+  platformIngressHost: string;
   bootFromVolume: boolean;
   insecure: boolean;
   caCert: string;
@@ -91,6 +94,8 @@ export function createEmptyOpenStackForm(context?: CloudAccountContext | null, d
     externalNetworkName: cfg?.externalNetworkName ?? '',
     endpointInterface: cfg?.endpointInterface ?? 'public',
     powerStopMode: cfg?.powerStopMode ?? 'os-stop',
+    targetAccessMode: cfg?.targetAccessMode === 'platform_port_mapping' ? 'platform_port_mapping' : 'direct_fip',
+    platformIngressHost: cfg?.platformIngressHost ?? '',
     bootFromVolume: Boolean(cfg?.bootFromVolume),
     insecure: Boolean(cfg?.insecure),
     caCert: cfg?.caCert ?? '',
@@ -170,6 +175,10 @@ export function buildOpenStackProviderConfig(state: OpenStackFormState): OpenSta
     ...(state.externalNetworkName.trim() ? { externalNetworkName: state.externalNetworkName.trim() } : {}),
     endpointInterface: state.endpointInterface,
     powerStopMode: state.powerStopMode,
+    targetAccessMode: state.targetAccessMode,
+    ...(state.targetAccessMode === 'platform_port_mapping' && state.platformIngressHost.trim()
+      ? { platformIngressHost: state.platformIngressHost.trim() }
+      : {}),
     bootFromVolume: state.bootFromVolume,
     insecure: state.insecure,
     ...(state.caCert.trim() ? { caCert: state.caCert.trim() } : {}),
@@ -548,6 +557,40 @@ export function OpenStackAccountFormFields({
 
         {showAdvanced ? (
           <div className="grid gap-3 border-t border-border/60 p-3 sm:grid-cols-2">
+            <div className={`grid gap-1.5 ${state.targetAccessMode === 'platform_port_mapping' ? '' : 'sm:col-span-2'}`}>
+              <Label htmlFor="openstack-target-access-mode">靶机外部访问模式</Label>
+              <AdminSelectField
+                id="openstack-target-access-mode"
+                ariaLabel="靶机外部访问模式"
+                disabled={disabled || testing}
+                value={state.targetAccessMode}
+                options={[
+                  { label: '直连 OpenStack 浮动 IP（同网段/局域网）', value: 'direct_fip' },
+                  { label: '通过平台统一端口映射（云上平台 + 远程 OpenStack）', value: 'platform_port_mapping' },
+                ]}
+                onValueChange={value =>
+                  onChange({
+                    ...state,
+                    targetAccessMode: value === 'platform_port_mapping' ? 'platform_port_mapping' : 'direct_fip',
+                  })
+                }
+              />
+            </div>
+
+            {state.targetAccessMode === 'platform_port_mapping' ? (
+              <div className="grid gap-1.5">
+                <Label htmlFor="openstack-platform-ingress-host">平台对外访问主机（IP / 域名）</Label>
+                <Input
+                  id="openstack-platform-ingress-host"
+                  name="platformIngressHost"
+                  disabled={disabled || testing}
+                  placeholder="留空默认使用平台主地址，如 localhost 或 range.school.edu"
+                  value={state.platformIngressHost}
+                  onChange={e => onChange({ ...state, platformIngressHost: e.target.value })}
+                />
+              </div>
+            ) : null}
+
             <div className="grid gap-1.5">
               <Label htmlFor="openstack-endpoint-interface">接口类型（Endpoint Interface）</Label>
               <AdminSelectField

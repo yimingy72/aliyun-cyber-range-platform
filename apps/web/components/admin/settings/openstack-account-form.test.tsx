@@ -157,4 +157,51 @@ describe('OpenStackAccountFormFields remote OpenStack hardening config', () => {
     const parsed = JSON.parse(screen.getByTestId('serialized-config').textContent || '{}');
     expect(parsed.containerHostPool).toEqual({ externalPlatformMode: false });
   });
+
+  it('hydrates and updates targetAccessMode and platformIngressHost in advanced settings', () => {
+    const existing = createEmptyOpenStackForm({
+      id: 'ctx-pm',
+      provider: 'openstack',
+      accountUid: 'aabbccdd:proj1',
+      regionId: 'RegionOne',
+      zoneId: 'nova',
+      displayName: 'Remote Lab',
+      isActive: true,
+      status: 'ready',
+      imageImportBucket: '',
+      bucketStatus: 'unconfigured',
+      lastError: null,
+      lastVerifiedAt: null,
+      createdAt: '2026-12-15T00:00:00Z',
+      updatedAt: '2026-12-15T00:00:00Z',
+      providerConfig: {
+        authUrl: 'https://keystone.dc2.example.com:5000/v3',
+        authType: 'application_credential',
+        targetAccessMode: 'platform_port_mapping',
+        platformIngressHost: 'range.school.edu',
+      },
+    });
+
+    expect(existing.targetAccessMode).toBe('platform_port_mapping');
+    expect(existing.platformIngressHost).toBe('range.school.edu');
+
+    render(<StatefulHarness initial={existing} />);
+    fireEvent.click(screen.getByRole('button', { name: /高级配置/ }));
+
+    const hostInput = screen.getByLabelText(/平台对外访问主机/) as HTMLInputElement;
+    expect(hostInput.value).toBe('range.school.edu');
+
+    fireEvent.change(hostInput, { target: { value: 'localhost' } });
+    let parsed = JSON.parse(screen.getByTestId('serialized-config').textContent || '{}');
+    expect(parsed.targetAccessMode).toBe('platform_port_mapping');
+    expect(parsed.platformIngressHost).toBe('localhost');
+
+    const rebuiltDirect = buildOpenStackProviderConfig({
+      ...existing,
+      targetAccessMode: 'direct_fip',
+      platformIngressHost: 'localhost',
+    });
+    expect(rebuiltDirect.targetAccessMode).toBe('direct_fip');
+    expect(rebuiltDirect.platformIngressHost).toBeUndefined();
+  });
 });

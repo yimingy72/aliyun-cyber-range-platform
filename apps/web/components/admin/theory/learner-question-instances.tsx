@@ -19,6 +19,8 @@ import { TeachingInstancePower, type TeachingPowerAction } from '../teaching-ins
 import { useAdminSession } from '../use-admin-session';
 import { LearnerEnvironmentLaunch, type LearnerEnvironment } from './learner-environment-launch';
 import { ErrorMessage, useTheoryRead, type useTheoryRequest } from './workspace';
+import { isPlatformPortMappingMode } from '../shared/platform-port-mappings';
+import type { OpenStackTargetAccessMode, PlatformAccessEntry } from '@/lib/admin-types';
 
 type Entry = { ip: string; ports: number[] };
 const nodeStates = { running: '运行中', stopped: '已停机', starting: '启动中', stopping: '停机中', unknown: '状态待核对' };
@@ -27,6 +29,9 @@ type Node = {
   name: string;
   state: keyof typeof nodeStates;
   kind?: 'vm' | 'container';
+  accessMode?: OpenStackTargetAccessMode;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
   entries: Entry[];
   canStart: boolean;
   canStop: boolean;
@@ -44,6 +49,9 @@ type Instance = {
   version: string;
   mode?: 'single' | 'range';
   kind?: 'vm' | 'container';
+  accessMode?: OpenStackTargetAccessMode;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
   action: TeachingPowerAction | null;
   canReboot?: boolean;
   canRelease?: boolean;
@@ -56,18 +64,45 @@ type Instance = {
   nodes?: Node[];
 };
 
-function Entries({ entries }: { entries?: Entry[] }) {
+function Entries({
+  entries,
+  platformPortMappings,
+  usePlatformPortMapping = false,
+}: {
+  entries?: Entry[];
+  platformPortMappings?: PlatformAccessEntry[];
+  usePlatformPortMapping?: boolean;
+}) {
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState(false);
-  async function copyIp(ip: string) {
+  async function copyAddress(value: string) {
     setCopied(null);
     setError(false);
     try {
-      await navigator.clipboard.writeText(ip);
-      setCopied(ip);
+      await navigator.clipboard.writeText(value);
+      setCopied(value);
     } catch {
       setError(true);
     }
+  }
+  if (usePlatformPortMapping) {
+    const mappings = platformPortMappings ?? [];
+    if (!mappings.length) return <span className="text-xs text-muted-foreground">暂无映射入口</span>;
+    return <div>
+      {mappings.map((mapping) => {
+        const displayLabel = mapping.label?.trim() || (mapping.resourceType === 'range_dnat' ? 'Web/DNAT' : `TCP :${mapping.targetPort}`);
+        return <dl key={mapping.id} className={styles.entryPair}>
+          <div><dt>{displayLabel}</dt><dd className="flex items-center gap-1 font-mono">
+            <span className="min-w-0">{mapping.accessAddress}</span>
+            <Button size="icon-sm" variant="ghost" aria-label={`复制访问入口 ${mapping.accessAddress}`} title={copied === mapping.accessAddress ? '已复制访问入口' : '复制访问入口'}
+              onClick={() => void copyAddress(mapping.accessAddress)}>{copied === mapping.accessAddress ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</Button>
+          </dd></div>
+        </dl>;
+      })}
+      <span role="status" className={error ? 'text-xs text-destructive' : 'sr-only'}>
+        {error ? '复制失败，请手动选中地址复制。' : copied ? `已复制 ${copied}` : ''}
+      </span>
+    </div>;
   }
   if (!entries?.length) return <span className="text-xs text-muted-foreground">暂无访问地址</span>;
   return <div>
@@ -75,7 +110,7 @@ function Entries({ entries }: { entries?: Entry[] }) {
       <div><dt>IP 地址</dt><dd className="flex items-center gap-1">
         <span className="min-w-0">{entry.ip}</span>
         <Button size="icon-sm" variant="ghost" aria-label={`复制 IP 地址 ${entry.ip}`} title={copied === entry.ip ? '已复制 IP 地址' : '复制 IP 地址'}
-          onClick={() => void copyIp(entry.ip)}>{copied === entry.ip ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</Button>
+          onClick={() => void copyAddress(entry.ip)}>{copied === entry.ip ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</Button>
       </dd></div>
       <div><dt>端口</dt><dd>{entry.ports.length ? entry.ports.join('、') : '未配置'}</dd></div>
     </dl>)}
@@ -151,21 +186,38 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
   return <section aria-label="本题环境" className={styles.environment}>
     <div className={styles.envTools}><h3>本题环境</h3>
     {data.environment && <LearnerEnvironmentLaunch key={scope} endpoint={endpoint} scope={scope} request={api.request} refresh={retry} environment={data.environment} hasInstance={activeInstances.length > 0}
-      waitingForEntry={data.environment.source === 'ready' && activeInstances.some(row => row.mode !== 'range' && ['pending_create', 'creating', 'running'].includes(row.state) && !row.entries?.length)} />}</div>
+      waitingForEntry={data.environment.source === 'ready' && activeInstances.some(row => row.mode !== 'range' && ['pending_create', 'creating', 'running'].includes(row.state) && !row.entries?.length && !row.platformPortMappings?.length)} />}</div>
     {accessError ? <AdminNotice tone="error">{accessError}</AdminNotice> : null}
     {data.items.length > 0 && <ul aria-label="本题靶机" className={styles.hostGroup}>
       {data.items.map(row => {
         const address = `${endpoint}/${encodeURIComponent(row.id)}`;
-        if (row.mode === 'range') return <li key={`${scope}:${row.id}`} className="grid gap-2">
+        if (row.mode === 'range') {
+          const rangeUsePortMapping = isPlatformPortMappingMode(row);
+          const matchedNodeMappingIds = new Set(
+            (row.nodes ?? []).flatMap((node) => (node.platformPortMappings ?? []).map((m) => m.id)),
+          );
+          const sharedRangeMappings = rangeUsePortMapping
+            ? (row.platformPortMappings ?? []).filter((m) => !matchedNodeMappingIds.has(m.id))
+            : [];
+          return <li key={`${scope}:${row.id}`} className="grid gap-2">
           <div className={styles.rangeTools}><strong className="text-sm">编排节点</strong><StatusBadge status={row.state} />
             <Button type="button" size="sm" variant="ghost" onClick={retry}>核对节点状态</Button>
             <TeachingInstancePower range request={api.request} scope={scope} instanceId={row.id} version={row.version} learnerBase={address} canRelease={row.canRelease} canRecreate={data.environment?.source === 'ready'} onRefresh={retry} />
           </div>
+          {sharedRangeMappings.length > 0 ? (
+            <div className={styles.hostLine}>
+              <div className={styles.hostName}>
+                <strong className="text-sm">平台映射入口</strong>
+              </div>
+              <Entries platformPortMappings={sharedRangeMappings} usePlatformPortMapping />
+            </div>
+          ) : null}
           {!!row.nodes?.length && <ul aria-label="题面节点" className={styles.hostGroup}>
             {row.nodes.map(node => {
               const isContainerNode = node.kind === 'container' || Boolean(node.canExecTerminal);
               const isRunningNode = node.state === 'running';
               const nodeAccessKey = `${row.id}:${node.id}`;
+              const nodeUsePortMapping = rangeUsePortMapping || isPlatformPortMappingMode(node);
               return <li key={node.id} aria-label={node.name} className={styles.hostLine}>
                 <div className={styles.hostName}>
                   <strong className="break-words text-sm">{node.name}</strong>
@@ -174,7 +226,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
                     {isContainerNode ? <Badge variant="secondary">容器</Badge> : null}
                   </div>
                 </div>
-                <Entries entries={node.entries} />
+                <Entries entries={node.entries} platformPortMappings={node.platformPortMappings} usePlatformPortMapping={nodeUsePortMapping} />
                 <div className="flex flex-wrap items-center gap-1.5">
                   {!isContainerNode && isRunningNode && (node.canOpenVnc || node.vncUrl) ? (
                     <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === nodeAccessKey}
@@ -201,9 +253,11 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
             })}
           </ul>}
         </li>;
+        }
         const isContainerInstance = row.kind === 'container' || Boolean(row.canExecTerminal);
         const isRunningInstance = row.state === 'running' || row.state === 'active';
         const displayName = row.id === generatedSingleId ? '本题靶机' : row.name;
+        const singleUsePortMapping = isPlatformPortMappingMode(row);
         return <li key={`${scope}:${row.id}`} className={styles.hostLine}>
           <div className={styles.hostName}>
             <span className="break-all text-sm font-medium">{displayName}</span>
@@ -212,7 +266,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
               {isContainerInstance ? <Badge variant="secondary">容器</Badge> : null}
             </div>
           </div>
-          <Entries entries={row.entries} />
+          <Entries entries={row.entries} platformPortMappings={row.platformPortMappings} usePlatformPortMapping={singleUsePortMapping} />
           <div className="flex flex-wrap items-center gap-1.5">
             {!isContainerInstance && isRunningInstance && (row.canOpenVnc || row.vncUrl) ? (
               <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === row.id}

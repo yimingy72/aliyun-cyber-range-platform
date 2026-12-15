@@ -22,7 +22,7 @@ import { StatusBadge } from './shared/status-badge';
 import React from 'react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Camera, Check, ChevronDown, ChevronRight, ClipboardList, Copy, ExternalLink, Monitor, Package, Play, Plus, Power, RotateCw, Terminal, Trash2 } from 'lucide-react';
+import { Camera, Check, ChevronDown, ChevronRight, ClipboardList, Copy, ExternalLink, Monitor, Network, Package, Play, Plus, Power, RotateCw, Terminal, Trash2 } from 'lucide-react';
 
 import {
   AdminApiError,
@@ -61,6 +61,7 @@ import type {
   OpenStackContainerImage,
   OpenStackContainerLease,
   OpenStackDiscoveryPayload,
+  OpenStackTargetAccessMode,
   PlatformImageAsset,
   PlatformImageAssetListPayload,
   ProvisionJob,
@@ -77,16 +78,17 @@ import {
   useAdminPageSize,
 } from './admin-pagination';
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
-import {
-  AdminDataTable,
-  AdminDataTableRevalidationNotice,
-  AdminDataTableState,
-  AdminDataTableText,
-  type AdminDataColumn,
-} from './shared/admin-data-table';
+import { AdminDataTable, AdminDataTableRevalidationNotice, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
 import { AdminDialog, type AdminDialogSize } from './shared/admin-dialog';
 import { AdminSelectField } from './shared/admin-select-field';
+import {
+  ManagePortMappingsDialog,
+  PlatformMappedEntryCell,
+  formatPlatformAccessDisplay,
+  isPlatformPortMappingMode,
+  parseExtraMappedPortsInput,
+} from './shared/platform-port-mappings';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminActionNotice } from './shared/admin-action-notice';
@@ -149,6 +151,7 @@ type CreateDialogState = {
   expiresAt: string;
   password: string;
   quantity: string;
+  extraMappedPorts: string;
   remark: string;
 };
 
@@ -174,6 +177,7 @@ type SingleInstanceRows = {
   instances: RangeInstance[];
   jobs: ProvisionJob[];
   containerLeases: OpenStackContainerLease[];
+  openStackTargetAccessMode?: OpenStackTargetAccessMode;
 };
 
 type UnifiedSingleRow =
@@ -424,6 +428,19 @@ function getBatchImageSpecLabel(group: SingleInstanceBatchGroup) {
 }
 
 function getPublicIp(instance: RangeInstance) {
+  if (isPlatformPortMappingMode(instance)) {
+    const mappings = instance.platformPortMappings ?? [];
+    if (mappings.length === 0) return '暂无';
+    return mappings.map((entry) => formatPlatformAccessDisplay(entry)).join('; ');
+  }
+  return instance.accessEntry?.publicIp?.trim() || '暂无';
+}
+
+function renderVmPublicIp(instance: RangeInstance, showAll = false, history = false) {
+  if (isPlatformPortMappingMode(instance)) {
+    const emptyText = !history && instance.status === 'running' ? '映射待分配' : '暂无';
+    return <PlatformMappedEntryCell entries={instance.platformPortMappings} showAll={showAll} emptyText={emptyText} />;
+  }
   return instance.accessEntry?.publicIp?.trim() || '暂无';
 }
 
@@ -432,6 +449,17 @@ function getBatchPublicIps(group: SingleInstanceBatchGroup) {
 }
 
 function renderBatchPublicIp(group: SingleInstanceBatchGroup) {
+  const hasMapped = group.instances.some((instance) => isPlatformPortMappingMode(instance));
+  if (hasMapped) {
+    const mappedEntries = group.instances.flatMap((instance) => instance.platformPortMappings ?? []);
+    const uniqueAddresses = [...new Set(mappedEntries.map((entry) => formatPlatformAccessDisplay(entry)))];
+    if (uniqueAddresses.length === 0) return '暂无';
+    if (uniqueAddresses.length === 1) {
+      return <PlatformMappedEntryCell entries={[mappedEntries[0]!]} />;
+    }
+    const label = `${uniqueAddresses.length} 个映射入口`;
+    return <AdminDataTableText tooltipContent={uniqueAddresses.join('、')}>{label}</AdminDataTableText>;
+  }
   const publicIps = getBatchPublicIps(group);
   if (publicIps.length === 0) return '暂无';
   if (publicIps.length === 1) return publicIps[0];
@@ -618,6 +646,7 @@ function buildDefaultDialogState(platformImages: PlatformImageAsset[], provider:
     expiresAt: '',
     password: '',
     quantity: '1',
+    extraMappedPorts: '',
     remark: '',
   };
 }
@@ -738,6 +767,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [containerSnapshotBusy, setContainerSnapshotBusy] = useState(false);
   const [containerSnapshotError, setContainerSnapshotError] = useState<string | null>(null);
   const [containerDestroyTarget, setContainerDestroyTarget] = useState<OpenStackContainerLease | null>(null);
+  const [portMappingTarget, setPortMappingTarget] = useState<RangeInstance | null>(null);
   const cachedActiveRows = listCache?.read<SingleInstanceRows>(apiBaseUrl, session.token, `single-instances:active${ownerSuffix}${authorizationSuffix}`);
   const cachedHistoryRows = listCache?.read<SingleInstanceRows>(apiBaseUrl, session.token, `single-instances:history${ownerSuffix}${authorizationSuffix}`);
   const cachedPlatformImages = canProvision && canReadImages ? screenCache?.read<PlatformImageAssetListPayload>(
@@ -752,6 +782,9 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [batchGroups, setBatchGroups] = useState<SingleInstanceBatchGroup[]>(() => cachedCurrentRows?.data.batchGroups ?? []);
   const [jobs, setJobs] = useState<ProvisionJob[]>(() => cachedCurrentRows?.data.jobs ?? []);
   const [containerLeases, setContainerLeases] = useState<OpenStackContainerLease[]>(() => cachedCurrentRows?.data.containerLeases ?? []);
+  const [openStackTargetAccessMode, setOpenStackTargetAccessMode] = useState<OpenStackTargetAccessMode | undefined>(
+    () => cachedCurrentRows?.data.openStackTargetAccessMode,
+  );
   const [platformImages, setPlatformImages] = useState<PlatformImageAsset[]>(() =>
     [...new Map([...(cachedPlatformImages?.data.items ?? []), ...(cachedMyImages?.data.items ?? [])].map((item) => [item.id, item])).values()]);
   const [hasLoadedPlatformImages, setHasLoadedPlatformImages] = useState(Boolean(cachedPlatformImages && (!canReadPrivateImages || cachedMyImages)));
@@ -826,7 +859,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   useEffect(() => { if (!isPageActive) setInstanceNotice(null); }, [isPageActive]);
   const [packTasksSourceId, setPackTasksSourceId] = useState<string | undefined>();
   const packPendingRef = useRef<string | null>(null);
-  useEffect(() => { setPackImageDialog(null); setPackImageError(null); setPendingActionInstanceId(null); setPackTasksOpen(false); setPackTaskId(null); setPackTasksSourceId(undefined); setPackImageUnconfirmed(false); setInstanceNotice(null); }, [launchScope]);
+  useEffect(() => { setPackImageDialog(null); setPackImageError(null); setPendingActionInstanceId(null); setPackTasksOpen(false); setPackTaskId(null); setPackTasksSourceId(undefined); setPackImageUnconfirmed(false); setInstanceNotice(null); setPortMappingTarget(null); setOpenStackTargetAccessMode(undefined); }, [launchScope]);
   const [listPages, setListPages] = useState<Record<ListMode, number>>({ active: 1, history: 1 });
   const instanceTypeAvailabilityRequestRef = useRef(0);
   const listRequestIdRef = useRef(0);
@@ -860,9 +893,9 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         supportsSingleContainers && source !== 'class'
           ? fetchOpenStackContainerLeases(apiBaseUrl, token, nextListMode === 'history').catch((failure: unknown) => {
               if (isUnauthorizedError(failure)) throw failure;
-              return { items: [] as OpenStackContainerLease[] };
+              return { targetAccessMode: undefined as OpenStackTargetAccessMode | undefined, items: [] as OpenStackContainerLease[] };
             })
-          : Promise.resolve({ items: [] as OpenStackContainerLease[] }),
+          : Promise.resolve({ targetAccessMode: undefined as OpenStackTargetAccessMode | undefined, items: [] as OpenStackContainerLease[] }),
       ]);
       const normalizedPayload = normalizeSingleInstanceListPayload(nextPayload);
       if (source !== 'all') {
@@ -898,6 +931,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         instances: singleInstances,
         jobs: withHistory ? await instanceHistoryJobs([...singleInstances, ...normalizedPayload.batches.flatMap(group => group.instances)], apiBaseUrl, token, 'single') : [],
         containerLeases: filteredContainers,
+        openStackTargetAccessMode: containerLeaseResult.targetAccessMode,
       };
     };
 
@@ -919,6 +953,9 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       setInstances(cachedRows.data.instances);
       setJobs(cachedRows.data.jobs);
       setContainerLeases(cachedRows.data.containerLeases ?? []);
+      if (cachedRows.data.openStackTargetAccessMode) {
+        setOpenStackTargetAccessMode(cachedRows.data.openStackTargetAccessMode);
+      }
       rowSnapshotRef.current[nextListMode] = JSON.stringify(cachedRows.data);
       loadedListModeRef.current = nextListMode;
       setLoadedListMode(nextListMode);
@@ -947,6 +984,9 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         setInstances(nextRows.instances);
         setJobs(nextRows.jobs);
         setContainerLeases(nextRows.containerLeases ?? []);
+        if (nextRows.openStackTargetAccessMode) {
+          setOpenStackTargetAccessMode(nextRows.openStackTargetAccessMode);
+        }
         rowSnapshotRef.current[nextListMode] = snapshot;
         if (!quiet) markTableContentUpdated(nextListMode);
       }
@@ -1072,6 +1112,13 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     () => [...instances, ...batchGroups.flatMap((group) => group.instances)],
     [instances, batchGroups],
   );
+  const workspaceActiveContextMode = workspace?.contexts?.find((ctx) => ctx.isActive)?.providerConfig?.targetAccessMode;
+  const isPlatformPortMappingWorkspace =
+    isOpenStack &&
+    (openStackTargetAccessMode === 'platform_port_mapping' ||
+      workspaceActiveContextMode === 'platform_port_mapping' ||
+      allListedInstances.some((instance) => isPlatformPortMappingMode(instance)) ||
+      containerLeases.some((lease) => isPlatformPortMappingMode(lease)));
   const hostInstance = hostTarget && listMode === 'active' ? allListedInstances.find(row => row.id === hostTarget.id && row.source === 'class' && row.status === 'running') : undefined;
   const currentReboot = rebootTarget && allListedInstances.find(row => row.id === rebootTarget.id)?.workspaceReboot;
   const powerSnapshot = powerTarget?.instance.workspacePower;
@@ -1475,6 +1522,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         return;
       }
 
+      const parsedExtraPorts = isPlatformPortMappingWorkspace
+        ? parseExtraMappedPortsInput(createForm.extraMappedPorts)
+        : { ports: [] as number[], error: null };
+      if (parsedExtraPorts.error) {
+        setCreateFormError(parsedExtraPorts.error);
+        return;
+      }
+
       const payload: SingleInstanceLaunchInput = {
         name: createForm.name.trim(),
         hostName: createForm.hostName.trim() || undefined,
@@ -1486,6 +1541,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         expiresAt: new Date(createForm.expiresAt).toISOString(),
         password: createForm.password.trim() || undefined,
         quantity: Number(createForm.quantity),
+        ...(parsedExtraPorts.ports.length > 0 ? { extraMappedPorts: parsedExtraPorts.ports } : {}),
         remark: createForm.remark.trim() || undefined,
       };
       launchRequestRef.current = { fingerprint: launchFingerprint, key: crypto.randomUUID(), payload };
@@ -2176,7 +2232,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     const isActionPending = pendingActionInstanceId === instance.id;
     const triggerId = `single-actions-${instance.id}`;
 
-    if (!canConnect && !managedReboot && !managedPower && !managedPowerReview && !(canVerifyLifecycle && instance.workspaceLifecycleReview) && !managedRelease && !delegatedSchedule && !delegatedExpiry
+    const canManagePortMappings =
+      isPlatformPortMappingMode(instance) &&
+      instance.status === 'running' &&
+      (ownsInstance(instance) || canManageWorkspaceInstances);
+
+    if (!canConnect && !canManagePortMappings && !managedReboot && !managedPower && !managedPowerReview && !(canVerifyLifecycle && instance.workspaceLifecycleReview) && !managedRelease && !delegatedSchedule && !delegatedExpiry
       && !actions.length && !(canControlInstances && ownsInstance(instance) && instance.status === 'running')) {
       return null;
     }
@@ -2196,6 +2257,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           {menuActions.length ? menuActions.map(action => <DropdownMenuItem disabled={isActionPending} key={action} onSelect={() => void handleAction(instance, action)}>
             {action === 'pack-image' ? <Package aria-hidden="true" /> : <RotateCw aria-hidden="true" />}{getActionLabel(action, instance.status)}
           </DropdownMenuItem>) : undefined}
+          {canManagePortMappings ? (
+            <DropdownMenuItem disabled={isActionPending} onSelect={() => setPortMappingTarget(instance)}>
+              <Network aria-hidden="true" />管理端口映射
+            </DropdownMenuItem>
+          ) : null}
           {managedReboot && <DropdownMenuItem disabled={isActionPending} onSelect={() => setRebootTarget(instance)}>
             <RotateCw aria-hidden="true" />{managedReboot.rebootOperation ? '核对原重启' : '重启实例'}
           </DropdownMenuItem>}
@@ -2478,10 +2544,17 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                         return <AdminDataTableText tooltipContent={`HTTP 反代 · 端口 ${port}`}>HTTP 反代 :{port}</AdminDataTableText>;
                       }
                       if (access?.mode === 'tcp_port_forward') {
+                        if (isPlatformPortMappingMode(lease)) {
+                          const emptyText = lease.status === 'released' ? '—' : '映射分配中';
+                          return <PlatformMappedEntryCell entries={lease.platformPortMappings} emptyText={emptyText} />;
+                        }
                         const endpoint = `${access.hostFloatingIp || 'TCP'}:${access.externalPort ?? access.containerPort}`;
                         return <AdminDataTableText className="font-mono" tooltipContent={endpoint}>{endpoint}</AdminDataTableText>;
                       }
                       if (access?.mode === 'reserved_port_floating_ip' && access.hostFloatingIp) {
+                        if (isPlatformPortMappingMode(lease)) {
+                          return <PlatformMappedEntryCell entries={lease.platformPortMappings} emptyText="—" />;
+                        }
                         return <AdminDataTableText className="font-mono">{access.hostFloatingIp}</AdminDataTableText>;
                       }
                       return '—';
@@ -2500,6 +2573,17 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                         );
                       }
                       if (access?.mode === 'tcp_port_forward') {
+                        if (isPlatformPortMappingMode(lease)) {
+                          const emptyText = lease.status === 'released' ? '—' : '映射分配中';
+                          return (
+                            <div className={styles.containerMemberStack}>
+                              <PlatformMappedEntryCell entries={lease.platformPortMappings} showAll emptyText={emptyText} />
+                              {access.containerPort ? (
+                                <span className={styles.containerMemberMeta}>容器端口 :{access.containerPort}</span>
+                              ) : null}
+                            </div>
+                          );
+                        }
                         const endpoint = `${access.hostFloatingIp || 'TCP'}:${access.externalPort ?? access.containerPort}`;
                         const detail = access.containerPort && access.externalPort && access.externalPort !== access.containerPort
                           ? `TCP ${endpoint} → :${access.containerPort}`
@@ -2507,6 +2591,9 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                         return <AdminDataTableText className="font-mono" tooltipContent={detail}>{detail}</AdminDataTableText>;
                       }
                       if (access?.mode === 'reserved_port_floating_ip') {
+                        if (isPlatformPortMappingMode(lease)) {
+                          return <PlatformMappedEntryCell entries={lease.platformPortMappings} showAll emptyText="—" />;
+                        }
                         const endpoint = access.hostFloatingIp
                           ? `${access.hostFloatingIp}${access.containerPort ? `:${access.containerPort}` : ''}`
                           : '浮动 IP 待分配';
@@ -2884,7 +2971,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                           type: vmTypeBadge,
                           status: <div className={styles.rangeStatusCell}><InstancePowerBadge instance={instance} /></div>,
                           image: renderImageSpec(getInstanceImageSpecLabel(instance)),
-                          'public-ip': getPublicIp(instance),
+                          'public-ip': renderVmPublicIp(instance, indented, history),
                           'created-by': instance.createdBy?.trim() || '未记录',
                           'time-range': <CompactTimeRange startAt={startedAt} endAt={endedAt} canReadEnd={canReadJobs} unavailableNode={historyJobUnavailable} />,
                           duration: canReadJobs ? formatDuration(startedAt, endedAt) : historyJobUnavailable,
@@ -3263,6 +3350,17 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                 ? '腾讯云自定义密码按镜像操作系统校验。'
                 : '自定义密码须为 8–30 位，并包含大写字母、小写字母、数字、特殊字符中的至少三类。'}</span>
             </AdminFormField>
+            {isPlatformPortMappingWorkspace ? (
+              <AdminFormField className="sm:col-span-6" label="额外映射端口（可选）" htmlFor="single-instance-extra-ports">
+                <Input
+                  id="single-instance-extra-ports"
+                  aria-label="额外映射端口（可选）"
+                  placeholder="逗号分隔，如 80, 8080（最多 5 个，默认已映射 SSH 22 / RDP 3389）"
+                  value={createForm.extraMappedPorts}
+                  onChange={(event) => updateCreateForm('extraMappedPorts', event.target.value)}
+                />
+              </AdminFormField>
+            ) : null}
             <AdminFormField className="sm:col-span-6" label="备注" htmlFor="single-instance-remark">
               <Textarea className="min-h-14" id="single-instance-remark" aria-label="备注" placeholder="可选，填写用途或备注" value={createForm.remark} onChange={(event) => updateCreateForm('remark', event.target.value)} rows={2} />
             </AdminFormField>
@@ -3536,6 +3634,22 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           open
           onOpenChange={(open) => {
             if (!open) setContainerTerminalTarget(null);
+          }}
+        />
+      ) : null}
+
+      {isPageActive && portMappingTarget && session.token ? (
+        <ManagePortMappingsDialog
+          apiBaseUrl={apiBaseUrl}
+          token={session.token}
+          resourceId={portMappingTarget.id}
+          resourceType="single_vm"
+          instanceName={portMappingTarget.name?.trim() || portMappingTarget.id}
+          isWindows={detectDefaultAccount(portMappingTarget) === 'Administrator'}
+          initialEntries={portMappingTarget.platformPortMappings}
+          onClose={() => setPortMappingTarget(null)}
+          onChanged={() => {
+            void refreshSingleInstanceRows(readAdminSession()?.token ?? session.token!, listMode, true, true);
           }}
         />
       ) : null}

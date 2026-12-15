@@ -42,6 +42,7 @@ import { useCloudWorkspace } from './cloud-workspace-provider';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '../../lib/admin-screen';
 import type {
   InstanceTypeAvailabilitySnapshot,
+  PlatformAccessEntry,
   PlatformImageAsset,
   RangeInstanceDetail,
   RangeInstanceChangePreview,
@@ -60,6 +61,7 @@ import { INSTANCE_TOPOLOGY_SCHEMA_VERSION, readNodeLabel, readTopologyGraphDraft
 import { readHostDns } from '../../lib/host-dns';
 import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../lib/topology-draft-payload';
 import { RangeInstanceNodeDirectory, type RangeNodeDnsVerification } from './range-instance-node-directory';
+import { PlatformMappedEntryCell, isPlatformPortMappingMode } from './shared/platform-port-mappings';
 import { ContainerExecTerminalDialog } from './container-exec-terminal-dialog';
 import { RangeInstanceDetailContentLoading, RangeInstanceTopologyLoading } from './range-instance-detail-loading';
 import './template-editor/topology-workbench.css';
@@ -141,6 +143,8 @@ type WorkbenchNode = {
   httpProxyEnabled?: boolean;
   ipAddresses?: string[];
   publicEntry?: { address: string; ports: string[] };
+  mappedEntries?: PlatformAccessEntry[];
+  hideRawPublicEntry?: boolean;
   subnetCidrs?: string[];
   specLabel?: string;
   typeLabel?: string;
@@ -638,11 +642,26 @@ function readDirectoryNetwork(nodeId: string, graph: Record<string, unknown>, de
     (mapping.protocol === 'tcp' || mapping.protocol === 'udp') &&
     (deployedIds == null || Boolean(deployedIds[`dnat-${nodeId}-${mapping.protocol}-${mapping.externalPort}`])),
   ).map((mapping) => `${String(mapping.protocol).toUpperCase()} ${mapping.externalPort} → ${mapping.internalPort}`);
+  const usePlatformPortMapping = isPlatformPortMappingMode(detail);
   const address = detail?.accessEntry?.publicIp?.trim();
   return {
     subnetCidrs: [...new Set(subnetCidrs)],
-    publicEntry: address && ports.length > 0 ? { address, ports: [...new Set(ports)] } : undefined,
+    publicEntry: !usePlatformPortMapping && address && ports.length > 0 ? { address, ports: [...new Set(ports)] } : undefined,
   };
+}
+
+function matchRangeNodePortMappings(
+  nodeId: string,
+  detail: RangeInstanceDetail | null,
+): PlatformAccessEntry[] {
+  const entries = detail?.platformPortMappings ?? [];
+  if (!entries.length) return [];
+  const dnatPrefix = `dnat-${nodeId}-`;
+  return entries.filter((entry) => {
+    const key = entry.nodeKey?.trim() || '';
+    if (!key) return false;
+    return key === nodeId || key.startsWith(dnatPrefix) || key.endsWith(`-${nodeId}`);
+  });
 }
 
 function readWorkbenchNodesFromGraph(
@@ -686,6 +705,10 @@ function readWorkbenchNodesFromGraph(
     const statusLabel = kind === 'ecs' || kind === 'container' ? getCloudStatusLabel(cloudStatus) ?? getStatusLabel(detail?.status ?? 'unknown') : getStatusLabel(detail?.status ?? 'unknown');
     const publicAccess = node.publicAccess && typeof node.publicAccess === 'object' ? (node.publicAccess as { mode?: string }) : null;
     const httpProxyEnabled = kind === 'container' && publicAccess?.mode === 'http_proxy';
+    const usePlatformPortMapping = isPlatformPortMappingMode(detail);
+    const nodeMappedEntries = usePlatformPortMapping && (kind === 'ecs' || kind === 'container')
+      ? matchRangeNodePortMappings(id, detail)
+      : [];
 
     if (!id) {
       return [];
@@ -701,6 +724,8 @@ function readWorkbenchNodesFromGraph(
         ...(kind === 'ecs' ? { dns: readHostDns(deployedNode?.dns), dnsVerification: detail?.dnsVerification?.[id] } : {}),
         ipAddresses,
         ...(kind === 'ecs' ? readDirectoryNetwork(id, graph, detail) : {}),
+        ...(usePlatformPortMapping ? { hideRawPublicEntry: true } : {}),
+        ...(nodeMappedEntries.length > 0 ? { mappedEntries: nodeMappedEntries } : {}),
         ...(httpProxyEnabled ? { httpProxyEnabled: true } : {}),
         specLabel:
           kind === 'ecs'
@@ -2251,8 +2276,14 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                   <strong>{formatAdminDateTime(detail.expiresAt)}</strong>
                 </div>
                 {!detail.readOnly && <><div className="range-instance-overview-item">
-                  <span>公网IP（DNAT IP）</span>
-                  <strong>{detail.accessEntry?.publicIp ?? '暂无'}</strong>
+                  <span>{isPlatformPortMappingMode(detail) ? '平台映射入口' : '公网IP（DNAT IP）'}</span>
+                  {isPlatformPortMappingMode(detail) ? (
+                    <div className="min-w-0">
+                      <PlatformMappedEntryCell entries={detail.platformPortMappings} showAll emptyText="暂无" />
+                    </div>
+                  ) : (
+                    <strong>{detail.accessEntry?.publicIp ?? '暂无'}</strong>
+                  )}
                 </div>
                 <div className="range-instance-overview-item">
                   <span>网络规则</span>

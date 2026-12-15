@@ -979,5 +979,22 @@ describe('PlatformPortMappingService & OpenStackProviderConfig port mapping exte
         }).status,
       ).not.toBe(0);
     });
+
+    it('rejects cross-workspace access inside runScopedForWorkspace when a non-system scope is active', async () => {
+      const prisma = createMemoryPortMappingPrisma();
+      const service = new PlatformPortMappingService(prisma);
+      await expect(
+        runInCloudWorkspace(
+          {
+            cloudWorkspaceId: 'ws-other',
+            provider: 'openstack',
+            accountUid: 'other-account',
+            isReadOnly: false,
+            actorUserId: 'user-1',
+          },
+          () => service.listActiveMappingsForResources('ws-1', 'single_vm', ['vm-1']),
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
   });
 });
