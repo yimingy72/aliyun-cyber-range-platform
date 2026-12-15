@@ -6,23 +6,11 @@ import { Handle, Position, type NodeProps, useUpdateNodeInternals } from '@xyflo
 import type { TopologyFlowNode as TopologyFlowNodeModel } from './topology-flow-types';
 import type { TemplateNode } from '../../../lib/scenario-graph';
 import { networkRows } from './topology-network-model';
+import { resolveTopologyNodeIcon } from './topology-node-icons';
 import type { PortSide } from './topology-edge-routing';
 
 const portPositions = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
 const portStyle = (side: PortSide | undefined, offset: number) => side === 'top' || side === 'bottom' ? { left: `${offset}%` } : { top: `${offset}%` };
-
-function readNodeIcon(kind: TemplateNode['kind']) {
-  switch (kind) {
-    case 'router':
-      return '/topology-icons/router.svg';
-    case 'switch':
-      return '/topology-icons/switch.svg';
-    case 'ecs':
-      return '/topology-icons/server.svg';
-    case 'container':
-      return '/topology-icons/container.svg';
-  }
-}
 
 function readFirstPrivateIp(value: unknown) {
   if (!Array.isArray(value)) {
@@ -91,12 +79,16 @@ export const TopologyFlowNode = React.memo(function TopologyFlowNode({
     previousPortSignature.current = portSignature;
   }, [id, portSignature, updateNodeInternals]);
 
+  const iconMeta = resolveTopologyNodeIcon(topologyNode);
+
   return (
     <div
       className="topology-flow-node"
       data-connect-mode={connectMode ? 'true' : 'false'}
+      data-custom-icon={iconMeta.isCustom ? 'true' : 'false'}
       data-has-multiple-sources={sourcePorts.length > 1 ? 'true' : 'false'}
       data-has-multiple-targets={targetPorts.length > 1 ? 'true' : 'false'}
+      data-icon-key={iconMeta.key}
       data-kind={topologyNode.kind}
       data-multi-network={networks.length > 1 ? 'true' : 'false'}
       data-selected={selected ? 'true' : 'false'}
@@ -127,8 +119,10 @@ export const TopologyFlowNode = React.memo(function TopologyFlowNode({
         alt=""
         aria-hidden="true"
         className="topology-flow-node-icon"
+        data-custom-icon={iconMeta.isCustom ? 'true' : 'false'}
+        data-icon-key={iconMeta.key}
         data-testid="topology-flow-node-icon"
-        src={readNodeIcon(topologyNode.kind)}
+        src={iconMeta.src}
       />
       <span className="topology-flow-node-copy">
         <strong title={topologyNode.label}>{topologyNode.label}</strong>

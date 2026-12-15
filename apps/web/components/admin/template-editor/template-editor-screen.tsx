@@ -16,7 +16,7 @@ import {
   validateAliyunEcsPassword,
 } from '@aliyun-cyber-range/scenario-runtime';
 
-import { readTopologyRegions, topologyRegionFields, type TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
+import { normalizeTopologyNodeIcon, readTopologyRegions, topologyRegionFields, type TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -66,6 +66,7 @@ import { readTopologyViewport, writeTopologyViewport } from './topology-flow-ada
 import {
   createTopologyHistory,
   pushTopologySnapshot,
+  readTopologyGraphSignature,
   redoTopology,
   undoTopology,
   type TopologyHistory,
@@ -350,10 +351,7 @@ function readResolvedTopologyGraph(template: RangeTemplate | null, fallbackTempl
 }
 
 function readGraphSignature(nodes: TemplateNode[], edges: TemplateEdge[], regions?: unknown) {
-  return JSON.stringify({ nodes, edges, ...topologyRegionFields(regions) }, (_key, value: unknown) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
-  });
+  return readTopologyGraphSignature(nodes, edges, regions);
 }
 
 function readNodesFromRawTopologyGraph(topologyGraph: Record<string, unknown>) {
@@ -1035,6 +1033,7 @@ function readNodesFromTopologyGraph(
 
       kindCounts[kind] += 1;
       const kindOrdinal = kindCounts[kind];
+      const icon = normalizeTopologyNodeIcon(candidateRecord.icon);
 
       if (kind === 'switch') {
         const defaultNode = createDefaultSwitchNode(
@@ -1047,6 +1046,7 @@ function readNodesFromTopologyGraph(
 
         return {
           ...defaultNode,
+          ...(icon ? { icon } : {}),
           position: readStoredPosition(
             candidateRecord.position,
             defaultNode.position ?? createNodePosition('switch', kindOrdinal),
@@ -1081,6 +1081,7 @@ function readNodesFromTopologyGraph(
             candidateRecord.position && typeof candidateRecord.position === 'object'
               ? candidateRecord.position as { x: number; y: number }
               : { x: 120, y: 220 },
+          ...(icon ? { icon } : {}),
           description: typeof candidateRecord.description === 'string' ? candidateRecord.description : '',
           routeRole: typeof candidateRecord.routeRole === 'string' ? candidateRecord.routeRole : 'egress',
           egressType: typeof candidateRecord.egressType === 'string' ? candidateRecord.egressType : 'internet',
@@ -1146,6 +1147,7 @@ function readNodesFromTopologyGraph(
 
       return {
         ...defaultNode,
+        ...(icon ? { icon } : {}),
         position: readStoredPosition(
           candidateRecord.position,
           createNodePosition('ecs', hostSlotCount),
@@ -1346,9 +1348,20 @@ function TemplateEditorScreenContent({
     const savedGraph = readTemplateTopologyGraph(template);
     return readGraphSignature(readNodesFromTopologyGraph(savedGraph, template, workspace?.provider), readEdgesFromTopologyGraph(savedGraph), savedGraph?.regions);
   }, [template, workspace?.provider]);
+  const discardingRef = useRef(false);
+  useEffect(() => {
+    if (isPageVisible) discardingRef.current = false;
+  }, [isPageVisible]);
   const leave = useUnsavedChanges({
     when: () => Boolean(isPageVisible && session.token && canEdit && graphSignature !== savedGraphSignature),
     onClose: () => router.push(listReturnTo),
+    onDiscard: () => {
+      discardingRef.current = true;
+      removeTopologyGraphCache(topologyCacheKey);
+      if (template) {
+        applyTemplateState(template, { ignoreCache: true });
+      }
+    },
     pending: isSubmitting,
   });
   const lastPersistedGraphRef = useRef('');
@@ -1367,18 +1380,24 @@ function TemplateEditorScreenContent({
 
   function currentProvider() { return templateProvider(template ?? providedTemplate, workspace?.provider); }
 
-  function applyTemplateState(nextTemplate: RangeTemplate | null) {
+  function applyTemplateState(nextTemplate: RangeTemplate | null, options?: { ignoreCache?: boolean }) {
     if (!canWrite && nextTemplate) nextTemplate = { ...nextTemplate, canManage: false };
-    const nextNodes = readNodesFromTemplate(nextTemplate, templateId, workspace?.provider);
-    const nextEdges = readEdgesFromTemplate(nextTemplate, templateId);
-    const nextViewport = readViewportFromTemplate(nextTemplate, templateId);
-    const nextRegions = readTopologyRegions(readResolvedTopologyGraph(nextTemplate, templateId)?.regions);
+    const resolvedGraph = options?.ignoreCache
+      ? readTemplateTopologyGraph(nextTemplate)
+      : readResolvedTopologyGraph(nextTemplate, templateId);
+    const nextNodes = readNodesFromTopologyGraph(resolvedGraph, nextTemplate, workspace?.provider);
+    const nextEdges = readEdgesFromTopologyGraph(resolvedGraph);
+    const nextViewport = resolvedGraph && typeof resolvedGraph === 'object'
+      ? readTopologyViewport((resolvedGraph as { viewport?: unknown }).viewport)
+      : null;
+    const nextRegions = readTopologyRegions(resolvedGraph?.regions);
     setTemplate(nextTemplate);
     setNodes(nextNodes);
     setEdges(nextEdges);
     setRegions(nextRegions);
     setViewport(nextViewport);
     setSelection({ nodeIds: [], edgeIds: [] });
+    setFeedback(null);
     panel.setOpen(false);
     lastPersistedGraphRef.current = readPersistedTopologyGraphSignature(nextTemplate);
     historyRef.current = createTopologyHistory({
@@ -1726,7 +1745,7 @@ function TemplateEditorScreenContent({
   }, [apiBaseUrl, selectedEcsNode, session.isReady, session.token, workspace?.id, canEdit]);
 
   useEffect(() => {
-    if (!canEdit || !topologyCacheKey || !template) {
+    if (!canEdit || !topologyCacheKey || !template || discardingRef.current) {
       return;
     }
 
@@ -1764,16 +1783,16 @@ function TemplateEditorScreenContent({
     if (nextHistory === historyRef.current) return;
     historyRef.current = nextHistory;
     setHistoryState(nextHistory);
-    setNodes(next.nodes);
-    setEdges(next.edges);
-    if (next.regions) setRegions(next.regions);
-    setViewport(next.viewport);
+    setNodes(nextHistory.present.nodes);
+    setEdges(nextHistory.present.edges);
+    setRegions(nextHistory.present.regions ?? []);
+    setViewport(nextHistory.present.viewport);
     setStatusMessage(message);
   }
 
   function handleRegionsChange(nextRegions: TopologyRegion[]) {
     if (!canEdit || isSubmitting) return;
-    commitSnapshot({ nodes, edges, viewport, regions: nextRegions }, '已更新画布区域。');
+    commitSnapshot({ nodes, edges, viewport, regions: readTopologyRegions(nextRegions) }, '已更新画布区域。');
   }
 
   function restoreHistory(nextHistory: TopologyHistory, message: string) {

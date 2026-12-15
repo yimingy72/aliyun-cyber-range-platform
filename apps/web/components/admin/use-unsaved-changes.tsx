@@ -23,10 +23,11 @@ export function AdminNavigationBoundary({ children }: { children: ReactNode }) {
   return children;
 }
 
-export function useUnsavedChanges({ when, onClose, title = '放弃未保存的修改', pending = false }: {
-  when: () => boolean; onClose: () => void; title?: string; pending?: boolean;
+export function useUnsavedChanges({ when, onClose, onDiscard, title = '放弃未保存的修改', pending = false }: {
+  when: () => boolean; onClose: () => void; onDiscard?: () => void; title?: string; pending?: boolean;
 }) {
   const blocking = useRef(when); blocking.current = when;
+  const discardRef = useRef(onDiscard); discardRef.current = onDiscard;
   const [intent, setIntent] = useState<LeaveIntent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -62,7 +63,7 @@ export function useUnsavedChanges({ when, onClose, title = '放弃未保存的�
   const confirm = async () => {
     if (!intent || pending || leaving) return;
     setLeaving(true); setError(null); allowUnload.current = true;
-    try { await intent.proceed(); setIntent(null); }
+    try { discardRef.current?.(); await intent.proceed(); setIntent(null); }
     catch (failure) { setError(failure instanceof Error ? failure.message : '暂时无法离开，请重新选择目标页面。'); }
     finally {
       setLeaving(false);

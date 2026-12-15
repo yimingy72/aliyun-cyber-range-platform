@@ -71,12 +71,13 @@ import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
 import { packedImageTaskIdFromError, isPackedImageSubmissionUnconfirmed } from '../../lib/admin-api';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { Input } from '@/components/ui/input';
-import { topologyRegionFields, type TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
+import { readTopologyRegions, topologyRegionFields, type TopologyRegion } from '@aliyun-cyber-range/scenario-runtime';
 import type { TemplateEdge } from './template-editor/template-editor-screen';
 import { readTopologyViewport, writeTopologyViewport } from './template-editor/topology-flow-adapter';
 import {
   createTopologyHistory,
   pushTopologySnapshot,
+  readTopologyGraphSignature,
   redoTopology,
   undoTopology,
   type TopologyHistory,
@@ -920,7 +921,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       ...topologyRegionFields(parsed.regions),
     };
     historyRef.current = createTopologyHistory(snapshot);
-    persistedSnapshotRef.current = JSON.stringify(snapshot);
+    persistedSnapshotRef.current = readTopologyGraphSignature(snapshot.nodes, snapshot.edges, snapshot.regions);
     setHistoryState(historyRef.current);
     setChangePreview(null);
     setDraftGraph(writeTopologyViewport({
@@ -935,7 +936,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   function receiveDetailSnapshot(payload: RangeInstanceDetail) {
     if (scopeRef.current !== scopeKey || payload.id !== rangeId) return;
     const hasLocalChanges = loadedRangeIdRef.current === rangeId && historyRef.current !== null &&
-      JSON.stringify(historyRef.current.present) !== persistedSnapshotRef.current;
+      readTopologyGraphSignature(historyRef.current.present.nodes, historyRef.current.present.edges, historyRef.current.present.regions) !== persistedSnapshotRef.current;
 
     setDetail((current) => hasLocalChanges && current
       ? { ...payload, draftRevision: current.draftRevision }
@@ -1234,12 +1235,14 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     when: () => {
       const current = historyRef.current?.present;
       if (!returnTo || !isPageActive || !canEditTopology || !current || !persistedSnapshotRef.current) return false;
-      try {
-        const saved = JSON.parse(persistedSnapshotRef.current) as TopologySnapshot;
-        return JSON.stringify([current.nodes, current.edges, current.regions]) !== JSON.stringify([saved.nodes, saved.edges, saved.regions]);
-      } catch { return true; }
+      return readTopologyGraphSignature(current.nodes, current.edges, current.regions) !== persistedSnapshotRef.current;
     },
     onClose: () => { if (returnTo) router.push(returnTo); },
+    onDiscard: () => {
+      replaceTopologyDraft(detail?.draftTopologyGraph ?? detail?.runtimeTopologyGraph ?? null);
+      setSuccessMessage(null);
+      setErrorMessage(null);
+    },
     pending: isSavingDraft || isCopyingTemplate,
   });
   useEffect(() => { leave.cancel(); }, [identityKey]);
@@ -1884,6 +1887,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       ...topologyRegionFields(topologyDraft?.regions),
     });
     const nextHistory = pushTopologySnapshot(baseHistory, snapshot);
+    if (nextHistory === baseHistory) return;
     historyRef.current = nextHistory;
     setHistoryState(nextHistory);
     setChangePreview(null);
@@ -1898,7 +1902,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   function handleRegionsChange(regions: TopologyRegion[]) {
-    commitTopologySnapshot({ nodes: topologyNodes, edges: topologyEdges, viewport: topologyViewport, regions }, '已更新画布区域。');
+    commitTopologySnapshot({ nodes: topologyNodes, edges: topologyEdges, viewport: topologyViewport, regions: readTopologyRegions(regions) }, '已更新画布区域。');
   }
 
   function restoreTopologyHistory(nextHistory: TopologyHistory, message: string) {

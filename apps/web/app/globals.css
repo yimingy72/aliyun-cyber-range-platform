@@ -3648,16 +3648,87 @@ button.admin-page-header-metric[aria-pressed="true"] {
 
 .topology-region-resize {
   position: absolute;
-  right: -7px;
-  bottom: -7px;
-  width: 15px;
-  height: 15px;
-  border: 2px solid var(--foreground);
-  border-radius: var(--radius);
-  background: var(--card);
+  z-index: 2;
+  padding: 0;
+  border: 0;
+  background: transparent;
   pointer-events: auto;
   touch-action: none;
-  cursor: nwse-resize;
+}
+
+.topology-region-resize-nw,
+.topology-region-resize-ne,
+.topology-region-resize-sw,
+.topology-region-resize-se {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--ring);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.topology-region-resize-nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.topology-region-resize-ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.topology-region-resize-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.topology-region-resize-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+.topology-region-resize-n,
+.topology-region-resize-s {
+  left: 12px;
+  right: 12px;
+  height: 8px;
+  cursor: ns-resize;
+}
+.topology-region-resize-n { top: -4px; }
+.topology-region-resize-s { bottom: -4px; }
+
+.topology-region-resize-e,
+.topology-region-resize-w {
+  top: 12px;
+  bottom: 12px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.topology-region-resize-e { right: -4px; }
+.topology-region-resize-w { left: -4px; }
+
+.topology-region-resize-n:hover,
+.topology-region-resize-s:hover,
+.topology-region-resize-e:hover,
+.topology-region-resize-w:hover {
+  background: color-mix(in srgb, var(--ring) 22%, transparent);
+}
+
+.topology-region-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.topology-region-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.topology-region-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(15, 32, 56, 0.22);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.topology-region-swatch[data-selected='true'] {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.topology-region-color-input {
+  width: 44px;
+  min-width: 44px;
+  flex: none;
 }
 
 .topology-region-drawing {
