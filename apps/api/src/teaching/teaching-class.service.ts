@@ -273,9 +273,11 @@ export class TeachingClassService {
       });
       const grants = await this.access.grants(actor.id);
       return users.filter(user => {
+        const active = user.classEnrollments.filter(row => !row.removedAt && !row.class.deletedAt);
         const anchor = learnerAnchor(user);
-        return (workspaceWide || Boolean(anchor && visibleIds.includes(anchor.classId)))
-          && (!query.classId || anchor?.classId === query.classId);
+        const inScope = workspaceWide || (active.length ? active.some(row => visibleIds.includes(row.classId)) : Boolean(anchor && visibleIds.includes(anchor.classId)));
+        const matchesClass = !query.classId || (active.length ? active.some(row => row.classId === query.classId) : anchor?.classId === query.classId);
+        return inScope && matchesClass;
       }).map(user => ({ ...presentLearner(user), accountActions: learnerAccountActions(user, actor.id, grants) })).filter(item =>
         (!query.status || (query.status === 'disabled' ? item.accountState !== 'active' : item.accountState === query.status)) && (!query.search?.trim()
           || [item.username, item.displayName, item.studentNo].some(value => value?.toLowerCase().includes(query.search!.trim().toLowerCase()))));
@@ -296,24 +298,45 @@ export class TeachingClassService {
     const ids = classes.map(row => row.id);
     return runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
       const workspaceWide = admin || Boolean(fixedId && (await this.access.teaching(actor, 'teaching.class.scope_all', fixedId, undefined, tx)).ok);
-      // Anchor to the current enrollment or the most recent historical enrollment before filtering or paging.
+      // Anchor to an active enrollment (or most recent historical enrollment) while evaluating active multi-class memberships.
       const source = Prisma.sql`WITH learners AS (
         SELECT u.id, u."createdAt", anchor."classId",
           COALESCE(anchor.username, u."loginUsername") AS username, u."displayName", u."studentNo",
-          CASE WHEN anchor."removedAt" IS NOT NULL OR anchor."deletedAt" IS NOT NULL OR anchor."classId" IS NULL THEN 'unassigned'
-            WHEN anchor."expiresAt" IS NULL OR anchor."expiresAt" <= CURRENT_TIMESTAMP THEN 'expired'
-            WHEN u.status <> 'active' OR cardinality(u."accessBlockReasons") > 0 THEN 'disabled' ELSE 'active' END AS state
+          CASE
+            WHEN NOT EXISTS (
+              SELECT 1 FROM "ClassEnrollment" e JOIN "TeachingClass" c ON c.id = e."classId"
+              WHERE e."userId" = u.id AND e."removedAt" IS NULL AND NOT e."legacyReviewRequired" AND c."deletedAt" IS NULL
+            ) THEN 'unassigned'
+            WHEN NOT EXISTS (
+              SELECT 1 FROM "ClassEnrollment" e JOIN "TeachingClass" c ON c.id = e."classId"
+              WHERE e."userId" = u.id AND e."removedAt" IS NULL AND NOT e."legacyReviewRequired" AND c."deletedAt" IS NULL
+                AND c."expiresAt" IS NOT NULL AND c."expiresAt" > CURRENT_TIMESTAMP
+            ) THEN 'expired'
+            WHEN u.status <> 'active' OR cardinality(u."accessBlockReasons") > 0 THEN 'disabled'
+            ELSE 'active' END AS state
         FROM "PlatformUser" u
         LEFT JOIN LATERAL (
           SELECT e."classId", e.username, e."removedAt", c."deletedAt", c."expiresAt"
           FROM "ClassEnrollment" e JOIN "TeachingClass" c ON c.id = e."classId"
           WHERE e."userId" = u.id AND NOT e."legacyReviewRequired"
-          ORDER BY (e."removedAt" IS NULL) DESC, e."createdAt" DESC, e.id DESC LIMIT 1
+          ORDER BY (e."removedAt" IS NULL AND c."deletedAt" IS NULL) DESC, (e."removedAt" IS NULL) DESC, e."createdAt" DESC, e.id DESC LIMIT 1
         ) anchor ON true
         WHERE u."lifecycleType" = 'class_managed' AND u."accountDeletedAt" IS NULL
           ${fixedId ? Prisma.sql`AND u."cloudWorkspaceId" = ${fixedId}` : Prisma.empty}
-          ${workspaceWide ? Prisma.empty : ids.length ? Prisma.sql`AND anchor."classId" IN (${Prisma.join(ids)})` : Prisma.sql`AND false`}
-          ${query.classId ? Prisma.sql`AND anchor."classId" = ${query.classId}` : Prisma.empty}
+          ${workspaceWide ? Prisma.empty : ids.length ? Prisma.sql`AND (
+            EXISTS (SELECT 1 FROM "ClassEnrollment" e JOIN "TeachingClass" c ON c.id = e."classId"
+              WHERE e."userId" = u.id AND e."removedAt" IS NULL AND NOT e."legacyReviewRequired" AND c."deletedAt" IS NULL AND e."classId" IN (${Prisma.join(ids)}))
+            OR (NOT EXISTS (SELECT 1 FROM "ClassEnrollment" e JOIN "TeachingClass" c ON c.id = e."classId"
+              WHERE e."userId" = u.id AND e."removedAt" IS NULL AND NOT e."legacyReviewRequired" AND c."deletedAt" IS NULL)
+              AND anchor."classId" IN (${Prisma.join(ids)}))
+          )` : Prisma.sql`AND false`}
+          ${query.classId ? Prisma.sql`AND (
+            EXISTS (SELECT 1 FROM "ClassEnrollment" e JOIN "TeachingClass" c ON c.id = e."classId"
+              WHERE e."userId" = u.id AND e."removedAt" IS NULL AND NOT e."legacyReviewRequired" AND c."deletedAt" IS NULL AND e."classId" = ${query.classId})
+            OR (NOT EXISTS (SELECT 1 FROM "ClassEnrollment" e JOIN "TeachingClass" c ON c.id = e."classId"
+              WHERE e."userId" = u.id AND e."removedAt" IS NULL AND NOT e."legacyReviewRequired" AND c."deletedAt" IS NULL)
+              AND anchor."classId" = ${query.classId})
+          )` : Prisma.empty}
       )`;
       const search = query.search?.trim().toLowerCase();
       const filter = Prisma.sql`WHERE true
@@ -352,24 +375,87 @@ export class TeachingClassService {
     return decision.learner;
   }
 
-  async addLearner(actor: AccessActor, classId: string, learnerId: string, workspaceId?: string) {
+  async addLearner(actor: AccessActor, classId: string, learnerId: string, workspaceId?: string, request?: AuthenticatedPlatformRequest, username?: string) {
     return this.mutate(actor, classId, workspaceId, async (tx, classRow, platformAdmin) => {
-      if (!(await this.access.teaching(actor, 'iam.user.create_learner', classRow.cloudWorkspaceId!, classId, tx)).ok) throw new ForbiddenException('无权添加学员。');
+      if (!(await this.access.teaching(actor, 'teaching.class.manage', classRow.cloudWorkspaceId!, classId, tx)).ok) throw new ForbiddenException('无权添加学员。');
       if (!classRow.expiresAt || new Date(classRow.expiresAt) <= new Date()) throw new ConflictException('班级已到期或有效期尚未确认。');
-      const allowed = await this.authorizedClasses(actor, classRow.cloudWorkspaceId!, 'iam.user.create_learner', true, tx);
-      const candidate = await tx.platformUser.findFirst({ where: { id: learnerId, ...this.learnerScope(classRow.cloudWorkspaceId!, allowed.map(row => row.id), platformAdmin) },
-        include: { classEnrollments: { where: { removedAt: null, legacyReviewRequired: false } }, roleAssignments: { where: { status: 'active' }, include: { role: true } } } });
-      if (!candidate || candidate.status !== 'active') throw new NotFoundException('未找到匹配账号。');
-      if (candidate.lifecycleType !== 'class_managed' || candidate.accessBlockReasons.length) throw new ConflictException('该账号需要管理员核验。');
-      if (await tx.classEnrollment.count({ where: { userId: learnerId, removedAt: null, classId: { not: classId }, class: { deletedAt: null } } })) {
-        throw new ConflictException('学员已有其它有效班级，请使用明确的调班流程。');
+      const allowed = await this.authorizedClasses(actor, classRow.cloudWorkspaceId!, 'teaching.class.manage', true, tx);
+      const allowedIds = allowed.map(row => row.id);
+      const candidate = await tx.platformUser.findFirst({
+        where: { id: learnerId, lifecycleType: 'class_managed', accountDeletedAt: null, cloudWorkspaceId: classRow.cloudWorkspaceId! },
+        include: {
+          ...accountAccessInclude,
+          classEnrollments: { where: { legacyReviewRequired: false }, include: { class: { include: { cloudWorkspace: true } } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] },
+          roleAssignments: { where: { status: 'active' }, include: { role: true } },
+        },
+      });
+      if (!candidate) throw new NotFoundException('未找到匹配账号。');
+      const activeEnrollments = candidate.classEnrollments.filter(row => !row.removedAt && !row.class.deletedAt);
+      const anchor = activeEnrollments[0] ?? candidate.classEnrollments[0];
+      const inScope = platformAdmin || (activeEnrollments.length
+        ? activeEnrollments.some(row => allowedIds.includes(row.classId))
+        : Boolean(anchor && allowedIds.includes(anchor.classId)));
+      if (!inScope) throw new NotFoundException('未找到匹配账号。');
+      if (activeEnrollments.some(row => row.classId === classId)) {
+        return { classId, learnerId, added: true };
       }
-      const alias = candidate.classEnrollments[0];
-      if (!alias || alias.classId !== classId) throw new ConflictException('缺少已核验的班级别名，请使用明确的建号或调班流程。');
-      // Existing current membership is idempotent; closed records are never reopened.
-
-      return { classId, learnerId, added: true };
+      await assertNoPendingLearnerIdentityOperations(tx, [learnerId]);
+      await protectClassManagedAdministrators(tx, [learnerId]);
+      if (!hasCurrentOidcIdentity(candidate) || candidate.accessBlockReasons.some(reason => !isClassBlock(reason))
+        || (candidate.status === 'disabled' && !candidate.classDisabledByOperationId)) {
+        throw new ConflictException('该账号有人工、外部或身份核验冻结，无法加入班级。');
+      }
+      const alias = (username?.trim() || activeEnrollments[0]?.username || anchor?.username || candidate.loginUsername).trim();
+      const normalizedUsername = normalizeLearnerUsername(alias);
+      if (await tx.classEnrollment.count({ where: { classId, removedAt: null, normalizedUsername, legacyReviewRequired: false, userId: { not: learnerId } } })) {
+        throw new ConflictException('目标班级已有同名用户名。');
+      }
+      const enrollment = await tx.classEnrollment.create({ data: { userId: learnerId, classId, username: alias, normalizedUsername } });
+      await tx.platformUser.update({ where: { id: learnerId }, data: { lifecycleVersion: { increment: 1 } } });
+      await tx.teachingClass.update({ where: { id: classId }, data: { lifecycleVersion: { increment: 1 } } });
+      if (request) await recordPlatformAudit(tx, request, 'teaching_learner_add', learnerId, { classId, username: alias, enrollmentId: enrollment.id }, 'teaching_learner');
+      return { classId, learnerId, added: true, enrollmentId: enrollment.id };
     });
+  }
+
+  async updateLearner(actor: AccessActor, userId: string, input: { displayName?: string }, workspaceId?: string, request?: AuthenticatedPlatformRequest) {
+    if (typeof input?.displayName !== 'string') throw new BadRequestException('请填写 80 字以内的学员显示名。');
+    const displayName = input.displayName.trim();
+    if (!displayName || displayName.length > 80) throw new BadRequestException('请填写 80 字以内的学员显示名。');
+    return runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
+      await lockAuthorization(tx);
+      const workspace = await this.workspace(actor, workspaceId, true, tx);
+      const user = await tx.platformUser.findUnique({ where: { id: userId }, include: learnerInclude });
+      if (!user || user.accountDeletedAt || user.lifecycleType !== 'class_managed' || user.cloudWorkspaceId !== workspace.id) {
+        throw new NotFoundException('学员不存在。');
+      }
+      await protectClassManagedAdministrators(tx, [userId]);
+      const decision = await this.access.teaching(actor, 'teaching.class.manage', workspace.id, undefined, tx);
+      const workspaceWide = (decision.workspaceWide || decision.platformAdmin) && decision.ok;
+      if (!workspaceWide) {
+        const active = user.classEnrollments.filter(row => !row.removedAt && !row.class.deletedAt);
+        const targetClassIds = active.length ? active.map(row => row.classId) : learnerAnchor(user) ? [learnerAnchor(user)!.classId] : [];
+        let allowed = false;
+        for (const classId of targetClassIds) {
+          try {
+            await this.manageable(actor, classId, workspaceId, 'teaching.class.manage', tx, true);
+            allowed = true;
+            break;
+          } catch { /* try next active class */ }
+        }
+        if (!allowed) throw new ForbiddenException('无权修改该学员资料。');
+      }
+      const updated = await tx.platformUser.update({
+        where: { id: userId },
+        data: { displayName, identityProfileVersion: { increment: 1 } },
+        include: learnerInclude,
+      });
+      if (request) {
+        await recordPlatformAudit(tx, request, 'teaching_learner_rename', userId,
+          { before: { displayName: user.displayName }, after: { displayName } }, 'teaching_learner');
+      }
+      return { ...presentLearner(updated), accountActions: learnerAccountActions(updated, actor.id, await this.access.grants(actor.id, tx)) };
+    }));
   }
 
   async removeLearner(actor: AccessActor, classId: string, learnerId: string, workspaceId?: string, request?: AuthenticatedPlatformRequest) {
@@ -393,10 +479,16 @@ export class TeachingClassService {
       if (!user || user.accountDeletedAt || user.lifecycleType !== 'class_managed' || user.cloudWorkspaceId !== fixedId) throw new NotFoundException('学员不存在。');
       const decision = await this.access.teaching(actor, 'teaching.class.read', fixedId);
       const workspaceWide = (decision.workspaceWide || decision.platformAdmin) && decision.ok;
+      const active = user.classEnrollments.filter(row => !row.removedAt && !row.class.deletedAt);
       const anchor = learnerAnchor(user);
       if (!workspaceWide) {
-        if (!anchor) throw new NotFoundException('学员不存在。');
-        await this.manageable(actor, anchor.classId, workspaceId, 'teaching.class.read');
+        const candidateClassIds = active.length ? active.map(row => row.classId) : anchor ? [anchor.classId] : [];
+        if (!candidateClassIds.length) throw new NotFoundException('学员不存在。');
+        let readable = false;
+        for (const cid of candidateClassIds) {
+          try { await this.manageable(actor, cid, workspaceId, 'teaching.class.read'); readable = true; break; } catch { /* check next class */ }
+        }
+        if (!readable) throw new NotFoundException('学员不存在。');
       }
       const classIds = workspaceWide ? null : new Set((await this.authorizedClasses(actor, workspaceId, 'teaching.class.read')).map(row => row.id));
       const visible = user.classEnrollments.filter(row => decision.platformAdmin || row.class.cloudWorkspaceId === fixedId && (!classIds || classIds.has(row.classId)));
@@ -436,8 +528,9 @@ export class TeachingClassService {
   private async moveLearner(tx: Prisma.TransactionClient, actor: AccessActor, source: ClassSnapshot, target: ClassSnapshot, userId: string, username?: string, request?: AuthenticatedPlatformRequest, restore = false) {
     if (!target.expiresAt || new Date(target.expiresAt) <= new Date()) throw new ConflictException('目标班级已到期或期限未确认。');
     const user = await tx.platformUser.findUnique({ where: { id: userId }, include: accountAccessInclude });
-    const current = user?.classEnrollments[0];
-    if (!user || user.lifecycleType !== 'class_managed' || user.cloudWorkspaceId !== target.cloudWorkspaceId || (!restore && (user.classEnrollments.length !== 1 || current?.classId !== source.id))) throw new NotFoundException('学员不存在。');
+    const current = user?.classEnrollments.find(item => item.classId === source.id);
+    if (!user || user.lifecycleType !== 'class_managed' || user.cloudWorkspaceId !== target.cloudWorkspaceId || (!restore && !current)) throw new NotFoundException('学员不存在。');
+    if (user.classEnrollments.some(item => item.classId === target.id && !item.removedAt)) throw new ConflictException('学员已加入目标班级。');
     await assertNoPendingLearnerIdentityOperations(tx, [userId]);
     if (!hasCurrentOidcIdentity(user) || user.accessBlockReasons.some(reason => !isClassBlock(reason)) || user.status === 'disabled' && !user.classDisabledByOperationId) throw new ConflictException('账号有人工、外部或身份核验冻结，不能通过调班恢复。');
     const alias = username ?? current?.username;
@@ -751,16 +844,22 @@ function learnerAnchor(user: ManagedLearnerRow) {
   return user.classEnrollments.find(row => !row.removedAt) ?? user.classEnrollments[0];
 }
 function presentLearner(user: ManagedLearnerRow) {
-  const current = user.classEnrollments.find(row => !row.removedAt && !row.class.deletedAt);
-  const anchor = learnerAnchor(user);
-  const accountState = !current ? 'unassigned' : !current.class.expiresAt || current.class.expiresAt <= new Date() ? 'expired'
+  const now = new Date();
+  const active = user.classEnrollments.filter(row => !row.removedAt && !row.class.deletedAt);
+  const current = active.find(row => row.class.expiresAt && row.class.expiresAt > now) ?? active[0];
+  const anchor = current ?? learnerAnchor(user);
+  const latestExpiry = active.reduce<Date | null>((best, row) => {
+    if (!row.class.expiresAt) return best;
+    return !best || row.class.expiresAt > best ? row.class.expiresAt : best;
+  }, null);
+  const accountState = !active.length ? 'unassigned' : !latestExpiry || latestExpiry <= now ? 'expired'
     : user.status !== 'active' || user.accessBlockReasons.length ? 'disabled' : 'active';
   return { id: user.id, username: current?.username ?? anchor?.username ?? user.loginUsername, displayName: user.displayName,
     studentNo: user.studentNo, email: user.email, status: user.status, accountState, lifecycleVersion: user.lifecycleVersion,
     accountLifecycle: user.lifecycleType, accessBlockReasons: user.accessBlockReasons,
-    currentClassId: current?.classId ?? null, expiresAt: current?.class.expiresAt?.toISOString() ?? null,
-    previousClass: !current && anchor ? { id: anchor.classId, name: anchor.class.name, code: anchor.class.code } : null,
-    classes: current ? [{ id: current.classId, name: current.class.name, code: current.class.code, current: true,
-      expiresAt: current.class.expiresAt?.toISOString() ?? null, cloudWorkspaceId: current.class.cloudWorkspaceId,
-      cloudWorkspace: current.class.cloudWorkspace, workspaceBindingStatus: current.class.cloudWorkspaceId ? 'bound' as const : 'pending' as const }] : [] };
+    currentClassId: current?.classId ?? null, expiresAt: latestExpiry?.toISOString() ?? null,
+    previousClass: !active.length && anchor ? { id: anchor.classId, name: anchor.class.name, code: anchor.class.code } : null,
+    classes: active.map(row => ({ id: row.classId, name: row.class.name, code: row.class.code, current: true,
+      expiresAt: row.class.expiresAt?.toISOString() ?? null, cloudWorkspaceId: row.class.cloudWorkspaceId,
+      cloudWorkspace: row.class.cloudWorkspace, workspaceBindingStatus: row.class.cloudWorkspaceId ? 'bound' as const : 'pending' as const })) };
 }

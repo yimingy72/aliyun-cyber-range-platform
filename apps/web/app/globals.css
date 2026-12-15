@@ -1396,10 +1396,57 @@ button.admin-page-header-metric[aria-pressed="true"] {
   max-height: 70dvh;
 }
 
-:root[data-platform-theme] .admin-paginated-list:has(> .admin-paginated-list-footer:empty, > .admin-paginated-list-footer > [data-single-page]) {
-  flex: 0 1 auto;
-  grid-template-rows: minmax(0, auto) auto;
-  align-content: start;
+.admin-pagination-surface .admin-records-list > .admin-paginated-list-body {
+  max-height: none;
+}
+
+.admin-paginated-list:not(:has(> .admin-paginated-list-footer:not(:empty))) {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+:is(.admin-pagination-screen, .admin-dialog-content) :is(.admin-paginated-list-body, .admin-table-scroll):has([data-slot='admin-data-table-frame'] [data-slot='table-body'] > tr:only-child > td > .admin-list-empty) {
+  display: flex;
+  flex-direction: column;
+}
+
+:is(.admin-pagination-screen, .admin-dialog-content) :is(.admin-paginated-list-body, .admin-table-scroll):has([data-slot='admin-data-table-frame'] [data-slot='table-body'] > tr:only-child > td > .admin-list-empty) > :not([data-slot='admin-data-table-frame']):has([data-slot='admin-data-table-frame']) {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 100%;
+}
+
+:is(.admin-pagination-screen, .admin-dialog-content) [data-slot='admin-data-table-frame']:has([data-slot='table-body'] > tr:only-child > td > .admin-list-empty) {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 100%;
+}
+
+:is(.admin-pagination-screen, .admin-dialog-content) [data-slot='admin-data-table-frame']:has([data-slot='table-body'] > tr:only-child > td > .admin-list-empty) > [data-slot='table-container'] {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 100%;
+}
+
+:is(.admin-pagination-screen, .admin-dialog-content) [data-slot='admin-data-table-frame']:has([data-slot='table-body'] > tr:only-child > td > .admin-list-empty) [data-slot='table'] {
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+:is(.admin-pagination-screen, .admin-dialog-content) [data-slot='admin-data-table-frame']:has([data-slot='table-body'] > tr:only-child > td > .admin-list-empty) [data-slot='table-body'],
+:is(.admin-pagination-screen, .admin-dialog-content) [data-slot='table-body'] > tr:only-child:has(> td > .admin-list-empty) {
+  height: 100%;
+}
+
+:is(.admin-pagination-screen, .admin-dialog-content) [data-slot='table-body'] > tr:only-child > td:has(> .admin-list-empty) {
+  height: 100%;
+  vertical-align: middle;
+  border-bottom: 0;
 }
 
 /* Draw the outline on the viewport so it stays visible at either end of the list. */
@@ -1448,6 +1495,10 @@ button.admin-page-header-metric[aria-pressed="true"] {
   :is(.admin-list-link, [data-slot='table-cell'] a[href]:not([data-slot='button'], [data-platform-button])):hover:where(:not(:disabled, [aria-disabled='true'])) {
     text-decoration-line: underline;
   }
+}
+
+:is(.admin-list-link, [data-slot='table-cell'] a[href]:not([data-slot='button'], [data-platform-button])):focus-visible:where(:not(:disabled, [aria-disabled='true'])) {
+  text-decoration-line: underline;
 }
 
 [data-slot='table'], [data-slot='table-cell'] {

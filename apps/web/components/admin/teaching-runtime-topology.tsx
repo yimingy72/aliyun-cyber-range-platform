@@ -50,7 +50,7 @@ export function TeachingRuntimeTopology({ data, manage }: { data?: TeachingTopol
     {manage && <div><Button size="sm" variant="outline" onClick={() => setEditing(true)}>编辑运行拓扑</Button></div>}
     {graph?.nodes.length
       ? <RangeInstanceTopologyWorkspace nodes={graph.nodes} edges={graph.edges} regions={graph.regions} editable={false} />
-      : <p className="text-sm text-muted-foreground">暂无已部署的拓扑。</p>}
+      : <div className="flex min-h-[12rem] flex-1 flex-col items-center justify-center rounded-[var(--radius)] border border-dashed border-border/80 bg-muted/20 p-6 text-center text-sm text-muted-foreground">暂无已部署的拓扑。</div>}
     {data.dns.length > 0 && <section className="grid min-w-0 gap-2" aria-label="DNS 核对记录">
       <h3 className="text-sm font-semibold">DNS 核对记录</h3>
       <AdminDataTable label="DNS 配置与实测" columns={dnsColumns(Boolean(manage))}>{tableColumns => data.dns.map((row, index) => <TableRow key={`${row.node}/${row.nic}/${index}`}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column} className={column.id === 'expected' || column.id === 'actual' ? 'font-mono whitespace-normal wrap-anywhere' : column.id === 'node' ? 'whitespace-normal wrap-anywhere' : undefined} title={column.id === 'status' && row.checkedAt ? new Date(row.checkedAt).toLocaleString('zh-CN') : undefined}>

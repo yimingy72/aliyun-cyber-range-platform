@@ -7,18 +7,20 @@ import { Input } from '@/components/ui/input';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { claimIdentityCredential, readPlatformAccountPassword, type AccountPasswordRecord as PasswordRecord } from '@/lib/platform-accounts-api';
-import { claimTeachingLearnerCredential, readTeachingImportPasswords, readTeachingLearnerPassword, readTeachingPasswordResetPasswords, downloadTeachingPasswordResetPasswords, readTeachingTeacherPassword } from '@/lib/teaching-api';
+import { claimTeachingLearnerCredential, readTeachingImportPasswords, readTeachingLearnerPassword, readTeachingPasswordResetPasswords, downloadTeachingPasswordResetPasswords, readTeachingTeacherAccountPassword, readTeachingTeacherPassword } from '@/lib/teaching-api';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminNotice } from './shared/admin-notice';
 import { localDateTime } from './teaching-display';
 
 type Props = {
-  kind: 'identity-operation' | 'teacher-operation' | 'learner-operation' | 'account' | 'learner' | 'import' | 'password-reset-batch';
+  kind: 'identity-operation' | 'teacher-operation' | 'teacher-account' | 'learner-operation' | 'account' | 'learner' | 'import' | 'password-reset-batch';
   id: string;
   token: string;
   workspaceId?: string;
   operationIds?: string[];
   automatic?: boolean;
+  hideHeaderClose?: boolean;
+  onResetPassword?: () => void;
   onClose?: () => void;
   onDenied?: (failure: AdminApiError) => void;
 };
@@ -28,7 +30,7 @@ export function AccountPasswordRecord(props: Props) {
   return <PasswordRecordContent key={identity} {...props} />;
 }
 
-function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, automatic = false, onClose, onDenied }: Props) {
+function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, automatic = false, hideHeaderClose = false, onResetPassword, onClose, onDenied }: Props) {
   const [records, setRecords] = useState<PasswordRecord[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +56,7 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
     if (kind === 'learner') return [await readTeachingLearnerPassword(base, token, id, options)];
     if (kind === 'learner-operation') return [await claimTeachingLearnerCredential(base, token, id, options)];
     if (kind === 'teacher-operation') return [await readTeachingTeacherPassword(base, token, id, options)];
+    if (kind === 'teacher-account') return [await readTeachingTeacherAccountPassword(base, token, id, options)];
     if (kind === 'account') return [await readPlatformAccountPassword(base, token, id, signal)];
     return [await claimIdentityCredential(base, token, id, signal)];
   }
@@ -125,15 +128,16 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
   }
   return <>
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
-    <section className="grid gap-3 border-t border-border pt-3" aria-label="账号密码">
+    <section className={hideHeaderClose ? 'grid gap-3' : 'grid gap-3 border-t border-border pt-3'} aria-label="账号密码">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">平台最近设置的密码</h3>
-        <Button size="sm" variant="outline" onClick={close}>关闭密码</Button>
+        {!hideHeaderClose ? <Button size="sm" variant="outline" onClick={close}>关闭密码</Button> : null}
       </div>
       {busy ? <ContentActivity label="正在读取账号密码" /> : null}
-      {error ? <AdminNotice tone="error" actions={
+      {error ? <AdminNotice tone="error" actions={<>
+        {onResetPassword ? <Button size="sm" onClick={onResetPassword}>重置密码</Button> : null}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setAttempt(value => value + 1)}>重试读取</Button>
-      }>{error}</AdminNotice> : null}
+      </>}>{error}</AdminNotice> : null}
       {records?.length ? <div className="grid max-h-80 gap-4 overflow-y-auto pr-1">
         {records.map(record => <div key={record.operationId} className="grid gap-2 text-sm">
           <div className="flex flex-wrap gap-x-4 gap-y-1">

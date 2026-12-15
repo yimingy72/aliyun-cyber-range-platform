@@ -136,16 +136,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.platformTheme; });
 
 describe('teaching workspace isolation in real React screens', () => {
-  it('includes the first class in the complete teacher class menu', async () => {
+  it('includes the first class in the complete teacher class popover', async () => {
     mocks.state.profile = admin;
     const classes = Array.from({ length: 4 }, (_, index) => ({ id: `class-${index}`, name: `软件工程实践${index + 1}班` }));
-    mocks.teachers.mockResolvedValueOnce({ items: [{ id: 'teacher', username: 'wang', displayName: '王老师', classes, status: 'active', actions: {} }],
+    mocks.teachers.mockResolvedValueOnce({ items: [{ id: 'teacher', username: 'wang', displayName: '王老师', classes, status: 'active', version: 1, pending: false, operationId: null, actions: { edit: true, reset: true, disable: true, enable: false } }],
       pending: [], total: 1, page: 1, pageSize: 20 });
     render(<TeachingTeachersScreen />);
-    fireEvent.keyDown(await screen.findByRole('button', { name: '查看王老师负责的全部 4 个班级' }), { key: 'Enter' });
-    const menu = within(await screen.findByRole('menu'));
-    expect(menu.getAllByRole('menuitem').map(link => link.textContent)).toEqual(classes.map(item => item.name));
-    expect(menu.getByRole('menuitem', { name: classes[0].name }).getAttribute('href')).toContain('/classes/class-0?');
+    fireEvent.click(await screen.findByRole('button', { name: '管理王老师负责的全部 4 个班级' }));
+    const popover = within(await screen.findByRole('dialog', { name: '王老师的负责班级管理' }));
+    for (const item of classes) {
+      expect(popover.getByRole('link', { name: item.name })).toBeTruthy();
+    }
+    expect(popover.getByRole('link', { name: classes[0].name }).getAttribute('href')).toContain('/classes/class-0?');
   });
 
   it('returns a cancelled class form to the authorized workbench date and view', async () => {

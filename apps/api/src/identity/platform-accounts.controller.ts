@@ -58,6 +58,13 @@ export class TeachingTeachersController {
     return this.accounts.password(request, id, body, await this.accounts.teacherWorkspace(request));
   }
 
+  @Post(':id/password-record')
+  @Header('Cache-Control', 'no-store')
+  @Header('Pragma', 'no-cache')
+  async passwordRecord(@Req() request: AuthenticatedPlatformRequest, @Param('id') id: string) {
+    return this.accounts.teacherPasswordRecord(request, id, await this.accounts.teacherWorkspace(request));
+  }
+
   @Get('operations/:id')
   @Header('Cache-Control', 'no-store')
   async operation(@Req() request: AuthenticatedPlatformRequest, @Param('id') id: string) {

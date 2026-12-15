@@ -48,7 +48,7 @@ const PAGES: readonly AdminPage[] = [
   { module: 'range', href: '/admin/billing', aliases: ['/admin/resource-alerts'], label: '账单费用', shortLabel: '账单', needsWorkspace: true, legacyAdmin: true, platformManager: true, permissions: ['platform.settings.manage'] },
   { module: 'range', href: rangeClassBillingPath, label: '班级费用', shortLabel: '费用', needsWorkspace: true, teachingBilling: true },
   { module: 'teaching', href: '/admin/teaching/classes', detail: /^\/admin\/teaching\/classes\/[^/]+$/, label: '班级', shortLabel: '班级', permissions: ['teaching.class.read'] },
-  { module: 'teaching', href: '/admin/teaching/learners', aliases: ['/admin/teaching/imports/new', '/admin/teaching/imports'], detail: /^\/admin\/teaching\/(?:learners|imports)\/[^/]+$/, label: '学员', shortLabel: '学员', permissions: ['teaching.class.read'] },
+  { module: 'teaching', href: '/admin/teaching/learners', aliases: ['/admin/teaching/imports/new', '/admin/teaching/imports'], detail: /^\/admin\/teaching\/(?:learners|imports)\/[^/]+$/, label: '学员管理', shortLabel: '学员', permissions: ['teaching.class.read'] },
   { module: 'teaching', href: '/admin/teaching/teachers', label: '教师管理', shortLabel: '教师', needsWorkspace: true, permissions: ['teaching.teacher.manage'] },
   { module: 'teaching', href: papersPath, detail: /^\/admin\/teaching\/papers\/[^/]+$/, label: '试卷管理', shortLabel: '试卷', needsWorkspace: true, permissions: ['teaching.paper.read'] },
   { module: 'teaching', href: questionsPath, detail: /^\/admin\/teaching\/questions\/[^/]+$/, label: '题库管理', shortLabel: '题库', needsWorkspace: true, permissions: ['teaching.question.read'] },

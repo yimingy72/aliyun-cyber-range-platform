@@ -4,7 +4,7 @@ import { AdminApiError } from '@/lib/admin-api';
 import type { AdminProfile } from '@/lib/admin-types';
 import type { TeachingClass, TeachingLearnerAccountActions } from '@/lib/teaching-api';
 
-const mocks = vi.hoisted(() => ({ learners: vi.fn(), classes: vi.fn(), learner: vi.fn(), remove: vi.fn(), operations: vi.fn(), create: vi.fn(), operation: vi.fn(), accountActions: vi.fn(), deleteAccount: vi.fn(), resetPassword: vi.fn(), claimCredential: vi.fn(), passwordRecord: vi.fn(), bulkReset: vi.fn(), resetBatch: vi.fn(),
+const mocks = vi.hoisted(() => ({ learners: vi.fn(), classes: vi.fn(), learner: vi.fn(), addLearner: vi.fn(), remove: vi.fn(), rename: vi.fn(), operations: vi.fn(), create: vi.fn(), operation: vi.fn(), accountActions: vi.fn(), deleteAccount: vi.fn(), resetPassword: vi.fn(), claimCredential: vi.fn(), passwordRecord: vi.fn(), bulkReset: vi.fn(), resetBatch: vi.fn(),
   download: vi.fn(), saveFile: vi.fn(), workspace: { id: 'space-a', isReadOnly: false },
   router: { replace: vi.fn(), push: vi.fn() },
   route: { path: '/admin/teaching/learners', query: '' },
@@ -18,12 +18,12 @@ vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ isRea
 vi.mock('./account-password-record', async original => ({ ...await original<typeof import('./account-password-record')>(), saveFile: mocks.saveFile }));
 vi.mock('@/lib/teaching-api', async original => ({ ...await original<typeof import('@/lib/teaching-api')>(),
   createTeachingPasswordReset: mocks.bulkReset, fetchTeachingPasswordReset: mocks.resetBatch, downloadTeachingClassAccounts: mocks.download, fetchManagedLearnerPage: mocks.learners, fetchTeachingClasses: mocks.classes, fetchTeachingLearner: mocks.learner,
-  removeClassLearner: mocks.remove, fetchTeachingLearnerOperations: mocks.operations, createTeachingLearner: mocks.create, fetchTeachingLearnerOperation: mocks.operation, fetchTeachingLearnerAccountActions: mocks.accountActions, deleteTeachingLearnerAccount: mocks.deleteAccount, resetTeachingLearnerPassword: mocks.resetPassword, claimTeachingLearnerCredential: mocks.claimCredential, readTeachingLearnerPassword: mocks.passwordRecord }));
+  addLearnerToClass: mocks.addLearner, removeClassLearner: mocks.remove, renameTeachingLearner: mocks.rename, fetchTeachingLearnerOperations: mocks.operations, createTeachingLearner: mocks.create, fetchTeachingLearnerOperation: mocks.operation, fetchTeachingLearnerAccountActions: mocks.accountActions, deleteTeachingLearnerAccount: mocks.deleteAccount, resetTeachingLearnerPassword: mocks.resetPassword, claimTeachingLearnerCredential: mocks.claimCredential, readTeachingLearnerPassword: mocks.passwordRecord }));
 
 import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { TeachingLearnerDetailScreen } from './teaching-learner-detail-screen';
 
-const permissions = ['teaching.class.read', 'teaching.class.manage', 'iam.user.create_learner', 'teaching.learner.reset_password'];
+const permissions = ['teaching.class.read', 'teaching.class.manage', 'iam.user.create_learner', 'teaching.learner.reset_password', 'teaching.learner.password.read'];
 let teacher: AdminProfile = { id: 'teacher', username: 'teacher', role: 'user', rbacMode: 'enforce', isPlatformManager: false,
   permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions }] };
 const classA: TeachingClass = { id: 'class-a', name: '网络安全一班', code: 'CLASS-A', expiresAt: '2099-12-31T10:00:00.000Z',
@@ -41,6 +41,9 @@ beforeEach(() => {
   mocks.classes.mockResolvedValue([classA]);
   mocks.learners.mockResolvedValue({ items: [learner], total: 1, page: 1, pageSize: 25 });
   mocks.learner.mockResolvedValue(learner); mocks.accountActions.mockResolvedValue(accountActions);
+  mocks.addLearner.mockResolvedValue({ added: true });
+  mocks.remove.mockResolvedValue({ removed: true });
+  mocks.rename.mockResolvedValue({ ...learner, displayName: '新学员显示名' });
   mocks.deleteAccount.mockResolvedValue(deletedOperation);
   const completed = { id: 'create-operation', operationId: 'create-operation', userId: learner.id, state: 'completed', message: '学员账号已创建。', allowedActions: { retry: false, reconcile: false, claimCredential: false } };
   mocks.create.mockResolvedValue(completed); mocks.operation.mockResolvedValue(completed);
@@ -50,25 +53,34 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); window.sessionStorage.clear(); window.history.replaceState(null, '', '/'); });
 
+async function openRowMoreMenu(username: string) {
+  const trigger = screen.getByRole('button', { name: `学员“${username}”的更多操作` });
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  return screen.findByRole('menu');
+}
+
 describe('R0.3 learner list and stable details', () => {
-  it('queries the requested server page and preserves filters in the learner link', async () => {
+  it('queries the requested server page and opens the upgraded learner summary modal on username click', async () => {
     mocks.route.query = 'classId=class-a&status=disabled&search=中文&page=3';
     mocks.learners.mockResolvedValue({ items: [{ ...learner, accountState: 'disabled' }], total: 60, page: 3, pageSize: 20 });
     render(<TeachingLearnersScreen />);
-    const link = await screen.findByRole('link', { name: '中文学员' });
+    const trigger = await screen.findByRole('button', { name: '中文学员' });
     expect(mocks.learners).toHaveBeenCalledWith(expect.any(String), 'teacher-token', expect.objectContaining({ classId: 'class-a', status: 'disabled', search: '中文', page: 3, pageSize: 20 }));
-    const href = new URL(link.getAttribute('href')!, 'https://platform.invalid');
-    expect(href.pathname).toBe('/admin/teaching/learners/stable-user-id');
-    expect(new URL(href.searchParams.get('returnTo')!, 'https://platform.invalid').searchParams.get('page')).toBe('3');
     expect(screen.queryByText('学号')).toBeNull(); expect(screen.queryByText('邮箱')).toBeNull();
     expect(screen.queryByText('old-number')).toBeNull(); expect(screen.queryByText('old@example.test')).toBeNull();
     expect(screen.getByRole('link', { name: '下一页' }).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(trigger);
+    const dialog = within(await screen.findByRole('dialog', { name: '学员详情' }));
+    expect(dialog.getAllByText('历史显示名').length).toBeGreaterThan(0);
+    expect(dialog.getByText('网络安全一班')).toBeTruthy();
+    expect(dialog.getByRole('button', { name: '操作记录' })).toBeTruthy();
+    expect(dialog.getByRole('button', { name: '查看账号密码' })).toBeTruthy();
   });
 
   it('resets pagination when submitting a username search', async () => {
     mocks.route.query = 'status=disabled&page=3';
     render(<TeachingLearnersScreen />);
-    await screen.findByRole('link', { name: '中文学员' });
+    await screen.findByRole('button', { name: '中文学员' });
     fireEvent.change(screen.getByLabelText('搜索学员'), { target: { value: '  新同学  ' } });
     expect(screen.queryByRole('button', { name: '搜索' })).toBeNull();
     fireEvent.submit(screen.getByRole('search', { name: '按用户名搜索' }));
@@ -87,7 +99,7 @@ describe('R0.3 learner list and stable details', () => {
 
   it('keeps class candidates and creation available while a filtered learner page loads', async () => {
     const view = render(<TeachingLearnersScreen />);
-    await screen.findByRole('link', { name: '中文学员' });
+    await screen.findByRole('button', { name: '中文学员' });
     mocks.learners.mockReturnValueOnce(new Promise(() => undefined));
     mocks.route.query = 'classId=class-a&search=中文';
     view.rerender(<TeachingLearnersScreen />);
@@ -95,24 +107,20 @@ describe('R0.3 learner list and stable details', () => {
     expect(mocks.classes).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe(classA.name);
     expect((screen.getByRole('button', { name: '创建学员' }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByRole('link', { name: '中文学员' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '中文学员' })).toBeNull();
   });
 
   it('fixes the class in its reusable list and creation dialog', async () => {
     mocks.route.path = '/admin/teaching/classes/class-a';
     mocks.route.query = 'tab=learners&learnerSearch=中文&learnerPage=2';
     render(<TeachingLearnersScreen routeClassId="class-a" embedded />);
-    await screen.findByRole('link', { name: '中文学员' });
+    await screen.findByRole('button', { name: '中文学员' });
     expect(mocks.learners.mock.calls[0][2]).toMatchObject({ classId: 'class-a', search: '中文', page: 2 });
     expect(screen.queryByRole('combobox', { name: '按班级筛选' })).toBeNull();
     expect(screen.queryByRole('heading', { name: '学员管理' })).toBeNull();
     expect(screen.queryByRole('heading', { name: '学员' })).toBeNull();
-    expect(screen.queryByRole('columnheader', { name: '当前班级' })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: '所属班级' })).toBeNull();
     expect(screen.queryByRole('columnheader', { name: '到期时间' })).toBeNull();
-    const href = new URL(screen.getByRole('link', { name: '中文学员' }).getAttribute('href')!, 'https://platform.invalid');
-    const returnUrl = new URL(href.searchParams.get('returnTo')!, 'https://platform.invalid');
-    expect(returnUrl.pathname).toBe(mocks.route.path);
-    expect(Object.fromEntries(returnUrl.searchParams)).toEqual(Object.fromEntries(new URLSearchParams(mocks.route.query)));
     fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
     expect((await screen.findByRole('combobox', { name: '新学员所属班级' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByLabelText('新学员姓名')).toBeNull(); expect(screen.queryByLabelText('新学员学号')).toBeNull();
@@ -128,15 +136,15 @@ describe('R0.3 learner list and stable details', () => {
     mocks.learners.mockResolvedValueOnce({ items: [{ ...learner, accountState: 'disabled' }], total: 30, page: 2, pageSize: 25 });
     render(<TeachingLearnersScreen routeClassId="class-a" embedded={embedded} />);
     const row = await screen.findByRole('row', { name: /中文学员/ });
-    expect(Boolean(screen.queryByRole('columnheader', { name: '当前班级' }))).toBe(!embedded);
+    expect(Boolean(screen.queryByRole('columnheader', { name: '所属班级' }))).toBe(!embedded);
     expect(Boolean(screen.queryByRole('columnheader', { name: '到期时间' }))).toBe(!embedded);
     const learnerCols = [...screen.getByRole('table', { name: '学员列表' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width);
     expect(learnerCols.reduce((sum, width) => sum + Number.parseFloat(width), 0)).toBe(100);
     if (!embedded) expect(screen.getByRole('columnheader', { name: '到期时间' }).getAttribute('data-align')).toBe('left');
     expect(Boolean(within(row).queryByText(/2099-12-31/))).toBe(!embedded);
     expect(within(row).getByText('已停用')).toBeTruthy();
-    expect(within(row).getByRole('button', { name: '重置密码' })).toBeTruthy();
-    expect(within(row).getByRole('button', { name: '删除' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '查看密码' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: '学员“中文学员”的更多操作' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '导入记录' })).toBeNull();
     expect(screen.queryByRole('button', { name: '账号操作记录' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '导入学员' }));
@@ -162,7 +170,7 @@ describe('R0.3 learner list and stable details', () => {
       .mockResolvedValueOnce([{ ...classA, lifecycleVersion: 4, learnerCount: 2 }])
       .mockResolvedValueOnce([{ ...classA, lifecycleVersion: 5, learnerCount: 3 }]);
     render(<TeachingLearnersScreen routeClassId="class-a" embedded={embedded} onChanged={changed} />);
-    await screen.findByRole('link', { name: '中文学员' });
+    await screen.findByRole('button', { name: '中文学员' });
     fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
     let dialog = within(screen.getByRole('dialog'));
     fireEvent.change(dialog.getByLabelText('新学员用户名'), { target: { value: '第一位学员' } });
@@ -295,8 +303,8 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
       allowedActions: { retry: false, reconcile: false, claimCredential: false } };
     mocks.resetPassword.mockResolvedValueOnce(failed).mockResolvedValueOnce({ ...failed, id: 'corrected-reset', operationId: 'corrected-reset', state: 'completed', message: '账号操作已完成。' });
     render(<TeachingLearnersScreen />);
-    await screen.findByRole('link', { name: '中文学员' });
-    fireEvent.click(screen.getByRole('button', { name: '重置密码' }));
+    await screen.findByRole('button', { name: '中文学员' });
+    fireEvent.click(within(await openRowMoreMenu('中文学员')).getByRole('menuitem', { name: '重置密码' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认重置密码' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.change(screen.getByLabelText('学员新密码'), { target: { value: 'rejected-password' } });
     fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
@@ -308,7 +316,7 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
     expect(screen.getByText(failed.message).closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('error');
     mocks.accountActions.mockResolvedValueOnce({ ...accountActions, identityVersion: 8 });
-    fireEvent.click(screen.getByRole('button', { name: '重置密码' }));
+    fireEvent.click(within(await openRowMoreMenu('中文学员')).getByRole('menuitem', { name: '重置密码' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认重置密码' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.change(screen.getByLabelText('学员新密码'), { target: { value: 'CorrectedPassword!234' } });
     fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
@@ -331,17 +339,38 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     expect(mocks.accountActions).not.toHaveBeenCalled();
   });
 
-  it('shows frequent account actions directly without per-row capability requests', async () => {
+  it('exposes view-password directly, omits duplicate detail in overflow menu, and supports compact rename and inline class management', async () => {
+    const classB: TeachingClass = { ...classA, id: 'class-b', name: '渗透实训二班', code: 'CLASS-B' };
+    mocks.classes.mockResolvedValue([classA, classB]);
     render(<TeachingLearnersScreen />);
-    await screen.findByRole('link', { name: '中文学员' });
+    await screen.findByRole('button', { name: '中文学员' });
     const row = screen.getByRole('row', { name: /中文学员/ });
-    expect(within(row).queryByRole('button', { name: '禁用' })).toBeNull();
-    expect(within(row).getByRole('button', { name: '重置密码' })).toBeTruthy();
-    expect(within(row).getByRole('button', { name: '删除' })).toBeTruthy();
-    expect(within(row).queryByRole('link', { name: '调班' })).toBeNull();
+    expect(within(row).getByRole('button', { name: '查看密码' })).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: '删除' })).toBeNull();
     expect(mocks.accountActions).not.toHaveBeenCalled();
-    fireEvent.click(within(row).getByRole('button', { name: '删除' }));
-    await waitFor(() => expect(mocks.accountActions).toHaveBeenCalledWith(expect.any(String), 'teacher-token', learner.id, expect.objectContaining({ workspaceId: 'space-a' })));
+
+    // Overflow menu has 重命名 / 重置密码 / 删除 and NO 查看详情
+    const menu = await openRowMoreMenu('中文学员');
+    expect(within(menu).queryByRole('menuitem', { name: '查看详情' })).toBeNull();
+    expect(within(menu).getByRole('menuitem', { name: '重命名' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '重置密码' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '删除' })).toBeTruthy();
+
+    // Compact rename modal
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '重命名' }));
+    const renameDialog = await screen.findByRole('dialog', { name: '重命名' });
+    expect(renameDialog.className).toContain('admin-dialog-size-compact');
+    fireEvent.change(within(renameDialog).getByLabelText('学员显示名'), { target: { value: '新学员显示名' } });
+    fireEvent.click(within(renameDialog).getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(mocks.rename).toHaveBeenCalledWith(expect.any(String), 'teacher-token', learner.id, { displayName: '新学员显示名' }, expect.objectContaining({ workspaceId: 'space-a' })));
+
+    // Inline class popover: add class B & remove class A
+    fireEvent.click(within(row).getByRole('button', { name: '管理学员“中文学员”的班级' }));
+    const popover = await screen.findByRole('dialog', { name: '中文学员的所属班级管理' });
+    fireEvent.click(within(popover).getByRole('button', { name: '添加到班级 渗透实训二班' }));
+    await waitFor(() => expect(mocks.addLearner).toHaveBeenCalledWith(expect.any(String), 'teacher-token', 'class-b', learner.id, expect.objectContaining({ workspaceId: 'space-a' })));
+    fireEvent.click(within(popover).getByRole('button', { name: '移出班级 网络安全一班' }));
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(expect.any(String), 'teacher-token', 'class-a', learner.id, expect.objectContaining({ workspaceId: 'space-a' })));
   });
 
   it('removes a deleted learner from the active list and refreshes the embedded class summary', async () => {
@@ -349,13 +378,13 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     const changed = vi.fn();
     mocks.learners.mockResolvedValueOnce({ items: [learner], total: 1, page: 1, pageSize: 25 }).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
     render(<TeachingLearnersScreen routeClassId="class-a" embedded onChanged={changed} />);
-    await screen.findByRole('link', { name: '中文学员' });
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await screen.findByRole('button', { name: '中文学员' });
+    fireEvent.click(within(await openRowMoreMenu('中文学员')).getByRole('menuitem', { name: '删除' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认删除' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await within(screen.getByRole('dialog')).findByText('登录账号已删除。');
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole('link', { name: '中文学员' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '中文学员' })).toBeNull();
     expect(mocks.classes).toHaveBeenCalledTimes(2);
     expect(screen.getByLabelText('账号删除分项结果').textContent).toContain('未确认释放');
     expect(mocks.router.push).not.toHaveBeenCalled();
@@ -399,7 +428,7 @@ describe('UI01 active batch reset list entry', () => {
     const old = { ...learner, id: 'old', username: '待刷新版本学员', accountActions: { ...accountActions, credentialVersion: undefined } };
     mocks.learners.mockResolvedValue({ items: [learner, denied, old], total: 3, page: 1, pageSize: 25 });
     const view = render(<TeachingLearnersScreen />);
-    await screen.findByRole('link', { name: learner.username });
+    await screen.findByRole('button', { name: learner.username });
     expect((screen.getByRole('checkbox', { name: '选择只读学员' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('checkbox', { name: '选择待刷新版本学员' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('group', { name: '学员批量操作' })).toBeNull();

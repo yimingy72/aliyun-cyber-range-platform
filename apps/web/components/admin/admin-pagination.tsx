@@ -97,6 +97,7 @@ export function AdminPaginationControls({
   label,
   pageSize,
   pagination,
+  displayTotal,
   isPending = false,
   isTotalKnown = true,
   disabled = false,
@@ -108,6 +109,7 @@ export function AdminPaginationControls({
   label: string;
   pageSize: number;
   pagination: ReturnType<typeof getPagination>;
+  displayTotal?: number;
   isPending?: boolean;
   isTotalKnown?: boolean;
   disabled?: boolean;
@@ -118,8 +120,9 @@ export function AdminPaginationControls({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [jumpPageValue, setJumpPageValue] = useState(String(pagination.page));
+  const resolvedTotal = displayTotal !== undefined && Number.isFinite(displayTotal) ? Math.max(0, Math.floor(displayTotal)) : pagination.totalItems;
   const showNavigation = isTotalKnown && pagination.totalPages > 1;
-  const countOnly = !isTotalKnown || (!showNavigation && (!onPageSizeChange || pagination.totalItems <= ADMIN_PAGE_SIZE_OPTIONS[0]));
+  const countOnly = !isTotalKnown || (!showNavigation && (!onPageSizeChange || resolvedTotal <= ADMIN_PAGE_SIZE_OPTIONS[0]));
   const controlsDisabled = disabled || !isTotalKnown;
   const previousDisabled = controlsDisabled || pagination.page <= 1;
   const nextDisabled = controlsDisabled || pagination.page >= pagination.totalPages;
@@ -143,9 +146,9 @@ export function AdminPaginationControls({
     setJumpPageValue(String(page));
     selectPage(page);
   }
-  let summary: React.ReactNode = `共 ${pagination.totalItems} 条`;
+  let summary: React.ReactNode = `共 ${resolvedTotal} 条`;
   if (!isTotalKnown) summary = unknownLabel;
-  else if (isPending) summary = <ContentActivity label={`正在加载第 ${pagination.page} 页，共 ${pagination.totalItems} 条`} />;
+  else if (isPending) summary = <ContentActivity label={`正在加载第 ${pagination.page} 页，共 ${resolvedTotal} 条`} />;
   else if (pagination.totalPages > 1) summary = `${pagination.itemStart}–${pagination.itemEnd} 条，${summary}`;
 
   return (
