@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminProfile } from '@/lib/admin-types';
-import type { WorkbenchHome, WorkbenchInstance, WorkbenchInstancePage, WorkbenchSection } from '@/lib/workbench-api';
+import type { WorkbenchHome, WorkbenchImage, WorkbenchInstance, WorkbenchInstancePage, WorkbenchMaterialPage, WorkbenchSection, WorkbenchTemplate } from '@/lib/workbench-api';
 
 Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined });
 
-const mocks = vi.hoisted(() => ({ profile: null as AdminProfile | null, workspaceId: 'space-a', ready: true, fetch: vi.fn(), schedule: vi.fn(), fetchInstances: vi.fn(), fetchPersonal: vi.fn(),
+const mocks = vi.hoisted(() => ({ profile: null as AdminProfile | null, workspaceId: 'space-a', ready: true, fetch: vi.fn(), schedule: vi.fn(), fetchInstances: vi.fn(), fetchPersonal: vi.fn(), fetchTemplates: vi.fn(), fetchImages: vi.fn(),
   router: { replace: vi.fn() }, routeSearch: null as string | null, routeListeners: new Set<() => void>(),
 }));
 vi.mock('next/navigation', async () => {
@@ -27,6 +27,7 @@ vi.mock('./platform-theme-menu', () => ({ usePlatformTheme: () => 'cel' }));
 vi.mock('@/lib/workbench-api', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/workbench-api')>(),
   fetchWorkbenchHome: mocks.fetch, fetchWorkbenchSchedule: mocks.schedule, fetchWorkbenchInstances: mocks.fetchInstances, fetchPersonalWorkbenchInstances: mocks.fetchPersonal,
+  fetchWorkbenchTemplates: mocks.fetchTemplates, fetchWorkbenchImages: mocks.fetchImages,
 }));
 import { WorkbenchHomeScreen } from './workbench-home-screen';
 
@@ -52,6 +53,14 @@ beforeEach(() => {
   mocks.schedule.mockReset();
   mocks.fetchInstances.mockReset().mockResolvedValue({ items: [managedRow], total: 1, page: 1 });
   mocks.fetchPersonal.mockReset().mockResolvedValue({ items: [row], total: 1 });
+  mocks.fetchTemplates.mockReset().mockResolvedValue({
+    items: [{ id: 'template-a', name: '本人拓扑', description: '基础拓扑简介', createdBy: 'admin', createdAt: row.createdAt, status: 'published', visibility: 'platform', owned: true, revision: 1 }],
+    total: 1, page: 1, pageSize: 10,
+  });
+  mocks.fetchImages.mockReset().mockResolvedValue({
+    items: [{ id: 'image-a', name: '本人镜像', description: '基础镜像简介', createdBy: 'admin', createdAt: row.createdAt, visibility: 'platform', enabled: true, owned: true, sourceSnapshotAvailable: true }],
+    total: 1, page: 1, pageSize: 10,
+  });
   window.history.replaceState(null, '', '/admin/workbench');
   mocks.routeSearch = null;
   const nativeReplace = window.history.replaceState.bind(window.history);
@@ -139,6 +148,14 @@ describe('real workbench home', () => {
         permissionGrants: mocks.profile!.permissionGrants!.map(grant => ({ ...grant, scopeType: 'platform', scopeId: '' })) };
       mocks.fetchInstances.mockImplementation(async (_base, _token, space) => ({ total: 1, page: 1,
         items: [{ ...managedRow, name: space === 'space-b' ? '新范围实例' : managedRow.name }] }));
+      mocks.fetchTemplates.mockImplementation(async (_base, _token, options) => ({
+        items: options.workspaceId === 'space-b' ? [] : [{ id: 'template-a', name: '本人拓扑', description: '旧简介', createdBy: 'admin', createdAt: row.createdAt, status: 'published', visibility: 'platform', owned: true, revision: 1 }],
+        total: options.workspaceId === 'space-b' ? 0 : 1, page: 1, pageSize: 10,
+      }));
+      mocks.fetchImages.mockImplementation(async (_base, _token, options) => ({
+        items: options.workspaceId === 'space-b' ? [] : [{ id: 'image-a', name: '本人镜像', description: '旧简介', createdBy: 'admin', createdAt: row.createdAt, visibility: 'platform', enabled: true, owned: true, sourceSnapshotAvailable: true }],
+        total: options.workspaceId === 'space-b' ? 0 : 1, page: 1, pageSize: 10,
+      }));
     } else mocks.fetchPersonal.mockResolvedValueOnce({ items: [row], total: 1 })
       .mockImplementationOnce(() => new Promise(() => {}))
       .mockResolvedValue({ items: [{ ...row, id: 'new-instance', name: '新范围实例' }], total: 1 });
@@ -449,5 +466,165 @@ describe('real workbench home', () => {
     await screen.findByText('暂无运行中的实例。');
     expect(screen.getByRole('button', { name: '全部当前' })).toBeTruthy();
     expect(screen.queryByRole('table', { name: '最近创建的镜像' })).toBeNull();
+  });
+
+  it('independently searches and paginates managed templates and images without touching sibling cards or instances', async () => {
+    mocks.profile = {
+      ...profile(['range.instance.read', 'range.orchestration.read', 'range.job.read', 'range.template.read', 'range.image.read', 'range.image.private.read']),
+      role: 'admin', isPlatformManager: true,
+    };
+    mocks.fetch.mockResolvedValue(home({ instances: null, templates: null, images: null }));
+    const allTemplates: WorkbenchTemplate[] = Array.from({ length: 13 }, (_, index) => ({
+      id: `tpl-${index + 1}`,
+      name: index < 3 ? `联通拓扑-${index + 1}` : `通用拓扑-${index + 1}`,
+      description: index === 1 ? '北京核心网简介' : `拓扑简介-${index + 1}`,
+      createdBy: 'admin',
+      createdAt: row.createdAt,
+      status: 'published',
+      visibility: 'platform',
+      owned: true,
+      revision: 1,
+    }));
+    const allImages: WorkbenchImage[] = Array.from({ length: 12 }, (_, index) => ({
+      id: `img-${index + 1}`,
+      name: index < 2 ? `SOC镜像-${index + 1}` : `基础镜像-${index + 1}`,
+      description: `镜像简介-${index + 1}`,
+      createdBy: 'admin',
+      createdAt: row.createdAt,
+      visibility: 'platform',
+      enabled: true,
+      owned: true,
+      sourceSnapshotAvailable: true,
+    }));
+    mocks.fetchTemplates.mockImplementation(async (_base, _token, options) => {
+      const q = (options.q ?? '').trim().toLowerCase();
+      const filtered = q ? allTemplates.filter(item => item.name.toLowerCase().includes(q) || (item.description ?? '').toLowerCase().includes(q)) : allTemplates;
+      const page = Math.min(options.page, Math.max(1, Math.ceil(filtered.length / 10)));
+      return { items: filtered.slice((page - 1) * 10, page * 10), total: filtered.length, page, pageSize: 10 };
+    });
+    mocks.fetchImages.mockImplementation(async (_base, _token, options) => {
+      const q = (options.q ?? '').trim().toLowerCase();
+      const filtered = q ? allImages.filter(item => item.name.toLowerCase().includes(q) || (item.description ?? '').toLowerCase().includes(q)) : allImages;
+      const page = Math.min(options.page, Math.max(1, Math.ceil(filtered.length / 10)));
+      return { items: filtered.slice((page - 1) * 10, page * 10), total: filtered.length, page, pageSize: 10 };
+    });
+
+    render(<WorkbenchHomeScreen />);
+    await screen.findByRole('link', { name: '联通拓扑-1' });
+    await screen.findByRole('link', { name: 'SOC镜像-1' });
+
+    const tplCard = screen.getByRole('region', { name: '拓扑管理' });
+    const imgCard = screen.getByRole('region', { name: '镜像管理' });
+    expect(within(tplCard).getByText('共 13 条')).toBeTruthy();
+    expect(within(imgCard).getByText('共 12 条')).toBeTruthy();
+    expect(mocks.fetchInstances).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+
+    // Page templates to page 2 -> images stay on page 1, instances not refetched.
+    fireEvent.click(within(tplCard).getByRole('link', { name: '第 2 页' }));
+    await within(tplCard).findByRole('link', { name: '通用拓扑-11' });
+    expect(within(tplCard).getByRole('link', { name: '第 2 页' }).getAttribute('aria-current')).toBe('page');
+    expect(within(imgCard).getByRole('link', { name: '第 1 页' }).getAttribute('aria-current')).toBe('page');
+    expect(within(imgCard).getByRole('link', { name: 'SOC镜像-1' })).toBeTruthy();
+    expect(mocks.fetchImages).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchInstances).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+
+    // Search templates with Enter -> resets template page to 1 without touching images.
+    const tplSearch = within(tplCard).getByRole('searchbox', { name: '搜索拓扑' });
+    fireEvent.change(tplSearch, { target: { value: '联通' } });
+    fireEvent.keyDown(tplSearch, { key: 'Enter' });
+    await within(tplCard).findByText('共 3 条');
+    expect(within(tplCard).getByRole('link', { name: '联通拓扑-1' })).toBeTruthy();
+    expect(within(tplCard).queryByRole('link', { name: '通用拓扑-11' })).toBeNull();
+    expect(within(tplCard).queryByRole('navigation')).toBeNull();
+    expect(within(imgCard).getByText('共 12 条')).toBeTruthy();
+    expect(mocks.fetchImages).toHaveBeenCalledTimes(1);
+
+    // Clear template search -> restores full page 1.
+    fireEvent.click(within(tplCard).getByRole('button', { name: '清空拓扑搜索' }));
+    await within(tplCard).findByText('共 13 条');
+    expect(within(tplCard).getByRole('link', { name: '第 1 页' }).getAttribute('aria-current')).toBe('page');
+    expect((tplSearch as HTMLInputElement).value).toBe('');
+
+    // Search images with debounce -> shows empty state and 共 0 条 without touching templates.
+    const imgSearch = within(imgCard).getByRole('searchbox', { name: '搜索镜像' });
+    fireEvent.change(imgSearch, { target: { value: '不存在的镜像' } });
+    await within(imgCard).findByText('未找到匹配的镜像。', {}, { timeout: 2000 });
+    expect(within(imgCard).getByText('共 0 条')).toBeTruthy();
+    expect(within(tplCard).getByText('共 13 条')).toBeTruthy();
+
+    // Clear image search -> restores full 12 images.
+    fireEvent.click(within(imgCard).getByRole('button', { name: '清空镜像搜索' }));
+    await within(imgCard).findByText('共 12 条');
+    expect(within(imgCard).getByRole('link', { name: 'SOC镜像-1' })).toBeTruthy();
+    expect(mocks.fetchInstances).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides pagination ghost before first load and guards against stale out-of-order search responses', async () => {
+    mocks.profile = {
+      ...profile(['range.instance.read', 'range.template.read', 'range.image.read']),
+      role: 'admin', isPlatformManager: true,
+    };
+    mocks.fetch.mockResolvedValue(home({ instances: null, templates: null, images: null }));
+
+    let resolveInitial: (value: WorkbenchMaterialPage<WorkbenchTemplate>) => void = () => {};
+    let resolveSlow: (value: WorkbenchMaterialPage<WorkbenchTemplate>) => void = () => {};
+    let resolveFast: (value: WorkbenchMaterialPage<WorkbenchTemplate>) => void = () => {};
+    const signals: AbortSignal[] = [];
+
+    mocks.fetchTemplates
+      .mockImplementationOnce((_b, _t, opts) => { signals.push(opts.signal); return new Promise(resolve => { resolveInitial = resolve; }); })
+      .mockImplementationOnce((_b, _t, opts) => { signals.push(opts.signal); return new Promise(resolve => { resolveSlow = resolve; }); })
+      .mockImplementationOnce((_b, _t, opts) => { signals.push(opts.signal); return new Promise(resolve => { resolveFast = resolve; }); });
+
+    render(<WorkbenchHomeScreen />);
+    const tplCard = screen.getByRole('region', { name: '拓扑管理' });
+    // Before first load completes, no pagination ghost is rendered.
+    expect(within(tplCard).queryByRole('group', { name: '拓扑分页' })).toBeNull();
+    expect(within(tplCard).queryByText(/共 \d+ 条/)).toBeNull();
+
+    await act(async () => {
+      resolveInitial({
+        items: [{ id: 'tpl-init', name: '初始拓扑', description: '初始', createdBy: 'admin', createdAt: row.createdAt, status: 'published', visibility: 'platform', owned: true, revision: 1 }],
+        total: 1, page: 1, pageSize: 10,
+      });
+    });
+    await within(tplCard).findByRole('link', { name: '初始拓扑' });
+    expect(within(tplCard).getByText('共 1 条')).toBeTruthy();
+
+    const tplSearch = within(tplCard).getByRole('searchbox', { name: '搜索拓扑' });
+    // Fire first (slow) search.
+    fireEvent.change(tplSearch, { target: { value: '慢请求' } });
+    fireEvent.keyDown(tplSearch, { key: 'Enter' });
+    await waitFor(() => expect(mocks.fetchTemplates).toHaveBeenCalledTimes(2));
+    // Existing row stays visible smoothly while pending (no blank flash).
+    expect(within(tplCard).getByRole('link', { name: '初始拓扑' })).toBeTruthy();
+
+    // Fire second (fast) search before first completes.
+    fireEvent.change(tplSearch, { target: { value: '快请求' } });
+    fireEvent.keyDown(tplSearch, { key: 'Enter' });
+    await waitFor(() => expect(mocks.fetchTemplates).toHaveBeenCalledTimes(3));
+    expect(signals[1].aborted).toBe(true);
+
+    // Newer request resolves first.
+    await act(async () => {
+      resolveFast({
+        items: [{ id: 'tpl-fast', name: '最新快结果', description: '快', createdBy: 'admin', createdAt: row.createdAt, status: 'published', visibility: 'platform', owned: true, revision: 1 }],
+        total: 1, page: 1, pageSize: 10,
+      });
+    });
+    await within(tplCard).findByRole('link', { name: '最新快结果' });
+
+    // Stale older request resolves later and MUST NOT overwrite newer result.
+    await act(async () => {
+      resolveSlow({
+        items: [{ id: 'tpl-slow', name: '过期慢结果', description: '慢', createdBy: 'admin', createdAt: row.createdAt, status: 'published', visibility: 'platform', owned: true, revision: 1 }],
+        total: 1, page: 1, pageSize: 10,
+      });
+    });
+    expect(within(tplCard).getByRole('link', { name: '最新快结果' })).toBeTruthy();
+    expect(within(tplCard).queryByRole('link', { name: '过期慢结果' })).toBeNull();
   });
 });
