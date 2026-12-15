@@ -1247,7 +1247,6 @@
 
 .topology-network-regions {
   position: absolute;
-  z-index: -1;
   pointer-events: none;
 }
 
@@ -1258,14 +1257,22 @@
   background: #f6f9fd;
 }
 
+.topology-network-region[data-region-kind='network'] {
+  z-index: -2;
+}
+
+.topology-network-region[data-region-kind='network'][data-selected='true'] {
+  z-index: -1;
+}
+
 .topology-network-region[data-region-kind='manual'] {
   display: flex;
   flex-direction: column;
-  z-index: 1;
+  z-index: -1;
 }
 
-.topology-network-region[data-selected='true'] {
-  z-index: 2;
+.topology-network-region[data-region-kind='manual']:is([data-selected='true'], [data-editing='true']) {
+  z-index: 1002;
 }
 
 .topology-network-region[data-region-kind='manual'] header {
@@ -1275,7 +1282,7 @@
 .topology-region-body {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 10px 14px 12px;
+  padding: 10px 14px 16px;
   pointer-events: auto;
   cursor: text;
   overflow: auto;
@@ -1344,13 +1351,13 @@
   display: grid;
   justify-items: center;
   gap: 3px;
-  padding: 6px 3px;
+  padding: 5px 2px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--card);
   color: var(--foreground);
-  font-size: 10px;
-  line-height: 1.2;
+  font-size: 11px;
+  line-height: 1.25;
   cursor: pointer;
   min-width: 0;
 }
@@ -1663,12 +1670,20 @@ html[data-platform-theme='cel'] {
   & .topology-icon-option {
     border: var(--cel-outline);
     border-radius: 0;
+    padding: 5px 2px;
     background: #fff;
     color: var(--cel-ink);
+    font-size: 10px;
+    font-weight: 700;
   }
   & .topology-icon-option[data-selected='true'] {
     background: var(--cel-yellow);
+    color: var(--cel-ink);
     box-shadow: 2px 2px 0 var(--cel-ink);
+  }
+  & .topology-icon-option[data-selected='true'] .topology-icon-option-img,
+  & .topology-flow-node[data-selected='true'][data-custom-icon='true'] .topology-flow-node-icon {
+    filter: grayscale(1) brightness(0.65) contrast(4);
   }
   & .topology-region-editor {
     border: var(--cel-outline);

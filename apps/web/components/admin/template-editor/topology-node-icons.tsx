@@ -17,19 +17,19 @@ export type TopologyNodeIconOption = {
 
 export const TOPOLOGY_NODE_ICON_OPTIONS: readonly TopologyNodeIconOption[] = [
   { key: 'server', label: '服务器', src: '/topology-icons/server.svg' },
-  { key: 'web', label: 'Web 应用', src: '/topology-icons/web.svg' },
+  { key: 'web', label: 'Web应用', src: '/topology-icons/web.svg' },
   { key: 'database', label: '数据库', src: '/topology-icons/database.svg' },
-  { key: 'firewall', label: '防火墙/WAF', src: '/topology-icons/firewall.svg' },
+  { key: 'firewall', label: '防火墙', src: '/topology-icons/firewall.svg' },
   { key: 'router', label: '路由器', src: '/topology-icons/router.svg' },
   { key: 'switch', label: '交换机', src: '/topology-icons/switch.svg' },
   { key: 'bastion', label: '跳板机', src: '/topology-icons/bastion.svg' },
   { key: 'honeypot', label: '蜜罐', src: '/topology-icons/honeypot.svg' },
-  { key: 'soc', label: 'SOC/监控', src: '/topology-icons/soc.svg' },
-  { key: 'domain', label: 'AD 域控', src: '/topology-icons/domain.svg' },
-  { key: 'mail', label: '邮件服务', src: '/topology-icons/mail.svg' },
+  { key: 'soc', label: 'SOC监控', src: '/topology-icons/soc.svg' },
+  { key: 'domain', label: 'AD域控', src: '/topology-icons/domain.svg' },
+  { key: 'mail', label: '邮件', src: '/topology-icons/mail.svg' },
   { key: 'workstation', label: '客户端', src: '/topology-icons/workstation.svg' },
   { key: 'gateway', label: '安全网关', src: '/topology-icons/gateway.svg' },
-  { key: 'container', label: '容器服务', src: '/topology-icons/container.svg' },
+  { key: 'container', label: '容器', src: '/topology-icons/container.svg' },
 ] as const;
 
 const iconByKey = new Map<TopologyNodeIconKey, TopologyNodeIconOption>(

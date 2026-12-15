@@ -964,7 +964,7 @@ it('allows selecting custom node icons and restoring the default icon for ECS, s
   const host = createEcsNodeWithPlatformDefaults();
   const { rerender } = render(<TemplatePropertyPanel selectedNode={host} allNodes={[runtimeSwitch(), host]} onUpdateNode={onUpdateNode} />);
 
-  fireEvent.click(screen.getByRole('button', { name: '防火墙/WAF' }));
+  fireEvent.click(screen.getByRole('button', { name: '防火墙' }));
   expect(onUpdateNode).toHaveBeenLastCalledWith(host.id, expect.objectContaining({ id: host.id, icon: 'firewall' }));
 
   const customHost = { ...host, icon: 'firewall' as const };
