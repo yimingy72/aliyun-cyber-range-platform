@@ -75,6 +75,8 @@
 			request_header -X-Container-Owner-Id
 			forward_auth api:3001 {
 				uri /internal/openstack/containers/proxy-auth
+				header_up -Upgrade
+				header_up -Connection
 				header_up X-Forwarded-Uri {http.request.orig_uri}
 				copy_headers X-Container-Upstream X-Container-Owner-Id
 			}
@@ -130,6 +132,8 @@
 			request_header -X-Vnc-Upstream-Scheme
 			forward_auth api:3001 {
 				uri /internal/openstack/vnc-proxy-auth
+				header_up -Upgrade
+				header_up -Connection
 				header_up X-Forwarded-Uri {http.request.orig_uri}
 				copy_headers X-Vnc-Upstream X-Vnc-Upstream-Scheme
 			}
@@ -143,9 +147,10 @@
 					header_up -X-Vnc-Upstream
 					header_up -X-Vnc-Upstream-Scheme
 					header_up Host {http.request.host}
+					header_up Origin https://{http.request.host}
 					header_up X-Real-IP {remote_host}
 					header_up X-Forwarded-Host {http.request.host}
-					header_up X-Forwarded-Proto http
+					header_up X-Forwarded-Proto https
 					header_up X-Forwarded-For {remote_host}
 					header_up X-Forwarded-Prefix /vnc-proxy
 					transport http {
@@ -163,6 +168,7 @@
 					header_up -X-Vnc-Upstream
 					header_up -X-Vnc-Upstream-Scheme
 					header_up Host {http.request.host}
+					header_up Origin http://{http.request.host}
 					header_up X-Real-IP {remote_host}
 					header_up X-Forwarded-Host {http.request.host}
 					header_up X-Forwarded-Proto http
@@ -181,6 +187,7 @@
 					header_up -X-Vnc-Upstream
 					header_up -X-Vnc-Upstream-Scheme
 					header_up Host {http.request.host}
+					header_up Origin http://{http.request.host}
 					header_up X-Real-IP {remote_host}
 					header_up X-Forwarded-Host {http.request.host}
 					header_up X-Forwarded-Proto http
