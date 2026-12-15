@@ -74,6 +74,10 @@ describe('platform-port-mappings shared helpers and UI', () => {
     expect(parseExtraMappedPortsInput('80,81,82,83,84,85').error).toMatch(/最多允许指定 5 个/);
     expect(parseExtraMappedPortsInput('70000').error).toMatch(/超出范围/);
     expect(parseExtraMappedPortsInput('abc').error).toMatch(/无效/);
+    expect(parseExtraMappedPortsInput('80.5').error).toMatch(/无效/);
+    expect(parseExtraMappedPortsInput('80abc').error).toMatch(/无效/);
+    expect(parseExtraMappedPortsInput('2375').error).toMatch(/禁止映射宿主机管理端口/);
+    expect(parseExtraMappedPortsInput('2376').error).toMatch(/禁止映射宿主机管理端口/);
   });
 
   it('renders compact primary mapped entry with +N badge and one-click copy without requiring outer TooltipProvider', async () => {
@@ -170,5 +174,61 @@ describe('platform-port-mappings shared helpers and UI', () => {
     });
     expect(apiMocks.deleteOpenStackPortMapping).toHaveBeenCalledWith('https://localhost:8443/api', 'tok', 'pm-http');
     expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects non-integer and forbidden management ports (2375/2376) inside ManagePortMappingsDialog', async () => {
+    apiMocks.fetchOpenStackPortMappings.mockResolvedValue({
+      targetAccessMode: 'platform_port_mapping',
+      items: SAMPLE_VM_ENTRIES,
+    });
+
+    render(
+      <ManagePortMappingsDialog
+        apiBaseUrl="https://localhost:8443/api"
+        token="tok"
+        resourceId="inst-1"
+        instanceName="ubuntu-vm-1"
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByText('localhost:32001');
+    const portInput = screen.getByLabelText('目标端口');
+    const submitBtn = screen.getByRole('button', { name: /添加映射/ });
+
+    for (const bad of ['80.5', '80abc']) {
+      fireEvent.change(portInput, { target: { value: bad } });
+      fireEvent.click(submitBtn);
+      expect(await screen.findByText(/纯整数/)).toBeTruthy();
+    }
+    for (const forbidden of ['2375', '2376']) {
+      fireEvent.change(portInput, { target: { value: forbidden } });
+      fireEvent.click(submitBtn);
+      expect(await screen.findByText(new RegExp(`禁止映射宿主机管理端口（${forbidden}）`))).toBeTruthy();
+    }
+    expect(apiMocks.createOpenStackPortMapping).not.toHaveBeenCalled();
+  });
+
+  it('hides add/delete controls in ManagePortMappingsDialog when canControl is false', async () => {
+    apiMocks.fetchOpenStackPortMappings.mockResolvedValue({
+      targetAccessMode: 'platform_port_mapping',
+      items: SAMPLE_VM_ENTRIES,
+    });
+
+    render(
+      <ManagePortMappingsDialog
+        apiBaseUrl="https://localhost:8443/api"
+        token="tok"
+        resourceId="inst-1"
+        instanceName="ubuntu-vm-1"
+        canControl={false}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByText('localhost:32002');
+    expect(screen.queryByRole('button', { name: /删除端口映射/ })).toBeNull();
+    expect(screen.queryByLabelText('目标端口')).toBeNull();
+    expect(screen.queryByRole('button', { name: /添加映射/ })).toBeNull();
   });
 });

@@ -2295,6 +2295,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
               {canManageNodes && <Button id="workspace-range-nodes" variant="outline" size="sm" className="mr-2" onClick={() => setDelegatedNodesOpen(true)}>节点管理</Button>}
               {canManageNodes && delegatedNodesOpen && session.token && workspace?.id && <WorkspaceRangeNodesDialog key={`${workspace.id}:${rangeId}`}
                 apiBaseUrl={apiBaseUrl} token={session.token} workspaceId={workspace.id} actorId={session.profile?.id ?? ''} rangeId={rangeId} canControl={Boolean(canControlDelegated)} hostRights={classHostRights} deadline={detail.expiresAt}
+                targetAccessMode={detail.targetAccessMode ?? detail.accessMode} platformPortMappings={detail.platformPortMappings}
                 name={detail.name ?? rangeId} classInstance={detail.source === 'class'} onClose={() => setDelegatedNodesOpen(false)} />}
               {canReleaseDelegated ? <Button id="workspace-range-release" variant="outline" size="sm" onClick={() => setDelegatedReleaseOpen(true)}>回收整套编排</Button>
                 : !canManageNodes && <p className="mt-3 text-sm text-muted-foreground">当前权限可查看实例基本信息。</p>}

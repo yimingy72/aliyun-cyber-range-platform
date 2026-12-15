@@ -121,7 +121,7 @@ const activeInstanceColumns: readonly AdminDataColumn[] = [
   { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8rem' },
   { id: 'type', label: '类型', priority: 'detail', width: '4.75rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(6.5rem, 9cqw, 14rem)', minWidth: '6.5rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '12.5rem', minWidth: '10.5rem' },
   { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '9.5rem' },
   { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '9rem', align: 'left' },
   { id: 'created-by', label: '创建人', priority: 'detail', width: '5.75rem' },
@@ -133,7 +133,7 @@ const historyInstanceColumns: readonly AdminDataColumn[] = [
   { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8rem' },
   { id: 'type', label: '类型', priority: 'detail', width: '4.75rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(6.5rem, 9cqw, 14rem)', minWidth: '6.5rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '12.5rem', minWidth: '10.5rem' },
   { id: 'time-range', label: '起止时间', priority: 'secondary', width: '11.5rem' },
   { id: 'duration', label: '运行时长', priority: 'detail', width: '7rem', align: 'left' },
   { id: 'created-by', label: '创建人', priority: 'detail', width: '5.75rem' },
@@ -2232,10 +2232,16 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     const isActionPending = pendingActionInstanceId === instance.id;
     const triggerId = `single-actions-${instance.id}`;
 
+    const isPlatformOrLegacyAdmin =
+      session.profile?.isPlatformManager === true ||
+      (session.profile?.rbacMode !== 'enforce' && session.isAdmin);
+    const isOwnedPrivateSingle =
+      ownsInstance(instance) && instance.source !== 'class' && instance.source !== 'unknown';
     const canManagePortMappings =
+      canControlInstances &&
       isPlatformPortMappingMode(instance) &&
       instance.status === 'running' &&
-      (ownsInstance(instance) || canManageWorkspaceInstances);
+      (isPlatformOrLegacyAdmin || isOwnedPrivateSingle);
 
     if (!canConnect && !canManagePortMappings && !managedReboot && !managedPower && !managedPowerReview && !(canVerifyLifecycle && instance.workspaceLifecycleReview) && !managedRelease && !delegatedSchedule && !delegatedExpiry
       && !actions.length && !(canControlInstances && ownsInstance(instance) && instance.status === 'running')) {
@@ -3646,6 +3652,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           resourceType="single_vm"
           instanceName={portMappingTarget.name?.trim() || portMappingTarget.id}
           isWindows={detectDefaultAccount(portMappingTarget) === 'Administrator'}
+          canControl={canControlInstances && !workspace?.isReadOnly}
           initialEntries={portMappingTarget.platformPortMappings}
           onClose={() => setPortMappingTarget(null)}
           onChanged={() => {

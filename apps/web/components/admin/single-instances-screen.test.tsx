@@ -2743,4 +2743,82 @@ describe('single instance user-flow regressions', () => {
       ),
     );
   });
+
+  it('hides 管理端口映射 when lacking range.instance.control or when non-admin views class teaching instance under RBAC enforce', async () => {
+    singleSessionState.profile = {
+      id: 'viewer-1',
+      username: 'viewer',
+      role: 'user',
+      rbacMode: 'enforce',
+      isPlatformManager: false,
+      modules: ['range'],
+      cloudWorkspaceId: 'ws-os-pm',
+      permissions: ['module.range.access', 'range.instance.read', 'range.instance.read_all'],
+      permissionGrants: [
+        { scopeType: 'workspace', scopeId: 'ws-os-pm', permissions: ['module.range.access', 'range.instance.read', 'range.instance.read_all'] },
+      ],
+    } as never;
+    searchParamsState.value = '';
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-pm',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-pm',
+        contexts: [{ id: 'ctx-os-pm', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true, powerControl: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [],
+      standaloneInstances: [
+        {
+          id: 'os-vm-no-ctrl',
+          name: 'no-ctrl-vm',
+          instanceMode: 'single',
+          cloudProvider: 'openstack',
+          status: 'running',
+          source: 'private',
+          ownerUserId: 'viewer-1',
+          createdBy: 'viewer',
+          createdAt: '2026-12-15T06:00:00.000Z',
+          expiresAt: '2026-12-16T06:00:00.000Z',
+          accessMode: 'platform_port_mapping',
+          targetAccessMode: 'platform_port_mapping',
+          platformPortMappings: [
+            {
+              id: 'pm-1',
+              resourceType: 'single_vm',
+              resourceId: 'os-vm-no-ctrl',
+              nodeKey: 'single-ecs',
+              label: 'SSH',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32001,
+              targetPort: 22,
+              accessAddress: 'localhost:32001',
+            },
+          ],
+          singleInstanceConfig: {
+            baseName: 'no-ctrl-vm',
+            quantityIndex: 1,
+            hostKey: 'single-ecs',
+            hostName: 'no-ctrl-vm',
+            platformImageAssetId: 'os-img-1',
+            imageId: 'glance-1',
+            imageDisplayName: 'Ubuntu 24.04',
+            cpu: 2,
+            memory: 2,
+            systemDiskSize: 20,
+          },
+        },
+      ],
+    });
+    fetchOpenStackContainerLeasesMock.mockResolvedValue({ targetAccessMode: 'platform_port_mapping', items: [] });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    expect(await screen.findByText('no-ctrl-vm')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /更多/ })).toBeNull();
+    expect(screen.queryByText('管理端口映射')).toBeNull();
+  });
 });

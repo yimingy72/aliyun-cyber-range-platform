@@ -1471,15 +1471,29 @@ export class TeachingInstancesService {
           : Promise.resolve(null),
       ]);
       const rawNodes = mode === 'range' ? teachingRangeNodes(row) : [];
+      const matchesNodeMapping = (m: PlatformAccessEntry, nodeId: string) => {
+        const key = m.nodeKey?.trim() || '';
+        if (!key) return false;
+        return key === nodeId || key.startsWith(`dnat-${nodeId}-`) || key.endsWith(`-${nodeId}`);
+      };
       const nodes = openStackPortState
         ? rawNodes.map(node => ({
             ...node,
             ...(openStackPortState.targetAccessMode === 'platform_port_mapping' ? { ip: null } : {}),
             targetAccessMode: openStackPortState.targetAccessMode,
-            platformPortMappings: openStackPortState.entries.filter(m => m.nodeKey === node.id),
+            platformPortMappings: openStackPortState.entries.filter(m => matchesNodeMapping(m, node.id)),
           }))
         : rawNodes;
-      return { nodes, jobs: { total, items, page, pageSize } };
+      return {
+        nodes,
+        ...(openStackPortState
+          ? {
+              targetAccessMode: openStackPortState.targetAccessMode,
+              platformPortMappings: openStackPortState.entries,
+            }
+          : {}),
+        jobs: { total, items, page, pageSize },
+      };
     }, { isolationLevel: 'RepeatableRead' }));
   }
 

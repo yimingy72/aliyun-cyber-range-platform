@@ -68,6 +68,8 @@ const activityColumns: readonly AdminDataColumn[] = [
 ];
 type InstanceActivityData = {
   nodes: InstanceNode[];
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
   jobs: PageData<{ id: string; jobType: string; status: string; createdAt: string; finishedAt: string | null }>;
 };
 
@@ -125,6 +127,7 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
         <TabsTrigger value="jobs">作业记录</TabsTrigger></TabsList>
     </div>
     <TabsContent value="nodes" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto p-3">{readError || <ManagedRangeNodes nodes={activity.data?.nodes}
+      targetAccessMode={activity.data?.targetAccessMode} platformPortMappings={activity.data?.platformPortMappings}
       endpoint={endpoint} request={request} isPlatformAdmin={isPlatformAdmin} scope={scope} canControl={canControlNodes} resetDeadline={resetDeadline} hostRights={hostRights} deadline={deadline} />}</TabsContent>
     <TabsContent value="jobs" className="mt-0 flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-3">{jobsPanel}</TabsContent>
     {canReadTopology && <TabsContent value="topology" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto p-3">{tab === 'topology' && (topology.error

@@ -53,6 +53,8 @@ export function formatPlatformAccessTooltip(entries: readonly PlatformAccessEntr
     .join('\n');
 }
 
+const FORBIDDEN_HOST_MANAGEMENT_PORTS = new Set([2375, 2376]);
+
 export function parseExtraMappedPortsInput(raw: string): { ports: number[]; error: string | null } {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -71,6 +73,9 @@ export function parseExtraMappedPortsInput(raw: string): { ports: number[]; erro
     const port = Number.parseInt(token, 10);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       return { ports: [], error: `额外映射端口 ${token} 超出范围（1-65535）。` };
+    }
+    if (FORBIDDEN_HOST_MANAGEMENT_PORTS.has(port)) {
+      return { ports: [], error: `禁止映射宿主机管理端口（${port}）。` };
     }
     if (!seen.has(port)) {
       seen.add(port);
@@ -158,7 +163,7 @@ export function PlatformMappedEntryCell({
             const text = compactAddressOnly ? entry.accessAddress : formatPlatformAccessDisplay(entry);
             const tooltip = `${entry.label || `TCP :${entry.targetPort}`} · ${entry.accessAddress} → :${entry.targetPort}`;
             return (
-              <div key={entry.id} className="flex min-w-0 items-center gap-1">
+              <div key={entry.id} className="flex min-w-0 items-center gap-0.5 whitespace-nowrap">
                 <AdminDataTableText className="min-w-0 font-mono text-xs" tooltipContent={tooltip}>
                   {text}
                 </AdminDataTableText>
@@ -178,7 +183,7 @@ export function PlatformMappedEntryCell({
 
   return (
     <TooltipProvider>
-      <div className="flex min-w-0 items-center gap-1" data-slot="platform-mapped-entry">
+      <div className="flex min-w-0 items-center gap-0.5 whitespace-nowrap" data-slot="platform-mapped-entry">
         <AdminDataTableText className="min-w-0 font-mono" tooltipContent={tooltip}>
           {primaryText}
         </AdminDataTableText>
@@ -205,6 +210,7 @@ export function ManagePortMappingsDialog({
   nodeKey,
   instanceName,
   isWindows = false,
+  canControl = true,
   initialEntries,
   onClose,
   onChanged,
@@ -216,6 +222,7 @@ export function ManagePortMappingsDialog({
   nodeKey?: string;
   instanceName: string;
   isWindows?: boolean;
+  canControl?: boolean;
   initialEntries?: readonly PlatformAccessEntry[];
   onClose: () => void;
   onChanged?: () => void;
@@ -254,10 +261,19 @@ export function ManagePortMappingsDialog({
 
   async function handleAdd(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting) return;
-    const portNum = Number.parseInt(targetPortInput.trim(), 10);
+    if (submitting || !canControl) return;
+    const trimmedPort = targetPortInput.trim();
+    if (!/^\d+$/.test(trimmedPort)) {
+      setError('目标端口必须是 1-65535 的纯整数。');
+      return;
+    }
+    const portNum = Number.parseInt(trimmedPort, 10);
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
       setError('目标端口必须是 1-65535 的整数。');
+      return;
+    }
+    if (FORBIDDEN_HOST_MANAGEMENT_PORTS.has(portNum)) {
+      setError(`禁止映射宿主机管理端口（${portNum}）。`);
       return;
     }
     setSubmitting(true);
@@ -341,7 +357,7 @@ export function ManagePortMappingsDialog({
                       <CopyAddressButton value={entry.accessAddress} ariaLabel={`复制映射地址 ${entry.accessAddress}`} />
                       {isDefault ? (
                         <span className="px-1.5 text-[11px] text-muted-foreground">默认</span>
-                      ) : (
+                      ) : canControl ? (
                         <Button
                           type="button"
                           size="icon-xs"
@@ -353,7 +369,7 @@ export function ManagePortMappingsDialog({
                         >
                           <Trash2 aria-hidden="true" className="size-3.5" />
                         </Button>
-                      )}
+                      ) : null}
                     </div>
                   </li>
                 );
@@ -362,37 +378,38 @@ export function ManagePortMappingsDialog({
           )}
         </div>
 
-        <form className="grid gap-2 border-t border-border/60 pt-3 sm:grid-cols-[7.5rem_minmax(0,1fr)_auto] sm:items-end" onSubmit={(e) => void handleAdd(e)}>
-          <div className="grid gap-1">
-            <Label htmlFor="pm-target-port" className="text-xs">目标端口</Label>
-            <Input
-              id="pm-target-port"
-              type="number"
-              min={1}
-              max={65535}
-              required
-              disabled={submitting}
-              placeholder="8080"
-              value={targetPortInput}
-              onChange={(e) => setTargetPortInput(e.target.value)}
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="pm-label" className="text-xs">备注标签（可选）</Label>
-            <Input
-              id="pm-label"
-              maxLength={80}
-              disabled={submitting}
-              placeholder="例如：Web"
-              value={labelInput}
-              onChange={(e) => setLabelInput(e.target.value)}
-            />
-          </div>
-          <Button type="submit" size="sm" disabled={submitting || !targetPortInput.trim()}>
-            <Plus aria-hidden="true" className="size-3.5" />
-            {submitting ? '添加中…' : '添加映射'}
-          </Button>
-        </form>
+        {canControl ? (
+          <form className="grid gap-2 border-t border-border/60 pt-3 sm:grid-cols-[7.5rem_minmax(0,1fr)_auto] sm:items-end" onSubmit={(e) => void handleAdd(e)}>
+            <div className="grid gap-1">
+              <Label htmlFor="pm-target-port" className="text-xs">目标端口</Label>
+              <Input
+                id="pm-target-port"
+                type="text"
+                inputMode="numeric"
+                required
+                disabled={submitting}
+                placeholder="8080"
+                value={targetPortInput}
+                onChange={(e) => setTargetPortInput(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="pm-label" className="text-xs">备注标签（可选）</Label>
+              <Input
+                id="pm-label"
+                maxLength={80}
+                disabled={submitting}
+                placeholder="例如：Web"
+                value={labelInput}
+                onChange={(e) => setLabelInput(e.target.value)}
+              />
+            </div>
+            <Button type="submit" size="sm" disabled={submitting || !targetPortInput.trim()}>
+              <Plus aria-hidden="true" className="size-3.5" />
+              {submitting ? '添加中…' : '添加映射'}
+            </Button>
+          </form>
+        ) : null}
       </div>
     </AdminDialog>
   );

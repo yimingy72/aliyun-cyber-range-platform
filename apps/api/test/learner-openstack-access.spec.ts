@@ -17,6 +17,7 @@ import {
 } from '../src/container-runtime/container-proxy-auth.service';
 import type { PrismaService } from '../src/database/prisma.service';
 import { LearnerInstanceAccessController } from '../src/teaching/learner-instances.controller';
+import { LearnerRangeNodePowerService } from '../src/teaching/learner-range-node-power.service';
 import type { TeachingClassService } from '../src/teaching/teaching-class.service';
 import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
 import {
@@ -983,5 +984,185 @@ describe('Learner OpenStack VNC & Container Access Routes', () => {
       resolveSpy.mockRestore();
       envSpy.mockRestore();
     }
+  });
+
+  it('hides raw FIP and returns mapped entries in LearnerRangeNodePowerService.inspect under platform_port_mapping (P1-4)', async () => {
+    const updatedAt = new Date('2026-12-15T06:00:00.000Z');
+    const tx = {
+      provisionJob: { count: jest.fn().mockResolvedValue(0) },
+      idempotentOperation: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const db = {
+      $transaction: jest.fn((cb: (txClient: typeof tx) => unknown) => cb(tx)),
+    } as unknown as PrismaService;
+    const actions = {
+      readTeachingRangeNodes: jest.fn().mockResolvedValue({
+        facts: new Map([['vm-1', { state: 'running', ip: '10.37.129.188' }]]),
+      }),
+    } as unknown as RangeInstanceNodeActionsService;
+    const portMappings = {
+      resolveWorkspaceAccessConfig: jest.fn().mockResolvedValue({
+        provider: 'openstack',
+        targetAccessMode: 'platform_port_mapping',
+        publicHost: 'localhost',
+        providerConfig: null,
+        controlPlaneIps: new Set(),
+      }),
+      listActiveMappingsForResources: jest.fn().mockResolvedValue(
+        new Map([
+          [
+            'range-os-1',
+            [
+              {
+                id: 'pm-vm-1',
+                resourceType: 'range_vm',
+                resourceId: 'range-os-1',
+                nodeKey: 'vm-1',
+                label: 'SSH',
+                protocol: 'tcp',
+                publicHost: 'localhost',
+                publicPort: 32010,
+                targetPort: 22,
+                accessAddress: 'localhost:32010',
+              },
+              {
+                id: 'pm-dnat-ctr',
+                resourceType: 'range_dnat',
+                resourceId: 'range-os-1',
+                nodeKey: 'dnat-ctr-1-tcp-8080',
+                label: 'DNAT 8080→80',
+                protocol: 'tcp',
+                publicHost: 'localhost',
+                publicPort: 32019,
+                targetPort: 8080,
+                accessAddress: 'localhost:32019',
+              },
+            ],
+          ],
+        ]),
+      ),
+    };
+
+    const powerService = new LearnerRangeNodePowerService(db, actions, {} as TeachingClassService, portMappings as never);
+    const inspected = await powerService.inspect(makeRequest('learner-1'), {
+      id: 'range-os-1',
+      resolveWorkspaceNode: async () => ({
+        eligibility: { workspaceId: 'ws-os-1', deadline: new Date(Date.now() + 3600_000) },
+        row: { id: 'range-os-1', status: 'running', updatedAt } as never,
+        source: {
+          cloudAccountContextId: 'ctx-os-1',
+          cloudAccountUid: 'openstack:proj-1',
+          provider: 'openstack',
+          versionFingerprint: 'v1',
+        },
+        nodes: [{ key: 'vm-1', name: 'Target VM' }],
+        accountVersion: 'acc-v1',
+        cloudWorkspaceId: 'ws-os-1',
+        actorUserId: 'learner-1',
+        toolName: 'workspace_range_node_dispatch',
+      }),
+    });
+
+    expect(inspected.targetAccessMode).toBe('platform_port_mapping');
+    expect(inspected.platformPortMappings).toHaveLength(2);
+    expect(inspected.nodes[0]).toMatchObject({
+      id: 'vm-1',
+      ip: null,
+      targetAccessMode: 'platform_port_mapping',
+    });
+    expect(inspected.nodes[0]?.platformPortMappings).toEqual([
+      expect.objectContaining({ accessAddress: 'localhost:32010' }),
+    ]);
+  });
+
+  it('matches dnat-<nodeId>-* and returns range-level container DNAT mappings in TeachingInstancesService.activity (P1-5)', async () => {
+    const tx = {
+      rangeInstance: {
+        findFirst: jest.fn().mockResolvedValue({
+          cloudWorkspaceId: 'ws-os-1',
+          cloudProvider: 'openstack',
+          status: 'running',
+          resourceSummary: { hostIds: { 'vm-1': 'nova-1' } },
+          powerControl: { hosts: { 'vm-1': { instanceId: 'nova-1', status: 'Running', publicIp: '10.37.129.190' } } },
+          runtimeTopologyGraph: { nodes: [{ id: 'vm-1', kind: 'ecs', label: 'Target VM' }] },
+        }),
+      },
+      provisionJob: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+    const db = {
+      $transaction: jest.fn((cb: (txClient: typeof tx) => unknown) => cb(tx)),
+    } as unknown as PrismaService;
+    const classes = {
+      authorizedClassScope: jest.fn().mockResolvedValue({ where: {}, scope: { platformAdmin: true } }),
+    } as unknown as TeachingClassService;
+    const portMappings = {
+      resolveWorkspaceAccessConfig: jest.fn().mockResolvedValue({
+        provider: 'openstack',
+        targetAccessMode: 'platform_port_mapping',
+        publicHost: 'localhost',
+        providerConfig: null,
+        controlPlaneIps: new Set(),
+      }),
+      listActiveMappingsForResources: jest.fn().mockResolvedValue(
+        new Map([
+          [
+            'range-teach-1',
+            [
+              {
+                id: 'pm-dnat-vm',
+                resourceType: 'range_dnat',
+                resourceId: 'range-teach-1',
+                nodeKey: 'dnat-vm-1-tcp-2222',
+                label: 'DNAT 2222→22',
+                protocol: 'tcp',
+                publicHost: 'localhost',
+                publicPort: 32015,
+                targetPort: 2222,
+                accessAddress: 'localhost:32015',
+              },
+              {
+                id: 'pm-dnat-ctr',
+                resourceType: 'range_dnat',
+                resourceId: 'range-teach-1',
+                nodeKey: 'dnat-ctr-1-tcp-8080',
+                label: 'DNAT 8080→80',
+                protocol: 'tcp',
+                publicHost: 'localhost',
+                publicPort: 32019,
+                targetPort: 8080,
+                accessAddress: 'localhost:32019',
+              },
+            ],
+          ],
+        ]),
+      ),
+    };
+
+    const service = new TeachingInstancesService(
+      db,
+      classes,
+      {} as RangeInstanceNodeActionsService,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      portMappings as never,
+    );
+    const activity = await service.activity(makeRequest('admin-1'), 'range', 'range-teach-1');
+    expect(activity.targetAccessMode).toBe('platform_port_mapping');
+    expect(activity.platformPortMappings).toHaveLength(2);
+    expect(activity.nodes[0]).toMatchObject({
+      id: 'vm-1',
+      ip: null,
+      targetAccessMode: 'platform_port_mapping',
+    });
+    expect((activity.nodes[0] as { platformPortMappings?: unknown[] } | undefined)?.platformPortMappings).toEqual([
+      expect.objectContaining({ nodeKey: 'dnat-vm-1-tcp-2222', accessAddress: 'localhost:32015' }),
+    ]);
   });
 });

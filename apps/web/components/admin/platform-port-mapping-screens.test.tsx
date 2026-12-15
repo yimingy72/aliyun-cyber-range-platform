@@ -2,6 +2,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { ManagedRangeNodes } from './managed-range-nodes';
 import { RangeInstanceNodeDirectory } from './range-instance-node-directory';
 import { LearnerQuestionInstances } from './theory/learner-question-instances';
 
@@ -188,5 +189,86 @@ describe('Platform port mapping UI on range directory and learner screens', () =
     await waitFor(() => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith('localhost:32003');
     });
+  });
+
+  it('suppresses raw OpenStack FIP and surfaces node + container DNAT mappings in ManagedRangeNodes', async () => {
+    vi.mocked(useTheoryRead).mockReturnValue({
+      data: {
+        version: '2026-12-15T00:00:00.000Z',
+        targetAccessMode: 'platform_port_mapping',
+        platformPortMappings: [
+          {
+            id: 'pm-vm-ssh',
+            resourceType: 'range_vm',
+            resourceId: 'range-1',
+            nodeKey: 'vm-1',
+            label: 'SSH',
+            protocol: 'tcp',
+            publicHost: 'localhost',
+            publicPort: 32005,
+            targetPort: 22,
+            accessAddress: 'localhost:32005',
+          },
+          {
+            id: 'pm-ctr-dnat',
+            resourceType: 'range_dnat',
+            resourceId: 'range-1',
+            nodeKey: 'dnat-ctr-1-tcp-8080',
+            label: 'DNAT 8080→80',
+            protocol: 'tcp',
+            publicHost: 'localhost',
+            publicPort: 32019,
+            targetPort: 8080,
+            accessAddress: 'localhost:32019',
+          },
+        ],
+        nodes: [
+          {
+            id: 'vm-1',
+            name: 'Target VM',
+            state: 'running',
+            ip: '10.37.129.199',
+            targetAccessMode: 'platform_port_mapping',
+            platformPortMappings: [
+              {
+                id: 'pm-vm-ssh',
+                resourceType: 'range_vm',
+                resourceId: 'range-1',
+                nodeKey: 'vm-1',
+                label: 'SSH',
+                protocol: 'tcp',
+                publicHost: 'localhost',
+                publicPort: 32005,
+                targetPort: 22,
+                accessAddress: 'localhost:32005',
+              },
+            ],
+            canStart: false,
+            canStop: true,
+            canReboot: true,
+            operation: null,
+          },
+        ],
+      },
+      error: null,
+      retry: vi.fn(),
+    } as never);
+
+    render(
+      <TooltipProvider>
+        <ManagedRangeNodes
+          openWithFacts
+          canControl
+          isPlatformAdmin={false}
+          endpoint="/admin/ranges/range-1/delegated"
+          scope="ws-1"
+          request={vi.fn() as never}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(await screen.findByText(/localhost:32005/)).toBeTruthy();
+    expect(screen.getByText(/localhost:32019/)).toBeTruthy();
+    expect(screen.queryByText(/10\.37\.129\.199/)).toBeNull();
   });
 });
