@@ -3717,4 +3717,73 @@ describe('template user-flow regressions', () => {
     expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
     expect(pushMock).toHaveBeenCalledWith('/admin/scenarios');
   });
+
+  it('preserves custom container node icon across reload and save without false dirty state', async () => {
+    writeAdminSession({ token: 'dev-admin-token', profile: editorSessionState.profile });
+    setCloudWorkspaceSelection(editorSessionState.profile.id, 'os-space-1');
+    workspaceState.value = {
+      isReady: true,
+      workspace: { id: 'os-space-1', displayName: 'OpenStack Lab', provider: 'openstack', isReadOnly: false, capabilities: { provisioning: true } },
+      activeContext: { id: 'ctx-os-1', regionId: 'RegionOne', provider: 'openstack' },
+    };
+    fetchOpenStackFlavorsMock.mockResolvedValue([]);
+    fetchOpenStackContainerImagesMock.mockResolvedValue({ registryUrl: 'registry.local', items: [] });
+    fetchPlatformImagesMock.mockResolvedValue({ items: [] });
+    const containerTemplate: RangeTemplate = {
+      ...templateFixture({
+        id: 'template-openstack-container-icon',
+        name: 'OpenStack 容器图标测试',
+        slug: 'os-container-icon-test',
+        revision: 1,
+        status: 'private',
+        topologyGraph: {
+          schemaVersion: '2.0.0',
+          nodes: [
+            { id: 'router-1', kind: 'router', label: '核心路由器', position: { x: 100, y: 180 }, routeRole: 'vpc', egressType: 'none', bindEip: false },
+            { id: 'sw-1', kind: 'switch', label: '教学子网', position: { x: 340, y: 180 }, zoneKey: 'zone-1', cidr: '10.40.1.0/24', purpose: 'dmz' },
+            {
+              id: 'ctr-1',
+              kind: 'container',
+              label: 'Web Container',
+              icon: 'web',
+              position: { x: 580, y: 180 },
+              image: 'registry.local/lab/web:v1',
+              zoneKey: 'zone-1',
+              switchId: 'sw-1',
+              fixedIp: '10.40.1.20',
+              ports: [{ containerPort: 80, protocol: 'tcp' }],
+              env: {},
+              cpuLimit: 1,
+              memoryLimitMb: 512,
+              diskQuotaGb: 10,
+            },
+          ],
+          edges: [
+            { id: 'e-0', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' },
+            { id: 'e-1', fromNodeId: 'sw-1', toNodeId: 'ctr-1', relationType: 'manual' },
+          ],
+        },
+      }),
+      cloudProvider: 'openstack',
+    };
+    validateAndSaveRangeTemplateMock.mockResolvedValue({
+      ...containerTemplate,
+      revision: 2,
+    });
+
+    render(<TemplateEditorScreen template={containerTemplate} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: '检测与保存' })).toBeTruthy());
+
+    // Leaving without edits should not trigger unsaved-changes dialog (custom container icon matches saved state).
+    fireEvent.click(screen.getByRole('button', { name: '返回编排中心' }));
+    expect(screen.queryByRole('dialog', { name: '放弃未保存的修改' })).toBeNull();
+    expect(pushMock).toHaveBeenCalledWith('/admin/scenarios');
+
+    // Saving preserves the custom container icon.
+    fireEvent.click(screen.getByRole('button', { name: '检测与保存' }));
+    await waitFor(() => expect(validateAndSaveRangeTemplateMock).toHaveBeenCalledTimes(1));
+    const payload = validateAndSaveRangeTemplateMock.mock.calls[0]?.[3];
+    const savedNodes = (payload?.topologyGraph as { nodes: Array<{ id: string; icon?: string }> })?.nodes ?? [];
+    expect(savedNodes.find(n => n.id === 'ctr-1')?.icon).toBe('web');
+  });
 });

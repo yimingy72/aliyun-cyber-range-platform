@@ -478,7 +478,7 @@ html[data-platform-theme='kontur-paper'] {
   & :is([data-platform-button], [data-slot='select-trigger']) svg { width: 14px; height: 14px; }
 
   /* Tables: Swiss-ledger ruled ivory sheets */
-  & [data-workbench-directory] .admin-paginated-list-body { scrollbar-gutter: stable; }
+  & [data-workbench-directory] .admin-paginated-list-body { scrollbar-gutter: auto; }
   & [data-workbench-directory] .admin-paginated-list-body:has([data-range-directory]) { overflow-y: scroll; scrollbar-gutter: auto; }
   & .admin-table-scroll,
   & [data-slot='admin-data-table-frame'] {
@@ -486,6 +486,7 @@ html[data-platform-theme='kontur-paper'] {
     border-radius: 0;
     background: var(--kontur-card);
   }
+  & .admin-table-scroll [data-slot='admin-data-table-frame'] { border: 0; }
   & [data-slot='table-header'] {
     background: var(--kontur-table-head);
     box-shadow: none;

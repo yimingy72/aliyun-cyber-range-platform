@@ -1108,6 +1108,7 @@ function readNodesFromTopologyGraph(
           kind: 'container',
           label: typeof candidate.label === 'string' ? candidate.label : readDefaultNodeLabel('container', kindOrdinal),
           position: readStoredPosition(candidateRecord.position, createNodePosition('container', hostSlotCount)),
+          ...(icon ? { icon } : {}),
           image: typeof candidateRecord.image === 'string' ? candidateRecord.image : '',
           zoneKey: typeof candidateRecord.zoneKey === 'string' ? candidateRecord.zoneKey : 'core',
           switchId: typeof candidateRecord.switchId === 'string' ? candidateRecord.switchId : undefined,

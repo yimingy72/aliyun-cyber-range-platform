@@ -190,7 +190,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
     <AdminWorkbenchControls title="云账号清单" views={providerTabs} actions={refreshAction} />
     {actionError && !showForm ? <AdminNotice tone="error" className="mt-4">{actionError}</AdminNotice> : null}
     {isPageActive ? <AdminActionNotice message={success} onDismiss={() => setSuccess(null)} /> : null}
-    <AdminPaginatedList className="mt-4"><AdminDataTable columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
+    <AdminPaginatedList className="mt-4"><AdminDataTable rangeDirectory columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
       {(allColumns, visibleColumns) => isLoading ? <TableLoadingState columnCount={allColumns.length} rowCount={3} label="正在加载绑定云账号" /> : error ? <AdminDataTableState columns={allColumns} title="云账号加载失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} /> : !visible.length ? <AdminDataTableState columns={allColumns} title={`尚未绑定${cloudProviderLabel(provider)}账号`} description={canBind ? '点击“绑定账号”添加。' : '联系平台管理员绑定云账号。'} variant="empty" /> : visible.map(workspace => {
         const context = workspace.contexts.find(item => item.id === workspace.activeCloudAccountContextId) ?? workspace.contexts[0];
         const selected = workspace.id === current?.workspace?.id;
