@@ -836,6 +836,7 @@ export type PlatformApiClientLike = {
   deleteOpenStackContainerImage?(id: string, deleteFromRegistry?: boolean): Promise<{ removed: boolean; id: string; imageReference: string; deletedFromRegistry: boolean }>;
   listOpenStackContainerHosts?(poolId?: string): Promise<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>;
   listOpenStackContainerLeases?(includeReleased?: boolean): Promise<{ items: Record<string, unknown>[] }>;
+  renameTeachingLearner?(userId: string, displayName: string): Promise<Record<string, unknown>>;
 };
 
 export type AcrMatch = 'matched' | 'candidate' | 'ambiguous' | 'unmatched' | 'not_checked';

@@ -7,14 +7,16 @@ exports.accountAccessIssue = function accountAccessIssue(account, now = new Date
   if (account.lifecycleType === 'staff') return null;
   if (account.lifecycleType !== 'class_managed') return 'identity_review_required';
   if (process.env.PLATFORM_RBAC_MODE?.trim() !== 'enforce') return 'learner_access_requires_enforce';
-  const enrollment = account.classEnrollments[0];
-  if (account.classEnrollments.length !== 1 || enrollment.legacyReviewRequired || enrollment.removedAt || !enrollment.normalizedUsername) return 'current_class_required';
-  const target = enrollment.class;
-  if (!target || target.deletedAt) return 'current_class_required';
-  if (!target.expiresAt) return 'class_expiry_review_required';
-  if (target.expiresAt <= now) return 'class_expired';
-  if (!account.cloudWorkspaceId || account.cloudWorkspaceId !== target.cloudWorkspaceId || !target.cloudWorkspace
-    || target.cloudWorkspace.archivedAt || target.cloudWorkspace.isReadOnly || !target.cloudWorkspace.accountUid) return 'fixed_workspace_unavailable';
+  const enrollments = Array.isArray(account.classEnrollments) ? account.classEnrollments : [];
+  const active = enrollments.filter(e => e && !e.legacyReviewRequired && !e.removedAt && Boolean(e.normalizedUsername) && e.class && !e.class.deletedAt);
+  if (!active.length) return 'current_class_required';
+  if (!account.cloudWorkspaceId || active.some(e => e.class.cloudWorkspaceId !== account.cloudWorkspaceId)) return 'fixed_workspace_unavailable';
+  if (active.every(e => !e.class.expiresAt)) return 'class_expiry_review_required';
+  const unexpired = active.filter(e => e.class.expiresAt && e.class.expiresAt > now);
+  if (!unexpired.length) return 'class_expired';
+  if (!unexpired.some(e => e.class.cloudWorkspace && !e.class.cloudWorkspace.archivedAt && !e.class.cloudWorkspace.isReadOnly && e.class.cloudWorkspace.accountUid)) {
+    return 'fixed_workspace_unavailable';
+  }
   return null;
 };
 

@@ -127,6 +127,12 @@ export class PlatformApiClient implements PlatformApiClientLike {
     return this.request<ResourceReclaimResult>(`/admin/resource-alerts/${encodeURIComponent(alertId)}/reclaim`,
       { method: 'POST', body: JSON.stringify({ planDigest }), operation });
   }
+  renameTeachingLearner(userId: string, displayName: string) {
+    return this.request<Record<string, unknown>>(`/admin/teaching/learners/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ displayName }),
+    });
+  }
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;

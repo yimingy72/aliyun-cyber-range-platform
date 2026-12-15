@@ -19,23 +19,38 @@ export async function learnerPasswordReadScope(tx: Prisma.TransactionClient, acc
   const actor = await tx.platformUser.findUnique({ where: { id: request.adminUser.id }, include: accountAccessInclude });
   const provisioning = await tx.identityProvisioning.findFirst({ where: { platformUserId: request.adminUser.id, NOT: { phase: 'completed' } }, select: { phase: true } });
   if (!actor || !hasCurrentOidcIdentity(actor) || accountAccessIssue(actor) || provisioningBlocksAccess(provisioning?.phase ?? null)) throw new ForbiddenException('执行者身份不可用。');
-  const { user, enrollment } = await learnerPasswordTarget(tx, userId, context);
-  const decision = await access.teaching(request.adminUser, 'teaching.learner.password.read', user.cloudWorkspaceId!, enrollment.classId, tx);
-  if (!decision.platformAdmin && (!decision.member || actor.cloudWorkspaceId !== user.cloudWorkspaceId || !decision.workspaceWide && !await tx.classTeacher.count({ where: { userId: actor.id, classId: enrollment.classId } }))) {
-    throw new NotFoundException('学员不在当前可读取范围。');
+  const { user, enrollment, enrollments } = await learnerPasswordTarget(tx, userId, context);
+  const candidates = context.classId ? [enrollment] : enrollments;
+  let allowed = false;
+  let visible = false;
+  let matched = enrollment;
+  for (const item of candidates) {
+    const decision = await access.teaching(request.adminUser, 'teaching.learner.password.read', user.cloudWorkspaceId!, item.classId, tx);
+    const inScope = decision.platformAdmin || (decision.member && actor.cloudWorkspaceId === user.cloudWorkspaceId
+      && (decision.workspaceWide || Boolean(await tx.classTeacher.count({ where: { userId: actor.id, classId: item.classId } }))));
+    if (inScope) {
+      visible = true;
+      if (decision.ok) { allowed = true; matched = item; break; }
+    }
   }
+  if (!visible) throw new NotFoundException('学员不在当前可读取范围。');
   if (ordinaryLearnerIssue(user)) throw passwordUnavailable();
-  return { actor, user, enrollment, allowed: decision.ok };
+  return { actor, user, enrollment: matched, allowed };
 }
 
 export async function learnerPasswordTarget(tx: Prisma.TransactionClient, userId: string, context: ReadContext) {
   const user = await tx.platformUser.findUnique({ where: { id: userId }, include: learnerPasswordInclude });
-  const enrollment = user?.classEnrollments[0];
+  const active = (user?.classEnrollments ?? []).filter(item => !item.removedAt && !item.legacyReviewRequired && Boolean(item.username)
+    && !item.class.deletedAt && Boolean(item.class.cloudWorkspace) && !item.class.cloudWorkspace!.archivedAt);
+  const enrollments = context.classId ? active.filter(item => item.classId === context.classId) : active;
+  const now = new Date();
+  const enrollment = enrollments.find(item => item.class.expiresAt && item.class.expiresAt > now) ?? enrollments[0];
   const username = enrollment?.username;
-  if (!user || user.accountDeletedAt || user.lifecycleType !== 'class_managed' || !enrollment || !username || !user.cloudWorkspaceId
-    || enrollment.class.deletedAt || !enrollment.class.cloudWorkspace || enrollment.class.cloudWorkspace.archivedAt || context.classId && context.classId !== enrollment.classId) throw new NotFoundException('学员不在当前可读取范围。');
+  if (!user || user.accountDeletedAt || user.lifecycleType !== 'class_managed' || !enrollment || !username || !user.cloudWorkspaceId) {
+    throw new NotFoundException('学员不在当前可读取范围。');
+  }
   if (context.workspaceId !== undefined && context.workspaceId !== user.cloudWorkspaceId) throw new NotFoundException('学员不在当前可读取范围。');
-  return { user, enrollment, username };
+  return { user, enrollment, enrollments, username };
 }
 
 type PasswordTarget = Awaited<ReturnType<typeof learnerPasswordTarget>>;

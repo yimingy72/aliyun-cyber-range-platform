@@ -40,5 +40,15 @@
 }
 
 .topology :global(.range-instance-topology-grid:not(:fullscreen)) {
-  height: clamp(18rem, 44vh, 32rem);
+  height: clamp(14rem, 32vh, 22rem);
+}
+
+.detailDialog {
+  height: min(44rem, calc(100dvh - 2rem));
+}
+
+.detailDialog :global(.admin-dialog-body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }

@@ -17,7 +17,7 @@ import { accountAuditFilter, auditDetails, auditSnapshotName, auditTargetKind, a
 import { readLearnerPassword } from '../teaching/learner-password-read';
 import { learnerAccountActions, ordinaryLearnerIssue } from '../teaching/learner-account-policy';
 import { assertCurrentPasswordOperation, hasReadablePassword, latestPasswordOperation, readSavedPassword, savedPasswordData, clearOlderSavedPasswords, passwordUnavailable } from './saved-password-record';
-import { IdentityDirectoryTimeout, KeycloakAccountProvisioner } from './keycloak-account-provisioner';
+import { IdentityDirectoryPreRequestError, IdentityDirectoryTimeout, KeycloakAccountProvisioner } from './keycloak-account-provisioner';
 import type { AccountRoleInputDto, AdoptPlatformAccountDto, CreatePlatformAccountDto, PlatformAccountPasswordDto, PlatformAccountStatusDto, ReconcilePlatformAccountOperationDto, UpdatePlatformAccountDto } from './platform-account.dto';
 
 const accountInclude = {
@@ -209,6 +209,7 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
         id: { in: accounts.flatMap(account => account.identityDisabledByOperationId ? [account.identityDisabledByOperationId] : []) },
         type: 'status', state: 'completed', requestData: { path: ['teacherWorkspaceId'], equals: workspaceId },
       }, select: { id: true } });
+      const isAdminActor = await this.isAdminActor(request, tx);
       return { items: accounts.map(account => {
         const operation = operations.find(item => item.targetUserId === account.id);
         const ownOperation = operation?.actorUserId === request.adminUser.id && (operation.requestData as OperationData).teacherWorkspaceId === workspaceId ? operation : null;
@@ -223,7 +224,7 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
               && account.accessBlockReasons.length === 1 && account.accessBlockReasons[0] === manualReason },
         };
       }), pending: operations.filter(operation => !accounts.some(account => account.id === operation.targetUserId) && operation.type === 'create')
-        .map(operation => ({ ...this.teacherOperationDto(operation), username: (operation.requestData as OperationData).username })),
+        .map(operation => ({ ...(isAdminActor ? this.operationDto(operation, null, request.adminUser.id) : this.teacherOperationDto(operation)), username: (operation.requestData as OperationData).username })),
       total: await tx.platformUser.count({ where }), page, pageSize };
     }, { isolationLevel: 'RepeatableRead' }));
   }
@@ -280,7 +281,8 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       const learnerReadAllowed = Boolean(account?.lifecycleType === 'class_managed' && account.classEnrollments[0]
         && (await this.access.teaching(request.adminUser, 'teaching.learner.password.read', account.cloudWorkspaceId!, account.classEnrollments[0].classId)).ok);
       const result = this.operationDto(operation, account, request.adminUser.id, latestPassword?.id, pending, learnerReadAllowed);
-      return teacherWorkspaceId ? this.teacherOperationDto(operation, result) : result;
+      if (!teacherWorkspaceId) return result;
+      return await this.isAdminActor(request, this.prisma) ? result : this.teacherOperationDto(operation, result);
     });
   }
 
@@ -516,6 +518,38 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
     return this.operation(request, id);
   }
 
+  async teacherPasswordRecord(request: AuthenticatedPlatformRequest, userId: string, teacherWorkspaceId: string) {
+    return this.write(request, async tx => {
+      await this.teacherTarget(tx, userId, teacherWorkspaceId, true);
+      const account = await this.managedAccount(tx, userId);
+      const operation = await latestPasswordOperation(tx, account);
+      if (!operation) throw passwordUnavailable();
+      const readActor = await tx.platformUser.findUniqueOrThrow({ where: { id: request.adminUser.id } });
+      if (!readActor.oidcSubject) throw new ForbiddenException('执行者身份不可用。');
+      const readActorIdentity = await this.directory.getUser(readActor.oidcSubject);
+      if (!readActorIdentity.enabled || readActorIdentity.username !== readActor.loginUsername) throw new ForbiddenException('执行者目录身份已停用或变化。');
+      if (operation.actorUserId !== request.adminUser.id) throw new ForbiddenException({ code: 'PASSWORD_READ_FORBIDDEN', message: '当前没有查看此保存密码的权限，请由原接收人查看或按需明确重置密码。' });
+      await assertCurrentPasswordOperation(tx, operation, account);
+      if (accountAccessIssue(account)) throw passwordUnavailable();
+      const external = await this.directory.getUser(account.oidcSubject!);
+      if (!external.enabled || external.protectedIdentity || external.username !== account.loginUsername) throw passwordUnavailable();
+      const password = await readSavedPassword(tx, operation, account, operation.credentialExpiresAt
+        ? credentialContext(operation.id, account.id, operation.type, operation.credentialVersion!, operation.credentialExpiresAt) : '');
+      await this.teacherWorkspace(request, tx, false, teacherWorkspaceId);
+      const actor = await tx.platformUser.findUniqueOrThrow({ where: { id: request.adminUser.id } });
+      if (!actor.oidcSubject) throw new ForbiddenException('执行者身份不可用。');
+      const actorIdentity = await this.directory.getUser(actor.oidcSubject);
+      if (!actorIdentity.enabled || actorIdentity.username !== actor.loginUsername) throw new ForbiddenException('执行者目录身份已停用或变化。');
+      const current = await tx.identityAccountOperation.findUniqueOrThrow({ where: { id: operation.id } });
+      const currentAccount = await tx.platformUser.findUniqueOrThrow({ where: { id: account.id }, include: accountAccessInclude });
+      if (accountAccessIssue(currentAccount)) throw passwordUnavailable();
+      await assertCurrentPasswordOperation(tx, current, currentAccount);
+      await recordPlatformAudit(tx, request, 'platform_account_password_read', account.id, { operationId: operation.id, result: 'completed' }, 'platform_account');
+      return { operationId: operation.id, userId: account.id, username: currentAccount.loginUsername, password,
+        passwordSetAt: current.passwordSetAt, passwordMeaning: 'platform_last_set' as const };
+    }, teacherWorkspaceId, false);
+  }
+
   async passwordRecord(request: AuthenticatedPlatformRequest, userId: string) {
     return runInSystemCloudWorkspaceScope(async () => {
       await this.assertAdmin(request);
@@ -687,16 +721,20 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       const fresh = await runInSystemCloudWorkspaceScope(() => this.prisma.identityAccountOperation.findUnique({ where: { id } }));
       if (!fresh || fresh.executionToken !== operation.executionToken || terminal.has(fresh.state)) return;
-      const unknown = error instanceof IdentityDirectoryTimeout || operation.type === 'create' && fresh.stage === 'create_requested'
-        && !(error instanceof ConflictException) && !(error instanceof BadRequestException);
-      const code = error instanceof ForbiddenException ? 'authorization_changed' : error instanceof BadRequestException ? 'password_policy'
+      const preRequestFailure = error instanceof IdentityDirectoryPreRequestError;
+      const unknown = !preRequestFailure && (error instanceof IdentityDirectoryTimeout || operation.type === 'create' && fresh.stage === 'create_requested'
+        && !(error instanceof ConflictException) && !(error instanceof BadRequestException));
+      const code = preRequestFailure ? 'directory_unavailable'
+        : error instanceof ForbiddenException ? 'authorization_changed' : error instanceof BadRequestException ? 'password_policy'
         : error instanceof NotFoundException ? 'identity_missing' : error instanceof ConflictException ? (operation.type === 'create' && !fresh.externalSubject ? 'identity_conflict' : 'role_changed')
         : unknown ? 'directory_outcome_unknown' : 'directory_unavailable';
-      const failed = error instanceof BadRequestException || code === 'identity_conflict' || code === 'identity_missing';
+      const failed = !preRequestFailure && (error instanceof BadRequestException || code === 'identity_conflict' || code === 'identity_missing');
       await runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
         await lockAuthorization(tx);
         await tx.identityAccountOperation.updateMany({ where: { id, executionToken: operation.executionToken }, data: {
-          state: unknown ? 'identity_unconfirmed' : failed ? 'failed' : 'pending', errorCode: code, executionToken: null, leaseExpiresAt: null,
+          state: unknown ? 'identity_unconfirmed' : failed ? 'failed' : 'pending',
+          ...(preRequestFailure && operation.type === 'create' && !fresh.externalSubject ? { stage: 'intent' } : {}),
+          errorCode: code, executionToken: null, leaseExpiresAt: null,
           ...(failed ? { encryptedCredential: null } : {}),
         } });
         if (failed && operation.type === 'password') await this.clearPasswordBlock(tx, operation);
@@ -723,9 +761,9 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
     let subject = operation.externalSubject;
     if (!subject) {
       if (!operation.credentialExpiresAt || operation.credentialExpiresAt <= new Date()) throw new BadRequestException('初始凭据已过期，请重新发起。');
+      const password = this.decrypt(operation);
       if (teacherWorkspaceId) await this.write(request, tx => this.checkpoint(operation, { stage: 'create_requested' }, tx), teacherWorkspaceId);
       else await this.checkpoint(operation, { stage: 'create_requested' });
-      const password = this.decrypt(operation);
       const identity = await this.directory.createUser({ username: data.username!, displayName: data.displayName!, temporaryPassword: password });
       subject = identity.id;
       // Save the stable subject even if the following account/role transaction cannot complete.
@@ -1005,6 +1043,15 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
         action: row.action, targetType: row.targetType, targetId: row.targetId, targetKind: kind, targetName, target,
         createdAt: row.createdAt, result: auditResult(row.changes), details, changes: details };
     });
+  }
+
+  private async isAdminActor(request: AuthenticatedPlatformRequest, db: Prisma.TransactionClient = this.prisma) {
+    try {
+      await this.assertAdmin(request, db);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async assertAdmin(request: AuthenticatedPlatformRequest, db: Prisma.TransactionClient = this.prisma) {

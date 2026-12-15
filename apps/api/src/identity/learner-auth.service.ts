@@ -98,7 +98,9 @@ export class LearnerAuthService {
         if (!row) throw rejected();
         const account = row.user;
         await this.assertEligible(tx, account);
-        const currentClass = account.classEnrollments[0].class;
+        const currentEnrollment = account.classEnrollments.find(item => item.id === row.id && item.classId === classId);
+        if (!currentEnrollment) throw rejected();
+        const currentClass = currentEnrollment.class;
         if (browser && !equal(browser.binding, choiceBinding(row.id, row.aliasVersion, account.lifecycleVersion, currentClass.lifecycleVersion))) throw rejected();
         const contextId = browser ? browserContextId(browser.key, state, codeChallenge) : randomBytes(32).toString('base64url');
         const expiresAt = new Date(Date.now() + TTL_MS);
@@ -163,8 +165,8 @@ export class LearnerAuthService {
       await tx.$queryRaw`SELECT id FROM "TeachingClass" WHERE id = ${context.classId} FOR UPDATE`;
       const account = await tx.platformUser.findUnique({ where: { id: context.userId }, include: accountAccessInclude });
       await this.assertEligible(tx, account);
-      const enrollment = account!.classEnrollments[0];
-      if (account!.oidcIssuer !== claims.issuer || account!.oidcSubject !== claims.subject || account!.lifecycleVersion !== context.accountVersion
+      const enrollment = account!.classEnrollments.find(item => item.id === context.enrollmentId && item.classId === context.classId);
+      if (!enrollment || account!.oidcIssuer !== claims.issuer || account!.oidcSubject !== claims.subject || account!.lifecycleVersion !== context.accountVersion
         || enrollment.classId !== context.classId || enrollment.normalizedUsername !== context.normalizedUsername
         || enrollment.id !== context.enrollmentId || enrollment.aliasVersion !== context.aliasVersion || enrollment.class.lifecycleVersion !== context.classVersion) throw rejected();
       const consumed = await tx.$executeRaw`UPDATE "LearnerLoginContext" SET "consumedAt" = clock_timestamp()
