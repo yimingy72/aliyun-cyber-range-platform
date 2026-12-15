@@ -6,6 +6,7 @@ import { discoverOpenStackResources, testOpenStackConnection } from '@/lib/admin
 import type {
   CloudAccountContext,
   OpenStackConnectionTestResult,
+  OpenStackContainerHostPoolConfig,
   OpenStackDiscoveryPayload,
   OpenStackEndpointOverrideKey,
   OpenStackProviderConfig,
@@ -37,8 +38,21 @@ export type OpenStackFormState = {
   insecure: boolean;
   caCert: string;
   novncPublicBaseUrl: string;
+  novncUpstreamUrl: string;
+  swiftPublicBaseUrl: string;
+  swiftForceStreamProxy: boolean;
   dnsNameservers: string;
   endpointOverrides: Record<OpenStackEndpointOverrideKey, string>;
+  containerHostPool: {
+    managementNetworkId: string;
+    managementSubnetId: string;
+    managementSecurityGroupId: string;
+    goldenImageId: string;
+    registryPullHost: string;
+    bootstrapEndpointUrl: string;
+    platformSourceCidrs: string;
+    externalPlatformMode: boolean;
+  };
 };
 
 const ENDPOINT_OVERRIDE_FIELDS: Array<{ key: OpenStackEndpointOverrideKey; label: string; placeholder: string }> = [
@@ -59,6 +73,7 @@ function isOpenStackUuid(value: string) {
 export function createEmptyOpenStackForm(context?: CloudAccountContext | null, displayName = ''): OpenStackFormState {
   const cfg = context?.providerConfig;
   const overrides = cfg?.endpointOverrides ?? {};
+  const poolCfg = cfg?.containerHostPool;
   return {
     displayName: displayName || context?.displayName || '',
     authUrl: cfg?.authUrl ?? '',
@@ -79,6 +94,9 @@ export function createEmptyOpenStackForm(context?: CloudAccountContext | null, d
     insecure: Boolean(cfg?.insecure),
     caCert: cfg?.caCert ?? '',
     novncPublicBaseUrl: cfg?.novncPublicBaseUrl ?? '',
+    novncUpstreamUrl: cfg?.novncUpstreamUrl ?? '',
+    swiftPublicBaseUrl: cfg?.swiftPublicBaseUrl ?? '',
+    swiftForceStreamProxy: cfg?.swiftBrowserDirect === false,
     dnsNameservers: (cfg?.dnsNameservers ?? []).join(', '),
     endpointOverrides: {
       identity: overrides.identity ?? '',
@@ -87,6 +105,16 @@ export function createEmptyOpenStackForm(context?: CloudAccountContext | null, d
       image: overrides.image ?? '',
       volumev3: overrides.volumev3 ?? '',
       objectStore: overrides.objectStore ?? '',
+    },
+    containerHostPool: {
+      managementNetworkId: poolCfg?.managementNetworkId ?? '',
+      managementSubnetId: poolCfg?.managementSubnetId ?? '',
+      managementSecurityGroupId: poolCfg?.managementSecurityGroupId ?? '',
+      goldenImageId: poolCfg?.goldenImageId ?? '',
+      registryPullHost: poolCfg?.registryPullHost ?? '',
+      bootstrapEndpointUrl: poolCfg?.bootstrapEndpointUrl ?? '',
+      platformSourceCidrs: (poolCfg?.platformSourceCidrs ?? []).join(', '),
+      externalPlatformMode: Boolean(poolCfg?.externalPlatformMode),
     },
   };
 }
@@ -101,6 +129,32 @@ export function buildOpenStackProviderConfig(state: OpenStackFormState): OpenSta
     .split(/[\n,，\s]+/)
     .map(item => item.trim())
     .filter(Boolean);
+  const platformSourceCidrs = state.containerHostPool.platformSourceCidrs
+    .split(/[\n,，\s]+/)
+    .map(item => item.trim())
+    .filter(Boolean);
+  const containerHostPool: OpenStackContainerHostPoolConfig = {
+    ...(state.containerHostPool.managementNetworkId.trim()
+      ? { managementNetworkId: state.containerHostPool.managementNetworkId.trim() }
+      : {}),
+    ...(state.containerHostPool.managementSubnetId.trim()
+      ? { managementSubnetId: state.containerHostPool.managementSubnetId.trim() }
+      : {}),
+    ...(state.containerHostPool.managementSecurityGroupId.trim()
+      ? { managementSecurityGroupId: state.containerHostPool.managementSecurityGroupId.trim() }
+      : {}),
+    ...(state.containerHostPool.goldenImageId.trim()
+      ? { goldenImageId: state.containerHostPool.goldenImageId.trim() }
+      : {}),
+    ...(state.containerHostPool.registryPullHost.trim()
+      ? { registryPullHost: state.containerHostPool.registryPullHost.trim() }
+      : {}),
+    ...(state.containerHostPool.bootstrapEndpointUrl.trim()
+      ? { bootstrapEndpointUrl: state.containerHostPool.bootstrapEndpointUrl.trim() }
+      : {}),
+    ...(platformSourceCidrs.length > 0 ? { platformSourceCidrs } : {}),
+    ...(state.containerHostPool.externalPlatformMode ? { externalPlatformMode: true } : {}),
+  };
   return {
     authUrl: state.authUrl.trim(),
     authType: state.authType,
@@ -116,6 +170,10 @@ export function buildOpenStackProviderConfig(state: OpenStackFormState): OpenSta
     insecure: state.insecure,
     ...(state.caCert.trim() ? { caCert: state.caCert.trim() } : {}),
     ...(state.novncPublicBaseUrl.trim() ? { novncPublicBaseUrl: state.novncPublicBaseUrl.trim() } : {}),
+    ...(state.novncUpstreamUrl.trim() ? { novncUpstreamUrl: state.novncUpstreamUrl.trim() } : {}),
+    ...(state.swiftPublicBaseUrl.trim() ? { swiftPublicBaseUrl: state.swiftPublicBaseUrl.trim() } : {}),
+    ...(state.swiftForceStreamProxy ? { swiftBrowserDirect: false } : {}),
+    ...(Object.keys(containerHostPool).length > 0 ? { containerHostPool } : {}),
     ...(dnsNameservers.length > 0 ? { dnsNameservers } : {}),
     ...(Object.keys(endpointOverrides).length > 0 ? { endpointOverrides } : {}),
   };
@@ -480,7 +538,7 @@ export function OpenStackAccountFormFields({
           aria-expanded={showAdvanced}
           onClick={() => setShowAdvanced(prev => !prev)}
         >
-          <span>高级配置（端点覆盖、TLS、noVNC、停机策略）</span>
+          <span>高级配置（远程对接、端点覆盖、Swift、noVNC、容器宿主机）</span>
           <ChevronDown aria-hidden="true" className={`size-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`} />
         </button>
 
@@ -533,6 +591,30 @@ export function OpenStackAccountFormFields({
             </div>
 
             <div className="grid gap-1.5">
+              <Label htmlFor="openstack-novnc-upstream">noVNC 代理上游地址（可选）</Label>
+              <Input
+                id="openstack-novnc-upstream"
+                name="novncUpstreamUrl"
+                disabled={disabled || testing}
+                placeholder="https://10.211.55.50:6080"
+                value={state.novncUpstreamUrl}
+                onChange={e => onChange({ ...state, novncUpstreamUrl: e.target.value })}
+              />
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="openstack-swift-public-base">Swift 公网基地址覆盖（可选）</Label>
+              <Input
+                id="openstack-swift-public-base"
+                name="swiftPublicBaseUrl"
+                disabled={disabled || testing}
+                placeholder="https://swift.example.com:8080"
+                value={state.swiftPublicBaseUrl}
+                onChange={e => onChange({ ...state, swiftPublicBaseUrl: e.target.value })}
+              />
+            </div>
+
+            <div className="grid gap-1.5">
               <Label htmlFor="openstack-dns-servers">默认 DNS 服务器（逗号分隔）</Label>
               <Input
                 id="openstack-dns-servers"
@@ -563,6 +645,16 @@ export function OpenStackAccountFormFields({
                 />
                 <span>跳过自签名证书校验（insecure）</span>
               </label>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  id="openstack-swift-force-stream"
+                  type="checkbox"
+                  checked={state.swiftForceStreamProxy}
+                  disabled={disabled || testing}
+                  onChange={e => onChange({ ...state, swiftForceStreamProxy: e.target.checked })}
+                />
+                <span>浏览器无法直连 Swift 时改走平台流式代理</span>
+              </label>
             </div>
 
             <div className="grid gap-1.5 sm:col-span-2">
@@ -578,7 +670,140 @@ export function OpenStackAccountFormFields({
               />
             </div>
 
-            <div className="grid gap-2 sm:col-span-2">
+            <div className="grid gap-2 border-t border-border/60 pt-3 sm:col-span-2">
+              <span className="text-xs font-medium text-muted-foreground">容器宿主机与远程对接（可选）</span>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-1">
+                  <Label htmlFor="openstack-pool-mgmt-net" className="text-xs">管理网 ID</Label>
+                  <Input
+                    id="openstack-pool-mgmt-net"
+                    name="containerHostPool.managementNetworkId"
+                    disabled={disabled || testing}
+                    placeholder="留空自动探测 cr-chost-mgmt-net"
+                    value={state.containerHostPool.managementNetworkId}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, managementNetworkId: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label htmlFor="openstack-pool-mgmt-subnet" className="text-xs">管理子网 ID</Label>
+                  <Input
+                    id="openstack-pool-mgmt-subnet"
+                    name="containerHostPool.managementSubnetId"
+                    disabled={disabled || testing}
+                    placeholder="留空自动探测 cr-chost-mgmt-subnet"
+                    value={state.containerHostPool.managementSubnetId}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, managementSubnetId: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label htmlFor="openstack-pool-mgmt-sg" className="text-xs">管理安全组 ID</Label>
+                  <Input
+                    id="openstack-pool-mgmt-sg"
+                    name="containerHostPool.managementSecurityGroupId"
+                    disabled={disabled || testing}
+                    placeholder="留空自动探测 cr-chost-mgmt-sg"
+                    value={state.containerHostPool.managementSecurityGroupId}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, managementSecurityGroupId: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label htmlFor="openstack-pool-golden-image" className="text-xs">容器宿主机金镜像 ID</Label>
+                  <Input
+                    id="openstack-pool-golden-image"
+                    name="containerHostPool.goldenImageId"
+                    disabled={disabled || testing}
+                    placeholder="留空自动探测 container-host 镜像"
+                    value={state.containerHostPool.goldenImageId}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, goldenImageId: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label htmlFor="openstack-pool-registry-host" className="text-xs">Registry 拉取地址</Label>
+                  <Input
+                    id="openstack-pool-registry-host"
+                    name="containerHostPool.registryPullHost"
+                    disabled={disabled || testing}
+                    placeholder="platform.example.com:8443"
+                    value={state.containerHostPool.registryPullHost}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, registryPullHost: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label htmlFor="openstack-pool-bootstrap-url" className="text-xs">平台引导回调地址</Label>
+                  <Input
+                    id="openstack-pool-bootstrap-url"
+                    name="containerHostPool.bootstrapEndpointUrl"
+                    disabled={disabled || testing}
+                    placeholder="https://platform.example.com/api/internal/openstack/container-hosts/bootstrap-tls"
+                    value={state.containerHostPool.bootstrapEndpointUrl}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, bootstrapEndpointUrl: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+                <div className="grid gap-1 sm:col-span-2">
+                  <Label htmlFor="openstack-pool-source-cidrs" className="text-xs">平台出口源 IP 白名单（逗号分隔 CIDR）</Label>
+                  <Input
+                    id="openstack-pool-source-cidrs"
+                    name="containerHostPool.platformSourceCidrs"
+                    disabled={disabled || testing}
+                    placeholder="203.0.113.10/32"
+                    value={state.containerHostPool.platformSourceCidrs}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, platformSourceCidrs: e.target.value },
+                      })
+                    }
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs sm:col-span-2">
+                  <input
+                    id="openstack-pool-external-mode"
+                    type="checkbox"
+                    checked={state.containerHostPool.externalPlatformMode}
+                    disabled={disabled || testing}
+                    onChange={e =>
+                      onChange({
+                        ...state,
+                        containerHostPool: { ...state.containerHostPool, externalPlatformMode: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>外部平台模式（通过 Floating IP 对接远程容器宿主机）</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid gap-2 border-t border-border/60 pt-3 sm:col-span-2">
               <span className="text-xs font-medium text-muted-foreground">按服务端点覆盖（Endpoint Overrides，可选）</span>
               <div className="grid gap-2 sm:grid-cols-2">
                 {ENDPOINT_OVERRIDE_FIELDS.map(field => (

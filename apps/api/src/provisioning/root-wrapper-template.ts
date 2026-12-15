@@ -1,7 +1,62 @@
-export function buildOpenStackRootWrapperFiles(moduleSource: string) {
+import {
+  normalizeOpenStackAuthUrl,
+  type OpenStackEndpointOverrideKey,
+  type OpenStackEndpointOverrides,
+} from '../admin/openstack-types';
+
+const OPENSTACK_PROVIDER_OVERRIDE_KEYS: ReadonlyArray<{
+  configKey: OpenStackEndpointOverrideKey;
+  hclKey: string;
+}> = [
+  { configKey: 'identity', hclKey: 'identity' },
+  { configKey: 'compute', hclKey: 'compute' },
+  { configKey: 'network', hclKey: 'network' },
+  { configKey: 'image', hclKey: 'image' },
+  { configKey: 'volumev3', hclKey: 'volumev3' },
+  { configKey: 'objectStore', hclKey: 'object-store' },
+];
+
+function escapeHclString(value: string): string {
+  return JSON.stringify(value).replace(/\$\{/g, '$${').replace(/%\{/g, '%%{');
+}
+
+export function renderOpenStackProviderBlock(
+  endpointOverrides?: OpenStackEndpointOverrides,
+): string {
+  if (!endpointOverrides) {
+    return 'provider "openstack" {}';
+  }
+  const entries: Array<[string, string]> = [];
+  for (const { configKey, hclKey } of OPENSTACK_PROVIDER_OVERRIDE_KEYS) {
+    const raw = endpointOverrides[configKey];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'string') {
+      throw new Error(`OpenStack endpointOverrides.${configKey} must be a URL string`);
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const normalized = normalizeOpenStackAuthUrl(trimmed);
+    entries.push([hclKey, normalized]);
+  }
+  if (entries.length === 0) {
+    return 'provider "openstack" {}';
+  }
+  return [
+    'provider "openstack" {',
+    '  endpoint_overrides = {',
+    ...entries.map(([key, url]) => `    ${escapeHclString(key)} = ${escapeHclString(url)}`),
+    '  }',
+    '}',
+  ].join('\n');
+}
+
+export function buildOpenStackRootWrapperFiles(
+  moduleSource: string,
+  options?: { endpointOverrides?: OpenStackEndpointOverrides },
+) {
   return {
     'main.tf': [
-      'provider "openstack" {}',
+      renderOpenStackProviderBlock(options?.endpointOverrides),
       '',
       'module "range" {',
       `  source = ${JSON.stringify(moduleSource)}`,
@@ -345,9 +400,10 @@ output "resource_summary" {
 export function buildRootWrapperFiles(
   moduleSource: string,
   provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud',
+  options?: { endpointOverrides?: OpenStackEndpointOverrides },
 ) {
   if (provider === 'openstack') {
-    return buildOpenStackRootWrapperFiles(moduleSource);
+    return buildOpenStackRootWrapperFiles(moduleSource, options);
   }
   return {
     'main.tf': [

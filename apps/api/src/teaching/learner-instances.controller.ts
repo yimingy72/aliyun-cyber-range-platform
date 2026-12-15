@@ -115,8 +115,10 @@ export class LearnerInstanceAccessController {
   openSingleVnc(
     @Req() request: AuthenticatedPlatformRequest,
     @Param('id') id: string,
+    @Headers('x-forwarded-proto') forwardedProto?: string,
+    @Res({ passthrough: true }) response?: Response,
   ) {
-    return learnerResponse(this.instances.learnerOpenSingleVnc(request, id));
+    return learnerResponse(this.instances.learnerOpenSingleVnc(request, id, forwardedProto, response));
   }
 
   @Post(':id/nodes/:nodeId/open-vnc')
@@ -126,8 +128,10 @@ export class LearnerInstanceAccessController {
     @Req() request: AuthenticatedPlatformRequest,
     @Param('id') id: string,
     @Param('nodeId') nodeId: string,
+    @Headers('x-forwarded-proto') forwardedProto?: string,
+    @Res({ passthrough: true }) response?: Response,
   ) {
-    return learnerResponse(this.instances.learnerOpenRangeNodeVnc(request, id, nodeId));
+    return learnerResponse(this.instances.learnerOpenRangeNodeVnc(request, id, nodeId, forwardedProto, response));
   }
 
   @Post(':id/containers/proxy-session')

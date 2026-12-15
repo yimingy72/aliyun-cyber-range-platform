@@ -1,7 +1,13 @@
-export function buildOpenStackSingleInstanceNetworkRootWrapperFiles(moduleSource: string) {
+import type { OpenStackEndpointOverrides } from '../admin/openstack-types';
+import { renderOpenStackProviderBlock } from './root-wrapper-template';
+
+export function buildOpenStackSingleInstanceNetworkRootWrapperFiles(
+  moduleSource: string,
+  options?: { endpointOverrides?: OpenStackEndpointOverrides },
+) {
   return {
     'main.tf': [
-      'provider "openstack" {}',
+      renderOpenStackProviderBlock(options?.endpointOverrides),
       '',
       'module "network" {',
       `  source = ${JSON.stringify(moduleSource)}`,
@@ -196,10 +202,13 @@ output "resource_inventory" {
   };
 }
 
-export function buildOpenStackSingleInstanceBatchRootWrapperFiles(moduleSource: string) {
+export function buildOpenStackSingleInstanceBatchRootWrapperFiles(
+  moduleSource: string,
+  options?: { endpointOverrides?: OpenStackEndpointOverrides },
+) {
   return {
     'main.tf': [
-      'provider "openstack" {}',
+      renderOpenStackProviderBlock(options?.endpointOverrides),
       '',
       'module "single_batch" {',
       `  source = ${JSON.stringify(moduleSource)}`,
@@ -348,9 +357,10 @@ output "resource_inventory" {
 export function buildSingleInstanceRootWrapperFiles(
   moduleSource: string,
   provider: 'alibaba_cloud' | 'openstack' = 'alibaba_cloud',
+  options?: { endpointOverrides?: OpenStackEndpointOverrides },
 ) {
   if (provider === 'openstack') {
-    return buildOpenStackSingleInstanceBatchRootWrapperFiles(moduleSource);
+    return buildOpenStackSingleInstanceBatchRootWrapperFiles(moduleSource, options);
   }
   return {
     'main.tf': [

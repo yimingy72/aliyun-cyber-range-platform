@@ -259,6 +259,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   }
 
   private hydratePersistedRowIntoPool(row: {
+    cloudWorkspaceId?: string | null;
     hostKey: string;
     novaServerId: string;
     poolId: string;
@@ -291,6 +292,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       hostKey: row.hostKey,
       instanceId: row.novaServerId,
       poolId: row.poolId,
+      ...(row.cloudWorkspaceId ? { cloudWorkspaceId: row.cloudWorkspaceId } : {}),
       managementPortId: row.managementPortId ?? '',
       managementIp: row.managementIp,
       managementFloatingIp: row.managementFloatingIp ?? null,

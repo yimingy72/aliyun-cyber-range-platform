@@ -3,6 +3,7 @@ export * from './registry-endpoint';
 export * from './container-secret-kdf';
 export * from './prisma-container-token-store';
 export * from './container-proxy-auth.service';
+export * from './vnc-proxy-auth.service';
 export * from './container-host-placement-planner';
 export * from './docker-mtls-client';
 export * from './container-ipvlan-planner';

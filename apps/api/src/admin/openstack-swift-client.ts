@@ -120,6 +120,7 @@ function buildSwiftCachePrefix(config: OpenStackClientConfig): string {
       config.userDomainName ?? '',
       config.projectDomainName ?? '',
       config.endpointInterface ?? '',
+      config.endpointOverrides?.objectStore?.trim() ?? '',
       config.insecure === true,
       config.caCert ? hashKey(config.caCert) : '',
     ]),

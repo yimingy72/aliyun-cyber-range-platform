@@ -623,6 +623,7 @@ export class SingleInstanceOpenTofuExecutionService {
       if (!options.varsOnly) {
         const wrapperFiles = buildOpenStackSingleInstanceBatchRootWrapperFiles(
           path.join(this.projectRoot, modulePath(context)),
+          { endpointOverrides: context.account.providerConfig?.endpointOverrides },
         );
         await Promise.all(
           Object.entries(wrapperFiles).map(([fileName, content]) =>

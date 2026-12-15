@@ -130,6 +130,7 @@ export class SingleInstanceNetworkBootstrapService {
             externalNetworkName: input.runtimeConfig.providerConfig?.externalNetworkName ?? '',
             dnsNameservers: input.runtimeConfig.providerConfig?.dnsNameservers,
             enableNeutronTags: openStackNeutronTagsSupported,
+            endpointOverrides: input.runtimeConfig.providerConfig?.endpointOverrides,
           })
         : buildBootstrapWorkspaceFiles(moduleDir, {
       resourceNamePrefix: `single-default-${sanitizeName(input.cloudAccountUid)}-${sanitizeName(input.regionId)}-${sanitizeName(input.zoneId)}`,
@@ -669,6 +670,7 @@ function buildOpenStackBootstrapWorkspaceFiles(
     externalNetworkName: string;
     dnsNameservers?: string[];
     enableNeutronTags?: boolean;
+    endpointOverrides?: import('../admin/openstack-types').OpenStackEndpointOverrides;
   },
 ) {
   const variables = {
@@ -692,7 +694,9 @@ function buildOpenStackBootstrapWorkspaceFiles(
     extra_tags: {},
   };
   return {
-    ...buildOpenStackSingleInstanceNetworkRootWrapperFiles(moduleSource),
+    ...buildOpenStackSingleInstanceNetworkRootWrapperFiles(moduleSource, {
+      endpointOverrides: input.endpointOverrides,
+    }),
     'terraform.tfvars.json': `${JSON.stringify(variables, null, 2)}\n`,
   };
 }

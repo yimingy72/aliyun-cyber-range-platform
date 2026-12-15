@@ -59,9 +59,12 @@ import {
   OPENSTACK_CONTAINER_HOST_DRIVER,
   PrismaContainerRuntimeTokenStore,
   RealOpenStackContainerHostDriver,
+  VncProxyAuthService,
   deriveContainerRuntimeSubkey,
   readPemFromEnvOrFile,
   resolveConfiguredRegistryPullHost,
+  resolveDockerApiTimeoutMs,
+  resolveDockerImageTimeoutMs,
   resolveRegistryPullHost,
 } from './container-runtime';
 import { CloudAccountContextsController } from './admin/cloud-account-contexts.controller';
@@ -346,13 +349,15 @@ function resolveProjectRootDir() {
     { provide: OPENSTACK_CONTAINER_HOST_DRIVER, useExisting: RealOpenStackContainerHostDriver },
     {
       provide: DOCKER_MTLS_CLIENT_FACTORY,
-      useFactory: () => (host: { dockerEndpoint: string }) =>
+      useFactory: () => (host: { dockerEndpoint: string; registryPullHost?: string }) =>
         new DockerMtlsClient({
           endpoint: host.dockerEndpoint,
           caCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH'),
           clientCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_CERT_PEM', 'OPENSTACK_DOCKER_CLIENT_CERT_PATH'),
           clientKeyPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_KEY_PEM', 'OPENSTACK_DOCKER_CLIENT_KEY_PATH'),
-          privateRegistryPullHost: resolveRegistryPullHost(),
+          timeoutMs: resolveDockerApiTimeoutMs(),
+          imageOperationTimeoutMs: resolveDockerImageTimeoutMs(),
+          privateRegistryPullHost: host.registryPullHost || resolveRegistryPullHost(),
         }),
     },
     ContainerHostPoolService,
@@ -362,6 +367,7 @@ function resolveProjectRootDir() {
     { provide: HOST_BOOTSTRAP_ASYNC_TOKEN_STORE, useExisting: PrismaContainerRuntimeTokenStore },
     { provide: CONTAINER_EXEC_JTI_STORE, useExisting: PrismaContainerRuntimeTokenStore },
     ContainerProxyAuthService,
+    VncProxyAuthService,
     {
       provide: HOST_BOOTSTRAP_TOKEN_CONFIG,
       useFactory: () => ({

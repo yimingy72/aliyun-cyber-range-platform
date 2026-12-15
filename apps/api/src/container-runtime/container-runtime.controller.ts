@@ -138,7 +138,7 @@ export class ContainerRuntimeController {
     }
     const persisted = await this.persistence.listHostNodes(scope.cloudWorkspaceId, poolId);
     return {
-      stats: this.poolService.getPoolStats(),
+      stats: this.poolService.getPoolStats(scope.cloudWorkspaceId),
       hosts: persisted,
     };
   }

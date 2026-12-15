@@ -14,6 +14,7 @@ export type {
   OpenStackCompatibilityPreset,
   OpenStackConnectionTestInput,
   OpenStackConnectionTestResult,
+  OpenStackContainerHostPoolConfig,
   OpenStackContainerImage,
   OpenStackContainerImageListResponse,
   OpenStackDiscoverInput,

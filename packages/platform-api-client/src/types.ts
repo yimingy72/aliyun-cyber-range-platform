@@ -7,6 +7,21 @@ export type OpenStackEndpointOverrideKey =
   | 'volumev3'
   | 'objectStore';
 export type OpenStackEndpointOverrides = Partial<Record<OpenStackEndpointOverrideKey, string>>;
+export type OpenStackContainerHostPoolConfig = {
+  managementNetworkId?: string;
+  managementSubnetId?: string;
+  managementSubnetCidr?: string;
+  managementSecurityGroupId?: string;
+  goldenImageId?: string;
+  flavorName?: string;
+  availabilityZone?: string;
+  externalPlatformMode?: boolean;
+  platformSourceCidrs?: string[];
+  controlPlaneCidrs?: string[];
+  bootstrapEndpointUrl?: string;
+  registryPullHost?: string;
+  registryCaCertPem?: string;
+};
 export type OpenStackProviderConfig = {
   authUrl: string;
   authType: 'application_credential' | 'password';
@@ -19,6 +34,10 @@ export type OpenStackProviderConfig = {
   insecure?: boolean;
   caCert?: string;
   novncPublicBaseUrl?: string;
+  novncUpstreamUrl?: string;
+  swiftPublicBaseUrl?: string;
+  swiftBrowserDirect?: boolean;
+  containerHostPool?: OpenStackContainerHostPoolConfig;
   dnsNameservers?: string[];
   bootFromVolume?: boolean;
   endpointInterface?: 'public' | 'internal';

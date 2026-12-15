@@ -4,7 +4,8 @@ export type ContainerSecretPurpose =
   | 'host_bootstrap'
   | 'host_bootstrap_at_rest'
   | 'container_exec'
-  | 'container_proxy_cookie';
+  | 'container_proxy_cookie'
+  | 'vnc_proxy_cookie';
 
 const KDF_SALT = 'cyber-range-openstack-container-runtime-v1';
 const PLACEHOLDER_SECRETS = new Set([

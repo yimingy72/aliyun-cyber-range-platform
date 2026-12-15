@@ -95,6 +95,12 @@ export interface DockerMtlsCredentials {
   timeoutMs?: number;
   imageOperationTimeoutMs?: number;
   privateRegistryPullHost?: string;
+  maxIdempotentRetries?: number;
+  retryBaseDelayMs?: number;
+  requestImpl?: (
+    options: import('node:https').RequestOptions,
+    callback?: (res: import('node:http').IncomingMessage) => void,
+  ) => import('node:http').ClientRequest;
 }
 
 export interface DockerRegistryAuth {
@@ -331,6 +337,8 @@ export interface ContainerHostRecord {
   hostKey: string;
   instanceId: string;
   poolId: string;
+  cloudWorkspaceId?: string;
+  registryPullHost?: string;
   flavorTierKey?: string;
   managementPortId: string;
   managementIp: string;

@@ -181,7 +181,10 @@ export class ImageExportsService {
     const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
     const id = `imgexp-${randomUUID()}`;
 
-    const hasSwift = await swiftClient.hasObjectStorage(snapshot.regionId).catch(() => false);
+    const browserDirectAllowed = context.providerConfig?.swiftBrowserDirect !== false;
+    const hasSwift = browserDirectAllowed
+      ? await swiftClient.hasObjectStorage(snapshot.regionId).catch(() => false)
+      : false;
 
     if (!hasSwift) {
       const task: ImageExportTaskRecord = {
@@ -601,7 +604,10 @@ export class ImageExportsService {
         method: 'GET',
         expiresAtEpochSec: readyExpiresEpochSec,
         filename: task.fileName,
-        publicBaseUrl: process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL?.trim() || undefined,
+        publicBaseUrl:
+          context.providerConfig?.swiftPublicBaseUrl?.trim() ||
+          process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL?.trim() ||
+          undefined,
       });
 
       task.status = 'ready';

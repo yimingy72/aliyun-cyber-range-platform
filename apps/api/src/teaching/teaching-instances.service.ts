@@ -30,6 +30,7 @@ import {
   CONTAINER_PROXY_COOKIE_NAME,
   ContainerProxyAuthService,
 } from '../container-runtime/container-proxy-auth.service';
+import { VncProxyAuthService } from '../container-runtime/vnc-proxy-auth.service';
 import type { IssueContainerExecTokenDto } from '../container-runtime/container-runtime.controller';
 import { PrismaAdminRepository } from '../database/prisma-admin.repository';
 import { PrismaService } from '../database/prisma.service';
@@ -376,6 +377,7 @@ export class TeachingInstancesService {
     @Optional() private readonly containerPersistence?: ContainerHostPoolPersistenceService,
     @Optional() private readonly containerExecTerminal?: ContainerExecTerminalService,
     @Optional() private readonly containerProxyAuth?: ContainerProxyAuthService,
+    @Optional() private readonly vncProxyAuth?: VncProxyAuthService,
   ) {}
 
   private async instanceClasses(tx: Tx, request: ScopedRequest, action?: ClassInstanceAction, write = Boolean(action)) {
@@ -1752,7 +1754,13 @@ export class TeachingInstancesService {
     });
   }
 
-  private async openLearnerOpenStackVncForRow(request: Request, row: Instance, nodeId: string) {
+  private async openLearnerOpenStackVncForRow(
+    request: Request,
+    row: Instance,
+    nodeId: string,
+    forwardedProto?: string,
+    response?: Response,
+  ) {
     if (!row.teachingAttemptId) {
       throw new ForbiddenException('当前账号无权操作此环境。');
     }
@@ -1788,6 +1796,13 @@ export class TeachingInstancesService {
         hostId,
       }),
     );
+    await this.vncProxyAuth?.issueCookieForOpenVnc(response, {
+      userId: request.adminUser.id,
+      workspaceId: row.cloudWorkspaceId,
+      cloudAccountContextId,
+      forwardedProto,
+      vncUrl: webTerminalUrl,
+    });
     return {
       status: 'accepted' as const,
       action: 'open-vnc' as const,
@@ -1796,7 +1811,12 @@ export class TeachingInstancesService {
     };
   }
 
-  async learnerOpenSingleVnc(request: Request, instanceId: string) {
+  async learnerOpenSingleVnc(
+    request: Request,
+    instanceId: string,
+    forwardedProto?: string,
+    response?: Response,
+  ) {
     const row = await this.resolveOwnedRunningOpenStackInstance(request, instanceId, 'single');
     const config = jsonMap(row.singleInstanceConfig);
     const hosts = jsonMap(jsonMap(row.resourceSummary).hostIds);
@@ -1807,7 +1827,7 @@ export class TeachingInstancesService {
     if (!nodeId) {
       throw new NotFoundException('未找到可访问的实例节点。');
     }
-    return this.openLearnerOpenStackVncForRow(request, row, nodeId);
+    return this.openLearnerOpenStackVncForRow(request, row, nodeId, forwardedProto, response);
   }
 
   private async resolveVisibleTeachingRangeNodeKeys(row: Instance): Promise<Set<string> | null> {
@@ -1853,12 +1873,18 @@ export class TeachingInstancesService {
     }
   }
 
-  async learnerOpenRangeNodeVnc(request: Request, instanceId: string, nodeId: string) {
+  async learnerOpenRangeNodeVnc(
+    request: Request,
+    instanceId: string,
+    nodeId: string,
+    forwardedProto?: string,
+    response?: Response,
+  ) {
     const trimmedNodeId = nodeId?.trim();
     if (!trimmedNodeId) throw new BadRequestException('节点编号无效。');
     const row = await this.resolveOwnedRunningOpenStackInstance(request, instanceId, 'range');
     await this.assertVisibleTeachingRangeNode(row, trimmedNodeId);
-    return this.openLearnerOpenStackVncForRow(request, row, trimmedNodeId);
+    return this.openLearnerOpenStackVncForRow(request, row, trimmedNodeId, forwardedProto, response);
   }
 
   async learnerIssueContainerProxySession(

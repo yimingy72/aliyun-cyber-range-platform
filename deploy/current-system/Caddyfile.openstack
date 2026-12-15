@@ -33,6 +33,20 @@
 		}
 	}
 
+	# Allow container-host one-time TLS bootstrap callback strictly from allowed source IPs.
+	# All other /api/internal/* and /internal/* routes remain strictly blocked with 403.
+	@bootstrap_tls {
+		path /api/internal/openstack/container-hosts/bootstrap-tls
+		remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}
+	}
+	handle @bootstrap_tls {
+		rewrite * /internal/openstack/container-hosts/bootstrap-tls
+		reverse_proxy api:3001 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {http.request.scheme}
+		}
+	}
+
 	# Block external access to internal-only API routes (bootstrap-tls, proxy-auth, etc.).
 	handle /api/internal/* {
 		respond "Forbidden" 403
@@ -92,11 +106,11 @@
 		}
 	}
 
-	# Built-in private OCI Registry v2 endpoint: restricted to private/management networks only.
-	# Registry itself enforces htpasswd Basic Auth; public internet access is denied with 403.
+	# Built-in private OCI Registry v2 endpoint: restricted to configured allowed source IPs (default: private_ranges).
+	# Registry itself enforces htpasswd Basic Auth; unauthorized source IPs are denied with 403.
 	@registry_private {
 		path /v2/*
-		remote_ip private_ranges
+		remote_ip {$CADDY_REGISTRY_ALLOWED_IPS:private_ranges}
 	}
 	handle @registry_private {
 		request_body {
@@ -117,21 +131,79 @@
 		respond "Forbidden" 403
 	}
 
-	# OpenStack Nova noVNC proxy (WebSocket Upgrade + prefix strip + Host/X-Forwarded-* passthrough).
-	# Production: set OPENSTACK_NOVNC_UPSTREAM to OpenStack controller nova-novncproxy (<ip>:6080).
+	# OpenStack Nova noVNC dynamic multi-cloud proxy (WebSocket Upgrade + prefix strip + forward_auth).
+	# 1. Strip any client-forged X-Vnc-Upstream / X-Vnc-Upstream-Scheme headers before forward_auth.
+	# 2. Verify signed cr_vproxy session via API forward_auth (rejects SSRF/metadata/untrusted targets).
+	# 3. Dynamically proxy over HTTPS or HTTP to X-Vnc-Upstream; when absent (single-cluster/lab),
+	#    fall back seamlessly to static OPENSTACK_NOVNC_UPSTREAM.
 	handle_path /vnc-proxy/* {
-		reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
-			flush_interval -1
-			header_up Host {http.request.host}
-			header_up X-Real-IP {remote_host}
-			header_up X-Forwarded-Host {http.request.host}
-			header_up X-Forwarded-Proto {http.request.scheme}
-			header_up X-Forwarded-For {remote_host}
-			header_up X-Forwarded-Prefix /vnc-proxy
-			transport http {
-				dial_timeout 15s
-				read_timeout 0
-				write_timeout 0
+		route {
+			request_header -X-Vnc-Upstream
+			request_header -X-Vnc-Upstream-Scheme
+			forward_auth api:3001 {
+				uri /internal/openstack/vnc-proxy-auth
+				header_up X-Forwarded-Uri {http.request.orig_uri}
+				copy_headers X-Vnc-Upstream X-Vnc-Upstream-Scheme
+			}
+			@vnc_https {
+				header X-Vnc-Upstream *
+				header X-Vnc-Upstream-Scheme https
+			}
+			handle @vnc_https {
+				reverse_proxy {http.request.header.X-Vnc-Upstream} {
+					flush_interval -1
+					header_up -X-Vnc-Upstream
+					header_up -X-Vnc-Upstream-Scheme
+					header_up Host {http.request.host}
+					header_up X-Real-IP {remote_host}
+					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Proto {http.request.scheme}
+					header_up X-Forwarded-For {remote_host}
+					header_up X-Forwarded-Prefix /vnc-proxy
+					transport http {
+						tls
+						dial_timeout 15s
+						read_timeout 0
+						write_timeout 0
+					}
+				}
+			}
+			@vnc_http header X-Vnc-Upstream *
+			handle @vnc_http {
+				reverse_proxy {http.request.header.X-Vnc-Upstream} {
+					flush_interval -1
+					header_up -X-Vnc-Upstream
+					header_up -X-Vnc-Upstream-Scheme
+					header_up Host {http.request.host}
+					header_up X-Real-IP {remote_host}
+					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Proto {http.request.scheme}
+					header_up X-Forwarded-For {remote_host}
+					header_up X-Forwarded-Prefix /vnc-proxy
+					transport http {
+						dial_timeout 15s
+						read_timeout 0
+						write_timeout 0
+					}
+				}
+			}
+			handle {
+				reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
+					flush_interval -1
+					header_up -X-Vnc-Upstream
+					header_up -X-Vnc-Upstream-Scheme
+					header_up Host {http.request.host}
+					header_up X-Real-IP {remote_host}
+					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Proto {http.request.scheme}
+					header_up X-Forwarded-For {remote_host}
+					header_up X-Forwarded-Prefix /vnc-proxy
+					transport http {
+						dial_timeout 15s
+						read_timeout 0
+						write_timeout 0
+					}
+				}
 			}
 		}
 	}

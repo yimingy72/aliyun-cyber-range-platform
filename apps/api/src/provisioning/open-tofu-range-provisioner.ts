@@ -1657,7 +1657,9 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     const wrapperFiles: Record<string,string> =
       input.runtimeConfig?.provider === 'tencent_cloud'
         ? {}
-        : buildRootWrapperFiles(moduleDir, input.runtimeConfig?.provider ?? 'alibaba_cloud');
+        : buildRootWrapperFiles(moduleDir, input.runtimeConfig?.provider ?? 'alibaba_cloud', {
+            endpointOverrides: input.runtimeConfig?.providerConfig?.endpointOverrides,
+          });
 
     await Promise.all(
       Object.entries(wrapperFiles).map(async ([fileName, contents]) => {

@@ -6,7 +6,9 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 
 import { createOpenStackClient } from '../admin/openstack-account-client';
 import type { OpenStackClient } from '../admin/openstack-client';
-import { SystemConfigService } from '../admin/system-config.service';
+import type { OpenStackContainerHostPoolConfig } from '../admin/openstack-types';
+import { SystemConfigService, type SystemCloudAccountContext } from '../admin/system-config.service';
+import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type {
   AttachedInterfaceResult,
   OpenStackContainerHostDriver,
@@ -17,13 +19,19 @@ import type {
   DockerRegistryAuth,
   PlannedContainerNftablesPolicy,
   PlannedParentNetdevGuard,
+  PoolInfrastructureContract,
 } from './container-runtime.types';
-import { DockerMtlsClient } from './docker-mtls-client';
+import {
+  DockerMtlsClient,
+  resolveDockerApiTimeoutMs,
+  resolveDockerImageTimeoutMs,
+} from './docker-mtls-client';
 import {
   assertNoPrivateKeyInCloudInit,
   HostBootstrapTokenService,
 } from './host-bootstrap-token.service';
 import {
+  resolveConfiguredRegistryPullHost,
   resolveRegistryPullHost,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
@@ -107,7 +115,168 @@ function generateSignedDockerServerCert(input: {
 }
 
 const DEFAULT_SERVER_ACTIVE_POLL_INTERVAL_MS = 2_000;
-const DEFAULT_SERVER_ACTIVE_MAX_WAIT_MS = 180_000;
+const DEFAULT_SERVER_ACTIVE_MAX_WAIT_MS = 300_000;
+const DEFAULT_MGMT_NETWORK_NAME = 'cr-chost-mgmt-net';
+const DEFAULT_MGMT_SUBNET_NAME = 'cr-chost-mgmt-subnet';
+const DEFAULT_MGMT_SG_NAME = 'cr-chost-mgmt-sg';
+const DEFAULT_MGMT_ROUTER_NAME = 'cr-chost-mgmt-router';
+const DEFAULT_MGMT_SUBNET_CIDR = '10.90.0.0/24';
+
+export function resolveContainerHostBootTimeoutMs(
+  override?: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    return Math.trunc(override);
+  }
+  const parsed = Number.parseInt(env.OPENSTACK_CONTAINER_HOST_BOOT_TIMEOUT_MS ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_SERVER_ACTIVE_MAX_WAIT_MS;
+}
+
+export function mergeWorkspaceContainerHostInfrastructure(
+  baseInfra: PoolInfrastructureContract | undefined,
+  account: Pick<SystemCloudAccountContext, 'providerConfig' | 'defaultZoneId'>,
+  env: NodeJS.ProcessEnv = process.env,
+): { infrastructure: PoolInfrastructureContract; privateRegistryPullHost?: string } {
+  const poolCfg: OpenStackContainerHostPoolConfig | undefined = account.providerConfig?.containerHostPool;
+  const dockerTlsCaCertPem =
+    baseInfra?.dockerTlsCaCertPem?.trim() ||
+    readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH');
+  const envRegistryCaCertPem = readPemFromEnvOrFile(
+    'OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM',
+    'OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH',
+  );
+  const envControlPlaneCidrs = (env.OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const envPlatformSourceCidrs = (env.OPENSTACK_CONTAINER_PLATFORM_SOURCE_CIDRS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const envExternalPlatformMode =
+    env.OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE === 'true' ||
+    env.OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE === '1';
+  const dockerMtu =
+    baseInfra?.dockerMtu ??
+    (Number.parseInt(env.OPENSTACK_CONTAINER_DOCKER_MTU ?? '1450', 10) || 1450);
+
+  const privateRegistryPullHost =
+    poolCfg?.registryPullHost?.trim() ||
+    baseInfra?.privateRegistryEndpoint?.trim() ||
+    resolveConfiguredRegistryPullHost(env) ||
+    env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
+    undefined;
+
+  const platformSourceCidrs =
+    poolCfg?.platformSourceCidrs?.length
+      ? poolCfg.platformSourceCidrs
+      : baseInfra?.platformSourceCidrs?.length
+        ? baseInfra.platformSourceCidrs
+        : envPlatformSourceCidrs.length
+          ? envPlatformSourceCidrs
+          : undefined;
+
+  const controlPlaneCidrs =
+    poolCfg?.controlPlaneCidrs?.length
+      ? poolCfg.controlPlaneCidrs
+      : baseInfra?.controlPlaneCidrs?.length
+        ? baseInfra.controlPlaneCidrs
+        : envControlPlaneCidrs;
+
+  const externalPlatformMode =
+    poolCfg?.externalPlatformMode ?? baseInfra?.externalPlatformMode ?? envExternalPlatformMode;
+
+  const infrastructure: PoolInfrastructureContract = {
+    poolId: baseInfra?.poolId || env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
+    resourceNamePrefix:
+      baseInfra?.resourceNamePrefix || env.OPENSTACK_CONTAINER_RESOURCE_PREFIX?.trim() || 'cr-chost',
+    managementNetworkId:
+      poolCfg?.managementNetworkId?.trim() ||
+      baseInfra?.managementNetworkId?.trim() ||
+      env.OPENSTACK_CONTAINER_MGMT_NETWORK_ID?.trim() ||
+      '',
+    managementSubnetId:
+      poolCfg?.managementSubnetId?.trim() ||
+      baseInfra?.managementSubnetId?.trim() ||
+      env.OPENSTACK_CONTAINER_MGMT_SUBNET_ID?.trim() ||
+      '',
+    managementSubnetCidr:
+      poolCfg?.managementSubnetCidr?.trim() ||
+      baseInfra?.managementSubnetCidr?.trim() ||
+      env.OPENSTACK_CONTAINER_MGMT_SUBNET_CIDR?.trim() ||
+      DEFAULT_MGMT_SUBNET_CIDR,
+    managementSecurityGroupId:
+      poolCfg?.managementSecurityGroupId?.trim() ||
+      baseInfra?.managementSecurityGroupId?.trim() ||
+      env.OPENSTACK_CONTAINER_MGMT_SG_ID?.trim() ||
+      '',
+    ...(baseInfra?.keypairName !== undefined ? { keypairName: baseInfra.keypairName } : {}),
+    ...(baseInfra?.serverGroupId !== undefined ? { serverGroupId: baseInfra.serverGroupId } : {}),
+    ...(baseInfra?.serverGroupPolicy ? { serverGroupPolicy: baseInfra.serverGroupPolicy } : {}),
+    dockerTlsPort:
+      baseInfra?.dockerTlsPort ||
+      (Number.parseInt(env.OPENSTACK_DOCKER_TLS_PORT ?? '2376', 10) || 2376),
+    dockerMtu,
+    controlPlaneCidrs,
+    bootstrapEndpointUrl:
+      poolCfg?.bootstrapEndpointUrl?.trim() ||
+      baseInfra?.bootstrapEndpointUrl?.trim() ||
+      env.OPENSTACK_CONTAINER_BOOTSTRAP_URL?.trim() ||
+      '',
+    dockerTlsCaCertPem,
+    ...(baseInfra?.singleContainerProxyPortMin !== undefined
+      ? { singleContainerProxyPortMin: baseInfra.singleContainerProxyPortMin }
+      : {}),
+    ...(baseInfra?.singleContainerProxyPortMax !== undefined
+      ? { singleContainerProxyPortMax: baseInfra.singleContainerProxyPortMax }
+      : {}),
+    ...(baseInfra?.singleContainerTcpForwardPortMin !== undefined
+      ? { singleContainerTcpForwardPortMin: baseInfra.singleContainerTcpForwardPortMin }
+      : {}),
+    ...(baseInfra?.singleContainerTcpForwardPortMax !== undefined
+      ? { singleContainerTcpForwardPortMax: baseInfra.singleContainerTcpForwardPortMax }
+      : {}),
+    goldenImageId:
+      poolCfg?.goldenImageId?.trim() ||
+      baseInfra?.goldenImageId?.trim() ||
+      env.OPENSTACK_CONTAINER_GOLDEN_IMAGE_ID?.trim() ||
+      undefined,
+    flavorId: baseInfra?.flavorId?.trim() || env.OPENSTACK_CONTAINER_FLAVOR_ID?.trim() || undefined,
+    flavorName:
+      poolCfg?.flavorName?.trim() ||
+      baseInfra?.flavorName?.trim() ||
+      env.OPENSTACK_CONTAINER_FLAVOR_NAME?.trim() ||
+      'cr.2c4g',
+    availabilityZone:
+      poolCfg?.availabilityZone?.trim() ||
+      baseInfra?.availabilityZone?.trim() ||
+      env.OPENSTACK_CONTAINER_AVAILABILITY_ZONE?.trim() ||
+      account.defaultZoneId?.trim() ||
+      undefined,
+    externalPlatformMode,
+    externalNetworkId:
+      baseInfra?.externalNetworkId?.trim() ||
+      account.providerConfig?.externalNetworkId?.trim() ||
+      env.OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID?.trim() ||
+      undefined,
+    ...(platformSourceCidrs?.length ? { platformSourceCidrs } : {}),
+    ...(privateRegistryPullHost ? { privateRegistryEndpoint: privateRegistryPullHost } : {}),
+    ...((poolCfg?.registryCaCertPem?.trim() || baseInfra?.privateRegistryCaCertPem?.trim() || envRegistryCaCertPem)
+      ? {
+          privateRegistryCaCertPem:
+            poolCfg?.registryCaCertPem?.trim() ||
+            baseInfra?.privateRegistryCaCertPem?.trim() ||
+            envRegistryCaCertPem,
+        }
+      : {}),
+  };
+
+  return {
+    infrastructure,
+    ...(privateRegistryPullHost ? { privateRegistryPullHost } : {}),
+  };
+}
 
 export interface RealOpenStackContainerHostDriverOptions {
   pollIntervalMs?: number;
@@ -186,9 +355,9 @@ function buildContainerHostCloudInitUserData(input: {
     '[ -f /usr/local/share/ca-certificates/cyber-range-platform-ca.crt ] && CURL_CA="/usr/local/share/ca-certificates/cyber-range-platform-ca.crt"',
     'RESP_FILE="/run/cyber-range-tls-bundle.json"',
     'umask 077',
-    'for attempt in 1 2 3 4 5; do',
-    '  if curl -fsS --connect-timeout 10 --max-time 20 --cacert "$CURL_CA" -H "Content-Type: application/json" -d "{\\"token\\":\\"$BOOTSTRAP_TOKEN\\",\\"poolId\\":\\"$BOOTSTRAP_POOL_ID\\",\\"hostKey\\":\\"$BOOTSTRAP_HOST_KEY\\"}" "$BOOTSTRAP_ENDPOINT_URL" >"$RESP_FILE"; then break; fi',
-    '  sleep 3',
+    'for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do',
+    '  if curl -fsS --connect-timeout 15 --max-time 30 --cacert "$CURL_CA" -H "Content-Type: application/json" -d "{\\"token\\":\\"$BOOTSTRAP_TOKEN\\",\\"poolId\\":\\"$BOOTSTRAP_POOL_ID\\",\\"hostKey\\":\\"$BOOTSTRAP_HOST_KEY\\"}" "$BOOTSTRAP_ENDPOINT_URL" >"$RESP_FILE"; then break; fi',
+    '  sleep $(( attempt <= 4 ? attempt * 2 : 10 ))',
     'done',
     'jq -er ".serverCertPem" "$RESP_FILE" >/etc/docker/tls/server-cert.pem',
     'jq -er ".serverKeyPem" "$RESP_FILE" >/etc/docker/tls/server-key.pem',
@@ -327,31 +496,258 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     @Optional() options?: RealOpenStackContainerHostDriverOptions,
   ) {
     this.pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_SERVER_ACTIVE_POLL_INTERVAL_MS;
-    this.maxWaitMs = options?.maxWaitMs ?? DEFAULT_SERVER_ACTIVE_MAX_WAIT_MS;
+    this.maxWaitMs = resolveContainerHostBootTimeoutMs(options?.maxWaitMs);
   }
 
-  private async resolveClient(): Promise<{ client: OpenStackClient; regionId?: string }> {
+  private async resolveAccountContext(cloudWorkspaceId?: string): Promise<SystemCloudAccountContext | null> {
+    if (!this.systemConfig) return null;
+    const scope = getCurrentCloudWorkspaceScope();
+    if (
+      cloudWorkspaceId?.trim() &&
+      (!scope || 'system' in scope || scope.cloudWorkspaceId !== cloudWorkspaceId.trim()) &&
+      typeof this.systemConfig.runInWorkspace === 'function'
+    ) {
+      return this.systemConfig.runInWorkspace(cloudWorkspaceId.trim(), () =>
+        this.systemConfig!.getExecutionAccountContext(),
+      );
+    }
+    return this.systemConfig.getExecutionAccountContext();
+  }
+
+  async resolveWorkspaceRuntimeConfig(
+    cloudWorkspaceId?: string,
+    baseInfrastructure?: PoolInfrastructureContract,
+  ): Promise<{ infrastructure?: PoolInfrastructureContract; privateRegistryPullHost?: string } | undefined> {
+    if (!this.systemConfig) return undefined;
+    try {
+      const account = await this.resolveAccountContext(cloudWorkspaceId);
+      if (!account || account.provider !== 'openstack') return undefined;
+      return mergeWorkspaceContainerHostInfrastructure(baseInfrastructure, account);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async resolveClient(cloudWorkspaceId?: string): Promise<{
+    client: OpenStackClient;
+    regionId?: string;
+    account?: SystemCloudAccountContext;
+  }> {
     if (this.clientOverride) {
       return { client: await this.clientOverride() };
     }
     if (!this.systemConfig) {
       throw new Error('SystemConfigService is required for OpenStack container host provisioning.');
     }
-    const account = await this.systemConfig.getExecutionAccountContext();
+    const account = await this.resolveAccountContext(cloudWorkspaceId);
+    if (!account) {
+      throw new Error('OpenStack account context is unavailable for container host provisioning.');
+    }
     if (account.provider !== 'openstack') {
       throw new Error(`Container host driver requires an OpenStack account context (got ${account.provider}).`);
     }
     return {
       client: createOpenStackClient(account),
       regionId: account.defaultRegion,
+      account,
     };
   }
 
+  private async ensureContainerHostInfrastructure(
+    client: OpenStackClient,
+    rawInfra: PoolInfrastructureContract,
+    account: SystemCloudAccountContext | undefined,
+    regionId: string | undefined,
+  ): Promise<PoolInfrastructureContract> {
+    const infra: PoolInfrastructureContract = { ...rawInfra };
+    const prefix = infra.resourceNamePrefix?.trim() || 'cr-chost';
+
+    // 1. Auto-discover golden image if omitted
+    if (!infra.goldenImageId?.trim() && typeof client.listImages === 'function') {
+      const images = await client.listImages({ status: 'active' }, regionId);
+      const byRole = images.find((img) => {
+        const roleProp = String(img.properties?.cyber_range_role ?? '').trim().toLowerCase();
+        const hasTag = Array.isArray(img.tags) && img.tags.some((t) => t.trim().toLowerCase() === 'cyber_range_role=container_host');
+        return roleProp === 'container_host' || hasTag;
+      });
+      const byName = images.find((img) => /container[-_ ]?host/i.test(img.name ?? ''));
+      const matched = byRole ?? byName;
+      if (matched?.id) {
+        infra.goldenImageId = matched.id;
+      }
+    }
+
+    // 2. Auto-discover externalNetworkId when externalPlatformMode is enabled
+    if (infra.externalPlatformMode === true && !infra.externalNetworkId?.trim()) {
+      if (account?.providerConfig?.externalNetworkId?.trim()) {
+        infra.externalNetworkId = account.providerConfig.externalNetworkId.trim();
+      } else if (typeof client.listExternalNetworks === 'function') {
+        const extNets = await client.listExternalNetworks(regionId);
+        if (extNets[0]?.id) {
+          infra.externalNetworkId = extNets[0].id;
+        }
+      }
+    }
+
+    // 3. Auto-discover or idempotently create management network
+    if (!infra.managementNetworkId?.trim() && typeof client.listNetworks === 'function') {
+      const networks = await client.listNetworks({}, regionId);
+      const matchedNet =
+        networks.find((n) => n.name === `${prefix}-mgmt-net` || n.name === DEFAULT_MGMT_NETWORK_NAME) ??
+        networks.find((n) => (n.name ?? '').toLowerCase().includes(DEFAULT_MGMT_NETWORK_NAME));
+      if (matchedNet?.id) {
+        infra.managementNetworkId = matchedNet.id;
+      } else if (typeof client.createNetwork === 'function') {
+        const createdNet = await client.createNetwork(
+          {
+            name: DEFAULT_MGMT_NETWORK_NAME,
+            description: 'Cyber Range container host management network (auto-provisioned)',
+          },
+          regionId,
+        );
+        infra.managementNetworkId = createdNet.id;
+      }
+    }
+
+    // 4. Auto-discover or idempotently create management subnet (and router attachment if externalPlatformMode)
+    if (infra.managementNetworkId?.trim() && !infra.managementSubnetId?.trim() && typeof client.listSubnets === 'function') {
+      const subnets = await client.listSubnets({ network_id: infra.managementNetworkId.trim() }, regionId);
+      const matchedSubnet =
+        subnets.find((s) => s.name === `${prefix}-mgmt-subnet` || s.name === DEFAULT_MGMT_SUBNET_NAME) ??
+        subnets.find((s) => (s.name ?? '').toLowerCase().includes(DEFAULT_MGMT_SUBNET_NAME)) ??
+        subnets.find((s) => s.ipVersion === 4) ??
+        subnets[0];
+      if (matchedSubnet?.id) {
+        infra.managementSubnetId = matchedSubnet.id;
+        if (matchedSubnet.cidr) {
+          infra.managementSubnetCidr = matchedSubnet.cidr;
+        }
+      } else if (typeof client.createSubnet === 'function') {
+        const cidr = infra.managementSubnetCidr?.trim() || DEFAULT_MGMT_SUBNET_CIDR;
+        const createdSubnet = await client.createSubnet(
+          {
+            name: DEFAULT_MGMT_SUBNET_NAME,
+            networkId: infra.managementNetworkId.trim(),
+            cidr,
+            ipVersion: 4,
+            enableDhcp: true,
+            dnsNameservers: account?.providerConfig?.dnsNameservers?.length
+              ? account.providerConfig.dnsNameservers
+              : ['223.5.5.5', '114.114.114.114'],
+            description: 'Cyber Range container host management subnet (auto-provisioned)',
+          },
+          regionId,
+        );
+        infra.managementSubnetId = createdSubnet.id;
+        infra.managementSubnetCidr = createdSubnet.cidr || cidr;
+
+        if (
+          infra.externalPlatformMode === true &&
+          infra.externalNetworkId?.trim() &&
+          typeof client.listRouters === 'function' &&
+          typeof client.createRouter === 'function' &&
+          typeof client.addRouterInterface === 'function'
+        ) {
+          const routers = await client.listRouters({}, regionId).catch(() => []);
+          let router =
+            routers.find((r) => r.name === DEFAULT_MGMT_ROUTER_NAME) ??
+            routers.find((r) => r.externalGatewayInfo?.networkId === infra.externalNetworkId!.trim());
+          if (!router) {
+            router = await client.createRouter(
+              {
+                name: DEFAULT_MGMT_ROUTER_NAME,
+                externalNetworkId: infra.externalNetworkId.trim(),
+                description: 'Cyber Range container host management router (auto-provisioned)',
+              },
+              regionId,
+            );
+          }
+          await client.addRouterInterface(router.id, { subnetId: createdSubnet.id }, regionId).catch(() => undefined);
+        }
+      }
+    }
+
+    // 5. Auto-discover or idempotently create management security group (strictly restricted to allowed CIDRs)
+    if (!infra.managementSecurityGroupId?.trim() && typeof client.listSecurityGroups === 'function') {
+      const groups = await client.listSecurityGroups({}, regionId);
+      const matchedSg =
+        groups.find((sg) => sg.name === `${prefix}-mgmt-sg` || sg.name === DEFAULT_MGMT_SG_NAME) ??
+        groups.find((sg) => (sg.name ?? '').toLowerCase().includes(DEFAULT_MGMT_SG_NAME));
+      if (matchedSg?.id) {
+        infra.managementSecurityGroupId = matchedSg.id;
+      } else if (typeof client.createSecurityGroup === 'function') {
+        const allowedCidrs = (
+          infra.platformSourceCidrs?.length ? infra.platformSourceCidrs : infra.controlPlaneCidrs
+        )
+          .map((c) => c.trim())
+          .filter(Boolean);
+        if (
+          allowedCidrs.length === 0 ||
+          allowedCidrs.some((cidr) => cidr === '0.0.0.0/0' || cidr === '::/0')
+        ) {
+          throw new Error(
+            '自动创建容器宿主机管理安全组（cr-chost-mgmt-sg）需要配置非通配符的 platformSourceCidrs 或 controlPlaneCidrs，严禁放行 0.0.0.0/0 或 ::/0。',
+          );
+        }
+        const createdSg = await client.createSecurityGroup(
+          {
+            name: DEFAULT_MGMT_SG_NAME,
+            description: 'Cyber Range container host management security group (auto-provisioned)',
+          },
+          regionId,
+        );
+        if (typeof client.createSecurityGroupRule === 'function') {
+          const proxyMin = infra.singleContainerProxyPortMin ?? 30000;
+          const proxyMax = infra.singleContainerProxyPortMax ?? 44999;
+          for (const cidr of allowedCidrs) {
+            const ethertype: 'IPv4' | 'IPv6' = cidr.includes(':') ? 'IPv6' : 'IPv4';
+            await client.createSecurityGroupRule(
+              {
+                securityGroupId: createdSg.id,
+                direction: 'ingress',
+                ethertype,
+                protocol: 'tcp',
+                portRangeMin: infra.dockerTlsPort || 2376,
+                portRangeMax: infra.dockerTlsPort || 2376,
+                remoteIpPrefix: cidr,
+                description: 'Cyber Range Docker mTLS API',
+              },
+              regionId,
+            );
+            await client.createSecurityGroupRule(
+              {
+                securityGroupId: createdSg.id,
+                direction: 'ingress',
+                ethertype,
+                protocol: 'tcp',
+                portRangeMin: proxyMin,
+                portRangeMax: proxyMax,
+                remoteIpPrefix: cidr,
+                description: 'Cyber Range single-container HTTP proxy ports',
+              },
+              regionId,
+            );
+          }
+        }
+        infra.managementSecurityGroupId = createdSg.id;
+      }
+    }
+
+    return infra;
+  }
+
   async provisionWarmHost(request: ProvisionWarmHostRequest): Promise<ContainerHostRecord> {
-    const infra = request.infrastructure;
-    if (!infra) {
+    const { client, regionId, account } = await this.resolveClient(request.cloudWorkspaceId);
+    const mergedInfra =
+      account && account.provider === 'openstack'
+        ? mergeWorkspaceContainerHostInfrastructure(request.infrastructure, account).infrastructure
+        : request.infrastructure;
+    if (!mergedInfra) {
       throw new Error('PoolInfrastructureContract is required to provision a real OpenStack container host VM.');
     }
+
+    const infra = await this.ensureContainerHostInfrastructure(client, mergedInfra, account, regionId);
+
     if (!infra.goldenImageId?.trim()) {
       throw new Error('PoolInfrastructureContract.goldenImageId is required to boot a container host VM.');
     }
@@ -362,6 +758,11 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       infra.flavorName?.trim();
     if (!flavorRef) {
       throw new Error('PoolInfrastructureContract.flavorId or flavorName is required to boot a container host VM.');
+    }
+    if (!infra.managementNetworkId?.trim() || !infra.managementSubnetId?.trim() || !infra.managementSecurityGroupId?.trim()) {
+      throw new Error(
+        '容器宿主机管理网络（managementNetworkId / managementSubnetId / managementSecurityGroupId）未配置且自动探测失败。',
+      );
     }
 
     const externalPlatformMode = infra.externalPlatformMode === true;
@@ -380,7 +781,6 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       }
     }
 
-    const { client, regionId } = await this.resolveClient();
     const mgmtPort = await client.createPort(
       {
         name: `${infra.resourceNamePrefix}-${request.hostKey}-mgmt`.slice(0, 64),
@@ -525,6 +925,8 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       hostKey: request.hostKey,
       instanceId: serverId,
       poolId: request.poolId,
+      ...(request.cloudWorkspaceId ? { cloudWorkspaceId: request.cloudWorkspaceId } : {}),
+      ...(infra.privateRegistryEndpoint ? { registryPullHost: infra.privateRegistryEndpoint } : {}),
       ...(request.flavorTierKey ? { flavorTierKey: request.flavorTierKey } : {}),
       managementPortId: mgmtPort.id,
       managementIp,
@@ -652,6 +1054,8 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       hostKey: request.hostKey,
       instanceId: serverId,
       poolId: request.poolId,
+      ...(request.cloudWorkspaceId ? { cloudWorkspaceId: request.cloudWorkspaceId } : {}),
+      ...(infra.privateRegistryEndpoint ? { registryPullHost: infra.privateRegistryEndpoint } : {}),
       ...(request.flavorTierKey ? { flavorTierKey: request.flavorTierKey } : {}),
       managementPortId: mgmtPort.id,
       managementIp,
@@ -675,7 +1079,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
   }
 
   async destroyHost(host: ContainerHostRecord): Promise<void> {
-    const { client, regionId } = await this.resolveClient();
+    const { client, regionId } = await this.resolveClient(host.cloudWorkspaceId);
     await client.deleteServer(host.instanceId, { ignoreNotFound: true, regionId });
     if (host.managementFloatingIpId) {
       await client
@@ -706,8 +1110,12 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     }
   }
 
-  async attachPortToHost(instanceId: string, portId: string): Promise<AttachedInterfaceResult> {
-    const { client, regionId } = await this.resolveClient();
+  async attachPortToHost(
+    instanceId: string,
+    portId: string,
+    cloudWorkspaceId?: string,
+  ): Promise<AttachedInterfaceResult> {
+    const { client, regionId } = await this.resolveClient(cloudWorkspaceId);
     const attached = await client.attachServerInterface(instanceId, portId, regionId);
     return {
       portId: attached.portId,
@@ -715,8 +1123,12 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     };
   }
 
-  async detachPortFromHost(instanceId: string, portId: string): Promise<void> {
-    const { client, regionId } = await this.resolveClient();
+  async detachPortFromHost(
+    instanceId: string,
+    portId: string,
+    cloudWorkspaceId?: string,
+  ): Promise<void> {
+    const { client, regionId } = await this.resolveClient(cloudWorkspaceId);
     await client.detachServerInterface(instanceId, portId, { ignoreNotFound: true, regionId });
   }
 
@@ -732,19 +1144,21 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       caCertPem,
       clientCertPem,
       clientKeyPem,
-      timeoutMs: 30_000,
+      timeoutMs: resolveDockerApiTimeoutMs(),
+      imageOperationTimeoutMs: resolveDockerImageTimeoutMs(),
+      privateRegistryPullHost: host.registryPullHost || resolveRegistryPullHost(),
     });
   }
 
-  private resolveMaintenanceHelperConfig(): { image: string; registryAuth?: DockerRegistryAuth } {
+  private resolveMaintenanceHelperConfig(host?: ContainerHostRecord): { image: string; registryAuth?: DockerRegistryAuth } {
     const rawImage = process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20';
-    const image = rewritePrivateRegistryImageRef(rawImage);
+    const pullHost = host?.registryPullHost || resolveRegistryPullHost();
+    const image = rewritePrivateRegistryImageRef(rawImage, { pullHost });
     const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
     const password = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
-    const serveraddress = resolveRegistryPullHost();
     return {
       image,
-      ...(username && password && serveraddress ? { registryAuth: { username, password, serveraddress } } : {}),
+      ...(username && password && pullHost ? { registryAuth: { username, password, serveraddress: pullHost } } : {}),
     };
   }
 
@@ -754,7 +1168,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       throw new Error(`Invalid MAC address "${macAddress}" for ipvlan parent resolution.`);
     }
     const mtuArg = mtu && Number.isInteger(mtu) ? String(mtu) : '';
-    const helper = this.resolveMaintenanceHelperConfig();
+    const helper = this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       const cmd = `for i in 1 2 3 4 5 6 7 8 9 10; do DEV=$(chroot /host /usr/local/sbin/cyber-range-prepare-ipvlan-parent.sh '${safeMac}' '${mtuArg}' 2>/dev/null) && [ -n "$DEV" ] && { echo "$DEV"; exit 0; }; sleep 1; done; exit 1`;
@@ -779,7 +1193,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     guard: PlannedParentNetdevGuard,
   ): Promise<void> {
     const scriptB64 = Buffer.from(guard.renderApplyScript(linuxInterfaceName), 'utf8').toString('base64');
-    const helper = this.resolveMaintenanceHelperConfig();
+    const helper = this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       const res = await docker.runHostMaintenanceCommand({
@@ -800,7 +1214,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     _linuxInterfaceName: string,
     guard: PlannedParentNetdevGuard,
   ): Promise<void> {
-    const helper = this.resolveMaintenanceHelperConfig();
+    const helper = this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       await docker.runHostMaintenanceCommand({
@@ -822,7 +1236,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       throw new Error(`Invalid container PID ${containerPid}`);
     }
     const scriptB64 = Buffer.from(policy.applyScript, 'utf8').toString('base64');
-    const helper = this.resolveMaintenanceHelperConfig();
+    const helper = this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       const res = await docker.runHostMaintenanceCommand({
@@ -844,7 +1258,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     policy: PlannedContainerNftablesPolicy,
   ): Promise<void> {
     if (!Number.isInteger(containerPid) || containerPid <= 1) return;
-    const helper = this.resolveMaintenanceHelperConfig();
+    const helper = this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       await docker.runHostMaintenanceCommand({

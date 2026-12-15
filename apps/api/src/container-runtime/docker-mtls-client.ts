@@ -23,8 +23,38 @@ import type {
 import { rewritePrivateRegistryImageRef } from './registry-endpoint';
 
 const DEFAULT_DOCKER_API_VERSION = 'v1.45';
-const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
-const DEFAULT_IMAGE_OPERATION_TIMEOUT_MS = 300_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_IMAGE_OPERATION_TIMEOUT_MS = 900_000;
+const DEFAULT_MAX_IDEMPOTENT_RETRIES = 2;
+const DEFAULT_RETRY_BASE_DELAY_MS = 300;
+const TRANSIENT_DOCKER_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+]);
+
+export function resolveDockerApiTimeoutMs(
+  override?: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    return Math.trunc(override);
+  }
+  const parsed = Number.parseInt(env.OPENSTACK_DOCKER_API_TIMEOUT_MS ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+export function resolveDockerImageTimeoutMs(
+  override?: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    return Math.trunc(override);
+  }
+  const parsed = Number.parseInt(env.OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_IMAGE_OPERATION_TIMEOUT_MS;
+}
 const DEFAULT_MEMORY_LIMIT_MB = 512;
 const DEFAULT_CPU_LIMIT = 1;
 const DEFAULT_PID_LIMIT = 256;
@@ -123,6 +153,7 @@ export class DockerMtlsError extends Error {
   readonly method: string;
   readonly path: string;
   readonly code?: string;
+  readonly beforeResponse?: boolean;
 
   constructor(options: {
     message: string;
@@ -130,6 +161,7 @@ export class DockerMtlsError extends Error {
     path: string;
     statusCode?: number;
     code?: string;
+    beforeResponse?: boolean;
   }) {
     super(sanitizeDockerErrorMessage(options.message));
     this.name = 'DockerMtlsError';
@@ -137,6 +169,7 @@ export class DockerMtlsError extends Error {
     this.method = options.method;
     this.path = options.path;
     this.code = options.code;
+    this.beforeResponse = options.beforeResponse;
   }
 }
 
@@ -317,6 +350,9 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   private readonly clientKeyPem: string;
   private readonly serverName?: string;
   private readonly privateRegistryPullHost?: string;
+  private readonly maxIdempotentRetries: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly requestImpl: NonNullable<DockerMtlsCredentials['requestImpl']>;
 
   constructor(credentials: DockerMtlsCredentials) {
     let parsedUrl: URL;
@@ -347,13 +383,22 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
 
     this.endpointUrl = parsedUrl;
     this.apiVersion = (credentials.apiVersion ?? DEFAULT_DOCKER_API_VERSION).replace(/^\/+|\/+$/g, '');
-    this.timeoutMs = credentials.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    this.imageOperationTimeoutMs = credentials.imageOperationTimeoutMs ?? DEFAULT_IMAGE_OPERATION_TIMEOUT_MS;
+    this.timeoutMs = resolveDockerApiTimeoutMs(credentials.timeoutMs);
+    this.imageOperationTimeoutMs = resolveDockerImageTimeoutMs(credentials.imageOperationTimeoutMs);
     this.caCertPem = credentials.caCertPem;
     this.clientCertPem = credentials.clientCertPem;
     this.clientKeyPem = credentials.clientKeyPem;
     this.serverName = credentials.serverName;
     this.privateRegistryPullHost = credentials.privateRegistryPullHost;
+    this.maxIdempotentRetries =
+      typeof credentials.maxIdempotentRetries === 'number' && credentials.maxIdempotentRetries >= 0
+        ? Math.min(3, Math.trunc(credentials.maxIdempotentRetries))
+        : DEFAULT_MAX_IDEMPOTENT_RETRIES;
+    this.retryBaseDelayMs =
+      typeof credentials.retryBaseDelayMs === 'number' && credentials.retryBaseDelayMs >= 0
+        ? Math.trunc(credentials.retryBaseDelayMs)
+        : DEFAULT_RETRY_BASE_DELAY_MS;
+    this.requestImpl = credentials.requestImpl ?? https.request;
 
     this.agent = new https.Agent({
       ca: this.caCertPem,
@@ -397,6 +442,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     const res = await this.requestRaw('POST', requestPath, {
       headers,
       timeoutMs: this.imageOperationTimeoutMs,
+      retryPreResponseConnect: true,
     });
     const parsed = parseNdjsonStream(res.body, 'POST', requestPath);
     return { image: resolvedImage, statusLines: parsed.statusLines };
@@ -1070,6 +1116,25 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     }
   }
 
+  private isRetryableDockerError(
+    method: string,
+    path: string,
+    error: unknown,
+    retryPreResponseConnect?: boolean,
+  ): boolean {
+    if (!(error instanceof DockerMtlsError)) return false;
+    if (error.statusCode !== undefined) return false;
+    if (!error.code || !TRANSIENT_DOCKER_ERROR_CODES.has(error.code)) return false;
+    const upperMethod = method.toUpperCase();
+    if (upperMethod === 'GET') {
+      return true;
+    }
+    if (retryPreResponseConnect && path.startsWith('/images/create') && error.beforeResponse === true) {
+      return true;
+    }
+    return false;
+  }
+
   private async requestRaw(
     method: string,
     path: string,
@@ -1079,6 +1144,41 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       allowedStatusCodes?: number[];
       skipApiPrefix?: boolean;
       timeoutMs?: number;
+      retryPreResponseConnect?: boolean;
+    },
+  ): Promise<{ statusCode: number; body: string; headers: http.IncomingHttpHeaders }> {
+    const maxAttempts = 1 + this.maxIdempotentRetries;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await this.requestRawOnce(method, path, options);
+      } catch (error) {
+        lastError = error;
+        const canRetry =
+          attempt < maxAttempts &&
+          this.isRetryableDockerError(method, path, error, options?.retryPreResponseConnect);
+        if (!canRetry) {
+          throw error;
+        }
+        const delayMs = this.retryBaseDelayMs * 2 ** (attempt - 1);
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
+    }
+    throw lastError;
+  }
+
+  private async requestRawOnce(
+    method: string,
+    path: string,
+    options?: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      allowedStatusCodes?: number[];
+      skipApiPrefix?: boolean;
+      timeoutMs?: number;
+      retryPreResponseConnect?: boolean;
     },
   ): Promise<{ statusCode: number; body: string; headers: http.IncomingHttpHeaders }> {
     const fullPath = options?.skipApiPrefix ? path : `/${this.apiVersion}${path}`;
@@ -1096,8 +1196,9 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let responseReceived = false;
 
-      const req = https.request(
+      const req = this.requestImpl(
         {
           protocol: 'https:',
           hostname: this.endpointUrl.hostname,
@@ -1108,6 +1209,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
           headers,
         },
         (res) => {
+          responseReceived = true;
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
           // P1-8: Handle response stream errors and premature socket closes cleanly.
@@ -1121,6 +1223,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
                 path,
                 statusCode: res.statusCode,
                 code: (err as NodeJS.ErrnoException).code,
+                beforeResponse: false,
               }),
             );
           });
@@ -1134,6 +1237,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
                 path,
                 statusCode: res.statusCode,
                 code: 'ECONNRESET',
+                beforeResponse: false,
               }),
             );
           });
@@ -1162,6 +1266,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
                   method,
                   path,
                   statusCode,
+                  beforeResponse: false,
                 }),
               );
               return;
@@ -1180,6 +1285,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
           method,
           path,
           code: 'ETIMEDOUT',
+          beforeResponse: !responseReceived,
         });
         req.destroy();
         reject(timeoutErr);
@@ -1196,6 +1302,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
                 method,
                 path,
                 code: (err as NodeJS.ErrnoException).code,
+                beforeResponse: !responseReceived,
               }),
         );
       });

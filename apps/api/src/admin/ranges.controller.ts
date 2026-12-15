@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Delete, Get, Optional, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Optional, Param, Patch, Post, Query, Req, Res, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 
 import { AdminAuthGuard } from './admin-auth.guard';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
@@ -19,6 +20,7 @@ import { OperationControlService, readOperationRequestMetadata } from '../operat
 import { redactMcpMetadata } from '../auth/mcp-response.interceptor';
 import { WorkspaceRangeOperationsService } from './workspace-range-operations.service';
 import { RangeNodeResetService } from './range-node-reset.service';
+import { VncProxyAuthService } from '../container-runtime/vnc-proxy-auth.service';
 
 type AuthenticatedAdminRequest = AuthenticatedPlatformRequest;
 
@@ -31,6 +33,7 @@ export class RangesController {
     private readonly operationControlService: OperationControlService,
     @Optional() private readonly nodeReset?: RangeNodeResetService,
     @Optional() private readonly delegatedOperations?: WorkspaceRangeOperationsService,
+    @Optional() private readonly vncProxyAuth?: VncProxyAuthService,
   ) {}
 
   @Get()
@@ -254,6 +257,8 @@ export class RangesController {
     @Param('nodeId') nodeId: string,
     @Param('action') action: string,
     @Body() body: Record<string, unknown>,
+    @Headers('x-forwarded-proto') forwardedProto?: string,
+    @Res({ passthrough: true }) response?: Response,
   ) {
     if(action==='reset') return this.resetNode(request,id,nodeId,body);
     const dnsAction = action === 'verify-dns' || action === 'apply-dns';
@@ -296,7 +301,18 @@ export class RangesController {
       );
     }
 
-    return this.rangeInstanceNodeActionsService.run(id, nodeId, action, payload, request.adminUser);
+    return this.rangeInstanceNodeActionsService.run(id, nodeId, action, payload, request.adminUser).then(async (result) => {
+      if (action === 'open-vnc' && response) {
+        const vncUrl = (result as { vncUrl?: string | null; webTerminalUrl?: string | null })?.vncUrl
+          ?? (result as { webTerminalUrl?: string | null })?.webTerminalUrl;
+        await this.vncProxyAuth?.issueCookieForOpenVnc(response, {
+          userId: request.adminUser.id,
+          forwardedProto,
+          vncUrl,
+        });
+      }
+      return result;
+    });
   }
 
   private async resetNode(request:AuthenticatedAdminRequest,id:string,nodeId:string,body:Record<string,unknown>) {

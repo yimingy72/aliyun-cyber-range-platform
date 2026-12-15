@@ -44,6 +44,74 @@ export class OpenStackEndpointOverridesDto {
   objectStore?: string;
 }
 
+export class OpenStackContainerHostPoolConfigDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  managementNetworkId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  managementSubnetId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  managementSubnetCidr?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  managementSecurityGroupId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  goldenImageId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  flavorName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  availabilityZone?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  externalPlatformMode?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(32)
+  @IsString({ each: true })
+  platformSourceCidrs?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(32)
+  @IsString({ each: true })
+  controlPlaneCidrs?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  bootstrapEndpointUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  registryPullHost?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32768)
+  registryCaCertPem?: string;
+}
+
 export class OpenStackProviderConfigDto {
   @IsString()
   @Matches(/\S/)
@@ -96,6 +164,25 @@ export class OpenStackProviderConfigDto {
   @IsString()
   @MaxLength(512)
   novncPublicBaseUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  novncUpstreamUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  swiftPublicBaseUrl?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  swiftBrowserDirect?: boolean;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OpenStackContainerHostPoolConfigDto)
+  containerHostPool?: OpenStackContainerHostPoolConfigDto;
 
   @IsOptional()
   @IsArray()

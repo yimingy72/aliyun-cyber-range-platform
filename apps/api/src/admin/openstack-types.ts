@@ -13,6 +13,22 @@ export type OpenStackEndpointOverrideKey =
 
 export type OpenStackEndpointOverrides = Partial<Record<OpenStackEndpointOverrideKey, string>>;
 
+export type OpenStackContainerHostPoolConfig = {
+  managementNetworkId?: string;
+  managementSubnetId?: string;
+  managementSubnetCidr?: string;
+  managementSecurityGroupId?: string;
+  goldenImageId?: string;
+  flavorName?: string;
+  availabilityZone?: string;
+  externalPlatformMode?: boolean;
+  platformSourceCidrs?: string[];
+  controlPlaneCidrs?: string[];
+  bootstrapEndpointUrl?: string;
+  registryPullHost?: string;
+  registryCaCertPem?: string;
+};
+
 export type OpenStackProviderConfig = {
   authUrl: string;
   authType: OpenStackAuthType;
@@ -25,6 +41,10 @@ export type OpenStackProviderConfig = {
   insecure?: boolean;
   caCert?: string;
   novncPublicBaseUrl?: string;
+  novncUpstreamUrl?: string;
+  swiftPublicBaseUrl?: string;
+  swiftBrowserDirect?: boolean;
+  containerHostPool?: OpenStackContainerHostPoolConfig;
   dnsNameservers?: string[];
   bootFromVolume?: boolean;
   endpointInterface?: OpenStackEndpointInterface;
@@ -415,6 +435,237 @@ const OPENSTACK_REGION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 const OPENSTACK_ZONE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 const IPV4_PATTERN =
   /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const IPV4_CIDR_PATTERN =
+  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\/(?:[0-9]|[12]\d|3[0-2])$/;
+const IPV6_CIDR_PATTERN = /^[0-9a-fA-F:]+\/(?:[0-9]|[1-9]\d|1[01]\d|12[0-8])$/;
+const CONTAINER_INTERNAL_SHORT_HOSTS = new Set([
+  'registry',
+  'api',
+  'web',
+  'mcp',
+  'keycloak',
+  'postgres',
+  'keycloak-postgres',
+  'caddy',
+  'caddy-direct',
+  'provisioner-worker',
+  'billing-worker',
+]);
+
+export function isValidCidr(value: string): boolean {
+  const trimmed = value.trim();
+  if (IPV4_CIDR_PATTERN.test(trimmed)) return true;
+  if (trimmed.includes(':') && IPV6_CIDR_PATTERN.test(trimmed)) return true;
+  return false;
+}
+
+export function isForbiddenRemoteEndpointHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!normalized) return true;
+  if (
+    normalized === 'localhost' ||
+    normalized.endsWith('.localhost') ||
+    normalized === '::1' ||
+    normalized === '::' ||
+    normalized === '0:0:0:0:0:0:0:1' ||
+    normalized === '0:0:0:0:0:0:0:0' ||
+    normalized.startsWith('127.') ||
+    normalized.startsWith('0.') ||
+    normalized.startsWith('169.254.') ||
+    normalized.startsWith('fe80:') ||
+    normalized.startsWith('::ffff:127.') ||
+    normalized.startsWith('::ffff:0.') ||
+    normalized.startsWith('::ffff:169.254.') ||
+    isBlockedMetadataHost(normalized)
+  ) {
+    return true;
+  }
+  if (CONTAINER_INTERNAL_SHORT_HOSTS.has(normalized)) {
+    return true;
+  }
+  // Reject bare single-label hostnames (e.g. Docker Compose service names without domain/IP)
+  if (!normalized.includes('.') && !normalized.includes(':')) {
+    return true;
+  }
+  return false;
+}
+
+export function normalizeOpenStackNoVncUpstreamUrl(raw: string): string {
+  const normalized = normalizeOpenStackAuthUrl(raw);
+  const parsed = new URL(normalized);
+  if (parsed.pathname && parsed.pathname !== '/') {
+    throw new Error('noVNC 代理上游地址不能包含路径，请填写如 http://10.0.0.10:6080 或 https://novnc.example.com:6080');
+  }
+  if (isForbiddenRemoteEndpointHost(parsed.hostname)) {
+    throw new Error('noVNC 代理上游地址不能指向回环地址、云元数据地址或容器内部短名（如 localhost / 127.0.0.1 / api）');
+  }
+  return parsed.origin;
+}
+
+export function normalizeContainerHostRegistryPullHost(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s@#?]/.test(trimmed)) {
+    throw new Error('容器宿主机 Registry 拉取地址（registryPullHost）格式无效，请填写如 registry.example.com:5050 或 10.37.129.2:8443');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+  } catch {
+    throw new Error('容器宿主机 Registry 拉取地址（registryPullHost）格式无效，请填写合法的主机名或 IP:端口');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('容器宿主机 Registry 拉取地址仅支持主机名:端口或 HTTP(S) 地址');
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.pathname && parsed.pathname !== '/')) {
+    throw new Error('容器宿主机 Registry 拉取地址不能包含凭据、路径或查询参数');
+  }
+  if (isForbiddenRemoteEndpointHost(parsed.hostname)) {
+    throw new Error('容器宿主机 Registry 拉取地址不能填写 localhost、127.0.0.1、::1 或容器内部短名（如 registry:5000 / api:3001），请填写宿主机可达的域名或 IP:端口');
+  }
+  return parsed.host;
+}
+
+export function normalizeContainerHostBootstrapEndpointUrl(raw: string): string {
+  let normalized: string;
+  try {
+    normalized = normalizeOpenStackAuthUrl(raw);
+  } catch {
+    throw new Error('容器宿主机引导回调地址（bootstrapEndpointUrl）必须是合法的 HTTP 或 HTTPS URL');
+  }
+  const parsed = new URL(normalized);
+  if (isForbiddenRemoteEndpointHost(parsed.hostname)) {
+    throw new Error('容器宿主机引导回调地址不能填写 localhost、127.0.0.1、::1 或容器内部短名（如 api:3001 / registry:5000），请填写宿主机可达的平台访问地址');
+  }
+  return normalized;
+}
+
+function sanitizeOpenStackContainerHostPoolConfig(raw: unknown): OpenStackContainerHostPoolConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('OpenStack providerConfig.containerHostPool 必须是对象');
+  }
+  const input = raw as Record<string, unknown>;
+  const readOptStr = (key: string, maxLength = 256): string | undefined => {
+    const val = input[key];
+    if (val === undefined || val === null || val === '') return undefined;
+    if (typeof val !== 'string') throw new Error(`containerHostPool.${key} 必须是字符串`);
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.length > maxLength) throw new Error(`containerHostPool.${key} 超过最大长度限制`);
+    return trimmed;
+  };
+
+  const managementNetworkId = readOptStr('managementNetworkId', 128);
+  if (managementNetworkId && !isOpenStackIdentifier(managementNetworkId)) {
+    throw new Error('containerHostPool.managementNetworkId 必须是有效的 OpenStack UUID');
+  }
+  const managementSubnetId = readOptStr('managementSubnetId', 128);
+  if (managementSubnetId && !isOpenStackIdentifier(managementSubnetId)) {
+    throw new Error('containerHostPool.managementSubnetId 必须是有效的 OpenStack UUID');
+  }
+  const managementSubnetCidr = readOptStr('managementSubnetCidr', 64);
+  if (managementSubnetCidr && !IPV4_CIDR_PATTERN.test(managementSubnetCidr)) {
+    throw new Error('containerHostPool.managementSubnetCidr 必须是有效的 IPv4 CIDR（如 10.90.0.0/24）');
+  }
+  const managementSecurityGroupId = readOptStr('managementSecurityGroupId', 128);
+  if (managementSecurityGroupId && !isOpenStackIdentifier(managementSecurityGroupId)) {
+    throw new Error('containerHostPool.managementSecurityGroupId 必须是有效的 OpenStack UUID');
+  }
+  const goldenImageId = readOptStr('goldenImageId', 128);
+  if (goldenImageId && !isOpenStackIdentifier(goldenImageId)) {
+    throw new Error('containerHostPool.goldenImageId 必须是有效的 OpenStack UUID');
+  }
+  const flavorName = readOptStr('flavorName', 128);
+  const availabilityZone = readOptStr('availabilityZone', 128);
+
+  let externalPlatformMode: boolean | undefined;
+  if (input.externalPlatformMode !== undefined) {
+    if (typeof input.externalPlatformMode !== 'boolean') {
+      throw new Error('containerHostPool.externalPlatformMode 必须是布尔值');
+    }
+    externalPlatformMode = input.externalPlatformMode;
+  }
+
+  let platformSourceCidrs: string[] | undefined;
+  if (input.platformSourceCidrs !== undefined) {
+    if (!Array.isArray(input.platformSourceCidrs) || input.platformSourceCidrs.length > 32) {
+      throw new Error('containerHostPool.platformSourceCidrs 必须是最多 32 项的 CIDR 数组');
+    }
+    const cleaned: string[] = [];
+    for (const entry of input.platformSourceCidrs) {
+      if (typeof entry !== 'string') {
+        throw new Error('containerHostPool.platformSourceCidrs 包含无效条目');
+      }
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      if (trimmed === '0.0.0.0/0' || trimmed === '::/0') {
+        throw new Error('容器宿主机平台出口源 IP 白名单（platformSourceCidrs）严禁填写 0.0.0.0/0 或 ::/0，请填写精确的平台出口 CIDR（如 x.x.x.x/32）');
+      }
+      if (!isValidCidr(trimmed)) {
+        throw new Error(`containerHostPool.platformSourceCidrs 包含无效的 CIDR：${trimmed}`);
+      }
+      cleaned.push(trimmed);
+    }
+    if (cleaned.length > 0) {
+      platformSourceCidrs = [...new Set(cleaned)];
+    }
+  }
+
+  let controlPlaneCidrs: string[] | undefined;
+  if (input.controlPlaneCidrs !== undefined) {
+    if (!Array.isArray(input.controlPlaneCidrs) || input.controlPlaneCidrs.length > 32) {
+      throw new Error('containerHostPool.controlPlaneCidrs 必须是最多 32 项的 CIDR 数组');
+    }
+    const cleaned: string[] = [];
+    for (const entry of input.controlPlaneCidrs) {
+      if (typeof entry !== 'string') {
+        throw new Error('containerHostPool.controlPlaneCidrs 包含无效条目');
+      }
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      if (!isValidCidr(trimmed)) {
+        throw new Error(`containerHostPool.controlPlaneCidrs 包含无效的 CIDR：${trimmed}`);
+      }
+      cleaned.push(trimmed);
+    }
+    if (cleaned.length > 0) {
+      controlPlaneCidrs = [...new Set(cleaned)];
+    }
+  }
+
+  const bootstrapEndpointUrlRaw = readOptStr('bootstrapEndpointUrl', 512);
+  const bootstrapEndpointUrl = bootstrapEndpointUrlRaw
+    ? normalizeContainerHostBootstrapEndpointUrl(bootstrapEndpointUrlRaw)
+    : undefined;
+
+  const registryPullHostRaw = readOptStr('registryPullHost', 256);
+  const registryPullHost = registryPullHostRaw
+    ? normalizeContainerHostRegistryPullHost(registryPullHostRaw)
+    : undefined;
+
+  const registryCaCertPem = readOptStr('registryCaCertPem', 32_768);
+  if (registryCaCertPem && !/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(registryCaCertPem)) {
+    throw new Error('containerHostPool.registryCaCertPem 必须是有效的 PEM 证书');
+  }
+
+  const sanitized: OpenStackContainerHostPoolConfig = {
+    ...(managementNetworkId ? { managementNetworkId } : {}),
+    ...(managementSubnetId ? { managementSubnetId } : {}),
+    ...(managementSubnetCidr ? { managementSubnetCidr } : {}),
+    ...(managementSecurityGroupId ? { managementSecurityGroupId } : {}),
+    ...(goldenImageId ? { goldenImageId } : {}),
+    ...(flavorName ? { flavorName } : {}),
+    ...(availabilityZone ? { availabilityZone } : {}),
+    ...(externalPlatformMode !== undefined ? { externalPlatformMode } : {}),
+    ...(platformSourceCidrs ? { platformSourceCidrs } : {}),
+    ...(controlPlaneCidrs ? { controlPlaneCidrs } : {}),
+    ...(bootstrapEndpointUrl ? { bootstrapEndpointUrl } : {}),
+    ...(registryPullHost ? { registryPullHost } : {}),
+    ...(registryCaCertPem ? { registryCaCertPem } : {}),
+  };
+
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
 
 export function isOpenStackUuidV4(value: unknown): value is string {
   return typeof value === 'string' && OPENSTACK_UUID_V4_PATTERN.test(value.trim());
@@ -580,6 +831,28 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     novncPublicBaseUrl = normalizeOpenStackAuthUrl(novncPublicBaseUrlRaw);
   }
 
+  const novncUpstreamUrlRaw = readOptionalString('novncUpstreamUrl', 512);
+  let novncUpstreamUrl: string | undefined;
+  if (novncUpstreamUrlRaw) {
+    novncUpstreamUrl = normalizeOpenStackNoVncUpstreamUrl(novncUpstreamUrlRaw);
+  }
+
+  const swiftPublicBaseUrlRaw = readOptionalString('swiftPublicBaseUrl', 512);
+  let swiftPublicBaseUrl: string | undefined;
+  if (swiftPublicBaseUrlRaw) {
+    swiftPublicBaseUrl = normalizeOpenStackAuthUrl(swiftPublicBaseUrlRaw);
+  }
+
+  let swiftBrowserDirect: boolean | undefined;
+  if (input.swiftBrowserDirect !== undefined) {
+    if (typeof input.swiftBrowserDirect !== 'boolean') {
+      throw new Error('OpenStack providerConfig.swiftBrowserDirect must be a boolean');
+    }
+    swiftBrowserDirect = input.swiftBrowserDirect;
+  }
+
+  const containerHostPool = sanitizeOpenStackContainerHostPoolConfig(input.containerHostPool);
+
   let dnsNameservers: string[] | undefined;
   if (input.dnsNameservers !== undefined) {
     if (!Array.isArray(input.dnsNameservers) || input.dnsNameservers.length > 8) {
@@ -665,6 +938,10 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     ...(insecure !== undefined ? { insecure } : {}),
     ...(caCert ? { caCert } : {}),
     ...(novncPublicBaseUrl ? { novncPublicBaseUrl } : {}),
+    ...(novncUpstreamUrl ? { novncUpstreamUrl } : {}),
+    ...(swiftPublicBaseUrl ? { swiftPublicBaseUrl } : {}),
+    ...(swiftBrowserDirect !== undefined ? { swiftBrowserDirect } : {}),
+    ...(containerHostPool ? { containerHostPool } : {}),
     ...(dnsNameservers !== undefined ? { dnsNameservers } : {}),
     ...(bootFromVolume !== undefined ? { bootFromVolume } : {}),
     ...(endpointInterface ? { endpointInterface } : {}),

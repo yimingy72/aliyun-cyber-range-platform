@@ -44,6 +44,7 @@ const DEFAULT_TCP_FORWARD_PORT_MAX = 59999;
 
 export interface ProvisionWarmHostRequest {
   poolId: string;
+  cloudWorkspaceId?: string;
   hostKey: string;
   role: 'warm' | 'shared_single' | 'dedicated';
   usernsRemapRequired: boolean;
@@ -91,8 +92,16 @@ export interface AttachedInterfaceResult {
 export interface OpenStackContainerHostDriver {
   provisionWarmHost(request: ProvisionWarmHostRequest): Promise<ContainerHostRecord>;
   destroyHost(host: ContainerHostRecord): Promise<void>;
-  attachPortToHost(instanceId: string, portId: string): Promise<AttachedInterfaceResult>;
-  detachPortFromHost(instanceId: string, portId: string): Promise<void>;
+  attachPortToHost(instanceId: string, portId: string, cloudWorkspaceId?: string): Promise<AttachedInterfaceResult>;
+  detachPortFromHost(instanceId: string, portId: string, cloudWorkspaceId?: string): Promise<void>;
+  /**
+   * Resolves per-workspace container host pool infrastructure & Registry pull host overrides
+   * (merging `accountContext.providerConfig.containerHostPool` on top of global env fallback).
+   */
+  resolveWorkspaceRuntimeConfig?(
+    cloudWorkspaceId?: string,
+    baseInfrastructure?: PoolInfrastructureContract,
+  ): Promise<{ infrastructure?: PoolInfrastructureContract; privateRegistryPullHost?: string } | undefined>;
   /**
    * Redline #9 & #12: Match hot-attached NIC strictly by MAC address (refusing MGMT_MAC),
    * flush accidental IP/routes, align MTU <= parent MTU, and execute `ip link set <dev> up`.
@@ -240,7 +249,7 @@ export class ContainerHostPoolService {
   private readonly reservedHostKeys = new Set<string>();
   private hostSequence = 0;
   private hostLifecycleObserver: ContainerHostLifecycleObserver | null = null;
-  private pendingSharedSingleProvision: Promise<ContainerHostRecord> | null = null;
+  private readonly pendingSharedSingleProvisionByWorkspace = new Map<string, Promise<ContainerHostRecord>>();
 
   constructor(
     @Inject(CONTAINER_HOST_POOL_CONFIG)
@@ -329,8 +338,10 @@ export class ContainerHostPoolService {
     return host ? this.cloneHost(host) : undefined;
   }
 
-  listHosts(): ContainerHostRecord[] {
-    return [...this.hosts.values()].map((host) => this.cloneHost(host));
+  listHosts(cloudWorkspaceId?: string): ContainerHostRecord[] {
+    return [...this.hosts.values()]
+      .filter((host) => this.matchesWorkspace(host, cloudWorkspaceId))
+      .map((host) => this.cloneHost(host));
   }
 
   getSingleDeployment(singleInstanceId: string): ManagedContainerDeployment | undefined {
@@ -351,7 +362,7 @@ export class ContainerHostPoolService {
     return this.getDockerClient(this.requireHost(hostKey));
   }
 
-  getPoolStats(): ContainerHostPoolStats {
+  getPoolStats(cloudWorkspaceId?: string): ContainerHostPoolStats {
     let warm = 0;
     let leasedRange = 0;
     let leasedDedicatedSingle = 0;
@@ -361,6 +372,7 @@ export class ContainerHostPoolService {
 
     for (const host of this.hosts.values()) {
       if (host.state === 'destroyed') continue;
+      if (!this.matchesWorkspace(host, cloudWorkspaceId)) continue;
       if (host.state === 'warm') warm += 1;
       else if (host.state === 'leased_range') leasedRange += 1;
       else if (host.state === 'leased_dedicated_single') leasedDedicatedSingle += 1;
@@ -368,6 +380,13 @@ export class ContainerHostPoolService {
       else if (host.state === 'draining') draining += 1;
       activeSingleContainers += host.activeSingleContainerIds.length;
     }
+
+    const activeRangeDeployments = cloudWorkspaceId
+      ? [...this.rangeLeases.values()].filter((lease) => lease.cloudWorkspaceId === cloudWorkspaceId).length +
+        [...this.multiHostRangeLeases.values()].filter((leases) =>
+          leases.some((lease) => lease.cloudWorkspaceId === cloudWorkspaceId),
+        ).length
+      : this.rangeLeases.size + this.multiHostRangeLeases.size;
 
     return {
       poolId: this.config.poolId,
@@ -378,7 +397,7 @@ export class ContainerHostPoolService {
       draining,
       totalActive: warm + leasedRange + leasedDedicatedSingle + sharedSingle + draining,
       activeSingleContainers,
-      activeRangeDeployments: this.rangeLeases.size,
+      activeRangeDeployments,
     };
   }
 
@@ -387,10 +406,13 @@ export class ContainerHostPoolService {
       throw new Error(`Range instance "${request.rangeInstanceId}" already owns a leased container host.`);
     }
 
-    const dockerMtu = this.resolveDockerMtu();
+    const workspaceRuntime = await this.resolveWorkspaceRuntime(request.cloudWorkspaceId);
+    const effectiveInfra = workspaceRuntime.infrastructure;
+    const effectivePullHost = workspaceRuntime.privateRegistryPullHost;
+    const dockerMtu = this.resolveDockerMtu(effectiveInfra);
     const normalizedNodes = request.containerNodes.map((node) => ({
       ...node,
-      image: this.resolvePullImageRef(node.image),
+      image: this.resolvePullImageRef(node.image, effectivePullHost),
     }));
     const plan = planRangeContainerIpvlan({
       rangeInstanceId: request.rangeInstanceId,
@@ -399,9 +421,11 @@ export class ContainerHostPoolService {
       containerNodes: normalizedNodes,
       dockerMtu,
       managementSubnetCidr:
-        this.config.managementSubnetCidr ?? this.config.infrastructure?.managementSubnetCidr,
+        effectiveInfra?.managementSubnetCidr ?? this.config.managementSubnetCidr,
       controlPlaneCidrs:
-        this.config.controlPlaneCidrs ?? this.config.infrastructure?.controlPlaneCidrs,
+        effectiveInfra?.controlPlaneCidrs?.length
+          ? effectiveInfra.controlPlaneCidrs
+          : this.config.controlPlaneCidrs,
     });
 
     for (const attachment of plan.zoneAttachments) {
@@ -422,6 +446,8 @@ export class ContainerHostPoolService {
       request.rangeInstanceId,
       request.flavorTier,
       request.cloudWorkspaceId,
+      effectiveInfra,
+      effectivePullHost,
     );
     const client = this.getDockerClient(host);
 
@@ -441,7 +467,11 @@ export class ContainerHostPoolService {
         const allowedIps = zoneAttachment.allowedAddressPairs.map((pair) => pair.cidr);
 
         // Redline #6: Hot-attach OpenTofu-owned Neutron port via Nova (never create Neutron ports here!).
-        const attached = await this.driver.attachPortToHost(host.instanceId, precreated.portId);
+        const attached = await this.driver.attachPortToHost(
+          host.instanceId,
+          precreated.portId,
+          request.cloudWorkspaceId ?? host.cloudWorkspaceId,
+        );
         attachedPortIds.push(precreated.portId);
 
         // Redline #9 & #12: Match hot-attached NIC strictly by MAC, align MTU, link UP only.
@@ -725,7 +755,9 @@ export class ContainerHostPoolService {
 
       // P1-8: Detach errors (non-404) MUST propagate — never claim readyForOpenTofuDestroy when ports remain attached!
       for (const zone of lease.attachedZones) {
-        await this.ignoreOnlyNotFound(() => this.driver.detachPortFromHost(host.instanceId, zone.portId));
+        await this.ignoreOnlyNotFound(() =>
+          this.driver.detachPortFromHost(host.instanceId, zone.portId, lease.cloudWorkspaceId ?? host.cloudWorkspaceId),
+        );
         detachedPortIds.push(zone.portId);
       }
 
@@ -759,10 +791,13 @@ export class ContainerHostPoolService {
       );
     }
 
-    const dockerMtu = this.resolveDockerMtu();
+    const workspaceRuntime = await this.resolveWorkspaceRuntime(request.cloudWorkspaceId);
+    const effectiveInfra = workspaceRuntime.infrastructure;
+    const effectivePullHost = workspaceRuntime.privateRegistryPullHost;
+    const dockerMtu = this.resolveDockerMtu(effectiveInfra);
     const normalizedNode: OpenStackContainerNodeSpec = {
       ...request.node,
-      image: this.resolvePullImageRef(request.node.image),
+      image: this.resolvePullImageRef(request.node.image, effectivePullHost),
     };
     const plan = planSingleContainerIsolation({
       singleInstanceId: request.singleInstanceId,
@@ -777,8 +812,13 @@ export class ContainerHostPoolService {
     const sharedCompatibility = evaluateSharedHostCompatibility(normalizedNode);
     const requiresDedicatedHost = !sharedCompatibility.allowed;
     const host = requiresDedicatedHost
-      ? await this.acquireDedicatedHostForSingle(request.singleInstanceId, request.cloudWorkspaceId)
-      : await this.acquireSharedSingleHost(request.cloudWorkspaceId);
+      ? await this.acquireDedicatedHostForSingle(
+          request.singleInstanceId,
+          request.cloudWorkspaceId,
+          effectiveInfra,
+          effectivePullHost,
+        )
+      : await this.acquireSharedSingleHost(request.cloudWorkspaceId, effectiveInfra, effectivePullHost);
 
     const hostPlacement: ContainerHostPlacement = requiresDedicatedHost ? 'dedicated_single' : 'shared_single';
     const client = this.getDockerClient(host);
@@ -950,9 +990,9 @@ export class ContainerHostPoolService {
     if (deployment.deploymentMode === 'single_dedicated_fallback' || host.state === 'leased_dedicated_single') {
       await this.driver.destroyHost(host);
       this.releaseHostResources(host);
-      await this.notifyHostDestroyed(host.hostKey);
+      await this.notifyHostDestroyed(host.hostKey, host.cloudWorkspaceId);
     } else {
-      await this.notifyHostUpdated(host);
+      await this.notifyHostUpdated(host, host.cloudWorkspaceId);
     }
   }
 
@@ -1009,7 +1049,7 @@ export class ContainerHostPoolService {
       client.removeContainer(oldContainerId, { force: true, removeVolumes: true }),
     );
 
-    const resolvedImage = this.resolvePullImageRef(deployment.spec.image);
+    const resolvedImage = this.resolvePullImageRef(deployment.spec.image, host.registryPullHost);
     deployment.spec.image = resolvedImage;
     if (options?.pullImage) {
       await client.pullImage(resolvedImage, options.registryAuth);
@@ -1099,8 +1139,8 @@ export class ContainerHostPoolService {
     ref: ContainerNodeReference,
     options: SnapshotContainerOptions,
   ): Promise<ContainerSnapshotResult> {
-    const { deployment, client } = this.resolveDeployment(ref);
-    const qualifiedRepo = this.qualifyRegistryRepo(options.targetRepo);
+    const { deployment, host, client } = this.resolveDeployment(ref);
+    const qualifiedRepo = this.qualifyRegistryRepo(options.targetRepo, host.registryPullHost);
 
     const commit = await client.commitContainer({
       containerId: deployment.containerId,
@@ -1181,7 +1221,7 @@ export class ContainerHostPoolService {
       if (idleMs >= this.config.idleTtlMs) {
         await this.driver.destroyHost(host);
         this.releaseHostResources(host);
-        await this.notifyHostDestroyed(host.hostKey);
+        await this.notifyHostDestroyed(host.hostKey, host.cloudWorkspaceId);
         reclaimedHostKeys.push(host.hostKey);
       }
     }
@@ -1484,9 +1524,12 @@ export class ContainerHostPoolService {
     rangeInstanceId: string,
     preferredTier?: { tierKey: string; flavorId?: string; flavorName?: string },
     cloudWorkspaceId?: string,
+    infrastructureOverride?: PoolInfrastructureContract,
+    registryPullHost?: string,
   ): Promise<ContainerHostRecord> {
     const warmCandidates = [...this.hosts.values()]
       .filter((h) => {
+        if (!this.matchesWorkspace(h, cloudWorkspaceId)) return false;
         if (h.state !== 'warm' || !h.healthy || h.activeSingleContainerIds.length > 0) return false;
         if (preferredTier?.tierKey) {
           return h.flavorTierKey === preferredTier.tierKey;
@@ -1501,25 +1544,30 @@ export class ContainerHostPoolService {
         candidate.role = 'leased_range';
         candidate.leasedRangeInstanceId = rangeInstanceId;
         candidate.lastUsedAt = this.clock().toISOString();
+        if (registryPullHost && !candidate.registryPullHost) {
+          candidate.registryPullHost = registryPullHost;
+        }
         await this.notifyHostReady(candidate, cloudWorkspaceId);
         return candidate;
       }
       candidate.healthy = false;
     }
 
-    if (this.countActiveHosts() >= this.config.maxPoolHosts) {
+    if (this.countActiveHosts(cloudWorkspaceId) >= this.config.maxPoolHosts) {
       throw new Error(
         `Container host pool "${this.config.poolId}" exhausted (maxPoolHosts=${this.config.maxPoolHosts}); no warm host available for range "${rangeInstanceId}".`,
       );
     }
 
+    const effectiveInfra = infrastructureOverride ?? this.config.infrastructure;
     const hostKey = this.nextHostKey(preferredTier?.tierKey ? `range-${preferredTier.tierKey}` : 'range');
     const created = await this.driver.provisionWarmHost({
       poolId: this.config.poolId,
+      ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
       hostKey,
       role: 'warm',
       usernsRemapRequired: false,
-      dockerMtu: this.resolveDockerMtu(),
+      dockerMtu: this.resolveDockerMtu(effectiveInfra),
       ...(preferredTier
         ? {
             flavorTierKey: preferredTier.tierKey,
@@ -1527,18 +1575,33 @@ export class ContainerHostPoolService {
             flavorName: preferredTier.flavorName,
           }
         : {}),
-      infrastructure: this.config.infrastructure,
+      infrastructure: effectiveInfra,
       metadata: {
         ...this.buildHostMetadata(hostKey, 'warm'),
+        ...(cloudWorkspaceId ? { CloudWorkspaceId: cloudWorkspaceId } : {}),
         ...(preferredTier?.tierKey ? { ContainerHostFlavorTier: preferredTier.tierKey } : {}),
       },
       onServerCreated: (partialHost) =>
-        this.notifyHostProvisioning({ ...partialHost, role: 'leased_range', leasedRangeInstanceId: rangeInstanceId }, cloudWorkspaceId),
+        this.notifyHostProvisioning(
+          {
+            ...partialHost,
+            ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+            role: 'leased_range',
+            leasedRangeInstanceId: rangeInstanceId,
+          },
+          cloudWorkspaceId,
+        ),
       onProvisionFailed: (partialHost, info) =>
-        this.notifyHostProvisionFailed({ ...partialHost, role: 'leased_range' }, info, cloudWorkspaceId),
+        this.notifyHostProvisionFailed(
+          { ...partialHost, ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}), role: 'leased_range' },
+          info,
+          cloudWorkspaceId,
+        ),
     });
     const hostRecord: ContainerHostRecord = {
       ...created,
+      ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+      ...(registryPullHost ? { registryPullHost } : {}),
       ...(preferredTier?.tierKey ? { flavorTierKey: preferredTier.tierKey } : {}),
       role: 'leased_range',
       state: 'leased_range',
@@ -1558,9 +1621,17 @@ export class ContainerHostPoolService {
   private async acquireDedicatedHostForSingle(
     singleInstanceId: string,
     cloudWorkspaceId?: string,
+    infrastructureOverride?: PoolInfrastructureContract,
+    registryPullHost?: string,
   ): Promise<ContainerHostRecord> {
     const warmCandidates = [...this.hosts.values()]
-      .filter((h) => h.state === 'warm' && h.healthy && h.activeSingleContainerIds.length === 0)
+      .filter(
+        (h) =>
+          this.matchesWorkspace(h, cloudWorkspaceId) &&
+          h.state === 'warm' &&
+          h.healthy &&
+          h.activeSingleContainerIds.length === 0,
+      )
       .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
     for (const candidate of warmCandidates) {
@@ -1569,37 +1640,56 @@ export class ContainerHostPoolService {
         candidate.role = 'leased_dedicated_single';
         candidate.leasedSingleInstanceId = singleInstanceId;
         candidate.lastUsedAt = this.clock().toISOString();
+        if (registryPullHost && !candidate.registryPullHost) {
+          candidate.registryPullHost = registryPullHost;
+        }
         await this.notifyHostReady(candidate, cloudWorkspaceId);
         return candidate;
       }
       candidate.healthy = false;
     }
 
-    if (this.countActiveHosts() >= this.config.maxPoolHosts) {
+    if (this.countActiveHosts(cloudWorkspaceId) >= this.config.maxPoolHosts) {
       throw new Error(
         `Container host pool "${this.config.poolId}" exhausted (maxPoolHosts=${this.config.maxPoolHosts}); cannot allocate dedicated host for privileged/high-risk single container "${singleInstanceId}".`,
       );
     }
 
+    const effectiveInfra = infrastructureOverride ?? this.config.infrastructure;
     const hostKey = this.nextHostKey('dedicated');
     const created = await this.driver.provisionWarmHost({
       poolId: this.config.poolId,
+      ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
       hostKey,
       role: 'dedicated',
       usernsRemapRequired: false,
-      dockerMtu: this.resolveDockerMtu(),
-      infrastructure: this.config.infrastructure,
-      metadata: this.buildHostMetadata(hostKey, 'dedicated'),
+      dockerMtu: this.resolveDockerMtu(effectiveInfra),
+      infrastructure: effectiveInfra,
+      metadata: {
+        ...this.buildHostMetadata(hostKey, 'dedicated'),
+        ...(cloudWorkspaceId ? { CloudWorkspaceId: cloudWorkspaceId } : {}),
+      },
       onServerCreated: (partialHost) =>
         this.notifyHostProvisioning(
-          { ...partialHost, role: 'leased_dedicated_single', leasedSingleInstanceId: singleInstanceId },
+          {
+            ...partialHost,
+            ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+            role: 'leased_dedicated_single',
+            leasedSingleInstanceId: singleInstanceId,
+          },
           cloudWorkspaceId,
         ),
       onProvisionFailed: (partialHost, info) =>
-        this.notifyHostProvisionFailed({ ...partialHost, role: 'leased_dedicated_single' }, info, cloudWorkspaceId),
+        this.notifyHostProvisionFailed(
+          { ...partialHost, ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}), role: 'leased_dedicated_single' },
+          info,
+          cloudWorkspaceId,
+        ),
     });
     const hostRecord: ContainerHostRecord = {
       ...created,
+      ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+      ...(registryPullHost ? { registryPullHost } : {}),
       role: 'leased_dedicated_single',
       state: 'leased_dedicated_single',
       leasedRangeInstanceId: null,
@@ -1618,18 +1708,26 @@ export class ContainerHostPoolService {
   /**
    * P0-4: Hard-enforces `host.usernsRemapEnabled === true` for every `shared_single` host.
    * NEVER promotes a plain `warm` host with `usernsRemapEnabled === false` into `shared_single`.
-   * Uses a single-flight loop so concurrent cold boots never provision duplicate Nova VMs.
+   * Uses a per-workspace single-flight loop so concurrent cold boots never provision duplicate Nova VMs
+   * and separate workspaces never share or cross-lease container hosts.
    */
-  private async acquireSharedSingleHost(cloudWorkspaceId?: string): Promise<ContainerHostRecord> {
+  private async acquireSharedSingleHost(
+    cloudWorkspaceId?: string,
+    infrastructureOverride?: PoolInfrastructureContract,
+    registryPullHost?: string,
+  ): Promise<ContainerHostRecord> {
+    const wsKey = cloudWorkspaceId?.trim() || '__default__';
     while (true) {
-      if (this.pendingSharedSingleProvision) {
-        await this.pendingSharedSingleProvision.catch(() => undefined);
+      const pending = this.pendingSharedSingleProvisionByWorkspace.get(wsKey);
+      if (pending) {
+        await pending.catch(() => undefined);
         continue;
       }
 
       const sharedCandidates = [...this.hosts.values()]
         .filter(
           (h) =>
+            this.matchesWorkspace(h, cloudWorkspaceId) &&
             h.state === 'shared_single' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
@@ -1641,12 +1739,15 @@ export class ContainerHostPoolService {
       for (const candidate of sharedCandidates) {
         didAwaitHealthCheck = true;
         if (await this.checkHostHealth(candidate)) {
+          if (registryPullHost && !candidate.registryPullHost) {
+            candidate.registryPullHost = registryPullHost;
+          }
           return candidate;
         }
         candidate.healthy = false;
-        if (this.pendingSharedSingleProvision) break;
+        if (this.pendingSharedSingleProvisionByWorkspace.has(wsKey)) break;
       }
-      if (didAwaitHealthCheck && this.pendingSharedSingleProvision) {
+      if (didAwaitHealthCheck && this.pendingSharedSingleProvisionByWorkspace.has(wsKey)) {
         continue;
       }
 
@@ -1654,6 +1755,7 @@ export class ContainerHostPoolService {
       const prewarmedUsernsCandidates = [...this.hosts.values()]
         .filter(
           (h) =>
+            this.matchesWorkspace(h, cloudWorkspaceId) &&
             h.state === 'warm' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
@@ -1667,18 +1769,22 @@ export class ContainerHostPoolService {
           candidate.state = 'shared_single';
           candidate.role = 'shared_single';
           candidate.lastUsedAt = this.clock().toISOString();
+          if (registryPullHost && !candidate.registryPullHost) {
+            candidate.registryPullHost = registryPullHost;
+          }
           await this.notifyHostReady(candidate, cloudWorkspaceId);
           return candidate;
         }
         candidate.healthy = false;
-        if (this.pendingSharedSingleProvision) break;
+        if (this.pendingSharedSingleProvisionByWorkspace.has(wsKey)) break;
       }
       if (didAwaitHealthCheck) {
-        if (this.pendingSharedSingleProvision) {
+        if (this.pendingSharedSingleProvisionByWorkspace.has(wsKey)) {
           continue;
         }
         const hasFreshCandidate = [...this.hosts.values()].some(
           (h) =>
+            this.matchesWorkspace(h, cloudWorkspaceId) &&
             h.state === 'shared_single' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
@@ -1689,48 +1795,69 @@ export class ContainerHostPoolService {
         }
       }
 
-      if (this.countActiveHosts() >= this.config.maxPoolHosts) {
+      if (this.countActiveHosts(cloudWorkspaceId) >= this.config.maxPoolHosts) {
         throw new Error(
           `Container host pool "${this.config.poolId}" has no userns-remap enabled shared_single capacity (maxPoolHosts=${this.config.maxPoolHosts}, maxSingleContainersPerHost=${this.config.maxSingleContainersPerHost}).`,
         );
       }
 
-      if (this.pendingSharedSingleProvision) {
+      if (this.pendingSharedSingleProvisionByWorkspace.has(wsKey)) {
         continue;
       }
 
+      const effectiveInfra = infrastructureOverride ?? this.config.infrastructure;
       const provisionPromise = (async () => {
         const hostKey = this.nextHostKey('single');
         const created = await this.driver.provisionWarmHost({
           poolId: this.config.poolId,
+          ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
           hostKey,
           role: 'shared_single',
           usernsRemapRequired: true,
-          dockerMtu: this.resolveDockerMtu(),
-          infrastructure: this.config.infrastructure,
-          metadata: this.buildHostMetadata(hostKey, 'shared_single'),
+          dockerMtu: this.resolveDockerMtu(effectiveInfra),
+          infrastructure: effectiveInfra,
+          metadata: {
+            ...this.buildHostMetadata(hostKey, 'shared_single'),
+            ...(cloudWorkspaceId ? { CloudWorkspaceId: cloudWorkspaceId } : {}),
+          },
           onServerCreated: (partialHost) =>
-            this.notifyHostProvisioning({ ...partialHost, role: 'shared_single' }, cloudWorkspaceId),
+            this.notifyHostProvisioning(
+              { ...partialHost, ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}), role: 'shared_single' },
+              cloudWorkspaceId,
+            ),
           onProvisionFailed: (partialHost, info) =>
-            this.notifyHostProvisionFailed({ ...partialHost, role: 'shared_single' }, info, cloudWorkspaceId),
+            this.notifyHostProvisionFailed(
+              { ...partialHost, ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}), role: 'shared_single' },
+              info,
+              cloudWorkspaceId,
+            ),
         });
 
         if (created.usernsRemapEnabled !== true) {
           let cleanedUp = true;
           try {
-            await this.driver.destroyHost(created);
+            await this.driver.destroyHost({
+              ...created,
+              ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+            });
           } catch {
             cleanedUp = false;
           }
           const err = new Error(
             `P0-4 violation: newly provisioned shared_single host "${created.hostKey}" did not enable userns-remap.`,
           );
-          await this.notifyHostProvisionFailed({ ...created, role: 'shared_single' }, { cleanedUp, error: err }, cloudWorkspaceId);
+          await this.notifyHostProvisionFailed(
+            { ...created, ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}), role: 'shared_single' },
+            { cleanedUp, error: err },
+            cloudWorkspaceId,
+          );
           throw err;
         }
 
         const hostRecord: ContainerHostRecord = {
           ...created,
+          ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+          ...(registryPullHost ? { registryPullHost } : {}),
           role: 'shared_single',
           state: 'shared_single',
           usernsRemapEnabled: true,
@@ -1747,12 +1874,12 @@ export class ContainerHostPoolService {
         return hostRecord;
       })();
 
-      this.pendingSharedSingleProvision = provisionPromise;
+      this.pendingSharedSingleProvisionByWorkspace.set(wsKey, provisionPromise);
       try {
         return await provisionPromise;
       } finally {
-        if (this.pendingSharedSingleProvision === provisionPromise) {
-          this.pendingSharedSingleProvision = null;
+        if (this.pendingSharedSingleProvisionByWorkspace.get(wsKey) === provisionPromise) {
+          this.pendingSharedSingleProvisionByWorkspace.delete(wsKey);
         }
       }
     }
@@ -1806,7 +1933,13 @@ export class ContainerHostPoolService {
       }
     }
     for (const portId of [...context.attachedPortIds].reverse()) {
-      await this.bestEffortCleanup(() => this.driver.detachPortFromHost(context.host.instanceId, portId));
+      await this.bestEffortCleanup(() =>
+        this.driver.detachPortFromHost(
+          context.host.instanceId,
+          portId,
+          context.cloudWorkspaceId ?? context.host.cloudWorkspaceId,
+        ),
+      );
     }
     let cleanedUp = true;
     let destroyError: unknown;
@@ -1874,8 +2007,42 @@ export class ContainerHostPoolService {
     this.hosts.delete(host.hostKey);
   }
 
-  private resolveDockerMtu(): number {
-    return this.config.dockerMtu ?? this.config.infrastructure?.dockerMtu ?? DEFAULT_DOCKER_MTU;
+  private resolveDockerMtu(infrastructureOverride?: PoolInfrastructureContract): number {
+    return (
+      infrastructureOverride?.dockerMtu ??
+      this.config.dockerMtu ??
+      this.config.infrastructure?.dockerMtu ??
+      DEFAULT_DOCKER_MTU
+    );
+  }
+
+  private matchesWorkspace(host: ContainerHostRecord, cloudWorkspaceId?: string): boolean {
+    if (!cloudWorkspaceId?.trim()) return true;
+    if (!host.cloudWorkspaceId?.trim()) return true;
+    return host.cloudWorkspaceId.trim() === cloudWorkspaceId.trim();
+  }
+
+  private async resolveWorkspaceRuntime(cloudWorkspaceId?: string): Promise<{
+    infrastructure?: PoolInfrastructureContract;
+    privateRegistryPullHost?: string;
+  }> {
+    if (typeof this.driver.resolveWorkspaceRuntimeConfig === 'function') {
+      const resolved = await this.driver.resolveWorkspaceRuntimeConfig(
+        cloudWorkspaceId,
+        this.config.infrastructure,
+      );
+      if (resolved) {
+        return {
+          infrastructure: resolved.infrastructure ?? this.config.infrastructure,
+          privateRegistryPullHost:
+            resolved.privateRegistryPullHost ?? this.resolvePullHost(resolved.infrastructure) ?? undefined,
+        };
+      }
+    }
+    return {
+      infrastructure: this.config.infrastructure,
+      privateRegistryPullHost: this.resolvePullHost() ?? undefined,
+    };
   }
 
   private buildHostMetadata(hostKey: string, role: 'warm' | 'shared_single' | 'dedicated'): Record<string, string> {
@@ -1921,30 +2088,35 @@ export class ContainerHostPoolService {
     throw new Error(`Container deployment not found for instance "${ref.instanceId}".`);
   }
 
-  private resolvePullHost(): string | null {
+  private resolvePullHost(
+    infrastructureOverride?: PoolInfrastructureContract,
+    explicitPullHost?: string,
+  ): string | null {
     return (
+      extractRegistryHostPort(explicitPullHost) ||
+      extractRegistryHostPort(infrastructureOverride?.privateRegistryEndpoint) ||
       extractRegistryHostPort(this.config.privateRegistryPullHost) ||
       extractRegistryHostPort(this.config.infrastructure?.privateRegistryEndpoint) ||
       extractRegistryHostPort(this.config.privateRegistryUrl)
     );
   }
 
-  private resolvePullImageRef(image: string): string {
-    const pullHost = this.resolvePullHost();
+  private resolvePullImageRef(image: string, overridePullHost?: string): string {
+    const pullHost = this.resolvePullHost(undefined, overridePullHost);
     return rewritePrivateRegistryImageRef(image, {
       pullHost,
       internalRegistryUrls: this.config.privateRegistryUrl ? [this.config.privateRegistryUrl] : undefined,
     });
   }
 
-  private qualifyRegistryRepo(targetRepo: string): string {
+  private qualifyRegistryRepo(targetRepo: string, overridePullHost?: string): string {
     const trimmed = targetRepo.trim().replace(/^\/+|\/+$/g, '');
     if (!trimmed) {
       throw new Error('Snapshot targetRepo must not be empty.');
     }
     const firstSegment = trimmed.split('/')[0];
     const hasRegistryHost = firstSegment.includes('.') || firstSegment.includes(':') || firstSegment === 'localhost';
-    const pullHost = this.resolvePullHost();
+    const pullHost = this.resolvePullHost(undefined, overridePullHost);
     if (hasRegistryHost) {
       return rewritePrivateRegistryImageRef(trimmed, {
         pullHost,
@@ -2013,18 +2185,18 @@ export class ContainerHostPoolService {
     return host;
   }
 
-  private countByState(state: ContainerHostRecord['state']): number {
+  private countByState(state: ContainerHostRecord['state'], cloudWorkspaceId?: string): number {
     let count = 0;
     for (const host of this.hosts.values()) {
-      if (host.state === state) count += 1;
+      if (host.state === state && this.matchesWorkspace(host, cloudWorkspaceId)) count += 1;
     }
     return count;
   }
 
-  private countActiveHosts(): number {
+  private countActiveHosts(cloudWorkspaceId?: string): number {
     let count = 0;
     for (const host of this.hosts.values()) {
-      if (host.state !== 'destroyed') count += 1;
+      if (host.state !== 'destroyed' && this.matchesWorkspace(host, cloudWorkspaceId)) count += 1;
     }
     return count;
   }

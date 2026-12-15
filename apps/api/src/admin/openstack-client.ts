@@ -1733,6 +1733,208 @@ export class OpenStackClient {
     await this.deleteResource(url, 'network', 'deleteRouter', options.ignoreNotFound);
   }
 
+  async createNetwork(
+    input: { name: string; description?: string; adminStateUp?: boolean },
+    regionId?: string,
+  ): Promise<OpenStackNetwork> {
+    const { url } = await this.neutronUrl('/networks', undefined, regionId);
+    const data = await this.authedJsonRequest<{ network?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({
+        network: {
+          name: input.name,
+          admin_state_up: input.adminStateUp ?? true,
+          ...(input.description ? { description: input.description } : {}),
+        },
+      }),
+      service: 'network',
+      operation: 'createNetwork',
+    });
+    const raw = asRecord(data?.network);
+    if (!raw || !readString(raw.id)) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'MISSING_NETWORK_ID',
+        message: 'Neutron createNetwork response missing network.id',
+        service: 'network',
+        operation: 'createNetwork',
+        retryable: false,
+      });
+    }
+    return parseNetwork(raw);
+  }
+
+  async createSubnet(
+    input: {
+      name: string;
+      networkId: string;
+      cidr: string;
+      ipVersion?: number;
+      enableDhcp?: boolean;
+      dnsNameservers?: string[];
+      description?: string;
+    },
+    regionId?: string,
+  ): Promise<OpenStackSubnet> {
+    const { url } = await this.neutronUrl('/subnets', undefined, regionId);
+    const data = await this.authedJsonRequest<{ subnet?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({
+        subnet: {
+          name: input.name,
+          network_id: input.networkId,
+          cidr: input.cidr,
+          ip_version: input.ipVersion ?? 4,
+          enable_dhcp: input.enableDhcp ?? true,
+          ...(input.dnsNameservers?.length ? { dns_nameservers: input.dnsNameservers } : {}),
+          ...(input.description ? { description: input.description } : {}),
+        },
+      }),
+      service: 'network',
+      operation: 'createSubnet',
+    });
+    const raw = asRecord(data?.subnet);
+    if (!raw || !readString(raw.id)) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'MISSING_SUBNET_ID',
+        message: 'Neutron createSubnet response missing subnet.id',
+        service: 'network',
+        operation: 'createSubnet',
+        retryable: false,
+      });
+    }
+    return parseSubnet(raw);
+  }
+
+  async createSecurityGroup(
+    input: { name: string; description?: string },
+    regionId?: string,
+  ): Promise<OpenStackSecurityGroup> {
+    const { url } = await this.neutronUrl('/security-groups', undefined, regionId);
+    const data = await this.authedJsonRequest<{ security_group?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({
+        security_group: {
+          name: input.name,
+          ...(input.description ? { description: input.description } : {}),
+        },
+      }),
+      service: 'network',
+      operation: 'createSecurityGroup',
+    });
+    const raw = asRecord(data?.security_group);
+    if (!raw || !readString(raw.id)) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'MISSING_SECURITY_GROUP_ID',
+        message: 'Neutron createSecurityGroup response missing security_group.id',
+        service: 'network',
+        operation: 'createSecurityGroup',
+        retryable: false,
+      });
+    }
+    return parseSecurityGroup(raw);
+  }
+
+  async createSecurityGroupRule(
+    input: {
+      securityGroupId: string;
+      direction: 'ingress' | 'egress';
+      ethertype?: 'IPv4' | 'IPv6';
+      protocol?: string;
+      portRangeMin?: number;
+      portRangeMax?: number;
+      remoteIpPrefix?: string;
+      description?: string;
+    },
+    regionId?: string,
+  ): Promise<Record<string, unknown>> {
+    const { url } = await this.neutronUrl('/security-group-rules', undefined, regionId);
+    const data = await this.authedJsonRequest<{ security_group_rule?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({
+        security_group_rule: {
+          security_group_id: input.securityGroupId,
+          direction: input.direction,
+          ethertype: input.ethertype ?? 'IPv4',
+          ...(input.protocol ? { protocol: input.protocol } : {}),
+          ...(input.portRangeMin !== undefined ? { port_range_min: input.portRangeMin } : {}),
+          ...(input.portRangeMax !== undefined ? { port_range_max: input.portRangeMax } : {}),
+          ...(input.remoteIpPrefix ? { remote_ip_prefix: input.remoteIpPrefix } : {}),
+          ...(input.description ? { description: input.description } : {}),
+        },
+      }),
+      service: 'network',
+      operation: 'createSecurityGroupRule',
+    });
+    return asRecord(data?.security_group_rule) ?? {};
+  }
+
+  async createRouter(
+    input: { name: string; externalNetworkId?: string; description?: string },
+    regionId?: string,
+  ): Promise<OpenStackRouter> {
+    const { url } = await this.neutronUrl('/routers', undefined, regionId);
+    const data = await this.authedJsonRequest<{ router?: Record<string, unknown> }>({
+      method: 'POST',
+      url,
+      body: JSON.stringify({
+        router: {
+          name: input.name,
+          admin_state_up: true,
+          ...(input.description ? { description: input.description } : {}),
+          ...(input.externalNetworkId
+            ? { external_gateway_info: { network_id: input.externalNetworkId } }
+            : {}),
+        },
+      }),
+      service: 'network',
+      operation: 'createRouter',
+    });
+    const raw = asRecord(data?.router);
+    if (!raw || !readString(raw.id)) {
+      throw new OpenStackRequestError({
+        status: 502,
+        code: 'MISSING_ROUTER_ID',
+        message: 'Neutron createRouter response missing router.id',
+        service: 'network',
+        operation: 'createRouter',
+        retryable: false,
+      });
+    }
+    return parseRouter(raw);
+  }
+
+  async addRouterInterface(
+    routerId: string,
+    target: { subnetId?: string; portId?: string },
+    regionId?: string,
+  ): Promise<void> {
+    this.assertPathSegment(routerId, 'routerId', 'network', 'addRouterInterface');
+    const { url } = await this.neutronUrl(
+      `/routers/${encodeURIComponent(routerId)}/add_router_interface`,
+      undefined,
+      regionId,
+    );
+    const response = await this.authedRequest({
+      method: 'PUT',
+      url,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(target.subnetId ? { subnet_id: target.subnetId } : {}),
+        ...(target.portId ? { port_id: target.portId } : {}),
+      }),
+      service: 'network',
+      operation: 'addRouterInterface',
+    });
+    void response.body?.cancel();
+  }
+
   async createPort(
     input: {
       name: string;

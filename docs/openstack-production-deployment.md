@@ -54,26 +54,49 @@
   - `OPENSTACK_PRIVATE_REGISTRY_PULL_HOST`（例如 `10.37.129.2:5050` 或 `registry.internal:5050`，未配置时依次回退 `OPENSTACK_REGISTRY_PUBLIC_ENDPOINT`、`OPENSTACK_CONTAINER_REGISTRY_ENDPOINT` 及 `OPENSTACK_REGISTRY_URL` 的 `host:port`）：供 OpenStack 容器宿主机 VM 实际执行 `docker pull` / `docker push` / 快照提交时使用的外部可达地址；同步入库 `OpenStackContainerImage.imageReference` 亦统一写入该地址，并在运行时对残留的内部主机名（如 `registry:5000/...`）自动改写；
 - **容器宿主机 `systemd-networkd` 与控制面防越权边界**：热插拔防抢占配置（`90-cyber-range-no-dhcp-hotplug.network`）须显式限定物理网卡（`Name=en* eth*` 且 `Kind=!*`），避免误管 Docker `veth*` 虚拟网卡导致桥接断开；`OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS` 应填写 OpenStack 控制面与管理网段，避免将外部学员/客户端源 IP 误加入控制面黑名单而拦截 FIP/DNAT 回包。
 
-**可选 Caddy 引导接口源 IP 收口片段（`@bootstrap_tls`）**：
+**Caddy 引导接口源 IP 收口（已内置于 `Caddyfile.openstack` 的 `@bootstrap_tls`）**：
 
-当容器宿主机经由平台 Caddy 入口调用一次性 TLS 引导回呼接口 `/api/internal/container-hosts/bootstrap-tls` 时，建议在反代层追加仅放行外部网段/宿主机出口 IP 的路由规则，防止公网或无关网段探测该接口（同时保持平台 `OPENSTACK_TRUSTED_PROXY_IPS` 与 `OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS` 对齐）：
+当容器宿主机经由平台 Caddy 入口调用一次性 TLS 引导回呼接口 `/api/internal/openstack/container-hosts/bootstrap-tls` 时，`Caddyfile.openstack` 与 `Caddyfile.openstack.http` 已默认在 `/api/internal/*` 全局 `403` 拦截之前精确放行该路径，并通过 `CADDY_BOOTSTRAP_ALLOWED_IPS`（默认 `private_ranges`）收口来源 IP，其余所有 `/api/internal/*` 与 `/internal/*` 仍严格返回 `403`（同时保持平台 `OPENSTACK_TRUSTED_PROXY_IPS` 与 `OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS` 对齐）：
 
 ```caddyfile
 @bootstrap_tls {
-    path /api/internal/container-hosts/bootstrap-tls
-    remote_ip 10.37.129.0/24 10.211.55.0/24 127.0.0.1/32
+    path /api/internal/openstack/container-hosts/bootstrap-tls
+    remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}
 }
 handle @bootstrap_tls {
-    uri strip_prefix /api
-    reverse_proxy api:3001
-}
-@bootstrap_tls_denied {
-    path /api/internal/container-hosts/bootstrap-tls
-}
-handle @bootstrap_tls_denied {
-    respond "Forbidden" 403
+    rewrite * /internal/openstack/container-hosts/bootstrap-tls
+    reverse_proxy api:3001 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {http.request.scheme}
+    }
 }
 ```
+
+### 1.2 对接远程 OpenStack（跨机房 / 跨网段 / 公网）与多套集群接入
+
+当单套平台需要对接位于不同机房/跨网段/公网的远程 OpenStack，或在同一平台内同时接入多套 OpenStack 工作空间时，按以下 6 项配置即可做到零串台、高韧性接入：
+
+1. **Keystone 目录广告内网 IP → 配置 `endpointOverrides`**：
+   - 在云账号高级配置中填写 `endpointOverrides`（支持 `identity`、`compute`、`network`、`image`、`volumev3`、`objectStore`），平台 API 客户端与全部 3 类 OpenTofu 根模板（企业靶场、单机共享网络、单机批次）都会自动渲染 `provider "openstack" { endpoint_overrides = { ... } }`（自动将 `objectStore` 映射为 `"object-store"`），彻底避免 OpenTofu `plan/apply/destroy` 误连远程内网地址。
+2. **远程宿主机拉取私有 Registry 与 TLS 引导回调 → 配置 Caddy 白名单**：
+   - 无需再额外暴露 `:5050` 端口，直接复用平台统一 HTTPS 入口即可：
+     - `CADDY_BOOTSTRAP_ALLOWED_IPS`（默认 `private_ranges`）：追加远程 OpenStack 容器宿主机出口公网/NAT CIDR（多个网段用空格分隔，例如 `private_ranges 203.0.113.0/24`），仅放行精确路径 `/api/internal/openstack/container-hosts/bootstrap-tls`；
+     - `CADDY_REGISTRY_ALLOWED_IPS`（默认 `private_ranges`）：追加远程容器宿主机出口 CIDR，放行 `/v2/*` 私有镜像仓库（仍强制 `htpasswd` 鉴权）。
+3. **远程 Swift 浏览器不可直连 → 配置 `swiftPublicBaseUrl` / `swiftBrowserDirect`**：
+   - 若远程 Swift 有公网/反代域名，在云账号高级配置填写 `swiftPublicBaseUrl`（优先于全局 `OPENSTACK_SWIFT_PUBLIC_BASE_URL`）；
+   - 若远程 Swift 仅对平台后端可达、学员/管理员浏览器无法直连，关闭 `swiftBrowserDirect`（设为 `false`，前端勾选「浏览器无法直连 Swift 时改走平台流式代理」），平台将强制对镜像导出走 `stream_proxy`、镜像导入 `auto` 策略走平台后端流式透传（不让浏览器直连 Swift SLO）。
+4. **多套远程 OpenStack 的 noVNC 控制台 → 动态 `/vnc-proxy/*` 反代**：
+   - 若远程 OpenStack 控制面 `nova-novncproxy` 无公网域名或需统一收口至平台入口，在对应云账号高级配置填写 `novncUpstreamUrl`（支持 `http://` 与 `https://` 上游，如 `https://novnc-dc2.example.com:6080`）。打开 VNC 时平台会签发短效 `cr_vproxy` HttpOnly Cookie，由 Caddy `/vnc-proxy/*` 先剥离客户端伪造头再经 `GET /internal/openstack/vnc-proxy-auth` 校验签名与防 SSRF/元数据地址后动态反代；未配置动态上游时自动兼容回退全局 `OPENSTACK_NOVNC_UPSTREAM`；若远程 noVNC 已有公开域名，也可继续使用 `novncPublicBaseUrl` 直连。
+5. **多套 OpenStack 容器宿主机池隔离与免填 UUID 自动发现**：
+   - 在云账号高级配置中可按工作空间独立设置 `containerHostPool`（管理网/子网/安全组/金镜像 ID、`registryPullHost`、`bootstrapEndpointUrl`、`platformSourceCidrs`、`externalPlatformMode` 等，未填项逐项回退全局环境变量），系统对 `registryPullHost`/`bootstrapEndpointUrl` 强校验禁止填写 `localhost`/`127.0.0.1`/`::1` 或容器短名（如 `registry:5000`/`api:3001`），并对 `platformSourceCidrs` 拒绝 `0.0.0.0/0` 与 `::/0`；
+   - 运行时容器宿主机池严格按 `cloudWorkspaceId` 分区隔离，多套 OpenStack 绝不串台；
+   - 若未手工填写管理网/子网/安全组/金镜像 UUID，驱动会按约定名称自动探测并复用（`cr-chost-mgmt-net`、`cr-chost-mgmt-subnet`、`cr-chost-mgmt-sg`、镜像属性 `cyber_range_role=container_host` 或名称含 `container-host`），管理网/子网/安全组缺失且凭据具备 Neutron 权限时可按需幂等自动创建（严格绑定 `platformSourceCidrs` `:2376` 入站限制）。
+6. **跨公网/广域网连接 `:2376` 超时与重试调优**：
+   - `api` 与 `provisioner-worker` 均支持以下环境变量：
+     - `OPENSTACK_DOCKER_API_TIMEOUT_MS`（默认 `30000`）：常规 Docker mTLS API 请求超时；
+     - `OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS`（默认 `900000`，15 分钟）：跨广域网拉取/推送大镜像超时；
+     - `OPENSTACK_CONTAINER_HOST_BOOT_TIMEOUT_MS`（默认 `300000`，5 分钟）：容器宿主机冷启动等待 ACTIVE 与 Docker mTLS 就绪超时；
+   - 幂等 Docker API 请求（`GET`、`/_ping` 及 `/images/create` 建连前网络抖动）自动进行指数退避重试，cloud-init `bootstrap-tls` 回调自动进行 12 次退避重试以覆盖跨网段冷启与 DHCP/路由收敛延迟。
 
 ---
 

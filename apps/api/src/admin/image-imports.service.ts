@@ -211,11 +211,15 @@ export class ImageImportsService {
       });
       const compatibilityPreset: OpenStackCompatibilityPreset = input.compatibilityPreset ?? 'default';
 
+      const browserDirectAllowed = initial.providerConfig?.swiftBrowserDirect !== false;
       const requestedStrategy = input.uploadStrategy ?? 'stream';
       const segmentSizeBytes = this.resolveOpenStackSloSegmentBytes(input.segmentSizeBytes);
       let useSwiftSlo = false;
       let swiftClient: OpenStackSwiftClient | null = null;
-      if (requestedStrategy === 'swift_slo' || requestedStrategy === 'auto') {
+      if (requestedStrategy === 'swift_slo' && !browserDirectAllowed) {
+        throw new BadRequestException('当前 OpenStack 账号已禁用浏览器直连 Swift（swiftBrowserDirect=false），请改用流式代理上传。');
+      }
+      if (requestedStrategy === 'swift_slo' || (requestedStrategy === 'auto' && browserDirectAllowed)) {
         swiftClient = new OpenStackSwiftClient(this.toOpenStackClientConfig(initial, initial.regionId));
         const hasSwift = await swiftClient.hasObjectStorage(initial.regionId).catch(() => false);
         if (requestedStrategy === 'swift_slo' && !hasSwift) {
@@ -721,7 +725,10 @@ export class ImageImportsService {
       tempUrlKey,
       method: 'PUT',
       expiresAtEpochSec,
-      publicBaseUrl: process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL?.trim() || undefined,
+      publicBaseUrl:
+        context.providerConfig?.swiftPublicBaseUrl?.trim() ||
+        process.env.OPENSTACK_SWIFT_PUBLIC_BASE_URL?.trim() ||
+        undefined,
     });
 
     return {

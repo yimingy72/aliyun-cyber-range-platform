@@ -32,6 +32,11 @@ import {
   HostBootstrapTokenError,
   HostBootstrapTokenService,
 } from './host-bootstrap-token.service';
+import {
+  VNC_PROXY_COOKIE_NAME,
+  VncProxyAuthService,
+  parseAndValidateVncUpstream,
+} from './vnc-proxy-auth.service';
 
 export type ExchangeHostBootstrapTlsDto = {
   token: string;
@@ -88,6 +93,7 @@ export class ContainerHostBootstrapController {
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly oidcJwtVerifier?: OidcJwtVerifier,
     @Optional() private readonly oidcPrincipalResolver?: OidcPrincipalResolver,
+    @Optional() private readonly vncProxyAuth?: VncProxyAuthService,
   ) {}
 
   private checkRateLimit(sourceIp: string): void {
@@ -247,5 +253,96 @@ export class ContainerHostBootstrapController {
       response.setHeader('X-Container-Owner-Id', lease.ownerUserId ?? '');
       return { authorized: true, instanceId: lease.instanceId, upstream: bareUpstream };
     });
+  }
+
+  /**
+   * Internal Caddy `forward_auth` verification endpoint for `/vnc-proxy/*`.
+   * Verifies the signed `cr_vproxy` HttpOnly cookie (or `vproxy_token` query param), cross-checks
+   * against the workspace's configured `novncUpstreamUrl` (or env fallback), blocks SSRF/metadata/loopback
+   * targets, and returns `X-Vnc-Upstream` (`host:port`) + `X-Vnc-Upstream-Scheme` (`http` | `https`).
+   *
+   * When no signed token is present and static `OPENSTACK_NOVNC_UPSTREAM` is configured (and
+   * `OPENSTACK_VNC_PROXY_REQUIRE_AUTH` is not `true`), returns 200 without `X-Vnc-Upstream` so Caddy
+   * falls back seamlessly to static single-cluster / lab proxying.
+   */
+  @Get('vnc-proxy-auth')
+  async verifyVncProxyAuth(
+    @Headers('x-forwarded-uri') forwardedUri: string | undefined,
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Query('vproxy_token') queryToken: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const cookies = parseCookieHeader(cookieHeader);
+    let token = cookies[VNC_PROXY_COOKIE_NAME]?.trim() || queryToken?.trim() || '';
+    if (!token && forwardedUri) {
+      const qIdx = forwardedUri.indexOf('?');
+      if (qIdx >= 0) {
+        const params = new URLSearchParams(forwardedUri.slice(qIdx + 1));
+        token = params.get('vproxy_token')?.trim() || '';
+      }
+    }
+
+    if (!token) {
+      const staticFallback = process.env.OPENSTACK_NOVNC_UPSTREAM?.trim();
+      const requireAuth = process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH === 'true';
+      if (staticFallback && !requireAuth) {
+        return { authorized: true, mode: 'static_fallback' };
+      }
+      throw new UnauthorizedException('noVNC 代理会话凭证缺失，请从平台重新打开控制台。');
+    }
+
+    const authSvc = this.vncProxyAuth ?? new VncProxyAuthService(this.prisma);
+    const verified = authSvc.verifyVncProxyToken(token);
+    if (!verified) {
+      throw new UnauthorizedException('noVNC 代理会话凭证无效或已过期。');
+    }
+
+    const allowed = await authSvc.resolveWorkspaceNoVncUpstream(verified.workspaceId);
+    let targetUpstream = verified.upstreamUrl;
+    let allowHostDockerInternal = false;
+
+    if (allowed) {
+      let allowedParsed;
+      try {
+        allowedParsed = parseAndValidateVncUpstream(allowed.upstreamUrl, {
+          allowHostDockerInternal: !allowed.fromWorkspaceConfig,
+        });
+      } catch {
+        throw new ForbiddenException('当前工作空间配置的 noVNC 上游地址未通过安全校验。');
+      }
+      if (allowedParsed.normalizedUrl !== verified.upstreamUrl) {
+        throw new ForbiddenException('noVNC 代理上游地址与工作空间白名单不一致。');
+      }
+      targetUpstream = allowedParsed.normalizedUrl;
+      allowHostDockerInternal = !allowed.fromWorkspaceConfig;
+    } else {
+      const envFallback = process.env.OPENSTACK_NOVNC_UPSTREAM?.trim();
+      if (envFallback) {
+        try {
+          const envParsed = parseAndValidateVncUpstream(envFallback, { allowHostDockerInternal: true });
+          if (envParsed.normalizedUrl === verified.upstreamUrl) {
+            allowHostDockerInternal = true;
+          }
+        } catch {
+          // Ignore malformed env fallback
+        }
+      }
+    }
+
+    let validated;
+    try {
+      validated = parseAndValidateVncUpstream(targetUpstream, { allowHostDockerInternal });
+    } catch {
+      throw new ForbiddenException('noVNC 代理上游地址命中安全策略拦截。');
+    }
+
+    response.setHeader('X-Vnc-Upstream', validated.hostPort);
+    response.setHeader('X-Vnc-Upstream-Scheme', validated.scheme);
+    return {
+      authorized: true,
+      workspaceId: verified.workspaceId,
+      upstream: validated.hostPort,
+      scheme: validated.scheme,
+    };
   }
 }
