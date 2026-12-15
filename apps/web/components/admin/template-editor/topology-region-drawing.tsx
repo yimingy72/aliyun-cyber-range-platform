@@ -23,14 +23,14 @@ export function TopologyRegionDrawing({ toFlow, onDraw, onCancel }: {
     onDraw({
       x: clamp(bounds.x, -MAX_REGION_COORDINATE, MAX_REGION_COORDINATE),
       y: clamp(bounds.y, -MAX_REGION_COORDINATE, MAX_REGION_COORDINATE),
-      width: clamp(bounds.width, MIN_REGION_SIZE, MAX_REGION_SIZE),
-      height: clamp(bounds.height, MIN_REGION_SIZE, MAX_REGION_SIZE),
+      width: clamp(bounds.width, Math.max(MIN_REGION_SIZE, 160), MAX_REGION_SIZE),
+      height: clamp(bounds.height, Math.max(MIN_REGION_SIZE, 100), MAX_REGION_SIZE),
     });
   }
 
   return (
     <div className="topology-region-drawing" tabIndex={0} ref={surface}
-      aria-label="拖拽绘制区域，或按 Enter 添加默认区域"
+      aria-label="拖拽划定说明画布，或按 Enter 添加默认说明画布"
       onPointerDown={event => {
         if (event.button !== 0) return;
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -60,9 +60,9 @@ export function TopologyRegionDrawing({ toFlow, onDraw, onCancel }: {
         if (event.key === 'Escape') { onCancel(); return; }
         const box = event.currentTarget.getBoundingClientRect();
         const center = toFlow({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
-        commit({ x: center.x - 120, y: center.y - 72, width: 240, height: 144 });
+        commit({ x: center.x - 140, y: center.y - 90, width: 280, height: 180 });
       }}>
-      <span className="topology-region-drawing-hint" role="status">在画布上拖拽绘制区域 · Esc 取消</span>
+      <span className="topology-region-drawing-hint" role="status">在画布上拖拽划定说明画布 · Enter 添加 · Esc 取消</span>
       {preview && <div className="topology-region-drawing-preview" aria-hidden="true"
         style={{ left: preview.x, top: preview.y, width: preview.width, height: preview.height }} />}
     </div>

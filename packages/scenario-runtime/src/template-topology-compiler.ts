@@ -1,4 +1,5 @@
 import { topologyRegionFields } from './topology-regions';
+import { isTopologyNodeIconKey, normalizeTopologyNodeIcon } from './topology-node-icons';
 import {
   buildScenarioTemplateSpecFromTopologyGraph,
 } from './topology-graph-to-scenario-template';
@@ -488,6 +489,9 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
     if (!node.label?.trim()) {
       throw new Error(`节点缺少 label：${node.id}`);
     }
+    if (node.icon !== undefined && !isTopologyNodeIconKey(node.icon)) {
+      throw new Error(`节点图标无效：${node.id}`);
+    }
     if (node.kind === 'switch') {
       if (!node.zoneKey?.trim()) {
         throw new Error(`交换机缺少 zoneKey：${node.id}`);
@@ -696,17 +700,26 @@ function normalizeTopologyGraph(topologyGraph: ScenarioGraphDraft): ScenarioGrap
   return {
     ...graph,
     nodes: graph.nodes.map((node) => {
+      const normalizedIcon = node.icon === undefined ? undefined : normalizeTopologyNodeIcon(node.icon);
+      const rawIcon = node.icon;
+      const iconField = rawIcon === undefined
+        ? {}
+        : { icon: normalizedIcon ?? rawIcon };
       if (node.kind === 'router') {
+        const { icon: _ignored, ...rest } = node;
         return {
-          ...node,
+          ...rest,
+          ...iconField,
           routeRole: node.routeRole ?? 'vpc',
           egressType: node.egressType ?? 'none',
           bindEip: node.bindEip ?? false,
         } as RouterNode;
       }
       if (node.kind === 'switch') {
+        const { icon: _ignored, ...rest } = node;
         return {
-          ...node,
+          ...rest,
+          ...iconField,
           aclRules: (node.aclRules ?? []).map((rule) => ({
             ...rule,
             portRange: normalizeAlibabaCloudPortRange(rule.portRange, rule.protocol),
@@ -720,8 +733,10 @@ function normalizeTopologyGraph(topologyGraph: ScenarioGraphDraft): ScenarioGrap
 
       const imageStrategy = node.imageStrategy ?? { mode: 'fixed' as const, imageId: node.image };
       const primaryPrivateIp = node.nics?.[0]?.privateIp?.trim() || node.privateIp;
+      const { icon: _ignored, ...rest } = node;
       return {
-        ...node,
+        ...rest,
+        ...iconField,
         privateIp: primaryPrivateIp,
         initScript: node.initScript ?? '',
         dnatMappings: node.dnatMappings ?? [],

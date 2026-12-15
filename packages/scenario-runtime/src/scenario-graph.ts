@@ -1,4 +1,5 @@
 import type { TopologyRegion } from './topology-regions';
+import type { TopologyNodeIconKey } from './topology-node-icons';
 import type { HostDnsConfig } from './host-dns';
 
 export const PHASE_ONE_NODE_KINDS = ['router', 'switch', 'ecs'] as const;
@@ -130,6 +131,7 @@ type TemplateNodeBase = {
   kind: TemplateNodeKind;
   label: string;
   position?: ScenarioGraphPosition;
+  icon?: TopologyNodeIconKey;
 };
 
 export type EcsTemplateNode = TemplateNodeBase & {
