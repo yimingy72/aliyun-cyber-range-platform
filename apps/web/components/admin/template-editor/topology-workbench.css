@@ -1615,3 +1615,190 @@ html[data-platform-theme='cel'] {
 html[data-platform-theme='data-dense'] {
   & .topology-flow-tool-button { border-radius: var(--dense-radius); box-shadow: none; }
 }
+
+/* kontur-paper-theme */
+html[data-platform-theme='kontur-paper'] {
+  & :is(.template-editor-grid, .range-instance-topology-grid):fullscreen,
+  & .topology-flow-workbench {
+    background-color: var(--kontur-paper);
+    background-image: radial-gradient(circle at 1px 1px, rgb(22 21 15 / 16%) 1px, transparent 1.1px);
+    background-size: 20px 20px;
+    border-color: var(--kontur-line);
+    border-radius: 0;
+  }
+  & .topology-flow-workbench:focus-visible { outline-color: var(--kontur-green); }
+  & .topology-flow-canvas .react-flow {
+    --xy-background-pattern-dots-color: rgb(22 21 15 / 18%);
+    --xy-connectionline-stroke: var(--kontur-green);
+    --xy-connectionline-stroke-width: 2;
+    --xy-edge-stroke: #7a7464;
+    --xy-edge-stroke-selected: var(--kontur-green);
+    --xy-handle-background-color: var(--kontur-green);
+    --xy-handle-border-color: var(--kontur-card);
+    --xy-minimap-background-color: var(--kontur-card);
+    --xy-minimap-mask-background-color: rgb(218 213 200 / 50%);
+    --xy-minimap-mask-stroke-color: var(--kontur-green);
+    --xy-minimap-node-background-color: var(--kontur-sand);
+    --xy-minimap-node-stroke-color: var(--kontur-line-strong);
+    --xy-selection-background-color: rgb(30 92 66 / 10%);
+    --xy-selection-border: 1px solid var(--kontur-green);
+  }
+  & .topology-flow-canvas .react-flow__edge-path { stroke: var(--network-edge-color, #7a7464); }
+  & .topology-flow-canvas .react-flow__edge:is(.selected, .selectable:focus-visible) .react-flow__edge-path {
+    stroke: var(--kontur-green);
+    stroke-width: 2.5;
+  }
+  & .topology-flow-canvas .react-flow__edge.updating .react-flow__edge-path { stroke: var(--kontur-error); }
+  & .topology-flow-canvas .react-flow__handle {
+    border: 2px solid var(--kontur-card);
+    background: var(--kontur-green);
+  }
+  & .topology-flow-canvas .react-flow__handle-right { background: var(--kontur-amber); }
+
+  & :is(.topology-flow-toolbar, .topology-resource-palette, .topology-resource-rail-toggle,
+    .topology-flow-mini-map-toggle, .topology-flow-canvas .react-flow__controls,
+    .topology-flow-canvas .react-flow__minimap) {
+    border: 1px solid var(--kontur-line);
+    border-radius: 0;
+    background: var(--kontur-card);
+    color: var(--kontur-ink);
+    box-shadow: var(--kontur-shadow);
+  }
+  & :is(.topology-flow-tool-button, .topology-resource-rail-toggle, .topology-flow-mini-map-toggle) {
+    border-radius: 0;
+    color: var(--kontur-ink);
+  }
+  & :is(.topology-flow-tool-button, .topology-resource-rail-toggle, .topology-flow-mini-map-toggle):hover {
+    border-color: var(--kontur-line-strong);
+    background: var(--kontur-sand);
+    color: var(--kontur-ink);
+  }
+  & :is(.topology-flow-tool-button:active, .topology-flow-tool-button[data-active='true'],
+    .topology-resource-rail[data-expanded='true'] .topology-resource-rail-toggle,
+    .topology-flow-mini-map-toggle[aria-pressed='true']) {
+    border-color: var(--kontur-green);
+    background: var(--kontur-green-tint);
+    color: var(--kontur-green);
+  }
+  & .topology-flow-canvas .react-flow__controls-button {
+    border-bottom-color: var(--kontur-line);
+    background: var(--kontur-card);
+    color: var(--kontur-ink);
+  }
+  & .topology-flow-canvas .react-flow__controls-button:hover {
+    background: var(--kontur-sand);
+    color: var(--kontur-green);
+  }
+  & .topology-flow-canvas .react-flow__controls-button:focus-visible,
+  & :is(.topology-flow-tool-button, .topology-resource-rail-toggle, .topology-resource-entry, .topology-flow-mini-map-toggle):focus-visible {
+    outline: 2px solid var(--kontur-green);
+  }
+
+  & .topology-resource-entry {
+    border-radius: 0;
+    color: var(--kontur-ink);
+  }
+  & .topology-resource-entry:is(:hover, :active) {
+    border-color: var(--kontur-line);
+    background: var(--kontur-paper);
+  }
+  & .topology-resource-entry > svg { color: var(--kontur-green); }
+  & .topology-resource-entry strong { color: var(--kontur-ink); }
+  & .topology-resource-entry small { color: var(--kontur-muted); }
+
+  & .topology-flow-node {
+    border: 1px solid var(--kontur-line);
+    border-radius: 0;
+    background: var(--kontur-card);
+    color: var(--kontur-ink);
+    box-shadow: none;
+  }
+  & .topology-flow-node[data-kind='router'] { border-color: color-mix(in srgb, var(--kontur-amber) 55%, var(--kontur-line)); }
+  & .topology-flow-node[data-kind='switch'] { border-color: var(--kontur-line-strong); }
+  & .topology-flow-node[data-kind='ecs'] { border-color: color-mix(in srgb, var(--kontur-green) 48%, var(--kontur-line)); }
+  & .topology-flow-node-icon {
+    filter: grayscale(1) sepia(0.32) brightness(0.45) contrast(1.22);
+  }
+  & .topology-network-region header i,
+  & .topology-flow-network-row i {
+    filter: sepia(0.45) saturate(0.75) brightness(0.85);
+  }
+  & .topology-flow-node[data-selected='true'] {
+    border-color: var(--kontur-green);
+    background: color-mix(in srgb, var(--kontur-green-tint) 38%, var(--kontur-card));
+    outline: 1px solid var(--kontur-green);
+    outline-offset: 0;
+    box-shadow: 2px 2px 0 var(--kontur-green);
+  }
+  & .topology-flow-node-copy strong { color: var(--kontur-ink); }
+  & .topology-flow-node-copy span,
+  & .topology-flow-network-row small { color: var(--kontur-muted); }
+  & .topology-flow-network-memberships { border-top-color: var(--kontur-line-soft); }
+  & .topology-flow-network-row { color: var(--kontur-ink); }
+
+  & .topology-network-region {
+    border: 1px solid var(--kontur-line-strong);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--kontur-card) 82%, var(--kontur-paper));
+  }
+  & .topology-network-region header {
+    border-bottom: 1px solid var(--kontur-line);
+    background: var(--kontur-table-head);
+    color: var(--kontur-ink);
+  }
+  & .topology-network-region header span { color: var(--kontur-muted); }
+  & .topology-network-region[data-selected='true'] { outline-color: var(--kontur-green); }
+
+  & :is(.template-editor-grid, .range-instance-topology-grid):has(> .topology-flow-workbench) > .template-property-panel {
+    border: 1px solid var(--kontur-line);
+    border-radius: 0;
+    background: var(--kontur-card);
+    box-shadow: var(--kontur-shadow);
+  }
+  & .template-property-panel :is(.template-property-node-header, .template-property-group, .template-property-card,
+    .template-property-placeholder, .template-property-check-card, .template-property-empty-note) {
+    border-color: var(--kontur-line);
+    border-radius: 0;
+    background: var(--kontur-paper);
+    color: var(--kontur-ink);
+  }
+  & .template-property-panel .template-property-card { background: var(--kontur-card); }
+  & .template-property-panel .template-property-card-head {
+    background: var(--kontur-table-head);
+    border-bottom-color: var(--kontur-line);
+  }
+  & .template-property-panel .template-property-card-sub { background: var(--kontur-paper); }
+  & .template-property-panel :is(.template-property-title-row strong, .template-property-field-label,
+    .template-property-card-title, .template-property-group-copy strong, .template-property-check-card span,
+    .template-property-placeholder strong) { color: var(--kontur-ink); }
+  & .template-property-panel :is(.template-property-kicker, .template-property-meta span, .template-property-note,
+    .template-property-empty-note, .template-property-group-copy span, .template-property-field-hint,
+    .template-property-placeholder p, .template-property-placeholder-list) { color: var(--kontur-muted); }
+  & .template-property-panel .template-property-meta code {
+    border-radius: 0;
+    background: var(--kontur-sand);
+    color: var(--kontur-ink);
+  }
+  & .template-property-panel :is(.template-property-kind-badge, .template-property-group-badge) {
+    border: 1px solid var(--kontur-line);
+    border-radius: 0;
+    background: var(--kontur-green-tint);
+    color: var(--kontur-green);
+  }
+  & .template-property-panel :is(.template-property-inline-button, .template-property-save-button) {
+    border-color: var(--kontur-line);
+    border-radius: 0;
+    background: var(--kontur-card);
+    color: var(--kontur-ink);
+  }
+  & .template-property-panel .template-property-inline-button.is-danger {
+    border-color: color-mix(in srgb, var(--kontur-error) 35%, var(--kontur-line));
+    color: var(--kontur-error);
+  }
+  & .template-property-panel .template-property-warning-note {
+    border-radius: 0;
+    border-color: color-mix(in srgb, var(--kontur-amber) 35%, var(--kontur-line));
+    background: var(--kontur-amber-tint);
+    color: var(--kontur-amber-text);
+  }
+}

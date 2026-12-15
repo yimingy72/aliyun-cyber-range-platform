@@ -57,7 +57,7 @@ function checkWebComponentsAndStyles(rootDir, errors) {
     }
 
     if (/data-platform-theme\s*=\s*['"]classic['"]|['"]classic['"]\s*===?\s*theme\b|\btheme\s*===?\s*['"]classic['"]/.test(content)) {
-      errors.push(`[no-classic-theme] ${rel}: classic theme has been retired; only cel and data-dense are supported.`);
+      errors.push(`[no-classic-theme] ${rel}: classic theme has been retired; only data-dense, cel, and kontur-paper are supported.`);
     }
 
     if (rel.startsWith('apps/web/components/') && !LEGACY_ROLE_ADMIN_ALLOWLIST.has(rel)) {

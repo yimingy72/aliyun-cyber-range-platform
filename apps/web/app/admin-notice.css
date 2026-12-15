@@ -148,6 +148,47 @@ html[data-platform-theme='data-dense'] .admin-notice-icon {
 
 html[data-platform-theme='data-dense'] .admin-notice-icon svg { width: 14px; height: 14px; }
 
+html[data-platform-theme='kontur-paper'] .admin-notice {
+  --notice-accent: var(--kontur-slate);
+  --notice-tint: var(--kontur-slate-tint);
+  --notice-line: color-mix(in srgb, var(--kontur-slate) 28%, var(--kontur-line));
+  --notice-symbol: transparent;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 0;
+  color: var(--kontur-ink);
+  font-size: 12px;
+  box-shadow: none;
+}
+
+html[data-platform-theme='kontur-paper'] .admin-notice[data-tone='success'] {
+  --notice-accent: var(--kontur-green);
+  --notice-tint: var(--kontur-green-tint);
+  --notice-line: color-mix(in srgb, var(--kontur-green) 28%, var(--kontur-line));
+}
+
+html[data-platform-theme='kontur-paper'] .admin-notice[data-tone='warning'] {
+  --notice-accent: var(--kontur-amber-text);
+  --notice-tint: var(--kontur-amber-tint);
+  --notice-line: color-mix(in srgb, var(--kontur-amber) 35%, var(--kontur-line));
+}
+
+html[data-platform-theme='kontur-paper'] .admin-notice[data-tone='error'] {
+  --notice-accent: var(--kontur-error);
+  --notice-tint: var(--kontur-error-tint);
+  --notice-line: color-mix(in srgb, var(--kontur-error) 30%, var(--kontur-line));
+}
+
+html[data-platform-theme='kontur-paper'] .admin-notice-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 0;
+  background: transparent;
+}
+
+html[data-platform-theme='kontur-paper'] .admin-notice-icon svg { width: 14px; height: 14px; }
+html[data-platform-theme='kontur-paper'] .admin-action-notice { box-shadow: var(--kontur-shadow); }
+
 @media (max-width: 640px) {
   .admin-notice:not(.admin-action-notice):has(.admin-notice-actions) { flex-wrap: wrap; }
   .admin-notice:not(.admin-action-notice) .admin-notice-message { flex-basis: calc(100% - 32px); }

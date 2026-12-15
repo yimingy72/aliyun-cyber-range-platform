@@ -129,6 +129,16 @@
 :global(html[data-platform-theme='data-dense']) .moduleArt { width: 66px; height: 60px; }
 :global(html[data-platform-theme='data-dense']) .moduleMetrics { padding: 12px 16px; }
 :global(html[data-platform-theme='data-dense']) .teachingModule > a { padding: 8px 16px; }
+:global(html[data-platform-theme='kontur-paper']) .teachingModule {
+  --art-blue: var(--kontur-sand);
+  --art-green: var(--kontur-green-tint);
+  --art-yellow: var(--kontur-amber-tint);
+  border: 1px solid var(--kontur-line);
+  border-radius: 0;
+}
+:global(html[data-platform-theme='kontur-paper']) .teachingModule::before { height: 3px; }
+:global(html[data-platform-theme='kontur-paper']) .teachingModule h2 { font-family: var(--kontur-font-serif); font-weight: 700; }
+:global(html[data-platform-theme='kontur-paper']) .teachingModule > a { border-top: 1px solid var(--kontur-line); }
 .agendaGrid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.35fr); gap: 20px; --agenda-panel-height: 24rem; --agenda-rule: var(--dense-line, color-mix(in srgb, var(--foreground) 18%, transparent)); }
 .agendaPanel { display: flex; flex-direction: column; block-size: var(--agenda-panel-height); min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
 .agendaHeading, .weekStrip { flex: none; }
@@ -184,6 +194,15 @@
 :global(html[data-platform-theme='data-dense']) .agendaGrid { --agenda-panel-height: 23rem; gap: 16px; }
 :global(html[data-platform-theme='data-dense']) .agendaHeading { padding-top: 12px; min-height: 44px; }
 :global(html[data-platform-theme='data-dense']) .todayEvent { padding: 12px 0; }
+:global(html[data-platform-theme='kontur-paper']) .agendaGrid { --agenda-rule: var(--kontur-line); }
+:global(html[data-platform-theme='kontur-paper']) .agendaPanel { border: 1px solid var(--kontur-line); border-radius: 0; }
+:global(html[data-platform-theme='kontur-paper']) .eventHeading small { border-color: var(--kontur-line); background: var(--kontur-sand); color: var(--kontur-ink); }
+:global(html[data-platform-theme='kontur-paper']) .weekStrip button { border-radius: 0; background: var(--kontur-paper); }
+:global(html[data-platform-theme='kontur-paper']) .weekStrip button[aria-pressed='true'] {
+  border-color: var(--area-solid, var(--kontur-green));
+  background: var(--area-surface, var(--kontur-green-tint));
+  box-shadow: inset 0 0 0 1px var(--area-solid, var(--kontur-green));
+}
 @media (max-width: 1220px) {
   .agendaGrid { gap: 16px; grid-template-columns: minmax(0,1fr) minmax(0,1.2fr); }
   .agendaHeading, .todayBody, .weekStrip { padding-inline: 13px; }

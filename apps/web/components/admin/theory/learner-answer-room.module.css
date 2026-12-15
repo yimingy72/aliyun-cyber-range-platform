@@ -70,6 +70,10 @@
 .submitSummary p { overflow-wrap: anywhere; }
 .submitWarning { padding: 10px 12px; border: 1px solid var(--border); background: var(--muted); }
 :global(html[data-platform-theme='cel']) :is(.answerToolbar, .answerCard, .questionPanel) { border: 2px solid var(--cel-ink); border-radius: 0; }
+:global(html[data-platform-theme='kontur-paper']) :is(.answerToolbar, .answerCard, .questionPanel) { border: 1px solid var(--kontur-line); border-radius: 0; }
+:global(html[data-platform-theme='kontur-paper']) .cardHeading { background: var(--kontur-table-head); }
+:global(html[data-platform-theme='kontur-paper']) .answerCard [data-progress='partial'] { color: var(--kontur-amber-text); background: var(--kontur-amber-tint); border-color: var(--kontur-amber); }
+:global(html[data-platform-theme='kontur-paper']) .answerCard [data-progress='complete'] { color: var(--kontur-green); background: var(--kontur-green-tint); border-color: var(--kontur-green); }
 @media (max-width: 1050px) {
   .examWorkspace { --answer-toolbar-height: 6.5rem; }
   .answerToolbar { gap: 8px 12px; padding: 10px 12px; }

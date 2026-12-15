@@ -18,14 +18,15 @@ import {
 } from '@/lib/platform-theme';
 
 describe('UI design and navigation contracts (replaces prose design rules)', () => {
-  it('retains only cel (default) and data-dense themes and falls back retired classic to cel', () => {
-    expect(Object.keys(PLATFORM_THEMES)).toEqual(['cel', 'data-dense']);
-    expect(DEFAULT_PLATFORM_THEME).toBe('cel');
-    expect(resolvePlatformTheme('cel')).toBe('cel');
+  it('retains kontur-paper (default), data-dense, and cel themes and falls back retired classic to kontur-paper', () => {
+    expect(Object.keys(PLATFORM_THEMES)).toEqual(['kontur-paper', 'data-dense', 'cel']);
+    expect(DEFAULT_PLATFORM_THEME).toBe('kontur-paper');
+    expect(resolvePlatformTheme('kontur-paper')).toBe('kontur-paper');
     expect(resolvePlatformTheme('data-dense')).toBe('data-dense');
-    expect(resolvePlatformTheme('classic')).toBe('cel');
-    expect(resolvePlatformTheme(undefined)).toBe('cel');
-    expect(resolvePlatformTheme(null)).toBe('cel');
+    expect(resolvePlatformTheme('cel')).toBe('cel');
+    expect(resolvePlatformTheme('classic')).toBe('kontur-paper');
+    expect(resolvePlatformTheme(undefined)).toBe('kontur-paper');
+    expect(resolvePlatformTheme(null)).toBe('kontur-paper');
   });
 
   it('enforces exact Cel Shading CSS tokens and focus visibility', () => {
@@ -63,6 +64,23 @@ describe('UI design and navigation contracts (replaces prose design rules)', () 
       '--ui-font-table-head: .625rem;',
     ]) {
       expect(denseCss).toContain(token);
+    }
+  });
+
+  it('enforces exact KONTUR Paper CSS tokens and focus visibility', () => {
+    const konturCss = readFileSync(resolve(process.cwd(), 'app/kontur-paper-theme.css'), 'utf8');
+    for (const token of [
+      '--kontur-ink: #16150f;',
+      '--kontur-paper: #f4f2ec;',
+      '--kontur-card: #fbfaf6;',
+      '--kontur-line: #dad5c8;',
+      '--kontur-green: #1e5c42;',
+      '--kontur-amber: #b7791f;',
+      '--kontur-radius: 0px;',
+      '--page-header-size: 20px;',
+      ':focus-visible',
+    ]) {
+      expect(konturCss).toContain(token);
     }
   });
 
