@@ -187,7 +187,9 @@ export class AdminAuthGuard implements CanActivate {
       || pathname.startsWith('/admin/teaching')
       || /^\/admin\/learning\/theory(?:\/|$)/.test(pathname)
       || pathname.startsWith('/admin/identity')
-      || pathname.startsWith('/admin/authorization');
+      || pathname.startsWith('/admin/authorization')
+      || pathname === '/admin/mcp'
+      || pathname.startsWith('/admin/mcp/');
   }
 
   private requiresAdmin(request: { originalUrl?: string; url?: string; method?: string }) {
@@ -204,7 +206,8 @@ export class AdminAuthGuard implements CanActivate {
   private isAuthenticatedUserRoute(pathname: string, method: string) {
     if (isWorkbenchResourceRoute(pathname) || pathname === '/admin/session' || pathname === '/admin/session/password'
       || pathname === '/admin/cloud-workspaces' || pathname.startsWith('/admin/cloud-workspaces/')) return true;
-    if (pathname.startsWith('/admin/teaching') || pathname.startsWith('/admin/identity') || pathname.startsWith('/admin/authorization')) return true;
+    if (pathname.startsWith('/admin/teaching') || pathname.startsWith('/admin/identity') || pathname.startsWith('/admin/authorization')
+      || pathname === '/admin/mcp' || pathname.startsWith('/admin/mcp/')) return true;
     if (AdminAuthGuard.AUTHENTICATED_USER_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
       return true;
     }

@@ -245,6 +245,58 @@ describe('deployed workbench pages', () => {
     expect(canAccessAdminPath(member(fullRange), pathname)).toBe(false);
   });
 
+  it('exposes MCP Management in workbench for platform_admin, teacher, and range_author, and blocks learners', () => {
+    const admin = member([], {
+      role: 'admin',
+      isPlatformManager: true,
+      modules: ['workbench', 'range', 'teaching'],
+      permissionGrants: [{
+        scopeType: 'platform',
+        scopeId: '',
+        permissions: ['module.workbench.access', 'platform.settings.manage', 'platform.mcp.use', 'platform.mcp.manage'],
+      }],
+    });
+    const workbenchItems = navigationForModule('workbench', admin);
+    expect(workbenchItems.map(item => item.href)).toContain('/admin/mcp');
+    const settingsIdx = workbenchItems.findIndex(item => item.href === '/admin/workbench/settings');
+    const mcpIdx = workbenchItems.findIndex(item => item.href === '/admin/mcp');
+    expect(mcpIdx).toBe(settingsIdx + 1);
+    expect(canAccessAdminPath(admin, '/admin/mcp')).toBe(true);
+    expect(canAccessAdminPath(admin, '/admin/workbench/mcp')).toBe(true);
+    expect(moduleFromPath('/admin/mcp')).toBe('workbench');
+
+    const teacher = member([], {
+      modules: ['workbench', 'teaching'],
+      permissionGrants: [{
+        scopeType: 'workspace',
+        scopeId: 'workspace-a',
+        permissions: ['module.workbench.access', 'module.teaching.access', 'platform.mcp.use', 'teaching.class.read'],
+      }],
+    });
+    expect(canAccessAdminPath(teacher, '/admin/mcp')).toBe(true);
+    expect(navigationForModule('workbench', teacher).map(item => item.href)).toContain('/admin/mcp');
+
+    const rangeAuthor = member([], {
+      modules: ['workbench', 'range'],
+      permissionGrants: [{
+        scopeType: 'workspace',
+        scopeId: 'workspace-a',
+        permissions: ['module.workbench.access', 'module.range.access', 'platform.mcp.use', 'range.template.read'],
+      }],
+    });
+    expect(canAccessAdminPath(rangeAuthor, '/admin/mcp')).toBe(true);
+
+    const learner = member([], {
+      modules: ['assessment'],
+      permissionGrants: [{
+        scopeType: 'platform',
+        scopeId: '',
+        permissions: ['account.self.read', 'module.assessment.access', 'learning.task.participate'],
+      }],
+    });
+    expect(canAccessAdminPath(learner, '/admin/mcp')).toBe(false);
+  });
+
   it('keeps the authenticated account fallback and never infers display roles from authority', () => {
     const learner = member([], { modules: [] });
     expect(defaultAdminPath(learner)).toBe('/admin/account');

@@ -571,6 +571,17 @@ export type PlatformApiClientLike = {
   cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest): Promise<Record<string, unknown>>;
   openSingleInstanceVnc(id: string, payload?: SingleInstanceActionPayload): Promise<Record<string, unknown>>;
   packSingleInstanceImage(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
+  getMcpConfig?(): Promise<import('./mcp-management').McpManagementConfigView>;
+  getMcpStatus?(): Promise<{ enabled: boolean; serviceStatus: import('./mcp-management').McpServiceHealthStatus; updatedAt: string | null }>;
+  getMcpTools?(): Promise<{ enabled: boolean; canManage: boolean; summary: import('./mcp-management').McpManagementConfigView['summary']; groups: import('./mcp-management').McpToolGroupSummary[]; tools: import('./mcp-management').McpToolStateItem[] }>;
+  getMcpRuntimePolicy?(): Promise<import('./mcp-management').McpRuntimePolicySnapshot>;
+  updateMcpConfig?(payload: import('./mcp-management').UpdateMcpConfigInput): Promise<import('./mcp-management').McpManagementConfigView>;
+  listTeachingClasses?(query?: { search?: string; status?: string; page?: number; pageSize?: number }): Promise<unknown>;
+  listTeachingLearners?(query?: { classId?: string; search?: string; status?: string; page?: number; pageSize?: number }): Promise<unknown>;
+  listTeachingQuestions?(query?: { search?: string; type?: string; visibility?: string; page?: number; pageSize?: number }): Promise<unknown>;
+  listTeachingPapers?(query?: { search?: string; visibility?: string; page?: number; pageSize?: number }): Promise<unknown>;
+  listTeachingTasks?(query?: { classId?: string; search?: string; kind?: string; page?: number; pageSize?: number }): Promise<unknown>;
+  listTeachingInstances?(mode: 'single' | 'range', query?: { classId?: string; search?: string; page?: number; pageSize?: number }): Promise<unknown>;
 };
 
 export type AcrMatch = 'matched' | 'candidate' | 'ambiguous' | 'unmatched' | 'not_checked';

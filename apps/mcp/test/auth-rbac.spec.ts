@@ -44,4 +44,42 @@ describe('MCP current platform authorization', () => {
     expect(fetch.mock.calls.filter(call => String(call[0]).endsWith('/admin/session'))).toHaveLength(2);
   });
 
+  it('admits a teacher with platform.mcp.use and forwards platformPermissions while rejecting learners', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ active: true, sub: 'subject' }))
+      .mockResolvedValueOnce(Response.json({
+        id: 'teacher-1',
+        role: 'user',
+        rbacMode: 'enforce',
+        modules: ['workbench', 'teaching'],
+        cloudWorkspaceId: 'fixed-a',
+        permissionGrants: [{
+          scopeType: 'workspace',
+          scopeId: 'fixed-a',
+          permissions: ['module.workbench.access', 'module.teaching.access', 'platform.mcp.use', 'teaching.class.read'],
+        }],
+      }))
+      .mockResolvedValueOnce(Response.json({ active: true, sub: 'subject' }))
+      .mockResolvedValueOnce(Response.json({
+        id: 'learner-1',
+        role: 'user',
+        rbacMode: 'enforce',
+        modules: ['assessment'],
+        cloudWorkspaceId: 'fixed-a',
+        permissionGrants: [{
+          scopeType: 'platform',
+          scopeId: '',
+          permissions: ['module.assessment.access', 'learning.task.participate'],
+        }],
+      }));
+
+    const teacherAuth = await authenticateRequest(inbound);
+    expect(teacherAuth).not.toBeNull();
+    expect(teacherAuth?.extra?.platformPermissions).toContain('teaching.class.read');
+    expect(teacherAuth?.extra?.platformPermissions).toContain('platform.mcp.use');
+
+    const learnerAuth = await authenticateRequest(inbound);
+    expect(learnerAuth).toBeNull();
+  });
+
 });

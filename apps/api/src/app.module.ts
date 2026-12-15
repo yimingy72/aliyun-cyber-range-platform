@@ -115,6 +115,8 @@ import { RangeTemplatesService } from './admin/range-templates.service';
 import { ScenariosController } from './admin/scenarios.controller';
 import { SystemConfigController } from './admin/system-config.controller';
 import { SystemConfigService } from './admin/system-config.service';
+import { McpManagementController } from './admin/mcp-management.controller';
+import { McpManagementService } from './admin/mcp-management.service';
 import { ProvisionJobsController } from './admin/provision-jobs.controller';
 import { ProvisionJobsService } from './admin/provision-jobs.service';
 import { SingleInstanceNetworkService } from './admin/single-instance-network.service';
@@ -166,6 +168,7 @@ function resolveProjectRootDir() {
     RangesController,
     ProvisionJobsController,
     SystemConfigController,
+    McpManagementController,
     CloudAccountContextsController,
     CloudWorkspacesController,
     PlatformSessionController,
@@ -288,6 +291,7 @@ function resolveProjectRootDir() {
     SingleInstanceNetworkService,
     ProvisionJobsService,
     SystemConfigService,
+    McpManagementService,
     CidrPoolService,
     SingleInstanceNetworkBootstrapService,
     AliyunEcsResourceClient,
