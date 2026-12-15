@@ -99,7 +99,10 @@ export function apiPermissionRule(method: string, path: string, body?: Record<st
 }
 
 export function isWorkbenchResourceRoute(path: string) {
-  return path === '/admin/workbench/home' || path === '/admin/workbench/instances';
+  return path === '/admin/workbench/home'
+    || path === '/admin/workbench/instances'
+    || path === '/admin/workbench/templates'
+    || path === '/admin/workbench/images';
 }
 
 export function internallyAuthorizedRoute(method: string, path: string) {

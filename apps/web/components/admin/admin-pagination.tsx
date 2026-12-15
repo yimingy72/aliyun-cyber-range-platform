@@ -103,6 +103,7 @@ export function AdminPaginationControls({
   unknownLabel = '总数暂不可用',
   onPageSizeChange,
   navigationOnly = false,
+  compact = false,
   onPageSelect,
 }: {
   label: string;
@@ -114,6 +115,7 @@ export function AdminPaginationControls({
   unknownLabel?: string;
   onPageSizeChange?: (value: AdminPageSize) => void;
   navigationOnly?: boolean;
+  compact?: boolean;
   onPageSelect: (page: number) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -146,13 +148,13 @@ export function AdminPaginationControls({
   let summary: React.ReactNode = `共 ${pagination.totalItems} 条`;
   if (!isTotalKnown) summary = unknownLabel;
   else if (isPending) summary = <ContentActivity label={`正在加载第 ${pagination.page} 页，共 ${pagination.totalItems} 条`} />;
-  else if (pagination.totalPages > 1) summary = `${pagination.itemStart}–${pagination.itemEnd} 条，${summary}`;
+  else if (!compact && pagination.totalPages > 1) summary = `${pagination.itemStart}–${pagination.itemEnd} 条，${summary}`;
 
   return (
     <div role="group" aria-label={label} aria-busy={isPending || undefined} data-single-page={isTotalKnown && pagination.totalPages === 1 || undefined}
-      data-count-only={countOnly || undefined} className="admin-pagination" ref={root}>
-      {countOnly && !navigationOnly && <span className="admin-pagination-summary">{summary}</span>}
-      {!countOnly && !navigationOnly && <div className="admin-pagination-meta">
+      data-count-only={countOnly || undefined} data-compact={compact || undefined} className="admin-pagination" ref={root}>
+      {(countOnly || compact) && !navigationOnly && <span className="admin-pagination-summary">{summary}</span>}
+      {!countOnly && !compact && !navigationOnly && <div className="admin-pagination-meta">
         <span className="admin-pagination-summary">{summary}</span>
         {onPageSizeChange ? (
           <Select disabled={controlsDisabled} value={String(pageSize)} onValueChange={value => onPageSizeChange(parsePageSize(value))}>
@@ -184,7 +186,7 @@ export function AdminPaginationControls({
               onClick={event => { event.preventDefault(); selectPage(pagination.page + 1); }} /></PaginationItem>
           </PaginationContent>
         </Pagination>
-        {!navigationOnly && <div className="admin-pagination-jump">
+        {!navigationOnly && !compact && <div className="admin-pagination-jump">
           <label>
             到第
             <Input
