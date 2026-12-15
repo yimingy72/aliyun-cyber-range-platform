@@ -877,33 +877,77 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     );
                   }
 
-                  const hasBatchRows = pagedGroups.some(group => group.isBatch);
-                  const renderInstanceRow = (instance: ExtendedRangeInstance, indented = false) => {
+                  const toggleGroupExpanded = (groupId: string) => {
+                    setExpandedBatches(current =>
+                      current.includes(groupId) ? current.filter(id => id !== groupId) : [...current, groupId],
+                    );
+                  };
+                  const renderInstanceRow = (
+                    instance: ExtendedRangeInstance,
+                    options: { indented?: boolean; groupId?: string; expanded?: boolean; idSuffix?: string } = {},
+                  ) => {
+                    const { indented = false, groupId, expanded = false, idSuffix = '' } = options;
                     const fullAccess = canUseFullInstance(instance);
                     const canOpenDetail = canViewDetail(instance);
                     const name = getInstanceDisplayName(instance);
-                    const detailName = canOpenDetail ? <button id={`range-name-${instance.id}`} data-detail-opener="" type="button" title={name}
-                      className="block min-w-0 max-w-full cursor-pointer truncate text-left font-semibold admin-list-link"
-                      onClick={() => handleViewDetail(instance)}>{name}</button> : <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>;
+                    const detailName = canOpenDetail ? (
+                      <AdminDataTableText asChild className={styles.rangeNameTitle}>
+                        <button
+                          id={`range-name-${instance.id}${idSuffix}`}
+                          data-detail-opener=""
+                          type="button"
+                          title={name}
+                          className={`cursor-pointer admin-list-link ${styles.rangeNameLink}`}
+                          onClick={() => handleViewDetail(instance)}
+                        >
+                          {name}
+                        </button>
+                      </AdminDataTableText>
+                    ) : <AdminDataTableText className={styles.rangeNameTitle}>{name}</AdminDataTableText>;
                     const detailAction = canOpenDetail ? (
-                      <Button id={`range-detail-${instance.id}`} data-detail-opener="" onMouseEnter={() => prefetchDetail(instance)} onFocus={() => prefetchDetail(instance)} onClick={() => handleViewDetail(instance)} size="sm" type="button" variant="outline">查看详情</Button>
+                      <Button id={`range-detail-${instance.id}${idSuffix}`} data-detail-opener="" onMouseEnter={() => prefetchDetail(instance)} onFocus={() => prefetchDetail(instance)} onClick={() => handleViewDetail(instance)} size="sm" type="button" variant="outline">查看详情</Button>
                     ) : <span className="text-xs text-muted-foreground">仅列表可见</span>;
 
                     const fields = {
-                      name: <><div className={styles.rangeNamePrimary}>{!indented && hasBatchRows ? <span aria-hidden="true" className={styles.expandSpacer} /> : null}{detailName}</div><InstanceTeachingContext instance={instance} /></>,
+                      name: (
+                        <>
+                          <div className={styles.rangeNamePrimary}>
+                            {!indented && groupId ? (
+                              <Button
+                                aria-expanded={expanded}
+                                aria-label={`${expanded ? '收起' : '展开'}实例 ${name}`}
+                                className={styles.batchExpandButton}
+                                onClick={() => toggleGroupExpanded(groupId)}
+                                size="icon-xs"
+                                type="button"
+                                variant="ghost"
+                              >
+                                {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                              </Button>
+                            ) : null}
+                            {detailName}
+                            {!indented ? <BatchCountTag count={1} total={1} unit="套" /> : null}
+                          </div>
+                          <InstanceTeachingContext instance={instance} />
+                        </>
+                      ),
                       template: getInstanceTemplateLabel(instance),
                       status: <div className={styles.rangeStatusCell}><InstancePowerBadge instance={instance} /></div>,
                       createdAt: getInstanceCreatedAt(instance),
                       dnatPublicIp: instance.dnatPublicIp?.trim() || '暂无',
                       createdBy: instance.createdBy?.trim() || '未记录',
                     };
+                    const rowKey = idSuffix ? `${instance.id}${idSuffix}` : (groupId ?? instance.id);
+                    const rowKind = indented ? 'member' : 'single';
+                    const rowExpanded = !indented && expanded ? true : undefined;
                     if (listMode === 'history') {
                       const recentJob = jobsByInstanceId.get(instance.id);
                       const endedAt = recentJob?.finishedAt ?? recentJob?.startedAt ?? null;
 
                       return (
-                        <InstanceListRow key={instance.id} name={name} indented={indented} columns={tableColumns}
-                          data-row-kind={indented ? 'member' : undefined}
+                        <InstanceListRow key={rowKey} name={name} indented={indented} columns={tableColumns}
+                          data-expanded={rowExpanded}
+                          data-row-kind={rowKind}
                           visibleColumns={visibleColumns} summaryColumn="timeRange"
                           inlineColumns={indented ? ['dnatPublicIp', 'duration'] : ['duration', 'createdBy']}
                           fields={{
@@ -925,8 +969,9 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                       : pendingIntent ? '确认回收状态' : null;
 
                     return (
-                      <InstanceListRow key={instance.id} name={name} indented={indented} columns={tableColumns}
-                        data-row-kind={indented ? 'member' : undefined}
+                      <InstanceListRow key={rowKey} name={name} indented={indented} columns={tableColumns}
+                        data-expanded={rowExpanded}
+                        data-row-kind={rowKind}
                         visibleColumns={visibleColumns} summaryColumn="createdAt"
                         inlineColumns={indented ? ['dnatPublicIp', 'createdAt'] : ['template', 'createdBy']} fields={{
                           ...fields,
@@ -947,8 +992,15 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                   };
 
                   const rows = pagedGroups.flatMap(group => {
-                    if (!group.isBatch) return [renderInstanceRow(group.instances[0])];
-                    const first = group.instances[0], expanded = expandedBatches.includes(group.id);
+                    const expanded = expandedBatches.includes(group.id);
+                    if (!group.isBatch) {
+                      const instance = group.instances[0];
+                      return [
+                        renderInstanceRow(instance, { groupId: group.id, expanded }),
+                        ...(expanded ? [renderInstanceRow(instance, { indented: true, idSuffix: '-member' })] : []),
+                      ];
+                    }
+                    const first = group.instances[0];
                     const publicIps = [...new Set(group.instances.map(instance => instance.dnatPublicIp?.trim()).filter(Boolean))];
                     const endedAt = group.instances.map(instance => jobsByInstanceId.get(instance.id))
                       .map(job => job?.finishedAt ?? job?.startedAt).filter((value): value is string => Boolean(value))
@@ -962,11 +1014,10 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                       inlineColumns={listMode === 'history' ? ['duration', 'createdBy'] : ['template', 'createdBy']} fields={{
                         name: (
                           <div className={styles.rangeNamePrimary}>
-                            <Button aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}批次 ${group.name}`} className={styles.batchExpandButton} onClick={() => setExpandedBatches(current =>
-                              expanded ? current.filter(id => id !== group.id) : [...current, group.id])} size="icon-xs" type="button" variant="ghost">
+                            <Button aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}批次 ${group.name}`} className={styles.batchExpandButton} onClick={() => toggleGroupExpanded(group.id)} size="icon-xs" type="button" variant="ghost">
                               {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
                             </Button>
-                            <AdminDataTableText asChild className="font-semibold"><strong title={group.name}>{group.name}</strong></AdminDataTableText>
+                            <AdminDataTableText asChild className={styles.rangeNameTitle}><strong title={group.name}>{group.name}</strong></AdminDataTableText>
                             <BatchCountTag count={group.instances.length} total={group.quantity} unit="套" />
                           </div>
                         ),
@@ -987,7 +1038,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                                 onSelect={() => openBatchDestroy(group)}><Trash2 aria-hidden="true" />销毁整批</DropdownMenuItem> : undefined} /> : null}
                           </div>,
                       }} />;
-                    return [header, ...(expanded ? group.instances.map(instance => renderInstanceRow(instance, true)) : [])];
+                    return [header, ...(expanded ? group.instances.map(instance => renderInstanceRow(instance, { indented: true })) : [])];
                   });
 
                   return retainedErrorRow ? [retainedErrorRow, ...rows] : rows;
