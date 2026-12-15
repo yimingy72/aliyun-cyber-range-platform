@@ -33,7 +33,7 @@ const TeacherAccountDialog = dynamic(() => import('./teaching-teacher-account-di
   { loading: () => <ContentActivity label="正在打开教师账号操作" /> });
 
 const columns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '教师姓名', priority: 'primary', width: '18%', minWidth: '6rem' },
+  { id: 'name', label: '教师姓名', priority: 'primary', width: '18%', minWidth: '7.5rem' },
   { id: 'username', label: '用户名', priority: 'secondary', width: '20%', minWidth: '8.5rem' },
   { id: 'classes', label: '负责班级', priority: 'primary', width: '36%', minWidth: '6.5rem' },
   { id: 'status', label: '状态', priority: 'secondary', width: '10%', minWidth: '6rem' },
@@ -114,6 +114,7 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
       action={writable && <Button id="create-teaching-teacher" onClick={() => setAction({ kind: 'create' })}>新建教师</Button>} />
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
     <AdminPaginatedList className={`${styles.list} ${styles.teachers}`} scrollKey={returnTo} rowsReady={Boolean(data) && !error} footer={<AdminPaginationControls label="教师分页" pagination={getPagination(data?.total ?? 0, page, pageSize)}
+      displayTotal={(data?.total ?? 0) + (data?.pending.length ?? 0)}
       pageSize={pageSize} onPageSizeChange={value => { setPageSize(value); updateFilters(1, { pageSize: String(value) }); }} onPageSelect={updateFilters}
       isTotalKnown={Boolean(data) && !error} isPending={!data && allowed && !error} />}>
       <AdminDataTable label="教师" columns={columns}>{tableColumns => <>
@@ -204,8 +205,12 @@ function TeacherRow({ name, username, classes, availableClasses, canManageClasse
   return <TableRow>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
     {column.id === 'name' && <>
       <AdminDataTableText>{name || '—'}</AdminDataTableText>
-      <div className="grid justify-items-start gap-1 @min-[45rem]:hidden">
-        {username !== name && <span className="font-mono text-xs text-muted-foreground whitespace-normal wrap-anywhere">{username}</span>}
+      <div className="mt-0.5 grid min-w-0 max-w-full justify-items-start gap-1 @min-[45rem]:hidden">
+        {username && username !== name && (
+          <span className="block max-w-full truncate font-mono text-xs text-muted-foreground" title={username}>
+            {username}
+          </span>
+        )}
         {badge}
       </div>
     </>}

@@ -308,7 +308,6 @@ html[data-platform-theme='data-dense'] {
   & [data-slot='table-body'] > [data-slot='table-row']:is(:hover, :has([aria-expanded='true'])) { --admin-row-surface: var(--accent); }
   & [data-slot='table-body'] > [data-slot='table-row'][data-state='selected'] { --admin-row-surface: color-mix(in srgb, var(--primary) 12%, var(--card)); }
   & [data-slot='admin-data-table-frame'] td[data-column-id] { box-shadow: none; }
-  & .admin-paginated-list { flex: 0 1 auto; grid-template-rows: minmax(0, auto) auto; align-content: start; }
   & .admin-pagination { font-size: 12px; }
 
   & :is([data-slot='badge'], .admin-pill) {

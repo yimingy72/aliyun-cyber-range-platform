@@ -93,6 +93,7 @@ describe('TeachingTeachersScreen UX upgrades', () => {
     mocks.readTeacherPassword.mockRejectedValueOnce(new AdminApiError(409, '没有可显示的密码保存记录。', { code: 'PASSWORD_RECORD_UNAVAILABLE' }));
     render(<TeachingTeachersScreen />);
     const activeRow = await screen.findByRole('row', { name: /os_teacher_1585/ });
+    expect(screen.getByText('共 2 条')).toBeTruthy();
     expect(within(activeRow).getByRole('button', { name: '查看密码' })).toBeTruthy();
     expect(within(activeRow).queryByRole('button', { name: '编辑' })).toBeNull();
 
@@ -137,6 +138,25 @@ describe('TeachingTeachersScreen UX upgrades', () => {
     await waitFor(() => expect(mocks.unbindClassTeacher).toHaveBeenCalledWith(
       expect.any(String), 'admin-token', 'class-a', 'teacher-1', false, expect.objectContaining({ workspaceId: 'space-a' }),
     ));
+  });
+
+  it('shows a clear scroll cue when managing more than 4 classes', async () => {
+    const manyClasses = Array.from({ length: 6 }, (_, index) => ({
+      id: `class-many-${index}`,
+      name: `实训班级-${index + 1}`,
+    }));
+    mocks.teachers.mockResolvedValueOnce({
+      items: [{ ...teacherRow, classes: manyClasses }],
+      pending: [],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+    render(<TeachingTeachersScreen />);
+    const activeRow = await screen.findByRole('row', { name: /os_teacher_1585/ });
+    fireEvent.click(within(activeRow).getByRole('button', { name: '管理OpenStack 实训导师负责的全部 6 个班级' }));
+    const popover = await screen.findByRole('dialog', { name: 'OpenStack 实训导师的负责班级管理' });
+    expect(within(popover).getByText('向下滚动查看更多班级')).toBeTruthy();
   });
 
   it('shows pending_verification teachers with 查看进度 and exposes reconcile action for platform admins', async () => {

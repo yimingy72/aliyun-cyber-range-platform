@@ -167,15 +167,15 @@ export function TeachingInlineClassPopover({
           </div>
         ) : null}
 
-        <div className="max-h-44 overflow-y-auto">
+        <div className="max-h-36 overflow-y-auto [scrollbar-gutter:stable] [scrollbar-width:thin]">
           {classes.length ? (
-            <ul className="divide-y divide-border/60">
+            <ul>
               {classes.map(item => {
                 const href = classHref?.(item.id);
                 const removable = canManage && (!canRemoveClass || canRemoveClass(item.id));
                 const isRemoving = busyId === `remove:${item.id}`;
                 return (
-                  <li key={item.id} className="flex items-center justify-between gap-2 px-3 py-1.5 text-sm">
+                  <li key={item.id} className="box-border flex h-9 items-center justify-between gap-2 border-b border-border/60 px-3 text-sm last:border-b-0">
                     {href ? (
                       <AdminRouteLink
                         className="min-w-0 flex-1 truncate admin-list-link text-foreground hover:text-primary focus-visible:underline"
@@ -211,6 +211,12 @@ export function TeachingInlineClassPopover({
             </p>
           )}
         </div>
+        {classes.length > 4 ? (
+          <div className="flex items-center justify-between border-t border-border/60 bg-muted/25 px-3 py-1 text-[11px] text-muted-foreground">
+            <span>向下滚动查看更多班级</span>
+            <span className="font-mono tabular-nums">共 {classes.length} 班</span>
+          </div>
+        ) : null}
 
         {canManage ? (
           <div className="grid gap-2 border-t border-border bg-muted/20 p-2.5">
@@ -225,13 +231,13 @@ export function TeachingInlineClassPopover({
                 onChange={event => setSearch(event.target.value)}
               />
             </div>
-            <div className="max-h-36 overflow-y-auto">
+            <div className="max-h-32 overflow-y-auto [scrollbar-width:thin]">
               {addableClasses.length ? (
-                <ul className="grid gap-1">
+                <ul className="grid">
                   {addableClasses.map(item => {
                     const isAdding = busyId === `add:${item.id}`;
                     return (
-                      <li key={item.id} className="flex items-center justify-between gap-2 rounded-[var(--radius)] px-2 py-1 text-xs hover:bg-accent/50">
+                      <li key={item.id} className="box-border flex h-8 items-center justify-between gap-2 rounded-[var(--radius)] px-2 text-xs hover:bg-accent/50">
                         <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
                         <Button
                           type="button"

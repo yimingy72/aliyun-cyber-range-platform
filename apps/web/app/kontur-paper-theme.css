@@ -527,7 +527,6 @@ html[data-platform-theme='kontur-paper'] {
     --admin-row-surface: color-mix(in srgb, var(--area-surface, var(--kontur-green-tint)) 55%, var(--kontur-card));
   }
   & [data-slot='admin-data-table-frame'] td[data-column-id] { box-shadow: none; }
-  & .admin-paginated-list { flex: 0 1 auto; grid-template-rows: minmax(0, auto) auto; align-content: start; }
   & .admin-pagination { font-size: 12px; color: var(--kontur-muted); }
 
   /* Status badges & pills: KONTUR StageChip style */
