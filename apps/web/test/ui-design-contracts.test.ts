@@ -153,5 +153,21 @@ describe('UI design and navigation contracts (replaces prose design rules)', () 
     expect(dialog).toContain('*:[a]:no-underline');
     expect(dialog).toContain('*:[a]:hover:underline');
     expect(dialog).toContain('*:[a]:focus-visible:underline');
+
+    const rangeInstancesScreen = readFileSync(
+      resolve(process.cwd(), 'components/admin/range-instances-screen.tsx'),
+      'utf8',
+    );
+    expect(rangeInstancesScreen).not.toMatch(/(?:^|[\s"'`])underline(?=[\s"'`]|$)/);
+    expect(rangeInstancesScreen).toContain('admin-list-link');
+
+    const instanceListCss = readFileSync(
+      resolve(process.cwd(), 'components/admin/instance-list.module.css'),
+      'utf8',
+    );
+    expect(instanceListCss).toContain('.rangeNameLink {');
+    expect(instanceListCss).toContain('text-decoration-line: none;');
+    expect(instanceListCss).toContain('.rangeNameLink:focus-visible');
+    expect(instanceListCss).toContain('.rangeNameLink:hover:not(:disabled)');
   });
 });
