@@ -18,15 +18,15 @@ import {
 } from '@/lib/platform-theme';
 
 describe('UI design and navigation contracts (replaces prose design rules)', () => {
-  it('retains data-dense (default), cel, and kontur-paper themes and falls back retired classic to data-dense', () => {
-    expect(Object.keys(PLATFORM_THEMES)).toEqual(['data-dense', 'cel', 'kontur-paper']);
-    expect(DEFAULT_PLATFORM_THEME).toBe('data-dense');
+  it('retains kontur-paper (default), data-dense, and cel themes and falls back retired classic to kontur-paper', () => {
+    expect(Object.keys(PLATFORM_THEMES)).toEqual(['kontur-paper', 'data-dense', 'cel']);
+    expect(DEFAULT_PLATFORM_THEME).toBe('kontur-paper');
+    expect(resolvePlatformTheme('kontur-paper')).toBe('kontur-paper');
     expect(resolvePlatformTheme('data-dense')).toBe('data-dense');
     expect(resolvePlatformTheme('cel')).toBe('cel');
-    expect(resolvePlatformTheme('kontur-paper')).toBe('kontur-paper');
-    expect(resolvePlatformTheme('classic')).toBe('data-dense');
-    expect(resolvePlatformTheme(undefined)).toBe('data-dense');
-    expect(resolvePlatformTheme(null)).toBe('data-dense');
+    expect(resolvePlatformTheme('classic')).toBe('kontur-paper');
+    expect(resolvePlatformTheme(undefined)).toBe('kontur-paper');
+    expect(resolvePlatformTheme(null)).toBe('kontur-paper');
   });
 
   it('enforces exact Cel Shading CSS tokens and focus visibility', () => {

@@ -13,7 +13,7 @@ function ThemeProbe() {
 beforeEach(() => {
   setItem.mockReset();
   vi.stubGlobal('localStorage', { setItem, getItem: vi.fn(() => null) });
-  document.documentElement.dataset.platformTheme = 'data-dense';
+  document.documentElement.dataset.platformTheme = 'kontur-paper';
 });
 
 afterEach(() => {
@@ -22,7 +22,7 @@ afterEach(() => {
   delete document.documentElement.dataset.platformTheme;
 });
 
-const themeOrder: PlatformTheme[] = ['data-dense', 'cel', 'kontur-paper'];
+const themeOrder: PlatformTheme[] = ['kontur-paper', 'data-dense', 'cel'];
 
 describe('platform theme menu', () => {
   it.each(themeOrder)('restores %s and switches all subscribers through its portal menu', async theme => {
@@ -35,7 +35,7 @@ describe('platform theme menu', () => {
     const menu = await screen.findByRole('menu', { name: '切换主题' });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(view.container.contains(menu)).toBe(false);
-    expect(screen.getAllByRole('menuitemradio')).toHaveLength(3);
+    expect(screen.getAllByRole('menuitemradio').map(item => item.textContent)).toEqual(['纸感台账', '数据密集', '赛璐璐']);
     expect(screen.queryByText('经典')).toBeNull();
     expect(screen.getByRole('menuitemradio', { name: PLATFORM_THEMES[theme] }).getAttribute('aria-checked')).toBe('true');
 
@@ -50,22 +50,22 @@ describe('platform theme menu', () => {
     setItem.mockImplementation(() => { throw new Error('Storage is blocked'); });
     render(<><PlatformThemeMenu /><ThemeProbe /></>);
     fireEvent.keyDown(screen.getByRole('button', { name: '切换主题' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: '纸感台账' }));
-    expect(document.documentElement.dataset.platformTheme).toBe('kontur-paper');
-    expect(screen.getByTestId('active-theme').textContent).toBe('kontur-paper');
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: '数据密集' }));
+    expect(document.documentElement.dataset.platformTheme).toBe('data-dense');
+    expect(screen.getByTestId('active-theme').textContent).toBe('data-dense');
   });
 
   it.each([
+    { key: PLATFORM_THEME_KEY, newValue: 'kontur-paper', expected: 'kontur-paper' },
     { key: PLATFORM_THEME_KEY, newValue: 'data-dense', expected: 'data-dense' },
     { key: PLATFORM_THEME_KEY, newValue: 'cel', expected: 'cel' },
-    { key: PLATFORM_THEME_KEY, newValue: 'kontur-paper', expected: 'kontur-paper' },
-    { key: PLATFORM_THEME_KEY, newValue: 'classic', expected: 'data-dense' },
-    { key: PLATFORM_THEME_KEY, newValue: 'invalid', expected: 'data-dense' },
-    { key: PLATFORM_THEME_KEY, newValue: null, expected: 'data-dense' },
-    { key: null, newValue: null, expected: 'data-dense' },
-    { key: 'unrelated-key', newValue: 'cel', expected: 'kontur-paper' },
+    { key: PLATFORM_THEME_KEY, newValue: 'classic', expected: 'kontur-paper' },
+    { key: PLATFORM_THEME_KEY, newValue: 'invalid', expected: 'kontur-paper' },
+    { key: PLATFORM_THEME_KEY, newValue: null, expected: 'kontur-paper' },
+    { key: null, newValue: null, expected: 'kontur-paper' },
+    { key: 'unrelated-key', newValue: 'data-dense', expected: 'cel' },
   ])('applies storage changes for $key / $newValue as $expected', ({ key, newValue, expected }) => {
-    document.documentElement.dataset.platformTheme = 'kontur-paper';
+    document.documentElement.dataset.platformTheme = 'cel';
     render(<ThemeProbe />);
     act(() => window.dispatchEvent(new StorageEvent('storage', { key, newValue })));
     expect(document.documentElement.dataset.platformTheme).toBe(expected);
@@ -73,10 +73,10 @@ describe('platform theme menu', () => {
     expect(setItem).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'classic', 'invalid'])('uses data-dense when the root theme is %s', theme => {
+  it.each([undefined, 'classic', 'invalid'])('uses kontur-paper when the root theme is %s', theme => {
     if (theme === undefined) delete document.documentElement.dataset.platformTheme;
     else document.documentElement.dataset.platformTheme = theme;
     render(<ThemeProbe />);
-    expect(screen.getByTestId('active-theme').textContent).toBe('data-dense');
+    expect(screen.getByTestId('active-theme').textContent).toBe('kontur-paper');
   });
 });

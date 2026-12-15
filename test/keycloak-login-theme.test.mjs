@@ -52,12 +52,37 @@ test('uses the blue workbench login treatment instead of the retired green gradi
   assert.doesNotMatch(stylesheet, /linear-gradient\(|#214d46|#183230|border-radius: 24px|border-radius: 14px/);
 });
 
-test('defaults Keycloak login theme to data-dense and supports kontur-paper', () => {
+test('defaults Keycloak login theme to kontur-paper and supports query passthrough', () => {
   const themeScript = fs.readFileSync(
     new URL('../infra/keycloak/themes/cyber-range/login/resources/js/platform-theme.js', import.meta.url),
     'utf8',
   );
-  assert.match(template, /data-platform-theme="data-dense"/);
-  assert.match(themeScript, /'data-dense',\s*'cel',\s*'kontur-paper'/);
+  assert.match(template, /data-platform-theme="kontur-paper"/);
+  assert.match(themeScript, /'kontur-paper',\s*'data-dense',\s*'cel'/);
+  assert.match(themeScript, /supported\.includes\(saved\)\s*\?\s*saved\s*:\s*'kontur-paper'/);
   assert.match(stylesheet, /html\[data-platform-theme="kontur-paper"\]/);
+
+  const runScript = (search, savedValue = null) => {
+    const store = new Map(savedValue === null ? [] : [['range-platform-theme', savedValue]]);
+    const root = { dataset: { platformTheme: 'kontur-paper' } };
+    const localStorage = {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => { store.set(key, String(value)); },
+    };
+    new Function('location', 'localStorage', 'document', themeScript)(
+      { search },
+      localStorage,
+      { documentElement: root },
+    );
+    return { theme: root.dataset.platformTheme, saved: localStorage.getItem('range-platform-theme') };
+  };
+
+  assert.deepEqual(runScript(''), { theme: 'kontur-paper', saved: null });
+  assert.deepEqual(runScript('', 'classic'), { theme: 'kontur-paper', saved: 'classic' });
+  assert.deepEqual(runScript('', 'data-dense'), { theme: 'data-dense', saved: 'data-dense' });
+  assert.deepEqual(runScript('', 'cel'), { theme: 'cel', saved: 'cel' });
+  assert.deepEqual(runScript('?platform_theme=data-dense'), { theme: 'data-dense', saved: 'data-dense' });
+  assert.deepEqual(runScript('?platform_theme=cel'), { theme: 'cel', saved: 'cel' });
+  assert.deepEqual(runScript('?platform_theme=kontur-paper', 'cel'), { theme: 'kontur-paper', saved: 'kontur-paper' });
+  assert.deepEqual(runScript('?platform_theme=classic'), { theme: 'kontur-paper', saved: null });
 });
