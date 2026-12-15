@@ -320,13 +320,19 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       where: {
         cloudWorkspaceId,
         ...(poolId ? { poolId } : {}),
-        state: { notIn: ['destroyed', 'provisioning', 'failed'] },
-        healthy: true,
+        state: { not: 'destroyed' },
       },
       orderBy: [{ createdAt: 'asc' }],
     });
     let hydrated = 0;
     for (const row of rows) {
+      // Always reserve hostKey sequence for non-destroyed rows (including failed/provisioning) so restarts never overwrite uncleaned novaServerId rows.
+      if (typeof this.poolService.reserveHostKey === 'function') {
+        this.poolService.reserveHostKey(row.hostKey);
+      }
+      if (row.state === 'provisioning' || row.state === 'failed' || !row.healthy || !row.dockerEndpoint) {
+        continue;
+      }
       if (this.hydratePersistedRowIntoPool(row)) {
         hydrated += 1;
       }
@@ -423,16 +429,28 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       ...(existing?.deploymentDetails ?? {}),
       ...(extra?.deploymentDetails ?? {}),
     };
+    const priorHistory = Array.isArray(mergedDetails.stateHistory)
+      ? [...(mergedDetails.stateHistory as Array<{ state: string; at: string }>)]
+      : [];
+    const neverStarted =
+      Boolean(existing) &&
+      (existing!.hostKey === 'pending' ||
+        mergedDetails.neverStarted === true ||
+        ((existing!.status === 'creating' || existing!.status === 'failed') && priorHistory.length === 0));
+
     if (status === 'active' || status === 'stopped') {
-      const priorHistory = Array.isArray(mergedDetails.stateHistory)
-        ? [...(mergedDetails.stateHistory as Array<{ state: string; at: string }>)]
-        : [];
       const nextState = status === 'stopped' ? 'stopped' : 'running';
       const last = priorHistory[priorHistory.length - 1];
       if (!last || last.state !== nextState) {
         priorHistory.push({ state: nextState, at: now.toISOString() });
       }
       mergedDetails.stateHistory = priorHistory;
+    }
+
+    let effectiveBillingEndAt = extra?.billingEndAt;
+    if (status === 'released' && neverStarted && existing) {
+      mergedDetails.neverStarted = true;
+      effectiveBillingEndAt = existing.billingStartAt;
     }
 
     await this.prisma.containerHostLease.updateMany({
@@ -445,11 +463,11 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         status,
         deploymentDetails: mergedDetails as Prisma.InputJsonValue,
         ...(extra?.releasedAt ? { releasedAt: extra.releasedAt } : {}),
-        ...(extra?.billingEndAt ? { billingEndAt: extra.billingEndAt } : {}),
+        ...(effectiveBillingEndAt ? { billingEndAt: effectiveBillingEndAt } : {}),
       },
     });
 
-    if (existing) {
+    if (existing && !neverStarted && status !== 'creating' && status !== 'failed') {
       await this.syncContainerBillingLedger(cloudWorkspaceId, {
         instanceId: existing.instanceId,
         ownerUserId: existing.ownerUserId,
@@ -457,7 +475,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         leaseKind: existing.leaseKind,
         deploymentDetails: mergedDetails,
         billingStartAt: existing.billingStartAt,
-        billingEndAt: extra?.billingEndAt ?? (status === 'released' ? now : existing.billingEndAt),
+        billingEndAt: effectiveBillingEndAt ?? (status === 'released' ? now : existing.billingEndAt),
         status,
       });
     }
@@ -560,7 +578,13 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
 
   async listLeasesForBilling(cloudWorkspaceId: string): Promise<PersistedContainerHostLease[]> {
     const all = await this.listLeases(cloudWorkspaceId, { includeReleased: true });
-    return all.filter((lease) => lease.status !== 'creating' && lease.status !== 'failed');
+    return all.filter(
+      (lease) =>
+        lease.status !== 'creating' &&
+        lease.status !== 'failed' &&
+        lease.hostKey !== 'pending' &&
+        lease.deploymentDetails?.neverStarted !== true,
+    );
   }
 
   async findActiveLeaseByInstanceId(
@@ -699,12 +723,6 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     externalAccess: PlannedSingleContainerExternalAccess;
     ownerUsername?: string;
   }): Promise<{ updated: boolean }> {
-    if (input.host) {
-      await this.upsertHostNode(input.cloudWorkspaceId, input.host, {
-        stateOverride: 'ready',
-        roleOverride: input.host.role ?? input.host.state,
-      });
-    }
     const hostNode = await this.prisma.containerHostPoolNode.findFirst({
       where: {
         cloudWorkspaceId: input.cloudWorkspaceId,
@@ -737,6 +755,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       stateHistory: [{ state: 'running', at: now.toISOString() }],
     };
 
+    // P1-3: Conditionally transition creating -> active FIRST before upserting host state or billing,
+    // so a lease cancelled/destroyed mid-launch never resurrects a destroyed dedicated host as ready.
     const result = await this.prisma.containerHostLease.updateMany({
       where: {
         id: input.leaseId,
@@ -754,6 +774,13 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
     });
     if (result.count > 0) {
+      const latestHost = this.poolService?.getHost?.(input.container.hostKey) ?? input.host;
+      if (latestHost && latestHost.state !== 'destroyed') {
+        await this.upsertHostNode(input.cloudWorkspaceId, latestHost, {
+          stateOverride: 'ready',
+          roleOverride: latestHost.role ?? latestHost.state,
+        });
+      }
       await this.syncContainerBillingLedger(input.cloudWorkspaceId, {
         instanceId: input.container.instanceId,
         ownerUserId: input.container.ownerId ?? null,

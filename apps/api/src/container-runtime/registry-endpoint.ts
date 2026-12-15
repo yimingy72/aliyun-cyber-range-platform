@@ -1,16 +1,46 @@
+const HOSTNAME_PORT_PATTERN =
+  /^([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::(\d{1,5}))?$/;
+const IPV6_HOST_PORT_PATTERN = /^(\[[0-9A-Fa-f:]+\])(?::(\d{1,5}))?$/;
+
+function isValidPortString(portStr?: string): boolean {
+  if (portStr === undefined) return true;
+  if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
+  const port = Number.parseInt(portStr, 10);
+  return port >= 1 && port <= 65535;
+}
+
+function validateBareHostPort(candidate: string): string | null {
+  if (!candidate || /[\s@#?]/.test(candidate)) return null;
+  const ipv6Match = IPV6_HOST_PORT_PATTERN.exec(candidate);
+  if (ipv6Match) {
+    return isValidPortString(ipv6Match[2]) ? candidate : null;
+  }
+  const hostMatch = HOSTNAME_PORT_PATTERN.exec(candidate);
+  if (!hostMatch) return null;
+  if (hostMatch[1]!.includes('..')) return null;
+  return isValidPortString(hostMatch[2]) ? candidate : null;
+}
+
 export function extractRegistryHostPort(raw?: string | null): string | null {
   const trimmed = raw?.trim();
-  if (!trimmed) return null;
-  if (/^https?:\/\//i.test(trimmed)) {
+  if (!trimmed || /[\s@#?]/.test(trimmed)) return null;
+
+  if (trimmed.includes('://')) {
+    if (!/^https?:\/\//i.test(trimmed)) return null;
     try {
       const parsed = new URL(trimmed);
-      return parsed.host || null;
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+      return validateBareHostPort(parsed.host);
     } catch {
       return null;
     }
   }
-  const stripped = trimmed.replace(/^\/+|\/.*$/g, '').trim();
-  return stripped || null;
+
+  // Reject non-http schemes like "ftp:host" or "javascript:alert(1)" where ':' is not followed by a valid port
+  const slashIdx = trimmed.indexOf('/');
+  const hostPortPart = slashIdx >= 0 ? trimmed.slice(0, slashIdx) : trimmed;
+  return validateBareHostPort(hostPortPart);
 }
 
 export function resolveRegistryApiUrl(env: NodeJS.ProcessEnv = process.env): string {

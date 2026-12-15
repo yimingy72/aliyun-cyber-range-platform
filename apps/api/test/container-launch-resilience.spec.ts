@@ -7,6 +7,7 @@ import {
   ContainerHostPoolPersistenceService,
   ContainerHostPoolService,
   ContainerRuntimeController,
+  extractRegistryHostPort,
   rewritePrivateRegistryImageRef,
   type ContainerHostRecord,
   type DockerMtlsClientLike,
@@ -443,5 +444,457 @@ describe('OpenStack single container launch resilience (pull host rewrite, host 
       expect(destroyed).toMatchObject({ ok: true, status: 'released' });
       expect(failedLease.status).toBe('released');
     });
+  });
+
+  it('P1-1: releasing a never-started creating/failed lease skips billing ledger and excludes it from listLeasesForBilling', async () => {
+    const startAt = new Date('2026-12-15T01:00:00Z');
+    const leases: any[] = [
+      {
+        id: 'lease-never-started-fail',
+        cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+        hostPoolNodeId: null,
+        hostKey: 'pending',
+        leaseKind: 'single_isolated',
+        instanceId: 'ctr-never-started',
+        ownerUserId: 'admin-1',
+        deploymentDetails: { displayName: 'Failed', status: 'failed', errorMessage: 'pull failed' },
+        reservedPortIds: [],
+        externalAccess: { mode: 'none' },
+        billingStartAt: startAt,
+        billingEndAt: null,
+        status: 'failed',
+        releasedAt: null,
+        createdAt: startAt,
+        updatedAt: startAt,
+      },
+      {
+        id: 'lease-ran-ok',
+        cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+        hostPoolNodeId: 'node-1',
+        hostKey: 'mac-lab-pool-single-001',
+        leaseKind: 'single_isolated',
+        instanceId: 'ctr-ran-ok',
+        ownerUserId: 'admin-1',
+        deploymentDetails: {
+          displayName: 'Ran OK',
+          status: 'running',
+          stateHistory: [{ state: 'running', at: startAt.toISOString() }],
+        },
+        reservedPortIds: [],
+        externalAccess: { mode: 'none' },
+        billingStartAt: startAt,
+        billingEndAt: new Date('2026-12-15T02:00:00Z'),
+        status: 'released',
+        releasedAt: new Date('2026-12-15T02:00:00Z'),
+        createdAt: startAt,
+        updatedAt: startAt,
+      },
+    ];
+    const billingCreate = jest.fn();
+    const billingUpdate = jest.fn();
+    const prismaMock = {
+      cloudWorkspace: { findUnique: jest.fn(async () => ({ accountUid: 'acct-1' })) },
+      billingLedgerResource: {
+        findFirst: jest.fn(async () => null),
+        create: billingCreate,
+        update: billingUpdate,
+      },
+      containerHostLease: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          leases.find((l) => l.instanceId === where.instanceId && l.status !== 'released') ?? null,
+        ),
+        findMany: jest.fn(async () => leases),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const row = leases.find((l) => l.instanceId === where.instanceId && l.status !== 'released');
+          if (!row) return { count: 0 };
+          Object.assign(row, data);
+          return { count: 1 };
+        }),
+      },
+      platformUser: { findMany: jest.fn(async () => []) },
+    };
+
+    const persistence = new ContainerHostPoolPersistenceService(prismaMock as any);
+    const releaseNow = new Date('2026-12-15T03:00:00Z');
+    await persistence.updateLeaseStatus(OS_SCOPE.cloudWorkspaceId, 'ctr-never-started', 'released', {
+      releasedAt: releaseNow,
+      billingEndAt: releaseNow,
+    });
+
+    expect(billingCreate).not.toHaveBeenCalled();
+    expect(billingUpdate).not.toHaveBeenCalled();
+    expect(leases[0].billingEndAt).toEqual(startAt);
+    expect(leases[0].deploymentDetails.neverStarted).toBe(true);
+
+    const billable = await persistence.listLeasesForBilling(OS_SCOPE.cloudWorkspaceId);
+    expect(billable.map((l) => l.instanceId)).toEqual(['ctr-ran-ok']);
+  });
+
+  it('P1-2: notifies host destruction/failure across destroyRangeContainers, reconcileIdlePool (tiered & plain), and rollbackRangeLease', async () => {
+    const destroyedKeys: string[] = [];
+    const failedCalls: Array<{ hostKey: string; cleanedUp: boolean }> = [];
+    const baseTime = new Date('2026-12-15T00:00:00Z');
+    let failNextDestroy = false;
+
+    const makeHost = (hostKey: string, state: ContainerHostRecord['state'], extra: Partial<ContainerHostRecord> = {}): ContainerHostRecord => ({
+      hostKey,
+      instanceId: `srv-${hostKey}`,
+      poolId: 'pool-p12',
+      managementPortId: `port-${hostKey}`,
+      managementIp: '10.90.0.10',
+      dockerEndpoint: 'https://10.90.0.10:2376',
+      availabilityZone: 'nova',
+      role: state,
+      state,
+      usernsRemapEnabled: false,
+      leasedRangeInstanceId: null,
+      leasedSingleInstanceId: null,
+      activeSingleContainerIds: [],
+      allocatedProxyPorts: {},
+      allocatedTcpForwardPorts: {},
+      attachedZonePorts: {},
+      createdAt: baseTime.toISOString(),
+      lastUsedAt: baseTime.toISOString(),
+      healthy: true,
+      ...extra,
+    });
+
+    const driver: OpenStackContainerHostDriver = {
+      provisionWarmHost: jest.fn(),
+      destroyHost: jest.fn(async () => {
+        if (failNextDestroy) {
+          failNextDestroy = false;
+          throw new Error('Nova 503');
+        }
+      }),
+      attachPortToHost: jest.fn(async (_id, portId) => ({ portId, macAddress: 'fa:16:3e:00:00:01', linuxInterfaceName: 'eth1' })),
+      detachPortFromHost: jest.fn(async () => undefined),
+    };
+
+    let failCreateContainer = false;
+    const dockerClient: DockerMtlsClientLike = {
+      ping: jest.fn(async () => true),
+      pullImage: jest.fn(async (image) => ({ image, statusLines: [] })),
+      createIpvlanNetwork: jest.fn(async () => ({ id: 'net-ipvlan-1' })),
+      createIsolatedBridgeNetwork: jest.fn(async () => ({ id: 'net-br-1' })),
+      removeNetwork: jest.fn(async () => undefined),
+      createContainer: jest.fn(async () => {
+        if (failCreateContainer) throw new Error('container create boom');
+        return { id: 'ctr-range-1', warnings: [] };
+      }),
+      startContainer: jest.fn(async () => undefined),
+      stopContainer: jest.fn(async () => undefined),
+      restartContainer: jest.fn(async () => undefined),
+      removeContainer: jest.fn(async () => undefined),
+      inspectContainer: jest.fn(async () => ({ Id: 'ctr-range-1', Name: 'c', State: { Pid: 1234 } })),
+      listContainers: jest.fn(async () => []),
+      commitContainer: jest.fn(),
+      pushImage: jest.fn(),
+      inspectNetwork: jest.fn(),
+      createExec: jest.fn(),
+      startExecStream: jest.fn(),
+      resizeExec: jest.fn(),
+      inspectExec: jest.fn(),
+      close: jest.fn(),
+    };
+
+    const pool = new ContainerHostPoolService(
+      { poolId: 'pool-p12', minWarmHosts: 0, maxPoolHosts: 10, idleTtlMs: 60_000, maxSingleContainersPerHost: 8 },
+      driver,
+      () => dockerClient,
+      () => baseTime,
+    );
+    pool.setHostLifecycleObserver({
+      onHostDestroyed: async (hostKey) => { destroyedKeys.push(hostKey); },
+      onHostProvisionFailed: async (host, info) => { failedCalls.push({ hostKey: host.hostKey, cleanedUp: info.cleanedUp }); },
+    });
+
+    const zones = [{ zoneKey: 'dmz', cidr: '192.168.10.0/24', gatewayIp: '192.168.10.1' }];
+    const rangeNodes: OpenStackContainerNodeSpec[] = [
+      { nodeKey: 'web', name: 'web', image: 'nginx:alpine', zoneKey: 'dmz', fixedIp: '192.168.10.20', subnetCidr: '192.168.10.0/24' },
+    ];
+    const precreated = {
+      dmz: { zoneKey: 'dmz', portId: 'p-1', macAddress: 'fa:16:3e:00:00:01', networkId: 'n-1', subnetId: 's-1', noFixedIp: true as const },
+    };
+
+    // 1. destroyRangeContainers notifies onHostDestroyed
+    pool.registerHost(makeHost('warm-range-ok', 'warm'));
+    await pool.leaseHostForRange({
+      rangeInstanceId: 'range-ok',
+      cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+      networkZones: zones,
+      containerNodes: rangeNodes,
+      precreatedHostZonePorts: precreated,
+    });
+    await pool.destroyRangeContainers('range-ok');
+    expect(destroyedKeys).toContain('warm-range-ok');
+
+    // 2. rollbackRangeLease notifies onHostDestroyed when cleanup succeeds, and onHostProvisionFailed when destroyHost fails
+    failCreateContainer = true;
+    pool.registerHost(makeHost('warm-rb-ok', 'warm'));
+    await expect(
+      pool.leaseHostForRange({
+        rangeInstanceId: 'range-rb-ok',
+        cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+        networkZones: zones,
+        containerNodes: rangeNodes,
+        precreatedHostZonePorts: precreated,
+      }),
+    ).rejects.toThrow('container create boom');
+    expect(destroyedKeys).toContain('warm-rb-ok');
+
+    pool.registerHost(makeHost('warm-rb-fail', 'warm'));
+    failNextDestroy = true;
+    await expect(
+      pool.leaseHostForRange({
+        rangeInstanceId: 'range-rb-fail',
+        cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+        networkZones: zones,
+        containerNodes: rangeNodes,
+        precreatedHostZonePorts: precreated,
+      }),
+    ).rejects.toThrow('container create boom');
+    expect(failedCalls).toContainEqual({ hostKey: 'warm-rb-fail', cleanedUp: false });
+
+    // 3. reconcileIdlePool (plain warm) notifies onHostDestroyed
+    pool.registerHost(makeHost('warm-idle-plain', 'warm'));
+    await pool.reconcileIdlePool(new Date(baseTime.getTime() + 120_000));
+    expect(destroyedKeys).toContain('warm-idle-plain');
+
+    // 4. reconcileIdlePool (tiered warm) notifies onHostDestroyed
+    const tieredPool = new ContainerHostPoolService(
+      {
+        poolId: 'pool-tiered',
+        minWarmHosts: 0,
+        maxPoolHosts: 5,
+        idleTtlMs: 60_000,
+        maxSingleContainersPerHost: 8,
+        warmTiers: [{ tierKey: 'small', flavorName: 'cr.2c2g', vcpus: 2, memoryMb: 2048, diskGb: 20, minWarmCount: 0 }],
+      },
+      driver,
+      () => dockerClient,
+      () => baseTime,
+    );
+    tieredPool.setHostLifecycleObserver({
+      onHostDestroyed: async (hostKey) => { destroyedKeys.push(hostKey); },
+    });
+    tieredPool.registerHost(makeHost('warm-idle-tiered', 'warm', { flavorTierKey: 'small' }));
+    await tieredPool.reconcileIdlePool(new Date(baseTime.getTime() + 120_000));
+    expect(destroyedKeys).toContain('warm-idle-tiered');
+  });
+
+  it('P1-3: completePendingSingleLease does NOT upsert host or sync billing if lease was already cancelled/released', async () => {
+    const upsertHost = jest.fn();
+    const billingCreate = jest.fn();
+    const prismaMock = {
+      containerHostPoolNode: {
+        findFirst: jest.fn(async () => ({ id: 'node-ded-1' })),
+        upsert: upsertHost,
+      },
+      containerHostLease: {
+        updateMany: jest.fn(async () => ({ count: 0 })), // already cancelled/released
+      },
+      billingLedgerResource: {
+        findFirst: jest.fn(async () => null),
+        create: billingCreate,
+      },
+    };
+    const persistence = new ContainerHostPoolPersistenceService(prismaMock as any);
+    const res = await persistence.completePendingSingleLease({
+      cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+      leaseId: 'lease-cancelled',
+      host: {
+        hostKey: 'mac-lab-pool-dedicated-001',
+        instanceId: 'srv-ded-1',
+        poolId: 'mac-lab-pool',
+        managementPortId: 'p-1',
+        managementIp: '10.90.0.5',
+        dockerEndpoint: 'https://10.90.0.5:2376',
+        availabilityZone: 'nova',
+        role: 'leased_dedicated_single',
+        state: 'leased_dedicated_single',
+        usernsRemapEnabled: false,
+        leasedRangeInstanceId: null,
+        leasedSingleInstanceId: 'ctr-cancelled',
+        activeSingleContainerIds: ['docker-c1'],
+        attachedZonePorts: {},
+        createdAt: new Date().toISOString(),
+        lastUsedAt: new Date().toISOString(),
+        healthy: true,
+      },
+      container: {
+        deploymentMode: 'single_dedicated_fallback',
+        instanceId: 'ctr-cancelled',
+        ownerId: 'admin-1',
+        hostKey: 'mac-lab-pool-dedicated-001',
+        nodeKey: 'single-container',
+        zoneKey: 'single',
+        containerId: 'docker-c1',
+        containerName: 'cr-single-ctr-cancelled',
+        dockerNetworkName: 'cr-net',
+        dockerNetworkId: 'net-1',
+        status: 'running',
+        spec: baseNode,
+      },
+      externalAccess: { mode: 'none' },
+    });
+
+    expect(res.updated).toBe(false);
+    expect(upsertHost).not.toHaveBeenCalled();
+    expect(billingCreate).not.toHaveBeenCalled();
+  });
+
+  it('P1-4: acquireSharedSingleHost strictly single-flights concurrent cold boots even after async health check failures', async () => {
+    let provisionCalls = 0;
+    const driver: OpenStackContainerHostDriver = {
+      provisionWarmHost: jest.fn(async (req: ProvisionWarmHostRequest): Promise<ContainerHostRecord> => {
+        provisionCalls += 1;
+        await new Promise((r) => setTimeout(r, 30));
+        return {
+          hostKey: req.hostKey,
+          instanceId: `srv-sf-${provisionCalls}`,
+          poolId: req.poolId,
+          managementPortId: `p-sf-${provisionCalls}`,
+          managementIp: `10.90.0.${20 + provisionCalls}`,
+          dockerEndpoint: `https://10.90.0.${20 + provisionCalls}:2376`,
+          availabilityZone: 'nova',
+          role: 'shared_single',
+          state: 'shared_single',
+          usernsRemapEnabled: true,
+          leasedRangeInstanceId: null,
+          leasedSingleInstanceId: null,
+          activeSingleContainerIds: [],
+          allocatedProxyPorts: {},
+          allocatedTcpForwardPorts: {},
+          attachedZonePorts: {},
+          createdAt: new Date().toISOString(),
+          lastUsedAt: new Date().toISOString(),
+          healthy: true,
+        };
+      }),
+      destroyHost: jest.fn(async () => undefined),
+      attachPortToHost: jest.fn(),
+      detachPortFromHost: jest.fn(),
+    };
+
+    let ctrSeq = 0;
+    const makeClient = (healthy: boolean): DockerMtlsClientLike => ({
+      ping: jest.fn(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+        return healthy;
+      }),
+      pullImage: jest.fn(async (image) => ({ image, statusLines: [] })),
+      createIsolatedBridgeNetwork: jest.fn(async () => ({ id: `net-${++ctrSeq}` })),
+      removeNetwork: jest.fn(async () => undefined),
+      createContainer: jest.fn(async () => ({ id: `ctr-${++ctrSeq}`, warnings: [] })),
+      startContainer: jest.fn(async () => undefined),
+      stopContainer: jest.fn(async () => undefined),
+      restartContainer: jest.fn(async () => undefined),
+      removeContainer: jest.fn(async () => undefined),
+      inspectContainer: jest.fn(),
+      listContainers: jest.fn(async () => []),
+      commitContainer: jest.fn(),
+      pushImage: jest.fn(),
+      createIpvlanNetwork: jest.fn(),
+      inspectNetwork: jest.fn(),
+      createExec: jest.fn(),
+      startExecStream: jest.fn(),
+      resizeExec: jest.fn(),
+      inspectExec: jest.fn(),
+      close: jest.fn(),
+    });
+
+    const pool = new ContainerHostPoolService(
+      { poolId: 'pool-sf', minWarmHosts: 0, maxPoolHosts: 5, idleTtlMs: 600_000, maxSingleContainersPerHost: 8 },
+      driver,
+      (host) => makeClient(host.hostKey !== 'pool-sf-single-stale-001'),
+    );
+
+    // Seed a stale shared_single host whose async ping() returns false
+    pool.registerHost({
+      hostKey: 'pool-sf-single-stale-001',
+      instanceId: 'srv-stale',
+      poolId: 'pool-sf',
+      managementPortId: 'p-stale',
+      managementIp: '10.90.0.99',
+      dockerEndpoint: 'https://10.90.0.99:2376',
+      availabilityZone: 'nova',
+      role: 'shared_single',
+      state: 'shared_single',
+      usernsRemapEnabled: true,
+      leasedRangeInstanceId: null,
+      leasedSingleInstanceId: null,
+      activeSingleContainerIds: [],
+      allocatedProxyPorts: {},
+      allocatedTcpForwardPorts: {},
+      attachedZonePorts: {},
+      createdAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+      healthy: true,
+    });
+
+    // Launch two single containers concurrently: both hit stale host's async ping() simultaneously,
+    // yet only ONE new VM may be provisioned!
+    const [d1, d2] = await Promise.all([
+      pool.scheduleSingleContainer({ singleInstanceId: 'sf-1', ownerId: 'u1', node: baseNode }),
+      pool.scheduleSingleContainer({ singleInstanceId: 'sf-2', ownerId: 'u2', node: baseNode }),
+    ]);
+
+    expect(provisionCalls).toBe(1);
+    expect(d1.hostKey).toBe(d2.hostKey);
+    expect(d1.hostKey).not.toBe('pool-sf-single-stale-001');
+  });
+
+  it('P2: strictly validates extractRegistryHostPort and reserves failed DB hostKeys across restarts', async () => {
+    expect(extractRegistryHostPort('10.37.129.2:5050')).toBe('10.37.129.2:5050');
+    expect(extractRegistryHostPort('https://registry.internal:5000/v2')).toBe('registry.internal:5000');
+    expect(extractRegistryHostPort('[::1]:5050')).toBe('[::1]:5050');
+    expect(extractRegistryHostPort('ftp://10.0.0.1:5000')).toBeNull();
+    expect(extractRegistryHostPort('user:pass@10.37.129.2:5050')).toBeNull();
+    expect(extractRegistryHostPort('10.37.129.2:5050?foo=bar')).toBeNull();
+    expect(extractRegistryHostPort('10.37.129.2:5050#frag')).toBeNull();
+    expect(extractRegistryHostPort('10.37.129.2:99999')).toBeNull();
+    expect(extractRegistryHostPort('10.37.129.2:0')).toBeNull();
+    expect(extractRegistryHostPort('javascript:alert(1)')).toBeNull();
+    expect(extractRegistryHostPort('10.37.129.2 5050')).toBeNull();
+
+    // P2-2: failed DB hostKey sequence is reserved during hydrateWorkspaceHostsIntoPool so restarts never overwrite failed novaServerId
+    const reservedKeys: string[] = [];
+    const poolMock = {
+      getHost: jest.fn(() => undefined),
+      registerHost: jest.fn(),
+      reserveHostKey: jest.fn((key: string) => reservedKeys.push(key)),
+    };
+    const prismaMock = {
+      containerHostPoolNode: {
+        findMany: jest.fn(async () => [
+          {
+            hostKey: 'mac-lab-pool-single-005',
+            novaServerId: 'srv-failed-orphan',
+            poolId: 'mac-lab-pool',
+            managementPortId: 'p-5',
+            managementIp: '10.90.0.5',
+            managementFloatingIp: null,
+            dockerEndpoint: 'https://10.90.0.5:2376',
+            availabilityZone: 'nova',
+            role: 'shared_single',
+            state: 'failed',
+            usernsRemapEnabled: true,
+            leasedRangeInstanceId: null,
+            leasedSingleInstanceId: null,
+            allocatedPortsJson: {},
+            attachedZonesJson: {},
+            createdAt: new Date(),
+            lastUsedAt: new Date(),
+            healthy: false,
+          },
+        ]),
+      },
+    };
+    const persistence = new ContainerHostPoolPersistenceService(prismaMock as any, poolMock as any);
+    const hydrated = await persistence.hydrateWorkspaceHostsIntoPool(OS_SCOPE.cloudWorkspaceId);
+    expect(hydrated).toBe(0);
+    expect(reservedKeys).toEqual(['mac-lab-pool-single-005']);
+    expect(poolMock.registerHost).not.toHaveBeenCalled();
   });
 });

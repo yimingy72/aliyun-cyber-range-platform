@@ -475,6 +475,13 @@ export class ContainerRuntimeController {
           if (dockerNetworkId) {
             await client.removeNetwork(dockerNetworkId).catch(() => undefined);
           }
+          if (typeof this.poolService.releaseDetachedSingleContainerFromHost === 'function') {
+            await this.poolService.releaseDetachedSingleContainerFromHost(lease.hostKey, lease.instanceId, {
+              containerId: containerId || undefined,
+              isDedicated: lease.leaseKind === 'single_dedicated_fallback',
+              cloudWorkspaceId: scope.cloudWorkspaceId,
+            });
+          }
         } catch (err) {
           this.logger.warn(
             `Best-effort container cleanup during destroy for ${lease.instanceId} returned warning: ${
@@ -485,9 +492,17 @@ export class ContainerRuntimeController {
       }
     }
     const now = new Date();
+    const priorHistory = Array.isArray(lease.deploymentDetails?.stateHistory)
+      ? lease.deploymentDetails.stateHistory
+      : [];
+    const neverStarted =
+      lease.hostKey === 'pending' ||
+      lease.deploymentDetails?.neverStarted === true ||
+      ((lease.status === 'creating' || lease.status === 'failed') && priorHistory.length === 0);
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'released', {
       releasedAt: now,
-      billingEndAt: now,
+      billingEndAt: neverStarted ? lease.billingStartAt : now,
+      ...(neverStarted ? { deploymentDetails: { neverStarted: true } } : {}),
     });
     if (lease.hostKey && lease.hostKey !== 'pending') {
       const host = this.poolService.getHost?.(lease.hostKey);
