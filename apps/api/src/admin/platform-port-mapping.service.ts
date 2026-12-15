@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto';
+
 import {
   BadRequestException,
   ConflictException,
@@ -8,17 +10,22 @@ import {
 } from '@nestjs/common';
 
 import {
+  getCurrentCloudWorkspaceScope,
   runInSystemCloudWorkspaceScope,
   type CloudWorkspaceProvider,
 } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import {
   ALWAYS_FORBIDDEN_TARGET_PORTS,
+  collectLocalHostIpv4s,
   collectOpenStackControlPlaneIps,
-  collectPlatformInternalIps,
+  resolvePlatformInternalNetworkGuards,
   validateForwardTarget,
+  type Ipv4CidrEntry,
 } from '../gateway/port-mapping-target-guard';
 import type { SessionUserProfile } from './admin-user-auth';
+import { canAccessAllInstanceOwners } from './instance-list-owner';
+import { instanceListSource, isTeachingRange } from './instance-list-source';
 import {
   normalizePlatformIngressHost,
   type OpenStackProviderConfig,
@@ -81,9 +88,10 @@ export type WorkspacePortMappingConfig = {
 };
 
 const DEFAULT_PORT_RANGE_START = 32000;
-const DEFAULT_PORT_RANGE_END = 32099;
+const DEFAULT_PORT_RANGE_END = 32049;
 const MAX_CUSTOM_EXTRA_PORTS_PER_VM = 5;
 const MAX_PORT_ALLOCATION_RETRIES = 24;
+const INTERNAL_GUARD_CACHE_TTL_MS = 60_000;
 
 export function resolvePortMappingPoolRange(env: NodeJS.ProcessEnv = process.env): {
   start: number;
@@ -213,11 +221,75 @@ function isWindowsCredentialsOrImage(input: {
   return false;
 }
 
+function resolveGatewayHealthPort(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT?.trim();
+  const parsed = raw ? Number.parseInt(raw, 10) : 3099;
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : 3099;
+}
+
+type PortMappingDelegateClient = Pick<PrismaService, 'platformPortMapping'>;
+
 @Injectable()
 export class PlatformPortMappingService {
   private readonly logger = new Logger(PlatformPortMappingService.name);
+  private readonly customPortLocks = new Map<string, Promise<unknown>>();
+  private cachedInternalGuards: {
+    expiresAt: number;
+    envSignature: string;
+    internalIps: Set<string>;
+    internalCidrs: Ipv4CidrEntry[];
+  } | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
+
+  private async runScopedForWorkspace<T>(cloudWorkspaceId: string, work: () => Promise<T>): Promise<T> {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && ('system' in scope || scope.cloudWorkspaceId === cloudWorkspaceId)) {
+      return work();
+    }
+    return runInSystemCloudWorkspaceScope(work);
+  }
+
+  private async getInternalNetworkGuards(): Promise<{
+    internalIps: Set<string>;
+    internalCidrs: Ipv4CidrEntry[];
+    localIps: Set<string>;
+    gatewayHealthPort: number;
+  }> {
+    const envSignature = [
+      process.env.DATABASE_URL ?? '',
+      process.env.REDIS_URL ?? '',
+      process.env.KEYCLOAK_ADMIN_BASE_URL ?? '',
+      process.env.OIDC_ISSUER ?? '',
+      process.env.OIDC_JWKS_URL ?? '',
+      process.env.OIDC_TOKEN_ENDPOINT ?? '',
+      process.env.PLATFORM_API_BASE_URL ?? '',
+      process.env.OPENSTACK_REGISTRY_URL ?? '',
+      process.env.OPENSTACK_PRIVATE_REGISTRY_URL ?? '',
+    ].join('|');
+
+    const now = Date.now();
+    if (
+      !this.cachedInternalGuards ||
+      this.cachedInternalGuards.expiresAt <= now ||
+      this.cachedInternalGuards.envSignature !== envSignature
+    ) {
+      const resolved = await resolvePlatformInternalNetworkGuards(process.env);
+      this.cachedInternalGuards = {
+        expiresAt: now + INTERNAL_GUARD_CACHE_TTL_MS,
+        envSignature,
+        internalIps: resolved.internalIps,
+        internalCidrs: resolved.internalCidrs,
+      };
+    }
+
+    return {
+      internalIps: this.cachedInternalGuards.internalIps,
+      internalCidrs: this.cachedInternalGuards.internalCidrs,
+      localIps: collectLocalHostIpv4s(),
+      gatewayHealthPort: resolveGatewayHealthPort(process.env),
+    };
+  }
 
   async resolveWorkspaceAccessConfig(
     cloudWorkspaceId: string,
@@ -227,35 +299,30 @@ export class PlatformPortMappingService {
     let provider: CloudWorkspaceProvider | null = knownProvider ?? null;
     let providerConfig: OpenStackProviderConfig | null = knownProviderConfig ?? null;
 
+    // CloudWorkspace and CloudAccountContext are GLOBAL_PLATFORM_MODELS; no system scope escalation needed.
     if (!providerConfig && typeof this.prisma.cloudWorkspace?.findUnique === 'function') {
-      const workspace = await runInSystemCloudWorkspaceScope(async () => {
-        const ws = await this.prisma.cloudWorkspace.findUnique({
-          where: { id: cloudWorkspaceId },
-          select: { provider: true, activeCloudAccountContextId: true },
-        });
-        if (!ws) return null;
-        if (ws.provider !== 'openstack') {
-          return { provider: ws.provider, providerConfig: null };
-        }
-        const ctx = ws.activeCloudAccountContextId
-          ? await this.prisma.cloudAccountContext.findUnique({
-              where: { id: ws.activeCloudAccountContextId },
-              select: { providerConfig: true },
-            })
-          : await this.prisma.cloudAccountContext.findFirst({
-              where: { cloudWorkspaceId, provider: 'openstack', status: 'ready' },
-              orderBy: { updatedAt: 'desc' },
-              select: { providerConfig: true },
-            });
-        const cfg =
-          ctx?.providerConfig && typeof ctx.providerConfig === 'object' && !Array.isArray(ctx.providerConfig)
-            ? (ctx.providerConfig as OpenStackProviderConfig)
-            : null;
-        return { provider: ws.provider, providerConfig: cfg };
+      const ws = await this.prisma.cloudWorkspace.findUnique({
+        where: { id: cloudWorkspaceId },
+        select: { provider: true, activeCloudAccountContextId: true },
       });
-      if (workspace) {
-        provider = workspace.provider;
-        providerConfig = workspace.providerConfig;
+      if (ws) {
+        provider = ws.provider;
+        if (ws.provider === 'openstack') {
+          const ctx = ws.activeCloudAccountContextId
+            ? await this.prisma.cloudAccountContext.findUnique({
+                where: { id: ws.activeCloudAccountContextId },
+                select: { providerConfig: true },
+              })
+            : await this.prisma.cloudAccountContext.findFirst({
+                where: { cloudWorkspaceId, provider: 'openstack', status: 'ready' },
+                orderBy: { updatedAt: 'desc' },
+                select: { providerConfig: true },
+              });
+          providerConfig =
+            ctx?.providerConfig && typeof ctx.providerConfig === 'object' && !Array.isArray(ctx.providerConfig)
+              ? (ctx.providerConfig as OpenStackProviderConfig)
+              : null;
+        }
       }
     }
 
@@ -275,7 +342,84 @@ export class PlatformPortMappingService {
   }
 
   async allocateMapping(input: AllocatePlatformPortMappingInput): Promise<PlatformAccessEntry> {
-    const protocol = (input.protocol?.trim().toLowerCase() || 'tcp');
+    const prepared = await this.prepareAllocation(input);
+    const { start, end } = resolvePortMappingPoolRange();
+
+    const row = await runInSystemCloudWorkspaceScope(async () => {
+      const findExisting = () =>
+        this.prisma.platformPortMapping.findFirst({
+          where: {
+            cloudWorkspaceId: input.cloudWorkspaceId,
+            resourceType: input.resourceType,
+            resourceId: input.resourceId,
+            nodeKey: prepared.nodeKey,
+            protocol: prepared.protocol,
+            targetIp: prepared.targetIp,
+            targetPort: prepared.targetPort,
+            status: 'active',
+          },
+        });
+
+      const existing = await findExisting();
+      if (existing) {
+        if (existing.publicHost !== prepared.publicHost || existing.label !== prepared.label) {
+          return this.prisma.platformPortMapping.update({
+            where: { id: existing.id },
+            data: { publicHost: prepared.publicHost, label: prepared.label },
+          });
+        }
+        return existing;
+      }
+
+      const excludedPorts = new Set<number>();
+      for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_RETRIES; attempt += 1) {
+        const candidatePort = await this.pickRandomFreePort(this.prisma, start, end, excludedPorts);
+        if (candidatePort === null) {
+          throw new ConflictException(
+            `平台端口映射池（${start}-${end}）已满，无法分配新端口，请销毁闲置靶机或扩大端口池范围后重试。`,
+          );
+        }
+
+        try {
+          return await this.prisma.platformPortMapping.create({
+            data: {
+              cloudWorkspaceId: input.cloudWorkspaceId,
+              resourceType: input.resourceType,
+              resourceId: input.resourceId,
+              nodeKey: prepared.nodeKey,
+              label: prepared.label,
+              protocol: prepared.protocol,
+              publicHost: prepared.publicHost,
+              publicPort: candidatePort,
+              targetIp: prepared.targetIp,
+              targetPort: prepared.targetPort,
+              status: 'active',
+            },
+          });
+        } catch (error) {
+          if (!isUniqueConstraintError(error)) {
+            throw error;
+          }
+          // Re-check idempotent active target first (handles PlatformPortMapping_active_target_key race).
+          const racedExisting = await findExisting();
+          if (racedExisting) {
+            return racedExisting;
+          }
+          excludedPorts.add(candidatePort);
+        }
+      }
+
+      throw new ConflictException(
+        `平台端口映射分配并发冲突重试超限（端口池 ${start}-${end}），请稍后重试。`,
+      );
+    });
+
+    this.notifyGatewayRefresh();
+    return toAccessEntry(row);
+  }
+
+  private async prepareAllocation(input: AllocatePlatformPortMappingInput) {
+    const protocol = input.protocol?.trim().toLowerCase() || 'tcp';
     if (protocol !== 'tcp') {
       throw new BadRequestException('平台动态端口映射当前仅支持 TCP 协议。');
     }
@@ -291,11 +435,14 @@ export class PlatformPortMappingService {
       (input.providerConfig
         ? collectOpenStackControlPlaneIps(input.providerConfig)
         : workspaceConfig?.controlPlaneIps ?? new Set<string>());
-    const internalIps = collectPlatformInternalIps();
+    const internalGuards = await this.getInternalNetworkGuards();
 
     const validation = validateForwardTarget(input.targetIp, input.targetPort, {
       blockedControlPlaneIps: controlPlaneIps,
-      blockedInternalIps: internalIps,
+      blockedInternalIps: internalGuards.internalIps,
+      blockedInternalCidrs: internalGuards.internalCidrs,
+      blockedLocalIps: internalGuards.localIps,
+      gatewayHealthPort: internalGuards.gatewayHealthPort,
     });
     if (!validation.ok) {
       throw new BadRequestException(validation.reason);
@@ -305,95 +452,44 @@ export class PlatformPortMappingService {
       ? normalizePlatformIngressHost(input.publicHost)
       : workspaceConfig?.publicHost ?? resolvePlatformPortMappingPublicHost(input.providerConfig);
 
-    const { start, end } = resolvePortMappingPoolRange();
+    return {
+      protocol,
+      label,
+      nodeKey,
+      targetIp: validation.targetIp,
+      targetPort: validation.targetPort,
+      publicHost,
+    };
+  }
 
-    const row = await runInSystemCloudWorkspaceScope(async () => {
-      const findExisting = () =>
-        this.prisma.platformPortMapping.findFirst({
-          where: {
-            cloudWorkspaceId: input.cloudWorkspaceId,
-            resourceType: input.resourceType,
-            resourceId: input.resourceId,
-            nodeKey,
-            protocol,
-            targetIp: validation.targetIp,
-            targetPort: validation.targetPort,
-            status: 'active',
-          },
-        });
-
-      const existing = await findExisting();
-      if (existing) {
-        if (existing.publicHost !== publicHost || existing.label !== label) {
-          return this.prisma.platformPortMapping.update({
-            where: { id: existing.id },
-            data: { publicHost, label },
-          });
-        }
-        return existing;
-      }
-
-      const excludedPorts = new Set<number>();
-      for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_RETRIES; attempt += 1) {
-        const activeRows = await this.prisma.platformPortMapping.findMany({
-          where: {
-            status: 'active',
-            publicPort: { gte: start, lte: end },
-          },
-          select: { publicPort: true },
-        });
-        for (const r of activeRows) {
-          excludedPorts.add(r.publicPort);
-        }
-
-        let candidatePort: number | null = null;
-        for (let port = start; port <= end; port += 1) {
-          if (!excludedPorts.has(port)) {
-            candidatePort = port;
-            break;
-          }
-        }
-        if (candidatePort === null) {
-          throw new ConflictException(
-            `平台端口映射池（${start}-${end}）已满，无法分配新端口，请销毁闲置靶机或扩大端口池范围后重试。`,
-          );
-        }
-
-        try {
-          return await this.prisma.platformPortMapping.create({
-            data: {
-              cloudWorkspaceId: input.cloudWorkspaceId,
-              resourceType: input.resourceType,
-              resourceId: input.resourceId,
-              nodeKey,
-              label,
-              protocol,
-              publicHost,
-              publicPort: candidatePort,
-              targetIp: validation.targetIp,
-              targetPort: validation.targetPort,
-              status: 'active',
-            },
-          });
-        } catch (error) {
-          if (!isUniqueConstraintError(error)) {
-            throw error;
-          }
-          excludedPorts.add(candidatePort);
-          const racedExisting = await findExisting();
-          if (racedExisting) {
-            return racedExisting;
-          }
-        }
-      }
-
-      throw new ConflictException(
-        `平台端口映射分配并发冲突重试超限（端口池 ${start}-${end}），请稍后重试。`,
-      );
+  private async pickRandomFreePort(
+    client: PortMappingDelegateClient,
+    start: number,
+    end: number,
+    excludedPorts: Set<number>,
+  ): Promise<number | null> {
+    const activeRows = await client.platformPortMapping.findMany({
+      where: {
+        status: 'active',
+        publicPort: { gte: start, lte: end },
+      },
+      select: { publicPort: true },
     });
+    for (const r of activeRows) {
+      excludedPorts.add(r.publicPort);
+    }
 
-    this.notifyGatewayRefresh();
-    return toAccessEntry(row);
+    const freePorts: number[] = [];
+    for (let port = start; port <= end; port += 1) {
+      if (!excludedPorts.has(port)) {
+        freePorts.push(port);
+      }
+    }
+    if (freePorts.length === 0) {
+      return null;
+    }
+    const chosenIndex = freePorts.length === 1 ? 0 : randomInt(0, freePorts.length);
+    return freePorts[chosenIndex]!;
   }
 
   async releaseMappingsForResource(
@@ -403,7 +499,7 @@ export class PlatformPortMappingService {
   ): Promise<{ releasedCount: number }> {
     if (!cloudWorkspaceId || !resourceId) return { releasedCount: 0 };
     const types = Array.isArray(resourceType) ? resourceType : [resourceType];
-    const result = await runInSystemCloudWorkspaceScope(() =>
+    const result = await this.runScopedForWorkspace(cloudWorkspaceId, () =>
       this.prisma.platformPortMapping.updateMany({
         where: {
           cloudWorkspaceId,
@@ -428,7 +524,7 @@ export class PlatformPortMappingService {
     resourceId: string,
   ): Promise<{ releasedCount: number }> {
     if (!cloudWorkspaceId || !resourceId) return { releasedCount: 0 };
-    const result = await runInSystemCloudWorkspaceScope(() =>
+    const result = await this.runScopedForWorkspace(cloudWorkspaceId, () =>
       this.prisma.platformPortMapping.updateMany({
         where: {
           cloudWorkspaceId,
@@ -451,7 +547,7 @@ export class PlatformPortMappingService {
     cloudWorkspaceId: string,
     mappingId: string,
   ): Promise<{ released: boolean }> {
-    const result = await runInSystemCloudWorkspaceScope(() =>
+    const result = await this.runScopedForWorkspace(cloudWorkspaceId, () =>
       this.prisma.platformPortMapping.updateMany({
         where: {
           id: mappingId,
@@ -481,7 +577,7 @@ export class PlatformPortMappingService {
     if (typeof this.prisma.platformPortMapping?.findMany !== 'function') return grouped;
 
     const types = Array.isArray(resourceType) ? resourceType : [resourceType];
-    const rows = await runInSystemCloudWorkspaceScope(() =>
+    const rows = await this.runScopedForWorkspace(cloudWorkspaceId, () =>
       this.prisma.platformPortMapping.findMany({
         where: {
           cloudWorkspaceId,
@@ -544,7 +640,7 @@ export class PlatformPortMappingService {
     if (cfg.targetAccessMode !== 'platform_port_mapping') return [];
 
     // Release stale active mappings for this single VM if its floating IP changed.
-    await runInSystemCloudWorkspaceScope(() =>
+    await this.runScopedForWorkspace(input.cloudWorkspaceId, () =>
       this.prisma.platformPortMapping.updateMany({
         where: {
           cloudWorkspaceId: input.cloudWorkspaceId,
@@ -768,7 +864,7 @@ export class PlatformPortMappingService {
     const desiredKeys = new Set(desired.map(desiredKey));
 
     // Release removed DNAT mappings or range_vm mappings whose host/FIP was removed or changed.
-    const existing = await runInSystemCloudWorkspaceScope(() =>
+    const existing = await this.runScopedForWorkspace(input.cloudWorkspaceId, () =>
       this.prisma.platformPortMapping.findMany({
         where: {
           cloudWorkspaceId: input.cloudWorkspaceId,
@@ -794,9 +890,9 @@ export class PlatformPortMappingService {
       }
     }
     if (staleIds.length > 0) {
-      await runInSystemCloudWorkspaceScope(() =>
+      await this.runScopedForWorkspace(input.cloudWorkspaceId, () =>
         this.prisma.platformPortMapping.updateMany({
-          where: { id: { in: staleIds }, status: 'active' },
+          where: { id: { in: staleIds }, cloudWorkspaceId: input.cloudWorkspaceId, status: 'active' },
           data: { status: 'released', releasedAt: new Date() },
         }),
       );
@@ -845,20 +941,19 @@ export class PlatformPortMappingService {
       throw new BadRequestException('请指定 resourceId 查询对应实例的端口映射。');
     }
     if (resourceId && !isAdmin) {
-      await this.assertActorOwnsResource(actor, cloudWorkspaceId, resourceType ?? 'single_vm', resourceId);
+      await this.assertActorOwnsResource(actor, cloudWorkspaceId, resourceType, resourceId, 'read');
     }
 
-    const rows = await runInSystemCloudWorkspaceScope(() =>
-      this.prisma.platformPortMapping.findMany({
-        where: {
-          cloudWorkspaceId,
-          status: 'active',
-          ...(resourceType ? { resourceType } : {}),
-          ...(resourceId ? { resourceId } : {}),
-        },
-        orderBy: [{ createdAt: 'asc' }, { publicPort: 'asc' }],
-      }),
-    );
+    // Runs inside caller's workspace scope (Prisma middleware enforces cloudWorkspaceId isolation).
+    const rows = await this.prisma.platformPortMapping.findMany({
+      where: {
+        cloudWorkspaceId,
+        status: 'active',
+        ...(resourceType ? { resourceType } : {}),
+        ...(resourceId ? { resourceId } : {}),
+      },
+      orderBy: [{ createdAt: 'asc' }, { publicPort: 'asc' }],
+    });
 
     return {
       targetAccessMode: cfg.targetAccessMode,
@@ -901,30 +996,38 @@ export class PlatformPortMappingService {
       throw new BadRequestException('当前 OpenStack 工作空间未启用平台动态端口映射模式。');
     }
 
-    const instance = await runInSystemCloudWorkspaceScope(() =>
-      this.prisma.rangeInstance.findFirst({
-        where: { id: resourceId, cloudWorkspaceId },
-        select: {
-          id: true,
-          cloudProvider: true,
-          instanceMode: true,
-          status: true,
-          ownerUserId: true,
-          createdBy: true,
-          accessEntry: true,
-          resourceSummary: true,
-          singleInstanceConfig: true,
-          runtimeCredentials: true,
-        },
-      }),
-    );
+    // Runs inside caller's normal workspace scope.
+    const instance = await this.prisma.rangeInstance.findFirst({
+      where: { id: resourceId, cloudWorkspaceId },
+      select: {
+        id: true,
+        cloudProvider: true,
+        instanceMode: true,
+        status: true,
+        ownerUserId: true,
+        createdBy: true,
+        teachingAttemptId: true,
+        teachingPaperItemId: true,
+        accessEntry: true,
+        resourceSummary: true,
+        singleInstanceConfig: true,
+        runtimeCredentials: true,
+      },
+    });
 
     if (!instance) {
       throw new NotFoundException('未找到对应的靶机实例。');
     }
-    if (!this.isAdminActor(actor) && instance.ownerUserId !== actor.id && instance.createdBy !== actor.id) {
-      throw new ForbiddenException('无权为其他用户的实例添加端口映射。');
+    this.assertActorOwnsRangeInstanceRecord(actor, instance, 'write');
+
+    // P0-3: Strict resourceType <-> instanceMode validation to prevent orphan mappings on destroy.
+    if (resourceType === 'single_vm' && instance.instanceMode !== 'single') {
+      throw new BadRequestException('resourceType=single_vm 仅允许用于单机实例。');
     }
+    if (resourceType === 'range_vm' && instance.instanceMode !== 'range') {
+      throw new BadRequestException('resourceType=range_vm 仅允许用于编排靶场实例。');
+    }
+
     if (instance.cloudProvider !== 'openstack') {
       throw new BadRequestException('仅 OpenStack 实例支持平台动态端口映射。');
     }
@@ -938,20 +1041,37 @@ export class PlatformPortMappingService {
     const creds = (instance.runtimeCredentials ?? {}) as Record<string, { username?: string }>;
 
     let targetIp = '';
-    let resolvedNodeKey = input.nodeKey?.trim() || '';
+    let resolvedNodeKey = '';
     if (resourceType === 'single_vm') {
+      // P0-2: Completely ignore client-supplied nodeKey for single_vm; derive strictly from DB.
       targetIp = typeof accessEntry.publicIp === 'string' ? accessEntry.publicIp.trim() : '';
       resolvedNodeKey =
-        resolvedNodeKey ||
-        (typeof singleCfg.hostKey === 'string' ? singleCfg.hostKey : '') ||
-        (typeof accessEntry.hostRole === 'string' ? accessEntry.hostRole : 'single-ecs');
+        (typeof singleCfg.hostKey === 'string' && singleCfg.hostKey.trim()
+          ? singleCfg.hostKey.trim()
+          : '') ||
+        (typeof accessEntry.hostRole === 'string' && accessEntry.hostRole.trim()
+          ? accessEntry.hostRole.trim()
+          : 'single-ecs');
     } else {
       const hostDetails = (summary.hostDetails ?? {}) as Record<string, { publicIp?: string | null }>;
-      if (resolvedNodeKey && hostDetails[resolvedNodeKey]?.publicIp) {
-        targetIp = String(hostDetails[resolvedNodeKey].publicIp).trim();
-      } else if (!resolvedNodeKey && typeof accessEntry.publicIp === 'string' && accessEntry.publicIp.trim()) {
+      const requestedNodeKey = input.nodeKey?.trim() || '';
+      if (requestedNodeKey) {
+        const matched = hostDetails[requestedNodeKey];
+        if (!matched) {
+          throw new BadRequestException(`编排实例中不存在节点 “${requestedNodeKey}”。`);
+        }
+        targetIp = typeof matched.publicIp === 'string' ? matched.publicIp.trim() : '';
+        resolvedNodeKey = requestedNodeKey;
+      } else if (typeof accessEntry.publicIp === 'string' && accessEntry.publicIp.trim()) {
+        const fallbackRole =
+          typeof accessEntry.hostRole === 'string' && accessEntry.hostRole.trim()
+            ? accessEntry.hostRole.trim()
+            : 'entry';
+        if (Object.keys(hostDetails).length > 0 && !hostDetails[fallbackRole]) {
+          throw new BadRequestException('请指定要映射端口的编排节点（nodeKey）。');
+        }
         targetIp = accessEntry.publicIp.trim();
-        resolvedNodeKey = typeof accessEntry.hostRole === 'string' ? accessEntry.hostRole : 'entry';
+        resolvedNodeKey = fallbackRole;
       }
     }
 
@@ -964,39 +1084,14 @@ export class PlatformPortMappingService {
       imageDisplayName: typeof singleCfg.imageDisplayName === 'string' ? singleCfg.imageDisplayName : null,
     });
     const defaultMgmtPort = isWindows ? 3389 : 22;
-
-    // Enforce max 5 custom extra ports per VM instance (excluding default SSH/RDP and idempotent repeats).
-    const existingActive = await runInSystemCloudWorkspaceScope(() =>
-      this.prisma.platformPortMapping.findMany({
-        where: {
-          cloudWorkspaceId,
-          resourceType,
-          resourceId,
-          nodeKey: resolvedNodeKey || null,
-          status: 'active',
-        },
-        select: { id: true, targetIp: true, targetPort: true },
-      }),
-    );
-
-    const alreadyMapped = existingActive.some(
-      (row) => row.targetIp === targetIp && row.targetPort === targetPort,
-    );
-    if (!alreadyMapped && targetPort !== defaultMgmtPort) {
-      const customCount = existingActive.filter((row) => row.targetPort !== defaultMgmtPort).length;
-      if (customCount >= MAX_CUSTOM_EXTRA_PORTS_PER_VM) {
-        throw new BadRequestException(
-          `单个实例最多支持添加 ${MAX_CUSTOM_EXTRA_PORTS_PER_VM} 个自定义额外端口映射，请先删除不再使用的端口。`,
-        );
-      }
-    }
-
     const label = input.label?.trim().slice(0, 80) || `TCP :${targetPort}`;
-    return this.allocateMapping({
+
+    // Validate SSRF/target guard before taking locks.
+    const prepared = await this.prepareAllocation({
       cloudWorkspaceId,
       resourceType,
       resourceId,
-      nodeKey: resolvedNodeKey || null,
+      nodeKey: resolvedNodeKey,
       label,
       protocol: 'tcp',
       targetIp,
@@ -1004,6 +1099,165 @@ export class PlatformPortMappingService {
       publicHost: cfg.publicHost,
       providerConfig: cfg.providerConfig,
       controlPlaneIps: cfg.controlPlaneIps,
+    });
+
+    const lockKey =
+      resourceType === 'single_vm'
+        ? `pm:custom:${cloudWorkspaceId}:${resourceType}:${resourceId}`
+        : `pm:custom:${cloudWorkspaceId}:${resourceType}:${resourceId}:${resolvedNodeKey}`;
+
+    return this.withPerResourceMutex(lockKey, async () => {
+      const countWhere =
+        resourceType === 'single_vm'
+          ? {
+              cloudWorkspaceId,
+              resourceType,
+              resourceId,
+              status: 'active',
+            }
+          : {
+              cloudWorkspaceId,
+              resourceType,
+              resourceId,
+              nodeKey: resolvedNodeKey,
+              status: 'active',
+            };
+
+      const checkCap = (
+        existingActive: Array<{ targetIp: string; targetPort: number }>,
+      ) => {
+        const alreadyMapped = existingActive.some(
+          (row) => row.targetIp === prepared.targetIp && row.targetPort === prepared.targetPort,
+        );
+        if (!alreadyMapped && prepared.targetPort !== defaultMgmtPort) {
+          const customCount = existingActive.filter((row) => row.targetPort !== defaultMgmtPort).length;
+          if (customCount >= MAX_CUSTOM_EXTRA_PORTS_PER_VM) {
+            throw new BadRequestException(
+              `单个实例最多支持添加 ${MAX_CUSTOM_EXTRA_PORTS_PER_VM} 个自定义额外端口映射，请先删除不再使用的端口。`,
+            );
+          }
+        }
+      };
+
+      // P1-4: On real Postgres, serialize custom-port count + allocation via pg_advisory_xact_lock
+      // inside a transaction, retrying the outer transaction on P2002 to stay Postgres-abort-safe.
+      if (typeof this.prisma.$transaction === 'function') {
+        const { start, end } = resolvePortMappingPoolRange();
+        const excludedPorts = new Set<number>();
+        let allocatedRow: {
+          id: string;
+          resourceType: string;
+          resourceId: string;
+          nodeKey: string | null;
+          label: string;
+          protocol: string;
+          publicHost: string;
+          publicPort: number;
+          targetPort: number;
+        } | null = null;
+
+        for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_RETRIES; attempt += 1) {
+          let attemptedPort: number | null = null;
+          try {
+            allocatedRow = await this.prisma.$transaction(async (tx) => {
+              if (typeof tx.$executeRaw === 'function') {
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+              }
+              // Workspace-scoped count check inside transaction lock.
+              const existingActive = await tx.platformPortMapping.findMany({
+                where: countWhere,
+                select: { id: true, targetIp: true, targetPort: true },
+              });
+              checkCap(existingActive);
+
+              return runInSystemCloudWorkspaceScope(async () => {
+                const existing = await tx.platformPortMapping.findFirst({
+                  where: {
+                    cloudWorkspaceId,
+                    resourceType,
+                    resourceId,
+                    nodeKey: prepared.nodeKey,
+                    protocol: prepared.protocol,
+                    targetIp: prepared.targetIp,
+                    targetPort: prepared.targetPort,
+                    status: 'active',
+                  },
+                });
+                if (existing) {
+                  if (existing.publicHost !== prepared.publicHost || existing.label !== prepared.label) {
+                    return tx.platformPortMapping.update({
+                      where: { id: existing.id },
+                      data: { publicHost: prepared.publicHost, label: prepared.label },
+                    });
+                  }
+                  return existing;
+                }
+
+                const candidatePort = await this.pickRandomFreePort(tx, start, end, excludedPorts);
+                if (candidatePort === null) {
+                  throw new ConflictException(
+                    `平台端口映射池（${start}-${end}）已满，无法分配新端口，请销毁闲置靶机或扩大端口池范围后重试。`,
+                  );
+                }
+                attemptedPort = candidatePort;
+
+                return tx.platformPortMapping.create({
+                  data: {
+                    cloudWorkspaceId,
+                    resourceType,
+                    resourceId,
+                    nodeKey: prepared.nodeKey,
+                    label: prepared.label,
+                    protocol: prepared.protocol,
+                    publicHost: prepared.publicHost,
+                    publicPort: candidatePort,
+                    targetIp: prepared.targetIp,
+                    targetPort: prepared.targetPort,
+                    status: 'active',
+                  },
+                });
+              });
+            });
+            break;
+          } catch (error) {
+            if (!isUniqueConstraintError(error)) {
+              throw error;
+            }
+            if (attemptedPort !== null) {
+              excludedPorts.add(attemptedPort);
+            }
+          }
+        }
+
+        if (!allocatedRow) {
+          throw new ConflictException(
+            `平台端口映射分配并发冲突重试超限（端口池 ${start}-${end}），请稍后重试。`,
+          );
+        }
+        this.notifyGatewayRefresh();
+        return toAccessEntry(allocatedRow);
+      }
+
+      // Fallback for in-memory test doubles without $transaction (still serialized via per-resource mutex).
+      const existingActive = await this.prisma.platformPortMapping.findMany({
+        where: countWhere,
+        select: { id: true, targetIp: true, targetPort: true },
+      });
+      checkCap(existingActive);
+
+      return this.allocateMapping({
+        cloudWorkspaceId,
+        resourceType,
+        resourceId,
+        nodeKey: resolvedNodeKey,
+        label,
+        protocol: 'tcp',
+        targetIp,
+        targetPort,
+        publicHost: cfg.publicHost,
+        providerConfig: cfg.providerConfig,
+        controlPlaneIps: cfg.controlPlaneIps,
+      });
     });
   }
 
@@ -1016,48 +1270,132 @@ export class PlatformPortMappingService {
     if (!id) {
       throw new BadRequestException('mappingId 不能为空。');
     }
-    const existing = await runInSystemCloudWorkspaceScope(() =>
-      this.prisma.platformPortMapping.findFirst({
-        where: { id, cloudWorkspaceId, status: 'active' },
-      }),
-    );
+    // Runs inside caller's normal workspace scope.
+    const existing = await this.prisma.platformPortMapping.findFirst({
+      where: { id, cloudWorkspaceId, status: 'active' },
+    });
     if (!existing) {
       throw new NotFoundException('未找到活跃的端口映射记录。');
     }
 
-    if (!this.isAdminActor(actor)) {
-      await this.assertActorOwnsResource(
-        actor,
-        cloudWorkspaceId,
-        existing.resourceType as PlatformPortMappingResourceType,
-        existing.resourceId,
-      );
+    const isAdmin = this.isAdminActor(actor);
+    const resourceType = existing.resourceType as PlatformPortMappingResourceType;
+
+    if (!isAdmin) {
+      // P2-1: Non-admins may only delete user-added custom VM ports (never container/DNAT/default SSH/RDP).
+      if (resourceType === 'single_container' || resourceType === 'range_dnat') {
+        throw new ForbiddenException('系统托管的容器或编排 DNAT 端口映射不可手动删除。');
+      }
+      const instance = await this.assertActorOwnsRangeInstance(actor, cloudWorkspaceId, existing.resourceId, 'write');
+      const creds = (instance.runtimeCredentials ?? {}) as Record<string, { username?: string }>;
+      const singleCfg = (instance.singleInstanceConfig ?? {}) as Record<string, unknown>;
+      const nodeKey = existing.nodeKey ?? (typeof singleCfg.hostKey === 'string' ? singleCfg.hostKey : '');
+      const isWindows = isWindowsCredentialsOrImage({
+        username: creds[nodeKey]?.username,
+        imageDisplayName: typeof singleCfg.imageDisplayName === 'string' ? singleCfg.imageDisplayName : null,
+      });
+      const defaultMgmtPort = isWindows ? 3389 : 22;
+      if (existing.targetPort === defaultMgmtPort) {
+        throw new ForbiddenException('默认管理端口（SSH/RDP）映射不可删除，仅支持删除自定义的额外端口映射。');
+      }
     }
 
     const result = await this.releaseMappingById(cloudWorkspaceId, existing.id);
     return { ok: true, id: existing.id, released: result.released };
   }
 
+  private async withPerResourceMutex<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.customPortLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => gate);
+    this.customPortLocks.set(key, chained);
+    await prev;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.customPortLocks.get(key) === chained) {
+        this.customPortLocks.delete(key);
+      }
+    }
+  }
+
   private isAdminActor(actor: SessionUserProfile): boolean {
-    return actor.role === 'admin' || actor.isPlatformManager === true;
+    return canAccessAllInstanceOwners(actor);
+  }
+
+  private assertActorOwnsRangeInstanceRecord(
+    actor: SessionUserProfile,
+    instance: {
+      ownerUserId: string | null;
+      createdBy: string | null;
+      instanceMode?: string;
+      teachingAttemptId?: string | null;
+      teachingPaperItemId?: string | null;
+    },
+    operation: 'read' | 'write',
+  ): void {
+    if (this.isAdminActor(actor)) return;
+
+    const origin = {
+      teachingAttemptId: instance.teachingAttemptId ?? null,
+      teachingPaperItemId: instance.teachingPaperItemId ?? null,
+      instanceMode: (instance.instanceMode === 'single' ? 'single' : 'range') as 'single' | 'range',
+    };
+    if (operation === 'write' && (isTeachingRange(origin) || instanceListSource(origin) !== 'private')) {
+      throw new ForbiddenException('班级教学实例不允许普通用户直接修改端口映射。');
+    }
+
+    // P1-3: ownerUserId is authoritative; only fall back to createdBy when ownerUserId is null.
+    const effectiveOwner = instance.ownerUserId ?? instance.createdBy;
+    if (effectiveOwner !== actor.id) {
+      throw new ForbiddenException('无权操作其他用户的实例端口映射。');
+    }
+  }
+
+  private async assertActorOwnsRangeInstance(
+    actor: SessionUserProfile,
+    cloudWorkspaceId: string,
+    resourceId: string,
+    operation: 'read' | 'write',
+  ) {
+    const instance = await this.prisma.rangeInstance.findFirst({
+      where: { id: resourceId, cloudWorkspaceId },
+      select: {
+        ownerUserId: true,
+        createdBy: true,
+        instanceMode: true,
+        teachingAttemptId: true,
+        teachingPaperItemId: true,
+        singleInstanceConfig: true,
+        runtimeCredentials: true,
+      },
+    });
+    if (!instance) {
+      throw new NotFoundException('未找到对应的靶机实例。');
+    }
+    this.assertActorOwnsRangeInstanceRecord(actor, instance, operation);
+    return instance;
   }
 
   private async assertActorOwnsResource(
     actor: SessionUserProfile,
     cloudWorkspaceId: string,
-    resourceType: PlatformPortMappingResourceType,
+    resourceType: PlatformPortMappingResourceType | undefined,
     resourceId: string,
+    operation: 'read' | 'write',
   ): Promise<void> {
     if (resourceType === 'single_container') {
-      const lease = await runInSystemCloudWorkspaceScope(() =>
-        this.prisma.containerHostLease.findFirst({
-          where: {
-            cloudWorkspaceId,
-            OR: [{ id: resourceId }, { instanceId: resourceId }],
-          },
-          select: { ownerUserId: true },
-        }),
-      );
+      const lease = await this.prisma.containerHostLease.findFirst({
+        where: {
+          cloudWorkspaceId,
+          OR: [{ id: resourceId }, { instanceId: resourceId }],
+        },
+        select: { ownerUserId: true },
+      });
       if (!lease) {
         throw new NotFoundException('未找到对应的容器实例租约。');
       }
@@ -1067,25 +1405,48 @@ export class PlatformPortMappingService {
       return;
     }
 
-    const instance = await runInSystemCloudWorkspaceScope(() =>
-      this.prisma.rangeInstance.findFirst({
+    if (!resourceType) {
+      // P2-1: Auto-detect ownership when resourceType is omitted (supports both VM/range and single container leases).
+      const instance = await this.prisma.rangeInstance.findFirst({
         where: { id: resourceId, cloudWorkspaceId },
-        select: { ownerUserId: true, createdBy: true },
-      }),
-    );
-    if (!instance) {
-      throw new NotFoundException('未找到对应的靶机实例。');
+        select: {
+          ownerUserId: true,
+          createdBy: true,
+          instanceMode: true,
+          teachingAttemptId: true,
+          teachingPaperItemId: true,
+        },
+      });
+      if (instance) {
+        this.assertActorOwnsRangeInstanceRecord(actor, instance, operation);
+        return;
+      }
+      const lease = await this.prisma.containerHostLease.findFirst({
+        where: {
+          cloudWorkspaceId,
+          OR: [{ id: resourceId }, { instanceId: resourceId }],
+        },
+        select: { ownerUserId: true },
+      });
+      if (lease) {
+        if (lease.ownerUserId !== actor.id) {
+          throw new ForbiddenException('无权操作其他用户的容器端口映射。');
+        }
+        return;
+      }
+      throw new NotFoundException('未找到对应的实例或容器租约。');
     }
-    if (instance.ownerUserId !== actor.id && instance.createdBy !== actor.id) {
-      throw new ForbiddenException('无权操作其他用户的实例端口映射。');
-    }
+
+    await this.assertActorOwnsRangeInstance(actor, cloudWorkspaceId, resourceId, operation);
   }
 
   private notifyGatewayRefresh(): void {
     const refreshUrl = process.env.OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL?.trim();
     if (!refreshUrl) return;
+    const token = process.env.OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_TOKEN?.trim();
     void fetch(refreshUrl, {
       method: 'POST',
+      headers: token ? { 'x-gateway-refresh-token': token } : undefined,
       signal: AbortSignal.timeout(500),
     }).catch((err) => {
       this.logger.debug(

@@ -137,6 +137,91 @@ describe('PlatformIngressGateway end-to-end dynamic TCP forwarding', () => {
     }
   });
 
+  it('P2-3: preserves accurate activeConnections count across retarget and enforces optional refreshToken', async () => {
+    const echoA = await startEchoServer('A');
+    const echoB = await startEchoServer('B');
+    const publicPort = await getEphemeralPort();
+
+    let activeMappings: GatewayMappingSpec[] = [
+      {
+        id: 'map-gen1',
+        publicPort,
+        targetIp: '127.0.0.1',
+        targetPort: echoA.port,
+      },
+    ];
+
+    const gateway = new PlatformIngressGateway({
+      listenHost: '127.0.0.1',
+      healthHost: '127.0.0.1',
+      healthPort: 0,
+      refreshToken: 'secret-refresh-token-123',
+      syncIntervalMs: 60_000,
+      allowLoopbackTargetsForTest: true,
+      fetchActiveMappings: async () => activeMappings,
+      logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
+    });
+
+    try {
+      await gateway.start();
+      const healthPort = gateway.getHealthPort()!;
+
+      // Refresh token enforcement: missing or wrong token gets 401
+      const unauthRes = await fetch(`http://127.0.0.1:${healthPort}/internal/refresh`, { method: 'POST' });
+      expect(unauthRes.status).toBe(401);
+
+      // Hold a gen-1 connection open to Echo A
+      const connGen1 = net.createConnection({ host: '127.0.0.1', port: publicPort });
+      await new Promise<void>((resolve, reject) => {
+        connGen1.once('connect', () => {
+          connGen1.write('ping-a');
+        });
+        connGen1.once('data', () => resolve());
+        connGen1.once('error', reject);
+      });
+      expect(gateway.getStats().activeConnections).toBe(1);
+
+      // Retarget to Echo B with authorized refresh header (destroys gen-1 connection asynchronously)
+      activeMappings = [
+        {
+          id: 'map-gen2',
+          publicPort,
+          targetIp: '127.0.0.1',
+          targetPort: echoB.port,
+        },
+      ];
+      const authRes = await fetch(`http://127.0.0.1:${healthPort}/internal/refresh`, {
+        method: 'POST',
+        headers: { 'x-gateway-refresh-token': 'secret-refresh-token-123' },
+      });
+      expect(authRes.status).toBe(200);
+
+      // Immediately open a gen-2 connection to Echo B while gen-1 close callbacks settle
+      const connGen2 = net.createConnection({ host: '127.0.0.1', port: publicPort });
+      const gen2Reply = await new Promise<string>((resolve, reject) => {
+        connGen2.once('connect', () => {
+          connGen2.write('ping-b');
+        });
+        connGen2.once('data', (chunk) => resolve(chunk.toString('utf8')));
+        connGen2.once('error', reject);
+      });
+      expect(gen2Reply).toBe('B:ping-b');
+
+      await new Promise((r) => setTimeout(r, 50));
+      // Must be strictly 1 (gen-1 close must NOT underflow/decrement gen-2 connection!)
+      expect(gateway.getStats().activeConnections).toBe(1);
+
+      connGen2.destroy();
+      connGen1.destroy();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(gateway.getStats().activeConnections).toBe(0);
+    } finally {
+      await gateway.stop();
+      await echoA.close();
+      await echoB.close();
+    }
+  });
+
   it('rejects loopback/metadata/port-2376 targets by default (defense in depth)', async () => {
     const publicPort1 = await getEphemeralPort();
     const publicPort2 = await getEphemeralPort();

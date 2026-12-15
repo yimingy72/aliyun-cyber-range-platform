@@ -3,6 +3,7 @@
 # Supports Ubuntu/Debian (apt-get) and CentOS/Rocky/Alma/RHEL (dnf/yum).
 #
 # Security guarantees:
+# - Strict whitelist validation on every input (blocks newlines, shell metacharacters, /0 CIDRs).
 # - Private keys are generated under umask 077 and enforced chmod 600.
 # - Private keys are NEVER printed to stdout or stderr.
 #
@@ -19,6 +20,9 @@
 #        OPENSTACK_FIP_CIDR=10.37.129.0/24 \
 #        WG_SPOKE_PUBLIC_KEY="<spoke-public-key>" \
 #        bash scripts/openstack/tunnel/setup-platform-wg-hub.sh
+#
+#   # Dry-run input validation only (no root required):
+#   bash scripts/openstack/tunnel/setup-platform-wg-hub.sh --validate-only
 
 set -euo pipefail
 
@@ -33,6 +37,13 @@ PLATFORM_PUBLIC_HOST="${PLATFORM_PUBLIC_HOST:-}"
 WG_SPOKE_PUBLIC_KEY="${WG_SPOKE_PUBLIC_KEY:-}"
 WG_MTU="${WG_MTU:-1420}"
 ENABLE_SYSTEMD="${ENABLE_SYSTEMD:-true}"
+
+VALIDATE_ONLY="false"
+for arg in "$@"; do
+  if [[ "$arg" == "--validate-only" ]]; then
+    VALIDATE_ONLY="true"
+  fi
+done
 
 log() {
   printf '[wg-hub] %s\n' "$*"
@@ -49,29 +60,130 @@ require_root() {
   fi
 }
 
+assert_no_control_chars() {
+  local name="$1"
+  local value="$2"
+  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* || "$value" == *$'\t'* ]]; then
+    die "Invalid ${name}: control characters or newlines are forbidden."
+  fi
+}
+
 validate_interface() {
-  if [[ ! "$WG_INTERFACE" =~ ^[a-zA-Z0-9_-]{1,15}$ ]]; then
+  assert_no_control_chars "WG_INTERFACE" "$WG_INTERFACE"
+  if [[ ! "$WG_INTERFACE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$ ]]; then
     die "Invalid WG_INTERFACE: $WG_INTERFACE"
   fi
 }
 
 validate_port() {
-  if [[ ! "$WG_LISTEN_PORT" =~ ^[0-9]+$ ]] || (( WG_LISTEN_PORT < 1 || WG_LISTEN_PORT > 65535 )); then
+  assert_no_control_chars "WG_LISTEN_PORT" "$WG_LISTEN_PORT"
+  if [[ ! "$WG_LISTEN_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( WG_LISTEN_PORT < 1 || WG_LISTEN_PORT > 65535 )); then
     die "Invalid WG_LISTEN_PORT: $WG_LISTEN_PORT"
   fi
 }
 
-validate_cidr_list() {
-  local raw="$1"
-  local item
-  IFS=',' read -r -a items <<< "$raw"
-  for item in "${items[@]}"; do
-    item="${item//[[:space:]]/}"
-    [[ -z "$item" ]] && continue
-    if [[ ! "$item" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]]; then
-      die "Invalid IPv4 CIDR: $item"
+validate_mtu() {
+  assert_no_control_chars "WG_MTU" "$WG_MTU"
+  if [[ ! "$WG_MTU" =~ ^[0-9]{4}$ ]] || (( WG_MTU < 1280 || WG_MTU > 1500 )); then
+    die "Invalid WG_MTU: must be an integer between 1280 and 1500."
+  fi
+}
+
+validate_ipv4() {
+  local name="$1"
+  local ip="$2"
+  assert_no_control_chars "$name" "$ip"
+  if [[ ! "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    die "Invalid ${name} IPv4 address: ${ip}"
+  fi
+  local o
+  for o in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
+    if [[ "$o" =~ ^0[0-9]+$ ]] || (( 10#$o < 0 || 10#$o > 255 )); then
+      die "Invalid ${name} IPv4 octet (${o}) in ${ip}"
     fi
   done
+}
+
+validate_cidr() {
+  local name="$1"
+  local cidr="$2"
+  assert_no_control_chars "$name" "$cidr"
+  if [[ ! "$cidr" =~ ^([0-9.]+)/([0-9]{1,2})$ ]]; then
+    die "Invalid ${name} CIDR: ${cidr}"
+  fi
+  local ip="${BASH_REMATCH[1]}"
+  local prefix="${BASH_REMATCH[2]}"
+  validate_ipv4 "$name" "$ip"
+  if [[ "$prefix" =~ ^0[0-9]+$ ]] || (( 10#$prefix < 1 || 10#$prefix > 32 )); then
+    die "Invalid ${name} CIDR prefix /${prefix}: wildcard /0 is forbidden to prevent SSH lockout."
+  fi
+  if [[ "$ip" == "0.0.0.0" ]]; then
+    die "Invalid ${name} CIDR: 0.0.0.0 is forbidden."
+  fi
+}
+
+validate_cidr_list() {
+  local name="$1"
+  local raw="$2"
+  assert_no_control_chars "$name" "$raw"
+  if [[ -z "$raw" ]]; then
+    die "${name} must not be empty."
+  fi
+  local item count=0
+  local items=()
+  IFS=',' read -r -a items <<< "$raw"
+  for item in "${items[@]}"; do
+    if [[ "$item" =~ [[:space:]] ]]; then
+      die "Invalid ${name}: whitespace is not allowed in CIDR list (${raw})."
+    fi
+    [[ -z "$item" ]] && die "Invalid ${name}: empty entry in CIDR list (${raw})."
+    validate_cidr "$name" "$item"
+    count=$((count + 1))
+  done
+  if (( count == 0 )); then
+    die "${name} must contain at least one valid CIDR."
+  fi
+}
+
+validate_wg_pubkey() {
+  local name="$1"
+  local key="$2"
+  assert_no_control_chars "$name" "$key"
+  if [[ ! "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+    die "Invalid ${name}: must be a 44-character base64 WireGuard public key."
+  fi
+}
+
+validate_hostname_or_ipv4() {
+  local name="$1"
+  local host="$2"
+  assert_no_control_chars "$name" "$host"
+  if [[ "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    validate_ipv4 "$name" "$host"
+    return
+  fi
+  if [[ ! "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]] || (( ${#host} > 253 )); then
+    die "Invalid ${name}: must be a valid IPv4 address or DNS hostname."
+  fi
+}
+
+validate_all_inputs() {
+  validate_interface
+  validate_port
+  validate_mtu
+  validate_cidr "WG_HUB_TUNNEL_CIDR" "$WG_HUB_TUNNEL_CIDR"
+  validate_ipv4 "WG_SPOKE_TUNNEL_IP" "$WG_SPOKE_TUNNEL_IP"
+  validate_cidr_list "OPENSTACK_MGMT_CIDR" "$OPENSTACK_MGMT_CIDR"
+  validate_cidr_list "OPENSTACK_FIP_CIDR" "$OPENSTACK_FIP_CIDR"
+  if [[ -n "$PLATFORM_PUBLIC_HOST" ]]; then
+    validate_hostname_or_ipv4 "PLATFORM_PUBLIC_HOST" "$PLATFORM_PUBLIC_HOST"
+  fi
+  if [[ -n "$WG_SPOKE_PUBLIC_KEY" ]]; then
+    validate_wg_pubkey "WG_SPOKE_PUBLIC_KEY" "$WG_SPOKE_PUBLIC_KEY"
+  fi
+  if [[ "$ENABLE_SYSTEMD" != "true" && "$ENABLE_SYSTEMD" != "false" ]]; then
+    die "ENABLE_SYSTEMD must be 'true' or 'false'."
+  fi
 }
 
 install_wireguard() {
@@ -134,9 +246,7 @@ write_config() {
   local hub_private
   hub_private="$(tr -d '\r\n' < "$priv_key")"
 
-  local allowed_ips="${WG_SPOKE_TUNNEL_IP}/32"
-  [[ -n "$OPENSTACK_MGMT_CIDR" ]] && allowed_ips="${allowed_ips}, ${OPENSTACK_MGMT_CIDR}"
-  [[ -n "$OPENSTACK_FIP_CIDR" ]] && allowed_ips="${allowed_ips}, ${OPENSTACK_FIP_CIDR}"
+  local allowed_ips="${WG_SPOKE_TUNNEL_IP}/32, ${OPENSTACK_MGMT_CIDR}, ${OPENSTACK_FIP_CIDR}"
 
   cat > "$conf_file" <<EOF
 # Cyber Range Cloud Platform WireGuard Hub (${WG_INTERFACE})
@@ -221,11 +331,12 @@ EOF
 }
 
 main() {
+  validate_all_inputs
+  if [[ "$VALIDATE_ONLY" == "true" ]]; then
+    log "Validation passed (--validate-only)."
+    return 0
+  fi
   require_root
-  validate_interface
-  validate_port
-  validate_cidr_list "$OPENSTACK_MGMT_CIDR"
-  validate_cidr_list "$OPENSTACK_FIP_CIDR"
   install_wireguard
   enable_ip_forward
   ensure_keys

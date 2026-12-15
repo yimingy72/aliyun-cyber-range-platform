@@ -1095,7 +1095,7 @@ export class SingleInstanceOpenTofuExecutionService {
     if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
       const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
       if (wsId) {
-        await this.portMappings.releaseMappingsForResource(wsId, 'single_vm', item.instance.id).catch(() => undefined);
+        await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
       }
     }
     await this.repository.commitSingleInstanceClaim(item.job, { status: 'destroyed', accessEntry: null, resourceSummary: null, errorSummary: null,
@@ -1110,7 +1110,7 @@ export class SingleInstanceOpenTofuExecutionService {
         if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
           const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
           if (wsId) {
-            await this.portMappings.releaseMappingsForResource(wsId, 'single_vm', item.instance.id).catch(() => undefined);
+            await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
           }
         }
       }

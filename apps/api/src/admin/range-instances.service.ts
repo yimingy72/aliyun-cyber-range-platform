@@ -201,13 +201,15 @@ export class RangeInstancesService {
     if (instance.cloudProvider === 'openstack' && detailWsId && this.portMappings) {
       const [cfg, grouped] = await Promise.all([
         this.portMappings.resolveWorkspaceAccessConfig(detailWsId),
-        this.portMappings.listActiveMappingsForResources(detailWsId, ['range_dnat', 'range_vm'], [instance.id]),
+        canReadCredentials
+          ? this.portMappings.listActiveMappingsForResources(detailWsId, ['range_dnat', 'range_vm'], [instance.id])
+          : Promise.resolve(new Map<string, PlatformAccessEntry[]>()),
       ]).catch(() => [null, null] as const);
       if (cfg && grouped) {
         openStackPortAccess = {
           targetAccessMode: cfg.targetAccessMode,
           accessMode: cfg.targetAccessMode,
-          platformPortMappings: grouped.get(instance.id) ?? [],
+          platformPortMappings: canReadCredentials ? (grouped.get(instance.id) ?? []) : [],
         };
       }
     }

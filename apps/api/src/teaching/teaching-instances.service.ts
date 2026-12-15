@@ -949,6 +949,8 @@ export class TeachingInstancesService {
         const config = jsonMap(row.singleInstanceConfig);
         const isContainer = Boolean(lease) || config.kind === 'container' || config.runtimeKind === 'container';
         const isRunning = state === 'running';
+        const hideRawFip = openStackTargetAccessMode === 'platform_port_mapping';
+        const openStackBase = hideRawFip ? { ...base, entries: [] } : base;
         if (isContainer) {
           const external = jsonMap(lease?.externalAccess as Prisma.JsonValue | undefined);
           const httpProxyEnabled = external.mode === 'http_proxy' && typeof external.upstreamUrl === 'string' && Boolean(external.upstreamUrl.trim());
@@ -957,7 +959,7 @@ export class TeachingInstancesService {
             openStackSingleMappings.get(row.id) ??
             [];
           return {
-            ...base,
+            ...openStackBase,
             kind: 'container' as const,
             accessMode: openStackTargetAccessMode,
             targetAccessMode: openStackTargetAccessMode,
@@ -969,7 +971,7 @@ export class TeachingInstancesService {
           };
         }
         return {
-          ...base,
+          ...openStackBase,
           kind: 'vm' as const,
           accessMode: openStackTargetAccessMode,
           targetAccessMode: openStackTargetAccessMode,
@@ -1103,6 +1105,7 @@ export class TeachingInstancesService {
         }
       }
       const rowPortMappings = isOpenStack ? (rangePortMappingsById.get(row.id) ?? []) : [];
+      const hideRawRangeFip = isOpenStack && rangeTargetAccessMode === 'platform_port_mapping';
       return { id: row.id, name: row.name, state, mode: 'range' as const, version: row.updatedAt.toISOString(), action: null,
         canReboot: false, canRelease: learnerReleasable.includes(row.status) && !busy, entries: [],
         ...(isOpenStack ? { accessMode: rangeTargetAccessMode, targetAccessMode: rangeTargetAccessMode, platformPortMappings: rowPortMappings } : {}),
@@ -1113,7 +1116,7 @@ export class TeachingInstancesService {
             ? rowPortMappings.filter((m) => m.nodeKey === node.key)
             : [];
           const baseNode = { id: node.key, name: node.name, state: fact?.state ?? 'unknown',
-            entries: fact?.ip ? [{ ip: fact.ip, ports: node.ports }] : [],
+            entries: !hideRawRangeFip && fact?.ip ? [{ ip: fact.ip, ports: node.ports }] : [],
             canStart: canOperate && fact?.state === 'stopped', canStop: canOperate && running, canReboot: canOperate && running };
           if (!isOpenStack) return baseNode;
           if (containerNodeKeys.has(node.key)) {

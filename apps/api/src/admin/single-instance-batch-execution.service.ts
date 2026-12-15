@@ -883,7 +883,7 @@ export class SingleInstanceBatchExecutionService {
         if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
           const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
           if (wsId) {
-            await this.portMappings.releaseMappingsForResource(wsId, 'single_vm', item.instance.id).catch(() => undefined);
+            await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
           }
         }
       }
@@ -982,7 +982,7 @@ export class SingleInstanceBatchExecutionService {
       if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
         const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
         if (wsId) {
-          await this.portMappings.releaseMappingsForResource(wsId, 'single_vm', item.instance.id).catch(() => undefined);
+          await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
         }
       }
       await this.adminRepository.commitSingleInstanceClaim(item.job, { status: 'destroyed', errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });

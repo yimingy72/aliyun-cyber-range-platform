@@ -10,6 +10,9 @@
 #   OPENSTACK_CONTROLLER_IP=192.168.100.10 \
 #   OPENSTACK_FIP_PROBE_IP=10.37.129.10 \
 #   bash scripts/openstack/tunnel/verify-tunnel.sh
+#
+#   # Dry-run input validation only:
+#   bash scripts/openstack/tunnel/verify-tunnel.sh --validate-only
 
 set -euo pipefail
 
@@ -26,9 +29,21 @@ OPENSTACK_FIP_PROBE_PORT="${OPENSTACK_FIP_PROBE_PORT:-}"
 CONNECT_TIMEOUT_SEC="${CONNECT_TIMEOUT_SEC:-4}"
 MAX_HANDSHAKE_AGE_SEC="${MAX_HANDSHAKE_AGE_SEC:-180}"
 
+VALIDATE_ONLY="false"
+for arg in "$@"; do
+  if [[ "$arg" == "--validate-only" ]]; then
+    VALIDATE_ONLY="true"
+  fi
+done
+
 PASS_COUNT=0
 FAIL_COUNT=0
 WARN_COUNT=0
+
+die() {
+  printf '[verify-tunnel] ERROR: %s\n' "$*" >&2
+  exit 1
+}
 
 pass() {
   PASS_COUNT=$((PASS_COUNT + 1))
@@ -45,12 +60,91 @@ warn() {
   printf '[WARN] %s\n' "$*"
 }
 
+assert_no_control_chars() {
+  local name="$1"
+  local value="$2"
+  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* || "$value" == *$'\t'* ]]; then
+    die "Invalid ${name}: control characters or newlines are forbidden."
+  fi
+}
+
+validate_ipv4() {
+  local name="$1"
+  local ip="$2"
+  assert_no_control_chars "$name" "$ip"
+  if [[ ! "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    die "Invalid ${name} IPv4 address: ${ip}"
+  fi
+  local o
+  for o in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
+    if [[ "$o" =~ ^0[0-9]+$ ]] || (( 10#$o < 0 || 10#$o > 255 )); then
+      die "Invalid ${name} IPv4 octet (${o}) in ${ip}"
+    fi
+  done
+}
+
+validate_host() {
+  local name="$1"
+  local host="$2"
+  assert_no_control_chars "$name" "$host"
+  if [[ "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    validate_ipv4 "$name" "$host"
+    return
+  fi
+  if [[ ! "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]] || (( ${#host} > 253 )); then
+    die "Invalid ${name}: must be a valid IPv4 address or DNS hostname."
+  fi
+}
+
+validate_port() {
+  local name="$1"
+  local port="$2"
+  assert_no_control_chars "$name" "$port"
+  if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port < 1 || port > 65535 )); then
+    die "Invalid ${name}: must be an integer between 1 and 65535."
+  fi
+}
+
+validate_url() {
+  local name="$1"
+  local url="$2"
+  assert_no_control_chars "$name" "$url"
+  if [[ ! "$url" =~ ^https?://[A-Za-z0-9._:/-]+$ ]]; then
+    die "Invalid ${name}: must be an http(s) URL without whitespace or shell metacharacters."
+  fi
+}
+
+validate_all_inputs() {
+  assert_no_control_chars "WG_INTERFACE" "$WG_INTERFACE"
+  if [[ ! "$WG_INTERFACE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$ ]]; then
+    die "Invalid WG_INTERFACE: ${WG_INTERFACE}"
+  fi
+  validate_ipv4 "PEER_TUNNEL_IP" "$PEER_TUNNEL_IP"
+  [[ -n "$OPENSTACK_CONTROLLER_IP" ]] && validate_ipv4 "OPENSTACK_CONTROLLER_IP" "$OPENSTACK_CONTROLLER_IP"
+  [[ -n "$OPENSTACK_FIP_PROBE_IP" ]] && validate_ipv4 "OPENSTACK_FIP_PROBE_IP" "$OPENSTACK_FIP_PROBE_IP"
+  [[ -n "$OPENSTACK_FIP_PROBE_PORT" ]] && validate_port "OPENSTACK_FIP_PROBE_PORT" "$OPENSTACK_FIP_PROBE_PORT"
+  [[ -n "$KEYSTONE_URL" ]] && validate_url "KEYSTONE_URL" "$KEYSTONE_URL"
+  [[ -n "$NOVA_URL" ]] && validate_url "NOVA_URL" "$NOVA_URL"
+  [[ -n "$NEUTRON_URL" ]] && validate_url "NEUTRON_URL" "$NEUTRON_URL"
+  [[ -n "$GLANCE_URL" ]] && validate_url "GLANCE_URL" "$GLANCE_URL"
+  [[ -n "$SWIFT_URL" ]] && validate_url "SWIFT_URL" "$SWIFT_URL"
+  if [[ ! "$CONNECT_TIMEOUT_SEC" =~ ^[1-9][0-9]?$ ]] || (( CONNECT_TIMEOUT_SEC < 1 || CONNECT_TIMEOUT_SEC > 60 )); then
+    die "CONNECT_TIMEOUT_SEC must be between 1 and 60."
+  fi
+  if [[ ! "$MAX_HANDSHAKE_AGE_SEC" =~ ^[1-9][0-9]{0,4}$ ]] || (( MAX_HANDSHAKE_AGE_SEC < 1 || MAX_HANDSHAKE_AGE_SEC > 86400 )); then
+    die "MAX_HANDSHAKE_AGE_SEC must be between 1 and 86400."
+  fi
+}
+
 tcp_probe() {
   local host="$1"
   local port="$2"
   local label="$3"
+  validate_host "tcp_probe host" "$host"
+  validate_port "tcp_probe port" "$port"
   if command -v timeout >/dev/null 2>&1; then
-    if timeout "$CONNECT_TIMEOUT_SEC" bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
+    # Pass validated host and port as positional parameters to eliminate command injection.
+    if timeout "$CONNECT_TIMEOUT_SEC" bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" "$port" 2>/dev/null; then
       pass "${label} TCP reachable (${host}:${port})"
       return 0
     fi
@@ -165,6 +259,11 @@ check_fip_routing() {
 }
 
 main() {
+  validate_all_inputs
+  if [[ "$VALIDATE_ONLY" == "true" ]]; then
+    printf '[verify-tunnel] Validation passed (--validate-only).\n'
+    return 0
+  fi
   printf '=== Cyber Range OpenStack Tunnel Verification ===\n'
   check_wireguard_interface
   check_tunnel_ping

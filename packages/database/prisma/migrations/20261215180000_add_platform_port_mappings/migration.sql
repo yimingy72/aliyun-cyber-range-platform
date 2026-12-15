@@ -24,6 +24,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS "PlatformPortMapping_active_publicPort_key"
     ON "PlatformPortMapping" ("publicPort")
     WHERE "status" = 'active';
 
+CREATE UNIQUE INDEX IF NOT EXISTS "PlatformPortMapping_active_target_key"
+    ON "PlatformPortMapping" (
+        "cloudWorkspaceId",
+        "resourceType",
+        "resourceId",
+        COALESCE("nodeKey", ''),
+        "protocol",
+        "targetIp",
+        "targetPort"
+    )
+    WHERE "status" = 'active';
+
 CREATE INDEX IF NOT EXISTS "PlatformPortMapping_ws_res_status_idx"
     ON "PlatformPortMapping" ("cloudWorkspaceId", "resourceType", "resourceId", "status");
 

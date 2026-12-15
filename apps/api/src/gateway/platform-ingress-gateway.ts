@@ -1,11 +1,14 @@
+import { timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 
 import {
   collectLocalHostIpv4s,
   collectPlatformInternalIps,
+  resolvePlatformInternalNetworkGuards,
   validateForwardTarget,
   type ForwardTargetGuardOptions,
+  type Ipv4CidrEntry,
 } from './port-mapping-target-guard';
 
 export type GatewayMappingSpec = {
@@ -30,6 +33,7 @@ export type PlatformIngressGatewayOptions = {
   syncIntervalMs?: number;
   healthHost?: string;
   healthPort?: number | null;
+  refreshToken?: string;
   idleTimeoutMs?: number;
   upstreamConnectTimeoutMs?: number;
   maxConnectionsPerPort?: number;
@@ -41,14 +45,21 @@ export type PlatformIngressGatewayOptions = {
   logger?: PlatformIngressGatewayLogger;
 };
 
+type ActiveSession = {
+  generation: number;
+  clientSocket: net.Socket;
+  upstreamSocket: net.Socket;
+  destroy(): void;
+};
+
 type ActivePortListener = {
   publicPort: number;
   mappingId: string;
   targetIp: string;
   targetPort: number;
+  generation: number;
   server: net.Server;
-  activeConnections: number;
-  sockets: Set<net.Socket>;
+  sessions: Set<ActiveSession>;
 };
 
 const DEFAULT_SYNC_INTERVAL_MS = 1_500;
@@ -58,20 +69,33 @@ const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1_000;
 const DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_CONNECTIONS_PER_PORT = 200;
 const KEEP_ALIVE_DELAY_MS = 30_000;
+const INTERNAL_NETWORK_REFRESH_MS = 60_000;
+
+function safeTokenEquals(expected: string, provided: string | undefined): boolean {
+  if (!provided) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 export class PlatformIngressGateway {
   private readonly listenHost: string;
   private readonly syncIntervalMs: number;
   private readonly healthHost: string;
   private readonly healthPort: number | null;
+  private readonly refreshToken: string | null;
   private readonly idleTimeoutMs: number;
   private readonly upstreamConnectTimeoutMs: number;
   private readonly maxConnectionsPerPort: number;
   private readonly allowLoopbackTargetsForTest: boolean;
   private readonly logger: PlatformIngressGatewayLogger;
-  private readonly blockedInternalIps: Set<string>;
-  private readonly blockedLocalIps: Set<string>;
   private readonly listeners = new Map<number, ActivePortListener>();
+
+  private blockedInternalIps: Set<string>;
+  private blockedInternalCidrs: Ipv4CidrEntry[] = [];
+  private blockedLocalIps: Set<string>;
+  private lastInternalNetworkRefreshAt = 0;
 
   private healthServer: http.Server | null = null;
   private resolvedHealthPort: number | null = null;
@@ -88,6 +112,7 @@ export class PlatformIngressGateway {
     this.syncIntervalMs = Math.max(100, options.syncIntervalMs ?? DEFAULT_SYNC_INTERVAL_MS);
     this.healthHost = options.healthHost ?? DEFAULT_HEALTH_HOST;
     this.healthPort = options.healthPort === undefined ? DEFAULT_HEALTH_PORT : options.healthPort;
+    this.refreshToken = options.refreshToken?.trim() || null;
     this.idleTimeoutMs = Math.max(1_000, options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
     this.upstreamConnectTimeoutMs = Math.max(
       500,
@@ -118,7 +143,7 @@ export class PlatformIngressGateway {
   getStats() {
     let activeConnections = 0;
     for (const listener of this.listeners.values()) {
-      activeConnections += listener.activeConnections;
+      activeConnections += listener.sessions.size;
     }
     return {
       status: this.stopped ? 'stopped' : 'ok',
@@ -131,6 +156,7 @@ export class PlatformIngressGateway {
 
   async start(): Promise<void> {
     this.stopped = false;
+    await this.refreshInternalNetworkGuards(true);
     if (this.healthPort !== null) {
       await this.startHealthServer();
     }
@@ -162,6 +188,8 @@ export class PlatformIngressGateway {
       closers.push(
         new Promise<void>((resolve) => {
           server.close(() => resolve());
+          // P2-3: Ensure keep-alive HTTP connections do not stall graceful shutdown.
+          server.closeAllConnections?.();
         }),
       );
     }
@@ -192,10 +220,27 @@ export class PlatformIngressGateway {
     await this.syncInFlight;
   }
 
+  private async refreshInternalNetworkGuards(force = false): Promise<void> {
+    const now = Date.now();
+    if (!force && now - this.lastInternalNetworkRefreshAt < INTERNAL_NETWORK_REFRESH_MS) {
+      return;
+    }
+    this.lastInternalNetworkRefreshAt = now;
+    try {
+      const resolved = await resolvePlatformInternalNetworkGuards(process.env);
+      this.blockedInternalIps = resolved.internalIps;
+      this.blockedInternalCidrs = resolved.internalCidrs;
+      this.blockedLocalIps = collectLocalHostIpv4s();
+    } catch {
+      // Retain previous guard sets on transient lookup error.
+    }
+  }
+
   private guardOptions(): ForwardTargetGuardOptions {
     return {
       blockedControlPlaneIps: this.blockedControlPlaneIps,
       blockedInternalIps: this.blockedInternalIps,
+      blockedInternalCidrs: this.blockedInternalCidrs,
       blockedLocalIps: this.blockedLocalIps,
       gatewayHealthPort: this.resolvedHealthPort ?? this.healthPort ?? undefined,
       allowLoopbackForTest: this.allowLoopbackTargetsForTest,
@@ -204,6 +249,7 @@ export class PlatformIngressGateway {
 
   private async reconcileMappings(): Promise<void> {
     try {
+      await this.refreshInternalNetworkGuards(false);
       if (this.options.fetchBlockedControlPlaneIps) {
         this.blockedControlPlaneIps = await this.options
           .fetchBlockedControlPlaneIps()
@@ -226,7 +272,9 @@ export class PlatformIngressGateway {
         }
         const check = validateForwardTarget(row.targetIp, row.targetPort, guard);
         if (!check.ok) {
-          this.logger.warn(`Rejected unsafe mapping ${row.id} (:${row.publicPort} -> ${row.targetIp}:${row.targetPort}): ${check.reason}`);
+          this.logger.warn(
+            `Rejected unsafe mapping ${row.id} (:${row.publicPort} -> ${row.targetIp}:${row.targetPort}): ${check.reason}`,
+          );
           continue;
         }
         desired.set(row.publicPort, {
@@ -263,10 +311,12 @@ export class PlatformIngressGateway {
             this.logger.log(
               `Retargeting :${port} from ${existing.targetIp}:${existing.targetPort} to ${mapping.targetIp}:${mapping.targetPort}`,
             );
+            const previousGen = existing.generation;
+            existing.generation += 1;
             existing.mappingId = mapping.id;
             existing.targetIp = mapping.targetIp;
             existing.targetPort = mapping.targetPort;
-            this.destroyTrackedSockets(existing);
+            this.destroySessionsUpToGeneration(existing, previousGen);
           }
           continue;
         }
@@ -288,9 +338,9 @@ export class PlatformIngressGateway {
       mappingId: mapping.id,
       targetIp: mapping.targetIp,
       targetPort: mapping.targetPort,
+      generation: 1,
       server: null as unknown as net.Server,
-      activeConnections: 0,
-      sockets: new Set<net.Socket>(),
+      sessions: new Set<ActiveSession>(),
     };
 
     const server = net.createServer((clientSocket) => {
@@ -303,7 +353,7 @@ export class PlatformIngressGateway {
       if (this.listeners.get(entry.publicPort) === entry) {
         this.listeners.delete(entry.publicPort);
       }
-      this.destroyTrackedSockets(entry);
+      this.destroyAllSessions(entry);
       try {
         server.close();
       } catch {
@@ -336,7 +386,7 @@ export class PlatformIngressGateway {
       clientSocket.destroy();
       return;
     }
-    if (entry.activeConnections >= this.maxConnectionsPerPort) {
+    if (entry.sessions.size >= this.maxConnectionsPerPort) {
       this.logger.warn(
         `Connection limit (${this.maxConnectionsPerPort}) reached on :${entry.publicPort}; rejecting client.`,
       );
@@ -353,8 +403,7 @@ export class PlatformIngressGateway {
       return;
     }
 
-    entry.activeConnections += 1;
-    entry.sockets.add(clientSocket);
+    const sessionGeneration = entry.generation;
     clientSocket.setNoDelay(true);
     clientSocket.setKeepAlive(true, KEEP_ALIVE_DELAY_MS);
     clientSocket.setTimeout(this.idleTimeoutMs);
@@ -363,7 +412,6 @@ export class PlatformIngressGateway {
       host: targetCheck.targetIp,
       port: targetCheck.targetPort,
     });
-    entry.sockets.add(upstreamSocket);
     upstreamSocket.setNoDelay(true);
     upstreamSocket.setKeepAlive(true, KEEP_ALIVE_DELAY_MS);
 
@@ -372,12 +420,20 @@ export class PlatformIngressGateway {
       if (cleaned) return;
       cleaned = true;
       clearTimeout(connectTimer);
-      entry.activeConnections = Math.max(0, entry.activeConnections - 1);
-      entry.sockets.delete(clientSocket);
-      entry.sockets.delete(upstreamSocket);
+      // P2-3: Deleting this exact session object guarantees stale close events
+      // from an older generation can NEVER underflow or decrement new connections.
+      entry.sessions.delete(session);
       if (!clientSocket.destroyed) clientSocket.destroy();
       if (!upstreamSocket.destroyed) upstreamSocket.destroy();
     };
+
+    const session: ActiveSession = {
+      generation: sessionGeneration,
+      clientSocket,
+      upstreamSocket,
+      destroy: cleanup,
+    };
+    entry.sessions.add(session);
 
     const connectTimer = setTimeout(() => {
       if (!upstreamSocket.destroyed) {
@@ -389,6 +445,7 @@ export class PlatformIngressGateway {
 
     upstreamSocket.once('connect', () => {
       clearTimeout(connectTimer);
+      if (cleaned) return;
       upstreamSocket.setTimeout(this.idleTimeoutMs);
       clientSocket.pipe(upstreamSocket);
       upstreamSocket.pipe(clientSocket);
@@ -402,20 +459,22 @@ export class PlatformIngressGateway {
     upstreamSocket.on('close', cleanup);
   }
 
-  private destroyTrackedSockets(entry: ActivePortListener): void {
-    for (const sock of entry.sockets) {
-      try {
-        sock.destroy();
-      } catch {
-        // Ignore destroy errors.
+  private destroySessionsUpToGeneration(entry: ActivePortListener, maxGeneration: number): void {
+    for (const session of [...entry.sessions]) {
+      if (session.generation <= maxGeneration) {
+        session.destroy();
       }
     }
-    entry.sockets.clear();
-    entry.activeConnections = 0;
+  }
+
+  private destroyAllSessions(entry: ActivePortListener): void {
+    for (const session of [...entry.sessions]) {
+      session.destroy();
+    }
   }
 
   private closeListener(entry: ActivePortListener): Promise<void> {
-    this.destroyTrackedSockets(entry);
+    this.destroyAllSessions(entry);
     return new Promise<void>((resolve) => {
       try {
         entry.server.close(() => resolve());
@@ -435,6 +494,17 @@ export class PlatformIngressGateway {
         return;
       }
       if (req.method === 'POST' && urlPath === '/internal/refresh') {
+        if (this.refreshToken) {
+          const provided =
+            typeof req.headers['x-gateway-refresh-token'] === 'string'
+              ? req.headers['x-gateway-refresh-token']
+              : undefined;
+          if (!safeTokenEquals(this.refreshToken, provided)) {
+            res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+            return;
+          }
+        }
         void this.syncOnce()
           .then(() => {
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
@@ -460,6 +530,10 @@ export class PlatformIngressGateway {
       server.once('error', reject);
       server.listen(this.healthPort ?? DEFAULT_HEALTH_PORT, this.healthHost, () => {
         server.removeListener('error', reject);
+        // P2-3: Attach post-listen error listener so runtime HTTP server errors never crash the process.
+        server.on('error', (err) => {
+          this.logger.error(`Health server error: ${err.message}`);
+        });
         const addr = server.address();
         this.resolvedHealthPort =
           addr && typeof addr === 'object' ? addr.port : (this.healthPort ?? DEFAULT_HEALTH_PORT);

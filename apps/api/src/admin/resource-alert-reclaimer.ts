@@ -124,6 +124,9 @@ export class ResourceAlertReclaimer {
         await this.closeLedgers(plan,instance,plan.resources.filter(resource=>!remaining.some(row=>patrolResourceKey(row)===patrolResourceKey(resource))),new Date());
         if(!remaining.length) {
           await snapshot();
+          if (plan.provider === 'openstack' && this.portMappings) {
+            await this.portMappings.releaseAllMappingsForResourceId(plan.cloudWorkspaceId, instance.id).catch(() => undefined);
+          }
           await this.log(job,'confirmed_inventory_absence',{resources:plan.resources,verifiedAbsentAt:new Date().toISOString(),recoveredUnknownResponse:true});
           await assertClaim();await this.alerts.completeConfirmedCleanup(job.id,plan.accountUid,plan.regionId,new Date());
           return {verifiedAt:new Date(),resources:plan.resources};

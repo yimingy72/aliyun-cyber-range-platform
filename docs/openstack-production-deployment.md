@@ -1149,7 +1149,7 @@ docker run --rm \
 | 云上平台服务器 | 入站 | `TCP 443` | Web 管理台、学员端、noVNC WebSocket、容器 HTTP 反代 | 对师生开放 |
 | 云上平台服务器 | 入站 | `TCP 30000-39999`（或自定义小段如 `32000-32099`） | `platform-ingress-gateway` 动态端口映射（SSH/RDP/Web/TCP 靶机） | 仅放行端口池区间；网关严格拒绝 `127/8`、`169.254/16`、`2376` 及控制面端口 |
 | 云上平台服务器 | 入站 | `UDP 51820` | 方案 1：WireGuard 反向隧道 | 如机房有固定出口公网 IP，安全组限制仅允许该出口 IP |
-| 云上平台服务器 | 仅本机 | `TCP 127.0.0.1:3099` | 网关健康检查 `/healthz` 与内部即时刷新 `/internal/refresh` | 严禁对公网开放 |
+| 云上平台服务器 | 仅本机 | `TCP 127.0.0.1:3099` | 网关健康检查 `/healthz`（严禁对公网或其他容器裸暴露） | 仅本机回环访问，网关默认每 1.5s 自动同步数据库映射表 |
 | 机房内网 OpenStack 节点 | 出站 | `UDP 51820`（方案 1）或 `TCP 443`（方案 2） | 主动连接云上平台隧道 Hub | 机房侧**零入站端口** |
 
 ### 10.3 方案 1：WireGuard 反向加密隧道（推荐）
@@ -1206,16 +1206,15 @@ docker run --rm \
 
 1. **配置环境变量（`.env`）**：
    ```env
-   # 生产推荐分配充足端口段（如 30000-39999）；本地 macOS Docker Desktop 建议用小段如 32000-32049
+   # 生产推荐分配充足端口段（如 30000-39999，需同步设置 OPENSTACK_PORT_MAPPING_PUBLISH_RANGE 或 Linux host 网络）；
+   # 默认小段为 32000-32049（与 Compose 默认端口段一致，兼容 macOS Docker Desktop）
    OPENSTACK_PORT_MAPPING_RANGE_START=32000
-   OPENSTACK_PORT_MAPPING_RANGE_END=32099
+   OPENSTACK_PORT_MAPPING_RANGE_END=32049
    OPENSTACK_PORT_MAPPING_PUBLIC_HOST=39.107.114.93
-   # 可选：若 api 与网关在同一网络，配置后分配/销毁端口可毫秒级触发网关刷新（未配时网关每 1.5s 自动同步）
-   OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL=http://platform-ingress-gateway:3099/internal/refresh
    ```
 2. **启动 `platform-ingress-gateway` 服务**：
    - **Linux 生产环境（万级端口池 `30000-39999` 强烈推荐 `network_mode: host`）**：
-     - 避免 Docker userland proxy 为每个端口派生进程；在覆盖 compose 中为 `platform-ingress-gateway` 设置 `network_mode: host`、移除 `ports:`，并将 `DATABASE_URL` 指向 `127.0.0.1:5432`、`OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST=127.0.0.1`、`OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL=http://host.docker.internal:3099/internal/refresh`。
+     - 避免 Docker userland proxy 为每个端口派生进程；在覆盖 compose 中为 `platform-ingress-gateway` 设置 `network_mode: host`、移除 `ports:`，并将 `DATABASE_URL` 指向 `127.0.0.1:5432`、`OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST=127.0.0.1`（保持健康检查端点仅本机可达，网关通过 1.5s 周期同步或 `SIGUSR1` 自动刷新映射）。
    - **macOS Docker Desktop / 小规模验证（默认 bridge + 小段端口）**：
      ```bash
      docker compose \

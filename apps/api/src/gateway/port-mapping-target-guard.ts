@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import os from 'node:os';
 
 import type { OpenStackProviderConfig } from '../admin/openstack-types';
@@ -10,32 +11,47 @@ export const ALWAYS_FORBIDDEN_TARGET_PORTS = new Set<number>([
   2376, // Docker mTLS daemon on container hosts
 ]);
 
-export const OPENSTACK_CONTROL_PLANE_PORTS = new Set<number>([
-  2379, // etcd client
-  2380, // etcd peer
-  3306, // MariaDB / MySQL
-  5000, // Keystone
-  5432, // PostgreSQL
-  5672, // RabbitMQ
-  6080, // nova-novncproxy
-  6081, // nova-spicehtml5proxy
-  6082, // nova-serialproxy
-  6379, // Redis
-  8080, // Swift
-  8443, // Internal HTTPS / Keycloak
-  8774, // Nova API
-  8775, // Nova metadata
-  8776, // Cinder API
-  8778, // Placement API
-  9292, // Glance API
-  9696, // Neutron API
-  11211, // Memcached
-  35357, // Keystone admin
-]);
+export const INTERNAL_DOCKER_SERVICE_HOSTS = [
+  'postgres',
+  'keycloak-postgres',
+  'keycloak',
+  'api',
+  'registry',
+  'web',
+  'mcp',
+  'caddy',
+  'caddy-direct',
+  'provisioner-worker',
+  'billing-worker',
+] as const;
+
+const INTERNAL_SERVICE_ENV_KEYS = [
+  'DATABASE_URL',
+  'REDIS_URL',
+  'KEYCLOAK_URL',
+  'KEYCLOAK_INTERNAL_URL',
+  'KEYCLOAK_ADMIN_BASE_URL',
+  'OIDC_ISSUER',
+  'OIDC_ISSUER_URL',
+  'OIDC_INTERNAL_ISSUER_URL',
+  'OIDC_JWKS_URL',
+  'OIDC_TOKEN_ENDPOINT',
+  'PLATFORM_API_BASE_URL',
+  'API_INTERNAL_URL',
+  'OPENSTACK_REGISTRY_URL',
+  'OPENSTACK_PRIVATE_REGISTRY_URL',
+] as const;
+
+export type Ipv4CidrEntry = {
+  cidr: string;
+  network: number;
+  mask: number;
+};
 
 export type ForwardTargetGuardOptions = {
   blockedControlPlaneIps?: ReadonlySet<string>;
   blockedInternalIps?: ReadonlySet<string>;
+  blockedInternalCidrs?: ReadonlyArray<Ipv4CidrEntry>;
   blockedLocalIps?: ReadonlySet<string>;
   gatewayHealthPort?: number;
   /**
@@ -60,6 +76,38 @@ export function parseStrictIpv4Octets(raw: string): [number, number, number, num
   return [parts[0]!, parts[1]!, parts[2]!, parts[3]!];
 }
 
+export function ipv4ToUint32(raw: string): number | null {
+  const octets = parseStrictIpv4Octets(raw);
+  if (!octets) return null;
+  return (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
+}
+
+export function parseIpv4Cidr(cidr: string): Ipv4CidrEntry | null {
+  if (typeof cidr !== 'string') return null;
+  const trimmed = cidr.trim();
+  const slash = trimmed.indexOf('/');
+  if (slash <= 0) return null;
+  const ipPart = trimmed.slice(0, slash);
+  const prefixRaw = trimmed.slice(slash + 1);
+  if (!/^\d{1,2}$/.test(prefixRaw)) return null;
+  const prefix = Number.parseInt(prefixRaw, 10);
+  if (prefix < 1 || prefix > 32) return null;
+  const ipNum = ipv4ToUint32(ipPart);
+  if (ipNum === null) return null;
+  const mask = prefix === 32 ? 0xffffffff : ((0xffffffff << (32 - prefix)) >>> 0);
+  return {
+    cidr: trimmed,
+    network: (ipNum & mask) >>> 0,
+    mask,
+  };
+}
+
+export function isIpv4InCidr(ip: string, entry: Ipv4CidrEntry): boolean {
+  const num = ipv4ToUint32(ip);
+  if (num === null) return false;
+  return ((num & entry.mask) >>> 0) === entry.network;
+}
+
 export function isForbiddenForwardIpv4(raw: string, options?: { allowLoopbackForTest?: boolean }): boolean {
   const octets = parseStrictIpv4Octets(raw);
   if (!octets) return true;
@@ -71,37 +119,96 @@ export function isForbiddenForwardIpv4(raw: string, options?: { allowLoopbackFor
   return false;
 }
 
-export function extractIpv4FromUrlLike(raw?: string | null): string | null {
+export function extractHostFromUrlLike(raw?: string | null): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (parseStrictIpv4Octets(trimmed)) return trimmed;
   try {
     const parsed = new URL(trimmed.includes('://') ? trimmed : `http://${trimmed}`);
-    const host = parsed.hostname.replace(/^\[|\]$/g, '');
-    return parseStrictIpv4Octets(host) ? host : null;
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').trim().toLowerCase();
+    return host || null;
   } catch {
     return null;
   }
 }
 
+export function extractIpv4FromUrlLike(raw?: string | null): string | null {
+  const host = extractHostFromUrlLike(raw);
+  return host && parseStrictIpv4Octets(host) ? host : null;
+}
+
 export function collectPlatformInternalIps(env: NodeJS.ProcessEnv = process.env): Set<string> {
   const ips = new Set<string>();
-  const envKeys = [
-    'DATABASE_URL',
-    'REDIS_URL',
-    'KEYCLOAK_URL',
-    'KEYCLOAK_INTERNAL_URL',
-    'OIDC_ISSUER_URL',
-    'OIDC_INTERNAL_ISSUER_URL',
-    'API_INTERNAL_URL',
-    'OPENSTACK_REGISTRY_URL',
-  ];
-  for (const key of envKeys) {
+  for (const key of INTERNAL_SERVICE_ENV_KEYS) {
     const ip = extractIpv4FromUrlLike(env[key]);
     if (ip) ips.add(ip);
   }
   return ips;
+}
+
+export async function resolvePlatformInternalNetworkGuards(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ internalIps: Set<string>; internalCidrs: Ipv4CidrEntry[] }> {
+  const internalIps = collectPlatformInternalIps(env);
+  const hostnames = new Set<string>(INTERNAL_DOCKER_SERVICE_HOSTS);
+
+  for (const key of INTERNAL_SERVICE_ENV_KEYS) {
+    const host = extractHostFromUrlLike(env[key]);
+    if (host && host !== 'localhost' && !parseStrictIpv4Octets(host)) {
+      hostnames.add(host);
+    }
+  }
+
+  await Promise.all(
+    [...hostnames].map(async (host) => {
+      try {
+        const records = await Promise.race([
+          dns.lookup(host, { all: true, family: 4 }),
+          new Promise<never>((_, reject) => {
+            const t = setTimeout(() => reject(new Error('dns timeout')), 1_000);
+            t.unref();
+          }),
+        ]);
+        for (const rec of records) {
+          if (parseStrictIpv4Octets(rec.address)) {
+            internalIps.add(rec.address);
+          }
+        }
+      } catch {
+        // Hostname does not resolve in this environment (e.g. non-Docker local test).
+      }
+    }),
+  );
+
+  const internalCidrs: Ipv4CidrEntry[] = [];
+  const seenCidrs = new Set<string>();
+  try {
+    const interfaces = os.networkInterfaces();
+    for (const [ifaceName, entries] of Object.entries(interfaces)) {
+      for (const entry of entries ?? []) {
+        if (entry.family !== 'IPv4' || entry.internal || !entry.cidr) continue;
+        const parsed = parseIpv4Cidr(entry.cidr);
+        if (!parsed || seenCidrs.has(parsed.cidr)) continue;
+        const isDockerBridgeIface =
+          ifaceName === 'docker0' || /^br-[0-9a-f]+$/i.test(ifaceName);
+        const containsInternalService = [...internalIps].some(
+          (ip) => !ip.startsWith('127.') && isIpv4InCidr(ip, parsed),
+        );
+        // Only block a local interface subnet if it is explicitly a Docker bridge interface
+        // or proven to host resolved internal platform containers (postgres/keycloak/api/registry).
+        // This avoids ever blocking external OpenStack FIP subnets under Linux `network_mode: host`.
+        if (isDockerBridgeIface || containsInternalService) {
+          seenCidrs.add(parsed.cidr);
+          internalCidrs.push(parsed);
+        }
+      }
+    }
+  } catch {
+    // Ignore interface inspection errors.
+  }
+
+  return { internalIps, internalCidrs };
 }
 
 export function collectOpenStackControlPlaneIps(
@@ -176,22 +283,39 @@ export function validateForwardTarget(
       reason: `目标 IP ${trimmedIp} 属于禁止转发的保留/回环/元数据/组播/广播网段。`,
     };
   }
+  // Block ALL ports on platform host / gateway local interface IPs (prevents self-forwarding loops and host SSH/API/DB access).
+  if (
+    options.blockedLocalIps?.has(trimmedIp) &&
+    !(options.allowLoopbackForTest && trimmedIp.startsWith('127.'))
+  ) {
+    return {
+      ok: false,
+      reason: `禁止映射到平台宿主机或网关本机地址（${trimmedIp}）。`,
+    };
+  }
   if (options.blockedInternalIps?.has(trimmedIp)) {
     return {
       ok: false,
       reason: `禁止映射到平台内部服务地址（${trimmedIp}）。`,
     };
   }
-  if (options.blockedControlPlaneIps?.has(trimmedIp) && OPENSTACK_CONTROL_PLANE_PORTS.has(targetPort)) {
+  if (options.blockedInternalCidrs?.some((entry) => isIpv4InCidr(trimmedIp, entry))) {
     return {
       ok: false,
-      reason: `禁止映射到 OpenStack 控制面管理端口（${trimmedIp}:${targetPort}）。`,
+      reason: `禁止映射到平台内部容器网络地址（${trimmedIp}）。`,
+    };
+  }
+  // Block ALL ports on OpenStack control plane nodes (Keystone/Nova/Neutron/Glance/Cinder/Swift/noVNC, SSH, Skyline, RabbitMQ, etc.).
+  if (options.blockedControlPlaneIps?.has(trimmedIp)) {
+    return {
+      ok: false,
+      reason: `禁止映射到 OpenStack 控制面节点地址（${trimmedIp}）。`,
     };
   }
   if (
     options.gatewayHealthPort &&
     targetPort === options.gatewayHealthPort &&
-    options.blockedLocalIps?.has(trimmedIp)
+    trimmedIp.startsWith('127.')
   ) {
     return {
       ok: false,

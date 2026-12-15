@@ -21,6 +21,7 @@ async function bootstrap() {
     syncIntervalMs: readPositiveInt(process.env, 'OPENSTACK_PORT_MAPPING_SYNC_INTERVAL_MS', 1_500),
     healthHost: process.env.OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST?.trim() || '127.0.0.1',
     healthPort: readPositiveInt(process.env, 'OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT', 3099),
+    refreshToken: process.env.OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_TOKEN?.trim() || undefined,
     idleTimeoutMs: readPositiveInt(process.env, 'OPENSTACK_PORT_MAPPING_IDLE_TIMEOUT_MS', 30 * 60 * 1_000),
     upstreamConnectTimeoutMs: readPositiveInt(process.env, 'OPENSTACK_PORT_MAPPING_CONNECT_TIMEOUT_MS', 10_000),
     maxConnectionsPerPort: readPositiveInt(process.env, 'OPENSTACK_PORT_MAPPING_MAX_CONNS_PER_PORT', 200),
