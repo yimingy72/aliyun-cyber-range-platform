@@ -375,7 +375,8 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '查看密码' }));
     const pwdDialog = await screen.findByRole('dialog', { name: '查看密码' });
     await within(pwdDialog).findByDisplayValue('SavedPassword!9');
-    fireEvent.click(within(pwdDialog).getByRole('button', { name: '关闭' }));
+    expect(within(pwdDialog).queryByRole('button', { name: '关闭' })).toBeNull();
+    fireEvent.click(within(pwdDialog).getByRole('button', { name: '关闭密码' }));
 
     fireEvent.keyDown(screen.getByRole('button', { name: '学员“中文学员”的更多操作' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: '调班' }));
@@ -396,6 +397,27 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '操作记录' }));
     await screen.findByRole('dialog', { name: '学员账号操作记录' });
     expect(mocks.operations).toHaveBeenCalledWith(expect.any(String), 'teacher-token', 1, expect.objectContaining({ workspaceId: 'space-a', userId: learner.id }));
+  });
+
+  it('loads the full class catalog on demand when transferring from an embedded class learner list', async () => {
+    mocks.route.path = '/admin/teaching/classes/class-a';
+    mocks.classes.mockResolvedValue([classA, classB]);
+    const changed = vi.fn();
+    render(<TeachingLearnersScreen routeClassId={classA.id} embedded embeddedClass={classA} onChanged={changed} />);
+    await screen.findByRole('button', { name: '中文学员' });
+    expect(mocks.classes).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: '学员“中文学员”的更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '调班' }));
+    const transferDialog = await screen.findByRole('dialog', { name: '调班' });
+    await waitFor(() => expect(mocks.classes).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(within(transferDialog).getByRole('combobox', { name: '目标班级' })).toHaveProperty('disabled', false));
+    fireEvent.keyDown(within(transferDialog).getByRole('combobox', { name: '目标班级' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: '网络安全二班（CLASS-B）' }));
+    fireEvent.click(within(transferDialog).getByRole('button', { name: '确认调班' }));
+    await waitFor(() => expect(mocks.transfer).toHaveBeenCalledWith(expect.any(String), 'teacher-token', classA.id, learner.id,
+      { targetClassId: classB.id, username: learner.username, expectedVersion: 3, targetExpectedVersion: 5 }, expect.objectContaining({ workspaceId: 'space-a' })));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
   });
 
   it('removes a deleted learner from the active list and refreshes the embedded class summary', async () => {

@@ -128,8 +128,8 @@ export function TeachingLearnerSummaryDialog({ learner, classes, token, profile,
   </AdminDialog>;
 }
 
-export function TeachingLearnerClassDialog({ learner, classes, token, profile, workspaceId, writable, isPlatformAdmin, returnFocusId, onClose, onChanged, onNotice }: {
-  learner: ManagedLearner; classes: TeachingClass[]; token: string; profile: AdminProfile | null; workspaceId: string; writable: boolean; isPlatformAdmin: boolean;
+export function TeachingLearnerClassDialog({ learner, classes, classesLoading = false, classesError = null, onRetryClasses, token, profile, workspaceId, writable, isPlatformAdmin, returnFocusId, onClose, onChanged, onNotice }: {
+  learner: ManagedLearner; classes: TeachingClass[]; classesLoading?: boolean; classesError?: string | null; onRetryClasses?: () => void; token: string; profile: AdminProfile | null; workspaceId: string; writable: boolean; isPlatformAdmin: boolean;
   returnFocusId?: string; onClose: () => void; onChanged: () => void | Promise<void>; onNotice: (message: string, tone?: AdminNoticeTone) => void;
 }) {
   const base = resolveAdminApiBaseUrl();
@@ -170,8 +170,8 @@ export function TeachingLearnerClassDialog({ learner, classes, token, profile, w
     && item.lifecycleVersion !== undefined && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, item.id));
   const target = targetClasses.find(item => item.id === targetId);
   const canSubmit = hasCurrentClass
-    ? Boolean(detail && canManageSource && sourceClass?.lifecycleVersion !== undefined && target && username.trim())
-    : Boolean(detail && !hasCurrentClass && target && username.trim() && writable);
+    ? Boolean(detail && !classesLoading && !classesError && canManageSource && sourceClass?.lifecycleVersion !== undefined && target && username.trim())
+    : Boolean(detail && !classesLoading && !classesError && !hasCurrentClass && target && username.trim() && writable);
 
   async function submit() {
     if (!canSubmit || busy || !target) return;
@@ -205,20 +205,21 @@ export function TeachingLearnerClassDialog({ learner, classes, token, profile, w
     onOpenChange={open => { if (!open) onClose(); }}
     footer={<>
       <Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
-      <Button type="button" disabled={busy || loading || !canSubmit} onClick={() => void submit()}>
+      <Button type="button" disabled={busy || loading || classesLoading || !canSubmit} onClick={() => void submit()}>
         {busy ? '处理中…' : hasCurrentClass ? '确认调班' : '确认恢复'}
       </Button>
     </>}>
     <div className="grid min-w-0 gap-4">
       {error ? <AdminNotice tone="error" actions={<Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void load()}>重新加载</Button>}>{error}</AdminNotice> : null}
+      {classesError ? <AdminNotice tone="error" actions={onRetryClasses ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRetryClasses}>重新加载班级</Button> : undefined}>{classesError}</AdminNotice> : null}
       <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
         <dt className="text-muted-foreground">学员</dt><dd className="break-all font-medium">{row.username || '—'}</dd>
         {hasCurrentClass ? <><dt className="text-muted-foreground">当前班级</dt><dd>{sourceClass?.name || currentClass?.name || '班级资料暂不可用'}</dd></> : null}
       </dl>
-      {loading && !detail ? <ContentActivity label="正在加载学员信息" /> : <>
+      {(loading && !detail) || classesLoading ? <ContentActivity label="正在加载班级与学员信息" /> : <>
         <AdminFormField label="目标班级">
           <TeachingClassSelect label="目标班级" classes={targetClasses} value={targetId} onValueChange={setTargetId}
-            placeholder={targetClasses.length ? '请选择目标班级' : '暂无可调入的有效班级'} disabled={busy || !detail || !writable || !targetClasses.length} />
+            placeholder={targetClasses.length ? '请选择目标班级' : '暂无可调入的有效班级'} disabled={busy || !detail || !writable || Boolean(classesError) || !targetClasses.length} />
         </AdminFormField>
         <AdminFormField htmlFor="learner-class-username" label="目标用户名">
           <Input id="learner-class-username" aria-label="目标用户名" disabled={busy || !detail || !writable} maxLength={64}

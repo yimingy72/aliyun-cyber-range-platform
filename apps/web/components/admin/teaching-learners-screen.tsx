@@ -199,6 +199,13 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   const [detailTarget, setDetailTarget] = useState<{ learner: ManagedLearner; returnFocusId: string } | null>(null);
   const [passwordTarget, setPasswordTarget] = useState<{ learner: ManagedLearner; returnFocusId: string } | null>(null);
   const [classTarget, setClassTarget] = useState<{ learner: ManagedLearner; returnFocusId: string } | null>(null);
+  const transferClassCatalog = useTeachingClassCatalog(workspaceId, scope, canLoad && embeddedClass !== undefined && Boolean(classTarget));
+  const transferClasses = useMemo(() => {
+    if (embeddedClass === undefined) return classes;
+    if (transferClassCatalog.data) return transferClassCatalog.data;
+    return embeddedClass ? [embeddedClass] : [];
+  }, [embeddedClass, classes, transferClassCatalog.data]);
+  const transferClassesLoading = Boolean(embeddedClass !== undefined && classTarget && !transferClassCatalog.data && !transferClassCatalog.error);
   const [removeTarget, setRemoveTarget] = useState<{ learner: ManagedLearner; classRow: TeachingClass; returnFocusId: string } | null>(null);
   const [removing, setRemoving] = useState(false);
   const [operationsTarget, setOperationsTarget] = useState<ManagedLearner | null>(null);
@@ -219,7 +226,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
     || classes.some(row => row.cloudWorkspaceId === workspaceId && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id)));
 
   async function refreshMembership() {
-    await Promise.all([load(), classCatalog.reload()]);
+    await Promise.all([load(), classCatalog.reload(), ...(embeddedClass !== undefined && transferClassCatalog.data ? [transferClassCatalog.reload()] : [])]);
     if (active()) onChanged?.();
   }
 
@@ -477,14 +484,16 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       description={passwordTarget.learner.username}
       returnFocusId={passwordTarget.returnFocusId}
       onOpenChange={open => { if (!open) setPasswordTarget(null); }}
-      footer={<Button type="button" variant="outline" onClick={() => setPasswordTarget(null)}>关闭</Button>}
     >
       <AccountPasswordRecord automatic kind="learner" id={passwordTarget.learner.id} token={session.token} workspaceId={workspaceId} onClose={() => setPasswordTarget(null)} />
     </AdminDialog> : null}
     {classTarget && session.token && workspaceId ? <TeachingLearnerClassDialog
       key={classTarget.learner.id}
       learner={classTarget.learner}
-      classes={classes}
+      classes={transferClasses}
+      classesLoading={transferClassesLoading}
+      classesError={embeddedClass !== undefined && transferClassCatalog.error ? teachingErrorMessage(transferClassCatalog.error, isPlatformAdmin) : null}
+      onRetryClasses={() => void transferClassCatalog.reload()}
       token={session.token}
       profile={profile}
       workspaceId={workspaceId}
@@ -501,6 +510,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       description={`确认将“${removeTarget.learner.displayName || removeTarget.learner.username}”移出“${removeTarget.classRow.name}”？账号与历史记录保留，旧班级登录立即失效。`}
       confirmLabel="确认移出"
       pending={removing}
+      returnFocusId={removeTarget.returnFocusId}
       onOpenChange={open => { if (!open && !removing) setRemoveTarget(null); }}
       onConfirm={() => void confirmRemoveFromClass()}
     /> : null}
