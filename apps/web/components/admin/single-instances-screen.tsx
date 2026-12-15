@@ -98,7 +98,8 @@ import styles from './instance-list.module.css';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { BatchCountTag, BatchStatusBadges, CompactTimeRange, InstanceListRow } from './instance-list-row';
+import { BatchCountTag, BatchStatusBadges, CompactTimeRange, InstanceListRow, StatusCountBadges } from './instance-list-row';
+import { formatCompactMinute, type BatchStatusBadgeVariant } from '@/lib/range-instance-batches';
 
 const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').then(module => module.TeachingInstancePower));
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
@@ -127,15 +128,15 @@ const activeInstanceColumns: readonly AdminDataColumn[] = [
 ];
 
 const historyInstanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8.5rem' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8rem' },
   { id: 'type', label: '类型', priority: 'detail', width: '4.75rem' },
-  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(7rem, 10cqw, 15rem)', minWidth: '7rem' },
+  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(6.5rem, 9cqw, 14rem)', minWidth: '6.5rem' },
   { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
   { id: 'time-range', label: '起止时间', priority: 'secondary', width: '11.5rem' },
   { id: 'duration', label: '运行时长', priority: 'detail', width: '7rem', align: 'left' },
   { id: 'created-by', label: '创建人', priority: 'detail', width: '5.75rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.75rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 9.25rem)' },
+  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6rem)' },
+  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
 ];
 
 type CreateDialogState = {
@@ -285,6 +286,32 @@ function readContainerLeaseOwner(lease: OpenStackContainerLease): string {
   return '未记录';
 }
 
+function resolveContainerStatusMeta(lease: OpenStackContainerLease): {
+  status: string;
+  label: string;
+  variant: BatchStatusBadgeVariant;
+} {
+  if (lease.status === 'active' || lease.status === 'running') {
+    return { status: 'running', label: '运行中', variant: 'default' };
+  }
+  if (lease.status === 'creating' || lease.status === 'pending') {
+    return { status: 'creating', label: '创建中', variant: 'secondary' };
+  }
+  if (lease.status === 'failed' || lease.status === 'error') {
+    return { status: 'create_failed', label: '创建失败', variant: 'destructive' };
+  }
+  if (lease.status === 'stopped') {
+    return { status: 'stopped', label: '已停止', variant: 'secondary' };
+  }
+  if (lease.status === 'released') {
+    return { status: 'destroyed', label: '已销毁', variant: 'outline' };
+  }
+  if (lease.status === 'releasing') {
+    return { status: 'destroying', label: '销毁中', variant: 'secondary' };
+  }
+  return { status: lease.status || 'unknown', label: '状态未知', variant: 'outline' };
+}
+
 function readContainerLeaseError(lease: OpenStackContainerLease): string | null {
   const details = readContainerDeploymentRecord(lease);
   for (const candidate of [details?.errorMessage, details?.lastError]) {
@@ -344,10 +371,16 @@ function formatDuration(start?: string | null, end?: string | null) {
     return '暂无';
   }
 
-  const totalMinutes = Math.floor((endedAt.getTime() - startedAt.getTime()) / 60000);
+  const durationMs = endedAt.getTime() - startedAt.getTime();
 
-  if (totalMinutes <= 0) {
+  if (durationMs < 0) {
     return '暂无';
+  }
+
+  const totalMinutes = Math.floor(durationMs / 60000);
+
+  if (totalMinutes < 1) {
+    return '< 1 分钟';
   }
 
   const hours = Math.floor(totalMinutes / 60);
@@ -758,6 +791,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   >(null);
   const [isConfirmPending, setIsConfirmPending] = useState(false);
   const [expandedBatchIds, setExpandedBatchIds] = useState<string[]>([]);
+  const [expandedContainerIds, setExpandedContainerIds] = useState<string[]>([]);
   const [copiedPasswordInstanceId, setCopiedPasswordInstanceId] = useState<string | null>(null);
   const [createForm, setCreateForm] = useState<CreateDialogState>(buildDefaultDialogState([], workspace?.provider ?? 'alibaba_cloud'));
   const enabledOpenStackFlavors = useMemo(
@@ -2401,44 +2435,41 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     }
 
                     const history = listMode === 'history';
-                    const hasBatchRows = pagedRows.some((row) => row.kind === 'vm-batch');
-                    const vmTypeBadge = <Badge variant="outline" className="font-normal whitespace-nowrap shrink-0">VM</Badge>;
-                    const containerTypeBadge = <Badge variant="secondary" className="font-normal whitespace-nowrap shrink-0">容器</Badge>;
+                    const hasBatchRows = pagedRows.some((row) => row.kind === 'vm-batch' || row.kind === 'container');
+                    const vmTypeBadge = <Badge variant="outline" className="font-normal whitespace-nowrap! shrink-0">VM</Badge>;
+                    const containerTypeBadge = <Badge variant="secondary" className="font-normal whitespace-nowrap! shrink-0">容器</Badge>;
                     const renderImageSpec = (label: string) => (
                       <AdminDataTableText tooltipContent={label === '暂无' ? undefined : label}>{label}</AdminDataTableText>
                     );
                     const renderContainerStatusBadge = (lease: OpenStackContainerLease) => {
-                      if (lease.status === 'active' || lease.status === 'running') {
-                        return <StatusBadge status="running" />;
-                      }
-                      if (lease.status === 'creating' || lease.status === 'pending') {
-                        return <StatusBadge status="creating" />;
-                      }
-                      if (lease.status === 'failed' || lease.status === 'error') {
-                        const failureReason = readContainerLeaseError(lease);
-                        const badge = <StatusBadge status="create_failed" />;
-                        if (!failureReason) return badge;
-                        return (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="inline-flex">{badge}</span>
-                            </TooltipTrigger>
-                            <TooltipContent className="max-w-sm break-words whitespace-normal" sideOffset={6}>
-                              {failureReason}
-                            </TooltipContent>
-                          </Tooltip>
-                        );
-                      }
-                      if (lease.status === 'stopped') {
-                        return <Badge aria-label="状态：已停止" data-status="stopped" variant="secondary">已停止</Badge>;
-                      }
-                      if (lease.status === 'released') {
-                        return <StatusBadge status="destroyed" />;
-                      }
-                      if (lease.status === 'releasing') {
-                        return <StatusBadge status="destroying" />;
-                      }
-                      return <StatusBadge status={lease.status} />;
+                      const meta = resolveContainerStatusMeta(lease);
+                      const isFailed = lease.status === 'failed' || lease.status === 'error';
+                      const failureReason = isFailed ? readContainerLeaseError(lease) : null;
+                      const badge = meta.status === 'stopped'
+                        ? <Badge aria-label={`状态：${meta.label}`} data-status="stopped" variant={meta.variant}>{meta.label}</Badge>
+                        : <StatusBadge status={meta.status} />;
+                      if (!failureReason) return badge;
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="inline-flex">{badge}</span>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-sm break-words whitespace-normal" sideOffset={6}>
+                            {failureReason}
+                          </TooltipContent>
+                        </Tooltip>
+                      );
+                    };
+                    const renderContainerCountStatusBadge = (lease: OpenStackContainerLease, count: number) => {
+                      const meta = resolveContainerStatusMeta(lease);
+                      const isFailed = lease.status === 'failed' || lease.status === 'error';
+                      const failureReason = isFailed ? readContainerLeaseError(lease) : null;
+                      return (
+                        <StatusCountBadges
+                          entries={[{ ...meta, count }]}
+                          tooltipByStatus={failureReason ? { [meta.status]: failureReason } : undefined}
+                        />
+                      );
                     };
                     const renderContainerAccess = (lease: OpenStackContainerLease) => {
                       const access = lease.externalAccess;
@@ -2454,6 +2485,113 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                         return <AdminDataTableText className="font-mono">{access.hostFloatingIp}</AdminDataTableText>;
                       }
                       return '—';
+                    };
+                    const renderContainerMemberAccess = (lease: OpenStackContainerLease) => {
+                      const access = lease.externalAccess;
+                      if (access?.mode === 'http_proxy') {
+                        const port = access.containerPort ?? 80;
+                        const proxyPath = access.pathPrefix?.trim() || `/container-proxy/${lease.instanceId}/`;
+                        const fullAccess = `HTTP 反代 :${port} · ${proxyPath}`;
+                        return (
+                          <div className={styles.containerMemberStack}>
+                            <AdminDataTableText tooltipContent={fullAccess}>HTTP 反代 :{port}</AdminDataTableText>
+                            <span className={styles.containerMemberMeta} title={proxyPath}>{proxyPath}</span>
+                          </div>
+                        );
+                      }
+                      if (access?.mode === 'tcp_port_forward') {
+                        const endpoint = `${access.hostFloatingIp || 'TCP'}:${access.externalPort ?? access.containerPort}`;
+                        const detail = access.containerPort && access.externalPort && access.externalPort !== access.containerPort
+                          ? `TCP ${endpoint} → :${access.containerPort}`
+                          : `TCP ${endpoint}`;
+                        return <AdminDataTableText className="font-mono" tooltipContent={detail}>{detail}</AdminDataTableText>;
+                      }
+                      if (access?.mode === 'reserved_port_floating_ip') {
+                        const endpoint = access.hostFloatingIp
+                          ? `${access.hostFloatingIp}${access.containerPort ? `:${access.containerPort}` : ''}`
+                          : '浮动 IP 待分配';
+                        return <AdminDataTableText className="font-mono" tooltipContent={endpoint}>{endpoint}</AdminDataTableText>;
+                      }
+                      return <AdminDataTableText className="text-muted-foreground">仅内网隔离</AdminDataTableText>;
+                    };
+                    const renderContainerMemberActions = (lease: OpenStackContainerLease) => {
+                      if (history) {
+                        return <span className="text-muted-foreground">—</span>;
+                      }
+                      if (workspace?.isReadOnly) {
+                        return null;
+                      }
+                      const name = readContainerLeaseName(lease);
+                      const isHttpProxy = lease.externalAccess?.mode === 'http_proxy';
+                      const isRunning = lease.status === 'active' || lease.status === 'running';
+                      const isStopped = lease.status === 'stopped';
+                      const isFailed = lease.status === 'failed' || lease.status === 'error';
+                      const isBusy = containerBusyId === lease.instanceId;
+                      if (isRunning && canControlInstances) {
+                        return (
+                          <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+                            <Button
+                              className="whitespace-nowrap shrink-0"
+                              disabled={isBusy}
+                              onClick={() => setContainerTerminalTarget({ instanceId: lease.instanceId, label: name })}
+                              size="sm"
+                              type="button"
+                              variant="outline"
+                            >
+                              <Terminal aria-hidden="true" />打开终端
+                            </Button>
+                          </div>
+                        );
+                      }
+                      if (isRunning && isHttpProxy) {
+                        return (
+                          <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+                            <Button
+                              className="whitespace-nowrap shrink-0"
+                              disabled={isBusy}
+                              onClick={() => void handleOpenContainerProxy(lease)}
+                              size="sm"
+                              type="button"
+                              variant="outline"
+                            >
+                              <ExternalLink aria-hidden="true" />访问服务
+                            </Button>
+                          </div>
+                        );
+                      }
+                      if (isStopped && canControlInstances) {
+                        return (
+                          <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+                            <Button
+                              className="whitespace-nowrap shrink-0"
+                              disabled={isBusy}
+                              onClick={() => void handleContainerAction(lease, 'start')}
+                              size="sm"
+                              type="button"
+                              variant="outline"
+                            >
+                              <Play aria-hidden="true" />启动
+                            </Button>
+                          </div>
+                        );
+                      }
+                      if (isFailed && canDestroyInstances) {
+                        return (
+                          <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+                            <Button
+                              className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive"
+                              disabled={isBusy}
+                              onClick={() => setContainerDestroyTarget(lease)}
+                              size="sm"
+                              type="button"
+                              variant="outline"
+                            >
+                              <Trash2 aria-hidden="true" />销毁容器
+                            </Button>
+                          </div>
+                        );
+                      }
+                      return <span className="text-muted-foreground">—</span>;
                     };
                     const renderContainerActions = (lease: OpenStackContainerLease) => {
                       if (history) {
@@ -2590,8 +2728,70 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                         </div>
                       );
                     };
-                    const renderContainerRow = (lease: OpenStackContainerLease) => {
+                    const renderContainerMemberRow = (lease: OpenStackContainerLease) => {
                       const name = readContainerLeaseName(lease);
+                      const image = readContainerLeaseImage(lease);
+                      const quota = readContainerLeaseQuota(lease);
+                      const specSummary = `${quota.cpu}C / ${quota.memoryMb}MB / ${quota.storageGb}G`;
+                      const createdText = formatDateTime(lease.createdAt);
+                      const compactCreated = formatCompactMinute(lease.createdAt) ?? createdText;
+                      const endedAt = lease.releasedAt ?? lease.updatedAt ?? null;
+                      const hostLabel = lease.hostKey && lease.hostKey !== 'pending' ? lease.hostKey : '宿主机分配中';
+                      const hostSummary = lease.hostKey && lease.hostKey !== 'pending' ? `宿主机 ${lease.hostKey}` : '宿主机分配中';
+                      return (
+                        <InstanceListRow
+                          key={`container:${lease.id}:member`}
+                          name={lease.instanceId}
+                          columns={columns}
+                          visibleColumns={visibleColumns}
+                          indented
+                          data-row-kind="member"
+                          data-container-member-of={lease.id}
+                          summaryColumn={history ? 'time-range' : 'expires-at'}
+                          inlineColumns={history ? ['public-ip', 'duration'] : ['public-ip', 'credentials', 'expires-at']}
+                          fields={{
+                            name: (
+                              <div className={styles.rangeNamePrimary}>
+                                <AdminDataTableText className="font-semibold" tooltipContent={`${name} (${lease.instanceId})`}>
+                                  {lease.instanceId}
+                                </AdminDataTableText>
+                              </div>
+                            ),
+                            type: containerTypeBadge,
+                            image: (
+                              <div className={styles.containerMemberStack}>
+                                <AdminDataTableText tooltipContent={image === '—' ? undefined : `${image} · ${specSummary}`}>
+                                  {image}
+                                </AdminDataTableText>
+                                <span className={styles.containerMemberMeta} title={specSummary}>
+                                  {specSummary}
+                                </span>
+                              </div>
+                            ),
+                            'public-ip': renderContainerMemberAccess(lease),
+                            credentials: !history && (
+                              <AdminDataTableText className="text-muted-foreground" tooltipContent={`宿主机：${hostLabel}`}>
+                                {hostSummary}
+                              </AdminDataTableText>
+                            ),
+                            'expires-at': (
+                              <AdminDataTableText className="text-muted-foreground" tooltipContent={`创建时间：${createdText}`}>
+                                创建 {compactCreated}
+                              </AdminDataTableText>
+                            ),
+                            'time-range': <CompactTimeRange startAt={lease.createdAt} endAt={endedAt} />,
+                            duration: formatDuration(lease.createdAt, endedAt),
+                            'created-by': readContainerLeaseOwner(lease),
+                            status: <div className={styles.rangeStatusCell}>{renderContainerStatusBadge(lease)}</div>,
+                            actions: renderContainerMemberActions(lease),
+                          }}
+                        />
+                      );
+                    };
+                    const renderContainerRow = (lease: OpenStackContainerLease) => {
+                      const isExpanded = expandedContainerIds.includes(lease.id);
+                      const name = readContainerLeaseName(lease);
+                      const containerCount = Math.max(1, lease.containerCount ?? 1);
                       const image = readContainerLeaseImage(lease);
                       const quota = readContainerLeaseQuota(lease);
                       const specSummary = `${quota.cpu}C / ${quota.memoryMb}MB / ${quota.storageGb}G`;
@@ -2601,42 +2801,62 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       const isFailed = lease.status === 'failed' || lease.status === 'error';
                       const failureReason = isFailed ? readContainerLeaseError(lease) : null;
                       return (
-                        <InstanceListRow
-                          key={`container:${lease.id}`}
-                          name={name}
-                          columns={columns}
-                          visibleColumns={visibleColumns}
-                          data-row-kind="container"
-                          data-home-instance-id={lease.instanceId}
-                          data-state={lease.instanceId === instanceId || lease.id === instanceId ? 'selected' : undefined}
-                          summaryColumn={history ? 'time-range' : 'expires-at'}
-                          inlineColumns={history ? ['type', 'duration', 'created-by'] : ['type', 'created-by']}
-                          fields={{
-                            name: (
-                              <>
-                                <div className={styles.rangeNamePrimary}>
-                                  {hasBatchRows ? <span aria-hidden="true" className={styles.expandSpacer} /> : null}
-                                  <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>
-                                </div>
-                                {failureReason ? (
-                                  <p className="mt-0.5 truncate text-xs text-destructive" title={failureReason}>
-                                    {failureReason}
-                                  </p>
-                                ) : null}
-                              </>
-                            ),
-                            type: containerTypeBadge,
-                            image: renderImageSpec(imageSpecLabel),
-                            'public-ip': renderContainerAccess(lease),
-                            credentials: !history && <span className="text-muted-foreground">—</span>,
-                            'expires-at': <AdminDataTableText className="text-muted-foreground" tooltipContent={`创建时间：${createdText}`}>—</AdminDataTableText>,
-                            'time-range': <CompactTimeRange startAt={lease.createdAt} endAt={endedAt} />,
-                            duration: formatDuration(lease.createdAt, endedAt),
-                            'created-by': readContainerLeaseOwner(lease),
-                            status: <div className={styles.rangeStatusCell}>{renderContainerStatusBadge(lease)}</div>,
-                            actions: renderContainerActions(lease),
-                          }}
-                        />
+                        <React.Fragment key={`container:${lease.id}`}>
+                          <InstanceListRow
+                            name={name}
+                            columns={columns}
+                            visibleColumns={visibleColumns}
+                            data-expanded={isExpanded || undefined}
+                            data-row-kind="container"
+                            data-home-instance-id={lease.instanceId}
+                            data-state={lease.instanceId === instanceId || lease.id === instanceId ? 'selected' : undefined}
+                            summaryColumn={history ? 'time-range' : 'expires-at'}
+                            inlineColumns={history ? ['duration', 'created-by'] : ['created-by']}
+                            fields={{
+                              name: (
+                                <>
+                                  <div className={styles.rangeNamePrimary}>
+                                    <Button
+                                      aria-expanded={isExpanded}
+                                      aria-label={`${isExpanded ? '收起' : '展开'}容器 ${name}`}
+                                      className={styles.batchExpandButton}
+                                      onClick={() =>
+                                        setExpandedContainerIds((current) =>
+                                          current.includes(lease.id)
+                                            ? current.filter((id) => id !== lease.id)
+                                            : [...current, lease.id],
+                                        )
+                                      }
+                                      size="icon-xs"
+                                      type="button"
+                                      variant="ghost"
+                                    >
+                                      {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                                    </Button>
+                                    <AdminDataTableText asChild className="font-semibold"><strong title={name}>{name}</strong></AdminDataTableText>
+                                    <BatchCountTag count={containerCount} total={containerCount} unit="个" />
+                                  </div>
+                                  {failureReason ? (
+                                    <p className={styles.containerFailureReason} title={failureReason}>
+                                      {failureReason}
+                                    </p>
+                                  ) : null}
+                                </>
+                              ),
+                              type: containerTypeBadge,
+                              image: renderImageSpec(imageSpecLabel),
+                              'public-ip': renderContainerAccess(lease),
+                              credentials: !history && <span className="text-muted-foreground">—</span>,
+                              'expires-at': <AdminDataTableText className="text-muted-foreground" tooltipContent={`创建时间：${createdText}`}>—</AdminDataTableText>,
+                              'time-range': <CompactTimeRange startAt={lease.createdAt} endAt={endedAt} />,
+                              duration: formatDuration(lease.createdAt, endedAt),
+                              'created-by': readContainerLeaseOwner(lease),
+                              status: <div className={styles.rangeStatusCell}>{renderContainerCountStatusBadge(lease, containerCount)}</div>,
+                              actions: renderContainerActions(lease),
+                            }}
+                          />
+                          {isExpanded ? renderContainerMemberRow(lease) : null}
+                        </React.Fragment>
                       );
                     };
                     const renderRow = (instance: RangeInstance, indented = false) => {

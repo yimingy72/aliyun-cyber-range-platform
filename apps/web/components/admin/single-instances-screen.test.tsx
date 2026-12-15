@@ -2134,13 +2134,36 @@ describe('single instance user-flow regressions', () => {
     const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tbody tr'));
     // Sorted by createdAt descending: container (09:00) appears before VM (08:00)
     expect(rows[0]?.textContent).toContain('DVWA Web 靶机容器');
+    expect(rows[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 个');
+    expect(within(rows[0]!).getByRole('button', { name: '展开容器 DVWA Web 靶机容器' }).getAttribute('aria-expanded')).toBe('false');
     expect(rows[0]?.textContent).toContain('容器');
     expect(rows[0]?.textContent).toContain('1C / 512MB / 10G');
     expect(rows[0]?.textContent).toContain('alice');
     expect(rows[0]?.querySelector('td[data-column-id="expires-at"]')?.textContent).toBe('—');
-    expect(rows[0]?.querySelector('[data-status="running"]')?.textContent).toBe('运行中');
+    expect(rows[0]?.querySelector('[data-slot="batch-status-badges"] [data-status="running"]')?.textContent).toBe('运行中 · 1');
     expect(rows[1]?.textContent).toContain('OpenStack 靶机 VM');
     expect(rows[1]?.textContent).toContain('VM');
+
+    // Expanding container main row reveals 1:1 member subrow with uncounted status pill and terminal shortcut
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: '展开容器 DVWA Web 靶机容器' }));
+    expect(rows[0]?.getAttribute('data-expanded')).toBe('true');
+    const containerMemberRow = table.querySelector<HTMLTableRowElement>('tbody tr[data-row-kind="member"][data-container-member-of="lease-single-1"]');
+    expect(containerMemberRow).toBeTruthy();
+    expect(containerMemberRow?.querySelector('td[data-column-id="name"]')?.textContent).toContain('ctr-dvwa-01');
+    expect(containerMemberRow?.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
+    expect(containerMemberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('registry.local/labs/dvwa:2.4');
+    expect(containerMemberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('1C / 512MB / 10G');
+    expect(containerMemberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('HTTP 反代 :80');
+    expect(containerMemberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('/container-proxy/ctr-dvwa-01/');
+    expect(containerMemberRow?.querySelector('td[data-column-id="credentials"]')?.textContent).toContain('宿主机 host-1');
+    expect(containerMemberRow?.querySelector('td[data-column-id="expires-at"]')?.textContent).toContain('创建 ');
+    expect(containerMemberRow?.querySelector('td[data-column-id="created-by"]')?.textContent).toBe('alice');
+    expect(containerMemberRow?.querySelector('td[data-column-id="status"] [data-status="running"]')?.textContent).toBe('运行中');
+    expect(within(containerMemberRow!).getByRole('button', { name: '打开终端' })).toBeTruthy();
+
+    // Collapse back to keep row index stable for action assertions
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: '收起容器 DVWA Web 靶机容器' }));
+    expect(table.querySelector('tbody tr[data-container-member-of="lease-single-1"]')).toBeNull();
 
     // Container row keeps 2-control action budget: 访问服务 + 更多 (终端 inside 更多 menu)
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
@@ -2398,10 +2421,10 @@ describe('single instance user-flow regressions', () => {
 
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" pollIntervalMs={60} />);
 
-    // Failed container row shows 创建失败 badge, visible error reason, and direct 销毁容器 button
+    // Failed container row shows 创建失败 · 1 badge, visible error reason, and direct 销毁容器 button
     expect(await screen.findByText('失败演示容器')).toBeTruthy();
     expect(screen.getByText(/拉取容器镜像失败（镜像不存在或仓库鉴权失败）/)).toBeTruthy();
-    expect(document.querySelector('[data-status="create_failed"]')?.textContent).toBe('创建失败');
+    expect(document.querySelector('[data-status="create_failed"]')?.textContent).toBe('创建失败 · 1');
 
     // Launch new container asynchronously
     const dialog = await openCreateDialog({ waitForImages: false });
@@ -2410,16 +2433,16 @@ describe('single instance user-flow regressions', () => {
     fireEvent.change(within(dialog).getByLabelText('容器实例名称'), { target: { value: 'Alpine 异步容器' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认启动容器' }));
 
-    // Dialog closes immediately and row appears with 创建中 status
+    // Dialog closes immediately and row appears with 创建中 · 1 status
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(await screen.findByText('Alpine 异步容器')).toBeTruthy();
-    expect(document.querySelector('[data-status="creating"]')?.textContent).toBe('创建中');
+    expect(document.querySelector('[data-status="creating"]')?.textContent).toBe('创建中 · 1');
 
-    // Auto-polling converges 创建中 -> 运行中
+    // Auto-polling converges 创建中 · 1 -> 运行中 · 1
     await waitFor(() => {
       const table = screen.getByRole('table', { name: '实例列表' });
       const firstRow = table.querySelector('tbody tr');
-      expect(firstRow?.querySelector('[data-status="running"]')?.textContent).toBe('运行中');
+      expect(firstRow?.querySelector('[data-status="running"]')?.textContent).toBe('运行中 · 1');
     });
 
     // Clicking 销毁容器 on failed row opens confirm dialog and invokes destroy action
@@ -2437,5 +2460,130 @@ describe('single instance user-flow regressions', () => {
         'destroy',
       ),
     );
+  });
+
+  it('unifies container history rows with VM batch rows: [1 个], 已销毁 · 1, expandable member subrow, and < 1 分钟 sub-minute duration', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'admin', role: 'admin' };
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-1',
+        contexts: [{ id: 'ctx-os-1', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true },
+      },
+    };
+    searchParamsState.value = 'view=history';
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [
+        {
+          batch: {
+            id: 'vm-batch-hist-1',
+            name: '1111',
+            platformImageAssetId: 'img-1',
+            imageId: 'os-img-1',
+            imageDisplayName: 'ubuntu-24.04-minimal-cloudimg-amd64',
+            cpu: 2,
+            memory: 2,
+            systemDiskSize: 20,
+            quantity: 1,
+            createdBy: 'admin',
+            createdAt: '2026-12-15T06:47:00.000Z',
+            expiresAt: '2026-12-15T07:47:00.000Z',
+          },
+          instances: [
+            {
+              id: 'vm-hist-member-1',
+              name: '1111-1',
+              createdBy: 'admin',
+              instanceMode: 'single',
+              status: 'destroyed',
+              createdAt: '2026-12-15T06:47:00.000Z',
+              expiresAt: '2026-12-15T07:47:00.000Z',
+              singleInstanceConfig: { imageDisplayName: 'ubuntu-24.04-minimal-cloudimg-amd64', cpu: 2, memory: 2 },
+            },
+          ],
+        },
+      ],
+      standaloneInstances: [],
+    });
+    fetchOpenStackContainerLeasesMock.mockResolvedValue({
+      items: [
+        {
+          id: 'lease-hist-submin',
+          cloudWorkspaceId: 'ws-os-1',
+          instanceId: 'ctr-badge-nowrap-01',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'released',
+          deploymentDetails: {
+            displayName: 'Badge Nowrap Check',
+            image: '10.37.129.2:5050/lab/alpine-web:v1',
+            cpuLimit: 1,
+            memoryLimitMb: 512,
+            storageQuotaGb: 10,
+          },
+          externalAccess: { mode: 'http_proxy', containerPort: 80, pathPrefix: '/container-proxy/ctr-badge-nowrap-01/' },
+          createdAt: '2026-12-15T04:33:05.000Z',
+          releasedAt: '2026-12-15T04:33:42.000Z',
+        },
+        {
+          id: 'lease-hist-missing-end',
+          cloudWorkspaceId: 'ws-os-1',
+          instanceId: 'ctr-no-end-02',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'released',
+          deploymentDetails: {
+            displayName: 'Missing End Container',
+            image: '10.37.129.2:5050/lab/alpine-web:v1',
+          },
+          externalAccess: { mode: 'none' },
+          createdAt: '2026-12-15T04:00:00.000Z',
+          releasedAt: null,
+        },
+      ],
+    });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    expect(await screen.findByText('Badge Nowrap Check')).toBeTruthy();
+    const table = screen.getByRole('table', { name: '实例历史' });
+    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+
+    // Row 0: VM batch 1111
+    expect(rows[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 台');
+    expect(rows[0]?.querySelector('[data-slot="batch-status-badges"] [data-status="destroyed"]')?.textContent).toBe('已销毁 · 1');
+
+    // Row 1: Container Badge Nowrap Check (37s duration -> < 1 分钟)
+    const ctrRow = rows[1]!;
+    expect(ctrRow.dataset.rowKind).toBe('container');
+    expect(ctrRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 个');
+    expect(ctrRow.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
+    expect(ctrRow.querySelector('td[data-column-id="duration"]')?.textContent).toBe('< 1 分钟');
+    expect(ctrRow.querySelector('td[data-column-id="created-by"]')?.textContent).toBe('admin');
+    expect(ctrRow.querySelector('[data-slot="batch-status-badges"] [data-status="destroyed"]')?.textContent).toBe('已销毁 · 1');
+
+    // Row 2: Container missing end timestamp -> 暂无
+    expect(rows[2]?.querySelector('td[data-column-id="duration"]')?.textContent).toBe('暂无');
+
+    // Expand container history row -> subrow shows ctr ID, full image/quota, proxy path, < 1 分钟, single 已销毁 pill
+    fireEvent.click(within(ctrRow).getByRole('button', { name: '展开容器 Badge Nowrap Check' }));
+    const memberRow = table.querySelector<HTMLTableRowElement>('tbody tr[data-row-kind="member"][data-container-member-of="lease-hist-submin"]');
+    expect(memberRow).toBeTruthy();
+    expect(memberRow?.querySelector('td[data-column-id="name"]')?.textContent).toContain('ctr-badge-nowrap-01');
+    expect(memberRow?.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
+    expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('10.37.129.2:5050/lab/alpine-web:v1');
+    expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('1C / 512MB / 10G');
+    expect(memberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('/container-proxy/ctr-badge-nowrap-01/');
+    expect(memberRow?.querySelector('td[data-column-id="duration"]')?.textContent).toBe('< 1 分钟');
+    expect(memberRow?.querySelector('td[data-column-id="created-by"]')?.textContent).toBe('admin');
+    expect(memberRow?.querySelector('td[data-column-id="status"] [data-status="destroyed"]')?.textContent).toBe('已销毁');
+    expect(memberRow?.querySelector('td[data-column-id="actions"]')?.textContent).toBe('—');
   });
 });

@@ -9,6 +9,7 @@ const {
   fetchProvisionJobsMock,
   fetchPlatformImagesMock,
   fetchInstanceTypeAvailabilityMock,
+  fetchOpenStackContainerLeasesMock,
   launchSingleInstancesMock,
   destroySingleInstanceBatchMock,
   triggerSingleInstanceActionMock,
@@ -17,10 +18,13 @@ const {
   fetchProvisionJobsMock: vi.fn(),
   fetchPlatformImagesMock: vi.fn(),
   fetchInstanceTypeAvailabilityMock: vi.fn(),
+  fetchOpenStackContainerLeasesMock: vi.fn(),
   launchSingleInstancesMock: vi.fn(),
   destroySingleInstanceBatchMock: vi.fn(),
   triggerSingleInstanceActionMock: vi.fn(),
 }));
+
+const workspaceState = vi.hoisted(() => ({ value: null as null | { workspace: Record<string, unknown> } }));
 
 const { adminSession, replaceMock, router, searchParamsState } = vi.hoisted(() => {
   const replace = vi.fn();
@@ -54,6 +58,10 @@ vi.mock('./use-admin-session', () => ({
   useAdminSession: () => adminSession,
 }));
 
+vi.mock('./cloud-workspace-provider', () => ({
+  useCloudWorkspace: () => workspaceState.value,
+}));
+
 vi.mock('../../lib/admin-api', () => ({
   AdminApiError: class AdminApiError extends Error {
     constructor(
@@ -67,6 +75,7 @@ vi.mock('../../lib/admin-api', () => ({
   fetchProvisionJobs: fetchProvisionJobsMock,
   fetchPlatformImages: fetchPlatformImagesMock,
   fetchInstanceTypeAvailability: fetchInstanceTypeAvailabilityMock,
+  fetchOpenStackContainerLeases: fetchOpenStackContainerLeasesMock,
   launchSingleInstances: launchSingleInstancesMock,
   destroySingleInstanceBatch: destroySingleInstanceBatchMock,
   triggerSingleInstanceAction: triggerSingleInstanceActionMock,
@@ -154,10 +163,12 @@ describe('SingleInstancesScreen list states', () => {
     fetchProvisionJobsMock.mockReset();
     fetchPlatformImagesMock.mockReset();
     fetchInstanceTypeAvailabilityMock.mockReset();
+    fetchOpenStackContainerLeasesMock.mockReset().mockResolvedValue({ items: [] });
     launchSingleInstancesMock.mockReset();
     destroySingleInstanceBatchMock.mockReset();
     triggerSingleInstanceActionMock.mockReset();
     replaceMock.mockReset();
+    workspaceState.value = null;
     searchParamsState.value = '';
     routeState.active = true;
     fetchProvisionJobsMock.mockResolvedValue([]);
@@ -529,5 +540,94 @@ describe('SingleInstancesScreen list states', () => {
     await waitFor(() => {
       expect(fetchSingleInstancesMock).toHaveBeenCalledTimes(3);
     });
+  });
+
+  it('keeps VM batch and container rows structurally aligned across active and history views with sub-minute duration', async () => {
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-align',
+        provider: 'openstack',
+        isReadOnly: false,
+        capabilities: { provisioning: true, containerSingle: true },
+      },
+    };
+    fetchSingleInstancesMock
+      .mockResolvedValueOnce({
+        batches: [
+          {
+            ...historyBatch,
+            batch: { ...historyBatch.batch, id: 'active-vm-batch', name: '1111', quantity: 1, createdAt: '2026-12-15T08:00:00.000Z' },
+            instances: [{ ...activeInstance, id: 'vm-1111-1', name: '1111-1', status: 'running' }],
+          },
+        ],
+        standaloneInstances: [],
+      })
+      .mockResolvedValueOnce({
+        batches: [historyBatch],
+        standaloneInstances: [],
+      });
+    fetchOpenStackContainerLeasesMock
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'lease-active-test',
+            cloudWorkspaceId: 'ws-os-align',
+            instanceId: 'ctr-test-01',
+            leaseKind: 'single_isolated',
+            hostKey: 'host-pool-1',
+            ownerUserId: 'admin',
+            ownerUsername: 'admin',
+            status: 'active',
+            deploymentDetails: { displayName: 'test', image: '10.37.129.2:5050/lab/alpine-web:v1', cpuLimit: 1, memoryLimitMb: 512, storageQuotaGb: 10 },
+            externalAccess: { mode: 'http_proxy', containerPort: 80 },
+            createdAt: '2026-12-15T09:00:00.000Z',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'lease-history-fast',
+            cloudWorkspaceId: 'ws-os-align',
+            instanceId: 'ctr-fast-01',
+            leaseKind: 'single_isolated',
+            hostKey: 'host-pool-1',
+            ownerUserId: 'admin',
+            ownerUsername: 'admin',
+            status: 'released',
+            deploymentDetails: { displayName: 'Fast Release', image: '10.37.129.2:5050/lab/alpine-web:v1', cpuLimit: 1, memoryLimitMb: 512, storageQuotaGb: 10 },
+            externalAccess: { mode: 'http_proxy', containerPort: 80 },
+            createdAt: '2026-12-15T12:33:10.000Z',
+            releasedAt: '2026-12-15T12:33:25.000Z',
+          },
+        ],
+      });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    expect(await screen.findByText('test')).toBeTruthy();
+    const activeTable = screen.getByRole('table', { name: '实例列表' });
+    const activeHeaders = Array.from(activeTable.querySelectorAll('thead th'), th => th.textContent?.trim());
+    expect(activeHeaders.indexOf('创建人')).toBeLessThan(activeHeaders.indexOf('状态'));
+
+    const activeRows = Array.from(activeTable.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+    expect(activeRows[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 个');
+    expect(activeRows[0]?.querySelector('[data-slot="batch-status-badges"] [data-status="running"]')?.textContent).toBe('运行中 · 1');
+    expect(activeRows[1]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 台');
+    expect(activeRows[1]?.querySelector('[data-slot="batch-status-badges"] [data-status="running"]')?.textContent).toBe('运行中 · 1');
+
+    // Switch to 实例历史 tab
+    fireEvent.mouseDown(screen.getByRole('tab', { name: '实例历史' }), { button: 0 });
+    expect(await screen.findByText('Fast Release')).toBeTruthy();
+    const historyTable = screen.getByRole('table', { name: '实例历史' });
+    const historyHeaders = Array.from(historyTable.querySelectorAll('thead th'), th => th.textContent?.trim());
+    expect(historyHeaders.indexOf('创建人')).toBeLessThan(historyHeaders.indexOf('状态'));
+
+    const historyRows = Array.from(historyTable.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+    expect(historyRows[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 个');
+    expect(historyRows[0]?.querySelector('td[data-column-id="duration"]')?.textContent).toBe('< 1 分钟');
+    expect(historyRows[0]?.querySelector('[data-slot="batch-status-badges"] [data-status="destroyed"]')?.textContent).toBe('已销毁 · 1');
+    expect(historyRows[1]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 台');
+    expect(historyRows[1]?.querySelector('[data-slot="batch-status-badges"] [data-status="destroyed"]')?.textContent).toBe('已销毁 · 1');
   });
 });
