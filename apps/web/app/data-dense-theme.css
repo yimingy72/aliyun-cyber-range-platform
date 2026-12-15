@@ -134,7 +134,6 @@ html[data-platform-theme='data-dense'] {
     box-shadow: none;
   }
   & :is(.admin-workbench-surface, .admin-workbench-panel) { padding: 12px; }
-  & .admin-pagination-screen > .admin-workbench-surface { flex: 0 1 auto; }
   & .admin-workbench-surface:has(> [data-slot='admin-page-header']) {
     border: 0;
     box-shadow: none;
@@ -287,7 +286,7 @@ html[data-platform-theme='data-dense'] {
     letter-spacing: .045em;
     text-transform: uppercase;
   }
-  & [data-slot='table-cell'] { height: 28px; padding: 2px 8px; }
+  & [data-slot='table-cell']:not(:has(> .admin-list-empty)) { height: 28px; padding: 2px 8px; }
   & [data-slot='table-cell'][colspan]:has(> .admin-list-empty) { padding-inline: 0; }
   & [data-slot='table-cell'] [data-platform-button] { min-height: 24px; height: 24px; padding-block: 2px; }
   & :is(td, th):not([data-align='left']):is([data-column-id$='At'], [data-column-id$='-at'], [data-column-id='created'], [data-column-id='expiry'], [data-column-id='duration'], [data-column-id='amount']) {

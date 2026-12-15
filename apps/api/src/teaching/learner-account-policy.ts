@@ -26,19 +26,21 @@ export function ordinaryLearnerIssue(user: LearnerAccountSnapshot): string | nul
   if (!assignments.some(row => row.status === 'active' && row.scopeType === 'platform' && effectivePermissions(row.role.key, row.role.permissions.map(item => item.permission)).includes('account.self.read'))
     || permissions.some(permission => !LEARNER_SELF_PERMISSIONS.some(allowed => allowed === permission))) return '目标权限不属于普通学员，请交管理员核验。';
   const current = user.classEnrollments.filter(row => !row.removedAt && !row.legacyReviewRequired && !row.class.deletedAt);
-  if (current.length !== 1 || !user.cloudWorkspaceId || current[0].class.cloudWorkspaceId !== user.cloudWorkspaceId) return '当前班级或业务范围待核验。';
+  if (!current.length || !user.cloudWorkspaceId || current.some(row => row.class.cloudWorkspaceId !== user.cloudWorkspaceId)) return '当前班级或业务范围待核验。';
   return null;
 }
 export function learnerAccountActions(user: LearnerAccountSnapshot, actorId: string, grants: AccessGrant[]) {
-  const current = user.classEnrollments.find(row => !row.removedAt && !row.legacyReviewRequired && !row.class.deletedAt);
+  const active = user.classEnrollments.filter(row => !row.removedAt && !row.legacyReviewRequired && !row.class.deletedAt);
+  const current = active.find(row => row.class.expiresAt && row.class.expiresAt > new Date()) ?? active[0];
   const issue = ordinaryLearnerIssue(user);
   const pending = Boolean(user.identityActiveOperationId || user.accessBlockReasons.some(reason => ['account_delete_pending', 'identity_sync_pending', 'password_reset_pending'].includes(reason)));
-  const reason = current ? teacherDisableReason(current.classId) : '';
-  const has = (action: LearnerAccountAction) => !issue && !pending && user.id !== actorId && Boolean(current && user.cloudWorkspaceId
-    && hasTeachingPermission(grants, actorId, learnerActionPermissions[action], user.cloudWorkspaceId, current.classId));
+  const disableReasons = active.map(row => teacherDisableReason(row.classId));
+  const has = (action: LearnerAccountAction) => !issue && !pending && user.id !== actorId && Boolean(active.length && user.cloudWorkspaceId
+    && active.some(row => hasTeachingPermission(grants, actorId, learnerActionPermissions[action], user.cloudWorkspaceId!, row.classId)));
   const enable = has('enable') && user.status === 'disabled' && Boolean(user.identityDisabledByOperationId)
-    && user.accessBlockReasons.includes(reason) && user.accessBlockReasons.every(item => item === reason)
-    && Boolean(current?.class.expiresAt && current.class.expiresAt > new Date());
+    && user.accessBlockReasons.length === 1 && disableReasons.includes(user.accessBlockReasons[0])
+    && active.some(row => Boolean(row.class.expiresAt && row.class.expiresAt > new Date()));
+  const reason = current ? teacherDisableReason(current.classId) : '';
   return { identityVersion: user.identitySyncVersion, credentialVersion: user.credentialVersion ?? 0,
     allowedActions: { disable: has('disable') && !user.accessBlockReasons.includes(reason), enable,
       resetPassword: has('reset_password'), delete: has('delete') },

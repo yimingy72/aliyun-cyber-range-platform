@@ -8,6 +8,7 @@ import type { IdentityOperation } from '@/lib/platform-accounts-api';
 import { fetchTeachingTeacherOperation, submitTeachingTeacherAccount, type TeachingTeacherAccount } from '@/lib/teaching-api';
 import { IdentityOperationPanel } from './identity-operation-panel';
 import { TeachingConfigSheet } from './teaching-config-sheet';
+import { AdminDialog } from './shared/admin-dialog';
 import { AdminFormField } from './shared/admin-form-field';
 import { AdminNotice } from './shared/admin-notice';
 
@@ -15,7 +16,7 @@ export type TeacherAccountAction = { kind: 'create' }
   | { kind: 'edit' | 'password' | 'status'; teacher: TeachingTeacherAccount }
   | { kind: 'receipt'; operationId: string; triggerId?: string };
 
-const actionLabels = { create: '新建教师', edit: '编辑教师', password: '重置密码', status: '修改状态', receipt: '账号操作' };
+const actionLabels = { create: '新建教师', edit: '重命名', password: '重置密码', status: '修改状态', receipt: '账号操作' };
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试。';
 
 export function TeacherAccountDialog({ action, token, workspaceId, writable, onClose, onUpdate, onNotice }: {
@@ -93,28 +94,38 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
 
   const returnFocusId = action.kind === 'create' ? 'create-teaching-teacher'
     : action.kind === 'receipt' ? action.triggerId ?? `teacher-receipt-${action.operationId}`
-    : `teacher-${action.kind === 'edit' ? 'edit' : 'more'}-${action.teacher.id}`;
-  return <TeachingConfigSheet title={teacher ? `${title} · ${teacher.displayName || teacher.username}` : title} pending={busy} onClose={onClose} returnFocusId={returnFocusId}
-    footer={operation || action.kind === 'receipt'
-      ? <Button variant="outline" disabled={busy} onClick={onClose}>关闭</Button>
-      : <><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button type="submit" form="teaching-teacher-command"
-        disabled={busy || !writable || invalid}>{busy ? '正在提交…' : frozen ? '重试原操作' : action.kind === 'create' ? '创建账号' : '确认'}</Button></>}>
-    {operation ? <IdentityOperationPanel operation={operation} token={token} writable={writable} teacherWorkspaceId={workspaceId}
-      onUpdate={value => { setOperation(value); onUpdate(); }} onNotice={onNotice} />
-      : action.kind === 'receipt' ? busy ? <p role="status">正在查询进度…</p> : <AdminNotice tone="error"
-        actions={<Button size="sm" variant="outline" onClick={() => void load(action.operationId)}>重试</Button>}>{error ?? '操作记录不可用。'}</AdminNotice>
-      : <form id="teaching-teacher-command" className="grid gap-4" onSubmit={event => void submit(event)}>
-        {action.kind === 'create' ? <AdminFormField label="用户名" htmlFor="teacher-username">
-          <Input id="teacher-username" required pattern="[a-zA-Z0-9._@\\-]{1,64}" maxLength={64} disabled={busy || Boolean(frozen)} value={username}
-            onChange={event => setUsername(event.currentTarget.value)} autoComplete="off" />
-        </AdminFormField> : null}
-        {wantsName ? <AdminFormField label="教师姓名" htmlFor="teacher-name">
-          <Input id="teacher-name" required maxLength={80} disabled={busy || Boolean(frozen)} value={displayName} onChange={event => setDisplayName(event.currentTarget.value)} />
-        </AdminFormField> : null}
-        {action.kind === 'password' ? <p className="text-sm">重置后将生成新密码，原会话将退出。</p> : null}
-        {action.kind === 'status' && status === 'disabled' ? <p className="text-sm">账号禁用后无法登录，保留原班级关系。如为班级唯一有效教师，请先交接。</p> : null}
-        {error && <AdminNotice tone="error">{error}</AdminNotice>}
-        {frozen && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>查询原操作</Button>}
-      </form>}
+    : `teacher-more-${action.teacher.id}`;
+  const isRename = action.kind === 'edit';
+  const dialogTitle = isRename ? '重命名' : teacher ? `${title} · ${teacher.displayName || teacher.username}` : title;
+  const dialogFooter = operation || action.kind === 'receipt'
+    ? <Button variant="outline" disabled={busy} onClick={onClose}>关闭</Button>
+    : <><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button type="submit" form="teaching-teacher-command"
+      disabled={busy || !writable || invalid}>{busy ? '正在提交…' : frozen ? '重试原操作' : action.kind === 'create' ? '创建账号' : '确认'}</Button></>;
+  const body = operation ? <IdentityOperationPanel operation={operation} token={token} writable={writable} teacherWorkspaceId={workspaceId}
+    onUpdate={value => { setOperation(value); onUpdate(); }} onNotice={onNotice} />
+    : action.kind === 'receipt' ? busy ? <p role="status">正在查询进度…</p> : <AdminNotice tone="error"
+      actions={<Button size="sm" variant="outline" onClick={() => void load(action.operationId)}>重试</Button>}>{error ?? '操作记录不可用。'}</AdminNotice>
+    : <form id="teaching-teacher-command" className={isRename ? 'grid gap-3' : 'grid gap-4'} onSubmit={event => void submit(event)}>
+      {action.kind === 'create' ? <AdminFormField label="用户名" htmlFor="teacher-username">
+        <Input id="teacher-username" required pattern="[a-zA-Z0-9._@\\-]{1,64}" maxLength={64} disabled={busy || Boolean(frozen)} value={username}
+          onChange={event => setUsername(event.currentTarget.value)} autoComplete="off" />
+      </AdminFormField> : null}
+      {wantsName ? <AdminFormField label="教师姓名" htmlFor="teacher-name">
+        <Input id="teacher-name" required maxLength={80} disabled={busy || Boolean(frozen)} value={displayName} onChange={event => setDisplayName(event.currentTarget.value)} />
+      </AdminFormField> : null}
+      {action.kind === 'password' ? <p className="text-sm">重置后将生成新密码，原会话将退出。</p> : null}
+      {action.kind === 'status' && status === 'disabled' ? <p className="text-sm">账号禁用后无法登录，保留原班级关系。如为班级唯一有效教师，请先交接。</p> : null}
+      {error && <AdminNotice tone="error">{error}</AdminNotice>}
+      {frozen && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>查询原操作</Button>}
+    </form>;
+
+  if (isRename && !operation) {
+    return <AdminDialog open size="compact" title={dialogTitle} closeLabel="关闭重命名" pending={busy} returnFocusId={returnFocusId}
+      onOpenChange={open => { if (!open) onClose(); }} footer={dialogFooter}>
+      {body}
+    </AdminDialog>;
+  }
+  return <TeachingConfigSheet title={dialogTitle} pending={busy} onClose={onClose} returnFocusId={returnFocusId} footer={dialogFooter}>
+    {body}
   </TeachingConfigSheet>;
 }

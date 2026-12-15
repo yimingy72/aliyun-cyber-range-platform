@@ -178,6 +178,7 @@ describe('deployed workbench pages', () => {
     const teacher = member(permissions, { modules: ['teaching'] });
     const teachingManager = member([...permissions, 'teaching.teacher.manage'], { modules: ['teaching'] });
     const route = '/admin/teaching/teachers';
+    expect(navigationForModule('teaching', teachingManager)).toContainEqual({ href: '/admin/teaching/learners', label: '学员管理', shortLabel: '学员' });
     expect(navigationForModule('teaching', teachingManager)).toContainEqual({ href: route, label: '教师管理', shortLabel: '教师' });
     expect(canAccessAdminPath(teachingManager, route)).toBe(true);
     expect(canAccessAdminPath(teachingManager, route, { workspaceId: 'workspace-b' })).toBe(false);

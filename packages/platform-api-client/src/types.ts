@@ -571,6 +571,7 @@ export type PlatformApiClientLike = {
   cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest): Promise<Record<string, unknown>>;
   openSingleInstanceVnc(id: string, payload?: SingleInstanceActionPayload): Promise<Record<string, unknown>>;
   packSingleInstanceImage(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
+  renameTeachingLearner?(userId: string, displayName: string): Promise<Record<string, unknown>>;
 };
 
 export type AcrMatch = 'matched' | 'candidate' | 'ambiguous' | 'unmatched' | 'not_checked';

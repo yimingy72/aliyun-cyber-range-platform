@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { KeycloakServiceToken } from '../auth/keycloak-service-token';
 
 export class IdentityDirectoryTimeout extends Error {}
+export class IdentityDirectoryPreRequestError extends ServiceUnavailableException {}
 export class IdentityDirectoryValidation extends BadRequestException {}
 
 type Configuration = {
@@ -38,8 +39,14 @@ export class KeycloakAccountProvisioner {
   }
 
   async createUser(input: { username: string; displayName: string; temporaryPassword: string }) {
-    const config = this.configuration();
-    const token = await this.token(config);
+    let config: Configuration;
+    let token: string;
+    try {
+      config = this.configuration();
+      token = await this.token(config);
+    } catch (error) {
+      throw new IdentityDirectoryPreRequestError(error instanceof Error ? error.message : '账号开通服务暂时不可用。');
+    }
     const response = await this.raw(`${config.adminUrl}/users`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

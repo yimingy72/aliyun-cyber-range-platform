@@ -315,7 +315,6 @@ html[data-platform-theme='kontur-paper'] {
   }
 
   & :is(.admin-workbench-surface, .admin-workbench-panel) { padding: 14px; }
-  & .admin-pagination-screen > .admin-workbench-surface { flex: 0 1 auto; }
   & .admin-workbench-surface:has(> [data-slot='admin-page-header']),
   & [data-module='range'] .admin-workbench-surface:has([data-range-directory]) {
     border: 0;
