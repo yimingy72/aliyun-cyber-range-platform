@@ -347,9 +347,9 @@ describe('OpenStack Security & Reliability Hardening (P0-1, P1-1..P1-8, P2-1..P2
         rebuild: { imageRef: IMAGE_ID, userData: alreadyB64 },
       });
 
-      expect(capturedHeaders[0]['openstack-api-version']).toBe('compute 2.57');
+      expect(capturedHeaders[0]['openstack-api-version']).toBe('compute 2.93');
       expect((capturedBodies[0].rebuild as any).user_data).toBe(Buffer.from(plaintext, 'utf8').toString('base64'));
-      expect(capturedHeaders[1]['openstack-api-version']).toBe('compute 2.57');
+      expect(capturedHeaders[1]['openstack-api-version']).toBe('compute 2.93');
       expect((capturedBodies[1].rebuild as any).user_data).toBe(alreadyB64);
 
       failNext = true;

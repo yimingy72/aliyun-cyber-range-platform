@@ -5,6 +5,8 @@ import { OpenTofuRunner, type OpenTofuCommandResult, type OpenTofuWorkspaceComma
 import type { AdminRepository, RangeInstanceRecord, SingleInstanceBatchWithInstancesRecord, SingleInstanceConfig, RangeResourceSummary, HostCloudReleaseDeadline } from './admin.repository';
 import { SingleInstanceBatchExecutionService, patchRuntimeTopologyGraph, type SingleInstanceExecutionItem, type NormalizedInstanceDetail, patchRuntimeScenarioTemplate, patchRuntimeCompiledProvisionSpec } from './single-instance-batch-execution.service';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
+import type { PlatformPortMappingService } from './platform-port-mapping.service';
+import { getCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 import { buildBillingTags } from './billing-tagging';
 import { syncRangeInstanceBillingLedger, releaseRangeInstanceBillingLedger } from './billing-ledger-sync';
 import { readProvenSingleInstanceIds } from './single-instance-resource-origin';
@@ -44,7 +46,7 @@ type BatchRunner = {
   showPlan?<T>(options: CommandOptions & { planFilePath: string }): Promise<T>;
   output<T>(options: CommandOptions): Promise<T>;
 };
-export type SingleInstanceOpenTofuExecutionOptions = { projectRootDir?: string; workspacesRootDir?: string; env?: NodeJS.ProcessEnv; runner?: BatchRunner };
+export type SingleInstanceOpenTofuExecutionOptions = { projectRootDir?: string; workspacesRootDir?: string; env?: NodeJS.ProcessEnv; runner?: BatchRunner; portMappings?: PlatformPortMappingService };
 type Config = SingleInstanceConfig & { executionBackend?: string };
 type Identity = { provider?: 'tencent_cloud' | 'openstack'; vpcId?: string; batchId: string; ownerId: string | null; contextId: string; accountUid: string; region: string; zone: string; profileId: string; securityGroupId: string };
 type Definition = { instance_name: string; host_name: string; instance_type: string; image_id: string; vswitch_id: string;
@@ -106,11 +108,13 @@ export class SingleInstanceOpenTofuExecutionService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly projectRoot: string;
   private readonly workspaceRoot: string;
+  private readonly portMappings?: PlatformPortMappingService;
   constructor(private readonly repository: AdminRepository, private readonly config: SystemConfigService,
     private readonly native: SingleInstanceBatchExecutionService, options: SingleInstanceOpenTofuExecutionOptions = {}) {
     this.env = { ...process.env, ...options.env };
     this.projectRoot = options.projectRootDir ?? process.cwd();
     this.workspaceRoot = options.workspacesRootDir ?? path.resolve(this.projectRoot, this.env.OPENTOFU_WORKSPACES_ROOT ?? '.local/opentofu-workspaces');
+    this.portMappings = options.portMappings;
     this.runner = options.runner ?? new OpenTofuRunner({ binaryPath: this.env.OPENTOFU_BINARY ?? 'tofu',
       parallelism: Number(this.env.OPENTOFU_SINGLE_INSTANCE_PARALLELISM?.trim() || 20) }) as BatchRunner;
   }
@@ -818,6 +822,23 @@ export class SingleInstanceOpenTofuExecutionService {
           accessEntry: { hostRole: hostKey, publicIp: detail.publicIp, privateIp: detail.privateIp,
             ssh: item.instance.runtimeCredentials?.[hostKey]?.username !== 'Administrator' ? `ssh ${item.instance.runtimeCredentials?.[hostKey]?.username ?? 'root'}@${detail.publicIp}` : null }, errorSummary: null });
         if (saved) context.knownIds.set(item.instance.id, [...new Set([...(context.knownIds.get(item.instance.id) ?? []), cloudId])]);
+        if (saved && context.account.provider === 'openstack' && detail.publicIp && this.portMappings) {
+          const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
+          if (wsId) {
+            await this.portMappings
+              .ensureSingleVmMappings({
+                cloudWorkspaceId: wsId,
+                instanceId: item.instance.id,
+                hostKey,
+                targetIp: detail.publicIp,
+                username: item.instance.runtimeCredentials?.[hostKey]?.username,
+                imageDisplayName: item.instance.singleInstanceConfig?.imageDisplayName,
+                extraMappedPorts: item.instance.singleInstanceConfig?.extraMappedPorts,
+                providerConfig: context.account.providerConfig,
+              })
+              .catch(() => undefined);
+          }
+        }
         pending.delete(item.instance.id);
       }
     };
@@ -906,6 +927,23 @@ export class SingleInstanceOpenTofuExecutionService {
       await this.assertLease(context.lease);
       await syncRangeInstanceBillingLedger({ repository: this.repository, instance: item.instance, regionId: context.account.defaultRegion,
         cloudAccountUid: context.account.accountUid, resourceSummary: summary, sourceProvisionJobId: context.manifest.members[item.instance.id].sourceJobId, billingStartAt: item.instance.createdAt });
+      if (isOpenStack && resolvedPublicIp && this.portMappings) {
+        const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
+        if (wsId) {
+          await this.portMappings
+            .ensureSingleVmMappings({
+              cloudWorkspaceId: wsId,
+              instanceId: item.instance.id,
+              hostKey,
+              targetIp: resolvedPublicIp,
+              username: item.instance.runtimeCredentials?.[hostKey]?.username,
+              imageDisplayName: item.instance.singleInstanceConfig?.imageDisplayName,
+              extraMappedPorts: item.instance.singleInstanceConfig?.extraMappedPorts,
+              providerConfig: context.account.providerConfig,
+            })
+            .catch(() => undefined);
+        }
+      }
       await this.assertLease(context.lease);
       return (await this.repository.commitSingleInstanceClaim(item.job, {}, { status: 'succeeded', finishedAt: new Date(), errorSummary: null })) ? item : null;
     });
@@ -1054,6 +1092,12 @@ export class SingleInstanceOpenTofuExecutionService {
   private async finishDestroyed(item: SingleInstanceExecutionItem, verifiedRelease: boolean) {
     if (!await this.itemCurrent(item)) return;
     await releaseRangeInstanceBillingLedger(this.repository, item.instance, new Date());
+    if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
+      const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
+      if (wsId) {
+        await this.portMappings.releaseMappingsForResource(wsId, 'single_vm', item.instance.id).catch(() => undefined);
+      }
+    }
     await this.repository.commitSingleInstanceClaim(item.job, { status: 'destroyed', accessEntry: null, resourceSummary: null, errorSummary: null,
       singleInstanceConfig: { ...item.instance.singleInstanceConfig!, opentofuCreateJobId: null } },
       { status: 'succeeded', finishedAt: new Date(), errorSummary: null }, verifiedRelease);
@@ -1061,7 +1105,15 @@ export class SingleInstanceOpenTofuExecutionService {
   private async markFailures(items: SingleInstanceExecutionItem[], message: string, destroy: boolean, cleared = false) {
     for (const item of items) {
       if (!await this.itemCurrent(item)) continue;
-      if (cleared) await releaseRangeInstanceBillingLedger(this.repository, item.instance, new Date());
+      if (cleared) {
+        await releaseRangeInstanceBillingLedger(this.repository, item.instance, new Date());
+        if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
+          const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
+          if (wsId) {
+            await this.portMappings.releaseMappingsForResource(wsId, 'single_vm', item.instance.id).catch(() => undefined);
+          }
+        }
+      }
       await this.repository.commitSingleInstanceClaim(item.job, { status: destroy ? 'destroy_failed' : 'create_failed', errorSummary: message,
         ...(cleared ? { resourceSummary: null, accessEntry: null, singleInstanceConfig: { ...item.instance.singleInstanceConfig!, opentofuCreateJobId: null } } : {}) }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
     }

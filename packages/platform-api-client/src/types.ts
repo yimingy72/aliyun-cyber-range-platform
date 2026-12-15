@@ -22,6 +22,27 @@ export type OpenStackContainerHostPoolConfig = {
   registryPullHost?: string;
   registryCaCertPem?: string;
 };
+export type OpenStackTargetAccessMode = 'direct_fip' | 'platform_port_mapping';
+export type PlatformPortMappingResourceType = 'single_vm' | 'single_container' | 'range_dnat' | 'range_vm';
+export type PlatformAccessEntry = {
+  id: string;
+  resourceType?: PlatformPortMappingResourceType;
+  resourceId?: string;
+  nodeKey: string | null;
+  label: string;
+  protocol: string;
+  publicHost: string;
+  publicPort: number;
+  targetPort: number;
+  accessAddress: string;
+};
+export type CreatePlatformPortMappingInput = {
+  resourceType?: 'single_vm' | 'range_vm';
+  resourceId: string;
+  nodeKey?: string;
+  targetPort: number;
+  label?: string;
+};
 export type OpenStackProviderConfig = {
   authUrl: string;
   authType: 'application_credential' | 'password';
@@ -43,6 +64,8 @@ export type OpenStackProviderConfig = {
   endpointInterface?: 'public' | 'internal';
   powerStopMode?: 'os-stop' | 'shelve';
   endpointOverrides?: OpenStackEndpointOverrides;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformIngressHost?: string;
 };
 export type CloudWorkspaceCapabilities = {
   provisioning: boolean;
@@ -663,6 +686,7 @@ export type LaunchSingleInstancesInput = {
   password?: string;
   quantity: number;
   remark?: string;
+  extraMappedPorts?: number[];
 };
 
 export type SingleInstanceActionPayload = {
@@ -836,6 +860,9 @@ export type PlatformApiClientLike = {
   deleteOpenStackContainerImage?(id: string, deleteFromRegistry?: boolean): Promise<{ removed: boolean; id: string; imageReference: string; deletedFromRegistry: boolean }>;
   listOpenStackContainerHosts?(poolId?: string): Promise<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>;
   listOpenStackContainerLeases?(includeReleased?: boolean): Promise<{ items: Record<string, unknown>[] }>;
+  listOpenStackPortMappings?(query?: { resourceType?: PlatformPortMappingResourceType; resourceId?: string }): Promise<{ targetAccessMode: OpenStackTargetAccessMode; items: PlatformAccessEntry[] }>;
+  createOpenStackPortMapping?(payload: CreatePlatformPortMappingInput): Promise<PlatformAccessEntry>;
+  deleteOpenStackPortMapping?(id: string): Promise<{ ok: true; id: string; released: boolean }>;
   renameTeachingLearner?(userId: string, displayName: string): Promise<Record<string, unknown>>;
   getMcpConfig?(): Promise<import('./mcp-management').McpManagementConfigView>;
   getMcpStatus?(): Promise<{ enabled: boolean; serviceStatus: import('./mcp-management').McpServiceHealthStatus; updatedAt: string | null }>;

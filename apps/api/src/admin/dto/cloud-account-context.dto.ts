@@ -206,6 +206,15 @@ export class OpenStackProviderConfigDto {
   @ValidateNested()
   @Type(() => OpenStackEndpointOverridesDto)
   endpointOverrides?: OpenStackEndpointOverridesDto;
+
+  @IsOptional()
+  @IsIn(['direct_fip', 'platform_port_mapping'])
+  targetAccessMode?: 'direct_fip' | 'platform_port_mapping';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(253)
+  platformIngressHost?: string;
 }
 
 export class BackupBucketDto {

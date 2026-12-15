@@ -11,6 +11,7 @@ import { InstanceExpiryService } from '../admin/instance-expiry.service';
 import { verifiedExpiryEdit } from '../admin/instance-expiry-types';
 import { randomUUID } from 'node:crypto';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { PlatformPortMappingService } from '../admin/platform-port-mapping.service';
 import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
@@ -136,12 +137,13 @@ export class ProvisioningWorkerService {
     @Optional() private readonly instancePower?: InstancePowerService,
     @Optional() private readonly instanceExpiry?: InstanceExpiryService,
     @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {
     this.singleInstanceBatchExecutionService =
       singleInstanceBatchExecutionService ??
-      new SingleInstanceBatchExecutionService(this.adminRepository, this.systemConfigService);
+      new SingleInstanceBatchExecutionService(this.adminRepository, this.systemConfigService, this.portMappings);
     this.singleInstanceOpenTofuExecutionService = singleInstanceOpenTofuExecutionService
-      ?? new SingleInstanceOpenTofuExecutionService(this.adminRepository, this.systemConfigService, this.singleInstanceBatchExecutionService);
+      ?? new SingleInstanceOpenTofuExecutionService(this.adminRepository, this.systemConfigService, this.singleInstanceBatchExecutionService, { portMappings: this.portMappings });
     this.platformResourceReconciliationService =
       platformResourceReconciliationService ??
       new PlatformResourceReconciliationService(
@@ -534,6 +536,9 @@ export class ProvisioningWorkerService {
         else if(!await this.adminRepository.commitSingleInstanceClaim(job,{status:'destroying'})) return;
         await this.runWorkerStep(reportStep,'verify_destroy',async()=>{await this.resourceAlertReclaimer!.execute(job,instance,assertCurrent);});
         await assertCurrent();
+        if (instance.cloudProvider === 'openstack' && instance.cloudWorkspaceId && this.portMappings) {
+          await this.portMappings.releaseAllMappingsForResourceId(instance.cloudWorkspaceId, instance.id).catch(() => undefined);
+        }
         const summary=instance.resourceSummary?.executionContext?{mode:'opentofu' as const,creationAttempted:false,
           cloudReleaseDeadlines:instance.resourceSummary.cloudReleaseDeadlines,executionContext:instance.resourceSummary.executionContext}:null;
         if(instance.instanceMode==='range') {
@@ -795,6 +800,27 @@ export class ProvisioningWorkerService {
               errorSummary: null,
             });
           }
+          if (accountContext.provider === 'openstack' && this.portMappings) {
+            const wsId = instance.cloudWorkspaceId ?? current?.cloudWorkspaceId;
+            if (wsId) {
+              await this.portMappings
+                .syncRangeMappings({
+                  cloudWorkspaceId: wsId,
+                  rangeInstanceId: instance.id,
+                  accessEntry: result.accessEntry,
+                  resourceSummary,
+                  runtimeCredentials: frozen?.runtimeCredentials ?? instance.runtimeCredentials ?? null,
+                  providerConfig: accountContext.providerConfig,
+                })
+                .catch((err) => {
+                  this.logger.warn(
+                    `Failed to sync OpenStack platform port mappings for range ${instance.id}: ${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  );
+                });
+            }
+          }
         });
       }
 
@@ -889,6 +915,11 @@ export class ProvisioningWorkerService {
     await this.runWorkerStep(reportStep, 'verify_destroy', async () => { await this.verifyDestroyCompletion(evidence, accountContext); });
     if (!(await this.ownsProvisionJobClaim(job))) return;
     await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
+    if (accountContext.provider === 'openstack' && instance.cloudWorkspaceId && this.portMappings) {
+      await this.portMappings
+        .releaseMappingsForResource(instance.cloudWorkspaceId, ['range_dnat', 'range_vm', 'single_vm'], instance.id)
+        .catch(() => undefined);
+    }
     await this.updateRangeForClaim(job, { status: 'destroyed', accessEntry: null,
       resourceSummary: evidence.resourceSummary?.executionContext ? { mode: 'opentofu', creationAttempted: false,
         cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines,
@@ -1015,6 +1046,27 @@ export class ProvisioningWorkerService {
         resourceSummary,
         errorSummary: null,
       });
+      if (input.accountContext.provider === 'openstack' && this.portMappings) {
+        const wsId = input.instance.cloudWorkspaceId ?? current?.cloudWorkspaceId;
+        if (wsId) {
+          await this.portMappings
+            .syncRangeMappings({
+              cloudWorkspaceId: wsId,
+              rangeInstanceId: input.instance.id,
+              accessEntry: result.accessEntry,
+              resourceSummary,
+              runtimeCredentials: topologySnapshot.runtimeCredentials ?? input.instance.runtimeCredentials ?? null,
+              providerConfig: input.accountContext.providerConfig,
+            })
+            .catch((err) => {
+              this.logger.warn(
+                `Failed to re-sync OpenStack platform port mappings after update for range ${input.instance.id}: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            });
+        }
+      }
     });
   }
 
@@ -2780,6 +2832,11 @@ export class ProvisioningWorkerService {
       });
       if (!(await this.ownsProvisionJobClaim(input.job))) throw new Error('Range operation claim is no longer active');
       await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
+      if (input.instance.cloudProvider === 'openstack' && input.instance.cloudWorkspaceId && this.portMappings) {
+        await this.portMappings
+          .releaseAllMappingsForResourceId(input.instance.cloudWorkspaceId, input.instance.id)
+          .catch(() => undefined);
+      }
       if (input.cloudContext && input.job.startedAt) {
         const verifiedAt = new Date();
         const proof: FailedCreateCleanupProof = {

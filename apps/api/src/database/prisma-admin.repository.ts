@@ -1159,7 +1159,7 @@ export class PrismaAdminRepository implements AdminRepository {
 
   async listRangeDirectory(ownerId?: string) {
     return this.prisma.rangeInstance.findMany({ where: { instanceMode: 'range', ownerUserId: ownerId }, orderBy: { createdAt: 'desc' },
-      select: { id: true, name: true, createdBy: true, creatorUserId: true, ownerUserId: true, cloudWorkspaceId: true, instanceMode: true,
+      select: { id: true, name: true, createdBy: true, creatorUserId: true, ownerUserId: true, cloudWorkspaceId: true, cloudProvider: true, instanceMode: true,
         status: true, templateId: true, templateNameSnapshot: true, teachingAttemptId: true, teachingPaperItemId: true,
         createdAt: true, expiresAt: true, lastJobId: true, powerControl: true, errorSummary: true, accessEntry: true } }) as Promise<RangeDirectoryRecord[]>;
   }

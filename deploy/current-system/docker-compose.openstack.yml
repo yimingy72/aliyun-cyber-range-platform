@@ -101,6 +101,10 @@ services:
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
       PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
       OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
+      OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
+      OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32099}
+      OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
+      OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL: ${OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL:-}
       OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
       OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
@@ -193,6 +197,10 @@ services:
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
       PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
       OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
+      OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
+      OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32099}
+      OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
+      OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL: ${OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL:-}
       OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
       OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
@@ -291,3 +299,44 @@ services:
       - ${CADDY_OPENSTACK_CONFIG:-./Caddyfile.openstack}:/etc/caddy/Caddyfile.openstack:ro
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-data:/data
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-config:/config
+
+  # Dynamic TCP port-mapping ingress gateway for remote OpenStack target access (`targetAccessMode = platform_port_mapping`).
+  # Reuses the existing `cyber-range-api` image (no separate build toolchain required).
+  # Enable with: docker compose ... --profile ingress-gateway up -d
+  #
+  # Port exposure notes:
+  # - Linux production (RECOMMENDED for large port pools such as 30000-39999):
+  #   Switch to `network_mode: host` (and remove `ports:`), point DATABASE_URL to 127.0.0.1:${POSTGRES_PORT:-5432},
+  #   and keep health endpoint bound to 127.0.0.1:3099 so the gateway binds arbitrary high ports with zero docker-proxy overhead.
+  # - macOS Docker Desktop / local dev:
+  #   Keep bridge networking and publish a small contiguous slice such as 32000-32049:32000-32049
+  #   (Docker Desktop creates a userland proxy per port, so avoid publishing >200 ports via `ports:` on macOS).
+  platform-ingress-gateway:
+    image: cyber-range-api:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
+    profiles: ["ingress-gateway"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["node", "dist/apps/api/src/gateway/platform-ingress-gateway-main.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cyber_range}:${POSTGRES_PASSWORD:-cyber_range_local_dev}@postgres:5432/${POSTGRES_DB:-cyber_range}?schema=public
+      OPENSTACK_PORT_MAPPING_GATEWAY_BIND_HOST: ${OPENSTACK_PORT_MAPPING_GATEWAY_BIND_HOST:-0.0.0.0}
+      OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST: ${OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST:-127.0.0.1}
+      OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT: ${OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT:-3099}
+      OPENSTACK_PORT_MAPPING_SYNC_INTERVAL_MS: ${OPENSTACK_PORT_MAPPING_SYNC_INTERVAL_MS:-1500}
+      OPENSTACK_PORT_MAPPING_IDLE_TIMEOUT_MS: ${OPENSTACK_PORT_MAPPING_IDLE_TIMEOUT_MS:-1800000}
+      OPENSTACK_PORT_MAPPING_CONNECT_TIMEOUT_MS: ${OPENSTACK_PORT_MAPPING_CONNECT_TIMEOUT_MS:-10000}
+      OPENSTACK_PORT_MAPPING_MAX_CONNS_PER_PORT: ${OPENSTACK_PORT_MAPPING_MAX_CONNS_PER_PORT:-200}
+      OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-}
+    ports:
+      - "${OPENSTACK_PORT_MAPPING_PUBLISH_RANGE:-32000-32049}:${OPENSTACK_PORT_MAPPING_PUBLISH_RANGE:-32000-32049}"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:' + (process.env.OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT || 3099) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

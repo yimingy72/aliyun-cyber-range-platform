@@ -3,6 +3,7 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
 import type { OpenStackContainerCleanupHook } from '../admin/resource-alert-reclaimer';
 import { createOpenStackClient } from '../admin/openstack-account-client';
+import { PlatformPortMappingService } from '../admin/platform-port-mapping.service';
 import {
   getCurrentCloudWorkspaceScope,
   runInSystemCloudWorkspaceScope,
@@ -67,6 +68,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly poolService?: ContainerHostPoolService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {
     if (this.poolService && typeof this.poolService.setHostLifecycleObserver === 'function') {
       this.poolService.setHostLifecycleObserver({
@@ -471,6 +473,17 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
     });
 
+    if (status === 'released' || status === 'failed') {
+      if (existing?.id) {
+        await this.portMappings
+          ?.releaseMappingsForResource(cloudWorkspaceId, 'single_container', existing.id)
+          .catch(() => undefined);
+      }
+      await this.portMappings
+        ?.releaseMappingsForResource(cloudWorkspaceId, 'single_container', instanceId)
+        .catch(() => undefined);
+    }
+
     if (existing && !neverStarted && status !== 'creating' && status !== 'failed') {
       await this.syncContainerBillingLedger(cloudWorkspaceId, {
         instanceId: existing.instanceId,
@@ -828,6 +841,9 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         deploymentDetails: mergedDetails as Prisma.InputJsonValue,
       },
     });
+    await this.portMappings
+      ?.releaseMappingsForResource(input.cloudWorkspaceId, 'single_container', input.leaseId)
+      .catch(() => undefined);
   }
 
   async recordSingleDeployment(
@@ -925,6 +941,9 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       releasedAt: now,
       billingEndAt: now,
     });
+    await this.portMappings
+      ?.releaseAllMappingsForResourceId(input.cloudWorkspaceId, input.rangeInstanceId)
+      .catch(() => undefined);
     await this.prisma.containerHostPoolNode.updateMany({
       where: {
         cloudWorkspaceId: input.cloudWorkspaceId,

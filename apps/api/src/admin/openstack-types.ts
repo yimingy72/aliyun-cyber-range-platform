@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 export type OpenStackAuthType = 'application_credential' | 'password';
 export type OpenStackEndpointInterface = 'public' | 'internal';
+export type OpenStackTargetAccessMode = 'direct_fip' | 'platform_port_mapping';
 
 export type OpenStackEndpointOverrideKey =
   | 'identity'
@@ -50,6 +51,8 @@ export type OpenStackProviderConfig = {
   endpointInterface?: OpenStackEndpointInterface;
   powerStopMode?: 'os-stop' | 'shelve';
   endpointOverrides?: OpenStackEndpointOverrides;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformIngressHost?: string;
 };
 
 export type OpenStackClientConfig = {
@@ -898,6 +901,33 @@ export function rewriteNoVncConsoleUrl(consoleUrl: string, novncPublicBaseUrl?: 
   return rewritten.toString();
 }
 
+export function normalizePlatformIngressHost(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error('OpenStack providerConfig.platformIngressHost 必须是字符串');
+  }
+  if (/[\r\n]/.test(raw)) {
+    throw new Error('平台统一入口主机名（platformIngressHost）不能包含换行符');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('平台统一入口主机名（platformIngressHost）不能为空');
+  }
+  if (trimmed.length > 253) {
+    throw new Error('平台统一入口主机名（platformIngressHost）长度不能超过 253 字符');
+  }
+  if (/\s/.test(trimmed) || trimmed.includes('://') || /[/?#@:]/.test(trimmed)) {
+    throw new Error('平台统一入口主机名（platformIngressHost）仅支持纯域名或 IPv4（如 39.107.114.93、range.school.edu、localhost），禁止包含协议、路径、端口或空白字符');
+  }
+  const lowered = trimmed.toLowerCase();
+  if (lowered === 'localhost' || IPV4_PATTERN.test(lowered)) {
+    return lowered;
+  }
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(lowered)) {
+    throw new Error('平台统一入口主机名（platformIngressHost）格式无效，请填写合法域名或 IPv4 地址');
+  }
+  return lowered;
+}
+
 export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProviderConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('OpenStack providerConfig must be an object');
@@ -1050,6 +1080,27 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     }
   }
 
+  let targetAccessMode: OpenStackTargetAccessMode | undefined;
+  if (input.targetAccessMode !== undefined && input.targetAccessMode !== null && input.targetAccessMode !== '') {
+    if (input.targetAccessMode !== 'direct_fip' && input.targetAccessMode !== 'platform_port_mapping') {
+      throw new Error('OpenStack providerConfig.targetAccessMode 必须是 direct_fip 或 platform_port_mapping');
+    }
+    targetAccessMode = input.targetAccessMode;
+  }
+
+  let platformIngressHost: string | undefined;
+  if (input.platformIngressHost !== undefined && input.platformIngressHost !== null && input.platformIngressHost !== '') {
+    if (typeof input.platformIngressHost !== 'string') {
+      throw new Error('OpenStack providerConfig.platformIngressHost 必须是字符串');
+    }
+    if (/[\r\n]/.test(input.platformIngressHost)) {
+      throw new Error('平台统一入口主机名（platformIngressHost）不能包含换行符');
+    }
+    if (input.platformIngressHost.trim()) {
+      platformIngressHost = normalizePlatformIngressHost(input.platformIngressHost);
+    }
+  }
+
   return {
     authUrl,
     authType,
@@ -1071,5 +1122,7 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     ...(endpointInterface ? { endpointInterface } : {}),
     ...(powerStopMode ? { powerStopMode } : {}),
     ...(endpointOverrides ? { endpointOverrides } : {}),
+    ...(targetAccessMode ? { targetAccessMode } : {}),
+    ...(platformIngressHost ? { platformIngressHost } : {}),
   };
 }

@@ -35,7 +35,8 @@ import {
   selectOpenStackHostFlavors,
   shouldBootOpenStackHostFromVolume,
 } from '../provisioning/openstack-flavor-scheduler';
-import { isOpenStackIdentifier } from './openstack-types';
+import { isOpenStackIdentifier, type OpenStackTargetAccessMode } from './openstack-types';
+import { PlatformPortMappingService, sanitizeExtraMappedPorts, type PlatformAccessEntry } from './platform-port-mapping.service';
 import { assertPlatformExpirationSupportsCloudDeadline, hasSingleInstanceLaunchWindow } from '../provisioning/cloud-release-deadlines';
 import { SystemConfigService, type InstanceTypeAvailabilitySnapshot, type SystemCloudAccountContext } from './system-config.service';
 import { isPowerJob, publicPowerControl } from './instance-power-types';
@@ -77,6 +78,7 @@ export class SingleInstancesService {
     private readonly provisioningWorkerService: ProvisioningWorkerService,
     private readonly rangeInstanceNodeActionsService: RangeInstanceNodeActionsService,
     @Optional() private readonly teaching?: TeachingInstancesService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {}
 
   async list(currentUser: SessionUserProfile, view: 'active' | 'history' = 'active', owner?: string, filterInput: InstanceListFilterInput = {}) {
@@ -136,17 +138,42 @@ export class SingleInstancesService {
 
   private async listItemMapper(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
     const managedIds = this.workspaceManagedIds(rows, actor);
-    const [contexts, powerActions, managed] = await Promise.all([
+    const openStackRows = rows.filter((row) => row.cloudProvider === 'openstack');
+    const workspaceId = openStackRows[0]?.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
+    const [contexts, powerActions, managed, portMappingState] = await Promise.all([
       instanceTeachingContexts(this.adminRepository, rows, canAccessAllInstanceOwners(actor) || hasWorkspaceInstanceReadAll(actor, 'single')),
       this.teachingPowerActions(rows, actor),
       this.teaching?.workspaceSingleActions(actor, managedIds),
+      openStackRows.length > 0 && workspaceId && this.portMappings
+        ? Promise.all([
+            this.portMappings.resolveWorkspaceAccessConfig(workspaceId),
+            this.portMappings.listActiveMappingsForResources(
+              workspaceId,
+              'single_vm',
+              openStackRows.map((row) => row.id),
+            ),
+          ])
+            .then(([cfg, grouped]) => ({ accessMode: cfg.targetAccessMode, grouped }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
-    return (row: RangeInstanceRecord) => ({
-      ...toSingleInstanceListItem(row, this.isForeignRead(row, actor),
-        actor.rbacMode !== 'enforce' || actor.isPlatformManager === true || !!actor.permissions?.includes('range.credentials.read')),
-      teachingContext: contexts.get(row.id) ?? null, teachingPowerAction: powerActions.get(row.id) ?? null,
-      ...managed?.get(row.id),
-    });
+    return (row: RangeInstanceRecord) => {
+      const readOnly = this.isForeignRead(row, actor);
+      const isOpenStack = row.cloudProvider === 'openstack';
+      const accessMode: OpenStackTargetAccessMode =
+        isOpenStack && portMappingState ? portMappingState.accessMode : 'direct_fip';
+      const platformPortMappings: PlatformAccessEntry[] =
+        !readOnly && isOpenStack && portMappingState
+          ? portMappingState.grouped.get(row.id) ?? []
+          : [];
+      return {
+        ...toSingleInstanceListItem(row, readOnly,
+          actor.rbacMode !== 'enforce' || actor.isPlatformManager === true || !!actor.permissions?.includes('range.credentials.read')),
+        ...(isOpenStack ? { accessMode, targetAccessMode: accessMode, platformPortMappings } : {}),
+        teachingContext: contexts.get(row.id) ?? null, teachingPowerAction: powerActions.get(row.id) ?? null,
+        ...managed?.get(row.id),
+      };
+    };
   }
 
   private workspaceManagedIds(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
@@ -262,6 +289,23 @@ export class SingleInstancesService {
   async getAccessById(id: string, currentUser: SessionUserProfile) {
     const instance = await this.requireSingleInstance(id, currentUser);
     assertPrivateInstanceUse(instance, '从通用入口读取凭据');
+    let openStackPortAccess:
+      | { accessMode: OpenStackTargetAccessMode; targetAccessMode: OpenStackTargetAccessMode; platformPortMappings: PlatformAccessEntry[] }
+      | undefined;
+    const wsId = instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
+    if (instance.cloudProvider === 'openstack' && wsId && this.portMappings) {
+      const [cfg, grouped] = await Promise.all([
+        this.portMappings.resolveWorkspaceAccessConfig(wsId),
+        this.portMappings.listActiveMappingsForResources(wsId, 'single_vm', [instance.id]),
+      ]).catch(() => [null, null] as const);
+      if (cfg && grouped) {
+        openStackPortAccess = {
+          accessMode: cfg.targetAccessMode,
+          targetAccessMode: cfg.targetAccessMode,
+          platformPortMappings: grouped.get(instance.id) ?? [],
+        };
+      }
+    }
     return {
       id: instance.id,
       runtimeCredentials: instance.runtimeCredentials,
@@ -273,6 +317,7 @@ export class SingleInstancesService {
             ssh: instance.accessEntry.ssh,
           }
         : null,
+      ...(openStackPortAccess ?? {}),
     };
   }
 
@@ -519,6 +564,7 @@ export class SingleInstancesService {
         throw new ConflictException(`OpenStack 镜像系统盘要求已变化（至少 ${minDisk} GiB），请重新提交。`);
       }
     }
+    const extraMappedPorts = sanitizeExtraMappedPorts(input.extraMappedPorts);
     const runtimeUsername = await this.launchUsername(image);
     const sharedPassword = input.password?.trim() || null;
     if (sharedPassword && accountContext.provider === 'alibaba_cloud') this.assertProvidedLaunchPassword(sharedPassword, runtimeUsername);
@@ -588,6 +634,7 @@ export class SingleInstancesService {
           memory: input.memory,
           systemDiskSize,
           ...(resolvedOpenStackBootFromVolume !== undefined ? { bootFromVolume: resolvedOpenStackBootFromVolume } : {}),
+          ...(extraMappedPorts.length > 0 ? { extraMappedPorts } : {}),
           remark: input.remark?.trim() || null,
           assignedVswitchId: network.vswitchId,
         },
@@ -1073,6 +1120,9 @@ function toSingleInstanceListItem(instance: RangeInstanceRecord, readOnly = fals
           systemDiskSize: instance.singleInstanceConfig.systemDiskSize,
           quantityIndex: instance.singleInstanceConfig.quantityIndex,
           baseName: instance.singleInstanceConfig.baseName,
+          ...(Array.isArray(instance.singleInstanceConfig.extraMappedPorts) && instance.singleInstanceConfig.extraMappedPorts.length > 0
+            ? { extraMappedPorts: instance.singleInstanceConfig.extraMappedPorts }
+            : {}),
           cloudReleaseDeadline: instance.singleInstanceConfig.cloudReleaseDeadline ?? null,
         }
       : null,

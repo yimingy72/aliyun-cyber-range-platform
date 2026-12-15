@@ -53,6 +53,8 @@ import { buildRangeRecoverySummary } from './range-instance-recovery';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import type { TeachingTemplateSource } from '../teaching/teaching-template-source';
 import { CidrPoolService } from '../provisioning/cidr-pool.service';
+import { PlatformPortMappingService, type PlatformAccessEntry } from './platform-port-mapping.service';
+import type { OpenStackTargetAccessMode } from './openstack-types';
 import { ProvisioningWorkerService } from '../provisioning/provisioning-worker.service';
 import { TeachingEnvironmentClosureService } from '../provisioning/teaching-environment-closure.service';
 import { assertPlatformExpirationSupportsCloudDeadline } from '../provisioning/cloud-release-deadlines';
@@ -79,6 +81,7 @@ export class RangeInstancesService {
     @Optional() private readonly rangeNetworkDiagnosticsService?: RangeNetworkDiagnosticsService,
     @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
     @Optional() private readonly teachingAccess?: TeachingMaintenanceAccess,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {}
 
   async list(currentUser?: AuthenticatedUser, view: 'active' | 'history' = 'active', owner?: string, filterInput: InstanceListFilterInput = {}) {
@@ -92,11 +95,21 @@ export class RangeInstancesService {
       && (filter.source === 'all' || instanceListSource(instance) === filter.source)
       && isRangeInstanceHistoryStatus(instance.status) === (view === 'history'));
     const missingNames = [...new Set(matchingInstances.flatMap(row => row.templateId && !row.templateNameSnapshot?.trim() ? [row.templateId] : []))];
-    const [templates, receipts, contexts, jobs] = await Promise.all([
+    const openStackRangeIds = matchingInstances.filter((row) => row.cloudProvider === 'openstack').map((row) => row.id);
+    const currentWorkspaceId = getCurrentCloudWorkspaceId() ?? null;
+    const [templates, receipts, contexts, jobs, openStackPortState] = await Promise.all([
       missingNames.length ? this.adminRepository.listRangeTemplateNames(missingNames) : [],
       this.adminRepository.listRangeLaunchReceipts(accessibleInstances.map(row => row.id)),
       instanceTeachingContexts(this.adminRepository, matchingInstances, isManager || hasWorkspaceInstanceReadAll(currentUser, 'range')),
       instanceHistoryJobs(this.adminRepository, 'range', currentUser, matchingInstances, view === 'history' && filterInput.historyJobs === true),
+      openStackRangeIds.length > 0 && currentWorkspaceId && this.portMappings
+        ? Promise.all([
+            this.portMappings.resolveWorkspaceAccessConfig(currentWorkspaceId),
+            this.portMappings.listActiveMappingsForResources(currentWorkspaceId, ['range_dnat', 'range_vm'], openStackRangeIds),
+          ])
+            .then(([cfg, grouped]) => ({ targetAccessMode: cfg.targetAccessMode, grouped }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
     const templateNameById = new Map(templates.map(template => [template.id, template.name?.trim() || template.slug]));
     const batches = rangeLaunchBatches(accessibleInstances, receipts);
@@ -115,8 +128,16 @@ export class RangeInstancesService {
         const teaching = isTeachingRange(instance);
         const readOnly = Boolean(currentUser && !isManager && (instance.ownerUserId !== currentUser.id || teaching));
         const row = toRangeInstanceListItem(instance, templateNameById);
+        const isOpenStack = instance.cloudProvider === 'openstack';
+        const targetAccessMode: OpenStackTargetAccessMode =
+          isOpenStack && openStackPortState ? openStackPortState.targetAccessMode : 'direct_fip';
+        const platformPortMappings: PlatformAccessEntry[] =
+          !readOnly && isOpenStack && openStackPortState
+            ? openStackPortState.grouped.get(instance.id) ?? []
+            : [];
         return {
           ...row,
+          ...(isOpenStack ? { targetAccessMode, accessMode: targetAccessMode, platformPortMappings } : {}),
           ...(readOnly ? { powerControl: null, dnatPublicIp: null, errorSummary: null, readOnly: true } : {}),
           ...(readOnly && teaching ? { templateId: null, templateNameSnapshot: null, lastJobId: null } : {}),
           ...(jobs ? { historyJobs: jobs.get(instance.id) ?? [] } : {}),
@@ -173,10 +194,28 @@ export class RangeInstancesService {
     const contexts = await instanceTeachingContexts(this.adminRepository, [instance], isManager || readAllAllowed);
     const source = instanceListSource({ teachingAttemptId, teachingPaperItemId });
     const canReadCredentials = source === 'private' && (currentUser?.rbacMode !== 'enforce' || isManager || !!currentUser.permissions?.includes('range.credentials.read'));
+    let openStackPortAccess:
+      | { targetAccessMode: OpenStackTargetAccessMode; accessMode: OpenStackTargetAccessMode; platformPortMappings: PlatformAccessEntry[] }
+      | undefined;
+    const detailWsId = instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
+    if (instance.cloudProvider === 'openstack' && detailWsId && this.portMappings) {
+      const [cfg, grouped] = await Promise.all([
+        this.portMappings.resolveWorkspaceAccessConfig(detailWsId),
+        this.portMappings.listActiveMappingsForResources(detailWsId, ['range_dnat', 'range_vm'], [instance.id]),
+      ]).catch(() => [null, null] as const);
+      if (cfg && grouped) {
+        openStackPortAccess = {
+          targetAccessMode: cfg.targetAccessMode,
+          accessMode: cfg.targetAccessMode,
+          platformPortMappings: grouped.get(instance.id) ?? [],
+        };
+      }
+    }
     return {
       ...await this.withCreatorUsername(detail),
       runtimeCredentials: canReadCredentials ? detail.runtimeCredentials : null,
       accessEntry: canReadCredentials ? detail.accessEntry : null,
+      ...(openStackPortAccess ?? {}),
       source,
       teachingContext: contexts.get(instance.id) ?? null,
       powerControl: publicPowerControl(hydrated.powerControl),
@@ -203,10 +242,28 @@ export class RangeInstancesService {
     }
 
     assertPrivateInstanceUse(instance, '从通用入口读取凭据');
+    let openStackPortAccess:
+      | { targetAccessMode: OpenStackTargetAccessMode; accessMode: OpenStackTargetAccessMode; platformPortMappings: PlatformAccessEntry[] }
+      | undefined;
+    const accessWsId = instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
+    if (instance.cloudProvider === 'openstack' && accessWsId && this.portMappings) {
+      const [cfg, grouped] = await Promise.all([
+        this.portMappings.resolveWorkspaceAccessConfig(accessWsId),
+        this.portMappings.listActiveMappingsForResources(accessWsId, ['range_dnat', 'range_vm'], [instance.id]),
+      ]).catch(() => [null, null] as const);
+      if (cfg && grouped) {
+        openStackPortAccess = {
+          targetAccessMode: cfg.targetAccessMode,
+          accessMode: cfg.targetAccessMode,
+          platformPortMappings: grouped.get(instance.id) ?? [],
+        };
+      }
+    }
     return {
       id: instance.id,
       runtimeCredentials: instance.runtimeCredentials ?? null,
       accessEntry: instance.accessEntry ?? null,
+      ...(openStackPortAccess ?? {}),
     };
   }
 

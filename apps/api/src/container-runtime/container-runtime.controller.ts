@@ -22,6 +22,11 @@ import type { Response } from 'express';
 
 import { AdminAuthGuard } from '../admin/admin-auth.guard';
 import {
+  PlatformPortMappingService,
+  type PlatformAccessEntry,
+} from '../admin/platform-port-mapping.service';
+import type { OpenStackTargetAccessMode } from '../admin/openstack-types';
+import {
   getCurrentCloudWorkspaceScope,
   runInCloudWorkspace,
 } from '../auth/cloud-workspace-scope';
@@ -120,6 +125,7 @@ export class ContainerRuntimeController {
     private readonly persistence: ContainerHostPoolPersistenceService,
     private readonly execTerminal: ContainerExecTerminalService,
     @Optional() private readonly proxyAuth?: ContainerProxyAuthService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {}
 
   private resolveRegistryAuth() {
@@ -175,7 +181,28 @@ export class ContainerRuntimeController {
       ...(isAdmin ? {} : { ownerUserId: request.adminUser.id }),
       includeReleased: includeReleased === 'true' || includeReleased === '1',
     });
-    return { items: leases };
+    let targetAccessMode: OpenStackTargetAccessMode = 'direct_fip';
+    let mappingsByLeaseId = new Map<string, PlatformAccessEntry[]>();
+    if (this.portMappings) {
+      const [cfg, grouped] = await Promise.all([
+        this.portMappings.resolveWorkspaceAccessConfig(scope.cloudWorkspaceId),
+        this.portMappings.listActiveMappingsForResources(
+          scope.cloudWorkspaceId,
+          'single_container',
+          leases.map((lease) => lease.id),
+        ),
+      ]).catch(() => [null, null] as const);
+      if (cfg) targetAccessMode = cfg.targetAccessMode;
+      if (grouped) mappingsByLeaseId = grouped;
+    }
+    return {
+      targetAccessMode,
+      items: leases.map((lease) => ({
+        ...lease,
+        targetAccessMode,
+        platformPortMappings: mappingsByLeaseId.get(lease.id) ?? [],
+      })),
+    };
   }
 
   @Post('single')
@@ -354,6 +381,31 @@ export class ContainerRuntimeController {
             `Single container ${args.singleInstanceId} finished launching after its lease ${args.pendingLeaseId} was already cancelled/released; cleaning up container.`,
           );
           await this.poolService.destroySingleContainer(args.singleInstanceId).catch(() => undefined);
+          await this.portMappings
+            ?.releaseMappingsForResource(args.scope.cloudWorkspaceId, 'single_container', args.pendingLeaseId)
+            .catch(() => undefined);
+        } else if (
+          this.portMappings &&
+          result.externalAccess?.mode === 'tcp_port_forward'
+        ) {
+          const tcpAccess = result.externalAccess;
+          await this.portMappings
+            .ensureSingleContainerTcpMapping({
+              cloudWorkspaceId: args.scope.cloudWorkspaceId,
+              leaseId: args.pendingLeaseId,
+              nodeKey: args.node.nodeKey || 'single-container',
+              hostFloatingIp: tcpAccess.hostFloatingIp,
+              tcpHostPort: tcpAccess.internalPort,
+              containerPort: tcpAccess.containerPort,
+              protocol: tcpAccess.protocol,
+            })
+            .catch((mapErr) => {
+              this.logger.warn(
+                `Failed to allocate platform port mapping for single container ${args.singleInstanceId}: ${
+                  mapErr instanceof Error ? mapErr.message : String(mapErr)
+                }`,
+              );
+            });
         }
         return result;
       } catch (error) {
@@ -361,6 +413,9 @@ export class ContainerRuntimeController {
         this.logger.error(
           `Async single container launch failed for ${args.singleInstanceId}: ${formatted.rawMessage}`,
         );
+        await this.portMappings
+          ?.releaseMappingsForResource(args.scope.cloudWorkspaceId, 'single_container', args.pendingLeaseId)
+          .catch(() => undefined);
         await this.persistence
           .failPendingSingleLease({
             cloudWorkspaceId: args.scope.cloudWorkspaceId,
@@ -508,6 +563,16 @@ export class ContainerRuntimeController {
       billingEndAt: neverStarted ? lease.billingStartAt : now,
       ...(neverStarted ? { deploymentDetails: { neverStarted: true } } : {}),
     });
+    if (this.portMappings) {
+      await this.portMappings
+        .releaseMappingsForResource(scope.cloudWorkspaceId, 'single_container', lease.id)
+        .catch(() => undefined);
+      if (lease.instanceId !== lease.id) {
+        await this.portMappings
+          .releaseMappingsForResource(scope.cloudWorkspaceId, 'single_container', lease.instanceId)
+          .catch(() => undefined);
+      }
+    }
     if (lease.hostKey && lease.hostKey !== 'pending') {
       const host = this.poolService.getHost?.(lease.hostKey, scope.cloudWorkspaceId);
       if (host) {

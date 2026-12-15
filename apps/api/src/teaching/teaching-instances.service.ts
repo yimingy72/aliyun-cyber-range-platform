@@ -31,6 +31,8 @@ import {
   ContainerProxyAuthService,
 } from '../container-runtime/container-proxy-auth.service';
 import { VncProxyAuthService } from '../container-runtime/vnc-proxy-auth.service';
+import { PlatformPortMappingService, type PlatformAccessEntry } from '../admin/platform-port-mapping.service';
+import type { OpenStackTargetAccessMode } from '../admin/openstack-types';
 import type { IssueContainerExecTokenDto } from '../container-runtime/container-runtime.controller';
 import { PrismaAdminRepository } from '../database/prisma-admin.repository';
 import { PrismaService } from '../database/prisma.service';
@@ -378,6 +380,7 @@ export class TeachingInstancesService {
     @Optional() private readonly containerExecTerminal?: ContainerExecTerminalService,
     @Optional() private readonly containerProxyAuth?: ContainerProxyAuthService,
     @Optional() private readonly vncProxyAuth?: VncProxyAuthService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {}
 
   private async instanceClasses(tx: Tx, request: ScopedRequest, action?: ClassInstanceAction, write = Boolean(action)) {
@@ -914,6 +917,21 @@ export class TeachingInstancesService {
           }
         }
       }
+      let openStackTargetAccessMode: OpenStackTargetAccessMode = 'direct_fip';
+      let openStackSingleMappings = new Map<string, PlatformAccessEntry[]>();
+      if (openStackSingleIds.length > 0 && this.portMappings) {
+        const leaseIds = [...singleLeasesByInstance.values()].map(lease => lease.id);
+        const [cfg, grouped] = await Promise.all([
+          this.portMappings.resolveWorkspaceAccessConfig(eligibility.workspaceId),
+          this.portMappings.listActiveMappingsForResources(
+            eligibility.workspaceId,
+            ['single_vm', 'single_container'],
+            [...openStackSingleIds, ...leaseIds],
+          ),
+        ]).catch(() => [null, null] as const);
+        if (cfg) openStackTargetAccessMode = cfg.targetAccessMode;
+        if (grouped) openStackSingleMappings = grouped;
+      }
       const closed = new Set(releases.map(operation => jsonMap(operation.result).instanceId));
       const active = new Set(busy.map(job => job.rangeInstanceId));
       const batches = new Set(creating.map(row => row.singleInstanceBatchId));
@@ -934,9 +952,16 @@ export class TeachingInstancesService {
         if (isContainer) {
           const external = jsonMap(lease?.externalAccess as Prisma.JsonValue | undefined);
           const httpProxyEnabled = external.mode === 'http_proxy' && typeof external.upstreamUrl === 'string' && Boolean(external.upstreamUrl.trim());
+          const containerPortMappings =
+            (lease ? openStackSingleMappings.get(lease.id) : undefined) ??
+            openStackSingleMappings.get(row.id) ??
+            [];
           return {
             ...base,
             kind: 'container' as const,
+            accessMode: openStackTargetAccessMode,
+            targetAccessMode: openStackTargetAccessMode,
+            platformPortMappings: containerPortMappings,
             canOpenVnc: false,
             canExecTerminal: isRunning,
             httpProxyEnabled,
@@ -946,6 +971,9 @@ export class TeachingInstancesService {
         return {
           ...base,
           kind: 'vm' as const,
+          accessMode: openStackTargetAccessMode,
+          targetAccessMode: openStackTargetAccessMode,
+          platformPortMappings: openStackSingleMappings.get(row.id) ?? [],
           canOpenVnc: isRunning,
           canExecTerminal: false,
           httpProxyEnabled: false,
@@ -978,6 +1006,21 @@ export class TeachingInstancesService {
   private async projectLearnerRangeNodes(request: Request, target: LearnerInstanceTarget, view: Awaited<ReturnType<TeachingInstancesService['learnerRangeView']>>) {
     const { configuration, eligibility } = view;
     const { source, nodes } = configuration;
+    const openStackRangeIds = view.rows.filter(row => row.cloudProvider === 'openstack').map(row => row.id);
+    let rangeTargetAccessMode: OpenStackTargetAccessMode = 'direct_fip';
+    let rangePortMappingsById = new Map<string, PlatformAccessEntry[]>();
+    if (openStackRangeIds.length > 0 && this.portMappings) {
+      const [cfg, grouped] = await Promise.all([
+        this.portMappings.resolveWorkspaceAccessConfig(eligibility.workspaceId),
+        this.portMappings.listActiveMappingsForResources(
+          eligibility.workspaceId,
+          ['range_dnat', 'range_vm'],
+          openStackRangeIds,
+        ),
+      ]).catch(() => [null, null] as const);
+      if (cfg) rangeTargetAccessMode = cfg.targetAccessMode;
+      if (grouped) rangePortMappingsById = grouped;
+    }
     return Promise.all(view.rows.map(async row => {
       const job = verifiedJob(row), busy = view.busy.has(row.id);
       const state = ['pending_destroy', 'destroying', 'destroyed'].includes(row.status)
@@ -1059,11 +1102,16 @@ export class TeachingInstancesService {
           }
         }
       }
+      const rowPortMappings = isOpenStack ? (rangePortMappingsById.get(row.id) ?? []) : [];
       return { id: row.id, name: row.name, state, mode: 'range' as const, version: row.updatedAt.toISOString(), action: null,
         canReboot: false, canRelease: learnerReleasable.includes(row.status) && !busy, entries: [],
+        ...(isOpenStack ? { accessMode: rangeTargetAccessMode, targetAccessMode: rangeTargetAccessMode, platformPortMappings: rowPortMappings } : {}),
         nodes: nodes.map(node => {
           const fact = facts?.get(node.key);
           const running = fact?.state === 'running', canOperate = !pending.has(node.key);
+          const nodePortMappings = isOpenStack
+            ? rowPortMappings.filter((m) => m.nodeKey === node.key)
+            : [];
           const baseNode = { id: node.key, name: node.name, state: fact?.state ?? 'unknown',
             entries: fact?.ip ? [{ ip: fact.ip, ports: node.ports }] : [],
             canStart: canOperate && fact?.state === 'stopped', canStop: canOperate && running, canReboot: canOperate && running };
@@ -1078,6 +1126,9 @@ export class TeachingInstancesService {
               ...baseNode,
               state: containerRunning ? ('running' as const) : baseNode.state,
               kind: 'container' as const,
+              accessMode: rangeTargetAccessMode,
+              targetAccessMode: rangeTargetAccessMode,
+              platformPortMappings: nodePortMappings,
               canOpenVnc: false,
               canExecTerminal: containerRunning,
               httpProxyEnabled,
@@ -1087,6 +1138,9 @@ export class TeachingInstancesService {
           return {
             ...baseNode,
             kind: 'vm' as const,
+            accessMode: rangeTargetAccessMode,
+            targetAccessMode: rangeTargetAccessMode,
+            platformPortMappings: nodePortMappings,
             canOpenVnc: running,
             canExecTerminal: false,
             httpProxyEnabled: false,
