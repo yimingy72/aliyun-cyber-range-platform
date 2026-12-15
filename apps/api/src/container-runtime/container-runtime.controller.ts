@@ -1,11 +1,14 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   ForbiddenException,
   Get,
   Headers,
   HttpCode,
+  HttpStatus,
+  Logger,
   NotFoundException,
   Optional,
   Param,
@@ -18,7 +21,10 @@ import {
 import type { Response } from 'express';
 
 import { AdminAuthGuard } from '../admin/admin-auth.guard';
-import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import {
+  getCurrentCloudWorkspaceScope,
+  runInCloudWorkspace,
+} from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { ContainerExecTerminalService } from './container-exec-terminal.service';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
@@ -29,6 +35,14 @@ import {
   normalizeBareContainerUpstream,
 } from './container-proxy-auth.service';
 import type { OpenStackContainerNodeSpec } from './container-runtime.types';
+import {
+  evaluateSharedHostCompatibility,
+  sanitizeDockerErrorMessage,
+} from './docker-mtls-client';
+import {
+  resolveRegistryPullHost,
+  rewritePrivateRegistryImageRef,
+} from './registry-endpoint';
 
 export type LaunchSingleContainerDto = {
   instanceId: string;
@@ -63,9 +77,44 @@ function requireOpenStackScope() {
   return scope;
 }
 
+function formatSingleContainerLaunchError(error: unknown): { userMessage: string; rawMessage: string } {
+  const raw = error instanceof Error ? error.message : String(error ?? '未知错误');
+  const sanitized = sanitizeDockerErrorMessage(raw).slice(0, 800);
+  if (/lookup\s+.+:|server misbehaving|no such host|EAI_AGAIN|ENOTFOUND/i.test(sanitized)) {
+    return {
+      userMessage: `镜像仓库域名解析失败，请检查私有 Registry 地址与网络连通性（${sanitized}）`,
+      rawMessage: sanitized,
+    };
+  }
+  if (/manifest unknown|not found|pull access denied|unauthorized|authentication required/i.test(sanitized)) {
+    return {
+      userMessage: `拉取容器镜像失败（镜像不存在或仓库鉴权失败）：${sanitized}`,
+      rawMessage: sanitized,
+    };
+  }
+  if (/exhausted|no userns-remap|no free .* ports/i.test(sanitized)) {
+    return {
+      userMessage: `容器宿主机池资源或端口不足：${sanitized}`,
+      rawMessage: sanitized,
+    };
+  }
+  if (/timed out|ETIMEDOUT|ECONNREFUSED|mTLS|\/_ping/i.test(sanitized)) {
+    return {
+      userMessage: `容器宿主机冷启动或 Docker mTLS 连接超时：${sanitized}`,
+      rawMessage: sanitized,
+    };
+  }
+  return {
+    userMessage: `容器启动失败：${sanitized}`,
+    rawMessage: sanitized,
+  };
+}
+
 @Controller('admin/openstack/containers')
 @UseGuards(AdminAuthGuard)
 export class ContainerRuntimeController {
+  private readonly logger = new Logger(ContainerRuntimeController.name);
+
   constructor(
     private readonly poolService: ContainerHostPoolService,
     private readonly persistence: ContainerHostPoolPersistenceService,
@@ -76,11 +125,7 @@ export class ContainerRuntimeController {
   private resolveRegistryAuth() {
     const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
     const password = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
-    const registryUrl =
-      process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
-      process.env.OPENSTACK_REGISTRY_URL?.trim() ||
-      '';
-    const serveraddress = registryUrl.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    const serveraddress = resolveRegistryPullHost();
     if (!username || !password || !serveraddress) return undefined;
     return { username, password, serveraddress };
   }
@@ -133,6 +178,8 @@ export class ContainerRuntimeController {
   async launchSingleContainer(
     @Req() request: AuthenticatedPlatformRequest,
     @Body() body: LaunchSingleContainerDto,
+    @Query('wait') wait?: string,
+    @Res({ passthrough: true }) response?: Response,
   ) {
     const scope = requireOpenStackScope();
     if (scope.isReadOnly) {
@@ -141,29 +188,205 @@ export class ContainerRuntimeController {
     if (!body?.instanceId?.trim() || !body?.node?.image?.trim()) {
       throw new BadRequestException('instanceId 与 node.image 为必填项。');
     }
+    const singleInstanceId = body.instanceId.trim();
+    if (body.node.publicAccess?.mode === 'reserved_port_floating_ip') {
+      throw new BadRequestException(
+        '单容器不支持 reserved_port_floating_ip，请选择 http_proxy、tcp_port_forward 或 none。',
+      );
+    }
+    if (
+      body.node.publicAccess &&
+      body.node.publicAccess.mode !== 'none' &&
+      body.node.publicAccess.containerPort !== undefined
+    ) {
+      const port = Number(body.node.publicAccess.containerPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new BadRequestException('容器服务端口必须为 1-65535 的整数。');
+      }
+    }
+    const cpuLimit = body.node.cpuLimit !== undefined ? Number(body.node.cpuLimit) : 1;
+    const memoryLimitMb = body.node.memoryLimitMb !== undefined ? Number(body.node.memoryLimitMb) : 512;
+    const storageQuotaGb =
+      body.node.storageQuotaGb !== undefined
+        ? Number(body.node.storageQuotaGb)
+        : body.node.diskQuotaGb !== undefined
+          ? Number(body.node.diskQuotaGb)
+          : 10;
+    if (!Number.isFinite(cpuLimit) || cpuLimit <= 0 || cpuLimit > 64) {
+      throw new BadRequestException('CPU 配额必须为大于 0 且不超过 64 的数值。');
+    }
+    if (!Number.isFinite(memoryLimitMb) || memoryLimitMb < 64 || memoryLimitMb > 262144) {
+      throw new BadRequestException('内存配额必须在 64 MiB 到 262144 MiB 之间。');
+    }
+    if (!Number.isInteger(storageQuotaGb) || storageQuotaGb < 1 || storageQuotaGb > 500) {
+      throw new BadRequestException('磁盘配额必须为 1-500 GiB 的整数。');
+    }
 
-    const result = await this.poolService.scheduleSingleContainer({
-      singleInstanceId: body.instanceId.trim(),
+    const existingLease = await this.persistence.findActiveLeaseByInstanceId(
+      scope.cloudWorkspaceId,
+      singleInstanceId,
+    );
+    if (existingLease) {
+      throw new ConflictException(`容器实例 “${singleInstanceId}” 已存在，请勿重复创建。`);
+    }
+
+    const normalizedImage = rewritePrivateRegistryImageRef(body.node.image.trim());
+    const normalizedNode: OpenStackContainerNodeSpec = {
+      ...body.node,
+      image: normalizedImage,
+      cpuLimit,
+      memoryLimitMb,
+      storageQuotaGb,
+      diskQuotaGb: storageQuotaGb,
+    };
+    const sharedCompat = evaluateSharedHostCompatibility(normalizedNode);
+    const leaseKind = sharedCompat.allowed ? 'single_isolated' : 'single_dedicated_fallback';
+    const initialExternalAccess: Record<string, unknown> =
+      normalizedNode.publicAccess && normalizedNode.publicAccess.mode !== 'none'
+        ? {
+            mode: normalizedNode.publicAccess.mode,
+            containerPort: normalizedNode.publicAccess.containerPort ?? normalizedNode.ports?.[0]?.containerPort ?? 80,
+            protocol: normalizedNode.publicAccess.protocol ?? 'tcp',
+          }
+        : { mode: 'none' };
+
+    const pendingLease = await this.persistence.createPendingSingleLease({
+      cloudWorkspaceId: scope.cloudWorkspaceId,
+      instanceId: singleInstanceId,
+      leaseKind,
+      ownerUserId: request.adminUser.id,
+      ownerUsername: request.adminUser.username,
+      displayName: normalizedNode.name?.trim() || singleInstanceId,
+      image: normalizedImage,
+      nodeKey: normalizedNode.nodeKey || 'single-container',
+      zoneKey: normalizedNode.zoneKey || 'single',
+      cpuLimit,
+      memoryLimitMb,
+      storageQuotaGb,
+      externalAccess: initialExternalAccess,
+    });
+
+    const waitSync = wait === 'true' || wait === '1';
+    const launchArgs = {
+      scope: { ...scope },
+      pendingLeaseId: pendingLease.id,
+      singleInstanceId,
       ownerId: request.adminUser.id,
-      node: body.node,
+      ownerUsername: request.adminUser.username,
+      node: normalizedNode,
       internalOnly: body.internalOnly,
       subnetCidr: body.subnetCidr,
       pullImage: body.pullImage,
       registryAuth: this.resolveRegistryAuth(),
+    };
+
+    if (waitSync) {
+      const result = await this.executeSingleContainerLaunch(launchArgs, true);
+      return {
+        ...result,
+        leaseId: pendingLease.id,
+      };
+    }
+
+    response?.status?.(HttpStatus.ACCEPTED);
+    setImmediate(() => {
+      void this.executeSingleContainerLaunch(launchArgs, false);
     });
 
-    const host = this.poolService.getHost(result.hostKey);
-    const lease = await this.persistence.recordSingleDeployment(
-      scope.cloudWorkspaceId,
-      host,
-      result.container,
-      result.externalAccess,
-    );
-
     return {
-      ...result,
-      leaseId: lease.id,
+      accepted: true,
+      status: 'creating',
+      singleInstanceId,
+      instanceId: singleInstanceId,
+      leaseId: pendingLease.id,
+      lease: pendingLease,
     };
+  }
+
+  private async executeSingleContainerLaunch(
+    args: {
+      scope: ReturnType<typeof requireOpenStackScope>;
+      pendingLeaseId: string;
+      singleInstanceId: string;
+      ownerId: string;
+      ownerUsername: string;
+      node: OpenStackContainerNodeSpec;
+      internalOnly?: boolean;
+      subnetCidr?: string;
+      pullImage?: boolean;
+      registryAuth?: ReturnType<ContainerRuntimeController['resolveRegistryAuth']>;
+    },
+    rethrowOnError: boolean,
+  ) {
+    return runInCloudWorkspace(args.scope, async () => {
+      try {
+        if (typeof this.persistence.hydrateWorkspaceHostsIntoPool === 'function') {
+          await this.persistence
+            .hydrateWorkspaceHostsIntoPool(args.scope.cloudWorkspaceId)
+            .catch(() => undefined);
+        }
+        const result = await this.poolService.scheduleSingleContainer({
+          singleInstanceId: args.singleInstanceId,
+          cloudWorkspaceId: args.scope.cloudWorkspaceId,
+          ownerId: args.ownerId,
+          node: args.node,
+          internalOnly: args.internalOnly,
+          subnetCidr: args.subnetCidr,
+          pullImage: args.pullImage,
+          registryAuth: args.registryAuth,
+        });
+
+        const host = this.poolService.getHost(result.hostKey);
+        const completed = await this.persistence.completePendingSingleLease({
+          cloudWorkspaceId: args.scope.cloudWorkspaceId,
+          leaseId: args.pendingLeaseId,
+          host,
+          container: result.container,
+          externalAccess: result.externalAccess,
+          ownerUsername: args.ownerUsername,
+        });
+        if (!completed.updated) {
+          this.logger.warn(
+            `Single container ${args.singleInstanceId} finished launching after its lease ${args.pendingLeaseId} was already cancelled/released; cleaning up container.`,
+          );
+          await this.poolService.destroySingleContainer(args.singleInstanceId).catch(() => undefined);
+        }
+        return result;
+      } catch (error) {
+        const formatted = formatSingleContainerLaunchError(error);
+        this.logger.error(
+          `Async single container launch failed for ${args.singleInstanceId}: ${formatted.rawMessage}`,
+        );
+        await this.persistence
+          .failPendingSingleLease({
+            cloudWorkspaceId: args.scope.cloudWorkspaceId,
+            leaseId: args.pendingLeaseId,
+            instanceId: args.singleInstanceId,
+            errorMessage: formatted.userMessage,
+            lastError: formatted.rawMessage,
+          })
+          .catch((persistErr) => {
+            this.logger.error(
+              `Failed to persist error state for container lease ${args.pendingLeaseId}: ${
+                persistErr instanceof Error ? persistErr.message : String(persistErr)
+              }`,
+            );
+          });
+        if (rethrowOnError) {
+          throw error;
+        }
+        return undefined;
+      }
+    });
+  }
+
+  private assertLeaseOperational(lease: { status: string }) {
+    if (lease.status === 'creating') {
+      throw new BadRequestException('容器正在创建中，请等待创建完成后再执行该操作。');
+    }
+    if (lease.status === 'failed') {
+      throw new BadRequestException('容器创建失败，无法执行该操作，请销毁后重新创建。');
+    }
   }
 
   @Post(':instanceId/start')
@@ -173,6 +396,7 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    this.assertLeaseOperational(lease);
     await this.poolService.startContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'active');
     return { ok: true, instanceId: lease.instanceId, status: 'running' };
@@ -185,6 +409,7 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    this.assertLeaseOperational(lease);
     await this.poolService.stopContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'stopped');
     return { ok: true, instanceId: lease.instanceId, status: 'stopped' };
@@ -197,6 +422,7 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    this.assertLeaseOperational(lease);
     const deployment = await this.poolService.resetContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'active', {
       deploymentDetails: {
@@ -217,17 +443,60 @@ export class ContainerRuntimeController {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     if (lease.leaseKind === 'range_hybrid') {
       await this.poolService.destroyRangeContainers(lease.instanceId);
-    } else {
+    } else if (this.poolService.getSingleDeployment?.(lease.instanceId)) {
       await this.poolService.destroySingleContainer(lease.instanceId);
+    } else if (
+      lease.status !== 'failed' &&
+      lease.status !== 'creating' &&
+      lease.hostKey &&
+      lease.hostKey !== 'pending'
+    ) {
+      // Fallback cleanup when API restarted and in-memory singleDeployments was cleared.
+      const hydrated = await this.persistence
+        .hydrateHostIntoPool(lease.hostKey, scope.cloudWorkspaceId)
+        .catch(() => false);
+      if (hydrated) {
+        try {
+          const client = this.poolService.getDockerClientForHost(lease.hostKey);
+          const containerId =
+            typeof lease.deploymentDetails.containerId === 'string'
+              ? lease.deploymentDetails.containerId
+              : '';
+          const dockerNetworkId =
+            typeof lease.deploymentDetails.dockerNetworkId === 'string'
+              ? lease.deploymentDetails.dockerNetworkId
+              : '';
+          if (containerId) {
+            await client.stopContainer(containerId, 5).catch(() => undefined);
+            await client
+              .removeContainer(containerId, { force: true, removeVolumes: true })
+              .catch(() => undefined);
+          }
+          if (dockerNetworkId) {
+            await client.removeNetwork(dockerNetworkId).catch(() => undefined);
+          }
+        } catch (err) {
+          this.logger.warn(
+            `Best-effort container cleanup during destroy for ${lease.instanceId} returned warning: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
     }
     const now = new Date();
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'released', {
       releasedAt: now,
       billingEndAt: now,
     });
-    const host = this.poolService.getHost(lease.hostKey);
-    if (host) {
-      await this.persistence.upsertHostNode(scope.cloudWorkspaceId, host);
+    if (lease.hostKey && lease.hostKey !== 'pending') {
+      const host = this.poolService.getHost?.(lease.hostKey);
+      if (host) {
+        await this.persistence.upsertHostNode(scope.cloudWorkspaceId, host, {
+          stateOverride: host.state === 'destroyed' ? 'destroyed' : 'ready',
+          roleOverride: host.role ?? host.state,
+        });
+      }
     }
     return { ok: true, instanceId: lease.instanceId, status: 'released' };
   }
@@ -240,6 +509,7 @@ export class ContainerRuntimeController {
     @Body() body: SnapshotSingleContainerDto,
   ) {
     const { lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    this.assertLeaseOperational(lease);
     if (!body?.targetRepo?.trim() || !body?.targetTag?.trim()) {
       throw new BadRequestException('targetRepo 和 targetTag 为必填项。');
     }
@@ -389,10 +659,13 @@ export class ContainerRuntimeController {
     const scope = requireOpenStackScope();
     const isAdmin =
       request.adminUser.role === 'admin' || request.adminUser.isPlatformManager === true;
-    const allLeases = await this.persistence.listLeases(scope.cloudWorkspaceId, {
-      ...(isAdmin ? {} : { ownerUserId: request.adminUser.id }),
-      includeReleased: false,
-    });
+    const allLeases =
+      typeof this.persistence.listLeases === 'function'
+        ? await this.persistence.listLeases(scope.cloudWorkspaceId, {
+            ...(isAdmin ? {} : { ownerUserId: request.adminUser.id }),
+            includeReleased: false,
+          })
+        : [];
     const matching = allLeases.filter((l) => l.instanceId === instanceId.trim());
     let lease: (typeof matching)[number] | null = matching[0] ?? null;
     if (nodeKey && matching.length > 1) {

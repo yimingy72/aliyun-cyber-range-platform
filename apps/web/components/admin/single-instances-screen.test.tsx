@@ -2274,4 +2274,146 @@ describe('single instance user-flow regressions', () => {
       ),
     );
   });
+
+  it('closes create dialog immediately for async creating containers, counts 创建中 metric, polls to 运行中, and renders failed container error + destroy cleanup', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'os-admin', role: 'admin' };
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-1',
+        contexts: [{ id: 'ctx-os-1', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue([]);
+    fetchPlatformImagesMock.mockResolvedValue({ items: [] });
+    fetchOpenStackFlavorsMock.mockResolvedValue([]);
+    fetchOpenStackContainerImagesMock.mockResolvedValue({
+      registryUrl: 'https://registry:5000',
+      items: [
+        {
+          id: 'cimg-alpine',
+          cloudWorkspaceId: 'ws-os-1',
+          registryUrl: 'https://registry:5000',
+          repository: 'lab/alpine-web',
+          tag: 'v1',
+          imageReference: '10.37.129.2:5050/lab/alpine-web:v1',
+          displayName: 'lab/alpine-web:v1',
+          sourceType: 'registry_sync',
+          visibility: 'platform',
+          createdAt: '2026-12-15T00:00:00Z',
+          updatedAt: '2026-12-15T00:00:00Z',
+        },
+      ],
+    });
+
+    const creatingLease = {
+      id: 'lease-creating-1',
+      cloudWorkspaceId: 'ws-os-1',
+      instanceId: 'ctr-async-ui-1',
+      leaseKind: 'single_isolated',
+      hostKey: 'pending',
+      ownerUserId: 'os-admin-1',
+      ownerUsername: 'os-admin',
+      status: 'creating',
+      deploymentDetails: {
+        displayName: 'Alpine 异步容器',
+        image: '10.37.129.2:5050/lab/alpine-web:v1',
+        cpuLimit: 1,
+        memoryLimitMb: 512,
+        storageQuotaGb: 10,
+      },
+      externalAccess: { mode: 'http_proxy', containerPort: 80 },
+      createdAt: '2026-12-15T10:00:00Z',
+    };
+    const failedLease = {
+      id: 'lease-failed-1',
+      cloudWorkspaceId: 'ws-os-1',
+      instanceId: 'ctr-failed-ui-1',
+      leaseKind: 'single_isolated',
+      hostKey: 'pending',
+      ownerUserId: 'os-admin-1',
+      ownerUsername: 'os-admin',
+      status: 'failed',
+      deploymentDetails: {
+        displayName: '失败演示容器',
+        image: '10.37.129.2:5050/lab/missing:v1',
+        cpuLimit: 1,
+        memoryLimitMb: 512,
+        storageQuotaGb: 10,
+        errorMessage: '拉取容器镜像失败（镜像不存在或仓库鉴权失败）：manifest unknown',
+      },
+      externalAccess: { mode: 'http_proxy', containerPort: 80 },
+      createdAt: '2026-12-15T09:50:00Z',
+    };
+
+    let leaseCalls = 0;
+    fetchOpenStackContainerLeasesMock.mockImplementation(async () => {
+      leaseCalls += 1;
+      if (leaseCalls === 1) {
+        return { items: [failedLease] };
+      }
+      if (leaseCalls === 2) {
+        return { items: [creatingLease, failedLease] };
+      }
+      return {
+        items: [
+          { ...creatingLease, status: 'active', hostKey: 'mac-lab-pool-single-001' },
+          failedLease,
+        ],
+      };
+    });
+    launchOpenStackSingleContainerMock.mockResolvedValue({
+      accepted: true,
+      status: 'creating',
+      instanceId: 'ctr-async-ui-1',
+      leaseId: 'lease-creating-1',
+      lease: creatingLease,
+    });
+    runOpenStackContainerActionMock.mockResolvedValue({ ok: true, status: 'released' });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" pollIntervalMs={60} />);
+
+    // Failed container row shows 创建失败 badge, visible error reason, and direct 销毁容器 button
+    expect(await screen.findByText('失败演示容器')).toBeTruthy();
+    expect(screen.getByText(/拉取容器镜像失败（镜像不存在或仓库鉴权失败）/)).toBeTruthy();
+    expect(document.querySelector('[data-status="create_failed"]')?.textContent).toBe('创建失败');
+
+    // Launch new container asynchronously
+    const dialog = await openCreateDialog({ waitForImages: false });
+    fireEvent.click(within(dialog).getByRole('tab', { name: '容器' }));
+    await waitFor(() => expect(within(dialog).getByLabelText('容器实例名称')).toBeTruthy());
+    fireEvent.change(within(dialog).getByLabelText('容器实例名称'), { target: { value: 'Alpine 异步容器' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认启动容器' }));
+
+    // Dialog closes immediately and row appears with 创建中 status
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('Alpine 异步容器')).toBeTruthy();
+    expect(document.querySelector('[data-status="creating"]')?.textContent).toBe('创建中');
+
+    // Auto-polling converges 创建中 -> 运行中
+    await waitFor(() => {
+      const table = screen.getByRole('table', { name: '实例列表' });
+      const firstRow = table.querySelector('tbody tr');
+      expect(firstRow?.querySelector('[data-status="running"]')?.textContent).toBe('运行中');
+    });
+
+    // Clicking 销毁容器 on failed row opens confirm dialog and invokes destroy action
+    const failedRow = Array.from(screen.getByRole('table', { name: '实例列表' }).querySelectorAll('tbody tr'))
+      .find((row) => row.textContent?.includes('失败演示容器'));
+    expect(failedRow).toBeTruthy();
+    fireEvent.click(within(failedRow as HTMLElement).getByRole('button', { name: '销毁容器' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认销毁' }));
+    await waitFor(() =>
+      expect(runOpenStackContainerActionMock).toHaveBeenCalledWith(
+        'http://localhost:3001',
+        'dev-admin-token',
+        'ctr-failed-ui-1',
+        'destroy',
+      ),
+    );
+  });
 });

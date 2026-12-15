@@ -23,6 +23,10 @@ import {
   assertNoPrivateKeyInCloudInit,
   HostBootstrapTokenService,
 } from './host-bootstrap-token.service';
+import {
+  resolveRegistryPullHost,
+  rewritePrivateRegistryImageRef,
+} from './registry-endpoint';
 
 export function readPemFromEnvOrFile(pemEnvVar: string, pathEnvVar: string): string {
   const inline = process.env[pemEnvVar]?.trim();
@@ -515,72 +519,132 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       throw error;
     }
 
-    const deadline = Date.now() + this.maxWaitMs;
-    let resolvedAz = infra.availabilityZone ?? 'nova';
-    let becameActive = false;
-    while (Date.now() < deadline) {
-      const server = await client.getServer(serverId, regionId);
-      if (server) {
-        if (server.availabilityZone) resolvedAz = server.availabilityZone;
-        const status = server.status.toUpperCase();
-        if (status === 'ACTIVE') {
-          becameActive = true;
-          break;
-        }
-        if (status === 'ERROR') {
-          await client.deleteServer(serverId, { ignoreNotFound: true, regionId }).catch(() => undefined);
-          await cleanupAllocatedNetwork();
-          throw new Error(
-            `OpenStack container host VM ${serverId} entered ERROR state: ${server.fault?.message ?? 'unknown fault'}`,
-          );
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
-    }
-
-    if (!becameActive) {
-      await client.deleteServer(serverId, { ignoreNotFound: true, regionId }).catch(() => undefined);
-      await cleanupAllocatedNetwork();
-      throw new Error(
-        `OpenStack container host VM ${serverId} timed out waiting to reach ACTIVE state after ${this.maxWaitMs}ms and was cleaned up.`,
-      );
-    }
-
     const dockerEndpoint = `https://${reachableManagementIp}:${infra.dockerTlsPort}`;
-    // Wait for cloud-init TLS bootstrap + dockerd mTLS readiness when real client certs are configured.
-    if (!this.clientOverride) {
-      const caCertPem = infra.dockerTlsCaCertPem?.trim() || readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH');
-      const clientCertPem = readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_CERT_PEM', 'OPENSTACK_DOCKER_CLIENT_CERT_PATH');
-      const clientKeyPem = readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_KEY_PEM', 'OPENSTACK_DOCKER_CLIENT_KEY_PATH');
-      if (caCertPem && clientCertPem && clientKeyPem) {
-        const probeClient = new DockerMtlsClient({
-          endpoint: dockerEndpoint,
-          caCertPem,
-          clientCertPem,
-          clientKeyPem,
-          timeoutMs: 5_000,
-        });
-        let dockerReady = false;
-        const dockerDeadline = Date.now() + this.maxWaitMs;
-        try {
-          while (Date.now() < dockerDeadline) {
-            if (await probeClient.ping().catch(() => false)) {
-              dockerReady = true;
-              break;
-            }
-            await new Promise((resolve) => setTimeout(resolve, Math.max(this.pollIntervalMs, 2_000)));
+    const createdAtIso = new Date().toISOString();
+    const provisioningRecord: ContainerHostRecord = {
+      hostKey: request.hostKey,
+      instanceId: serverId,
+      poolId: request.poolId,
+      ...(request.flavorTierKey ? { flavorTierKey: request.flavorTierKey } : {}),
+      managementPortId: mgmtPort.id,
+      managementIp,
+      managementFloatingIp,
+      ...(managementFloatingIpId ? { managementFloatingIpId } : {}),
+      dockerEndpoint,
+      availabilityZone: infra.availabilityZone ?? 'nova',
+      role: request.role,
+      state: 'provisioning',
+      usernsRemapEnabled: request.usernsRemapRequired,
+      leasedRangeInstanceId: null,
+      leasedSingleInstanceId: null,
+      activeSingleContainerIds: [],
+      allocatedProxyPorts: {},
+      allocatedTcpForwardPorts: {},
+      attachedZonePorts: {},
+      createdAt: createdAtIso,
+      lastUsedAt: createdAtIso,
+      healthy: false,
+    };
+
+    if (request.onServerCreated) {
+      try {
+        await request.onServerCreated(provisioningRecord);
+      } catch (persistErr) {
+        this.logger.warn(
+          `Best-effort provisioning persistence failed for container host ${request.hostKey} (${serverId}): ${
+            persistErr instanceof Error ? persistErr.message : String(persistErr)
+          }`,
+        );
+      }
+    }
+
+    let resolvedAz = infra.availabilityZone ?? 'nova';
+    try {
+      const deadline = Date.now() + this.maxWaitMs;
+      let becameActive = false;
+      while (Date.now() < deadline) {
+        const server = await client.getServer(serverId, regionId);
+        if (server) {
+          if (server.availabilityZone) resolvedAz = server.availabilityZone;
+          const status = server.status.toUpperCase();
+          if (status === 'ACTIVE') {
+            becameActive = true;
+            break;
           }
-        } finally {
-          probeClient.close();
+          if (status === 'ERROR') {
+            throw new Error(
+              `OpenStack container host VM ${serverId} entered ERROR state: ${server.fault?.message ?? 'unknown fault'}`,
+            );
+          }
         }
-        if (!dockerReady) {
-          await client.deleteServer(serverId, { ignoreNotFound: true, regionId }).catch(() => undefined);
-          await cleanupAllocatedNetwork();
-          throw new Error(
-            `OpenStack container host VM ${serverId} (${dockerEndpoint}) did not pass Docker mTLS /_ping readiness within ${this.maxWaitMs}ms and was cleaned up.`,
+        await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
+      }
+
+      if (!becameActive) {
+        throw new Error(
+          `OpenStack container host VM ${serverId} timed out waiting to reach ACTIVE state after ${this.maxWaitMs}ms and was cleaned up.`,
+        );
+      }
+
+      // Wait for cloud-init TLS bootstrap + dockerd mTLS readiness when real client certs are configured.
+      if (!this.clientOverride) {
+        const caCertPem = infra.dockerTlsCaCertPem?.trim() || readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH');
+        const clientCertPem = readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_CERT_PEM', 'OPENSTACK_DOCKER_CLIENT_CERT_PATH');
+        const clientKeyPem = readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_KEY_PEM', 'OPENSTACK_DOCKER_CLIENT_KEY_PATH');
+        if (caCertPem && clientCertPem && clientKeyPem) {
+          const probeClient = new DockerMtlsClient({
+            endpoint: dockerEndpoint,
+            caCertPem,
+            clientCertPem,
+            clientKeyPem,
+            timeoutMs: 5_000,
+          });
+          let dockerReady = false;
+          const dockerDeadline = Date.now() + this.maxWaitMs;
+          try {
+            while (Date.now() < dockerDeadline) {
+              if (await probeClient.ping().catch(() => false)) {
+                dockerReady = true;
+                break;
+              }
+              await new Promise((resolve) => setTimeout(resolve, Math.max(this.pollIntervalMs, 2_000)));
+            }
+          } finally {
+            probeClient.close();
+          }
+          if (!dockerReady) {
+            throw new Error(
+              `OpenStack container host VM ${serverId} (${dockerEndpoint}) did not pass Docker mTLS /_ping readiness within ${this.maxWaitMs}ms and was cleaned up.`,
+            );
+          }
+        }
+      }
+    } catch (error) {
+      let cleanedUp = true;
+      await client.deleteServer(serverId, { ignoreNotFound: true, regionId }).catch((deleteErr) => {
+        cleanedUp = false;
+        this.logger.warn(
+          `Failed to clean up container host VM ${serverId} after bootstrap error: ${
+            deleteErr instanceof Error ? deleteErr.message : String(deleteErr)
+          }`,
+        );
+      });
+      await cleanupAllocatedNetwork();
+      if (request.onProvisionFailed) {
+        try {
+          await request.onProvisionFailed(
+            { ...provisioningRecord, availabilityZone: resolvedAz },
+            { cleanedUp, error },
+          );
+        } catch (persistErr) {
+          this.logger.warn(
+            `Best-effort failure persistence failed for container host ${request.hostKey} (${serverId}): ${
+              persistErr instanceof Error ? persistErr.message : String(persistErr)
+            }`,
           );
         }
       }
+      throw error;
     }
 
     const nowIso = new Date().toISOString();
@@ -595,6 +659,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       ...(managementFloatingIpId ? { managementFloatingIpId } : {}),
       dockerEndpoint,
       availabilityZone: resolvedAz,
+      role: request.role,
       state: request.role === 'shared_single' ? 'shared_single' : 'warm',
       usernsRemapEnabled: request.usernsRemapRequired,
       leasedRangeInstanceId: null,
@@ -603,7 +668,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       allocatedProxyPorts: {},
       allocatedTcpForwardPorts: {},
       attachedZonePorts: {},
-      createdAt: nowIso,
+      createdAt: createdAtIso,
       lastUsedAt: nowIso,
       healthy: true,
     };
@@ -672,14 +737,11 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
   }
 
   private resolveMaintenanceHelperConfig(): { image: string; registryAuth?: DockerRegistryAuth } {
-    const image = process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20';
+    const rawImage = process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20';
+    const image = rewritePrivateRegistryImageRef(rawImage);
     const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
     const password = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
-    const registryUrl =
-      process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
-      process.env.OPENSTACK_REGISTRY_URL?.trim() ||
-      '';
-    const serveraddress = registryUrl.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    const serveraddress = resolveRegistryPullHost();
     return {
       image,
       ...(username && password && serveraddress ? { registryAuth: { username, password, serveraddress } } : {}),

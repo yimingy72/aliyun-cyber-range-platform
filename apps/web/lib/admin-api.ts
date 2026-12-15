@@ -1594,7 +1594,15 @@ export async function fetchOpenStackContainerLeases(apiBaseUrl: string, token: s
 }
 
 export async function launchOpenStackSingleContainer(apiBaseUrl: string, token: string, payload: LaunchOpenStackSingleContainerInput) {
-  return readJson<Record<string, unknown>>(await fetch(`${apiBaseUrl}/admin/openstack/containers/single`, {
+  return readJson<{
+    accepted?: boolean;
+    status?: string;
+    singleInstanceId?: string;
+    instanceId?: string;
+    leaseId?: string;
+    lease?: OpenStackContainerLease;
+    [key: string]: unknown;
+  }>(await fetch(`${apiBaseUrl}/admin/openstack/containers/single`, {
     method: 'POST',
     headers: createAdminHeaders(token),
     body: JSON.stringify(payload),

@@ -423,7 +423,7 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         }
 
         // 5. Verify Docker host client exists (hydrating from DB for cross-process worker deployments) and atomically consume single-use JTI BEFORE 101.
-        if (!this.poolService.getHost(lease.hostKey)) {
+        if (typeof this.poolService.getHost === 'function' && !this.poolService.getHost(lease.hostKey)) {
           await this.persistence!.hydrateHostIntoPool(lease.hostKey, lease.cloudWorkspaceId);
         }
         this.poolService.getDockerClientForHost(lease.hostKey);

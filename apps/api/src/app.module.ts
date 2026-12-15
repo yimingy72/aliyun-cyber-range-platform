@@ -61,6 +61,8 @@ import {
   RealOpenStackContainerHostDriver,
   deriveContainerRuntimeSubkey,
   readPemFromEnvOrFile,
+  resolveConfiguredRegistryPullHost,
+  resolveRegistryPullHost,
 } from './container-runtime';
 import { CloudAccountContextsController } from './admin/cloud-account-contexts.controller';
 import { CloudAccountContextsService } from './admin/cloud-account-contexts.service';
@@ -315,12 +317,14 @@ function resolveProjectRootDir() {
                 externalNetworkId: process.env.OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID?.trim() || undefined,
                 ...(platformSourceCidrs.length ? { platformSourceCidrs } : {}),
                 privateRegistryEndpoint:
+                  resolveConfiguredRegistryPullHost() ||
                   process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
                   process.env.OPENSTACK_REGISTRY_URL?.trim() ||
                   undefined,
                 ...(privateRegistryCaCertPem ? { privateRegistryCaCertPem } : {}),
               }
             : undefined;
+        const resolvedPullHost = resolveConfiguredRegistryPullHost() ?? undefined;
         return {
           poolId: process.env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
           minWarmHosts: Math.max(0, Number.parseInt(process.env.OPENSTACK_CONTAINER_MIN_WARM_HOSTS ?? '0', 10) || 0),
@@ -329,9 +333,11 @@ function resolveProjectRootDir() {
           maxSingleContainersPerHost: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST ?? '16', 10) || 16),
           dockerMtu,
           privateRegistryUrl:
+            resolvedPullHost ||
             process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
             process.env.OPENSTACK_REGISTRY_URL?.trim() ||
             'http://registry:5000',
+          ...(resolvedPullHost ? { privateRegistryPullHost: resolvedPullHost } : {}),
           ...(infrastructure ? { infrastructure } : {}),
         };
       },
@@ -346,6 +352,7 @@ function resolveProjectRootDir() {
           caCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH'),
           clientCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_CERT_PEM', 'OPENSTACK_DOCKER_CLIENT_CERT_PATH'),
           clientKeyPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_KEY_PEM', 'OPENSTACK_DOCKER_CLIENT_KEY_PATH'),
+          privateRegistryPullHost: resolveRegistryPullHost(),
         }),
     },
     ContainerHostPoolService,

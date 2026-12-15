@@ -94,6 +94,7 @@ export interface DockerMtlsCredentials {
   apiVersion?: string;
   timeoutMs?: number;
   imageOperationTimeoutMs?: number;
+  privateRegistryPullHost?: string;
 }
 
 export interface DockerRegistryAuth {
@@ -253,11 +254,14 @@ export interface DockerPushResult {
 }
 
 export type ContainerHostState =
+  | 'provisioning'
+  | 'ready'
   | 'warm'
   | 'leased_range'
   | 'leased_dedicated_single'
   | 'shared_single'
   | 'draining'
+  | 'failed'
   | 'destroyed';
 
 export interface PoolInfrastructureContract {
@@ -334,6 +338,7 @@ export interface ContainerHostRecord {
   managementFloatingIpId?: string | null;
   dockerEndpoint: string;
   availabilityZone: string;
+  role?: string;
   state: ContainerHostState;
   /** P0-4: Explicitly tracks whether dockerd on this host was booted with userns-remap enabled. */
   usernsRemapEnabled: boolean;
@@ -356,6 +361,7 @@ export interface ContainerHostPoolConfig {
   maxSingleContainersPerHost: number;
   dockerMtu?: number;
   privateRegistryUrl?: string;
+  privateRegistryPullHost?: string;
   managementSubnetCidr?: string;
   controlPlaneCidrs?: string[];
   singleContainerProxyPortMin?: number;

@@ -3,7 +3,10 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
 import type { OpenStackContainerCleanupHook } from '../admin/resource-alert-reclaimer';
 import { createOpenStackClient } from '../admin/openstack-account-client';
-import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import {
+  getCurrentCloudWorkspaceScope,
+  runInSystemCloudWorkspaceScope,
+} from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import { ContainerHostPoolService } from './container-host-pool.service';
 import type {
@@ -64,11 +67,84 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly poolService?: ContainerHostPoolService,
-  ) {}
+  ) {
+    if (this.poolService && typeof this.poolService.setHostLifecycleObserver === 'function') {
+      this.poolService.setHostLifecycleObserver({
+        onHostProvisioning: async (host, cloudWorkspaceId) => {
+          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
+          if (!wsId) return;
+          await this.runInScopedPersistence(wsId, () =>
+            this.upsertHostNode(wsId, host, {
+              stateOverride: 'provisioning',
+              roleOverride: host.role ?? host.state,
+            }),
+          );
+        },
+        onHostReady: async (host, cloudWorkspaceId) => {
+          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
+          if (!wsId) return;
+          await this.runInScopedPersistence(wsId, () =>
+            this.upsertHostNode(wsId, host, {
+              stateOverride: 'ready',
+              roleOverride: host.role ?? host.state,
+            }),
+          );
+        },
+        onHostProvisionFailed: async (host, info, cloudWorkspaceId) => {
+          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
+          if (!wsId) return;
+          await this.runInScopedPersistence(wsId, async () => {
+            if (info.cleanedUp) {
+              await this.markHostDestroyed(wsId, host.hostKey);
+            } else {
+              await this.upsertHostNode(
+                wsId,
+                { ...host, healthy: false },
+                { stateOverride: 'failed', roleOverride: host.role ?? host.state },
+              );
+            }
+          });
+        },
+        onHostUpdated: async (host, cloudWorkspaceId) => {
+          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
+          if (!wsId) return;
+          await this.runInScopedPersistence(wsId, () =>
+            this.upsertHostNode(wsId, host, {
+              stateOverride: host.state === 'destroyed' ? 'destroyed' : 'ready',
+              roleOverride: host.role ?? host.state,
+            }),
+          );
+        },
+        onHostDestroyed: async (hostKey, cloudWorkspaceId) => {
+          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
+          if (!wsId) return;
+          await this.runInScopedPersistence(wsId, () => this.markHostDestroyed(wsId, hostKey));
+        },
+      });
+    }
+  }
+
+  private resolveObserverWorkspaceId(explicitWorkspaceId?: string): string | null {
+    if (explicitWorkspaceId?.trim()) return explicitWorkspaceId.trim();
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && !('system' in scope) && scope.cloudWorkspaceId) {
+      return scope.cloudWorkspaceId;
+    }
+    return null;
+  }
+
+  private async runInScopedPersistence<T>(cloudWorkspaceId: string, fn: () => Promise<T>): Promise<T> {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && ('system' in scope || scope.cloudWorkspaceId === cloudWorkspaceId)) {
+      return fn();
+    }
+    return runInSystemCloudWorkspaceScope(fn);
+  }
 
   async upsertHostNode(
     cloudWorkspaceId: string,
     host: ContainerHostRecord,
+    options?: { stateOverride?: string; roleOverride?: string },
   ): Promise<PersistedContainerHostNode> {
     const attachedPortIds = Object.values(host.attachedZonePorts ?? {}).map((z) => z.portId);
     const allocatedPortsJson = {
@@ -76,6 +152,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       tcpForwardPorts: host.allocatedTcpForwardPorts ?? {},
       activeSingleContainerIds: host.activeSingleContainerIds ?? [],
     } as Prisma.InputJsonValue;
+    const resolvedRole = options?.roleOverride ?? host.role ?? host.state;
+    const resolvedState = options?.stateOverride ?? host.state;
 
     const row = await this.prisma.containerHostPoolNode.upsert({
       where: {
@@ -94,9 +172,9 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         managementFloatingIp: host.managementFloatingIp ?? null,
         dockerEndpoint: host.dockerEndpoint,
         availabilityZone: host.availabilityZone,
-        role: host.state,
+        role: resolvedRole,
         usernsRemapEnabled: host.usernsRemapEnabled,
-        state: host.state,
+        state: resolvedState,
         attachedPortIds,
         attachedZonesJson: (host.attachedZonePorts ?? {}) as unknown as Prisma.InputJsonValue,
         allocatedPortsJson,
@@ -114,9 +192,9 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         managementFloatingIp: host.managementFloatingIp ?? null,
         dockerEndpoint: host.dockerEndpoint,
         availabilityZone: host.availabilityZone,
-        role: host.state,
+        role: resolvedRole,
         usernsRemapEnabled: host.usernsRemapEnabled,
-        state: host.state,
+        state: resolvedState,
         attachedPortIds,
         attachedZonesJson: (host.attachedZonePorts ?? {}) as unknown as Prisma.InputJsonValue,
         allocatedPortsJson,
@@ -158,18 +236,50 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     return rows as PersistedContainerHostNode[];
   }
 
-  async hydrateHostIntoPool(hostKey: string, cloudWorkspaceId?: string): Promise<boolean> {
-    if (!this.poolService) return false;
-    if (this.poolService.getHost(hostKey)) return true;
-    const row = await this.prisma.containerHostPoolNode.findFirst({
-      where: {
-        hostKey,
-        ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
-        state: { not: 'destroyed' },
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
-    if (!row || !row.dockerEndpoint) return false;
+  private mapPersistedStateToPoolState(
+    persistedState: string,
+    persistedRole: string,
+  ): ContainerHostRecord['state'] {
+    if (persistedState === 'ready') {
+      if (
+        persistedRole === 'shared_single' ||
+        persistedRole === 'leased_range' ||
+        persistedRole === 'leased_dedicated_single' ||
+        persistedRole === 'warm' ||
+        persistedRole === 'draining'
+      ) {
+        return persistedRole;
+      }
+      if (persistedRole === 'dedicated') {
+        return 'leased_dedicated_single';
+      }
+      return 'warm';
+    }
+    return (persistedState as ContainerHostRecord['state']) || 'warm';
+  }
+
+  private hydratePersistedRowIntoPool(row: {
+    hostKey: string;
+    novaServerId: string;
+    poolId: string;
+    managementPortId: string | null;
+    managementIp: string;
+    managementFloatingIp: string | null;
+    dockerEndpoint: string | null;
+    availabilityZone: string | null;
+    role: string;
+    state: string;
+    usernsRemapEnabled: boolean;
+    leasedRangeInstanceId: string | null;
+    leasedSingleInstanceId: string | null;
+    allocatedPortsJson?: unknown;
+    attachedZonesJson?: unknown;
+    createdAt: Date;
+    lastUsedAt: Date;
+    healthy: boolean;
+  }): boolean {
+    if (!this.poolService || !row.dockerEndpoint) return false;
+    if (this.poolService.getHost(row.hostKey)) return true;
     const allocated = (row.allocatedPortsJson && typeof row.allocatedPortsJson === 'object'
       ? (row.allocatedPortsJson as Record<string, unknown>)
       : {}) as {
@@ -186,7 +296,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       managementFloatingIp: row.managementFloatingIp ?? null,
       dockerEndpoint: row.dockerEndpoint,
       availabilityZone: row.availabilityZone ?? 'nova',
-      state: (row.state as ContainerHostRecord['state']) || 'warm',
+      role: row.role,
+      state: this.mapPersistedStateToPoolState(row.state, row.role),
       usernsRemapEnabled: row.usernsRemapEnabled,
       leasedRangeInstanceId: row.leasedRangeInstanceId ?? null,
       leasedSingleInstanceId: row.leasedSingleInstanceId ?? null,
@@ -201,6 +312,41 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       healthy: row.healthy,
     });
     return true;
+  }
+
+  async hydrateWorkspaceHostsIntoPool(cloudWorkspaceId: string, poolId?: string): Promise<number> {
+    if (!this.poolService || typeof this.prisma.containerHostPoolNode?.findMany !== 'function') return 0;
+    const rows = await this.prisma.containerHostPoolNode.findMany({
+      where: {
+        cloudWorkspaceId,
+        ...(poolId ? { poolId } : {}),
+        state: { notIn: ['destroyed', 'provisioning', 'failed'] },
+        healthy: true,
+      },
+      orderBy: [{ createdAt: 'asc' }],
+    });
+    let hydrated = 0;
+    for (const row of rows) {
+      if (this.hydratePersistedRowIntoPool(row)) {
+        hydrated += 1;
+      }
+    }
+    return hydrated;
+  }
+
+  async hydrateHostIntoPool(hostKey: string, cloudWorkspaceId?: string): Promise<boolean> {
+    if (!this.poolService) return false;
+    if (this.poolService.getHost(hostKey)) return true;
+    const row = await this.prisma.containerHostPoolNode.findFirst({
+      where: {
+        hostKey,
+        ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+        state: { not: 'destroyed' },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (!row) return false;
+    return this.hydratePersistedRowIntoPool(row);
   }
 
   async recordLease(input: {
@@ -268,7 +414,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   async updateLeaseStatus(
     cloudWorkspaceId: string,
     instanceId: string,
-    status: 'active' | 'stopped' | 'releasing' | 'released' | 'failed',
+    status: 'creating' | 'active' | 'stopped' | 'releasing' | 'released' | 'failed',
     extra?: { deploymentDetails?: Record<string, unknown>; releasedAt?: Date; billingEndAt?: Date },
   ): Promise<void> {
     const now = extra?.releasedAt ?? extra?.billingEndAt ?? new Date();
@@ -413,7 +559,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   }
 
   async listLeasesForBilling(cloudWorkspaceId: string): Promise<PersistedContainerHostLease[]> {
-    return this.listLeases(cloudWorkspaceId, { includeReleased: true });
+    const all = await this.listLeases(cloudWorkspaceId, { includeReleased: true });
+    return all.filter((lease) => lease.status !== 'creating' && lease.status !== 'failed');
   }
 
   async findActiveLeaseByInstanceId(
@@ -493,6 +640,164 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     });
   }
 
+  async createPendingSingleLease(input: {
+    cloudWorkspaceId: string;
+    instanceId: string;
+    leaseKind: 'single_isolated' | 'single_dedicated_fallback';
+    ownerUserId?: string | null;
+    ownerUsername?: string;
+    displayName: string;
+    image: string;
+    nodeKey: string;
+    zoneKey: string;
+    cpuLimit: number;
+    memoryLimitMb: number;
+    storageQuotaGb: number;
+    externalAccess?: Record<string, unknown>;
+  }): Promise<PersistedContainerHostLease> {
+    const now = new Date();
+    const deploymentDetails: Record<string, unknown> = {
+      displayName: input.displayName,
+      image: input.image,
+      nodeKey: input.nodeKey,
+      zoneKey: input.zoneKey,
+      cpuLimit: input.cpuLimit,
+      memoryLimitMb: input.memoryLimitMb,
+      storageQuotaGb: input.storageQuotaGb,
+      ...(input.ownerUsername ? { ownerUsername: input.ownerUsername } : {}),
+      status: 'creating',
+    };
+    const row = await this.prisma.containerHostLease.create({
+      data: {
+        cloudWorkspaceId: input.cloudWorkspaceId,
+        hostPoolNodeId: null,
+        hostKey: 'pending',
+        leaseKind: input.leaseKind,
+        instanceId: input.instanceId,
+        ownerUserId: input.ownerUserId ?? null,
+        deploymentDetails: deploymentDetails as Prisma.InputJsonValue,
+        reservedPortIds: [],
+        externalAccess: (input.externalAccess ?? { mode: 'none' }) as Prisma.InputJsonValue,
+        billingStartAt: now,
+        status: 'creating',
+      },
+    });
+    return {
+      ...row,
+      ownerUsername: input.ownerUsername?.trim() || '未记录',
+      storageQuotaGb: input.storageQuotaGb,
+      deploymentDetails,
+      externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
+    };
+  }
+
+  async completePendingSingleLease(input: {
+    cloudWorkspaceId: string;
+    leaseId: string;
+    host: ContainerHostRecord | undefined;
+    container: ManagedContainerDeployment;
+    externalAccess: PlannedSingleContainerExternalAccess;
+    ownerUsername?: string;
+  }): Promise<{ updated: boolean }> {
+    if (input.host) {
+      await this.upsertHostNode(input.cloudWorkspaceId, input.host, {
+        stateOverride: 'ready',
+        roleOverride: input.host.role ?? input.host.state,
+      });
+    }
+    const hostNode = await this.prisma.containerHostPoolNode.findFirst({
+      where: {
+        cloudWorkspaceId: input.cloudWorkspaceId,
+        hostKey: input.container.hostKey,
+      },
+      select: { id: true },
+    });
+    const now = new Date();
+    const storageQuotaGb = input.container.spec.storageQuotaGb ?? input.container.spec.diskQuotaGb ?? 10;
+    const leaseKind =
+      input.container.deploymentMode === 'single_dedicated_fallback'
+        ? 'single_dedicated_fallback'
+        : 'single_isolated';
+    const deploymentDetails: Record<string, unknown> = {
+      containerId: input.container.containerId,
+      displayName: input.container.spec.name,
+      containerName: input.container.containerName,
+      nodeKey: input.container.nodeKey,
+      zoneKey: input.container.zoneKey,
+      dockerNetworkName: input.container.dockerNetworkName,
+      dockerNetworkId: input.container.dockerNetworkId,
+      image: input.container.spec.image,
+      cpuLimit: input.container.spec.cpuLimit ?? 1,
+      memoryLimitMb: input.container.spec.memoryLimitMb ?? 512,
+      storageQuotaGb,
+      ...(input.ownerUsername ? { ownerUsername: input.ownerUsername } : {}),
+      allocatedProxyPort: input.container.allocatedProxyPort ?? null,
+      allocatedTcpForwardPort: input.container.allocatedTcpForwardPort ?? null,
+      status: input.container.status,
+      stateHistory: [{ state: 'running', at: now.toISOString() }],
+    };
+
+    const result = await this.prisma.containerHostLease.updateMany({
+      where: {
+        id: input.leaseId,
+        cloudWorkspaceId: input.cloudWorkspaceId,
+        status: 'creating',
+      },
+      data: {
+        hostPoolNodeId: hostNode?.id ?? null,
+        hostKey: input.container.hostKey,
+        leaseKind,
+        deploymentDetails: deploymentDetails as Prisma.InputJsonValue,
+        externalAccess: (input.externalAccess ?? {}) as Prisma.InputJsonValue,
+        billingStartAt: now,
+        status: 'active',
+      },
+    });
+    if (result.count > 0) {
+      await this.syncContainerBillingLedger(input.cloudWorkspaceId, {
+        instanceId: input.container.instanceId,
+        ownerUserId: input.container.ownerId ?? null,
+        hostKey: input.container.hostKey,
+        leaseKind,
+        deploymentDetails,
+        billingStartAt: now,
+        billingEndAt: null,
+        status: 'active',
+      });
+    }
+    return { updated: result.count > 0 };
+  }
+
+  async failPendingSingleLease(input: {
+    cloudWorkspaceId: string;
+    leaseId: string;
+    instanceId: string;
+    errorMessage: string;
+    lastError?: string;
+  }): Promise<void> {
+    const now = new Date();
+    const existing = await this.findActiveLeaseByInstanceId(input.cloudWorkspaceId, input.instanceId);
+    const mergedDetails: Record<string, unknown> = {
+      ...(existing?.deploymentDetails ?? {}),
+      status: 'failed',
+      errorMessage: input.errorMessage,
+      lastError: input.lastError ?? input.errorMessage,
+      failedAt: now.toISOString(),
+    };
+    await this.prisma.containerHostLease.updateMany({
+      where: {
+        id: input.leaseId,
+        cloudWorkspaceId: input.cloudWorkspaceId,
+        status: { not: 'released' },
+      },
+      data: {
+        status: 'failed',
+        billingEndAt: now,
+        deploymentDetails: mergedDetails as Prisma.InputJsonValue,
+      },
+    });
+  }
+
   async recordSingleDeployment(
     cloudWorkspaceId: string,
     host: ContainerHostRecord | undefined,
@@ -500,7 +805,10 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     externalAccess: PlannedSingleContainerExternalAccess,
   ): Promise<PersistedContainerHostLease> {
     if (host) {
-      await this.upsertHostNode(cloudWorkspaceId, host);
+      await this.upsertHostNode(cloudWorkspaceId, host, {
+        stateOverride: 'ready',
+        roleOverride: host.role ?? host.state,
+      });
     }
     const storageQuotaGb = container.spec.storageQuotaGb ?? container.spec.diskQuotaGb ?? 10;
     return this.recordLease({

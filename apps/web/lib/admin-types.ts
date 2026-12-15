@@ -918,7 +918,7 @@ export type OpenStackContainerLease = {
   hostKey: string;
   ownerUserId: string | null;
   ownerUsername?: string | null;
-  status: 'active' | 'stopped' | 'released' | string;
+  status: 'creating' | 'active' | 'running' | 'stopped' | 'failed' | 'releasing' | 'released' | string;
   containerCount?: number;
   cpuLimit?: number | null;
   memoryLimitMb?: number | null;

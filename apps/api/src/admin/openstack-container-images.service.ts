@@ -7,6 +7,12 @@ import {
 } from '@nestjs/common';
 
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import {
+  formatPullableImageReference,
+  resolveRegistryApiUrl,
+  resolveRegistryPullHost,
+  rewritePrivateRegistryImageRef,
+} from '../container-runtime/registry-endpoint';
 import { PrismaService } from '../database/prisma.service';
 import type { SessionUserProfile } from './admin-user-auth';
 import { normalizeOpenStackAuthUrl } from './openstack-types';
@@ -53,11 +59,7 @@ const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const SHA256_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 
 function resolveDefaultRegistryUrl(): string {
-  const configured =
-    process.env.OPENSTACK_REGISTRY_URL?.trim() ||
-    process.env.PRIVATE_REGISTRY_URL?.trim() ||
-    'http://registry:5000';
-  return normalizeOpenStackAuthUrl(configured);
+  return normalizeOpenStackAuthUrl(resolveRegistryApiUrl());
 }
 
 /**
@@ -98,8 +100,7 @@ function buildRegistryAuthHeader(): string | undefined {
 }
 
 function formatImageReference(registryUrl: string, repository: string, tag: string): string {
-  const host = new URL(registryUrl).host;
-  return `${host}/${repository}:${tag}`;
+  return formatPullableImageReference(repository, tag, registryUrl);
 }
 
 @Injectable()
@@ -136,18 +137,26 @@ export class OpenStackContainerImagesService {
       },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     });
+    const normalizedRows = rows.map((row) => ({
+      ...row,
+      imageReference: rewritePrivateRegistryImageRef(row.imageReference, {
+        internalRegistryUrls: [row.registryUrl],
+      }),
+    }));
     const search = query?.search?.trim().toLowerCase();
     const filtered = search
-      ? rows.filter(
+      ? normalizedRows.filter(
           (row) =>
             row.displayName.toLowerCase().includes(search) ||
             row.repository.toLowerCase().includes(search) ||
             row.tag.toLowerCase().includes(search) ||
             row.imageReference.toLowerCase().includes(search),
         )
-      : rows;
+      : normalizedRows;
+    const registryUrl = resolveDefaultRegistryUrl();
     return {
-      registryUrl: resolveDefaultRegistryUrl(),
+      registryUrl,
+      pullHost: resolveRegistryPullHost(registryUrl),
       items: filtered as OpenStackContainerImageRecord[],
     };
   }

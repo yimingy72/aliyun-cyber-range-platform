@@ -20,6 +20,7 @@ import type {
   OpenStackContainerNodeSpec,
   OpenStackContainerPortExposure,
 } from './container-runtime.types';
+import { rewritePrivateRegistryImageRef } from './registry-endpoint';
 
 const DEFAULT_DOCKER_API_VERSION = 'v1.45';
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
@@ -315,6 +316,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   private readonly clientCertPem: string;
   private readonly clientKeyPem: string;
   private readonly serverName?: string;
+  private readonly privateRegistryPullHost?: string;
 
   constructor(credentials: DockerMtlsCredentials) {
     let parsedUrl: URL;
@@ -351,6 +353,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     this.clientCertPem = credentials.clientCertPem;
     this.clientKeyPem = credentials.clientKeyPem;
     this.serverName = credentials.serverName;
+    this.privateRegistryPullHost = credentials.privateRegistryPullHost;
 
     this.agent = new https.Agent({
       ca: this.caCertPem,
@@ -372,11 +375,18 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     return res.statusCode === 200 && res.body.trim() === 'OK';
   }
 
+  private normalizeImageRef(imageOrRepo: string): string {
+    return rewritePrivateRegistryImageRef(imageOrRepo, {
+      pullHost: this.privateRegistryPullHost,
+    });
+  }
+
   async pullImage(
     image: string,
     registryAuth?: DockerRegistryAuth,
   ): Promise<{ image: string; statusLines: string[] }> {
-    const { fromImage, tag } = parseImageReference(image);
+    const resolvedImage = this.normalizeImageRef(image);
+    const { fromImage, tag } = parseImageReference(resolvedImage);
     const query = new URLSearchParams({ fromImage, tag }).toString();
     const requestPath = `/images/create?${query}`;
     const headers: Record<string, string> = {};
@@ -389,7 +399,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       timeoutMs: this.imageOperationTimeoutMs,
     });
     const parsed = parseNdjsonStream(res.body, 'POST', requestPath);
-    return { image, statusLines: parsed.statusLines };
+    return { image: resolvedImage, statusLines: parsed.statusLines };
   }
 
   async createContainer(options: DockerContainerCreateOptions): Promise<{ id: string; warnings: string[] }> {
@@ -485,7 +495,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
           : ['no-new-privileges:true'];
 
     const payload = {
-      Image: options.image,
+      Image: this.normalizeImageRef(options.image),
       Cmd: options.command,
       Entrypoint: options.entrypoint,
       WorkingDir: options.workingDir,
@@ -603,9 +613,10 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     author?: string;
     pause?: boolean;
   }): Promise<DockerCommitResult> {
+    const resolvedRepo = this.normalizeImageRef(options.repo);
     const params = new URLSearchParams({
       container: options.containerId,
-      repo: options.repo,
+      repo: resolvedRepo,
       tag: options.tag,
       pause: String(options.pause ?? true),
     });
@@ -618,7 +629,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     });
     return {
       id: res.Id,
-      imageRef: `${options.repo}:${options.tag}`,
+      imageRef: `${resolvedRepo}:${options.tag}`,
     };
   }
 
@@ -627,8 +638,9 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     tag: string;
     registryAuth?: DockerRegistryAuth;
   }): Promise<DockerPushResult> {
+    const resolvedRepo = this.normalizeImageRef(options.repo);
     const params = new URLSearchParams({ tag: options.tag }).toString();
-    const requestPath = `/images/${encodeURIComponent(options.repo)}/push?${params}`;
+    const requestPath = `/images/${encodeURIComponent(resolvedRepo)}/push?${params}`;
     const headers: Record<string, string> = {};
     if (options.registryAuth) {
       headers['X-Registry-Auth'] = encodeRegistryAuthHeader(options.registryAuth);
@@ -642,7 +654,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     });
     const parsed = parseNdjsonStream(res.body, 'POST', requestPath);
     return {
-      imageRef: `${options.repo}:${options.tag}`,
+      imageRef: `${resolvedRepo}:${options.tag}`,
       digest: parsed.digest,
       statusLines: parsed.statusLines,
     };

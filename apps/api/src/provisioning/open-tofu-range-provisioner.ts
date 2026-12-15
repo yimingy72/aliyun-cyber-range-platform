@@ -43,6 +43,7 @@ import { isOpenStackIdentifier } from '../admin/openstack-types';
 import type { SystemCloudAccountContext } from '../admin/system-config.service';
 import { renderTencentRangeVariables } from './renderers/tencent-cloud-range-renderer';
 import type { CompiledContainerNode } from '@aliyun-cyber-range/scenario-runtime';
+import { resolveRegistryPullHost } from '../container-runtime/registry-endpoint';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { selectTencentHostInstanceTypes, assertTencentImagesAvailable } from './tencent-cloud-zone-instance-scheduler';
 import {
@@ -467,11 +468,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
   private resolveContainerRegistryAuth() {
     const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
     const password = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
-    const registryUrl =
-      process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
-      process.env.OPENSTACK_REGISTRY_URL?.trim() ||
-      '';
-    const serveraddress = registryUrl.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    const serveraddress = resolveRegistryPullHost();
     if (!username || !password || !serveraddress) return undefined;
     return { username, password, serveraddress };
   }

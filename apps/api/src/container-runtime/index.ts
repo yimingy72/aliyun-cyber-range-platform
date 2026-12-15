@@ -1,4 +1,5 @@
 export * from './container-runtime.types';
+export * from './registry-endpoint';
 export * from './container-secret-kdf';
 export * from './prisma-container-token-store';
 export * from './container-proxy-auth.service';

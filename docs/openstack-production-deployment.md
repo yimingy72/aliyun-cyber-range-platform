@@ -49,6 +49,9 @@
 - **分开部署必配 `storage.redirect.disable: true`**：默认 Swift storage driver 会在拉取镜像层时向 Docker 客户端返回 307 重定向到 OpenStack 内部 Swift 端口（`8080`），而分开部署下容器宿主机无权也不应直连 OpenStack 控制面。关闭重定向后由私有 Registry 统一代理流式下发，容器宿主机仅需访问平台 Registry HTTPS 端口；
 - 容器宿主机侧 `/var/lib/docker` **必须**保持在宿主机本地盘或 Cinder XFS（`pquota`）卷上，严禁挂载 Swift；
 - 私有 Registry 对容器宿主机开放独立 TLS 端口（如 `5050` 或通过内部网关 `443`/`8443`）并强制 `htpasswd` 鉴权，绝不暴露无鉴权明文 HTTP Registry；
+- **区分私有 Registry API 地址与宿主机拉取地址**：
+  - `OPENSTACK_REGISTRY_URL`（或 `OPENSTACK_PRIVATE_REGISTRY_URL`）：供平台 `api` / `provisioner-worker` 容器内部访问 Registry HTTP API（例如 `https://registry:5000`，用于同步镜像目录 `/v2/_catalog` 与删除 Manifest）；
+  - `OPENSTACK_PRIVATE_REGISTRY_PULL_HOST`（例如 `10.37.129.2:5050` 或 `registry.internal:5050`，未配置时依次回退 `OPENSTACK_REGISTRY_PUBLIC_ENDPOINT`、`OPENSTACK_CONTAINER_REGISTRY_ENDPOINT` 及 `OPENSTACK_REGISTRY_URL` 的 `host:port`）：供 OpenStack 容器宿主机 VM 实际执行 `docker pull` / `docker push` / 快照提交时使用的外部可达地址；同步入库 `OpenStackContainerImage.imageReference` 亦统一写入该地址，并在运行时对残留的内部主机名（如 `registry:5000/...`）自动改写；
 - **容器宿主机 `systemd-networkd` 与控制面防越权边界**：热插拔防抢占配置（`90-cyber-range-no-dhcp-hotplug.network`）须显式限定物理网卡（`Name=en* eth*` 且 `Kind=!*`），避免误管 Docker `veth*` 虚拟网卡导致桥接断开；`OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS` 应填写 OpenStack 控制面与管理网段，避免将外部学员/客户端源 IP 误加入控制面黑名单而拦截 FIP/DNAT 回包。
 
 **可选 Caddy 引导接口源 IP 收口片段（`@bootstrap_tls`）**：

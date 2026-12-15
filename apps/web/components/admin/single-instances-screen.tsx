@@ -282,6 +282,14 @@ function readContainerLeaseOwner(lease: OpenStackContainerLease): string {
   return '未记录';
 }
 
+function readContainerLeaseError(lease: OpenStackContainerLease): string | null {
+  const details = readContainerDeploymentRecord(lease);
+  for (const candidate of [details?.errorMessage, details?.lastError]) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return null;
+}
+
 function sanitizeContainerSnapshotRepoSlug(name: string): string {
   const slug = name
     .toLowerCase()
@@ -1034,10 +1042,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const currentRelease = releaseTarget && allListedInstances.find(row => row.id === releaseTarget.instance.id)?.workspaceRelease;
   const canConfirmRelease = !releaseTarget?.showReceipt && releaseSnapshot?.version === currentRelease?.version && currentRelease?.canRelease === true;
   const hasChangingInstances = useMemo(
-    () => allListedInstances.some((instance) =>
-      ['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(instance.status) || Boolean(instance.powerControl?.phase),
-    ),
-    [allListedInstances],
+    () =>
+      allListedInstances.some((instance) =>
+        ['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(instance.status) || Boolean(instance.powerControl?.phase),
+      ) ||
+      containerLeases.some((lease) =>
+        ['creating', 'pending', 'releasing'].includes(lease.status),
+      ),
+    [allListedInstances, containerLeases],
   );
   const hasListedInstances = allListedInstances.length > 0 || containerLeases.length > 0;
 
@@ -1061,7 +1073,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     };
     const startTimer = () => {
       if (!document.hidden && hasListedInstances) {
-        timer = window.setInterval(refresh, hasChangingInstances ? pollIntervalMs : Math.max(pollIntervalMs, 60_000));
+        const activeInterval = Math.min(pollIntervalMs, 3000);
+        timer = window.setInterval(refresh, hasChangingInstances ? activeInterval : Math.max(pollIntervalMs, 60_000));
       }
     };
     const handleVisibility = () => {
@@ -1492,7 +1505,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     setContainerCreateError(null);
     setErrorMessage(null);
     try {
-      await launchOpenStackSingleContainer(apiBaseUrl, session.token, {
+      const created = await launchOpenStackSingleContainer(apiBaseUrl, session.token, {
         instanceId: nextInstanceId,
         node: {
           nodeKey: 'single-container',
@@ -1522,16 +1535,40 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       screenCache?.invalidate(apiBaseUrl, session.token, 'single-instances:');
       setIsCreateOpen(false);
       setContainerCreateForm(buildDefaultContainerCreateForm(containerImages[0]?.imageReference ?? ''));
-      setInstanceNotice(`容器实例“${name}”已启动。`);
+      const createdLease = created?.lease;
+      const isAsyncCreating =
+        created?.accepted === true ||
+        created?.status === 'creating' ||
+        createdLease?.status === 'creating';
+      if (listMode === 'history') {
+        setListModeWithUrl('active');
+      }
+      if (createdLease && createdLease.id) {
+        setContainerLeases((current) => [
+          createdLease,
+          ...current.filter((item) => item.id !== createdLease.id && item.instanceId !== createdLease.instanceId),
+        ]);
+        loadedListModeRef.current = 'active';
+        setLoadedListMode('active');
+      }
+      setInstanceNotice(
+        isAsyncCreating
+          ? `容器实例“${name}”已提交创建，正在后台准备宿主机与镜像。`
+          : `容器实例“${name}”已启动。`,
+      );
       try {
-        await refreshSingleInstanceRows(session.token, listMode, true);
+        await refreshSingleInstanceRows(session.token, 'active', true);
       } catch (failure: unknown) {
         if (!isCurrentLaunch()) return;
         if (isUnauthorizedError(failure)) {
           session.logout();
           router.replace('/admin/login');
         } else {
-          setListErrorMessage('容器已启动，实例列表刷新失败。请刷新列表，不要重复创建。');
+          setListErrorMessage(
+            isAsyncCreating
+              ? '容器创建任务已受理，实例列表刷新失败。请刷新列表，不要重复创建。'
+              : '容器已启动，实例列表刷新失败。请刷新列表，不要重复创建。',
+          );
         }
       }
     } catch (failure: unknown) {
@@ -2360,6 +2397,24 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       if (lease.status === 'active' || lease.status === 'running') {
                         return <StatusBadge status="running" />;
                       }
+                      if (lease.status === 'creating' || lease.status === 'pending') {
+                        return <StatusBadge status="creating" />;
+                      }
+                      if (lease.status === 'failed' || lease.status === 'error') {
+                        const failureReason = readContainerLeaseError(lease);
+                        const badge = <StatusBadge status="create_failed" />;
+                        if (!failureReason) return badge;
+                        return (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="inline-flex">{badge}</span>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-sm break-words whitespace-normal" sideOffset={6}>
+                              {failureReason}
+                            </TooltipContent>
+                          </Tooltip>
+                        );
+                      }
                       if (lease.status === 'stopped') {
                         return <Badge aria-label="状态：已停止" data-status="stopped" variant="secondary">已停止</Badge>;
                       }
@@ -2396,7 +2451,45 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       const name = readContainerLeaseName(lease);
                       const isHttpProxy = lease.externalAccess?.mode === 'http_proxy';
                       const isRunning = lease.status === 'active' || lease.status === 'running';
+                      const isCreating = lease.status === 'creating' || lease.status === 'pending';
+                      const isFailed = lease.status === 'failed' || lease.status === 'error';
                       const isBusy = containerBusyId === lease.instanceId;
+                      if (isFailed) {
+                        if (!canDestroyInstances) return null;
+                        return (
+                          <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+                            <Button
+                              className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive"
+                              disabled={isBusy}
+                              onClick={() => setContainerDestroyTarget(lease)}
+                              size="sm"
+                              type="button"
+                              variant="outline"
+                            >
+                              <Trash2 aria-hidden="true" />销毁容器
+                            </Button>
+                          </div>
+                        );
+                      }
+                      if (isCreating) {
+                        if (!canDestroyInstances) return null;
+                        return (
+                          <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button aria-label={`更多操作 ${name}`} disabled={isBusy} size="sm" type="button" variant="outline">
+                                  更多<ChevronDown aria-hidden="true" className="size-3" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem variant="destructive" onSelect={() => setContainerDestroyTarget(lease)}>
+                                  <Trash2 aria-hidden="true" />销毁容器
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </div>
+                        );
+                      }
                       if (!isHttpProxy && !canControlInstances && !canDestroyInstances) {
                         return null;
                       }
@@ -2491,6 +2584,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       const imageSpecLabel = image !== '—' ? `${image} · ${specSummary}` : specSummary;
                       const createdText = formatDateTime(lease.createdAt);
                       const endedAt = lease.releasedAt ?? lease.updatedAt ?? null;
+                      const isFailed = lease.status === 'failed' || lease.status === 'error';
+                      const failureReason = isFailed ? readContainerLeaseError(lease) : null;
                       return (
                         <InstanceListRow
                           key={`container:${lease.id}`}
@@ -2504,10 +2599,17 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                           inlineColumns={history ? ['type', 'duration', 'created-by'] : ['type', 'created-by']}
                           fields={{
                             name: (
-                              <div className={styles.rangeNamePrimary}>
-                                {hasBatchRows ? <span aria-hidden="true" className={styles.expandSpacer} /> : null}
-                                <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>
-                              </div>
+                              <>
+                                <div className={styles.rangeNamePrimary}>
+                                  {hasBatchRows ? <span aria-hidden="true" className={styles.expandSpacer} /> : null}
+                                  <AdminDataTableText className="font-semibold">{name}</AdminDataTableText>
+                                </div>
+                                {failureReason ? (
+                                  <p className="mt-0.5 truncate text-xs text-destructive" title={failureReason}>
+                                    {failureReason}
+                                  </p>
+                                ) : null}
+                              </>
                             ),
                             type: containerTypeBadge,
                             image: renderImageSpec(imageSpecLabel),
@@ -2659,7 +2761,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                   取消
                 </Button>
                 <Button disabled={!canProvision || containerCreateBusy} form="create-single-container-form" type="submit">
-                  {containerCreateBusy ? '正在启动…' : '确认启动容器'}
+                  {containerCreateBusy ? '正在提交…' : '确认启动容器'}
                 </Button>
               </>
             ) : (
