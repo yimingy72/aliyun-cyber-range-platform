@@ -308,7 +308,7 @@ export function OpenStackContainerImagesView({
                     <span className="text-xs">{item.ownerUserId || '平台公共'}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[5]!}>
-                    <Badge variant={item.visibility === 'platform' ? 'default' : 'secondary'} className="whitespace-nowrap!">
+                    <Badge variant={item.visibility === 'platform' ? 'default' : 'secondary'} data-status={item.visibility === 'platform' ? 'active' : undefined} className="whitespace-nowrap!">
                       {item.visibility === 'platform' ? '平台可见' : '私有'}
                     </Badge>
                   </AdminDataTableCell>

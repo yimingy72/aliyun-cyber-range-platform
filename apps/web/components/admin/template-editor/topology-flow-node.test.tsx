@@ -83,6 +83,17 @@ const ecsNode: TemplateNode = {
   instanceTypeStrategy: { mode: 'auto' },
 };
 
+const containerNode: TemplateNode = {
+  id: 'ctr-web',
+  kind: 'container',
+  label: 'DVWA 容器',
+  image: 'registry.internal:5000/labs/dvwa:latest',
+  switchId: 'switch-dmz',
+  zoneKey: 'dmz',
+  fixedIp: '10.70.10.20',
+  ports: [{ containerPort: 80, protocol: 'tcp' }],
+};
+
 function createFlowNode(
   topologyNode: TemplateNode,
   connectMode: boolean,
@@ -130,6 +141,7 @@ describe('TopologyFlowNode', () => {
     [routerNode, 'VPC 根节点', '/topology-icons/router.svg'],
     [switchNode, '10.70.10.0/24', '/topology-icons/switch.svg'],
     [ecsNode, '10.70.10.10', '/topology-icons/server.svg'],
+    [containerNode, '10.70.10.20 · 容器', '/topology-icons/container.svg'],
   ] as const)('呈现 %s 类型节点的名称、元数据和既有图标', (node, metadata, iconSrc) => {
     renderFlowNode(node, false);
 

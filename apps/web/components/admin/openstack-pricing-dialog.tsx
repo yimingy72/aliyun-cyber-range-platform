@@ -209,7 +209,7 @@ export function OpenStackPricingDialog({
       }
     >
       <div className="grid gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border/70 bg-muted/20 px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">内部估算</Badge>
             {data?.currentVersion ? (
@@ -233,7 +233,7 @@ export function OpenStackPricingDialog({
         </div>
 
         {showHistory && data?.versions.length ? (
-          <ul className="grid max-h-36 gap-1.5 overflow-y-auto rounded-md border border-border/70 p-2 text-xs">
+          <ul className="grid max-h-36 gap-1.5 overflow-y-auto rounded-[var(--radius)] border border-border/70 p-2 text-xs">
             {data.versions.map(ver => (
               <li key={ver.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-1 last:border-b-0 last:pb-0">
                 <div>
@@ -371,7 +371,7 @@ export function OpenStackPricingDialog({
               )}
             </div>
 
-            <div className="grid gap-2 rounded-md border border-border/70 p-3">
+            <div className="grid gap-2 rounded-[var(--radius)] border border-border/70 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium">Flavor 规格单价（元/小时，留空按默认 vCPU/内存换算）</span>
                 <div className="flex items-center gap-1.5">

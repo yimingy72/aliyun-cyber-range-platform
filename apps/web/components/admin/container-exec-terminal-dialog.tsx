@@ -309,7 +309,7 @@ export function ContainerExecTerminalDialog({
           tabIndex={0}
           aria-label="容器终端输出区"
           onKeyDown={handleKeyDown}
-          className="h-80 w-full overflow-auto rounded-md border border-slate-700 bg-slate-950 p-3 font-mono text-xs leading-5 text-slate-100 whitespace-pre-wrap break-all focus:outline-none focus:ring-2 focus:ring-ring"
+          className="h-80 w-full overflow-auto rounded-[var(--radius)] border border-slate-700 bg-slate-950 p-3 font-mono text-xs leading-5 text-slate-100 whitespace-pre-wrap break-all focus:outline-none focus:ring-2 focus:ring-ring"
         >
           {output || (status === 'connecting' ? '正在连接到容器终端...\n' : '终端已就绪，点击此处直接键入或在下方输入命令。\n')}
         </pre>

@@ -535,7 +535,7 @@ export function OpenStackAccountFormFields({
         </div>
       </div>
 
-      <div className="rounded-md border border-border/80 bg-muted/20">
+      <div className="rounded-[var(--radius)] border border-border/80 bg-muted/20">
         <button
           type="button"
           className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-foreground"
@@ -668,7 +668,7 @@ export function OpenStackAccountFormFields({
                 rows={2}
                 disabled={disabled || testing}
                 placeholder="-----BEGIN CERTIFICATE-----"
-                className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-xs"
+                className="w-full rounded-[var(--radius)] border border-input bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
                 value={state.caCert}
                 onChange={e => onChange({ ...state, caCert: e.target.value })}
               />

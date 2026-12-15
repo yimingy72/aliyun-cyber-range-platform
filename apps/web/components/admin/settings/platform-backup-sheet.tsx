@@ -113,7 +113,7 @@ export function PlatformBackupSheet({ apiBaseUrl, token, workspaceId, name, prov
     {isOpenStack && backups.length > 0 && !editing ? (
       <div className="mt-4 grid gap-2">
         <h4 className="text-xs font-medium text-muted-foreground">已有备份（共 {backups.length} 份）</h4>
-        <ul className="grid max-h-48 gap-1.5 overflow-y-auto rounded-md border border-border/70 p-2 text-xs">
+        <ul className="grid max-h-48 gap-1.5 overflow-y-auto rounded-[var(--radius)] border border-border/70 p-2 text-xs">
           {backups.map(entry => (
             <li key={entry.timestamp} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-1.5 last:border-b-0 last:pb-0">
               <div className="min-w-0">

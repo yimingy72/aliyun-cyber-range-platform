@@ -112,7 +112,7 @@ export function OpenStackGlancePropertyFields({
   }
 
   return (
-    <div className="grid gap-3 rounded-md border border-border/80 bg-muted/20 p-3">
+    <div className="grid gap-3 rounded-[var(--radius)] border border-border/80 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">Glance 硬件属性（兼容老旧靶机）</span>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -624,7 +624,7 @@ export function OpenStackImageExportsDialog({
     >
       <div className="grid gap-3">
         {initialAsset ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/20 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border/80 bg-muted/20 p-3">
             <div className="min-w-0">
               <div className="text-sm font-medium">{initialAsset.displayName}</div>
               <div className="font-mono text-xs text-muted-foreground">{initialAsset.imageId}</div>
@@ -648,7 +648,7 @@ export function OpenStackImageExportsDialog({
         ) : (
           <ul className="grid max-h-80 gap-2 overflow-y-auto">
             {tasks.map(task => (
-              <li key={task.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 p-2.5 text-xs">
+              <li key={task.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border/70 p-2.5 text-xs">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-medium text-foreground">{task.displayName}</span>
