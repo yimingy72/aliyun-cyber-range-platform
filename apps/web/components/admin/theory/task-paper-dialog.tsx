@@ -13,7 +13,7 @@ type TaskPaper = { title: string; totalPoints: number; questions: Attempt['quest
 export function TaskPaperDialog({ taskId, title, onClose }: { taskId: string; title: string; onClose: () => void }) {
   const { request } = useTheoryRequest();
   const paper = useTheoryRead<TaskPaper>(request, `${contentApi}/tasks/${encodeURIComponent(taskId)}/paper`);
-  return <AdminDialog open size="wide" title={paper.data?.title ?? title} closeLabel="关闭卷面" className={styles.taskDialog}
+  return <AdminDialog open size="wide" title={paper.data?.title ?? title} closeLabel="关闭卷面" className={`${styles.taskDialog} ${styles.taskPaperPreviewDialog}`}
     headerActions={paper.data && <span className={styles.number}>{paper.data.questions.length} 题 · {paper.data.totalPoints} 分</span>}
     returnFocusId="task-paper-title" onOpenChange={open => { if (!open) onClose(); }}
     footer={<Button variant="outline" onClick={onClose}>关闭</Button>}>

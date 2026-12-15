@@ -225,9 +225,34 @@ a.rowTitle:hover {
 .taskIdentity { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap: 12px; }
 .taskIdentity[data-with-kind] { grid-template-columns: 8rem minmax(0,1.5fr) minmax(0,1fr); }
 .paperFormTitle { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.taskGradeDialog:global(.admin-dialog-content),
+.taskPaperPreviewDialog:global(.admin-dialog-content) {
+  height: min(42rem, calc(100dvh - 5rem));
+}
+.taskGradeDialog > :global(.admin-dialog-body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.taskGradeDialog > :global(.admin-dialog-body) > :global([data-slot='admin-data-table-frame']) {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  container-type: inline-size;
+}
+.taskGradeDialog > :global(.admin-dialog-body) > :global([data-slot='admin-data-table-frame']) > :global([data-slot='table-container']) {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
 .taskPaperPicker:global(.admin-dialog-content) { height: min(45rem, calc(100dvh - 3rem)); }
-.taskPaperPicker > :global(.admin-dialog-body) { display: flex; flex-direction: column; }
-.taskPaperList { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; gap: 8px; }
+.taskPaperPicker > :global(.admin-dialog-body) { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
+.taskPaperList { display: grid; grid-template-rows: auto minmax(0, 1fr); flex: 1 1 auto; min-height: 0; height: 100%; gap: 8px; }
 .taskPaperList :global(.admin-paginated-list-body) { max-height: none; }
 .taskPaperList input[type='radio'] { width: 1rem; height: 1rem; cursor: pointer; accent-color: var(--primary); }
 .taskPaperList tr:has(:checked) td { background: var(--accent); }

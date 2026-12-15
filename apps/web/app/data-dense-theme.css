@@ -134,7 +134,6 @@ html[data-platform-theme='data-dense'] {
     box-shadow: none;
   }
   & :is(.admin-workbench-surface, .admin-workbench-panel) { padding: 12px; }
-  & .admin-pagination-screen > .admin-workbench-surface { flex: 0 1 auto; }
   & .admin-workbench-surface:has(> [data-slot='admin-page-header']) {
     border: 0;
     box-shadow: none;
@@ -287,7 +286,7 @@ html[data-platform-theme='data-dense'] {
     letter-spacing: .045em;
     text-transform: uppercase;
   }
-  & [data-slot='table-cell'] { height: 28px; padding: 2px 8px; }
+  & [data-slot='table-cell']:not(:has(> .admin-list-empty)) { height: 28px; padding: 2px 8px; }
   & [data-slot='table-cell'][colspan]:has(> .admin-list-empty) { padding-inline: 0; }
   & [data-slot='table-cell'] [data-platform-button] { min-height: 24px; height: 24px; padding-block: 2px; }
   & :is(td, th):not([data-align='left']):is([data-column-id$='At'], [data-column-id$='-at'], [data-column-id='created'], [data-column-id='expiry'], [data-column-id='duration'], [data-column-id='amount']) {
@@ -295,7 +294,7 @@ html[data-platform-theme='data-dense'] {
     font-variant-numeric: tabular-nums;
   }
   & [data-module='range'] [data-slot='table-head'] { height: 28px; }
-  & [data-module='range'] [data-slot='table-cell'] { height: 30px; padding-block: 3px; }
+  & [data-module='range'] [data-slot='table-cell']:not(:has(> .admin-list-empty)) { height: 30px; padding-block: 3px; }
   & [data-slot='table-body'] > [data-slot='table-row'] {
     --admin-row-surface: var(--card);
     background: var(--admin-row-surface);
@@ -306,10 +305,9 @@ html[data-platform-theme='data-dense'] {
     transition: background-color var(--dense-hover-duration);
   }
   & [data-slot='table-body'] > [data-slot='table-row']:nth-child(even) { --admin-row-surface: var(--dense-surface); }
-  & [data-slot='table-body'] > [data-slot='table-row']:is(:hover, :has([aria-expanded='true'])) { --admin-row-surface: var(--accent); }
+  & [data-slot='table-body'] > [data-slot='table-row']:not(:has(> td > .admin-list-empty)):is(:hover, :has([aria-expanded='true'])) { --admin-row-surface: var(--accent); }
   & [data-slot='table-body'] > [data-slot='table-row'][data-state='selected'] { --admin-row-surface: color-mix(in srgb, var(--primary) 12%, var(--card)); }
   & [data-slot='admin-data-table-frame'] td[data-column-id] { box-shadow: none; }
-  & .admin-paginated-list { flex: 0 1 auto; grid-template-rows: minmax(0, auto) auto; align-content: start; }
   & .admin-pagination { font-size: 12px; }
 
   & :is([data-slot='badge'], .admin-pill) {
