@@ -43,6 +43,8 @@ export type PersistedContainerHostLease = {
   leaseKind: string;
   instanceId: string;
   ownerUserId: string | null;
+  ownerUsername?: string;
+  storageQuotaGb?: number;
   deploymentDetails: Record<string, unknown>;
   reservedPortIds: string[];
   externalAccess: Record<string, unknown>;
@@ -447,11 +449,42 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
       orderBy: { createdAt: 'desc' },
     });
-    return rows.map((row) => ({
-      ...row,
-      deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
-      externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
-    }));
+    const ownerIds = [...new Set(rows.map((row) => row.ownerUserId?.trim()).filter((id): id is string => Boolean(id)))];
+    const usernames = new Map<string, string>();
+    if (ownerIds.length > 0 && typeof this.prisma.platformUser?.findMany === 'function') {
+      const users = await this.prisma.platformUser.findMany({
+        where: { id: { in: ownerIds } },
+        select: { id: true, username: true },
+      });
+      for (const user of users) {
+        if (user?.id && typeof user.username === 'string' && user.username.trim()) {
+          usernames.set(user.id, user.username.trim());
+        }
+      }
+    }
+    return rows.map((row) => {
+      const details = (row.deploymentDetails as Record<string, unknown>) ?? {};
+      const resolvedUsername =
+        (row.ownerUserId ? usernames.get(row.ownerUserId) : undefined) ||
+        (typeof details.ownerUsername === 'string' && details.ownerUsername.trim() && details.ownerUsername.trim() !== '未记录'
+          ? details.ownerUsername.trim()
+          : undefined) ||
+        '未记录';
+      const rawStorageQuota = details.storageQuotaGb ?? details.diskQuotaGb;
+      const parsedStorageQuota =
+        typeof rawStorageQuota === 'number' && Number.isFinite(rawStorageQuota) && rawStorageQuota > 0
+          ? rawStorageQuota
+          : typeof rawStorageQuota === 'string' && Number.isFinite(Number(rawStorageQuota)) && Number(rawStorageQuota) > 0
+            ? Number(rawStorageQuota)
+            : 10;
+      return {
+        ...row,
+        ownerUsername: resolvedUsername,
+        storageQuotaGb: parsedStorageQuota,
+        deploymentDetails: details,
+        externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
+      };
+    });
   }
 
   async recordSingleDeployment(
@@ -463,6 +496,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     if (host) {
       await this.upsertHostNode(cloudWorkspaceId, host);
     }
+    const storageQuotaGb = container.spec.storageQuotaGb ?? container.spec.diskQuotaGb ?? 10;
     return this.recordLease({
       cloudWorkspaceId,
       hostKey: container.hostKey,
@@ -474,6 +508,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       ownerUserId: container.ownerId,
       deploymentDetails: {
         containerId: container.containerId,
+        displayName: container.spec.name,
         containerName: container.containerName,
         nodeKey: container.nodeKey,
         zoneKey: container.zoneKey,
@@ -482,6 +517,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         image: container.spec.image,
         cpuLimit: container.spec.cpuLimit ?? 1,
         memoryLimitMb: container.spec.memoryLimitMb ?? 512,
+        storageQuotaGb,
         allocatedProxyPort: container.allocatedProxyPort ?? null,
         allocatedTcpForwardPort: container.allocatedTcpForwardPort ?? null,
         status: container.status,

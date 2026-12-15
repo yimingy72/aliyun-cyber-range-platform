@@ -8,6 +8,7 @@ import { ProvisioningWorkerService } from '../src/provisioning/provisioning-work
 import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
 import * as tencentResources from '../src/admin/tencent-cloud-resources';
 import * as imageCapacity from '../src/admin/aliyun-image-capacity';
+import * as openstackScheduler from '../src/provisioning/openstack-flavor-scheduler';
 
 beforeEach(() => jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockImplementation(async (_account, imageId) => ({ imageId, minimumSystemDiskSize: 20, requestId: 'image-request' })));
 afterEach(() => jest.restoreAllMocks());
@@ -403,5 +404,98 @@ describe('SingleInstancesService', () => {
     expect(retry.status).toBe('pending');
     expect(retry.topologySnapshot?.operation).toBe('destroy');
     expect(fixture.worker.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('resolves explicit OpenStack flavorName directly, syncs vcpus/ram/disk, and rejects disabled or undersized flavors', async () => {
+    const f = createLaunchFixture();
+    const osAccount = {
+      ...f.account,
+      provider: 'openstack' as const,
+      defaultRegion: 'RegionOne',
+      defaultZoneId: 'nova',
+      providerConfig: {
+        authUrl: 'http://127.0.0.1:5000/v3',
+        bootFromVolume: false,
+      },
+    };
+    const osImage = {
+      ...f.image,
+      provider: 'openstack' as const,
+      regionId: 'RegionOne',
+      imageId: '660e8400-e29b-41d4-a716-446655440010',
+    };
+    const osSource = {
+      ...f.source,
+      provider: 'openstack' as const,
+      regionId: 'RegionOne',
+      imageId: osImage.imageId,
+    };
+    jest.spyOn(f.repository, 'getPlatformImageAssetById').mockImplementation(async () => ({ ...osImage }) as never);
+    jest.spyOn(f.repository, 'getImageSnapshotById').mockImplementation(async () => ({ ...osSource }) as never);
+    f.config.getExecutionAccountContext.mockImplementation(async () => ({ ...osAccount }));
+    const flavors = [
+      { id: 'flv-2c2g-20', name: 'cr.2c2g.20g', vcpus: 2, ram: 2048, disk: 20, disabled: false },
+      { id: 'flv-2c2g-40', name: 'cr.2c2g.40g', vcpus: 2, ram: 2048, disk: 40, disabled: false },
+      { id: 'flv-disabled', name: 'cr.disabled', vcpus: 4, ram: 4096, disk: 40, disabled: true },
+    ];
+    const fakeOsClient = {
+      listFlavors: jest.fn(async () => flavors),
+      getComputeLimits: jest.fn(async () => ({
+        maxTotalInstances: 10,
+        totalInstancesUsed: 0,
+        maxTotalCores: 32,
+        totalCoresUsed: 0,
+        maxTotalRAMSize: 65536,
+        totalRAMUsed: 0,
+      })),
+      getImage: jest.fn(async () => ({
+        id: osImage.imageId,
+        name: 'Ubuntu 24.04',
+        status: 'active',
+        minDisk: 25,
+      })),
+      getNetworkQuotaDetails: jest.fn(async () => ({
+        port: { limit: 50, used: 0, reserved: 0 },
+        floatingip: { limit: 10, used: 0, reserved: 0 },
+      })),
+    };
+    jest.spyOn(openstackScheduler, 'createOpenStackClientForProvisioning').mockReturnValue(fakeOsClient as never);
+    const selectFlavorsSpy = jest.spyOn(openstackScheduler, 'selectOpenStackHostFlavors');
+    jest.spyOn(openstackScheduler, 'assertOpenStackImagesAvailable').mockResolvedValue({
+      [osImage.imageId]: {
+        imageId: osImage.imageId,
+        name: 'Ubuntu 24.04',
+        minimumSystemDiskSize: 25,
+        isWindows: false,
+        image: { id: osImage.imageId, name: 'Ubuntu 24.04', status: 'active', minDisk: 25 } as never,
+      },
+    });
+    jest.spyOn(openstackScheduler, 'assertOpenStackNetworkAndVolumeQuotas').mockResolvedValue(undefined);
+
+    // Disabled flavor is rejected
+    await expect(
+      f.service.launch({ ...f.input, quantity: 1, flavorName: 'cr.disabled' }, f.actor.id),
+    ).rejects.toThrow('不存在或已禁用');
+
+    // Ephemeral flavor with local disk smaller than image minDisk (20 < 25) is rejected
+    await expect(
+      f.service.launch({ ...f.input, quantity: 1, flavorName: 'cr.2c2g.20g' }, f.actor.id),
+    ).rejects.toThrow('25 GiB');
+
+    // Exact flavor cr.2c2g.40g is chosen (NOT cr.2c2g.20g despite same vcpus/ram) and syncs cpu/memory/disk
+    const launched = await f.service.launch(
+      { ...f.input, cpu: 1, memory: 1, quantity: 1, flavorName: 'cr.2c2g.40g' },
+      f.actor.id,
+    );
+    expect(f.config.getInstanceTypeAvailabilityInContext).not.toHaveBeenCalled();
+    expect(launched.batch.cpu).toBe(2);
+    expect(launched.batch.memory).toBe(2);
+    expect(launched.batch.systemDiskSize).toBe(40);
+    expect(launched.instances[0]?.singleInstanceConfig?.resolvedInstanceType).toBe('cr.2c2g.40g');
+    expect(selectFlavorsSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      [expect.objectContaining({ flavorName: 'cr.2c2g.40g', vcpus: 2, memoryGiB: 2, systemDiskGiB: 40 })],
+      expect.anything(),
+    );
   });
 });

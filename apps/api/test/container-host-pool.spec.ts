@@ -1,4 +1,5 @@
 import {
+  ContainerHostPoolPersistenceService,
   ContainerHostPoolService,
   type ContainerHostRecord,
   type DockerContainerCreateOptions,
@@ -566,5 +567,100 @@ describe('ContainerHostPoolService', () => {
     expect(snap.digest).toBe('sha256:pushed-digest');
 
     h.service.close();
+  });
+
+  it('persists displayName/storageQuotaGb in recordSingleDeployment and resolves ownerUsername in listLeases', async () => {
+    const createdLeases: Array<Record<string, unknown>> = [];
+    const prismaStub = {
+      containerHostPoolNode: {
+        findFirst: jest.fn(async () => ({ id: 'host-node-1' })),
+        upsert: jest.fn(async () => ({ id: 'host-node-1' })),
+      },
+      containerHostLease: {
+        create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          const row = {
+            id: `lease-${createdLeases.length + 1}`,
+            ...data,
+            releasedAt: null,
+            billingEndAt: null,
+            createdAt: new Date('2026-12-15T01:00:00Z'),
+            updatedAt: new Date('2026-12-15T01:00:00Z'),
+          };
+          createdLeases.push(row);
+          return row;
+        }),
+        findMany: jest.fn(async () => [
+          ...createdLeases,
+          {
+            id: 'lease-unknown-owner',
+            cloudWorkspaceId: 'ws-os-1',
+            hostPoolNodeId: 'host-node-1',
+            hostKey: 'host-1',
+            leaseKind: 'single_isolated',
+            instanceId: 'ctr-legacy',
+            ownerUserId: 'missing-uuid-999',
+            deploymentDetails: { containerName: 'legacy-ctr', image: 'nginx:alpine', cpuLimit: 1, memoryLimitMb: 256 },
+            reservedPortIds: [],
+            externalAccess: { mode: 'none' },
+            billingStartAt: new Date('2026-12-15T00:30:00Z'),
+            billingEndAt: null,
+            status: 'active',
+            releasedAt: null,
+            createdAt: new Date('2026-12-15T00:30:00Z'),
+            updatedAt: new Date('2026-12-15T00:30:00Z'),
+          },
+        ]),
+      },
+      platformUser: {
+        findMany: jest.fn(async () => [{ id: 'user-alice-uuid', username: 'alice' }]),
+      },
+    };
+
+    const persistence = new ContainerHostPoolPersistenceService(prismaStub as never);
+    await persistence.recordSingleDeployment(
+      'ws-os-1',
+      undefined,
+      {
+        instanceId: 'ctr-dvwa-1',
+        ownerId: 'user-alice-uuid',
+        hostKey: 'host-1',
+        nodeKey: 'single-container',
+        zoneKey: 'single',
+        containerId: 'docker-ctr-id-1',
+        containerName: 'cr-single-ctr-dvwa-1',
+        dockerNetworkName: 'cr-net-1',
+        dockerNetworkId: 'net-id-1',
+        deploymentMode: 'single_isolated',
+        status: 'running',
+        spec: {
+          nodeKey: 'single-container',
+          name: 'DVWA 实操容器',
+          image: 'registry.local/dvwa:latest',
+          zoneKey: 'single',
+          fixedIp: '172.30.0.10',
+          subnetCidr: '172.30.0.0/24',
+          cpuLimit: 2,
+          memoryLimitMb: 1024,
+          storageQuotaGb: 25,
+        },
+      } as never,
+      { mode: 'http_proxy', containerPort: 80, upstreamUrl: 'http://10.0.0.5:30080' } as never,
+    );
+
+    const leases = await persistence.listLeases('ws-os-1');
+    expect(leases[0]).toMatchObject({
+      instanceId: 'ctr-dvwa-1',
+      ownerUsername: 'alice',
+      storageQuotaGb: 25,
+      deploymentDetails: expect.objectContaining({
+        displayName: 'DVWA 实操容器',
+        storageQuotaGb: 25,
+      }),
+    });
+    expect(leases[1]).toMatchObject({
+      instanceId: 'ctr-legacy',
+      ownerUsername: '未记录',
+      storageQuotaGb: 10,
+    });
   });
 });

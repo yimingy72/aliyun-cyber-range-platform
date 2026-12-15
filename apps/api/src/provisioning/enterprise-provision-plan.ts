@@ -6,7 +6,7 @@ import type {
   RangeTemplateTopologySpec,
 } from '../admin/admin.repository';
 import { normalizeAlibabaCloudPortRange } from './alibaba-cloud-port-range';
-import { resolveAlibabaCloudVpcCidrs } from './alibaba-cloud-vpc-cidrs';
+import { resolveAlibabaCloudVpcCidrs, resolveOpenStackVpcCidrs } from './alibaba-cloud-vpc-cidrs';
 
 type CompiledResource = RangeTemplateCompiledSpec['resources'][number];
 
@@ -246,10 +246,25 @@ export function buildEnterpriseProvisionPlan(input: {
     resolveVpcCidr(topologySpec, input.compiledProvisionSpec, input.compiledSpec),
     'topologySpec.vpcCidr',
   );
-  const secondaryVpcCidrs = resolveAlibabaCloudVpcCidrs({
-    vpcCidr,
-    networkZoneCidrs: topologySpec.networkZones.map((zone) => zone.cidr),
-  });
+  const compiledIdentity =
+    input.compiledProvisionSpec?.identity &&
+    typeof input.compiledProvisionSpec.identity === 'object' &&
+    !Array.isArray(input.compiledProvisionSpec.identity)
+      ? (input.compiledProvisionSpec.identity as Record<string, unknown>)
+      : null;
+  const isOpenStackTemplate =
+    compiledIdentity?.cloudProvider === 'openstack' ||
+    input.templateModulePath.includes('openstack') ||
+    input.compiledSpec?.resources?.[0]?.provider === 'openstack';
+  const secondaryVpcCidrs = isOpenStackTemplate
+    ? resolveOpenStackVpcCidrs({
+        vpcCidr,
+        networkZoneCidrs: topologySpec.networkZones.map((zone) => zone.cidr),
+      })
+    : resolveAlibabaCloudVpcCidrs({
+        vpcCidr,
+        networkZoneCidrs: topologySpec.networkZones.map((zone) => zone.cidr),
+      });
 
   if (input.allocatedCidr && input.allocatedCidr !== vpcCidr) {
     throw new Error(

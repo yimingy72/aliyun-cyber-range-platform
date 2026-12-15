@@ -26,6 +26,7 @@ import { SystemConfigService } from './system-config.service';
 import {
   assertIpv4AddressInCidr,
   resolveAlibabaCloudVpcCidrs,
+  resolveOpenStackVpcCidrs,
 } from '../provisioning/alibaba-cloud-vpc-cidrs';
 
 type ExistingRangeTemplate = NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>;
@@ -535,12 +536,12 @@ export class RangeTemplatesService {
     currentUser?: AuthenticatedUser,
     sourceGraph?: Record<string, unknown> | null,
   ): Promise<TemplateTopologyPayload> {
-    this.validateTopologySpec(input.topologySpec);
+    const workspaceScope = getCurrentCloudWorkspaceScope();
+    const cloudProvider = workspaceScope && !('system' in workspaceScope) ? workspaceScope.provider : 'alibaba_cloud';
+    this.validateTopologySpec(input.topologySpec, cloudProvider);
     const selections = await this.assertTopologyGraphEcsImageSelections(input.topologyGraph, currentUser, input.topologySpec);
     const regionId = Object.values(selections)[0]?.regionId;
     const systemDefaults = this.systemConfigService ? await this.getTemplatePlacementDefaults(regionId) : null;
-    const workspaceScope = getCurrentCloudWorkspaceScope();
-    const cloudProvider = workspaceScope && !('system' in workspaceScope) ? workspaceScope.provider : 'alibaba_cloud';
     const modulePathOrRef = resolveTemplateModulePath(cloudProvider);
     const scenarioMetadata =
       input.scenarioTemplateSpec.metadata &&
@@ -713,7 +714,20 @@ export class RangeTemplatesService {
     input: TemplateTopologyPayload,
     currentUser?: AuthenticatedUser,
   ) {
-    this.validateTopologySpec(input.topologySpec);
+    const scenarioMetadata =
+      input.scenarioTemplateSpec?.metadata &&
+      typeof input.scenarioTemplateSpec.metadata === 'object' &&
+      !Array.isArray(input.scenarioTemplateSpec.metadata)
+        ? (input.scenarioTemplateSpec.metadata as Record<string, unknown>)
+        : null;
+    const workspaceScope = getCurrentCloudWorkspaceScope();
+    const cloudProvider =
+      typeof scenarioMetadata?.cloudProvider === 'string'
+        ? scenarioMetadata.cloudProvider
+        : workspaceScope && !('system' in workspaceScope)
+          ? workspaceScope.provider
+          : undefined;
+    this.validateTopologySpec(input.topologySpec, cloudProvider);
     this.validateOptionalJsonObject(input.topologyGraph, 'topologyGraph');
     this.validateOptionalJsonObject(input.scenarioTemplateSpec, 'scenarioTemplateSpec');
     this.validateOptionalJsonObject(input.compiledProvisionSpec, 'compiledProvisionSpec');
@@ -724,6 +738,7 @@ export class RangeTemplatesService {
       compiledProvisionSpec: input.compiledProvisionSpec,
       topologySpec: input.topologySpec,
       compiledSpec: input.compiledSpec as RangeTemplateCompiledSpec,
+      cloudProvider,
     });
   }
 
@@ -781,8 +796,8 @@ export class RangeTemplatesService {
     };
   }
 
-  private validateTopologySpec(topologySpec: RangeTemplateTopologySpec) {
-    this.resolveSecondaryVpcCidrs(topologySpec);
+  private validateTopologySpec(topologySpec: RangeTemplateTopologySpec, cloudProvider?: string) {
+    this.resolveSecondaryVpcCidrs(topologySpec, cloudProvider);
     const zoneKeys = new Set<string>();
     const networkZoneCidrs = new Map<string, string>();
     const hostKeys = new Set<string>();
@@ -824,8 +839,14 @@ export class RangeTemplatesService {
     }
   }
 
-  private resolveSecondaryVpcCidrs(topologySpec: RangeTemplateTopologySpec) {
+  private resolveSecondaryVpcCidrs(topologySpec: RangeTemplateTopologySpec, cloudProvider?: string) {
     try {
+      if (cloudProvider === 'openstack') {
+        return resolveOpenStackVpcCidrs({
+          vpcCidr: topologySpec.vpcCidr,
+          networkZoneCidrs: topologySpec.networkZones.map((zone) => zone.cidr),
+        });
+      }
       return resolveAlibabaCloudVpcCidrs({
         vpcCidr: topologySpec.vpcCidr,
         networkZoneCidrs: topologySpec.networkZones.map((zone) => zone.cidr),
@@ -1110,6 +1131,7 @@ export class RangeTemplatesService {
       compiledProvisionSpec,
       topologySpec,
       compiledSpec,
+      cloudProvider: existingTemplate.cloudProvider,
     });
   }
 
@@ -1118,15 +1140,25 @@ export class RangeTemplatesService {
     compiledProvisionSpec?: Record<string, unknown> | null;
     topologySpec?: RangeTemplateTopologySpec | null;
     compiledSpec?: RangeTemplateCompiledSpec | null;
+    cloudProvider?: string;
   }) {
     const { scenarioTemplateSpec, compiledProvisionSpec, topologySpec, compiledSpec } = input;
+    const scenarioMeta =
+      scenarioTemplateSpec?.metadata &&
+      typeof scenarioTemplateSpec.metadata === 'object' &&
+      !Array.isArray(scenarioTemplateSpec.metadata)
+        ? (scenarioTemplateSpec.metadata as Record<string, unknown>)
+        : null;
+    const effectiveCloudProvider =
+      input.cloudProvider ??
+      (typeof scenarioMeta?.cloudProvider === 'string' ? scenarioMeta.cloudProvider : undefined);
 
     if (scenarioTemplateSpec) {
       this.validateScenarioTemplateSpec(scenarioTemplateSpec);
     }
 
     if (topologySpec) {
-      this.validateTopologySpec(topologySpec);
+      this.validateTopologySpec(topologySpec, effectiveCloudProvider);
     }
 
     if (compiledProvisionSpec) {

@@ -73,13 +73,8 @@ export function compileTemplateTopology(
 ): CompiledTemplatePayload {
   const graph = normalizeTopologyGraph(topologyGraph);
   validateGraph(graph, metadata, imageOsHints);
-  const primaryVpcCidr =
-    metadata.primaryVpcCidr ??
-    metadata.vpcCidr ??
-    DEFAULT_ALIBABA_CLOUD_PRIMARY_VPC_CIDR;
-  const secondaryVpcCidrs =
-    metadata.secondaryVpcCidrs ??
-    DEFAULT_ALIBABA_CLOUD_SECONDARY_VPC_CIDRS;
+  const switches = graph.nodes.filter((node): node is SwitchNode => node.kind === 'switch');
+  const { primaryVpcCidr, secondaryVpcCidrs } = resolveEffectiveVpcCidrs(switches, metadata);
   const scenarioTemplateSpec = buildScenarioTemplateSpecFromTopologyGraph({
     topologyGraph: graph,
     metadata: {
@@ -468,30 +463,35 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
     && (node.nat?.dnatMappings?.length ?? 0) > 0 && !node.nat?.snatEnabled)) {
     throw new Error('腾讯云公网 DNAT 入口网段必须显式开启 SNAT，当前云接口无法保证仅 DNAT 的出网隔离。');
   }
-  const primaryVpcCidr =
-    metadata.primaryVpcCidr ??
-    metadata.vpcCidr ??
-    DEFAULT_ALIBABA_CLOUD_PRIMARY_VPC_CIDR;
-  const secondaryVpcCidrs =
-    metadata.secondaryVpcCidrs ??
-    DEFAULT_ALIBABA_CLOUD_SECONDARY_VPC_CIDRS;
+  const isOpenStack = metadata.cloudProvider === 'openstack';
+  let parsedVpcCidrs: Array<{ cidr: string; parsed: { network: number; broadcast: number } }> = [];
 
-  if (!Array.isArray(secondaryVpcCidrs)) {
-    throw new Error('secondaryVpcCidrs 必须是 IPv4 CIDR 数组');
-  }
+  if (!isOpenStack) {
+    const primaryVpcCidr =
+      metadata.primaryVpcCidr ??
+      metadata.vpcCidr ??
+      DEFAULT_ALIBABA_CLOUD_PRIMARY_VPC_CIDR;
+    const secondaryVpcCidrs =
+      metadata.secondaryVpcCidrs ??
+      DEFAULT_ALIBABA_CLOUD_SECONDARY_VPC_CIDRS;
 
-  const parsedVpcCidrs = [primaryVpcCidr, ...secondaryVpcCidrs].map((cidr) => {
-    if (!isCidr(cidr)) {
-      throw new Error('primaryVpcCidr 和 secondaryVpcCidrs 必须是 IPv4 CIDR');
+    if (!Array.isArray(secondaryVpcCidrs)) {
+      throw new Error('secondaryVpcCidrs 必须是 IPv4 CIDR 数组');
     }
 
-    return { cidr, parsed: parseCidr(cidr)! };
-  });
+    parsedVpcCidrs = [primaryVpcCidr, ...secondaryVpcCidrs].map((cidr) => {
+      if (!isCidr(cidr)) {
+        throw new Error('primaryVpcCidr 和 secondaryVpcCidrs 必须是 IPv4 CIDR');
+      }
 
-  for (let index = 0; index < parsedVpcCidrs.length; index += 1) {
-    for (let comparisonIndex = index + 1; comparisonIndex < parsedVpcCidrs.length; comparisonIndex += 1) {
-      if (cidrsOverlap(parsedVpcCidrs[index]!.cidr, parsedVpcCidrs[comparisonIndex]!.cidr)) {
-        throw new Error(`VPC CIDR 不能重叠：${parsedVpcCidrs[index]!.cidr} 与 ${parsedVpcCidrs[comparisonIndex]!.cidr}`);
+      return { cidr, parsed: parseCidr(cidr)! };
+    });
+
+    for (let index = 0; index < parsedVpcCidrs.length; index += 1) {
+      for (let comparisonIndex = index + 1; comparisonIndex < parsedVpcCidrs.length; comparisonIndex += 1) {
+        if (cidrsOverlap(parsedVpcCidrs[index]!.cidr, parsedVpcCidrs[comparisonIndex]!.cidr)) {
+          throw new Error(`VPC CIDR 不能重叠：${parsedVpcCidrs[index]!.cidr} 与 ${parsedVpcCidrs[comparisonIndex]!.cidr}`);
+        }
       }
     }
   }
@@ -542,7 +542,11 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
       if (!isCidr(node.cidr)) {
         throw new Error(`交换机 CIDR 无效：${node.id}`);
       }
-      if (!parsedVpcCidrs.some(({ parsed }) => isCidrWithin(node.cidr, parsed))) {
+      if (isOpenStack) {
+        if (!isPrivateIpv4Cidr(node.cidr)) {
+          throw new Error(`交换机 CIDR 必须是合法的私有 IPv4 网段（RFC1918）：${node.id}`);
+        }
+      } else if (!parsedVpcCidrs.some(({ parsed }) => isCidrWithin(node.cidr, parsed))) {
         throw new Error(`交换机 CIDR 不在主 VPC 或附加 VPC 网段内：${node.id}`);
       }
       for (const rule of node.aclRules ?? []) {
@@ -957,6 +961,97 @@ function isIpv4InCidr(ip: string, cidr: string) {
 function isCidrWithin(cidr: string, containingCidr: { network: number; broadcast: number }) {
   const parsedCidr = parseCidr(cidr);
   return parsedCidr !== null && parsedCidr.network >= containingCidr.network && parsedCidr.broadcast <= containingCidr.broadcast;
+}
+
+const RFC1918_CIDR_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'].map((cidr) => parseCidr(cidr)!);
+
+function isPrivateIpv4Cidr(cidr: string) {
+  return RFC1918_CIDR_RANGES.some((range) => isCidrWithin(cidr, range));
+}
+
+function formatIpv4(ipNumber: number) {
+  return [
+    (ipNumber >>> 24) & 255,
+    (ipNumber >>> 16) & 255,
+    (ipNumber >>> 8) & 255,
+    ipNumber & 255,
+  ].join('.');
+}
+
+function deriveOpenStackSupernetCidr(cidr: string): string {
+  const [, prefixText] = cidr.trim().split('/');
+  const prefix = Number(prefixText);
+  const parsed = parseCidr(cidr);
+  if (!parsed || !Number.isInteger(prefix)) {
+    return cidr.trim();
+  }
+  const targetPrefix = prefix > 16 ? 16 : prefix;
+  const mask = targetPrefix === 0 ? 0 : (0xffffffff << (32 - targetPrefix)) >>> 0;
+  const network = (parsed.network & mask) >>> 0;
+  return `${formatIpv4(network)}/${targetPrefix}`;
+}
+
+function resolveEffectiveVpcCidrs(
+  switches: SwitchNode[],
+  metadata: TemplateAuthoringMetadata,
+): { primaryVpcCidr: string; secondaryVpcCidrs: string[] } {
+  if (metadata.cloudProvider !== 'openstack') {
+    return {
+      primaryVpcCidr:
+        metadata.primaryVpcCidr ??
+        metadata.vpcCidr ??
+        DEFAULT_ALIBABA_CLOUD_PRIMARY_VPC_CIDR,
+      secondaryVpcCidrs:
+        metadata.secondaryVpcCidrs ??
+        DEFAULT_ALIBABA_CLOUD_SECONDARY_VPC_CIDRS,
+    };
+  }
+
+  const explicitPrimary = (metadata.primaryVpcCidr ?? metadata.vpcCidr)?.trim() ?? '';
+  const explicitPrimaryParsed =
+    explicitPrimary && isCidr(explicitPrimary) && isPrivateIpv4Cidr(explicitPrimary)
+      ? parseCidr(explicitPrimary)
+      : null;
+  const explicitCoversAnySwitch =
+    explicitPrimaryParsed !== null &&
+    (switches.length === 0 || switches.some((sw) => isCidrWithin(sw.cidr, explicitPrimaryParsed)));
+
+  const primaryVpcCidr = explicitCoversAnySwitch
+    ? explicitPrimary
+    : switches.length > 0
+      ? deriveOpenStackSupernetCidr(switches[0]!.cidr)
+      : DEFAULT_ALIBABA_CLOUD_PRIMARY_VPC_CIDR;
+
+  const secondaryVpcCidrs: string[] = [];
+  if (Array.isArray(metadata.secondaryVpcCidrs)) {
+    for (const candidate of metadata.secondaryVpcCidrs) {
+      const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+      if (
+        trimmed &&
+        isCidr(trimmed) &&
+        isPrivateIpv4Cidr(trimmed) &&
+        !cidrsOverlap(trimmed, primaryVpcCidr) &&
+        !secondaryVpcCidrs.some((existing) => cidrsOverlap(trimmed, existing))
+      ) {
+        secondaryVpcCidrs.push(trimmed);
+      }
+    }
+  }
+
+  for (const sw of switches) {
+    const allVpcs = [primaryVpcCidr, ...secondaryVpcCidrs];
+    if (allVpcs.some((vpc) => isCidrWithin(sw.cidr, parseCidr(vpc)!))) {
+      continue;
+    }
+    const supernet = deriveOpenStackSupernetCidr(sw.cidr);
+    const supernetOverlaps = allVpcs.some((vpc) => cidrsOverlap(supernet, vpc));
+    const chosen = supernetOverlaps ? sw.cidr.trim() : supernet;
+    if (!allVpcs.some((vpc) => cidrsOverlap(chosen, vpc))) {
+      secondaryVpcCidrs.push(chosen);
+    }
+  }
+
+  return { primaryVpcCidr, secondaryVpcCidrs };
 }
 
 function cidrsOverlap(left: string, right: string) {

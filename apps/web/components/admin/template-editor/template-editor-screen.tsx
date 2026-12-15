@@ -435,18 +435,16 @@ function readDefaultNodeLabel(kind: TemplateNode['kind'], ordinal: number) {
 }
 
 function createNodePosition(kind: TemplateNode['kind'], ordinal: number) {
-  const columnX =
-    kind === 'router'
-      ? 120
-      : kind === 'switch'
-        ? 360
-        : 620;
-  const rowOffset = Math.floor(Math.max(ordinal - 1, 0) / 3) * 150;
-  const staggerOffset = ((Math.max(ordinal - 1, 0) % 3) - 1) * 24;
-
+  const slot = Math.max(ordinal - 1, 0);
+  if (kind === 'router') {
+    return { x: 120, y: 180 + slot * 136 };
+  }
+  if (kind === 'switch') {
+    return { x: 360, y: 156 + slot * 150 };
+  }
   return {
-    x: columnX,
-    y: 180 + rowOffset + staggerOffset,
+    x: 620,
+    y: 156 + slot * 136,
   };
 }
 
@@ -841,6 +839,15 @@ function readPublishErrorMessage(error: unknown) {
 
 function buildScenarioTemplateMetadata(template: RangeTemplate, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'): TemplateAuthoringMetadata {
   const effectiveProvider = template.cloudProvider ?? template.scenarioTemplateSpec?.metadata.cloudProvider ?? provider;
+  const existingPrimaryVpcCidr =
+    (typeof template.topologySpec?.vpcCidr === 'string' && template.topologySpec.vpcCidr.trim())
+    || (typeof template.scenarioTemplateSpec?.topology?.vpcCidr === 'string' && template.scenarioTemplateSpec.topology.vpcCidr.trim())
+    || undefined;
+  const existingSecondaryVpcCidrs = Array.isArray(template.scenarioTemplateSpec?.topology?.secondaryVpcCidrs)
+    ? template.scenarioTemplateSpec.topology.secondaryVpcCidrs.filter(
+        (cidr): cidr is string => typeof cidr === 'string' && cidr.trim().length > 0,
+      )
+    : undefined;
   return {
     name: template.name ?? template.slug,
     slug: template.slug,
@@ -852,6 +859,8 @@ function buildScenarioTemplateMetadata(template: RangeTemplate, provider: 'aliba
       : effectiveProvider === 'openstack'
         ? 'infra/opentofu/modules/openstack-enterprise-range'
         : TEMPLATE_MODULE_PATH,
+    ...(existingPrimaryVpcCidr ? { primaryVpcCidr: existingPrimaryVpcCidr } : {}),
+    ...(existingSecondaryVpcCidrs ? { secondaryVpcCidrs: existingSecondaryVpcCidrs } : {}),
   };
 }
 
@@ -1003,6 +1012,7 @@ function readNodesFromTopologyGraph(
     ecs: 0,
     container: 0,
   };
+  let hostSlotCount = 0;
 
   const parsedNodes = rawNodes
     .map<TemplateNode | null>((node, index) => {
@@ -1079,6 +1089,7 @@ function readNodesFromTopologyGraph(
       }
 
       if (kind === 'container') {
+        hostSlotCount += 1;
         const diskQuota =
           typeof candidateRecord.diskQuotaGb === 'number'
             ? candidateRecord.diskQuotaGb
@@ -1095,7 +1106,7 @@ function readNodesFromTopologyGraph(
           id: typeof candidate.id === 'string' ? candidate.id : `ctr-${kindOrdinal}`,
           kind: 'container',
           label: typeof candidate.label === 'string' ? candidate.label : readDefaultNodeLabel('container', kindOrdinal),
-          position: readStoredPosition(candidateRecord.position, createNodePosition('container', kindOrdinal)),
+          position: readStoredPosition(candidateRecord.position, createNodePosition('container', hostSlotCount)),
           image: typeof candidateRecord.image === 'string' ? candidateRecord.image : '',
           zoneKey: typeof candidateRecord.zoneKey === 'string' ? candidateRecord.zoneKey : 'core',
           switchId: typeof candidateRecord.switchId === 'string' ? candidateRecord.switchId : undefined,
@@ -1120,6 +1131,7 @@ function readNodesFromTopologyGraph(
         } satisfies TemplateNode;
       }
 
+      hostSlotCount += 1;
       const resolvedProvider =
         template?.cloudProvider ?? template?.scenarioTemplateSpec?.metadata.cloudProvider ?? fallbackProvider ?? 'alibaba_cloud';
       const defaultNode = createDefaultEcsNode(
@@ -1136,7 +1148,7 @@ function readNodesFromTopologyGraph(
         ...defaultNode,
         position: readStoredPosition(
           candidateRecord.position,
-          defaultNode.position ?? createNodePosition('ecs', kindOrdinal),
+          createNodePosition('ecs', hostSlotCount),
         ),
         instanceName:
           typeof candidateRecord.instanceName === 'string'
@@ -1861,7 +1873,7 @@ function TemplateEditorScreenContent({
                 id: nextNodeId,
                 kind: 'container',
                 label: readDefaultNodeLabel('container', kindCount),
-                position: createNodePosition('container', kindCount),
+                position: createNodePosition('container', nodes.filter((node) => node.kind === 'ecs' || node.kind === 'container').length + 1),
                 image: openStackContainerImages[0]?.imageReference ?? '',
                 zoneKey: switches[0]?.zoneKey ?? 'core',
                 switchId: switches[0]?.id,
@@ -1876,15 +1888,18 @@ function TemplateEditorScreenContent({
                 publicAccess: { mode: 'none' },
                 description: '',
               }
-            : createDefaultEcsNode(
-                nextNodeId,
-                readDefaultNodeLabel('ecs', kindCount),
-                'core',
-                '',
-                false,
-                kindCount,
-                currentProvider(),
-              );
+            : {
+                ...createDefaultEcsNode(
+                  nextNodeId,
+                  readDefaultNodeLabel('ecs', kindCount),
+                  'core',
+                  '',
+                  false,
+                  kindCount,
+                  currentProvider(),
+                ),
+                position: createNodePosition('ecs', nodes.filter((node) => node.kind === 'ecs' || node.kind === 'container').length + 1),
+              };
     const nextPosition =
       position && Number.isFinite(position.x) && Number.isFinite(position.y)
         ? position

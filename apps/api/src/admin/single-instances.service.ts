@@ -276,10 +276,17 @@ export class SingleInstancesService {
 
   async prepareLaunchConfirmation(input: LaunchSingleInstanceDto & { expiresAt: string }, currentUserId: string) {
     const { image, account } = await this.privateLaunchTarget(input.platformImageAssetId, currentUserId);
+    const requestedFlavor = image.provider === 'openstack' ? normalizeOptionalValue(input.flavorName) : null;
+    const explicitFlavor = requestedFlavor
+      ? await this.resolveExplicitOpenStackFlavor(account, requestedFlavor)
+      : null;
+    const cpu = explicitFlavor?.cpu ?? input.cpu;
+    const memory = explicitFlavor?.memory ?? input.memory;
+    const requestedOpenStackDisk = input.systemDiskSize ?? (explicitFlavor && explicitFlavor.flavor.disk > 0 ? explicitFlavor.flavor.disk : undefined);
     const systemDiskSize = image.provider === 'alibaba_cloud'
       ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, image.imageId, account)
       : image.provider === 'openstack'
-        ? await this.resolveOpenStackSystemDiskSize(input.systemDiskSize, image.imageId, account)
+        ? await this.resolveOpenStackSystemDiskSize(requestedOpenStackDisk, image.imageId, account)
         : input.systemDiskSize ?? 50;
     const ingress = 'All protocols and ports from 0.0.0.0/0';
     return {
@@ -289,8 +296,9 @@ export class SingleInstancesService {
         imageName: image.displayName,
         regionId: image.regionId,
         instanceName: input.name,
-        cpu: input.cpu,
-        memory: input.memory,
+        ...(explicitFlavor ? { flavorName: explicitFlavor.flavor.name || explicitFlavor.flavor.id } : {}),
+        cpu,
+        memory,
         systemDiskSize,
         quantity: input.quantity,
         expiresAt: input.expiresAt,
@@ -299,8 +307,9 @@ export class SingleInstancesService {
       summary: {
         targetName: input.name,
         imageName: image.displayName,
-        cpu: input.cpu,
-        memory: input.memory,
+        ...(explicitFlavor ? { flavorName: explicitFlavor.flavor.name || explicitFlavor.flavor.id } : {}),
+        cpu,
+        memory,
         systemDiskSize,
         quantity: input.quantity,
         expiresAt: input.expiresAt,
@@ -365,23 +374,48 @@ export class SingleInstancesService {
     } else if (password && accountContext.provider === 'openstack') {
       this.assertProvidedOpenStackPassword(password);
     }
-    const [availabilityResult, diskSizeResult] = await Promise.allSettled([
-      this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext),
-      accountContext.provider === 'alibaba_cloud'
-        ? this.resolveAliyunSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
-        : accountContext.provider === 'openstack'
-          ? this.resolveOpenStackSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
-          : Promise.resolve(input.systemDiskSize ?? 50),
-    ]);
-    if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
-    const offered = availabilityResult.value;
-    const matches = accountContext.provider === 'tencent_cloud' ? offered.matches.filter(match => match.architecture === 'X86_64') : offered.matches;
-    const availability = { ...offered, matches, exactAvailable: offered.exactAvailable && matches.length > 0 };
-    if (!availability.exactAvailable || !availability.matches.length) throw new ConflictException(availability.warning ?? '规格不可售');
-    if (diskSizeResult.status === 'rejected') throw diskSizeResult.reason;
-    const diskSize = diskSizeResult.value;
+    const requestedFlavor = accountContext.provider === 'openstack' ? normalizeOptionalValue(input.flavorName) : null;
+    let resolvedInput: LaunchSingleInstanceDto & { expiresAt: string } = input;
+    let availability: InstanceTypeAvailabilitySnapshot;
+    let diskSize: number;
+
+    if (requestedFlavor) {
+      const explicit = await this.resolveExplicitOpenStackFlavor(accountContext, requestedFlavor);
+      resolvedInput = {
+        ...input,
+        flavorName: explicit.flavor.name || explicit.flavor.id,
+        cpu: explicit.cpu,
+        memory: explicit.memory,
+      };
+      availability = explicit.availability;
+      const bootFromVolume = accountContext.providerConfig?.bootFromVolume === true;
+      const requestedDisk = input.systemDiskSize ?? (explicit.flavor.disk > 0 ? explicit.flavor.disk : undefined);
+      diskSize = await this.resolveOpenStackSystemDiskSize(requestedDisk, launchImage.imageId, accountContext);
+      if (!bootFromVolume && explicit.flavor.disk > 0 && diskSize > explicit.flavor.disk) {
+        throw new ConflictException(
+          `OpenStack Flavor「${explicit.flavor.name || explicit.flavor.id}」本地根盘（${explicit.flavor.disk} GiB）小于所需系统盘（${diskSize} GiB），请选择更大规格或启用从卷启动。`,
+        );
+      }
+    } else {
+      const [availabilityResult, diskSizeResult] = await Promise.allSettled([
+        this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext),
+        accountContext.provider === 'alibaba_cloud'
+          ? this.resolveAliyunSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
+          : accountContext.provider === 'openstack'
+            ? this.resolveOpenStackSystemDiskSize(input.systemDiskSize, launchImage.imageId, accountContext)
+            : Promise.resolve(input.systemDiskSize ?? 50),
+      ]);
+      if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
+      const offered = availabilityResult.value;
+      const matches = accountContext.provider === 'tencent_cloud' ? offered.matches.filter(match => match.architecture === 'X86_64') : offered.matches;
+      availability = { ...offered, matches, exactAvailable: offered.exactAvailable && matches.length > 0 };
+      if (!availability.exactAvailable || !availability.matches.length) throw new ConflictException(availability.warning ?? '规格不可售');
+      if (diskSizeResult.status === 'rejected') throw diskSizeResult.reason;
+      diskSize = diskSizeResult.value;
+    }
+
     const { batch, created } = await this.adminRepository.withSingleInstanceControlLock(() =>
-      this.launchLocked(input, currentUserId, accountContext, availability, launchImage.imageId, diskSize, teaching));
+      this.launchLocked(resolvedInput, currentUserId, accountContext, availability, launchImage.imageId, diskSize, teaching));
     const withCreator = await loadCreatorDisplay(this.adminRepository, [batch, ...created]);
     return { batch: withCreator(batch), instances: created.map(withCreator) };
   }
@@ -760,6 +794,46 @@ export class SingleInstancesService {
     if (requested !== undefined && requested < minimumSystemDiskSize)
       throw new ConflictException(`阿里云镜像至少需要 ${minimumSystemDiskSize} GiB 系统盘，当前设置为 ${requested} GiB。`);
     return requested ?? Math.max(40, minimumSystemDiskSize);
+  }
+
+  private async resolveExplicitOpenStackFlavor(account: SystemCloudAccountContext, requestedFlavor: string) {
+    let flavors;
+    try {
+      const osClient = createOpenStackClientForProvisioning(account);
+      flavors = await osClient.listFlavors(account.defaultRegion);
+    } catch (error) {
+      throw new ConflictException(error instanceof Error ? error.message : 'OpenStack Flavor 查询失败。');
+    }
+    const matched = flavors.find(
+      (flavor) => flavor && !flavor.disabled && (flavor.name === requestedFlavor || flavor.id === requestedFlavor),
+    );
+    if (!matched) {
+      throw new ConflictException(
+        `OpenStack 区域 ${account.defaultRegion} 不存在或已禁用指定的 Flavor「${requestedFlavor}」。`,
+      );
+    }
+    const cpu = matched.vcpus;
+    const memory = Math.max(1, Math.round(matched.ram / 1024));
+    const instanceTypeId = matched.name || matched.id;
+    const availability: InstanceTypeAvailabilitySnapshot = {
+      cpu,
+      memory,
+      regionId: account.defaultRegion,
+      zoneId: account.defaultZoneId,
+      exactAvailable: true,
+      matches: [
+        {
+          instanceTypeId,
+          cpu,
+          memoryGiB: memory,
+          family: 'openstack',
+          generation: '',
+          architecture: 'X86_64',
+        },
+      ],
+      warning: null,
+    };
+    return { flavor: matched, cpu, memory, availability };
   }
 
   private async resolveOpenStackSystemDiskSize(requested: number | undefined, imageId: string, account: SystemCloudAccountContext) {

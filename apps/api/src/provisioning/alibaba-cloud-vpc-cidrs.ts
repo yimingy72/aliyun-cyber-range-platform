@@ -54,6 +54,20 @@ export function resolveAlibabaCloudVpcCidrs(
   return [...DEFAULT_ALIBABA_CLOUD_SECONDARY_VPC_CIDRS];
 }
 
+export function resolveOpenStackVpcCidrs(
+  input: ResolveAlibabaCloudVpcCidrsInput,
+): string[] {
+  const primaryVpcCidr = parseIpv4Cidr(input.vpcCidr, 'VPC CIDR');
+  assertPrivateCidr(primaryVpcCidr, 'VPC CIDR');
+  const networkZoneCidrs = input.networkZoneCidrs.map((cidr, index) => {
+    const parsed = parseIpv4Cidr(cidr, `交换机网段 ${index + 1}`);
+    assertPrivateCidr(parsed, `交换机网段 ${index + 1}`);
+    return parsed;
+  });
+  assertNetworkZonesDoNotOverlap(networkZoneCidrs);
+  return [];
+}
+
 export function assertIpv4AddressInCidr(
   ipAddress: string,
   cidr: string,
@@ -80,15 +94,15 @@ function assertNetworkZonesDoNotOverlap(networkZoneCidrs: ParsedIpv4Cidr[]) {
 }
 
 function assertPrivateCidr(cidr: ParsedIpv4Cidr, fieldName: string) {
-  const firstOctet = Math.floor(cidr.start / 2 ** 24);
-  const secondOctet = Math.floor(cidr.start / 2 ** 16) % 256;
-  const isPrivateRange =
-    firstOctet === 10 ||
-    (firstOctet === 172 && secondOctet >= 16 && secondOctet <= 31) ||
-    (firstOctet === 192 && secondOctet === 168);
+  const rfc1918Ranges: ParsedIpv4Cidr[] = [
+    { value: '10.0.0.0/8', start: 0x0a000000, end: 0x0affffff },
+    { value: '172.16.0.0/12', start: 0xac100000, end: 0xac1fffff },
+    { value: '192.168.0.0/16', start: 0xc0a80000, end: 0xc0a8ffff },
+  ];
+  const isPrivateRange = rfc1918Ranges.some((range) => contains(range, cidr));
 
   if (!isPrivateRange) {
-    throw new Error(`${fieldName} ${cidr.value} 不属于阿里云支持的私有 IPv4 地址范围`);
+    throw new Error(`${fieldName} ${cidr.value} 不属于支持的私有 IPv4 地址范围（RFC1918）`);
   }
 }
 

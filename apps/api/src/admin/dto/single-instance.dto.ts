@@ -15,6 +15,11 @@ export class LaunchSingleInstanceDto {
   @IsNotEmpty()
   platformImageAssetId!: string;
 
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  flavorName?: string;
+
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -28,7 +33,7 @@ export class LaunchSingleInstanceDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(20)
+  @Min(1)
   systemDiskSize?: number;
 
   @IsOptional()

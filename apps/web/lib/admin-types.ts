@@ -393,6 +393,7 @@ export type SingleInstanceLaunchInput = {
   name: string;
   hostName?: string;
   platformImageAssetId: string;
+  flavorName?: string;
   cpu: number;
   memory: number;
   systemDiskSize?: number;

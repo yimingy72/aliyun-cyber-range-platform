@@ -3584,4 +3584,98 @@ describe('template user-flow regressions', () => {
     expect(savedCtr?.command).toEqual(['/bin/sh', '-c', 'apache2-foreground']);
     expect(savedCtr?.entrypoint).toEqual(['/docker-entrypoint.sh']);
   });
+
+  it('saves OpenStack custom-CIDR (10.40.1.0/24) hybrid template cleanly and separates coordinate-less VM and container nodes', async () => {
+    writeAdminSession({ token: 'dev-admin-token', profile: editorSessionState.profile });
+    setCloudWorkspaceSelection(editorSessionState.profile.id, 'os-space-1');
+    workspaceState.value = {
+      workspace: {
+        id: 'os-space-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'os-ctx-1',
+        contexts: [{ id: 'os-ctx-1', regionId: 'RegionOne', provider: 'openstack', status: 'ready' }],
+        capabilities: { provisioning: true, containerTopology: true },
+      },
+    };
+    fetchOpenStackFlavorsMock.mockResolvedValue([]);
+    fetchOpenStackContainerImagesMock.mockResolvedValue({ registryUrl: 'registry.local', items: [] });
+    fetchPlatformImagesMock.mockResolvedValue({
+      items: [
+        {
+          id: 'os-img-1',
+          provider: 'openstack',
+          regionId: 'RegionOne',
+          imageId: '660e8400-e29b-41d4-a716-446655440099',
+          displayName: 'Ubuntu 24.04',
+          enabled: true,
+          visibility: 'platform',
+        },
+      ],
+    });
+    const hybridTemplate: RangeTemplate = {
+      ...templateFixture({
+        id: 'os-hybrid-no-coords',
+        name: 'OpenStack 教学混合实操靶场',
+        slug: 'os-teach-hybrid',
+        revision: 1,
+        status: 'private',
+        topologySpec: {
+          vpcCidr: '10.40.0.0/16',
+          networkZones: [{ key: 'zone-1', name: '教学子网', purpose: 'dmz', cidr: '10.40.1.0/24', isPublicEntry: true }],
+          hosts: [{ key: 'vm-1', name: '跳板机 VM', zoneKey: 'zone-1', role: 'entry', privateIp: '10.40.1.10', exposePublic: false }],
+          publicEntry: { hostKey: 'vm-1', protocols: [{ protocol: 'ssh', port: 22 }] },
+        },
+        topologyGraph: {
+          schemaVersion: '2.0.0',
+          nodes: [
+            { id: 'router-1', kind: 'router', label: '核心路由器', routeRole: 'vpc', egressType: 'none', bindEip: false },
+            { id: 'sw-1', kind: 'switch', label: '教学子网', zoneKey: 'zone-1', cidr: '10.40.1.0/24', purpose: 'dmz' },
+            {
+              id: 'vm-1',
+              kind: 'ecs',
+              label: '跳板机 VM',
+              zoneKey: 'zone-1',
+              role: 'entry',
+              privateIp: '10.40.1.10',
+              exposePublic: false,
+              image: 'Ubuntu 24.04',
+              platformImageAssetId: 'os-img-1',
+              imageId: '660e8400-e29b-41d4-a716-446655440099',
+              imageStrategy: { mode: 'fixed', imageId: '660e8400-e29b-41d4-a716-446655440099' },
+              nics: [{ id: 'nic-1', switchId: 'sw-1', zoneKey: 'zone-1', privateIp: '10.40.1.10', secondaryIps: [], securityGroupRules: [] }],
+            },
+            {
+              id: 'ctr-1',
+              kind: 'container',
+              label: 'Web 实操容器',
+              image: 'registry.local/labs/dvwa:2.4',
+              zoneKey: 'zone-1',
+              switchId: 'sw-1',
+              fixedIp: '10.40.1.20',
+            },
+          ],
+          edges: [
+            { id: 'e-0', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' },
+            { id: 'e-1', fromNodeId: 'sw-1', toNodeId: 'vm-1', relationType: 'manual' },
+            { id: 'e-2', fromNodeId: 'sw-1', toNodeId: 'ctr-1', relationType: 'manual' },
+          ],
+        },
+      }),
+      cloudProvider: 'openstack',
+    };
+
+    render(<TemplateEditorScreen template={hybridTemplate} />);
+    fireEvent.click(screen.getByRole('button', { name: '检测与保存' }));
+    await waitFor(() => expect(validateAndSaveRangeTemplateMock).toHaveBeenCalledTimes(1));
+
+    const payload = validateAndSaveRangeTemplateMock.mock.calls[0]?.[3];
+    expect((payload?.topologySpec as { vpcCidr?: string })?.vpcCidr).toBe('10.40.0.0/16');
+    const savedNodes = (payload?.topologyGraph as { nodes: Array<{ id: string; position?: { x: number; y: number } }> })?.nodes ?? [];
+    const vmPos = savedNodes.find(n => n.id === 'vm-1')?.position;
+    const ctrPos = savedNodes.find(n => n.id === 'ctr-1')?.position;
+    expect(vmPos).toBeTruthy();
+    expect(ctrPos).toBeTruthy();
+    expect(Math.abs((ctrPos?.y ?? 0) - (vmPos?.y ?? 0))).toBeGreaterThanOrEqual(100);
+  });
 });

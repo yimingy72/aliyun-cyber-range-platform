@@ -218,9 +218,10 @@ describe('SingleInstancesScreen list states', () => {
     const batchCells = Array.from(table.querySelector('tbody tr')?.querySelectorAll('td') ?? []);
     const cellFor = (header: string) => batchCells[headers.indexOf(header)]?.textContent?.trim();
 
-    expect(headers).toEqual(['实例 / 批次', '镜像 / 规格', '公网 IP', '起止时间', '运行时长', '创建人', '状态', '操作']);
+    expect(headers).toEqual(['实例 / 批次', '类型', '镜像 / 规格', '公网 IP', '起止时间', '运行时长', '创建人', '状态', '操作']);
     expect(batchCells).toHaveLength(headers.length);
     expect(batchCells[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 台');
+    expect(cellFor('类型')).toBe('VM');
     expect(cellFor('镜像 / 规格')).toBe('Ubuntu 24.04 LTS · 2核2G');
     expect(cellFor('公网 IP')).toBe('47.1.2.3');
     expect(batchCells[headers.indexOf('状态')]?.querySelector('[data-slot="badge"]')?.textContent).toBe('已销毁 · 1');
@@ -302,9 +303,9 @@ describe('SingleInstancesScreen list states', () => {
     const row = (await screen.findByText('web-lab-01')).closest('tr')!;
     const table = screen.getByRole('table', { name: '实例列表' });
     expect(Array.from(table.querySelectorAll('thead th'), th => th.textContent?.trim())).toEqual([
-      '实例 / 批次', '镜像 / 规格', '公网 IP', '账号 / 密码', '到期时间', '创建人', '状态', '操作',
+      '实例 / 批次', '类型', '镜像 / 规格', '公网 IP', '账号 / 密码', '到期时间', '创建人', '状态', '操作',
     ]);
-    expect(row.cells).toHaveLength(8);
+    expect(row.cells).toHaveLength(9);
     expect(row.querySelector('[data-instance-details]')).toBeNull();
     expect(row.querySelector('td[data-column-id="image"]')?.textContent).toBe('Ubuntu 24.04 LTS · 2核2G');
     expect(row.textContent).toContain('admin');

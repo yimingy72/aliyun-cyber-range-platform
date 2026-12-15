@@ -88,7 +88,7 @@ function readLeaseImage(lease: OpenStackContainerLease): string {
 function readLeaseName(lease: OpenStackContainerLease): string {
   const details = readDeploymentRecord(lease);
   const spec = readNestedSpec(details);
-  const candidates = [details?.containerName, details?.name, spec?.name];
+  const candidates = [details?.displayName, details?.name, spec?.name, details?.containerName];
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
   }
@@ -115,11 +115,11 @@ function readLeaseQuota(lease: OpenStackContainerLease): { cpu: number; memoryMb
 
 function readLeaseOwner(lease: OpenStackContainerLease): string {
   const details = readDeploymentRecord(lease);
-  const candidates = [lease.ownerUsername, details?.ownerUsername, lease.ownerUserId, details?.ownerUserId];
+  const candidates = [lease.ownerUsername, details?.ownerUsername];
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
   }
-  return '—';
+  return '未记录';
 }
 
 function sanitizeSnapshotRepoSlug(name: string): string {
