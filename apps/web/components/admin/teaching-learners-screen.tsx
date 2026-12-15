@@ -1,10 +1,10 @@
 'use client';
 
-import { AdminRouteLink, useAdminRouter } from './shared/admin-route-link';
+import { useAdminRouter } from './shared/admin-route-link';
 import dynamic from 'next/dynamic';
-import { Search } from 'lucide-react';
+import { MoreHorizontal, Search } from 'lucide-react';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { teachingLearnerHref, teachingReturnPath } from '@/lib/platform-management-navigation';
+import { teachingReturnPath } from '@/lib/platform-management-navigation';
 import { useAdminData } from './use-admin-data';
 import { useTeachingClassCatalog } from './use-teaching-class-catalog';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -14,6 +14,7 @@ import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { AdminActionNotice } from './shared/admin-action-notice';
@@ -24,9 +25,11 @@ import { TableLoadingState } from './shared/table-loading-state';
 import { AdminWorkbenchControls } from './shared/admin-workbench-controls';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { ADMIN_PAGE_SIZE_OPTIONS, AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
-import { saveFile } from './account-password-record';
+import { AccountPasswordRecord, saveFile } from './account-password-record';
 import { AdminDialog } from './shared/admin-dialog';
-import { TeachingLearnerAccountButtons, TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
+import { ConfirmActionDialog } from './shared/confirm-action-dialog';
+import { TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
+import { canViewTeachingLearnerPassword, TeachingLearnerClassDialog, TeachingLearnerSummaryDialog } from './teaching-learner-detail-dialog';
 import { TeachingClassSelect } from './teaching-class-select';
 import styles from './teaching-lists.module.css';
 import { learnerAccountState, learnerStateLabel, localDateTime } from './teaching-display';
@@ -35,40 +38,43 @@ import {
   downloadTeachingClassAccounts,
   fetchManagedLearnerPage,
   hasTeachingPermission,
+  removeClassLearner,
   type ManagedLearner,
   type TeachingClass,
   type TeachingLearnerAccountAction,
+  type TeachingLearnerOperation,
 } from '@/lib/teaching-api';
 
 const TeachingPasswordResetDialog = dynamic(() => import('./teaching-password-reset-dialog').then(module => module.TeachingPasswordResetDialog));
 const TeachingLearnerCreateDialog = dynamic(() => import('./teaching-learner-create-dialog').then(module => module.TeachingLearnerCreateDialog));
+const TeachingLearnerOperationsDialog = dynamic(() => import('./teaching-learner-operations-dialog').then(module => module.TeachingLearnerOperationsDialog));
 
 function learnerColumns(embedded: boolean, canSelect: boolean): readonly AdminDataColumn[] {
   if (embedded) {
     return canSelect ? [
-      { id: 'selected', label: '选择', priority: 'primary', width: '5%', minWidth: '2.75rem' },
-      { id: 'name', label: '用户名', priority: 'primary', width: '47%', minWidth: '8rem' },
-      { id: 'status', label: '状态', priority: 'primary', width: '18%', minWidth: '5.5rem' },
-      { id: 'actions', label: '操作', priority: 'primary', width: '30%', minWidth: '11rem' },
+      { id: 'selected', label: '选择', priority: 'primary', width: '6%', minWidth: '2.75rem' },
+      { id: 'name', label: '用户名', priority: 'primary', width: '60%', minWidth: '8rem' },
+      { id: 'status', label: '状态', priority: 'primary', width: '22%', minWidth: '5.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary', width: '12%', minWidth: '4.5rem' },
     ] : [
-      { id: 'name', label: '用户名', priority: 'primary', width: '50%', minWidth: '8rem' },
-      { id: 'status', label: '状态', priority: 'primary', width: '18%', minWidth: '5.5rem' },
-      { id: 'actions', label: '操作', priority: 'primary', width: '32%', minWidth: '11rem' },
+      { id: 'name', label: '用户名', priority: 'primary', width: '64%', minWidth: '8rem' },
+      { id: 'status', label: '状态', priority: 'primary', width: '22%', minWidth: '5.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '4.5rem' },
     ];
   }
   return canSelect ? [
     { id: 'selected', label: '选择', priority: 'primary', width: '4%', minWidth: '2.75rem' },
-    { id: 'name', label: '用户名', priority: 'primary', width: '23%', minWidth: '8rem' },
-    { id: 'classes', label: '当前班级', priority: 'secondary', width: '25%', minWidth: '9rem' },
-    { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '19%', minWidth: '10.5rem', align: 'left' },
+    { id: 'name', label: '用户名', priority: 'primary', width: '28%', minWidth: '8rem' },
+    { id: 'classes', label: '当前班级', priority: 'secondary', width: '30%', minWidth: '9rem' },
+    { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '20%', minWidth: '10.5rem', align: 'left' },
     { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '5.5rem' },
-    { id: 'actions', label: '操作', priority: 'primary', width: '19%', minWidth: '11rem' },
+    { id: 'actions', label: '操作', priority: 'primary', width: '8%', minWidth: '4.5rem' },
   ] : [
-    { id: 'name', label: '用户名', priority: 'primary', width: '25%', minWidth: '8rem' },
-    { id: 'classes', label: '当前班级', priority: 'secondary', width: '27%', minWidth: '9rem' },
-    { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '19%', minWidth: '10.5rem', align: 'left' },
+    { id: 'name', label: '用户名', priority: 'primary', width: '30%', minWidth: '8rem' },
+    { id: 'classes', label: '当前班级', priority: 'secondary', width: '32%', minWidth: '9rem' },
+    { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '20%', minWidth: '10.5rem', align: 'left' },
     { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '5.5rem' },
-    { id: 'actions', label: '操作', priority: 'primary', width: '19%', minWidth: '11rem' },
+    { id: 'actions', label: '操作', priority: 'primary', width: '8%', minWidth: '4.5rem' },
   ];
 }
 
@@ -190,21 +196,69 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   }, [data]);
   const [createOpen, setCreateOpen] = useState(false);
   useEffect(() => setCreateOpen(false), [classFilter]);
-  const [accountTarget, setAccountTarget] = useState<{ learner: ManagedLearner; action: TeachingLearnerAccountAction } | null>(null);
+  const [detailTarget, setDetailTarget] = useState<{ learner: ManagedLearner; returnFocusId: string } | null>(null);
+  const [passwordTarget, setPasswordTarget] = useState<{ learner: ManagedLearner; returnFocusId: string } | null>(null);
+  const [classTarget, setClassTarget] = useState<{ learner: ManagedLearner; returnFocusId: string } | null>(null);
+  const transferClassCatalog = useTeachingClassCatalog(workspaceId, scope, canLoad && embeddedClass !== undefined && Boolean(classTarget));
+  const transferClasses = useMemo(() => {
+    if (embeddedClass === undefined) return classes;
+    if (transferClassCatalog.data) return transferClassCatalog.data;
+    return embeddedClass ? [embeddedClass] : [];
+  }, [embeddedClass, classes, transferClassCatalog.data]);
+  const transferClassesLoading = Boolean(embeddedClass !== undefined && classTarget && !transferClassCatalog.data && !transferClassCatalog.error);
+  const [removeTarget, setRemoveTarget] = useState<{ learner: ManagedLearner; classRow: TeachingClass; returnFocusId: string } | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [operationsTarget, setOperationsTarget] = useState<ManagedLearner | null>(null);
+  const [historyBatchId, setHistoryBatchId] = useState<string | null>(null);
+  const [historyOperation, setHistoryOperation] = useState<TeachingLearnerOperation | null>(null);
+  const [accountTarget, setAccountTarget] = useState<{ learner: ManagedLearner; action: TeachingLearnerAccountAction; returnFocusId?: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeTone, setNoticeTone] = useState<AdminNoticeTone>('success');
   const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const removeRequest = useRef<AbortController | null>(null);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; removeRequest.current?.abort(); }; }, []);
   const active = () => alive.current && isCurrent();
   const writableClasses = classes.filter(classRow => classRow.cloudWorkspaceId === workspaceId
     && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, classRow.id)
     && hasTeachingPermission(profile, 'iam.user.create_learner', workspaceId, classRow.id));
   const creatableClasses = writableClasses.filter(row => row.lifecycleVersion !== undefined && row.expiresAt && Date.parse(row.expiresAt) > Date.now());
-
+  const canManageAnyClass = writableWorkspace && (hasTeachingPermission(profile, 'teaching.class.manage', workspaceId)
+    || classes.some(row => row.cloudWorkspaceId === workspaceId && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id)));
 
   async function refreshMembership() {
-    await Promise.all([load(), classCatalog.reload()]);
+    await Promise.all([load(), classCatalog.reload(), ...(embeddedClass !== undefined && transferClassCatalog.data ? [transferClassCatalog.reload()] : [])]);
     if (active()) onChanged?.();
+  }
+
+  async function confirmRemoveFromClass() {
+    if (!removeTarget || !session.token || !workspaceId || removing) return;
+    const controller = new AbortController();
+    removeRequest.current?.abort();
+    removeRequest.current = controller;
+    setRemoving(true);
+    try {
+      await removeClassLearner(resolveAdminApiBaseUrl(), session.token, removeTarget.classRow.id, removeTarget.learner.id, {
+        workspaceId,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted && active()) {
+        setRemoveTarget(null);
+        await refreshMembership();
+        if (active()) {
+          setNoticeTone('success');
+          setNotice('已移出班级，账号与历史记录保留。');
+        }
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted && active()) {
+        setRemoveTarget(null);
+        setNoticeTone('error');
+        setNotice(teachingErrorMessage(failure instanceof Error ? failure.message : '移出班级失败，请重试。', isPlatformAdmin));
+      }
+    } finally {
+      if (removeRequest.current === controller) removeRequest.current = null;
+      if (!controller.signal.aborted && active()) setRemoving(false);
+    }
   }
 
   const canExport = embedded && canLoad && !awaitingClass && Boolean(session.token)
@@ -342,16 +396,57 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
         </TableCell></TableRow> : null}
         {!listError && learners.length ? learners.map(learner => {
           const currentClass = learner.classes.find(item => item.current !== false && !item.removedAt);
+          const currentClassId = learner.currentClassId ?? currentClass?.id;
+          const hasCurrentClass = Boolean(currentClassId);
+          const sourceClass = currentClassId ? classes.find(item => item.id === currentClassId) : undefined;
+          const canManageSource = Boolean(writableWorkspace && sourceClass && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, sourceClass.id));
+          const canTransferOrRestore = hasCurrentClass ? canManageSource : canManageAnyClass;
+          const canViewPassword = canViewTeachingLearnerPassword(learner, profile, workspaceId);
+          const allowed = learner.accountActions?.allowedActions;
+          const statusAction: 'enable' | 'disable' | null = writableWorkspace && allowed
+            ? allowed.enable ? 'enable' : allowed.disable ? 'disable' : null
+            : null;
+          const canResetRow = Boolean(writableWorkspace && allowed?.resetPassword);
+          const canDeleteRow = Boolean(writableWorkspace && allowed?.delete);
+          const nameTriggerId = `learner-name-${learner.id}`;
+          const moreTriggerId = `learner-more-${learner.id}`;
           return <TableRow key={learner.id}>
             {tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
               {column.id === 'selected' ? <Checkbox aria-label={`选择${learner.username}`} checked={selectedIds.has(learner.id)} disabled={exporting || !selectedIds.has(learner.id) && (!selectable(learner) || selected.length >= 500)} onCheckedChange={value => selectLearner(learner, value === true)} /> : null}
               {column.id === 'name' ? <>
-                {workspaceId ? <AdminRouteLink className="block truncate font-medium text-primary hover:underline" title={learner.username} href={teachingLearnerHref(learner.id, returnTo)}>{learner.username}</AdminRouteLink> : <span>{learner.username}</span>}
+                {workspaceId && session.token ? <button
+                  id={nameTriggerId}
+                  type="button"
+                  className="block max-w-full cursor-pointer truncate text-left font-medium text-primary admin-list-link focus-visible:underline"
+                  title={learner.username}
+                  onClick={() => setDetailTarget({ learner, returnFocusId: nameTriggerId })}
+                >{learner.username}</button> : <span>{learner.username}</span>}
                 {!embedded && !visible.some(item => item.id === 'classes') && <span className="block truncate text-xs text-muted-foreground" title={currentClass?.name}>{currentClass?.name || '待分班'}</span>}
               </> : null}
               {column.id === 'status' ? <span className={`admin-pill admin-pill-${learnerAccountState(learner) === 'active' ? 'success' : 'warning'}`}>{learnerStateLabel(learner)}</span> : null}
               {column.id === 'expiresAt' ? <span className="font-mono text-xs">{localDateTime(learner.expiresAt ?? classes.find(row => learner.classes.some(item => item.id === row.id))?.expiresAt ?? null) || '待分班'}</span> : null}
-              {column.id === 'actions' ? writableWorkspace ? <TeachingLearnerAccountButtons learner={learner} includeStatus={false} onAction={action => setAccountTarget({ learner, action })} /> : <span className="text-muted-foreground">—</span> : null}
+              {column.id === 'actions' ? workspaceId && session.token ? <div className="flex items-center">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button id={moreTriggerId} size="icon-sm" variant="ghost" aria-label={`学员“${learner.username}”的更多操作`}>
+                      <MoreHorizontal aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => setDetailTarget({ learner, returnFocusId: moreTriggerId })}>查看详情</DropdownMenuItem>
+                    {canViewPassword ? <DropdownMenuItem onSelect={() => setPasswordTarget({ learner, returnFocusId: moreTriggerId })}>查看密码</DropdownMenuItem> : null}
+                    {canTransferOrRestore ? <DropdownMenuItem onSelect={() => setClassTarget({ learner, returnFocusId: moreTriggerId })}>{hasCurrentClass ? '调班' : '恢复班级'}</DropdownMenuItem> : null}
+                    {statusAction ? <DropdownMenuItem onSelect={() => setAccountTarget({ learner, action: statusAction, returnFocusId: moreTriggerId })}>{statusAction === 'enable' ? '启用' : '禁用'}</DropdownMenuItem> : null}
+                    {canResetRow ? <DropdownMenuItem onSelect={() => setAccountTarget({ learner, action: 'resetPassword', returnFocusId: moreTriggerId })}>重置密码</DropdownMenuItem> : null}
+                    <DropdownMenuItem onSelect={() => setOperationsTarget(learner)}>操作记录</DropdownMenuItem>
+                    {canManageSource && sourceClass ? <DropdownMenuItem onSelect={() => setRemoveTarget({ learner, classRow: sourceClass, returnFocusId: moreTriggerId })}>移出当前班级</DropdownMenuItem> : null}
+                    {canDeleteRow ? <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem variant="destructive" onSelect={() => setAccountTarget({ learner, action: 'delete', returnFocusId: moreTriggerId })}>删除</DropdownMenuItem>
+                    </> : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div> : <span className="text-muted-foreground">—</span> : null}
               {column.id === 'classes' ? <span className="block truncate" title={currentClass?.name}>{currentClass?.name || '待分班'}</span> : null}
             </AdminDataTableCell>)}
           </TableRow>;
@@ -370,10 +465,105 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
         <Button size="sm" variant="outline" disabled={exporting} aria-label={`取消选择${learner.username}`} onClick={() => selectLearner(learner, false)}>移除</Button>
       </li>)}</ul>
     </AdminDialog> : null}
+    {detailTarget && session.token && workspaceId ? <TeachingLearnerSummaryDialog
+      key={detailTarget.learner.id}
+      learner={detailTarget.learner}
+      classes={classes}
+      token={session.token}
+      profile={profile}
+      workspaceId={workspaceId}
+      isPlatformAdmin={isPlatformAdmin}
+      returnFocusId={detailTarget.returnFocusId}
+      onOpenOperations={() => { const learner = detailTarget.learner; setDetailTarget(null); setOperationsTarget(learner); }}
+      onClose={() => setDetailTarget(null)}
+    /> : null}
+    {passwordTarget && session.token && workspaceId ? <AdminDialog
+      open
+      size="standard"
+      title="查看密码"
+      description={passwordTarget.learner.username}
+      returnFocusId={passwordTarget.returnFocusId}
+      onOpenChange={open => { if (!open) setPasswordTarget(null); }}
+    >
+      <AccountPasswordRecord automatic kind="learner" id={passwordTarget.learner.id} token={session.token} workspaceId={workspaceId} onClose={() => setPasswordTarget(null)} />
+    </AdminDialog> : null}
+    {classTarget && session.token && workspaceId ? <TeachingLearnerClassDialog
+      key={classTarget.learner.id}
+      learner={classTarget.learner}
+      classes={transferClasses}
+      classesLoading={transferClassesLoading}
+      classesError={embeddedClass !== undefined && transferClassCatalog.error ? teachingErrorMessage(transferClassCatalog.error, isPlatformAdmin) : null}
+      onRetryClasses={() => void transferClassCatalog.reload()}
+      token={session.token}
+      profile={profile}
+      workspaceId={workspaceId}
+      writable={writableWorkspace}
+      isPlatformAdmin={isPlatformAdmin}
+      returnFocusId={classTarget.returnFocusId}
+      onClose={() => setClassTarget(null)}
+      onChanged={refreshMembership}
+      onNotice={(message, tone = 'success') => { setNotice(message); setNoticeTone(tone); }}
+    /> : null}
+    {removeTarget ? <ConfirmActionDialog
+      open
+      title="移出当前班级"
+      description={`确认将“${removeTarget.learner.displayName || removeTarget.learner.username}”移出“${removeTarget.classRow.name}”？账号与历史记录保留，旧班级登录立即失效。`}
+      confirmLabel="确认移出"
+      pending={removing}
+      returnFocusId={removeTarget.returnFocusId}
+      onOpenChange={open => { if (!open && !removing) setRemoveTarget(null); }}
+      onConfirm={() => void confirmRemoveFromClass()}
+    /> : null}
+    {operationsTarget && session.token && workspaceId ? <TeachingLearnerOperationsDialog
+      actorId={profile?.id}
+      token={session.token}
+      workspaceId={workspaceId}
+      userId={operationsTarget.id}
+      isPlatformAdmin={isPlatformAdmin}
+      onClose={() => setOperationsTarget(null)}
+      onSelect={item => {
+        setOperationsTarget(null);
+        if (item.passwordResetBatchId) setHistoryBatchId(item.passwordResetBatchId);
+        else setHistoryOperation(item);
+      }}
+    /> : null}
+    {historyBatchId && session.token && workspaceId ? <TeachingPasswordResetDialog
+      key={historyBatchId}
+      initialBatchId={historyBatchId}
+      returnTo={returnTo}
+      actorId={profile?.id}
+      token={session.token}
+      workspaceId={workspaceId}
+      isPlatformAdmin={isPlatformAdmin}
+      onClose={() => { setHistoryBatchId(null); void refreshMembership(); }}
+      onAccepted={() => void refreshMembership()}
+      onRevoked={() => { setHistoryBatchId(null); setError('账号管理范围已变化，请重新加载学员列表。'); }}
+    /> : null}
+    {historyOperation && historyOperation.type && historyOperation.type !== 'learner_create' && session.token && workspaceId ? <TeachingLearnerAccountDialog
+      key={historyOperation.id}
+      actorId={profile?.id}
+      initialOperation={historyOperation}
+      token={session.token}
+      workspaceId={workspaceId}
+      isPlatformAdmin={isPlatformAdmin}
+      onClose={() => setHistoryOperation(null)}
+      onChanged={async result => { await refreshMembership(); if (active()) { setNotice(result.message); setNoticeTone(result.state === 'completed' ? 'success' : result.state === 'failed' ? 'error' : 'warning'); } }}
+      onRevoked={() => { setHistoryOperation(null); setError('账号管理范围已变化，请重新加载学员列表。'); }}
+    /> : null}
+    {historyOperation && (!historyOperation.type || historyOperation.type === 'learner_create') && session.token && workspaceId ? <TeachingLearnerCreateDialog
+      actorId={profile?.id}
+      classes={classes}
+      initialOperation={historyOperation}
+      token={session.token}
+      workspaceId={workspaceId}
+      isPlatformAdmin={isPlatformAdmin}
+      onClose={() => setHistoryOperation(null)}
+      onCreated={refreshMembership}
+    /> : null}
     {resetOpen && session.token && workspaceId ? <TeachingPasswordResetDialog learners={resetTargets} returnTo={returnTo} actorId={profile?.id} token={session.token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin}
       onClose={() => { setResetOpen(false); void refreshMembership(); }} onAccepted={() => { setSelected(values => values.filter(learner => !resetTargets.some(target => target.id === learner.id))); void refreshMembership(); }}
       onRevoked={() => { setSelected([]); setError('账号管理范围已变化，请重新加载学员列表。'); }} /> : null}
-    {accountTarget && session.token && workspaceId ? <TeachingLearnerAccountDialog key={`${accountTarget.learner.id}:${accountTarget.action}`} learner={accountTarget.learner} action={accountTarget.action} actorId={profile?.id} token={session.token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} onClose={() => setAccountTarget(null)} onChanged={async result => { await refreshMembership(); if (active()) { setNotice(result.message); setNoticeTone(result.state === 'completed' ? 'success' : result.state === 'failed' ? 'error' : 'warning'); } }} onRevoked={() => { setError('账号管理范围已变化，请重新加载学员列表。'); }} /> : null}
+    {accountTarget && session.token && workspaceId ? <TeachingLearnerAccountDialog key={`${accountTarget.learner.id}:${accountTarget.action}`} learner={accountTarget.learner} action={accountTarget.action} actorId={profile?.id} token={session.token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} returnFocusId={accountTarget.returnFocusId} onClose={() => setAccountTarget(null)} onChanged={async result => { await refreshMembership(); if (active()) { setNotice(result.message); setNoticeTone(result.state === 'completed' ? 'success' : result.state === 'failed' ? 'error' : 'warning'); } }} onRevoked={() => { setError('账号管理范围已变化，请重新加载学员列表。'); }} /> : null}
     {createOpen && session.token && workspaceId ? <TeachingLearnerCreateDialog actorId={profile?.id} fixedClassId={embedded ? routeClassId : undefined} classes={creatableClasses} initialClassId={classFilter === 'all' ? undefined : classFilter} token={session.token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} onClose={() => setCreateOpen(false)} onCreated={refreshMembership} /> : null}
   </section></div>;
 }

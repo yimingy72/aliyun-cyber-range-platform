@@ -177,6 +177,7 @@ export function OpenStackPricingDialog({
     <AdminDialog
       open={open}
       size="wide"
+      className="h-[min(44rem,calc(100dvh-5rem))]"
       title="OpenStack 内部估算单价配置"
       description="配置版本化资源单价。新版本仅对生效时间后的费用生效，历史已出账记录不受影响。"
       pending={saving}

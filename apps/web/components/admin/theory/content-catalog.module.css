@@ -70,14 +70,35 @@
   .compactLabel { display: inline; font-size: .8125rem; color: var(--muted-foreground); }
 }
 
-.sourceDialog:global(.admin-dialog-content) { width: min(66rem, calc(100vw - 3rem)); }
-.sourceLayout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(15rem, 1fr); align-items: start; gap: 16px; }
-.sourceDirectory, .sourceDetails { min-width: 0; display: grid; gap: 8px; }
-.sourceDirectory :global(.admin-paginated-list-body) { max-height: min(26rem, 49dvh); }
+.sourceDialog:global(.admin-dialog-content) {
+  width: min(66rem, calc(100vw - 3rem));
+  height: min(44rem, calc(100dvh - 5rem));
+}
+.sourceDialog > :global(.admin-dialog-body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.sourceLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(15rem, 1fr);
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  gap: 16px;
+}
+.sourceDirectory, .sourceDetails { min-width: 0; min-height: 0; display: grid; gap: 8px; }
+.sourceDirectory { grid-template-rows: auto minmax(0, 1fr); height: 100%; }
+.sourceDirectory :global(.admin-paginated-list) { min-height: 0; height: 100%; }
+.sourceDirectory :global(.admin-paginated-list-body) { max-height: none; min-height: 0; }
 .sourceDetails {
   padding-inline-start: 16px;
   border-inline-start: 1px solid var(--border);
   align-content: start;
+  overflow-y: auto;
   font-size: .875rem;
 }
 .sourceDetails > p { color: var(--muted-foreground); }
@@ -105,8 +126,11 @@
   .practicalMetadata { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .resourceField { grid-column: 1 / -1; grid-row: 1; }
   .practicalMetadata:not(:has(> .attachments)) { grid-template-columns: minmax(0, 1fr); }
-  .sourceLayout { grid-template-columns: minmax(0,1fr); }
-  .sourceDetails { padding-inline-start: 0; border-inline-start: 0; }
+  .sourceDialog > :global(.admin-dialog-body) { overflow: auto; }
+  .sourceLayout { grid-template-columns: minmax(0,1fr); height: auto; align-items: start; }
+  .sourceDirectory { height: auto; }
+  .sourceDirectory :global(.admin-paginated-list-body) { max-height: min(20rem, 42dvh); }
+  .sourceDetails { padding-inline-start: 0; border-inline-start: 0; overflow-y: visible; }
 }
 
 .sourceDirectory :is([data-column-id='publishedAt'], [data-column-id='region']) { white-space: normal; overflow-wrap: anywhere; }

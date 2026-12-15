@@ -42,8 +42,3 @@
 .topology :global(.range-instance-topology-grid:not(:fullscreen)) {
   height: clamp(18rem, 44vh, 32rem);
 }
-
-.list:not(:has(> :global(.admin-paginated-list-footer))) {
-  flex: 0 1 auto;
-  grid-template-rows: minmax(0, auto);
-}

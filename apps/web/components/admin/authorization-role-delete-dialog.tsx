@@ -106,19 +106,20 @@ export function DeleteRoleDialog({ role, token, workspaceId, onClose, onDeleted,
   }
 
   const confirmLabel = impact && impact.total > 0 ? '强制删除角色' : '确认删除';
+  const hasImpactedAccounts = Boolean(impact && impact.total > 0);
   const columns = impact?.items.some(account => account.scopeLabels?.length) ? scopedAccountColumns : [singleAccountColumn];
-  return <AdminDialog open title="删除角色" pending={deleting} initialFocusRef={cancel} returnFocusId={`role-actions-${role.id}`}
+  return <AdminDialog open title="删除角色" className={hasImpactedAccounts ? 'h-[min(32rem,calc(100dvh-5rem))] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden' : undefined} pending={deleting} initialFocusRef={cancel} returnFocusId={`role-actions-${role.id}`}
     onOpenChange={open => { if (!open) onClose(); }}
     footer={<><Button ref={cancel} variant="outline" disabled={deleting} onClick={onClose}>取消</Button>
       <Button variant="destructive" disabled={!impact || loading || deleting} onClick={() => void remove()}>{deleting ? '正在删除…' : confirmLabel}</Button></>}>
-    <div className="grid gap-3 text-sm">
+    <div className={hasImpactedAccounts ? 'flex min-h-0 flex-1 flex-col gap-3 text-sm' : 'grid gap-3 text-sm'}>
       <p className="break-words">删除自定义角色「{name}」？只撤销该角色的授权，账号和其他角色保留。</p>
       {loading && !impact && <p role="status" className="text-muted-foreground">正在核对删除影响…</p>}
       {error && <AdminNotice tone="error" actions={<Button variant="outline" size="sm" onClick={() => void loadImpact()}>重新核对</Button>}>{error}</AdminNotice>}
       {impact && (impact.total === 0 ? <p className="text-muted-foreground">没有受影响的账号。</p> :
-        <section aria-label="受影响的账号" className="grid gap-2">
+        <section aria-label="受影响的账号" className="flex min-h-0 flex-1 flex-col gap-2">
           <h3 className="font-semibold">受影响的账号（{impact.total} 个）</h3>
-          <AdminPaginatedList className="[&_.admin-paginated-list-body]:max-h-72"
+          <AdminPaginatedList className="min-h-0 flex-1"
             footer={impact.total > impact.pageSize ? <AdminPaginationControls label="受影响账号分页" pageSize={impact.pageSize}
               isPending={loading} pagination={getPagination(impact.total, impact.page, impact.pageSize)} onPageSelect={page => { if (!deleting) void loadImpact(page, impact); }} /> : null}>
             <AdminDataTable label="受影响账号名单" columns={columns} isRefreshing={loading}>{visibleColumns => impact.items.map(account =>

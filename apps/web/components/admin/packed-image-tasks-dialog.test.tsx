@@ -5,7 +5,7 @@ import type { PackedImageTask } from '@/lib/admin-types';
 
 const api = vi.hoisted(() => ({ list: vi.fn(), verify: vi.fn() }));
 vi.mock('@/lib/admin-api', () => ({ fetchPackedImageTasks: api.list, verifyPackedImageTask: api.verify }));
-vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => null }));
+vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => null, cloudProviderLabel: () => '阿里云' }));
 import { PackedImageTasksDialog } from './packed-image-tasks-dialog';
 
 const task: PackedImageTask = {

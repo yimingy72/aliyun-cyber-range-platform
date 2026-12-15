@@ -115,6 +115,10 @@
   max-height: calc(100dvh - 4rem);
 }
 
+.paperDialog:global(.admin-dialog-content) {
+  height: min(44rem, calc(100dvh - 5rem));
+}
+
 .paperDialog:global(.admin-dialog-content) > :global(.admin-dialog-header),
 .readingDialog:global(.admin-dialog-content) > :global(.admin-dialog-header) {
   padding-inline-end: 3.5rem;
@@ -132,19 +136,24 @@
 
 .pickerDialog > :global(.admin-dialog-body),
 .picker {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   height: 100%;
 }
 
+.pickerDialog > :global(.admin-dialog-body) {
+  overflow: hidden;
+}
+
 .picker {
-  display: flex;
-  flex-direction: column;
   gap: 8px;
 }
 
 .candidates {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
+  height: 100%;
 }
 
 .candidates > :global(.admin-paginated-list-body) {
@@ -231,15 +240,30 @@
   background: color-mix(in srgb, var(--accent) 22%, var(--card));
 }
 
-.paperDialog > :global(.admin-dialog-body):has(.editor),
+.paperDialog > :global(.admin-dialog-body),
 .editor {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  height: 100%;
 }
 
 .paperDialog > :global(.admin-dialog-body):has(.editor) { overflow: hidden; }
-.editor > :global([data-slot='admin-data-table-frame']) { display: flex; min-height: 0; container-type: inline-size; }
+.editor { flex: 1 1 auto; }
+.editor > :global([data-slot='admin-data-table-frame']) {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  container-type: inline-size;
+}
+.editor > :global([data-slot='admin-data-table-frame']) > :global([data-slot='table-container']) {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
 
 [data-column-level='primary'] .compactMeta { display: block; }
 [data-column-level='primary'] .candidateTitle { flex-wrap: wrap; gap: 2px 8px; }

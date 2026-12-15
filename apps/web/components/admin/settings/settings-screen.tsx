@@ -21,6 +21,7 @@ import { usePlatformTheme } from '../platform-theme-menu';
 import { AdminWorkbenchControls } from '../shared/admin-workbench-controls';
 import { AdminPageHeader } from '../shared/admin-page-header';
 import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
+import { AdminPaginatedList } from '../shared/admin-paginated-list';
 import { TableLoadingState } from '../shared/table-loading-state';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
 import { AdminDialog } from '../shared/admin-dialog';
@@ -179,7 +180,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   const refreshAction = <Button aria-label="刷新账号" disabled={isLoading || isBusy} size="icon-sm" variant="ghost" onClick={() => setRefresh(value => value + 1)}><RefreshCw aria-hidden="true" /></Button>;
   const bindAction = canBind ? <Button id="range-bind-cloud-account" aria-label={'绑定' + cloudProviderLabel(provider) + '账号'} disabled={isBusy} onClick={() => { setEditing(null); setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setShowForm(true); setActionError(null); setSuccess(null); }}><Plus aria-hidden="true" />绑定账号</Button> : null;
 
-  return <div className="admin-screen"><section data-workbench-directory="" className="admin-workbench-surface">
+  return <div className="admin-screen admin-pagination-screen"><section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title="基础配置" description="镜像按可访问区域同步。"
       action={bindAction} overview={{ metrics: [
         { label: '阿里云', tone: 'green', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'alibaba_cloud').length },
@@ -189,7 +190,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
     <AdminWorkbenchControls title="云账号清单" views={providerTabs} actions={refreshAction} />
     {actionError && !showForm ? <AdminNotice tone="error" className="mt-4">{actionError}</AdminNotice> : null}
     {isPageActive ? <AdminActionNotice message={success} onDismiss={() => setSuccess(null)} /> : null}
-    <div className="mt-4"><AdminDataTable columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
+    <AdminPaginatedList className="mt-4"><AdminDataTable columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
       {(allColumns, visibleColumns) => isLoading ? <TableLoadingState columnCount={allColumns.length} rowCount={3} label="正在加载绑定云账号" /> : error ? <AdminDataTableState columns={allColumns} title="云账号加载失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} /> : !visible.length ? <AdminDataTableState columns={allColumns} title={`尚未绑定${cloudProviderLabel(provider)}账号`} description={canBind ? '点击“绑定账号”添加。' : '联系平台管理员绑定云账号。'} variant="empty" /> : visible.map(workspace => {
         const context = workspace.contexts.find(item => item.id === workspace.activeCloudAccountContextId) ?? workspace.contexts[0];
         const selected = workspace.id === current?.workspace?.id;
@@ -227,7 +228,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
           </div>}
         </AdminDataTableCell>)}</TableRow>;
       })}
-    </AdminDataTable></div>
+    </AdminDataTable></AdminPaginatedList>
     {backupSpace && session.token && isPageActive && <PlatformBackupSheet key={`${source}:${backupSpace.id}`} apiBaseUrl={apiBaseUrl} token={session.token}
       workspaceId={backupSpace.id} name={backupSpace.displayName} provider={backupSpace.provider} onClose={() => setBackupTarget(null)} />}
     {bucketTarget && current?.workspace?.id === bucketTarget.workspaceId && session.token && isPageActive && <ImportBucketForm key={`${source}:${bucketTarget.workspaceId}`} initial={bucketTarget.name} returnFocusId={`range-cloud-account-menu-${bucketTarget.workspaceId}`}
