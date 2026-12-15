@@ -92,6 +92,13 @@ describe('platform-port-mappings shared helpers and UI', () => {
     });
   });
 
+  it('shortens TCP :port labels to :port in showAll mode for compact display', () => {
+    render(<PlatformMappedEntryCell entries={SAMPLE_VM_ENTRIES} showAll />);
+
+    expect(screen.getByText('localhost:32001 (SSH)')).toBeTruthy();
+    expect(screen.getByText('localhost:32002 (:80)')).toBeTruthy();
+  });
+
   it('renders single container TCP entry as localhost:32002 (TCP)', () => {
     render(
       <TooltipProvider>

@@ -31,6 +31,10 @@ export function formatPlatformAccessBadgeTag(entry: PlatformAccessEntry): string
   if (/^(SSH|RDP)$/i.test(rawLabel)) {
     return rawLabel.toUpperCase();
   }
+  const tcpPortMatch = /^TCP\s*:(\d+)$/i.exec(rawLabel);
+  if (tcpPortMatch) {
+    return `:${tcpPortMatch[1]}`;
+  }
   if (rawLabel) {
     return rawLabel;
   }
@@ -301,7 +305,7 @@ export function ManagePortMappingsDialog({
   }
 
   async function handleDelete(entry: PlatformAccessEntry) {
-    if (deletingId) return;
+    if (deletingId || !canControl) return;
     setDeletingId(entry.id);
     setError(null);
     try {
