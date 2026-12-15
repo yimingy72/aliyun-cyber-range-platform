@@ -137,7 +137,11 @@ describe('OpenStack internal estimate billing & versioned pricing config', () =>
       currentVersion: null,
       versions: [],
     });
-    flavorsMock.mockResolvedValue([{ id: 'flv-1', name: 'm1.medium', vcpus: 2, ram: 4096, disk: 40 }]);
+    flavorsMock.mockResolvedValue([
+      { id: 'flv-3', name: 'cr.4c8g', vcpus: 4, ram: 8192, disk: 60 },
+      { id: 'flv-1', name: 'cr.1c1g', vcpus: 1, ram: 1024, disk: 10 },
+      { id: 'flv-2', name: 'm1.medium', vcpus: 2, ram: 4096, disk: 40 },
+    ]);
     pricingPostMock.mockResolvedValue({ id: 'pv-1', version: 1 });
   });
 
@@ -154,6 +158,10 @@ describe('OpenStack internal estimate billing & versioned pricing config', () =>
     fireEvent.click(screen.getByRole('button', { name: '单价配置' }));
     const dialog = await screen.findByRole('dialog', { name: 'OpenStack 内部估算单价配置' });
     await waitFor(() => expect(within(dialog).getByLabelText(/m1\.medium/)).toBeTruthy());
+    const flavorLabels = Array.from(dialog.querySelectorAll('label[for^="flavor-price-"]')).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(flavorLabels).toEqual(['cr.1c1g (1C/1G)', 'm1.medium (2C/4G)', 'cr.4c8g (4C/8G)']);
 
     fireEvent.change(within(dialog).getByLabelText(/m1\.medium/), { target: { value: '0.35' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '发布新价格版本' }));

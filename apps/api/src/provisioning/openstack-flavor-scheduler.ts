@@ -36,6 +36,7 @@ export type OpenStackFlavorHostRequest = {
   vcpus?: number;
   memoryGiB?: number;
   systemDiskGiB?: number;
+  minimumDiskGiB?: number;
   bootFromVolume?: boolean;
   flavorId?: string;
   flavorName?: string;
@@ -47,6 +48,7 @@ export type OpenStackSelectedFlavor = {
   vcpus: number;
   ramMiB: number;
   diskGiB: number;
+  bootFromVolume?: boolean;
 };
 
 export type OpenStackImageAvailability = {
@@ -60,7 +62,57 @@ export type OpenStackImageAvailability = {
 export type OpenStackFlavorSchedulerClient = Pick<
   OpenStackClient,
   'listFlavors' | 'getComputeLimits'
->;
+> &
+  Partial<Pick<OpenStackClient, 'hasService'>>;
+
+export async function probeOpenStackCinderAvailability(
+  client: Partial<Pick<OpenStackClient, 'hasService'>> | null | undefined,
+  regionId?: string,
+): Promise<boolean | undefined> {
+  if (!client || typeof client.hasService !== 'function') {
+    return undefined;
+  }
+  return client.hasService('volumev3', regionId).catch(() => false);
+}
+
+export function shouldBootOpenStackHostFromVolume(input: {
+  configuredBootFromVolume?: boolean;
+  cinderAvailable?: boolean;
+  flavorDiskGiB: number;
+  systemDiskGiB?: number;
+  minimumDiskGiB?: number;
+}): boolean {
+  if (input.configuredBootFromVolume === true) {
+    return true;
+  }
+  const flavorDisk = Number.isFinite(input.flavorDiskGiB) ? input.flavorDiskGiB : 0;
+  const requestedDisk =
+    typeof input.systemDiskGiB === 'number' &&
+    Number.isFinite(input.systemDiskGiB) &&
+    input.systemDiskGiB > 0
+      ? Math.ceil(input.systemDiskGiB)
+      : undefined;
+  const minimumDisk =
+    typeof input.minimumDiskGiB === 'number' &&
+    Number.isFinite(input.minimumDiskGiB) &&
+    input.minimumDiskGiB > 0
+      ? Math.ceil(input.minimumDiskGiB)
+      : undefined;
+  const needsVolumeBoot =
+    flavorDisk === 0 ||
+    (requestedDisk !== undefined && requestedDisk !== flavorDisk) ||
+    (minimumDisk !== undefined && flavorDisk < minimumDisk);
+  if (!needsVolumeBoot) {
+    return false;
+  }
+  if (input.cinderAvailable === true) {
+    return true;
+  }
+  if (input.cinderAvailable === undefined && input.configuredBootFromVolume !== false) {
+    return true;
+  }
+  return false;
+}
 
 export type OpenStackImageLookupClient = Pick<OpenStackClient, 'getImage'>;
 
@@ -145,12 +197,22 @@ function chooseFlavorForHost(
   host: OpenStackFlavorHostRequest,
   enabledFlavors: OpenStackFlavor[],
   regionId: string,
-): OpenStackFlavor {
-  const bootFromVolume = host.bootFromVolume === true;
+  cinderAvailable?: boolean,
+): { flavor: OpenStackFlavor; bootFromVolume: boolean } {
+  const configuredBootFromVolume = host.bootFromVolume;
   const requestedDiskGiB =
     typeof host.systemDiskGiB === 'number' && Number.isFinite(host.systemDiskGiB) && host.systemDiskGiB > 0
       ? Math.ceil(host.systemDiskGiB)
       : 0;
+  const minimumDiskGiB =
+    typeof host.minimumDiskGiB === 'number' && Number.isFinite(host.minimumDiskGiB) && host.minimumDiskGiB > 0
+      ? Math.ceil(host.minimumDiskGiB)
+      : 0;
+  const requiredLocalDiskGiB = Math.max(requestedDiskGiB, minimumDiskGiB);
+  const canAutoBootFromVolume =
+    configuredBootFromVolume === true ||
+    cinderAvailable === true ||
+    (cinderAvailable === undefined && configuredBootFromVolume !== false);
 
   const explicitId = host.flavorId?.trim();
   const explicitName = host.flavorName?.trim();
@@ -164,12 +226,19 @@ function chooseFlavorForHost(
       const target = explicitName || explicitId;
       throw new Error(`主机 ${host.key} 指定的 OpenStack Flavor「${target}」在区域 ${regionId} 不存在或已禁用。`);
     }
-    if (!bootFromVolume && matched.disk > 0 && requestedDiskGiB > 0 && matched.disk < requestedDiskGiB) {
+    const effectiveBootFromVolume = shouldBootOpenStackHostFromVolume({
+      configuredBootFromVolume,
+      cinderAvailable,
+      flavorDiskGiB: matched.disk,
+      systemDiskGiB: requestedDiskGiB || undefined,
+      minimumDiskGiB: minimumDiskGiB || undefined,
+    });
+    if (!effectiveBootFromVolume && matched.disk > 0 && requiredLocalDiskGiB > 0 && matched.disk < requiredLocalDiskGiB) {
       throw new Error(
-        `主机 ${host.key} 指定的 OpenStack Flavor「${matched.name}」本地根盘（${matched.disk} GiB）小于所需系统盘（${requestedDiskGiB} GiB），请启用从卷启动或选择更大规格。`,
+        `主机 ${host.key} 指定的 OpenStack Flavor「${matched.name}」本地根盘（${matched.disk} GiB）小于所需系统盘（${requiredLocalDiskGiB} GiB），请启用从卷启动或选择更大规格。`,
       );
     }
-    return matched;
+    return { flavor: matched, bootFromVolume: effectiveBootFromVolume };
   }
 
   const reqVcpus = host.vcpus ?? 2;
@@ -182,14 +251,14 @@ function chooseFlavorForHost(
   const candidates = enabledFlavors.filter((flavor) => {
     if (flavor.vcpus < reqVcpus) return false;
     if (flavor.ram < reqRamMiB) return false;
-    if (!bootFromVolume && requestedDiskGiB > 0 && flavor.disk > 0 && flavor.disk < requestedDiskGiB) {
+    if (!canAutoBootFromVolume && requiredLocalDiskGiB > 0 && flavor.disk > 0 && flavor.disk < requiredLocalDiskGiB) {
       return false;
     }
     return true;
   });
 
   if (candidates.length === 0) {
-    const diskText = !bootFromVolume && requestedDiskGiB > 0 ? ` / ${requestedDiskGiB} GiB 本地根盘` : '';
+    const diskText = !canAutoBootFromVolume && requiredLocalDiskGiB > 0 ? ` / ${requiredLocalDiskGiB} GiB 本地根盘` : '';
     throw new Error(
       `OpenStack 区域 ${regionId} 未找到满足主机 ${host.key}（${reqVcpus} vCPU / ${reqMemoryGiB} GiB 内存${diskText}）的可用 Flavor。`,
     );
@@ -208,10 +277,17 @@ function chooseFlavorForHost(
     const rightExtraRam = right.ram - reqRamMiB;
     if (leftExtraRam !== rightExtraRam) return leftExtraRam - rightExtraRam;
 
-    if (!bootFromVolume) {
-      const leftDiskOver = left.disk > 0 ? Math.max(0, left.disk - requestedDiskGiB) : 0;
-      const rightDiskOver = right.disk > 0 ? Math.max(0, right.disk - requestedDiskGiB) : 0;
-      if (leftDiskOver !== rightDiskOver) return leftDiskOver - rightDiskOver;
+    if (configuredBootFromVolume !== true && requiredLocalDiskGiB > 0) {
+      if (requestedDiskGiB > 0) {
+        const leftExactDisk = left.disk === requestedDiskGiB ? 0 : 1;
+        const rightExactDisk = right.disk === requestedDiskGiB ? 0 : 1;
+        if (leftExactDisk !== rightExactDisk) return leftExactDisk - rightExactDisk;
+      }
+      if (!canAutoBootFromVolume) {
+        const leftDiskOver = left.disk > 0 ? Math.max(0, left.disk - requiredLocalDiskGiB) : 0;
+        const rightDiskOver = right.disk > 0 ? Math.max(0, right.disk - requiredLocalDiskGiB) : 0;
+        if (leftDiskOver !== rightDiskOver) return leftDiskOver - rightDiskOver;
+      }
     }
 
     const nameOrder = left.name.localeCompare(right.name);
@@ -219,13 +295,21 @@ function chooseFlavorForHost(
     return left.id.localeCompare(right.id);
   });
 
-  return candidates[0];
+  const chosen = candidates[0];
+  const effectiveBootFromVolume = shouldBootOpenStackHostFromVolume({
+    configuredBootFromVolume,
+    cinderAvailable,
+    flavorDiskGiB: chosen.disk,
+    systemDiskGiB: requestedDiskGiB || undefined,
+    minimumDiskGiB: minimumDiskGiB || undefined,
+  });
+  return { flavor: chosen, bootFromVolume: effectiveBootFromVolume };
 }
 
 export async function selectOpenStackHostFlavors(
   account: ResolvedProvisioningRuntimeConfig,
   hosts: OpenStackFlavorHostRequest[],
-  options: { client?: OpenStackFlavorSchedulerClient } = {},
+  options: { client?: OpenStackFlavorSchedulerClient; cinderAvailable?: boolean } = {},
 ): Promise<Record<string, OpenStackSelectedFlavor>> {
   if (hosts.length === 0) {
     return {};
@@ -233,14 +317,18 @@ export async function selectOpenStackHostFlavors(
 
   const client = options.client ?? createOpenStackClientForProvisioning(account);
   const regionId = account.defaultRegion;
-  const defaultBootFromVolume = account.providerConfig?.bootFromVolume === true;
+  const defaultBootFromVolume = account.providerConfig?.bootFromVolume;
 
   let flavors: OpenStackFlavor[];
   let limits: OpenStackComputeLimits;
+  let cinderAvailable: boolean | undefined = options.cinderAvailable;
   try {
-    [flavors, limits] = await Promise.all([
+    [flavors, limits, cinderAvailable] = await Promise.all([
       client.listFlavors(regionId),
       client.getComputeLimits(regionId),
+      options.cinderAvailable !== undefined
+        ? Promise.resolve(options.cinderAvailable)
+        : probeOpenStackCinderAvailability(client, regionId),
     ]);
   } catch (error) {
     throw formatOpenStackError('Flavor 与配额查询', error);
@@ -257,15 +345,21 @@ export async function selectOpenStackHostFlavors(
   for (const host of hosts) {
     const resolvedHost: OpenStackFlavorHostRequest = {
       ...host,
-      bootFromVolume: host.bootFromVolume ?? defaultBootFromVolume,
+      bootFromVolume: host.bootFromVolume !== undefined ? host.bootFromVolume : defaultBootFromVolume,
     };
-    const chosen = chooseFlavorForHost(resolvedHost, enabledFlavors, regionId);
+    const { flavor: chosen, bootFromVolume } = chooseFlavorForHost(
+      resolvedHost,
+      enabledFlavors,
+      regionId,
+      cinderAvailable,
+    );
     const entry: OpenStackSelectedFlavor = {
       flavorId: chosen.id,
       flavorName: chosen.name,
       vcpus: chosen.vcpus,
       ramMiB: chosen.ram,
       diskGiB: chosen.disk,
+      bootFromVolume,
     };
     selected[host.key] = entry;
     selectedList.push(entry);

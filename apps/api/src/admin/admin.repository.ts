@@ -239,6 +239,7 @@ export type SingleInstanceConfig = {
   cpu: number;
   memory: number;
   systemDiskSize: number;
+  bootFromVolume?: boolean;
   remark?: string | null;
   assignedVswitchId?: string | null;
 };

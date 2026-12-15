@@ -13,6 +13,7 @@ import { decryptCloudCredential, encryptCloudCredential, readCloudCredentialEncr
 import { OpenStackClient, OpenStackRequestError } from './openstack-client';
 import {
   sanitizeOpenStackProviderConfig,
+  sortOpenStackFlavors,
   type OpenStackAvailabilityZone,
   type OpenStackComputeLimits,
   type OpenStackFlavor,
@@ -472,7 +473,7 @@ export class CloudAccountContextsService {
         selectedRegionId,
         availabilityZones,
         externalNetworks,
-        flavors,
+        flavors: sortOpenStackFlavors(flavors),
         ...(computeLimits ? { computeLimits } : {}),
         ...(validation.clockSkewSeconds !== undefined ? { clockSkewSeconds: validation.clockSkewSeconds } : {}),
         ...(validation.clockSkewWarning ? { clockSkewWarning: validation.clockSkewWarning } : {}),
@@ -543,7 +544,7 @@ export class CloudAccountContextsService {
     }
     const client = this.createOpenStackClientFromCredentials(context, targetRegion);
     try {
-      const flavors = await client.listFlavors(targetRegion);
+      const flavors = sortOpenStackFlavors(await client.listFlavors(targetRegion));
       return { provider: 'openstack', cloudAccountContextId: context.id, regionId: targetRegion, flavors };
     } catch (error) {
       if (error instanceof OpenStackRequestError) {

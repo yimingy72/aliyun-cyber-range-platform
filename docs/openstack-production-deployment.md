@@ -178,15 +178,16 @@ swift capabilities 2>/dev/null | grep -E 'tempurl|slo' || echo "Swift not enable
 建议在正式交付前，由云管理员预先创建标准靶机与容器宿主机 Flavor（示例）：
 
 ```bash
-# 常规靶机规格
-openstack flavor create --vcpus 1 --ram 1024  --disk 20 range.1c1g
-openstack flavor create --vcpus 2 --ram 2048  --disk 40 range.2c2g
-openstack flavor create --vcpus 2 --ram 4096  --disk 40 range.2c4g
-openstack flavor create --vcpus 4 --ram 8192  --disk 60 range.4c8g
-
-# 容器宿主机规格（建议本地 NVMe Ephemeral 或独立高性能盘）
-openstack flavor create --vcpus 8  --ram 16384 --disk 100 range.host.8c16g
-openstack flavor create --vcpus 16 --ram 32768 --disk 200 range.host.16c32g
+# 9 档标准公共规格（按 vCPU / 内存升序；平台支持自定义系统盘大小并按需自动启用 Cinder 从卷启动）
+openstack flavor create --public --vcpus 1  --ram 1024  --disk 10  cr.1c1g
+openstack flavor create --public --vcpus 1  --ram 2048  --disk 20  cr.1c2g
+openstack flavor create --public --vcpus 2  --ram 2048  --disk 20  cr.2c2g
+openstack flavor create --public --vcpus 2  --ram 4096  --disk 40  cr.2c4g
+openstack flavor create --public --vcpus 4  --ram 4096  --disk 40  cr.4c4g
+openstack flavor create --public --vcpus 4  --ram 8192  --disk 60  cr.4c8g
+openstack flavor create --public --vcpus 4  --ram 16384 --disk 60  cr.4c16g
+openstack flavor create --public --vcpus 8  --ram 16384 --disk 80  cr.8c16g
+openstack flavor create --public --vcpus 16 --ram 32768 --disk 100 cr.16c32g
 ```
 
 按最大并发班次（例如同时承载 100 名学员、每套拓扑 3 台 VM + 2 张子网 + 1 台路由）提前调高目标项目配额，建议留出 **30% 冗余**：

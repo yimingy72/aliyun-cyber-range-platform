@@ -439,10 +439,22 @@ export class SingleInstanceBatchExecutionService {
       const diskIds = inventoryDiskIds(current?.resourceSummary ?? instance.resourceSummary);
       if (!diskIds.length) return;
       const client = createOpenStackClientForProvisioning(account);
-      const volumes = await Promise.all(diskIds.map((id) => client.getVolume(id, account.defaultRegion)));
-      const remaining = volumes.filter((vol): vol is NonNullable<typeof vol> => Boolean(vol)).map((vol) => vol.id);
-      if (remaining.length) {
-        throw new Error(`OpenStack Cinder volumes remain after instance deletion: ${remaining.join(', ')}`);
+      const maxAttempts = 20;
+      const pollIntervalMs = Math.min(readDestroyRetryIntervalMs(), 1_000);
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const volumes = await Promise.all(diskIds.map((id) => client.getVolume(id, account.defaultRegion)));
+        const remaining = volumes.filter((vol): vol is NonNullable<typeof vol> => Boolean(vol));
+        if (!remaining.length) return;
+        const allTransitional = remaining.every((vol) => {
+          const status = (vol.status ?? '').toLowerCase();
+          return status === 'deleting' || status === 'detaching' || status === 'in-use';
+        });
+        if (!allTransitional || attempt === maxAttempts - 1) {
+          throw new Error(
+            `OpenStack Cinder volumes remain after instance deletion: ${remaining.map((vol) => vol.id).join(', ')}`,
+          );
+        }
+        await sleep(pollIntervalMs);
       }
       return;
     }

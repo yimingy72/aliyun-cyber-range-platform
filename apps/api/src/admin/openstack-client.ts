@@ -11,6 +11,7 @@ import {
   normalizeOpenStackAuthUrl,
   normalizeOpenStackKeystoneV3Url,
   rewriteNoVncConsoleUrl,
+  sortOpenStackFlavors,
   type OpenStackAuthSession,
   type OpenStackAvailabilityZone,
   type OpenStackCatalogEndpoint,
@@ -864,6 +865,11 @@ export class OpenStackClient {
     return resolved;
   }
 
+  async hasService(serviceType: OpenStackServiceType, regionId?: string): Promise<boolean> {
+    const session = await this.authenticate();
+    return this.tryResolveEndpoint(session, serviceType, regionId) !== null;
+  }
+
   // ==================== Compute (Nova) ====================
 
   async listAvailabilityZones(regionId?: string): Promise<OpenStackAvailabilityZone[]> {
@@ -937,7 +943,7 @@ export class OpenStackClient {
       nextUrl = link?.href && link.href !== currentUrl ? this.resolveNextLink(base, link.href, 'compute', 'listFlavors') : null;
     }
 
-    return results;
+    return sortOpenStackFlavors(results);
   }
 
   async getComputeLimits(regionId?: string): Promise<OpenStackComputeLimits> {
@@ -1092,14 +1098,14 @@ export class OpenStackClient {
     const rebuildExtraSecrets: string[] = [];
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (action === 'rebuild') {
+      // Compute API >= 2.93 supports volume-backed (BFV) rebuild with Cinder reimage as well as user_data (>= 2.57).
+      headers['OpenStack-API-Version'] = 'compute 2.93';
       if (options.rebuild?.adminPass) {
         rebuildExtraSecrets.push(options.rebuild.adminPass);
       }
       if (options.rebuild?.userData) {
         const encoded = encodeNovaUserDataBase64(options.rebuild.userData);
         const collapsed = options.rebuild.userData.replace(/\s+/g, ' ').trim();
-        // Nova rebuild user_data requires Compute API microversion >= 2.57.
-        headers['OpenStack-API-Version'] = 'compute 2.57';
         rebuildExtraSecrets.push(options.rebuild.userData, encoded);
         if (collapsed && collapsed !== options.rebuild.userData) {
           rebuildExtraSecrets.push(collapsed);
@@ -1107,16 +1113,42 @@ export class OpenStackClient {
       }
     }
 
-    const response = await this.authedRequest({
-      method: 'POST',
-      url,
-      headers,
-      body: JSON.stringify(payload),
-      service: 'compute',
-      operation: `serverAction:${action}`,
-      ...(rebuildExtraSecrets.length ? { extraSecrets: rebuildExtraSecrets } : {}),
-    });
-    void response.body?.cancel();
+    try {
+      const response = await this.authedRequest({
+        method: 'POST',
+        url,
+        headers,
+        body: JSON.stringify(payload),
+        service: 'compute',
+        operation: `serverAction:${action}`,
+        ...(rebuildExtraSecrets.length ? { extraSecrets: rebuildExtraSecrets } : {}),
+      });
+      void response.body?.cancel();
+    } catch (error) {
+      if (
+        action === 'rebuild' &&
+        error instanceof OpenStackRequestError &&
+        error.status === 406
+      ) {
+        // Older Nova clusters (< 2.93) reject 2.93 with 406 Not Acceptable; fall back to 2.57 (for user_data) or default.
+        const fallbackHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (options.rebuild?.userData) {
+          fallbackHeaders['OpenStack-API-Version'] = 'compute 2.57';
+        }
+        const fallbackResponse = await this.authedRequest({
+          method: 'POST',
+          url,
+          headers: fallbackHeaders,
+          body: JSON.stringify(payload),
+          service: 'compute',
+          operation: `serverAction:${action}`,
+          ...(rebuildExtraSecrets.length ? { extraSecrets: rebuildExtraSecrets } : {}),
+        });
+        void fallbackResponse.body?.cancel();
+        return;
+      }
+      throw error;
+    }
   }
 
   async createServerImage(

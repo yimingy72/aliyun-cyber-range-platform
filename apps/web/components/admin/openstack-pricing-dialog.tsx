@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { createOpenStackPricingVersion, fetchOpenStackFlavors, fetchOpenStackPricing } from '@/lib/admin-api';
 import { formatAdminDateTime } from '@/lib/admin-screen';
+import { sortOpenStackFlavors } from '@/lib/openstack-flavors';
 import type {
   CloudAccountContext,
   OpenStackDiscoveryPayload,
@@ -39,13 +40,16 @@ function createDraftFromVersion(
   version: OpenStackPricingVersion | null,
   flavors: OpenStackDiscoveryPayload['flavors'],
 ): PricingDraft {
+  const sortedFlavors = sortOpenStackFlavors(Array.isArray(flavors) ? flavors : []);
   const flavorPrices: Record<string, string> = {};
-  for (const flavor of Array.isArray(flavors) ? flavors : []) {
+  for (const flavor of sortedFlavors) {
     flavorPrices[flavor.name] = version?.flavorPricesJson?.[flavor.name] ?? '';
   }
   if (version?.flavorPricesJson) {
     for (const [key, value] of Object.entries(version.flavorPricesJson)) {
-      flavorPrices[key] = value;
+      if (!(key in flavorPrices)) {
+        flavorPrices[key] = value;
+      }
     }
   }
   return {
@@ -102,9 +106,10 @@ export function OpenStackPricingDialog({
           ? fetchOpenStackFlavors(apiBaseUrl, token, activeContext.id, activeContext.regionId).catch(() => [])
           : Promise.resolve([]),
       ]);
+      const sortedFlavors = sortOpenStackFlavors(flavorRes);
       setData(pricingRes);
-      setFlavors(flavorRes);
-      setDraft(createDraftFromVersion(pricingRes.currentVersion, flavorRes));
+      setFlavors(sortedFlavors);
+      setDraft(createDraftFromVersion(pricingRes.currentVersion, sortedFlavors));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '加载 OpenStack 单价配置失败。');
     } finally {
@@ -171,7 +176,15 @@ export function OpenStackPricingDialog({
     setCustomFlavorName('');
   }
 
-  const flavorNames = Object.keys(draft.flavorPrices);
+  const flavorOrderMap = new Map(sortOpenStackFlavors(flavors).map((flavor, index) => [flavor.name, index]));
+  const flavorNames = Object.keys(draft.flavorPrices).sort((left, right) => {
+    const leftIdx = flavorOrderMap.get(left);
+    const rightIdx = flavorOrderMap.get(right);
+    if (leftIdx !== undefined && rightIdx !== undefined) return leftIdx - rightIdx;
+    if (leftIdx !== undefined) return -1;
+    if (rightIdx !== undefined) return 1;
+    return left.localeCompare(right);
+  });
 
   return (
     <AdminDialog

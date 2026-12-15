@@ -63,6 +63,7 @@ import {
   assertOpenStackNetworkAndVolumeQuotas,
   createOpenStackClientForProvisioning,
   estimateOpenStackRangeQuotaDemand,
+  probeOpenStackCinderAvailability,
   selectOpenStackHostFlavors,
 } from './openstack-flavor-scheduler';
 import { buildOpenStackRunnerEnv } from './openstack-runner-env';
@@ -331,6 +332,7 @@ type HostInstanceResolutionHint = {
   instanceTypePolicyKey?: string;
   requestedCpu?: number;
   requestedMemoryGiB?: number;
+  requestedSystemDiskGiB?: number;
   finalInstanceType?: string;
   finalImageId?: string;
   instanceTypeStrategy?: {
@@ -2389,7 +2391,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         ? createOpenStackClientForProvisioning(account)
         : null;
 
-    const [imageMetaResult, portForwardingSupportedResult, neutronTagsSupportedResult] = await Promise.allSettled([
+    const [imageMetaResult, portForwardingSupportedResult, neutronTagsSupportedResult, cinderAvailableResult] = await Promise.allSettled([
       addedHosts.length > 0 && openStackClient
         ? assertOpenStackImagesAvailable(
             account,
@@ -2403,6 +2405,9 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       openStackClient
         ? openStackClient.hasExtension('tag', account.defaultRegion).catch(() => true)
         : Promise.resolve(options.priorVariables?.enable_neutron_tags !== false),
+      addedHosts.length > 0 && openStackClient
+        ? probeOpenStackCinderAvailability(openStackClient, account.defaultRegion)
+        : Promise.resolve(undefined),
     ]);
     if (imageMetaResult.status === 'rejected') throw imageMetaResult.reason;
     if (portForwardingSupportedResult.status === 'rejected') throw portForwardingSupportedResult.reason;
@@ -2410,6 +2415,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     const portForwardingSupported = portForwardingSupportedResult.value;
     const neutronTagsSupported =
       neutronTagsSupportedResult.status === 'fulfilled' ? neutronTagsSupportedResult.value : true;
+    const cinderAvailable =
+      cinderAvailableResult.status === 'fulfilled' ? cinderAvailableResult.value : undefined;
 
     const hostSystemDiskSizes: Record<string, number> = Object.fromEntries(
       plan.hostDefinitions.map((host) => {
@@ -2418,11 +2425,16 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           return [host.key, priorHost?.system_disk_size ?? defaultDiskSize];
         }
         const minDisk = imageMeta[images[host.key]]?.minimumSystemDiskSize ?? 0;
+        const requestedDisk = hints.get(host.key)?.requestedSystemDiskGiB;
+        if (requestedDisk !== undefined) {
+          return [host.key, Math.max(requestedDisk, minDisk)];
+        }
         return [host.key, Math.max(defaultDiskSize, minDisk)];
       }),
     );
 
     const hostFlavors: Record<string, { flavorId?: string; flavorName?: string; instanceType?: string; vcpus?: number }> = {};
+    const hostBootFromVolume: Record<string, boolean> = {};
     if (addedHosts.length > 0 && openStackClient) {
       const selected = await selectOpenStackHostFlavors(
         account,
@@ -2433,12 +2445,22 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
             runtimeSelections: plan.runtimeSelections.instanceTypePolicies,
           });
           const explicitFlavor = policy.fixedInstanceType ?? hint?.finalInstanceType;
+          const requestedDisk = hint?.requestedSystemDiskGiB;
+          const minDisk = imageMeta[images[host.key]]?.minimumSystemDiskSize ?? 0;
           return {
             key: host.key,
             vcpus: hint?.requestedCpu,
             memoryGiB: hint?.requestedMemoryGiB,
-            systemDiskGiB: hostSystemDiskSizes[host.key],
-            bootFromVolume,
+            systemDiskGiB:
+              requestedDisk !== undefined
+                ? hostSystemDiskSizes[host.key]
+                : bootFromVolume
+                  ? hostSystemDiskSizes[host.key]
+                  : undefined,
+            ...(requestedDisk === undefined && !bootFromVolume && minDisk > 0
+              ? { minimumDiskGiB: minDisk }
+              : {}),
+            ...(bootFromVolume ? { bootFromVolume: true } : {}),
             ...(explicitFlavor
               ? isOpenStackIdentifier(explicitFlavor)
                 ? { flavorId: explicitFlavor }
@@ -2446,7 +2468,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
               : {}),
           };
         }),
-        { client: openStackClient },
+        { client: openStackClient, cinderAvailable },
       );
       for (const [hostKey, flavor] of Object.entries(selected)) {
         hostFlavors[hostKey] = {
@@ -2454,6 +2476,14 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           flavorName: flavor.flavorName,
           vcpus: flavor.vcpus,
         };
+        hostBootFromVolume[hostKey] = flavor.bootFromVolume === true;
+        if (
+          !hostBootFromVolume[hostKey] &&
+          hints.get(hostKey)?.requestedSystemDiskGiB === undefined &&
+          flavor.diskGiB > 0
+        ) {
+          hostSystemDiskSizes[hostKey] = flavor.diskGiB;
+        }
       }
     }
 
@@ -2465,6 +2495,9 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           flavorName: old.flavor_name || undefined,
           instanceType: old.instance_type || undefined,
         };
+        if (typeof old.boot_from_volume === 'boolean') {
+          hostBootFromVolume[old.key] = old.boot_from_volume;
+        }
       }
     }
 
@@ -2509,6 +2542,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       hostUsernames,
       hostWindows,
       hostSystemDiskSizes,
+      hostBootFromVolume,
       hostPortSecurityEnabled,
       hostAllowedAddressPairs,
       tags: input.billingTags ?? {},
@@ -2849,6 +2883,9 @@ function buildHostInstanceResolutionHints(
       ...(typeof hostRecord.instanceType === 'string'
         ? { finalInstanceType: hostRecord.instanceType }
         : {}),
+      ...(typeof hostRecord.systemDiskSize === 'number' && Number.isFinite(hostRecord.systemDiskSize) && hostRecord.systemDiskSize > 0
+        ? { requestedSystemDiskGiB: Math.ceil(hostRecord.systemDiskSize) }
+        : {}),
       ...(finalImageId ? { finalImageId } : {}),
     });
   }
@@ -2866,6 +2903,9 @@ function buildHostInstanceResolutionHints(
       ...existing,
       ...(typeof resource.config.cpu === 'number' ? { requestedCpu: resource.config.cpu } : {}),
       ...(typeof resource.config.memory === 'number' ? { requestedMemoryGiB: resource.config.memory } : {}),
+      ...(typeof resource.config.systemDiskSize === 'number' && Number.isFinite(resource.config.systemDiskSize) && resource.config.systemDiskSize > 0
+        ? { requestedSystemDiskGiB: Math.ceil(resource.config.systemDiskSize) }
+        : {}),
       ...(typeof resource.config.instanceType === 'string'
         ? { finalInstanceType: resource.config.instanceType }
         : {}),
@@ -2887,6 +2927,9 @@ function buildHostInstanceResolutionHints(
     const finalImageId = resolveFinalImageIdFromRecord(nodeData);
     hints.set(node.id, {
       ...existing,
+      ...(typeof nodeData.systemDiskSize === 'number' && Number.isFinite(nodeData.systemDiskSize) && nodeData.systemDiskSize > 0
+        ? { requestedSystemDiskGiB: Math.ceil(nodeData.systemDiskSize) }
+        : {}),
       ...(finalImageId ? { finalImageId } : {}),
     });
   }

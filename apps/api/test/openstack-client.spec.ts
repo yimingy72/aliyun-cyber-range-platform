@@ -821,4 +821,78 @@ describe('OpenStackClient Keystone v3 auth, caching, catalog, and service method
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('sorts listFlavors ascending by vcpus -> ram -> disk -> name across all 9 standard tiers', async () => {
+    const scrambled = [
+      { id: 'u1', name: 'cr.16c32g', vcpus: 16, ram: 32768, disk: 100 },
+      { id: 'u2', name: 'cr.2c4g', vcpus: 2, ram: 4096, disk: 40 },
+      { id: 'u3', name: 'cr.4c16g', vcpus: 4, ram: 16384, disk: 60 },
+      { id: 'u4', name: 'cr.1c2g', vcpus: 1, ram: 2048, disk: 20 },
+      { id: 'u5', name: 'cr.8c16g', vcpus: 8, ram: 16384, disk: 80 },
+      { id: 'u6', name: 'cr.4c4g', vcpus: 4, ram: 4096, disk: 40 },
+      { id: 'u7', name: 'cr.1c1g', vcpus: 1, ram: 1024, disk: 10 },
+      { id: 'u8', name: 'cr.4c8g', vcpus: 4, ram: 8192, disk: 60 },
+      { id: 'u9', name: 'cr.2c2g', vcpus: 2, ram: 2048, disk: 20 },
+    ];
+    const fetchMock = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(jsonResponse({ flavors: scrambled }));
+
+    const client = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: fetchMock,
+    });
+
+    const flavors = await client.listFlavors('RegionOne');
+    expect(flavors.map((f) => f.name)).toEqual([
+      'cr.1c1g',
+      'cr.1c2g',
+      'cr.2c2g',
+      'cr.2c4g',
+      'cr.4c4g',
+      'cr.4c8g',
+      'cr.4c16g',
+      'cr.8c16g',
+      'cr.16c32g',
+    ]);
+    expect(await client.hasService('volumev3', 'RegionOne')).toBe(true);
+  });
+
+  it('sends Compute API microversion 2.93 on rebuild for BFV support and falls back cleanly on 406', async () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const fetchMock = jest
+      .fn<Promise<Response>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(tokenResponse())
+      .mockImplementationOnce(async (_input, init) => {
+        seenHeaders.push({ ...(init?.headers as Record<string, string>) });
+        return jsonResponse({ computeFault: { message: 'Version 2.93 is not supported' } }, 406);
+      })
+      .mockImplementationOnce(async (_input, init) => {
+        seenHeaders.push({ ...(init?.headers as Record<string, string>) });
+        return new Response(null, { status: 202 });
+      });
+
+    const client = new OpenStackClient({
+      authUrl: 'https://keystone.regionone.local:5000/v3',
+      authType: 'application_credential',
+      accessKeyId: 'app-id',
+      accessKeySecret: 'app-secret',
+      regionId: 'RegionOne',
+      fetchImpl: fetchMock,
+    });
+
+    await client.serverAction(
+      SERVER_UUID,
+      'rebuild',
+      { rebuild: { imageRef: IMAGE_UUID, userData: '#cloud-config\n' } },
+      'RegionOne',
+    );
+    expect(seenHeaders[0]?.['OpenStack-API-Version']).toBe('compute 2.93');
+    expect(seenHeaders[1]?.['OpenStack-API-Version']).toBe('compute 2.57');
+  });
 });

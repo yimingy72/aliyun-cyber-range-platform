@@ -2182,10 +2182,15 @@ describe('single instance user-flow regressions', () => {
       ],
     });
     fetchOpenStackFlavorsMock.mockResolvedValue([
-      { id: 'flv-10', name: 'cr.1c1g.10g', vcpus: 1, ram: 1024, disk: 10 },
-      { id: 'flv-20', name: 'cr.2c2g.20g', vcpus: 2, ram: 2048, disk: 20 },
-      { id: 'flv-40', name: 'cr.2c2g.40g', vcpus: 2, ram: 2048, disk: 40 },
-      { id: 'flv-zero', name: 'cr.custom.disk0', vcpus: 4, ram: 4096, disk: 0 },
+      { id: 'flv-16c32g', name: 'cr.16c32g', vcpus: 16, ram: 32768, disk: 100 },
+      { id: 'flv-2c4g', name: 'cr.2c4g', vcpus: 2, ram: 4096, disk: 40 },
+      { id: 'flv-4c16g', name: 'cr.4c16g', vcpus: 4, ram: 16384, disk: 60 },
+      { id: 'flv-1c2g', name: 'cr.1c2g', vcpus: 1, ram: 2048, disk: 20 },
+      { id: 'flv-8c16g', name: 'cr.8c16g', vcpus: 8, ram: 16384, disk: 80 },
+      { id: 'flv-4c4g', name: 'cr.4c4g', vcpus: 4, ram: 4096, disk: 40 },
+      { id: 'flv-1c1g', name: 'cr.1c1g', vcpus: 1, ram: 1024, disk: 10 },
+      { id: 'flv-4c8g', name: 'cr.4c8g', vcpus: 4, ram: 8192, disk: 60 },
+      { id: 'flv-2c2g', name: 'cr.2c2g', vcpus: 2, ram: 2048, disk: 20 },
     ]);
     fetchOpenStackContainerImagesMock.mockResolvedValue({
       registryUrl: 'registry.local',
@@ -2211,27 +2216,38 @@ describe('single instance user-flow regressions', () => {
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
     const dialog = await openCreateDialog();
 
-    // Flavor selector is shown; duplicate CPU/Memory and Disk inputs are hidden for disk > 0 flavors
+    // Flavor selector is shown; duplicate CPU/Memory inputs are hidden; editable 磁盘大小 defaults to 20 G
     await waitFor(() => expect(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' })).toBeTruthy());
     expect(within(dialog).queryByLabelText('CPU')).toBeNull();
     expect(within(dialog).queryByLabelText('内存')).toBeNull();
-    expect(within(dialog).queryByLabelText('磁盘大小')).toBeNull();
+    const diskInput = within(dialog).getByLabelText('磁盘大小') as HTMLInputElement;
+    expect(diskInput.value).toBe('20');
     // Bottom 部署规格 preview row is completely removed
     expect(within(dialog).queryByLabelText('部署规格')).toBeNull();
 
-    // Selecting a disk=0 flavor reveals system disk input; selecting cr.2c2g.40g hides it again
+    // All 9 flavors are rendered in strict ascending order without rigid flavor-disk suffix
     fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
-    fireEvent.click(screen.getByRole('option', { name: /cr\.custom\.disk0/ }));
-    expect(within(dialog).getByLabelText('磁盘大小')).toBeTruthy();
+    const optionTexts = screen.getAllByRole('option').map((el) => el.textContent?.trim() ?? '');
+    expect(optionTexts).toEqual([
+      'cr.1c1g · 1 vCPU / 1 GiB',
+      'cr.1c2g · 1 vCPU / 2 GiB',
+      'cr.2c2g · 2 vCPU / 2 GiB',
+      'cr.2c4g · 2 vCPU / 4 GiB',
+      'cr.4c4g · 4 vCPU / 4 GiB',
+      'cr.4c8g · 4 vCPU / 8 GiB',
+      'cr.4c16g · 4 vCPU / 16 GiB',
+      'cr.8c16g · 8 vCPU / 16 GiB',
+      'cr.16c32g · 16 vCPU / 32 GiB',
+    ]);
 
-    // Small-disk OpenStack flavor (< 20 GiB) is allowed when image minDisk permits
-    fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
-    fireEvent.click(screen.getByRole('option', { name: /cr\.1c1g\.10g/ }));
-    expect(within(dialog).queryByLabelText('磁盘大小')).toBeNull();
+    // Switching flavor to cr.4c8g keeps custom/default 20G disk instead of overwriting with flavor.disk
+    fireEvent.click(screen.getByRole('option', { name: 'cr.4c8g · 4 vCPU / 8 GiB' }));
+    expect((within(dialog).getByLabelText('磁盘大小') as HTMLInputElement).value).toBe('20');
 
+    // Select cr.2c2g and customize system disk to 25 G (> flavor.disk 20 G)
     fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
-    fireEvent.click(screen.getByRole('option', { name: /cr\.2c2g\.40g/ }));
-    expect(within(dialog).queryByLabelText('磁盘大小')).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: 'cr.2c2g · 2 vCPU / 2 GiB' }));
+    fireEvent.change(within(dialog).getByLabelText('磁盘大小'), { target: { value: '25' } });
 
     fireEvent.change(within(dialog).getByLabelText('实例名'), { target: { value: 'os-vm-exact' } });
     fireEvent.change(within(dialog).getByLabelText('到期时间'), { target: { value: '2100-01-01T12:00' } });
@@ -2243,10 +2259,10 @@ describe('single instance user-flow regressions', () => {
         'dev-admin-token',
         expect.objectContaining({
           name: 'os-vm-exact',
-          flavorName: 'cr.2c2g.40g',
+          flavorName: 'cr.2c2g',
           cpu: 2,
           memory: 2,
-          systemDiskSize: 40,
+          systemDiskSize: 25,
         }),
         expect.any(String),
       ),

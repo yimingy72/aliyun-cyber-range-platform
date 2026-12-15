@@ -89,18 +89,39 @@ describe('OpenStack topology compiler, NIC port security, and container node edi
         selectedNode={ecsNode}
         allNodes={[switchNode, ecsNode, containerNode]}
         cloudProvider="openstack"
-        openStackFlavors={[{ id: 'flv-1', name: 'm1.medium', vcpus: 2, ram: 4096, disk: 40 }]}
+        openStackFlavors={[
+          { id: 'flv-3', name: 'cr.4c8g', vcpus: 4, ram: 8192, disk: 60 },
+          { id: 'flv-1', name: 'cr.1c1g', vcpus: 1, ram: 1024, disk: 10 },
+          { id: 'flv-2', name: 'm1.medium', vcpus: 2, ram: 4096, disk: 40 },
+        ]}
         onUpdateNode={onUpdateNode}
       />,
     );
 
     fireEvent.click(screen.getByRole('combobox', { name: 'OpenStack 规格' }));
+    const optionLabels = screen.getAllByRole('option').map((el) => el.textContent?.trim());
+    expect(optionLabels).toEqual([
+      '自动匹配（按 CPU / 内存）',
+      'cr.1c1g · 1 vCPU / 1 GiB',
+      'm1.medium · 2 vCPU / 4 GiB',
+      'cr.4c8g · 4 vCPU / 8 GiB',
+    ]);
     fireEvent.click(screen.getByRole('option', { name: /m1\.medium/ }));
     expect(onUpdateNode).toHaveBeenCalledWith(
       'ecs-1',
       expect.objectContaining({
         instanceType: 'm1.medium',
         instanceTypeStrategy: { mode: 'fixed', instanceType: 'm1.medium' },
+      }),
+    );
+
+    const diskInput = screen.getByLabelText('系统盘大小') as HTMLInputElement;
+    expect(diskInput.value).toBe('20');
+    fireEvent.change(diskInput, { target: { value: '50' } });
+    expect(onUpdateNode).toHaveBeenCalledWith(
+      'ecs-1',
+      expect.objectContaining({
+        systemDiskSize: 50,
       }),
     );
 

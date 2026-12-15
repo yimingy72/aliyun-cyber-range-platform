@@ -13,6 +13,7 @@ import {
   assertOpenStackNetworkAndVolumeQuotas,
   estimateOpenStackRangeQuotaDemand,
   selectOpenStackHostFlavors,
+  shouldBootOpenStackHostFromVolume,
 } from '../src/provisioning/openstack-flavor-scheduler';
 import type { ResolvedProvisioningRuntimeConfig } from '../src/provisioning/provisioning.types';
 
@@ -105,6 +106,7 @@ describe('OpenStack Flavor scheduler & Nova/Neutron/Cinder quota preflight', () 
       vcpus: 2,
       ramMiB: 4096,
       diskGiB: 50,
+      bootFromVolume: false,
     });
   });
 
@@ -520,5 +522,43 @@ describe('OpenStack Flavor scheduler & Nova/Neutron/Cinder quota preflight', () 
       securityGroup: { limit: 12, used: 1, reserved: 0 },
       securityGroupRule: { limit: 100, used: 2, reserved: 0 },
     });
+  });
+
+  it('auto-enables bootFromVolume when Cinder is available and custom systemDiskGiB differs from flavor.disk (larger or smaller)', async () => {
+    const nineFlavors: OpenStackFlavor[] = [
+      { id: 'f-2c2g', name: 'cr.2c2g', vcpus: 2, ram: 2048, disk: 20, disabled: false },
+      { id: 'f-4c8g', name: 'cr.4c8g', vcpus: 4, ram: 8192, disk: 60, disabled: false },
+      { id: 'f-zero', name: 'cr.zero', vcpus: 2, ram: 4096, disk: 0, disabled: false },
+    ];
+    const client = {
+      listFlavors: jest.fn().mockResolvedValue(nineFlavors),
+      getComputeLimits: jest.fn().mockResolvedValue(healthyLimits),
+      hasService: jest.fn().mockResolvedValue(true),
+    };
+
+    const selected = await selectOpenStackHostFlavors(
+      baseAccount, // providerConfig.bootFromVolume = false, but Cinder is available!
+      [
+        { key: 'larger-disk', flavorName: 'cr.2c2g', systemDiskGiB: 50 },
+        { key: 'smaller-disk', flavorName: 'cr.4c8g', systemDiskGiB: 20 },
+        { key: 'exact-disk', flavorName: 'cr.2c2g', systemDiskGiB: 20 },
+        { key: 'zero-disk', flavorName: 'cr.zero', systemDiskGiB: 25 },
+      ],
+      { client },
+    );
+
+    expect(selected['larger-disk']?.bootFromVolume).toBe(true);
+    expect(selected['smaller-disk']?.bootFromVolume).toBe(true);
+    expect(selected['exact-disk']?.bootFromVolume).toBe(false);
+    expect(selected['zero-disk']?.bootFromVolume).toBe(true);
+
+    expect(
+      shouldBootOpenStackHostFromVolume({
+        configuredBootFromVolume: false,
+        cinderAvailable: false,
+        flavorDiskGiB: 20,
+        systemDiskGiB: 50,
+      }),
+    ).toBe(false);
   });
 });

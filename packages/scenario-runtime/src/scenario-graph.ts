@@ -152,6 +152,7 @@ export type EcsTemplateNode = TemplateNodeBase & {
   imageId?: string;
   cpu?: number;
   memory?: number;
+  systemDiskSize?: number;
   instanceType?: string;
   description?: string;
   bootPriority?: number;

@@ -33,6 +33,7 @@ export type RenderOpenStackRangeVariablesInput = {
   hostUsernames?: Record<string, string>;
   hostWindows?: Record<string, boolean>;
   hostSystemDiskSizes?: Record<string, number>;
+  hostBootFromVolume?: Record<string, boolean>;
   hostCustomUserData?: Record<string, string>;
   hostAllowedAddressPairs?: Record<string, Record<number, string[]>>;
   hostPortSecurityEnabled?: Record<string, Record<number, boolean>>;
@@ -774,8 +775,9 @@ export function renderOpenStackRangeVariables(
     hostUserData[host.key] = renderedUserData;
 
     const primaryNic = interfaces.find((nic) => nic.host_key === host.key && nic.device_index === 0)!;
+    const hostBootFromVolume = input.hostBootFromVolume?.[host.key] ?? bootFromVolume;
     const diskSize = input.hostSystemDiskSizes?.[host.key] ?? defaultSystemDiskSize;
-    if (bootFromVolume && (!Number.isInteger(diskSize) || diskSize < 10 || diskSize > 2048)) {
+    if (hostBootFromVolume && (!Number.isInteger(diskSize) || diskSize < 10 || diskSize > 2048)) {
       throw new Error(`OpenStack 主机 ${host.key} 的卷启动系统盘容量无效：${diskSize} GiB`);
     }
 
@@ -794,7 +796,7 @@ export function renderOpenStackRangeVariables(
           flavorId || flavorName || instanceType,
           primaryNic.zone_key,
           primaryNic.private_ip,
-          bootFromVolume,
+          hostBootFromVolume,
           diskSize,
         ]),
       )
@@ -812,7 +814,7 @@ export function renderOpenStackRangeVariables(
       availability_zone: '',
       zone_key: primaryNic.zone_key,
       private_ip: primaryNic.private_ip,
-      boot_from_volume: bootFromVolume,
+      boot_from_volume: hostBootFromVolume,
       system_disk_size: diskSize,
       volume_type: defaultVolumeType,
       key_pair: '',

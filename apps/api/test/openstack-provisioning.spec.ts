@@ -437,6 +437,7 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
       properties: {},
     } as OpenStackImage);
     jest.spyOn(OpenStackClient.prototype, 'hasExtension').mockResolvedValue(true);
+    jest.spyOn(OpenStackClient.prototype, 'hasService').mockResolvedValue(true);
     jest.spyOn(OpenStackClient.prototype, 'getNetworkQuotaDetails').mockResolvedValue({
       router: { limit: 10, used: 0, reserved: 0 },
       network: { limit: 10, used: 0, reserved: 0 },

@@ -31,7 +31,9 @@ import {
   assertOpenStackImagesAvailable,
   assertOpenStackNetworkAndVolumeQuotas,
   createOpenStackClientForProvisioning,
+  probeOpenStackCinderAvailability,
   selectOpenStackHostFlavors,
+  shouldBootOpenStackHostFromVolume,
 } from '../provisioning/openstack-flavor-scheduler';
 import { isOpenStackIdentifier } from './openstack-types';
 import { assertPlatformExpirationSupportsCloudDeadline, hasSingleInstanceLaunchWindow } from '../provisioning/cloud-release-deadlines';
@@ -286,7 +288,7 @@ export class SingleInstancesService {
       ? await this.resolveAliyunSystemDiskSize(input.systemDiskSize, image.imageId, account)
       : image.provider === 'openstack'
         ? explicitFlavor
-          ? await this.resolveOpenStackExplicitFlavorDiskSize(input.systemDiskSize, explicitFlavor.flavor, image.imageId, account)
+          ? (await this.resolveOpenStackExplicitFlavorDiskSize(input.systemDiskSize, explicitFlavor.flavor, image.imageId, account, explicitFlavor.cinderAvailable)).diskSize
           : await this.resolveOpenStackSystemDiskSize(input.systemDiskSize, image.imageId, account)
         : input.systemDiskSize ?? 50;
     const ingress = 'All protocols and ports from 0.0.0.0/0';
@@ -389,12 +391,14 @@ export class SingleInstancesService {
         memory: explicit.memory,
       };
       availability = explicit.availability;
-      diskSize = await this.resolveOpenStackExplicitFlavorDiskSize(
+      const resolvedDisk = await this.resolveOpenStackExplicitFlavorDiskSize(
         input.systemDiskSize,
         explicit.flavor,
         launchImage.imageId,
         accountContext,
+        explicit.cinderAvailable,
       );
+      diskSize = resolvedDisk.diskSize;
     } else {
       const [availabilityResult, diskSizeResult] = await Promise.allSettled([
         this.systemConfigService.getInstanceTypeAvailabilityInContext({ cpu: input.cpu, memory: input.memory }, accountContext),
@@ -434,36 +438,43 @@ export class SingleInstancesService {
       const metadata = await assertTencentImagesAvailable(accountContext,[selectedImageForCapacity.imageId]);
       if (systemDiskSize < metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize) throw new ConflictException(`腾讯云镜像至少需要 ${metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize} GiB 系统盘。`);
     }
+    let resolvedOpenStackBootFromVolume: boolean | undefined;
     if (accountContext.provider === 'openstack') {
       const osClient = createOpenStackClientForProvisioning(accountContext);
-      const metadata = await assertOpenStackImagesAvailable(accountContext, [selectedImageForCapacity.imageId], { client: osClient });
+      const [metadata, cinderAvailable] = await Promise.all([
+        assertOpenStackImagesAvailable(accountContext, [selectedImageForCapacity.imageId], { client: osClient }),
+        probeOpenStackCinderAvailability(osClient, accountContext.defaultRegion),
+      ]);
       const minDisk = metadata[selectedImageForCapacity.imageId]?.minimumSystemDiskSize ?? 0;
       if (systemDiskSize < minDisk) {
         throw new ConflictException(`OpenStack 镜像至少需要 ${minDisk} GiB 系统盘，当前设置为 ${systemDiskSize} GiB。`);
       }
-      const bootFromVolume = accountContext.providerConfig?.bootFromVolume === true;
       const allocatePublicIp = Boolean(
         accountContext.providerConfig?.externalNetworkName?.trim() ||
           accountContext.providerConfig?.externalNetworkId?.trim(),
       );
       const chosenFlavor = availability.matches[0]?.instanceTypeId;
       try {
-        await selectOpenStackHostFlavors(
+        const selectedFlavors = await selectOpenStackHostFlavors(
           accountContext,
           Array.from({ length: input.quantity }, (_, index) => ({
             key: `single-ecs-${index + 1}`,
             vcpus: input.cpu,
             memoryGiB: input.memory,
             systemDiskGiB: systemDiskSize,
-            bootFromVolume,
             ...(chosenFlavor
               ? isOpenStackIdentifier(chosenFlavor)
                 ? { flavorId: chosenFlavor }
                 : { flavorName: chosenFlavor }
               : {}),
           })),
-          { client: osClient },
+          { client: osClient, cinderAvailable },
         );
+        const bfvCount = Object.values(selectedFlavors).filter((item) => item.bootFromVolume === true).length;
+        resolvedOpenStackBootFromVolume = bfvCount > 0;
+        if (resolvedOpenStackBootFromVolume && (!Number.isInteger(systemDiskSize) || systemDiskSize < 10 || systemDiskSize > 2048)) {
+          throw new Error(`OpenStack 从卷启动系统盘大小须为 10–2048 GiB 的整数，当前设置为 ${systemDiskSize} GiB。`);
+        }
         await assertOpenStackNetworkAndVolumeQuotas(
           accountContext,
           {
@@ -471,10 +482,10 @@ export class SingleInstancesService {
               port: input.quantity,
               floatingip: allocatePublicIp ? input.quantity : 0,
             },
-            volume: bootFromVolume
+            volume: bfvCount > 0
               ? {
-                  volumes: input.quantity,
-                  gigabytes: input.quantity * Math.max(10, systemDiskSize),
+                  volumes: bfvCount,
+                  gigabytes: bfvCount * Math.max(10, systemDiskSize),
                 }
               : undefined,
           },
@@ -576,6 +587,7 @@ export class SingleInstancesService {
           cpu: input.cpu,
           memory: input.memory,
           systemDiskSize,
+          ...(resolvedOpenStackBootFromVolume !== undefined ? { bootFromVolume: resolvedOpenStackBootFromVolume } : {}),
           remark: input.remark?.trim() || null,
           assignedVswitchId: network.vswitchId,
         },
@@ -801,27 +813,50 @@ export class SingleInstancesService {
     flavor: { id: string; name: string; disk: number },
     imageId: string,
     account: SystemCloudAccountContext,
-  ) {
-    const bootFromVolume = account.providerConfig?.bootFromVolume === true;
-    const requestedDisk = inputDisk ?? (!bootFromVolume && flavor.disk > 0 ? flavor.disk : undefined);
-    const resolvedDisk = await this.resolveOpenStackSystemDiskSize(requestedDisk, imageId, account);
+    cinderAvailable?: boolean,
+  ): Promise<{ diskSize: number; bootFromVolume: boolean }> {
+    const configuredBootFromVolume = account.providerConfig?.bootFromVolume;
+    const requestedDisk =
+      inputDisk ?? (configuredBootFromVolume !== true && flavor.disk > 0 ? flavor.disk : undefined);
+    const resolvedDisk = await this.resolveOpenStackSystemDiskSize(
+      inputDisk,
+      imageId,
+      account,
+      requestedDisk,
+    );
     const diskSize =
-      bootFromVolume && inputDisk === undefined && flavor.disk > 0
+      configuredBootFromVolume === true && inputDisk === undefined && flavor.disk > 0
         ? Math.max(resolvedDisk, flavor.disk)
         : resolvedDisk;
-    if (!bootFromVolume && flavor.disk > 0 && diskSize > flavor.disk) {
+    const bootFromVolume = shouldBootOpenStackHostFromVolume({
+      configuredBootFromVolume,
+      cinderAvailable,
+      flavorDiskGiB: flavor.disk,
+      systemDiskGiB: diskSize,
+    });
+    if (bootFromVolume) {
+      if (!Number.isInteger(diskSize) || diskSize < 10 || diskSize > 2048) {
+        throw new ConflictException(
+          `OpenStack 从卷启动系统盘大小须为 10–2048 GiB 的整数，当前设置为 ${diskSize} GiB。`,
+        );
+      }
+    } else if (flavor.disk > 0 && diskSize > flavor.disk) {
       throw new ConflictException(
         `OpenStack Flavor「${flavor.name || flavor.id}」本地根盘（${flavor.disk} GiB）小于所需系统盘（${diskSize} GiB），请选择更大规格或启用从卷启动。`,
       );
     }
-    return diskSize;
+    return { diskSize, bootFromVolume };
   }
 
   private async resolveExplicitOpenStackFlavor(account: SystemCloudAccountContext, requestedFlavor: string) {
     let flavors;
+    let cinderAvailable: boolean | undefined;
     try {
       const osClient = createOpenStackClientForProvisioning(account);
-      flavors = await osClient.listFlavors(account.defaultRegion);
+      [flavors, cinderAvailable] = await Promise.all([
+        osClient.listFlavors(account.defaultRegion),
+        probeOpenStackCinderAvailability(osClient, account.defaultRegion),
+      ]);
     } catch (error) {
       throw new ConflictException(error instanceof Error ? error.message : 'OpenStack Flavor 查询失败。');
     }
@@ -854,10 +889,15 @@ export class SingleInstancesService {
       ],
       warning: null,
     };
-    return { flavor: matched, cpu, memory, availability };
+    return { flavor: matched, cpu, memory, availability, cinderAvailable };
   }
 
-  private async resolveOpenStackSystemDiskSize(requested: number | undefined, imageId: string, account: SystemCloudAccountContext) {
+  private async resolveOpenStackSystemDiskSize(
+    requested: number | undefined,
+    imageId: string,
+    account: SystemCloudAccountContext,
+    fallbackDefaultDisk?: number,
+  ) {
     let metadata;
     try {
       metadata = await assertOpenStackImagesAvailable(account, [imageId]);
@@ -868,7 +908,12 @@ export class SingleInstancesService {
     if (requested !== undefined && requested < minimumSystemDiskSize) {
       throw new ConflictException(`OpenStack 镜像至少需要 ${minimumSystemDiskSize} GiB 系统盘，当前设置为 ${requested} GiB。`);
     }
-    const defaultDisk = account.providerConfig?.bootFromVolume === true ? 40 : Math.max(10, minimumSystemDiskSize);
+    const defaultDisk =
+      fallbackDefaultDisk !== undefined
+        ? fallbackDefaultDisk
+        : account.providerConfig?.bootFromVolume === true
+          ? 40
+          : Math.max(20, minimumSystemDiskSize);
     return requested ?? Math.max(defaultDisk, minimumSystemDiskSize);
   }
 

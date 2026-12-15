@@ -34,6 +34,7 @@ import {
 } from '../../../lib/scenario-graph';
 import { AdminSelectField } from '../shared/admin-select-field';
 import { hostDnsErrors } from '../../../lib/host-dns';
+import { sortOpenStackFlavors } from '../../../lib/openstack-flavors';
 export type {
   ContainerTemplateNode,
   EcsTemplateNode,
@@ -324,7 +325,11 @@ function renderHostFields(
   },
 ) {
   const isOpenStack = options?.cloudProvider === 'openstack';
-  const openStackFlavors = options?.openStackFlavors ?? [];
+  const openStackFlavors = sortOpenStackFlavors(
+    (options?.openStackFlavors ?? []).filter(
+      flavor => !('disabled' in flavor && (flavor as { disabled?: boolean }).disabled),
+    ),
+  );
   const nicItems = selectedNode.nics ?? [];
   const allSwitchOptions = allNodes.filter((node): node is SwitchTemplateNode => node.kind === 'switch');
   const linkedSwitchIds = linkedSwitchIdsByHostId[selectedNode.id] ?? [];
@@ -522,6 +527,24 @@ function renderHostFields(
             }
           />
         </PropertyField>
+        {isOpenStack ? (
+          <PropertyField label="系统盘大小（G）" className="template-property-field-full">
+            <Input
+              aria-label="系统盘大小"
+              type="number"
+              min={10}
+              max={2048}
+              value={selectedNode.systemDiskSize ?? 20}
+              onChange={(event) => {
+                const parsed = Number.parseInt(event.target.value, 10);
+                onUpdateNode(selectedNode.id, {
+                  ...selectedNode,
+                  systemDiskSize: Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
+                });
+              }}
+            />
+          </PropertyField>
+        ) : null}
         <EcsCustomPasswordField
           value={selectedNode.customPassword}
           isOpenStack={isOpenStack}

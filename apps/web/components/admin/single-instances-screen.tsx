@@ -48,6 +48,7 @@ import { formatAdminDateTime as formatDateTime } from '../../lib/admin-screen';
 import { readAdminSession } from '../../lib/admin-auth-storage';
 import { canUseRangePermission } from '@/lib/admin-modules';
 import { cloudExpiryError, instanceTypeLookupError, minimumSystemDiskSize, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
+import { sortOpenStackFlavors } from '@/lib/openstack-flavors';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { RangeActionHint } from './range-action-hint';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
@@ -758,7 +759,10 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [copiedPasswordInstanceId, setCopiedPasswordInstanceId] = useState<string | null>(null);
   const [createForm, setCreateForm] = useState<CreateDialogState>(buildDefaultDialogState([], workspace?.provider ?? 'alibaba_cloud'));
   const enabledOpenStackFlavors = useMemo(
-    () => openStackFlavors.filter(flavor => !('disabled' in flavor && (flavor as { disabled?: boolean }).disabled)),
+    () =>
+      sortOpenStackFlavors(
+        openStackFlavors.filter(flavor => !('disabled' in flavor && (flavor as { disabled?: boolean }).disabled)),
+      ),
     [openStackFlavors],
   );
   const useOpenStackFlavorPicker = isOpenStack && enabledOpenStackFlavors.length > 0;
@@ -1208,7 +1212,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     setCreateForm({
       ...buildDefaultDialogState(enabledPlatformImages, workspace?.provider ?? 'alibaba_cloud'),
       hostName: selectedImage.defaultHostName?.trim() || '',
-      systemDiskSize: String(Math.max(workspace?.provider === 'tencent_cloud' ? 50 : 40, minimumSystemDiskSize(workspace?.provider ?? 'alibaba_cloud', selectedImage))),
+      systemDiskSize: String(Math.max(workspace?.provider === 'tencent_cloud' ? 50 : workspace?.provider === 'openstack' ? 20 : 40, minimumSystemDiskSize(workspace?.provider ?? 'alibaba_cloud', selectedImage))),
       platformImageQuery: buildPlatformImageOptionLabel(selectedImage),
     });
     setCreateFormError(null);
@@ -1233,11 +1237,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
   function updateCreateForm<K extends keyof CreateDialogState>(field: K, value: CreateDialogState[K]) {
     setCreateFormError(null);
+    const defaultDisk = workspace?.provider === 'tencent_cloud' ? 50 : workspace?.provider === 'openstack' ? 20 : 40;
     setCreateForm((current) => ({
       ...current,
       [field]: value,
       ...(field === 'platformImageQuery'
-        ? { systemDiskSize: String(Math.max(Number(current.systemDiskSize) || (workspace?.provider === 'tencent_cloud' ? 50 : 40), minimumSystemDiskSize(workspace?.provider ?? 'alibaba_cloud', findPlatformImageAsset(String(value), enabledPlatformImages)))) } : {}),
+        ? { systemDiskSize: String(Math.max(Number(current.systemDiskSize) || defaultDisk, minimumSystemDiskSize(workspace?.provider ?? 'alibaba_cloud', findPlatformImageAsset(String(value), enabledPlatformImages)))) } : {}),
     }));
   }
 
@@ -1265,7 +1270,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       ...current,
       cpu: String(preferred.vcpus),
       memory: String(Math.max(1, Math.round(preferred.ram / 1024))),
-      ...(preferred.disk > 0 ? { systemDiskSize: String(preferred.disk) } : {}),
     }));
   }, [createForm.cpu, createForm.memory, enabledOpenStackFlavors, isCreateOpen, selectedOpenStackFlavorId, useOpenStackFlavorPicker]);
 
@@ -1416,16 +1420,22 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       const imageError = currentProvider === 'tencent_cloud' ? tencentImageError(selectedPlatformImage) : null;
       const resolvedCpu = activeFlavor ? activeFlavor.vcpus : cpu;
       const resolvedMemory = activeFlavor ? Math.max(1, Math.round(activeFlavor.ram / 1024)) : memory;
-      const resolvedDiskSize = activeFlavor
-        ? (activeFlavor.disk > 0 ? activeFlavor.disk : (createForm.systemDiskSize.trim() ? Number(createForm.systemDiskSize) : undefined))
-        : (createForm.systemDiskSize.trim() ? Number(createForm.systemDiskSize) : undefined);
-      const minDisk = minimumSystemDiskSize(currentProvider, selectedPlatformImage);
+      const resolvedDiskSize = createForm.systemDiskSize.trim() ? Number(createForm.systemDiskSize) : undefined;
+      const minDisk = currentProvider === 'openstack'
+        ? Math.max(10, minimumSystemDiskSize(currentProvider, selectedPlatformImage))
+        : minimumSystemDiskSize(currentProvider, selectedPlatformImage);
       if (
         expiryError ||
         imageError ||
-        (resolvedDiskSize !== undefined && (!Number.isInteger(resolvedDiskSize) || resolvedDiskSize < minDisk))
+        (resolvedDiskSize !== undefined && (!Number.isInteger(resolvedDiskSize) || resolvedDiskSize < minDisk || (currentProvider === 'openstack' && resolvedDiskSize > 2048)))
       ) {
-        setCreateFormError(expiryError ?? imageError ?? `系统盘至少需要 ${minDisk} G。`);
+        setCreateFormError(
+          expiryError ??
+            imageError ??
+            (currentProvider === 'openstack' && resolvedDiskSize !== undefined && resolvedDiskSize > 2048
+              ? '系统盘大小不能超过 2048 G。'
+              : `系统盘至少需要 ${minDisk} G。`),
+        );
         return;
       }
 
@@ -2959,7 +2969,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             {useOpenStackFlavorPicker ? (
               <>
                 <AdminFormField
-                  className={selectedOpenStackFlavor?.disk === 0 ? 'sm:col-span-3' : 'sm:col-span-5'}
+                  className="sm:col-span-3"
                   label="OpenStack 规格（Flavor）"
                   htmlFor="single-instance-openstack-flavor"
                   required
@@ -2969,7 +2979,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     ariaLabel="OpenStack 规格"
                     value={selectedOpenStackFlavor?.id ?? ''}
                     options={enabledOpenStackFlavors.map(flavor => ({
-                      label: `${flavor.name} · ${flavor.vcpus} vCPU / ${Math.max(1, Math.round((Number.isFinite(flavor.ram) ? flavor.ram : 1024) / 1024))} GiB${flavor.disk > 0 ? ` / ${flavor.disk} GiB 盘` : ' / 自定义磁盘'}`,
+                      label: `${flavor.name} · ${flavor.vcpus} vCPU / ${Math.max(1, Math.round((Number.isFinite(flavor.ram) ? flavor.ram : 1024) / 1024))} GiB`,
                       value: flavor.id,
                     }))}
                     onValueChange={flavorId => {
@@ -2981,17 +2991,26 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                           ...current,
                           cpu: String(found.vcpus),
                           memory: String(Math.max(1, Math.round(found.ram / 1024))),
-                          ...(found.disk > 0 ? { systemDiskSize: String(found.disk) } : {}),
                         }));
                       }
                     }}
                   />
                 </AdminFormField>
-                {selectedOpenStackFlavor?.disk === 0 ? (
-                  <AdminFormField className="sm:col-span-2" label="磁盘大小" htmlFor="single-instance-disk">
-                    <div className="relative"><Input className="pr-8" id="single-instance-disk" aria-label="磁盘大小" type="number" min={minimumSystemDiskSize('openstack', findPlatformImageAsset(createForm.platformImageQuery, enabledPlatformImages))} value={createForm.systemDiskSize} onChange={(event) => updateCreateForm('systemDiskSize', event.target.value)} /><span className="pointer-events-none absolute top-2 right-3 text-xs text-muted-foreground">G</span></div>
-                  </AdminFormField>
-                ) : null}
+                <AdminFormField className="sm:col-span-2" label="磁盘大小" htmlFor="single-instance-disk">
+                  <div className="relative">
+                    <Input
+                      className="pr-8"
+                      id="single-instance-disk"
+                      aria-label="磁盘大小"
+                      type="number"
+                      min={Math.max(10, minimumSystemDiskSize('openstack', findPlatformImageAsset(createForm.platformImageQuery, enabledPlatformImages)))}
+                      max={2048}
+                      value={createForm.systemDiskSize}
+                      onChange={(event) => updateCreateForm('systemDiskSize', event.target.value)}
+                    />
+                    <span className="pointer-events-none absolute top-2 right-3 text-xs text-muted-foreground">G</span>
+                  </div>
+                </AdminFormField>
               </>
             ) : (
               <>

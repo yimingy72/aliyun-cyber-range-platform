@@ -90,10 +90,13 @@ export class RangeNodeResetCloudClient {
     if (account.provider === 'openstack') {
       const client = createOpenStackClient(account);
       const attachments = await client.listServerVolumeAttachments(hostId, account.defaultRegion);
+      const rootIndex = attachments.findIndex(
+        (att) => att.device && /^\/dev\/(?:vda|sda|hda|xvda)$/i.test(att.device.trim()),
+      );
       return attachments.map((att, index) => ({
         DiskId: att.volumeId,
         InstanceId: att.serverId,
-        Type: index === 0 && (!att.device || /(?:vda|sda|xvda)$/.test(att.device)) ? 'system' : 'data',
+        Type: (rootIndex >= 0 ? index === rootIndex : index === 0 && !att.device) ? 'system' : 'data',
         DeleteWithInstance: att.deleteOnTermination ?? true,
         Status: 'In_use',
       }));

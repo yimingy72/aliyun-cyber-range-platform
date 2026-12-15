@@ -18,6 +18,7 @@ import {
   assertOpenStackImagesAvailable,
   assertOpenStackNetworkAndVolumeQuotas,
   createOpenStackClientForProvisioning,
+  probeOpenStackCinderAvailability,
   selectOpenStackHostFlavors,
 } from '../provisioning/openstack-flavor-scheduler';
 import { buildOpenStackRunnerEnv } from '../provisioning/openstack-runner-env';
@@ -47,7 +48,7 @@ export type SingleInstanceOpenTofuExecutionOptions = { projectRootDir?: string; 
 type Config = SingleInstanceConfig & { executionBackend?: string };
 type Identity = { provider?: 'tencent_cloud' | 'openstack'; vpcId?: string; batchId: string; ownerId: string | null; contextId: string; accountUid: string; region: string; zone: string; profileId: string; securityGroupId: string };
 type Definition = { instance_name: string; host_name: string; instance_type: string; image_id: string; vswitch_id: string;
-  system_disk_category: string; client_token?: string; system_disk_size: number; internet_max_bandwidth_out: number; auto_release_time: string; tags: Record<string, string> };
+  system_disk_category: string; client_token?: string; system_disk_size: number; boot_from_volume?: boolean; internet_max_bandwidth_out: number; auto_release_time: string; tags: Record<string, string> };
 type CatalogMember = { definition: Definition; password: string; hostKey: string; sourceJobId: string; cloudReleaseDeadline?: HostCloudReleaseDeadline };
 type PendingOperation = { submittedAt?: string; kind: 'create' | 'destroy'; ids: string[]; jobIds: string[]; recoveryIds?: string[]; createIds?: string[]; knownIds?: Record<string, string[]> };
 type Manifest = { schemaVersion: 1; identity: Identity; members: Record<string, CatalogMember>; pending?: PendingOperation };
@@ -147,13 +148,13 @@ export class SingleInstanceOpenTofuExecutionService {
         }
         const newItems = valid.filter(item => !context!.state.has(item.instance.id));
         if (newItems.length > 0) {
-          const bootFromVolume = context.account.providerConfig?.bootFromVolume === true;
           const allocatePublicIp = Boolean(
             context.account.providerConfig?.externalNetworkName?.trim() ||
               context.account.providerConfig?.externalNetworkId?.trim(),
           );
           await this.command(context, async () => {
-            await selectOpenStackHostFlavors(
+            const cinderAvailable = await probeOpenStackCinderAvailability(osClient, context!.account.defaultRegion);
+            const selectedFlavors = await selectOpenStackHostFlavors(
               context!.account,
               newItems.map((item) => {
                 const cfg = item.instance.singleInstanceConfig!;
@@ -163,7 +164,7 @@ export class SingleInstanceOpenTofuExecutionService {
                   vcpus: cfg.cpu,
                   memoryGiB: cfg.memory,
                   systemDiskGiB: cfg.systemDiskSize,
-                  bootFromVolume,
+                  ...(cfg.bootFromVolume !== undefined ? { bootFromVolume: cfg.bootFromVolume } : {}),
                   ...(explicit
                     ? isOpenStackIdentifier(explicit)
                       ? { flavorId: explicit }
@@ -171,8 +172,16 @@ export class SingleInstanceOpenTofuExecutionService {
                     : {}),
                 };
               }),
-              { client: osClient },
+              { client: osClient, cinderAvailable },
             );
+            for (const item of newItems) {
+              const resolvedBfv = selectedFlavors[item.instance.id]?.bootFromVolume;
+              const member = context!.manifest.members[item.instance.id];
+              if (member && resolvedBfv !== undefined && member.definition.boot_from_volume === undefined) {
+                member.definition.boot_from_volume = resolvedBfv;
+              }
+            }
+            const bfvItems = newItems.filter((item) => selectedFlavors[item.instance.id]?.bootFromVolume === true);
             await assertOpenStackNetworkAndVolumeQuotas(
               context!.account,
               {
@@ -180,10 +189,10 @@ export class SingleInstanceOpenTofuExecutionService {
                   port: newItems.length,
                   floatingip: allocatePublicIp ? newItems.length : 0,
                 },
-                volume: bootFromVolume
+                volume: bfvItems.length > 0
                   ? {
-                      volumes: newItems.length,
-                      gigabytes: newItems.reduce(
+                      volumes: bfvItems.length,
+                      gigabytes: bfvItems.reduce(
                         (sum, item) => sum + Math.max(10, item.instance.singleInstanceConfig!.systemDiskSize),
                         0,
                       ),
@@ -433,6 +442,7 @@ export class SingleInstanceOpenTofuExecutionService {
     return { password, hostKey: config.hostKey, sourceJobId, ...(config.cloudReleaseDeadline ? { cloudReleaseDeadline: structuredClone(config.cloudReleaseDeadline) } : {}), definition: { instance_name: isTencent ? Array.from(instanceName(item.instance.name)).slice(0, 60).join('') : instanceName(item.instance.name),
       host_name: config.hostName ?? '', instance_type: config.resolvedInstanceType, image_id: config.imageId, vswitch_id: config.assignedVswitchId!,
       system_disk_category: isTencent ? this.env.TENCENTCLOUD_SYSTEM_DISK_TYPE ?? 'CLOUD_PREMIUM' : isOpenStack ? '' : this.env.OPENTOFU_SYSTEM_DISK_CATEGORY ?? 'cloud_essd', system_disk_size: config.systemDiskSize,
+      ...(isOpenStack && config.bootFromVolume !== undefined ? { boot_from_volume: config.bootFromVolume } : {}),
       internet_max_bandwidth_out: isOpenStack ? 0 : Number(this.env.OPENTOFU_INTERNET_MAX_BANDWIDTH_OUT ?? 10), auto_release_time: isOpenStack ? '' : config.autoReleaseTime ?? '',
       tags: { ...buildBillingTags({ billingScope: item.instance.ownerUserId ? 'user' : 'platform', ownerUserId: item.instance.ownerUserId,
         rangeInstanceId: item.instance.id, singleInstanceBatchId: identity.batchId, platformResourceType: 'ecs', platformHostKey: config.hostKey, billingStartAt: item.instance.createdAt }),
@@ -450,7 +460,9 @@ export class SingleInstanceOpenTofuExecutionService {
       || instance.cloudProvider === 'tencent_cloud' && (definition.client_token !== buildTencentSingleCreationIntent(instance, member.sourceJobId) || definition.tags.CreationIntentId !== definition.client_token)
       || instance.cloudProvider === 'openstack' && (definition.client_token !== buildOpenStackSingleCreationIntent(instance, member.sourceJobId) || definition.tags.CreationIntentId !== definition.client_token)
       || member.cloudReleaseDeadline && (!config.cloudReleaseDeadline || !sameDeadline(member.cloudReleaseDeadline, config.cloudReleaseDeadline))
-      || definition.system_disk_size !== config.systemDiskSize || (instance.cloudProvider !== 'openstack' && definition.auto_release_time !== (config.autoReleaseTime ?? ''))) {
+      || definition.system_disk_size !== config.systemDiskSize
+      || instance.cloudProvider === 'openstack' && definition.boot_from_volume !== undefined && config.bootFromVolume !== undefined && definition.boot_from_volume !== config.bootFromVolume
+      || (instance.cloudProvider !== 'openstack' && definition.auto_release_time !== (config.autoReleaseTime ?? ''))) {
       throw new Error('A member immutable launch definition changed after its workspace was frozen');
     }
   }
@@ -577,7 +589,7 @@ export class SingleInstanceOpenTofuExecutionService {
       const externalNetworkId = context.account.providerConfig?.externalNetworkId?.trim() ?? '';
       const externalNetworkName = context.account.providerConfig?.externalNetworkName?.trim() ?? '';
       const allocatePublicIp = Boolean(externalNetworkId || externalNetworkName);
-      const bootFromVolume = context.account.providerConfig?.bootFromVolume === true;
+      const defaultBootFromVolume = context.account.providerConfig?.bootFromVolume === true;
       if (context.neutronTagsSupported === undefined && context.account.providerConfig) {
         const osClient = createOpenStackClientForProvisioning(context.account);
         context.neutronTagsSupported = await osClient
@@ -601,6 +613,10 @@ export class SingleInstanceOpenTofuExecutionService {
           const credUsername = instance?.runtimeCredentials?.[member.hostKey]?.username;
           const isWindows = credUsername === 'Administrator';
           const flavorRef = member.definition.instance_type;
+          const memberBootFromVolume =
+            member.definition.boot_from_volume ??
+            instance?.singleInstanceConfig?.bootFromVolume ??
+            defaultBootFromVolume;
           return {
             rangeInstanceId: id,
             ownerUserId: identity.ownerId ?? 'platform',
@@ -610,7 +626,7 @@ export class SingleInstanceOpenTofuExecutionService {
             imageId: member.definition.image_id,
             ...(isOpenStackIdentifier(flavorRef) ? { flavorId: flavorRef } : { flavorName: flavorRef }),
             subnetId: member.definition.vswitch_id,
-            bootFromVolume,
+            bootFromVolume: memberBootFromVolume,
             systemDiskSize: member.definition.system_disk_size,
             allocatePublicIp,
             username: credUsername,

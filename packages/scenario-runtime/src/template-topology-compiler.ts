@@ -204,6 +204,9 @@ function compileNodeConfig(
         imageId: node.imageId,
         cpu: node.cpu,
         memory: node.memory,
+        ...(typeof node.systemDiskSize === 'number' && Number.isFinite(node.systemDiskSize) && node.systemDiskSize > 0
+          ? { systemDiskSize: Math.ceil(node.systemDiskSize) }
+          : {}),
         instanceType: node.instanceType,
         description: node.description,
         bootPriority: node.bootPriority,
