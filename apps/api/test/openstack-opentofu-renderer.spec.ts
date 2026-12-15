@@ -618,21 +618,22 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
       },
       networkZones: [
         { key: 'dmz', name: 'DMZ', purpose: 'dmz', cidr: '10.88.1.0/24', isPublicEntry: true },
-        { key: 'app', name: 'App', purpose: 'business', cidr: '172.22.5.0/24', isPublicEntry: false },
+        { key: 'internal', name: 'Internal', purpose: 'business', cidr: '172.22.5.0/24', isPublicEntry: false },
       ],
       hostDefinitions: basePlan.hostDefinitions.map((host) =>
         host.key === 'dmz-web'
           ? { ...host, zoneKey: 'dmz', privateIp: '10.88.1.10' }
-          : { ...host, zoneKey: 'app', privateIp: '172.22.5.10' },
+          : { ...host, zoneKey: 'internal', privateIp: '172.22.5.10' },
       ),
       hostNetworkInterfaces: basePlan.hostNetworkInterfaces.map((item) => ({
         ...item,
         interfaces: item.interfaces.map((iface) =>
           iface.zoneKey === 'dmz'
-            ? { ...iface, privateIp: '10.88.1.10' }
-            : { ...iface, privateIp: '172.22.5.10' },
+            ? { ...iface, privateIp: '10.88.1.10', secondaryIps: [] }
+            : { ...iface, zoneKey: 'internal', privateIp: '172.22.5.10', secondaryIps: [] },
         ),
       })),
+      dnatEntries: [],
     };
     const vars = renderOpenStackRangeVariables({
       plan: multiSubnetPlan,
@@ -641,22 +642,28 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
       hostFlavors: { 'dmz-web': { flavorId: 'flv-1' }, 'app-srv': { flavorId: 'flv-2' } },
       hostImageIds: { 'dmz-web': IMAGE_UUID, 'app-srv': IMAGE_UUID },
       hostPasswords: { 'dmz-web': 'WebSecret#2026!', 'app-srv': 'AppSecret#2026!' },
+      tags: { PlatformCreateJobId: 'job-multi-subnet' },
       compiledContainers: [
         {
           key: 'ctr-app',
           name: 'App Container',
           image: 'registry.local/labs/dvwa:latest',
-          zoneKey: 'app',
+          zoneKey: 'internal',
           fixedIp: '172.22.5.20',
+          ports: [{ containerPort: 80, protocol: 'tcp' }],
+          env: {},
           cpuLimit: 1,
           memoryLimitMb: 512,
           diskQuotaGb: 10,
+          privileged: false,
+          capabilitiesAdd: [],
+          publicAccess: { mode: 'none' },
         },
       ],
     });
     const containerIngressCidrs = (vars.container_host_ports ?? [])
       .flatMap((port) => port.security_group_rules ?? [])
-      .map((rule) => rule.remote_ip_prefix);
+      .map((rule) => rule.cidr_block);
     expect(containerIngressCidrs).toEqual(expect.arrayContaining(['10.88.0.0/16', '10.88.1.0/24', '172.22.5.0/24']));
   });
 });
