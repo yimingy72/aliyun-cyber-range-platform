@@ -39,8 +39,21 @@
     white-space: normal;
   }
 
-  .roster :global(col[data-dense-column="actions"]) {
-    --admin-column-width: 5.75rem !important;
+  .roster :global(col[data-dense-column="selected"]) {
+    --admin-column-width: 2.25rem !important;
+  }
+
+  .roster :global(col[data-dense-column="status"]) {
+    --admin-column-width: 4rem !important;
+  }
+
+  .roster :global(col[data-dense-column="actions"]),
+  .teachers :global(col[data-dense-column="actions"]) {
+    --admin-column-width: 7.75rem !important;
+  }
+
+  .teachers :global(col[data-dense-column="classes"]) {
+    --admin-column-width: 7rem !important;
   }
 
   .results :global(col[data-dense-column="actions"]) {
@@ -56,8 +69,16 @@
     padding-inline: 0.25rem;
   }
 
-  .roster :global(td[data-column-id="actions"] > div) {
-    flex-direction: column;
-    align-items: stretch;
+  .roster :global(td[data-column-id="actions"] > div),
+  .teachers :global(td[data-column-id="actions"] > div) {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .roster :global(td[data-column-id="actions"] [data-platform-button]:not([data-size^="icon"])),
+  .teachers :global(td[data-column-id="actions"] [data-platform-button]:not([data-size^="icon"])) {
+    padding-inline: 0.45rem;
   }
 }

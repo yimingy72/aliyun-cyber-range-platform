@@ -59,7 +59,7 @@ export function IdentityOperationPanel({ operation, token, writable, onUpdate, o
     <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><h3 className="text-sm font-semibold">{operationLabels[operation.kind ?? operation.action ?? ''] ?? '账号操作'}</h3><span className={`admin-pill admin-pill-${state.tone}`}>{state.label}</span></div>
       <span className="text-xs text-muted-foreground">{formatAccountTime(operation.createdAt)}</span></div>
     {operation.message || operation.errorMessage ? <p className="text-sm whitespace-normal">{operation.errorMessage || operation.message}</p> : null}
-    {operation.requiresReview ? <p className="text-sm text-muted-foreground">{teacherWorkspaceId ? '请将操作编号交给平台管理员核验。' : '身份服务的结果尚未确定。请按明确的身份编号核验并继续原操作，不要重复创建同名账号。'}</p> : null}
+    {operation.requiresReview ? <p className="text-sm text-muted-foreground">{teacherWorkspaceId && !operation.allowedActions.includes('reconcile') ? '请将操作编号交给平台管理员核验。' : '身份服务的结果尚未确定。请按明确的身份编号核验并继续原操作，不要重复创建同名账号。'}</p> : null}
     {operation.affectedClasses.length ? <AdminNotice tone="warning">以下班级需要管理员接管：{operation.affectedClasses.map(item => item.name).join('、')}。</AdminNotice> : null}
     {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
     <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => void run('refresh')}>{busy ? '正在处理…' : '刷新状态'}</Button>

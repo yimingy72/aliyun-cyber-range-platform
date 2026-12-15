@@ -83,39 +83,48 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
     <AdminNotice tone="error">{teachingErrorMessage(activity.error, isPlatformAdmin)}</AdminNotice>
     <Button variant="outline" size="sm" onClick={activity.retry}>重新读取</Button>
   </div>;
-  const table = <AdminDataTable columns={activityColumns} label="作业记录">{columns =>
+  const table = <AdminDataTable columns={activityColumns} label="作业记录">{(columns, visibleColumns) =>
     !jobs ? <TableLoadingState columnCount={columns.length} rowCount={2} label="正在读取作业记录" />
       : !jobs.items.length ? <AdminDataTableState columns={columns} title="暂无作业记录" variant="empty" />
         : jobs.items.map(job => <TableRow key={job.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
           {column.id === 'kind' ? <>
             <span>{jobTypes[job.jobType] ?? '实例作业'}</span>
-            <div className="text-xs text-muted-foreground whitespace-normal @min-[45rem]:hidden">
-              发起 {dateLabel(job.createdAt)}{job.finishedAt && <div>完成 {dateLabel(job.finishedAt)}</div>}
-            </div>
+            {!visibleColumns.some(item => item.id === 'created') ? (
+              <div className="text-xs text-muted-foreground whitespace-normal">
+                发起 {dateLabel(job.createdAt)}{job.finishedAt && <div>完成 {dateLabel(job.finishedAt)}</div>}
+              </div>
+            ) : null}
           </> : column.id === 'created' ? <time className="font-mono" dateTime={job.createdAt}>{dateLabel(job.createdAt)}</time>
           : column.id === 'finished' ? (job.finishedAt ? <time className="font-mono" dateTime={job.finishedAt}>{dateLabel(job.finishedAt)}</time> : '—')
           : <StatusBadge status={job.status} />}
         </AdminDataTableCell>)}</TableRow>)
   }</AdminDataTable>;
   const jobsPanel = readError || <>
-    <div className={`admin-table-scroll max-h-72 ${lists.list}`}>{table}</div>
+    <div className={`admin-table-scroll min-h-[11rem] flex-1 ${lists.list}`}>{table}</div>
     {jobs && jobs.total > jobs.pageSize && <AdminPaginationControls label="作业分页" pageSize={jobs.pageSize}
       pagination={getPagination(jobs.total, jobs.page, jobs.pageSize)} navigationOnly onPageSelect={setPage} />}
   </>;
-  if (mode === 'single') return <section className="grid gap-2" aria-label="实例作业记录">
-    {hostRights && <div><Button id="teaching-single-connect" variant="outline" size="sm" onClick={() => setConnect(true)}>连接靶机</Button>
-      {connect && <ClassHostDialog {...hostRights} endpoint={endpoint} name={name} request={request} deadline={deadline}
-        returnFocusId="teaching-single-connect" onClose={() => setConnect(false)} />}</div>}
-    <h3 className="text-sm font-semibold">作业记录</h3>{jobsPanel}
+  if (mode === 'single') return <section className="flex min-h-[13rem] flex-1 flex-col overflow-hidden rounded-[var(--radius)] border border-border bg-card" aria-label="实例作业记录">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3.5 py-2">
+      <h3 className="text-xs font-semibold text-foreground">作业记录</h3>
+      {hostRights ? <div>
+        <Button id="teaching-single-connect" variant="outline" size="xs" onClick={() => setConnect(true)}>连接靶机</Button>
+        {connect && <ClassHostDialog {...hostRights} endpoint={endpoint} name={name} request={request} deadline={deadline}
+          returnFocusId="teaching-single-connect" onClose={() => setConnect(false)} />}
+      </div> : null}
+    </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-3">{jobsPanel}</div>
   </section>;
-  return <Tabs value={tab} onValueChange={setTab} className="min-w-0">
-    <TabsList variant="line" aria-label="编排实例详情"><TabsTrigger value="nodes">节点目录</TabsTrigger>
-      {canReadTopology && <TabsTrigger value="topology">运行拓扑</TabsTrigger>}
-      <TabsTrigger value="jobs">作业记录</TabsTrigger></TabsList>
-    <TabsContent value="nodes">{readError || <ManagedRangeNodes nodes={activity.data?.nodes}
+  return <Tabs value={tab} onValueChange={setTab} className="flex min-h-[16rem] min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius)] border border-border bg-card">
+    <div className="border-b border-border bg-muted/30 px-3 pt-1">
+      <TabsList variant="line" aria-label="编排实例详情"><TabsTrigger value="nodes">节点目录</TabsTrigger>
+        {canReadTopology && <TabsTrigger value="topology">运行拓扑</TabsTrigger>}
+        <TabsTrigger value="jobs">作业记录</TabsTrigger></TabsList>
+    </div>
+    <TabsContent value="nodes" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto p-3">{readError || <ManagedRangeNodes nodes={activity.data?.nodes}
       endpoint={endpoint} request={request} isPlatformAdmin={isPlatformAdmin} scope={scope} canControl={canControlNodes} resetDeadline={resetDeadline} hostRights={hostRights} deadline={deadline} />}</TabsContent>
-    <TabsContent value="jobs">{jobsPanel}</TabsContent>
-    {canReadTopology && <TabsContent value="topology">{tab === 'topology' && (topology.error
+    <TabsContent value="jobs" className="mt-0 flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-3">{jobsPanel}</TabsContent>
+    {canReadTopology && <TabsContent value="topology" className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto p-3">{tab === 'topology' && (topology.error
       ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={topology.retry}>重新读取</Button>}>
           {teachingErrorMessage(topology.error, isPlatformAdmin)}</AdminNotice>
       : <TeachingRuntimeTopology data={topology.data} manage={canEditTopology ? { endpoint, request, refresh: topology.retry } : undefined} />)}</TabsContent>}
@@ -402,62 +411,114 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
     </AdminListToolbar>
     {bulkTask === taskId && bulkActions.length > 0 && <TeachingInstanceBulk key={`${classId}:${taskId}`} mode={mode} taskId={taskId} classId={classId}
       request={api.request} token={context.session.token!} actions={bulkActions} onClose={() => setBulkTask(null)} onChanged={list.retry} />}
-    {selection && readable && <TeachingConfigSheet title={selected?.name ?? '实例详情'} returnFocusId={selection.triggerId}
-      pending={busy} onClose={close} footer={<>
+    {selection && readable && <TeachingConfigSheet
+      title={selected?.name ?? '实例详情'}
+      description={selected ? `${mode === 'single' ? '单机实例' : '编排实例'} · ${selected.className}` : undefined}
+      headerActions={selected ? <InstanceStatus row={selected} /> : undefined}
+      className={selected && selection.version === undefined ? styles.detailDialog : undefined}
+      returnFocusId={selection.triggerId}
+      pending={busy}
+      onClose={close}
+      footer={<>
         {selected?.taskId && !taskId && <Button asChild variant="outline"><AdminRouteLink href={`${path}?${new URLSearchParams({ classId: selected.classId, taskId: selected.taskId })}`} onClick={close}>查看同任务实例</AdminRouteLink></Button>}
         <Button variant="outline" onClick={check} disabled={busy || verifyingRelease}>核对实例状态</Button>
         {selected && canRelease(selected) && !error && (selection.version === selected.version
           ? <Button variant="destructive" disabled={busy} onClick={() => void release(selected)}>确认回收</Button>
           : <Button variant="outline" onClick={() => open(selected, true)}>回收实例</Button>)}
+        <Button type="button" variant="outline" disabled={busy} onClick={close}>关闭</Button>
       </>}>
-      <div className="grid gap-4">
+      <div className={selected && selection.version === undefined ? 'flex min-h-0 flex-1 flex-col gap-3.5' : 'grid gap-4'}>
         {error && <AdminNotice tone="error">{error}</AdminNotice>}
         {list.error ? <AdminNotice tone="error">{teachingErrorMessage(list.error, context.isPlatformAdmin)}</AdminNotice>
         : !list.data ? <p role="status">正在核对实例状态…</p>
         : !selected ? <AdminNotice tone="info">此实例已不在当前列表，请返回核对当前或历史实例。</AdminNotice>
-        : <><dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2 [&_dd]:min-w-0 [&_dd]:wrap-anywhere [&_dt]:text-muted-foreground">
-          {[
-            ['状态', <InstanceStatus row={selected} />], ['使用截止', <span className="font-mono">{dateLabel(selected.deadline)}</span>],
-            ['班级', selected.className], ['学员', selected.username],
-            ['班级任务', taskLabel(selected)], ['作答轮次', `第 ${selected.round} 轮`], ['题目', selected.questionName],
-            ...(mode === 'single' && selected.ip ? [['IP 地址', <span className="font-mono">{selected.ip}</span>]] : []),
-            ...(mode === 'range' && selected.nodeCount !== null ? [['节点数', selected.nodeCount]] : []),
-          ].map(([label, value]) => <div key={String(label)} className="grid min-w-0 grid-cols-[5rem_minmax(0,1fr)] items-baseline">
-            <dt>{label}</dt><dd>{value}</dd>
-          </div>)}
-          {selection.version !== undefined && <div className="grid min-w-0 grid-cols-[5rem_minmax(0,1fr)] items-baseline sm:col-span-2">
-            <dt>最近作业</dt><dd>{selected.job ? <div className="flex flex-wrap items-center gap-2"><span>{jobTypes[selected.job.type] ?? '实例作业'}</span><StatusBadge status={selected.job.status} /><time className="font-mono" dateTime={selected.job.updatedAt}>{dateLabel(selected.job.updatedAt)}</time></div> : '暂无作业记录'}</dd>
-          </div>}
-        </dl>
-        {selection.version === undefined && context.writableWorkspace && api.allowed('teaching.instance.rebuild', selected.classId) && <div>
-          <Button id="teaching-rebuild" variant="outline" size="sm" onClick={() => setRebuildTarget(selected.id)}>{selected.status === 'running' ? '按原题重建' : '查看重建记录'}</Button>
-          {rebuildTarget === selected.id && <EnvironmentRecovery context={{ kind: 'rebuild', version: selected.version, canStart: selected.status === 'running' && Date.parse(selected.deadline) > Date.now() }}
-            name={selected.name} deadline={selected.deadline} endpoint={`${endpoint}/${encodeURIComponent(selected.id)}`} returnFocusId="teaching-rebuild" request={api.request} onClose={() => setRebuildTarget(null)} />}
-        </div>}
-        {teachingTiming && <div className="flex flex-wrap gap-2">
-          {api.allowed('teaching.instance.schedule', selected.classId) && <Button id="teaching-timing-schedule" size="sm" variant="outline" onClick={() => setTiming('schedule')}>启停预约</Button>}
-          {api.allowed('teaching.instance.expiry', selected.classId) && <Button id="teaching-timing-expiry" size="sm" variant="outline" onClick={() => setTiming('expiry')}>修改回收时间</Button>}
-        </div>}
-        {mode === 'single' && view === 'current' && <TeachingInstanceReboot key={selected.id} request={api.request} instanceId={selected.id}
-          version={selected.version} canReboot={selected.canReboot === true} operation={selected.rebootOperation}
-          scope={JSON.stringify([context.profile?.id, context.workspace?.id])} />}
-        {mode === 'single' && view === 'current' && api.allowed('teaching.instance.power', selected.classId)
-          && <TeachingInstancePower key={`power:${selected.id}`} request={api.request} instanceId={selected.id}
-            version={selected.version} action={context.writableWorkspace ? selected.powerAction : null}
-            scope={JSON.stringify([context.profile?.id, context.workspace?.id])} onRefresh={list.retry} />}
-        {selection.version === undefined && <InstanceActivity key={`${selected.id}:${selected.version}:${activityRefresh}`} mode={mode}
-          endpoint={`${endpoint}/${encodeURIComponent(selected.id)}`} request={api.request} isPlatformAdmin={context.isPlatformAdmin}
-          scope={JSON.stringify([context.profile?.id, context.workspace?.id])}
-          hostRights={hostRights?.credentials || hostRights?.vnc ? hostRights : undefined} name={selected.name} deadline={selected.deadline}
-          resetDeadline={mode === 'range' && view === 'current' && selected.status === 'running' && context.writableWorkspace &&
-            Date.parse(selected.deadline) > Date.now() && api.allowed('teaching.instance.node_reset', selected.classId) ? selected.deadline : undefined}
-          canEditTopology={mode === 'range' && view === 'current' && selected.status === 'running' && Date.parse(selected.deadline) > Date.now()
-            && context.writableWorkspace && api.allowed('teaching.instance.topology_write', selected.classId)}
-          canReadTopology={mode === 'range' && api.allowed('teaching.instance.topology_read', selected.classId)}
-          canControlNodes={mode === 'range' && view === 'current' && selected.status === 'running' && Date.parse(selected.deadline) > Date.now()
-            && context.writableWorkspace && api.allowed('teaching.instance.node_power', selected.classId)} />}
-        {selection.version === selected.version && canRelease(selected) && <AdminNotice tone="warning">确认回收后，{selected.username} 将失去此实例和其中未保存的数据。</AdminNotice>}
-        </>}
+        : (() => {
+          const extraMetric: [string, React.ReactNode] | null = mode === 'single' && selected.ip
+            ? ['IP 地址', <span key="ip" className="font-mono text-xs tabular-nums">{selected.ip}</span>]
+            : mode === 'range' && selected.nodeCount !== null
+              ? ['节点数', <span key="nodes" className="font-mono text-xs tabular-nums">{selected.nodeCount}</span>]
+              : null;
+          const canRebuild = selection.version === undefined && context.writableWorkspace && api.allowed('teaching.instance.rebuild', selected.classId);
+          const canSchedule = teachingTiming && api.allowed('teaching.instance.schedule', selected.classId);
+          const canExpiry = teachingTiming && api.allowed('teaching.instance.expiry', selected.classId);
+          return <>
+            <div className="shrink-0 overflow-hidden rounded-[var(--radius)] border border-border bg-card">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-3.5 py-2">
+                <span className="text-xs font-medium text-muted-foreground">实例信息</span>
+                {(canRebuild || canSchedule || canExpiry) ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canRebuild && <>
+                      <Button id="teaching-rebuild" variant="outline" size="xs" onClick={() => setRebuildTarget(selected.id)}>{selected.status === 'running' ? '按原题重建' : '查看重建记录'}</Button>
+                      {rebuildTarget === selected.id && <EnvironmentRecovery context={{ kind: 'rebuild', version: selected.version, canStart: selected.status === 'running' && Date.parse(selected.deadline) > Date.now() }}
+                        name={selected.name} deadline={selected.deadline} endpoint={`${endpoint}/${encodeURIComponent(selected.id)}`} returnFocusId="teaching-rebuild" request={api.request} onClose={() => setRebuildTarget(null)} />}
+                    </>}
+                    {canSchedule && <Button id="teaching-timing-schedule" size="xs" variant="outline" onClick={() => setTiming('schedule')}>启停预约</Button>}
+                    {canExpiry && <Button id="teaching-timing-expiry" size="xs" variant="outline" onClick={() => setTiming('expiry')}>修改回收时间</Button>}
+                  </div>
+                ) : null}
+              </div>
+              <dl className="grid grid-cols-1 gap-x-5 gap-y-2.5 px-3.5 py-3 text-sm sm:grid-cols-3 [&_dd]:min-w-0 [&_dd]:wrap-anywhere [&_dt]:text-xs [&_dt]:text-muted-foreground">
+                <div className="grid gap-0.5">
+                  <dt>班级</dt>
+                  <dd className="font-medium text-foreground">{selected.className}</dd>
+                </div>
+                <div className="grid gap-0.5">
+                  <dt>学员</dt>
+                  <dd className="font-mono text-xs text-foreground">{selected.username}</dd>
+                </div>
+                <div className="grid gap-0.5">
+                  <dt>{extraMetric ? '作答轮次' : '使用截止'}</dt>
+                  <dd className={extraMetric ? 'text-foreground' : 'font-mono text-xs tabular-nums text-foreground'}>
+                    {extraMetric ? `第 ${selected.round} 轮` : dateLabel(selected.deadline)}
+                  </dd>
+                </div>
+                <div className="grid gap-0.5 sm:col-span-2">
+                  <dt>班级任务</dt>
+                  <dd className="text-foreground">{taskLabel(selected)}</dd>
+                </div>
+                <div className="grid gap-0.5">
+                  <dt>{extraMetric ? '使用截止' : '作答轮次'}</dt>
+                  <dd className={extraMetric ? 'font-mono text-xs tabular-nums text-foreground' : 'text-foreground'}>
+                    {extraMetric ? dateLabel(selected.deadline) : `第 ${selected.round} 轮`}
+                  </dd>
+                </div>
+                <div className={extraMetric ? 'grid gap-0.5 sm:col-span-2' : 'grid gap-0.5 sm:col-span-3'}>
+                  <dt>题目</dt>
+                  <dd className="text-foreground">{selected.questionName}</dd>
+                </div>
+                {extraMetric ? (
+                  <div className="grid gap-0.5">
+                    <dt>{extraMetric[0]}</dt>
+                    <dd className="text-foreground">{extraMetric[1]}</dd>
+                  </div>
+                ) : null}
+                {selection.version !== undefined && <div className="grid gap-1 border-t border-border/60 pt-2.5 sm:col-span-3">
+                  <dt>最近作业</dt>
+                  <dd>{selected.job ? <div className="flex flex-wrap items-center gap-2"><span>{jobTypes[selected.job.type] ?? '实例作业'}</span><StatusBadge status={selected.job.status} /><time className="font-mono text-xs tabular-nums" dateTime={selected.job.updatedAt}>{dateLabel(selected.job.updatedAt)}</time></div> : '暂无作业记录'}</dd>
+                </div>}
+              </dl>
+            </div>
+            {mode === 'single' && view === 'current' && <TeachingInstanceReboot key={selected.id} request={api.request} instanceId={selected.id}
+              version={selected.version} canReboot={selected.canReboot === true} operation={selected.rebootOperation}
+              scope={JSON.stringify([context.profile?.id, context.workspace?.id])} />}
+            {mode === 'single' && view === 'current' && api.allowed('teaching.instance.power', selected.classId)
+              && <TeachingInstancePower key={`power:${selected.id}`} request={api.request} instanceId={selected.id}
+                version={selected.version} action={context.writableWorkspace ? selected.powerAction : null}
+                scope={JSON.stringify([context.profile?.id, context.workspace?.id])} onRefresh={list.retry} />}
+            {selection.version === undefined && <InstanceActivity key={`${selected.id}:${selected.version}:${activityRefresh}`} mode={mode}
+              endpoint={`${endpoint}/${encodeURIComponent(selected.id)}`} request={api.request} isPlatformAdmin={context.isPlatformAdmin}
+              scope={JSON.stringify([context.profile?.id, context.workspace?.id])}
+              hostRights={hostRights?.credentials || hostRights?.vnc ? hostRights : undefined} name={selected.name} deadline={selected.deadline}
+              resetDeadline={mode === 'range' && view === 'current' && selected.status === 'running' && context.writableWorkspace &&
+                Date.parse(selected.deadline) > Date.now() && api.allowed('teaching.instance.node_reset', selected.classId) ? selected.deadline : undefined}
+              canEditTopology={mode === 'range' && view === 'current' && selected.status === 'running' && Date.parse(selected.deadline) > Date.now()
+                && context.writableWorkspace && api.allowed('teaching.instance.topology_write', selected.classId)}
+              canReadTopology={mode === 'range' && api.allowed('teaching.instance.topology_read', selected.classId)}
+              canControlNodes={mode === 'range' && view === 'current' && selected.status === 'running' && Date.parse(selected.deadline) > Date.now()
+                && context.writableWorkspace && api.allowed('teaching.instance.node_power', selected.classId)} />}
+            {selection.version === selected.version && canRelease(selected) && <AdminNotice tone="warning">确认回收后，{selected.username} 将失去此实例和其中未保存的数据。</AdminNotice>}
+          </>;
+        })()}
       </div>
     </TeachingConfigSheet>}
     {teachingTiming && selected && timing && context.session.token && api.allowed(`teaching.instance.${timing}`, selected.classId) && (timing === 'expiry'

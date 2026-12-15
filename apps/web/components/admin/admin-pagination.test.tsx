@@ -145,4 +145,21 @@ describe('framework pagination integration', () => {
     expect(screen.getByText('共 14 条')).toBeTruthy();
     expect(screen.queryByRole('navigation')).toBeNull();
   });
+  it('renders a compact footer with total count and page buttons only when compact is enabled', () => {
+    const onPageSelect = vi.fn();
+    const view = render(<AdminPaginationControls compact label="拓扑分页" pageSize={10} pagination={getPagination(0, 1, 10)} isTotalKnown={false} isPending onPageSelect={onPageSelect} />);
+    expect(view.container.firstChild).toBeNull();
+
+    view.rerender(<AdminPaginationControls compact label="拓扑分页" pageSize={10} pagination={getPagination(25, 1, 10)} onPageSelect={onPageSelect} />);
+    expect(screen.getByText('共 25 条')).toBeTruthy();
+    expect(screen.queryByText('每页 10 条')).toBeNull();
+    expect(screen.queryByRole('spinbutton', { name: '跳转到页码' })).toBeNull();
+    expect(screen.getByRole('link', { name: '第 1 页' }).getAttribute('aria-current')).toBe('page');
+    fireEvent.click(screen.getByRole('link', { name: '第 2 页' }));
+    expect(onPageSelect).toHaveBeenCalledWith(2);
+
+    view.rerender(<AdminPaginationControls compact label="拓扑分页" pageSize={10} pagination={getPagination(0, 1, 10)} onPageSelect={onPageSelect} />);
+    expect(screen.getByText('共 0 条')).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
 });

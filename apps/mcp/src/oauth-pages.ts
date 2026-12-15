@@ -33,10 +33,10 @@ function render(res: ServerResponse, title: string, body: string, form: boolean,
     'Content-Security-Policy': "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; " +
       `form-action ${form ? "'self'" : "'none'"}; frame-ancestors 'none'; base-uri 'none'`,
   });
-  res.end(`<!doctype html><html lang="zh-CN" class="login-pf" data-platform-theme="data-dense">
+  res.end(`<!doctype html><html lang="zh-CN" class="login-pf" data-platform-theme="kontur-paper">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title><link rel="icon" type="image/svg+xml" href="${assetUrl}img/platform-favicon.svg">
-<script src="${assetUrl}js/platform-theme.js?v=2"></script>
+<script src="${assetUrl}js/platform-theme.js?v=3"></script>
 <link rel="stylesheet" href="${assetUrl}css/styles.css?v=5">${refresh}</head>
 <body><div class="cr-login-shell cr-oauth-shell"><div class="cr-login-wrap">
 <main class="cr-login-card"><header class="cr-login-copy"><div class="cr-login-title-row">

@@ -86,6 +86,11 @@ export class TeachingController {
     return this.classes.learnerDetail(request.adminUser, userId, request.headers['x-cloud-workspace-id']);
   }
 
+  @Patch('learners/:userId')
+  updateLearner(@Req() request: AuthenticatedPlatformRequest, @Param('userId') userId: string, @Body() body: { displayName?: string }) {
+    return this.classes.updateLearner(request.adminUser, userId, body, request.headers['x-cloud-workspace-id'], request);
+  }
+
   @Post('classes/:id/learners/:userId/transfer')
   transfer(@Req() request: AuthenticatedPlatformRequest, @Param('id') id: string, @Param('userId') userId: string, @Body() body: { targetClassId?: string; username?: string; expectedVersion?: number; targetExpectedVersion?: number }) {
     return this.classes.transferLearner(request.adminUser, id, userId, body, request.headers['x-cloud-workspace-id'], request);
@@ -97,8 +102,8 @@ export class TeachingController {
   }
 
   @Post('classes/:id/learners')
-  addLearner(@Req() request: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { userId?: string }) {
-    return this.classes.addLearner(request.adminUser, id, body.userId ?? '', request.headers['x-cloud-workspace-id']);
+  addLearner(@Req() request: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { userId?: string; username?: string }) {
+    return this.classes.addLearner(request.adminUser, id, body.userId ?? '', request.headers['x-cloud-workspace-id'], request, body.username);
   }
 
   @Delete('classes/:id/learners/:userId')

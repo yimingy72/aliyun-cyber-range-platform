@@ -67,6 +67,8 @@ export const PERMISSIONS = {
   'range.credentials.read': '读取实例凭据和远程控制台',
   'range.job.read': '查看本人资源任务',
   'platform.settings.manage': '管理基础配置',
+  'platform.mcp.use': '查看与使用 MCP',
+  'platform.mcp.manage': '管理 MCP 配置与开关',
   'iam.user.read': '查看账号',
   'iam.user.create_learner': '创建学员并加入所管班级',
   'iam.user.provision': '开通平台账号',
@@ -106,7 +108,7 @@ const THEORY_TEACHING_PERMISSIONS = [
 export const LEARNER_SELF_PERMISSIONS = ['account.self.read', 'module.assessment.access', 'learning.task.participate'] as const;
 
 const TEACHER_PERMISSIONS = [
-  'module.workbench.access', 'module.teaching.access', 'account.self.read', 'iam.user.create_learner',
+  'module.workbench.access', 'module.teaching.access', 'account.self.read', 'platform.mcp.use', 'iam.user.create_learner',
   'teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.password.read',
   'teaching.learner.reset_password', 'teaching.learner.delete', 'teaching.class.manage', 'teaching.class.read',
   ...THEORY_TEACHING_PERMISSIONS,
@@ -132,7 +134,7 @@ export const PRESET_ROLES = {
   range_admin: {
     name: '靶场管理员',
     description: '在授权云账号内查看实例、维护班级编排节点并协助学员连接靶机',
-    permissions: ['module.workbench.access', 'module.range.access', 'account.self.read',
+    permissions: ['module.workbench.access', 'module.range.access', 'account.self.read', 'platform.mcp.use',
       'range.instance.read', 'range.instance.read_all', 'range.orchestration.read', 'range.orchestration.read_all',
       'range.orchestration.control', 'range.orchestration.class_node_power_all',
       'range.credentials.class_read_all', 'range.credentials.class_vnc_all'] as const,
@@ -140,7 +142,7 @@ export const PRESET_ROLES = {
   range_author: {
     name: '靶场制作者',
     description: '已授权工作空间内的既有靶场能力',
-    permissions: ['module.workbench.access', 'module.range.access', 'account.self.read',
+    permissions: ['module.workbench.access', 'module.range.access', 'account.self.read', 'platform.mcp.use',
       ...ALL_PERMISSIONS.filter((key) => key.startsWith('range.') && !key.endsWith('_all'))] as const,
   },
   learner: {
@@ -197,6 +199,8 @@ const CUSTOMIZABLE = new Set<PermissionKey>([
   'teaching.learner.delete',
   'teaching.class.manage',
   'teaching.class.read',
+  'platform.mcp.use',
+  'platform.mcp.manage',
 ]);
 
 export type RbacMode = 'off' | 'shadow' | 'enforce';

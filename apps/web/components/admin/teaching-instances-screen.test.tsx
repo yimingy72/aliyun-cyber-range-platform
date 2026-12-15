@@ -67,7 +67,10 @@ it('sends the three drill-down filters and shows a read-only class with no relea
   expect(screen.getByRole('columnheader', { name: '使用截止' }).getAttribute('data-align')).toBe('left');
   expect(screen.queryByRole('columnheader', { name: 'IP 地址' })).toBeNull();
   fireEvent.click(await screen.findByRole('button', { name: '练习环境' }));
-  expect(within(screen.getByRole('dialog')).getByText('第 2 轮')).toBeTruthy();
+  const detailDialog = within(screen.getByRole('dialog'));
+  expect(detailDialog.getByText('第 2 轮')).toBeTruthy();
+  expect(detailDialog.getByText('实例信息')).toBeTruthy();
+  expect(detailDialog.getByRole('button', { name: '关闭' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: '回收实例' })).toBeNull();
   state.readable = false;
   rerender(<TeachingInstancesScreen mode="range" />);

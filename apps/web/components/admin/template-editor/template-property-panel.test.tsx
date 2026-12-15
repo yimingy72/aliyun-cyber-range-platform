@@ -958,3 +958,24 @@ it('keeps new ECS fully editable and prevents all readonly custom selects from o
   fireEvent.click(protocol);
   expect(screen.queryByRole('option', { name: 'udp' })).toBeNull();
 });
+
+it('allows selecting custom node icons and restoring the default icon for ECS, switch, and router nodes', () => {
+  const onUpdateNode = vi.fn();
+  const host = createEcsNodeWithPlatformDefaults();
+  const { rerender } = render(<TemplatePropertyPanel selectedNode={host} allNodes={[runtimeSwitch(), host]} onUpdateNode={onUpdateNode} />);
+
+  fireEvent.click(screen.getByRole('button', { name: '防火墙' }));
+  expect(onUpdateNode).toHaveBeenLastCalledWith(host.id, expect.objectContaining({ id: host.id, icon: 'firewall' }));
+
+  const customHost = { ...host, icon: 'firewall' as const };
+  rerender(<TemplatePropertyPanel selectedNode={customHost} allNodes={[runtimeSwitch(), customHost]} onUpdateNode={onUpdateNode} />);
+  fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
+  const restored = onUpdateNode.mock.calls.at(-1)![1];
+  expect(restored.icon).toBeUndefined();
+  expect('icon' in restored).toBe(false);
+
+  const sw = runtimeSwitch();
+  rerender(<TemplatePropertyPanel selectedNode={sw} allNodes={[sw, host]} onUpdateNode={onUpdateNode} />);
+  fireEvent.click(screen.getByRole('button', { name: '安全网关' }));
+  expect(onUpdateNode).toHaveBeenLastCalledWith(sw.id, expect.objectContaining({ id: sw.id, icon: 'gateway' }));
+});

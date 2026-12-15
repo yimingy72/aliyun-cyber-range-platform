@@ -19,6 +19,7 @@ export type PlatformScope =
   | 'instances:control'
   | 'instances:credentials:read'
   | 'jobs:read'
+  | 'teaching:read'
   | 'users:read'
   | 'users:write'
   | 'billing:read'

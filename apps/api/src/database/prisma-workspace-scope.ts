@@ -21,6 +21,7 @@ const globalModels = new Set([
   'ClassIdentityOperation',
   'LearnerLoginContext',
   'LearnerAuthRateLimit',
+  'McpRuntimeConfig',
 ]);
 export const GLOBAL_PLATFORM_MODELS = globalModels;
 const writes = new Set(['create', 'createMany', 'createManyAndReturn', 'update', 'updateMany', 'updateManyAndReturn', 'delete', 'deleteMany', 'upsert']);

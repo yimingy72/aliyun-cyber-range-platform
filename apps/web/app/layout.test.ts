@@ -19,9 +19,9 @@ describe('root metadata', () => {
       .toMatch(/<svg[\s\S]*fill="#f1c40f"/);
   });
 
-  it('renders data-dense as the initial SSR platform theme with pre-paint initialization', () => {
+  it('renders kontur-paper as the initial SSR platform theme with pre-paint initialization', () => {
     const html = renderToStaticMarkup(createElement(RootLayout, null, createElement('main', null, 'content')));
-    expect(html).toContain('data-platform-theme="data-dense"');
-    expect(html).toContain("document.documentElement.dataset.platformTheme = 'data-dense'");
+    expect(html).toContain('data-platform-theme="kontur-paper"');
+    expect(html).toContain("document.documentElement.dataset.platformTheme = 'kontur-paper'");
   });
 });

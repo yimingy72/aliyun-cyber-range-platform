@@ -15,7 +15,7 @@ export const auditActionLabels: Record<string, string> = {
   teaching_class_workspace_bind: '确认班级归属', teaching_class_accounts_download: '导出班级账号',
   teaching_teacher_bind: '绑定任课老师', teaching_teacher_unbind: '解绑任课老师',
   teaching_learner_create: '创建学员账号', teaching_learner_create_intent: '提交学员开通', teaching_learner_create_reconcile: '核对学员开通',
-  teaching_learner_transfer: '学员转班', teaching_learner_remove: '移除学员', teaching_learner_restore: '恢复学员',
+  teaching_learner_transfer: '学员转班', teaching_learner_add: '添加学员到班级', teaching_learner_remove: '移除学员', teaching_learner_restore: '恢复学员', teaching_learner_rename: '重命名学员',
   teaching_learner_reset_password: '重置学员密码', teaching_learner_reset_password_intent: '提交学员密码重置',
   teaching_learner_reset_password_rejected: '拒绝学员密码重置', teaching_learner_password_reset_batch_intent: '提交批量密码重置',
   teaching_password_reset_batch_read: '查看批量重置密码', teaching_password_reset_batch_download: '下载批量重置密码',
@@ -28,6 +28,7 @@ export const auditActionLabels: Record<string, string> = {
   teaching_question_visibility_update: '修改题目公开状态', teaching_paper_visibility_update: '修改试卷公开状态',
   theory_assessment_create: '创建班级任务', theory_assessment_update_draft: '编辑班级任务草稿', theory_assessment_update_published: '更新已发布任务', theory_assessment_publish: '发布班级任务',
   theory_assessment_revoke_participant: '撤销任务参与资格', theory_assessment_publish_results: '发布历史成绩',
+  mcp_server_toggle: '开关 MCP 服务', mcp_tools_update: '调整 MCP 工具开关', mcp_agent_prompt_update: '更新 MCP 引导语', mcp_config_update: '更新 MCP 配置',
 };
 export function auditActionLabel(action: string) { return auditActionLabels[action] ?? action; }
 

@@ -35,6 +35,7 @@ export const END_USER_SCOPES = [
   'instances:control',
   'instances:credentials:read',
   'jobs:read',
+  'teaching:read',
 ];
 
 export const ADMIN_SCOPES = [
@@ -160,13 +161,56 @@ async function authenticateUnified(
   if (!session.ok) return null;
   const user = await session.json();
   if ((user.role !== 'user' && user.role !== 'admin') || typeof user.id !== 'string') return null;
-  if (user.rbacMode === 'enforce' && (!Array.isArray(user.modules) || !user.modules.includes('range'))) return null;
-  if (user.rbacMode === 'enforce' && user.isPlatformManager !== true && (typeof user.cloudWorkspaceId !== 'string' || !user.cloudWorkspaceId)) return null;
+  const hasRangeModule = Array.isArray(user.modules) && user.modules.includes('range');
+  const hasTeachingModule = Array.isArray(user.modules) && user.modules.includes('teaching');
+  const hasExplicitGrants = Array.isArray(user.permissionGrants) || Array.isArray(user.permissions);
+  const platformPermissions = collectSessionPermissions(user);
+  const hasMcpUseGrant = platformPermissions.includes('platform.mcp.use') || platformPermissions.includes('platform.mcp.manage');
+  if (user.rbacMode === 'enforce') {
+    if (user.isPlatformManager !== true && (typeof user.cloudWorkspaceId !== 'string' || !user.cloudWorkspaceId)) return null;
+    if (hasExplicitGrants) {
+      if (user.isPlatformManager !== true && !hasMcpUseGrant) return null;
+      if (user.isPlatformManager !== true && !hasRangeModule && !hasTeachingModule) return null;
+    } else if (!hasRangeModule) {
+      return null;
+    }
+  }
   return {
     token: publicToken, clientId: authorizedParty,
     scopes: scopesForRole(user.role, scopes).filter(scope => !scope.startsWith('users:')),
-    extra: { userId: user.id, role: user.role, cloudWorkspaceId: user.cloudWorkspaceId, isPlatformManager: user.isPlatformManager, platformDelegation: delegation },
+    extra: {
+      userId: user.id,
+      role: user.role,
+      cloudWorkspaceId: user.cloudWorkspaceId,
+      isPlatformManager: user.isPlatformManager,
+      rbacMode: user.rbacMode,
+      ...(hasExplicitGrants ? { platformPermissions } : {}),
+      platformDelegation: delegation,
+    },
   };
+}
+
+function collectSessionPermissions(user: {
+  permissions?: unknown;
+  permissionGrants?: unknown;
+}): string[] {
+  const result = new Set<string>();
+  if (Array.isArray(user.permissions)) {
+    for (const permission of user.permissions) {
+      if (typeof permission === 'string') result.add(permission);
+    }
+  }
+  if (Array.isArray(user.permissionGrants)) {
+    for (const grant of user.permissionGrants) {
+      const perms = (grant as { permissions?: unknown })?.permissions;
+      if (Array.isArray(perms)) {
+        for (const permission of perms) {
+          if (typeof permission === 'string') result.add(permission);
+        }
+      }
+    }
+  }
+  return [...result];
 }
 
 function readBearerToken(authorizationHeader?: string) {

@@ -7,6 +7,7 @@ interface ConfirmActionDialogProps {
   title: string;
   description: string;
   confirmLabel: string;
+  returnFocusId?: string;
   pending: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
@@ -17,6 +18,7 @@ export function ConfirmActionDialog({
   title,
   description,
   confirmLabel,
+  returnFocusId,
   pending,
   onOpenChange,
   onConfirm,
@@ -27,6 +29,7 @@ export function ConfirmActionDialog({
       description={description}
       open={open}
       pending={pending}
+      returnFocusId={returnFocusId}
       title={title}
       onConfirm={onConfirm}
       onOpenChange={onOpenChange}

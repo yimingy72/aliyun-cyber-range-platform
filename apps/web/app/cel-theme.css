@@ -302,7 +302,7 @@ html[data-platform-theme='cel'] {
     color: var(--cel-ink);
     font-weight: var(--ui-weight-table-head);
   }
-  & [data-slot='table-cell'] a.text-primary { color: var(--cel-ink); }
+  & [data-slot='table-cell'] :is(a.text-primary, button.admin-list-link.text-primary) { color: var(--cel-ink); }
   & .range-list-screen [data-slot='table-cell'][data-column-id='actions'] :is([data-slot='range-instance-actions'], [data-slot='range-history-detail-action']) {
     gap: 6px;
   }
@@ -492,12 +492,14 @@ html[data-platform-theme='cel'] {
     box-shadow: var(--cel-shadow);
   }
   & .topology-region-title:focus-visible { outline: 3px solid var(--cel-ink); outline-offset: -3px; }
-  & :is(.topology-region-resize, .topology-region-drawing-hint) {
+  & :is(.topology-region-resize-nw, .topology-region-resize-ne, .topology-region-resize-sw, .topology-region-resize-se, .topology-region-drawing-hint) {
     border: var(--cel-outline);
     border-radius: 0;
     background: var(--cel-yellow);
     box-shadow: var(--cel-shadow);
   }
+  & .topology-region-swatch { border: 2px solid var(--cel-ink); border-radius: 0; }
+  & .topology-region-swatch[data-selected='true'] { outline: 2px solid var(--cel-ink); }
   & .topology-region-drawing-preview { border: 3px dashed var(--cel-ink); }
   & :is(.template-editor-grid, .range-instance-topology-grid):has(> .topology-flow-workbench) > .template-property-panel {
     border: var(--cel-outline);

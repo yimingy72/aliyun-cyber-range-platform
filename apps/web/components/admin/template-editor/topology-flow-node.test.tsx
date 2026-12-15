@@ -209,4 +209,17 @@ describe('TopologyFlowNode', () => {
     expect(() => renderFlowNode(malformedNode, false)).not.toThrow();
     expect(screen.getByText('Web ECS')).toBeTruthy();
   });
+
+  it.each([
+    [{ ...ecsNode, icon: 'firewall' as const }, 'firewall', '/topology-icons/firewall.svg', 'true'],
+    [{ ...switchNode, icon: 'gateway' as const }, 'gateway', '/topology-icons/gateway.svg', 'true'],
+    [{ ...routerNode, icon: 'soc' as const }, 'soc', '/topology-icons/soc.svg', 'true'],
+    [{ ...ecsNode, icon: 'invalid-icon' as never }, 'server', '/topology-icons/server.svg', 'false'],
+  ] as const)('renders custom icons and safely falls back for invalid keys', (node, expectedKey, expectedSrc, expectedCustom) => {
+    renderFlowNode(node, false);
+    const icon = screen.getByTestId('topology-flow-node-icon');
+    expect(icon.getAttribute('src')).toBe(expectedSrc);
+    expect(icon.getAttribute('data-icon-key')).toBe(expectedKey);
+    expect(icon.getAttribute('data-custom-icon')).toBe(expectedCustom);
+  });
 });

@@ -3,16 +3,18 @@
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminRouteLink } from './shared/admin-route-link';
 import { useAdminEntryQuery } from './admin-page-cache';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { Plus, RefreshCw, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { canAccessAdminPath, canUseRangePermission, moduleLinks, navigationForModule } from '@/lib/admin-modules';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { adminMinuteFormatter } from '@/lib/admin-screen';
+import type { AdminProfile, CloudWorkspaceView } from '@/lib/admin-types';
 import { canCreateTeachingClass, hasTeachingPermission } from '@/lib/teaching-api';
 import { teachingClassHref } from '@/lib/platform-management-navigation';
-import { fetchPersonalWorkbenchInstances, fetchWorkbenchHome, fetchWorkbenchInstances, fetchWorkbenchSchedule, WORKBENCH_INSTANCE_PAGE_SIZE, type WorkbenchCapabilities, type WorkbenchImage, type WorkbenchInstance, type WorkbenchInstanceView, type WorkbenchSection, type WorkbenchTemplate } from '@/lib/workbench-api';
+import { fetchPersonalWorkbenchInstances, fetchWorkbenchHome, fetchWorkbenchImages, fetchWorkbenchInstances, fetchWorkbenchSchedule, fetchWorkbenchTemplates, WORKBENCH_INSTANCE_PAGE_SIZE, WORKBENCH_MATERIAL_PAGE_SIZE, type WorkbenchCapabilities, type WorkbenchImage, type WorkbenchInstance, type WorkbenchInstanceView, type WorkbenchMaterialPage, type WorkbenchSection, type WorkbenchTemplate } from '@/lib/workbench-api';
 import { AdminPaginationControls, getPagination } from './admin-pagination';
 import { useAdminSession } from './use-admin-session';
 import { useAdminData } from './use-admin-data';
@@ -113,11 +115,249 @@ function CreateShortcut({ href, children, secondary }: { href: string; children:
   </Button>;
 }
 
-function HomeSection({ title, actions, children, fullWidth }: { title: string; actions?: ReactNode; children: ReactNode; fullWidth?: boolean }) {
-  return <section className={styles.section} aria-label={title} data-full-width={fullWidth || undefined}>
-    <div className={styles.heading}><h2>{title}</h2>{actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}</div>
+function HomeSection({ title, headerExtra, actions, children, fullWidth, className, dataSlot }: {
+  title: string; headerExtra?: ReactNode; actions?: ReactNode; children: ReactNode; fullWidth?: boolean; className?: string; dataSlot?: string;
+}) {
+  return <section className={className ? `${styles.section} ${className}` : styles.section} aria-label={title} data-full-width={fullWidth || undefined} data-slot={dataSlot}>
+    <div className={styles.heading}>
+      <h2>{title}</h2>
+      {headerExtra}
+      {actions ? <div className={styles.headingActions}>{actions}</div> : null}
+    </div>
     {children}
   </section>;
+}
+
+type ManagedMaterialAccess = { profile: AdminProfile; workspace: CloudWorkspaceView; apiBaseUrl: string; returnTo: string };
+
+function WorkbenchManagedMaterialSection({
+  kind,
+  workspaceId,
+  enabled,
+  workspaceError,
+  canOpenSettings,
+  access,
+  reloadRef,
+  onUnfilteredTotalChange,
+}: {
+  kind: 'templates' | 'images';
+  workspaceId: string;
+  enabled: boolean;
+  workspaceError: string | null;
+  canOpenSettings: boolean;
+  access: ManagedMaterialAccess;
+  reloadRef: MutableRefObject<(() => Promise<void>) | null>;
+  onUnfilteredTotalChange: (total: number | null) => void;
+}) {
+  const { isReady, token } = useAdminSession();
+  const baseUrl = resolveAdminApiBaseUrl();
+  const template = kind === 'templates';
+  const title = template ? '拓扑管理' : '镜像管理';
+  const label = template ? '拓扑' : '镜像';
+  const path = template ? '/admin/scenarios' : '/admin/image-center';
+  const searchPlaceholder = template ? '搜索拓扑名称或简介' : '搜索镜像名称或简介';
+  const searchLabel = template ? '搜索拓扑' : '搜索镜像';
+  const clearLabel = template ? '清空拓扑搜索' : '清空镜像搜索';
+  const columns = useMemo(() => managedMaterialColumns.map(column => {
+    if (column.id === 'name') return { ...column, label: `${label}名称` };
+    if (column.id === 'description') return { ...column, label: `${label}简介` };
+    return column;
+  }), [label]);
+
+  const [queryState, setQueryState] = useState({ page: 1, q: '' });
+  const [draft, setDraft] = useState('');
+  const [result, setResult] = useState<WorkbenchMaterialPage<WorkbenchTemplate | WorkbenchImage> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, setIsPending] = useState(true);
+  const [lastTotal, setLastTotal] = useState<number | null>(null);
+
+  const requestSeq = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const debounceTimer = useRef<number | undefined>(undefined);
+  const composing = useRef(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const mounted = useRef(true);
+  const skipNextEffectKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      window.clearTimeout(debounceTimer.current);
+      controllerRef.current?.abort();
+    };
+  }, []);
+
+  const runFetch = useCallback(async (targetPage: number, targetQuery: string) => {
+    controllerRef.current?.abort();
+    if (!enabled || !isReady || !token || !workspaceId) return;
+    const seq = ++requestSeq.current;
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setIsPending(true);
+    setError(null);
+    try {
+      const fetcher = template ? fetchWorkbenchTemplates : fetchWorkbenchImages;
+      const next = await fetcher(baseUrl, token, {
+        workspaceId,
+        page: targetPage,
+        pageSize: WORKBENCH_MATERIAL_PAGE_SIZE,
+        q: targetQuery,
+        signal: controller.signal,
+      });
+      if (!mounted.current || controller.signal.aborted || seq !== requestSeq.current) return;
+      setResult(next);
+      setIsPending(false);
+      if (next.error) {
+        setLastTotal(null);
+        if (!targetQuery) onUnfilteredTotalChange(null);
+      } else {
+        const nextTotal = next.total ?? 0;
+        setLastTotal(nextTotal);
+        if (!targetQuery) onUnfilteredTotalChange(nextTotal);
+        if (next.page !== targetPage) {
+          skipNextEffectKey.current = `${next.page}:${targetQuery}`;
+          setQueryState({ page: next.page, q: targetQuery });
+        }
+      }
+    } catch (failure) {
+      if (!mounted.current || controller.signal.aborted || seq !== requestSeq.current) return;
+      setError(failure instanceof Error ? failure.message : '加载失败，请重试。');
+      setIsPending(false);
+      if (!targetQuery) onUnfilteredTotalChange(null);
+    }
+  }, [baseUrl, enabled, isReady, onUnfilteredTotalChange, template, token, workspaceId]);
+
+  useEffect(() => {
+    if (!enabled || !isReady || !token || !workspaceId) return;
+    const key = `${queryState.page}:${queryState.q}`;
+    if (skipNextEffectKey.current === key) {
+      skipNextEffectKey.current = null;
+      return;
+    }
+    void runFetch(queryState.page, queryState.q);
+  }, [enabled, isReady, queryState.page, queryState.q, runFetch, token, workspaceId]);
+
+  const reload = useCallback(() => runFetch(queryState.page, queryState.q), [queryState.page, queryState.q, runFetch]);
+  useEffect(() => {
+    reloadRef.current = reload;
+    return () => {
+      if (reloadRef.current === reload) reloadRef.current = null;
+    };
+  }, [reload, reloadRef]);
+
+  function queueSearch(rawValue: string) {
+    window.clearTimeout(debounceTimer.current);
+    if (composing.current) return;
+    const nextQ = rawValue.trim();
+    if (nextQ === queryState.q) return;
+    debounceTimer.current = window.setTimeout(() => {
+      setQueryState(current => (current.q === nextQ ? current : { page: 1, q: nextQ }));
+    }, 250);
+  }
+
+  function commitSearch(rawValue: string) {
+    window.clearTimeout(debounceTimer.current);
+    const nextQ = rawValue.trim();
+    setQueryState(current => (current.q === nextQ ? current : { page: 1, q: nextQ }));
+  }
+
+  function clearSearch() {
+    window.clearTimeout(debounceTimer.current);
+    setDraft('');
+    setQueryState(current => (current.q === '' && current.page === 1 ? current : { page: 1, q: '' }));
+    inputRef.current?.focus();
+  }
+
+  const effectiveError = workspaceError || error;
+  const hasSectionError = Boolean(effectiveError || result?.error);
+  const effectiveTotal = hasSectionError ? null : (result?.total ?? lastTotal);
+  const pagination = getPagination(effectiveTotal ?? 0, queryState.page, WORKBENCH_MATERIAL_PAGE_SIZE);
+  const showFooter = !hasSectionError && effectiveTotal !== null;
+  const emptyMessage = queryState.q
+    ? (template ? '未找到匹配的拓扑。' : '未找到匹配的镜像。')
+    : (template ? '暂无可用拓扑。' : '暂无可用镜像。');
+
+  return <HomeSection
+    title={title}
+    className={styles.materialSection}
+    dataSlot={template ? 'workbench-templates-card' : 'workbench-images-card'}
+    headerExtra={<div className={styles.sectionSearch}>
+      <Search aria-hidden="true" className={styles.sectionSearchIcon} />
+      <Input
+        ref={inputRef}
+        type="search"
+        aria-label={searchLabel}
+        placeholder={searchPlaceholder}
+        value={draft}
+        className={styles.sectionSearchInput}
+        onChange={event => {
+          const value = event.currentTarget.value;
+          setDraft(value);
+          queueSearch(value);
+        }}
+        onCompositionStart={() => {
+          composing.current = true;
+          window.clearTimeout(debounceTimer.current);
+        }}
+        onCompositionEnd={event => {
+          composing.current = false;
+          const value = event.currentTarget.value;
+          setDraft(value);
+          queueSearch(value);
+        }}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !composing.current && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            commitSearch(draft);
+          } else if (event.key === 'Escape' && draft) {
+            event.preventDefault();
+            clearSearch();
+          }
+        }}
+      />
+      {draft ? <button type="button" className={styles.sectionSearchClear} aria-label={clearLabel} title="清空" onClick={clearSearch}>
+        <X aria-hidden="true" />
+      </button> : null}
+    </div>}
+    actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href={path}>{title}</AdminRouteLink></Button>}
+  >
+    <AdminPaginatedList
+      className={styles.materialList}
+      footer={showFooter ? <AdminPaginationControls
+        compact
+        label={template ? '拓扑分页' : '镜像分页'}
+        pageSize={WORKBENCH_MATERIAL_PAGE_SIZE}
+        pagination={pagination}
+        isPending={isPending}
+        isTotalKnown
+        onPageSelect={nextPage => setQueryState(current => (current.page === nextPage ? current : { ...current, page: nextPage }))}
+      /> : null}
+    >
+      <AdminDataTable label={title} columns={columns} isRefreshing={isPending && Boolean(result)}>
+        {(_, visible) => !result?.items.length || effectiveError || result.error
+          ? <SectionState section={result} columns={visible} error={effectiveError} reload={() => { void reload(); }}
+              empty={emptyMessage} canOpenSettings={canOpenSettings} />
+          : result.items.map(row => <TableRow key={row.id}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
+            {column.id === 'name' ? <>
+              <AdminDataTableText asChild><AdminRouteLink className="font-medium no-underline hover:underline focus-visible:underline" href={'status' in row
+                ? workbenchTemplateHref(row, access.returnTo) : workbenchImageHref(row, access.returnTo)}>{row.name}</AdminRouteLink></AdminDataTableText>
+              {!visible.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>
+                <AdminDataTableText>{row.createdBy || '未记录'}</AdminDataTableText>
+                {dateTime(row.createdAt)}
+              </div>}
+            </> : null}
+            {column.id === 'description' ? <AdminDataTableText>{row.description?.trim() || '—'}</AdminDataTableText> : null}
+            {column.id === 'createdBy' ? <AdminDataTableText>{row.createdBy || '未记录'}</AdminDataTableText> : null}
+            {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
+            {column.id === 'actions' ? <WorkbenchMaterialActions row={row} access={access} onSaved={patch => setResult(current => {
+              if (!current) return current;
+              return { ...current, items: current.items.map(item => item.id === row.id ? { ...item, ...patch } : item) };
+            })} /> : null}
+          </AdminDataTableCell>)}</TableRow>)}
+      </AdminDataTable>
+    </AdminPaginatedList>
+  </HomeSection>;
 }
 
 export function WorkbenchHomeScreen() {
@@ -152,16 +392,33 @@ function WorkbenchHomeContent() {
   const showSchedule = canAccessAdminPath(profile, '/admin/teaching/tasks', { workspaceId }) &&
     (hasTaskPermission() || !!profile?.permissionGrants?.some(grant => grant.scopeType === 'class' && hasTaskPermission(grant.scopeId)));
   const loader = useCallback((base: string, token: string, signal: AbortSignal) =>
-    fetchWorkbenchHome(base, token, { workspaceId, signal, includeInstances: false }), [workspaceId]);
-  const { data, setData, error, reload } = useAdminData(loader, ready, 'workbench:overview');
+    fetchWorkbenchHome(base, token, {
+      workspaceId,
+      signal,
+      includeInstances: false,
+      ...(isPlatformManager ? { includeMaterials: false } : {}),
+    }), [workspaceId, isPlatformManager]);
+  const { data, error, reload } = useAdminData(loader, ready, 'workbench:overview');
   const loadSchedule = useCallback((base: string, token: string, signal: AbortSignal) =>
     fetchWorkbenchSchedule(base, token, workspaceId, signal), [workspaceId]);
   const schedule = useAdminData(loadSchedule, ready && showSchedule, 'workbench:schedule');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const templatesReloadRef = useRef<(() => Promise<void>) | null>(null);
+  const imagesReloadRef = useRef<(() => Promise<void>) | null>(null);
+  const [managedTemplateTotal, setManagedTemplateTotal] = useState<number | null>(null);
+  const [managedImageTotal, setManagedImageTotal] = useState<number | null>(null);
   async function refresh() {
     if (!ready || isRefreshing) return;
     setIsRefreshing(true);
-    try { await Promise.all([reload(), showSchedule && schedule.reload(), isPlatformManager ? managed.reload() : personalInstances.reload()]); }
+    try {
+      await Promise.all([
+        reload(),
+        showSchedule && schedule.reload(),
+        isPlatformManager ? managed.reload() : personalInstances.reload(),
+        isPlatformManager ? templatesReloadRef.current?.() : undefined,
+        isPlatformManager ? imagesReloadRef.current?.() : undefined,
+      ]);
+    }
     finally { setIsRefreshing(false); }
   }
   function homeHref(view: WorkbenchInstanceView, page = 1) {
@@ -237,8 +494,14 @@ function WorkbenchHomeContent() {
     label: isPlatformManager ? '运行实例' : instanceView === 'current' ? '本人当前实例' : '本人运行实例',
     value: isPlatformManager ? total : personalInstances.error || personalInstanceSection?.error ? null : personalInstanceSection?.total,
   });
-  if (capabilities.personalTemplates) rangeMetrics.push({ label: isPlatformManager ? '拓扑' : '本人拓扑', value: summary?.templates?.error ? null : summary?.templates?.total });
-  if (capabilities.personalImages) rangeMetrics.push({ label: isPlatformManager ? '镜像' : '本人镜像', value: summary?.images?.error ? null : summary?.images?.total });
+  if (capabilities.personalTemplates) rangeMetrics.push({
+    label: isPlatformManager ? '拓扑' : '本人拓扑',
+    value: isPlatformManager ? (workspaceError ? null : managedTemplateTotal) : (summary?.templates?.error ? null : summary?.templates?.total),
+  });
+  if (capabilities.personalImages) rangeMetrics.push({
+    label: isPlatformManager ? '镜像' : '本人镜像',
+    value: isPlatformManager ? (workspaceError ? null : managedImageTotal) : (summary?.images?.error ? null : summary?.images?.total),
+  });
   const retry = () => { void refresh(); };
   const retryInstances = () => { void managed.reload(); };
   const access = profile && currentWorkspace ? { profile, workspace: currentWorkspace, apiBaseUrl: resolveAdminApiBaseUrl(), returnTo } : null;
@@ -268,42 +531,6 @@ function WorkbenchHomeContent() {
     </AdminPaginatedList>
   </HomeSection> : null;
 
-  function renderManagedMaterials(kind: 'templates' | 'images', section: WorkbenchSection<WorkbenchTemplate | WorkbenchImage> | null | undefined) {
-    if (!access) return null;
-    const template = kind === 'templates';
-    const title = template ? '拓扑管理' : '镜像管理';
-    const label = template ? '拓扑' : '镜像';
-    const path = template ? '/admin/scenarios' : '/admin/image-center';
-    const columns = managedMaterialColumns.map(column => {
-      if (column.id === 'name') return { ...column, label: `${label}名称` };
-      if (column.id === 'description') return { ...column, label: `${label}简介` };
-      return column;
-    });
-    return <HomeSection title={title} actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href={path}>{title}</AdminRouteLink></Button>}>
-      <AdminDataTable label={title} columns={columns} isRefreshing={isRefreshing}>{(_, visible) => !section?.items.length || resourceError || section.error
-        ? <SectionState section={section} columns={visible} error={resourceError} reload={retry} empty={template ? '暂无可用拓扑。' : '暂无可用镜像。'}
-          canOpenSettings={accessible('/admin/workbench/settings')} />
-        : section.items.map(row => <TableRow key={row.id}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
-          {column.id === 'name' ? <>
-            <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={'status' in row
-              ? workbenchTemplateHref(row, returnTo) : workbenchImageHref(row, returnTo)}>{row.name}</AdminRouteLink></AdminDataTableText>
-            {!visible.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>
-              <AdminDataTableText>{row.createdBy || '未记录'}</AdminDataTableText>
-              {dateTime(row.createdAt)}
-            </div>}
-          </> : null}
-          {column.id === 'description' ? <AdminDataTableText>{row.description?.trim() || '—'}</AdminDataTableText> : null}
-          {column.id === 'createdBy' ? <AdminDataTableText>{row.createdBy || '未记录'}</AdminDataTableText> : null}
-          {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
-          {column.id === 'actions' ? <WorkbenchMaterialActions row={row} access={access} onSaved={patch => setData(current => {
-            const list = current?.[kind];
-            if (!current || !list) return current;
-            return { ...current, [kind]: { ...list, items: list.items.map(item => item.id === row.id ? { ...item, ...patch } : item) } };
-          })} /> : null}
-        </AdminDataTableCell>)}</TableRow>)}
-      </AdminDataTable>
-    </HomeSection>;
-  }
   function renderInstances(section: WorkbenchSection<WorkbenchInstance> | null | undefined, personal: boolean) {
     const failure = personal ? personalInstances.error : resourceError;
     const reloadSection = personal ? () => { void personalInstances.reload(); } : retry;
@@ -337,8 +564,26 @@ function WorkbenchHomeContent() {
     </p> : null}
   </HomeSection> : null;
   const materials = isPlatformManager ? <>
-    {capabilities.personalTemplates ? renderManagedMaterials('templates', data?.templates) : null}
-    {capabilities.personalImages ? renderManagedMaterials('images', data?.images) : null}
+    {access && workspaceId && capabilities.personalTemplates ? <WorkbenchManagedMaterialSection
+      kind="templates"
+      workspaceId={workspaceId}
+      enabled={ready && capabilities.personalTemplates}
+      workspaceError={workspaceError}
+      canOpenSettings={accessible('/admin/workbench/settings')}
+      access={access}
+      reloadRef={templatesReloadRef}
+      onUnfilteredTotalChange={setManagedTemplateTotal}
+    /> : null}
+    {access && workspaceId && capabilities.personalImages ? <WorkbenchManagedMaterialSection
+      kind="images"
+      workspaceId={workspaceId}
+      enabled={ready && capabilities.personalImages}
+      workspaceError={workspaceError}
+      canOpenSettings={accessible('/admin/workbench/settings')}
+      access={access}
+      reloadRef={imagesReloadRef}
+      onUnfilteredTotalChange={setManagedImageTotal}
+    /> : null}
   </> : capabilities.personalTemplates || capabilities.personalImages ? <div className={styles.materials}>
     {capabilities.personalTemplates ? <HomeSection title="最近创建的场景拓扑" actions={<Button asChild size="sm" variant="ghost"><AdminRouteLink href={`/admin/scenarios?view=mine&creator=me&returnTo=${encodeURIComponent(returnTo)}`}>全部拓扑</AdminRouteLink></Button>}>
       <AdminDataTable label="最近创建的场景拓扑" columns={materialColumns} isRefreshing={isRefreshing}>{(_, columns) => !data?.templates?.items.length || error || data.templates.error

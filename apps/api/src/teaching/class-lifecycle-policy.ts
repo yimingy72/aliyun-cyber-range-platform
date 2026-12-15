@@ -8,12 +8,15 @@ export function classBlockReason(kind: 'class_expired' | 'class_unassigned', cla
 }
 export function currentClassIssue(account: AccountAccessSnapshot, now = new Date()) {
   if (account.lifecycleType !== 'class_managed') return null;
-  const row = account.classEnrollments[0];
-  if (account.classEnrollments.length !== 1 || !row || row.legacyReviewRequired || row.removedAt || !row.normalizedUsername || row.class.deletedAt) return 'class_unassigned';
-  if (!row.class.expiresAt) return 'class_review_required';
-  if (row.class.expiresAt <= now) return 'class_expired';
-  if (!account.cloudWorkspaceId || row.class.cloudWorkspaceId !== account.cloudWorkspaceId || !row.class.cloudWorkspace
-    || row.class.cloudWorkspace.archivedAt || row.class.cloudWorkspace.isReadOnly || !row.class.cloudWorkspace.accountUid) return 'fixed_workspace_unavailable';
+  const active = account.classEnrollments.filter(row => row && !row.legacyReviewRequired && !row.removedAt && Boolean(row.normalizedUsername) && row.class && !row.class.deletedAt);
+  if (!active.length) return 'class_unassigned';
+  if (!account.cloudWorkspaceId || active.some(row => row.class.cloudWorkspaceId !== account.cloudWorkspaceId)) return 'fixed_workspace_unavailable';
+  if (active.every(row => !row.class.expiresAt)) return 'class_review_required';
+  const unexpired = active.filter(row => row.class.expiresAt && row.class.expiresAt > now);
+  if (!unexpired.length) return 'class_expired';
+  if (!unexpired.some(row => row.class.cloudWorkspace && !row.class.cloudWorkspace.archivedAt && !row.class.cloudWorkspace.isReadOnly && row.class.cloudWorkspace.accountUid)) {
+    return 'fixed_workspace_unavailable';
+  }
   return null;
 }
 export function nonClassBlocks(reasons: string[]) { return reasons.filter(reason => !isClassBlock(reason)); }

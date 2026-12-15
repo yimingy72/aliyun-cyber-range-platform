@@ -1,14 +1,14 @@
 export const PLATFORM_THEME_KEY = 'range-platform-theme';
 
 export const PLATFORM_THEMES = {
+  'kontur-paper': '纸感台账',
   'data-dense': '数据密集',
   cel: '赛璐璐',
-  'kontur-paper': '纸感台账',
 } as const;
 
 export type PlatformTheme = keyof typeof PLATFORM_THEMES;
 
-export const DEFAULT_PLATFORM_THEME: PlatformTheme = 'data-dense';
+export const DEFAULT_PLATFORM_THEME: PlatformTheme = 'kontur-paper';
 
 const supportedPlatformThemes = JSON.stringify(Object.keys(PLATFORM_THEMES));
 

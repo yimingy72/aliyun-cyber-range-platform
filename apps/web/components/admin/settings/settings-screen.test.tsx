@@ -170,7 +170,8 @@ describe('settings cloud workspaces', () => {
     save.mockResolvedValue(workspace.contexts[0]);
     render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111');
     if (workspace.provider === 'tencent_cloud') openTencent();
-    fireEvent.click(screen.getByRole('button', { name: '编辑配置' }));
+    await openMore(workspace.displayName);
+    fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
     const dialog = await screen.findByRole('dialog', { name: `编辑${providerName}账号` });
     expectCredentialsOnly(dialog, idLabel, secretLabel);
     fireEvent.change(within(dialog).getByLabelText(idLabel), { target: { value: 'fixture-id' } });
@@ -180,15 +181,22 @@ describe('settings cloud workspaces', () => {
     expect(save).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledWith('https://fixture.invalid', 'fixture-token', { cloudWorkspaceId: workspace.id, provider: workspace.provider, accessKeyId: 'fixture-id', accessKeySecret: 'fixture-key' });
     expect(select).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '编辑配置' }));
+    await openMore(workspace.displayName);
+    fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
     expectCredentialsOnly(await screen.findByRole('dialog', { name: `编辑${providerName}账号` }), idLabel, secretLabel);
   });
-  it.each(['cel', 'kontur-paper'])('keeps edit action inside the overflow menu in %s theme', async theme => {
+  it.each(['kontur-paper', 'cel'])('keeps edit action inside the overflow menu in %s theme', async theme => {
     document.documentElement.dataset.platformTheme = theme;
     render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111');
     expect(screen.queryByRole('button', { name: '编辑配置' })).toBeNull();
     await openMore(ali.displayName);
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑配置' }));
+    expectCredentialsOnly(await screen.findByRole('dialog', { name: '编辑阿里云账号' }), 'AccessKey ID', 'AccessKey Secret');
+  });
+  it('shows inline edit action in data-dense theme', async () => {
+    document.documentElement.dataset.platformTheme = 'data-dense';
+    render(<SettingsScreen apiBaseUrl="https://fixture.invalid" />); await screen.findByText('111');
+    fireEvent.click(screen.getByRole('button', { name: '编辑配置' }));
     expectCredentialsOnly(await screen.findByRole('dialog', { name: '编辑阿里云账号' }), 'AccessKey ID', 'AccessKey Secret');
   });
   it('preserves current workspace on failed switch and reports its error', async () => {

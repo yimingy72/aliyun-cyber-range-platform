@@ -8,4 +8,6 @@ export * from './scenario-template-spec';
 export * from './scenario-template-compiler';
 export * from './topology-graph-to-scenario-template';
 export * from './template-topology-compiler';
+export * from './topology-node-icons';
 export * from './topology-regions';
+export * from './mcp-tool-catalog';

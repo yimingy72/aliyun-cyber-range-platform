@@ -256,7 +256,7 @@ describe('RangeInstancesScreen list states', () => {
     expect(memberRow.querySelector('[data-instance-inline-meta]')?.textContent).toContain('39.105.128.101');
   });
 
-  it.each(['cel', 'data-dense'])('aligns history name and status cells across batch, member, and standalone rows in %s', async theme => {
+  it.each(['cel', 'data-dense', 'kontur-paper'])('aligns history name and status cells across batch, member, and standalone rows in %s', async theme => {
     document.documentElement.dataset.platformTheme = theme;
     searchParamsState.value = 'view=history';
     fetchRangeInstancesMock.mockResolvedValue([
@@ -318,9 +318,85 @@ describe('RangeInstancesScreen list states', () => {
     expect(memberRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe('已销毁');
 
     const soloRow = screen.getByText('独立历史靶场').closest('tr')!;
-    expect(soloRow.querySelector('td[data-column-id="name"] button[data-detail-opener]')).toBeTruthy();
-    expect(soloRow.querySelector('td[data-column-id="name"] [aria-hidden="true"]')).toBeTruthy();
+    expect(soloRow.dataset.rowKind).toBe('single');
+    const soloNameCell = soloRow.querySelector<HTMLTableCellElement>('td[data-column-id="name"]')!;
+    const soloTitle = soloNameCell.querySelector<HTMLButtonElement>('button[data-detail-opener]')!;
+    expect(soloTitle).toBeTruthy();
+    expect(soloTitle.getAttribute('data-slot')).toBe('admin-data-table-text');
+    expect(soloNameCell.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 套');
+    const soloExpandButton = screen.getByRole('button', { name: '展开实例 独立历史靶场' });
+    expect(soloExpandButton.getAttribute('aria-expanded')).toBe('false');
+    expect(soloNameCell.querySelector('[aria-hidden="true"]')).toBeTruthy();
     expect(soloRow.querySelector('td[data-column-id="status"] [data-slot="badge"]')?.textContent).toBe('已销毁');
+
+    fireEvent.click(soloExpandButton);
+    expect(screen.getByRole('button', { name: '收起实例 独立历史靶场' }).getAttribute('aria-expanded')).toBe('true');
+    const soloMemberRow = soloRow.nextElementSibling as HTMLTableRowElement | null;
+    expect(soloMemberRow?.dataset.rowKind).toBe('member');
+    expect(soloMemberRow?.querySelector('[data-instance-details]')).toBeNull();
+    expect(soloMemberRow?.querySelector('button[data-detail-opener]')?.id).toBe('range-name-solo-1-member');
+    fireEvent.click(screen.getByRole('button', { name: '收起实例 独立历史靶场' }));
+    expect(soloRow.nextElementSibling).toBeNull();
+  });
+
+  it('unifies active list first column across single and batch rows and expands single rows into direct member rows', async () => {
+    document.documentElement.dataset.platformTheme = 'kontur-paper';
+    fetchRangeInstancesMock.mockResolvedValue([
+      {
+        id: 'solo-active-1',
+        name: '北京联通培训',
+        status: 'running',
+        templateNameSnapshot: '企业攻防靶场',
+        dnatPublicIp: '39.105.128.10',
+        createdBy: 'admin',
+        createdAt: '2026-07-22T08:00:00.000Z',
+      },
+      {
+        id: 'batch-active-1',
+        name: '兴业培训-1',
+        status: 'running',
+        templateNameSnapshot: '企业攻防靶场',
+        dnatPublicIp: '39.105.128.11',
+        createdBy: 'admin',
+        createdAt: '2026-07-22T08:00:00.000Z',
+        launchBatch: { id: 'rb-active', name: '兴业培训', index: 1, quantity: 9 },
+      },
+      {
+        id: 'batch-active-2',
+        name: '兴业培训-2',
+        status: 'running',
+        templateNameSnapshot: '企业攻防靶场',
+        dnatPublicIp: '39.105.128.12',
+        createdBy: 'admin',
+        createdAt: '2026-07-22T08:00:00.000Z',
+        launchBatch: { id: 'rb-active', name: '兴业培训', index: 2, quantity: 9 },
+      },
+    ]);
+    fetchProvisionJobsMock.mockResolvedValue([]);
+
+    render(<RangeInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    const singleTitle = await screen.findByRole('button', { name: '北京联通培训' });
+    const singleRow = singleTitle.closest('tr')!;
+    expect(singleRow.dataset.rowKind).toBe('single');
+    expect(singleTitle.getAttribute('data-slot')).toBe('admin-data-table-text');
+    expect(singleTitle.className).toContain('admin-list-link');
+    expect(singleRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 套');
+
+    const batchTitle = screen.getByText('兴业培训', { selector: 'strong' });
+    const batchRow = batchTitle.closest('tr')!;
+    expect(batchRow.dataset.rowKind).toBe('batch');
+    expect(batchRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('2/9 套');
+
+    fireEvent.click(singleTitle);
+    expect(pushMock).toHaveBeenCalledWith('/admin/ranges/solo-active-1');
+
+    fireEvent.click(screen.getByRole('button', { name: '展开实例 北京联通培训' }));
+    const expandedMember = singleRow.nextElementSibling as HTMLTableRowElement | null;
+    expect(expandedMember?.dataset.rowKind).toBe('member');
+    expect(expandedMember?.querySelector('[data-instance-details]')).toBeNull();
+    expect(expandedMember?.querySelector('td[data-column-id="dnatPublicIp"]')?.textContent).toBe('39.105.128.10');
+    expect(expandedMember?.querySelector('[data-slot="range-instance-actions"]')).toBeTruthy();
   });
 
   it('writes the selected list view to the URL', async () => {

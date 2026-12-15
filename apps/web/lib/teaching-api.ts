@@ -166,6 +166,10 @@ export function readTeachingTeacherPassword(base: string, token: string, id: str
   return send<AccountPasswordRecord>(`${base}/admin/teaching/teachers/operations/${encodeURIComponent(id)}/credential`, token, { method: 'POST', cache: 'no-store' }, options);
 }
 
+export function readTeachingTeacherAccountPassword(base: string, token: string, teacherId: string, options: TeachingRequestOptions) {
+  return send<AccountPasswordRecord>(`${base}/admin/teaching/teachers/${encodeURIComponent(teacherId)}/password-record`, token, { method: 'POST', cache: 'no-store' }, options);
+}
+
 export function fetchTeachingClasses(apiBaseUrl: string, token: string, options: TeachingListOptions = {}) {
   const query = options.scope === 'all' ? '?scope=all' : '';
   return send<TeachingClass[]>(`${apiBaseUrl}/admin/teaching/classes${query}`, token, undefined, options);
@@ -331,6 +335,12 @@ export function claimTeachingLearnerCredential(apiBaseUrl: string, token: string
 
 export function fetchTeachingLearner(apiBaseUrl: string, token: string, userId: string, options: TeachingRequestOptions = {}) {
   return send<TeachingLearnerDetail>(`${apiBaseUrl}/admin/teaching/learners/${encodeURIComponent(userId)}`, token, undefined, options);
+}
+
+export function renameTeachingLearner(apiBaseUrl: string, token: string, userId: string, input: { displayName: string }, options: TeachingRequestOptions = {}) {
+  return send<ManagedLearner>(`${apiBaseUrl}/admin/teaching/learners/${encodeURIComponent(userId)}`, token, {
+    method: 'PATCH', body: JSON.stringify(input),
+  }, options);
 }
 
 export function lookupLearner(apiBaseUrl: string, token: string, query: { username?: string; studentNo?: string }, options: TeachingRequestOptions = {}) {

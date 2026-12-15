@@ -1,4 +1,4 @@
-import { topologyRegionFields } from '@aliyun-cyber-range/scenario-runtime';
+import { normalizeTopologyNodeIcon, topologyRegionFields } from '@aliyun-cyber-range/scenario-runtime';
 import { readHostDns } from '@/lib/host-dns';
 import { isPhaseOneNodeKind, type EcsTemplateNode, type ScenarioGraphDraft, type TemplateNode } from '@/lib/scenario-graph';
 import { readTopologyViewport, writeTopologyViewport } from './template-editor/topology-flow-adapter';
@@ -37,12 +37,15 @@ function normalizeTopologyNode(value: Record<string, unknown>): TemplateNode | n
         }
       : undefined;
 
+  const icon = normalizeTopologyNodeIcon(value.icon);
+
   if (value.kind === 'router') {
     return {
       id: value.id,
       kind: 'router',
       label: readNodeLabel(value),
       position,
+      ...(icon ? { icon } : {}),
       description: typeof value.description === 'string' ? value.description : '',
       routeRole: typeof value.routeRole === 'string' ? value.routeRole : 'root',
       egressType: typeof value.egressType === 'string' ? value.egressType : 'internet',
@@ -56,6 +59,7 @@ function normalizeTopologyNode(value: Record<string, unknown>): TemplateNode | n
       kind: 'switch',
       label: readNodeLabel(value),
       position,
+      ...(icon ? { icon } : {}),
       zoneKey: typeof value.zoneKey === 'string' ? value.zoneKey : value.id,
       cidr: typeof value.cidr === 'string' ? value.cidr : '10.0.0.0/24',
       purpose: typeof value.purpose === 'string' ? value.purpose : 'business-zone',
@@ -107,6 +111,7 @@ function normalizeTopologyNode(value: Record<string, unknown>): TemplateNode | n
     kind: 'ecs',
     label: readNodeLabel(value),
     position,
+    ...(icon ? { icon } : {}),
     zoneKey: typeof value.zoneKey === 'string' ? value.zoneKey : '',
     role: typeof value.role === 'string' ? value.role : 'host',
     privateIp: defaultPrivateIp,

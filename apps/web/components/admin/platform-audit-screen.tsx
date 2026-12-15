@@ -35,6 +35,7 @@ const auditObjectLabels: Record<string, string> = {
   platform_authorization: '平台授权', teaching_class: '班级', theory_question: '题目', theory_paper: '试卷',
   theory_assessment: '班级任务', teaching_instance: '教学实例', teaching_import: '名单导入',
   teaching_learner_password_reset_batch: '批量密码重置',
+  mcp_runtime_config: 'MCP 服务配置',
 };
 function auditObjectLabel(row: PlatformAudit) {
   const kind = row.targetKind ?? row.targetType;
@@ -47,7 +48,8 @@ function compactAuditId(id: string) {
 export function auditDifference(details?: Record<string, unknown> | null): { label: string; value: string }[] {
   if (!details) return [];
   const labels: Record<string, string> = { name: '名称', title: '标题', expiresAt: '到期时间', jobId: '作业编号', displayName: '姓名', status: '状态',
-    roleKey: '角色', userId: '被授权账号编号', scopeType: '范围类型', scopeId: '范围', affectedUsers: '影响人数', operationId: '操作编号', reason: '原因', permissions: '功能目录已调整' };
+    roleKey: '角色', userId: '被授权账号编号', scopeType: '范围类型', scopeId: '范围', affectedUsers: '影响人数', operationId: '操作编号', reason: '原因', permissions: '功能目录已调整',
+    disabledToolsCount: '已禁用工具数', hasCustomPrompt: '自定义引导语', toolName: '工具名称', presetAction: '快捷策略' };
   const rows: { label: string; value: string }[] = [];
   for (const [key, value] of Object.entries(details)) {
     if ((key === 'before' || key === 'after') && value && typeof value === 'object' && !Array.isArray(value)) {
