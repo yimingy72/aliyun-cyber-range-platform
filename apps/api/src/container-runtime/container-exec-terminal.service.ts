@@ -45,7 +45,7 @@ export interface ContainerExecTerminalConfig {
 }
 
 export interface ContainerExecClientResolver {
-  resolveDockerClient(hostKey: string): Promise<DockerMtlsClientLike> | DockerMtlsClientLike;
+  resolveDockerClient(hostKey: string, cloudWorkspaceId?: string): Promise<DockerMtlsClientLike> | DockerMtlsClientLike;
 }
 
 export interface IssueContainerExecTokenInput {
@@ -377,7 +377,7 @@ export class ContainerExecTerminalService {
     let streamHandle: DockerExecStreamHandle;
 
     try {
-      dockerClient = await this.clientResolver.resolveDockerClient(payload.hostKey);
+      dockerClient = await this.clientResolver.resolveDockerClient(payload.hostKey, payload.workspaceId);
       if (closed) {
         request.onClosed?.('client_disconnected_during_handshake');
         throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected before terminal attach completed.');

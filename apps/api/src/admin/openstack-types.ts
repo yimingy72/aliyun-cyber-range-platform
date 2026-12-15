@@ -459,32 +459,109 @@ export function isValidCidr(value: string): boolean {
   return false;
 }
 
+/**
+ * Detects any wildcard `/0` CIDR prefix (including non-canonical forms like `10.0.0.0/0` or `0:0:0:0:0:0:0:0/0`).
+ */
+export function isWildcardCidr(value: string): boolean {
+  const trimmed = value.trim();
+  const slashIdx = trimmed.lastIndexOf('/');
+  if (slashIdx < 0) return false;
+  const prefix = trimmed.slice(slashIdx + 1).trim();
+  return /^0+$/.test(prefix);
+}
+
+function expandIpv6Groups(rawIp: string): number[] | null {
+  if (!rawIp.includes(':')) return null;
+  let work = rawIp;
+  const lastColon = work.lastIndexOf(':');
+  const tail = work.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    if (!IPV4_PATTERN.test(tail)) return null;
+    const octets = tail.split('.').map(Number);
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    work = `${work.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const parts = work.split('::');
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(':') : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (parts.length === 1 && missing !== 0) return null;
+  if (parts.length === 2 && missing < 0) return null;
+  const full = [...left, ...Array<string>(Math.max(0, missing)).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups: number[] = [];
+  for (const g of full) {
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    groups.push(Number.parseInt(g, 16));
+  }
+  return groups;
+}
+
+function extractMappedIpv4FromIpv6Groups(groups: number[]): string | null {
+  const isMapped =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff;
+  if (!isMapped) return null;
+  const hi = groups[6]!;
+  const lo = groups[7]!;
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+function isForbiddenIpv4Address(ipv4: string): boolean {
+  return (
+    ipv4.startsWith('127.') ||
+    ipv4.startsWith('0.') ||
+    ipv4.startsWith('169.254.') ||
+    isBlockedMetadataHost(ipv4)
+  );
+}
+
 export function isForbiddenRemoteEndpointHost(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!normalized) return true;
   if (
     normalized === 'localhost' ||
     normalized.endsWith('.localhost') ||
-    normalized === '::1' ||
-    normalized === '::' ||
-    normalized === '0:0:0:0:0:0:0:1' ||
-    normalized === '0:0:0:0:0:0:0:0' ||
-    normalized.startsWith('127.') ||
-    normalized.startsWith('0.') ||
-    normalized.startsWith('169.254.') ||
-    normalized.startsWith('fe80:') ||
-    normalized.startsWith('::ffff:127.') ||
-    normalized.startsWith('::ffff:0.') ||
-    normalized.startsWith('::ffff:169.254.') ||
+    isForbiddenIpv4Address(normalized) ||
     isBlockedMetadataHost(normalized)
   ) {
     return true;
+  }
+  if (normalized.includes(':')) {
+    const groups = expandIpv6Groups(normalized);
+    if (!groups) return true;
+    const isUnspecified = groups.every((g) => g === 0);
+    const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
+    const isLinkLocal = (groups[0]! & 0xffc0) === 0xfe80;
+    const isAwsMetadataV6 =
+      groups[0] === 0xfd00 &&
+      groups[1] === 0x0ec2 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0 &&
+      groups[6] === 0 &&
+      groups[7] === 0x0254;
+    if (isUnspecified || isLoopback || isLinkLocal || isAwsMetadataV6) {
+      return true;
+    }
+    const mappedIpv4 = extractMappedIpv4FromIpv6Groups(groups);
+    if (mappedIpv4 && isForbiddenIpv4Address(mappedIpv4)) {
+      return true;
+    }
+    return false;
   }
   if (CONTAINER_INTERNAL_SHORT_HOSTS.has(normalized)) {
     return true;
   }
   // Reject bare single-label hostnames (e.g. Docker Compose service names without domain/IP)
-  if (!normalized.includes('.') && !normalized.includes(':')) {
+  if (!normalized.includes('.')) {
     return true;
   }
   return false;
@@ -598,11 +675,11 @@ function sanitizeOpenStackContainerHostPoolConfig(raw: unknown): OpenStackContai
       }
       const trimmed = entry.trim();
       if (!trimmed) continue;
-      if (trimmed === '0.0.0.0/0' || trimmed === '::/0') {
-        throw new Error('容器宿主机平台出口源 IP 白名单（platformSourceCidrs）严禁填写 0.0.0.0/0 或 ::/0，请填写精确的平台出口 CIDR（如 x.x.x.x/32）');
-      }
       if (!isValidCidr(trimmed)) {
         throw new Error(`containerHostPool.platformSourceCidrs 包含无效的 CIDR：${trimmed}`);
+      }
+      if (isWildcardCidr(trimmed)) {
+        throw new Error('容器宿主机平台出口源 IP 白名单（platformSourceCidrs）严禁填写 0.0.0.0/0、::/0 或任何 /0 通配网段，请填写精确的平台出口 CIDR（如 x.x.x.x/32）');
       }
       cleaned.push(trimmed);
     }
@@ -625,6 +702,9 @@ function sanitizeOpenStackContainerHostPoolConfig(raw: unknown): OpenStackContai
       if (!trimmed) continue;
       if (!isValidCidr(trimmed)) {
         throw new Error(`containerHostPool.controlPlaneCidrs 包含无效的 CIDR：${trimmed}`);
+      }
+      if (isWildcardCidr(trimmed)) {
+        throw new Error('容器宿主机控制面网段（controlPlaneCidrs）严禁填写 0.0.0.0/0、::/0 或任何 /0 通配网段');
       }
       cleaned.push(trimmed);
     }

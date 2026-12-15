@@ -822,8 +822,10 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           };
         });
 
+        const cloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
         const multiDeployment = await this.containerPool.leaseHostsForRangePlan({
           rangeInstanceId: input.rangeInstanceId,
+          ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
           ownerId: input.billingTags?.PlatformUserId || 'platform',
           networkZones,
           slots,
@@ -831,10 +833,9 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           registryAuth: this.resolveContainerRegistryAuth(),
         });
 
-        const cloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
         if (this.containerPersistence && cloudWorkspaceId) {
           for (const hostDep of multiDeployment.hostDeployments) {
-            const hostRecord = this.containerPool.getHost(hostDep.hostKey);
+            const hostRecord = this.containerPool.getHost(hostDep.hostKey, cloudWorkspaceId);
             if (hostRecord) {
               await this.containerPersistence.upsertHostNode(cloudWorkspaceId, hostRecord);
             }
@@ -1084,7 +1085,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
               for (const h of leasedHosts) {
                 if (this.containerPool) {
                   await this.containerPersistence.hydrateHostIntoPool(h.hostKey, cloudWorkspaceId);
-                  await this.containerPool.destroyHostByKey(h.hostKey).catch(() => undefined);
+                  await this.containerPool.destroyHostByKey(h.hostKey, cloudWorkspaceId).catch(() => undefined);
                 }
                 await this.containerPersistence.markHostDestroyed(cloudWorkspaceId, h.hostKey).catch(() => undefined);
               }

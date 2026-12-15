@@ -113,7 +113,7 @@ type CreateInstanceKind = 'vm' | 'container';
 
 const activeInstanceColumns: readonly AdminDataColumn[] = [
   { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8rem' },
-  { id: 'type', label: '类型', priority: 'detail', width: '3.75rem' },
+  { id: 'type', label: '类型', priority: 'detail', width: '4.75rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(6.5rem, 9cqw, 14rem)', minWidth: '6.5rem' },
   { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
   { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '9.5rem' },
@@ -125,7 +125,7 @@ const activeInstanceColumns: readonly AdminDataColumn[] = [
 
 const historyInstanceColumns: readonly AdminDataColumn[] = [
   { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8.5rem' },
-  { id: 'type', label: '类型', priority: 'detail', width: '3.75rem' },
+  { id: 'type', label: '类型', priority: 'detail', width: '4.75rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(7rem, 10cqw, 15rem)', minWidth: '7rem' },
   { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
   { id: 'time-range', label: '起止时间', priority: 'secondary', width: '11.5rem' },
@@ -2388,8 +2388,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
                     const history = listMode === 'history';
                     const hasBatchRows = pagedRows.some((row) => row.kind === 'vm-batch');
-                    const vmTypeBadge = <Badge variant="outline" className="font-normal">VM</Badge>;
-                    const containerTypeBadge = <Badge variant="secondary" className="font-normal">容器</Badge>;
+                    const vmTypeBadge = <Badge variant="outline" className="font-normal whitespace-nowrap shrink-0">VM</Badge>;
+                    const containerTypeBadge = <Badge variant="secondary" className="font-normal whitespace-nowrap shrink-0">容器</Badge>;
                     const renderImageSpec = (label: string) => (
                       <AdminDataTableText tooltipContent={label === '暂无' ? undefined : label}>{label}</AdminDataTableText>
                     );

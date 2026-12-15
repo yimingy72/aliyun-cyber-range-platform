@@ -1084,4 +1084,451 @@ describe('Item #68: Remote & Multi-OpenStack separated deployment hardening', ()
       client.close();
     });
   });
+
+  describe('7. Security review regression fixes (P0/P1/P2)', () => {
+    it('[P0-1] blocks IPv4-mapped IPv6 hex-normalized SSRF hosts across providerConfig and VNC upstream', () => {
+      const blockedHosts = [
+        'http://[::ffff:127.0.0.1]:3001',
+        'http://[::ffff:0.0.0.0]:3001',
+        'http://[::ffff:169.254.1.1]:80',
+        'https://[::ffff:169.254.169.254]:443',
+      ];
+
+      for (const badUrl of blockedHosts) {
+        expect(() => parseAndValidateVncUpstream(badUrl)).toThrow(/SSRF|拦截|禁止/);
+        expect(() =>
+          sanitizeOpenStackProviderConfig({
+            authUrl: 'https://keystone.remote.example.com:5000/v3',
+            authType: 'application_credential',
+            novncUpstreamUrl: badUrl,
+          }),
+        ).toThrow(/不能填写|回环|元数据|内网|内部短名|禁止|metadata/i);
+        expect(() =>
+          sanitizeOpenStackProviderConfig({
+            authUrl: 'https://keystone.remote.example.com:5000/v3',
+            authType: 'application_credential',
+            containerHostPool: {
+              bootstrapEndpointUrl: `${badUrl}/api/internal/openstack/container-hosts/bootstrap-tls`,
+            },
+          }),
+        ).toThrow(/不能填写|回环|元数据|内网|内部短名|禁止|合法的 HTTP 或 HTTPS|metadata/i);
+      }
+
+      for (const badRegistry of ['[::ffff:127.0.0.1]:5000', '[::ffff:0.0.0.0]:5000', '[::ffff:169.254.1.1]:5000']) {
+        expect(() =>
+          sanitizeOpenStackProviderConfig({
+            authUrl: 'https://keystone.remote.example.com:5000/v3',
+            authType: 'application_credential',
+            containerHostPool: { registryPullHost: badRegistry },
+          }),
+        ).toThrow(/不能填写|回环|元数据|内网|内部短名|禁止/);
+      }
+    });
+
+    it('[P0-2 & P2-a] partitions memory pool by (cloudWorkspaceId, hostKey), blocks cross-workspace destroy/unbound reuse, propagates workspaceId on destroy, and aligns registryAuth.serveraddress', async () => {
+      const destroyedEvents: Array<{ hostKey: string; cloudWorkspaceId?: string }> = [];
+      const pullCalls: Array<{ image: string; serveraddress?: string }> = [];
+
+      const makeDockerClient = (): DockerMtlsClientLike =>
+        ({
+          ping: jest.fn(async () => true),
+          pullImage: jest.fn(async (image: string, auth?: { serveraddress?: string }) => {
+            pullCalls.push({ image, serveraddress: auth?.serveraddress });
+            return { image, statusLines: ['Status: Downloaded'] };
+          }),
+          createIsolatedBridgeNetwork: jest.fn(async () => ({ id: 'net-bridge-1' })),
+          createContainer: jest.fn(async () => ({ id: 'ctr-1', warnings: [] })),
+          startContainer: jest.fn(async () => undefined),
+          stopContainer: jest.fn(async () => undefined),
+          restartContainer: jest.fn(async () => undefined),
+          removeContainer: jest.fn(async () => undefined),
+          inspectContainer: jest.fn(async () => ({ Id: 'ctr-1', Name: '/ctr-1' })),
+          listContainers: jest.fn(async () => []),
+          commitContainer: jest.fn(),
+          pushImage: jest.fn(),
+          createIpvlanNetwork: jest.fn(),
+          inspectNetwork: jest.fn(),
+          removeNetwork: jest.fn(async () => undefined),
+          createExec: jest.fn(),
+          startExecStream: jest.fn(),
+          resizeExec: jest.fn(),
+          inspectExec: jest.fn(),
+          close: jest.fn(),
+        }) as unknown as DockerMtlsClientLike;
+
+      const driver = {
+        provisionWarmHost: jest.fn(),
+        attachPortToHost: jest.fn(),
+        detachPortFromHost: jest.fn(),
+        destroyHost: jest.fn(async () => undefined),
+        resolveWorkspaceRuntimeConfig: jest.fn(async (wsId?: string) =>
+          wsId === 'ws-a'
+            ? { privateRegistryPullHost: 'registry-a.example.com:8443' }
+            : { privateRegistryPullHost: 'registry-b.example.com:8443' },
+        ),
+      };
+
+      const pool = new ContainerHostPoolService(
+        {
+          poolId: 'pool-1',
+          minWarmHosts: 0,
+          maxPoolHosts: 8,
+          idleTtlMs: 1000,
+          maxSingleContainersPerHost: 16,
+          privateRegistryUrl: 'http://registry:5000',
+        },
+        driver as never,
+        () => makeDockerClient(),
+      );
+      pool.setHostLifecycleObserver({
+        onHostDestroyed: async (hostKey, cloudWorkspaceId) => {
+          destroyedEvents.push({ hostKey, cloudWorkspaceId });
+        },
+      });
+
+      const oldIso = new Date(Date.now() - 3600_000).toISOString();
+      const makeHost = (
+        hostKey: string,
+        cloudWorkspaceId: string | undefined,
+        mgmtIp: string,
+        state: ContainerHostRecord['state'] = 'shared_single',
+      ): ContainerHostRecord => ({
+        hostKey,
+        instanceId: `srv-${cloudWorkspaceId ?? 'unbound'}-${hostKey}`,
+        poolId: 'pool-1',
+        cloudWorkspaceId,
+        managementPortId: `port-${cloudWorkspaceId ?? 'unbound'}-${hostKey}`,
+        managementIp: mgmtIp,
+        dockerEndpoint: `https://${mgmtIp}:2376`,
+        availabilityZone: 'nova',
+        state,
+        usernsRemapEnabled: true,
+        leasedRangeInstanceId: null,
+        activeSingleContainerIds: [],
+        attachedZonePorts: {},
+        createdAt: oldIso,
+        lastUsedAt: oldIso,
+        healthy: true,
+      });
+
+      // Same hostKey registered across ws-a and ws-b MUST NOT overwrite each other
+      pool.registerHost(makeHost('shared-01', 'ws-a', '10.10.1.10'));
+      pool.registerHost(makeHost('shared-01', 'ws-b', '10.20.2.20'));
+      // Unbound warm host (no cloudWorkspaceId) MUST NOT be leased by workspace-scoped calls
+      pool.registerHost(makeHost('unbound-01', undefined, '10.99.9.99', 'warm'));
+
+      expect(pool.getHost('shared-01', 'ws-a')?.managementIp).toBe('10.10.1.10');
+      expect(pool.getHost('shared-01', 'ws-b')?.managementIp).toBe('10.20.2.20');
+      expect(pool.getHost('shared-01', 'ws-c')).toBeUndefined();
+      expect(pool.getHost('unbound-01', 'ws-a')).toBeUndefined();
+
+      // Workspace B cannot destroy Workspace A's unique host
+      pool.registerHost(makeHost('only-a', 'ws-a', '10.10.1.11', 'warm'));
+      await pool.destroyHostByKey('only-a', 'ws-b');
+      expect(driver.destroyHost).not.toHaveBeenCalled();
+      expect(pool.getHost('only-a', 'ws-a')).toBeDefined();
+
+      // Scheduling in ws-a aligns registryAuth.serveraddress to ws-a's effectivePullHost
+      const leased = await pool.scheduleSingleContainer({
+        singleInstanceId: 'inst-a1',
+        ownerId: 'u1',
+        cloudWorkspaceId: 'ws-a',
+        registryAuth: {
+          username: 'puller',
+          password: 'secret',
+          serveraddress: 'default-registry.local:5000',
+        },
+        node: {
+          nodeKey: 'web',
+          name: 'app-a1',
+          image: 'registry:5000/lab/dvwa:latest',
+          zoneKey: 'single',
+          fixedIp: '172.30.0.2',
+          subnetCidr: '172.30.0.0/24',
+        },
+      });
+      expect(leased.hostKey).toBe('shared-01');
+      expect(pullCalls[0]?.image).toBe('registry-a.example.com:8443/lab/dvwa:latest');
+      expect(pullCalls[0]?.serveraddress).toBe('registry-a.example.com:8443');
+
+      // Destroy in ws-b leaves ws-a's identically-named host intact and propagates cloudWorkspaceId
+      await pool.destroyHostByKey('shared-01', 'ws-b');
+      expect(pool.getHost('shared-01', 'ws-b')).toBeUndefined();
+      expect(pool.getHost('shared-01', 'ws-a')?.managementIp).toBe('10.10.1.10');
+      expect(destroyedEvents).toContainEqual({ hostKey: 'shared-01', cloudWorkspaceId: 'ws-b' });
+
+      // reconcileIdlePool propagates cloudWorkspaceId on idle host reclamation
+      await pool.reconcileIdlePool(new Date());
+      expect(destroyedEvents).toContainEqual({ hostKey: 'only-a', cloudWorkspaceId: 'ws-a' });
+    });
+
+    it('[P1-1 & P2-b] fails closed in verifyVncProxyAuth when whitelist resolves null and honors cloudAccountContextId for multi-region workspaces', async () => {
+      const prevEnv = process.env.OPENSTACK_NOVNC_UPSTREAM;
+      delete process.env.OPENSTACK_NOVNC_UPSTREAM;
+
+      try {
+        const workspaces: Record<string, { activeCloudAccountContextId: string; provider: string; archivedAt: Date | null }> = {
+          'ws-multi': { activeCloudAccountContextId: 'ctx-reg-a', provider: 'openstack', archivedAt: null },
+        };
+        const contexts: Record<string, { provider: string; cloudWorkspaceId: string; providerConfig: Record<string, unknown> }> = {
+          'ctx-reg-a': {
+            provider: 'openstack',
+            cloudWorkspaceId: 'ws-multi',
+            providerConfig: { novncUpstreamUrl: 'https://novnc-a.example.com:6080' },
+          },
+          'ctx-reg-b': {
+            provider: 'openstack',
+            cloudWorkspaceId: 'ws-multi',
+            providerConfig: { novncUpstreamUrl: 'https://novnc-b.example.com:6080' },
+          },
+        };
+        const mockPrisma = {
+          cloudWorkspace: {
+            findUnique: jest.fn(async ({ where }: { where: { id: string } }) => workspaces[where.id] ?? null),
+          },
+          cloudAccountContext: {
+            findUnique: jest.fn(async ({ where }: { where: { id: string } }) => contexts[where.id] ?? null),
+            findFirst: jest.fn(async () => null),
+          },
+        };
+
+        const vncAuth = new VncProxyAuthService(mockPrisma as never, 'test-vnc-fail-closed-secret-0123456789');
+        const bootstrapTokens = new HostBootstrapTokenService({ tokenSecret: 'test-bootstrap-secret-0123456789' });
+        const controller = new ContainerHostBootstrapController(
+          bootstrapTokens,
+          undefined,
+          undefined,
+          mockPrisma as never,
+          undefined,
+          undefined,
+          vncAuth,
+        );
+
+        // Multi-region token bound to ctx-reg-b resolves ctx-reg-b even while ctx-reg-a is active
+        const tokB = vncAuth.issueVncProxyToken({
+          userId: 'u1',
+          workspaceId: 'ws-multi',
+          cloudAccountContextId: 'ctx-reg-b',
+          upstreamUrl: 'https://novnc-b.example.com:6080',
+        });
+        const resB = createMockExpressResponse();
+        const outB = await controller.verifyVncProxyAuth(
+          '/vnc-proxy/vnc_auto.html',
+          `${VNC_PROXY_COOKIE_NAME}=${tokB.token}`,
+          undefined,
+          resB.res,
+        );
+        expect(outB.upstream).toBe('novnc-b.example.com:6080');
+        expect(resB.headers.get('x-vnc-upstream')).toBe('novnc-b.example.com:6080');
+
+        // Removing novncUpstreamUrl on ctx-reg-b MUST fail-closed with 403 (NOT fall open to token URL!)
+        contexts['ctx-reg-b'].providerConfig = {};
+        await expect(
+          controller.verifyVncProxyAuth(
+            '/vnc-proxy/vnc_auto.html',
+            `${VNC_PROXY_COOKIE_NAME}=${tokB.token}`,
+            undefined,
+            createMockExpressResponse().res,
+          ),
+        ).rejects.toThrow(/未配置有效的 noVNC 上游白名单|不可用/);
+
+        // Archiving the workspace MUST fail-closed even when OPENSTACK_NOVNC_UPSTREAM is set
+        process.env.OPENSTACK_NOVNC_UPSTREAM = 'host.docker.internal:6080';
+        const tokA = vncAuth.issueVncProxyToken({
+          userId: 'u1',
+          workspaceId: 'ws-multi',
+          cloudAccountContextId: 'ctx-reg-a',
+          upstreamUrl: 'https://novnc-a.example.com:6080',
+        });
+        workspaces['ws-multi'].archivedAt = new Date();
+        await expect(
+          controller.verifyVncProxyAuth(
+            '/vnc-proxy/vnc_auto.html',
+            `${VNC_PROXY_COOKIE_NAME}=${tokA.token}`,
+            undefined,
+            createMockExpressResponse().res,
+          ),
+        ).rejects.toThrow(/未配置有效的 noVNC 上游白名单|不可用/);
+      } finally {
+        if (prevEnv === undefined) delete process.env.OPENSTACK_NOVNC_UPSTREAM;
+        else process.env.OPENSTACK_NOVNC_UPSTREAM = prevEnv;
+      }
+    });
+
+    it('[P1-2] serializes concurrent auto-init, rolls back failed SG creation, reconciles existing SG rules, and attaches external router to pre-existing unattached subnets', async () => {
+      const baseInfra: PoolInfrastructureContract = {
+        poolId: 'pool-auto',
+        resourceNamePrefix: 'cr-chost',
+        goldenImageId: 'img-chost-1',
+        flavorName: 'cr.c4m8',
+        managementNetworkId: '',
+        managementSubnetId: '',
+        managementSubnetCidr: '10.240.0.0/24',
+        managementSecurityGroupId: '',
+        dockerTlsPort: 2376,
+        dockerTlsCaCertPem: DUMMY_CA_CERT,
+        singleContainerProxyPortMin: 30000,
+        singleContainerProxyPortMax: 44999,
+        controlPlaneCidrs: ['203.0.113.10/32'],
+        platformSourceCidrs: ['203.0.113.10/32'],
+        externalPlatformMode: true,
+        externalNetworkId: 'ext-net-1',
+        bootstrapEndpointUrl: 'https://platform.example.com/api/internal/openstack/container-hosts/bootstrap-tls',
+      };
+
+      // (a) Single-flight concurrency lock prevents duplicate network/subnet/SG creation
+      const createNetwork = jest.fn(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        return { id: 'net-auto-1', name: 'cr-chost-mgmt-net' };
+      });
+      const createSubnet = jest.fn(async () => ({ id: 'sub-auto-1', name: 'cr-chost-mgmt-subnet', cidr: '10.240.0.0/24' }));
+      const createSecurityGroup = jest.fn(async () => ({ id: 'sg-auto-1', name: 'cr-chost-mgmt-sg', securityGroupRules: [] }));
+      const createSecurityGroupRule = jest.fn(async () => ({}));
+      const addRouterInterface = jest.fn(async () => undefined);
+
+      const concurrentClient = {
+        listNetworks: jest.fn(async () => []),
+        createNetwork,
+        listSubnets: jest.fn(async () => []),
+        createSubnet,
+        listRouters: jest.fn(async () => [{ id: 'rtr-1', name: 'cr-chost-mgmt-router', externalGatewayInfo: { networkId: 'ext-net-1' } }]),
+        createRouter: jest.fn(),
+        listPorts: jest.fn(async () => []),
+        addRouterInterface,
+        listSecurityGroups: jest.fn(async () => []),
+        createSecurityGroup,
+        createSecurityGroupRule,
+        deleteSecurityGroup: jest.fn(async () => undefined),
+      } as unknown as OpenStackClient;
+
+      const driver = new RealOpenStackContainerHostDriver(undefined, async () => concurrentClient);
+      const ensureFn = (driver as unknown as {
+        ensureContainerHostInfrastructure: (
+          c: OpenStackClient,
+          infra: PoolInfrastructureContract,
+          account: undefined,
+          regionId: string,
+          wsId: string,
+        ) => Promise<PoolInfrastructureContract>;
+      }).ensureContainerHostInfrastructure.bind(driver);
+
+      const [res1, res2] = await Promise.all([
+        ensureFn(concurrentClient, baseInfra, undefined, 'RegionOne', 'ws-lock'),
+        ensureFn(concurrentClient, baseInfra, undefined, 'RegionOne', 'ws-lock'),
+      ]);
+      expect(res1.managementNetworkId).toBe('net-auto-1');
+      expect(res2.managementNetworkId).toBe('net-auto-1');
+      expect(createNetwork).toHaveBeenCalledTimes(1);
+      expect(createSubnet).toHaveBeenCalledTimes(1);
+      expect(createSecurityGroup).toHaveBeenCalledTimes(1);
+
+      // (b) SG rule failure rolls back newly created empty SG
+      const deleteSecurityGroup = jest.fn(async () => undefined);
+      const rollbackClient = {
+        ...concurrentClient,
+        listNetworks: jest.fn(async () => [{ id: 'net-existing', name: 'cr-chost-mgmt-net' }]),
+        listSubnets: jest.fn(async () => [{ id: 'sub-existing', name: 'cr-chost-mgmt-subnet', cidr: '10.240.0.0/24', ipVersion: 4 }]),
+        listSecurityGroups: jest.fn(async () => []),
+        createSecurityGroup: jest.fn(async () => ({ id: 'sg-orphan', name: 'cr-chost-mgmt-sg', securityGroupRules: [] })),
+        createSecurityGroupRule: jest.fn(async () => {
+          throw new Error('Neutron quota exceeded');
+        }),
+        deleteSecurityGroup,
+      } as unknown as OpenStackClient;
+
+      await expect(ensureFn(rollbackClient, baseInfra, undefined, 'RegionOne', 'ws-rb')).rejects.toThrow(/quota/i);
+      expect(deleteSecurityGroup).toHaveBeenCalledWith('sg-orphan', { ignoreNotFound: true, regionId: 'RegionOne' });
+
+      // (c) Pre-existing SG missing proxy port rule gets reconciled AND pre-existing unattached subnet gets router attached
+      const reconcileRuleCalls: Array<Record<string, unknown>> = [];
+      const attachPreExistingRouter = jest.fn(async () => undefined);
+      const reuseClient = {
+        listNetworks: jest.fn(async () => [{ id: 'net-pre', name: 'cr-chost-mgmt-net' }]),
+        listSubnets: jest.fn(async () => [{ id: 'sub-pre', name: 'cr-chost-mgmt-subnet', cidr: '10.240.0.0/24', ipVersion: 4 }]),
+        listRouters: jest.fn(async () => [{ id: 'rtr-pre', name: 'cr-chost-mgmt-router', externalGatewayInfo: { networkId: 'ext-net-1' } }]),
+        createRouter: jest.fn(),
+        listPorts: jest.fn(async () => []),
+        addRouterInterface: attachPreExistingRouter,
+        listSecurityGroups: jest.fn(async () => [
+          {
+            id: 'sg-pre',
+            name: 'cr-chost-mgmt-sg',
+            securityGroupRules: [
+              {
+                direction: 'ingress',
+                protocol: 'tcp',
+                port_range_min: 2376,
+                port_range_max: 2376,
+                remote_ip_prefix: '203.0.113.10/32',
+              },
+            ],
+          },
+        ]),
+        createSecurityGroupRule: jest.fn(async (input: Record<string, unknown>) => {
+          reconcileRuleCalls.push(input);
+          return {};
+        }),
+      } as unknown as OpenStackClient;
+
+      const resReuse = await ensureFn(reuseClient, baseInfra, undefined, 'RegionOne', 'ws-reuse');
+      expect(resReuse.managementSecurityGroupId).toBe('sg-pre');
+      expect(attachPreExistingRouter).toHaveBeenCalledWith('rtr-pre', { subnetId: 'sub-pre' }, 'RegionOne');
+      // Only missing 30000-44999 rule should be created (2376 already existed)
+      expect(reconcileRuleCalls).toHaveLength(1);
+      expect(reconcileRuleCalls[0]).toMatchObject({
+        securityGroupId: 'sg-pre',
+        portRangeMin: 30000,
+        portRangeMax: 44999,
+        remoteIpPrefix: '203.0.113.10/32',
+      });
+    });
+
+    it('[P1-3] rejects non-canonical /0 wildcard CIDRs in platformSourceCidrs, controlPlaneCidrs, and driver', async () => {
+      for (const wildcard of ['10.0.0.0/0', '192.168.1.0/0', '0:0:0:0:0:0:0:0/0', 'fe80::/0']) {
+        expect(() =>
+          sanitizeOpenStackProviderConfig({
+            authUrl: 'https://keystone.remote.example.com:5000/v3',
+            authType: 'application_credential',
+            containerHostPool: { platformSourceCidrs: [wildcard] },
+          }),
+        ).toThrow(/通配网段|0\.0\.0\.0\/0/);
+        expect(() =>
+          sanitizeOpenStackProviderConfig({
+            authUrl: 'https://keystone.remote.example.com:5000/v3',
+            authType: 'application_credential',
+            containerHostPool: { controlPlaneCidrs: [wildcard] },
+          }),
+        ).toThrow(/通配网段|0\.0\.0\.0\/0/);
+      }
+
+      const driver = new RealOpenStackContainerHostDriver(undefined, async () => ({} as OpenStackClient));
+      await expect(
+        driver.provisionWarmHost({
+          poolId: 'pool-1',
+          hostKey: 'host-bad-cidr',
+          role: 'shared_single',
+          usernsRemapRequired: true,
+          dockerMtu: 1450,
+          metadata: {},
+          infrastructure: {
+            poolId: 'pool-1',
+            resourceNamePrefix: 'cr-chost',
+            goldenImageId: 'img-1',
+            flavorName: 'cr.c4m8',
+            managementNetworkId: 'net-1',
+            managementSubnetId: 'sub-1',
+            managementSubnetCidr: '10.240.0.0/24',
+            managementSecurityGroupId: 'sg-1',
+            dockerTlsPort: 2376,
+            dockerTlsCaCertPem: DUMMY_CA_CERT,
+            controlPlaneCidrs: ['10.0.0.0/0'],
+            platformSourceCidrs: ['10.0.0.0/0'],
+            externalPlatformMode: true,
+            externalNetworkId: 'ext-1',
+            bootstrapEndpointUrl: 'https://platform.example.com/api/internal/openstack/container-hosts/bootstrap-tls',
+          },
+        }),
+      ).rejects.toThrow(/\/0|wildcard/i);
+    });
+  });
 });

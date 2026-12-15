@@ -52,6 +52,7 @@ export type OpenStackFormState = {
     bootstrapEndpointUrl: string;
     platformSourceCidrs: string;
     externalPlatformMode: boolean;
+    externalPlatformModeExplicit?: boolean;
   };
 };
 
@@ -115,6 +116,7 @@ export function createEmptyOpenStackForm(context?: CloudAccountContext | null, d
       bootstrapEndpointUrl: poolCfg?.bootstrapEndpointUrl ?? '',
       platformSourceCidrs: (poolCfg?.platformSourceCidrs ?? []).join(', '),
       externalPlatformMode: Boolean(poolCfg?.externalPlatformMode),
+      externalPlatformModeExplicit: poolCfg?.externalPlatformMode !== undefined,
     },
   };
 }
@@ -153,7 +155,9 @@ export function buildOpenStackProviderConfig(state: OpenStackFormState): OpenSta
       ? { bootstrapEndpointUrl: state.containerHostPool.bootstrapEndpointUrl.trim() }
       : {}),
     ...(platformSourceCidrs.length > 0 ? { platformSourceCidrs } : {}),
-    ...(state.containerHostPool.externalPlatformMode ? { externalPlatformMode: true } : {}),
+    ...(state.containerHostPool.externalPlatformMode || state.containerHostPool.externalPlatformModeExplicit
+      ? { externalPlatformMode: state.containerHostPool.externalPlatformMode }
+      : {}),
   };
   return {
     authUrl: state.authUrl.trim(),
@@ -794,7 +798,11 @@ export function OpenStackAccountFormFields({
                     onChange={e =>
                       onChange({
                         ...state,
-                        containerHostPool: { ...state.containerHostPool, externalPlatformMode: e.target.checked },
+                        containerHostPool: {
+                          ...state.containerHostPool,
+                          externalPlatformMode: e.target.checked,
+                          externalPlatformModeExplicit: true,
+                        },
                       })
                     }
                   />

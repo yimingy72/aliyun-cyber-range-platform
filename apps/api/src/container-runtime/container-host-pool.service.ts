@@ -41,6 +41,12 @@ const DEFAULT_PROXY_PORT_MIN = 30000;
 const DEFAULT_PROXY_PORT_MAX = 44999;
 const DEFAULT_TCP_FORWARD_PORT_MIN = 45000;
 const DEFAULT_TCP_FORWARD_PORT_MAX = 59999;
+const DEFAULT_WORKSPACE_PARTITION = '__default__';
+
+function hostStorageKey(hostKey: string, cloudWorkspaceId?: string): string {
+  const ws = cloudWorkspaceId?.trim() || DEFAULT_WORKSPACE_PARTITION;
+  return `${ws}::${hostKey.trim()}`;
+}
 
 export interface ProvisionWarmHostRequest {
   poolId: string;
@@ -244,6 +250,7 @@ export class ContainerHostPoolService {
   private readonly rangeLeases = new Map<string, RangeLeaseState>();
   private readonly multiHostRangeLeases = new Map<string, RangeLeaseState[]>();
   private readonly singleDeployments = new Map<string, ManagedContainerDeployment>();
+  private readonly singleDeploymentWorkspaces = new Map<string, string | undefined>();
   private readonly clientCache = new Map<string, DockerMtlsClientLike>();
   private readonly activeExternalTcpForwards = new Set<string>();
   private readonly reservedHostKeys = new Set<string>();
@@ -306,10 +313,10 @@ export class ContainerHostPoolService {
     this.hostLifecycleObserver = observer;
   }
 
-  reserveHostKey(hostKey: string): void {
+  reserveHostKey(hostKey: string, cloudWorkspaceId?: string): void {
     const trimmed = hostKey?.trim();
     if (!trimmed) return;
-    this.reservedHostKeys.add(trimmed);
+    this.reservedHostKeys.add(hostStorageKey(trimmed, cloudWorkspaceId));
     const suffixMatch = /-(\d+)$/.exec(trimmed);
     if (suffixMatch) {
       const parsedSeq = Number.parseInt(suffixMatch[1]!, 10);
@@ -320,9 +327,11 @@ export class ContainerHostPoolService {
   }
 
   registerHost(host: ContainerHostRecord): void {
-    this.reserveHostKey(host.hostKey);
-    this.hosts.set(host.hostKey, {
+    const wsId = host.cloudWorkspaceId?.trim() || undefined;
+    this.reserveHostKey(host.hostKey, wsId);
+    this.hosts.set(hostStorageKey(host.hostKey, wsId), {
       ...host,
+      ...(wsId ? { cloudWorkspaceId: wsId } : {}),
       role: host.role ?? host.state,
       usernsRemapEnabled: Boolean(host.usernsRemapEnabled),
       leasedSingleInstanceId: host.leasedSingleInstanceId ?? null,
@@ -333,14 +342,15 @@ export class ContainerHostPoolService {
     });
   }
 
-  getHost(hostKey: string): ContainerHostRecord | undefined {
-    const host = this.hosts.get(hostKey);
+  getHost(hostKey: string, cloudWorkspaceId?: string): ContainerHostRecord | undefined {
+    const host = this.findHostRecord(hostKey, cloudWorkspaceId);
     return host ? this.cloneHost(host) : undefined;
   }
 
   listHosts(cloudWorkspaceId?: string): ContainerHostRecord[] {
+    const filterWs = cloudWorkspaceId?.trim();
     return [...this.hosts.values()]
-      .filter((host) => this.matchesWorkspace(host, cloudWorkspaceId))
+      .filter((host) => (!filterWs ? true : this.matchesWorkspace(host, filterWs)))
       .map((host) => this.cloneHost(host));
   }
 
@@ -358,8 +368,8 @@ export class ContainerHostPoolService {
     return lease ? [...lease.deployments.values()].map((d) => ({ ...d })) : [];
   }
 
-  getDockerClientForHost(hostKey: string): DockerMtlsClientLike {
-    return this.getDockerClient(this.requireHost(hostKey));
+  getDockerClientForHost(hostKey: string, cloudWorkspaceId?: string): DockerMtlsClientLike {
+    return this.getDockerClient(this.requireHost(hostKey, cloudWorkspaceId));
   }
 
   getPoolStats(cloudWorkspaceId?: string): ContainerHostPoolStats {
@@ -369,10 +379,11 @@ export class ContainerHostPoolService {
     let sharedSingle = 0;
     let draining = 0;
     let activeSingleContainers = 0;
+    const filterWs = cloudWorkspaceId?.trim();
 
     for (const host of this.hosts.values()) {
       if (host.state === 'destroyed') continue;
-      if (!this.matchesWorkspace(host, cloudWorkspaceId)) continue;
+      if (filterWs && !this.matchesWorkspace(host, filterWs)) continue;
       if (host.state === 'warm') warm += 1;
       else if (host.state === 'leased_range') leasedRange += 1;
       else if (host.state === 'leased_dedicated_single') leasedDedicatedSingle += 1;
@@ -515,9 +526,10 @@ export class ContainerHostPoolService {
       }
 
       const pulledImages = new Set<string>();
+      const effectiveRegistryAuth = this.alignRegistryAuth(request.registryAuth, effectivePullHost ?? host.registryPullHost);
       for (const binding of plan.containerBindings) {
         if (request.pullImages !== false && !pulledImages.has(binding.spec.image)) {
-          await client.pullImage(binding.spec.image, request.registryAuth);
+          await client.pullImage(binding.spec.image, effectiveRegistryAuth);
           pulledImages.add(binding.spec.image);
         }
 
@@ -671,7 +683,7 @@ export class ContainerHostPoolService {
         for (const dep of leaseState.deployments.values()) {
           dep.instanceId = rangeInstanceId;
         }
-        const host = this.hosts.get(leaseState.hostKey);
+        const host = this.findHostRecord(leaseState.hostKey, request.cloudWorkspaceId);
         if (host) {
           host.leasedRangeInstanceId = rangeInstanceId;
         }
@@ -722,7 +734,7 @@ export class ContainerHostPoolService {
     const detachedPortIds: string[] = [];
 
     for (const lease of targetLeases) {
-      const host = this.requireHost(lease.hostKey);
+      const host = this.requireHost(lease.hostKey, lease.cloudWorkspaceId);
       const client = this.getDockerClient(host);
 
       for (const deployment of lease.deployments.values()) {
@@ -842,8 +854,9 @@ export class ContainerHostPoolService {
       const network = await client.createIsolatedBridgeNetwork(plan.network);
       createdNetworkId = network.id;
 
+      const effectiveRegistryAuth = this.alignRegistryAuth(request.registryAuth, effectivePullHost ?? host.registryPullHost);
       if (request.pullImage !== false) {
-        await client.pullImage(plan.spec.image, request.registryAuth);
+        await client.pullImage(plan.spec.image, effectiveRegistryAuth);
       }
 
       // P1-2: Pass caller ports (stripped on shared_single) separately from scheduler-allocated platformAllocatedPorts.
@@ -906,6 +919,7 @@ export class ContainerHostPoolService {
       host.activeSingleContainerIds.push(created.id);
       host.lastUsedAt = this.clock().toISOString();
       this.singleDeployments.set(request.singleInstanceId, deployment);
+      this.singleDeploymentWorkspaces.set(request.singleInstanceId, request.cloudWorkspaceId ?? host.cloudWorkspaceId);
       await this.notifyHostUpdated(host, request.cloudWorkspaceId);
 
       return {
@@ -963,7 +977,8 @@ export class ContainerHostPoolService {
       throw new Error(`Single container instance "${singleInstanceId}" not found.`);
     }
 
-    const host = this.requireHost(deployment.hostKey);
+    const deploymentWsId = this.singleDeploymentWorkspaces.get(singleInstanceId);
+    const host = this.requireHost(deployment.hostKey, deploymentWsId);
     const client = this.getDockerClient(host);
 
     await this.ignoreOnlyNotFound(() => client.stopContainer(deployment.containerId, 5));
@@ -986,6 +1001,7 @@ export class ContainerHostPoolService {
     host.lastUsedAt = this.clock().toISOString();
     deployment.status = 'removed';
     this.singleDeployments.delete(singleInstanceId);
+    this.singleDeploymentWorkspaces.delete(singleInstanceId);
 
     if (deployment.deploymentMode === 'single_dedicated_fallback' || host.state === 'leased_dedicated_single') {
       await this.driver.destroyHost(host);
@@ -1052,7 +1068,7 @@ export class ContainerHostPoolService {
     const resolvedImage = this.resolvePullImageRef(deployment.spec.image, host.registryPullHost);
     deployment.spec.image = resolvedImage;
     if (options?.pullImage) {
-      await client.pullImage(resolvedImage, options.registryAuth);
+      await client.pullImage(resolvedImage, this.alignRegistryAuth(options.registryAuth, host.registryPullHost));
     }
 
     const hostPlacement: ContainerHostPlacement =
@@ -1156,7 +1172,7 @@ export class ContainerHostPoolService {
       const pushed = await client.pushImage({
         repo: qualifiedRepo,
         tag: options.targetTag,
-        registryAuth: options.registryAuth,
+        registryAuth: this.alignRegistryAuth(options.registryAuth, host.registryPullHost),
       });
       digest = pushed.digest;
     }
@@ -1176,7 +1192,7 @@ export class ContainerHostPoolService {
     singleInstanceId: string,
     options?: { containerId?: string; isDedicated?: boolean; cloudWorkspaceId?: string },
   ): Promise<void> {
-    const host = this.hosts.get(hostKey);
+    const host = this.findHostRecord(hostKey, options?.cloudWorkspaceId);
     if (!host) return;
     if (host.allocatedProxyPorts) {
       delete host.allocatedProxyPorts[singleInstanceId];
@@ -1188,6 +1204,7 @@ export class ContainerHostPoolService {
       host.activeSingleContainerIds = host.activeSingleContainerIds.filter((id) => id !== options.containerId);
     }
     host.lastUsedAt = this.clock().toISOString();
+    const resolvedWsId = options?.cloudWorkspaceId ?? host.cloudWorkspaceId;
     if (
       options?.isDedicated ||
       host.state === 'leased_dedicated_single' ||
@@ -1195,18 +1212,18 @@ export class ContainerHostPoolService {
     ) {
       await this.driver.destroyHost(host);
       this.releaseHostResources(host);
-      await this.notifyHostDestroyed(host.hostKey, options?.cloudWorkspaceId);
+      await this.notifyHostDestroyed(host.hostKey, resolvedWsId);
     } else {
-      await this.notifyHostUpdated(host, options?.cloudWorkspaceId);
+      await this.notifyHostUpdated(host, resolvedWsId);
     }
   }
 
-  async destroyHostByKey(hostKey: string): Promise<void> {
-    const host = this.hosts.get(hostKey);
+  async destroyHostByKey(hostKey: string, cloudWorkspaceId?: string): Promise<void> {
+    const host = this.findHostRecord(hostKey, cloudWorkspaceId);
     if (!host) return;
     await this.driver.destroyHost(host);
     this.releaseHostResources(host);
-    await this.notifyHostDestroyed(host.hostKey);
+    await this.notifyHostDestroyed(host.hostKey, cloudWorkspaceId ?? host.cloudWorkspaceId);
   }
 
   async reconcileIdlePool(now = this.clock()): Promise<PoolReconcileSummary> {
@@ -1239,7 +1256,7 @@ export class ContainerHostPoolService {
           if (idleMs >= this.config.idleTtlMs) {
             await this.driver.destroyHost(host);
             this.releaseHostResources(host);
-            await this.notifyHostDestroyed(host.hostKey);
+            await this.notifyHostDestroyed(host.hostKey, host.cloudWorkspaceId);
             reclaimedHostKeys.push(host.hostKey);
             remaining -= 1;
           }
@@ -1289,7 +1306,7 @@ export class ContainerHostPoolService {
         if (idleMs >= this.config.idleTtlMs) {
           await this.driver.destroyHost(host);
           this.releaseHostResources(host);
-          await this.notifyHostDestroyed(host.hostKey);
+          await this.notifyHostDestroyed(host.hostKey, host.cloudWorkspaceId);
           reclaimedHostKeys.push(host.hostKey);
           remainingWarm -= 1;
         }
@@ -1560,7 +1577,10 @@ export class ContainerHostPoolService {
     }
 
     const effectiveInfra = infrastructureOverride ?? this.config.infrastructure;
-    const hostKey = this.nextHostKey(preferredTier?.tierKey ? `range-${preferredTier.tierKey}` : 'range');
+    const hostKey = this.nextHostKey(
+      preferredTier?.tierKey ? `range-${preferredTier.tierKey}` : 'range',
+      cloudWorkspaceId,
+    );
     const created = await this.driver.provisionWarmHost({
       poolId: this.config.poolId,
       ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
@@ -1613,7 +1633,7 @@ export class ContainerHostPoolService {
       attachedZonePorts: {},
       lastUsedAt: this.clock().toISOString(),
     };
-    this.hosts.set(hostRecord.hostKey, hostRecord);
+    this.hosts.set(hostStorageKey(hostRecord.hostKey, cloudWorkspaceId), hostRecord);
     await this.notifyHostReady(hostRecord, cloudWorkspaceId);
     return hostRecord;
   }
@@ -1656,7 +1676,7 @@ export class ContainerHostPoolService {
     }
 
     const effectiveInfra = infrastructureOverride ?? this.config.infrastructure;
-    const hostKey = this.nextHostKey('dedicated');
+    const hostKey = this.nextHostKey('dedicated', cloudWorkspaceId);
     const created = await this.driver.provisionWarmHost({
       poolId: this.config.poolId,
       ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
@@ -1700,7 +1720,7 @@ export class ContainerHostPoolService {
       attachedZonePorts: {},
       lastUsedAt: this.clock().toISOString(),
     };
-    this.hosts.set(hostRecord.hostKey, hostRecord);
+    this.hosts.set(hostStorageKey(hostRecord.hostKey, cloudWorkspaceId), hostRecord);
     await this.notifyHostReady(hostRecord, cloudWorkspaceId);
     return hostRecord;
   }
@@ -1807,7 +1827,7 @@ export class ContainerHostPoolService {
 
       const effectiveInfra = infrastructureOverride ?? this.config.infrastructure;
       const provisionPromise = (async () => {
-        const hostKey = this.nextHostKey('single');
+        const hostKey = this.nextHostKey('single', cloudWorkspaceId);
         const created = await this.driver.provisionWarmHost({
           poolId: this.config.poolId,
           ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
@@ -1869,7 +1889,7 @@ export class ContainerHostPoolService {
           attachedZonePorts: {},
           lastUsedAt: this.clock().toISOString(),
         };
-        this.hosts.set(hostRecord.hostKey, hostRecord);
+        this.hosts.set(hostStorageKey(hostRecord.hostKey, cloudWorkspaceId), hostRecord);
         await this.notifyHostReady(hostRecord, cloudWorkspaceId);
         return hostRecord;
       })();
@@ -1982,29 +2002,31 @@ export class ContainerHostPoolService {
   }
 
   private getDockerClient(host: ContainerHostRecord): DockerMtlsClientLike {
-    let cached = this.clientCache.get(host.hostKey);
+    const cacheKey = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    let cached = this.clientCache.get(cacheKey);
     if (!cached) {
       cached = this.dockerClientFactory(host);
-      this.clientCache.set(host.hostKey, cached);
+      this.clientCache.set(cacheKey, cached);
     }
     return cached;
   }
 
   private releaseHostResources(host: ContainerHostRecord): void {
-    const cached = this.clientCache.get(host.hostKey);
+    const storageKey = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    const cached = this.clientCache.get(storageKey);
     if (cached) {
       try {
         cached.close();
       } catch {
         // Ignore agent destroy errors.
       }
-      this.clientCache.delete(host.hostKey);
+      this.clientCache.delete(storageKey);
     }
     host.state = 'destroyed';
     host.leasedRangeInstanceId = null;
     host.leasedSingleInstanceId = null;
     host.attachedZonePorts = {};
-    this.hosts.delete(host.hostKey);
+    this.hosts.delete(storageKey);
   }
 
   private resolveDockerMtu(infrastructureOverride?: PoolInfrastructureContract): number {
@@ -2016,10 +2038,28 @@ export class ContainerHostPoolService {
     );
   }
 
+  /**
+   * Fail-closed workspace partitioning:
+   * - When caller supplies `cloudWorkspaceId`, ONLY hosts explicitly owned by that workspace match.
+   *   Unbound/global hosts (`cloudWorkspaceId` undefined) are NEVER leased across workspaces.
+   * - When caller omits `cloudWorkspaceId` (legacy single-workspace callers/tests), only unbound hosts match.
+   */
   private matchesWorkspace(host: ContainerHostRecord, cloudWorkspaceId?: string): boolean {
-    if (!cloudWorkspaceId?.trim()) return true;
-    if (!host.cloudWorkspaceId?.trim()) return true;
-    return host.cloudWorkspaceId.trim() === cloudWorkspaceId.trim();
+    const requested = cloudWorkspaceId?.trim();
+    if (!requested) {
+      return !host.cloudWorkspaceId?.trim();
+    }
+    return host.cloudWorkspaceId?.trim() === requested;
+  }
+
+  private alignRegistryAuth(
+    auth: DockerRegistryAuth | undefined,
+    pullHost: string | null | undefined,
+  ): DockerRegistryAuth | undefined {
+    if (!auth) return undefined;
+    const normalized = extractRegistryHostPort(pullHost);
+    if (!normalized) return auth;
+    return { ...auth, serveraddress: normalized };
   }
 
   private async resolveWorkspaceRuntime(cloudWorkspaceId?: string): Promise<{
@@ -2063,7 +2103,7 @@ export class ContainerHostPoolService {
   } {
     const single = this.singleDeployments.get(ref.instanceId);
     if (single && (!ref.nodeKey || single.nodeKey === ref.nodeKey)) {
-      const host = this.requireHost(single.hostKey);
+      const host = this.requireHost(single.hostKey, this.singleDeploymentWorkspaces.get(ref.instanceId));
       return { deployment: single, host, client: this.getDockerClient(host) };
     }
 
@@ -2076,7 +2116,7 @@ export class ContainerHostPoolService {
         }
         throw new Error(`Container node "${ref.nodeKey}" not found in range instance "${ref.instanceId}".`);
       }
-      const host = this.requireHost(matched.lease.hostKey);
+      const host = this.requireHost(matched.lease.hostKey, matched.lease.cloudWorkspaceId);
       return {
         deployment: matched.deployment,
         host,
@@ -2177,8 +2217,22 @@ export class ContainerHostPoolService {
     }
   }
 
-  private requireHost(hostKey: string): ContainerHostRecord {
-    const host = this.hosts.get(hostKey);
+  private findHostRecord(hostKey: string, cloudWorkspaceId?: string): ContainerHostRecord | undefined {
+    const trimmedKey = hostKey?.trim();
+    if (!trimmedKey) return undefined;
+    const requestedWs = cloudWorkspaceId?.trim();
+    if (requestedWs) {
+      return this.hosts.get(hostStorageKey(trimmedKey, requestedWs));
+    }
+    const defaultHost = this.hosts.get(hostStorageKey(trimmedKey, undefined));
+    if (defaultHost) return defaultHost;
+    // Fallback for legacy callers without cloudWorkspaceId ONLY when uniquely unambiguous
+    const matches = [...this.hosts.values()].filter((h) => h.hostKey === trimmedKey);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  private requireHost(hostKey: string, cloudWorkspaceId?: string): ContainerHostRecord {
+    const host = this.findHostRecord(hostKey, cloudWorkspaceId);
     if (!host) {
       throw new Error(`Container host "${hostKey}" not found in pool "${this.config.poolId}".`);
     }
@@ -2201,12 +2255,15 @@ export class ContainerHostPoolService {
     return count;
   }
 
-  private nextHostKey(prefix: string): string {
+  private nextHostKey(prefix: string, cloudWorkspaceId?: string): string {
     let candidate = '';
     do {
       this.hostSequence += 1;
       candidate = `${this.config.poolId}-${prefix}-${String(this.hostSequence).padStart(3, '0')}`;
-    } while (this.hosts.has(candidate) || this.reservedHostKeys.has(candidate));
+    } while (
+      this.hosts.has(hostStorageKey(candidate, cloudWorkspaceId)) ||
+      this.reservedHostKeys.has(hostStorageKey(candidate, cloudWorkspaceId))
+    );
     return candidate;
   }
 

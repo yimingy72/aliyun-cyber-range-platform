@@ -307,6 +307,7 @@ export class RangesController {
           ?? (result as { webTerminalUrl?: string | null })?.webTerminalUrl;
         await this.vncProxyAuth?.issueCookieForOpenVnc(response, {
           userId: request.adminUser.id,
+          instanceId: id,
           forwardedProto,
           vncUrl,
         });

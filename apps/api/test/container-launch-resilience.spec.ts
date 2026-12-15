@@ -618,7 +618,7 @@ describe('OpenStack single container launch resilience (pull host rewrite, host 
     };
 
     // 1. destroyRangeContainers notifies onHostDestroyed
-    pool.registerHost(makeHost('warm-range-ok', 'warm'));
+    pool.registerHost(makeHost('warm-range-ok', 'warm', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId }));
     await pool.leaseHostForRange({
       rangeInstanceId: 'range-ok',
       cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
@@ -631,7 +631,7 @@ describe('OpenStack single container launch resilience (pull host rewrite, host 
 
     // 2. rollbackRangeLease notifies onHostDestroyed when cleanup succeeds, and onHostProvisionFailed when destroyHost fails
     failCreateContainer = true;
-    pool.registerHost(makeHost('warm-rb-ok', 'warm'));
+    pool.registerHost(makeHost('warm-rb-ok', 'warm', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId }));
     await expect(
       pool.leaseHostForRange({
         rangeInstanceId: 'range-rb-ok',
@@ -643,7 +643,7 @@ describe('OpenStack single container launch resilience (pull host rewrite, host 
     ).rejects.toThrow('container create boom');
     expect(destroyedKeys).toContain('warm-rb-ok');
 
-    pool.registerHost(makeHost('warm-rb-fail', 'warm'));
+    pool.registerHost(makeHost('warm-rb-fail', 'warm', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId }));
     failNextDestroy = true;
     await expect(
       pool.leaseHostForRange({

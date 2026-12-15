@@ -154,8 +154,12 @@ export class ContainerRuntimeController {
       throw new ForbiddenException('仅平台管理员可销毁容器宿主机。');
     }
     const key = hostKey.trim();
-    await this.persistence.hydrateHostIntoPool(key, scope.cloudWorkspaceId);
-    await this.poolService.destroyHostByKey(key);
+    const hydrated = await this.persistence.hydrateHostIntoPool(key, scope.cloudWorkspaceId);
+    const ownedHost = this.poolService.getHost(key, scope.cloudWorkspaceId);
+    if (!hydrated && !ownedHost) {
+      throw new NotFoundException(`当前工作空间未找到容器宿主机：${key}`);
+    }
+    await this.poolService.destroyHostByKey(key, scope.cloudWorkspaceId);
     await this.persistence.markHostDestroyed(scope.cloudWorkspaceId, key);
     return { ok: true, hostKey: key, status: 'destroyed' };
   }
@@ -336,7 +340,7 @@ export class ContainerRuntimeController {
           registryAuth: args.registryAuth,
         });
 
-        const host = this.poolService.getHost(result.hostKey);
+        const host = this.poolService.getHost(result.hostKey, args.scope.cloudWorkspaceId);
         const completed = await this.persistence.completePendingSingleLease({
           cloudWorkspaceId: args.scope.cloudWorkspaceId,
           leaseId: args.pendingLeaseId,
@@ -457,7 +461,7 @@ export class ContainerRuntimeController {
         .catch(() => false);
       if (hydrated) {
         try {
-          const client = this.poolService.getDockerClientForHost(lease.hostKey);
+          const client = this.poolService.getDockerClientForHost(lease.hostKey, scope.cloudWorkspaceId);
           const containerId =
             typeof lease.deploymentDetails.containerId === 'string'
               ? lease.deploymentDetails.containerId
@@ -505,7 +509,7 @@ export class ContainerRuntimeController {
       ...(neverStarted ? { deploymentDetails: { neverStarted: true } } : {}),
     });
     if (lease.hostKey && lease.hostKey !== 'pending') {
-      const host = this.poolService.getHost?.(lease.hostKey);
+      const host = this.poolService.getHost?.(lease.hostKey, scope.cloudWorkspaceId);
       if (host) {
         await this.persistence.upsertHostNode(scope.cloudWorkspaceId, host, {
           stateOverride: host.state === 'destroyed' ? 'destroyed' : 'ready',

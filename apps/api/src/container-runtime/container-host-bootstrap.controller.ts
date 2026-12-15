@@ -297,41 +297,30 @@ export class ContainerHostBootstrapController {
       throw new UnauthorizedException('noVNC 代理会话凭证无效或已过期。');
     }
 
-    const allowed = await authSvc.resolveWorkspaceNoVncUpstream(verified.workspaceId);
-    let targetUpstream = verified.upstreamUrl;
-    let allowHostDockerInternal = false;
-
-    if (allowed) {
-      let allowedParsed;
-      try {
-        allowedParsed = parseAndValidateVncUpstream(allowed.upstreamUrl, {
-          allowHostDockerInternal: !allowed.fromWorkspaceConfig,
-        });
-      } catch {
-        throw new ForbiddenException('当前工作空间配置的 noVNC 上游地址未通过安全校验。');
-      }
-      if (allowedParsed.normalizedUrl !== verified.upstreamUrl) {
-        throw new ForbiddenException('noVNC 代理上游地址与工作空间白名单不一致。');
-      }
-      targetUpstream = allowedParsed.normalizedUrl;
-      allowHostDockerInternal = !allowed.fromWorkspaceConfig;
-    } else {
-      const envFallback = process.env.OPENSTACK_NOVNC_UPSTREAM?.trim();
-      if (envFallback) {
-        try {
-          const envParsed = parseAndValidateVncUpstream(envFallback, { allowHostDockerInternal: true });
-          if (envParsed.normalizedUrl === verified.upstreamUrl) {
-            allowHostDockerInternal = true;
-          }
-        } catch {
-          // Ignore malformed env fallback
-        }
-      }
+    const allowed = await authSvc.resolveWorkspaceNoVncUpstream(
+      verified.workspaceId,
+      verified.cloudAccountContextId,
+    );
+    if (!allowed) {
+      throw new ForbiddenException('当前工作空间未配置有效的 noVNC 上游白名单或工作空间已不可用。');
     }
 
+    let allowedParsed;
+    try {
+      allowedParsed = parseAndValidateVncUpstream(allowed.upstreamUrl, {
+        allowHostDockerInternal: !allowed.fromWorkspaceConfig,
+      });
+    } catch {
+      throw new ForbiddenException('当前工作空间配置的 noVNC 上游地址未通过安全校验。');
+    }
+    if (allowedParsed.normalizedUrl !== verified.upstreamUrl) {
+      throw new ForbiddenException('noVNC 代理上游地址与工作空间白名单不一致。');
+    }
+
+    const allowHostDockerInternal = !allowed.fromWorkspaceConfig;
     let validated;
     try {
-      validated = parseAndValidateVncUpstream(targetUpstream, { allowHostDockerInternal });
+      validated = parseAndValidateVncUpstream(allowedParsed.normalizedUrl, { allowHostDockerInternal });
     } catch {
       throw new ForbiddenException('noVNC 代理上游地址命中安全策略拦截。');
     }

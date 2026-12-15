@@ -388,11 +388,11 @@ function resolveProjectRootDir() {
     {
       provide: CONTAINER_EXEC_CLIENT_RESOLVER,
       useFactory: (pool: ContainerHostPoolService, persistence: ContainerHostPoolPersistenceService) => ({
-        resolveDockerClient: async (hostKey: string) => {
-          if (!pool.getHost(hostKey)) {
-            await persistence.hydrateHostIntoPool(hostKey);
+        resolveDockerClient: async (hostKey: string, cloudWorkspaceId?: string) => {
+          if (!pool.getHost(hostKey, cloudWorkspaceId)) {
+            await persistence.hydrateHostIntoPool(hostKey, cloudWorkspaceId);
           }
-          return pool.getDockerClientForHost(hostKey);
+          return pool.getDockerClientForHost(hostKey, cloudWorkspaceId);
         },
       }),
       inject: [ContainerHostPoolService, ContainerHostPoolPersistenceService],

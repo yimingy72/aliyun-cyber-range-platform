@@ -121,4 +121,40 @@ describe('OpenStackAccountFormFields remote OpenStack hardening config', () => {
       externalPlatformMode: true,
     });
   });
+
+  it('explicitly persists externalPlatformMode: false when unchecked so global env true does not override user choice', () => {
+    const existing = createEmptyOpenStackForm({
+      id: 'ctx-ext',
+      provider: 'openstack',
+      accountUid: 'aabbccdd:proj1',
+      regionId: 'RegionOne',
+      zoneId: 'nova',
+      displayName: 'Remote DC',
+      isActive: true,
+      status: 'ready',
+      imageImportBucket: '',
+      bucketStatus: 'unconfigured',
+      lastError: null,
+      lastVerifiedAt: null,
+      createdAt: '2026-12-15T00:00:00Z',
+      updatedAt: '2026-12-15T00:00:00Z',
+      providerConfig: {
+        authUrl: 'https://keystone.dc.example.com:5000/v3',
+        authType: 'application_credential',
+        containerHostPool: {
+          externalPlatformMode: true,
+        },
+      },
+    });
+
+    render(<StatefulHarness initial={existing} />);
+    fireEvent.click(screen.getByRole('button', { name: /高级配置/ }));
+    const checkbox = screen.getByLabelText(/外部平台模式/) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(false);
+
+    const parsed = JSON.parse(screen.getByTestId('serialized-config').textContent || '{}');
+    expect(parsed.containerHostPool).toEqual({ externalPlatformMode: false });
+  });
 });

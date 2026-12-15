@@ -280,7 +280,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     healthy: boolean;
   }): boolean {
     if (!this.poolService || !row.dockerEndpoint) return false;
-    if (this.poolService.getHost(row.hostKey)) return true;
+    const rowWorkspaceId = row.cloudWorkspaceId?.trim() || undefined;
+    if (this.poolService.getHost(row.hostKey, rowWorkspaceId)) return true;
     const allocated = (row.allocatedPortsJson && typeof row.allocatedPortsJson === 'object'
       ? (row.allocatedPortsJson as Record<string, unknown>)
       : {}) as {
@@ -330,7 +331,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     for (const row of rows) {
       // Always reserve hostKey sequence for non-destroyed rows (including failed/provisioning) so restarts never overwrite uncleaned novaServerId rows.
       if (typeof this.poolService.reserveHostKey === 'function') {
-        this.poolService.reserveHostKey(row.hostKey);
+        this.poolService.reserveHostKey(row.hostKey, cloudWorkspaceId);
       }
       if (row.state === 'provisioning' || row.state === 'failed' || !row.healthy || !row.dockerEndpoint) {
         continue;
@@ -344,11 +345,12 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
 
   async hydrateHostIntoPool(hostKey: string, cloudWorkspaceId?: string): Promise<boolean> {
     if (!this.poolService) return false;
-    if (this.poolService.getHost(hostKey)) return true;
+    const wsId = cloudWorkspaceId?.trim() || undefined;
+    if (this.poolService.getHost(hostKey, wsId)) return true;
     const row = await this.prisma.containerHostPoolNode.findFirst({
       where: {
         hostKey,
-        ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+        ...(wsId ? { cloudWorkspaceId: wsId } : {}),
         state: { not: 'destroyed' },
       },
       orderBy: { updatedAt: 'desc' },
@@ -776,7 +778,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
     });
     if (result.count > 0) {
-      const latestHost = this.poolService?.getHost?.(input.container.hostKey) ?? input.host;
+      const latestHost =
+        this.poolService?.getHost?.(input.container.hostKey, input.cloudWorkspaceId) ?? input.host;
       if (latestHost && latestHost.state !== 'destroyed') {
         await this.upsertHostNode(input.cloudWorkspaceId, latestHost, {
           stateOverride: 'ready',

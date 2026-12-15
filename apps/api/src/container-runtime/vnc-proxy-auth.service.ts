@@ -28,6 +28,7 @@ export interface VncProxyTokenPayload {
   v: 1;
   userId: string;
   workspaceId: string;
+  cloudAccountContextId?: string;
   upstreamUrl: string;
   scheme: 'http' | 'https';
   hostPort: string;
@@ -109,6 +110,7 @@ export class VncProxyAuthService {
   issueVncProxyToken(input: {
     userId: string;
     workspaceId: string;
+    cloudAccountContextId?: string | null;
     upstreamUrl: string;
     ttlSeconds?: number;
     allowHostDockerInternal?: boolean;
@@ -122,6 +124,7 @@ export class VncProxyAuthService {
   } {
     const userId = input.userId?.trim();
     const workspaceId = input.workspaceId?.trim();
+    const cloudAccountContextId = input.cloudAccountContextId?.trim() || undefined;
     if (!userId || !workspaceId) {
       throw new Error('userId and workspaceId are required to issue a noVNC proxy token.');
     }
@@ -137,6 +140,7 @@ export class VncProxyAuthService {
       v: 1,
       userId,
       workspaceId,
+      ...(cloudAccountContextId ? { cloudAccountContextId } : {}),
       upstreamUrl: parsed.normalizedUrl,
       scheme: parsed.scheme,
       hostPort: parsed.hostPort,
@@ -179,6 +183,8 @@ export class VncProxyAuthService {
         !payload.userId ||
         typeof payload.workspaceId !== 'string' ||
         !payload.workspaceId ||
+        (payload.cloudAccountContextId !== undefined &&
+          (typeof payload.cloudAccountContextId !== 'string' || !payload.cloudAccountContextId.trim())) ||
         typeof payload.upstreamUrl !== 'string' ||
         !payload.upstreamUrl ||
         (payload.scheme !== 'http' && payload.scheme !== 'https') ||
@@ -199,44 +205,70 @@ export class VncProxyAuthService {
     workspaceId: string,
     cloudAccountContextId?: string | null,
   ): Promise<{ upstreamUrl: string; fromWorkspaceConfig: boolean } | null> {
+    const normalizedWsId = workspaceId.trim();
+    const normalizedCtxId = cloudAccountContextId?.trim() || undefined;
     let configuredUpstream: string | undefined;
-    if (this.prisma && workspaceId.trim()) {
-      configuredUpstream = await runInSystemCloudWorkspaceScope(async () => {
-        if (cloudAccountContextId?.trim() && typeof this.prisma!.cloudAccountContext?.findUnique === 'function') {
-          const ctx = await this.prisma!.cloudAccountContext.findUnique({
-            where: { id: cloudAccountContextId.trim() },
-            select: { provider: true, cloudWorkspaceId: true, providerConfig: true },
-          });
-          if (ctx?.provider === 'openstack' && ctx.cloudWorkspaceId === workspaceId.trim()) {
-            const cfg = ctx.providerConfig as OpenStackProviderConfig | null;
-            if (cfg?.novncUpstreamUrl?.trim()) return cfg.novncUpstreamUrl.trim();
-          }
-        }
+    let workspaceRejected = false;
+
+    if (this.prisma && normalizedWsId) {
+      const lookup = await runInSystemCloudWorkspaceScope(async () => {
+        let activeContextId: string | null = null;
         if (typeof this.prisma!.cloudWorkspace?.findUnique === 'function') {
           const ws = await this.prisma!.cloudWorkspace.findUnique({
-            where: { id: workspaceId.trim() },
-            select: { activeCloudAccountContextId: true, provider: true },
+            where: { id: normalizedWsId },
+            select: { activeCloudAccountContextId: true, provider: true, archivedAt: true },
           });
-          if (ws?.provider === 'openstack' && ws.activeCloudAccountContextId && typeof this.prisma!.cloudAccountContext?.findUnique === 'function') {
-            const ctx = await this.prisma!.cloudAccountContext.findUnique({
-              where: { id: ws.activeCloudAccountContextId },
-              select: { providerConfig: true },
-            });
-            const cfg = ctx?.providerConfig as OpenStackProviderConfig | null;
-            if (cfg?.novncUpstreamUrl?.trim()) return cfg.novncUpstreamUrl.trim();
+          if (!ws || ws.archivedAt || ws.provider !== 'openstack') {
+            return { rejected: true as const };
+          }
+          activeContextId = ws.activeCloudAccountContextId ?? null;
+        }
+
+        if (normalizedCtxId && typeof this.prisma!.cloudAccountContext?.findUnique === 'function') {
+          const ctx = await this.prisma!.cloudAccountContext.findUnique({
+            where: { id: normalizedCtxId },
+            select: { provider: true, cloudWorkspaceId: true, providerConfig: true },
+          });
+          if (!ctx || ctx.provider !== 'openstack' || ctx.cloudWorkspaceId !== normalizedWsId) {
+            return { rejected: true as const };
+          }
+          const cfg = ctx.providerConfig as OpenStackProviderConfig | null;
+          return { rejected: false as const, upstream: cfg?.novncUpstreamUrl?.trim() || undefined };
+        }
+
+        if (activeContextId && typeof this.prisma!.cloudAccountContext?.findUnique === 'function') {
+          const ctx = await this.prisma!.cloudAccountContext.findUnique({
+            where: { id: activeContextId },
+            select: { providerConfig: true },
+          });
+          const cfg = ctx?.providerConfig as OpenStackProviderConfig | null;
+          if (cfg?.novncUpstreamUrl?.trim()) {
+            return { rejected: false as const, upstream: cfg.novncUpstreamUrl.trim() };
           }
         }
         if (typeof this.prisma!.cloudAccountContext?.findFirst === 'function') {
           const ctx = await this.prisma!.cloudAccountContext.findFirst({
-            where: { cloudWorkspaceId: workspaceId.trim(), provider: 'openstack', status: 'ready' },
+            where: { cloudWorkspaceId: normalizedWsId, provider: 'openstack', status: 'ready' },
             orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
             select: { providerConfig: true },
           });
           const cfg = ctx?.providerConfig as OpenStackProviderConfig | null;
-          if (cfg?.novncUpstreamUrl?.trim()) return cfg.novncUpstreamUrl.trim();
+          if (cfg?.novncUpstreamUrl?.trim()) {
+            return { rejected: false as const, upstream: cfg.novncUpstreamUrl.trim() };
+          }
         }
-        return undefined;
-      }).catch(() => undefined);
+        return { rejected: false as const, upstream: undefined };
+      }).catch(() => ({ rejected: true as const }));
+
+      if (lookup.rejected) {
+        workspaceRejected = true;
+      } else {
+        configuredUpstream = lookup.upstream;
+      }
+    }
+
+    if (workspaceRejected) {
+      return null;
     }
 
     if (configuredUpstream) {
@@ -277,12 +309,58 @@ export class VncProxyAuthService {
     }
   }
 
+  private async resolveInstanceCloudAccountContext(instanceId?: string | null): Promise<{
+    workspaceId?: string;
+    cloudAccountContextId?: string;
+  }> {
+    const id = instanceId?.trim();
+    if (!id || !this.prisma || typeof this.prisma.rangeInstance?.findUnique !== 'function') {
+      return {};
+    }
+    try {
+      const row = await runInSystemCloudWorkspaceScope(() =>
+        this.prisma!.rangeInstance.findUnique({
+          where: { id },
+          select: {
+            cloudWorkspaceId: true,
+            singleInstanceConfig: true,
+            resourceSummary: true,
+          },
+        }),
+      );
+      if (!row) return {};
+      const singleCfg =
+        row.singleInstanceConfig && typeof row.singleInstanceConfig === 'object'
+          ? (row.singleInstanceConfig as Record<string, unknown>)
+          : null;
+      const summary =
+        row.resourceSummary && typeof row.resourceSummary === 'object'
+          ? (row.resourceSummary as Record<string, unknown>)
+          : null;
+      const execCtx =
+        summary?.executionContext && typeof summary.executionContext === 'object'
+          ? (summary.executionContext as Record<string, unknown>)
+          : null;
+      const rawCtxId =
+        (typeof singleCfg?.cloudAccountContextId === 'string' && singleCfg.cloudAccountContextId.trim()) ||
+        (typeof execCtx?.cloudAccountContextId === 'string' && execCtx.cloudAccountContextId.trim()) ||
+        undefined;
+      return {
+        workspaceId: row.cloudWorkspaceId?.trim() || undefined,
+        cloudAccountContextId: rawCtxId,
+      };
+    } catch {
+      return {};
+    }
+  }
+
   async issueCookieForOpenVnc(
     response: Response | undefined,
     input: {
       userId: string;
       workspaceId?: string | null;
       cloudAccountContextId?: string | null;
+      instanceId?: string | null;
       forwardedProto?: string;
       vncUrl?: string | null;
     },
@@ -293,14 +371,24 @@ export class VncProxyAuthService {
       return;
     }
     const scope = getCurrentCloudWorkspaceScope();
-    const workspaceId =
+    let workspaceId =
       input.workspaceId?.trim() ||
       (scope && !('system' in scope) ? scope.cloudWorkspaceId : '');
+    let cloudAccountContextId = input.cloudAccountContextId?.trim() || undefined;
+    if ((!cloudAccountContextId || !workspaceId) && input.instanceId?.trim()) {
+      const fromInstance = await this.resolveInstanceCloudAccountContext(input.instanceId);
+      if (!workspaceId && fromInstance.workspaceId) {
+        workspaceId = fromInstance.workspaceId;
+      }
+      if (!cloudAccountContextId && fromInstance.cloudAccountContextId) {
+        cloudAccountContextId = fromInstance.cloudAccountContextId;
+      }
+    }
     if (!workspaceId) return;
 
     const resolved = await this.resolveWorkspaceNoVncUpstream(
       workspaceId,
-      input.cloudAccountContextId,
+      cloudAccountContextId,
     );
     if (!resolved) return;
 
@@ -308,6 +396,7 @@ export class VncProxyAuthService {
       const issued = this.issueVncProxyToken({
         userId: input.userId,
         workspaceId,
+        cloudAccountContextId,
         upstreamUrl: resolved.upstreamUrl,
         allowHostDockerInternal: !resolved.fromWorkspaceConfig,
       });
