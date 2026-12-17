@@ -40,7 +40,7 @@ describe('session role display', () => {
     ]);
     expect(session.modules).toEqual(['workbench', 'range', 'teaching']);
     const teacherPermissions = [
-      'module.workbench.access', 'module.teaching.access', 'account.self.read', 'iam.user.create_learner',
+      'module.workbench.access', 'module.teaching.access', 'account.self.read', 'platform.mcp.use', 'iam.user.create_learner',
       'teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.password.read', 'teaching.learner.reset_password', 'teaching.learner.delete',
       'teaching.class.manage', 'teaching.class.read', 'teaching.question.read', 'teaching.question.manage',
       'teaching.image.use', 'teaching.template.use', 'teaching.paper.read', 'teaching.paper.manage',
@@ -96,7 +96,7 @@ describe('session role display', () => {
     if (session.rbacMode !== 'enforce') throw new Error('Expected enforced role summary');
     expect(session.roles).toEqual([{ id: 'custom', name: '平台管理员' }, { id: 'teacher', name: '老师' }]);
     expect(session.modules).toEqual(['workbench']);
-    expect(session.permissions).toEqual(['module.workbench.access', 'account.self.read']);
+    expect(session.permissions).toEqual(['module.workbench.access', 'account.self.read', 'platform.mcp.use']);
     expect(session.permissionGrants.flatMap(grant => grant.permissions)).not.toContain('teaching.class.read');
     expect(await access.platformAdmin({ id: 'u', role: 'user' })).toBe(false);
   });

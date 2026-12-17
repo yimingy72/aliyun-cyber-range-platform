@@ -276,18 +276,24 @@ isolated('learner identities (real PostgreSQL, signed JWT, HTTP)', () => {
     }
   });
 
-  it('serializes single-class and same-class alias conflicts in PostgreSQL, without losing history', async () => {
-    const results = await Promise.allSettled(['a', 'b'].map(name => db.classEnrollment.create({ data: {
-      classId: id(`class-${name}`), userId: id('c'), username: 'unique', normalizedUsername: 'unique',
+  it('allows multi-class enrollments within one workspace while serializing same-class duplicate and alias conflicts in PostgreSQL, without losing history', async () => {
+    const results = await Promise.allSettled(['u1', 'u2'].map(alias => db.classEnrollment.create({ data: {
+      classId: id('class-a'), userId: id('c'), username: alias, normalizedUsername: alias,
     } })));
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    const current = await db.classEnrollment.findFirstOrThrow({ where: { userId: id('c'), removedAt: null } });
+    const current = await db.classEnrollment.findFirstOrThrow({ where: { classId: id('class-a'), userId: id('c'), removedAt: null } });
+    const secondClass = await db.classEnrollment.create({ data: {
+      classId: id('class-b'), userId: id('c'), username: 'unique', normalizedUsername: 'unique',
+    } });
+    expect(secondClass.classId).toBe(id('class-b'));
     await expect(db.classEnrollment.create({ data: { classId: id('class-foreign'), userId: id('c'), username: 'unique', normalizedUsername: 'unique' } })).rejects.toThrow('fixed workspace');
     await db.classEnrollment.update({ where: { id: current.id }, data: { removedAt: new Date() } });
     await expect(db.classEnrollment.update({ where: { id: current.id }, data: { removedAt: null } })).rejects.toThrow('Closed enrollment');
     await expect(db.classEnrollment.create({ data: { classId: id('class-a'), userId: id('c'), username: 'ＳＡＭＥ', normalizedUsername: 'same' } })).rejects.toThrow();
     const next = await db.classEnrollment.create({ data: { classId: id('class-a'), userId: id('c'), username: 'unique', normalizedUsername: 'unique' } });
-    expect(next.id).not.toBe(current.id); expect(await db.classEnrollment.count({ where: { userId: id('c') } })).toBe(2);
+    expect(next.id).not.toBe(current.id);
+    expect(await db.classEnrollment.count({ where: { classId: id('class-a'), userId: id('c') } })).toBe(2);
+    expect(await db.classEnrollment.count({ where: { userId: id('c') } })).toBe(3);
   });
 
   it('exposes only the current caller learner locator in session, with no space or other learner information', async () => {
