@@ -622,6 +622,7 @@ describe('DockerMtlsClient', () => {
       clientCertPem: pki.clientCertPem,
       clientKeyPem: pki.clientKeyPem,
       timeoutMs: 120,
+      maxIdempotentRetries: 0,
     });
 
     try {

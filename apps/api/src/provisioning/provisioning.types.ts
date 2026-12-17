@@ -83,7 +83,6 @@ export type ProvisioningResourceSummary = RangeResourceSummary & {
   floatingIpIds?: Record<string, string> | null;
   routerIds?: Record<string, string> | null;
   portIds?: Record<string, string> | null;
-  hostDetails?: Record<string, ProvisioningHostInventoryDetail> | null;
 };
 
 export type RangeProvisionCreateInput = {

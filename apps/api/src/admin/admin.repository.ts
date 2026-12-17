@@ -211,8 +211,13 @@ export type RangeResourceSummary = {
       floatingIpId?: string | null;
       dnatEndpoints?: Array<{
         key?: string;
+        portForwardingId?: string;
+        eipKey?: string;
+        floatingIpId?: string;
         externalIp?: string;
         externalPort?: number;
+        internalPortId?: string;
+        internalIpAddress?: string;
         internalPort?: number;
         protocol?: string;
       }>;
