@@ -1,5 +1,25 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomInt } from 'node:crypto';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+
+const RANDOM_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const RANDOM_LOWER = 'abcdefghijkmnopqrstuvwxyz';
+const RANDOM_DIGITS = '23456789';
+const RANDOM_SYMBOLS = '!@#$%&*-_';
+
+export function generateRandomPassword(length = 16) {
+  const targetLength = Math.max(12, Math.min(64, Math.floor(length)));
+  const groups = [RANDOM_UPPER, RANDOM_LOWER, RANDOM_DIGITS, RANDOM_SYMBOLS];
+  const all = groups.join('');
+  const chars = groups.map(group => group[randomInt(group.length)]);
+  while (chars.length < targetLength) {
+    chars.push(all[randomInt(all.length)]);
+  }
+  for (let index = chars.length - 1; index > 0; index -= 1) {
+    const swapIndex = randomInt(index + 1);
+    [chars[index], chars[swapIndex]] = [chars[swapIndex], chars[index]];
+  }
+  return chars.join('');
+}
 
 function credentialKey() {
   const value = process.env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY?.trim();
@@ -8,6 +28,7 @@ function credentialKey() {
 }
 
 export function identityPasswordInputIssue(value: string) {
+  if (value.length > 0 && value.trim().length === 0) return '密码不能仅包含空白字符。';
   if (value.length > 256 || value.includes('\0')) return '密码不能超过 256 位或包含空字符，并须满足身份服务当前策略。';
   // Unicode mode treats a valid surrogate pair as one code point.
   if (/[\uD800-\uDFFF]/u.test(value)) return '密码包含无效的 Unicode 字符，请重新输入。';

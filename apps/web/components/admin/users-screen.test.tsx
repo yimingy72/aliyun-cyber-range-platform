@@ -357,7 +357,7 @@ describe('UsersScreen', () => {
     fireEvent.keyDown(within(row!).getByRole('button', { name: '更多操作' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitem', { name: '重置密码' }));
 
-    const dialog = screen.getByRole('dialog', { name: '重置密码' });
+    const dialog = screen.getByRole('dialog', { name: '重置密码 · admin' });
     fireEvent.change(within(dialog).getByLabelText('新密码'), {
       target: { value: 'NewPassword123!' },
     });

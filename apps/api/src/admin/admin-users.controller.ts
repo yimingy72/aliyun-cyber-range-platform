@@ -71,7 +71,7 @@ export class AdminUsersController {
   ) {
     this.assertAdmin(currentUser);
 
-    return this.mcpWrite(request, 'admin_user_reset_password', { userId, ...body }, userId, async () =>
+    return this.mcpWrite(request, 'admin_user_reset_password', { userId, passwordProvided: Boolean(body.password) }, userId, async () =>
       this.withCurrentUser(await this.adminUsersService.resetUserPassword(userId, body.password), currentUser),
     );
   }

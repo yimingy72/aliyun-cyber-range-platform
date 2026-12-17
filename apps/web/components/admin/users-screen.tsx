@@ -51,6 +51,13 @@ import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
 import { useAdminSession } from './use-admin-session';
+import {
+  generateRandomPassword,
+  PasswordResetInputField,
+  PasswordResetSuccessHeader,
+  StaticPasswordRecordView,
+  validateCustomPassword,
+} from './password-reset-controls';
 
 type UsersScreenProps = {
   apiBaseUrl?: string;
@@ -60,6 +67,7 @@ type ResetPasswordState = {
   userId: string;
   username: string;
   password: string;
+  completed?: { password: string; resetAt: string };
 } | null;
 
 const EMPTY_CREATE_USER_DRAFT: CreateAdminUserInput = {
@@ -425,30 +433,43 @@ export function UsersScreen({
       return;
     }
 
-    const password = resetPasswordState.password;
-
-    if (!password.trim()) {
-      setActionErrorMessage('请填写新密码。');
+    const validationError = validateCustomPassword(resetPasswordState.password);
+    if (validationError) {
+      setActionErrorMessage(validationError);
       setActionSuccessMessage(null);
       return;
     }
+
+    const nextPassword = resetPasswordState.password || generateRandomPassword();
 
     setIsSubmitting(true);
     setActionErrorMessage(null);
     setActionSuccessMessage(null);
 
     try {
-      const updatedUser = await resetAdminUserPassword(apiBaseUrl, session.token, resetPasswordState.userId, { password });
+      const updatedUser = await resetAdminUserPassword(apiBaseUrl, session.token, resetPasswordState.userId, { password: nextPassword });
       usersMutationRevision.current += 1;
       screenCache?.invalidate(apiBaseUrl, session.token, 'users:');
       setUsers((currentUsers) => replaceUser(currentUsers, updatedUser));
-      closeResetPasswordDialog();
 
       if (updatedUser.isCurrentUser) {
+        closeResetPasswordDialog();
         handleSessionInvalidationForCurrentUser(`已重置 ${resetPasswordState.username} 的密码，请重新登录。`);
         return;
       }
 
+      setResetPasswordState((current) =>
+        current
+          ? {
+              ...current,
+              password: '',
+              completed: {
+                password: nextPassword,
+                resetAt: updatedUser.updatedAt || new Date().toISOString(),
+              },
+            }
+          : null,
+      );
       setActionSuccessMessage(`已重置 ${resetPasswordState.username} 的密码。`);
     } catch (error) {
       if (isUnauthorizedAdminError(error)) {
@@ -716,16 +737,26 @@ export function UsersScreen({
 
       <AdminDialog
         footer={
-          <>
+          resetPasswordState?.completed ? (
             <Button disabled={isSubmitting} onClick={closeResetPasswordDialog} type="button" variant="outline">
-              取消
+              关闭
             </Button>
-            <Button disabled={isSubmitting || workspace?.isReadOnly} onClick={() => void handleResetPassword()} type="button">
-              确认重置
-            </Button>
-          </>
+          ) : (
+            <>
+              <Button disabled={isSubmitting} onClick={closeResetPasswordDialog} type="button" variant="outline">
+                取消
+              </Button>
+              <Button
+                disabled={isSubmitting || workspace?.isReadOnly || Boolean(validateCustomPassword(resetPasswordState?.password ?? ''))}
+                onClick={() => void handleResetPassword()}
+                type="button"
+              >
+                {isSubmitting ? '正在重置…' : '确认重置'}
+              </Button>
+            </>
+          )
         }
-        initialFocusRef={resetPasswordRef}
+        initialFocusRef={resetPasswordState?.completed ? undefined : resetPasswordRef}
         onOpenChange={(open) => {
           if (!open) {
             closeResetPasswordDialog();
@@ -733,28 +764,47 @@ export function UsersScreen({
         }}
         open={resetPasswordState !== null}
         pending={isSubmitting}
-        title="重置密码"
+        size="standard"
+        title={resetPasswordState ? `重置密码 · ${resetPasswordState.username}` : '重置密码'}
       >
-          {actionErrorMessage ? <AdminNotice tone="error">{actionErrorMessage}</AdminNotice> : null}
-          <div className="grid gap-1.5">
-            <Label htmlFor="reset-user-password">新密码</Label>
-            <Input
+        {resetPasswordState?.completed ? (
+          <div className="grid gap-3.5">
+            <PasswordResetSuccessHeader timestamp={resetPasswordState.completed.resetAt} />
+            <StaticPasswordRecordView
+              username={resetPasswordState.username}
+              password={resetPasswordState.completed.password}
+              passwordSetAt={resetPasswordState.completed.resetAt}
+            />
+          </div>
+        ) : (
+          <form
+            className="grid gap-3.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleResetPassword();
+            }}
+          >
+            {actionErrorMessage ? <AdminNotice tone="error">{actionErrorMessage}</AdminNotice> : null}
+            <PasswordResetInputField
               id="reset-user-password"
-              ref={resetPasswordRef}
-              type="password"
+              inputRef={resetPasswordRef}
               value={resetPasswordState?.password ?? ''}
-              onChange={(event) =>
+              disabled={isSubmitting || workspace?.isReadOnly}
+              error={validateCustomPassword(resetPasswordState?.password ?? '')}
+              onChange={(nextValue) => {
+                if (actionErrorMessage) setActionErrorMessage(null);
                 setResetPasswordState((currentValue) =>
                   currentValue
                     ? {
                         ...currentValue,
-                        password: event.target.value,
+                        password: nextValue,
                       }
                     : currentValue,
-                )
-              }
+                );
+              }}
             />
-          </div>
+          </form>
+        )}
       </AdminDialog>
     </div>
   );

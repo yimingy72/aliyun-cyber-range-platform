@@ -439,7 +439,7 @@ export type UpdateAdminUserStatusInput = {
 };
 
 export type ResetAdminUserPasswordInput = {
-  password: string;
+  password?: string;
 };
 
 export type PlatformApiClientLike = {

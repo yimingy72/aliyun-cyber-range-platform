@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   submitTeacher: vi.fn(),
   fetchOperation: vi.fn(),
   readTeacherPassword: vi.fn(),
+  readTeacherOperationPassword: vi.fn(),
   bindClassTeacher: vi.fn(),
   unbindClassTeacher: vi.fn(),
 }));
@@ -32,6 +33,7 @@ vi.mock('@/lib/teaching-api', async original => ({
   submitTeachingTeacherAccount: mocks.submitTeacher,
   fetchTeachingTeacherOperation: mocks.fetchOperation,
   readTeachingTeacherAccountPassword: mocks.readTeacherPassword,
+  readTeachingTeacherPassword: mocks.readTeacherOperationPassword,
   bindClassTeacher: mocks.bindClassTeacher,
   unbindClassTeacher: mocks.unbindClassTeacher,
 }));
@@ -100,7 +102,8 @@ describe('TeachingTeachersScreen UX upgrades', () => {
     // Open view-password dialog and verify friendly fallback + quick reset button
     fireEvent.click(within(activeRow).getByRole('button', { name: '查看密码' }));
     const pwDialog = within(await screen.findByRole('dialog', { name: '查看密码' }));
-    await pwDialog.findByText(/没有可显示的密码保存记录/);
+    expect(pwDialog.queryByText(/OpenStack 实训导师（os_teacher_1585）/)).toBeNull();
+    await pwDialog.findByText(/暂无平台保存的密码记录/);
     const quickReset = pwDialog.getByRole('button', { name: '重置密码' });
     fireEvent.click(quickReset);
     await screen.findByRole('dialog', { name: /重置密码/ });
@@ -175,5 +178,68 @@ describe('TeachingTeachersScreen UX upgrades', () => {
     fireEvent.click(within(pendingRow).getByRole('button', { name: '查看进度' }));
     const dialog = within(await screen.findByRole('dialog', { name: '账号操作' }));
     await dialog.findByRole('button', { name: '核验并继续' });
+  });
+
+  it('opens teacher password reset directly into input state, supports custom/random passwords, and shows inline password on success', async () => {
+    mocks.submitTeacher.mockResolvedValueOnce({
+      id: 'reset-op-1',
+      status: 'completed',
+      state: 'completed',
+      stage: 'completed',
+      kind: 'password',
+      message: '已完成身份同步。',
+      passwordSetAt: '2026-12-17T02:28:00.000Z',
+      credentialAvailable: true,
+      allowedActions: ['credential'],
+      retryable: false,
+      requiresReview: false,
+      reconciliation: { subject: null, username: null, cloudWorkspaceId: null, roles: [], status: null, expectedUpdatedAt: '' },
+      affectedClasses: [],
+    });
+    mocks.readTeacherOperationPassword.mockResolvedValueOnce({
+      operationId: 'reset-op-1',
+      userId: 'teacher-1',
+      username: 'os_teacher_1585',
+      password: 'CustomTeacher!2026',
+      passwordSetAt: '2026-12-17T02:28:00.000Z',
+      passwordMeaning: 'platform_last_set',
+    });
+
+    render(<TeachingTeachersScreen />);
+    const activeRow = await screen.findByRole('row', { name: /os_teacher_1585/ });
+    const more = within(activeRow).getByRole('button', { name: '教师“OpenStack 实训导师”的更多操作' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: '重置密码' }));
+
+    const resetDialog = within(await screen.findByRole('dialog', { name: '重置密码 · OpenStack 实训导师' }));
+    expect(resetDialog.queryByText('重置后将生成新密码，原会话将退出。')).toBeNull();
+    const pwInput = resetDialog.getByLabelText('新密码') as HTMLInputElement;
+    expect(pwInput.placeholder).toContain('留空自动随机生成');
+
+    // Generate random password inline & verify revealed
+    fireEvent.click(resetDialog.getByRole('button', { name: '随机生成' }));
+    expect(pwInput.type).toBe('text');
+    expect(pwInput.value.length).toBeGreaterThanOrEqual(16);
+
+    // Override with custom password and submit
+    fireEvent.change(pwInput, { target: { value: 'CustomTeacher!2026' } });
+    fireEvent.click(resetDialog.getByRole('button', { name: '确认重置' }));
+
+    await waitFor(() => expect(mocks.submitTeacher).toHaveBeenCalledWith(
+      expect.any(String),
+      'admin-token',
+      expect.objectContaining({ action: 'password', id: 'teacher-1', password: 'CustomTeacher!2026' }),
+      expect.objectContaining({ workspaceId: 'space-a' }),
+    ));
+
+    // Inline result shows clean badge + password with zero nested clutter
+    await resetDialog.findByText('密码已重置');
+    await resetDialog.findByDisplayValue('CustomTeacher!2026');
+    expect(resetDialog.queryByText('重设密码')).toBeNull();
+    expect(resetDialog.queryByText('已完成身份同步。')).toBeNull();
+    expect(resetDialog.queryByText('操作编号')).toBeNull();
+    expect(resetDialog.queryByRole('button', { name: '刷新状态' })).toBeNull();
+    expect(resetDialog.queryByRole('button', { name: '查看账号密码' })).toBeNull();
+    expect(resetDialog.queryByRole('button', { name: '下载账号密码' })).toBeNull();
   });
 });

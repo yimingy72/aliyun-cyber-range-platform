@@ -145,7 +145,7 @@ describe('platform account and role safety flows', () => {
     render(<IdentityOperationPanel operation={operation({ credentialAvailable: true })} token="token" writable onUpdate={vi.fn()} onNotice={vi.fn()} />);
     expect(mocks.claim).not.toHaveBeenCalled(); expect(screen.queryByDisplayValue('private-password')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
-    const password = await screen.findByLabelText('new-teacher的平台最近设置的密码');
+    const password = await screen.findByLabelText('new-teacher的密码');
     expect(password).toHaveProperty('type', 'password');
     fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
     await waitFor(() => expect(screen.queryByDisplayValue('private-password')).toBeNull());
@@ -295,7 +295,7 @@ describe('platform account and role safety flows', () => {
       assignments: [], classes: [], createdAt: '2026-11-13T00:00:00.000Z', modules: ['workbench'], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [] };
     mocks.detail.mockResolvedValue(account);
     render(<PlatformAccountDetailDialog id="admin" actorId="admin" token="token" writable roles={[role]} onClose={vi.fn()} onChanged={vi.fn()} onNotice={vi.fn()} />);
-    expect(await screen.findByRole('button', { name: '重设密码' })).toHaveProperty('disabled', true);
+    expect(await screen.findByRole('button', { name: '重置密码' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('button', { name: '停用账号' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('link', { name: '前往个人账号' }).getAttribute('href')).toBe('/admin/account');
   });

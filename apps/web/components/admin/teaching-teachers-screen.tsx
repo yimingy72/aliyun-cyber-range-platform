@@ -164,7 +164,6 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
       open
       size="standard"
       title="查看密码"
-      description={passwordTarget.teacher.displayName ? `${passwordTarget.teacher.displayName}（${passwordTarget.teacher.username}）` : passwordTarget.teacher.username}
       returnFocusId={passwordTarget.returnFocusId}
       onOpenChange={open => { if (!open) setPasswordTarget(null); }}
       footer={<Button type="button" variant="outline" onClick={() => setPasswordTarget(null)}>关闭</Button>}

@@ -128,18 +128,33 @@ describe('R0.4 scoped learner account actions', () => {
 
   it('keeps new passwords only in the controlled credential view', async () => {
     const view = render(<TeachingLearnerAccountDialog {...props} action="resetPassword" />);
-    await waitFor(() => expect((screen.getByRole('button', { name: '确认重置密码' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.change(screen.getByLabelText('学员新密码'), { target: { value: 'CustomSecret!234' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
-    await screen.findByText('密码已重置。');
+    await waitFor(() => expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'CustomSecret!234' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }));
+    await screen.findByText('密码已重置');
     expect(mocks.reset.mock.calls[0][3].password).toBe('CustomSecret!234');
-    expect(screen.queryByLabelText('学员新密码')).toBeNull();
+    expect(screen.queryByLabelText('新密码')).toBeNull();
     expect(window.sessionStorage.getItem('teaching-learner-operations:teacher:space-a')).not.toContain('CustomSecret');
     await screen.findByDisplayValue('NewSecret!234');
     expect(screen.queryByRole('button', { name: '领取新凭据' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '下载账号密码' })).toBeNull();
+    expect(screen.queryByText('操作编号')).toBeNull();
     view.unmount();
     expect(screen.queryByDisplayValue('NewSecret!234')).toBeNull();
     expect(window.sessionStorage.getItem('teaching-learner-operations:teacher:space-a')).not.toContain('NewSecret');
+  });
+
+  it('supports generating a strong random password inline and rejects whitespace-only custom passwords', async () => {
+    render(<TeachingLearnerAccountDialog {...props} action="resetPassword" />);
+    await waitFor(() => expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(false));
+    const input = screen.getByLabelText('新密码') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(screen.getByRole('alert').textContent).toBe('密码不能仅包含空白字符。');
+    expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '随机生成' }));
+    expect(input.type).toBe('text');
+    expect(input.value.length).toBeGreaterThanOrEqual(16);
+    expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('returns to fresh confirmation after an explicitly unaccepted preflight 503 and an absent operation', async () => {
@@ -163,19 +178,19 @@ describe('R0.4 scoped learner account actions', () => {
   });
 
   it('resends the original frozen password request with the same operation after a transport failure and 404', async () => {
-    mocks.reset.mockRejectedValueOnce(new Error('连接结果未知。')).mockResolvedValueOnce({ ...receipt, type: 'learner_password', message: '原密码请求已完成。' });
+    mocks.reset.mockRejectedValueOnce(new Error('连接结果未知。')).mockResolvedValueOnce({ ...receipt, type: 'learner_password', message: '原密码请求已完成。', credentialAvailable: true, allowedActions: { ...receipt.allowedActions, viewPassword: true } });
     mocks.operation.mockRejectedValueOnce(new AdminApiError(404, '操作不存在。'));
     render(<TeachingLearnerAccountDialog {...props} action="resetPassword" />);
-    await waitFor(() => expect((screen.getByRole('button', { name: '确认重置密码' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.change(screen.getByLabelText('学员新密码'), { target: { value: 'OriginalFrozenSecret!234' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'OriginalFrozenSecret!234' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }));
     await screen.findByText('提交结果尚未确认，请核验原操作。');
     const originalInput = { ...mocks.reset.mock.calls[0][3] };
-    expect((screen.getByLabelText('学员新密码') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('学员新密码') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('新密码') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('新密码') as HTMLInputElement).disabled).toBe(true);
     expect(window.sessionStorage.getItem('teaching-learner-operations:teacher:space-a')).not.toContain('OriginalFrozenSecret');
     fireEvent.click(screen.getByRole('button', { name: '重新发送原请求' }));
-    await screen.findByText('原密码请求已完成。');
+    await screen.findByText('密码已重置');
     expect(mocks.reset).toHaveBeenCalledTimes(2);
     expect(mocks.reset.mock.calls[1][3]).toEqual(originalInput);
     expect(mocks.reset.mock.calls[1][4].workspaceId).toBe('space-a');
@@ -184,9 +199,9 @@ describe('R0.4 scoped learner account actions', () => {
 
   it('resets with a random password when no custom password is supplied', async () => {
     render(<TeachingLearnerAccountDialog {...props} action="resetPassword" />);
-    await waitFor(() => expect((screen.getByRole('button', { name: '确认重置密码' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: '确认重置密码' }));
-    await screen.findByText('密码已重置。'); expect(mocks.reset.mock.calls[0][3]).not.toHaveProperty('password');
+    await waitFor(() => expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }));
+    await screen.findByText('密码已重置'); expect(mocks.reset.mock.calls[0][3]).not.toHaveProperty('password');
   });
 
   it('reports identity deletion separately from unconfirmed resource release', async () => {
