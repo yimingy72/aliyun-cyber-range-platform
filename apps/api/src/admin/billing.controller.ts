@@ -1,6 +1,8 @@
-import { BadGatewayException, Body, Controller, Get, Optional, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { BadGatewayException, Body, Controller, ForbiddenException, Get, Optional, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 
+import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { BillingService } from './billing.service';
 import { BillingSyncService } from './billing-sync.service';
@@ -8,6 +10,10 @@ import { resolveBillingWindow } from './billing-window';
 import { BillingWindowDto } from './dto/billing.dto';
 import { BillingReconciliationService } from './billing-reconciliation.service';
 import { BillingDiagnosticsService } from './billing-diagnostics.service';
+import {
+  OpenStackPricingService,
+  type CreateOpenStackPricingVersionInput,
+} from './openstack-pricing.service';
 
 @Controller('admin/billing')
 @UseGuards(AdminAuthGuard)
@@ -17,7 +23,27 @@ export class BillingController {
     private readonly billingSyncService: BillingSyncService,
     @Optional() private readonly resourceBilling?: BillingReconciliationService,
     @Optional() private readonly diagnostics?: BillingDiagnosticsService,
+    @Optional() private readonly openStackPricing?: OpenStackPricingService,
   ) {}
+
+  @Get('openstack-pricing')
+  getOpenStackPricing() {
+    if (!this.openStackPricing) {
+      throw new ForbiddenException('OpenStack 价格表服务未启用。');
+    }
+    return this.openStackPricing.listPricing();
+  }
+
+  @Post('openstack-pricing')
+  createOpenStackPricing(
+    @Body() body: CreateOpenStackPricingVersionInput,
+    @Req() request: AuthenticatedPlatformRequest,
+  ) {
+    if (!this.openStackPricing) {
+      throw new ForbiddenException('OpenStack 价格表服务未启用。');
+    }
+    return this.openStackPricing.createPricingVersion(body, request.adminUser);
+  }
 
   @Get('diagnostics/monthly')
   monthlyDiagnostics(@Query() query: { billingCycle?: string; ledgerIds?: string } & Record<string, unknown>) {
@@ -71,9 +97,11 @@ export class BillingController {
 
   @Post('sync')
   async sync(@Body() body: BillingWindowDto) {
+    const scope = getCurrentCloudWorkspaceScope();
     const window = resolveBillingWindow(body, 7);
     try {
-      if (this.resourceBilling && typeof this.billingSyncService.currentMode==='function' && await this.billingSyncService.currentMode() === 'resource') {
+      const isOpenStack = Boolean(scope && !('system' in scope) && scope.provider === 'openstack');
+      if (!isOpenStack && this.resourceBilling && typeof this.billingSyncService.currentMode==='function' && await this.billingSyncService.currentMode() === 'resource') {
         const queued = await this.resourceBilling.request({startAt:window.startAtText,endAt:window.endAtText});
         return {syncedDays:0,importedLineItems:0,anomalyCount:0,deferredCount:queued.scheduledTasks,syncInProgress:true,...queued};
       }
@@ -92,16 +120,18 @@ export class BillingController {
 
   @Get('export/platform.csv')
   async exportPlatformCsv(@Query() query: BillingWindowDto, @Res({ passthrough: true }) response: Response) {
+    const csv = await this.billingService.exportPlatformCsv(query);
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', 'attachment; filename="platform-billing.csv"');
-    return this.billingService.exportPlatformCsv(query);
+    return csv;
   }
 
   @Get('export/users.csv')
   async exportUsersCsv(@Query() query: BillingWindowDto, @Res({ passthrough: true }) response: Response) {
+    const csv = await this.billingService.exportUsersCsv(query);
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', 'attachment; filename="billing-users.csv"');
-    return this.billingService.exportUsersCsv(query);
+    return csv;
   }
 
   @Get('export/users/:userId.csv')
@@ -110,8 +140,9 @@ export class BillingController {
     @Query() query: BillingWindowDto,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const csv = await this.billingService.exportUserItemsCsv(userId, query);
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', 'attachment; filename="billing-user-items.csv"');
-    return this.billingService.exportUserItemsCsv(userId, query);
+    return csv;
   }
 }

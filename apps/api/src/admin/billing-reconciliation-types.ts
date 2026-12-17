@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { BillingLedgerResourceRecord, CreateBillingLineItemInput, CreateBillingAnomalyInput } from './admin.repository';
 export type BillingMode = 'legacy' | 'shadow' | 'resource';
 export type BillingTaskPlan = {
-    cloudProvider: 'alibaba_cloud' | 'tencent_cloud';
+    cloudProvider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
     cloudAccountUid: string;
     cloudAccountContextId: string;
     regionId: string;

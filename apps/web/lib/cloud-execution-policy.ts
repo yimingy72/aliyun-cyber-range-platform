@@ -1,4 +1,4 @@
-import type { CloudWorkspaceView, PlatformImageAsset } from './admin-types';
+import type { CloudProvider, PlatformImageAsset } from './admin-types';
 import { AdminApiError } from './admin-api';
 
 export function instanceTypeLookupError(error: unknown) {
@@ -7,11 +7,12 @@ export function instanceTypeLookupError(error: unknown) {
     : '暂时无法查询 CPU / 内存规格，请稍后重试。';
 }
 
-export function minimumSystemDiskSize(provider: CloudWorkspaceView['provider'], image?: Pick<PlatformImageAsset, 'minimumSystemDiskSize'> | null) {
-  return Math.max(provider === 'tencent_cloud' ? 50 : 20, Math.ceil(image?.minimumSystemDiskSize ?? 0));
+export function minimumSystemDiskSize(provider: CloudProvider, image?: Pick<PlatformImageAsset, 'minimumSystemDiskSize'> | null) {
+  const floor = provider === 'tencent_cloud' ? 50 : provider === 'openstack' ? 1 : 20;
+  return Math.max(floor, Math.ceil(image?.minimumSystemDiskSize ?? 0));
 }
 
-export function cloudExpiryError(expiresAt: string, provider: CloudWorkspaceView['provider'], now = Date.now()) {
+export function cloudExpiryError(expiresAt: string, provider: CloudProvider, now = Date.now()) {
   const time = new Date(expiresAt).getTime();
   if (!Number.isFinite(time)) return '请选择有效的到期时间。';
   const minimum = provider === 'tencent_cloud' ? 10 * 60_000 : 0;

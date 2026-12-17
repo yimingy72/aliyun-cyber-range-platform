@@ -4,7 +4,7 @@ import { AdminApiError } from '@/lib/admin-api';
 import type { AdminProfile } from '@/lib/admin-types';
 import type { TeachingClass, TeachingLearnerAccountActions } from '@/lib/teaching-api';
 
-const mocks = vi.hoisted(() => ({ learners: vi.fn(), classes: vi.fn(), learner: vi.fn(), addLearner: vi.fn(), remove: vi.fn(), rename: vi.fn(), operations: vi.fn(), create: vi.fn(), operation: vi.fn(), accountActions: vi.fn(), deleteAccount: vi.fn(), resetPassword: vi.fn(), claimCredential: vi.fn(), passwordRecord: vi.fn(), bulkReset: vi.fn(), resetBatch: vi.fn(),
+const mocks = vi.hoisted(() => ({ learners: vi.fn(), classes: vi.fn(), learner: vi.fn(), addLearner: vi.fn(), remove: vi.fn(), transfer: vi.fn(), rename: vi.fn(), operations: vi.fn(), create: vi.fn(), operation: vi.fn(), accountActions: vi.fn(), deleteAccount: vi.fn(), resetPassword: vi.fn(), claimCredential: vi.fn(), passwordRecord: vi.fn(), bulkReset: vi.fn(), resetBatch: vi.fn(),
   download: vi.fn(), saveFile: vi.fn(), workspace: { id: 'space-a', isReadOnly: false },
   router: { replace: vi.fn(), push: vi.fn() },
   route: { path: '/admin/teaching/learners', query: '' },
@@ -18,7 +18,7 @@ vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ isRea
 vi.mock('./account-password-record', async original => ({ ...await original<typeof import('./account-password-record')>(), saveFile: mocks.saveFile }));
 vi.mock('@/lib/teaching-api', async original => ({ ...await original<typeof import('@/lib/teaching-api')>(),
   createTeachingPasswordReset: mocks.bulkReset, fetchTeachingPasswordReset: mocks.resetBatch, downloadTeachingClassAccounts: mocks.download, fetchManagedLearnerPage: mocks.learners, fetchTeachingClasses: mocks.classes, fetchTeachingLearner: mocks.learner,
-  addLearnerToClass: mocks.addLearner, removeClassLearner: mocks.remove, renameTeachingLearner: mocks.rename, fetchTeachingLearnerOperations: mocks.operations, createTeachingLearner: mocks.create, fetchTeachingLearnerOperation: mocks.operation, fetchTeachingLearnerAccountActions: mocks.accountActions, deleteTeachingLearnerAccount: mocks.deleteAccount, resetTeachingLearnerPassword: mocks.resetPassword, claimTeachingLearnerCredential: mocks.claimCredential, readTeachingLearnerPassword: mocks.passwordRecord }));
+  addLearnerToClass: mocks.addLearner, removeClassLearner: mocks.remove, transferClassLearner: mocks.transfer, renameTeachingLearner: mocks.rename, fetchTeachingLearnerOperations: mocks.operations, createTeachingLearner: mocks.create, fetchTeachingLearnerOperation: mocks.operation, fetchTeachingLearnerAccountActions: mocks.accountActions, deleteTeachingLearnerAccount: mocks.deleteAccount, resetTeachingLearnerPassword: mocks.resetPassword, claimTeachingLearnerCredential: mocks.claimCredential, readTeachingLearnerPassword: mocks.passwordRecord }));
 
 import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { TeachingLearnerDetailScreen } from './teaching-learner-detail-screen';
@@ -43,6 +43,7 @@ beforeEach(() => {
   mocks.learner.mockResolvedValue(learner); mocks.accountActions.mockResolvedValue(accountActions);
   mocks.addLearner.mockResolvedValue({ added: true });
   mocks.remove.mockResolvedValue({ removed: true });
+  mocks.transfer.mockResolvedValue({ transferred: true });
   mocks.rename.mockResolvedValue({ ...learner, displayName: '新学员显示名' });
   mocks.deleteAccount.mockResolvedValue(deletedOperation);
   const completed = { id: 'create-operation', operationId: 'create-operation', userId: learner.id, state: 'completed', message: '学员账号已创建。', allowedActions: { retry: false, reconcile: false, claimCredential: false } };
@@ -596,4 +597,32 @@ it('refreshes the existing learner page when closing completed batch results so 
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
   await waitFor(() => expect(mocks.learners).toHaveBeenCalledTimes(3));
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('loads the full class catalog on demand when transferring from an embedded class learner list', async () => {
+  const classB: TeachingClass = {
+    ...classA,
+    id: 'class-b',
+    name: '网络安全二班',
+    code: 'CLASS-B',
+    lifecycleVersion: 5,
+  };
+  mocks.route.path = '/admin/teaching/classes/class-a';
+  mocks.classes.mockResolvedValue([classA, classB]);
+  const changed = vi.fn();
+  render(<TeachingLearnersScreen routeClassId={classA.id} embedded embeddedClass={classA} onChanged={changed} />);
+  await screen.findByRole('button', { name: '中文学员' });
+  expect(mocks.classes).not.toHaveBeenCalled();
+
+  const menu = await openRowMoreMenu('中文学员');
+  fireEvent.click(within(menu).getByRole('menuitem', { name: '调班' }));
+  const transferDialog = await screen.findByRole('dialog', { name: '调班' });
+  await waitFor(() => expect(mocks.classes).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(within(transferDialog).getByRole('combobox', { name: '目标班级' })).toHaveProperty('disabled', false));
+  fireEvent.keyDown(within(transferDialog).getByRole('combobox', { name: '目标班级' }), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name: '网络安全二班（CLASS-B）' }));
+  fireEvent.click(within(transferDialog).getByRole('button', { name: '确认调班' }));
+  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledWith(expect.any(String), 'teacher-token', classA.id, learner.id,
+    { targetClassId: classB.id, username: learner.username, expectedVersion: 3, targetExpectedVersion: 5 }, expect.objectContaining({ workspaceId: 'space-a' })));
+  await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
 });

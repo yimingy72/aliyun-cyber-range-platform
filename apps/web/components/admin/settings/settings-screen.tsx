@@ -21,10 +21,17 @@ import { usePlatformTheme } from '../platform-theme-menu';
 import { AdminWorkbenchControls } from '../shared/admin-workbench-controls';
 import { AdminPageHeader } from '../shared/admin-page-header';
 import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
+import { AdminPaginatedList } from '../shared/admin-paginated-list';
 import { TableLoadingState } from '../shared/table-loading-state';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
 import { AdminDialog } from '../shared/admin-dialog';
 import { PlatformBackupSheet } from './platform-backup-sheet';
+import {
+  buildOpenStackSaveInput,
+  createEmptyOpenStackForm,
+  OpenStackAccountFormFields,
+  type OpenStackFormState,
+} from './openstack-account-form';
 
 const accountColumn: AdminDataColumn = { id: 'account', label: '云账号', priority: 'primary', width: '36%', minWidth: '10rem' };
 const accountUidColumn: AdminDataColumn = { id: 'accountUid', label: '账号 UID', priority: 'secondary', width: '28%', minWidth: '10rem', align: 'left' };
@@ -46,6 +53,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   const [workspaces, setWorkspaces] = useState<CloudWorkspaceView[]>([]);
   const [provider, setProvider] = useState<CloudWorkspaceView['provider']>(current?.workspace?.provider ?? 'alibaba_cloud');
   const [form, setForm] = useState(emptyForm);
+  const [openStackForm, setOpenStackForm] = useState<OpenStackFormState>(() => createEmptyOpenStackForm());
   const [editing, setEditing] = useState<CloudWorkspaceView | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [backupTarget, setBackupTarget] = useState<string | null>(null);
@@ -73,7 +81,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   useEffect(() => {
     if (!isPageActive || !canBind) {
       setBucketTarget(null); setBackupTarget(null);
-      setShowForm(false); setEditing(null); setForm(emptyForm); setActionError(null);
+      setShowForm(false); setEditing(null); setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setActionError(null);
     }
     if (!isPageActive) setSuccess(null);
   }, [isPageActive, canBind]);
@@ -98,16 +106,18 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   }, [apiBaseUrl, isPageActive, refresh, session.isReady, session.token, canBind]);
 
   function changeProvider(value: string) {
-    if (value !== 'alibaba_cloud' && value !== 'tencent_cloud') return;
-    setProvider(value); setBackupTarget(null); setBucketTarget(null); setForm(emptyForm); setEditing(null); setShowForm(false); setDeleting(null); setActionError(null); setSuccess(null);
+    if (value !== 'alibaba_cloud' && value !== 'tencent_cloud' && value !== 'openstack') return;
+    setProvider(value); setBackupTarget(null); setBucketTarget(null); setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setEditing(null); setShowForm(false); setDeleting(null); setActionError(null); setSuccess(null);
   }
   function edit(workspace: CloudWorkspaceView) {
     setEditing(workspace); setShowForm(true); setActionError(null); setSuccess(null);
     setForm(emptyForm);
+    const activeCtx = workspace.contexts.find(item => item.id === workspace.activeCloudAccountContextId) ?? workspace.contexts[0];
+    setOpenStackForm(createEmptyOpenStackForm(activeCtx, workspace.displayName));
   }
   function closeAccountForm() {
     if (saving.current) return;
-    setShowForm(false); setEditing(null); setForm(emptyForm); setActionError(null);
+    setShowForm(false); setEditing(null); setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setActionError(null);
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -115,13 +125,15 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
     saving.current = true; setIsSaving(true); setActionError(null); setSuccess(null);
     const requestSource = source;
     try {
-      const input: SaveCloudAccountInput = { provider, ...form, ...(editing ? { cloudWorkspaceId: editing.id } : {}) };
+      const input: SaveCloudAccountInput = provider === 'openstack'
+        ? buildOpenStackSaveInput(openStackForm, editing?.id)
+        : { provider, ...form, ...(editing ? { cloudWorkspaceId: editing.id } : {}) };
       const result = await saveCloudAccount(apiBaseUrl, session.token, input);
       if (!alive.current || sourceRef.current !== requestSource) return;
       if (result.provider !== provider || !result.cloudWorkspaceId || (editing && result.cloudWorkspaceId !== editing.id)) throw new Error('保存返回的绑定账号不一致，请刷新核对。');
       if (result.cloudWorkspaceId === current?.workspace?.id) await current.refreshCurrent();
       if (!alive.current || sourceRef.current !== requestSource) return;
-      setForm(emptyForm); setEditing(null); setShowForm(false); setRefresh(value => value + 1);
+      setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setEditing(null); setShowForm(false); setRefresh(value => value + 1);
       setSuccess('账号已保存。');
     } catch (failure) {
       if (!alive.current || sourceRef.current !== requestSource) return;
@@ -161,23 +173,24 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   if (!session.isReady || !session.token) return null;
   if (!canBind) return <p className="admin-empty">当前账号无权访问基础配置。</p>;
   const visible = workspaces.filter(workspace => workspace.provider === provider);
-  const backupSpace = workspaces.find(item => item.id === backupTarget && item.provider === 'alibaba_cloud');
+  const backupSpace = workspaces.find(item => item.id === backupTarget && (item.provider === 'alibaba_cloud' || item.provider === 'openstack' || item.capabilities?.platformBackup === true));
   const isBusy = isSaving || isDeleting || current?.isSwitching === true;
 
-  const providerTabs = <Tabs value={provider} onValueChange={changeProvider}><TabsList aria-label="云厂商" variant="line"><TabsTrigger disabled={isBusy} value="alibaba_cloud">阿里云</TabsTrigger><TabsTrigger disabled={isBusy} value="tencent_cloud">腾讯云</TabsTrigger></TabsList></Tabs>;
+  const providerTabs = <Tabs value={provider} onValueChange={changeProvider}><TabsList aria-label="云厂商" variant="line"><TabsTrigger disabled={isBusy} value="alibaba_cloud">阿里云</TabsTrigger><TabsTrigger disabled={isBusy} value="tencent_cloud">腾讯云</TabsTrigger><TabsTrigger disabled={isBusy} value="openstack">OpenStack</TabsTrigger></TabsList></Tabs>;
   const refreshAction = <Button aria-label="刷新账号" disabled={isLoading || isBusy} size="icon-sm" variant="ghost" onClick={() => setRefresh(value => value + 1)}><RefreshCw aria-hidden="true" /></Button>;
-  const bindAction = canBind ? <Button id="range-bind-cloud-account" aria-label={'绑定' + cloudProviderLabel(provider) + '账号'} disabled={isBusy} onClick={() => { setEditing(null); setForm(emptyForm); setShowForm(true); setActionError(null); setSuccess(null); }}><Plus aria-hidden="true" />绑定账号</Button> : null;
+  const bindAction = canBind ? <Button id="range-bind-cloud-account" aria-label={'绑定' + cloudProviderLabel(provider) + '账号'} disabled={isBusy} onClick={() => { setEditing(null); setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setShowForm(true); setActionError(null); setSuccess(null); }}><Plus aria-hidden="true" />绑定账号</Button> : null;
 
-  return <div className="admin-screen"><section data-workbench-directory="" className="admin-workbench-surface">
+  return <div className="admin-screen admin-pagination-screen"><section data-workbench-directory="" className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title="基础配置" description="镜像按可访问区域同步。"
       action={bindAction} overview={{ metrics: [
         { label: '阿里云', tone: 'green', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'alibaba_cloud').length },
         { label: '腾讯云', tone: 'blue', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'tencent_cloud').length },
+        { label: 'OpenStack', tone: 'red', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'openstack').length },
       ] }} />
     <AdminWorkbenchControls title="云账号清单" views={providerTabs} actions={refreshAction} />
     {actionError && !showForm ? <AdminNotice tone="error" className="mt-4">{actionError}</AdminNotice> : null}
     {isPageActive ? <AdminActionNotice message={success} onDismiss={() => setSuccess(null)} /> : null}
-    <div className="mt-4"><AdminDataTable columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
+    <AdminPaginatedList className="mt-4"><AdminDataTable rangeDirectory columns={isDense ? denseColumns : columns} contentVersion={refresh} isRefreshing={isLoading} label="已绑定云账号">
       {(allColumns, visibleColumns) => isLoading ? <TableLoadingState columnCount={allColumns.length} rowCount={3} label="正在加载绑定云账号" /> : error ? <AdminDataTableState columns={allColumns} title="云账号加载失败" description={error} variant="error" onRetry={() => setRefresh(value => value + 1)} /> : !visible.length ? <AdminDataTableState columns={allColumns} title={`尚未绑定${cloudProviderLabel(provider)}账号`} description={canBind ? '点击“绑定账号”添加。' : '联系平台管理员绑定云账号。'} variant="empty" /> : visible.map(workspace => {
         const context = workspace.contexts.find(item => item.id === workspace.activeCloudAccountContextId) ?? workspace.contexts[0];
         const selected = workspace.id === current?.workspace?.id;
@@ -207,7 +220,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
                   <DropdownMenuItem onSelect={() => edit(workspace)}>编辑配置</DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </>}
-                {provider === 'alibaba_cloud' && <DropdownMenuItem onSelect={() => setBackupTarget(workspace.id)}>平台数据备份</DropdownMenuItem>}
+                {(provider === 'alibaba_cloud' || provider === 'openstack' || workspace.capabilities?.platformBackup === true) && <DropdownMenuItem onSelect={() => setBackupTarget(workspace.id)}>平台数据备份</DropdownMenuItem>}
                 {selected && provider === 'alibaba_cloud' && context?.status === 'ready' && <DropdownMenuItem onSelect={() => setBucketTarget({ workspaceId: workspace.id, name: context.imageImportBucket })}>镜像导入存储桶</DropdownMenuItem>}
                 <DropdownMenuItem disabled={selected} variant="destructive" onSelect={() => { setDeleting(workspace); setActionError(null); setSuccess(null); }}>删除账号{selected ? '（先切换到其他账号）' : ''}</DropdownMenuItem>
               </DropdownMenuContent>
@@ -215,9 +228,9 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
           </div>}
         </AdminDataTableCell>)}</TableRow>;
       })}
-    </AdminDataTable></div>
+    </AdminDataTable></AdminPaginatedList>
     {backupSpace && session.token && isPageActive && <PlatformBackupSheet key={`${source}:${backupSpace.id}`} apiBaseUrl={apiBaseUrl} token={session.token}
-      workspaceId={backupSpace.id} name={backupSpace.displayName} onClose={() => setBackupTarget(null)} />}
+      workspaceId={backupSpace.id} name={backupSpace.displayName} provider={backupSpace.provider} onClose={() => setBackupTarget(null)} />}
     {bucketTarget && current?.workspace?.id === bucketTarget.workspaceId && session.token && isPageActive && <ImportBucketForm key={`${source}:${bucketTarget.workspaceId}`} initial={bucketTarget.name} returnFocusId={`range-cloud-account-menu-${bucketTarget.workspaceId}`}
       onClose={() => setBucketTarget(null)} onSave={async name => {
         await saveCloudConfig(apiBaseUrl, session.token!, { imageImportBucket: name }, bucketTarget.workspaceId);
@@ -226,11 +239,11 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
         }
       }} />}
     <AdminDialog
-      size="compact"
+      size={provider === 'openstack' ? 'wide' : 'compact'}
       closeLabel="关闭弹窗"
       open={showForm && canBind && isPageActive}
       returnFocusId={editing ? `${isDense ? 'range-edit-cloud-account' : 'range-cloud-account-menu'}-${editing.id}` : 'range-bind-cloud-account'}
-      title={`${editing ? '编辑' : '绑定'}${cloudProviderLabel(provider)}账号`}
+      title={`${editing ? '编辑' : '绑定'}${provider === 'openstack' ? ' OpenStack ' : cloudProviderLabel(provider)}账号`}
       description={editing ? '请重新输入该账号凭据。' : undefined}
       initialFocusRef={accessKeyRef}
       pending={isSaving}
@@ -238,16 +251,27 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
       footer={<><Button disabled={isBusy} type="button" variant="outline" onClick={closeAccountForm}>取消</Button><Button disabled={isBusy} type="submit" form="cloud-account-form">{isSaving ? '正在验证…' : '验证并保存'}</Button></>}
     >
       <form id="cloud-account-form" className="grid gap-3" aria-label="云账号绑定表单" aria-busy={isSaving} onSubmit={save}>
-        {(['accessKeyId', 'accessKeySecret'] as const).map(field => {
-          const secret = field === 'accessKeySecret';
-          const label = provider === 'tencent_cloud' ? (secret ? 'SecretKey' : 'SecretId') : (secret ? 'AccessKey Secret' : 'AccessKey ID');
-          return <div className="grid gap-1.5" key={field}>
-            <Label htmlFor={`cloud-account-${field}`}>{label}</Label>
-            <Input ref={secret ? undefined : accessKeyRef} id={`cloud-account-${field}`} name={field}
-              autoComplete={secret ? 'new-password' : 'off'} disabled={isBusy} required type={secret ? 'password' : 'text'}
-              value={form[field]} onChange={event => { setForm({ ...form, [field]: event.target.value }); setActionError(null); }} />
-          </div>;
-        })}
+        {provider === 'openstack' ? (
+          <OpenStackAccountFormFields
+            apiBaseUrl={apiBaseUrl}
+            token={session.token}
+            state={openStackForm}
+            onChange={next => { setOpenStackForm(next); setActionError(null); }}
+            disabled={isBusy}
+            firstInputRef={accessKeyRef}
+          />
+        ) : (
+          (['accessKeyId', 'accessKeySecret'] as const).map(field => {
+            const secret = field === 'accessKeySecret';
+            const label = provider === 'tencent_cloud' ? (secret ? 'SecretKey' : 'SecretId') : (secret ? 'AccessKey Secret' : 'AccessKey ID');
+            return <div className="grid gap-1.5" key={field}>
+              <Label htmlFor={`cloud-account-${field}`}>{label}</Label>
+              <Input ref={secret ? undefined : accessKeyRef} id={`cloud-account-${field}`} name={field}
+                autoComplete={secret ? 'new-password' : 'off'} disabled={isBusy} required type={secret ? 'password' : 'text'}
+                value={form[field]} onChange={event => { setForm({ ...form, [field]: event.target.value }); setActionError(null); }} />
+            </div>;
+          })
+        )}
         {actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : null}
       </form>
     </AdminDialog>

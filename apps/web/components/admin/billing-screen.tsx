@@ -8,13 +8,14 @@ import { AdminNotice } from './shared/admin-notice';
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, CalendarDays, ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react';
 import dynamic from 'next/dynamic';
-import { AdminApiError, exportBillingUserItemsCsv, exportBillingUsersCsv, exportPlatformBillingCsv, fetchAdminUsers } from '@/lib/admin-api';
+import { AdminApiError, exportBillingUserItemsCsv, exportBillingUsersCsv, exportPlatformBillingCsv, fetchAdminUsers, fetchOpenStackPricing } from '@/lib/admin-api';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '@/lib/admin-screen';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import type { AdminUser } from '@/lib/admin-types';
 import { billingSessionScope, clearBillingReadCache, fetchBillingEntries, readCachedBillingEntries, type BillingDocumentStatus, type BillingEntriesQuery, type BillingEntriesResult, type BillingEntry, type BillingRange, type BillingRequestContext } from '@/lib/billing-lifecycle-api';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { DateTimePicker, parseLocalDate } from '../ui/date-time-picker';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
@@ -53,6 +54,7 @@ const ResourceAlertsPanel = dynamic(() => import('./resource-alerts-screen').the
   loading: () => <AdminRoutePlaceholder label="正在加载资源告警" />,
 });
 const BillingEntryDetails = dynamic(() => import('./billing-entry-details').then(module => module.BillingEntryDetails));
+const OpenStackPricingDialog = dynamic(() => import('./openstack-pricing-dialog').then(module => module.OpenStackPricingDialog));
 
 function BillingRangeFilter({range,onChange}:{range:BillingRange;onChange:(range:BillingRange)=>void}) {
   const [open,setOpen]=useState(false),[draft,setDraft]=useState(range);
@@ -85,10 +87,12 @@ export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:
   const router=useAdminRouter(),session=useAdminSession(),workspaceContext=useCloudWorkspace();
   const active=useAdminRouteIsActive('/admin/billing');
   const [alertsOpen,setAlertsOpen]=useState(false);
+  const [pricingOpen,setPricingOpen]=useState(false);
+  const [pricingRevision,setPricingRevision]=useState(0);
   const workspaceId=workspaceContext?.workspace?.id??readCloudWorkspaceSelection(session.profile?.id);
   const principalKey=JSON.stringify([session.profile?.id,session.profile?.role,session.profile?.isPlatformManager===true,workspaceContext?.workspace?.provider,workspaceContext?.workspace?.accountUid,billingSessionScope(session.token??'')]);
   const context=useMemo(()=>({apiBaseUrl,token:session.token??'',workspaceId,principalKey}),[apiBaseUrl,session.token,workspaceId,principalKey]);
-  useEffect(()=>{setAlertsOpen(false);},[workspaceId,principalKey]);
+  useEffect(()=>{setAlertsOpen(false);setPricingOpen(false);},[workspaceId,principalKey]);
   const onUnauthorized=useCallback(()=>{clearBillingReadCache();session.logout();router.replace('/admin/login');},[session.logout,router]);
   useEffect(()=>{if(!active||!session.isReady)return;if(!session.token)router.replace('/admin/login');else if(!session.isAdmin)router.replace('/admin/scenarios');},[active,session.isReady,session.token,session.isAdmin,router]);
   if(!session.isReady)return null;
@@ -96,24 +100,42 @@ export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:
   if (!session.isAdmin) return <p className="admin-empty">当前账号无权访问账单费用。</p>;
   if(workspaceContext&&(!workspaceContext.isReady||workspaceContext.isSwitching||!workspaceContext.workspace))return <AdminRoutePlaceholder label="正在加载账单配置" />;
   const showAlerts=alertsOpen&&session.profile?.isPlatformManager===true;
+  const isOpenStack = workspaceContext?.workspace?.provider === 'openstack';
+  const canManageOpenStackPricing = isOpenStack && session.profile?.isPlatformManager === true && workspaceContext?.workspace?.isReadOnly !== true;
+  const activeCloudContext = workspaceContext?.workspace?.contexts?.find(c => c.id === workspaceContext.workspace?.activeCloudAccountContextId) ?? workspaceContext?.workspace?.contexts?.[0] ?? null;
   const canReadClassBilling = canAccessAdminPath(workspaceContext?.profile, rangeClassBillingPath, { workspaceId });
   const resourceAction = <>
+    {canManageOpenStackPricing && <Button type="button" size="sm" variant="outline" onClick={()=>setPricingOpen(true)}>单价配置</Button>}
     {canReadClassBilling && <Button asChild size="sm" variant="outline"><AdminRouteLink href={rangeClassBillingPath}>班级费用</AdminRouteLink></Button>}
     {session.profile?.isPlatformManager && <Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(true)}>资源告警</Button>}
   </>;
   return <>
     <div style={{display:showAlerts?'none':'contents'}} hidden={showAlerts}>
       {workspaceContext?.workspace?.provider==='tencent_cloud'?<LegacyBillingScreen apiBaseUrl={apiBaseUrl} visible={active&&!showAlerts} resourceAction={resourceAction}/>
-        :<BillingLifecycleScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} context={context} active={active&&!showAlerts} readOnly={workspaceContext?.workspace?.isReadOnly===true} onUnauthorized={onUnauthorized} resourceAction={resourceAction}/>}
+        :<BillingLifecycleScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} context={context} active={active&&!showAlerts} readOnly={workspaceContext?.workspace?.isReadOnly===true} isOpenStack={isOpenStack} canManageOpenStackPricing={canManageOpenStackPricing} pricingRevision={pricingRevision} onOpenPricing={()=>setPricingOpen(true)} onUnauthorized={onUnauthorized} resourceAction={resourceAction}/>}
     </div>
     {showAlerts?<div className="admin-screen"><section className="admin-workbench-surface">
       <AdminPageHeader title="账单费用" action={<Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(false)}><ArrowLeft aria-hidden="true"/>返回费用明细</Button>}/>
       {active?<ResourceAlertsPanel apiBaseUrl={apiBaseUrl}/>:null}
     </section></div>:null}
+    {canManageOpenStackPricing && pricingOpen && active ? (
+      <OpenStackPricingDialog
+        apiBaseUrl={apiBaseUrl}
+        token={session.token}
+        workspaceId={workspaceId}
+        activeContext={activeCloudContext}
+        open
+        onOpenChange={setPricingOpen}
+        onSaved={() => {
+          clearBillingReadCache();
+          setPricingRevision(v => v + 1);
+        }}
+      />
+    ) : null}
   </>;
 }
 
-function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resourceAction}:{context:BillingRequestContext;active:boolean;readOnly:boolean;onUnauthorized:()=>void;resourceAction:ReactNode}) {
+function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canManageOpenStackPricing=false,pricingRevision=0,onOpenPricing,onUnauthorized,resourceAction}:{context:BillingRequestContext;active:boolean;readOnly:boolean;isOpenStack?:boolean;canManageOpenStackPricing?:boolean;pricingRevision?:number;onOpenPricing?:()=>void;onUnauthorized:()=>void;resourceAction:ReactNode}) {
   const actionPrefix = useId();
   const screenCache = useAdminScreenCache();
   const [range,setRange]=useState<BillingRange>(getDefaultRange),[view,setView]=useState<'user'|'platform'>('user');
@@ -124,6 +146,7 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
   const [loading,setLoading]=useState(true),[loadError,setLoadError]=useState<string|null>(null),[actionError,setActionError]=useState<string|null>(null);
   const [legacy,setLegacy]=useState(false),[exporting,setExporting]=useState(false);
   const [expanded,setExpanded]=useState<Set<string>>(new Set()),[selectedEntry,setSelectedEntry]=useState<BillingEntry|null>(null);
+  const [openStackPricingStatus,setOpenStackPricingStatus]=useState<'configured'|'unconfigured'|null>(null);
   const validRange=validBillingRange(range);
   const query=useMemo<BillingEntriesQuery>(()=>({...range,view,userId:view==='user'?userId||undefined:undefined,page,pageSize,groupBy:'batch',billStatus:billStatus||undefined}),[range,view,userId,page,pageSize,billStatus]);
   const queryKey=JSON.stringify([context,query]);
@@ -151,6 +174,17 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
     });
     return()=>{current=false;};
   },[context,active,legacy,usersAttempt,onUnauthorized,screenCache,usersResourceKey]);
+  useEffect(()=>{
+    if(!active||!isOpenStack||!context.token)return;
+    let current=true;
+    void fetchOpenStackPricing(context.apiBaseUrl,context.token,context.workspaceId)
+      .then(res=>{if(current)setOpenStackPricingStatus(res.pricingStatus);})
+      .catch(()=>{/* Keep graceful fallback from entries payload */});
+    return()=>{current=false;};
+  },[active,isOpenStack,context.apiBaseUrl,context.token,context.workspaceId,pricingRevision]);
+  useEffect(()=>{
+    if(pricingRevision>0)setRevision(v=>v+1);
+  },[pricingRevision]);
   useEffect(()=>{
     if(!active)return;
     if(legacy||!validRange)return;
@@ -218,8 +252,13 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       onClick={event=>{if(canActivateBillingRow(event))activate();}}>{columns.map(column=><AdminDataTableCell key={column.id} column={column}>{values[column.id]}</AdminDataTableCell>)}</TableRow>;
   };
   if(legacy)return <LegacyBillingScreen apiBaseUrl={context.apiBaseUrl} visible={active} resourceAction={resourceAction}/>;
+  const effectivePricingStatus = result?.pricingStatus ?? openStackPricingStatus;
+  const showInternalEstimateBadge = isOpenStack || result?.billingSource === 'internal_estimate';
+  const isPricingUnconfigured = showInternalEstimateBadge && effectivePricingStatus === 'unconfigured';
   const billedTotal = <div className="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto">
-          <span className="shrink-0 text-xs text-muted-foreground" title="仅统计当前筛选范围内已确认归属的官方费用">已出账合计</span>
+          {showInternalEstimateBadge ? <Badge variant="outline" className="shrink-0">内部估算</Badge> : null}
+          {isPricingUnconfigured ? <Badge variant="secondary" data-dense-tone="warning" className="shrink-0">未配置单价</Badge> : null}
+          <span className="shrink-0 text-xs text-muted-foreground" title={showInternalEstimateBadge ? '基于内部单价版本估算的费用' : '仅统计当前筛选范围内已确认归属的官方费用'}>已出账合计</span>
           <strong className="min-w-0 max-w-72 text-sm font-semibold [overflow-wrap:anywhere] [&_span]:whitespace-normal"><BillingAmounts amounts={result?.filteredAmounts??[]}/></strong>
         </div>;
   const billingActions = <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
@@ -251,12 +290,13 @@ function BillingLifecycleScreen({context,active,readOnly,onUnauthorized,resource
       <>
         <AdminPageHeader title="账单费用" action={billingActions}
           overview={{ metrics: [
-            { label: '已出账', tone: 'green', value: counts?.issued ?? (result?.total === 0 ? 0 : null) },
+            { label: '已出账', tone: 'green', value: counts?.issued ?? (result ? (result.total === 0 ? 0 : result.total <= result.items.length ? result.items.filter(item => item.billingStatus === 'issued').length : null) : null) },
             { label: '当前账目', tone: 'blue', value: result?.rowTotal ?? result?.total },
             { label: '待核对资源', tone: 'red', value: result?.pendingResourceCount },
           ] }} />
         <AdminWorkbenchControls title="账目清单" views={billingViews} actions={billedTotal} filters={billingFilters} />
       </>
+      {isPricingUnconfigured?<AdminNotice tone="warning" className="mb-3" actions={canManageOpenStackPricing&&onOpenPricing?<Button type="button" size="sm" variant="outline" onClick={onOpenPricing}>去配置单价</Button>:undefined}>未配置单价：当前 OpenStack 工作空间尚未设置内部核算单价，配置后将按版本自动估算费用。</AdminNotice>:null}
       {loadError?<AdminNotice tone="error" className="mb-3" actions={<Button variant="outline" size="sm" onClick={refresh}>重试加载</Button>}>{loadError}{result?' 当前显示上次数据。':''}</AdminNotice>:null}
       {actionError?<AdminNotice tone="error" className="mb-3">{actionError}</AdminNotice>:null}
       {result?.integrity&&result.integrity.unrepresentedRows>0?<AdminNotice tone="warning" role="alert" className="mb-3">有 {result.integrity.unrepresentedRows} 条出账明细尚未关联账目。</AdminNotice>:null}

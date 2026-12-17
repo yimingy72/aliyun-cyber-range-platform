@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { fetchPackedImageTasks, verifyPackedImageTask } from '@/lib/admin-api';
+import { cloudProviderLabel } from './cloud-workspace-provider';
 import type { PackedImageTask } from '@/lib/admin-types';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { useCloudWorkspace } from './cloud-workspace-provider';
@@ -140,9 +141,9 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
   const pagination = getPagination(filtered.length, page, pageSize);
   const selected = visibleTasks.find(task => task.id === selectedId);
   const initialMissing = initialTaskId && !loading && !error && !tasks.some(task => task.id === initialTaskId);
-  return <AdminDialog open={open} onOpenChange={onOpenChange} title="镜像导出" size="wide" className="sm:w-[52rem]!"
+  return <AdminDialog open={open} onOpenChange={onOpenChange} title="镜像导出" size="wide" className="sm:w-[52rem]! h-[min(42rem,calc(100dvh-5rem))] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden"
     footer={<Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>}>
-    <div className="space-y-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {selected ? <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedId(null)}><ArrowLeft aria-hidden="true" />返回导出记录</Button>
           : <Input aria-label="搜索导出记录" placeholder="镜像、来源或任务 ID" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} className="min-w-0 max-w-sm flex-1" />}
@@ -152,7 +153,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
       {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       {notice ? <AdminNotice tone="info">{notice}</AdminNotice> : null}
       {initialMissing ? <AdminNotice tone="warning" role="alert">当前账号未找到任务 {initialTaskId}，请核对账号与访问权限。</AdminNotice> : null}
-      {selected ? <section id="packed-image-task-detail" className="space-y-5" aria-label="镜像导出详情">
+      {selected ? <section id="packed-image-task-detail" className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1" aria-label="镜像导出详情">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-4">
           <div className="min-w-0 flex-1 space-y-2">
             <h3 className="break-words text-lg font-semibold">{selected.displayName}</h3>
@@ -172,7 +173,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
         <dl className="grid gap-x-6 gap-y-4 text-sm sm:grid-cols-2">
           <div><dt className="text-xs text-muted-foreground">来源实例</dt><dd className="mt-1 break-words">{selected.sourceName}</dd></div>
           <div><dt className="text-xs text-muted-foreground">来源节点</dt><dd className="mt-1 break-words">{selected.instanceMode === 'single' ? '单实例' : selected.sourceHostKey}</dd></div>
-          <div><dt className="text-xs text-muted-foreground">云账号地域</dt><dd className="mt-1">{selected.cloudProvider === 'tencent_cloud' ? '腾讯云' : '阿里云'} · {selected.regionId}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">云账号地域</dt><dd className="mt-1">{cloudProviderLabel(selected.cloudProvider as 'alibaba_cloud' | 'tencent_cloud' | 'openstack')} · {selected.regionId}</dd></div>
           <div><dt className="text-xs text-muted-foreground">镜像 ID</dt><dd className="mt-1 break-all font-mono text-xs">{selected.imageId || '等待云端回执'}</dd></div>
           <div><dt className="text-xs text-muted-foreground">创建时间</dt><dd className="mt-1">{time(selected.createdAt)}</dd></div>
           <div><dt className="text-xs text-muted-foreground">最近核验</dt><dd className="mt-1">{time(selected.lastPolledAt)}</dd></div>
@@ -192,7 +193,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
           {selected.state === 'available' ? <p className="mt-3 text-xs text-muted-foreground">镜像和关联快照保留期间可能继续计费。</p> : null}
         </details>
       </section> : <>
-      <div className="admin-table-scroll max-h-[min(28rem,54dvh)]" role="region" tabIndex={0} aria-label="镜像导出记录">
+      <div className="admin-table-scroll min-h-0 flex-1" role="region" tabIndex={0} aria-label="镜像导出记录">
         <AdminDataTable label="镜像导出记录" columns={exportColumns}>
           {([nameColumn, createdColumn, statusColumn, actionsColumn], visible) => <>
             {!filtered.length && (loading ? <TableLoadingState columnCount={exportColumns.length} rowCount={2} label="正在读取导出记录" />

@@ -4,7 +4,7 @@ export type ScenarioTemplateMetadata = {
   name: string;
   slug: string;
   version: string;
-  cloudProvider: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   iacType: 'opentofu' | 'terraform';
   description?: string;
   tags?: string[];
@@ -181,12 +181,48 @@ export type ScenarioTemplateRuntimePreferences = {
   instanceTypePolicies: ScenarioTemplateInstanceTypePolicy[];
 };
 
+export type ScenarioTemplateContainerPort = {
+  containerPort: number;
+  protocol?: 'tcp' | 'udp';
+  hostPort?: number;
+};
+
+export type ScenarioTemplateContainerPublicAccess = {
+  mode: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip';
+  containerPort?: number;
+  protocol?: 'tcp' | 'udp';
+  pathPrefix?: string;
+  externalPort?: number;
+};
+
+export type ScenarioTemplateContainer = {
+  key: string;
+  name: string;
+  image: string;
+  ports?: ScenarioTemplateContainerPort[];
+  env?: Record<string, string>;
+  cpuLimit?: number;
+  memoryLimitMb?: number;
+  diskQuotaGb?: number;
+  zoneKey: string;
+  fixedIp: string;
+  privileged?: boolean;
+  capabilitiesAdd?: string[];
+  publicAccess?: ScenarioTemplateContainerPublicAccess;
+  dnat?: ScenarioTemplateDnatConfig;
+  command?: string[];
+  entrypoint?: string[];
+  securityGroupRules?: ScenarioTemplateSecurityGroupRule[];
+  tags?: string[];
+};
+
 export type ScenarioTemplateSpec = {
   schemaVersion: '1.0.0';
   metadata: ScenarioTemplateMetadata;
   topology: ScenarioTemplateTopology;
   networkZones: ScenarioTemplateNetworkZone[];
   hosts: ScenarioTemplateHost[];
+  containers?: ScenarioTemplateContainer[];
   nat: ScenarioTemplateNatConfig;
   access: ScenarioTemplateAccessConfig;
   bootstrap: ScenarioTemplateBootstrapConfig;

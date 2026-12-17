@@ -79,7 +79,7 @@ export function AdminListSearch({
   }
 
   return (
-    <div className="admin-list-search relative w-60 max-w-full">
+    <div className="admin-list-search relative w-full sm:w-60 max-w-full">
       <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
       <Input
         aria-label={searchLabel}
@@ -128,7 +128,7 @@ export function AdminListViewTabs({ label, views }: { label: string; views: read
 
 export function AdminListToolbar(props: AdminListToolbarProps) {
   const search = (
-    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="admin-list-toolbar-search-controls">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:w-full" data-testid="admin-list-toolbar-search-controls">
       <AdminListSearch key={props.debounceSearch ? `${props.activeView ?? ''}:${props.searchResetKey ?? 0}` : undefined} {...props} />
       {props.searchControls}
     </div>

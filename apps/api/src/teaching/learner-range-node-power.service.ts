@@ -1,9 +1,11 @@
 import { deployedTeachingNodes } from './teaching-topology-draft';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { randomUUID } from 'node:crypto';
 import type { RangeInstanceRecord } from '../admin/admin.repository';
 import { powerHash } from '../admin/instance-power-types';
+import type { OpenStackTargetAccessMode } from '../admin/openstack-types';
+import { PlatformPortMappingService, type PlatformAccessEntry } from '../admin/platform-port-mapping.service';
 import { RangeInstanceNodeActionsService, type TeachingNodePowerAction } from '../admin/range-instance-node-actions.service';
 import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
@@ -22,7 +24,7 @@ const opSelect = { id: true, argumentsHash: true, status: true, result: true } s
 type Operation = Prisma.IdempotentOperationGetPayload<{ select: typeof opSelect }>;
 export type WorkspaceNodeResolver = (tx: Prisma.TransactionClient, nodeId: string | undefined, lock: boolean) => Promise<{
   eligibility: { workspaceId: string; deadline: Date }; row: RangeInstanceRecord;
-  source: { cloudAccountContextId: string; cloudAccountUid: string; provider: 'alibaba_cloud' | 'tencent_cloud'; versionFingerprint: string };
+  source: { cloudAccountContextId: string; cloudAccountUid: string; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'; versionFingerprint: string };
   nodes: { key: string; name: string }[]; accountVersion: string; hostId?: string; cloudWorkspaceId: string; actorUserId: string; toolName: string;
 }>;
 type InstanceTarget = (LearnerInstanceTarget | { teaching: true } | { resolveWorkspaceNode: WorkspaceNodeResolver }) & { id: string };
@@ -47,10 +49,20 @@ function result(operation: Operation, target: Target, requestId: string) {
   return { requestId, action: persisted.action, status, ...('teaching' in target && typeof persisted.nextVersion === 'string' ? { nextVersion: persisted.nextVersion } : {}) };
 }
 
+function matchesRangeNodePortMapping(entry: PlatformAccessEntry, nodeKey: string): boolean {
+  const key = entry.nodeKey?.trim() || '';
+  if (!key) return false;
+  return key === nodeKey || key.startsWith(`dnat-${nodeKey}-`) || key.endsWith(`-${nodeKey}`);
+}
+
 @Injectable()
 export class LearnerRangeNodePowerService {
-  constructor(private readonly db: PrismaService, private readonly actions: RangeInstanceNodeActionsService,
-    private readonly classes: TeachingClassService) {}
+  constructor(
+    private readonly db: PrismaService,
+    private readonly actions: RangeInstanceNodeActionsService,
+    private readonly classes: TeachingClassService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
+  ) {}
 
   async send(request: AuthenticatedPlatformRequest, target: Target, body: { action?: unknown; expectedVersion?: unknown; requestId?: unknown }) {
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['action', 'expectedVersion', 'requestId'].includes(key)))
@@ -140,25 +152,61 @@ export class LearnerRangeNodePowerService {
       const version = latest.row.updatedAt.toISOString();
       if (latest.row.updatedAt.valueOf() !== current.row.updatedAt.valueOf() || latest.accountVersion !== current.accountVersion
         || latest.source.versionFingerprint !== current.source.versionFingerprint) throw new ConflictException('编排实例已变化，请重新读取。');
-      const [busy, pending] = await Promise.all([
+      const [busy, pending, openStackPortState] = await Promise.all([
         tx.provisionJob.count({ where: { rangeInstanceId: id, cloudWorkspaceId: latest.eligibility.workspaceId, status: { in: [...busyJobs] } } }),
         tx.idempotentOperation.findMany({ where: { cloudWorkspaceId: latest.eligibility.workspaceId, status: 'accepted',
           toolName: { in: teachingRangeNodePowerTools }, result: { path: ['instanceId'], equals: id } },
           select: { result: true, actorUserId: true, idempotencyKey: true } }),
+        latest.source.provider === 'openstack' && this.portMappings
+          ? Promise.all([
+              this.portMappings.resolveWorkspaceAccessConfig(latest.eligibility.workspaceId),
+              this.portMappings.listActiveMappingsForResources(latest.eligibility.workspaceId, ['range_dnat', 'range_vm'], [id]),
+            ])
+              .then(([cfg, grouped]) => ({
+                targetAccessMode: cfg.targetAccessMode as OpenStackTargetAccessMode,
+                entries: grouped.get(id) ?? [],
+              }))
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
       const byNode = new Map(pending.flatMap(operation => {
         const info = operation.result;
         return info && typeof info === 'object' && !Array.isArray(info) && typeof info.nodeId === 'string' && isPowerAction(info.action)
           ? [[info.nodeId, { actorUserId: operation.actorUserId, requestId: operation.idempotencyKey, action: info.action }] as const] : [];
       }));
-      return { version, nodes: latest.nodes.map(node => {
-        const fact = facts.get(node.key), original = byNode.get(node.key);
-        const canOperate = !busy && !original;
-        return { id: node.key, name: node.name, state: fact?.state ?? 'unknown', ip: fact?.ip ?? null,
-          canStart: canOperate && fact?.state === 'stopped', canStop: canOperate && fact?.state === 'running',
-          canReboot: canOperate && fact?.state === 'running',
-          operation: original?.actorUserId === request.adminUser.id ? { action: original.action, requestId: original.requestId, status: 'needs_review' } : null };
-      }) };
+      const hideRawFip = openStackPortState?.targetAccessMode === 'platform_port_mapping';
+      return {
+        version,
+        ...(openStackPortState
+          ? {
+              targetAccessMode: openStackPortState.targetAccessMode,
+              platformPortMappings: openStackPortState.entries,
+            }
+          : {}),
+        nodes: latest.nodes.map(node => {
+          const fact = facts.get(node.key), original = byNode.get(node.key);
+          const canOperate = !busy && !original;
+          const nodeMappings = openStackPortState
+            ? openStackPortState.entries.filter(entry => matchesRangeNodePortMapping(entry, node.key))
+            : undefined;
+          return {
+            id: node.key,
+            name: node.name,
+            state: fact?.state ?? 'unknown',
+            ip: hideRawFip ? null : (fact?.ip ?? null),
+            ...(openStackPortState
+              ? {
+                  targetAccessMode: openStackPortState.targetAccessMode,
+                  platformPortMappings: nodeMappings ?? [],
+                }
+              : {}),
+            canStart: canOperate && fact?.state === 'stopped',
+            canStop: canOperate && fact?.state === 'running',
+            canReboot: canOperate && fact?.state === 'running',
+            operation: original?.actorUserId === request.adminUser.id ? { action: original.action, requestId: original.requestId, status: 'needs_review' } : null,
+          };
+        }),
+      };
     });
   }
 

@@ -5,12 +5,24 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { FAILED_CREATE_CLEANUP_PROOF_STEP, FAILED_CREATE_SWITCH_PROOF_STEP, readFailedCreateCleanupProof, type FailedCreateCleanupProof } from './failed-create-cleanup-evidence';
-import { discoveryRegion, isRegionId, listCloudRegions, listCloudZones } from './cloud-region-discovery';
+import { discoveryRegion, isRegionId, isZoneId, listCloudRegions, listCloudZones } from './cloud-region-discovery';
 import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
 import type { SaveCloudAccountContextDto } from './dto/cloud-account-context.dto';
+import type { OpenStackConnectionTestDto, OpenStackDiscoverDto } from './dto/openstack-catalog.dto';
 import { decryptCloudCredential, encryptCloudCredential, readCloudCredentialEncryptionKey } from './cloud-credential-encryption';
+import { OpenStackClient, OpenStackRequestError } from './openstack-client';
+import {
+  sanitizeOpenStackProviderConfig,
+  sortOpenStackFlavors,
+  type OpenStackAvailabilityZone,
+  type OpenStackComputeLimits,
+  type OpenStackFlavor,
+  type OpenStackNetwork,
+  type OpenStackProviderConfig,
+  type OpenStackRegion,
+} from './openstack-types';
 import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
-import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope, type CloudWorkspaceProvider } from '../auth/cloud-workspace-scope';
 
 const ALICLOUD_SIGNATURE_METHOD = 'HMAC-SHA1';
 const ALICLOUD_SIGNATURE_VERSION = '1.0';
@@ -31,15 +43,31 @@ const ALICLOUD_STS_SAFE_CODES = new Set([...Object.keys(ALICLOUD_STS_FAILURE_HIN
 
 export type CloudAccountContextCredentials = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: CloudWorkspaceProvider;
   accountUid: string;
   regionId: string;
   zoneId: string;
   accessKeyId: string;
   accessKeySecret: string;
   imageImportBucket: string;
+  providerConfig?: OpenStackProviderConfig | null;
   status: 'provisioning' | 'ready' | 'degraded' | 'disabled';
   cloudWorkspaceId?: string;
+};
+
+export type OpenStackDiscoveryPayload = {
+  provider: 'openstack';
+  accountUid: string;
+  projectId: string;
+  projectName?: string;
+  regions: OpenStackRegion[];
+  selectedRegionId: string;
+  availabilityZones: OpenStackAvailabilityZone[];
+  externalNetworks: OpenStackNetwork[];
+  flavors: OpenStackFlavor[];
+  computeLimits?: OpenStackComputeLimits;
+  clockSkewSeconds?: number;
+  clockSkewWarning?: string;
 };
 
 export type CloudAccountContextView = Omit<CloudAccountContextCredentials, 'accessKeyId' | 'accessKeySecret'> & {
@@ -62,7 +90,7 @@ export function configuredOssContext<T extends { id: string; imageImportBucket: 
 }
 
 type SaveCloudConfigInput = {
-  provider?: 'alibaba_cloud' | 'tencent_cloud';
+  provider?: CloudWorkspaceProvider;
   defaultRegion: string;
   defaultZoneId: string;
   accessKeyId: string;
@@ -108,7 +136,8 @@ export class CloudAccountContextsService {
     }
 
     if (options.requireReady && context.status !== 'ready') {
-      throw new BadRequestException(`当前${context.provider === 'tencent_cloud' ? '腾讯云' : '阿里云'}账号不可用，请先在云配置中修复。`);
+      const label = context.provider === 'tencent_cloud' ? '腾讯云' : context.provider === 'openstack' ? 'OpenStack' : '阿里云';
+      throw new BadRequestException(`当前${label}账号不可用，请先在云配置中修复。`);
     }
 
     const selectedActive = scope && !('system' in scope)
@@ -122,6 +151,9 @@ export class CloudAccountContextsService {
       if (context.provider === 'tencent_cloud') {
         throw new BadRequestException('腾讯云导入的专属 COS 来源由上传入口核验，请通过平台创建上传任务。');
       }
+      if (context.provider === 'openstack') {
+        throw new BadRequestException('OpenStack 镜像直接上传至 Glance，无需配置外部对象存储桶。');
+      }
       if (!context.imageImportBucket.trim() || context.bucketStatus === 'unconfigured') {
         throw new BadRequestException('当前阿里云账号未配置镜像导入 Bucket，请先在云配置中填写自定义 OSS 存储桶名。');
       }
@@ -131,6 +163,10 @@ export class CloudAccountContextsService {
       }
     }
 
+    const providerConfig = context.providerConfig && typeof context.providerConfig === 'object' && !Array.isArray(context.providerConfig)
+      ? (context.providerConfig as OpenStackProviderConfig)
+      : null;
+
     return {
       id: context.id,
       provider: context.provider,
@@ -138,9 +174,10 @@ export class CloudAccountContextsService {
       regionId: context.regionId,
       zoneId: context.zoneId,
       accessKeyId: context.accessKeyId,
-      accessKeySecret: context.provider === 'tencent_cloud' || context.accessKeySecret.startsWith('cloud-credential:v1:')
+      accessKeySecret: context.provider === 'tencent_cloud' || context.provider === 'openstack' || context.accessKeySecret.startsWith('cloud-credential:v1:')
         ? decryptCloudCredential(context.accessKeySecret, context) : context.accessKeySecret,
       imageImportBucket: context.imageImportBucket,
+      ...(providerConfig ? { providerConfig } : {}),
       status: context.status,
       ...(context.cloudWorkspaceId ? { cloudWorkspaceId: context.cloudWorkspaceId } : {}),
     };
@@ -206,9 +243,362 @@ export class CloudAccountContextsService {
     return this.commitVerifiedBinding(data, input, cloudWorkspace.archivedAt ?? null);
   }
 
+  async saveOpenStackContext(input: SaveCloudAccountContextDto): Promise<CloudAccountContextView> {
+    if (input?.imageImportBucket?.trim()) {
+      throw new BadRequestException('OpenStack 镜像直接上传至 Glance，请勿填写对象存储桶。');
+    }
+    if (!input || input.provider !== 'openstack') {
+      throw new BadRequestException('OpenStack 保存接口仅接受 openstack 云厂商配置。');
+    }
+    const accessKeyId = typeof input.accessKeyId === 'string' ? input.accessKeyId.trim() : '';
+    const accessKeySecret = typeof input.accessKeySecret === 'string' ? input.accessKeySecret.trim() : '';
+    if (!accessKeyId || !accessKeySecret || accessKeyId === '********' || accessKeySecret === '********'
+      || accessKeyId.length > 128 || accessKeySecret.length > 128 || /\s/.test(accessKeyId)) {
+      throw new BadRequestException('请显式填写有效的 OpenStack 凭据（Application Credential ID/Secret 或用户名/密码）。');
+    }
+    let providerConfig: OpenStackProviderConfig;
+    try {
+      providerConfig = sanitizeOpenStackProviderConfig(input.providerConfig);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'OpenStack 端点配置无效。');
+    }
+
+    const requestedRegion = typeof input.regionId === 'string' ? input.regionId.trim() : '';
+    const requestedZone = typeof input.zoneId === 'string' ? input.zoneId.trim() : '';
+    if (input.regionId !== undefined && !isRegionId(requestedRegion, 'openstack')) {
+      throw new BadRequestException('OpenStack 区域名称格式无效。');
+    }
+    if (input.zoneId !== undefined && !isZoneId(requestedZone, requestedRegion || 'RegionOne', 'openstack')) {
+      throw new BadRequestException('OpenStack 可用区名称格式无效。');
+    }
+
+    // Validate encryption before any cloud request or persistence.
+    const encryptionKey = readCloudCredentialEncryptionKey();
+
+    let accountUid: string;
+    let resolvedRegionId: string;
+    let resolvedZoneId: string;
+    let resolvedProjectName: string | undefined;
+    let resolvedProviderConfig: OpenStackProviderConfig;
+
+    try {
+      const client = new OpenStackClient({
+        ...providerConfig,
+        accessKeyId,
+        accessKeySecret,
+        regionId: requestedRegion || undefined,
+      });
+      const validation = await client.validateCredentials();
+      accountUid = validation.accountUid;
+      resolvedProjectName = validation.projectName ?? providerConfig.projectName;
+
+      const existingPlacement = await this.existingOpenStackPlacement(input, accountUid);
+      if (requestedRegion) {
+        if (validation.regions.length > 0 && !validation.regions.includes(requestedRegion)) {
+          throw new BadRequestException(`OpenStack 区域 ${requestedRegion} 未在 Keystone 目录中发现。`);
+        }
+        resolvedRegionId = requestedRegion;
+      } else if (existingPlacement?.regionId) {
+        resolvedRegionId = existingPlacement.regionId;
+      } else {
+        resolvedRegionId = validation.regions[0] ?? discoveryRegion.openstack;
+      }
+
+      const availableZones = (await client.listAvailabilityZones(resolvedRegionId))
+        .filter((zone) => zone.available)
+        .map((zone) => zone.zoneName);
+      if (requestedZone) {
+        if (!availableZones.includes(requestedZone)) {
+          throw new BadRequestException(`OpenStack 可用区 ${requestedZone} 在区域 ${resolvedRegionId} 不可用。`);
+        }
+        resolvedZoneId = requestedZone;
+      } else if (existingPlacement?.zoneId && (!availableZones.length || availableZones.includes(existingPlacement.zoneId))) {
+        resolvedZoneId = existingPlacement.zoneId;
+      } else {
+        resolvedZoneId = availableZones.includes('nova') ? 'nova' : (availableZones[0] ?? '');
+      }
+
+      let externalNetworkId = providerConfig.externalNetworkId;
+      let externalNetworkName = providerConfig.externalNetworkName;
+      if (externalNetworkId || externalNetworkName) {
+        const externalNetworks = await client.listExternalNetworks(resolvedRegionId);
+        if (externalNetworkId) {
+          const matched = externalNetworks.find((net) => net.id === externalNetworkId);
+          if (!matched) {
+            throw new BadRequestException(`OpenStack 外部网络 ${externalNetworkId} 未在区域 ${resolvedRegionId} 找到。`);
+          }
+          externalNetworkName = externalNetworkName ?? matched.name;
+        } else if (externalNetworkName) {
+          const matched = externalNetworks.filter((net) => net.name === externalNetworkName);
+          if (matched.length !== 1) {
+            throw new BadRequestException(
+              matched.length === 0
+                ? `OpenStack 外部网络 ${externalNetworkName} 未在区域 ${resolvedRegionId} 找到。`
+                : `OpenStack 外部网络名称 ${externalNetworkName} 存在多个匹配，请指定 externalNetworkId。`,
+            );
+          }
+          externalNetworkId = matched[0].id;
+        }
+      }
+
+      resolvedProviderConfig = {
+        ...providerConfig,
+        projectId: validation.projectId,
+        ...(resolvedProjectName ? { projectName: resolvedProjectName } : {}),
+        ...(externalNetworkId ? { externalNetworkId } : {}),
+        ...(externalNetworkName ? { externalNetworkName } : {}),
+      };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 账号校验失败（${error.code}），请检查 Keystone 端点、凭据与网络连通性。`);
+      }
+      throw error;
+    }
+
+    const cloudWorkspace = await this.resolveBindingWorkspace('openstack', accountUid, input, resolvedProjectName);
+    const data = {
+      provider: 'openstack' as const,
+      accountUid,
+      regionId: resolvedRegionId,
+      cloudWorkspaceId: cloudWorkspace.id,
+      zoneId: resolvedZoneId,
+      accessKeyId,
+      accessKeySecret: encryptCloudCredential(
+        accessKeySecret,
+        { provider: 'openstack', accountUid, regionId: resolvedRegionId, accessKeyId },
+        encryptionKey,
+      ),
+      displayName: `OpenStack ${resolvedProjectName || accountUid} · ${resolvedRegionId}`,
+      isActive: false,
+      status: 'ready' as const,
+      imageImportBucket: '',
+      providerConfig: resolvedProviderConfig as Prisma.InputJsonValue,
+      bucketStatus: 'unconfigured',
+      lastError: null,
+      lastVerifiedAt: new Date(),
+    };
+    return this.commitVerifiedBinding(data, input, cloudWorkspace.archivedAt ?? null);
+  }
+
+  async testOpenStackConnection(input: OpenStackConnectionTestDto) {
+    const accessKeyId = typeof input?.accessKeyId === 'string' ? input.accessKeyId.trim() : '';
+    const accessKeySecret = typeof input?.accessKeySecret === 'string' ? input.accessKeySecret.trim() : '';
+    if (!accessKeyId || !accessKeySecret || accessKeyId === '********' || accessKeySecret === '********') {
+      throw new BadRequestException('请提供有效的 OpenStack 凭据以测试连通性。');
+    }
+    let providerConfig: OpenStackProviderConfig;
+    try {
+      providerConfig = sanitizeOpenStackProviderConfig(input.providerConfig);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'OpenStack 端点配置无效。');
+    }
+    try {
+      const client = new OpenStackClient({
+        ...providerConfig,
+        accessKeyId,
+        accessKeySecret,
+        regionId: input.regionId?.trim() || undefined,
+      });
+      const result = await client.validateCredentials();
+      return { ok: true as const, provider: 'openstack' as const, ...result };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 连通性测试失败（${error.code}），请检查 Keystone 端点、凭据与网络连通性。`);
+      }
+      throw error;
+    }
+  }
+
+  async testSavedOpenStackConnection(contextId: string) {
+    const context = await this.requireOpenStackContext(contextId);
+    try {
+      const client = this.createOpenStackClientFromCredentials(context);
+      const result = await client.validateCredentials();
+      return { ok: true as const, provider: 'openstack' as const, cloudAccountContextId: context.id, ...result };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 连通性测试失败（${error.code}），请检查 Keystone 端点、凭据与网络连通性。`);
+      }
+      throw error;
+    }
+  }
+
+  async discoverOpenStackResources(input: OpenStackDiscoverDto): Promise<OpenStackDiscoveryPayload> {
+    let client: OpenStackClient;
+    let preferredRegionId = input.regionId?.trim() || undefined;
+
+    if (input.cloudAccountContextId) {
+      const context = await this.requireOpenStackContext(input.cloudAccountContextId);
+      preferredRegionId = preferredRegionId ?? context.regionId;
+      client = this.createOpenStackClientFromCredentials(context, preferredRegionId);
+    } else {
+      const accessKeyId = typeof input.accessKeyId === 'string' ? input.accessKeyId.trim() : '';
+      const accessKeySecret = typeof input.accessKeySecret === 'string' ? input.accessKeySecret.trim() : '';
+      if (!accessKeyId || !accessKeySecret || accessKeyId === '********' || accessKeySecret === '********') {
+        throw new BadRequestException('请提供 cloudAccountContextId 或有效的 OpenStack 凭据与 providerConfig。');
+      }
+      let providerConfig: OpenStackProviderConfig;
+      try {
+        providerConfig = sanitizeOpenStackProviderConfig(input.providerConfig);
+      } catch (error) {
+        throw new BadRequestException(error instanceof Error ? error.message : 'OpenStack 端点配置无效。');
+      }
+      client = new OpenStackClient({
+        ...providerConfig,
+        accessKeyId,
+        accessKeySecret,
+        regionId: preferredRegionId,
+      });
+    }
+
+    try {
+      const validation = await client.validateCredentials();
+      const regions = await client.listRegions();
+      const selectedRegionId = preferredRegionId || regions[0]?.id || discoveryRegion.openstack;
+      if (preferredRegionId && regions.length > 0 && !regions.some((r) => r.id === preferredRegionId)) {
+        throw new BadRequestException(`OpenStack 区域 ${preferredRegionId} 不在可用区域列表中。`);
+      }
+      const [availabilityZones, externalNetworks, flavors, computeLimits] = await Promise.all([
+        client.listAvailabilityZones(selectedRegionId),
+        client.listExternalNetworks(selectedRegionId),
+        client.listFlavors(selectedRegionId),
+        client.getComputeLimits(selectedRegionId).catch(() => undefined),
+      ]);
+      return {
+        provider: 'openstack',
+        accountUid: validation.accountUid,
+        projectId: validation.projectId,
+        ...(validation.projectName ? { projectName: validation.projectName } : {}),
+        regions,
+        selectedRegionId,
+        availabilityZones,
+        externalNetworks,
+        flavors: sortOpenStackFlavors(flavors),
+        ...(computeLimits ? { computeLimits } : {}),
+        ...(validation.clockSkewSeconds !== undefined ? { clockSkewSeconds: validation.clockSkewSeconds } : {}),
+        ...(validation.clockSkewWarning ? { clockSkewWarning: validation.clockSkewWarning } : {}),
+      };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 资源发现失败（${error.code}），请检查 Keystone 端点、凭据与对应服务权限。`);
+      }
+      throw error;
+    }
+  }
+
+  async listOpenStackRegions(contextId: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regions: OpenStackRegion[] }> {
+    const context = await this.requireOpenStackContext(contextId);
+    const client = this.createOpenStackClientFromCredentials(context);
+    try {
+      const regions = await client.listRegions();
+      return { provider: 'openstack', cloudAccountContextId: context.id, regions };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 区域查询失败（${error.code}）。`);
+      }
+      throw error;
+    }
+  }
+
+  async listOpenStackAvailabilityZones(contextId: string, regionId?: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; availabilityZones: OpenStackAvailabilityZone[] }> {
+    const context = await this.requireOpenStackContext(contextId);
+    const targetRegion = regionId?.trim() || context.regionId;
+    if (!isRegionId(targetRegion, 'openstack')) {
+      throw new BadRequestException('OpenStack 区域名称格式无效。');
+    }
+    const client = this.createOpenStackClientFromCredentials(context, targetRegion);
+    try {
+      const availabilityZones = await client.listAvailabilityZones(targetRegion);
+      return { provider: 'openstack', cloudAccountContextId: context.id, regionId: targetRegion, availabilityZones };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 可用区查询失败（${error.code}）。`);
+      }
+      throw error;
+    }
+  }
+
+  async listOpenStackExternalNetworks(contextId: string, regionId?: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; externalNetworks: OpenStackNetwork[] }> {
+    const context = await this.requireOpenStackContext(contextId);
+    const targetRegion = regionId?.trim() || context.regionId;
+    if (!isRegionId(targetRegion, 'openstack')) {
+      throw new BadRequestException('OpenStack 区域名称格式无效。');
+    }
+    const client = this.createOpenStackClientFromCredentials(context, targetRegion);
+    try {
+      const externalNetworks = await client.listExternalNetworks(targetRegion);
+      return { provider: 'openstack', cloudAccountContextId: context.id, regionId: targetRegion, externalNetworks };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 外部网络查询失败（${error.code}）。`);
+      }
+      throw error;
+    }
+  }
+
+  async listOpenStackFlavors(contextId: string, regionId?: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; flavors: OpenStackFlavor[] }> {
+    const context = await this.requireOpenStackContext(contextId);
+    const targetRegion = regionId?.trim() || context.regionId;
+    if (!isRegionId(targetRegion, 'openstack')) {
+      throw new BadRequestException('OpenStack 区域名称格式无效。');
+    }
+    const client = this.createOpenStackClientFromCredentials(context, targetRegion);
+    try {
+      const flavors = sortOpenStackFlavors(await client.listFlavors(targetRegion));
+      return { provider: 'openstack', cloudAccountContextId: context.id, regionId: targetRegion, flavors };
+    } catch (error) {
+      if (error instanceof OpenStackRequestError) {
+        throw new BadRequestException(`OpenStack 规格列表查询失败（${error.code}）。`);
+      }
+      throw error;
+    }
+  }
+
+  private async requireOpenStackContext(contextId: string) {
+    const context = await this.getCredentials(contextId, { requireReady: true });
+    if (context.provider !== 'openstack') {
+      throw new BadRequestException('请选择 OpenStack 云账号上下文。');
+    }
+    if (!context.providerConfig) {
+      throw new BadRequestException('OpenStack 云账号缺少 providerConfig 端点配置，请重新保存账号。');
+    }
+    return context as CloudAccountContextCredentials & { provider: 'openstack'; providerConfig: OpenStackProviderConfig };
+  }
+
+  private createOpenStackClientFromCredentials(
+    context: CloudAccountContextCredentials & { providerConfig: OpenStackProviderConfig },
+    regionId?: string,
+  ) {
+    return new OpenStackClient({
+      ...context.providerConfig,
+      accessKeyId: context.accessKeyId,
+      accessKeySecret: context.accessKeySecret,
+      regionId: regionId ?? context.regionId,
+    });
+  }
+
+  private async existingOpenStackPlacement(input: SaveCloudAccountContextDto, accountUid: string) {
+    const space = await this.prisma.cloudWorkspace.findUnique({ where: { provider_accountUid: { provider: 'openstack', accountUid } } });
+    if (input.cloudWorkspaceId && space?.id !== input.cloudWorkspaceId) {
+      throw new ConflictException('输入的云凭据不属于正在编辑的账号。');
+    }
+    if (!space) return null;
+    return this.prisma.cloudAccountContext.findFirst({
+      where: {
+        cloudWorkspaceId: space.id,
+        provider: 'openstack',
+        accountUid,
+        ...(space.activeCloudAccountContextId ? { id: space.activeCloudAccountContextId } : {}),
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { regionId: true, zoneId: true },
+    });
+  }
+
   async saveAccountBinding(input: SaveCloudAccountContextDto): Promise<CloudAccountContextView> {
     return runInSystemCloudWorkspaceScope(async () => {
       if (input.provider === 'tencent_cloud') return this.saveTencentCloudContext(input);
+      if (input.provider === 'openstack') return this.saveOpenStackContext(input);
       if (input.provider !== 'alibaba_cloud') throw new BadRequestException('不支持该云厂商。');
       const encryptionKey = readCloudCredentialEncryptionKey();
       const values = { regionId: input.regionId?.trim() ?? '', zoneId: input.zoneId?.trim() ?? '', accessKeyId: input.accessKeyId.trim(), accessKeySecret: input.accessKeySecret.trim() };
@@ -254,8 +644,8 @@ export class CloudAccountContextsService {
   }
 
   async regionalContextId(bindingId: string, regionId: string, requireZone = true) {
-    if (!isRegionId(regionId)) throw new BadRequestException('区域标识无效。');
     const root = await this.getCredentials(bindingId, { requireReady: true });
+    if (!isRegionId(regionId, root.provider)) throw new BadRequestException('区域标识无效。');
     if (!root.cloudWorkspaceId) throw new ConflictException('云账号缺少工作空间。');
     const identity = { provider: root.provider, accountUid: root.accountUid, regionId };
     const existing = await this.prisma.cloudAccountContext.findFirst({ where: { ...identity, cloudWorkspaceId: root.cloudWorkspaceId } });
@@ -277,8 +667,9 @@ export class CloudAccountContextsService {
       const current = await tx.cloudAccountContext.findFirst({ where: { ...identity, cloudWorkspaceId: space.id } });
       if (current) {
         if (current.status !== 'ready') throw new ConflictException('该区域的云账号配置不可用。');
-        const keys = usesBindingKeys(current) ? {} : { accessKeyId: root.accessKeyId,
-          accessKeySecret: encryptCloudCredential(root.accessKeySecret, { ...identity, accessKeyId: root.accessKeyId }, readCloudCredentialEncryptionKey()) };
+        const keys: { accessKeyId?: string; accessKeySecret?: string; providerConfig?: Prisma.InputJsonValue } = usesBindingKeys(current) ? {} : { accessKeyId: root.accessKeyId,
+          accessKeySecret: encryptCloudCredential(root.accessKeySecret, { ...identity, accessKeyId: root.accessKeyId }, readCloudCredentialEncryptionKey()),
+          ...(root.providerConfig ? { providerConfig: root.providerConfig as Prisma.InputJsonValue } : {}) };
         if (!current.zoneId && zones.length || keys.accessKeyId) {
           await tx.cloudAccountContext.update({ where: { id: current.id }, data: { ...keys, zoneId: current.zoneId || zones[0] || '' } });
         }
@@ -287,22 +678,28 @@ export class CloudAccountContextsService {
       const result = await tx.cloudAccountContext.create({ data: { ...identity, cloudWorkspaceId: space.id,
         zoneId: zones[0] ?? '', displayName: `${space.displayName} · ${regionId}`, status: 'ready',
         accessKeyId: root.accessKeyId, accessKeySecret: encryptCloudCredential(root.accessKeySecret, { ...identity, accessKeyId: root.accessKeyId }, readCloudCredentialEncryptionKey()),
+        ...(root.providerConfig ? { providerConfig: root.providerConfig as Prisma.InputJsonValue } : {}),
         imageImportBucket: '', bucketStatus: 'unconfigured', isActive: false } });
       return result.id;
     });
   }
 
-  private async resolveBindingWorkspace(provider: 'alibaba_cloud' | 'tencent_cloud', accountUid: string, input: SaveCloudAccountContextDto) {
+  private async resolveBindingWorkspace(provider: CloudWorkspaceProvider, accountUid: string, input: SaveCloudAccountContextDto, projectLabel?: string) {
     if (input.cloudWorkspaceId) {
       const target = await this.prisma.cloudWorkspace.findUnique({ where: { id: input.cloudWorkspaceId } });
       if (!target || target.archivedAt || target.isReadOnly || target.provider !== provider || target.accountUid !== accountUid) {
         throw new ConflictException('输入的云凭据不属于正在编辑的账号，原工作空间和配置未更改。');
       }
     }
+    const defaultLabel = provider === 'alibaba_cloud'
+      ? `阿里云 ${accountUid}`
+      : provider === 'tencent_cloud'
+        ? `腾讯云 ${accountUid}`
+        : `OpenStack ${projectLabel || accountUid}`;
     try {
       return await this.prisma.cloudWorkspace.upsert({
         where: { provider_accountUid: { provider, accountUid } },
-        create: { provider, accountUid, billingReconciliationMode: provider==='alibaba_cloud'?'resource':'legacy', displayName: input.displayName?.trim() || `${provider === 'alibaba_cloud' ? '阿里云' : '腾讯云'} ${accountUid}` },
+        create: { provider, accountUid, billingReconciliationMode: provider === 'alibaba_cloud' ? 'resource' : 'legacy', displayName: input.displayName?.trim() || defaultLabel },
         update: {},
       });
     } catch (error) {
@@ -314,7 +711,7 @@ export class CloudAccountContextsService {
   }
 
   private async commitVerifiedBinding(data: Prisma.CloudAccountContextUncheckedCreateInput & {
-    cloudWorkspaceId: string; provider: 'alibaba_cloud' | 'tencent_cloud'; accountUid: string; regionId: string;
+    cloudWorkspaceId: string; provider: CloudWorkspaceProvider; accountUid: string; regionId: string;
   }, input: SaveCloudAccountContextDto, observedArchivedAt: Date | null): Promise<CloudAccountContextView> {
     try {
       return await this.prisma.$transaction(async tx => {
@@ -339,7 +736,29 @@ export class CloudAccountContextsService {
           const encryptionKey = readCloudCredentialEncryptionKey();
           for (const region of regions) {
             await tx.cloudAccountContext.update({ where: { id: region.id }, data: { status: 'ready', accessKeyId: context.accessKeyId,
-              accessKeySecret: encryptCloudCredential(input.accessKeySecret.trim(), { ...context, regionId: region.regionId }, encryptionKey) } });
+              accessKeySecret: encryptCloudCredential(input.accessKeySecret.trim(), { ...context, regionId: region.regionId }, encryptionKey),
+              ...(data.providerConfig !== undefined ? { providerConfig: data.providerConfig } : {}) } });
+          }
+        } else if (
+          data.provider === 'openstack' &&
+          data.providerConfig !== undefined &&
+          JSON.stringify(existing?.providerConfig ?? null) !== JSON.stringify(data.providerConfig)
+        ) {
+          const siblingRegions = await tx.cloudAccountContext.findMany({
+            where: {
+              cloudWorkspaceId: workspace.id,
+              provider: 'openstack',
+              accountUid: data.accountUid,
+              id: { not: context.id },
+              status: 'ready',
+            },
+            select: { id: true },
+          });
+          for (const sibling of siblingRegions) {
+            await tx.cloudAccountContext.update({
+              where: { id: sibling.id },
+              data: { providerConfig: data.providerConfig },
+            });
           }
         }
         await tx.cloudWorkspace.update({ where: { id: workspace.id }, data: {
@@ -425,7 +844,8 @@ export class CloudAccountContextsService {
     if (context.status !== 'ready') {
       throw new BadRequestException('当前阿里云账号不可用，无法切换。');
     }
-    return this.commitCloudConfig({ existing: context, data: context });
+    const { providerConfig: _providerConfig, ...rest } = context;
+    return this.commitCloudConfig({ existing: context, data: rest });
   }
 
   private async readSwitchState(db: Prisma.TransactionClient | PrismaService) {
@@ -850,11 +1270,12 @@ export class CloudAccountContextsService {
     cloudWorkspaceId?: string;
     id: string;
     displayName: string;
-    provider: 'alibaba_cloud' | 'tencent_cloud';
+    provider: CloudWorkspaceProvider;
     accountUid: string;
     regionId: string;
     zoneId: string;
     imageImportBucket: string;
+    providerConfig?: Prisma.JsonValue | OpenStackProviderConfig | null;
     isActive: boolean;
     status: 'provisioning' | 'ready' | 'degraded' | 'disabled';
     bucketStatus: string;
@@ -863,6 +1284,9 @@ export class CloudAccountContextsService {
     createdAt: Date;
     updatedAt: Date;
   }): CloudAccountContextView {
+    const providerConfig = context.providerConfig && typeof context.providerConfig === 'object' && !Array.isArray(context.providerConfig)
+      ? (context.providerConfig as OpenStackProviderConfig)
+      : null;
     return {
       ...(context.cloudWorkspaceId ? { cloudWorkspaceId: context.cloudWorkspaceId } : {}),
       id: context.id,
@@ -872,6 +1296,7 @@ export class CloudAccountContextsService {
       regionId: context.regionId,
       zoneId: context.zoneId,
       imageImportBucket: context.imageImportBucket,
+      ...(providerConfig ? { providerConfig } : {}),
       isActive: context.isActive,
       status: context.status,
       bucketStatus: context.bucketStatus,

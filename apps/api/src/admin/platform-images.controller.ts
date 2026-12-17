@@ -32,6 +32,12 @@ export class PlatformImagesController {
     );
   }
 
+  @Get(':id/openstack-properties')
+  @UseGuards(AdminAuthGuard)
+  getOpenStackProperties(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string) {
+    return this.imageCatalogService.getPlatformAssetOpenStackProperties(id, request.adminUser);
+  }
+
   @Patch(':id')
   @UseGuards(AdminAuthGuard)
   update(@Req() request: AuthenticatedAdminRequest, @Param('id') id: string, @Body() body: UpdatePlatformImageDto) {

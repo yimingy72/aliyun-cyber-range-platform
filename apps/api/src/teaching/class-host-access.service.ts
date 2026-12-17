@@ -1,10 +1,12 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import type { Response } from 'express';
 import type { Prisma, RangeInstanceMode } from '@aliyun-cyber-range/database/generated/client';
 import { workspaceInstanceOperationScope } from '../admin/instance-list-owner';
 import { RangeInstanceNodeActionsService } from '../admin/range-instance-node-actions.service';
 import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { recordPlatformAudit } from '../authorization/platform-audit';
+import { VncProxyAuthService } from '../container-runtime/vnc-proxy-auth.service';
 import { PrismaService } from '../database/prisma.service';
 import { TeachingMaintenanceAccess } from './teaching-maintenance-access';
 import { deployedTeachingNodes } from './teaching-topology-draft';
@@ -21,8 +23,12 @@ function fields(value: Prisma.JsonValue | undefined): Prisma.JsonObject {
 
 @Injectable()
 export class ClassHostAccessService {
-  constructor(private readonly db: PrismaService, private readonly maintenance: TeachingMaintenanceAccess,
-    private readonly nodes: RangeInstanceNodeActionsService) {}
+  constructor(
+    private readonly db: PrismaService,
+    private readonly maintenance: TeachingMaintenanceAccess,
+    private readonly nodes: RangeInstanceNodeActionsService,
+    @Optional() private readonly vncProxyAuth?: VncProxyAuthService,
+  ) {}
 
   private authorize(request: AuthenticatedPlatformRequest, area: Area, mode: RangeInstanceMode, id: string, action: string) {
     if (action !== 'credentials' && action !== 'vnc') throw new NotFoundException('没有此靶机操作。');
@@ -57,7 +63,16 @@ export class ClassHostAccessService {
     }));
   }
 
-  async access(request: AuthenticatedPlatformRequest, area: Area, mode: RangeInstanceMode, id: string, action: string, nodeId?: string) {
+  async access(
+    request: AuthenticatedPlatformRequest,
+    area: Area,
+    mode: RangeInstanceMode,
+    id: string,
+    action: string,
+    nodeId?: string,
+    forwardedProto?: string,
+    response?: Response,
+  ) {
     if (mode === 'range' && (typeof nodeId !== 'string' || !nodeId) || mode === 'single' && nodeId !== undefined)
       throw new BadRequestException('请指定该编排中的一台靶机，单实例无需选择节点。');
     const authorize = this.authorize(request, area, mode, id, action);
@@ -88,11 +103,11 @@ export class ClassHostAccessService {
         source: current.source, accountVersion: current.accountVersion };
     }));
     const { scope, source } = current;
-    if (source.provider !== 'alibaba_cloud' && source.provider !== 'tencent_cloud') throw new ConflictException('当前云厂商未提供 VNC。');
+    if (source.provider !== 'alibaba_cloud' && source.provider !== 'tencent_cloud' && source.provider !== 'openstack') throw new ConflictException('当前云厂商未提供 VNC。');
     const webTerminalUrl = await runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, provider: source.provider,
       accountUid: source.cloudAccountUid, actorUserId: request.adminUser.id }, () => this.nodes.openVerifiedClassVnc({ instanceId: id,
       workspaceId: scope.workspaceId, ownerUserId: scope.learnerId, version: current.version, mode, nodeId: current.key, hostId: current.hostId }));
-    return runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {
+    const result = await runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {
       const latest = await target(tx, true);
       if (latest.hostId !== current.hostId || latest.version !== current.version || latest.accountVersion !== current.accountVersion
         || latest.source.cloudAccountContextId !== source.cloudAccountContextId || latest.scope.learnerId !== scope.learnerId
@@ -101,5 +116,15 @@ export class ClassHostAccessService {
       await latest.audit('teaching_instance_host_vnc_open');
       return { webTerminalUrl };
     }));
+    if (source.provider === 'openstack') {
+      await this.vncProxyAuth?.issueCookieForOpenVnc(response, {
+        userId: request.adminUser.id,
+        workspaceId: scope.workspaceId,
+        cloudAccountContextId: source.cloudAccountContextId,
+        forwardedProto,
+        vncUrl: webTerminalUrl,
+      });
+    }
+    return result;
   }
 }

@@ -6,6 +6,13 @@ import { billingInstanceIdentityTagsAgree, parseAliyunBillingTags } from '../adm
 import type { BillingLedgerResourceRecord } from '../admin/admin.repository';
 import { billRegionConflict, billRegionId, classifyPlatformBillLine, classifyTencentBillLine, isAlibabaBillingPayload, isTencentBillingPayload, ledgerBillingDateMatches, tencentBillRegionId } from '../admin/billing-platform-scope';
 import { currentBillingSyncBatchId, readPlatformBillingStartedAt } from '../admin/billing-current-scope';
+import {
+  isOpenStackEstimatePayload,
+  OPENSTACK_BILLING_ESTIMATE_LABEL,
+  OPENSTACK_BILLING_SOURCE,
+  OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+  type OpenStackPricingStatus,
+} from '../admin/openstack-billing-estimator';
 
 export type TeachingBillingView = 'classes' | 'learners' | 'items';
 export type TeachingBillingQuery = { view: TeachingBillingView; classId?: string; learnerId?: string; taskId?: string;
@@ -20,14 +27,30 @@ export type TeachingBillingItem = { classId: string; className: string; learnerI
   taskId: string | null; taskTitle: string | null; instanceId: string | null; instanceName: string | null; round: number | null; questionTitle: string | null;
   status: 'billed' | 'pending' | 'shared' | 'needs_review'; resourceType: string | null; billItem: string | null;
   billCycle: string | null; billingDate: string | null; sourceFingerprint: string | null; amount: string | null; currency: string | null };
-export type TeachingBillingPage = { view: TeachingBillingView; items: (TeachingBillingSummary | TeachingBillingItem)[]; total: number; page: number; pageSize: number };
+export type TeachingBillingPage = {
+  view: TeachingBillingView;
+  items: (TeachingBillingSummary | TeachingBillingItem)[];
+  total: number;
+  page: number;
+  pageSize: number;
+  billingMode?: 'public_cloud' | 'private_cloud_unbilled' | 'internal_estimate';
+  billingSource?: typeof OPENSTACK_BILLING_SOURCE;
+  billingSourceLabel?: string;
+  pricingStatus?: OpenStackPricingStatus;
+  pricingStatusLabel?: string;
+  currency?: string;
+  totalAmount?: string;
+  notice?: string;
+};
+export const OPENSTACK_TEACHING_BILLING_NOTICE = '私有云 OpenStack 工作空间费用为内部估算（按管理员配置单价计量）。';
+export const OPENSTACK_TEACHING_BILLING_UNCONFIGURED_NOTICE = '私有云 OpenStack 尚未配置单价，当前展示未配置单价状态。';
 
 type Tx = Prisma.TransactionClient;
 type Environment = { classId: string; className: string; learnerId: string; username: string; taskId: string; taskTitle: string;
   instanceId: string; instanceName: string; round: number; questionTitle: string; owned: boolean; createdAt: Date };
 type Ledger = BillingLedgerResourceRecord & { sourceValid: boolean; currentBirth: Date; instanceId: string };
 type Fee = Prisma.BillingLineItemGetPayload<{}>;
-const supportedTypes = ['ecs', 'disk', 'eip', 'nat_gateway', 'snat_entry', 'dnat_entry'] as const;
+const supportedTypes = ['ecs', 'disk', 'eip', 'nat_gateway', 'snat_entry', 'dnat_entry', 'container_host', 'container_instance', 'container_reserved_port'] as const;
 const groupKey = (classId: string, learnerId?: string | null) => JSON.stringify([classId, learnerId ?? null]);
 
 export function environments(scope: TeachingBillingScope, q: TeachingBillingQuery) {
@@ -91,6 +114,17 @@ function feeMatches(f: Fee, l: Ledger) {
   const raw = f.rawPayload;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const day = f.billingDate.toISOString().slice(0, 10);
+  if (f.cloudProvider === 'openstack') {
+    return isOpenStackEstimatePayload(raw as Record<string, unknown>)
+      && raw.cloudResourceId === l.cloudResourceId
+      && raw.cloudResourceType === l.cloudResourceType
+      && raw.regionId === l.regionId
+      && raw.billingDate === day
+      && typeof raw.pricingVersion === 'number'
+      && Number.isInteger(raw.pricingVersion)
+      && raw.pricingVersion > 0
+      && ledgerBillingDateMatches(l, day, false);
+  }
   if (f.cloudProvider === 'tencent_cloud') {
     const source = classifyTencentBillLine(raw), index = raw.__platformBillingComponentIndex;
     const component = typeof index === 'number' && Number.isSafeInteger(index) && Array.isArray(raw.ComponentSet) ? raw.ComponentSet[index] : null;
@@ -184,6 +218,7 @@ async function readBatch(tx: Tx, workspaceId: string, environments: Environment[
       for (const f of fees) {
         if (f.financialGroupKey && currentRevisions.has(f.financialGroupKey) && currentRevisions.get(f.financialGroupKey) !== f.revisionId) continue;
         if (!f.matchedLedgerId) {
+          if (f.cloudProvider === 'openstack') continue;
           const raw = f.rawPayload;
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
           const region = f.cloudProvider === 'tencent_cloud' ? tencentBillRegionId(raw) : billRegionId(raw);
@@ -296,7 +331,43 @@ async function readCandidatePage(tx: Tx, scope: TeachingBillingScope, query: Tea
 }
 
 export async function readTeachingBilling(tx: Tx, scope: TeachingBillingScope, query: TeachingBillingQuery): Promise<TeachingBillingPage> {
+  const workspace = typeof tx.cloudWorkspace?.findUnique === 'function'
+    ? await tx.cloudWorkspace.findUnique({ where: { id: scope.workspaceId }, select: { provider: true } })
+    : null;
+  if (workspace?.provider === 'openstack') {
+    const pricingCount = typeof tx.openStackPricingVersion?.count === 'function'
+      ? await tx.openStackPricingVersion.count({
+          where: {
+            cloudWorkspaceId: scope.workspaceId,
+            effectiveAt: { lte: new Date() },
+          },
+        })
+      : 0;
+    const pricingStatus: OpenStackPricingStatus = pricingCount > 0 ? 'configured' : 'unconfigured';
+    const page = !query.status || query.view === 'items'
+      ? await readCandidatePage(tx, scope, query)
+      : await readFilteredTeachingBillingPage(tx, scope, query);
+    return {
+      ...page,
+      billingMode: 'internal_estimate',
+      billingSource: OPENSTACK_BILLING_SOURCE,
+      billingSourceLabel: OPENSTACK_BILLING_ESTIMATE_LABEL,
+      pricingStatus,
+      pricingStatusLabel:
+        pricingStatus === 'configured'
+          ? OPENSTACK_BILLING_ESTIMATE_LABEL
+          : OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+      notice:
+        pricingStatus === 'configured'
+          ? OPENSTACK_TEACHING_BILLING_NOTICE
+          : OPENSTACK_TEACHING_BILLING_UNCONFIGURED_NOTICE,
+    };
+  }
   if (!query.status || query.view === 'items') return readCandidatePage(tx, scope, query);
+  return readFilteredTeachingBillingPage(tx, scope, query);
+}
+
+async function readFilteredTeachingBillingPage(tx: Tx, scope: TeachingBillingScope, query: TeachingBillingQuery): Promise<TeachingBillingPage> {
   // A group's billing status exists only after checking source and coverage. Page candidate groups
   // separately from the matching groups so rows, total and amounts use the same verified facts.
   const result: TeachingBillingPage = { view: query.view, page: query.page, pageSize: query.pageSize, items: [], total: 0 };

@@ -4,7 +4,7 @@ import type { HostDnsConfig } from '@aliyun-cyber-range/scenario-runtime/compile
 
 export const ADMIN_REPOSITORY = Symbol('ADMIN_REPOSITORY');
 
-export type CloudProvider = 'alibaba_cloud' | 'tencent_cloud';
+export type CloudProvider = 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
 export type IacType = 'opentofu' | 'terraform';
 export type UserRole = 'admin' | 'user';
 export type UserStatus = 'active' | 'disabled';
@@ -40,6 +40,9 @@ export type BillingLedgerResourceType =
   | 'snapshot'
   | 'snapshot_region'
   | 'oss_bucket'
+  | 'container_host'
+  | 'container_instance'
+  | 'container_reserved_port'
   | 'unknown';
 export type CloudResourceDriftSeverity = 'warning' | 'critical';
 
@@ -197,6 +200,29 @@ export type RangeResourceSummary = {
   dnatEntryIds?: Record<string, string> | null;
   eipAllocationId?: string | null;
   eipAllocationIds?: Record<string, string> | null;
+  hostDetails?: Record<
+    string,
+    {
+      instanceId?: string;
+      name?: string;
+      privateIp?: string | null;
+      privateIps?: string[];
+      publicIp?: string | null;
+      floatingIpId?: string | null;
+      dnatEndpoints?: Array<{
+        key?: string;
+        portForwardingId?: string;
+        eipKey?: string;
+        floatingIpId?: string;
+        externalIp?: string;
+        externalPort?: number;
+        internalPortId?: string;
+        internalIpAddress?: string;
+        internalPort?: number;
+        protocol?: string;
+      }>;
+    }
+  > | null;
   bootstrapHostKeys?: string[] | null;
   dnsVerification?: Record<string, RangeDnsVerification>;
   runtimeSelections?: Record<string, unknown> | null;
@@ -236,6 +262,8 @@ export type SingleInstanceConfig = {
   cpu: number;
   memory: number;
   systemDiskSize: number;
+  bootFromVolume?: boolean;
+  extraMappedPorts?: number[];
   remark?: string | null;
   assignedVswitchId?: string | null;
 };
@@ -350,7 +378,7 @@ export type RangeInstanceRecord = {
 };
 
 export type RangeDirectoryRecord = Pick<RangeInstanceRecord, 'id' | 'name' | 'createdBy' | 'creatorUserId' | 'ownerUserId' | 'cloudWorkspaceId'
-  | 'instanceMode' | 'status' | 'templateId' | 'templateNameSnapshot' | 'teachingAttemptId' | 'teachingPaperItemId' | 'createdAt'
+  | 'cloudProvider' | 'instanceMode' | 'status' | 'templateId' | 'templateNameSnapshot' | 'teachingAttemptId' | 'teachingPaperItemId' | 'createdAt'
   | 'expiresAt' | 'lastJobId' | 'powerControl' | 'errorSummary' | 'accessEntry'>;
 export type HistoryJobTimeline = Pick<ProvisionJobRecord, 'id' | 'rangeInstanceId' | 'jobType' | 'status' | 'startedAt' | 'finishedAt' | 'createdAt' | 'updatedAt' | 'triggeredBy'>;
 export type JobTimelineOwner = { id: string; legacy: boolean };
@@ -1271,7 +1299,9 @@ export type UpdateProvisionJobStepLogInput = Partial<{
 }>;
 
 export type ProvisionJobSchedulingRecord = Pick<ProvisionJobRecord, 'cloudWorkspaceId' | 'id' | 'rangeInstanceId' | 'jobType' | 'status' | 'createdAt'>;
-export type RangeInstanceSchedulingRecord = Pick<RangeInstanceRecord, 'cloudWorkspaceId' | 'id' | 'instanceMode' | 'singleInstanceBatchId' | 'status' | 'lastJobId' | 'ownerUserId' | 'expiresAt'>;
+export type RangeInstanceSchedulingRecord = Pick<RangeInstanceRecord, 'cloudWorkspaceId' | 'id' | 'instanceMode' | 'singleInstanceBatchId' | 'status' | 'lastJobId' | 'ownerUserId' | 'expiresAt'> & {
+  cloudProvider?: RangeInstanceRecord['cloudProvider'];
+};
 export type ListPendingProvisionJobsInput = {
   cloudWorkspaceId?: string;
   instanceMode?: RangeInstanceMode;

@@ -14,7 +14,7 @@ import { PrismaService } from '../database/prisma.service';
 import { calendarTimeZone } from '../teaching/teaching-calendar-time-zone';
 import { TeachingClassService } from '../teaching/teaching-class.service';
 import { attachmentSelect } from '../teaching/practical-attachment';
-import { objectSelect, readSavedAttachment, type CheckAttachmentObjects, withVerifiedAttachmentObjects } from '../teaching/practical-attachment-store';
+import { objectSelect, openSavedAttachmentStream, type CheckAttachmentObjects, withVerifiedAttachmentObjects } from '../teaching/practical-attachment-store';
 import { isPracticalAnswer, maxPaperQuestions } from '../teaching/theory-content-input';
 import { assessmentPaperSnapshot, TeachingTheoryContentService } from '../teaching/teaching-theory-content.service';
 import { storeAttemptPaper } from './assessment-paper-snapshot';
@@ -1146,7 +1146,9 @@ export class TheoryAssessmentService {
         select: { ...attachmentSelect, ...objectSelect },
       });
     });
-    return file ? { ...file, bytes: await readSavedAttachment(file, this.content.storageForFile) } : null;
+    if (!file) return null;
+    const { stream } = await openSavedAttachmentStream(file, this.content.storageForFile);
+    return { ...file, stream };
   }
 
   async save(request: Request, attemptId: string, questionId: string, expected: unknown, selection: unknown, textAnswer?: unknown) {

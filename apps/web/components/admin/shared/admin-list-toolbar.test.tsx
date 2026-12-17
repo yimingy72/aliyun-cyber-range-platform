@@ -108,7 +108,8 @@ describe('AdminListToolbar', () => {
     expect(searchControls.contains(screen.getByRole('searchbox', { name: '筛选镜像名' }))).toBe(true);
     expect(searchControls.contains(screen.getByRole('button', { name: '全部标签' }))).toBe(true);
     const searchField = screen.getByRole('searchbox', { name: '筛选镜像名' }).parentElement;
-    expect(searchField?.classList.contains('w-60')).toBe(true);
+    expect(searchField?.classList.contains('w-full')).toBe(true);
+    expect(searchField?.classList.contains('sm:w-60')).toBe(true);
     expect(searchField?.classList.contains('max-w-full')).toBe(true);
     expect(searchControls.classList.contains('flex-wrap')).toBe(true);
     expect(searchControls.parentElement?.className).toContain('flex-wrap');

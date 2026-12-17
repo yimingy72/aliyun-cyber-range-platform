@@ -23,12 +23,12 @@ export function normalizeManualEdgePair(sourceNode: TemplateNode, targetNode: Te
   }
 
   if (
-    (sourceNode.kind === 'switch' && targetNode.kind === 'ecs') ||
-    (sourceNode.kind === 'ecs' && targetNode.kind === 'switch')
+    (sourceNode.kind === 'switch' && (targetNode.kind === 'ecs' || targetNode.kind === 'container')) ||
+    ((sourceNode.kind === 'ecs' || sourceNode.kind === 'container') && targetNode.kind === 'switch')
   ) {
     return {
       fromNode: sourceNode.kind === 'switch' ? sourceNode : targetNode,
-      toNode: sourceNode.kind === 'ecs' ? sourceNode : targetNode,
+      toNode: sourceNode.kind === 'switch' ? targetNode : sourceNode,
     };
   }
 
@@ -43,7 +43,7 @@ export function validateManualEdge(input: ValidateManualEdgeInput): ValidateManu
   const normalized = normalizeManualEdgePair(input.sourceNode, input.targetNode);
 
   if (!normalized) {
-    return { ok: false, reason: '第一阶段仅允许 Router -> Switch 或 Switch -> ECS 连线' };
+    return { ok: false, reason: '仅允许 路由器 -> 交换机 或 交换机 -> 主机 / 容器 连线' };
   }
 
   const duplicate = input.edges.some(
@@ -65,6 +65,45 @@ export function reconcileHostNicConnections(
 ) {
   const host = nextNodes.find((node) => node.id === hostId);
   const previousHost = previousNodes.find((node) => node.id === hostId);
+  if (host?.kind === 'container' && previousHost?.kind === 'container') {
+    if ((host.switchId ?? '') === (previousHost.switchId ?? '')) {
+      return { nodes: nextNodes, edges };
+    }
+    const linkedSwitchId = host.switchId?.trim() || '';
+    const linkedSwitchIds = new Set(linkedSwitchId ? [linkedSwitchId] : []);
+    let nextEdges = edges.filter((edge) =>
+      edge.toNodeId !== hostId || nextNodes.find((node) => node.id === edge.fromNodeId)?.kind !== 'switch'
+      || linkedSwitchIds.has(edge.fromNodeId),
+    );
+    const linkedSwitch = linkedSwitchId
+      ? nextNodes.find((node) => node.id === linkedSwitchId && node.kind === 'switch')
+      : undefined;
+    if (linkedSwitch?.kind === 'switch' && !nextEdges.some((edge) => edge.fromNodeId === linkedSwitch.id && edge.toNodeId === hostId)) {
+      nextEdges = [...nextEdges, {
+        id: `edge-${linkedSwitch.id}-${hostId}`,
+        fromNodeId: linkedSwitch.id,
+        toNodeId: hostId,
+        relationType: 'manual',
+        label: `${linkedSwitch.label} -> ${host.label}`,
+      }];
+    }
+    const nodes = nextNodes.map((node): TemplateNode => {
+      if (node.id === hostId && node.kind === 'container' && linkedSwitch?.kind === 'switch') {
+        return { ...node, zoneKey: linkedSwitch.zoneKey };
+      }
+      if (node.kind === 'switch' && !linkedSwitchIds.has(node.id)) {
+        return {
+          ...node,
+          nat: {
+            snatEnabled: node.nat?.snatEnabled ?? false,
+            dnatMappings: (node.nat?.dnatMappings ?? []).filter((mapping) => mapping.targetHostId !== hostId),
+          },
+        };
+      }
+      return node;
+    });
+    return { nodes, edges: nextEdges };
+  }
   if (host?.kind !== 'ecs' || previousHost?.kind !== 'ecs'
     || JSON.stringify(host.nics?.map((nic) => nic.switchId)) === JSON.stringify(previousHost.nics?.map((nic) => nic.switchId))) {
     return { nodes: nextNodes, edges };

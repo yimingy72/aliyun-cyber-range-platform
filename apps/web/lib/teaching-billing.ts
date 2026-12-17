@@ -14,6 +14,16 @@ export type TeachingBillingItem = {
   resourceType: string | null; billItem: string | null; billCycle: string | null; billingDate: string | null;
   sourceFingerprint: string | null; amount: string | null; currency: string | null;
 };
-export type TeachingBillingPage = { total: number; page: number; pageSize: number } & (
+export type TeachingBillingPage = {
+  total: number;
+  page: number;
+  pageSize: number;
+  billingMode?: string | null;
+  billingSource?: 'internal_estimate' | 'cloud_bill' | string | null;
+  billingSourceLabel?: string | null;
+  pricingStatus?: 'configured' | 'unconfigured' | string | null;
+  pricingStatusLabel?: string | null;
+  notice?: string | null;
+} & (
   { view: 'classes' | 'learners'; items: TeachingBillingSummary[] } | { view: 'items'; items: TeachingBillingItem[] }
 );

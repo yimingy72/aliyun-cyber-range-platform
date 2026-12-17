@@ -27,7 +27,10 @@ export class McpResponseInterceptor implements NestInterceptor {
       && !request.authContext.user.permissions?.includes('range.credentials.read')
       && !/^\/admin\/(?:session|authorization|teaching|identity)(?:\/|$)/.test(path);
     const ordinaryWeb = request.authContext?.source !== 'mcp' && request.authContext?.delegatedScopes === undefined;
-    if (ordinaryWeb && request.method === 'POST' && /^\/admin\/(?:instances|ranges)\/[^/]+\/class-hosts\/(?:credentials|vnc)$/.test(path)) return next.handle();
+    if (ordinaryWeb && request.method === 'POST' && (
+      /^\/admin\/(?:instances|ranges)\/[^/]+\/class-hosts\/(?:credentials|vnc)$/.test(path)
+      || /^\/learner\/instances\/[^/]+\/(?:open-vnc|nodes\/[^/]+\/open-vnc|containers\/(?:proxy-session|exec-token))$/.test(path)
+    )) return next.handle();
     if (!permissionRestricted && (access || ordinaryWeb)) return next.handle();
     const learnerAttachment = ordinaryWeb && request.method === 'GET'
       && /^\/admin\/learning\/theory\/attempts\/[^/]+\/questions\/[^/]+\/attachments\/[^/]+$/.test(path);

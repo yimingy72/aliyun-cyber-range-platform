@@ -650,6 +650,8 @@
 
 .template-property-field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 5px;
   align-content: start;
 }
@@ -1172,6 +1174,10 @@
   border-color: #b3c9bd;
 }
 
+.topology-flow-node[data-kind='container'] {
+  border-color: #79b8b4;
+}
+
 .topology-flow-node[data-selected='true'] {
   border-color: #1f5fbf;
   background: #f1f7ff;
@@ -1657,6 +1663,7 @@ html[data-platform-theme='cel'] {
   }
   & .topology-resource-entry[data-kind='router'] > svg { background: var(--cel-yellow); }
   & .topology-resource-entry[data-kind='ecs'] > svg { background: var(--cel-green); }
+  & .topology-resource-entry[data-kind='container'] > svg { background: #4ecdc4; }
   & .topology-resource-entry :is(strong, small) { color: var(--cel-ink); }
   & .topology-resource-entry strong { font-weight: 850; }
   & .topology-flow-node[data-selected='true'] {
@@ -1667,6 +1674,7 @@ html[data-platform-theme='cel'] {
   & .topology-flow-node[data-custom-icon='false'][data-kind='router'] .topology-flow-node-icon { content: url('/topology-icons/router-cel.svg'); }
   & .topology-flow-node[data-custom-icon='false'][data-kind='switch'] .topology-flow-node-icon { content: url('/topology-icons/switch-cel.svg'); }
   & .topology-flow-node[data-custom-icon='false'][data-kind='ecs'] .topology-flow-node-icon { content: url('/topology-icons/server-cel.svg'); }
+  & .topology-flow-node[data-custom-icon='false'][data-kind='container'] .topology-flow-node-icon { content: url('/topology-icons/container-cel.svg'); }
   & .topology-icon-option {
     border: var(--cel-outline);
     border-radius: 0;
@@ -1866,6 +1874,7 @@ html[data-platform-theme='kontur-paper'] {
   & .topology-flow-node[data-kind='router'] { border-color: color-mix(in srgb, var(--kontur-amber) 55%, var(--kontur-line)); }
   & .topology-flow-node[data-kind='switch'] { border-color: var(--kontur-line-strong); }
   & .topology-flow-node[data-kind='ecs'] { border-color: color-mix(in srgb, var(--kontur-green) 48%, var(--kontur-line)); }
+  & .topology-flow-node[data-kind='container'] { border-color: color-mix(in srgb, var(--kontur-green) 42%, var(--kontur-line-strong)); }
   & .topology-flow-node-icon,
   & .topology-icon-option-img {
     filter: grayscale(1) sepia(0.32) brightness(0.45) contrast(1.22);

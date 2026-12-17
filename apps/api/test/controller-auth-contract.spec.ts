@@ -2,7 +2,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
 
-const publicControllers = new Set(['app.controller.ts', 'identity/learner-auth.controller.ts']);
+const publicControllers = new Set([
+  'app.controller.ts',
+  'identity/learner-auth.controller.ts',
+  // One-time HMAC bootstrap token exchange for newly booted container host VMs (no user JWT).
+  'container-runtime/container-host-bootstrap.controller.ts',
+]);
 const routeDecorators = new Set(['Get', 'Post', 'Put', 'Patch', 'Delete', 'All', 'Head', 'Options']);
 
 function decorators(node: ts.ClassDeclaration | ts.MethodDeclaration) {

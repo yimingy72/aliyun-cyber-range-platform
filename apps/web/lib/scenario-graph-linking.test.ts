@@ -116,10 +116,10 @@ describe('validateManualEdge', () => {
     });
   });
 
-  it('rejects invalid topology links outside router->switch and switch->ecs', () => {
+  it('rejects invalid topology links outside router->switch and switch->ecs/container', () => {
     expect(validateManualEdge({ sourceNode: routerNode, targetNode: ecsNode, edges: [] })).toEqual({
       ok: false,
-      reason: '第一阶段仅允许 Router -> Switch 或 Switch -> ECS 连线',
+      reason: '仅允许 路由器 -> 交换机 或 交换机 -> 主机 / 容器 连线',
     });
     expect(validateManualEdge({ sourceNode: routerNode, targetNode: routerNode, edges: [] })).toEqual({
       ok: false,

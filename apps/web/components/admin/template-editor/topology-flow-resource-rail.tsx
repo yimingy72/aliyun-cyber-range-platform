@@ -3,9 +3,9 @@
 import { Button } from '@/components/ui/button';
 
 import React from 'react';
-import { Box, Network, Router, Server, X, type LucideIcon } from 'lucide-react';
+import { Box, Container, Network, Router, Server, X, type LucideIcon } from 'lucide-react';
 
-export const topologyResourceKinds = ['router', 'switch', 'ecs'] as const;
+export const topologyResourceKinds = ['router', 'switch', 'ecs', 'container'] as const;
 export type TopologyResourceKind = (typeof topologyResourceKinds)[number];
 
 type ResourceEntry = {
@@ -18,6 +18,7 @@ type ResourceEntry = {
 type TopologyFlowResourceRailProps = {
   disabled?: boolean;
   initialExpanded?: boolean;
+  showContainer?: boolean;
   onAddNode: (kind: TopologyResourceKind) => void;
   onDragStart?: (event: React.DragEvent<HTMLButtonElement>, kind: TopologyResourceKind) => void;
 };
@@ -41,16 +42,26 @@ const resourceEntries: readonly ResourceEntry[] = [
     description: '虚拟计算节点',
     Icon: Server,
   },
+  {
+    kind: 'container',
+    label: '容器节点',
+    description: 'OpenStack 容器靶机',
+    Icon: Container,
+  },
 ];
 
 export function TopologyFlowResourceRail({
   disabled = false,
   initialExpanded = false,
+  showContainer = false,
   onAddNode,
   onDragStart,
 }: TopologyFlowResourceRailProps) {
   const [expanded, setExpanded] = React.useState(initialExpanded);
   const resourcePaletteId = `topology-resource-palette-${React.useId()}`;
+  const visibleEntries = showContainer
+    ? resourceEntries
+    : resourceEntries.filter(entry => entry.kind !== 'container');
 
   function handleDragStart(event: React.DragEvent<HTMLButtonElement>, kind: TopologyResourceKind) {
     if (disabled) {
@@ -85,7 +96,7 @@ export function TopologyFlowResourceRail({
           data-testid="topology-resource-palette"
           id={resourcePaletteId}
         >
-          {resourceEntries.map(({ kind, label, description, Icon }) => (
+          {visibleEntries.map(({ kind, label, description, Icon }) => (
             <Button variant="ghost"
               aria-label={label}
               aria-describedby={`${resourcePaletteId}-${kind}`}

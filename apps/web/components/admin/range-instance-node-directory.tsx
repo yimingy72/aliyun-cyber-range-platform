@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { MoreHorizontal } from 'lucide-react';
+import { ExternalLink, MoreHorizontal, Terminal } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -10,7 +10,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { AdminDataTable, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
 import { InstanceListRow } from './instance-list-row';
 import styles from './instance-list.module.css';
+import { CopyAddressButton } from './shared/platform-port-mappings';
 import { TableLoadingState } from './shared/table-loading-state';
+import type { PlatformAccessEntry } from '@/lib/admin-types';
 
 type NodeActionName = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'reset' | 'pack-image' | 'verify-dns';
 
@@ -34,6 +36,8 @@ type RangeInstanceWorkbenchNode = {
   statusLabel?: string;
   cloudStatus?: string;
   publicEntry?: { address: string; ports: string[] };
+  mappedEntries?: PlatformAccessEntry[];
+  hideRawPublicEntry?: boolean;
   subnetCidrs?: string[];
   ipAddresses?: string[];
   account?: string;
@@ -43,14 +47,18 @@ type RangeInstanceWorkbenchNode = {
   createdAt?: string;
   dns?: { servers: string[]; nicIds: string[]; domain?: string };
   dnsVerification?: RangeNodeDnsVerification;
+  httpProxyEnabled?: boolean;
 };
 
 type RangeInstanceNodeDirectoryProps = {
   nodes: RangeInstanceWorkbenchNode[];
   onNodeAction?: (nodeId: string, action: NodeActionName) => void;
+  onOpenContainerTerminal?: (nodeId: string, label: string) => void;
+  onOpenContainerProxy?: (nodeId: string) => void;
   allowActions?: boolean;
   allowReset?: boolean;
   allowControl?: boolean;
+  allowDnsVerify?: boolean;
   allowVnc?: boolean;
   allowPackImage?: boolean;
   allowCredentials?: boolean;
@@ -107,15 +115,16 @@ function DnsVerificationStatus({ node }: { node: RangeInstanceWorkbenchNode }) {
 }
 
 export function RangeInstanceNodeDirectory({
-  nodes, onNodeAction, allowActions = true, allowReset = true, allowControl = true, allowVnc = true, allowPackImage = true, allowCredentials = true,
+  nodes, onNodeAction, onOpenContainerTerminal, onOpenContainerProxy,
+  allowActions = true, allowReset = true, allowControl = true, allowDnsVerify = true, allowVnc = true, allowPackImage = true, allowCredentials = true,
   pendingAction = null, isLoading = false, isRefreshing = false, compact = false, renderActions,
 }: RangeInstanceNodeDirectoryProps) {
   const [copiedPasswordNodeId, setCopiedPasswordNodeId] = useState<string | null>(null);
   const copiedPasswordTimerRef = useRef<number | null>(null);
   const directoryRef = useRef<HTMLDivElement | null>(null);
-  const hostNodes = nodes.filter((node) => node.kind === 'ecs');
-  const hasActions = Boolean(renderActions) || allowActions && (allowControl || allowVnc || allowPackImage);
-  const actionMinWidth = compact ? '4rem' : allowControl && hostNodes.some(node => node.dns) ? '13rem' : allowVnc ? '9.5rem' : '4rem';
+  const hostNodes = nodes.filter((node) => node.kind === 'ecs' || node.kind === 'container');
+  const hasActions = Boolean(renderActions) || allowActions && (allowControl || allowVnc || allowPackImage || Boolean(onOpenContainerTerminal));
+  const actionMinWidth = compact ? '4rem' : allowControl && allowDnsVerify && hostNodes.some(node => node.dns) ? '13rem' : allowVnc ? '9.5rem' : '4rem';
   const filteredColumns = (compact ? COMPACT_COLUMNS : FULL_COLUMNS)
     .filter(column => (column.id !== 'account' || allowCredentials) && (column.id !== 'actions' || hasActions))
     .map(column => column.id === 'actions'
@@ -180,14 +189,24 @@ export function RangeInstanceNodeDirectory({
                 name: <strong className="block min-w-0 truncate" title={node.label}>{node.label}</strong>,
                 image: node.imageName || '暂无',
                 address: <div className="range-instance-address-cell">
-                  {node.publicEntry ? <>
+                  {node.mappedEntries?.length ? node.mappedEntries.map((entry) => (
+                    <span key={entry.id} className="flex min-w-0 items-center gap-1 font-mono text-xs text-foreground">
+                      <span className="truncate font-medium" title={`${entry.label} · ${entry.accessAddress} → :${entry.targetPort}`}>
+                        {entry.accessAddress}
+                        {entry.label ? ` (${entry.label})` : ''}
+                      </span>
+                      <CopyAddressButton value={entry.accessAddress} ariaLabel={`复制访问入口 ${entry.accessAddress}`} />
+                    </span>
+                  )) : !node.hideRawPublicEntry && node.publicEntry ? <>
                     <span className="font-medium text-foreground">{node.publicEntry.address}</span>
                     {node.publicEntry.ports.map((port) => <span key={port}>{port}</span>)}
                   </> : null}
                   {node.ipAddresses?.length ? node.ipAddresses.map((ip) => <span key={ip}>私网 · {ip}</span>)
-                    : !compact ? <span>暂无私网 IP</span> : !node.publicEntry ? <span>暂无记录</span> : null}
+                    : !compact ? <span>暂无私网 IP</span> : !(node.mappedEntries?.length || (!node.hideRawPublicEntry && node.publicEntry)) ? <span>暂无记录</span> : null}
                 </div>,
-                account: allowCredentials && <div className="flex min-w-0 items-center gap-1">
+                account: allowCredentials && (node.kind === 'container' ? (
+                  <span className="text-muted-foreground">—</span>
+                ) : <div className="flex min-w-0 items-center gap-1">
                   {node.account?.trim() || node.password?.trim() ? <Tooltip>
                     <TooltipTrigger asChild>
                       <span className="min-w-0 truncate" tabIndex={0}>{node.account?.trim() || '暂无'} / {node.password?.trim() ? '******' : '暂无'}</span>
@@ -198,15 +217,29 @@ export function RangeInstanceNodeDirectory({
                     onClick={() => void handleCopyPassword(node)}>
                     {copiedPasswordNodeId === node.id ? '已复制' : '复制'}
                   </Button>}
-                </div>,
-                status: <><span className="block">{node.statusLabel ?? '未知状态'}</span><DnsVerificationStatus node={node} /></>,
+                </div>),
+                status: <><span className="block">{node.statusLabel ?? '未知状态'}</span>{allowDnsVerify ? <DnsVerificationStatus node={node} /> : null}</>,
                 actions: renderActions ? renderActions(node.id) :
+                node.kind === 'container' ? (
+                  <div className="flex flex-wrap items-center justify-start gap-1">
+                    {node.httpProxyEnabled && onOpenContainerProxy ? (
+                      <Button size="sm" variant="outline" disabled={isPending || isStopped} onClick={() => onOpenContainerProxy(node.id)}>
+                        <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
+                      </Button>
+                    ) : null}
+                    {allowControl && onOpenContainerTerminal ? (
+                      <Button size="sm" variant="outline" disabled={isPending || isStopped} onClick={() => onOpenContainerTerminal(node.id, node.label)}>
+                        <Terminal aria-hidden="true" className="size-3.5" />终端
+                      </Button>
+                    ) : null}
+                  </div>
+                ) :
                 <div className="flex flex-wrap items-center justify-start gap-1">
-                  {allowControl && node.dns ? <Button size="sm" variant="outline" disabled={isPending || node.cloudStatus !== 'Running'} onClick={() => onNodeAction?.(node.id, 'verify-dns')}>
+                  {allowControl && allowDnsVerify && node.dns ? <Button size="sm" variant="outline" disabled={isPending || node.cloudStatus !== 'Running'} onClick={() => onNodeAction?.(node.id, 'verify-dns')}>
                     {isPending && pendingAction?.action === 'verify-dns' ? '核验中...' : '核验 DNS'}
                   </Button> : null}
                   {allowVnc ? <Button size="sm" variant="outline" disabled={isPending || isStopped} onClick={() => onNodeAction?.(node.id, 'open-vnc')}>
-                    {isPending && pendingAction?.action === 'open-vnc' ? '处理中...' : '打开VNC'}
+                    {isPending && pendingAction?.action === 'open-vnc' ? '处理中...' : '打开 VNC'}
                   </Button> : null}
                   {allowControl || allowPackImage ? <DropdownMenu>
                     <DropdownMenuTrigger asChild>

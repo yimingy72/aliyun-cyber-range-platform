@@ -11,7 +11,9 @@ import {
 } from './teaching-image-source';
 
 type Tx = Prisma.TransactionClient;
-type Node = { key: string; name: string; imageSource: TeachingImageSource };
+type Node =
+  | { key: string; name: string; kind?: 'vm'; imageSource: TeachingImageSource; containerImage?: undefined }
+  | { key: string; name: string; kind: 'container'; containerImage: string; imageSource?: undefined };
 export type TeachingTemplateSource = Pick<
   TeachingImageSource,
   'cloudWorkspaceId' | 'provider' | 'cloudAccountUid' | 'cloudAccountContextId' | 'regionId' | 'zoneId'
@@ -57,11 +59,19 @@ export function frozenTeachingTemplate(value: unknown): TeachingTemplateSource |
   for (const key of [...contextKeys, 'templateId', 'versionId', 'name', 'versionFingerprint']) text(raw[key]);
   if (!/^[a-f0-9]{64}$/.test(raw.versionFingerprint)) throw unavailable();
   const nodes = index(list(raw.nodes), 'key');
+  let vmCount = 0;
   for (const node of nodes.values()) {
     text(node.name);
+    if (node.kind === 'container') {
+      text(node.containerImage);
+      if (node.imageSource != null) throw unavailable();
+      continue;
+    }
     const source = frozenTeachingImage(node.imageSource);
     if (!source || contextKeys.some((key) => raw[key] !== source[key])) throw unavailable();
+    vmCount++;
   }
+  if (!vmCount) throw unavailable();
   return raw as TeachingTemplateSource;
 }
 export function checkedVisibleNodes(value: unknown, source: TeachingTemplateSource | null): VisibleNode[] {
@@ -104,15 +114,17 @@ function dependencies(version: RangeTemplateVersion) {
   const scenario = object(version.scenarioTemplateSpec),
     compiled = object(version.compiledProvisionSpec),
     graph = object(version.topologyGraph);
+  const rawNodes = list(graph.nodes).map((n) => {
+    const data = n.data ? object(n.data) : n,
+      kind = n.kind ?? data.kind;
+    if (!['router', 'switch', 'ecs', 'container'].includes(kind)) throw unavailable();
+    return { ...data, id: n.id, label: n.label ?? data.label, kind };
+  });
   const hosts = index(
-    list(graph.nodes).flatMap((n) => {
-      const data = n.data ? object(n.data) : n,
-        kind = n.kind ?? data.kind;
-      if (!['router', 'switch', 'ecs'].includes(kind)) throw unavailable();
-      return kind === 'ecs' ? [{ ...data, id: n.id, label: n.label ?? data.label }] : [];
-    }),
+    rawNodes.filter((n) => n.kind === 'ecs'),
     'id',
   );
+  const containerGraphNodes = rawNodes.filter((n) => n.kind === 'container');
   const topology = index(list(object(version.topologySpec).hosts), 'key');
   const scenarioHosts = index(list(scenario.hosts), 'key');
   const compiledHosts = index(list(compiled.hosts), 'key');
@@ -145,16 +157,44 @@ function dependencies(version: RangeTemplateVersion) {
       throw unavailable();
     return { key, name: text(node.label), assetId, imageId };
   });
+  let containerRows: { key: string; name: string; containerImage: string }[] = [];
+  if (containerGraphNodes.length > 0) {
+    const containers = index(containerGraphNodes, 'id');
+    const scenarioContainers = index(list(scenario.containers), 'key');
+    const compiledContainers = index(list(compiled.containers), 'key');
+    const rawTopologyContainers = object(version.topologySpec).containers;
+    const topologyContainers =
+      rawTopologyContainers !== undefined ? index(list(rawTopologyContainers), 'key') : null;
+    if (
+      scenarioContainers.size !== containers.size ||
+      compiledContainers.size !== containers.size ||
+      (topologyContainers && topologyContainers.size !== containers.size)
+    )
+      throw unavailable();
+    containerRows = [...containers.entries()].map(([key, node]) => {
+      const containerImage = text(node.image);
+      const scenarioContainer = object(scenarioContainers.get(key));
+      const compiledContainer = object(compiledContainers.get(key));
+      if (
+        hosts.has(key) ||
+        scenarioContainer.image !== containerImage ||
+        compiledContainer.image !== containerImage ||
+        (topologyContainers && object(topologyContainers.get(key)).image !== containerImage)
+      )
+        throw unavailable();
+      return { key, name: text(node.label), containerImage };
+    });
+  }
   const geo = object(scenario.topology),
     provider = object(scenario.metadata).cloudProvider;
   if (provider !== object(compiled.identity).cloudProvider) throw unavailable();
-  return { rows, regionId: geo.defaultRegion, zoneId: geo.defaultZoneId, provider };
+  return { rows, containerRows, regionId: geo.defaultRegion, zoneId: geo.defaultZoneId, provider };
 }
 function verifiedNodes(
-  { rows, regionId, zoneId, provider }: ReturnType<typeof dependencies>,
+  { rows, containerRows, regionId, zoneId, provider }: ReturnType<typeof dependencies>,
   byAsset: Map<string, TeachingImageSource>,
-) {
-  const nodes = rows.map(({ key, name, assetId, imageId }) => {
+): Node[] {
+  const vmNodes = rows.map(({ key, name, assetId, imageId }) => {
     const imageSource = byAsset.get(assetId);
     if (
       !imageSource ||
@@ -166,9 +206,15 @@ function verifiedNodes(
       throw unavailable();
     return { key, name, imageSource };
   });
-  const first = nodes[0].imageSource;
-  if (nodes.some((n) => contextKeys.some((k) => n.imageSource[k] !== first[k]))) throw unavailable();
-  return nodes;
+  const first = vmNodes[0].imageSource;
+  if (vmNodes.some((n) => contextKeys.some((k) => n.imageSource[k] !== first[k]))) throw unavailable();
+  const containerNodes: Node[] = containerRows.map(({ key, name, containerImage }) => ({
+    key,
+    name,
+    kind: 'container',
+    containerImage,
+  }));
+  return [...vmNodes, ...containerNodes];
 }
 function publicRoot(workspaceId: string, versionId: string) {
   return Prisma.sql`FROM "RangeTemplate" t JOIN "RangeTemplateVersion" v ON v.id=t."currentPublishedVersionId" AND v."templateId"=t.id AND v."cloudWorkspaceId"=t."cloudWorkspaceId"
@@ -195,27 +241,30 @@ export async function requireTeachingTemplateSource(
     where: { id: versionId, templateId: root.id, cloudWorkspaceId: workspaceId },
   });
   const fingerprint = versionFingerprint(version);
-  const { rows, regionId, zoneId, provider } = dependencies(version);
+  const { rows, containerRows, regionId, zoneId, provider } = dependencies(version);
   if (provider !== root.provider || (frozen && frozen.versionFingerprint !== fingerprint)) throw unavailable();
   const byAsset = new Map<string, TeachingImageSource>();
   if (frozen) {
-    await requireFrozenTeachingImages(
-      tx,
-      workspaceId,
-      frozen.nodes.map((n) => n.imageSource),
-    );
-    for (const n of frozen.nodes) byAsset.set(n.imageSource.assetId, n.imageSource);
+    const frozenImageSources = frozen.nodes.flatMap((n) => (n.imageSource ? [n.imageSource] : []));
+    await requireFrozenTeachingImages(tx, workspaceId, frozenImageSources);
+    for (const imageSource of frozenImageSources) byAsset.set(imageSource.assetId, imageSource);
   } else
     for (const asset of [...new Set(rows.map((r) => r.assetId))].sort())
       byAsset.set(asset, await requireTeachingImageSource(tx, workspaceId, asset));
-  const nodes = verifiedNodes({ rows, regionId, zoneId, provider }, byAsset);
-  const first = nodes[0].imageSource;
+  const nodes = verifiedNodes({ rows, containerRows, regionId, zoneId, provider }, byAsset);
+  const first = nodes.find((n) => n.imageSource)?.imageSource;
+  if (!first) throw unavailable();
   if (
     frozen &&
     (nodes.length !== frozen.nodes.length ||
-      nodes.some(
-        (n, i) => n.key !== frozen.nodes[i].key || n.imageSource.assetId !== frozen.nodes[i].imageSource.assetId,
-      ))
+      nodes.some((n, i) => {
+        const expected = frozen.nodes[i];
+        if (n.key !== expected.key) return true;
+        if (n.kind === 'container') {
+          return expected.kind !== 'container' || n.containerImage !== expected.containerImage;
+        }
+        return expected.kind === 'container' || n.imageSource.assetId !== expected.imageSource?.assetId;
+      }))
   )
     throw unavailable();
   return {
@@ -243,16 +292,29 @@ function checkFrozenVersion(version: RangeTemplateVersion | null, frozen: Teachi
     versionFingerprint(version) !== frozen.versionFingerprint
   )
     throw unavailable();
-  const { rows } = dependencies(version);
+  const { rows, containerRows } = dependencies(version);
+  const expectedLength = rows.length + containerRows.length;
   if (
-    rows.length !== frozen.nodes.length ||
-    rows.some(
-      (r, i) =>
-        r.key !== frozen.nodes[i].key ||
-        r.name !== frozen.nodes[i].name ||
-        r.assetId !== frozen.nodes[i].imageSource.assetId ||
-        r.imageId !== frozen.nodes[i].imageSource.imageId,
-    )
+    expectedLength !== frozen.nodes.length ||
+    rows.some((r, i) => {
+      const node = frozen.nodes[i];
+      return (
+        node.kind === 'container' ||
+        r.key !== node.key ||
+        r.name !== node.name ||
+        r.assetId !== node.imageSource?.assetId ||
+        r.imageId !== node.imageSource?.imageId
+      );
+    }) ||
+    containerRows.some((c, i) => {
+      const node = frozen.nodes[rows.length + i];
+      return (
+        node.kind !== 'container' ||
+        c.key !== node.key ||
+        c.name !== node.name ||
+        c.containerImage !== node.containerImage
+      );
+    })
   )
     throw unavailable();
   return version;
@@ -278,7 +340,7 @@ export async function requireFrozenTeachingTemplates(
   await requireFrozenTeachingImages(
     tx,
     workspaceId,
-    sources.flatMap((source) => source.nodes.map((node) => node.imageSource)),
+    sources.flatMap((source) => source.nodes.flatMap((node) => (node.imageSource ? [node.imageSource] : []))),
   );
 }
 
@@ -311,10 +373,10 @@ export async function availablePublishedTemplateQuestions(
   const valid = await availablePublishedTaskImageSources(
     tx,
     workspaceId,
-    scoped.flatMap((q) => q.source.nodes.map((n) => n.imageSource)),
+    scoped.flatMap((q) => q.source.nodes.flatMap((n) => (n.imageSource ? [n.imageSource] : []))),
   );
   for (const { id, source } of scoped) {
-    if (!source.nodes.every((n) => valid.has(n.imageSource))) continue;
+    if (!source.nodes.every((n) => !n.imageSource || valid.has(n.imageSource))) continue;
     try {
       checkFrozenVersion(byId.get(source.versionId) ?? null, source);
       available.add(id);
@@ -340,7 +402,7 @@ export async function requirePublishedTaskTemplateSource(
   await requirePublishedTaskImageSources(
     tx,
     workspaceId,
-    frozen.nodes.map((n) => n.imageSource),
+    frozen.nodes.flatMap((n) => (n.imageSource ? [n.imageSource] : [])),
   );
   return version;
 }
@@ -352,7 +414,7 @@ export function teacherTemplate(source: TeachingTemplateSource) {
     publishedAt: source.publishedAt ?? null,
     name: source.name,
     nodeCount: source.nodes.length,
-    nodes: source.nodes.map(({ key, name }) => ({ key, name })),
+    nodes: source.nodes.map(({ key, name, kind }) => ({ key, name, ...(kind ? { kind } : {}) })),
   };
 }
 // For candidate browsing the directory must still advertise the asset. The shared physical checker
@@ -486,7 +548,7 @@ export async function listTeachingTemplates(
           version: version.version,
           name: root.name,
           publishedAt: version.publishedAt?.toISOString() ?? null,
-          nodeCount: facts.rows.length,
+          nodeCount: facts.rows.length + facts.containerRows.length,
         });
       total++;
     }

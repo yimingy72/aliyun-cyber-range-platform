@@ -215,8 +215,13 @@ describe('McpManagementScreen', () => {
       }),
     );
 
-    // 4. Switch to client JSON and copy.
+    // 4. Switch to client JSON and copy; verify copy button sits inside JSON code block, not in the header switcher bar.
+    const configCard = screen.getByTestId('mcp-client-config-card');
+    const switcherGroup = configCard.querySelector('[role="group"][aria-label="接入配置格式"]');
+    const headerActions = switcherGroup?.parentElement;
+    expect(headerActions?.querySelectorAll('button').length).toBe(2);
     fireEvent.click(screen.getByRole('button', { name: '客户端 JSON' }));
+    expect(headerActions?.querySelectorAll('button').length).toBe(2);
     expect(screen.getByTestId('mcp-client-json').textContent).toContain('https://range.example.com/mcp');
     fireEvent.click(screen.getByRole('button', { name: '复制 JSON' }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());

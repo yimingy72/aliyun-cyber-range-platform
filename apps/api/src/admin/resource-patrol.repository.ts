@@ -98,7 +98,7 @@ export class ResourcePatrolRepository {
     return row ? storedResourceAlert(row) : null;
   }
 
-  async observe(input: { provider: 'alibaba_cloud' | 'tencent_cloud'; accountUid: string; regionId: string; resource: ResourceIdentity;
+  async observe(input: { provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'; accountUid: string; regionId: string; resource: ResourceIdentity;
     rangeInstanceId: string | null; status: 'pending' | 'unverified'; reason: string; evidence: Record<string, unknown>; now: Date; leaseToken?: string }) {
     return this.withScanLease(input.leaseToken,async db => {
     const cloudWorkspaceId = requireCurrentCloudWorkspaceId();
@@ -113,8 +113,9 @@ export class ResourcePatrolRepository {
     if (existing && JSON.stringify(priorEvidence) !== JSON.stringify(input.evidence)) history.push({
       observedAt: existing.lastSeenAt.toISOString(), status: existing.patrolStatus, evidence: priorEvidence,
     });
+    const boundedHistory = history.slice(-20);
     const data = { accountUid: input.accountUid, rangeInstanceId: input.rangeInstanceId, severity: 'critical' as const,
-      reason: input.reason, sourceEvidence: { ...input.evidence,history } as Prisma.InputJsonValue, lastSeenAt: input.now };
+      reason: input.reason, sourceEvidence: { ...input.evidence, history: boundedHistory } as Prisma.InputJsonValue, lastSeenAt: input.now };
     if (existing) {
       // A background observation cannot undo a confirmed cleanup or discard its failure evidence.
       const preserve = ['reclaiming', 'failed'].includes(existing.patrolStatus);
@@ -177,7 +178,7 @@ export class ResourcePatrolRepository {
   }
 
   async reconcileBillingObservation(input: { leaseToken: string; instance: RangeInstanceRecord; resource: ResourceIdentity;
-    sourceJobId: string; provider: 'alibaba_cloud'|'tencent_cloud'; accountUid: string; regionId: string; observedAt: Date; present: boolean }) {
+    sourceJobId: string; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack'; accountUid: string; regionId: string; observedAt: Date; present: boolean }) {
     if (!['ecs','disk','eip','nat_gateway','snat_entry','dnat_entry'].includes(input.resource.type)) return;
     const workspace=requireCurrentCloudWorkspaceId();
     await this.withScanLease(input.leaseToken,async db=>{

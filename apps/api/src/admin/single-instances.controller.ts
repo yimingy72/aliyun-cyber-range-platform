@@ -1,4 +1,5 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Header, HttpCode, Optional, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Header, Headers, HttpCode, Optional, Param, Post, Query, Req, Res, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
 import { AdminAuthGuard } from './admin-auth.guard';
@@ -12,6 +13,7 @@ import { SingleInstancesService } from './single-instances.service';
 import { SingleInstanceNetworkService } from './single-instance-network.service';
 import { InstancePowerService } from './instance-power.service';
 import { OperationControlService, readOperationRequestMetadata } from '../operations/operation-control.service';
+import { VncProxyAuthService } from '../container-runtime/vnc-proxy-auth.service';
 
 type AuthenticatedAdminRequest = AuthenticatedPlatformRequest;
 
@@ -25,6 +27,7 @@ export class SingleInstancesController {
     private readonly operationControlService: OperationControlService,
     private readonly networks: SingleInstanceNetworkService,
     @Optional() private readonly power?: InstancePowerService,
+    @Optional() private readonly vncProxyAuth?: VncProxyAuthService,
   ) {}
 
   @Get()
@@ -299,6 +302,8 @@ export class SingleInstancesController {
     @Param('id') id: string,
     @Param('action') action: 'reboot' | 'open-vnc' | 'pack-image',
     @Body() body: Record<string, unknown>,
+    @Headers('x-forwarded-proto') forwardedProto?: string,
+    @Res({ passthrough: true }) response?: Response,
   ) {
     const payload = this.sanitizeActionPayload(body);
     if (request.authContext.source === 'mcp' && action === 'open-vnc') {
@@ -335,6 +340,18 @@ export class SingleInstancesController {
     }
     return this.singleInstancesService.runAction(id, action, request.adminUser, {
       ...payload,
+    }).then(async (result) => {
+      if (action === 'open-vnc' && response) {
+        const vncUrl = (result as { vncUrl?: string | null; webTerminalUrl?: string | null })?.vncUrl
+          ?? (result as { webTerminalUrl?: string | null })?.webTerminalUrl;
+        await this.vncProxyAuth?.issueCookieForOpenVnc(response, {
+          userId: request.adminUser.id,
+          instanceId: id,
+          forwardedProto,
+          vncUrl,
+        });
+      }
+      return result;
     });
   }
 

@@ -21,6 +21,7 @@ const globalModels = new Set([
   'ClassIdentityOperation',
   'LearnerLoginContext',
   'LearnerAuthRateLimit',
+  'ContainerRuntimeToken',
   'McpRuntimeConfig',
 ]);
 export const GLOBAL_PLATFORM_MODELS = globalModels;
@@ -42,6 +43,9 @@ const compoundKeys: Record<string, string[]> = {
   BillingLedgerResource: ['cloudProvider_regionId_cloudResourceId_cloudResourceType'],
   BillingLineItem: ['cloudProvider_sourceFingerprint'],
   BillingAnomaly: ['cloudProvider_sourceFingerprint'],
+  ContainerHostPoolNode: ['hostKey'],
+  OpenStackPricingVersion: ['version'],
+  OpenStackContainerImage: ['repository_tag'],
 };
 
 const relationModels: Record<string, Record<string, string>> = {
@@ -59,6 +63,8 @@ const relationModels: Record<string, Record<string, string>> = {
   RangeInstance: { ownerUser: 'PlatformUser', template: 'RangeTemplate', singleInstanceBatch: 'SingleInstanceBatch', jobs: 'ProvisionJob', lastJob: 'ProvisionJob' },
   ProvisionJob: { rangeInstance: 'RangeInstance', stepLogs: 'ProvisionJobStepLog', lastForInstance: 'RangeInstance' },
   ProvisionJobStepLog: { job: 'ProvisionJob' },
+  ContainerHostPoolNode: { leases: 'ContainerHostLease' },
+  ContainerHostLease: { hostPoolNode: 'ContainerHostPoolNode' },
 };
 
 const requiredRelations = new Set(['ImageImportJob.ownerUser', 'PlatformImageAssetTag.tag', 'PlatformImageAssetTag.platformImageAsset', 'RangeTemplateVersion.template', 'ProvisionJob.rangeInstance', 'ProvisionJobStepLog.job']);

@@ -41,5 +41,7 @@ export function defaultTopologyNodeIcon(kind: TemplateNodeKind): TopologyNodeIco
       return 'switch';
     case 'ecs':
       return 'server';
+    case 'container':
+      return 'container';
   }
 }

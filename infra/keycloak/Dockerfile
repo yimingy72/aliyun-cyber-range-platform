@@ -1,6 +1,7 @@
 ARG KEYCLOAK_BASE_IMAGE=quay.io/keycloak/keycloak:26.8.2
+ARG JDK_BASE_IMAGE=eclipse-temurin:21-jdk
 FROM ${KEYCLOAK_BASE_IMAGE} AS keycloak
-FROM eclipse-temurin:21-jdk AS build
+FROM ${JDK_BASE_IMAGE} AS build
 WORKDIR /build
 COPY --from=keycloak /opt/keycloak/lib/lib/main/ /build/lib/
 COPY browser-login/ /build/browser-login/

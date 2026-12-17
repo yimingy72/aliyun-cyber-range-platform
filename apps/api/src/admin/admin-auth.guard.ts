@@ -139,7 +139,8 @@ export class AdminAuthGuard implements CanActivate {
       const method = (request.method ?? 'GET').toUpperCase();
       const registryWrite = /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(path)
         || /^\/admin\/cloud-workspaces\/[^/]+$/.test(path) && method === 'DELETE'
-        || path === '/admin/cloud-contexts' || path === '/admin/tencent-cloud/regions/query';
+        || path === '/admin/cloud-contexts' || path === '/admin/tencent-cloud/regions/query'
+        || path === '/admin/openstack/test-connection' || path === '/admin/openstack/discover';
       if (request.cloudWorkspaceScope.isReadOnly && !['GET', 'HEAD', 'OPTIONS'].includes(method) && !registryWrite) {
         throw new ForbiddenException('历史待核验空间为只读，请选择已绑定的云账号。');
       }
@@ -186,6 +187,7 @@ export class AdminAuthGuard implements CanActivate {
       || /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(pathname)
       || pathname.startsWith('/admin/teaching')
       || /^\/admin\/learning\/theory(?:\/|$)/.test(pathname)
+      || /^\/learner\/instances(?:\/|$)/.test(pathname)
       || pathname.startsWith('/admin/identity')
       || pathname.startsWith('/admin/authorization')
       || pathname === '/admin/mcp'
@@ -225,7 +227,14 @@ export class AdminAuthGuard implements CanActivate {
     if (pathname === '/admin/image-imports' || pathname.startsWith('/admin/image-imports/')) {
       return true;
     }
+    if (pathname === '/admin/image-exports' || pathname.startsWith('/admin/image-exports/')) {
+      return true;
+    }
     if (/^\/admin\/image-catalog\/custom\/[^/]+$/.test(pathname) && method === 'DELETE') return true;
+
+    if (/^\/admin\/platform-images\/[^/]+\/openstack-properties$/.test(pathname) && method === 'GET') {
+      return true;
+    }
 
     if (/^\/admin\/platform-images\/[^/]+$/.test(pathname) && (method === 'PATCH' || method === 'DELETE')) {
       return true;
@@ -248,6 +257,18 @@ export class AdminAuthGuard implements CanActivate {
     }
 
     if (pathname === '/admin/system-config/instance-type-availability' && method === 'GET') {
+      return true;
+    }
+
+    if (
+      (/^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/.test(pathname) && method === 'GET') ||
+      (/^\/admin\/openstack\/containers\/(?:single|[^/]+\/(?:proxy-session|start|stop|reset|snapshot|exec-token|destroy))$/.test(pathname) &&
+        method === 'POST') ||
+      (pathname === '/admin/openstack/port-mappings' && (method === 'GET' || method === 'POST')) ||
+      (/^\/admin\/openstack\/port-mappings\/[^/]+$/.test(pathname) && method === 'DELETE') ||
+      (/^\/learner\/instances\/[^/]+\/(?:open-vnc|nodes\/[^/]+\/open-vnc|containers\/(?:proxy-session|exec-token))$/.test(pathname) &&
+        method === 'POST')
+    ) {
       return true;
     }
 

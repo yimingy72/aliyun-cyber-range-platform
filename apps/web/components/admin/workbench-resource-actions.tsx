@@ -26,7 +26,7 @@ export function WorkbenchInstanceActions({ row, href, access, onChanged }: {
   const range = row.instanceMode === 'range';
   const permission = range ? 'range.orchestration.control' : 'range.instance.control';
   const canUsePower = canUseRangePermission(profile, permission, { workspaceId: workspace.id })
-    && row.source === 'private' && row.cloudProvider !== 'tencent_cloud' && !workspace.isReadOnly;
+    && row.source === 'private' && (row.cloudProvider ?? workspace.provider) !== 'tencent_cloud' && workspace.capabilities?.powerControl !== false && !workspace.isReadOnly;
   const rangeListHref = `/admin/ranges?${new URLSearchParams({ owner: 'all', instanceId: row.id, returnTo: access.returnTo })}`;
   const rangeListAction = <DropdownMenuItem asChild><AdminRouteLink href={rangeListHref}>查看编排实例操作</AdminRouteLink></DropdownMenuItem>;
   return <div className="inline-flex flex-nowrap items-center gap-1">
@@ -75,7 +75,7 @@ export function WorkbenchMaterialActions({ row, access, onSaved }: {
   const canLaunch = image && image.enabled && image.sourceSnapshotAvailable && !workspace.isReadOnly && workspace.capabilities?.provisioning
     && canUseRangePermission(profile, 'range.instance.create', context) && canAccessAdminPath(profile, '/admin/instances', context);
   const canLaunchTemplate = template && (template.owned || template.status === 'published') && !workspace.isReadOnly
-    && workspace.capabilities?.provisioning && (workspace.capabilities.rangeProvisioning ?? workspace.provider === 'alibaba_cloud')
+    && workspace.capabilities?.provisioning && (workspace.capabilities.rangeProvisioning ?? (workspace.provider === 'alibaba_cloud' || workspace.provider === 'openstack'))
     && canUseRangePermission(profile, 'range.orchestration.create', context);
   const returnFocusId = `home-resource-actions-${row.id}`;
   const templateListQuery = template ? new URLSearchParams({ view: template.owned ? 'mine' : 'platform', templateId: template.id, returnTo }) : null;

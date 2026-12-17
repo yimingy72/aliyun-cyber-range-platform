@@ -7,9 +7,13 @@ import { useTheoryRead } from './theory/workspace';
 import { AdminNotice } from './shared/admin-notice';
 import { ManagedRangeNodes } from './managed-range-nodes';
 import { AdminDialog } from './shared/admin-dialog';
+import type { OpenStackTargetAccessMode, PlatformAccessEntry } from '@/lib/admin-types';
 
-export function WorkspaceRangeNodesDialog({ apiBaseUrl, token, workspaceId, actorId, rangeId, name, classInstance, canControl, hostRights, deadline, onClose }: {
-  apiBaseUrl: string; token: string; workspaceId: string; actorId: string; rangeId: string; name: string; classInstance: boolean; canControl: boolean; hostRights?: ClassHostRights; deadline?: string | null; onClose: () => void;
+export function WorkspaceRangeNodesDialog({ apiBaseUrl, token, workspaceId, actorId, rangeId, name, classInstance, canControl, hostRights, deadline, targetAccessMode, platformPortMappings, onClose }: {
+  apiBaseUrl: string; token: string; workspaceId: string; actorId: string; rangeId: string; name: string; classInstance: boolean; canControl: boolean; hostRights?: ClassHostRights; deadline?: string | null;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
+  onClose: () => void;
 }) {
   const request = useCallback(async <T,>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) => readJson<T>(await fetch(`${apiBaseUrl}${path}`, {
     method, headers: createAdminHeaders(token, workspaceId), signal, cache: 'no-store', ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -20,7 +24,22 @@ export function WorkspaceRangeNodesDialog({ apiBaseUrl, token, workspaceId, acto
     ? `${endpoint}/class-hosts?action=${hostRights?.credentials ? 'credentials' : 'vnc'}` : null);
   return <AdminDialog open size="wide" title="节点管理" description={name} returnFocusId="workspace-range-nodes" onOpenChange={open => { if (!open) onClose(); }}>
     {directory.error && <AdminNotice tone="error">{directory.error}</AdminNotice>}
-    <ManagedRangeNodes openWithFacts={!connect} nodes={directory.data?.nodes.map(node => ({ ...node, state: null, ip: null }))}
+    <ManagedRangeNodes openWithFacts={!connect}
+      targetAccessMode={targetAccessMode}
+      platformPortMappings={platformPortMappings}
+      nodes={directory.data?.nodes.map(node => ({
+        ...node,
+        state: null,
+        ip: null,
+        ...(targetAccessMode ? { targetAccessMode } : {}),
+        ...(platformPortMappings?.length
+          ? {
+              platformPortMappings: platformPortMappings.filter(
+                entry => entry.nodeKey === node.id || entry.nodeKey?.startsWith(`dnat-${node.id}-`) || entry.nodeKey?.endsWith(`-${node.id}`),
+              ),
+            }
+          : {}),
+      }))}
       hostRights={hostRights} hostEndpoint={endpoint} deadline={deadline} classInstance={classInstance} canControl={canControl} isPlatformAdmin={false} request={request}
       endpoint={`${endpoint}/delegated`} scope={JSON.stringify([actorId, workspaceId])} />
   </AdminDialog>;

@@ -1,15 +1,16 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { ADMIN_REPOSITORY, type AdminRepository, type HostCloudReleaseDeadline, type ProvisionJobRecord, type RangeInstanceRecord } from './admin.repository';
+import { ADMIN_REPOSITORY, type AdminRepository, type CloudProvider, type HostCloudReleaseDeadline, type ProvisionJobRecord, type RangeInstanceRecord } from './admin.repository';
 import type { SessionUserProfile } from './admin-user-auth';
 import { SystemConfigService } from './system-config.service';
 import { InstancePowerService } from './instance-power.service';
 import { InstancePowerCloudClient } from './instance-power-cloud';
-import { matchesPowerPreview, powerHash, powerSourceDigest, type PowerTarget } from './instance-power-types';
+import { matchesPowerPreview, powerHash, powerSourceDigest, powerSourceVersion, type PowerPlan, type PowerTarget, type TeachingPowerBinding } from './instance-power-types';
 import { AliyunImageRpcError } from './aliyun-image-rpc';
 import { NodeResetCloudError } from './range-node-reset-cloud.client';
 import { EXPIRY_WARNINGS, type ExpiryPlan } from './instance-expiry-types';
-import { assertPlatformExpirationSupportsCloudDeadline } from '../provisioning/cloud-release-deadlines';
+import { ALIBABA_MAX_RELEASE_DELAY_MS, assertPlatformExpirationSupportsCloudDeadline } from '../provisioning/cloud-release-deadlines';
 import { assertPrivateInstanceUse } from './instance-list-source';
+import { getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 
 type Actor = Pick<SessionUserProfile, 'id' | 'role'>;
 const active = (job: ProvisionJobRecord) => ['pending', 'running'].includes(job.status);
@@ -22,7 +23,7 @@ export class InstanceExpiryService {
     private readonly power: InstancePowerService, private readonly config: SystemConfigService,
     private readonly cloud: InstancePowerCloudClient) {}
 
-  validateTime(value: unknown, checkFuture = true): string {
+  validateTime(value: unknown, checkFuture = true, provider: CloudProvider = 'alibaba_cloud'): string {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
       || !Number.isFinite(Date.parse(value))) throw new BadRequestException('回收时间必须是带时区的有效日期。');
     const date = new Date(value);
@@ -30,6 +31,11 @@ export class InstanceExpiryService {
     const local = calendar[1] + ':' + (calendar[2] ?? '00');
     if (new Date(local + 'Z').toISOString().slice(0, 19) !== local) throw new BadRequestException('回收时间包含无效日期。');
     if (!checkFuture) return date.toISOString();
+    if (provider === 'openstack') {
+      if (date.getTime() <= Date.now()) throw new BadRequestException('新回收时间必须晚于当前时间。');
+      if (date.getTime() - Date.now() > ALIBABA_MAX_RELEASE_DELAY_MS) throw new BadRequestException('回收时间不能超过允许上限（1095 天）。');
+      return date.toISOString();
+    }
     if (date.getTime() < Date.now() + 30 * 60_000) throw new BadRequestException('新回收时间需至少在 30 分钟后，为云端同步预留时间。');
     try { assertPlatformExpirationSupportsCloudDeadline('alibaba_cloud', value); }
     catch { throw new BadRequestException('回收时间过远，需为云端自动释放预留余量，不能超过 1095 天。'); }
@@ -46,9 +52,22 @@ export class InstanceExpiryService {
         createdAt: job.createdAt, error: target.classTiming && job.errorSummary ? '回收改期作业待核验。' : job.errorSummary })), warnings: EXPIRY_WARNINGS };
   }
 
+  private assertWritableWorkspace() {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && !('system' in scope) && scope.isReadOnly) {
+      throw new ForbiddenException('当前云账号工作空间为只读状态，禁止修改实例回收时间。');
+    }
+  }
+
   async preview(target: PowerTarget, actor: Actor, expiresAt: string) {
-    const at = this.validateTime(expiresAt), rows = await this.power.targets(target, actor, 'expiry');
+    this.assertWritableWorkspace();
+    const rows = await this.power.targets(target, actor, 'expiry');
+    const provider: CloudProvider = rows[0]?.cloudProvider ?? 'alibaba_cloud';
+    const at = this.validateTime(expiresAt, true, provider);
     const candidates = rows.filter(row => !['destroyed', 'create_failed'].includes(row.status));
+    if (provider === 'openstack') {
+      return this.previewOpenStack(target, actor, rows, candidates, at);
+    }
     const jobs = await this.repository.listInstanceExpiryJobs(candidates.map(row => row.id), { status: 'failed' });
     for (const row of candidates) {
       if (!this.power.timingScope(target, row, actor, 'expiry')) assertPrivateInstanceUse(row, '修改回收时间');
@@ -73,6 +92,7 @@ export class InstanceExpiryService {
   }
 
   async submit(target: PowerTarget, actor: Actor, expiresAt: string, digest: string) {
+    this.assertWritableWorkspace();
     const preview = await this.preview(target, actor, expiresAt);
     if (preview.planDigest !== digest) throw new ConflictException('实例或时间已变化，请重新预览并确认。');
     const versions = new Map(preview.sourceVersions.map(version => [version.id, version]));
@@ -80,6 +100,46 @@ export class InstanceExpiryService {
       if (!row || !matchesPowerPreview(row, plan, versions.get(row.id))) throw new ConflictException('实例已变化，本批次未提交。');
       if (row.powerControl?.schedule?.status === 'scheduled') throw new ConflictException('已有启停预约，请先取消预约，修改回收时间后重新预约。');
       await this.power.assertNotPacking(tx, row.id);
+      if (plan.provider === 'openstack') {
+        const now = new Date();
+        const nextExpiresAt = new Date(plan.requestedExpiresAt);
+        const acceptedPlan = { ...plan, sourceDigest: powerSourceDigest({ ...row, expiresAt: nextExpiresAt }) };
+        const job = await tx.queueInstanceExpiryJob(row.id, row.updatedAt, {
+          rangeInstanceId: row.id,
+          jobType: 'change_expiry',
+          triggeredBy: actor.id,
+          topologySnapshot: snapshot(acceptedPlan),
+        }, nextExpiresAt);
+        if (!job) throw new ConflictException('实例已有其他操作，本批次未提交。');
+        await tx.updateProvisionJob(job.id, { status: 'succeeded', startedAt: now, finishedAt: now, errorSummary: null });
+        await tx.createProvisionJobStepLog({
+          jobId: job.id,
+          stepName: 'expiry_db_only_updated',
+          status: 'succeeded',
+          message: `OpenStack 私有云实例无云端定时释放器，已直接更新平台回收时间为 ${plan.requestedExpiresAt}，到期由平台定时触发 OpenTofu destroy。`,
+          startedAt: now,
+          finishedAt: now,
+        });
+        await tx.appendOperationAuditEvent({
+          cloudWorkspaceId: plan.cloudWorkspaceId,
+          operationId: job.id,
+          requestId: job.id,
+          actorUserId: actor.id,
+          source: 'web',
+          toolName: 'instance_expiry_openstack',
+          phase: 'succeeded',
+          targetType: 'range_instance',
+          targetId: row.id,
+          jobId: job.id,
+          sanitizedInput: {
+            provider: 'openstack',
+            mode: 'db_only',
+            previousExpiresAt: plan.expiresAt,
+            requestedExpiresAt: plan.requestedExpiresAt,
+          },
+        });
+        return { instanceId: row.id, jobId: job.id };
+      }
       const acceptedPlan = { ...plan, sourceDigest: powerSourceDigest({ ...row, expiresAt: new Date(plan.effectiveExpiresAt) }) };
       const job = await tx.queueInstanceExpiryJob(row.id, row.updatedAt, { rangeInstanceId: row.id, jobType: 'change_expiry',
         triggeredBy: actor.id, topologySnapshot: snapshot(acceptedPlan) }, new Date(plan.effectiveExpiresAt));
@@ -126,10 +186,51 @@ export class InstanceExpiryService {
   }
 
   async execute(job: ProvisionJobRecord, assertClaim: () => Promise<void>) {
+    this.assertWritableWorkspace();
     const plan = job.topologySnapshot?.expiryPlan;
     if (!plan || job.jobType !== 'change_expiry') throw new Error('EXPIRY_PLAN_MISSING');
     const row = await this.source(job, plan);
     if (plan.workspaceTiming !== 'expiry') assertPrivateInstanceUse(row, '修改回收时间');
+    if (plan.provider === 'openstack') {
+      await assertClaim();
+      this.validateTime(plan.requestedExpiresAt, true, 'openstack');
+      const now = new Date();
+      await this.step(job, 'expiry_db_only_updated', 'succeeded', `OpenStack 私有云实例已直接更新平台回收时间为 ${plan.requestedExpiresAt}（纯 DB 更新，不调用公有云定时 API）。`);
+      const finishOpenStack = async (tx: AdminRepository) => {
+        const updated = await tx.updateInstancePowerForClaim(
+          job.id,
+          job.startedAt!,
+          { expiresAt: new Date(plan.requestedExpiresAt) },
+          { status: 'succeeded', finishedAt: now, errorSummary: null },
+        );
+        if (updated) {
+          await tx.appendOperationAuditEvent({
+            cloudWorkspaceId: plan.cloudWorkspaceId,
+            operationId: job.id,
+            requestId: job.id,
+            actorUserId: job.triggeredBy,
+            source: 'system',
+            toolName: 'instance_expiry_openstack',
+            phase: 'succeeded',
+            targetType: 'range_instance',
+            targetId: row.id,
+            jobId: job.id,
+            sanitizedInput: {
+              provider: 'openstack',
+              mode: 'db_only',
+              previousExpiresAt: plan.expiresAt,
+              requestedExpiresAt: plan.requestedExpiresAt,
+            },
+          });
+        }
+        return updated;
+      };
+      const changed = plan.workspaceTiming === 'expiry'
+        ? await this.power.withTimingPlan(plan, job.triggeredBy, plan.requestedExpiresAt, finishOpenStack, job)
+        : await finishOpenStack(this.repository);
+      if (!changed) throw new Error('EXPIRY_CLAIM_LOST');
+      return;
+    }
     const account = await this.config.getAccountContextById(plan.cloudAccountContextId);
     if (account.provider !== 'alibaba_cloud' || !account.accountUidResolved || account.cloudAccountContextId !== plan.cloudAccountContextId
       || account.accountUid !== plan.accountUid || account.defaultRegion !== plan.regionId) throw new ConflictException('原云账号或地域已变化，未继续修改回收时间。');
@@ -223,6 +324,133 @@ export class InstanceExpiryService {
     if (error instanceof NodeResetCloudError) return this.power.failure(error);
     return '回收时间修改未完成或结果待核验，平台保留较早的回收时间；请查看原任务。';
   }
+  private async previewOpenStack(
+    target: PowerTarget,
+    actor: Actor,
+    all: RangeInstanceRecord[],
+    candidates: RangeInstanceRecord[],
+    at: string,
+  ) {
+    const skipped = all
+      .filter((row) => ['destroyed', 'create_failed'].includes(row.status))
+      .map((row) => ({ id: row.id, name: row.name, reason: '已回收或创建失败，不属于本次改期目标' }));
+    if (!candidates.length) throw new ConflictException('本次没有可操作的存量实例。');
+
+    const rawPlans: PowerPlan[] = [];
+    for (const row of candidates) {
+      if (row.cloudProvider !== 'openstack') {
+        throw new ConflictException('批量修改回收时间不支持混合云厂商实例。');
+      }
+      const scope = this.power.timingScope(target, row, actor, 'expiry');
+      if (!scope) assertPrivateInstanceUse(row, '修改回收时间');
+      if (row.status !== 'running' || !row.ownerUserId || !['opentofu', 'ecs-native'].includes(row.resourceSummary?.mode ?? '')) {
+        throw new ConflictException('修改回收时间只支持已创建的运行中 OpenStack 实例，不支持 dry-run 或正在销毁的实例。');
+      }
+      if (!row.expiresAt || row.expiresAt.getTime() <= Date.now() + 5 * 60_000) {
+        throw new ConflictException('实例已到期或距原回收时间不足 5 分钟，不能再改期。');
+      }
+      if (row.powerControl?.schedule?.status === 'scheduled') {
+        throw new ConflictException('已有启停预约，请先取消预约，修改回收时间后重新预约。');
+      }
+      if (row.powerControl?.phase || row.powerControl?.state === 'unknown') {
+        throw new ConflictException('上次电源操作尚未确认，请先核验原任务。');
+      }
+      const activeJobs = await this.repository.listProvisionJobs(row.id);
+      if (activeJobs.some(active)) {
+        throw new ConflictException('实例有活动任务，请等待完成后操作。');
+      }
+      await this.power.assertNotPacking(this.repository, row.id);
+      const source = row.instanceMode === 'single' ? row.singleInstanceConfig : row.resourceSummary?.executionContext;
+      if (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId) {
+        throw new ConflictException('缺少原冻结云账号和地域，不能修改回收时间。');
+      }
+      let teaching: TeachingPowerBinding | undefined;
+      if (scope) {
+        teaching = await (this.power as unknown as {
+          teaching?: {
+            withWorkspaceTiming: (
+              actorId: string,
+              scope: unknown,
+              id: string,
+              timing: 'expiry',
+              work: (tx: AdminRepository, current: RangeInstanceRecord, binding?: TeachingPowerBinding) => Promise<TeachingPowerBinding | undefined>,
+              options?: { classTiming?: boolean },
+            ) => Promise<TeachingPowerBinding | undefined>;
+          };
+        }).teaching!.withWorkspaceTiming(actor.id, scope, row.id, 'expiry', async (_tx, current, binding) => {
+          if (current.updatedAt.valueOf() !== row.updatedAt.valueOf()) throw new ConflictException('实例已变化，请重新核对。');
+          if (binding && Date.parse(at) > Date.parse(binding.deadline)) {
+            throw new ConflictException('所选时间超过本轮作答、班级或任务的有效期限。');
+          }
+          return binding;
+        }, { classTiming: target.classTiming });
+      }
+      const hostIds = row.resourceSummary?.hostIds ?? {};
+      const nodes = (row.runtimeTopologyGraph as { nodes?: Array<{ id: string; label?: string }> } | null)?.nodes;
+      const hosts = Object.entries(hostIds).map(([nodeId, instanceId]) => ({
+        nodeId,
+        name: nodes?.find((n) => n.id === nodeId)?.label ?? row.name,
+        instanceId,
+        sourceJobId: row.lastJobId ?? '',
+        tagJobId: row.lastJobId ?? '',
+        autoReleaseTime: null,
+        networkDigest: 'openstack-db-only',
+        diskIds: [],
+        originalStatus: 'Running',
+        originalStoppedMode: null,
+      }));
+      rawPlans.push({
+        version: 1,
+        provider: 'openstack',
+        target,
+        instanceId: row.id,
+        instanceName: row.name,
+        instanceMode: row.instanceMode,
+        cloudWorkspaceId: row.cloudWorkspaceId ?? requireCurrentCloudWorkspaceId(),
+        ownerUserId: row.ownerUserId,
+        cloudAccountContextId: source.cloudAccountContextId,
+        accountUid: source.cloudAccountUid,
+        regionId: source.regionId,
+        sourceDigest: powerSourceDigest(row),
+        expiresAt: row.expiresAt.toISOString(),
+        hosts,
+        previousJobId: row.lastJobId,
+        ...(teaching ? { teaching } : {}),
+        ...(scope ? { workspaceTiming: 'expiry' as const } : {}),
+      });
+    }
+
+    const sourceVersions = candidates.map(powerSourceVersion);
+    const plans: ExpiryPlan[] = rawPlans
+      .filter((plan) => plan.expiresAt !== at)
+      .map((plan) => ({
+        ...plan,
+        requestedExpiresAt: at,
+        effectiveExpiresAt: at,
+        cloudReleaseAt: at,
+      }));
+    if (!plans.length) throw new ConflictException('所选实例已是该回收时间，无需重复修改。');
+    const allSkipped = [
+      ...skipped,
+      ...rawPlans
+        .filter((plan) => plan.expiresAt === at)
+        .map((plan) => ({ id: plan.instanceId, name: plan.instanceName, reason: '回收时间未变化' })),
+    ];
+    const planDigest = powerHash({ target, at, plans, sourceVersions });
+    return {
+      target,
+      expiresAt: at,
+      planDigest,
+      plans,
+      sourceVersions,
+      skipped: allSkipped,
+      warnings: [
+        'OpenStack 私有云实例无云端定时释放器，修改后直接更新平台回收时间，到期由平台自动触发 OpenTofu destroy。',
+        '仅修改回收时间，不重启实例，不更改网络、磁盘或登录信息。',
+      ],
+    };
+  }
+
   private async step(job: ProvisionJobRecord, stepName: string, status: 'succeeded' | 'failed', message: string) {
     await this.repository.createProvisionJobStepLog({ jobId: job.id, stepName, status, message });
   }

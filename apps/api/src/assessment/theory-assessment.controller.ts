@@ -116,7 +116,7 @@ export class LearningTheoryAssessmentController {
   attempt(@Req() request: AuthenticatedPlatformRequest, @Param('attemptId') attemptId: string) { return this.assessment.attempt(request, attemptId); }
 
   @Get('attempts/:attemptId/questions/:questionId/attachments/:attachmentId')
-  @Header('Cache-Control', 'no-store') @Header('X-Content-Type-Options', 'nosniff')
+  @Header('Cache-Control', 'private, no-store') @Header('X-Content-Type-Options', 'nosniff')
   async attachment(@Req() request: AuthenticatedPlatformRequest, @Param('attemptId') attemptId: string,
     @Param('questionId') questionId: string, @Param('attachmentId') attachmentId: string) {
     const file = await this.assessment.attachment(request, attemptId, questionId, attachmentId);

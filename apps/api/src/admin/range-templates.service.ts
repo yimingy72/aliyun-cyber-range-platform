@@ -26,6 +26,7 @@ import { SystemConfigService } from './system-config.service';
 import {
   assertIpv4AddressInCidr,
   resolveAlibabaCloudVpcCidrs,
+  resolveOpenStackVpcCidrs,
 } from '../provisioning/alibaba-cloud-vpc-cidrs';
 
 type ExistingRangeTemplate = NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>;
@@ -55,6 +56,13 @@ type CreateRangeTemplateRequest = TemplateTopologyPayload & {
 const INTERNAL_TEMPLATE_VERSION = 'v1';
 const INTERNAL_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/alicloud-enterprise-range';
 const TENCENT_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/tencentcloud-enterprise-range';
+const OPENSTACK_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/openstack-enterprise-range';
+
+function resolveTemplateModulePath(cloudProvider: string): string {
+  if (cloudProvider === 'tencent_cloud') return TENCENT_TEMPLATE_MODULE_PATH;
+  if (cloudProvider === 'openstack') return OPENSTACK_TEMPLATE_MODULE_PATH;
+  return INTERNAL_TEMPLATE_MODULE_PATH;
+}
 
 @Injectable()
 export class RangeTemplatesService {
@@ -136,7 +144,7 @@ export class RangeTemplatesService {
       version: INTERNAL_TEMPLATE_VERSION,
       cloudProvider,
       iacType: 'opentofu',
-      modulePathOrRef: cloudProvider === 'tencent_cloud' ? TENCENT_TEMPLATE_MODULE_PATH : INTERNAL_TEMPLATE_MODULE_PATH,
+      modulePathOrRef: resolveTemplateModulePath(cloudProvider),
       ...topology,
       variableSchema: input.variableSchema ?? {},
       outputSchema: input.outputSchema ?? {},
@@ -528,13 +536,13 @@ export class RangeTemplatesService {
     currentUser?: AuthenticatedUser,
     sourceGraph?: Record<string, unknown> | null,
   ): Promise<TemplateTopologyPayload> {
-    this.validateTopologySpec(input.topologySpec);
+    const workspaceScope = getCurrentCloudWorkspaceScope();
+    const cloudProvider = workspaceScope && !('system' in workspaceScope) ? workspaceScope.provider : 'alibaba_cloud';
+    this.validateTopologySpec(input.topologySpec, cloudProvider);
     const selections = await this.assertTopologyGraphEcsImageSelections(input.topologyGraph, currentUser, input.topologySpec);
     const regionId = Object.values(selections)[0]?.regionId;
     const systemDefaults = this.systemConfigService ? await this.getTemplatePlacementDefaults(regionId) : null;
-    const workspaceScope = getCurrentCloudWorkspaceScope();
-    const cloudProvider = workspaceScope && !('system' in workspaceScope) ? workspaceScope.provider : 'alibaba_cloud';
-    const modulePathOrRef = cloudProvider === 'tencent_cloud' ? TENCENT_TEMPLATE_MODULE_PATH : INTERNAL_TEMPLATE_MODULE_PATH;
+    const modulePathOrRef = resolveTemplateModulePath(cloudProvider);
     const scenarioMetadata =
       input.scenarioTemplateSpec.metadata &&
       typeof input.scenarioTemplateSpec.metadata === 'object' &&
@@ -706,7 +714,20 @@ export class RangeTemplatesService {
     input: TemplateTopologyPayload,
     currentUser?: AuthenticatedUser,
   ) {
-    this.validateTopologySpec(input.topologySpec);
+    const scenarioMetadata =
+      input.scenarioTemplateSpec?.metadata &&
+      typeof input.scenarioTemplateSpec.metadata === 'object' &&
+      !Array.isArray(input.scenarioTemplateSpec.metadata)
+        ? (input.scenarioTemplateSpec.metadata as Record<string, unknown>)
+        : null;
+    const workspaceScope = getCurrentCloudWorkspaceScope();
+    const cloudProvider =
+      typeof scenarioMetadata?.cloudProvider === 'string'
+        ? scenarioMetadata.cloudProvider
+        : workspaceScope && !('system' in workspaceScope)
+          ? workspaceScope.provider
+          : undefined;
+    this.validateTopologySpec(input.topologySpec, cloudProvider);
     this.validateOptionalJsonObject(input.topologyGraph, 'topologyGraph');
     this.validateOptionalJsonObject(input.scenarioTemplateSpec, 'scenarioTemplateSpec');
     this.validateOptionalJsonObject(input.compiledProvisionSpec, 'compiledProvisionSpec');
@@ -717,6 +738,7 @@ export class RangeTemplatesService {
       compiledProvisionSpec: input.compiledProvisionSpec,
       topologySpec: input.topologySpec,
       compiledSpec: input.compiledSpec as RangeTemplateCompiledSpec,
+      cloudProvider,
     });
   }
 
@@ -774,8 +796,8 @@ export class RangeTemplatesService {
     };
   }
 
-  private validateTopologySpec(topologySpec: RangeTemplateTopologySpec) {
-    this.resolveSecondaryVpcCidrs(topologySpec);
+  private validateTopologySpec(topologySpec: RangeTemplateTopologySpec, cloudProvider?: string) {
+    this.resolveSecondaryVpcCidrs(topologySpec, cloudProvider);
     const zoneKeys = new Set<string>();
     const networkZoneCidrs = new Map<string, string>();
     const hostKeys = new Set<string>();
@@ -802,15 +824,29 @@ export class RangeTemplatesService {
       hostKeys.add(host.key);
     }
 
-    if (!hostKeys.has(topologySpec.publicEntry.hostKey)) {
+    const containerKeys = new Set(
+      Array.isArray((topologySpec as { containers?: Array<{ key?: string }> }).containers)
+        ? ((topologySpec as { containers?: Array<{ key?: string }> }).containers ?? [])
+            .map((c) => c?.key)
+            .filter((k): k is string => typeof k === 'string' && Boolean(k))
+        : [],
+    );
+
+    if (!hostKeys.has(topologySpec.publicEntry.hostKey) && !containerKeys.has(topologySpec.publicEntry.hostKey)) {
       throw new BadRequestException(
         `Public entry host does not exist in hosts: ${topologySpec.publicEntry.hostKey}`,
       );
     }
   }
 
-  private resolveSecondaryVpcCidrs(topologySpec: RangeTemplateTopologySpec) {
+  private resolveSecondaryVpcCidrs(topologySpec: RangeTemplateTopologySpec, cloudProvider?: string) {
     try {
+      if (cloudProvider === 'openstack') {
+        return resolveOpenStackVpcCidrs({
+          vpcCidr: topologySpec.vpcCidr,
+          networkZoneCidrs: topologySpec.networkZones.map((zone) => zone.cidr),
+        });
+      }
       return resolveAlibabaCloudVpcCidrs({
         vpcCidr: topologySpec.vpcCidr,
         networkZoneCidrs: topologySpec.networkZones.map((zone) => zone.cidr),
@@ -1021,6 +1057,7 @@ export class RangeTemplatesService {
 
     const zoneKeys = new Set<string>();
     const hostKeys = new Set<string>();
+    const containerKeys = new Set<string>();
 
     for (const zoneValue of networkZones) {
       const zone = this.readJsonObject(zoneValue, 'scenarioTemplateSpec.networkZones[]');
@@ -1049,9 +1086,29 @@ export class RangeTemplatesService {
       hostKeys.add(hostKey);
     }
 
+    const containers = Array.isArray(scenarioTemplateSpec.containers) ? scenarioTemplateSpec.containers : [];
+    for (const containerValue of containers) {
+      const container = this.readJsonObject(containerValue, 'scenarioTemplateSpec.containers[]');
+      const containerKey = this.readRequiredString(container.key, 'scenarioTemplateSpec.containers[].key');
+      const zoneKey = this.readRequiredString(
+        container.zoneKey,
+        `scenarioTemplateSpec.containers[${containerKey}].zoneKey`,
+      );
+
+      if (hostKeys.has(containerKey) || containerKeys.has(containerKey)) {
+        throw new BadRequestException(`Duplicate scenario container key: ${containerKey}`);
+      }
+
+      if (!zoneKeys.has(zoneKey)) {
+        throw new BadRequestException(`Scenario container ${containerKey} references unknown network zone: ${zoneKey}`);
+      }
+
+      containerKeys.add(containerKey);
+    }
+
     const entryHostKey = this.readRequiredString(topology.entryHostKey, 'scenarioTemplateSpec.topology.entryHostKey');
 
-    if (!hostKeys.has(entryHostKey)) {
+    if (!hostKeys.has(entryHostKey) && !containerKeys.has(entryHostKey)) {
       throw new BadRequestException(`Scenario entry host does not exist in hosts: ${entryHostKey}`);
     }
   }
@@ -1074,6 +1131,7 @@ export class RangeTemplatesService {
       compiledProvisionSpec,
       topologySpec,
       compiledSpec,
+      cloudProvider: existingTemplate.cloudProvider,
     });
   }
 
@@ -1082,15 +1140,25 @@ export class RangeTemplatesService {
     compiledProvisionSpec?: Record<string, unknown> | null;
     topologySpec?: RangeTemplateTopologySpec | null;
     compiledSpec?: RangeTemplateCompiledSpec | null;
+    cloudProvider?: string;
   }) {
     const { scenarioTemplateSpec, compiledProvisionSpec, topologySpec, compiledSpec } = input;
+    const scenarioMeta =
+      scenarioTemplateSpec?.metadata &&
+      typeof scenarioTemplateSpec.metadata === 'object' &&
+      !Array.isArray(scenarioTemplateSpec.metadata)
+        ? (scenarioTemplateSpec.metadata as Record<string, unknown>)
+        : null;
+    const effectiveCloudProvider =
+      input.cloudProvider ??
+      (typeof scenarioMeta?.cloudProvider === 'string' ? scenarioMeta.cloudProvider : undefined);
 
     if (scenarioTemplateSpec) {
       this.validateScenarioTemplateSpec(scenarioTemplateSpec);
     }
 
     if (topologySpec) {
-      this.validateTopologySpec(topologySpec);
+      this.validateTopologySpec(topologySpec, effectiveCloudProvider);
     }
 
     if (compiledProvisionSpec) {
@@ -1120,6 +1188,7 @@ export class RangeTemplatesService {
 
     const zoneKeys = new Set<string>();
     const hostKeys = new Set<string>();
+    const containerKeys = new Set<string>();
     const natGatewayKeys = new Set<string>();
     const eipKeys = new Set<string>();
 
@@ -1140,6 +1209,24 @@ export class RangeTemplatesService {
       hostKeys.add(hostKey);
     }
 
+    const containers = Array.isArray(compiledProvisionSpec.containers) ? compiledProvisionSpec.containers : [];
+    for (const containerValue of containers) {
+      const container = this.readJsonObject(containerValue, 'compiledProvisionSpec.containers[]');
+      const containerKey = this.readRequiredString(container.key, 'compiledProvisionSpec.containers[].key');
+      const zoneKey = this.readRequiredString(
+        container.zoneKey,
+        `compiledProvisionSpec.containers[${containerKey}].zoneKey`,
+      );
+
+      if (!zoneKeys.has(zoneKey)) {
+        throw new BadRequestException(
+          `Compiled provision container ${containerKey} references unknown network zone: ${zoneKey}`,
+        );
+      }
+
+      containerKeys.add(containerKey);
+    }
+
     for (const natGatewayValue of natGateways) {
       const natGateway = this.readJsonObject(natGatewayValue, 'compiledProvisionSpec.natGateways[]');
       natGatewayKeys.add(this.readRequiredString(natGateway.key, 'compiledProvisionSpec.natGateways[].key'));
@@ -1152,7 +1239,7 @@ export class RangeTemplatesService {
 
     const entryHostKey = this.readRequiredString(topology.entryHostKey, 'compiledProvisionSpec.topology.entryHostKey');
 
-    if (!hostKeys.has(entryHostKey)) {
+    if (!hostKeys.has(entryHostKey) && !containerKeys.has(entryHostKey)) {
       throw new BadRequestException(`Compiled provision entry host does not exist in hosts: ${entryHostKey}`);
     }
 
@@ -1187,7 +1274,7 @@ export class RangeTemplatesService {
       );
       const eipKey = this.readRequiredString(dnatEntry.eipKey, 'compiledProvisionSpec.dnatEntries[].eipKey');
 
-      if (!hostKeys.has(hostKey)) {
+      if (!hostKeys.has(hostKey) && !containerKeys.has(hostKey)) {
         throw new BadRequestException(`Compiled provision DNAT entry references unknown host: ${hostKey}`);
       }
 
@@ -1272,6 +1359,13 @@ export class RangeTemplatesService {
     const issues: string[] = [];
     const zoneKeys = new Set(topologySpec.networkZones.map((zone) => zone.key));
     const hostKeys = new Set(topologySpec.hosts.map((host) => host.key));
+    const containerKeys = new Set(
+      Array.isArray((topologySpec as { containers?: Array<{ key?: string }> }).containers)
+        ? ((topologySpec as { containers?: Array<{ key?: string }> }).containers ?? [])
+            .map((container) => container.key)
+            .filter((key): key is string => typeof key === 'string' && key.length > 0)
+        : [],
+    );
     const switchResourcesByZoneKey = new Map<string, Record<string, unknown>>();
     const hostResourcesById = new Map<string, Record<string, unknown>>();
     const natGatewayResourcesById = new Map<string, Record<string, unknown>>();
@@ -1444,7 +1538,7 @@ export class RangeTemplatesService {
 
         if (!backendHostKey) {
           issues.push(`Compiled DNAT entry is missing backendHostKey: ${resource.id}`);
-        } else if (!hostKeys.has(backendHostKey)) {
+        } else if (!hostKeys.has(backendHostKey) && !containerKeys.has(backendHostKey)) {
           issues.push(`Compiled DNAT entry references unknown backend host target: ${backendHostKey}`);
         }
       }
