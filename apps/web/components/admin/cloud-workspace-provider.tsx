@@ -4,7 +4,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { fetchCurrentCloudWorkspace, switchCloudWorkspace } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { readCloudWorkspaceSelection, readStoredCloudWorkspaceSelection, setCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
-import type { AdminProfile, CloudWorkspaceView } from '@/lib/admin-types';
+import type { AdminProfile, CloudProvider, CloudWorkspaceView } from '@/lib/admin-types';
 import { readAdminSession, writeAdminSession } from '@/lib/admin-auth-storage';
 import { isUnauthorizedAdminError } from '@/lib/admin-screen';
 import { readAdminOidcTokenExpiresAt } from '@/lib/admin-oidc';
@@ -25,7 +25,11 @@ type WorkspaceContext = {
 
 const CloudWorkspaceContext = createContext<WorkspaceContext | null>(null);
 export function useCloudWorkspace() { return useContext(CloudWorkspaceContext); }
-export function cloudProviderLabel(provider: CloudWorkspaceView['provider']) { return provider === 'tencent_cloud' ? '腾讯云' : '阿里云'; }
+export function cloudProviderLabel(provider: CloudProvider) {
+  if (provider === 'tencent_cloud') return '腾讯云';
+  if (provider === 'openstack') return 'OpenStack';
+  return '阿里云';
+}
 
 function authorizationKey(profile: AdminProfile | null, verified: AdminProfile | null = null) {
   if (!profile) return '';

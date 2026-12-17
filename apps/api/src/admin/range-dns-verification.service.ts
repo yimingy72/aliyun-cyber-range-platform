@@ -5,9 +5,13 @@ import { validateHostDnsConfig } from '@aliyun-cyber-range/scenario-runtime/comp
 import { ADMIN_REPOSITORY, type AdminRepository, type RangeInstanceRecord } from './admin.repository';
 import { runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 import { TeachingMaintenanceAccess } from '../teaching/teaching-maintenance-access';
-import { runInCloudWorkspace } from '../auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceScope, runInCloudWorkspace } from '../auth/cloud-workspace-scope';
 import { SystemConfigService } from './system-config.service';
-import { DnsGuestCommandClient } from './dns-guest-command-client';
+import {
+  DnsGuestCommandClient,
+  OPENSTACK_DNS_UNSUPPORTED_CODE,
+  OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+} from './dns-guest-command-client';
 import { buildWindowsDnsConfigurationScript, buildWindowsDnsVerificationScript, windowsDnsPolicyHash, type WindowsDnsTarget } from '../provisioning/renderers/guest-dns-scripts';
 import { publicDnsVerification, type RangeDnsVerification, type DnsInterfaceView } from './range-dns-types';
 
@@ -85,14 +89,41 @@ export class RangeDnsVerificationService {
   constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository,
     private readonly config: SystemConfigService, @Optional() client?: DnsGuestCommandClient, @Optional() private readonly maintenance?: TeachingMaintenanceAccess) { this.client = client ?? new DnsGuestCommandClient(); }
 
-  scheduleAll(id: string, jobId: string, workspaceId: string | null | undefined) {
+  scheduleAll(
+    id: string,
+    jobId: string,
+    workspaceId: string | null | undefined,
+    options?: { provider?: string; guestDnsCommand?: boolean },
+  ) {
+    const scope = getCurrentCloudWorkspaceScope();
+    const provider = options?.provider ?? (scope && !('system' in scope) ? scope.provider : undefined);
+    if (options?.guestDnsCommand === false || provider === 'openstack') {
+      // OpenStack private clouds have no guest command agent; skip background scheduling cleanly.
+      return { skipped: true as const, reason: OPENSTACK_DNS_UNSUPPORTED_CODE };
+    }
     // Guest readers have their own bounded queue, so Windows readiness never occupies a cloud provisioning slot.
-    this.automaticQueue = this.automaticQueue.then(() => runInExecutionCloudWorkspace(this.config, workspaceId,
-      () => this.verifyAll(id, jobId))).catch(() => undefined);
+    this.automaticQueue = this.automaticQueue
+      .then(async () => {
+        await runInExecutionCloudWorkspace(this.config, workspaceId, async () => {
+          await this.verifyAll(id, jobId);
+        });
+      })
+      .catch(() => undefined);
+    return { skipped: false as const };
   }
 
   async verifyAll(id: string, jobId: string) {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (scope && !('system' in scope) && scope.provider === 'openstack') {
+      return { skipped: true as const, reason: OPENSTACK_DNS_UNSUPPORTED_CODE };
+    }
     const range = await this.repository.getRangeInstanceById(id);
+    if (
+      range?.cloudProvider === 'openstack' ||
+      range?.resourceSummary?.executionContext?.provider === 'openstack'
+    ) {
+      return { skipped: true as const, reason: OPENSTACK_DNS_UNSUPPORTED_CODE };
+    }
     const nodes = Array.isArray(range?.runtimeTopologyGraph?.nodes) ? range!.runtimeTopologyGraph!.nodes.map(record).filter(node => node.kind === 'ecs' && node.dns) : [];
     // Two readers at a time; neither this method nor its client has a create/destroy path.
     for (let offset = 0; offset < nodes.length; offset += 2) await Promise.all(nodes.slice(offset, offset + 2).map(async node => {
@@ -112,6 +143,12 @@ export class RangeDnsVerificationService {
     if (!this.maintenance) throw new ForbiddenException('教学 DNS 权限暂不可核验。');
     const check = () => this.maintenance!.check(actorId, workspaceId, id, 'range', 'teaching.instance.topology_write', hostKey);
     const { source, scope } = await check();
+    if (source.provider === 'openstack') {
+      throw new ConflictException({
+        code: OPENSTACK_DNS_UNSUPPORTED_CODE,
+        message: OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+      });
+    }
     return runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, actorUserId: actorId, accountUid: source.cloudAccountUid,
       provider: source.provider, cloudAccountContextId: source.cloudAccountContextId }, async () => {
       const guard = async (range: RangeInstanceRecord) => {
@@ -130,6 +167,15 @@ export class RangeDnsVerificationService {
     if (guard) await guard(range);
     else if (!actor || actor.role !== 'admin' && range.ownerUserId !== actor.id) throw new ForbiddenException('Range instance access denied');
     if (range.instanceMode !== 'range' || range.status !== 'running' || range.resourceSummary?.mode !== 'opentofu') throw new ConflictException('只能核验运行中的真实编排实例。');
+    if (
+      range.cloudProvider === 'openstack' ||
+      range.resourceSummary?.executionContext?.provider === 'openstack'
+    ) {
+      throw new ConflictException({
+        code: OPENSTACK_DNS_UNSUPPORTED_CODE,
+        message: OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+      });
+    }
     if ((await this.repository.listProvisionJobs(id)).some(job => job.id !== ownJobId && ['pending', 'running'].includes(job.status))) throw new ConflictException('实例正在执行编排操作，请稍后核验。');
     const instanceId = range.resourceSummary.hostIds?.[hostKey];
     if (!instanceId) throw new NotFoundException('Range host not found');

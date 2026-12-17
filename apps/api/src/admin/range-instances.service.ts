@@ -16,6 +16,7 @@ import { publicPowerControl, type InstancePowerControl } from './instance-power-
 import { rangePackedImageArtifactSummaries } from './packed-image-diagnostic';
 import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
 import { assertTencentOwnedInstance, describeTencentInstances } from './tencent-cloud-resources';
+import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 
 import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll, instanceHistoryJobs, listAllReadableInstanceOwners } from './instance-list-owner';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
@@ -52,6 +53,8 @@ import { buildRangeRecoverySummary } from './range-instance-recovery';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import type { TeachingTemplateSource } from '../teaching/teaching-template-source';
 import { CidrPoolService } from '../provisioning/cidr-pool.service';
+import { PlatformPortMappingService, type PlatformAccessEntry } from './platform-port-mapping.service';
+import type { OpenStackTargetAccessMode } from './openstack-types';
 import { ProvisioningWorkerService } from '../provisioning/provisioning-worker.service';
 import { TeachingEnvironmentClosureService } from '../provisioning/teaching-environment-closure.service';
 import { assertPlatformExpirationSupportsCloudDeadline } from '../provisioning/cloud-release-deadlines';
@@ -78,6 +81,7 @@ export class RangeInstancesService {
     @Optional() private readonly rangeNetworkDiagnosticsService?: RangeNetworkDiagnosticsService,
     @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
     @Optional() private readonly teachingAccess?: TeachingMaintenanceAccess,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {}
 
   async list(currentUser?: AuthenticatedUser, view: 'active' | 'history' = 'active', owner?: string, filterInput: InstanceListFilterInput = {}) {
@@ -91,11 +95,21 @@ export class RangeInstancesService {
       && (filter.source === 'all' || instanceListSource(instance) === filter.source)
       && isRangeInstanceHistoryStatus(instance.status) === (view === 'history'));
     const missingNames = [...new Set(matchingInstances.flatMap(row => row.templateId && !row.templateNameSnapshot?.trim() ? [row.templateId] : []))];
-    const [templates, receipts, contexts, jobs] = await Promise.all([
+    const openStackRangeIds = matchingInstances.filter((row) => row.cloudProvider === 'openstack').map((row) => row.id);
+    const currentWorkspaceId = getCurrentCloudWorkspaceId() ?? null;
+    const [templates, receipts, contexts, jobs, openStackPortState] = await Promise.all([
       missingNames.length ? this.adminRepository.listRangeTemplateNames(missingNames) : [],
       this.adminRepository.listRangeLaunchReceipts(accessibleInstances.map(row => row.id)),
       instanceTeachingContexts(this.adminRepository, matchingInstances, isManager || hasWorkspaceInstanceReadAll(currentUser, 'range')),
       instanceHistoryJobs(this.adminRepository, 'range', currentUser, matchingInstances, view === 'history' && filterInput.historyJobs === true),
+      openStackRangeIds.length > 0 && currentWorkspaceId && this.portMappings
+        ? Promise.all([
+            this.portMappings.resolveWorkspaceAccessConfig(currentWorkspaceId),
+            this.portMappings.listActiveMappingsForResources(currentWorkspaceId, ['range_dnat', 'range_vm'], openStackRangeIds),
+          ])
+            .then(([cfg, grouped]) => ({ targetAccessMode: cfg.targetAccessMode, grouped }))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
     const templateNameById = new Map(templates.map(template => [template.id, template.name?.trim() || template.slug]));
     const batches = rangeLaunchBatches(accessibleInstances, receipts);
@@ -114,8 +128,16 @@ export class RangeInstancesService {
         const teaching = isTeachingRange(instance);
         const readOnly = Boolean(currentUser && !isManager && (instance.ownerUserId !== currentUser.id || teaching));
         const row = toRangeInstanceListItem(instance, templateNameById);
+        const isOpenStack = instance.cloudProvider === 'openstack';
+        const targetAccessMode: OpenStackTargetAccessMode =
+          isOpenStack && openStackPortState ? openStackPortState.targetAccessMode : 'direct_fip';
+        const platformPortMappings: PlatformAccessEntry[] =
+          !readOnly && isOpenStack && openStackPortState
+            ? openStackPortState.grouped.get(instance.id) ?? []
+            : [];
         return {
           ...row,
+          ...(isOpenStack ? { targetAccessMode, accessMode: targetAccessMode, platformPortMappings } : {}),
           ...(readOnly ? { powerControl: null, dnatPublicIp: null, errorSummary: null, readOnly: true } : {}),
           ...(readOnly && teaching ? { templateId: null, templateNameSnapshot: null, lastJobId: null } : {}),
           ...(jobs ? { historyJobs: jobs.get(instance.id) ?? [] } : {}),
@@ -172,10 +194,30 @@ export class RangeInstancesService {
     const contexts = await instanceTeachingContexts(this.adminRepository, [instance], isManager || readAllAllowed);
     const source = instanceListSource({ teachingAttemptId, teachingPaperItemId });
     const canReadCredentials = source === 'private' && (currentUser?.rbacMode !== 'enforce' || isManager || !!currentUser.permissions?.includes('range.credentials.read'));
+    let openStackPortAccess:
+      | { targetAccessMode: OpenStackTargetAccessMode; accessMode: OpenStackTargetAccessMode; platformPortMappings: PlatformAccessEntry[] }
+      | undefined;
+    const detailWsId = instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
+    if (instance.cloudProvider === 'openstack' && detailWsId && this.portMappings) {
+      const [cfg, grouped] = await Promise.all([
+        this.portMappings.resolveWorkspaceAccessConfig(detailWsId),
+        canReadCredentials
+          ? this.portMappings.listActiveMappingsForResources(detailWsId, ['range_dnat', 'range_vm'], [instance.id])
+          : Promise.resolve(new Map<string, PlatformAccessEntry[]>()),
+      ]).catch(() => [null, null] as const);
+      if (cfg && grouped) {
+        openStackPortAccess = {
+          targetAccessMode: cfg.targetAccessMode,
+          accessMode: cfg.targetAccessMode,
+          platformPortMappings: canReadCredentials ? (grouped.get(instance.id) ?? []) : [],
+        };
+      }
+    }
     return {
       ...await this.withCreatorUsername(detail),
       runtimeCredentials: canReadCredentials ? detail.runtimeCredentials : null,
       accessEntry: canReadCredentials ? detail.accessEntry : null,
+      ...(openStackPortAccess ?? {}),
       source,
       teachingContext: contexts.get(instance.id) ?? null,
       powerControl: publicPowerControl(hydrated.powerControl),
@@ -202,10 +244,28 @@ export class RangeInstancesService {
     }
 
     assertPrivateInstanceUse(instance, '从通用入口读取凭据');
+    let openStackPortAccess:
+      | { targetAccessMode: OpenStackTargetAccessMode; accessMode: OpenStackTargetAccessMode; platformPortMappings: PlatformAccessEntry[] }
+      | undefined;
+    const accessWsId = instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
+    if (instance.cloudProvider === 'openstack' && accessWsId && this.portMappings) {
+      const [cfg, grouped] = await Promise.all([
+        this.portMappings.resolveWorkspaceAccessConfig(accessWsId),
+        this.portMappings.listActiveMappingsForResources(accessWsId, ['range_dnat', 'range_vm'], [instance.id]),
+      ]).catch(() => [null, null] as const);
+      if (cfg && grouped) {
+        openStackPortAccess = {
+          targetAccessMode: cfg.targetAccessMode,
+          accessMode: cfg.targetAccessMode,
+          platformPortMappings: grouped.get(instance.id) ?? [],
+        };
+      }
+    }
     return {
       id: instance.id,
       runtimeCredentials: instance.runtimeCredentials ?? null,
       accessEntry: instance.accessEntry ?? null,
+      ...(openStackPortAccess ?? {}),
     };
   }
 
@@ -376,9 +436,29 @@ export class RangeInstancesService {
       const scope = getCurrentCloudWorkspaceScope();
       if (scope && !('system' in scope)) {
         account = await this.systemConfigService.getExecutionAccountContext({ regionId: imageRegion ?? specRegion ?? undefined });
-        if (account.provider !== template.cloudProvider || (frozen?.defaultZoneId && frozen.defaultZoneId !== account.defaultZoneId)) {
+        if (
+          account.provider !== template.cloudProvider ||
+          (account.provider !== 'openstack' && frozen?.defaultZoneId && frozen.defaultZoneId !== account.defaultZoneId)
+        ) {
           throw new ConflictException('模板记录的云厂商或可用区与镜像执行配置不一致，请核对模板。');
         }
+      }
+    }
+    if (
+      template.cloudProvider === 'openstack' &&
+      account?.providerConfig &&
+      topologyHasDnatEntries({
+        compiledProvisionSpec: runtimeCompiledProvisionSpec,
+        compiledSpec: sourceCompiledSpec,
+        topologyGraph: sourceTopologyGraph,
+      })
+    ) {
+      const osClient = createOpenStackClientForProvisioning(account);
+      const supported = await osClient.hasExtension('floating-ip-port-forwarding', account.defaultRegion);
+      if (!supported) {
+        throw new ConflictException(
+          '当前 OpenStack Neutron 环境未启用 floating-ip-port-forwarding 扩展，无法开通含共享 EIP DNAT 规则的靶场。请改用直绑 Floating IP 或开启 Neutron 端口转发扩展。',
+        );
       }
     }
     const runtimeCredentials = await this.resolveRuntimeCredentials(runtimeScenarioTemplateSpec);
@@ -431,7 +511,7 @@ export class RangeInstancesService {
       const verifyTeaching = this.teachingAccess!.guard(actor.id, id, 'teaching.instance.topology_write', scope);
       const revision = instance.draftRevision ?? 0;
       const runtime = instance.runtimeTopologyGraph;
-      const originalImages = new Map('nodes' in source ? source.nodes.map(node => [node.key, node.imageSource.assetId]) : []);
+      const originalImages = new Map('nodes' in source ? source.nodes.flatMap(node => node.imageSource ? [[node.key, node.imageSource.assetId] as const] : []) : []);
       const allowedSources = new Set((Array.isArray(runtime.nodes) ? runtime.nodes : []).filter(node => node.kind === 'ecs' && originalImages.get(node.id) === node.platformImageAssetId
         && node.platformImageAssetId && Array.isArray(node.nics) && node.nics.length === 1).map(node => String(node.id)));
       const view = (graph: Record<string, unknown>, draftRevision: number, hasDraft: boolean) => ({
@@ -1199,6 +1279,32 @@ export class RangeInstancesService {
         return { nodeStatuses: null, nodeBillingTags: null };
       }
 
+      if (accountContext.provider === 'openstack') {
+        if (!accountContext.providerConfig) return { nodeStatuses: null, nodeBillingTags: null };
+        const client = createOpenStackClientForProvisioning(accountContext);
+        const servers = await Promise.all(
+          Object.entries(hostIds).map(async ([hostKey, serverId]) => [
+            hostKey,
+            await client.getServer(serverId, accountContext.defaultRegion),
+          ] as const),
+        );
+        const mapOpenStackStatus = (status: string) => {
+          const upper = status.trim().toUpperCase();
+          if (upper === 'ACTIVE') return 'Running';
+          if (upper === 'SHUTOFF' || upper === 'SHELVED' || upper === 'SHELVED_OFFLOADED') return 'Stopped';
+          if (upper === 'BUILD' || upper === 'REBOOT' || upper === 'HARD_REBOOT') return 'Starting';
+          return status;
+        };
+        return {
+          nodeStatuses: Object.fromEntries(
+            servers.flatMap(([key, server]) => (server ? [[key, mapOpenStackStatus(server.status)]] : [])),
+          ),
+          nodeBillingTags: Object.fromEntries(
+            servers.flatMap(([key, server]) => (server ? [[key, server.metadata]] : [])),
+          ),
+        };
+      }
+
       if (accountContext.provider === 'tencent_cloud') {
         const details = await describeTencentInstances(accountContext, { instanceIds });
         const byId = new Map(details.map(detail => [detail.instanceId, detail]));
@@ -1438,7 +1544,10 @@ export class RangeInstancesService {
       this.readNonEmptyString(runtimeTopology?.vpcCidr) ??
       this.readNonEmptyString(compiledProvisionTopology?.vpcCidr);
     const declaredProvider = metadata?.cloudProvider ?? sourceTemplate?.cloudProvider;
-    const cloudProvider = declaredProvider === 'alibaba_cloud' || declaredProvider === 'tencent_cloud' ? declaredProvider : null;
+    const cloudProvider =
+      declaredProvider === 'alibaba_cloud' || declaredProvider === 'tencent_cloud' || declaredProvider === 'openstack'
+        ? declaredProvider
+        : null;
     const iacType = metadata?.iacType === 'terraform' || metadata?.iacType === 'opentofu'
       ? metadata.iacType
       : sourceTemplate?.iacType === 'terraform' || sourceTemplate?.iacType === 'opentofu'
@@ -1585,6 +1694,31 @@ function toRangeInstanceListItem(
     errorSummary: instance.errorSummary ?? null,
     dnatPublicIp: instance.accessEntry?.publicIp?.trim() || null,
   };
+}
+
+function topologyHasDnatEntries(input: {
+  compiledProvisionSpec?: Record<string, unknown> | null;
+  compiledSpec?: Record<string, unknown> | RangeTemplateCompiledSpec | null;
+  topologyGraph?: Record<string, unknown> | null;
+}): boolean {
+  const compiledDnat = input.compiledProvisionSpec?.dnatEntries;
+  if (Array.isArray(compiledDnat) && compiledDnat.length > 0) {
+    return true;
+  }
+  const compiledResources = input.compiledSpec && 'resources' in input.compiledSpec ? input.compiledSpec.resources : null;
+  if (Array.isArray(compiledResources) && compiledResources.some((resource) => Boolean(resource && typeof resource === 'object' && (resource as { type?: unknown }).type === 'dnat_entry'))) {
+    return true;
+  }
+  const graphNodes = input.topologyGraph?.nodes;
+  if (Array.isArray(graphNodes) && graphNodes.some((node) => {
+    if (!node || typeof node !== 'object') return false;
+    const record = node as Record<string, unknown>;
+    const data = record.data && typeof record.data === 'object' ? (record.data as Record<string, unknown>) : null;
+    return record.kind === 'dnat' || (Array.isArray(data?.dnatEntries) && data.dnatEntries.length > 0);
+  })) {
+    return true;
+  }
+  return false;
 }
 
 function isRangeInstanceHistoryStatus(status: string) {

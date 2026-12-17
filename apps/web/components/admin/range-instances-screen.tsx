@@ -63,6 +63,10 @@ import { InstanceSourceSelect, InstanceTeachingContext, useInstanceListScope } f
 import { rangeListPermissionSuffix, rangeListReturnHref } from '@/lib/instance-list-source';
 import styles from './instance-list.module.css';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
+import {
+  PlatformMappedEntryCell,
+  isPlatformPortMappingMode,
+} from './shared/platform-port-mappings';
 
 type RangeInstancesScreenProps = {
   apiBaseUrl?: string;
@@ -934,7 +938,9 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                       template: getInstanceTemplateLabel(instance),
                       status: <div className={styles.rangeStatusCell}><InstancePowerBadge instance={instance} /></div>,
                       createdAt: getInstanceCreatedAt(instance),
-                      dnatPublicIp: instance.dnatPublicIp?.trim() || '暂无',
+                      dnatPublicIp: isPlatformPortMappingMode(instance)
+                        ? <PlatformMappedEntryCell entries={instance.platformPortMappings} compactAddressOnly emptyText="暂无" />
+                        : (instance.dnatPublicIp?.trim() || '暂无'),
                       createdBy: instance.createdBy?.trim() || '未记录',
                     };
                     const rowKey = idSuffix ? `${instance.id}${idSuffix}` : (groupId ?? instance.id);
@@ -979,7 +985,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                             {detailAction}
                             {fullAccess && <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={actionScopeKey}
                               target={{ kind: 'range', id: instance.id }} name={getInstanceDisplayName(instance)} label="更多" sources={[instance]}
-                              showPowerActions={canControlInstances && instance.status === 'running' && !workspace?.isReadOnly && workspace?.provider !== 'tencent_cloud'}
+                              showPowerActions={canControlInstances && instance.status === 'running' && !workspace?.isReadOnly && (instance.cloudProvider ?? workspace?.provider) !== 'tencent_cloud' && workspace?.capabilities?.powerControl !== false}
                               disabled={isSubmittingAction !== null} onChanged={retryListLoad}
                               destructive={actionLabel ? <DropdownMenuItem variant="destructive" disabled={workspace?.isReadOnly || Boolean(instance.powerControl?.phase)}
                                 onSelect={() => setConfirmDestroyTarget(instance)}><Trash2 aria-hidden="true" />{actionLabel}</DropdownMenuItem> : undefined}>
@@ -1001,7 +1007,14 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                       ];
                     }
                     const first = group.instances[0];
-                    const publicIps = [...new Set(group.instances.map(instance => instance.dnatPublicIp?.trim()).filter(Boolean))];
+                    const hasPlatformMapped = group.instances.some(instance => isPlatformPortMappingMode(instance));
+                    const publicIps = hasPlatformMapped
+                      ? [...new Set(group.instances.flatMap(instance =>
+                          isPlatformPortMappingMode(instance)
+                            ? (instance.platformPortMappings ?? []).map(entry => entry.accessAddress)
+                            : (instance.dnatPublicIp?.trim() ? [instance.dnatPublicIp.trim()] : []),
+                        ))]
+                      : [...new Set(group.instances.map(instance => instance.dnatPublicIp?.trim()).filter(Boolean))];
                     const endedAt = group.instances.map(instance => jobsByInstanceId.get(instance.id))
                       .map(job => job?.finishedAt ?? job?.startedAt).filter((value): value is string => Boolean(value))
                       .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
@@ -1024,7 +1037,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                         createdBy: first.createdBy?.trim() || '未记录',
                         template: getInstanceTemplateLabel(first),
                         status: <div className={styles.rangeStatusCell}><BatchStatusBadges instances={group.instances} /></div>,
-                        dnatPublicIp: <span title={publicIps.join('、')}>{publicIps.length ? `${publicIps.length} 个公网入口` : '暂无'}</span>,
+                        dnatPublicIp: <span title={publicIps.join('、')}>{publicIps.length ? `${publicIps.length} 个${hasPlatformMapped ? '映射入口' : '公网入口'}` : '暂无'}</span>,
                         createdAt: getInstanceCreatedAt(first),
                         timeRange: <CompactTimeRange startAt={first.createdAt ?? null} endAt={endedAt ?? null} canReadEnd={canReadJobs} unavailableNode={historyJobUnavailable} />,
                         duration: canReadJobs ? getDurationLabel(first.createdAt, endedAt) : historyJobUnavailable,
@@ -1032,7 +1045,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                             {fullBatchAccess && <Button aria-label={`导出批次 ${group.name}`} onClick={() => openExport(group)} size="sm" type="button" variant="outline">导出</Button>}
                             {fullBatchAccess && listMode === 'active' && first.launchBatch && (source === 'all' || group.instances.length === group.quantity) && (canControlInstances || canDestroyInstances) ? <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={actionScopeKey}
                               target={{ kind: 'range_batch', id: first.launchBatch.id }} name={group.name} label="更多" sources={group.instances}
-                              showPowerActions={canControlInstances && workspace?.provider !== 'tencent_cloud'} disabled={workspace?.isReadOnly || isSubmittingAction !== null} onChanged={retryListLoad}
+                              showPowerActions={canControlInstances && workspace?.provider !== 'tencent_cloud' && workspace?.capabilities?.powerControl !== false} disabled={workspace?.isReadOnly || isSubmittingAction !== null} onChanged={retryListLoad}
                               destructive={canDestroyInstances ? <DropdownMenuItem aria-label={`销毁批次 ${group.name}`} variant="destructive" disabled={busy || !closeable}
                                 title={busy ? '创建、更新或启停任务完成后，才能整批销毁。' : '仅销毁本批次中可回收的编排实例。'}
                                 onSelect={() => openBatchDestroy(group)}><Trash2 aria-hidden="true" />销毁整批</DropdownMenuItem> : undefined} /> : null}

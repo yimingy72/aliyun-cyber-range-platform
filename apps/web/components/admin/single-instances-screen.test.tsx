@@ -24,6 +24,12 @@ const {
   fetchProvisionJobsMock,
   fetchPlatformImagesMock,
   fetchInstanceTypeAvailabilityMock,
+  fetchOpenStackFlavorsMock,
+  fetchOpenStackContainerLeasesMock,
+  fetchOpenStackContainerImagesMock,
+  launchOpenStackSingleContainerMock,
+  runOpenStackContainerActionMock,
+  issueOpenStackContainerProxySessionMock,
   launchSingleInstancesMock,
   destroySingleInstanceBatchMock,
   triggerSingleInstanceActionMock,
@@ -32,6 +38,12 @@ const {
   fetchProvisionJobsMock: vi.fn(),
   fetchPlatformImagesMock: vi.fn(),
   fetchInstanceTypeAvailabilityMock: vi.fn(),
+  fetchOpenStackFlavorsMock: vi.fn(),
+  fetchOpenStackContainerLeasesMock: vi.fn(),
+  fetchOpenStackContainerImagesMock: vi.fn(),
+  launchOpenStackSingleContainerMock: vi.fn(),
+  runOpenStackContainerActionMock: vi.fn(),
+  issueOpenStackContainerProxySessionMock: vi.fn(),
   launchSingleInstancesMock: vi.fn(),
   destroySingleInstanceBatchMock: vi.fn(),
   triggerSingleInstanceActionMock: vi.fn(),
@@ -55,8 +67,19 @@ const { writeTextMock } = vi.hoisted(() => ({
   writeTextMock: vi.fn(),
 }));
 
-const workspaceState = vi.hoisted(() => ({ value: null as null | { workspace: { provider: string; isReadOnly: boolean; capabilities: { provisioning: boolean } } } }));
-vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => workspaceState.value, cloudProviderLabel: (provider: string) => provider === 'tencent_cloud' ? '腾讯云' : '阿里云' }));
+const workspaceState = vi.hoisted(() => ({
+  value: null as null | {
+    workspace: {
+      id?: string;
+      provider: string;
+      isReadOnly: boolean;
+      activeCloudAccountContextId?: string;
+      contexts?: Array<{ id: string; regionId?: string }>;
+      capabilities: { provisioning: boolean; containerSingle?: boolean; powerControl?: boolean; expiryUpdate?: boolean };
+    };
+  },
+}));
+vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => workspaceState.value, cloudProviderLabel: (provider: string) => provider === 'tencent_cloud' ? '腾讯云' : provider === 'openstack' ? 'OpenStack' : '阿里云' }));
 
 const { createObjectUrlMock, revokeObjectUrlMock } = vi.hoisted(() => ({
   createObjectUrlMock: vi.fn(),
@@ -94,6 +117,12 @@ vi.mock('../../lib/admin-api', async () => ({
   fetchProvisionJobs: fetchProvisionJobsMock,
   fetchPlatformImages: fetchPlatformImagesMock,
   fetchInstanceTypeAvailability: fetchInstanceTypeAvailabilityMock,
+  fetchOpenStackFlavors: fetchOpenStackFlavorsMock,
+  fetchOpenStackContainerLeases: fetchOpenStackContainerLeasesMock,
+  fetchOpenStackContainerImages: fetchOpenStackContainerImagesMock,
+  launchOpenStackSingleContainer: launchOpenStackSingleContainerMock,
+  runOpenStackContainerAction: runOpenStackContainerActionMock,
+  issueOpenStackContainerProxySession: issueOpenStackContainerProxySessionMock,
   launchSingleInstances: launchSingleInstancesMock,
   destroySingleInstanceBatch: destroySingleInstanceBatchMock,
   triggerSingleInstanceAction: triggerSingleInstanceActionMock,
@@ -280,6 +309,12 @@ describe('SingleInstancesScreen', () => {
     fetchProvisionJobsMock.mockReset();
     fetchPlatformImagesMock.mockReset();
     fetchInstanceTypeAvailabilityMock.mockReset();
+    fetchOpenStackFlavorsMock.mockReset().mockResolvedValue([]);
+    fetchOpenStackContainerLeasesMock.mockReset().mockResolvedValue({ items: [] });
+    fetchOpenStackContainerImagesMock.mockReset().mockResolvedValue({ registryUrl: 'registry.local', items: [] });
+    launchOpenStackSingleContainerMock.mockReset();
+    runOpenStackContainerActionMock.mockReset();
+    issueOpenStackContainerProxySessionMock.mockReset();
     launchSingleInstancesMock.mockReset();
     destroySingleInstanceBatchMock.mockReset();
     triggerSingleInstanceActionMock.mockReset();
@@ -2011,5 +2046,779 @@ describe('single instance user-flow regressions', () => {
     await waitFor(() => expect(triggerSingleInstanceActionMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(cache!.read('http://localhost:3001', 'dev-admin-token', 'image-center:mine')).toBeNull());
     expect(screen.queryByRole('dialog', { name: '打包为镜像' })).toBeNull();
+  });
+
+  it('merges OpenStack VM and standalone containers into one unified list without a standalone 容器实例 tab', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'os-admin', role: 'admin' };
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-1',
+        contexts: [{ id: 'ctx-os-1', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue([
+      {
+        id: 'vm-os-1',
+        name: 'OpenStack 靶机 VM',
+        instanceMode: 'single',
+        status: 'running',
+        createdBy: 'os-admin',
+        createdAt: '2026-12-15T08:00:00Z',
+        expiresAt: '2100-01-01T00:00:00Z',
+        singleInstanceConfig: { hostKey: 'h1', imageDisplayName: 'Ubuntu 24.04', cpu: 2, memory: 2 },
+        accessEntry: { hostRole: 'h1', publicIp: '10.20.0.15', privateIp: '10.40.1.10', ssh: null },
+      },
+    ]);
+    fetchOpenStackContainerLeasesMock.mockResolvedValue({
+      items: [
+        {
+          id: 'lease-single-1',
+          cloudWorkspaceId: 'ws-os-1',
+          instanceId: 'ctr-dvwa-01',
+          leaseKind: 'single_isolated',
+          hostKey: 'host-1',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'alice',
+          status: 'active',
+          deploymentDetails: {
+            displayName: 'DVWA Web 靶机容器',
+            image: 'registry.local/labs/dvwa:2.4',
+            cpuLimit: 1,
+            memoryLimitMb: 512,
+            storageQuotaGb: 10,
+          },
+          externalAccess: { mode: 'http_proxy', containerPort: 80 },
+          createdAt: '2026-12-15T09:00:00Z',
+        },
+        {
+          id: 'lease-hybrid-skip',
+          cloudWorkspaceId: 'ws-os-1',
+          instanceId: 'range-ctr-ignored',
+          leaseKind: 'range_hybrid',
+          hostKey: 'host-1',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'alice',
+          status: 'active',
+          deploymentDetails: { displayName: '编排内部容器不应混入', image: 'nginx:alpine' },
+          externalAccess: { mode: 'none' },
+          createdAt: '2026-12-15T09:30:00Z',
+        },
+      ],
+    });
+    issueOpenStackContainerProxySessionMock.mockResolvedValue({
+      ok: true,
+      instanceId: 'ctr-dvwa-01',
+      proxyPath: '/container-proxy/ctr-dvwa-01/',
+      // Even if a backend response ever included a cross-host URL, UI must open strictly same-origin.
+      proxyUrl: 'https://127.0.0.1:8443/container-proxy/ctr-dvwa-01/',
+      expiresAt: '2026-12-15T10:00:00Z',
+    });
+
+    render(<SingleInstancesScreen />);
+
+    expect(await screen.findByText('DVWA Web 靶机容器')).toBeTruthy();
+    expect(screen.getByText('OpenStack 靶机 VM')).toBeTruthy();
+    // Hybrid range container must NOT be mixed into the single-instance list
+    expect(screen.queryByText('编排内部容器不应混入')).toBeNull();
+    // No standalone 容器实例 tab; list title stays 实例清单
+    expect(screen.queryByRole('tab', { name: '容器实例' })).toBeNull();
+    expect(screen.getByRole('tab', { name: '实例列表' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '实例历史' })).toBeTruthy();
+    expect(screen.getByText('实例清单')).toBeTruthy();
+
+    const table = screen.getByRole('table', { name: '实例列表' });
+    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+    // Sorted by createdAt descending: container (09:00) appears before VM (08:00)
+    expect(rows[0]?.textContent).toContain('DVWA Web 靶机容器');
+    expect(rows[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 个');
+    expect(within(rows[0]!).getByRole('button', { name: '展开容器 DVWA Web 靶机容器' }).getAttribute('aria-expanded')).toBe('false');
+    expect(rows[0]?.textContent).toContain('容器');
+    expect(rows[0]?.textContent).toContain('1C / 512MB / 10G');
+    expect(rows[0]?.textContent).toContain('alice');
+    expect(rows[0]?.querySelector('td[data-column-id="expires-at"]')?.textContent).toBe('—');
+    expect(rows[0]?.querySelector('[data-slot="batch-status-badges"] [data-status="running"]')?.textContent).toBe('运行中 · 1');
+    expect(rows[1]?.textContent).toContain('OpenStack 靶机 VM');
+    expect(rows[1]?.textContent).toContain('VM');
+
+    // Expanding container main row reveals 1:1 member subrow with uncounted status pill and terminal shortcut
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: '展开容器 DVWA Web 靶机容器' }));
+    expect(rows[0]?.getAttribute('data-expanded')).toBe('true');
+    const containerMemberRow = table.querySelector<HTMLTableRowElement>('tbody tr[data-row-kind="member"][data-container-member-of="lease-single-1"]');
+    expect(containerMemberRow).toBeTruthy();
+    expect(containerMemberRow?.querySelector('td[data-column-id="name"]')?.textContent).toContain('ctr-dvwa-01');
+    expect(containerMemberRow?.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
+    expect(containerMemberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('registry.local/labs/dvwa:2.4');
+    expect(containerMemberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('1C / 512MB / 10G');
+    expect(containerMemberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('HTTP 反代 :80');
+    expect(containerMemberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('/container-proxy/ctr-dvwa-01/');
+    expect(containerMemberRow?.querySelector('td[data-column-id="credentials"]')?.textContent).toContain('宿主机 host-1');
+    expect(containerMemberRow?.querySelector('td[data-column-id="expires-at"]')?.textContent).toContain('创建 ');
+    expect(containerMemberRow?.querySelector('td[data-column-id="created-by"]')?.textContent).toBe('alice');
+    expect(containerMemberRow?.querySelector('td[data-column-id="status"] [data-status="running"]')?.textContent).toBe('运行中');
+    expect(within(containerMemberRow!).getByRole('button', { name: '打开终端' })).toBeTruthy();
+
+    // Collapse back to keep row index stable for action assertions
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: '收起容器 DVWA Web 靶机容器' }));
+    expect(table.querySelector('tbody tr[data-container-member-of="lease-single-1"]')).toBeNull();
+
+    // Container row keeps 2-control action budget: 访问服务 + 更多 (终端 inside 更多 menu)
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      expect(within(rows[0]!).queryByRole('button', { name: '终端' })).toBeNull();
+      fireEvent.click(within(rows[0]!).getByRole('button', { name: '访问服务' }));
+      await waitFor(() =>
+        expect(issueOpenStackContainerProxySessionMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token', 'ctr-dvwa-01'),
+      );
+      expect(openSpy).toHaveBeenCalledWith(
+        new URL('/container-proxy/ctr-dvwa-01/', window.location.origin).toString(),
+        '_blank',
+        'noopener,noreferrer',
+      );
+      fireEvent.keyDown(within(rows[0]!).getByRole('button', { name: '更多操作 DVWA Web 靶机容器' }), { key: 'Enter' });
+      expect(await screen.findByRole('menuitem', { name: '终端' })).toBeTruthy();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('streamlines OpenStack VM creation to Flavor picker without duplicate CPU/Memory/Disk or bottom spec preview, and supports unified container creation', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'os-admin', role: 'admin' };
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-1',
+        contexts: [{ id: 'ctx-os-1', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue([]);
+    fetchPlatformImagesMock.mockResolvedValue({
+      items: [
+        {
+          id: 'os-img-1',
+          provider: 'openstack',
+          regionId: 'RegionOne',
+          imageId: '660e8400-e29b-41d4-a716-446655440030',
+          displayName: 'Ubuntu 24.04 OS',
+          enabled: true,
+        },
+      ],
+    });
+    fetchOpenStackFlavorsMock.mockResolvedValue([
+      { id: 'flv-16c32g', name: 'cr.16c32g', vcpus: 16, ram: 32768, disk: 100 },
+      { id: 'flv-2c4g', name: 'cr.2c4g', vcpus: 2, ram: 4096, disk: 40 },
+      { id: 'flv-4c16g', name: 'cr.4c16g', vcpus: 4, ram: 16384, disk: 60 },
+      { id: 'flv-1c2g', name: 'cr.1c2g', vcpus: 1, ram: 2048, disk: 20 },
+      { id: 'flv-8c16g', name: 'cr.8c16g', vcpus: 8, ram: 16384, disk: 80 },
+      { id: 'flv-4c4g', name: 'cr.4c4g', vcpus: 4, ram: 4096, disk: 40 },
+      { id: 'flv-1c1g', name: 'cr.1c1g', vcpus: 1, ram: 1024, disk: 10 },
+      { id: 'flv-4c8g', name: 'cr.4c8g', vcpus: 4, ram: 8192, disk: 60 },
+      { id: 'flv-2c2g', name: 'cr.2c2g', vcpus: 2, ram: 2048, disk: 20 },
+    ]);
+    fetchOpenStackContainerImagesMock.mockResolvedValue({
+      registryUrl: 'registry.local',
+      items: [
+        {
+          id: 'cimg-1',
+          cloudWorkspaceId: 'ws-os-1',
+          registryUrl: 'registry.local',
+          repository: 'labs/dvwa',
+          tag: 'latest',
+          imageReference: 'registry.local/labs/dvwa:latest',
+          displayName: 'DVWA',
+          sourceType: 'registry_sync',
+          visibility: 'platform',
+          createdAt: '2026-12-14T00:00:00Z',
+          updatedAt: '2026-12-14T00:00:00Z',
+        },
+      ],
+    });
+    launchSingleInstancesMock.mockResolvedValue({ batch: { id: 'b-os-1' }, instances: [] });
+    launchOpenStackSingleContainerMock.mockResolvedValue({ ok: true });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    const dialog = await openCreateDialog();
+
+    // Flavor selector is shown; duplicate CPU/Memory inputs are hidden; editable 磁盘大小 defaults to 20 G
+    await waitFor(() => expect(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' })).toBeTruthy());
+    expect(within(dialog).queryByLabelText('CPU')).toBeNull();
+    expect(within(dialog).queryByLabelText('内存')).toBeNull();
+    const diskInput = within(dialog).getByLabelText('磁盘大小') as HTMLInputElement;
+    expect(diskInput.value).toBe('20');
+    // Bottom 部署规格 preview row is completely removed
+    expect(within(dialog).queryByLabelText('部署规格')).toBeNull();
+
+    // All 9 flavors are rendered in strict ascending order without rigid flavor-disk suffix
+    fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
+    const optionTexts = screen.getAllByRole('option').map((el) => el.textContent?.trim() ?? '');
+    expect(optionTexts).toEqual([
+      'cr.1c1g · 1 vCPU / 1 GiB',
+      'cr.1c2g · 1 vCPU / 2 GiB',
+      'cr.2c2g · 2 vCPU / 2 GiB',
+      'cr.2c4g · 2 vCPU / 4 GiB',
+      'cr.4c4g · 4 vCPU / 4 GiB',
+      'cr.4c8g · 4 vCPU / 8 GiB',
+      'cr.4c16g · 4 vCPU / 16 GiB',
+      'cr.8c16g · 8 vCPU / 16 GiB',
+      'cr.16c32g · 16 vCPU / 32 GiB',
+    ]);
+
+    // Switching flavor to cr.4c8g keeps custom/default 20G disk instead of overwriting with flavor.disk
+    fireEvent.click(screen.getByRole('option', { name: 'cr.4c8g · 4 vCPU / 8 GiB' }));
+    expect((within(dialog).getByLabelText('磁盘大小') as HTMLInputElement).value).toBe('20');
+
+    // Select cr.2c2g and customize system disk to 25 G (> flavor.disk 20 G)
+    fireEvent.click(within(dialog).getByRole('combobox', { name: 'OpenStack 规格' }));
+    fireEvent.click(screen.getByRole('option', { name: 'cr.2c2g · 2 vCPU / 2 GiB' }));
+    fireEvent.change(within(dialog).getByLabelText('磁盘大小'), { target: { value: '25' } });
+
+    fireEvent.change(within(dialog).getByLabelText('实例名'), { target: { value: 'os-vm-exact' } });
+    fireEvent.change(within(dialog).getByLabelText('到期时间'), { target: { value: '2100-01-01T12:00' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认创建' }));
+
+    await waitFor(() =>
+      expect(launchSingleInstancesMock).toHaveBeenCalledWith(
+        'http://localhost:3001',
+        'dev-admin-token',
+        expect.objectContaining({
+          name: 'os-vm-exact',
+          flavorName: 'cr.2c2g',
+          cpu: 2,
+          memory: 2,
+          systemDiskSize: 25,
+        }),
+        expect.any(String),
+      ),
+    );
+
+    // Re-open unified create dialog and switch to 容器 tab
+    const dialog2 = await openCreateDialog();
+    fireEvent.click(within(dialog2).getByRole('tab', { name: '容器' }));
+    await waitFor(() => expect(within(dialog2).getByLabelText('容器实例名称')).toBeTruthy());
+    fireEvent.change(within(dialog2).getByLabelText('容器实例名称'), { target: { value: 'web-ctr-demo' } });
+    fireEvent.change(within(dialog2).getByLabelText('磁盘配额（GiB）'), { target: { value: '15' } });
+    fireEvent.click(within(dialog2).getByRole('button', { name: '确认启动容器' }));
+
+    await waitFor(() =>
+      expect(launchOpenStackSingleContainerMock).toHaveBeenCalledWith(
+        'http://localhost:3001',
+        'dev-admin-token',
+        expect.objectContaining({
+          node: expect.objectContaining({
+            name: 'web-ctr-demo',
+            image: 'registry.local/labs/dvwa:latest',
+            storageQuotaGb: 15,
+          }),
+        }),
+      ),
+    );
+  });
+
+  it('closes create dialog immediately for async creating containers, counts 创建中 metric, polls to 运行中, and renders failed container error + destroy cleanup', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'os-admin', role: 'admin' };
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-1',
+        contexts: [{ id: 'ctx-os-1', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue([]);
+    fetchPlatformImagesMock.mockResolvedValue({ items: [] });
+    fetchOpenStackFlavorsMock.mockResolvedValue([]);
+    fetchOpenStackContainerImagesMock.mockResolvedValue({
+      registryUrl: 'https://registry:5000',
+      items: [
+        {
+          id: 'cimg-alpine',
+          cloudWorkspaceId: 'ws-os-1',
+          registryUrl: 'https://registry:5000',
+          repository: 'lab/alpine-web',
+          tag: 'v1',
+          imageReference: '10.37.129.2:5050/lab/alpine-web:v1',
+          displayName: 'lab/alpine-web:v1',
+          sourceType: 'registry_sync',
+          visibility: 'platform',
+          createdAt: '2026-12-15T00:00:00Z',
+          updatedAt: '2026-12-15T00:00:00Z',
+        },
+      ],
+    });
+
+    const creatingLease = {
+      id: 'lease-creating-1',
+      cloudWorkspaceId: 'ws-os-1',
+      instanceId: 'ctr-async-ui-1',
+      leaseKind: 'single_isolated',
+      hostKey: 'pending',
+      ownerUserId: 'os-admin-1',
+      ownerUsername: 'os-admin',
+      status: 'creating',
+      deploymentDetails: {
+        displayName: 'Alpine 异步容器',
+        image: '10.37.129.2:5050/lab/alpine-web:v1',
+        cpuLimit: 1,
+        memoryLimitMb: 512,
+        storageQuotaGb: 10,
+      },
+      externalAccess: { mode: 'http_proxy', containerPort: 80 },
+      createdAt: '2026-12-15T10:00:00Z',
+    };
+    const failedLease = {
+      id: 'lease-failed-1',
+      cloudWorkspaceId: 'ws-os-1',
+      instanceId: 'ctr-failed-ui-1',
+      leaseKind: 'single_isolated',
+      hostKey: 'pending',
+      ownerUserId: 'os-admin-1',
+      ownerUsername: 'os-admin',
+      status: 'failed',
+      deploymentDetails: {
+        displayName: '失败演示容器',
+        image: '10.37.129.2:5050/lab/missing:v1',
+        cpuLimit: 1,
+        memoryLimitMb: 512,
+        storageQuotaGb: 10,
+        errorMessage: '拉取容器镜像失败（镜像不存在或仓库鉴权失败）：manifest unknown',
+      },
+      externalAccess: { mode: 'http_proxy', containerPort: 80 },
+      createdAt: '2026-12-15T09:50:00Z',
+    };
+
+    let leaseCalls = 0;
+    fetchOpenStackContainerLeasesMock.mockImplementation(async () => {
+      leaseCalls += 1;
+      if (leaseCalls === 1) {
+        return { items: [failedLease] };
+      }
+      if (leaseCalls === 2) {
+        return { items: [creatingLease, failedLease] };
+      }
+      return {
+        items: [
+          { ...creatingLease, status: 'active', hostKey: 'mac-lab-pool-single-001' },
+          failedLease,
+        ],
+      };
+    });
+    launchOpenStackSingleContainerMock.mockResolvedValue({
+      accepted: true,
+      status: 'creating',
+      instanceId: 'ctr-async-ui-1',
+      leaseId: 'lease-creating-1',
+      lease: creatingLease,
+    });
+    runOpenStackContainerActionMock.mockResolvedValue({ ok: true, status: 'released' });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" pollIntervalMs={60} />);
+
+    // Failed container row shows 创建失败 · 1 badge, visible error reason, and direct 销毁容器 button
+    expect(await screen.findByText('失败演示容器')).toBeTruthy();
+    expect(screen.getByText(/拉取容器镜像失败（镜像不存在或仓库鉴权失败）/)).toBeTruthy();
+    expect(document.querySelector('[data-status="create_failed"]')?.textContent).toBe('创建失败 · 1');
+
+    // Launch new container asynchronously
+    const dialog = await openCreateDialog({ waitForImages: false });
+    fireEvent.click(within(dialog).getByRole('tab', { name: '容器' }));
+    await waitFor(() => expect(within(dialog).getByLabelText('容器实例名称')).toBeTruthy());
+    fireEvent.change(within(dialog).getByLabelText('容器实例名称'), { target: { value: 'Alpine 异步容器' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认启动容器' }));
+
+    // Dialog closes immediately and row appears with 创建中 · 1 status
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('Alpine 异步容器')).toBeTruthy();
+    expect(document.querySelector('[data-status="creating"]')?.textContent).toBe('创建中 · 1');
+
+    // Auto-polling converges 创建中 · 1 -> 运行中 · 1
+    await waitFor(() => {
+      const table = screen.getByRole('table', { name: '实例列表' });
+      const firstRow = table.querySelector('tbody tr');
+      expect(firstRow?.querySelector('[data-status="running"]')?.textContent).toBe('运行中 · 1');
+    });
+
+    // Clicking 销毁容器 on failed row opens confirm dialog and invokes destroy action
+    const failedRow = Array.from(screen.getByRole('table', { name: '实例列表' }).querySelectorAll('tbody tr'))
+      .find((row) => row.textContent?.includes('失败演示容器'));
+    expect(failedRow).toBeTruthy();
+    fireEvent.click(within(failedRow as HTMLElement).getByRole('button', { name: '销毁容器' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认销毁' }));
+    await waitFor(() =>
+      expect(runOpenStackContainerActionMock).toHaveBeenCalledWith(
+        'http://localhost:3001',
+        'dev-admin-token',
+        'ctr-failed-ui-1',
+        'destroy',
+      ),
+    );
+  });
+
+  it('unifies container history rows with VM batch rows: [1 个], 已销毁 · 1, expandable member subrow, and < 1 分钟 sub-minute duration', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'admin', role: 'admin' };
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-1',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-1',
+        contexts: [{ id: 'ctx-os-1', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true },
+      },
+    };
+    searchParamsState.value = 'view=history';
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [
+        {
+          batch: {
+            id: 'vm-batch-hist-1',
+            name: '1111',
+            platformImageAssetId: 'img-1',
+            imageId: 'os-img-1',
+            imageDisplayName: 'ubuntu-24.04-minimal-cloudimg-amd64',
+            cpu: 2,
+            memory: 2,
+            systemDiskSize: 20,
+            quantity: 1,
+            createdBy: 'admin',
+            createdAt: '2026-12-15T06:47:00.000Z',
+            expiresAt: '2026-12-15T07:47:00.000Z',
+          },
+          instances: [
+            {
+              id: 'vm-hist-member-1',
+              name: '1111-1',
+              createdBy: 'admin',
+              instanceMode: 'single',
+              status: 'destroyed',
+              createdAt: '2026-12-15T06:47:00.000Z',
+              expiresAt: '2026-12-15T07:47:00.000Z',
+              singleInstanceConfig: { imageDisplayName: 'ubuntu-24.04-minimal-cloudimg-amd64', cpu: 2, memory: 2 },
+            },
+          ],
+        },
+      ],
+      standaloneInstances: [],
+    });
+    fetchOpenStackContainerLeasesMock.mockResolvedValue({
+      items: [
+        {
+          id: 'lease-hist-submin',
+          cloudWorkspaceId: 'ws-os-1',
+          instanceId: 'ctr-badge-nowrap-01',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'released',
+          deploymentDetails: {
+            displayName: 'Badge Nowrap Check',
+            image: '10.37.129.2:5050/lab/alpine-web:v1',
+            cpuLimit: 1,
+            memoryLimitMb: 512,
+            storageQuotaGb: 10,
+          },
+          externalAccess: { mode: 'http_proxy', containerPort: 80, pathPrefix: '/container-proxy/ctr-badge-nowrap-01/' },
+          createdAt: '2026-12-15T04:33:05.000Z',
+          releasedAt: '2026-12-15T04:33:42.000Z',
+        },
+        {
+          id: 'lease-hist-missing-end',
+          cloudWorkspaceId: 'ws-os-1',
+          instanceId: 'ctr-no-end-02',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'released',
+          deploymentDetails: {
+            displayName: 'Missing End Container',
+            image: '10.37.129.2:5050/lab/alpine-web:v1',
+          },
+          externalAccess: { mode: 'none' },
+          createdAt: '2026-12-15T04:00:00.000Z',
+          releasedAt: null,
+        },
+      ],
+    });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    expect(await screen.findByText('Badge Nowrap Check')).toBeTruthy();
+    const table = screen.getByRole('table', { name: '实例历史' });
+    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+
+    // Row 0: VM batch 1111
+    expect(rows[0]?.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 台');
+    expect(rows[0]?.querySelector('[data-slot="batch-status-badges"] [data-status="destroyed"]')?.textContent).toBe('已销毁 · 1');
+
+    // Row 1: Container Badge Nowrap Check (37s duration -> < 1 分钟)
+    const ctrRow = rows[1]!;
+    expect(ctrRow.dataset.rowKind).toBe('container');
+    expect(ctrRow.querySelector('[data-slot="batch-count-tag"]')?.textContent).toBe('1 个');
+    expect(ctrRow.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
+    expect(ctrRow.querySelector('td[data-column-id="duration"]')?.textContent).toBe('< 1 分钟');
+    expect(ctrRow.querySelector('td[data-column-id="created-by"]')?.textContent).toBe('admin');
+    expect(ctrRow.querySelector('[data-slot="batch-status-badges"] [data-status="destroyed"]')?.textContent).toBe('已销毁 · 1');
+
+    // Row 2: Container missing end timestamp -> 暂无
+    expect(rows[2]?.querySelector('td[data-column-id="duration"]')?.textContent).toBe('暂无');
+
+    // Expand container history row -> subrow shows ctr ID, full image/quota, proxy path, < 1 分钟, single 已销毁 pill
+    fireEvent.click(within(ctrRow).getByRole('button', { name: '展开容器 Badge Nowrap Check' }));
+    const memberRow = table.querySelector<HTMLTableRowElement>('tbody tr[data-row-kind="member"][data-container-member-of="lease-hist-submin"]');
+    expect(memberRow).toBeTruthy();
+    expect(memberRow?.querySelector('td[data-column-id="name"]')?.textContent).toContain('ctr-badge-nowrap-01');
+    expect(memberRow?.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
+    expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('10.37.129.2:5050/lab/alpine-web:v1');
+    expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('1C / 512MB / 10G');
+    expect(memberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('/container-proxy/ctr-badge-nowrap-01/');
+    expect(memberRow?.querySelector('td[data-column-id="duration"]')?.textContent).toBe('< 1 分钟');
+    expect(memberRow?.querySelector('td[data-column-id="created-by"]')?.textContent).toBe('admin');
+    expect(memberRow?.querySelector('td[data-column-id="status"] [data-status="destroyed"]')?.textContent).toBe('已销毁');
+    expect(memberRow?.querySelector('td[data-column-id="actions"]')?.textContent).toBe('—');
+  });
+
+  it('renders platform port mapping entries for VM and TCP container without leaking raw FIP, and submits extraMappedPorts on VM create', async () => {
+    singleSessionState.profile = { id: 'os-admin-1', username: 'admin', role: 'admin' };
+    searchParamsState.value = '';
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-pm',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-pm',
+        contexts: [{ id: 'ctx-os-pm', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true, powerControl: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [],
+      standaloneInstances: [
+        {
+          id: 'os-vm-pm-1',
+          name: 'mapped-ubuntu',
+          instanceMode: 'single',
+          cloudProvider: 'openstack',
+          status: 'running',
+          ownerUserId: 'os-admin-1',
+          createdBy: 'admin',
+          createdAt: '2026-12-15T06:00:00.000Z',
+          expiresAt: '2026-12-16T06:00:00.000Z',
+          accessMode: 'platform_port_mapping',
+          targetAccessMode: 'platform_port_mapping',
+          accessEntry: { publicIp: '10.37.129.55', privateIp: '192.168.10.5' },
+          platformPortMappings: [
+            {
+              id: 'pm-vm-ssh',
+              resourceType: 'single_vm',
+              resourceId: 'os-vm-pm-1',
+              nodeKey: 'single-ecs',
+              label: 'SSH',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32001,
+              targetPort: 22,
+              accessAddress: 'localhost:32001',
+            },
+            {
+              id: 'pm-vm-80',
+              resourceType: 'single_vm',
+              resourceId: 'os-vm-pm-1',
+              nodeKey: 'single-ecs',
+              label: 'TCP :80',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32002,
+              targetPort: 80,
+              accessAddress: 'localhost:32002',
+            },
+          ],
+          singleInstanceConfig: {
+            baseName: 'mapped-ubuntu',
+            quantityIndex: 1,
+            hostKey: 'single-ecs',
+            hostName: 'mapped-ubuntu',
+            platformImageAssetId: 'os-img-1',
+            imageId: 'glance-1',
+            imageDisplayName: 'Ubuntu 24.04',
+            cpu: 2,
+            memory: 2,
+            systemDiskSize: 20,
+          },
+        },
+      ],
+    });
+    fetchOpenStackContainerLeasesMock.mockResolvedValue({
+      targetAccessMode: 'platform_port_mapping',
+      items: [
+        {
+          id: 'lease-tcp-1',
+          cloudWorkspaceId: 'ws-os-pm',
+          instanceId: 'ctr-tcp-01',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'active',
+          targetAccessMode: 'platform_port_mapping',
+          deploymentDetails: { displayName: 'TCP Alpine', image: 'lab/alpine-web:v1', cpuLimit: 1, memoryLimitMb: 512, storageQuotaGb: 10 },
+          externalAccess: { mode: 'tcp_port_forward', containerPort: 80, externalPort: 45000, hostFloatingIp: '10.37.129.66' },
+          platformPortMappings: [
+            {
+              id: 'pm-ctr-tcp',
+              resourceType: 'single_container',
+              resourceId: 'lease-tcp-1',
+              nodeKey: 'single-container',
+              label: 'TCP :80',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32003,
+              targetPort: 45000,
+              accessAddress: 'localhost:32003',
+            },
+          ],
+          createdAt: '2026-12-15T06:01:00.000Z',
+        },
+        {
+          id: 'lease-http-1',
+          cloudWorkspaceId: 'ws-os-pm',
+          instanceId: 'ctr-http-01',
+          leaseKind: 'single_isolated',
+          hostKey: 'mac-lab-pool-001',
+          ownerUserId: 'os-admin-1',
+          ownerUsername: 'admin',
+          status: 'active',
+          targetAccessMode: 'platform_port_mapping',
+          deploymentDetails: { displayName: 'HTTP Alpine', image: 'lab/alpine-web:v1', cpuLimit: 1, memoryLimitMb: 512, storageQuotaGb: 10 },
+          externalAccess: { mode: 'http_proxy', containerPort: 80, pathPrefix: '/container-proxy/ctr-http-01/' },
+          platformPortMappings: [],
+          createdAt: '2026-12-15T06:02:00.000Z',
+        },
+      ],
+    });
+    fetchPlatformImagesMock.mockResolvedValue({
+      items: [{ id: 'os-img-1', provider: 'openstack', imageId: 'glance-1', displayName: 'Ubuntu 24.04', enabled: true, tags: [], architecture: 'x86_64', minimumSystemDiskSize: 20 }],
+    });
+    fetchOpenStackFlavorsMock.mockResolvedValue([
+      { id: 'flav-2c2g', name: 'cr.2c2g', vcpus: 2, ram: 2048, disk: 20 },
+    ]);
+    launchSingleInstancesMock.mockResolvedValue({ batch: null, instances: [] });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+
+    expect(await screen.findByText('mapped-ubuntu')).toBeTruthy();
+    expect(screen.getByText('localhost:32001 (SSH)')).toBeTruthy();
+    expect(screen.getByText('+1')).toBeTruthy();
+    expect(screen.getByText('localhost:32003 (TCP)')).toBeTruthy();
+    expect(screen.getByText('HTTP 反代 :80')).toBeTruthy();
+    expect(screen.queryByText(/10\.37\.129\.55/)).toBeNull();
+    expect(screen.queryByText(/10\.37\.129\.66/)).toBeNull();
+
+    // Open Create VM dialog -> verify compact extraMappedPorts input and submission payload
+    await openCreateDialog();
+    const extraPortsInput = await screen.findByLabelText('额外映射端口（可选）');
+    fireEvent.change(screen.getByLabelText('实例名'), { target: { value: 'pm-test-vm' } });
+    fireEvent.change(screen.getByLabelText('到期时间'), { target: { value: '2026-12-20T12:00' } });
+    fireEvent.change(extraPortsInput, { target: { value: '80, 8080' } });
+    fireEvent.submit(document.getElementById('single-instance-create-form')!);
+
+    await waitFor(() =>
+      expect(launchSingleInstancesMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({
+          name: 'pm-test-vm',
+          extraMappedPorts: [80, 8080],
+        }),
+        expect.any(String),
+      ),
+    );
+  });
+
+  it('hides 管理端口映射 when lacking range.instance.control or when non-admin views class teaching instance under RBAC enforce', async () => {
+    singleSessionState.profile = {
+      id: 'viewer-1',
+      username: 'viewer',
+      role: 'user',
+      rbacMode: 'enforce',
+      isPlatformManager: false,
+      modules: ['range'],
+      cloudWorkspaceId: 'ws-os-pm',
+      permissions: ['module.range.access', 'range.instance.read', 'range.instance.read_all'],
+      permissionGrants: [
+        { scopeType: 'workspace', scopeId: 'ws-os-pm', permissions: ['module.range.access', 'range.instance.read', 'range.instance.read_all'] },
+      ],
+    } as never;
+    searchParamsState.value = '';
+    workspaceState.value = {
+      workspace: {
+        id: 'ws-os-pm',
+        provider: 'openstack',
+        isReadOnly: false,
+        activeCloudAccountContextId: 'ctx-os-pm',
+        contexts: [{ id: 'ctx-os-pm', regionId: 'RegionOne' }],
+        capabilities: { provisioning: true, containerSingle: true, powerControl: true },
+      },
+    };
+    fetchSingleInstancesMock.mockResolvedValue({
+      batches: [],
+      standaloneInstances: [
+        {
+          id: 'os-vm-no-ctrl',
+          name: 'no-ctrl-vm',
+          instanceMode: 'single',
+          cloudProvider: 'openstack',
+          status: 'running',
+          source: 'private',
+          ownerUserId: 'viewer-1',
+          createdBy: 'viewer',
+          createdAt: '2026-12-15T06:00:00.000Z',
+          expiresAt: '2026-12-16T06:00:00.000Z',
+          accessMode: 'platform_port_mapping',
+          targetAccessMode: 'platform_port_mapping',
+          platformPortMappings: [
+            {
+              id: 'pm-1',
+              resourceType: 'single_vm',
+              resourceId: 'os-vm-no-ctrl',
+              nodeKey: 'single-ecs',
+              label: 'SSH',
+              protocol: 'tcp',
+              publicHost: 'localhost',
+              publicPort: 32001,
+              targetPort: 22,
+              accessAddress: 'localhost:32001',
+            },
+          ],
+          singleInstanceConfig: {
+            baseName: 'no-ctrl-vm',
+            quantityIndex: 1,
+            hostKey: 'single-ecs',
+            hostName: 'no-ctrl-vm',
+            platformImageAssetId: 'os-img-1',
+            imageId: 'glance-1',
+            imageDisplayName: 'Ubuntu 24.04',
+            cpu: 2,
+            memory: 2,
+            systemDiskSize: 20,
+          },
+        },
+      ],
+    });
+    fetchOpenStackContainerLeasesMock.mockResolvedValue({ targetAccessMode: 'platform_port_mapping', items: [] });
+
+    render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" />);
+    expect(await screen.findByText('no-ctrl-vm')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /更多/ })).toBeNull();
+    expect(screen.queryByText('管理端口映射')).toBeNull();
   });
 });

@@ -1,0 +1,241 @@
+# OpenStack private-network HTTP-ONLY testing Caddyfile (OPT-IN ONLY).
+# WARNING: Serves OIDC, API, and noVNC in plaintext on :80. Use ONLY in isolated
+# private lab networks where TLS cannot be configured; for production use
+# Caddyfile.openstack (HTTPS + HTTP 308 redirect).
+#
+# Enable via `.env`:
+#   CADDY_OPENSTACK_CONFIG=./Caddyfile.openstack.http
+{
+	auto_https off
+}
+
+:80 {
+	encode zstd gzip
+
+	# Streaming image import uploads (large qcow2/raw/vmdk bodies and extended timeouts).
+	handle /api/admin/image-imports/* {
+		request_body {
+			max_size {$CADDY_IMAGE_IMPORT_MAX_BODY:50GB}
+		}
+		uri strip_prefix /api
+		reverse_proxy api:3001 {
+			flush_interval -1
+			transport http {
+				dial_timeout 30s
+				read_timeout 2h
+				write_timeout 2h
+				response_header_timeout 2h
+			}
+		}
+	}
+
+	# Allow container-host one-time TLS bootstrap callback strictly from allowed source IPs.
+	# All other /api/internal/* and /internal/* routes remain strictly blocked with 403.
+	@bootstrap_tls {
+		path /api/internal/openstack/container-hosts/bootstrap-tls
+		remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}
+	}
+	handle @bootstrap_tls {
+		rewrite * /internal/openstack/container-hosts/bootstrap-tls
+		reverse_proxy api:3001 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto http
+		}
+	}
+
+	# Block external access to internal-only API routes (bootstrap-tls, proxy-auth, etc.).
+	handle /api/internal/* {
+		respond "Forbidden" 403
+	}
+	handle /internal/* {
+		respond "Forbidden" 403
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:3001
+	}
+
+	# OpenStack container interactive WebSocket exec terminal (single-use HMAC exec token).
+	handle /ws/openstack/containers/* {
+		reverse_proxy api:3001 {
+			flush_interval -1
+			transport http {
+				dial_timeout 15s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# Authenticated single-container HTTP/WebSocket reverse proxy.
+	@container_proxy path_regexp container_proxy ^/container-proxy/([A-Za-z0-9_.-]+)(/.*)?$
+	handle @container_proxy {
+		route {
+			request_header -X-Container-Upstream
+			request_header -X-Container-Owner-Id
+			forward_auth api:3001 {
+				uri /internal/openstack/containers/proxy-auth
+				header_up -Upgrade
+				header_up -Connection
+				header_up X-Forwarded-Uri {http.request.orig_uri}
+				copy_headers X-Container-Upstream X-Container-Owner-Id
+			}
+			@container_proxy_root expression `{re.container_proxy.2} == ""`
+			rewrite @container_proxy_root /
+			@container_proxy_sub expression `{re.container_proxy.2} != ""`
+			rewrite @container_proxy_sub {re.container_proxy.2}
+			reverse_proxy {http.request.header.X-Container-Upstream} {
+				flush_interval -1
+				header_up -X-Container-Upstream
+				header_up -X-Container-Owner-Id
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Proto http
+				header_up X-Forwarded-For {remote_host}
+				transport http {
+					dial_timeout 15s
+					read_timeout 0
+					write_timeout 0
+				}
+			}
+		}
+	}
+
+	# Built-in private OCI Registry v2 endpoint: restricted to configured allowed source IPs (default: private_ranges).
+	# Registry itself enforces htpasswd Basic Auth; unauthorized source IPs are denied with 403.
+	@registry_private {
+		path /v2/*
+		remote_ip {$CADDY_REGISTRY_ALLOWED_IPS:private_ranges}
+	}
+	handle @registry_private {
+		request_body {
+			max_size {$CADDY_REGISTRY_MAX_BODY:20GB}
+		}
+		reverse_proxy registry:5000 {
+			flush_interval -1
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Proto http
+			transport http {
+				dial_timeout 15s
+				read_timeout 1h
+				write_timeout 1h
+			}
+		}
+	}
+	handle /v2/* {
+		respond "Forbidden" 403
+	}
+
+	# OpenStack Nova noVNC dynamic multi-cloud proxy (WebSocket Upgrade + prefix strip + forward_auth).
+	handle_path /vnc-proxy/* {
+		route {
+			request_header -X-Vnc-Upstream
+			request_header -X-Vnc-Upstream-Scheme
+			forward_auth api:3001 {
+				uri /internal/openstack/vnc-proxy-auth
+				header_up -Upgrade
+				header_up -Connection
+				header_up X-Forwarded-Uri {http.request.orig_uri}
+				copy_headers X-Vnc-Upstream X-Vnc-Upstream-Scheme
+			}
+			@vnc_https {
+				header X-Vnc-Upstream *
+				header X-Vnc-Upstream-Scheme https
+			}
+			handle @vnc_https {
+				reverse_proxy {http.request.header.X-Vnc-Upstream} {
+					flush_interval -1
+					header_up -X-Vnc-Upstream
+					header_up -X-Vnc-Upstream-Scheme
+					header_up Host {http.request.host}
+					header_up Origin https://{http.request.host}
+					header_up X-Real-IP {remote_host}
+					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Proto https
+					header_up X-Forwarded-For {remote_host}
+					header_up X-Forwarded-Prefix /vnc-proxy
+					transport http {
+						tls
+						dial_timeout 15s
+						read_timeout 0
+						write_timeout 0
+					}
+				}
+			}
+			@vnc_http header X-Vnc-Upstream *
+			handle @vnc_http {
+				reverse_proxy {http.request.header.X-Vnc-Upstream} {
+					flush_interval -1
+					header_up -X-Vnc-Upstream
+					header_up -X-Vnc-Upstream-Scheme
+					header_up Host {http.request.host}
+					header_up Origin http://{http.request.host}
+					header_up X-Real-IP {remote_host}
+					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Proto http
+					header_up X-Forwarded-For {remote_host}
+					header_up X-Forwarded-Prefix /vnc-proxy
+					transport http {
+						dial_timeout 15s
+						read_timeout 0
+						write_timeout 0
+					}
+				}
+			}
+			handle {
+				reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
+					flush_interval -1
+					header_up -X-Vnc-Upstream
+					header_up -X-Vnc-Upstream-Scheme
+					header_up Host {http.request.host}
+					header_up Origin http://{http.request.host}
+					header_up X-Real-IP {remote_host}
+					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Proto http
+					header_up X-Forwarded-For {remote_host}
+					header_up X-Forwarded-Prefix /vnc-proxy
+					transport http {
+						dial_timeout 15s
+						read_timeout 0
+						write_timeout 0
+					}
+				}
+			}
+		}
+	}
+
+	handle /realms/* {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Proto http
+		}
+	}
+
+	handle /resources/* {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Proto http
+		}
+	}
+
+	handle /.well-known/oauth-protected-resource/mcp {
+		reverse_proxy mcp:8787
+	}
+
+	handle /mcp/oauth/* {
+		reverse_proxy mcp:8787
+	}
+
+	handle /.well-known/oauth-authorization-server {
+		reverse_proxy mcp:8787
+	}
+
+	handle /mcp {
+		reverse_proxy mcp:8787
+	}
+
+	handle /healthz {
+		reverse_proxy mcp:8787
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

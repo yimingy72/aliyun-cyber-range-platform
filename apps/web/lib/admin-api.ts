@@ -47,7 +47,39 @@ import type {
   UpdateAdminUserStatusInput,
 } from './admin-types';
 import type { SaveTencentCloudAccountInput, TencentCloudImagesInput, TencentCloudImagesPayload, TencentCloudRegionsInput, TencentCloudRegionsPayload } from './admin-types';
-import type { CloudWorkspaceView, DeleteCloudAccountResult, RangeInstanceChangePreview, RangeInstanceTemplateCopy, SaveCloudAccountInput } from './admin-types';
+import type {
+  CloudWorkspaceView,
+  ContainerExecTokenResponse,
+  ContainerProxySessionResponse,
+  CreateImageExportInput,
+  CreateOpenStackPricingVersionInput,
+  DeleteCloudAccountResult,
+  ImageExportTask,
+  LaunchOpenStackSingleContainerInput,
+  CreatePlatformPortMappingInput,
+  OpenStackBackupEntry,
+  OpenStackConnectionTestInput,
+  OpenStackConnectionTestResult,
+  OpenStackContainerImage,
+  OpenStackContainerImageListResponse,
+  OpenStackContainerLease,
+  OpenStackTargetAccessMode,
+  PlatformAccessEntry,
+  PlatformPortMappingResourceType,
+  OpenStackDiscoverInput,
+  OpenStackDiscoveryPayload,
+  OpenStackPricingListResponse,
+  OpenStackPricingVersion,
+  OpenStackSloSegmentsStatusPayload,
+  OpenStackSloSegmentUrlPayload,
+  PlatformImageOpenStackPropertiesPayload,
+  RangeInstanceChangePreview,
+  RangeInstanceTemplateCopy,
+  RegisterOpenStackContainerImageInput,
+  SaveCloudAccountInput,
+  SnapshotOpenStackContainerInput,
+  UpdatePlatformImageOpenStackPropertiesInput,
+} from './admin-types';
 import { readCloudWorkspaceSelection } from './cloud-workspace-selection';
 import type { AcrImageCatalog, ResourceAlert, ResourceAlertStatus, ResourcePatrol, ResourceReclaimPreview, ResourceReclaimResult } from '@aliyun-cyber-range/platform-api-client';
 
@@ -184,7 +216,16 @@ export async function saveCloudAccount(apiBaseUrl: string, token: string, input:
 }
 
 export type PlatformBackupLocation = { bucket: string; regionId: string };
-export type PlatformBackupStatus = { state: 'idle' | 'checking' | 'saving' | 'restoring' | 'saved' | 'restored' | 'empty' | 'existing' | 'failed'; message: string; location: PlatformBackupLocation | null; updatedAt?: string };
+export type PlatformBackupStatus = {
+  state: 'idle' | 'checking' | 'saving' | 'restoring' | 'saved' | 'restored' | 'empty' | 'existing' | 'failed';
+  message: string;
+  location: PlatformBackupLocation | null;
+  updatedAt?: string;
+  storageMode?: 'oss' | 'local' | 'swift';
+  backupDir?: string;
+  swiftContainer?: string | null;
+  backups?: OpenStackBackupEntry[];
+};
 
 export async function platformBackup(apiBaseUrl: string, token: string, workspaceId: string, action: 'status' | 'backup' | 'discover' | 'bind', location?: PlatformBackupLocation) {
   const path = `/admin/cloud-contexts/${encodeURIComponent(workspaceId)}/backup`;
@@ -371,13 +412,16 @@ export async function triggerSingleInstanceAction(
   action: SingleInstanceAction,
   payload: Record<string, unknown>,
 ) {
+  const effectiveApiBaseUrl =
+    action === 'open-vnc' ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
   const endpoint =
     action === 'destroy' || action === 'retry'
-      ? `${apiBaseUrl}/admin/instances/${id}/${action}`
-      : `${apiBaseUrl}/admin/instances/${id}/actions/${action}`;
+      ? `${effectiveApiBaseUrl}/admin/instances/${id}/${action}`
+      : `${effectiveApiBaseUrl}/admin/instances/${id}/actions/${action}`;
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: createAdminHeaders(token),
+    ...(action === 'open-vnc' ? { credentials: 'include' as const } : {}),
     body: JSON.stringify(payload),
   });
 
@@ -480,9 +524,12 @@ export async function runRangeInstanceNodeAction(
   action: 'start' | 'stop' | 'reboot' | 'open-vnc' | 'pack-image' | 'verify-dns',
   payload: Record<string, string>,
 ) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/actions/${action}`, {
+  const effectiveApiBaseUrl =
+    action === 'open-vnc' ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
+  const response = await fetch(`${effectiveApiBaseUrl}/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/actions/${action}`, {
     method: 'POST',
     headers: createAdminHeaders(token),
+    ...(action === 'open-vnc' ? { credentials: 'include' as const } : {}),
     body: JSON.stringify(payload),
     ...(action === 'verify-dns' ? { signal: AbortSignal.timeout(180_000) } : {}),
   });
@@ -892,10 +939,19 @@ export async function saveCloudConfig(
 }
 
 export async function fetchAdminUsers(apiBaseUrl: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()): Promise<AdminUser[]> {
-  const path = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? '/admin/billing/workspace-members' : '/admin/users';
+  const isKeycloak = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak';
+  const path = isKeycloak ? '/admin/billing/workspace-members' : '/admin/users';
   const response = await fetch(`${apiBaseUrl}${path}`, {
     headers: createAdminHeaders(token, workspaceId),
   });
+  if (!isKeycloak && (response.status === 403 || response.status === 404)) {
+    const fallback = await fetch(`${apiBaseUrl}/admin/billing/workspace-members`, {
+      headers: createAdminHeaders(token, workspaceId),
+    });
+    if (fallback.ok) {
+      return readJson<AdminUser[]>(fallback);
+    }
+  }
 
   return readJson<AdminUser[]>(response);
 }
@@ -1360,4 +1416,400 @@ export async function deleteCustomImageSnapshot(apiBaseUrl: string, token: strin
     const result = await response.json() as { removed?: boolean; status?: string };
     if (result.removed !== true || result.status !== 'deleted') throw new AdminApiError(409, '镜像及快照回收尚未全部确认，请稍后继续回收。', result);
   }
+}
+
+export async function testOpenStackConnection(apiBaseUrl: string, token: string, payload: OpenStackConnectionTestInput) {
+  return readJson<OpenStackConnectionTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/test-connection`, {
+    method: 'POST',
+    headers: createAdminHeaders(token, null),
+    body: JSON.stringify(payload),
+  }));
+}
+
+export async function testSavedOpenStackConnection(apiBaseUrl: string, token: string, contextId: string) {
+  return readJson<OpenStackConnectionTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/test-connection`, {
+    method: 'POST',
+    headers: createAdminHeaders(token),
+  }));
+}
+
+export async function discoverOpenStackResources(apiBaseUrl: string, token: string, payload: OpenStackDiscoverInput) {
+  return readJson<OpenStackDiscoveryPayload>(await fetch(`${apiBaseUrl}/admin/openstack/discover`, {
+    method: 'POST',
+    headers: createAdminHeaders(token, null),
+    body: JSON.stringify(payload),
+  }));
+}
+
+export async function fetchOpenStackFlavors(apiBaseUrl: string, token: string, contextId: string, regionId?: string) {
+  const query = regionId ? `?regionId=${encodeURIComponent(regionId)}` : '';
+  const payload = await readJson<
+    | OpenStackDiscoveryPayload['flavors']
+    | {
+        provider?: string;
+        cloudAccountContextId?: string;
+        regionId?: string;
+        flavors?: OpenStackDiscoveryPayload['flavors'];
+      }
+  >(
+    await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/flavors${query}`, {
+      headers: createAdminHeaders(token),
+    }),
+  );
+  if (Array.isArray(payload)) return payload;
+  return Array.isArray(payload?.flavors) ? payload.flavors : [];
+}
+
+export async function fetchPlatformImageOpenStackProperties(apiBaseUrl: string, token: string, assetId: string) {
+  return readJson<PlatformImageOpenStackPropertiesPayload>(await fetch(`${apiBaseUrl}/admin/platform-images/${encodeURIComponent(assetId)}/openstack-properties`, {
+    headers: createAdminHeaders(token),
+  }));
+}
+
+export async function updatePlatformImageOpenStackProperties(
+  apiBaseUrl: string,
+  token: string,
+  assetId: string,
+  payload: UpdatePlatformImageOpenStackPropertiesInput,
+) {
+  return readJson<PlatformImageAsset & { glanceProperties?: import('@aliyun-cyber-range/platform-api-client').OpenStackGlanceHardwareProperties }>(
+    await fetch(`${apiBaseUrl}/admin/platform-images/${encodeURIComponent(assetId)}`, {
+      method: 'PATCH',
+      headers: createAdminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function signImageImportSloSegmentUrl(apiBaseUrl: string, token: string, jobId: string, partNumber: number, workspaceId?: string) {
+  return readJson<OpenStackSloSegmentUrlPayload>(await fetch(`${apiBaseUrl}/admin/image-imports/${encodeURIComponent(jobId)}/slo/segment-url`, {
+    method: 'POST',
+    headers: createAdminHeaders(token, workspaceId ?? readCloudWorkspaceSelection()),
+    body: JSON.stringify({ partNumber }),
+  }));
+}
+
+export async function fetchImageImportSloSegments(apiBaseUrl: string, token: string, jobId: string, workspaceId?: string) {
+  return readJson<OpenStackSloSegmentsStatusPayload>(await fetch(`${apiBaseUrl}/admin/image-imports/${encodeURIComponent(jobId)}/slo/segments`, {
+    headers: createAdminHeaders(token, workspaceId ?? readCloudWorkspaceSelection()),
+  }));
+}
+
+export async function fetchImageExports(apiBaseUrl: string, token: string) {
+  const response = await readJson<ImageExportTask[] | { items: ImageExportTask[] }>(await fetch(`${apiBaseUrl}/admin/image-exports`, {
+    headers: createAdminHeaders(token),
+  }));
+  return Array.isArray(response) ? response : response.items ?? [];
+}
+
+export async function createImageExport(apiBaseUrl: string, token: string, payload: CreateImageExportInput) {
+  return readJson<ImageExportTask>(await fetch(`${apiBaseUrl}/admin/image-exports`, {
+    method: 'POST',
+    headers: createAdminHeaders(token),
+    body: JSON.stringify(payload),
+  }));
+}
+
+export async function fetchImageExport(apiBaseUrl: string, token: string, exportId: string) {
+  return readJson<ImageExportTask>(await fetch(`${apiBaseUrl}/admin/image-exports/${encodeURIComponent(exportId)}`, {
+    headers: createAdminHeaders(token),
+  }));
+}
+
+export async function cancelImageExport(apiBaseUrl: string, token: string, exportId: string) {
+  return readJson<ImageExportTask>(await fetch(`${apiBaseUrl}/admin/image-exports/${encodeURIComponent(exportId)}/cancel`, {
+    method: 'POST',
+    headers: createAdminHeaders(token),
+  }));
+}
+
+export async function downloadImageExportStream(apiBaseUrl: string, token: string, exportId: string) {
+  const response = await fetch(`${apiBaseUrl}/admin/image-exports/${encodeURIComponent(exportId)}/download-stream`, {
+    headers: createAdminHeaders(token),
+  });
+  if (!response.ok) {
+    throw new AdminApiError(response.status, `镜像流式下载失败 (${response.status})`);
+  }
+  return response.blob();
+}
+
+export async function fetchOpenStackContainerImages(apiBaseUrl: string, token: string, search?: string) {
+  const query = search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+  return readJson<OpenStackContainerImageListResponse>(await fetch(`${apiBaseUrl}/admin/openstack/container-images${query}`, {
+    headers: createAdminHeaders(token),
+  }));
+}
+
+export async function syncOpenStackContainerImages(apiBaseUrl: string, token: string, registryUrl?: string) {
+  return readJson<{ registryUrl: string; repositoriesScanned: number; syncedCount: number; items: OpenStackContainerImage[] }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/container-images/sync`, {
+      method: 'POST',
+      headers: createAdminHeaders(token),
+      body: JSON.stringify(registryUrl ? { registryUrl } : {}),
+    }),
+  );
+}
+
+export async function registerOpenStackContainerImage(apiBaseUrl: string, token: string, payload: RegisterOpenStackContainerImageInput) {
+  return readJson<OpenStackContainerImage>(await fetch(`${apiBaseUrl}/admin/openstack/container-images`, {
+    method: 'POST',
+    headers: createAdminHeaders(token),
+    body: JSON.stringify(payload),
+  }));
+}
+
+export async function deleteOpenStackContainerImage(apiBaseUrl: string, token: string, id: string, deleteFromRegistry = false) {
+  const query = deleteFromRegistry ? '?deleteFromRegistry=true' : '';
+  return readJson<{ removed: boolean; id: string; imageReference: string; deletedFromRegistry: boolean }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/container-images/${encodeURIComponent(id)}${query}`, {
+      method: 'DELETE',
+      headers: createAdminHeaders(token),
+    }),
+  );
+}
+
+export async function fetchOpenStackPricing(apiBaseUrl: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()) {
+  return readJson<OpenStackPricingListResponse>(await fetch(`${apiBaseUrl}/admin/billing/openstack-pricing`, {
+    headers: createAdminHeaders(token, workspaceId),
+  }));
+}
+
+export async function createOpenStackPricingVersion(
+  apiBaseUrl: string,
+  token: string,
+  payload: CreateOpenStackPricingVersionInput,
+  workspaceId: string | null = readCloudWorkspaceSelection(),
+) {
+  return readJson<OpenStackPricingVersion>(await fetch(`${apiBaseUrl}/admin/billing/openstack-pricing`, {
+    method: 'POST',
+    headers: createAdminHeaders(token, workspaceId),
+    body: JSON.stringify(payload),
+  }));
+}
+
+export async function fetchOpenStackContainerHosts(apiBaseUrl: string, token: string, poolId?: string) {
+  const query = poolId ? `?poolId=${encodeURIComponent(poolId)}` : '';
+  return readJson<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/containers/hosts${query}`, {
+      headers: createAdminHeaders(token),
+    }),
+  );
+}
+
+export async function fetchOpenStackContainerLeases(apiBaseUrl: string, token: string, includeReleased = false) {
+  const query = includeReleased ? '?includeReleased=true' : '';
+  return readJson<{ targetAccessMode?: OpenStackTargetAccessMode; items: OpenStackContainerLease[] }>(await fetch(`${apiBaseUrl}/admin/openstack/containers/leases${query}`, {
+    headers: createAdminHeaders(token),
+  }));
+}
+
+export async function fetchOpenStackPortMappings(
+  apiBaseUrl: string,
+  token: string,
+  query?: { resourceType?: PlatformPortMappingResourceType; resourceId?: string },
+) {
+  const params = new URLSearchParams();
+  if (query?.resourceType) params.set('resourceType', query.resourceType);
+  if (query?.resourceId) params.set('resourceId', query.resourceId);
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return readJson<{ targetAccessMode: OpenStackTargetAccessMode; items: PlatformAccessEntry[] }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings${suffix}`, {
+      headers: createAdminHeaders(token),
+    }),
+  );
+}
+
+export async function createOpenStackPortMapping(
+  apiBaseUrl: string,
+  token: string,
+  payload: CreatePlatformPortMappingInput,
+) {
+  return readJson<PlatformAccessEntry>(
+    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings`, {
+      method: 'POST',
+      headers: createAdminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function deleteOpenStackPortMapping(
+  apiBaseUrl: string,
+  token: string,
+  id: string,
+) {
+  return readJson<{ ok: true; id: string; released: boolean }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: createAdminHeaders(token),
+    }),
+  );
+}
+
+export async function launchOpenStackSingleContainer(apiBaseUrl: string, token: string, payload: LaunchOpenStackSingleContainerInput) {
+  return readJson<{
+    accepted?: boolean;
+    status?: string;
+    singleInstanceId?: string;
+    instanceId?: string;
+    leaseId?: string;
+    lease?: OpenStackContainerLease;
+    [key: string]: unknown;
+  }>(await fetch(`${apiBaseUrl}/admin/openstack/containers/single`, {
+    method: 'POST',
+    headers: createAdminHeaders(token),
+    body: JSON.stringify(payload),
+  }));
+}
+
+export async function runOpenStackContainerAction(
+  apiBaseUrl: string,
+  token: string,
+  instanceId: string,
+  action: 'start' | 'stop' | 'reset' | 'destroy',
+) {
+  return readJson<Record<string, unknown>>(await fetch(`${apiBaseUrl}/admin/openstack/containers/${encodeURIComponent(instanceId)}/${action}`, {
+    method: 'POST',
+    headers: createAdminHeaders(token),
+    body: '{}',
+  }));
+}
+
+export async function snapshotOpenStackContainer(
+  apiBaseUrl: string,
+  token: string,
+  instanceId: string,
+  payload: SnapshotOpenStackContainerInput,
+) {
+  return readJson<{ instanceId: string; nodeKey: string; containerId: string; commitId: string; imageRef: string; digest?: string }>(
+    await fetch(`${apiBaseUrl}/admin/openstack/containers/${encodeURIComponent(instanceId)}/snapshot`, {
+      method: 'POST',
+      headers: createAdminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function issueOpenStackContainerExecToken(
+  apiBaseUrl: string,
+  token: string,
+  instanceId: string,
+  payload: { nodeKey?: string; shell?: string[]; user?: string; ttlSeconds?: number } = {},
+  execTokenPath?: string,
+) {
+  const targetPath = execTokenPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/exec-token`;
+  const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+  return readJson<ContainerExecTokenResponse>(
+    await fetch(`${apiBaseUrl}${normalizedPath}`, {
+      method: 'POST',
+      headers: createAdminHeaders(token),
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+/**
+ * Keeps reverse-proxied `/api` session-cookie calls (`proxy-session`, `open-vnc`) on
+ * `window.location.origin` when the page is opened via a host alias (e.g. `127.0.0.1:8443` vs
+ * build-time `NEXT_PUBLIC_API_BASE_URL=https://localhost:8443/api`), so HttpOnly cookies are
+ * planted on the exact origin the new tab will open.
+ */
+export function resolveSameOriginProxyApiBaseUrl(apiBaseUrl: string): string {
+  const trimmed = apiBaseUrl.trim().replace(/\/+$/, '');
+  if (typeof window === 'undefined' || !window.location?.origin || !/^https?:\/\//i.test(window.location.origin)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/')) {
+    return `${window.location.origin}${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    if (normalizedPath === '/api' && parsed.origin !== window.location.origin) {
+      return `${window.location.origin}/api`;
+    }
+  } catch {
+    // Keep original apiBaseUrl when unparseable.
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a relative `/container-proxy/<id>/...` path and resolves it strictly against
+ * `window.location.origin` so the browser never navigates cross-host and drops `cr_cproxy`.
+ */
+export function resolveSameOriginContainerProxyUrl(proxyPath: string | null | undefined): string | null {
+  if (typeof proxyPath !== 'string') return null;
+  const trimmed = proxyPath.trim();
+  if (!trimmed.startsWith('/container-proxy/') || trimmed.startsWith('//') || /[\r\n\\]/.test(trimmed)) {
+    return null;
+  }
+  if (typeof window !== 'undefined' && window.location?.origin && /^https?:\/\//i.test(window.location.origin)) {
+    const resolved = new URL(trimmed, window.location.origin);
+    if (resolved.origin !== window.location.origin || !resolved.pathname.startsWith('/container-proxy/')) {
+      return null;
+    }
+    return resolved.toString();
+  }
+  return trimmed;
+}
+
+/**
+ * Aligns platform-hosted `/vnc-proxy/...` console URLs with `window.location.origin` when the
+ * user accesses the same Caddy gateway via an alias host, preserving external VNC hosts untouched.
+ */
+export function resolveSameOriginVncUrl(vncUrl: string | null | undefined, apiBaseUrl: string): string | null {
+  if (typeof vncUrl !== 'string') return null;
+  const trimmed = vncUrl.trim();
+  if (!trimmed) return null;
+  let parsedVnc: URL;
+  try {
+    parsedVnc = new URL(
+      trimmed,
+      typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin ?? '')
+        ? window.location.origin
+        : undefined,
+    );
+  } catch {
+    return null;
+  }
+  if (parsedVnc.protocol !== 'http:' && parsedVnc.protocol !== 'https:') {
+    return null;
+  }
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin) &&
+    parsedVnc.pathname.startsWith('/vnc-proxy/')
+  ) {
+    try {
+      const parsedApi = new URL(apiBaseUrl, window.location.origin);
+      const isReverseProxyApi = parsedApi.pathname.replace(/\/+$/, '') === '/api';
+      if (isReverseProxyApi && parsedVnc.origin === parsedApi.origin && parsedVnc.origin !== window.location.origin) {
+        return new URL(`${parsedVnc.pathname}${parsedVnc.search}${parsedVnc.hash}`, window.location.origin).toString();
+      }
+    } catch {
+      // Keep parsedVnc as-is if apiBaseUrl is not a valid URL.
+    }
+  }
+  return parsedVnc.toString();
+}
+
+export async function issueOpenStackContainerProxySession(
+  apiBaseUrl: string,
+  token: string,
+  instanceId: string,
+  proxySessionPath?: string,
+) {
+  const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
+  const targetPath = proxySessionPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/proxy-session`;
+  const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+  return readJson<ContainerProxySessionResponse>(
+    await fetch(`${effectiveApiBaseUrl}${normalizedPath}`, {
+      method: 'POST',
+      headers: createAdminHeaders(token),
+      credentials: 'include',
+      body: '{}',
+    }),
+  );
 }

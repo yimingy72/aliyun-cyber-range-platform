@@ -3783,6 +3783,25 @@ button.admin-page-header-metric[aria-pressed="true"] {
     padding: 12px;
   }
 
+  .admin-content-transition:has(.admin-pagination-screen) {
+    height: auto;
+    min-height: 100%;
+  }
+
+  .admin-pagination-screen,
+  .template-workbench-screen.admin-pagination-screen {
+    height: auto;
+    min-height: 100%;
+  }
+
+  .admin-pagination-surface {
+    overflow: visible;
+  }
+
+  .admin-pagination-screen .admin-paginated-list-body {
+    min-height: 14rem;
+  }
+
   [data-slot="admin-page-header"]:has(> .admin-page-header-tools) {
     grid-template-columns: minmax(0, 1fr);
   }

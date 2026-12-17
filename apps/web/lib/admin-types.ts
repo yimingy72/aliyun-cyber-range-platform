@@ -2,7 +2,36 @@ import type { CompiledProvisionSpec } from './compiled-provision-spec';
 import type { ScenarioTemplateSpec } from './scenario-template-spec';
 import type { HostDnsConfig } from '@aliyun-cyber-range/scenario-runtime';
 import type { RangeNodeDnsVerification } from '../components/admin/range-instance-node-directory';
-export type { RangeNodeResetPreview } from '@aliyun-cyber-range/platform-api-client';
+export type {
+  CloudProvider,
+  CloudWorkspaceCapabilities,
+  CreateImageExportInput,
+  CreateOpenStackPricingVersionInput,
+  CreatePlatformPortMappingInput,
+  ImageExportMode,
+  ImageExportStatus,
+  ImageExportTask,
+  ImageImportUploadStrategy,
+  OpenStackCompatibilityPreset,
+  OpenStackConnectionTestInput,
+  OpenStackConnectionTestResult,
+  OpenStackContainerHostPoolConfig,
+  OpenStackContainerImage,
+  OpenStackContainerImageListResponse,
+  OpenStackDiscoverInput,
+  OpenStackDiscoveryPayload,
+  OpenStackEndpointOverrideKey,
+  OpenStackEndpointOverrides,
+  OpenStackGlanceHardwareProperties,
+  OpenStackPricingListResponse,
+  OpenStackPricingVersion,
+  OpenStackProviderConfig,
+  OpenStackTargetAccessMode,
+  PlatformAccessEntry,
+  PlatformPortMappingResourceType,
+  RangeNodeResetPreview,
+  RegisterOpenStackContainerImageInput,
+} from '@aliyun-cyber-range/platform-api-client';
 
 export type AdminProfile = {
   id: string;
@@ -78,7 +107,7 @@ export type RangeTemplate = {
   revision: number;
   description?: string | null;
   slug: string;
-  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   iacType?: 'opentofu' | 'terraform';
   topologySpec?: RangeTemplateTopologySpec | null;
   topologyGraph?: Record<string, unknown> | null;
@@ -96,7 +125,7 @@ export type RangeTemplate = {
 export type RangeTemplateCompiledResource = {
   id: string;
   type: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   config: Record<string, unknown>;
 };
 
@@ -224,6 +253,7 @@ export type SingleInstanceConfig = {
   cpu: number;
   memory: number;
   systemDiskSize: number;
+  extraMappedPorts?: number[];
   remark?: string | null;
   assignedVswitchId?: string | null;
 };
@@ -295,7 +325,10 @@ export type RangeInstance = {
   launchBatch?: { id: string; name: string; index: number; quantity: number } | null;
   ownerUserId?: string | null;
   dnatPublicIp?: string | null;
-  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
+  accessMode?: import('@aliyun-cyber-range/platform-api-client').OpenStackTargetAccessMode;
+  targetAccessMode?: import('@aliyun-cyber-range/platform-api-client').OpenStackTargetAccessMode;
+  platformPortMappings?: import('@aliyun-cyber-range/platform-api-client').PlatformAccessEntry[];
   id: string;
   name?: string | null;
   createdBy?: string | null;
@@ -369,6 +402,7 @@ export type SingleInstanceLaunchInput = {
   name: string;
   hostName?: string;
   platformImageAssetId: string;
+  flavorName?: string;
   cpu: number;
   memory: number;
   systemDiskSize?: number;
@@ -376,6 +410,7 @@ export type SingleInstanceLaunchInput = {
   password?: string;
   quantity: number;
   remark?: string;
+  extraMappedPorts?: number[];
 };
 
 export type SingleInstanceLaunchResult = {
@@ -458,7 +493,7 @@ export type ProvisionJobStep = {
 };
 
 export type CloudConfigSnapshot = {
-  provider: 'alibaba_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   defaultRegion: string;
   defaultZoneId: string;
   accessKeyId: string;
@@ -592,7 +627,7 @@ export type InstanceTypeAvailabilitySnapshot = {
 
 export type ImageSnapshot = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid?: string | null;
   regionId: string;
   scope: 'public' | 'custom' | string;
@@ -614,7 +649,7 @@ export type ImageCatalogItem = {
   id: string;
   displayName: string;
   imageId: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   scope: 'public' | 'custom' | string;
   accountUid?: string | null;
   regionId: string;
@@ -631,7 +666,7 @@ export type PlatformImageTag = {
 
 export type PlatformImageAsset = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid?: string | null;
   ownerUserId?: string | null;
   createdBy?: string | null;
@@ -686,11 +721,12 @@ export type CloudAccountContext = {
   id: string;
   cloudWorkspaceId?: string;
   displayName: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid: string;
   regionId: string;
   zoneId: string;
   imageImportBucket: string;
+  providerConfig?: import('@aliyun-cyber-range/platform-api-client').OpenStackProviderConfig | null;
   isActive: boolean;
   status: 'provisioning' | 'ready' | 'degraded' | 'disabled';
   bucketStatus: string;
@@ -702,29 +738,30 @@ export type CloudAccountContext = {
 
 export type CloudWorkspaceView = {
   id: string;
-  provider: 'alibaba_cloud' | 'tencent_cloud';
+  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid: string | null;
   displayName: string;
   isReadOnly: boolean;
   activeCloudAccountContextId: string | null;
   contexts: CloudAccountContext[];
-  capabilities: { provisioning: boolean; rangeProvisioning?: boolean; imageImport: boolean; billingSync: boolean };
+  capabilities: import('@aliyun-cyber-range/platform-api-client').CloudWorkspaceCapabilities;
 };
 
 export type SaveCloudAccountInput = {
   cloudWorkspaceId?: string;
-  provider: CloudWorkspaceView['provider'];
+  provider: import('@aliyun-cyber-range/platform-api-client').CloudProvider;
   regionId?: string;
   zoneId?: string;
   accessKeyId: string;
   accessKeySecret: string;
   imageImportBucket?: string;
+  providerConfig?: import('@aliyun-cyber-range/platform-api-client').OpenStackProviderConfig;
   displayName?: string;
 };
 
 export type DeleteCloudAccountResult = {
   id: string;
-  provider: CloudWorkspaceView['provider'];
+  provider: import('@aliyun-cyber-range/platform-api-client').CloudProvider;
   accountUid: string;
   displayName: string;
   deletedAt: string;
@@ -765,8 +802,11 @@ export type ImageImportJob = {
   osVersion?: string | null;
   architecture: 'x86_64' | 'arm64' | string;
   bootMode: 'BIOS' | 'UEFI' | string;
-  imageFormat: 'qcow2' | 'raw' | 'vhd' | string;
+  imageFormat: 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso' | string;
   systemDiskSize: number;
+  uploadMode?: 'stream_proxy' | 'swift_slo';
+  compatibilityPreset?: import('@aliyun-cyber-range/platform-api-client').OpenStackCompatibilityPreset;
+  glanceProperties?: import('@aliyun-cyber-range/platform-api-client').OpenStackGlanceHardwareProperties;
   sourceFileName: string;
   sourceContentType: string;
   sourceSizeBytes: number;
@@ -794,21 +834,169 @@ export type CreateImageImportInput = {
   osVersion?: string;
   architecture: 'x86_64' | 'arm64';
   bootMode: 'BIOS' | 'UEFI';
-  imageFormat: 'qcow2' | 'raw' | 'vhd';
+  imageFormat: 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso';
   systemDiskSize: number;
   sourceFileName: string;
   sourceContentType?: string;
   sourceSizeBytes: number;
+  compatibilityPreset?: import('@aliyun-cyber-range/platform-api-client').OpenStackCompatibilityPreset;
+  hwDiskBus?: 'virtio' | 'sata' | 'ide' | 'scsi';
+  hwVifModel?: 'virtio' | 'e1000' | 'rtl8139';
+  hwMachineType?: 'pc' | 'q35';
+  hwVideoModel?: 'cirrus' | 'vga' | 'qxl' | 'virtio';
+  hwQemuGuestAgent?: 'yes' | 'no';
+  uploadStrategy?: import('@aliyun-cyber-range/platform-api-client').ImageImportUploadStrategy;
+  segmentSizeBytes?: number;
 };
 
 export type ImageImportUploadSession = {
   job: ImageImportJob;
   upload: {
+    strategy?: 'stream' | 'swift_slo';
     method: 'PUT';
     url: string;
     headers: Record<string, string>;
+    containerName?: string;
+    segmentSizeBytes?: number;
+    segmentCount?: number;
+    signSegmentUrl?: string;
+    segmentsStatusUrl?: string;
+    completeUrl?: string;
     expiresAt: string;
   };
+};
+
+export type OpenStackSloSegmentUrlPayload = {
+  partNumber: number;
+  method: 'PUT';
+  url: string;
+  headers: Record<string, string>;
+  expectedSizeBytes: number;
+  expiresAt: string;
+};
+
+export type OpenStackSloSegmentsStatusPayload = {
+  jobId: string;
+  segmentCount: number;
+  segmentSizeBytes: number;
+  uploadedParts: Array<{ partNumber: number; sizeBytes: number; etag: string }>;
+};
+
+export type PlatformImageOpenStackPropertiesPayload = {
+  platformImageAssetId?: string;
+  assetId?: string;
+  imageId: string;
+  regionId: string;
+  glanceProperties: import('@aliyun-cyber-range/platform-api-client').OpenStackGlanceHardwareProperties;
+};
+
+export type UpdatePlatformImageOpenStackPropertiesInput = {
+  displayName?: string;
+  compatibilityPreset?: import('@aliyun-cyber-range/platform-api-client').OpenStackCompatibilityPreset;
+  hwDiskBus?: 'virtio' | 'sata' | 'ide' | 'scsi';
+  hwVifModel?: 'virtio' | 'e1000' | 'rtl8139';
+  hwMachineType?: 'pc' | 'q35';
+  hwVideoModel?: 'cirrus' | 'vga' | 'qxl' | 'virtio';
+  osType?: 'linux' | 'windows';
+  hwQemuGuestAgent?: 'yes' | 'no';
+};
+
+export type OpenStackBackupEntry = {
+  timestamp: string;
+  hasManifest: boolean;
+  hasSha256Sums: boolean;
+  swiftUploaded: boolean;
+  cinderSnapshotRecorded: boolean;
+  createdAt: string;
+};
+
+export type OpenStackContainerPublicAccess = {
+  mode: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip';
+  containerPort?: number;
+  protocol?: 'tcp' | 'udp';
+  pathPrefix?: string;
+  externalPort?: number;
+  hostFloatingIp?: string;
+  upstreamUrl?: string;
+};
+
+export type OpenStackContainerLease = {
+  id: string;
+  cloudWorkspaceId: string;
+  instanceId: string;
+  leaseKind: 'single' | 'range_hybrid' | string;
+  hostKey: string;
+  ownerUserId: string | null;
+  ownerUsername?: string | null;
+  status: 'creating' | 'active' | 'running' | 'stopped' | 'failed' | 'releasing' | 'released' | string;
+  containerCount?: number;
+  cpuLimit?: number | null;
+  memoryLimitMb?: number | null;
+  storageQuotaGb?: number | null;
+  diskQuotaGb?: number | null;
+  externalAccess?: OpenStackContainerPublicAccess | null;
+  targetAccessMode?: import('@aliyun-cyber-range/platform-api-client').OpenStackTargetAccessMode;
+  platformPortMappings?: import('@aliyun-cyber-range/platform-api-client').PlatformAccessEntry[];
+  deploymentDetails?: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt?: string;
+  releasedAt?: string | null;
+};
+
+export type LaunchOpenStackSingleContainerInput = {
+  instanceId: string;
+  node: {
+    nodeKey: string;
+    name: string;
+    image: string;
+    zoneKey: string;
+    fixedIp: string;
+    subnetCidr: string;
+    ports?: Array<{ containerPort: number; protocol?: 'tcp' | 'udp' }>;
+    env?: Record<string, string>;
+    cpuLimit?: number;
+    memoryLimitMb?: number;
+    storageQuotaGb?: number;
+    diskQuotaGb?: number;
+    privileged?: boolean;
+    publicAccess?: {
+      mode: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip';
+      containerPort?: number;
+      protocol?: 'tcp' | 'udp';
+      pathPrefix?: string;
+      externalPort?: number;
+    };
+  };
+  internalOnly?: boolean;
+  subnetCidr?: string;
+  pullImage?: boolean;
+};
+
+export type SnapshotOpenStackContainerInput = {
+  targetRepo: string;
+  targetTag: string;
+  comment?: string;
+  push?: boolean;
+};
+
+export type ContainerExecTokenResponse = {
+  token: string;
+  expiresAt: string;
+  wsPath: string;
+  payload?: {
+    instanceId: string;
+    containerId: string;
+    hostKey: string;
+    userId: string;
+    workspaceId: string;
+  };
+};
+
+export type ContainerProxySessionResponse = {
+  ok: true;
+  instanceId: string;
+  proxyPath: string;
+  expiresAt: string;
 };
 
 export type RangeInstanceNodeActionResult = {

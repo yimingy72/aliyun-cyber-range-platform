@@ -11,6 +11,7 @@ import { InstanceExpiryService } from '../admin/instance-expiry.service';
 import { verifiedExpiryEdit } from '../admin/instance-expiry-types';
 import { randomUUID } from 'node:crypto';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { PlatformPortMappingService } from '../admin/platform-port-mapping.service';
 import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
@@ -32,6 +33,8 @@ import { isProvisionResourceCreationJob } from '../admin/provision-job-intent';
 import { retiredResourceInventory, retiredBillableIds } from './retired-resource-inventory';
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, inventoryDiskIds, verifyCloudReleaseSystemDiskPolicies } from '../admin/instance-disk-inventory';
 import { describeTencentResourceInventory, readTencentAttachedDiskInventory } from '../admin/tencent-cloud-resources';
+import { createOpenStackClientForProvisioning } from './openstack-flavor-scheduler';
+import type { AttachedDiskInventory } from '../admin/instance-disk-inventory';
 import { TencentCloudRequestError } from '../admin/tencent-cloud-client';
 import { signAliyunRpcQuery } from '../admin/image-catalog-rpc-signer';
 import { SingleInstanceBatchExecutionService } from '../admin/single-instance-batch-execution.service';
@@ -64,6 +67,7 @@ import {
 
 const DEFAULT_WORKER_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_WORKER_RANGE_CONCURRENCY = 10;
+const DEFAULT_OPENSTACK_MAX_CONCURRENT_PROVISION_JOBS = 4;
 const SINGLE_INSTANCE_REFRESH_SCHEDULE_MS = [500, 2_000] as const;
 const WORKER_BATCH_CLAIM_CONCURRENCY = 8;
 const WORKER_DISK_INVENTORY_CONCURRENCY = 4;
@@ -102,10 +106,15 @@ export class ProvisioningWorkerService {
   private readonly logger = new Logger(ProvisioningWorkerService.name);
   private readonly activeSingleBatchIds = new Set<string>();
   private readonly activeRangeInstanceIds = new Set<string>();
+  private readonly activeOpenStackWorkspaceJobs = new Map<string, number>();
   private readonly activeTasks = new Set<Promise<void>>();
   private readonly failedTaskRetryAfter = new Map<string, number>();
   private readonly rangeConcurrency = readWorkerConcurrency('PROVISIONING_WORKER_RANGE_CONCURRENCY', DEFAULT_WORKER_RANGE_CONCURRENCY);
   private readonly singleBatchConcurrency = readWorkerConcurrency('PROVISIONING_WORKER_SINGLE_BATCH_CONCURRENCY', 3);
+  private readonly openStackWorkspaceConcurrency = readWorkerConcurrency(
+    'OPENSTACK_MAX_CONCURRENT_PROVISION_JOBS',
+    DEFAULT_OPENSTACK_MAX_CONCURRENT_PROVISION_JOBS,
+  );
   private readonly singleInstanceBatchExecutionService: SingleInstanceBatchExecutionService;
   private readonly singleInstanceOpenTofuExecutionService: SingleInstanceOpenTofuExecutionService;
   private readonly platformResourceReconciliationService: PlatformResourceReconciliationService;
@@ -128,12 +137,13 @@ export class ProvisioningWorkerService {
     @Optional() private readonly instancePower?: InstancePowerService,
     @Optional() private readonly instanceExpiry?: InstanceExpiryService,
     @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
   ) {
     this.singleInstanceBatchExecutionService =
       singleInstanceBatchExecutionService ??
-      new SingleInstanceBatchExecutionService(this.adminRepository, this.systemConfigService);
+      new SingleInstanceBatchExecutionService(this.adminRepository, this.systemConfigService, this.portMappings);
     this.singleInstanceOpenTofuExecutionService = singleInstanceOpenTofuExecutionService
-      ?? new SingleInstanceOpenTofuExecutionService(this.adminRepository, this.systemConfigService, this.singleInstanceBatchExecutionService);
+      ?? new SingleInstanceOpenTofuExecutionService(this.adminRepository, this.systemConfigService, this.singleInstanceBatchExecutionService, { portMappings: this.portMappings });
     this.platformResourceReconciliationService =
       platformResourceReconciliationService ??
       new PlatformResourceReconciliationService(
@@ -526,6 +536,9 @@ export class ProvisioningWorkerService {
         else if(!await this.adminRepository.commitSingleInstanceClaim(job,{status:'destroying'})) return;
         await this.runWorkerStep(reportStep,'verify_destroy',async()=>{await this.resourceAlertReclaimer!.execute(job,instance,assertCurrent);});
         await assertCurrent();
+        if (instance.cloudProvider === 'openstack' && instance.cloudWorkspaceId && this.portMappings) {
+          await this.portMappings.releaseAllMappingsForResourceId(instance.cloudWorkspaceId, instance.id).catch(() => undefined);
+        }
         const summary=instance.resourceSummary?.executionContext?{mode:'opentofu' as const,creationAttempted:false,
           cloudReleaseDeadlines:instance.resourceSummary.cloudReleaseDeadlines,executionContext:instance.resourceSummary.executionContext}:null;
         if(instance.instanceMode==='range') {
@@ -787,6 +800,27 @@ export class ProvisioningWorkerService {
               errorSummary: null,
             });
           }
+          if (accountContext.provider === 'openstack' && this.portMappings) {
+            const wsId = instance.cloudWorkspaceId ?? current?.cloudWorkspaceId;
+            if (wsId) {
+              await this.portMappings
+                .syncRangeMappings({
+                  cloudWorkspaceId: wsId,
+                  rangeInstanceId: instance.id,
+                  accessEntry: result.accessEntry,
+                  resourceSummary,
+                  runtimeCredentials: frozen?.runtimeCredentials ?? instance.runtimeCredentials ?? null,
+                  providerConfig: accountContext.providerConfig,
+                })
+                .catch((err) => {
+                  this.logger.warn(
+                    `Failed to sync OpenStack platform port mappings for range ${instance.id}: ${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  );
+                });
+            }
+          }
         });
       }
 
@@ -881,6 +915,11 @@ export class ProvisioningWorkerService {
     await this.runWorkerStep(reportStep, 'verify_destroy', async () => { await this.verifyDestroyCompletion(evidence, accountContext); });
     if (!(await this.ownsProvisionJobClaim(job))) return;
     await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
+    if (accountContext.provider === 'openstack' && instance.cloudWorkspaceId && this.portMappings) {
+      await this.portMappings
+        .releaseMappingsForResource(instance.cloudWorkspaceId, ['range_dnat', 'range_vm', 'single_vm'], instance.id)
+        .catch(() => undefined);
+    }
     await this.updateRangeForClaim(job, { status: 'destroyed', accessEntry: null,
       resourceSummary: evidence.resourceSummary?.executionContext ? { mode: 'opentofu', creationAttempted: false,
         cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines,
@@ -1007,6 +1046,27 @@ export class ProvisioningWorkerService {
         resourceSummary,
         errorSummary: null,
       });
+      if (input.accountContext.provider === 'openstack' && this.portMappings) {
+        const wsId = input.instance.cloudWorkspaceId ?? current?.cloudWorkspaceId;
+        if (wsId) {
+          await this.portMappings
+            .syncRangeMappings({
+              cloudWorkspaceId: wsId,
+              rangeInstanceId: input.instance.id,
+              accessEntry: result.accessEntry,
+              resourceSummary,
+              runtimeCredentials: topologySnapshot.runtimeCredentials ?? input.instance.runtimeCredentials ?? null,
+              providerConfig: input.accountContext.providerConfig,
+            })
+            .catch((err) => {
+              this.logger.warn(
+                `Failed to re-sync OpenStack platform port mappings after update for range ${input.instance.id}: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            });
+        }
+      }
     });
   }
 
@@ -1077,6 +1137,7 @@ export class ProvisioningWorkerService {
   private async pollEligiblePendingJobs() {
     this.clearExpiredTaskFailures();
     let allowed: Set<string> | null | undefined;
+    let spaceProviderById: Map<string, string> | undefined;
     let started = 0;
     let after: { createdAt: Date; id: string } | undefined;
     const now = new Date();
@@ -1090,6 +1151,7 @@ export class ProvisioningWorkerService {
       if (allowed === undefined) {
         const spaces = await listExecutionCloudWorkspaces(this.systemConfigService);
         allowed = spaces ? new Set(spaces.map(space => space.id)) : null;
+        spaceProviderById = spaces ? new Map(spaces.map(space => [space.id, space.provider])) : new Map();
       }
       const instances = await this.adminRepository.listProvisioningInstancesByIds([...new Set(pendingJobs.map(job => job.rangeInstanceId))]);
       const instancesById = new Map(instances.map(instance => [instance.id, instance]));
@@ -1099,14 +1161,26 @@ export class ProvisioningWorkerService {
         if (this.failedTaskRetryAfter.has(job.id)) continue;
         const instance = instancesById.get(job.rangeInstanceId);
         if (!instance || instance.cloudWorkspaceId !== job.cloudWorkspaceId) continue;
+        const slotScope = {
+          cloudProvider: ((job.cloudWorkspaceId ? spaceProviderById?.get(job.cloudWorkspaceId) : undefined) ??
+            instance.cloudProvider) as RangeInstanceRecord['cloudProvider'] | undefined,
+          cloudWorkspaceId: instance.cloudWorkspaceId,
+        };
         if (instance.instanceMode === 'single') {
-          if (this.startSingleInstanceJob(job, instance.singleInstanceBatchId ?? instance.id)) started += 1;
+          if (this.startSingleInstanceJob(job, instance.singleInstanceBatchId ?? instance.id, slotScope)) started += 1;
           continue;
         }
         if (this.activeRangeInstanceIds.size >= this.rangeConcurrency || this.activeRangeInstanceIds.has(instance.id)) continue;
+        if (!this.tryAcquireOpenStackWorkspaceSlot(slotScope)) continue;
         this.activeRangeInstanceIds.add(instance.id);
         started += 1;
-        this.trackTask(this.process(job.id).finally(() => this.activeRangeInstanceIds.delete(instance.id)), job.id);
+        this.trackTask(
+          this.process(job.id).finally(() => {
+            this.activeRangeInstanceIds.delete(instance.id);
+            this.releaseOpenStackWorkspaceSlot(slotScope);
+          }),
+          job.id,
+        );
       }
       const last = pendingJobs[pendingJobs.length - 1];
       after = { createdAt: last.createdAt, id: last.id };
@@ -1144,7 +1218,7 @@ export class ProvisioningWorkerService {
   }
 
   private async resolveRangeAccountContext(instance: RangeInstanceRecord, job: ProvisionJobRecord) {
-    if (!['alibaba_cloud','tencent_cloud'].includes(instance.cloudProvider)) throw new Error('This cloud provider is not enabled for range provisioning or recovery');
+    if (!['alibaba_cloud','tencent_cloud','openstack'].includes(instance.cloudProvider)) throw new Error('This cloud provider is not enabled for range provisioning or recovery');
     const bound = instance.resourceSummary?.executionContext;
     if (this.rangeProvisioner.mode === 'dry-run') {
       if (instance.resourceSummary?.creationAttempted || bound || (instance.resourceSummary?.mode !== 'dry-run' && this.rangeSummaryHasIds(instance.resourceSummary)))
@@ -1157,7 +1231,7 @@ export class ProvisioningWorkerService {
         ? await service.getExecutionAccountContext({ cloudAccountContextId: bound.cloudAccountContextId }) : process.env.NODE_ENV === 'test' && typeof service.getAccountContextById === 'function' ? await service.getAccountContextById(bound.cloudAccountContextId) : await this.resolveAccountContext();
       if (context.provider !== instance.cloudProvider || bound.provider && bound.provider !== context.provider) throw new Error('Range source cloud provider does not match the provisioner');
       if (!context.accountUidResolved || context.accountUid !== bound.cloudAccountUid || context.cloudAccountContextId !== bound.cloudAccountContextId
-        || context.defaultRegion !== bound.regionId || !bound.zoneId)
+        || context.defaultRegion !== bound.regionId || (context.provider !== 'openstack' && !bound.zoneId))
         throw new Error('Range execution account no longer matches its frozen cloud identity');
       return { ...context, defaultZoneId: bound.zoneId };
     }
@@ -1165,7 +1239,7 @@ export class ProvisioningWorkerService {
       throw new Error('Range has no verified source account binding; manual resource recovery is required');
     const context = await this.resolveAccountContext();
     if (context.provider !== instance.cloudProvider || !context.accountUidResolved || !context.accountUid || !context.cloudAccountContextId
-      || !context.accessKeyId || !context.accessKeySecret || !context.defaultRegion || !context.defaultZoneId)
+      || !context.accessKeyId || !context.accessKeySecret || !context.defaultRegion || (context.provider !== 'openstack' && !context.defaultZoneId))
       throw new Error('A verified cloud account context is required before range provisioning');
     await this.updateRangeForClaim(job, { resourceSummary: { mode: 'opentofu', creationAttempted: false,
       executionContext: { provider: context.provider, cloudAccountContextId: context.cloudAccountContextId, cloudAccountUid: context.accountUid,
@@ -1369,15 +1443,23 @@ export class ProvisioningWorkerService {
     const hostEntries = Object.entries(summary.hostIds ?? {});
     const hostInventories = await runWithBoundedConcurrency(hostEntries, WORKER_DISK_INVENTORY_CONCURRENCY, async ([hostKey, instanceId]) => {
       if (!(await this.ownsProvisionJobClaim(job))) throw new Error('Range operation claim is no longer active');
-      const disks = context.provider === 'tencent_cloud' ? await readTencentAttachedDiskInventory(context as SystemCloudAccountContext, instanceId, {
-        systemDiskIds: knownSystemDiskIds,
-        dataDiskIds: knownDataDiskIds,
-        previouslyInventoried: inventoriedHostIds.has(instanceId) }, expectedTags) : await readAttachedDiskInventory({ rpc: (action, parameters) => this.performAliyunRpcRequest({
-        endpoint: `ecs.${context.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action,
-        accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, parameters: { RegionId: context.defaultRegion, ...parameters } }),
-        instanceId, knownSystemDiskIds,
-        knownDataDiskIds,
-        previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags });
+      const disks: AttachedDiskInventory =
+        context.provider === 'openstack'
+          ? await this.readOpenStackAttachedDiskInventory(context, instanceId)
+          : context.provider === 'tencent_cloud'
+            ? await readTencentAttachedDiskInventory(context as SystemCloudAccountContext, instanceId, {
+                systemDiskIds: knownSystemDiskIds,
+                dataDiskIds: knownDataDiskIds,
+                previouslyInventoried: inventoriedHostIds.has(instanceId),
+              }, expectedTags)
+            : await readAttachedDiskInventory({
+                rpc: (action, parameters) => this.performAliyunRpcRequest({
+                  endpoint: `ecs.${context.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action,
+                  accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, parameters: { RegionId: context.defaultRegion, ...parameters },
+                }),
+                instanceId, knownSystemDiskIds, knownDataDiskIds,
+                previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags,
+              });
       return { hostKey, instanceId, disks };
     });
     const inventories = [];
@@ -1392,6 +1474,44 @@ export class ProvisioningWorkerService {
       regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: job.id, billingStartAt: instance.createdAt, ...billingOptions });
     for (const disks of inventories) assertDiskInventorySafe(disks, destroying);
     return summary;
+  }
+
+  private async readOpenStackAttachedDiskInventory(
+    context: ResolvedProvisioningRuntimeConfig,
+    instanceId: string,
+  ): Promise<AttachedDiskInventory> {
+    const client = createOpenStackClientForProvisioning(context);
+    const attachments = await client.listServerVolumeAttachments(instanceId, context.defaultRegion);
+    const systemDiskIds: string[] = [];
+    const dataDiskIds: string[] = [];
+    const proofs: AttachedDiskInventory['proofs'] = {};
+
+    // Ephemeral root disks have zero Cinder volume attachments; complete=true allows clean completion.
+    const rootIndex = attachments.findIndex(
+      (att) => att.device && /^\/dev\/(?:vda|sda|hda|xvda)$/i.test(att.device.trim()),
+    );
+    attachments.forEach((att, idx) => {
+      if (!att.volumeId) return;
+      const isRoot = rootIndex >= 0 ? idx === rootIndex : idx === 0 && attachments.length === 1;
+      if (isRoot) {
+        systemDiskIds.push(att.volumeId);
+      } else {
+        dataDiskIds.push(att.volumeId);
+      }
+      proofs[att.volumeId] = {
+        instanceId,
+        method: 'persisted',
+        deleteWithInstance: att.deleteOnTermination ?? true,
+      };
+    });
+
+    return {
+      complete: true,
+      systemDiskIds,
+      dataDiskIds,
+      unverifiedDisks: [],
+      proofs,
+    };
   }
 
   private async resolveAccountContext(): Promise<SystemCloudAccountContext> {
@@ -1462,14 +1582,42 @@ export class ProvisioningWorkerService {
         ? `${instance.id}:refresh_status`
         : instance.singleInstanceBatchId ?? instance.id;
 
-    this.startSingleInstanceJob(job, batchLockId);
+    this.startSingleInstanceJob(job, batchLockId, instance);
   }
 
-  private startSingleInstanceJob(job: Pick<ProvisionJobRecord, 'id'>, batchLockId: string) {
+  private tryAcquireOpenStackWorkspaceSlot(
+    instance?: { cloudProvider?: RangeInstanceRecord['cloudProvider']; cloudWorkspaceId?: string | null },
+  ): boolean {
+    if (!instance || instance.cloudProvider !== 'openstack') return true;
+    const key = instance.cloudWorkspaceId ?? 'default';
+    const current = this.activeOpenStackWorkspaceJobs.get(key) ?? 0;
+    if (current >= this.openStackWorkspaceConcurrency) return false;
+    this.activeOpenStackWorkspaceJobs.set(key, current + 1);
+    return true;
+  }
+
+  private releaseOpenStackWorkspaceSlot(
+    instance?: { cloudProvider?: RangeInstanceRecord['cloudProvider']; cloudWorkspaceId?: string | null },
+  ): void {
+    if (!instance || instance.cloudProvider !== 'openstack') return;
+    const key = instance.cloudWorkspaceId ?? 'default';
+    const current = this.activeOpenStackWorkspaceJobs.get(key) ?? 0;
+    if (current <= 1) this.activeOpenStackWorkspaceJobs.delete(key);
+    else this.activeOpenStackWorkspaceJobs.set(key, current - 1);
+  }
+
+  private startSingleInstanceJob(
+    job: Pick<ProvisionJobRecord, 'id'>,
+    batchLockId: string,
+    instance?: { cloudProvider?: RangeInstanceRecord['cloudProvider']; cloudWorkspaceId?: string | null },
+  ) {
     this.clearExpiredTaskFailures();
     if ((this.failedTaskRetryAfter.get(job.id) ?? 0) > Date.now()
       || (this.failedTaskRetryAfter.get(`single-batch:${batchLockId}`) ?? 0) > Date.now()) return false;
     if (this.activeSingleBatchIds.size >= this.singleBatchConcurrency || this.activeSingleBatchIds.has(batchLockId)) {
+      return false;
+    }
+    if (!this.tryAcquireOpenStackWorkspaceSlot(instance)) {
       return false;
     }
 
@@ -1477,6 +1625,7 @@ export class ProvisioningWorkerService {
     this.trackTask(
       this.process(job.id).finally(() => {
         this.activeSingleBatchIds.delete(batchLockId);
+        this.releaseOpenStackWorkspaceSlot(instance);
       }), job.id,
     );
     return true;
@@ -1758,7 +1907,7 @@ export class ProvisioningWorkerService {
       accessKeyId: string;
       accessKeySecret: string;
       defaultRegion: string;
-      provider?: 'alibaba_cloud' | 'tencent_cloud';
+      provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
       accountUid?: string | null;
       cloudAccountContextId?: string | null;
     },
@@ -1769,6 +1918,7 @@ export class ProvisioningWorkerService {
       const residualResources = await this.findResidualCloudResources(
         summary,
         runtimeConfig,
+        instance.id,
       );
 
       if (residualResources.length === 0) {
@@ -1806,6 +1956,166 @@ export class ProvisioningWorkerService {
     return summary;
   }
 
+  private async findOpenStackResidualResources(
+    summary: RangeResourceSummary,
+    account: ResolvedProvisioningRuntimeConfig,
+    rangeInstanceId?: string,
+  ): Promise<string[]> {
+    if (!account.providerConfig) {
+      throw new Error('OpenStack residual cloud resource verification requires providerConfig; absence cannot be confirmed');
+    }
+    const client = createOpenStackClientForProvisioning(account);
+    const region = account.defaultRegion;
+    const residual = new Set<string>();
+    const extendedSummary = summary as RangeResourceSummary & {
+      networkIds?: Record<string, string> | null;
+      portIds?: Record<string, string> | null;
+      routerIds?: Record<string, string> | null;
+      floatingIpIds?: Record<string, string> | null;
+    };
+
+    const hostIds = [...new Set(Object.values(summary.hostIds ?? {}).filter(Boolean))];
+    const diskIds = [...new Set(inventoryDiskIds(summary))];
+    const floatingIpIds = [
+      ...new Set(
+        [
+          summary.eipAllocationId,
+          ...Object.values(summary.eipAllocationIds ?? {}),
+          ...Object.values(extendedSummary.floatingIpIds ?? {}),
+        ].filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const routerIds = [
+      ...new Set(
+        [
+          ...Object.values(summary.natGatewayIds ?? {}),
+          ...Object.values(extendedSummary.routerIds ?? {}),
+        ].filter(Boolean),
+      ),
+    ];
+    const subnetIds = [...new Set(Object.values(summary.subnetIds ?? {}).filter(Boolean))];
+    const sgIds = [...new Set(Object.values(summary.securityGroupIds ?? {}).filter(Boolean))];
+    const portIds = [
+      ...new Set(
+        [
+          ...Object.values(extendedSummary.portIds ?? {}),
+          ...Object.values(summary.secondaryNetworkInterfaceIds ?? {}),
+        ].filter(Boolean),
+      ),
+    ];
+    const networkIds = [
+      ...new Set(
+        [
+          summary.vpcId?.trim(),
+          ...Object.values(extendedSummary.networkIds ?? {}),
+        ].filter((id): id is string => Boolean(id)),
+      ),
+    ];
+
+    const expectedTag = rangeInstanceId
+      ? `RangeInstanceId=${rangeInstanceId}`.replace(/,/g, '_').slice(0, 60)
+      : null;
+    const matchesRangeMarker = (tags?: string[], description?: string) => {
+      if (!rangeInstanceId) return false;
+      if (expectedTag && Array.isArray(tags) && tags.includes(expectedTag)) return true;
+      if (typeof description === 'string' && description.length > 0) {
+        if (
+          description.includes(`RangeInstanceId=${rangeInstanceId}`) ||
+          description.includes(`(${rangeInstanceId})`)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const [
+      serversById,
+      volumesById,
+      allServers,
+      allVolumes,
+      floatingIps,
+      routers,
+      subnets,
+      secgroups,
+      networks,
+      ports,
+    ] = await Promise.all([
+      Promise.all(hostIds.map((id) => client.getServer(id, region))),
+      Promise.all(diskIds.map((id) => client.getVolume(id, region))),
+      rangeInstanceId ? client.listServers({}, region) : Promise.resolve([]),
+      rangeInstanceId ? client.listVolumes({}, region).catch(() => []) : Promise.resolve([]),
+      floatingIpIds.length || rangeInstanceId ? client.listFloatingIps({}, region) : Promise.resolve([]),
+      routerIds.length || rangeInstanceId ? client.listRouters({}, region) : Promise.resolve([]),
+      subnetIds.length || rangeInstanceId ? client.listSubnets({}, region) : Promise.resolve([]),
+      sgIds.length || rangeInstanceId ? client.listSecurityGroups({}, region) : Promise.resolve([]),
+      networkIds.length || rangeInstanceId ? client.listNetworks({}, region) : Promise.resolve([]),
+      portIds.length || rangeInstanceId ? client.listPorts({}, region) : Promise.resolve([]),
+    ]);
+
+    for (const server of serversById) if (server) residual.add(`ecs:${server.id}`);
+    for (const server of allServers) {
+      if (
+        rangeInstanceId &&
+        (server.metadata?.RangeInstanceId === rangeInstanceId ||
+          server.metadata?.range_instance_id === rangeInstanceId)
+      ) {
+        residual.add(`ecs:${server.id}`);
+      }
+    }
+    for (const volume of volumesById) if (volume) residual.add(`disk:${volume.id}`);
+    for (const volume of allVolumes) {
+      if (
+        rangeInstanceId &&
+        (volume.metadata?.RangeInstanceId === rangeInstanceId ||
+          volume.metadata?.range_instance_id === rangeInstanceId)
+      ) {
+        residual.add(`disk:${volume.id}`);
+      }
+    }
+    for (const fip of floatingIps) {
+      if (floatingIpIds.includes(fip.id) || matchesRangeMarker(fip.tags, fip.description)) {
+        residual.add(`eip:${fip.id}`);
+      }
+    }
+    for (const router of routers) {
+      if (routerIds.includes(router.id) || matchesRangeMarker(router.tags, router.description)) {
+        residual.add(`router:${router.id}`);
+      }
+    }
+    for (const subnet of subnets) {
+      if (subnetIds.includes(subnet.id) || matchesRangeMarker(subnet.tags, subnet.description)) {
+        residual.add(`vswitch:${subnet.id}`);
+      }
+    }
+    for (const sg of secgroups) {
+      if (sgIds.includes(sg.id) || matchesRangeMarker(sg.tags, sg.description)) {
+        residual.add(`security_group:${sg.id}`);
+      }
+    }
+    for (const net of networks) {
+      if (networkIds.includes(net.id) || matchesRangeMarker(net.tags, net.description)) {
+        residual.add(`vpc:${net.id}`);
+      }
+    }
+    for (const port of ports) {
+      if (portIds.includes(port.id) || matchesRangeMarker(port.tags, port.description)) {
+        residual.add(`port:${port.id}`);
+      }
+    }
+
+    if (summary.retiredResources) {
+      for (const item of await this.findOpenStackResidualResources(
+        { ...summary.retiredResources, retiredResources: null },
+        account,
+        rangeInstanceId,
+      )) {
+        residual.add(item);
+      }
+    }
+    return [...residual];
+  }
+
   private async findTencentResidualResources(summary: RangeResourceSummary, account: SystemCloudAccountContext): Promise<string[]> {
     const bound = summary.executionContext;
     if (!bound || bound.provider && bound.provider !== 'tencent_cloud' || account.provider !== 'tencent_cloud' || !account.accountUidResolved || bound.cloudAccountUid !== account.accountUid || bound.cloudAccountContextId !== account.cloudAccountContextId || bound.regionId !== account.defaultRegion) throw new Error('Tencent cleanup requires the exact frozen execution identity');
@@ -1830,16 +2140,18 @@ export class ProvisioningWorkerService {
       accessKeyId: string;
       accessKeySecret: string;
       defaultRegion: string;
-      provider?: 'alibaba_cloud' | 'tencent_cloud';
+      provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
       accountUid?: string | null;
       cloudAccountContextId?: string | null;
     },
+    rangeInstanceId?: string,
   ) {
     if (!resourceSummary || resourceSummary.mode === 'dry-run') {
       return [];
     }
 
     if ('provider' in runtimeConfig && runtimeConfig.provider === 'tencent_cloud') return this.findTencentResidualResources(resourceSummary, runtimeConfig as SystemCloudAccountContext);
+    if ('provider' in runtimeConfig && runtimeConfig.provider === 'openstack') return this.findOpenStackResidualResources(resourceSummary, runtimeConfig as ResolvedProvisioningRuntimeConfig, rangeInstanceId);
     const regionId = runtimeConfig.defaultRegion;
     const residualResources: string[] = [];
 
@@ -2520,6 +2832,11 @@ export class ProvisioningWorkerService {
       });
       if (!(await this.ownsProvisionJobClaim(input.job))) throw new Error('Range operation claim is no longer active');
       await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
+      if (input.instance.cloudProvider === 'openstack' && input.instance.cloudWorkspaceId && this.portMappings) {
+        await this.portMappings
+          .releaseAllMappingsForResourceId(input.instance.cloudWorkspaceId, input.instance.id)
+          .catch(() => undefined);
+      }
       if (input.cloudContext && input.job.startedAt) {
         const verifiedAt = new Date();
         const proof: FailedCreateCleanupProof = {

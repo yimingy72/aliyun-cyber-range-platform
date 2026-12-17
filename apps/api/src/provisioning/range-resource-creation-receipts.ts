@@ -1,15 +1,22 @@
 import { isIPv4 } from 'node:net';
 import type { OpenTofuResourceApplied } from '@aliyun-cyber-range/iac-runner';
+import { isOpenStackIdentifier } from '../admin/openstack-types';
 import type { WorkspaceState } from './opentofu-state-evidence';
 import type { RangeResourceCreatedEvent } from './provisioning.types';
 
 const TYPES: Record<string, RangeResourceCreatedEvent['type']> = {
-  alicloud_instance: 'ecs', tencentcloud_instance: 'ecs', alicloud_vpc: 'vpc', tencentcloud_vpc: 'vpc',
-  alicloud_vswitch: 'vswitch', tencentcloud_subnet: 'vswitch', alicloud_security_group: 'security_group', tencentcloud_security_group: 'security_group',
-  alicloud_network_acl: 'network_acl', tencentcloud_vpc_acl: 'network_acl', alicloud_network_interface: 'eni', tencentcloud_eni: 'eni',
-  alicloud_nat_gateway: 'nat_gateway', tencentcloud_nat_gateway: 'nat_gateway', alicloud_eip_address: 'eip', tencentcloud_eip: 'eip',
-  alicloud_route_table: 'route_table', tencentcloud_route_table: 'route_table',
-  alicloud_snat_entry: 'snat_entry', tencentcloud_nat_gateway_snat: 'snat_entry', alicloud_forward_entry: 'dnat_entry', tencentcloud_dnat: 'dnat_entry',
+  alicloud_instance: 'ecs', tencentcloud_instance: 'ecs', openstack_compute_instance_v2: 'ecs',
+  alicloud_vpc: 'vpc', tencentcloud_vpc: 'vpc', openstack_networking_network_v2: 'vpc',
+  alicloud_vswitch: 'vswitch', tencentcloud_subnet: 'vswitch', openstack_networking_subnet_v2: 'vswitch',
+  alicloud_security_group: 'security_group', tencentcloud_security_group: 'security_group', openstack_networking_secgroup_v2: 'security_group',
+  alicloud_network_acl: 'network_acl', tencentcloud_vpc_acl: 'network_acl',
+  alicloud_network_interface: 'eni', tencentcloud_eni: 'eni', openstack_networking_port_v2: 'eni',
+  alicloud_nat_gateway: 'nat_gateway', tencentcloud_nat_gateway: 'nat_gateway', openstack_networking_router_v2: 'nat_gateway',
+  alicloud_eip_address: 'eip', tencentcloud_eip: 'eip', openstack_networking_floatingip_v2: 'eip',
+  alicloud_route_table: 'route_table', tencentcloud_route_table: 'route_table', openstack_networking_subnet_route_v2: 'route_table',
+  alicloud_snat_entry: 'snat_entry', tencentcloud_nat_gateway_snat: 'snat_entry',
+  alicloud_forward_entry: 'dnat_entry', tencentcloud_dnat: 'dnat_entry', openstack_networking_portforwarding_v2: 'dnat_entry',
+  openstack_blockstorage_volume_v3: 'disk',
 };
 
 export class RangeCreationReceiptPersistenceError extends Error {
@@ -37,12 +44,18 @@ export function hasAliyunRangeStockRejection(output: string, address: string, re
   });
 }
 
-export function validRangeResourceCreatedEvent(event: RangeResourceCreatedEvent, provider: 'alibaba_cloud' | 'tencent_cloud') {
-  const prefix = provider === 'alibaba_cloud' ? 'alicloud_' : 'tencentcloud_';
+export function validRangeResourceCreatedEvent(event: RangeResourceCreatedEvent, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack') {
+  const prefix = provider === 'alibaba_cloud' ? 'alicloud_' : provider === 'tencent_cloud' ? 'tencentcloud_' : 'openstack_';
   if (!event || typeof event.providerResourceType !== 'string' || typeof event.address !== 'string'
     || !event.providerResourceType.startsWith(prefix) || TYPES[event.providerResourceType] !== event.type
-    || !/^module\.range\.[a-z_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:_-]{0,255}"|\d+)\])?$/.test(event.address)
+    || !/^module\.range\.[a-z0-9_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:._-]{0,255}"|\d+)\])?$/.test(event.address)
     || !event.address.startsWith(`module.range.${event.providerResourceType}.`) || typeof event.id !== 'string' || event.id.length > 256) return false;
+  if (provider === 'openstack') {
+    if (event.type === 'route_table') {
+      return isOpenStackIdentifier(event.id) || /^[0-9a-f-]+-route-[0-9./]+-[0-9.]+$/i.test(event.id);
+    }
+    return isOpenStackIdentifier(event.id);
+  }
   if (provider === 'alibaba_cloud' && event.type === 'snat_entry') return /^stb-[A-Za-z0-9-]+:snat-[A-Za-z0-9-]+$/.test(event.id);
   if (provider === 'alibaba_cloud' && event.type === 'dnat_entry') return /^ftb-[A-Za-z0-9-]+:fwd-[A-Za-z0-9-]+$/.test(event.id);
   if (provider === 'tencent_cloud' && event.type === 'snat_entry') return /^nat-[a-z0-9]+#subnet-[a-z0-9]+$/.test(event.id);
@@ -57,7 +70,7 @@ export function validRangeResourceCreatedEvent(event: RangeResourceCreatedEvent,
 }
 
 /** Only completion hooks for approved create actions confer origin; observations never do. */
-export function createRangeResourceReceiptObserver(input: { plan: unknown; priorState: WorkspaceState | null; provider: 'alibaba_cloud' | 'tencent_cloud';
+export function createRangeResourceReceiptObserver(input: { plan: unknown; priorState: WorkspaceState | null; provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   onCreated: (event: RangeResourceCreatedEvent) => Promise<void> }) {
   const creates = new Map<string, string>();
   for (const resource of (input.plan as any)?.resource_changes ?? []) if (resource?.mode === 'managed'

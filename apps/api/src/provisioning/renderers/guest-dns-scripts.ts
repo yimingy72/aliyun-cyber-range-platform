@@ -204,7 +204,7 @@ function powershellBody(script: { type: string; content: string }) {
   return content.trim();
 }
 
-export function buildWindowsDnsUserData(input: DnsScriptInput & { provider: 'alicloud' | 'tencent_cloud'; scripts: Array<{ type: string; content: string }> }) {
+export function buildWindowsDnsUserData(input: DnsScriptInput & { provider: 'alicloud' | 'tencent_cloud' | 'openstack'; scripts: Array<{ type: string; content: string }> }) {
   const userScripts = input.scripts.map(powershellBody).filter(Boolean).join('\n\n');
   // A Windows role installer may reset the selected adapter's DNS; restore the declared policy after initialization.
   const finalizer = `foreach ($target in $dnsTargets) {
@@ -216,8 +216,13 @@ export function buildWindowsDnsUserData(input: DnsScriptInput & { provider: 'ali
   if (($actual -join ',') -ne ($dnsExpected -join ',')) { throw 'DNS_READBACK_MISMATCH' }
 }`;
   const body = dnsScript(input, true) + (userScripts ? `\ntry { & {\n${userScripts}\n} } finally {\n${finalizer}\n}\n` : '');
-  const content = input.provider === 'alicloud' ? `[powershell]\n${body}` : `<powershell>\n${body}\n</powershell>`;
-  const limit = (input.provider === 'alicloud' ? 32 : 16) * 1024;
+  const content =
+    input.provider === 'openstack'
+      ? `#ps1_sysnative\n${body}`
+      : input.provider === 'alicloud'
+        ? `[powershell]\n${body}`
+        : `<powershell>\n${body}\n</powershell>`;
+  const limit = (input.provider === 'openstack' ? 64 : input.provider === 'alicloud' ? 32 : 16) * 1024;
   if (Buffer.byteLength(content, 'utf8') > limit) throw new Error(`Windows DNS user data exceeds ${limit / 1024} KiB`);
   return content;
 }

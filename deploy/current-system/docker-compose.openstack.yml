@@ -1,0 +1,347 @@
+# OpenStack self-hosted deployment overlay.
+# Requires Docker Compose >= 2.24.4 (for !override and !reset merge tags).
+#
+# Usage (offline images):
+#   docker compose \
+#     -f deploy/current-system/docker-compose.yml \
+#     -f deploy/current-system/docker-compose.images.yml \
+#     -f deploy/current-system/docker-compose.openstack.yml \
+#     up -d
+#
+# Usage (source build):
+#   docker compose \
+#     -f deploy/current-system/docker-compose.yml \
+#     -f deploy/current-system/docker-compose.openstack.yml \
+#     up -d --build
+
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes: !override
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/postgres:/var/lib/postgresql/data
+
+  keycloak-postgres:
+    volumes: !override
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/keycloak-postgres:/var/lib/postgresql/data
+
+  # Built-in private OCI Registry (Distribution v2) for OpenStack container target images.
+  # Default backend: local/Cinder filesystem via single config file ./registry-filesystem.yml.
+  # To use OpenStack Swift backend, overlay ./docker-compose.openstack-registry-swift.yml so
+  # only ONE storage driver is ever configured (registry:2 rejects dual filesystem+swift keys).
+  # Auth: htpasswd is enforced in config.yml; host port binds strictly to loopback by default.
+  # NOTE: Container host /var/lib/docker MUST stay on local disk/Cinder and NEVER on Swift.
+  registry:
+    image: ${OPENSTACK_REGISTRY_IMAGE:-registry:2}
+    restart: unless-stopped
+    ports:
+      - "${OPENSTACK_REGISTRY_BIND_ADDRESS:-127.0.0.1}:${OPENSTACK_REGISTRY_PORT:-5000}:5000"
+    environment:
+      REGISTRY_CONFIGURATION_PATH: /etc/docker/registry/config.yml
+    volumes:
+      - ${OPENSTACK_REGISTRY_CONFIG:-./registry-filesystem.yml}:/etc/docker/registry/config.yml:ro
+      - ${OPENSTACK_REGISTRY_HTPASSWD_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry-auth/htpasswd}:/etc/docker/registry/htpasswd:ro
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry:/var/lib/registry
+
+  api:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      registry:
+        condition: service_started
+    environment:
+      PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
+      TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
+      TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
+      TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      PLATFORM_BACKUP_LOCAL_DIR: ${PLATFORM_BACKUP_LOCAL_DIR:-/var/lib/cyber-range/backups}
+      OPENSTACK_BACKUP_TARGET: ${OPENSTACK_BACKUP_TARGET:-auto}
+      OPENSTACK_BACKUP_SWIFT_CONTAINER: ${OPENSTACK_BACKUP_SWIFT_CONTAINER:-cyber-range-backups}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
+      OPENSTACK_PRIVATE_REGISTRY_PULL_HOST: ${OPENSTACK_PRIVATE_REGISTRY_PULL_HOST:-}
+      OPENSTACK_REGISTRY_USERNAME: ${OPENSTACK_REGISTRY_USERNAME:-}
+      OPENSTACK_REGISTRY_PASSWORD: ${OPENSTACK_REGISTRY_PASSWORD:-}
+      OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM: ${OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM:-}
+      OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH: ${OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH:-}
+      OPENSTACK_CONTAINER_POOL_ID: ${OPENSTACK_CONTAINER_POOL_ID:-}
+      OPENSTACK_CONTAINER_RESOURCE_PREFIX: ${OPENSTACK_CONTAINER_RESOURCE_PREFIX:-}
+      OPENSTACK_CONTAINER_MGMT_NETWORK_ID: ${OPENSTACK_CONTAINER_MGMT_NETWORK_ID:-}
+      OPENSTACK_CONTAINER_MGMT_SUBNET_ID: ${OPENSTACK_CONTAINER_MGMT_SUBNET_ID:-}
+      OPENSTACK_CONTAINER_MGMT_SUBNET_CIDR: ${OPENSTACK_CONTAINER_MGMT_SUBNET_CIDR:-}
+      OPENSTACK_CONTAINER_MGMT_SG_ID: ${OPENSTACK_CONTAINER_MGMT_SG_ID:-}
+      OPENSTACK_CONTAINER_GOLDEN_IMAGE_ID: ${OPENSTACK_CONTAINER_GOLDEN_IMAGE_ID:-}
+      OPENSTACK_CONTAINER_FLAVOR_ID: ${OPENSTACK_CONTAINER_FLAVOR_ID:-}
+      OPENSTACK_CONTAINER_FLAVOR_NAME: ${OPENSTACK_CONTAINER_FLAVOR_NAME:-}
+      OPENSTACK_CONTAINER_AVAILABILITY_ZONE: ${OPENSTACK_CONTAINER_AVAILABILITY_ZONE:-}
+      OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE: ${OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE:-}
+      OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID: ${OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID:-}
+      OPENSTACK_CONTAINER_PLATFORM_SOURCE_CIDRS: ${OPENSTACK_CONTAINER_PLATFORM_SOURCE_CIDRS:-}
+      OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS: ${OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS:-}
+      OPENSTACK_CONTAINER_BOOTSTRAP_URL: ${OPENSTACK_CONTAINER_BOOTSTRAP_URL:-}
+      OPENSTACK_CONTAINER_REGISTRY_ENDPOINT: ${OPENSTACK_CONTAINER_REGISTRY_ENDPOINT:-}
+      OPENSTACK_CONTAINER_HELPER_IMAGE: ${OPENSTACK_CONTAINER_HELPER_IMAGE:-}
+      OPENSTACK_CONTAINER_DOCKER_MTU: ${OPENSTACK_CONTAINER_DOCKER_MTU:-}
+      OPENSTACK_CONTAINER_HOST_BOOT_TIMEOUT_MS: ${OPENSTACK_CONTAINER_HOST_BOOT_TIMEOUT_MS:-}
+      OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS: ${OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS:-}
+      OPENSTACK_CONTAINER_MIN_WARM_HOSTS: ${OPENSTACK_CONTAINER_MIN_WARM_HOSTS:-}
+      OPENSTACK_CONTAINER_MAX_POOL_HOSTS: ${OPENSTACK_CONTAINER_MAX_POOL_HOSTS:-}
+      OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST: ${OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST:-}
+      OPENSTACK_DOCKER_TLS_PORT: ${OPENSTACK_DOCKER_TLS_PORT:-}
+      OPENSTACK_DOCKER_CA_CERT_PEM: ${OPENSTACK_DOCKER_CA_CERT_PEM:-}
+      OPENSTACK_DOCKER_CA_CERT_PATH: ${OPENSTACK_DOCKER_CA_CERT_PATH:-}
+      OPENSTACK_DOCKER_CA_KEY_PEM: ${OPENSTACK_DOCKER_CA_KEY_PEM:-}
+      OPENSTACK_DOCKER_CA_KEY_PATH: ${OPENSTACK_DOCKER_CA_KEY_PATH:-}
+      OPENSTACK_DOCKER_CLIENT_CERT_PEM: ${OPENSTACK_DOCKER_CLIENT_CERT_PEM:-}
+      OPENSTACK_DOCKER_CLIENT_CERT_PATH: ${OPENSTACK_DOCKER_CLIENT_CERT_PATH:-}
+      OPENSTACK_DOCKER_CLIENT_KEY_PEM: ${OPENSTACK_DOCKER_CLIENT_KEY_PEM:-}
+      OPENSTACK_DOCKER_CLIENT_KEY_PATH: ${OPENSTACK_DOCKER_CLIENT_KEY_PATH:-}
+      OPENSTACK_DOCKER_API_TIMEOUT_MS: ${OPENSTACK_DOCKER_API_TIMEOUT_MS:-}
+      OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS: ${OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS:-}
+      OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-}
+      TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
+      OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
+      OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
+      OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32049}
+      OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
+      OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
+      OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
+      OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
+      OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
+      # Billing estimation, patrol, and health checks are owned by billing-worker.
+      BILLING_SYNC_INTERVAL_MS: "0"
+      # Strip unused Alibaba Cloud / OSS / Mogong variables inherited from base compose.
+      ALICLOUD_ACCESS_KEY: null
+      ALICLOUD_SECRET_KEY: null
+      ALICLOUD_REGION: null
+      ALICLOUD_ZONE_ID: null
+      ALICLOUD_IMAGE_ID: null
+      ALICLOUD_INSTANCE_TYPE: null
+      ALICLOUD_INSTANCE_TYPE_PREFERENCES: null
+      ALICLOUD_RANGE_VPC_CIDR: null
+      ALICLOUD_RANGE_DMZ_CIDR: null
+      ALICLOUD_RANGE_OFFICE_CIDR: null
+      ALICLOUD_RANGE_SERVER_CIDR: null
+      ALICLOUD_RANGE_DMZ_PRIVATE_IP: null
+      ALICLOUD_RANGE_OFFICE_PRIVATE_IP: null
+      ALICLOUD_RANGE_SERVER_PRIVATE_IP: null
+      ALICLOUD_PROVIDER_ZIP_PATH: null
+      ALICLOUD_PROVIDER_VERSION: null
+      ALICLOUD_PROVIDER_SHA256: null
+      TEACHING_ATTACHMENT_OSS_BUCKET: null
+      TEACHING_ATTACHMENT_OSS_REGION: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_ID: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_SECRET: null
+      TEACHING_ATTACHMENT_OSS_SESSION_TOKEN: null
+      MOGONG_CATALOG_WORKSPACE_ID: null
+    volumes: !override
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
+      - ${PLATFORM_BACKUP_SOCKET_MOUNT:-platform-backup-socket}:/run/cyber-range-backup:ro
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/backups:/var/lib/cyber-range/backups
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/teaching-attachments:/var/lib/cyber-range/teaching-attachments
+      - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
+
+  provisioner-worker:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      registry:
+        condition: service_started
+    environment:
+      PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
+      TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
+      TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
+      TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
+      OPENSTACK_PRIVATE_REGISTRY_PULL_HOST: ${OPENSTACK_PRIVATE_REGISTRY_PULL_HOST:-}
+      OPENSTACK_REGISTRY_USERNAME: ${OPENSTACK_REGISTRY_USERNAME:-}
+      OPENSTACK_REGISTRY_PASSWORD: ${OPENSTACK_REGISTRY_PASSWORD:-}
+      OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM: ${OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM:-}
+      OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH: ${OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH:-}
+      OPENSTACK_CONTAINER_POOL_ID: ${OPENSTACK_CONTAINER_POOL_ID:-}
+      OPENSTACK_CONTAINER_RESOURCE_PREFIX: ${OPENSTACK_CONTAINER_RESOURCE_PREFIX:-}
+      OPENSTACK_CONTAINER_MGMT_NETWORK_ID: ${OPENSTACK_CONTAINER_MGMT_NETWORK_ID:-}
+      OPENSTACK_CONTAINER_MGMT_SUBNET_ID: ${OPENSTACK_CONTAINER_MGMT_SUBNET_ID:-}
+      OPENSTACK_CONTAINER_MGMT_SUBNET_CIDR: ${OPENSTACK_CONTAINER_MGMT_SUBNET_CIDR:-}
+      OPENSTACK_CONTAINER_MGMT_SG_ID: ${OPENSTACK_CONTAINER_MGMT_SG_ID:-}
+      OPENSTACK_CONTAINER_GOLDEN_IMAGE_ID: ${OPENSTACK_CONTAINER_GOLDEN_IMAGE_ID:-}
+      OPENSTACK_CONTAINER_FLAVOR_ID: ${OPENSTACK_CONTAINER_FLAVOR_ID:-}
+      OPENSTACK_CONTAINER_FLAVOR_NAME: ${OPENSTACK_CONTAINER_FLAVOR_NAME:-}
+      OPENSTACK_CONTAINER_AVAILABILITY_ZONE: ${OPENSTACK_CONTAINER_AVAILABILITY_ZONE:-}
+      OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE: ${OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE:-}
+      OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID: ${OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID:-}
+      OPENSTACK_CONTAINER_PLATFORM_SOURCE_CIDRS: ${OPENSTACK_CONTAINER_PLATFORM_SOURCE_CIDRS:-}
+      OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS: ${OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS:-}
+      OPENSTACK_CONTAINER_BOOTSTRAP_URL: ${OPENSTACK_CONTAINER_BOOTSTRAP_URL:-}
+      OPENSTACK_CONTAINER_REGISTRY_ENDPOINT: ${OPENSTACK_CONTAINER_REGISTRY_ENDPOINT:-}
+      OPENSTACK_CONTAINER_HELPER_IMAGE: ${OPENSTACK_CONTAINER_HELPER_IMAGE:-}
+      OPENSTACK_CONTAINER_DOCKER_MTU: ${OPENSTACK_CONTAINER_DOCKER_MTU:-}
+      OPENSTACK_CONTAINER_HOST_BOOT_TIMEOUT_MS: ${OPENSTACK_CONTAINER_HOST_BOOT_TIMEOUT_MS:-}
+      OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS: ${OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS:-}
+      OPENSTACK_CONTAINER_MIN_WARM_HOSTS: ${OPENSTACK_CONTAINER_MIN_WARM_HOSTS:-}
+      OPENSTACK_CONTAINER_MAX_POOL_HOSTS: ${OPENSTACK_CONTAINER_MAX_POOL_HOSTS:-}
+      OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST: ${OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST:-}
+      OPENSTACK_DOCKER_TLS_PORT: ${OPENSTACK_DOCKER_TLS_PORT:-}
+      OPENSTACK_DOCKER_CA_CERT_PEM: ${OPENSTACK_DOCKER_CA_CERT_PEM:-}
+      OPENSTACK_DOCKER_CA_CERT_PATH: ${OPENSTACK_DOCKER_CA_CERT_PATH:-}
+      OPENSTACK_DOCKER_CA_KEY_PEM: ${OPENSTACK_DOCKER_CA_KEY_PEM:-}
+      OPENSTACK_DOCKER_CA_KEY_PATH: ${OPENSTACK_DOCKER_CA_KEY_PATH:-}
+      OPENSTACK_DOCKER_CLIENT_CERT_PEM: ${OPENSTACK_DOCKER_CLIENT_CERT_PEM:-}
+      OPENSTACK_DOCKER_CLIENT_CERT_PATH: ${OPENSTACK_DOCKER_CLIENT_CERT_PATH:-}
+      OPENSTACK_DOCKER_CLIENT_KEY_PEM: ${OPENSTACK_DOCKER_CLIENT_KEY_PEM:-}
+      OPENSTACK_DOCKER_CLIENT_KEY_PATH: ${OPENSTACK_DOCKER_CLIENT_KEY_PATH:-}
+      OPENSTACK_DOCKER_API_TIMEOUT_MS: ${OPENSTACK_DOCKER_API_TIMEOUT_MS:-}
+      OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS: ${OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS:-}
+      TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
+      OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
+      OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
+      OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32049}
+      OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
+      OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
+      OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
+      OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
+      OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
+      ALICLOUD_ACCESS_KEY: null
+      ALICLOUD_SECRET_KEY: null
+      ALICLOUD_REGION: null
+      ALICLOUD_ZONE_ID: null
+      ALICLOUD_IMAGE_ID: null
+      ALICLOUD_INSTANCE_TYPE: null
+      ALICLOUD_INSTANCE_TYPE_PREFERENCES: null
+      ALICLOUD_RANGE_VPC_CIDR: null
+      ALICLOUD_RANGE_DMZ_CIDR: null
+      ALICLOUD_RANGE_OFFICE_CIDR: null
+      ALICLOUD_RANGE_SERVER_CIDR: null
+      ALICLOUD_RANGE_DMZ_PRIVATE_IP: null
+      ALICLOUD_RANGE_OFFICE_PRIVATE_IP: null
+      ALICLOUD_RANGE_SERVER_PRIVATE_IP: null
+      ALICLOUD_PROVIDER_ZIP_PATH: null
+      ALICLOUD_PROVIDER_VERSION: null
+      ALICLOUD_PROVIDER_SHA256: null
+      TEACHING_ATTACHMENT_OSS_BUCKET: null
+      TEACHING_ATTACHMENT_OSS_REGION: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_ID: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_SECRET: null
+      TEACHING_ATTACHMENT_OSS_SESSION_TOKEN: null
+      MOGONG_CATALOG_WORKSPACE_ID: null
+    volumes: !override
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/teaching-attachments:/var/lib/cyber-range/teaching-attachments
+      - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
+
+  # Default-enabled worker for OpenStack internal cost estimation billing, orphan patrol, and health monitoring.
+  billing-worker:
+    image: cyber-range-api:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
+    build: !reset null
+    profiles: !reset []
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
+      TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
+      TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
+      TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
+      BILLING_SYNC_INTERVAL_MS: ${BILLING_SYNC_INTERVAL_MS:-3600000}
+      OPENSTACK_BILLING_ESTIMATE_INTERVAL_MS: ${OPENSTACK_BILLING_ESTIMATE_INTERVAL_MS:-3600000}
+      TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
+      PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
+      OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
+      ALICLOUD_ACCESS_KEY: null
+      ALICLOUD_SECRET_KEY: null
+      ALICLOUD_REGION: null
+      ALICLOUD_ZONE_ID: null
+      ALICLOUD_IMAGE_ID: null
+      ALICLOUD_INSTANCE_TYPE: null
+      ALICLOUD_INSTANCE_TYPE_PREFERENCES: null
+      ALICLOUD_RANGE_VPC_CIDR: null
+      ALICLOUD_RANGE_DMZ_CIDR: null
+      ALICLOUD_RANGE_OFFICE_CIDR: null
+      ALICLOUD_RANGE_SERVER_CIDR: null
+      ALICLOUD_RANGE_DMZ_PRIVATE_IP: null
+      ALICLOUD_RANGE_OFFICE_PRIVATE_IP: null
+      ALICLOUD_RANGE_SERVER_PRIVATE_IP: null
+      ALICLOUD_PROVIDER_ZIP_PATH: null
+      ALICLOUD_PROVIDER_VERSION: null
+      ALICLOUD_PROVIDER_SHA256: null
+      TEACHING_ATTACHMENT_OSS_BUCKET: null
+      TEACHING_ATTACHMENT_OSS_REGION: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_ID: null
+      TEACHING_ATTACHMENT_OSS_ACCESS_KEY_SECRET: null
+      TEACHING_ATTACHMENT_OSS_SESSION_TOKEN: null
+      MOGONG_CATALOG_WORKSPACE_ID: null
+    volumes: !override
+      - ${PLATFORM_BACKUP_BUSINESS_MOUNT:-platform-backup-runtime}:/var/lib/cyber-range/backup-runtime:ro
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/opentofu-workspaces:/var/lib/cyber-range/workspaces
+      - ${OPENSTACK_PROVIDER_MIRROR_HOST_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror}:/var/lib/cyber-range/provider-mirror:ro
+
+  caddy-direct:
+    profiles: !reset []
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      registry:
+        condition: service_started
+    environment:
+      CADDY_PUBLIC_HOST: ${CADDY_PUBLIC_HOST:-localhost}
+      CADDY_AUTO_HTTPS: ${CADDY_AUTO_HTTPS:-disable_redirects}
+      CADDY_IMAGE_IMPORT_MAX_BODY: ${CADDY_IMAGE_IMPORT_MAX_BODY:-50GB}
+      CADDY_BOOTSTRAP_ALLOWED_IPS: ${CADDY_BOOTSTRAP_ALLOWED_IPS:-private_ranges}
+      CADDY_REGISTRY_ALLOWED_IPS: ${CADDY_REGISTRY_ALLOWED_IPS:-private_ranges}
+      # Production: set to OpenStack controller nova-novncproxy address, e.g. 10.0.0.10:6080.
+      OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-host.docker.internal:6080}
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.openstack", "--adapter", "caddyfile"]
+    volumes: !override
+      - ${CADDY_OPENSTACK_CONFIG:-./Caddyfile.openstack}:/etc/caddy/Caddyfile.openstack:ro
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-data:/data
+      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-config:/config
+
+  # Dynamic TCP port-mapping ingress gateway for remote OpenStack target access (`targetAccessMode = platform_port_mapping`).
+  # Reuses the existing `cyber-range-api` image (no separate build toolchain required).
+  # Enable with: docker compose ... --profile ingress-gateway up -d
+  #
+  # Port exposure notes:
+  # - Linux production (RECOMMENDED for large port pools such as 30000-39999):
+  #   Switch to `network_mode: host` (and remove `ports:`), point DATABASE_URL to 127.0.0.1:${POSTGRES_PORT:-5432},
+  #   and keep health endpoint bound to 127.0.0.1:3099 so the gateway binds arbitrary high ports with zero docker-proxy overhead.
+  # - macOS Docker Desktop / local dev:
+  #   Keep bridge networking and publish a small contiguous slice such as 32000-32049:32000-32049
+  #   (Docker Desktop creates a userland proxy per port, so avoid publishing >200 ports via `ports:` on macOS).
+  platform-ingress-gateway:
+    image: cyber-range-api:${CYBER_RANGE_IMAGE_TAG:-2026-07-19}
+    profiles: ["ingress-gateway"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Override api image entrypoint (seed-provider-mirror.sh) so the gateway boots cleanly without provider-mirror volumes.
+    entrypoint: ["node"]
+    command: ["apps/api/dist/apps/api/src/gateway/platform-ingress-gateway-main.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cyber_range}?schema=public
+      KEYCLOAK_ADMIN_BASE_URL: ${KEYCLOAK_ADMIN_BASE_URL:-http://keycloak:8080}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/certs}
+      OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/token}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
+      OPENSTACK_PORT_MAPPING_GATEWAY_BIND_HOST: ${OPENSTACK_PORT_MAPPING_GATEWAY_BIND_HOST:-0.0.0.0}
+      OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST: ${OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST:-127.0.0.1}
+      OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT: ${OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT:-3099}
+      OPENSTACK_PORT_MAPPING_SYNC_INTERVAL_MS: ${OPENSTACK_PORT_MAPPING_SYNC_INTERVAL_MS:-1500}
+      OPENSTACK_PORT_MAPPING_IDLE_TIMEOUT_MS: ${OPENSTACK_PORT_MAPPING_IDLE_TIMEOUT_MS:-1800000}
+      OPENSTACK_PORT_MAPPING_CONNECT_TIMEOUT_MS: ${OPENSTACK_PORT_MAPPING_CONNECT_TIMEOUT_MS:-10000}
+      OPENSTACK_PORT_MAPPING_MAX_CONNS_PER_PORT: ${OPENSTACK_PORT_MAPPING_MAX_CONNS_PER_PORT:-200}
+      OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-}
+    ports:
+      - "${OPENSTACK_PORT_MAPPING_PUBLISH_RANGE:-32000-32049}:${OPENSTACK_PORT_MAPPING_PUBLISH_RANGE:-32000-32049}"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:' + (process.env.OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT || 3099) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

@@ -5,6 +5,7 @@ import { CidrPoolService } from '../provisioning/cidr-pool.service';
 import { SingleInstanceNetworkBootstrapService, singleNetworkWorkspaceKey } from '../provisioning/single-instance-network-bootstrap';
 import type { SessionUserProfile } from './admin-user-auth';
 import { describeTencentResourceInventory } from './tencent-cloud-resources';
+import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 import { SingleInstanceBatchExecutionService } from './single-instance-batch-execution.service';
 import { ResourcePatrolCloudClient } from './resource-patrol-cloud-client';
 @Injectable()
@@ -21,14 +22,14 @@ export class SingleInstanceNetworkService {
   async ensureDefaultProfile(account?: SystemCloudAccountContext,creatorUserId?:string, requireMatchingContext = false) {
     return this.cidrPoolService.serialize(async () => {
       const snapshot = account ?? await this.systemConfigService.getExecutionAccountContext();
-      if (!['alibaba_cloud', 'tencent_cloud'].includes(snapshot.provider)) throw new ConflictException('该云厂商的实例创建与网络回收尚未开放。');
+      if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(snapshot.provider)) throw new ConflictException('该云厂商的实例创建与网络回收尚未开放。');
       if (!snapshot.accountUid || !snapshot.cloudAccountContextId)
         throw new ConflictException('Default network requires a verified cloud account');
       const identity = { createdByUserId:creatorUserId,provider: snapshot.provider, cloudAccountUid: snapshot.accountUid, cloudAccountContextId: snapshot.cloudAccountContextId, regionId: snapshot.defaultRegion, zoneId: snapshot.defaultZoneId };
       const existing = await this.adminRepository.getSingleInstanceNetworkProfile(identity);
       if (existing) {
         if(existing.cleanupRunId && !existing.cleanupOwnerUserIds?.includes(creatorUserId??'')) throw new ConflictException('Default network is reserved for an explicitly registered validation run');
-        if (existing.status === 'destroying' || !existing.vpcId || !existing.securityGroupId || existing.vswitchIds.length !== (snapshot.provider === 'tencent_cloud' ? 1 : 3)
+        if (existing.status === 'destroying' || !existing.vpcId || !existing.securityGroupId || existing.vswitchIds.length !== (['tencent_cloud', 'openstack'].includes(snapshot.provider) ? 1 : 3)
           || requireMatchingContext && (existing.status !== 'ready' || existing.cloudAccountContextId !== snapshot.cloudAccountContextId
             || existing.vswitchCidrs.length !== existing.vswitchIds.length))
           throw new ConflictException(`Default network cleanup is required for profile ${existing.id}`);
@@ -106,7 +107,7 @@ export class SingleInstanceNetworkService {
       targetSnapshot: { provider: account.provider, cloudAccountUid: account.accountUid, cloudAccountContextId: account.cloudAccountContextId,
         regionId: account.defaultRegion, zoneId: account.defaultZoneId },
       summary: { targetName: '单实例共享默认网络', destructive: false, createsVpc: true,
-        createsVswitches: account.provider === 'tencent_cloud' ? 1 : 3, createsSecurityGroup: true } };
+        createsVswitches: ['tencent_cloud', 'openstack'].includes(account.provider) ? 1 : 3, createsSecurityGroup: true } };
   }
   async ensure(currentUser: SessionUserProfile) {
     this.assertAdmin(currentUser);
@@ -218,6 +219,33 @@ export class SingleInstanceNetworkService {
     return { vswitchId: profile.vswitchIds[index], vswitchCidr: profile.vswitchCidrs[index], zoneKey: `zone-${index + 1}`, privateIp: `${parts[0]}.${parts[1]}.${parts[2]}.${10 + (Math.abs(offset) % 200)}` };
   }
   private async verifyTencentNetworkAbsent(profile: SingleInstanceNetworkProfileRecord, account: SystemCloudAccountContext) {
+    if (account.provider === 'openstack') {
+      if (!account.providerConfig) {
+        throw new ConflictException('OpenStack default network deletion cannot be verified without providerConfig; preserve the profile and audit');
+      }
+      const client = createOpenStackClientForProvisioning(account);
+      const [networks, subnets, secgroups, routers] = await Promise.all([
+        profile.vpcId ? client.listNetworks({ id: profile.vpcId }, account.defaultRegion) : Promise.resolve([]),
+        profile.vswitchIds.length ? client.listSubnets({ network_id: profile.vpcId }, account.defaultRegion) : Promise.resolve([]),
+        profile.securityGroupId ? client.listSecurityGroups({ id: profile.securityGroupId }, account.defaultRegion) : Promise.resolve([]),
+        client.listRouters({}, account.defaultRegion),
+      ]);
+      const matchingSubnets = subnets.filter((subnet) => profile.vswitchIds.includes(subnet.id));
+      const profileTag = profile.workspaceKey
+        ? `SingleInstanceNetworkProfileId=${profile.workspaceKey}`.replace(/,/g, '_').slice(0, 60)
+        : null;
+      const matchingRouters = routers.filter((router) => {
+        if (profileTag && Array.isArray(router.tags) && router.tags.includes(profileTag)) return true;
+        if (profile.workspaceKey && typeof router.description === 'string' && router.description.includes(`(${profile.workspaceKey})`)) {
+          return true;
+        }
+        return false;
+      });
+      if (networks.length || matchingSubnets.length || secgroups.length || matchingRouters.length) {
+        throw new ConflictException('OpenStack default network deletion is not confirmed; preserve the profile and audit');
+      }
+      return;
+    }
     if (account.provider !== 'tencent_cloud') return;
     const checks = await Promise.allSettled([
       describeTencentResourceInventory(account,'vpc',{ ids: profile.vpcId ? [profile.vpcId] : [] }),

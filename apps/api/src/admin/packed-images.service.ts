@@ -19,6 +19,16 @@ import { encryptPackedImageAssetConfig, readPackedImageAssetConfig, type PackedI
 import { readAliyunPackedImageRejection } from './aliyun-packed-image-rejection';
 import { packedImageTaskView } from './packed-image-task-view';
 import { assertPowerAllowsMutation } from './instance-power-types';
+import { OpenStackRequestError } from './openstack-client';
+import { isOpenStackIdentifier } from './openstack-types';
+import {
+  createOpenStackImageClient,
+  isOpenStackImageActiveStatus,
+  isOpenStackImageCreatingStatus,
+  isOpenStackImageFailedStatus,
+  mapOpenStackImageToSnapshot,
+  parseOpenStackBlockDeviceMapping,
+} from './openstack-image-helpers';
 
 type Image = { ImageType?: string; ImageSize?: number | null; ImageId: string; ImageName?: string; Status: string; Progress?: string; Tags?: unknown; DiskDeviceMappings?: { DiskDeviceMapping?: Array<{ SnapshotId?: string }> } };
 type Snapshot = { SnapshotId: string; SourceDiskId?: string; SourceSnapshotId?: string; RegionId?: string; CreationTime?: string; Usage?: string; Tags?: unknown };
@@ -75,6 +85,9 @@ export class PackedImagesService {
 
   async begin(input: { cloudAccountContextId: string; cloudAccountUid: string; regionId: string; ownerUserId: string; sourceRangeInstanceId: string; sourceHostKey: string; sourceInstanceId: string }, context: CloudAccountContextCredentials, assetConfig?: PackedImageAssetConfig, actor?: Pick<SessionUserProfile, 'id'>) {
     this.assertContext(input, context);
+    if (context.provider === 'openstack') {
+      return this.beginOpenStack(input, context, assetConfig, actor);
+    }
     const body = context.provider === 'tencent_cloud' ? await this.tencentSourceDisks(input, context) : await imageRpc(context, 'DescribeDisks', { InstanceId: input.sourceInstanceId, PageNumber: '1', PageSize: '100' });
     const disks = cloudItems<{ DiskId?: string }>(body, 'Disks', 'Disk');
     const sourceDiskIds = disks.map(item => item.DiskId ?? '');
@@ -273,7 +286,15 @@ export class PackedImagesService {
       artifact = await this.updateClaimed(id, token, { lastPolledAt: new Date() });
       const context = await this.boundContext(artifact, token);
       diagnosticContext = context;
-      if (artifact.status === 'deleting') { phase = 'cleanup'; return await this.processCleanup(artifact, context); }
+      if (artifact.status === 'deleting') {
+        phase = 'cleanup';
+        return context.provider === 'openstack'
+          ? await this.processOpenStackCleanup(artifact, context)
+          : await this.processCleanup(artifact, context);
+      }
+      if (context.provider === 'openstack') {
+        return await this.refreshOpenStackClaimed(artifact, context, token);
+      }
       let images: Image[];
       phase = 'describe_image';
       if (artifact.imageId) {
@@ -345,6 +366,9 @@ export class PackedImagesService {
     if (artifact.status === 'deleted') return this.cleanupView(artifact);
     if (!artifact.imageId) throw new ConflictException('云镜像身份尚未确认，等待打包状态恢复。');
     const context = await this.boundContext(artifact, token);
+    if (context.provider === 'openstack') {
+      return this.cleanupOpenStackClaimed(artifact, context, token);
+    }
     const previousStatus = artifact.status;
     if (artifact.status !== 'deleting') {
       const [image] = await this.describeImages(context, { ImageId: artifact.imageId! });
@@ -576,8 +600,543 @@ export class PackedImagesService {
   }
 
   private assertContext(artifact: { cloudAccountUid: string; regionId: string; cloudAccountContextId?: string }, context: CloudAccountContextCredentials) {
-    if (!['alibaba_cloud', 'tencent_cloud'].includes(context.provider)) throw new ConflictException('该云厂商的镜像打包与快照回收尚未开放。');
+    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(context.provider)) throw new ConflictException('该云厂商的镜像打包与快照回收尚未开放。');
+    if (context.provider === 'openstack' && !context.providerConfig) throw new ConflictException('OpenStack 镜像打包缺少端点配置（providerConfig）。');
     if (artifact.cloudAccountContextId && artifact.cloudAccountContextId !== context.id || (artifact as PackedImageArtifactRecord).cloudProvider && (artifact as PackedImageArtifactRecord).cloudProvider !== context.provider || !artifact.cloudAccountUid || artifact.cloudAccountUid !== context.accountUid || artifact.regionId !== context.regionId) throw new ConflictException('打包云账号或地域上下文不匹配。');
+  }
+
+  private async beginOpenStack(
+    input: {
+      cloudAccountContextId: string;
+      cloudAccountUid: string;
+      regionId: string;
+      ownerUserId: string;
+      sourceRangeInstanceId: string;
+      sourceHostKey: string;
+      sourceInstanceId: string;
+    },
+    context: CloudAccountContextCredentials,
+    assetConfig?: PackedImageAssetConfig,
+    actor?: Pick<SessionUserProfile, 'id'>,
+  ) {
+    if (!isOpenStackIdentifier(input.sourceInstanceId)) {
+      throw new ConflictException('OpenStack 源实例 ID 格式无效，未提交镜像打包。');
+    }
+    const client = createOpenStackImageClient(context, context.regionId);
+    const server = await client.getServer(input.sourceInstanceId, context.regionId);
+    if (!server) {
+      throw new ConflictException('OpenStack 源实例不存在或不可见，未提交镜像打包。');
+    }
+
+    const attachments = await client
+      .listServerVolumeAttachments(input.sourceInstanceId, context.regionId)
+      .catch(() => []);
+    const sourceDiskIds = [
+      ...new Set(attachments.map((item) => item.volumeId?.trim()).filter((id): id is string => Boolean(id))),
+    ];
+
+    let fallbackDiskSizeGiB: number | null = null;
+    if (sourceDiskIds.length > 0) {
+      const rootVolume = await client.getVolume(sourceDiskIds[0], context.regionId).catch(() => null);
+      if (rootVolume && Number.isFinite(rootVolume.size) && rootVolume.size > 0) {
+        fallbackDiskSizeGiB = Math.ceil(rootVolume.size);
+      }
+    }
+    if (fallbackDiskSizeGiB === null && server.flavor?.disk && server.flavor.disk > 0) {
+      fallbackDiskSizeGiB = Math.ceil(server.flavor.disk);
+    }
+
+    const submissionToken = randomUUID();
+    const artifact = await this.repository.withSingleInstanceControlLock(async () => {
+      const existing = (
+        await this.repository.listPackedImageArtifacts({
+          cloudAccountUid: input.cloudAccountUid,
+          regionId: input.regionId,
+          sourceInstanceId: input.sourceInstanceId,
+        })
+      ).find((item) => (item.cloudProvider ?? 'alibaba_cloud') === 'openstack' && ACTIVE.includes(item.status));
+      if (existing) {
+        throw new ConflictException({
+          message: '该实例已有尚未确认或清理中的打包任务，请先核验原任务，避免重复创建镜像。',
+          packedImageArtifactId: existing.id,
+        });
+      }
+
+      const source = await this.repository.getRangeInstanceById(input.sourceRangeInstanceId);
+      if (source) {
+        if (source.cloudProvider !== 'openstack') {
+          throw new ConflictException('源实例云厂商与 OpenStack 打包上下文不匹配。');
+        }
+        const sourceOwner = source.ownerUserId ?? source.createdBy;
+        if (sourceOwner && sourceOwner !== input.ownerUserId) {
+          throw new ConflictException('源实例归属与打包请求不一致。');
+        }
+        const recordedHostId = source.resourceSummary?.hostIds?.[input.sourceHostKey];
+        if (recordedHostId && recordedHostId !== input.sourceInstanceId) {
+          throw new ConflictException('源节点物理实例 ID 与记录不一致，未提交镜像打包。');
+        }
+        assertPowerAllowsMutation(source);
+        const job = source.lastJobId && (await this.repository.getProvisionJobById(source.lastJobId));
+        if (
+          job &&
+          job.rangeInstanceId === source.id &&
+          job.jobType === 'change_expiry' &&
+          ['pending', 'running'].includes(job.status)
+        ) {
+          throw new ConflictException('实例正在修改回收时间，请等待完成后打包镜像。');
+        }
+      }
+
+      const identity = {
+        ...input,
+        creatorUserId: actor?.id ?? null,
+        id: randomUUID(),
+        cloudProvider: 'openstack' as const,
+        cloudWorkspaceId: source?.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound',
+        sourceDiskIds,
+      };
+      const assetConfigCiphertext = assetConfig
+        ? encryptPackedImageAssetConfig(identity, assetConfig)
+        : undefined;
+      const sourceSnapshotBaseline = {
+        kind: 'native_openstack_pack_snapshot_baseline_v1',
+        id: identity.id,
+        cloudProvider: identity.cloudProvider,
+        cloudWorkspaceId: identity.cloudWorkspaceId,
+        cloudAccountContextId: identity.cloudAccountContextId,
+        cloudAccountUid: identity.cloudAccountUid,
+        regionId: identity.regionId,
+        ownerUserId: identity.ownerUserId,
+        sourceRangeInstanceId: identity.sourceRangeInstanceId,
+        sourceHostKey: identity.sourceHostKey,
+        sourceInstanceId: identity.sourceInstanceId,
+        bootMode: sourceDiskIds.length > 0 ? 'volume' : 'ephemeral',
+        sourceDiskIds,
+        fallbackDiskSizeGiB,
+        observedAt: new Date().toISOString(),
+      };
+      return this.repository.createPackedImageArtifact({
+        ...identity,
+        sourceSnapshotBaseline,
+        ...(assetConfigCiphertext ? { assetConfigCiphertext } : {}),
+        leaseToken: submissionToken,
+        leaseExpiresAt: new Date(Date.now() + 300_000),
+      });
+    });
+
+    try {
+      await this.updateClaimed(artifact.id, submissionToken, { status: 'creating' });
+      const imageName = assetConfig?.displayName?.trim() || `range-pack-${artifact.id}`;
+      const created = await client.createServerImage(
+        input.sourceInstanceId,
+        {
+          name: imageName,
+          metadata: {
+            CreatedBy: 'cyber-range-platform',
+            PlatformImageOrigin: 'instance_pack',
+            PackedImageArtifactId: artifact.id,
+            PlatformPackedImageArtifactId: artifact.id,
+            RangeInstanceId: input.sourceRangeInstanceId,
+            PlatformHostKey: input.sourceHostKey,
+            PlatformUserId: input.ownerUserId,
+            CloudAccountUid: input.cloudAccountUid,
+            CloudAccountContextId: input.cloudAccountContextId,
+          },
+        },
+        context.regionId,
+      );
+      const imageId = created.imageId?.trim();
+      if (!imageId) {
+        throw new PackedImageCloudError('create_response', 'MissingImageId');
+      }
+
+      const updated = await this.repository.withPackedImageArtifactClaim(
+        artifact.id,
+        submissionToken,
+        async (repo) => {
+          const syncedAt = new Date();
+          await repo.upsertImageSnapshots({
+            provider: 'openstack',
+            accountUid: artifact.cloudAccountUid,
+            regionId: artifact.regionId,
+            scope: 'custom',
+            snapshots: [
+              {
+                imageId,
+                sourceImageName: imageName,
+                ...(fallbackDiskSizeGiB ? { minimumSystemDiskSize: fallbackDiskSizeGiB } : {}),
+                status: 'Creating',
+                isAvailable: false,
+                lastSyncedAt: syncedAt,
+              },
+            ],
+          });
+          const [snapshot] = await repo.listImageSnapshots({
+            provider: 'openstack',
+            accountUid: artifact.cloudAccountUid,
+            regionId: artifact.regionId,
+            scope: 'custom',
+            imageId,
+          });
+          let nextArtifact = await repo.updatePackedImageArtifact(artifact.id, {
+            imageId,
+            status: 'creating',
+            ...(snapshot ? { sourceSnapshotId: snapshot.id } : {}),
+            errorMessage: null,
+          });
+          if (snapshot) {
+            const { platformImageAsset } = await this.persistAsset(nextArtifact, snapshot.id, repo, false);
+            nextArtifact = await repo.updatePackedImageArtifact(artifact.id, {
+              imageId,
+              sourceSnapshotId: snapshot.id,
+              platformImageAssetId: platformImageAsset.id,
+              status: 'creating',
+              errorMessage: null,
+            });
+          }
+          await this.upsertLedger(nextArtifact, imageId, 'image', undefined, repo);
+          return nextArtifact;
+        },
+      );
+
+      return { ...updated, submissionToken };
+    } catch (error) {
+      const secrets = [context.accessKeyId, context.accessKeySecret];
+      const diagnostic = packedImageDiagnostic(error, 'create_image', secrets);
+      const clearlyRejected =
+        error instanceof OpenStackRequestError &&
+        (error.status === 400 || error.status === 403 || error.status === 404 || error.status === 409 || error.status === 413);
+      await this.updateClaimed(artifact.id, submissionToken, {
+        ...(clearlyRejected ? { status: 'failed', completedAt: new Date() } : {}),
+        errorMessage: encodePackedImageDiagnostic(diagnostic),
+      }).catch(() => undefined);
+      if (error instanceof OpenStackRequestError) {
+        throw new PackedImageCloudError(
+          'create_image',
+          safePackedCloudCode(error, secrets),
+          diagnostic,
+        );
+      }
+      throw error;
+    } finally {
+      await this.repository.releasePackedImageArtifactClaim(artifact.id, submissionToken).catch(() => undefined);
+    }
+  }
+
+  private readOpenStackFallbackDiskSize(artifact: PackedImageArtifactRecord): number | null {
+    const raw = artifact.sourceSnapshotBaseline?.fallbackDiskSizeGiB;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.ceil(raw) : null;
+  }
+
+  private async refreshOpenStackClaimed(
+    artifact: PackedImageArtifactRecord,
+    context: LeasedContext,
+    token: string,
+  ): Promise<PackedImageArtifactRecord> {
+    const client = createOpenStackImageClient(context, artifact.regionId);
+    if (!artifact.imageId) {
+      const candidates = await client.listImages({ visibility: 'private' }, artifact.regionId);
+      const matched = candidates.filter(
+        (img) =>
+          img.properties?.PackedImageArtifactId === artifact.id ||
+          img.properties?.PlatformPackedImageArtifactId === artifact.id,
+      );
+      if (matched.length > 1) {
+        throw new PackedImageCloudError('verify_image', 'MultipleImagesMatched');
+      }
+      if (matched.length === 1) {
+        artifact = await this.updateClaimed(artifact.id, token, {
+          imageId: matched[0].id,
+          status: 'creating',
+          errorMessage: null,
+        });
+      } else {
+        const timeoutMs = Number(process.env.OPENSTACK_PACK_ORPHAN_TIMEOUT_MS);
+        const orphanTimeout =
+          Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15 * 60_000;
+        if (Date.now() - artifact.createdAt.getTime() >= orphanTimeout) {
+          return this.updateClaimed(artifact.id, token, {
+            status: 'failed',
+            completedAt: new Date(),
+            errorMessage: encodePackedImageDiagnostic({
+              phase: 'describe_image',
+              cloudErrorCode: 'ImageNotFound',
+            }),
+          });
+        }
+        return this.updateClaimed(artifact.id, token, {
+          errorMessage: encodePackedImageDiagnostic({ phase: 'describe_image', cloudErrorCode: 'ImageNotVisible' }),
+        });
+      }
+    }
+
+    const glanceImage = await client.getImage(artifact.imageId!, artifact.regionId);
+
+    if (!glanceImage) {
+      return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+        if (artifact.sourceSnapshotId) {
+          await repo.upsertImageSnapshots({
+            provider: 'openstack',
+            accountUid: artifact.cloudAccountUid,
+            regionId: artifact.regionId,
+            scope: 'custom',
+            snapshots: [
+              {
+                imageId: artifact.imageId!,
+                sourceImageName: artifact.imageId!,
+                status: 'Failed',
+                isAvailable: false,
+                lastSyncedAt: new Date(),
+              },
+            ],
+          });
+        }
+        if (artifact.platformImageAssetId) {
+          await repo.setPlatformImageAssetEnabled(artifact.platformImageAssetId, false).catch(() => undefined);
+        }
+        return repo.updatePackedImageArtifact(artifact.id, {
+          status: 'failed',
+          completedAt: new Date(),
+          errorMessage: encodePackedImageDiagnostic({ phase: 'describe_image', cloudErrorCode: 'ImageNotFound' }),
+        });
+      });
+    }
+
+    const active = isOpenStackImageActiveStatus(glanceImage.status);
+    const creating = isOpenStackImageCreatingStatus(glanceImage.status);
+    const failed = isOpenStackImageFailedStatus(glanceImage.status) || (!active && !creating);
+    const bdm = parseOpenStackBlockDeviceMapping(glanceImage);
+    const mergedSnapshotIds = [...new Set([...artifact.backingSnapshotIds, ...bdm.snapshotIds])];
+    const fallbackDiskSizeGiB = this.readOpenStackFallbackDiskSize(artifact);
+
+    if (creating) {
+      return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+        const snapshotInput = mapOpenStackImageToSnapshot(glanceImage, new Date(), fallbackDiskSizeGiB);
+        await repo.upsertImageSnapshots({
+          provider: 'openstack',
+          accountUid: artifact.cloudAccountUid,
+          regionId: artifact.regionId,
+          scope: 'custom',
+          snapshots: [snapshotInput],
+        });
+        const [source] = await repo.listImageSnapshots({
+          provider: 'openstack',
+          accountUid: artifact.cloudAccountUid,
+          regionId: artifact.regionId,
+          scope: 'custom',
+          imageId: glanceImage.id,
+        });
+        let platformImageAssetId = artifact.platformImageAssetId;
+        if (source && !platformImageAssetId) {
+          const { platformImageAsset } = await this.persistAsset(artifact, source.id, repo, false);
+          platformImageAssetId = platformImageAsset.id;
+        }
+        return repo.updatePackedImageArtifact(artifact.id, {
+          status: 'creating',
+          ...(source ? { sourceSnapshotId: source.id } : {}),
+          ...(platformImageAssetId ? { platformImageAssetId } : {}),
+          ...(mergedSnapshotIds.length ? { backingSnapshotIds: mergedSnapshotIds } : {}),
+          errorMessage: null,
+        });
+      });
+    }
+
+    if (failed) {
+      return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+        const snapshotInput = mapOpenStackImageToSnapshot(glanceImage, new Date(), fallbackDiskSizeGiB);
+        await repo.upsertImageSnapshots({
+          provider: 'openstack',
+          accountUid: artifact.cloudAccountUid,
+          regionId: artifact.regionId,
+          scope: 'custom',
+          snapshots: [{ ...snapshotInput, status: 'Failed', isAvailable: false }],
+        });
+        if (artifact.platformImageAssetId) {
+          await repo.setPlatformImageAssetEnabled(artifact.platformImageAssetId, false).catch(() => undefined);
+        }
+        return repo.updatePackedImageArtifact(artifact.id, {
+          status: 'failed',
+          completedAt: new Date(),
+          backingSnapshotIds: mergedSnapshotIds,
+          errorMessage: encodePackedImageDiagnostic({
+            phase: 'create_image',
+            cloudErrorCode: `ImageStatus_${glanceImage.status.replace(/[^A-Za-z0-9_.]/g, '_')}`,
+          }),
+        });
+      });
+    }
+
+    // Active: Ephemeral root-disk images legitimately have backingSnapshotIds = [];
+    // Cinder boot-from-volume images carry snapshot_id(s) in block_device_mapping.
+    return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+      const snapshotInput = mapOpenStackImageToSnapshot(glanceImage, new Date(), fallbackDiskSizeGiB);
+      await repo.upsertImageSnapshots({
+        provider: 'openstack',
+        accountUid: artifact.cloudAccountUid,
+        regionId: artifact.regionId,
+        scope: 'custom',
+        snapshots: [snapshotInput],
+      });
+      const [source] = await repo.listImageSnapshots({
+        provider: 'openstack',
+        accountUid: artifact.cloudAccountUid,
+        regionId: artifact.regionId,
+        scope: 'custom',
+        imageId: glanceImage.id,
+      });
+      const { platformImageAsset, legacyIncomplete } = await this.persistAsset(artifact, source.id, repo, true);
+      const updated = await repo.updatePackedImageArtifact(artifact.id, {
+        sourceSnapshotId: source.id,
+        platformImageAssetId: platformImageAsset.id,
+        backingSnapshotIds: mergedSnapshotIds,
+        status: 'available',
+        completedAt: new Date(),
+        errorMessage: legacyIncomplete
+          ? encodePackedImageDiagnostic({ phase: 'persist_asset', cloudErrorCode: 'OriginalDefaultsMissing' })
+          : null,
+      });
+      await this.upsertLedger(updated, glanceImage.id, 'image', undefined, repo);
+      for (const sid of updated.backingSnapshotIds) {
+        await this.upsertLedger(updated, sid, 'snapshot', undefined, repo);
+      }
+      return updated;
+    });
+  }
+
+  private async cleanupOpenStackClaimed(
+    artifact: PackedImageArtifactRecord,
+    context: LeasedContext,
+    token: string,
+  ) {
+    const previousStatus = artifact.status;
+    if (artifact.status !== 'deleting') {
+      const client = createOpenStackImageClient(context, artifact.regionId);
+      const glanceImage = await client.getImage(artifact.imageId!, artifact.regionId);
+      if (glanceImage) {
+        if (isOpenStackImageCreatingStatus(glanceImage.status)) {
+          throw new ConflictException('镜像仍在创建，完成前不能回收。');
+        }
+        const bdmIds = parseOpenStackBlockDeviceMapping(glanceImage).snapshotIds;
+        const mergedIds = [...new Set([...artifact.backingSnapshotIds, ...bdmIds])];
+        if (mergedIds.length !== artifact.backingSnapshotIds.length) {
+          artifact = await this.updateClaimed(artifact.id, token, { backingSnapshotIds: mergedIds });
+        }
+      }
+    }
+    try {
+      return this.cleanupView(await this.processOpenStackCleanup(await this.require(artifact.id), context));
+    } catch (error) {
+      await this.updateClaimed(
+        artifact.id,
+        token,
+        isImageDeletionRejection(error)
+          ? { status: previousStatus, errorMessage: 'OpenStack 拒绝删除镜像，请核对权限或镜像保护状态后重试。' }
+          : { errorMessage: 'OpenStack 打包资源清理未确认，已保留快照清单和进度，请重试。' },
+      );
+      throw new ConflictException({
+        message: '云资源清理未确认，材料已保留，可用相同 snapshotId 重试。',
+        packedImageArtifactId: artifact.id,
+      });
+    }
+  }
+
+  private async processOpenStackCleanup(artifact: PackedImageArtifactRecord, context: LeasedContext) {
+    const token = context.artifactLease!.token;
+    if (!artifact.imageId) throw new ConflictException('清理证明不完整。');
+    const client = createOpenStackImageClient(context, artifact.regionId);
+
+    if (!artifact.cloudImageDeletedAt) {
+      const source = {
+        cloudWorkspaceId: artifact.cloudWorkspaceId,
+        provider: 'openstack' as const,
+        accountUid: artifact.cloudAccountUid,
+        regionId: artifact.regionId,
+        imageId: artifact.imageId,
+      };
+      const glanceImage = await client.getImage(artifact.imageId, artifact.regionId);
+      if (glanceImage) {
+        if (isOpenStackImageCreatingStatus(glanceImage.status)) {
+          throw new ConflictException('OpenStack 镜像仍在创建，请等待终态后再清理。');
+        }
+        const bdmIds = parseOpenStackBlockDeviceMapping(glanceImage).snapshotIds;
+        const mergedIds = [...new Set([...artifact.backingSnapshotIds, ...bdmIds])];
+        if (mergedIds.length !== artifact.backingSnapshotIds.length) {
+          artifact = await this.updateClaimed(artifact.id, token, { backingSnapshotIds: mergedIds });
+        }
+      }
+      const reservation = await this.repository.guardCloudImageRemoval(source, true);
+      if (glanceImage && !reservation) throw new ConflictException('云镜像删除尚未确认。');
+      try {
+        if (artifact.status !== 'deleting') {
+          artifact = await this.updateClaimed(artifact.id, token, { status: 'deleting', errorMessage: null });
+        }
+      } catch (error) {
+        if (reservation) await this.repository.restoreRejectedCloudImageRemoval(reservation);
+        throw error;
+      }
+      if (glanceImage && reservation) {
+        try {
+          await client.deleteImage(source.imageId, { regionId: artifact.regionId, ignoreNotFound: true });
+        } catch (error) {
+          if (isImageDeletionRejection(error)) {
+            await this.repository.restoreRejectedCloudImageRemoval(reservation);
+          }
+          throw error;
+        }
+      }
+      await this.repository.disableCloudImageAssets(source);
+      if (glanceImage) {
+        const afterDelete = await client.getImage(source.imageId, artifact.regionId);
+        const afterStatus = afterDelete?.status.trim().toLowerCase();
+        if (afterDelete && afterStatus !== 'deleted' && afterStatus !== 'pending_delete') {
+          throw new ConflictException('云镜像删除尚未确认。');
+        }
+      }
+      artifact = await this.updateClaimed(artifact.id, token, {
+        cloudImageDeletedAt: new Date(),
+        errorMessage: null,
+      });
+    }
+
+    await this.releaseLedger(artifact, artifact.imageId!, 'image', token);
+
+    for (const sid of artifact.backingSnapshotIds) {
+      if (artifact.deletedSnapshotIds.includes(sid)) {
+        await this.releaseLedger(artifact, sid, 'snapshot', token);
+        continue;
+      }
+      await client.deleteSnapshot(sid, { regionId: artifact.regionId, ignoreNotFound: true });
+      artifact = await this.updateClaimed(artifact.id, token, {
+        deletedSnapshotIds: [...artifact.deletedSnapshotIds, sid],
+      });
+      await this.releaseLedger(artifact, sid, 'snapshot', token);
+    }
+
+    return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+      if (artifact.sourceSnapshotId) {
+        await repo.deletePlatformImageAssetsBySnapshotId(artifact.sourceSnapshotId);
+        await repo.upsertImageSnapshots({
+          provider: 'openstack',
+          accountUid: artifact.cloudAccountUid,
+          regionId: artifact.regionId,
+          scope: 'custom',
+          snapshots: [
+            {
+              imageId: artifact.imageId!,
+              sourceImageName: artifact.imageId!,
+              status: 'Deleted',
+              isAvailable: false,
+              lastSyncedAt: new Date(),
+            },
+          ],
+        });
+      }
+      return repo.updatePackedImageArtifact(artifact.id, {
+        status: 'deleted',
+        completedAt: new Date(),
+        errorMessage: null,
+      });
+    });
   }
   private async boundContext(artifact: PackedImageArtifactRecord, token: string): Promise<LeasedContext> {
     const context = await this.contexts.getCredentials(artifact.cloudAccountContextId, { requireReady: true });

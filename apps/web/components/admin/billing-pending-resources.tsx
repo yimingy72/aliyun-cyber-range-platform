@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { BillingReconciliationResource } from '@aliyun-cyber-range/platform-api-client';
 import { formatAdminDateTime } from '../../lib/admin-screen';
+import { cloudProviderLabel } from './cloud-workspace-provider';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminDataTable, AdminDataTableCell, type AdminDataColumn } from './shared/admin-data-table';
@@ -19,7 +20,9 @@ export function formatBillingResourceType(type: string) {
   const labels: Record<string, string> = {
     ecs: 'ECS 实例', disk: '系统盘 / 数据盘', eip: '弹性公网 IP', nat_gateway: 'NAT 网关',
     snat_entry: 'SNAT 条目', dnat_entry: 'DNAT 条目', image: '自定义镜像', snapshot: '快照',
-    snapshot_region: '快照链容量', oss_bucket: '对象存储桶', unknown: '未知类型',
+    snapshot_region: '快照链容量', oss_bucket: '对象存储桶',
+    container_host: '容器宿主机', container_instance: '容器实例', container_reserved_port: '容器预留端口',
+    unknown: '未知类型',
   };
   return labels[type] ?? type;
 }
@@ -78,7 +81,7 @@ export function BillingPendingResources({ resources, resourceCount, userNameById
                   <AdminDataTableCell column={columns[0]} className="align-top whitespace-normal break-words text-xs leading-5">
                     <span className="block font-medium">{formatBillingResourceType(resource.cloudResourceType)}</span>
                     <code className="block break-all">{resource.cloudResourceId || '云资源 ID 待核实'}</code>
-                    <span className="block text-muted-foreground">{resource.cloudProvider === 'tencent_cloud' ? '腾讯云' : '阿里云'} · {resource.regionId || '地域待核实'}</span>
+                    <span className="block text-muted-foreground">{cloudProviderLabel(resource.cloudProvider)} · {resource.regionId || '地域待核实'}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={columns[1]} className="align-top whitespace-normal break-words text-xs leading-5">
                     <span className="block font-medium">{resource.ownerUserId ? userNameById.get(resource.ownerUserId) || resource.ownerUserId : '未记录用户'}</span>

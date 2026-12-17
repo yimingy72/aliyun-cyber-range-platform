@@ -74,6 +74,46 @@ export function compileScenarioTemplateSpec(template: ScenarioTemplateSpec): Com
       instanceTypePolicyKey: host.instanceTypePolicyRef,
       tags: host.tags,
     })),
+    ...(template.containers && template.containers.length > 0
+      ? {
+          containers: template.containers.map((container) => ({
+            key: container.key,
+            name: container.name,
+            image: container.image,
+            zoneKey: container.zoneKey,
+            fixedIp: container.fixedIp,
+            ports: (container.ports ?? []).map((port) => ({
+              containerPort: port.containerPort,
+              protocol: port.protocol === 'udp' ? 'udp' : 'tcp',
+              ...(port.hostPort !== undefined ? { hostPort: port.hostPort } : {}),
+            })),
+            env: { ...(container.env ?? {}) },
+            ...(container.cpuLimit !== undefined ? { cpuLimit: container.cpuLimit } : {}),
+            ...(container.memoryLimitMb !== undefined ? { memoryLimitMb: container.memoryLimitMb } : {}),
+            ...(container.diskQuotaGb !== undefined ? { diskQuotaGb: container.diskQuotaGb } : {}),
+            privileged: Boolean(container.privileged),
+            capabilitiesAdd: [...(container.capabilitiesAdd ?? [])],
+            publicAccess: container.publicAccess ?? { mode: 'none' as const },
+            ...(container.command ? { command: [...container.command] } : {}),
+            ...(container.entrypoint ? { entrypoint: [...container.entrypoint] } : {}),
+            ...(container.securityGroupRules?.length
+              ? {
+                  securityGroupRules: container.securityGroupRules.map((rule) => ({
+                    key: rule.key,
+                    targetHostKey: rule.targetHostKey,
+                    direction: rule.direction,
+                    protocol: rule.protocol,
+                    portRange: rule.portRange,
+                    sourceCidr: rule.sourceCidr,
+                    policy: rule.policy,
+                    priority: rule.priority ?? 1,
+                  })),
+                }
+              : {}),
+            ...(container.tags ? { tags: [...container.tags] } : {}),
+          })),
+        }
+      : {}),
     natGateways: template.nat.natGateways.map((gateway) => ({
       key: gateway.key,
       name: gateway.name,
@@ -94,18 +134,33 @@ export function compileScenarioTemplateSpec(template: ScenarioTemplateSpec): Com
         natGatewayKey: zone.snat!.natGatewayKey!,
         eipKey: zone.snat!.eipKey!,
       })),
-    dnatEntries: template.hosts.flatMap((host) =>
-      (host.dnat?.enabled ? host.dnat.mappings ?? [] : []).map((mapping) => ({
-        key: `dnat-${host.key}-${mapping.protocol}-${mapping.externalPort}`,
-        hostKey: host.key,
-        ...(mapping.backendPrivateIp ? { backendPrivateIp: mapping.backendPrivateIp, backendZoneKey: mapping.backendZoneKey } : {}),
-        natGatewayKey: host.dnat?.natGatewayKey ?? '',
-        eipKey: host.dnat?.eipKey ?? '',
-        protocol: mapping.protocol,
-        externalPort: mapping.externalPort,
-        internalPort: mapping.internalPort,
-      })),
-    ),
+    dnatEntries: [
+      ...template.hosts.flatMap((host) =>
+        (host.dnat?.enabled ? host.dnat.mappings ?? [] : []).map((mapping) => ({
+          key: `dnat-${host.key}-${mapping.protocol}-${mapping.externalPort}`,
+          hostKey: host.key,
+          ...(mapping.backendPrivateIp ? { backendPrivateIp: mapping.backendPrivateIp, backendZoneKey: mapping.backendZoneKey } : {}),
+          natGatewayKey: host.dnat?.natGatewayKey ?? '',
+          eipKey: host.dnat?.eipKey ?? '',
+          protocol: mapping.protocol,
+          externalPort: mapping.externalPort,
+          internalPort: mapping.internalPort,
+        })),
+      ),
+      ...(template.containers ?? []).flatMap((container) =>
+        (container.dnat?.enabled ? container.dnat.mappings ?? [] : []).map((mapping) => ({
+          key: `dnat-${container.key}-${mapping.protocol}-${mapping.externalPort}`,
+          hostKey: container.key,
+          backendPrivateIp: mapping.backendPrivateIp ?? container.fixedIp,
+          backendZoneKey: mapping.backendZoneKey ?? container.zoneKey,
+          natGatewayKey: container.dnat?.natGatewayKey ?? '',
+          eipKey: container.dnat?.eipKey ?? '',
+          protocol: mapping.protocol,
+          externalPort: mapping.externalPort,
+          internalPort: mapping.internalPort,
+        })),
+      ),
+    ],
     securityGroupRulesConfigured: true,
     securityGroupRules: [
       ...(template.access.securityGroupRules ?? []).map((rule) => ({

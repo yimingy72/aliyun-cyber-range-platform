@@ -1,5 +1,6 @@
 import { completeTemplatePayload } from './support/complete-template-payload';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { compileTemplateTopology } from '@aliyun-cyber-range/scenario-runtime';
 
 import type {
   AdminRepository,
@@ -9,6 +10,7 @@ import type {
   SaveRangeTemplateTopologyInput,
 } from '../src/admin/admin.repository';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
+import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
 
 const owner = {
@@ -615,5 +617,130 @@ describe('range template repository optimistic concurrency', () => {
       repository.unshareRangeTemplate(created.id, published.revision),
     ).rejects.toBeInstanceOf(Error);
     expect((await repository.getRangeTemplateById(created.id))?.revision).toBe(privateTemplate.revision);
+  });
+
+  it('validates, saves, and publishes OpenStack custom-CIDR hybrid templates with strict front/back compiler parity', async () => {
+    const repository = createMemoryAdminRepository();
+    const osImageAsset = {
+      id: 'os-img-asset-1',
+      displayName: 'OpenStack Ubuntu 24.04',
+      provider: 'openstack' as const,
+      accountUid: 'os-project-1',
+      regionId: 'RegionOne',
+      imageId: '660e8400-e29b-41d4-a716-446655440020',
+      visibility: 'platform' as const,
+      enabled: true,
+      ownerUserId: owner.id,
+      sourceSnapshotId: 'snap-os-1',
+    };
+    jest.spyOn(repository, 'getPlatformImageAssetById').mockResolvedValue(osImageAsset as never);
+
+    const graph = {
+      schemaVersion: '2.0.0',
+      nodes: [
+        { id: 'router-1', kind: 'router' as const, label: '核心路由器', routeRole: 'vpc', egressType: 'none', bindEip: false },
+        { id: 'sw-1', kind: 'switch' as const, label: '教学子网', zoneKey: 'teach', cidr: '10.88.1.0/24', purpose: 'dmz' },
+        { id: 'sw-2', kind: 'switch' as const, label: '靶机子网', zoneKey: 'lab', cidr: '172.22.5.0/24', purpose: 'business-zone' },
+        {
+          id: 'vm-1',
+          kind: 'ecs' as const,
+          label: '跳板机 VM',
+          zoneKey: 'teach',
+          role: 'entry',
+          privateIp: '10.88.1.10',
+          exposePublic: false,
+          image: 'OpenStack Ubuntu 24.04',
+          platformImageAssetId: osImageAsset.id,
+          imageId: '660e8400-e29b-41d4-a716-446655440020',
+          dnatMappings: [],
+          networkInterfaces: [],
+          portGroups: [],
+          initScript: '',
+          imageStrategy: { mode: 'fixed' as const, imageId: '660e8400-e29b-41d4-a716-446655440020' },
+          instanceTypeStrategy: { mode: 'auto' as const },
+          nics: [{ id: 'nic-1', switchId: 'sw-1', zoneKey: 'teach', privateIp: '10.88.1.10', secondaryIps: [], securityGroupRules: [] }],
+        },
+        {
+          id: 'ctr-1',
+          kind: 'container' as const,
+          label: 'Web 容器',
+          image: 'registry.local/dvwa:latest',
+          zoneKey: 'lab',
+          switchId: 'sw-2',
+          fixedIp: '172.22.5.20',
+        },
+      ],
+      edges: [
+        { id: 'e-1', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' as const },
+        { id: 'e-2', fromNodeId: 'router-1', toNodeId: 'sw-2', relationType: 'manual' as const },
+        { id: 'e-3', fromNodeId: 'sw-1', toNodeId: 'vm-1', relationType: 'manual' as const },
+        { id: 'e-4', fromNodeId: 'sw-2', toNodeId: 'ctr-1', relationType: 'manual' as const },
+      ],
+    };
+
+    const compiled = compileTemplateTopology(graph, {
+      name: 'OpenStack 自定义网段混合靶场',
+      slug: 'os-custom-hybrid',
+      version: 'v1',
+      cloudProvider: 'openstack',
+      iacType: 'opentofu',
+      modulePathOrRef: 'infra/opentofu/modules/openstack-enterprise-range',
+    });
+
+    const systemConfigStub = {
+      getExecutionAccountContext: jest.fn(async () => ({
+        provider: 'openstack',
+        defaultRegion: 'RegionOne',
+        defaultZoneId: 'nova',
+      })),
+    };
+    const service = new RangeTemplatesService(repository, systemConfigStub as never);
+
+    await runInCloudWorkspace(
+      {
+        cloudWorkspaceId: 'ws-os-1',
+        provider: 'openstack',
+        accountUid: 'os-project-1',
+        isReadOnly: false,
+        actorUserId: owner.id,
+      },
+      async () => {
+        const created = await repository.createRangeTemplate({
+          name: 'OpenStack 自定义网段混合靶场',
+          createdBy: owner.id,
+          ownerUserId: owner.id,
+          slug: 'os-custom-hybrid',
+          version: 'v1',
+          cloudProvider: 'openstack',
+          iacType: 'opentofu',
+          modulePathOrRef: 'infra/opentofu/modules/openstack-enterprise-range',
+          topologySpec: compiled.topologySpec as never,
+          topologyGraph: compiled.topologyGraph as never,
+          scenarioTemplateSpec: compiled.scenarioTemplateSpec as never,
+          compiledProvisionSpec: compiled.compiledProvisionSpec as never,
+          compiledSpec: compiled.compiledSpec as never,
+          variableSchema: {},
+          outputSchema: {},
+          visibility: 'private',
+        });
+
+        const saved = await service.validateAndSave(
+          created.id,
+          {
+            expectedRevision: created.revision,
+            topologySpec: compiled.topologySpec as never,
+            topologyGraph: compiled.topologyGraph as never,
+            scenarioTemplateSpec: compiled.scenarioTemplateSpec as never,
+            compiledProvisionSpec: compiled.compiledProvisionSpec as never,
+            compiledSpec: compiled.compiledSpec as never,
+          },
+          owner,
+        );
+        expect(saved.topologySpec?.vpcCidr).toBe('10.88.0.0/16');
+
+        const published = await service.publishToPlatform(created.id, saved.revision, owner);
+        expect(published.status).toBe('published');
+      },
+    );
   });
 });

@@ -109,6 +109,20 @@ set_client_secret() {
 }
 
 set_client_secret "$PLATFORM_ADMIN_CLIENT_ID" "$KEYCLOAK_ADMIN_CLIENT_SECRET"
+if [ -n "$PLATFORM_ADMIN_CLIENT_ID" ]; then
+  KC_ADMIN_SCOPE_ID=$(/opt/keycloak/bin/kcadm.sh get client-scopes -r "$REALM" | sed -n '/"name"[[:space:]]*:[[:space:]]*"kc-admin-api"/{x;p;d;}; h' | json_first_id)
+  [ -n "$KC_ADMIN_SCOPE_ID" ] && /opt/keycloak/bin/kcadm.sh update "clients/$PLATFORM_ADMIN_CLIENT_ID/default-client-scopes/$KC_ADMIN_SCOPE_ID" -r "$REALM" >/dev/null 2>&1 || true
+  CLIENT_ROLES_MAPPER_ID=$(/opt/keycloak/bin/kcadm.sh get "clients/$PLATFORM_ADMIN_CLIENT_ID/protocol-mappers/models" -r "$REALM" | sed -n '/"name"[[:space:]]*:[[:space:]]*"client-roles-direct"/{x;p;d;}; h' | json_first_id)
+  [ -n "$CLIENT_ROLES_MAPPER_ID" ] || /opt/keycloak/bin/kcadm.sh create "clients/$PLATFORM_ADMIN_CLIENT_ID/protocol-mappers/models" -r "$REALM" \
+    -s name=client-roles-direct \
+    -s protocol=openid-connect \
+    -s protocolMapper=oidc-usermodel-client-role-mapper \
+    -s consentRequired=false \
+    -s 'config."claim.name"=resource_access.${client_id}.roles' \
+    -s 'config."jsonType.label"=String' \
+    -s 'config."multivalued"=true' \
+    -s 'config."access.token.claim"=true' >/dev/null 2>&1 || true
+fi
 set_client_secret "$MCP_GATEWAY_CLIENT_ID" "$MCP_OIDC_CLIENT_SECRET"
 set_client_secret "$SMOKE_CLIENT_ID" "$MCP_SMOKE_CLIENT_SECRET"
 set_client_secret "$MCP_SMOKE_SERVICE_CLIENT_ID" "$MCP_SMOKE_OIDC_CLIENT_SECRET"

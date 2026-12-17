@@ -70,11 +70,12 @@ export function teachingGraphDiff(runtime: RecordValue, graph: RecordValue) {
   return { nodes: result, regionsChanged: !isDeepStrictEqual(before.regions, after.regions) };
 }
 
-export function deployedTeachingNodes(frozen: { key: string; name: string; imageSource: { assetId: string } }[], graph: unknown, resources: unknown) {
-  const byId = new Map(frozen.map(node => [node.key, node.imageSource.assetId]));
+export function deployedTeachingNodes(frozen: { key: string; name: string; imageSource?: { assetId: string } }[], graph: unknown, resources: unknown) {
+  const byId = new Map(frozen.flatMap(node => node.imageSource ? [[node.key, node.imageSource.assetId] as const] : []));
+  const frozenKeys = new Set(frozen.map(node => node.key));
   const hosts = object(object(resources).hostIds);
   const added = graphNodes(object(graph)).flatMap(node => typeof node.id === 'string' && typeof node.label === 'string' && node.kind === 'ecs'
-    && !byId.has(node.id) && typeof hosts[node.id] === 'string' && typeof node.teachingSourceNodeId === 'string' && typeof node.platformImageAssetId === 'string'
+    && !frozenKeys.has(node.id) && typeof hosts[node.id] === 'string' && typeof node.teachingSourceNodeId === 'string' && typeof node.platformImageAssetId === 'string'
     && byId.get(node.teachingSourceNodeId) === node.platformImageAssetId ? [{ key: node.id, name: node.label }] : []);
   return [...frozen.map(({ key, name }) => ({ key, name })), ...added];
 }

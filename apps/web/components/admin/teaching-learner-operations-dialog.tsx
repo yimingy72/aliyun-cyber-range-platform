@@ -57,11 +57,11 @@ export function TeachingLearnerOperationsDialog({ token, workspaceId, isPlatform
     });
     return () => controller.abort();
   }, [actorId, workspaceId, token, userId, classId, refresh]);
-  return <AdminDialog open size="wide" title="学员账号操作记录" onOpenChange={open => { if (!open) onClose(); }}
+  return <AdminDialog open size="wide" title="学员账号操作记录" className="h-[min(40rem,calc(100dvh-5rem))] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:gap-3 [&>.admin-dialog-body]:overflow-hidden" onOpenChange={open => { if (!open) onClose(); }}
     footer={<Button variant="outline" onClick={onClose}>关闭</Button>}>
     {unresolved.length ? <AdminNotice tone="warning" actions={<Button variant="outline" disabled={loading} onClick={retry}>核验原操作</Button>}><span>本机有 {unresolved.length} 项提交结果尚未确认，请核验原操作后继续。</span><p className="mt-2 text-xs">服务端没有回执时，本机仅保留编号，无法重发已清除的请求内容，请先核验受理结果。</p><details className="mt-2"><summary className="cursor-pointer">操作编号</summary>{unresolved.map(id => <p className="break-all font-mono text-xs" key={id}>{id}</p>)}</details></AdminNotice> : null}
-    {recovered.filter(item => !data?.items.some(row => row.id === item.id)).map(item => <div className="mb-3 flex items-center justify-between gap-3" key={item.id}><span className="text-sm">{item.username} · {item.message}</span><Button variant="outline" size="sm" onClick={() => onSelect(item)}>继续原操作</Button></div>)}
-    <div className={`admin-table-scroll max-h-[60dvh] ${styles.list}`} role="region" aria-label="操作记录列表" tabIndex={0}>
+    {recovered.filter(item => !data?.items.some(row => row.id === item.id)).map(item => <div className="flex items-center justify-between gap-3" key={item.id}><span className="text-sm">{item.username} · {item.message}</span><Button variant="outline" size="sm" onClick={() => onSelect(item)}>继续原操作</Button></div>)}
+    <div className={`admin-table-scroll min-h-0 flex-1 ${styles.list}`} role="region" aria-label="操作记录列表" tabIndex={0}>
     <AdminDataTable label="学员账号操作记录" columns={columns}>{tableColumns => loading ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载账号操作记录" /> : error ? <AdminDataTableState columns={tableColumns} variant="error" title="记录加载失败" description={error} onRetry={retry} /> : data?.items.length ? data.items.map(operation => <TableRow key={operation.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
       {column.id === 'learner' ? <div className="grid gap-1 whitespace-normal wrap-anywhere">
         <span>{operation.username || operation.displayName}</span>

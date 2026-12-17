@@ -3,11 +3,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { ChevronDown, RefreshCw, X } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { parseAdminReturnTo } from '@/lib/admin-modules';
 import { rangeClassBillingPath, teachingBillingPath, type TeachingBillingPage, type TeachingBillingSummary, type TeachingBillingView } from '@/lib/teaching-billing';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
+import { useCloudWorkspace } from './cloud-workspace-provider';
+import { AdminNotice } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminQueryLink } from './shared/admin-query-link';
@@ -33,6 +36,8 @@ export function TeachingBillingScreen({ module }: { module: BillingModule }) {
 
 function TeachingBillingContent({ module, api }: { module: BillingModule; api: ReturnType<typeof useTheoryRequest> }) {
   const params = useSearchParams();
+  const workspaceContext = useCloudWorkspace();
+  const isOpenStack = workspaceContext?.workspace?.provider === 'openstack';
   const base = module === 'range' ? rangeClassBillingPath : teachingBillingPath;
   const { request, canOpen } = api;
   const [names, setNames] = useState<Record<string, string>>({});
@@ -52,6 +57,11 @@ function TeachingBillingContent({ module, api }: { module: BillingModule; api: R
   const allowed = canOpen(base);
   const result = useTheoryDirectory<TeachingBillingPage>(request, allowed ? `${teachingBillingPath}?${query}` : null, true, 'teaching', false);
   const rows = result.data;
+  const isInternalEstimate = isOpenStack || rows?.billingSource === 'internal_estimate';
+  const pricingStatus = rows?.pricingStatus ?? null;
+  const isPricingUnconfigured = isInternalEstimate && pricingStatus === 'unconfigured';
+  const billingSourceLabel = rows?.billingSourceLabel?.trim() || '内部估算';
+  const pricingStatusLabel = rows?.pricingStatusLabel?.trim() || '未配置单价';
   const error = allowed ? result.error : '当前账号无权查看此范围的费用。';
   const pending = !rows && !error;
   const parent = parseAdminReturnTo(params.get('returnTo'));
@@ -107,14 +117,19 @@ function TeachingBillingContent({ module, api }: { module: BillingModule; api: R
     item.latestLineUpdatedAt && (!latest || item.latestLineUpdatedAt > latest) ? item.latestLineUpdatedAt : latest, null) : null;
   return <div className={`admin-screen admin-pagination-screen ${ledger.page}`}><section className={`admin-workbench-surface admin-pagination-surface ${styles.screen}`}>
     <AdminPageHeader title={module === 'range' ? '班级费用' : '账单费用'}
-      description="按币种汇总税前费用。"
+      description={isInternalEstimate ? '按币种汇总内部估算费用。' : '按币种汇总税前费用。'}
       filters={allowed && <nav aria-label="费用视图" className={`admin-view-links ${styles.views}`}>
         {views.map(([key, label]) => <Button asChild key={key} variant="ghost" size="sm"><AdminQueryLink aria-current={view === key ? 'page' : undefined} href={switchView(key)}>{label}</AdminQueryLink></Button>)}
       </nav>}
       action={<>
+        {isInternalEstimate && <Badge variant="outline">{billingSourceLabel}</Badge>}
+        {isPricingUnconfigured && <Badge variant="secondary" data-dense-tone="warning">{pricingStatusLabel}</Badge>}
         {back && <Button asChild variant="outline" size="sm"><AdminQueryLink href={back}>返回上一级</AdminQueryLink></Button>}
         {allowed && <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => void result.retry()}><RefreshCw aria-hidden="true" />刷新</Button>}
       </>} />
+    {allowed && isPricingUnconfigured ? (
+      <AdminNotice tone="warning" className="mb-3">{rows?.notice?.trim() || '未配置单价：当前 OpenStack 空间尚未配置内部估算单价，暂按现有记录展示。'}</AdminNotice>
+    ) : null}
     {allowed && <div className={styles.filters} aria-label="费用筛选">
       <div className={styles.primaryFilters}>
         {optionFilter('classId', 'classes')}
@@ -142,8 +157,8 @@ function TeachingBillingContent({ module, api }: { module: BillingModule; api: R
         pagination={pagination} pageSize={pageSize} isTotalKnown={Boolean(rows)} isPending={pending}
         onPageSizeChange={next => { setPageSize(next); window.history.pushState(null, '', href({ pageSize: String(next), page: null })); }}
         onPageSelect={next => window.history.pushState(null, '', href({ page: String(next) }))} />}>
-      {view === 'items' ? <TeachingBillingItemsTable rangeDirectory={module === 'range'} rows={rows?.view === 'items' ? rows.items : undefined} error={error} retry={result.retry} /> :
-        <TeachingBillingSummaryTable rangeDirectory={module === 'range'} rows={rows?.view === view ? rows.items : undefined} view={view} target={drill} error={error} retry={result.retry} />}
+      {view === 'items' ? <TeachingBillingItemsTable rangeDirectory={module === 'range'} isInternalEstimate={isInternalEstimate} rows={rows?.view === 'items' ? rows.items : undefined} error={error} retry={result.retry} /> :
+        <TeachingBillingSummaryTable rangeDirectory={module === 'range'} isInternalEstimate={isInternalEstimate} rows={rows?.view === view ? rows.items : undefined} view={view} target={drill} error={error} retry={result.retry} />}
     </AdminPaginatedList>
   </section></div>;
 }

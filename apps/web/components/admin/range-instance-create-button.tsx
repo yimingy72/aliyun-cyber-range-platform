@@ -31,7 +31,7 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
   const permissionContext = { workspaceId: workspace?.id ?? session.profile?.cloudWorkspaceId };
   const canReadTemplates = canUseRangePermission(session.profile, 'range.template.read', permissionContext);
   const canCreate = canUseRangePermission(session.profile, 'range.orchestration.create', permissionContext) && (!workspace || (!workspace.isReadOnly && workspace.capabilities.provisioning &&
-    (workspace.capabilities.rangeProvisioning ?? workspace.provider === 'alibaba_cloud')));
+    (workspace.capabilities.rangeProvisioning ?? (workspace.provider === 'alibaba_cloud' || workspace.provider === 'openstack'))));
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(false);

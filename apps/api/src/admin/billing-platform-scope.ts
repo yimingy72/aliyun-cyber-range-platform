@@ -8,6 +8,7 @@ import { readTencentPackBaseline } from './tencent-pack-snapshot-baseline';
 import { readAliyunOssDedicatedBilling, aliyunOssBindingCoversBillingDay, aliyunOssBindingOverlapsBillingDay } from './billing-oss-binding-proof';
 
 const REGION_ID = /^(cn|ap|eu|us|na|me|af|sa)-[a-z0-9-]+$/;
+const OPENSTACK_REGION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 
 export type PlatformBillingProof = {
@@ -114,9 +115,31 @@ export async function loadPlatformBillingProof(repository: AdminRepository, opti
       || packedImages.some(artifact => ledger.cloudResourceType === 'image' ? artifact.imageId === ledger.cloudResourceId : ledger.cloudResourceType === 'snapshot' && artifact.backingSnapshotIds.includes(ledger.cloudResourceId))
       || imageImports.some(job => ledger.cloudResourceType === 'image' ? job.imageId === ledger.cloudResourceId : ledger.cloudResourceType === 'snapshot' && job.backingSnapshotIds.includes(ledger.cloudResourceId));
     if (hasSource) unverifiedSourceLedgerIds.add(ledger.id);
-    if (!['alibaba_cloud', 'tencent_cloud'].includes(ledger.cloudProvider)
-      || !ledger.cloudAccountUid || !REGION_ID.test(ledger.regionId) || !ledger.cloudResourceId.trim()
+    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(ledger.cloudProvider)
+      || !ledger.cloudAccountUid
+      || (ledger.cloudProvider === 'openstack' ? !OPENSTACK_REGION_ID.test(ledger.regionId) : !REGION_ID.test(ledger.regionId))
+      || !ledger.cloudResourceId.trim()
       || ['snapshot_region', 'unknown'].includes(ledger.cloudResourceType)) continue;
+    if (ledger.cloudProvider === 'openstack') {
+      const isContainerOrStorage = ['container_host', 'container_instance', 'container_reserved_port', 'oss_bucket', 'image', 'snapshot'].includes(ledger.cloudResourceType);
+      if (isContainerOrStorage) {
+        createdLedgerIds.add(ledger.id);
+        continue;
+      }
+      const osInstance = instancesById.get(ledger.rangeInstanceId ?? '');
+      const osJob = ledger.sourceProvisionJobId ? jobs.get(ledger.sourceProvisionJobId) : null;
+      if (osInstance
+        && (ledger.cloudWorkspaceId ?? 'legacy-unbound') === (osInstance.cloudWorkspaceId ?? 'legacy-unbound')
+        && osInstance.cloudProvider === 'openstack'
+        && ledger.billingScope === (osInstance.ownerUserId ? 'user' : 'platform')
+        && (osInstance.ownerUserId ?? null) === ledger.ownerUserId
+        && (osInstance.singleInstanceBatchId ?? null) === ledger.singleInstanceBatchId
+        && (!osJob || (osJob.rangeInstanceId === osInstance.id && (ledger.cloudWorkspaceId ?? 'legacy-unbound') === (osJob.cloudWorkspaceId ?? 'legacy-unbound') && isProvisionResourceCreationJob(osJob)))) {
+        createdLedgerIds.add(ledger.id);
+        if (osJob) creationJobs.set(ledger.id, osJob);
+      }
+      continue;
+    }
     if (ledger.cloudResourceType === 'oss_bucket') {
       if (ledger.cloudProvider === 'alibaba_cloud' && readAliyunOssDedicatedBilling(ledger)) {
         createdLedgerIds.add(ledger.id);

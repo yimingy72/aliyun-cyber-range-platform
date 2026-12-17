@@ -514,6 +514,6 @@ function sameGrantRoleDefinition(confirmed: PlatformRole, current: PlatformRole)
 }
 
 function AccountDetailFrame({ presentation, title, onClose, children, returnFocusId }: { presentation: 'dialog' | 'page'; title: string; onClose: () => void; children: ReactNode; returnFocusId?: string }) {
-  if (presentation === 'dialog') return <AdminDialog open title={title} size="wide" returnFocusId={returnFocusId} onOpenChange={open => { if (!open) onClose(); }} footer={<Button variant="outline" onClick={onClose}>关闭</Button>}>{children}</AdminDialog>;
+  if (presentation === 'dialog') return <AdminDialog open title={title} size="wide" className="h-[min(42rem,calc(100dvh-5rem))] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-y-auto" returnFocusId={returnFocusId} onOpenChange={open => { if (!open) onClose(); }} footer={<Button variant="outline" onClick={onClose}>关闭</Button>}>{children}</AdminDialog>;
   return <section className="admin-workbench-surface"><AdminPageHeader title={title} action={<Button variant="outline" onClick={onClose}>返回用户列表</Button>} /><div className="grid gap-4 pt-4">{children}</div></section>;
 }

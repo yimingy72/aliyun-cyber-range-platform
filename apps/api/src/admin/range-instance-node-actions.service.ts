@@ -1,4 +1,5 @@
 import { RangeDnsVerificationService } from './range-dns-verification.service';
+import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import {
   BadGatewayException,
@@ -27,6 +28,18 @@ import { readProvenSingleInstanceIds } from './single-instance-resource-origin';
 import { canAccessAllInstanceOwners } from './instance-list-owner';
 import { assertPrivateInstanceUse, isTeachingRange } from './instance-list-source';
 import { readPatrolInventories } from './resource-patrol-inventory';
+import { OpenStackRequestError } from './openstack-client';
+import {
+  assertOpenStackOwnedServer,
+  createOpenStackClient,
+  extractOpenStackServerIps,
+  mapOpenStackServerPowerState,
+  verifyOpenStackAccountIdentity,
+} from './openstack-account-client';
+import {
+  OPENSTACK_DNS_UNSUPPORTED_CODE,
+  OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+} from './dns-guest-command-client';
 
 const ALICLOUD_VNC_CONSOLE_URL = 'https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html';
 
@@ -66,7 +79,7 @@ export class RangeInstanceNodeActionsService {
     if (action === 'open-vnc') assertPrivateInstanceUse(instance, '从通用入口打开控制台');
     if (action === 'reboot' && instance.instanceMode === 'single') assertPrivateInstanceUse(instance, '从通用入口重启');
     if (action === 'pack-image') assertPrivateInstanceUse(instance, '打包镜像');
-    if (!['alibaba_cloud', 'tencent_cloud'].includes(instance.cloudProvider)) throw new ConflictException('该云厂商的节点控制与镜像打包尚未开放。');
+    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(instance.cloudProvider)) throw new ConflictException('该云厂商的节点控制与镜像打包尚未开放。');
     if (packMode && (action !== 'pack-image' || instance.instanceMode !== 'range' || instance.cloudProvider !== 'tencent_cloud' || !currentUser))
       throw new ConflictException('参数核验只允许已认证 owner/admin 的腾讯云编排节点。');
 
@@ -97,8 +110,8 @@ export class RangeInstanceNodeActionsService {
     const hostInstanceId = this.resolveHostInstanceId(instance, nodeId);
     const hostNode = this.resolveHostTopologyNode(instance, nodeId);
     const source = instance.instanceMode === 'single' ? instance.singleInstanceConfig : instance.resourceSummary?.executionContext;
-    if (instance.cloudProvider === 'tencent_cloud' && (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId))
-      throw new ConflictException('腾讯云节点操作需要已冻结并核验的原云账号。');
+    if ((instance.cloudProvider === 'tencent_cloud' || instance.cloudProvider === 'openstack') && (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId))
+      throw new ConflictException(`${instance.cloudProvider === 'openstack' ? 'OpenStack' : '腾讯云'}节点操作需要已冻结并核验的原云账号。`);
     const accountContext = boundAccountContext ?? (source?.cloudAccountContextId
       ? await this.systemConfigService.getAccountContextById(source.cloudAccountContextId)
       : await this.systemConfigService.getAccountContext());
@@ -107,10 +120,17 @@ export class RangeInstanceNodeActionsService {
       || source.cloudAccountUid !== accountContext.accountUid || source.regionId !== accountContext.defaultRegion || !accountContext.accountUidResolved))
       throw new ConflictException('实例云账号与创建时绑定不符。');
     if (action === 'verify-dns' || action === 'apply-dns') {
+      if (accountContext.provider === 'openstack') {
+        throw new ConflictException({
+          code: OPENSTACK_DNS_UNSUPPORTED_CODE,
+          message: OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
+        });
+      }
       if (!currentUser || !this.dnsVerification || Object.keys(payload).length) throw new ConflictException('DNS 核验需要认证用户且不接受自定义命令。');
       return this.dnsVerification.verify(rangeInstanceId, nodeId, currentUser, undefined, action === 'apply-dns');
     }
     if (accountContext.provider === 'tencent_cloud' && action !== 'pack-image') return this.runTencentNodeAction(instance, nodeId, hostInstanceId, action, accountContext);
+    if (accountContext.provider === 'openstack' && action !== 'pack-image') return this.runOpenStackNodeAction(instance, nodeId, hostInstanceId, action, accountContext);
 
 
     if (action === 'start' || action === 'stop' || action === 'reboot')
@@ -134,14 +154,54 @@ export class RangeInstanceNodeActionsService {
     const description = payload.description?.trim() || null;
     const ownerUserId = instance.ownerUserId ?? instance.createdBy;
     if (!ownerUserId || !accountContext.accountUid || !accountContext.cloudAccountContextId) throw new ConflictException('打包需要明确 owner 和已验证云账号。');
-    const artifact = await this.packedImages.begin({ cloudAccountContextId: accountContext.cloudAccountContextId, cloudAccountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, ownerUserId, sourceRangeInstanceId: rangeInstanceId, sourceHostKey: nodeId, sourceInstanceId: hostInstanceId }, {
-      id: accountContext.cloudAccountContextId, provider: accountContext.provider, accountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, zoneId: accountContext.defaultZoneId, accessKeyId: accountContext.accessKeyId, accessKeySecret: accountContext.accessKeySecret, imageImportBucket: accountContext.imageImportBucket, status: 'ready',
-    }, { displayName, defaultHostName, defaultPassword: defaultPassword ? encryptPlatformImageDefaultPassword(defaultPassword) : null, description }, currentUser);
+    const accountCredentials = {
+      id: accountContext.cloudAccountContextId,
+      provider: accountContext.provider,
+      accountUid: accountContext.accountUid,
+      regionId: accountContext.defaultRegion,
+      zoneId: accountContext.defaultZoneId,
+      accessKeyId: accountContext.accessKeyId,
+      accessKeySecret: accountContext.accessKeySecret,
+      imageImportBucket: accountContext.imageImportBucket,
+      providerConfig: accountContext.providerConfig ?? null,
+      status: 'ready' as const,
+    };
+    const artifact = await this.packedImages.begin({ cloudAccountContextId: accountContext.cloudAccountContextId, cloudAccountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, ownerUserId, sourceRangeInstanceId: rangeInstanceId, sourceHostKey: nodeId, sourceInstanceId: hostInstanceId }, accountCredentials, { displayName, defaultHostName, defaultPassword: defaultPassword ? encryptPlatformImageDefaultPassword(defaultPassword) : null, description }, currentUser);
+    if (accountContext.provider === 'openstack' && artifact.imageId) {
+      await this.packedImages.endSubmission(artifact.id, artifact.submissionToken).catch(() => undefined);
+      const platformImageAsset = artifact.platformImageAssetId
+        ? await this.adminRepository.getPlatformImageAssetById(artifact.platformImageAssetId).catch(() => null)
+        : null;
+      this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId: artifact.imageId }));
+      return {
+        status: 'accepted',
+        packedImageArtifactId: artifact.id,
+        action,
+        imageId: artifact.imageId,
+        defaultHostName,
+        defaultPassword,
+        description,
+        imageReady: false,
+        platformImageAsset,
+      };
+    }
     let packPhase: PackedImagePhase = 'create_image';
     try {
       if (accountContext.provider === 'alibaba_cloud') await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
       const createImageResponse = accountContext.provider === 'tencent_cloud'
-        ? await this.packedImages.submitTencentImage(artifact, { id: accountContext.cloudAccountContextId, provider: 'tencent_cloud', accountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, zoneId: accountContext.defaultZoneId, accessKeyId: accountContext.accessKeyId, accessKeySecret: accountContext.accessKeySecret, imageImportBucket: accountContext.imageImportBucket, status: 'ready' }, { name: displayName, description })
+        ? await this.packedImages.submitTencentImage(artifact, { ...accountCredentials, provider: 'tencent_cloud' }, { name: displayName, description })
+        : accountContext.provider === 'openstack'
+          ? await this.submitOpenStackPackImage(artifact, accountCredentials, {
+              instance,
+              hostInstanceId,
+              rangeInstanceId,
+              nodeId,
+              ownerUserId,
+              singleInstanceBatchId: instance.singleInstanceBatchId ?? null,
+              displayName,
+              description,
+              accountContext,
+            })
         : await this.performAliyunRpcRequest<{
         ImageId?: string;
       }>({
@@ -302,6 +362,21 @@ export class RangeInstanceNodeActionsService {
           try { assertTencentOwnedInstance(instance, account, detail, host.key); } catch { continue; }
           facts.set(host.key, observation(detail.status, [detail.publicIp, detail.privateIp]));
         }
+      } else if (account.provider === 'openstack') {
+        const client = createOpenStackClient(account);
+        for (const host of batch) {
+          const server = await client.getServer(host.id, account.defaultRegion);
+          if (!server) continue;
+          try {
+            assertOpenStackOwnedServer(instance, account, server, host.key);
+          } catch {
+            continue;
+          }
+          if (server.metadata.PlatformCreateJobId && server.metadata.PlatformCreateJobId !== host.origin) continue;
+          const mapped = mapOpenStackServerPowerState(server);
+          const { floatingIps, fixedIps } = extractOpenStackServerIps(server);
+          facts.set(host.key, observation(mapped.status, [...floatingIps, ...fixedIps]));
+        }
       } else if (account.provider === 'alibaba_cloud') {
         const description = await this.performAliyunRpcRequest({
           accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion,
@@ -336,10 +411,174 @@ export class RangeInstanceNodeActionsService {
     const hostId = this.resolveHostInstanceId(instance, key);
     return async () => {
       const result = await (account.provider === 'tencent_cloud'
-        ? this.submitTencentNodeAction(hostId, action, account) : this.submitAliyunNodePower(hostId, action, account));
+        ? this.submitTencentNodeAction(hostId, action, account)
+        : account.provider === 'openstack'
+          ? this.submitOpenStackNodeAction(hostId, action, account)
+          : this.submitAliyunNodePower(hostId, action, account));
       const receipt = 'response' in result ? result.response?.RequestId : null;
       if (typeof receipt !== 'string' || !receipt.trim()) throw new BadGatewayException('节点请求缺少云端受理回执。');
     };
+  }
+
+  private async runOpenStackNodeAction(
+    instance: RangeInstanceRecord,
+    nodeId: string,
+    serverId: string,
+    action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns' | 'pack-image'>,
+    account: SystemCloudAccountContext,
+  ) {
+    let client;
+    let server;
+    try {
+      ({ client } = await verifyOpenStackAccountIdentity(
+        account,
+        account.defaultRegion,
+        'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+      ));
+      server = await client.getServer(serverId, account.defaultRegion);
+    } catch (error) {
+      if (error instanceof ConflictException) throw error;
+      if (error instanceof OpenStackRequestError && error.code === 'PROJECT_SCOPE_MISMATCH') {
+        throw new ConflictException('OpenStack 云账号项目身份与冻结记录不符。');
+      }
+      if (error instanceof OpenStackRequestError) {
+        throw new BadGatewayException(`OpenStack 节点状态查询失败（${error.code}）。`);
+      }
+      if (error instanceof Error && error.message === 'CLOUD_ACCOUNT_IDENTITY_MISMATCH') {
+        throw new ConflictException('OpenStack 云账号项目身份与冻结记录不符。');
+      }
+      throw error;
+    }
+    if (!server) {
+      throw new NotFoundException('OpenStack compute node was not found');
+    }
+    assertOpenStackOwnedServer(instance, account, server, nodeId);
+    const rawStatus = server.status.toUpperCase();
+    if (action === 'start' && !['SHUTOFF', 'SHELVED', 'SHELVED_OFFLOADED'].includes(rawStatus)) {
+      throw new ConflictException('OpenStack 节点当前状态不允许开机。');
+    }
+    if (['stop', 'reboot', 'open-vnc'].includes(action) && rawStatus !== 'ACTIVE') {
+      throw new ConflictException('OpenStack 节点当前状态不允许此操作。');
+    }
+    return this.submitOpenStackNodeAction(serverId, action, account, rawStatus);
+  }
+
+  private async submitOpenStackNodeAction(
+    serverId: string,
+    action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns' | 'pack-image'>,
+    account: SystemCloudAccountContext,
+    knownRawStatus?: string,
+  ) {
+    const client = createOpenStackClient(account);
+    try {
+      if (action === 'open-vnc') {
+        const consoleInfo = await client.createNoVncConsole(serverId, account.defaultRegion);
+        const url = consoleInfo.url?.trim();
+        if (!url) {
+          throw new BadGatewayException('OpenStack noVNC 响应缺少访问地址。');
+        }
+        return {
+          status: 'accepted',
+          action,
+          vncUrl: url,
+          webTerminalUrl: url,
+        };
+      }
+      if (action === 'start') {
+        const status = knownRawStatus ?? (await client.getServer(serverId, account.defaultRegion))?.status?.toUpperCase();
+        const novaAction = status === 'SHELVED' || status === 'SHELVED_OFFLOADED' ? 'unshelve' : 'os-start';
+        await client.serverAction(serverId, novaAction, {}, account.defaultRegion);
+      } else if (action === 'stop') {
+        await client.serverAction(serverId, 'os-stop', {}, account.defaultRegion);
+      } else {
+        await client.serverAction(serverId, 'reboot', { rebootType: 'SOFT' }, account.defaultRegion);
+      }
+      return {
+        status: 'accepted',
+        action,
+        response: { RequestId: `openstack-${action}-${randomUUID()}` },
+      };
+    } catch (error) {
+      if (error instanceof BadGatewayException || error instanceof ConflictException || error instanceof NotFoundException) {
+        throw error;
+      }
+      if (error instanceof OpenStackRequestError) {
+        if (error.status === 404) throw new NotFoundException(`OpenStack 节点不存在（${error.code}）。`);
+        if (error.status === 409) throw new ConflictException(`OpenStack 节点状态冲突，无法执行 ${action}（${error.code}）。`);
+        throw new BadGatewayException(`OpenStack 节点操作 ${action} 失败（${error.code}）。`);
+      }
+      throw error;
+    }
+  }
+
+  private async submitOpenStackPackImage(
+    artifact: { id: string; createdAt: Date; submissionToken: string },
+    accountCredentials: {
+      id: string;
+      provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
+      accountUid: string;
+      regionId: string;
+      zoneId: string;
+      accessKeyId: string;
+      accessKeySecret: string;
+      imageImportBucket: string;
+      providerConfig?: SystemCloudAccountContext['providerConfig'];
+      status: 'ready';
+    },
+    input: {
+      instance: RangeInstanceRecord;
+      hostInstanceId: string;
+      rangeInstanceId: string;
+      nodeId: string;
+      ownerUserId: string;
+      singleInstanceBatchId: string | null;
+      displayName: string;
+      description: string | null;
+      accountContext: SystemCloudAccountContext;
+    },
+  ): Promise<{ ImageId?: string }> {
+    const delegate = (this.packedImages as unknown as {
+      submitOpenStackImage?: (
+        artifact: unknown,
+        credentials: unknown,
+        options: { name: string; description: string | null },
+      ) => Promise<{ ImageId?: string }>;
+    }).submitOpenStackImage;
+    if (typeof delegate === 'function') {
+      return delegate.call(this.packedImages, artifact, accountCredentials, {
+        name: input.displayName,
+        description: input.description,
+      });
+    }
+    const { client } = await verifyOpenStackAccountIdentity(
+      input.accountContext,
+      input.accountContext.defaultRegion,
+      'CLOUD_ACCOUNT_IDENTITY_MISMATCH',
+    );
+    const server = await client.getServer(input.hostInstanceId, input.accountContext.defaultRegion);
+    if (!server) {
+      throw new NotFoundException('OpenStack compute node was not found');
+    }
+    assertOpenStackOwnedServer(input.instance, input.accountContext, server, input.nodeId);
+    await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
+    const created = await client.createServerImage(
+      input.hostInstanceId,
+      {
+        name: `range-pack-${artifact.id}`,
+        metadata: buildBillingTags({
+          billingScope: input.ownerUserId ? 'user' : 'platform',
+          ownerUserId: input.ownerUserId,
+          rangeInstanceId: input.rangeInstanceId,
+          singleInstanceBatchId: input.singleInstanceBatchId,
+          platformResourceType: 'image',
+          platformPackedImageArtifactId: artifact.id,
+          platformHostKey: input.nodeId,
+          billingStartAt: artifact.createdAt,
+        }),
+      },
+      input.accountContext.defaultRegion,
+    );
+    return { ImageId: created.imageId };
   }
 
   private async verifyTencentNodeAction(instance: RangeInstanceRecord, nodeId: string, instanceId: string,
@@ -395,6 +634,17 @@ export class RangeInstanceNodeActionsService {
     }
     if (account.provider === 'tencent_cloud') {
       await this.verifyTencentNodeAction(instance, config.hostKey, hostId, 'reboot', account);
+    } else if (account.provider === 'openstack') {
+      const client = createOpenStackClient(account);
+      const server = await client.getServer(hostId, account.defaultRegion);
+      if (!server || server.status.toUpperCase() !== 'ACTIVE') {
+        throw new ConflictException('原云账号下未核验到运行中的 OpenStack 单机。');
+      }
+      assertOpenStackOwnedServer(instance, account, server, config.hostKey);
+      const sourceJobId = config.opentofuCreateJobId ?? config.nativeCreateJobId;
+      if (server.metadata.PlatformCreateJobId && sourceJobId && server.metadata.PlatformCreateJobId !== sourceJobId) {
+        throw new ConflictException('OpenStack 云主机归属与原开通记录不符。');
+      }
     } else if (account.provider === 'alibaba_cloud') {
       const description = await this.performAliyunRpcRequest({
         accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion,
@@ -434,8 +684,11 @@ export class RangeInstanceNodeActionsService {
       if (!cloud.account || cloud.facts.get(target.nodeId)?.state !== 'running') throw new ConflictException('原云账号下未核验到运行中的节点。');
       account = cloud.account;
     }
-    const result = account.provider === 'tencent_cloud' ? await this.submitTencentNodeAction(target.hostId, 'open-vnc', account)
-      : await this.openAliyunVnc(instance, target.nodeId, target.hostId, account);
+    const result = account.provider === 'tencent_cloud'
+      ? await this.submitTencentNodeAction(target.hostId, 'open-vnc', account)
+      : account.provider === 'openstack'
+        ? await this.submitOpenStackNodeAction(target.hostId, 'open-vnc', account)
+        : await this.openAliyunVnc(instance, target.nodeId, target.hostId, account);
     if (!result.webTerminalUrl) throw new BadGatewayException('云端暂未返回 VNC 控制台地址。');
     return result.webTerminalUrl;
   }
@@ -455,7 +708,9 @@ export class RangeInstanceNodeActionsService {
     return async () => {
       const { response } = account.provider === 'tencent_cloud'
         ? await this.submitTencentNodeAction(hostId, 'reboot', account)
-        : await this.rebootAliyunNode(account, hostId);
+        : account.provider === 'openstack'
+          ? await this.submitOpenStackNodeAction(hostId, 'reboot', account)
+          : await this.rebootAliyunNode(account, hostId);
       if (typeof response?.RequestId !== 'string' || !response.RequestId.trim()) {
         throw new BadGatewayException('重启请求缺少云端受理回执。');
       }
@@ -505,8 +760,8 @@ export class RangeInstanceNodeActionsService {
 
     if(instance.status !== 'running') throw new ConflictException('Single instance action requires running status');
     const config=instance.singleInstanceConfig;
-    if (instance.cloudProvider === 'tencent_cloud' && (!config?.cloudAccountContextId || !config.cloudAccountUid || !config.regionId))
-      throw new ConflictException('腾讯云节点操作需要已冻结并核验的原云账号。');
+    if ((instance.cloudProvider === 'tencent_cloud' || instance.cloudProvider === 'openstack') && (!config?.cloudAccountContextId || !config.cloudAccountUid || !config.regionId))
+      throw new ConflictException(`${instance.cloudProvider === 'openstack' ? 'OpenStack' : '腾讯云'}节点操作需要已冻结并核验的原云账号。`);
     const account=config?.cloudAccountContextId?await this.systemConfigService.getAccountContextById(config.cloudAccountContextId):await this.systemConfigService.getAccountContext();
     if((config?.cloudAccountUid && config.cloudAccountUid!==account.accountUid)||(config?.regionId && config.regionId!==account.defaultRegion)) throw new ConflictException('Instance cloud context does not match its launch identity');
     return this.run(rangeInstanceId, hostKey, action, payload, currentUser, account);

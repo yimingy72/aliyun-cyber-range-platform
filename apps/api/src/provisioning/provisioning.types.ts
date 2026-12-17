@@ -9,6 +9,7 @@ import type {
   RangeTemplateTopologySpec,
   HostCloudReleaseDeadline,
 } from '../admin/admin.repository';
+import type { OpenStackProviderConfig } from '../admin/openstack-types';
 import type { RangeChangeApproval } from './range-update-plan-safety';
 import type { PatrolResourceType } from '../admin/resource-alert-types';
 
@@ -35,13 +36,37 @@ export type RangeResourceCreatedEvent = {
 };
 
 export type ResolvedProvisioningRuntimeConfig = {
-  provider?: 'alibaba_cloud' | 'tencent_cloud';
+  provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
   accountUid?: string | null;
   cloudAccountContextId?: string | null;
   accessKeyId: string;
   accessKeySecret: string;
   defaultRegion: string;
   defaultZoneId: string;
+  providerConfig?: OpenStackProviderConfig | null;
+};
+
+export type ProvisioningHostDnatEndpoint = {
+  key: string;
+  portForwardingId?: string;
+  eipKey?: string;
+  floatingIpId?: string;
+  externalIp: string;
+  externalPort: number;
+  internalPortId?: string;
+  internalIpAddress?: string;
+  internalPort: number;
+  protocol: string;
+};
+
+export type ProvisioningHostInventoryDetail = {
+  instanceId: string;
+  name?: string;
+  privateIp: string | null;
+  privateIps?: string[];
+  publicIp: string | null;
+  floatingIpId: string | null;
+  dnatEndpoints: ProvisioningHostDnatEndpoint[];
 };
 
 export type ProvisioningAttemptedZoneSummary = {
@@ -54,6 +79,10 @@ export type ProvisioningAttemptedZoneSummary = {
 export type ProvisioningResourceSummary = RangeResourceSummary & {
   selectedZoneId?: string | null;
   attemptedZones?: ProvisioningAttemptedZoneSummary[] | null;
+  networkIds?: Record<string, string> | null;
+  floatingIpIds?: Record<string, string> | null;
+  routerIds?: Record<string, string> | null;
+  portIds?: Record<string, string> | null;
 };
 
 export type RangeProvisionCreateInput = {
@@ -84,7 +113,9 @@ export type RangeProvisionCreateInput = {
 };
 
 export type RangeProvisionCreateResult = {
-  accessEntry: RangeAccessEntry;
+  accessEntry: RangeAccessEntry & {
+    dnatEndpoints?: ProvisioningHostDnatEndpoint[];
+  };
   resourceSummary: ProvisioningResourceSummary;
 };
 

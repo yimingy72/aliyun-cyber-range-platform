@@ -3,7 +3,7 @@ import { WorkspaceAttachmentStorage } from './teaching/workspace-attachment-stor
 import { TeachingEnvironmentRebuildService } from './teaching/teaching-environment-rebuild.service';
 import { LearnerEnvironmentService } from './teaching/learner-environment.service';
 import { LearnerRangeNodePowerService } from './teaching/learner-range-node-power.service';
-import { LearnerInstancesController } from './teaching/learner-instances.controller';
+import { LearnerInstanceAccessController, LearnerInstancesController } from './teaching/learner-instances.controller';
 import { TeachingBillingController } from './teaching/teaching-billing.controller';
 import { TeachingInstancesController } from './teaching/teaching-instances.controller';
 import { ClassHostAccessController } from './teaching/class-host-access.controller';
@@ -35,6 +35,40 @@ import { PlatformContainerImagesService } from './admin/platform-container-image
 import { ImageCatalogService } from './admin/image-catalog.service';
 import { TencentCloudCatalogController } from './admin/tencent-cloud-catalog.controller';
 import { TencentCloudCatalogService } from './admin/tencent-cloud-catalog.service';
+import { OpenStackCatalogController } from './admin/openstack-catalog.controller';
+import { OpenStackContainerImagesController } from './admin/openstack-container-images.controller';
+import { OpenStackContainerImagesService } from './admin/openstack-container-images.service';
+import { OpenStackPricingService } from './admin/openstack-pricing.service';
+import { PlatformPortMappingController } from './admin/platform-port-mapping.controller';
+import { PlatformPortMappingService } from './admin/platform-port-mapping.service';
+import {
+  CONTAINER_EXEC_CLIENT_RESOLVER,
+  CONTAINER_EXEC_JTI_STORE,
+  CONTAINER_EXEC_TERMINAL_CONFIG,
+  CONTAINER_HOST_POOL_CONFIG,
+  ContainerExecTerminalService,
+  ContainerExecWsGateway,
+  ContainerHostBootstrapController,
+  ContainerHostPoolPersistenceService,
+  ContainerHostPoolService,
+  ContainerProxyAuthService,
+  ContainerRuntimeController,
+  DOCKER_MTLS_CLIENT_FACTORY,
+  DockerMtlsClient,
+  HOST_BOOTSTRAP_ASYNC_TOKEN_STORE,
+  HOST_BOOTSTRAP_TOKEN_CONFIG,
+  HostBootstrapTokenService,
+  OPENSTACK_CONTAINER_HOST_DRIVER,
+  PrismaContainerRuntimeTokenStore,
+  RealOpenStackContainerHostDriver,
+  VncProxyAuthService,
+  deriveContainerRuntimeSubkey,
+  readPemFromEnvOrFile,
+  resolveConfiguredRegistryPullHost,
+  resolveDockerApiTimeoutMs,
+  resolveDockerImageTimeoutMs,
+  resolveRegistryPullHost,
+} from './container-runtime';
 import { CloudAccountContextsController } from './admin/cloud-account-contexts.controller';
 import { CloudAccountContextsService } from './admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from './admin/cloud-workspaces.service';
@@ -67,6 +101,9 @@ import { ImageImportsController } from './admin/image-imports.controller';
 import { ImageImportsService } from './admin/image-imports.service';
 import { TencentCosManagedBucketService, TENCENT_COS_BUCKETS } from './admin/tencent-cos-managed-bucket.service';
 import { ImageImportsWorkerService } from './admin/image-imports-worker.service';
+import { ImageExportsController } from './admin/image-exports.controller';
+import { ImageExportsService } from './admin/image-exports.service';
+import { ImageExportsWorkerService } from './admin/image-exports-worker.service';
 import { PackedImagesService } from './admin/packed-images.service';
 import { PackedImagesController } from './admin/packed-images.controller';
 import { InstancePowerController } from './admin/instance-power.controller';
@@ -93,7 +130,7 @@ import { ResourceAlertsService } from './admin/resource-alerts.service';
 import { ResourcePatrolRepository } from './admin/resource-patrol.repository';
 import { ResourcePatrolCloudClient } from './admin/resource-patrol-cloud-client';
 import { AliyunVpcReadPacingService } from './admin/aliyun-vpc-read-pacing.service';
-import { ResourceAlertReclaimer } from './admin/resource-alert-reclaimer';
+import { OPENSTACK_CONTAINER_CLEANUP_HOOK, ResourceAlertReclaimer } from './admin/resource-alert-reclaimer';
 import { PlatformImagesController } from './admin/platform-images.controller';
 import { PlatformImageTagsController } from './admin/platform-image-tags.controller';
 import { AdminUsersController } from './admin/admin-users.controller';
@@ -176,7 +213,13 @@ function resolveProjectRootDir() {
     AcrCatalogController,
     PlatformContainerImagesController,
     TencentCloudCatalogController,
+    OpenStackCatalogController,
+    OpenStackContainerImagesController,
+    PlatformPortMappingController,
+    ContainerHostBootstrapController,
+    ContainerRuntimeController,
     ImageImportsController,
+    ImageExportsController,
     PackedImagesController,
     InstancePowerController,
     InstanceExpiryController,
@@ -192,6 +235,7 @@ function resolveProjectRootDir() {
     TeachingInstancesController,
     TeachingBillingController,
     LearnerInstancesController,
+    LearnerInstanceAccessController,
     TeachingTheoryContentController,
     TeachingTheoryAssessmentController,
     LearningTheoryAssessmentController,
@@ -226,6 +270,8 @@ function resolveProjectRootDir() {
     TencentCosManagedBucketService,
     { provide: TENCENT_COS_BUCKETS, useExisting: TencentCosManagedBucketService },
     ImageImportsWorkerService,
+    ImageExportsService,
+    ImageExportsWorkerService,
     PackedImagesService,
     InstancePowerService,
     InstanceExpiryService,
@@ -236,6 +282,130 @@ function resolveProjectRootDir() {
     PackedImagesWorkerService,
     BillingService,
     BillingSyncService,
+    OpenStackPricingService,
+    OpenStackContainerImagesService,
+    PlatformPortMappingService,
+    {
+      provide: CONTAINER_HOST_POOL_CONFIG,
+      useFactory: () => {
+        const mgmtNetworkId = process.env.OPENSTACK_CONTAINER_MGMT_NETWORK_ID?.trim() || '';
+        const mgmtSubnetId = process.env.OPENSTACK_CONTAINER_MGMT_SUBNET_ID?.trim() || '';
+        const mgmtSecurityGroupId = process.env.OPENSTACK_CONTAINER_MGMT_SG_ID?.trim() || '';
+        const dockerTlsCaCertPem = readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH');
+        const privateRegistryCaCertPem = readPemFromEnvOrFile('OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM', 'OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH');
+        const controlPlaneCidrs = (process.env.OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const platformSourceCidrs = (process.env.OPENSTACK_CONTAINER_PLATFORM_SOURCE_CIDRS ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const externalPlatformMode =
+          process.env.OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE === 'true' ||
+          process.env.OPENSTACK_CONTAINER_EXTERNAL_PLATFORM_MODE === '1';
+        const dockerMtu = Number.parseInt(process.env.OPENSTACK_CONTAINER_DOCKER_MTU ?? '1450', 10) || 1450;
+        const infrastructure =
+          mgmtNetworkId && mgmtSubnetId && mgmtSecurityGroupId
+            ? {
+                poolId: process.env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
+                resourceNamePrefix: process.env.OPENSTACK_CONTAINER_RESOURCE_PREFIX?.trim() || 'cr-chost',
+                managementNetworkId: mgmtNetworkId,
+                managementSubnetId: mgmtSubnetId,
+                managementSubnetCidr: process.env.OPENSTACK_CONTAINER_MGMT_SUBNET_CIDR?.trim() || '10.90.0.0/24',
+                managementSecurityGroupId: mgmtSecurityGroupId,
+                dockerTlsPort: Number.parseInt(process.env.OPENSTACK_DOCKER_TLS_PORT ?? '2376', 10) || 2376,
+                dockerMtu,
+                controlPlaneCidrs,
+                bootstrapEndpointUrl: process.env.OPENSTACK_CONTAINER_BOOTSTRAP_URL?.trim() || '',
+                dockerTlsCaCertPem,
+                goldenImageId: process.env.OPENSTACK_CONTAINER_GOLDEN_IMAGE_ID?.trim() || undefined,
+                flavorId: process.env.OPENSTACK_CONTAINER_FLAVOR_ID?.trim() || undefined,
+                flavorName: process.env.OPENSTACK_CONTAINER_FLAVOR_NAME?.trim() || 'cr.2c4g',
+                availabilityZone: process.env.OPENSTACK_CONTAINER_AVAILABILITY_ZONE?.trim() || undefined,
+                externalPlatformMode,
+                externalNetworkId: process.env.OPENSTACK_CONTAINER_EXTERNAL_NETWORK_ID?.trim() || undefined,
+                ...(platformSourceCidrs.length ? { platformSourceCidrs } : {}),
+                privateRegistryEndpoint:
+                  resolveConfiguredRegistryPullHost() ||
+                  process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
+                  process.env.OPENSTACK_REGISTRY_URL?.trim() ||
+                  undefined,
+                ...(privateRegistryCaCertPem ? { privateRegistryCaCertPem } : {}),
+              }
+            : undefined;
+        const resolvedPullHost = resolveConfiguredRegistryPullHost() ?? undefined;
+        return {
+          poolId: process.env.OPENSTACK_CONTAINER_POOL_ID?.trim() || 'default-pool',
+          minWarmHosts: Math.max(0, Number.parseInt(process.env.OPENSTACK_CONTAINER_MIN_WARM_HOSTS ?? '0', 10) || 0),
+          maxPoolHosts: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_POOL_HOSTS ?? '20', 10) || 20),
+          idleTtlMs: Math.max(60_000, Number.parseInt(process.env.OPENSTACK_CONTAINER_HOST_IDLE_TTL_MS ?? '1800000', 10) || 1_800_000),
+          maxSingleContainersPerHost: Math.max(1, Number.parseInt(process.env.OPENSTACK_CONTAINER_MAX_SINGLE_PER_HOST ?? '16', 10) || 16),
+          dockerMtu,
+          privateRegistryUrl:
+            resolvedPullHost ||
+            process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
+            process.env.OPENSTACK_REGISTRY_URL?.trim() ||
+            'http://registry:5000',
+          ...(resolvedPullHost ? { privateRegistryPullHost: resolvedPullHost } : {}),
+          ...(infrastructure ? { infrastructure } : {}),
+        };
+      },
+    },
+    RealOpenStackContainerHostDriver,
+    { provide: OPENSTACK_CONTAINER_HOST_DRIVER, useExisting: RealOpenStackContainerHostDriver },
+    {
+      provide: DOCKER_MTLS_CLIENT_FACTORY,
+      useFactory: () => (host: { dockerEndpoint: string; registryPullHost?: string }) =>
+        new DockerMtlsClient({
+          endpoint: host.dockerEndpoint,
+          caCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH'),
+          clientCertPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_CERT_PEM', 'OPENSTACK_DOCKER_CLIENT_CERT_PATH'),
+          clientKeyPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_KEY_PEM', 'OPENSTACK_DOCKER_CLIENT_KEY_PATH'),
+          timeoutMs: resolveDockerApiTimeoutMs(),
+          imageOperationTimeoutMs: resolveDockerImageTimeoutMs(),
+          privateRegistryPullHost: host.registryPullHost || resolveRegistryPullHost(),
+        }),
+    },
+    ContainerHostPoolService,
+    ContainerHostPoolPersistenceService,
+    { provide: OPENSTACK_CONTAINER_CLEANUP_HOOK, useExisting: ContainerHostPoolPersistenceService },
+    PrismaContainerRuntimeTokenStore,
+    { provide: HOST_BOOTSTRAP_ASYNC_TOKEN_STORE, useExisting: PrismaContainerRuntimeTokenStore },
+    { provide: CONTAINER_EXEC_JTI_STORE, useExisting: PrismaContainerRuntimeTokenStore },
+    ContainerProxyAuthService,
+    VncProxyAuthService,
+    {
+      provide: HOST_BOOTSTRAP_TOKEN_CONFIG,
+      useFactory: () => ({
+        tokenSecret: deriveContainerRuntimeSubkey('host_bootstrap', {
+          explicitEnvVar: 'OPENSTACK_CONTAINER_BOOTSTRAP_SECRET',
+        }),
+      }),
+    },
+    HostBootstrapTokenService,
+    {
+      provide: CONTAINER_EXEC_TERMINAL_CONFIG,
+      useFactory: () => ({
+        tokenSecret: deriveContainerRuntimeSubkey('container_exec', {
+          explicitEnvVar: 'OPENSTACK_CONTAINER_EXEC_SECRET',
+        }),
+      }),
+    },
+    {
+      provide: CONTAINER_EXEC_CLIENT_RESOLVER,
+      useFactory: (pool: ContainerHostPoolService, persistence: ContainerHostPoolPersistenceService) => ({
+        resolveDockerClient: async (hostKey: string, cloudWorkspaceId?: string) => {
+          if (!pool.getHost(hostKey, cloudWorkspaceId)) {
+            await persistence.hydrateHostIntoPool(hostKey, cloudWorkspaceId);
+          }
+          return pool.getDockerClientForHost(hostKey, cloudWorkspaceId);
+        },
+      }),
+      inject: [ContainerHostPoolService, ContainerHostPoolPersistenceService],
+    },
+    ContainerExecTerminalService,
+    ContainerExecWsGateway,
     BillingOssBindingService,
     AliyunOssManagedBucketService,
     ResourceAlertsService,
@@ -281,9 +451,17 @@ function resolveProjectRootDir() {
     SingleInstanceBatchExecutionService,
     {
       provide: SingleInstanceOpenTofuExecutionService,
-      useFactory: (repository: PrismaAdminRepository, config: SystemConfigService, native: SingleInstanceBatchExecutionService) =>
-        new SingleInstanceOpenTofuExecutionService(repository, config, native, { projectRootDir: resolveProjectRootDir() }),
-      inject: [ADMIN_REPOSITORY, SystemConfigService, SingleInstanceBatchExecutionService],
+      useFactory: (
+        repository: PrismaAdminRepository,
+        config: SystemConfigService,
+        native: SingleInstanceBatchExecutionService,
+        portMappings: PlatformPortMappingService,
+      ) =>
+        new SingleInstanceOpenTofuExecutionService(repository, config, native, {
+          projectRootDir: resolveProjectRootDir(),
+          portMappings,
+        }),
+      inject: [ADMIN_REPOSITORY, SystemConfigService, SingleInstanceBatchExecutionService, PlatformPortMappingService],
     },
     SingleInstancesService,
     LearnerEnvironmentService,
@@ -308,10 +486,16 @@ function resolveProjectRootDir() {
     },
     {
       provide: RANGE_PROVISIONER,
-      useFactory: () =>
+      useFactory: (
+        containerPool: ContainerHostPoolService,
+        containerPersistence: ContainerHostPoolPersistenceService,
+      ) =>
         createRangeProvisionerFromEnv({
           projectRootDir: resolveProjectRootDir(),
+          containerPool,
+          containerPersistence,
         }),
+      inject: [ContainerHostPoolService, ContainerHostPoolPersistenceService],
     },
   ],
 })

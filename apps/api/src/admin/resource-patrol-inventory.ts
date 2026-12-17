@@ -1,6 +1,8 @@
 import type { AdminRepository, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord, RangeResourceSummary } from './admin.repository';
 import type { ResourceIdentity } from './resource-alert-types';
 import { buildProvisionJobEvidence } from './provision-job-evidence';
+import { isOpenStackCompositeOrUuid } from './openstack-account-client';
+import { isOpenStackIdentifier } from './openstack-types';
 import { isIPv4 } from 'node:net';
 
 const maps = { hostIds: 'ecs', systemDiskIds: 'disk', subnetIds: 'vswitch', securityGroupIds: 'security_group', networkAclIds: 'network_acl',
@@ -25,11 +27,18 @@ export type ProvenInventory = { instance: RangeInstanceRecord; context: { provid
 
 const object = (value: unknown): value is Record<string, any> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const providerTypes: Record<string, ResourceIdentity['type']> = {
-  alicloud_instance:'ecs',tencentcloud_instance:'ecs',alicloud_vpc:'vpc',tencentcloud_vpc:'vpc',alicloud_vswitch:'vswitch',tencentcloud_subnet:'vswitch',
-  alicloud_security_group:'security_group',tencentcloud_security_group:'security_group',alicloud_network_acl:'network_acl',tencentcloud_vpc_acl:'network_acl',
-  alicloud_network_interface:'eni',tencentcloud_eni:'eni',alicloud_nat_gateway:'nat_gateway',tencentcloud_nat_gateway:'nat_gateway',alicloud_eip_address:'eip',tencentcloud_eip:'eip',
-  alicloud_route_table:'route_table',tencentcloud_route_table:'route_table',alicloud_snat_entry:'snat_entry',tencentcloud_nat_gateway_snat:'snat_entry',
-  alicloud_forward_entry:'dnat_entry',tencentcloud_dnat:'dnat_entry',
+  alicloud_instance:'ecs',tencentcloud_instance:'ecs',openstack_compute_instance_v2:'ecs',
+  alicloud_vpc:'vpc',tencentcloud_vpc:'vpc',openstack_networking_network_v2:'vpc',
+  alicloud_vswitch:'vswitch',tencentcloud_subnet:'vswitch',openstack_networking_subnet_v2:'vswitch',
+  alicloud_security_group:'security_group',tencentcloud_security_group:'security_group',openstack_networking_secgroup_v2:'security_group',
+  alicloud_network_acl:'network_acl',tencentcloud_vpc_acl:'network_acl',
+  alicloud_network_interface:'eni',tencentcloud_eni:'eni',openstack_networking_port_v2:'eni',
+  alicloud_nat_gateway:'nat_gateway',tencentcloud_nat_gateway:'nat_gateway',openstack_networking_router_v2:'nat_gateway',
+  alicloud_eip_address:'eip',tencentcloud_eip:'eip',openstack_networking_floatingip_v2:'eip',
+  alicloud_route_table:'route_table',tencentcloud_route_table:'route_table',openstack_networking_router_interface_v2:'route_table',
+  alicloud_snat_entry:'snat_entry',tencentcloud_nat_gateway_snat:'snat_entry',
+  alicloud_forward_entry:'dnat_entry',tencentcloud_dnat:'dnat_entry',openstack_networking_floatingip_portforward_v2:'dnat_entry',
+  openstack_blockstorage_volume_v3:'disk',openstack_blockstorage_volume_v2:'disk',
 };
 function canGrantCreationInventory(job: ProvisionJobRecord) {
   return job.jobType === 'create' && !['destroy','update'].includes(job.topologySnapshot?.operation ?? '')
@@ -46,11 +55,21 @@ function receiptResources(value: any, provider: string): ResourceIdentity[] {
   const resources: ResourceIdentity[] = [];
   for (const row of value.resources) {
     if (!object(row) || !Object.hasOwn(providerTypes, row.providerResourceType) || providerTypes[row.providerResourceType] !== row.type
-      || !(provider === 'alibaba_cloud' ? row.providerResourceType?.startsWith('alicloud_') : row.providerResourceType?.startsWith('tencentcloud_'))
+      || !(provider === 'alibaba_cloud'
+        ? row.providerResourceType?.startsWith('alicloud_')
+        : provider === 'openstack'
+          ? row.providerResourceType?.startsWith('openstack_')
+          : row.providerResourceType?.startsWith('tencentcloud_'))
       || typeof row.address !== 'string' || row.address.length > 4096 || /[\x00-\x1f]/.test(row.address)
       || !row.address.startsWith(`module.range.${row.providerResourceType}.`) || typeof row.id !== 'string' || row.id.length > 256
       || (row.action !== undefined && row.action !== 'create')) throw new Error('INVALID_CREATION_RECEIPT');
-    if (row.type === 'snat_entry' && provider === 'tencent_cloud') {
+    if (provider === 'openstack') {
+      if (row.type === 'dnat_entry' || row.type === 'route_table' || row.type === 'snat_entry') {
+        if (!isOpenStackCompositeOrUuid(row.id)) throw new Error('INVALID_CREATION_RECEIPT');
+      } else if (!isOpenStackIdentifier(row.id)) {
+        throw new Error('INVALID_CREATION_RECEIPT');
+      }
+    } else if (row.type === 'snat_entry' && provider === 'tencent_cloud') {
       if (!/^nat-[a-z0-9]+#subnet-[a-z0-9]+$/.test(row.id)) throw new Error('INVALID_CREATION_RECEIPT');
     } else if (row.type === 'dnat_entry' && provider === 'tencent_cloud') {
       const match = row.id.match(/^(TCP|UDP):\/\/vpc-[a-z0-9]+:nat-[a-z0-9]+@([0-9.]+):([1-9]\d{0,4})$/);

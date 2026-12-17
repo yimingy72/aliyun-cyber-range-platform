@@ -12,6 +12,7 @@ import { readProvenSingleInstanceIds } from './single-instance-resource-origin';
 import { readPatrolInventories } from './resource-patrol-inventory';
 import { AliyunImageRpcError } from './aliyun-image-rpc';
 import { NodeResetCloudError } from './range-node-reset-cloud.client';
+import { OpenStackRequestError } from './openstack-client';
 import { TeachingInstancesService } from '../teaching/teaching-instances.service';
 import { instanceListSource, isTeachingRange } from './instance-list-source';
 import { canAccessAllInstanceOwners, workspaceInstanceOperationScope } from './instance-list-owner';
@@ -47,16 +48,17 @@ export class InstancePowerService {
   }
 
   timingScope(target: PowerTarget, row: RangeInstanceRecord, actor: Actor, timing: WorkspaceTiming) {
+    const supportedTimingProvider = (provider: string) => provider === 'alibaba_cloud' || provider === 'openstack';
     if (target.classTiming) {
       const scope = workspaceInstanceOperationScope(actor, []);
-      if (!this.teaching || target.kind !== 'single' || !scope || scope.provider !== 'alibaba_cloud' || row.cloudProvider !== scope.provider ||
-        row.cloudWorkspaceId !== scope.cloudWorkspaceId || instanceListSource(row) !== 'class') throw new ForbiddenException('此时间操作仅限当前班级的阿里云单机。');
+      if (!this.teaching || target.kind !== 'single' || !scope || !supportedTimingProvider(scope.provider) || row.cloudProvider !== scope.provider ||
+        row.cloudWorkspaceId !== scope.cloudWorkspaceId || instanceListSource(row) !== 'class') throw new ForbiddenException('此时间操作仅限当前班级的阿里云或 OpenStack 单机。');
       return scope;
     }
     if (target.kind !== 'single' || instanceListSource(row) === 'private'
       && (row.ownerUserId === actor.id || canAccessAllInstanceOwners(actor))) return null;
     const scope = workspaceInstanceOperationScope(actor, WORKSPACE_SINGLE_TIMING_PERMISSIONS[timing]);
-    if (!this.teaching || !scope || scope.provider !== 'alibaba_cloud' || row.cloudProvider !== scope.provider
+    if (!this.teaching || !scope || !supportedTimingProvider(scope.provider) || row.cloudProvider !== scope.provider
       || scope.cloudWorkspaceId !== row.cloudWorkspaceId || instanceListSource(row) === 'unknown') {
       throw new ForbiddenException('当前账号不能为此私人或班级实例执行该时间操作。');
     }
@@ -162,7 +164,7 @@ export class InstancePowerService {
     if (!timing || !this.teaching || plan.target.kind !== 'single' || plan.target.id !== plan.instanceId || plan.hosts.length !== 1)
       throw new ForbiddenException('无法核验原单机时间操作。');
     const scope: CloudWorkspaceScope = { cloudWorkspaceId: plan.cloudWorkspaceId, cloudAccountContextId: plan.cloudAccountContextId,
-      provider: 'alibaba_cloud', accountUid: plan.accountUid };
+      provider: plan.provider ?? 'alibaba_cloud', accountUid: plan.accountUid };
     return this.teaching.withWorkspaceTiming(actorId, scope, plan.instanceId, timing, async (tx, row, binding) => {
       if (row.ownerUserId !== plan.ownerUserId || powerSourceDigest(row) !== plan.sourceDigest
         || row.singleInstanceConfig?.hostKey !== plan.hosts[0].nodeId
@@ -312,8 +314,9 @@ export class InstancePowerService {
   private async prepare(row: RangeInstanceRecord, target: PowerTarget, action: PowerAction, at: string | null, teaching?: TeachingPowerBinding,
     independentOnly = false): Promise<PowerPlan> {
     if (!teaching && instanceListSource(row) !== 'private') throw new ConflictException('班级实例须通过教学电源操作核对当前作答。');
-    if (row.status !== 'running' || row.cloudProvider !== 'alibaba_cloud' || !row.ownerUserId || !['opentofu', 'ecs-native'].includes(row.resourceSummary?.mode ?? ''))
-      throw new ConflictException('节省停机只支持已创建的阿里云存量实例；不支持 dry-run、腾讯云或正在销毁的实例。');
+    const supportedProvider = row.cloudProvider === 'alibaba_cloud' || row.cloudProvider === 'openstack';
+    if (row.status !== 'running' || !supportedProvider || !row.ownerUserId || !['opentofu', 'ecs-native'].includes(row.resourceSummary?.mode ?? ''))
+      throw new ConflictException('节省停机只支持已创建的阿里云或 OpenStack 存量实例；不支持 dry-run、腾讯云或正在销毁的实例。');
     if (row.expiresAt && row.expiresAt.getTime() <= (at ? Date.parse(at) : Date.now()) + 60_000) throw new ConflictException('操作或预约必须在原到期销毁时间至少一分钟前。');
     const jobs = await this.repository.listProvisionJobs(row.id);
     if (jobs.some(active)) throw new ConflictException('实例有活动任务，请等待完成后操作。');
@@ -321,7 +324,8 @@ export class InstancePowerService {
     await this.assertNotPacking(this.repository, row.id);
     const source = row.instanceMode === 'single' ? row.singleInstanceConfig : row.resourceSummary!.executionContext;
     if (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId) throw new ConflictException('缺少原冻结云账号和地域，不能猜用当前账号。');
-    const plan: PowerPlan = { version: 1, target, instanceId: row.id, instanceName: row.name, instanceMode: row.instanceMode,
+    const isOpenStack = row.cloudProvider === 'openstack';
+    const plan: PowerPlan = { version: 1, ...(isOpenStack ? { provider: 'openstack' as const } : {}), target, instanceId: row.id, instanceName: row.name, instanceMode: row.instanceMode,
       cloudWorkspaceId: requireCurrentCloudWorkspaceId(), ownerUserId: row.ownerUserId, cloudAccountContextId: source.cloudAccountContextId,
       accountUid: source.cloudAccountUid, regionId: source.regionId, sourceDigest: powerSourceDigest(row), expiresAt: row.expiresAt?.toISOString() ?? null,
       hosts: [], previousJobId: row.lastJobId, ...(teaching ? { teaching } : {}) };
@@ -330,13 +334,13 @@ export class InstancePowerService {
     if (!Object.keys(ids).length || row.instanceMode === 'single' && Object.keys(ids).length !== 1) throw new ConflictException('缺少准确的已部署主机清单。');
     const proven = row.instanceMode === 'single' ? await readProvenSingleInstanceIds(this.repository, row, { independentOnly }) : null;
     const inventories = row.instanceMode === 'range' ? await readPatrolInventories(this.repository, [row], jobs,
-      { provider: 'alibaba_cloud', accountUid: source.cloudAccountUid, cloudWorkspaceId: plan.cloudWorkspaceId }) : [];
+      { provider: row.cloudProvider, accountUid: source.cloudAccountUid, cloudWorkspaceId: plan.cloudWorkspaceId }) : [];
     for (const [nodeId, instanceId] of Object.entries(ids)) {
       const inventory = inventories.find(item => item.context.cloudAccountContextId === source.cloudAccountContextId && item.context.regionId === source.regionId && item.proven.has('ecs:' + instanceId));
       const sourceJobId = row.instanceMode === 'single' ? row.singleInstanceConfig?.opentofuCreateJobId ?? row.singleInstanceConfig?.nativeCreateJobId : inventory?.birthSources.get('ecs:' + instanceId);
       if (!sourceJobId || proven && !proven.has(instanceId) || row.instanceMode === 'range' && !inventory) throw new ConflictException('主机缺少同来源创建证明，不能仅凭标签执行电源操作。');
       const host = await this.cloud.host(account, instanceId), tags = this.cloud.tags(host);
-      const tagJobId = tags.PlatformCreateJobId;
+      const tagJobId = isOpenStack ? (tags.PlatformCreateJobId ?? sourceJobId) : tags.PlatformCreateJobId;
       if (!jobs.some(job => job.id === tagJobId && job.rangeInstanceId === row.id && job.cloudWorkspaceId === row.cloudWorkspaceId && ['create', 'retry', 'update'].includes(job.jobType))) throw new Error('POWER_TAG_JOB_UNVERIFIED');
       this.assertTags(row, instanceId, host, plan);
       if (!['Running', 'Stopped'].includes(host.Status)) throw new ConflictException('主机电源正在变化，请稍后重新核验。');
@@ -346,7 +350,7 @@ export class InstancePowerService {
       }
       if (host.AutoReleaseTime && Date.parse(host.AutoReleaseTime) <= (at ? Date.parse(at) : Date.now()) + 60_000) throw new ConflictException('操作或预约晚于原云端自动释放期限。');
       const disks = await this.cloud.disks(account, instanceId);
-      if (!disks.length || disks.some(disk => disk.InstanceId !== instanceId || !['system', 'data'].includes(disk.Type))) throw new Error('POWER_DISK_BINDINGS_UNVERIFIED');
+      if ((!isOpenStack && !disks.length) || disks.some(disk => disk.InstanceId !== instanceId || !['system', 'data'].includes(disk.Type))) throw new Error('POWER_DISK_BINDINGS_UNVERIFIED');
       const nodes = (row.runtimeTopologyGraph as { nodes?: Array<{ id: string; label?: string }> } | null)?.nodes;
       plan.hosts.push({ nodeId, name: nodes?.find(node => node.id === nodeId)?.label ?? row.name, instanceId, sourceJobId, tagJobId,
         autoReleaseTime: host.AutoReleaseTime ?? null,
@@ -357,7 +361,8 @@ export class InstancePowerService {
 
   private async account(row: RangeInstanceRecord, plan: PowerPlan) {
     const account = await this.config.getAccountContextById(plan.cloudAccountContextId);
-    if (account.provider !== 'alibaba_cloud' || !account.accountUidResolved || account.cloudAccountContextId !== plan.cloudAccountContextId
+    const expectedProvider = plan.provider ?? 'alibaba_cloud';
+    if (account.provider !== expectedProvider || !['alibaba_cloud', 'openstack'].includes(account.provider) || !account.accountUidResolved || account.cloudAccountContextId !== plan.cloudAccountContextId
       || account.accountUid !== plan.accountUid || account.defaultRegion !== plan.regionId || powerSourceDigest(row) !== plan.sourceDigest
       || row.ownerUserId !== plan.ownerUserId || row.cloudWorkspaceId !== plan.cloudWorkspaceId) throw new Error('POWER_SOURCE_ACCOUNT_CHANGED');
     return account;
@@ -365,6 +370,15 @@ export class InstancePowerService {
 
   private assertTags(row: RangeInstanceRecord, id: string, host: Record<string, any>, plan: PowerPlan, target?: PowerHost) {
     const tags = this.cloud.tags(host);
+    if ((plan.provider ?? 'alibaba_cloud') === 'openstack') {
+      if (host.InstanceId !== id || tags.RangeInstanceId !== row.id
+        || (tags.CreatedBy !== undefined && tags.CreatedBy !== 'cyber-range-platform')
+        || (tags.PlatformUserId !== undefined && tags.PlatformUserId !== plan.ownerUserId)
+        || (target && tags.PlatformCreateJobId !== undefined && tags.PlatformCreateJobId !== target.tagJobId)) {
+        throw new Error('POWER_CLOUD_OWNER_CHANGED');
+      }
+      return;
+    }
     if (host.InstanceId !== id || tags.CreatedBy !== 'cyber-range-platform' || tags.RangeInstanceId !== row.id
       || tags.PlatformUserId !== plan.ownerUserId || target && tags.PlatformCreateJobId !== target.tagJobId) throw new Error('POWER_CLOUD_OWNER_CHANGED');
   }
@@ -407,7 +421,7 @@ export class InstancePowerService {
               if (current) await queue(tx, current);
             });
           }
-        }, { provider: 'alibaba_cloud', accountUid: plan.accountUid });
+        }, { provider: plan.provider ?? 'alibaba_cloud', accountUid: plan.accountUid });
       } catch (error) {
         if (error instanceof ConflictException && error.message.includes('实例操作正在执行') && now.getTime() - Date.parse(expected.at) <= 5 * 60_000) continue;
         await runInSystemCloudWorkspaceScope(async () => {
@@ -457,7 +471,8 @@ export class InstancePowerService {
           await this.step(job, 'power_receipt:' + target.nodeId, 'succeeded', JSON.stringify(receipt));
         } catch (error) {
           const known = error instanceof AliyunImageRpcError && error.cloudStatus >= 400 && error.cloudStatus < 500 && Boolean(error.requestId)
-            || error instanceof NodeResetCloudError && error.rejected;
+            || error instanceof NodeResetCloudError && error.rejected
+            || error instanceof OpenStackRequestError && error.status >= 400 && error.status < 500;
           await this.step(job, (known ? 'power_rejected:' : 'power_unconfirmed:') + target.nodeId, 'failed', this.failure(error));
         }
         host = await this.cloud.host(account, target.instanceId);
@@ -565,7 +580,13 @@ export class InstancePowerService {
   failure(error: unknown) {
     if (error instanceof ConflictException || error instanceof ForbiddenException) return error.message;
     if (error instanceof AliyunImageRpcError) return '阿里云 ' + error.action + '：' + (error.cloudCode ?? 'UNKNOWN') + (error.requestId ? '；请求 ID ' + error.requestId : '；未取得官方回执');
-    if (error instanceof NodeResetCloudError) return '阿里云 ' + error.action + '：' + error.code + (error.requestId ? '；请求 ID ' + error.requestId : '；结果未确认');
+    if (error instanceof NodeResetCloudError) {
+      const vendor = ['ShelveServer', 'StopServer', 'StartServer', 'GetServer', 'ListPorts'].includes(error.action) ? 'OpenStack' : '阿里云';
+      return vendor + ' ' + error.action + '：' + error.code + (error.requestId ? '；请求 ID ' + error.requestId : '；结果未确认');
+    }
+    if (error instanceof OpenStackRequestError) {
+      return 'OpenStack ' + (error.operation ?? 'compute') + '：' + error.code + (error.requestId ? '；请求 ID ' + error.requestId : '；结果未确认');
+    }
     const reasons: Record<string, string> = {
       POWER_REQUIRES_POSTPAID_VPC: '节省停机仅适用于按量付费 VPC 实例。', POWER_INSTANCE_TYPE_UNVERIFIED: '规格元数据不完整，无法确认节省停机条件。',
       POWER_LOCAL_OR_PERSISTENT_MEMORY_UNSUPPORTED: '本地盘或持久内存规格不支持节省停机。', POWER_TAG_JOB_UNVERIFIED: '缺少原创建作业的云标签来源证明。',

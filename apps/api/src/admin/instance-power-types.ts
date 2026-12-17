@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
+import type { CloudWorkspaceProvider } from '../auth/cloud-workspace-scope';
 import type { RangeInstanceRecord, ProvisionJobRecord } from './admin.repository';
 
 export type PowerAction = 'economical_stop' | 'resume';
@@ -12,7 +13,7 @@ export type PowerHost = {
   autoReleaseTime?: string | null;
 };
 export type PowerPlan = {
-  version: 1; target: PowerTarget; instanceId: string; instanceName: string; instanceMode: 'single' | 'range';
+  version: 1; provider?: CloudWorkspaceProvider; target: PowerTarget; instanceId: string; instanceName: string; instanceMode: 'single' | 'range';
   cloudWorkspaceId: string; ownerUserId: string; cloudAccountContextId: string; accountUid: string; regionId: string;
   sourceDigest: string; expiresAt: string | null; hosts: PowerHost[]; previousJobId: string | null;
   teaching?: TeachingPowerBinding;

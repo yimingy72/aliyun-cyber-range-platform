@@ -304,4 +304,23 @@ describe('admin page scroll ownership', () => {
     expect(toolbarActions).toContain('flex-wrap: nowrap');
     expect(feedback).toContain('min-width: 0');
   });
+
+  it('keeps paginated list frames stretched to the bottom across themes and locks tabbed/list dialog heights', () => {
+    const denseTheme = fs.readFileSync(path.resolve(__dirname, 'data-dense-theme.css'), 'utf8');
+    const teachingInstancesCss = fs.readFileSync(path.resolve(__dirname, '../components/admin/teaching-instances-screen.module.css'), 'utf8');
+    const paperEditorCss = fs.readFileSync(path.resolve(__dirname, '../components/admin/theory/paper-editor.module.css'), 'utf8');
+    const contentCatalogCss = fs.readFileSync(path.resolve(__dirname, '../components/admin/theory/content-catalog.module.css'), 'utf8');
+    const workspaceCss = fs.readFileSync(path.resolve(__dirname, '../components/admin/theory/workspace.module.css'), 'utf8');
+
+    expect(stylesheet).not.toContain('data-single-page]) {\n  flex: 0 1 auto;');
+    expect(denseTheme).not.toContain('.admin-pagination-screen > .admin-workbench-surface { flex: 0 1 auto; }');
+    expect(denseTheme).not.toContain('.admin-paginated-list { flex: 0 1 auto;');
+    expect(teachingInstancesCss).not.toContain('flex: 0 1 auto;');
+    expect(getRuleBlock(stylesheet, '.admin-paginated-list')).toContain('flex: 1 1 auto');
+    expect(getRuleBlock(stylesheet, '.admin-paginated-list')).toContain('grid-template-rows: minmax(0, 1fr) auto');
+    expect(stylesheet).toContain(":is(.admin-pagination-screen, .admin-dialog-content) [data-slot='table-body'] > tr:only-child > td:has(> .admin-list-empty)");
+    expect(paperEditorCss).toContain('height: min(44rem, calc(100dvh - 5rem))');
+    expect(contentCatalogCss).toContain('height: min(44rem, calc(100dvh - 5rem))');
+    expect(workspaceCss).toContain('height: min(42rem, calc(100dvh - 5rem))');
+  });
 });

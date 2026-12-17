@@ -44,7 +44,7 @@ export function TaskGradeDialog({ address, participant, attemptId, onClose }: {
   const [selected, setSelected] = useState(attemptId);
   const { data: round, error, retry } = useTheoryRead<TeacherRoundResult>(request, `${address}/results/${encodeURIComponent(selected)}`);
   const showNavigation = participant.usedAttempts > 1 || !!round?.previousAttemptId || !!round?.nextAttemptId;
-  return <AdminDialog open size="wide" title={`${participant.username} · 成绩详情`} closeLabel="关闭成绩详情" className={styles.taskDialog}
+  return <AdminDialog open size="wide" title={`${participant.username} · 成绩详情`} closeLabel="关闭成绩详情" className={`${styles.taskDialog} ${styles.taskGradeDialog}`}
     returnFocusId={`task-grade-${participant.userId}`} onOpenChange={open => { if (!open) onClose(); }}
     footer={<Button type="button" variant="outline" onClick={onClose}>关闭</Button>}>
     <div className={styles.taskGradeToolbar}>

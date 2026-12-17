@@ -10,6 +10,21 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   { method: 'GET', path: /^\/admin\/cloud-contexts(?:\/[^/]+\/instance-type-availability)?$/, all: ['module.range.access'] },
   { method: 'GET', path: /^\/admin\/platform-image-tags$/, all: ['range.image.read'] },
   { method: 'GET', path: /^\/admin\/platform-(?:container-)?images$/, all: ['range.image.read'] },
+  { method: 'GET', path: /^\/admin\/openstack\/container-images$/, all: ['range.image.read'] },
+  { method: 'POST', path: /^\/admin\/openstack\/container-images\/sync$/, all: ['platform.settings.manage'], platform: true },
+  { method: 'POST', path: /^\/admin\/openstack\/container-images$/, all: ['range.image.write'] },
+  { method: 'DELETE', path: /^\/admin\/openstack\/container-images\/[^/]+$/, all: ['range.image.delete'] },
+  { method: 'GET', path: /^\/admin\/openstack\/containers\/hosts$/, all: ['platform.settings.manage'], platform: true },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/hosts\/[^/]+\/destroy$/, all: ['platform.settings.manage'], platform: true },
+  { method: 'GET', path: /^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/, all: ['range.instance.read'] },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/proxy-session$/, all: ['range.instance.read'] },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/single$/, all: ['range.instance.create'] },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/(?:start|stop|reset|snapshot|exec-token)$/, all: ['range.instance.control'] },
+  { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/destroy$/, all: ['range.instance.destroy'] },
+  { method: 'GET', path: /^\/admin\/openstack\/port-mappings$/, all: ['range.instance.read'] },
+  { method: 'POST', path: /^\/admin\/openstack\/port-mappings$/, all: ['range.instance.control'] },
+  { method: 'DELETE', path: /^\/admin\/openstack\/port-mappings\/[^/]+$/, all: ['range.instance.control'] },
+  { method: 'GET', path: /^\/admin\/platform-images\/[^/]+\/openstack-properties$/, all: ['range.image.read'] },
   { method: 'POST', path: /^\/admin\/platform-images$/, all: ['range.image.write'] },
   { method: 'PATCH', path: /^\/admin\/platform-images\/[^/]+$/, all: ['range.image.write'] },
   { method: 'PUT', path: /^\/admin\/platform-images\/[^/]+\/tags$/, all: ['range.image.write'] },
@@ -18,8 +33,11 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   { method: 'GET', path: /^\/admin\/image-catalog\/mogong$/, all: ['range.image.read'] },
   { method: 'POST', path: /^\/admin\/image-catalog\/mogong\/\d+\/collect$/, all: ['range.image.write'] },
   { method: 'DELETE', path: /^\/admin\/image-catalog\/custom\/[^/]+$/, all: ['range.image.delete'] },
-  { method: 'GET', path: /^\/admin\/image-imports(?:\/[^/]+)?$/, all: ['range.image.private.read'] },
-  { method: 'POST', path: /^\/admin\/image-imports(?:\/[^/]+\/(?:complete|retry))?$/, all: ['range.image.write'] },
+  { method: 'GET', path: /^\/admin\/image-imports(?:\/[^/]+(?:\/slo\/segments)?)?$/, all: ['range.image.private.read'] },
+  { method: 'POST', path: /^\/admin\/image-imports(?:\/[^/]+\/(?:complete|retry|slo\/segment-url))?$/, all: ['range.image.write'] },
+  { method: 'PUT', path: /^\/admin\/image-imports\/[^/]+\/upload-stream$/, all: ['range.image.write'] },
+  { method: 'GET', path: /^\/admin\/image-exports(?:\/[^/]+(?:\/download-stream)?)?$/, all: ['range.image.private.read'] },
+  { method: 'POST', path: /^\/admin\/image-exports(?:\/[^/]+\/cancel)?$/, all: ['range.image.write'] },
   { method: 'GET', path: /^\/admin\/packed-images(?:\/[^/]+)?$/, all: ['range.image.private.read'] },
   { method: 'POST', path: /^\/admin\/packed-images\/[^/]+\/verify$/, all: ['range.image.write'] },
   { method: 'GET', path: /^\/admin\/scenarios\/mogong-archive(?:\/\d+)?$/, all: ['range.template.write'] },
@@ -81,7 +99,7 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   }),
   // Existing administrative services still apply their ownership and resource-state checks.
   ...['GET', 'POST', 'PATCH', 'DELETE'].map((method): ApiPermissionRule => ({ method,
-    path: /^\/admin\/(?:system-config|cloud-contexts|cloud-workspaces|tencent-cloud|resource-alerts|billing|image-catalog|platform-container-images|platform-image-tags)(?:\/.*)?$/,
+    path: /^\/admin\/(?:system-config|cloud-contexts|cloud-workspaces|tencent-cloud|openstack|resource-alerts|billing|image-catalog|platform-container-images|platform-image-tags)(?:\/.*)?$/,
     all: ['platform.settings.manage'], platform: true })),
 ];
 
@@ -111,5 +129,6 @@ export function internallyAuthorizedRoute(method: string, path: string) {
     || /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(path) && method === 'POST'
     || ['GET', 'POST'].includes(method) && /^\/admin\/instance-(?:power|expiry)\/teaching_single\/[^/]+(?:\/preview|\/cancel|\/jobs\/[^/]+\/verify)?$/.test(path)
     || /^\/admin\/learning\/theory(?:\/|$)/.test(path)
+    || method === 'POST' && /^\/learner\/instances\/[^/]+\/(?:open-vnc|nodes\/[^/]+\/open-vnc|containers\/(?:proxy-session|exec-token))$/.test(path)
     || /^\/admin\/(?:authorization|teaching|identity|mcp)(?:\/|$)/.test(path);
 }

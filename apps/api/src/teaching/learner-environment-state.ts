@@ -21,7 +21,12 @@ export function rangeLaunchConfiguration(eligibility: LearnerEnvironmentTarget) 
   if (eligibility.question.imageSource) throw new ConflictException('题目环境配置暂不可用。');
   try {
     const visibility = new Map(checkedVisibleNodes(eligibility.question.visibleNodes ?? [], source).map(node => [node.key, node.ports]));
-    return { source, nodes: source.nodes.flatMap(({ key, name }) => visibility.has(key) ? [{ key, name, ports: visibility.get(key)! }] : []) };
+    return {
+      source,
+      nodes: source.nodes.flatMap(({ key, name, kind }) =>
+        visibility.has(key) ? [{ key, name, ...(kind ? { kind } : {}), ports: visibility.get(key)! }] : [],
+      ),
+    };
   } catch (error) {
     if (!(error instanceof BadRequestException)) throw error;
     throw new ConflictException('题目环境配置暂不可用。');
@@ -78,7 +83,7 @@ export async function learnerEnvironmentState(tx: Prisma.TransactionClient, elig
       });
       networkReady = !profile || Boolean(profile.status === 'ready' && profile.cloudAccountContextId === source.cloudAccountContextId
         && profile.vpcId && profile.securityGroupId
-        && Array.isArray(profile.vswitchIds) && profile.vswitchIds.length === (source.provider === 'tencent_cloud' ? 1 : 3)
+        && Array.isArray(profile.vswitchIds) && profile.vswitchIds.length === (['tencent_cloud', 'openstack'].includes(source.provider) ? 1 : 3)
         && Array.isArray(profile.vswitchCidrs) && profile.vswitchCidrs.length === profile.vswitchIds.length
         && (!profile.cleanupRunId || Array.isArray(profile.cleanupOwnerUserIds) && profile.cleanupOwnerUserIds.includes(eligibility.userId)));
     }

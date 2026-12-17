@@ -1,15 +1,15 @@
 import { resolveUniqueDnatEntryHost } from '../../../packages/scenario-runtime/src/scenario-graph';
 
 import type { RangeTemplateCompiledSpec, RangeTemplateTopologySpec } from './admin-types';
-import type { EcsTemplateNode, SwitchTemplateNode, TemplateNode } from './scenario-graph';
+import type { ContainerTemplateNode, EcsTemplateNode, SwitchTemplateNode, TemplateNode } from './scenario-graph';
 
 type CompileTopologyGraphInput = {
   topologySpec?: RangeTemplateTopologySpec | null;
   nodes: TemplateNode[];
-  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud';
+  cloudProvider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
 };
 
-type GraphNode = Extract<TemplateNode, { kind: 'router' | 'switch' | 'ecs' }>;
+type GraphNode = Extract<TemplateNode, { kind: 'router' | 'switch' | 'ecs' | 'container' }>;
 
 function assertNever(value: never, message: string): never {
   throw new Error(message);
@@ -19,14 +19,19 @@ export function compileTopologyGraph(input: CompileTopologyGraphInput): RangeTem
   const graphNodes: GraphNode[] = input.nodes.map((node) => {
     const kind = (node as { kind?: unknown }).kind;
 
-    if (kind !== 'router' && kind !== 'switch' && kind !== 'ecs') {
+    if (kind !== 'router' && kind !== 'switch' && kind !== 'ecs' && kind !== 'container') {
       throw new Error(`Unsupported template node kind: ${String(kind)}`);
     }
 
     return node as GraphNode;
   });
   const entryResolution = resolveUniqueDnatEntryHost(graphNodes);
-  const publicEntryHostId = entryResolution.kind === 'single' ? entryResolution.targetHostId : entryResolution.kind === 'multiple' ? entryResolution.targetHostIds[0]! : graphNodes.find((node) => node.kind === 'ecs')?.id ?? '';
+  const publicEntryHostId =
+    entryResolution.kind === 'single'
+      ? entryResolution.targetHostId
+      : entryResolution.kind === 'multiple'
+        ? entryResolution.targetHostIds[0]!
+        : graphNodes.find((node) => node.kind === 'ecs' || node.kind === 'container')?.id ?? '';
 
   return {
     schemaVersion: '1.0.0',
@@ -118,12 +123,40 @@ function compileNodeConfig(
         label: node.label,
         description: node.description,
       };
+    case 'container': {
+      const switchById = new Map(
+        graphNodes
+          .filter((graphNode): graphNode is SwitchTemplateNode => graphNode.kind === 'switch')
+          .map((switchNode) => [switchNode.id, switchNode]),
+      );
+      const resolvedSwitch = node.switchId ? switchById.get(node.switchId) ?? null : null;
+      return {
+        label: node.label,
+        image: node.image,
+        zoneKey: resolvedSwitch?.zoneKey ?? node.zoneKey,
+        switchId: node.switchId,
+        fixedIp: node.fixedIp,
+        ports: node.ports ?? [],
+        env: node.env ?? {},
+        cpuLimit: node.cpuLimit,
+        memoryLimitMb: node.memoryLimitMb,
+        storageQuotaGb: node.diskQuotaGb,
+        diskQuotaGb: node.diskQuotaGb,
+        privileged: Boolean(node.privileged),
+        capabilitiesAdd: node.capabilitiesAdd ?? [],
+        ...(node.command?.length ? { command: node.command } : {}),
+        ...(node.entrypoint?.length ? { entrypoint: node.entrypoint } : {}),
+        ...(node.securityGroupRules?.length ? { securityGroupRules: node.securityGroupRules } : {}),
+        publicAccess: node.publicAccess ?? { mode: 'none' },
+        description: node.description,
+      };
+    }
     default:
       return assertNever(node, `Unsupported template node kind: ${String((node as { kind?: unknown }).kind)}`);
   }
 }
 
-function buildDerivedNatResources(nodes: GraphNode[], provider: 'alibaba_cloud' | 'tencent_cloud') {
+function buildDerivedNatResources(nodes: GraphNode[], provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack') {
   const natEnabledSwitches = nodes.filter((node): node is SwitchTemplateNode => {
     if (node.kind !== 'switch') {
       return false;
@@ -218,7 +251,9 @@ function buildDerivedNatResources(nodes: GraphNode[], provider: 'alibaba_cloud' 
         natGatewayKey: sharedNatGatewayKey,
         eipKey: sharedDnatEipKey,
         backendHostKey: mapping.targetHostId,
-        backendPrivateIp: nodes.find((host): host is EcsTemplateNode => host.id === mapping.targetHostId && host.kind === 'ecs')?.nics?.find((nic) => nic.switchId === node.id)?.privateIp,
+        backendPrivateIp:
+          nodes.find((host): host is EcsTemplateNode => host.id === mapping.targetHostId && host.kind === 'ecs')?.nics?.find((nic) => nic.switchId === node.id)?.privateIp
+          ?? nodes.find((ctr): ctr is ContainerTemplateNode => ctr.id === mapping.targetHostId && ctr.kind === 'container')?.fixedIp,
         backendZoneKey: node.zoneKey,
         externalPort: mapping.externalPort,
         internalPort: mapping.internalPort,

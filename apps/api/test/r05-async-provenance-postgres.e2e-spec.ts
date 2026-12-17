@@ -38,7 +38,8 @@ const tags = (values: Record<string, string>) => ({ Tag: Object.entries(values).
       await db.cloudWorkspace.create({ data: { id: id('workspace'), provider: 'alibaba_cloud', accountUid: context.accountUid, displayName: 'Async isolated fixture' } });
       for (const name of ['owner', 'admin']) await db.platformUser.create({ data: { id: id(name), cloudWorkspaceId: id('workspace'),
         username: id(name), loginUsername: id(name), passwordHash: '', role: name === 'admin' ? 'admin' : 'user' } });
-      await db.cloudAccountContext.create({ data: { ...context, cloudWorkspaceId: id('workspace'), displayName: 'Synthetic cloud context' } });
+      const { providerConfig: _providerConfig, ...contextData } = context;
+      await db.cloudAccountContext.create({ data: { ...contextData, cloudWorkspaceId: id('workspace'), displayName: 'Synthetic cloud context' } });
       await db.rangeInstance.create({ data: { id: id('source'), name: 'Source owned by another user', cloudWorkspaceId: id('workspace'),
         ownerUserId: id('owner'), creatorUserId: id('owner'), createdBy: id('owner'), instanceMode: 'single', status: 'running' } });
     });

@@ -93,13 +93,14 @@ import {
 import { toAccountScopeKey } from '../admin/image-account-scope';
 import { PrismaService } from './prisma.service';
 
-function workspaceProvider(): 'alibaba_cloud' | 'tencent_cloud' {
+function workspaceProvider(): CloudProvider {
   const scope = getCurrentCloudWorkspaceScope();
   return scope && !('system' in scope) ? scope.provider : 'alibaba_cloud';
 }
 
 const schedulingInstanceSelect = {
   cloudWorkspaceId: true,
+  cloudProvider: true,
   id: true, instanceMode: true, singleInstanceBatchId: true, status: true,
   lastJobId: true, ownerUserId: true, expiresAt: true,
 } as const;
@@ -1158,7 +1159,7 @@ export class PrismaAdminRepository implements AdminRepository {
 
   async listRangeDirectory(ownerId?: string) {
     return this.prisma.rangeInstance.findMany({ where: { instanceMode: 'range', ownerUserId: ownerId }, orderBy: { createdAt: 'desc' },
-      select: { id: true, name: true, createdBy: true, creatorUserId: true, ownerUserId: true, cloudWorkspaceId: true, instanceMode: true,
+      select: { id: true, name: true, createdBy: true, creatorUserId: true, ownerUserId: true, cloudWorkspaceId: true, cloudProvider: true, instanceMode: true,
         status: true, templateId: true, templateNameSnapshot: true, teachingAttemptId: true, teachingPaperItemId: true,
         createdAt: true, expiresAt: true, lastJobId: true, powerControl: true, errorSummary: true, accessEntry: true } }) as Promise<RangeDirectoryRecord[]>;
   }
@@ -1947,11 +1948,15 @@ export class PrismaAdminRepository implements AdminRepository {
   async claimNodeResetIntent(job: ProvisionJobRecord, target: NonNullable<ProvisionJobTopologySnapshot['nodeReset']>, verifyTeaching?: (tx: Prisma.TransactionClient) => Promise<void>) {
     return this.prisma.$transaction(async tx => {
       if (verifyTeaching) await verifyTeaching(tx);
+      const isOpenStack = target.provider === 'openstack';
       const [locked] = await tx.$queryRaw<{ id: string }[]>`SELECT i.id FROM "RangeInstance" i WHERE i.id = ${job.rangeInstanceId}
         AND i."cloudWorkspaceId" = ${target.cloudWorkspaceId} AND i."lastJobId" = ${job.id} AND i.status = 'running'
         AND i."ownerUserId" IS NOT DISTINCT FROM ${target.ownerUserId} AND (i."expiresAt" IS NULL OR i."expiresAt" > clock_timestamp())
         AND i."resourceSummary"->'hostIds'->>${target.nodeId} = ${target.instanceId}
-        AND i."resourceSummary"->'systemDiskIds'->>${target.nodeId} = ${target.systemDiskId} FOR UPDATE`;
+        AND (
+          (${isOpenStack} AND COALESCE(i."resourceSummary"->'systemDiskIds'->>${target.nodeId}, i."resourceSummary"->'hostIds'->>${target.nodeId}) = ${target.systemDiskId})
+          OR (NOT ${isOpenStack} AND i."resourceSummary"->'systemDiskIds'->>${target.nodeId} = ${target.systemDiskId})
+        ) FOR UPDATE`;
       if (!locked || !job.startedAt) return false;
       const [claim] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "ProvisionJob" WHERE id = ${job.id} AND "rangeInstanceId" = ${job.rangeInstanceId}
         AND "cloudWorkspaceId" = ${target.cloudWorkspaceId} AND "jobType" = 'reset' AND status = 'running' AND "startedAt" = ${job.startedAt} FOR UPDATE`;
@@ -2796,7 +2801,7 @@ export class PrismaAdminRepository implements AdminRepository {
 
   async getSingleInstanceNetworkProfile(input: {
     cloudAccountUid?: string;
-    provider: 'alibaba_cloud' | 'tencent_cloud';
+    provider: CloudProvider;
     regionId: string;
     zoneId: string;
   }) {

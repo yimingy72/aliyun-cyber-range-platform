@@ -1,12 +1,15 @@
 import type { BillingSourceJob, ProvisionJobStepLogRecord, BillingSourceInstance } from './admin.repository';
+import { isOpenStackIdentifier } from './openstack-types';
 
 // Recovery writes this only after verifying the original immutable image constraint and checking host/disk absence twice.
 export function readSingleInstanceCreationRejection(instance: BillingSourceInstance | null | undefined, job: BillingSourceJob,
   step: ProvisionJobStepLogRecord, jobs: BillingSourceJob[]) {
   const config = instance?.singleInstanceConfig;
-  if (!instance || instance.instanceMode !== 'single' || instance.cloudProvider !== 'alibaba_cloud' || !instance.singleInstanceBatchId
+  const isOpenStack = instance?.cloudProvider === 'openstack';
+  if (!instance || instance.instanceMode !== 'single' || !['alibaba_cloud', 'openstack'].includes(instance.cloudProvider) || !instance.singleInstanceBatchId
     || config?.executionBackend !== 'opentofu' || !instance.cloudWorkspaceId || !config.cloudAccountContextId || !config.cloudAccountUid
-    || !/^\d{1,32}$/.test(config.cloudAccountUid) || !config.regionId || !config.zoneId?.startsWith(config.regionId + '-')
+    || (!isOpenStack && (!/^\d{1,32}$/.test(config.cloudAccountUid) || !config.zoneId?.startsWith(config.regionId + '-')))
+    || !config.regionId
     || job.rangeInstanceId !== instance.id || job.cloudWorkspaceId !== instance.cloudWorkspaceId
     || step.jobId !== job.id || step.cloudWorkspaceId !== job.cloudWorkspaceId || step.stepName !== 'single_instance_create_rejection'
     || step.status !== 'succeeded' || !step.message || step.message.length > 16_384
@@ -15,6 +18,9 @@ export function readSingleInstanceCreationRejection(instance: BillingSourceInsta
   try {
     const value = JSON.parse(step.message), context = value?.executionContext;
     const source = jobs.find(row => row.id === value?.sourceProvisionJobId && row.rangeInstanceId === instance.id && row.cloudWorkspaceId === job.cloudWorkspaceId);
+    const validImageId = isOpenStack
+      ? isOpenStackIdentifier(value?.imageId)
+      : typeof value?.imageId === 'string' && /^m-[A-Za-z0-9-]{1,125}$/.test(value.imageId);
     if (value?.version !== 1 || value.rangeInstanceId !== instance.id || value.reason !== 'InvalidSystemDiskSize.LessThanImageSize'
       || !source || source.status !== 'failed' || source.retryCount !== 0 || !source.startedAt || !source.finishedAt
       || !(source.jobType === 'create' || source.jobType === 'retry' && source.topologySnapshot?.operation === 'create')
@@ -22,8 +28,8 @@ export function readSingleInstanceCreationRejection(instance: BillingSourceInsta
         && (job.jobType === 'destroy' || job.jobType === 'retry' && job.topologySnapshot?.operation === 'destroy'))
       || step.startedAt < source.startedAt || context?.provider !== instance.cloudProvider
       || context.cloudAccountContextId !== config.cloudAccountContextId || context.cloudAccountUid !== config.cloudAccountUid
-      || context.regionId !== config.regionId || context.zoneId !== config.zoneId
-      || value.imageId !== config.imageId || !/^m-[A-Za-z0-9-]{1,125}$/.test(value.imageId)
+      || context.regionId !== config.regionId || (!isOpenStack && context.zoneId !== config.zoneId)
+      || value.imageId !== config.imageId || !validImageId
       || value.requestedSystemDiskSize !== config.systemDiskSize
       || !Number.isSafeInteger(value.requestedSystemDiskSize) || value.requestedSystemDiskSize < 1
       || !Number.isSafeInteger(value.minimumSystemDiskSize) || value.minimumSystemDiskSize > 65_536

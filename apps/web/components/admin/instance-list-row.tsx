@@ -2,8 +2,9 @@ import { type ComponentProps, type ReactNode, memo, useId, useMemo, useState } f
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { TableCell, TableRow } from '@/components/ui/table';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { RangeInstance } from '@/lib/admin-types';
-import { formatCompactMinute, formatCompactTimeRange, rangeBatchStatusEntries } from '@/lib/range-instance-batches';
+import { formatCompactMinute, formatCompactTimeRange, rangeBatchStatusEntries, type RangeBatchStatusEntry } from '@/lib/range-instance-batches';
 import { AdminDataTableCell, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
 import styles from './instance-list.module.css';
 
@@ -104,7 +105,7 @@ export const InstanceListRow = memo(function InstanceListRow({ columns, visibleC
   </>;
 });
 
-export function BatchCountTag({ count, total, unit }: { count: number; total: number; unit: '套' | '台' }) {
+export function BatchCountTag({ count, total, unit }: { count: number; total: number; unit: '套' | '台' | '个' }) {
   const isFull = count === total;
   const label = isFull ? `${total} ${unit}` : `${count}/${total} ${unit}`;
   const title = isFull ? `共 ${total} ${unit}` : `当前 ${count} ${unit} / 批次 ${total} ${unit}`;
@@ -115,25 +116,50 @@ export function BatchCountTag({ count, total, unit }: { count: number; total: nu
   );
 }
 
-export function BatchStatusBadges({ instances }: { instances: RangeInstance[] }) {
-  const entries = rangeBatchStatusEntries(instances);
+export function StatusCountBadges({
+  entries,
+  tooltipByStatus,
+}: {
+  entries: RangeBatchStatusEntry[];
+  tooltipByStatus?: Partial<Record<string, string>>;
+}) {
   if (!entries.length) {
     return <span className="text-muted-foreground">暂无</span>;
   }
   return (
     <div className={styles.batchStatusBadges} data-slot="batch-status-badges">
-      {entries.map(entry => (
-        <Badge
-          key={entry.status}
-          aria-label={`状态：${entry.label}，${entry.count} 项`}
-          data-status={entry.status}
-          variant={entry.variant}
-        >
-          {entry.label} · {entry.count}
-        </Badge>
-      ))}
+      {entries.map(entry => {
+        const badge = (
+          <Badge
+            key={entry.status}
+            aria-label={`状态：${entry.label}，${entry.count} 项`}
+            data-status={entry.status}
+            variant={entry.variant}
+          >
+            {entry.label} · {entry.count}
+          </Badge>
+        );
+        const tooltip = tooltipByStatus?.[entry.status];
+        if (!tooltip) {
+          return badge;
+        }
+        return (
+          <Tooltip key={entry.status}>
+            <TooltipTrigger asChild>
+              <span className="inline-flex">{badge}</span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-sm break-words whitespace-normal" sideOffset={6}>
+              {tooltip}
+            </TooltipContent>
+          </Tooltip>
+        );
+      })}
     </div>
   );
+}
+
+export function BatchStatusBadges({ instances }: { instances: RangeInstance[] }) {
+  return <StatusCountBadges entries={rangeBatchStatusEntries(instances)} />;
 }
 
 export function CompactTimeRange({

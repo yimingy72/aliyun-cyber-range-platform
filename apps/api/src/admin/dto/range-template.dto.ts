@@ -142,10 +142,13 @@ class RangeTemplateTopologySpecDto {
 
   @IsDefined()
   @IsArray()
-  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => RangeTemplateHostDto)
   hosts!: RangeTemplateHostDto[];
+
+  @IsOptional()
+  @IsArray()
+  containers?: Record<string, unknown>[];
 
   @IsDefined()
   @ValidateNested()

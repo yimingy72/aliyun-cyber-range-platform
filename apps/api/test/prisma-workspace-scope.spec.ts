@@ -77,4 +77,11 @@ describe('cloud workspace query boundary', () => {
     expect(scopePrismaQuery('ImageImportJob', 'create', { data: { managedBucket: { connect: { id: 'foreign' } } } }, scope).data.managedBucket.connect).toEqual({ id: 'foreign', cloudWorkspaceId: scope.cloudWorkspaceId });
   });
 
+  it('treats ContainerRuntimeToken as a global model without injecting cloudWorkspaceId or throwing 403 when unscoped (P0-R1)', () => {
+    const query = { where: { jtiHash: 'abc' }, create: { jtiHash: 'abc', tokenKind: 'host_bootstrap', expiresAt: new Date() }, update: { consumedAt: new Date() } };
+    expect(scopePrismaQuery('ContainerRuntimeToken', 'upsert', query, scope)).toEqual(query);
+    expect(scopePrismaQuery('ContainerRuntimeToken', 'findUnique', { where: { jtiHash: 'abc' } }, null)).toEqual({ where: { jtiHash: 'abc' } });
+    expect(scopePrismaQuery('ContainerRuntimeToken', 'deleteMany', { where: { expiresAt: { lte: new Date() } } }, { system: true })).toEqual({ where: { expiresAt: { lte: expect.any(Date) } } });
+  });
+
 });

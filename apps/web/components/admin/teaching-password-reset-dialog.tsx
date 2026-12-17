@@ -151,14 +151,14 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
     onClose={() => { setOperation(null); setRefresh(value => value + 1); }}
     onChanged={() => callbacks.current.onAccepted?.()} onRevoked={() => { setOperation(null); setBatch(null); setSelected([]); setPasswordsOpen(false); setRevoked(true); callbacks.current.onRevoked?.(); }} />;
 
-  return <AdminDialog open size={batchId ? 'wide' : 'standard'} title={batchId ? '批量重置密码结果' : '批量重置密码'}
+  return <AdminDialog open size={batchId ? 'wide' : 'standard'} className={batchId ? 'h-[min(42rem,calc(100dvh-5rem))] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden' : undefined} title={batchId ? '批量重置密码结果' : '批量重置密码'}
     pending={busy} onOpenChange={open => { if (!open) onClose(); }}
     footer={<>
       <Button variant="outline" disabled={busy} onClick={onClose}>{batchId || revoked ? '关闭' : '取消'}</Button>
       {!batchId && !revoked ? <Button disabled={busy || !confirmed || unaccepted || !learners.length || learners.length > 500}
         onClick={() => void submit()}>确认重置 {learners.length} 人密码</Button> : null}
     </>}>
-    <div className="grid gap-3">
+    <div className={batchId ? 'flex min-h-0 flex-1 flex-col gap-3' : 'grid gap-3'}>
       {error && (!batchId || batch) ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       {!batchId && !revoked ? <>
         <p className="text-sm">共 {learners.length} 名学员，每人生成独立随机密码。成功后可按权限查看、复制或下载。</p>
@@ -180,7 +180,7 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
           {batch ? <span className="text-sm" role="status">当前可见 {batch.total} 人 · 成功 {batch.summary.completed} · 失败 {batch.summary.failed} · 待核验 {batch.summary.pending + batch.summary.identityUnconfirmed} · 排队 {batch.summary.queued} · 执行中 {batch.summary.running}</span> : null}
         </div> : null}
         {batch?.hasUnavailableItems ? <AdminNotice tone="warning">部分学员已超出当前管理范围，以下仅展示当前可见结果。请按当前班级和权限核验。</AdminNotice> : null}
-        <div className={`admin-table-scroll max-h-[50dvh] ${styles.list}`} role="region" aria-label="重置结果列表" tabIndex={0}>
+        <div className={`admin-table-scroll min-h-0 flex-1 ${styles.list}`} role="region" aria-label="重置结果列表" tabIndex={0}>
         <AdminDataTable label="批量重置逐人结果" columns={columns}>{(tableColumns, visible) => loading ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在查询原批次" /> : batch?.items.length ? batch.items.map(item => <TableRow key={item.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id} className="whitespace-normal wrap-anywhere">
           {column.id === 'selected' ? <Checkbox aria-label={`选择${item.username || '学员'}的保存密码`} disabled={!item.allowedActions.viewPassword || loading}
             checked={selected.includes(item.id)} onCheckedChange={value => { setPasswordsOpen(false); setSelected(ids => value === true ? [...ids, item.id] : ids.filter(id => id !== item.id)); }} /> : null}

@@ -6,7 +6,7 @@ import type { TemplateNode } from '../../../lib/scenario-graph';
 import type { NetworkMembership } from './topology-network-model';
 import type { PortSide, RoutePoint } from './topology-edge-routing';
 
-export type TopologyFlowNodeType = 'topology-router' | 'topology-switch' | 'topology-ecs';
+export type TopologyFlowNodeType = 'topology-router' | 'topology-switch' | 'topology-ecs' | 'topology-container';
 
 export type TopologyFlowPort = {
   id: string;

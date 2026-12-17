@@ -3,6 +3,7 @@ import type { TopologyNodeIconKey } from './topology-node-icons';
 import type { HostDnsConfig } from './host-dns';
 
 export const PHASE_ONE_NODE_KINDS = ['router', 'switch', 'ecs'] as const;
+export const TEMPLATE_NODE_KINDS = ['router', 'switch', 'ecs', 'container'] as const;
 
 export function nextAvailableGraphId(prefix: string, existingIds: string[]) {
   let ordinal = existingIds.length + 1;
@@ -18,10 +19,14 @@ export function defaultSwitchCidr(ordinal: number) {
   return initial[ordinal - 1] ?? `${prefix}.${offset % 255 + 1}.0/24`;
 }
 
-export type TemplateNodeKind = (typeof PHASE_ONE_NODE_KINDS)[number];
+export type TemplateNodeKind = (typeof TEMPLATE_NODE_KINDS)[number];
 
-export function isPhaseOneNodeKind(kind: unknown): kind is TemplateNodeKind {
+export function isPhaseOneNodeKind(kind: unknown): kind is (typeof PHASE_ONE_NODE_KINDS)[number] {
   return typeof kind === 'string' && (PHASE_ONE_NODE_KINDS as readonly string[]).includes(kind);
+}
+
+export function isTemplateNodeKind(kind: unknown): kind is TemplateNodeKind {
+  return typeof kind === 'string' && (TEMPLATE_NODE_KINDS as readonly string[]).includes(kind);
 }
 
 export type TemplateNodeDnatMapping = {
@@ -149,6 +154,7 @@ export type EcsTemplateNode = TemplateNodeBase & {
   imageId?: string;
   cpu?: number;
   memory?: number;
+  systemDiskSize?: number;
   instanceType?: string;
   description?: string;
   bootPriority?: number;
@@ -185,7 +191,45 @@ export type RouterTemplateNode = TemplateNodeBase & {
   bindEip: boolean;
 };
 
-export type TemplateNode = EcsTemplateNode | SwitchTemplateNode | RouterTemplateNode;
+export type ContainerTemplatePort = {
+  containerPort: number;
+  protocol?: 'tcp' | 'udp';
+  hostPort?: number;
+};
+
+export type ContainerTemplatePublicAccess = {
+  mode: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip';
+  containerPort?: number;
+  protocol?: 'tcp' | 'udp';
+  pathPrefix?: string;
+  externalPort?: number;
+};
+
+export type ContainerTemplateNode = TemplateNodeBase & {
+  kind: 'container';
+  image: string;
+  ports?: ContainerTemplatePort[];
+  env?: Record<string, string>;
+  cpuLimit?: number;
+  memoryLimitMb?: number;
+  diskQuotaGb?: number;
+  zoneKey: string;
+  switchId?: string;
+  fixedIp: string;
+  privileged?: boolean;
+  capabilitiesAdd?: string[];
+  publicAccess?: ContainerTemplatePublicAccess;
+  command?: string[];
+  entrypoint?: string[];
+  securityGroupRules?: ScenarioGraphSecurityGroupRule[];
+  description?: string;
+};
+
+export type TemplateNode =
+  | EcsTemplateNode
+  | SwitchTemplateNode
+  | RouterTemplateNode
+  | ContainerTemplateNode;
 
 export type UniqueDnatEntryHostResolution =
   | { kind: 'missing' }

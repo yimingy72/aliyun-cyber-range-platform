@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export type CloudWorkspaceProvider = 'alibaba_cloud' | 'tencent_cloud';
+export type CloudWorkspaceProvider = 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
+export const CLOUD_WORKSPACE_PROVIDERS: readonly CloudWorkspaceProvider[] = ['alibaba_cloud', 'tencent_cloud', 'openstack'] as const;
 
 export type CloudWorkspaceScope = {
   cloudWorkspaceId: string;
@@ -26,7 +27,7 @@ function runScoped<T>(scope: CloudWorkspaceScope | SystemCloudWorkspaceScope, wo
 }
 
 export function runInCloudWorkspace<T>(scope: CloudWorkspaceScope, work: () => T): T {
-  if (!scope.cloudWorkspaceId.trim() || !['alibaba_cloud', 'tencent_cloud'].includes(scope.provider)) {
+  if (!scope.cloudWorkspaceId.trim() || !CLOUD_WORKSPACE_PROVIDERS.includes(scope.provider)) {
     throw new Error('A verified cloud workspace is required');
   }
   return runScoped(Object.freeze({ ...scope }), work);

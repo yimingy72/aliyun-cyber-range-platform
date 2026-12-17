@@ -1,0 +1,11 @@
+# OpenStack Container Host Pool Foundation Module
+
+Provisions the **durable shared infrastructure foundation** for an OpenStack container host pool without managing ephemeral pool VMs in OpenTofu state.
+
+## Architecture & Security Guarantees
+
+- **Zero State Drift (Redline #7)**: Manages only durable shared resources — protected management Neutron network/subnet (create or reuse), control-plane-restricted management security group, SSH keypair, and Nova `soft-anti-affinity`/`anti-affinity` Server Group. Ephemeral pool VMs are dynamically created, reconciled, leased, and destroyed by `ContainerHostPoolService` via the Nova API.
+- **No Private Keys in `user_data` & Single-Use Bootstrap (Redline #4 / P1-5)**: `docker_tls_ca_cert_pem` accepts only a public X.509 certificate. `templates/container-host-cloud-init.yaml.tftpl` fetches host server TLS cert/key once using a short-lived single-use bootstrap token via `0600` `curl -K` config and `jq -er`, and enforces idempotent `nftables` (`auto-merge` interval set) + `DOCKER-USER` rules blocking `169.254.169.254/32`, `management_subnet_cidr`, and `control_plane_cidrs` while accepting DNAT return packets (`ct status dnat ct state established,related accept`) for Caddy reverse proxying (P0-3).
+- **Single-Source Docker TLS & VXLAN MTU 1450 (P0-1 / #12)**: `override.conf` runs `dockerd --containerd=/run/containerd/containerd.sock` with zero duplicate TLS CLI flags; all `hosts`, `tlsverify`, cert paths, `"mtu": 1450`, and `"userns-remap": "default"` (for `shared_single` hosts) live exclusively in `/etc/docker/daemon.json`.
+- **Fail-Fast XFS `pquota` Data Disk & First-Boot Management NIC Pinning (P0-5 / P0-6 / #10)**: Golden images built by `scripts/openstack/build-container-host-image.sh` keep first-boot cloud-init networking enabled so the VM gets its management IP, then pin `MGMT_MAC` and block secondary DHCP/RA; `cyber-range-ensure-xfs-pquota.sh` mounts and fail-fast verifies `/var/lib/docker` on `docker_data_disk_device` (local disk or Cinder XFS+`pquota`, never Swift) before starting `dockerd`.
+- **Disjoint Single-Container External Access Port Ranges (P1-3 / #11)**: Control-plane Caddy HTTP/WS proxy uses `30000–44999` (allowed strictly from `control_plane_cidrs`), while external TCP Floating IP port forwarding uses `45000–59999`.

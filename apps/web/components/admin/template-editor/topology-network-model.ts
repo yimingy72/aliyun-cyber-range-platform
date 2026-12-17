@@ -1,5 +1,7 @@
-import type { EcsTemplateNode, SwitchTemplateNode, TemplateNode } from '../../../lib/scenario-graph';
+import type { ContainerTemplateNode, EcsTemplateNode, SwitchTemplateNode, TemplateNode } from '../../../lib/scenario-graph';
 import type { TemplateEdge } from './template-editor-screen';
+
+export type NetworkHostNode = EcsTemplateNode | ContainerTemplateNode;
 
 export const topologyNodeWidth = 208;
 export const topologyNodeBaseHeight = 72;
@@ -8,7 +10,7 @@ export type NetworkMembership = {
   switchId: string; label: string; cidr: string; color: string; connected: boolean;
   nics: Array<{ id: string; ordinal: number; privateIp: string }>;
 };
-export type NetworkZone = { node: SwitchTemplateNode; color: string; localHosts: EcsTemplateNode[]; sharedHosts: EcsTemplateNode[] };
+export type NetworkZone = { node: SwitchTemplateNode; color: string; localHosts: NetworkHostNode[]; sharedHosts: NetworkHostNode[] };
 
 export const compareIds = (a: { id: string }, b: { id: string }) => a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
 const address = (cidr: string) => cidr.split('/')[0]!.split('.').reduce((value, part) => value * 256 + Number(part), 0);
@@ -32,15 +34,34 @@ export function readTopologyNetworks(nodes: TemplateNode[], edges: TemplateEdge[
   const zonesById = new Map(zones.map(zone => [zone.node.id, zone]));
   const incoming = indexTopologyEdges(edges, 'toNodeId');
   const memberships = new Map<string, NetworkMembership[]>();
-  const sharedHosts: EcsTemplateNode[] = [], unassignedHosts: EcsTemplateNode[] = [];
-  for (const host of nodes.filter((node): node is EcsTemplateNode => node.kind === 'ecs').sort(compareIds)) {
+  const sharedHosts: NetworkHostNode[] = [], unassignedHosts: NetworkHostNode[] = [];
+  const zonesByKey = new Map(zones.map(zone => [zone.node.zoneKey, zone]));
+  const hostNodes = nodes.filter((node): node is NetworkHostNode => node.kind === 'ecs' || node.kind === 'container').sort(compareIds);
+  for (const host of hostNodes) {
     const connectedSwitches = new Set((incoming.get(host.id) ?? []).filter(edge => zonesById.has(edge.fromNodeId))
       .sort((a, b) => a.fromNodeId.localeCompare(b.fromNodeId) || compareIds(a, b)).map(edge => edge.fromNodeId));
-    const ids = new Set([...(host.nics ?? []).map(nic => nic.switchId).filter(id => zonesById.has(id)), ...connectedSwitches]);
+    const configuredSwitchIds =
+      host.kind === 'ecs'
+        ? (host.nics ?? []).map(nic => nic.switchId).filter(id => zonesById.has(id))
+        : host.switchId && zonesById.has(host.switchId)
+          ? [host.switchId]
+          : host.zoneKey && zonesByKey.has(host.zoneKey)
+            ? [zonesByKey.get(host.zoneKey)!.node.id]
+            : [];
+    const ids = new Set([...configuredSwitchIds, ...connectedSwitches]);
     const links = [...ids].map(id => {
       const zone = zonesById.get(id)!;
-      return { switchId: id, label: zone.node.label, cidr: zone.node.cidr, color: zone.color, connected: connectedSwitches.has(id),
-        nics: (host.nics ?? []).flatMap((nic, index) => nic.switchId === id ? [{ id: nic.id, ordinal: index + 1, privateIp: nic.privateIp }] : []) };
+      return {
+        switchId: id,
+        label: zone.node.label,
+        cidr: zone.node.cidr,
+        color: zone.color,
+        connected: connectedSwitches.has(id),
+        nics:
+          host.kind === 'ecs'
+            ? (host.nics ?? []).flatMap((nic, index) => nic.switchId === id ? [{ id: nic.id, ordinal: index + 1, privateIp: nic.privateIp }] : [])
+            : [{ id: `${host.id}-nic-1`, ordinal: 1, privateIp: host.fixedIp || '' }],
+      };
     });
     memberships.set(host.id, links);
     if (links.length > 1) {
@@ -49,7 +70,8 @@ export function readTopologyNetworks(nodes: TemplateNode[], edges: TemplateEdge[
     } else if (links.length === 1) zonesById.get(links[0]!.switchId)!.localHosts.push(host);
     else unassignedHosts.push(host);
   }
-  zones.forEach(zone => zone.localHosts.sort((a, b) => address(a.nics?.[0]?.privateIp ?? a.privateIp) - address(b.nics?.[0]?.privateIp ?? b.privateIp) || compareIds(a, b)));
+  const readHostIp = (host: NetworkHostNode) => (host.kind === 'ecs' ? (host.nics?.[0]?.privateIp ?? host.privateIp) : host.fixedIp) || '0.0.0.0';
+  zones.forEach(zone => zone.localHosts.sort((a, b) => address(readHostIp(a)) - address(readHostIp(b)) || compareIds(a, b)));
   return { zones, memberships, sharedHosts, unassignedHosts };
 }
 
