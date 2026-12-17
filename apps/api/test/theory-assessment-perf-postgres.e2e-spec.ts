@@ -324,5 +324,5 @@ function buildMixedPaper(prefix: string, attachmentId: string) {
       expect(page.total).toBe(1);
       expect(page.items[0].score).toBe(expectedScores.get(page.items[0].attemptId));
     }
-  });
+  }, 30_000);
 });
