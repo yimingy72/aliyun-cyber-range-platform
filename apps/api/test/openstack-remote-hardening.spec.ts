@@ -155,13 +155,12 @@ describe('Item #68: Remote & Multi-OpenStack separated deployment hardening', ()
         await Promise.all(
           Object.entries(files).map(([name, content]) => fs.writeFile(path.join(tmpDir, name), content, 'utf8')),
         );
-        await execFileAsync('tofu', ['fmt', '-check', '-no-color', path.join(tmpDir, 'main.tf')]).catch(async () => {
-          // Format spacing differences are acceptable as long as HCL parses cleanly via fmt to stdout
-          const { stdout } = await execFileAsync('tofu', ['fmt', '-no-color', '-'], {
-            encoding: 'utf8',
-          }).catch(() => ({ stdout: '' }));
-          expect(stdout).toBeDefined();
-        });
+        // Parse rendered HCL directly with tofu fmt (-write=false -list=false exits 0 on valid HCL without reading stdin)
+        await execFileAsync(
+          'tofu',
+          ['fmt', '-write=false', '-list=false', '-no-color', path.join(tmpDir, 'main.tf')],
+          { encoding: 'utf8', timeout: 10_000 },
+        );
       } finally {
         await fs.rm(tmpDir, { recursive: true, force: true });
       }

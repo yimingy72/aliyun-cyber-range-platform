@@ -585,10 +585,29 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
       }
     }
 
-    // Optional real `tofu validate` when tofu binary is installed in the environment
+    // Optional real `tofu fmt` (and offline `tofu validate` when an OpenStack provider mirror is cached)
     const tofuBin = process.env.OPENTOFU_BINARY || 'tofu';
-    const hasTofu = await execFileAsync(tofuBin, ['version']).then(() => true, () => false);
+    const hasTofu = await execFileAsync(tofuBin, ['version'], { timeout: 10_000 }).then(() => true, () => false);
     if (hasTofu) {
+      const mirrorCandidates = [
+        process.env.OPENSTACK_PROVIDER_MIRROR_PATH,
+        process.env.OPENTOFU_PROVIDER_MIRROR_ROOT,
+        process.env.SINGLE_TOFU_PROVIDER_MIRROR_PATH,
+        path.join(REPO_ROOT, '.local/provider-mirror'),
+      ].filter((item): item is string => Boolean(item));
+      let openStackMirrorRoot: string | null = null;
+      for (const root of mirrorCandidates) {
+        for (const host of ['registry.opentofu.org', 'registry.terraform.io']) {
+          const providerDir = path.join(root, host, 'terraform-provider-openstack', 'openstack');
+          const stat = await fs.stat(providerDir).catch(() => null);
+          if (stat?.isDirectory()) {
+            openStackMirrorRoot = root;
+            break;
+          }
+        }
+        if (openStackMirrorRoot) break;
+      }
+
       const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'os-wrapper-validate-'));
       try {
         for (const check of checks) {
@@ -597,9 +616,28 @@ describe('OpenStack OpenTofu renderers & root wrapper schema contracts', () => {
           for (const [fileName, content] of Object.entries(check.wrapper)) {
             await fs.writeFile(path.join(dir, fileName), content, 'utf8');
           }
-          await execFileAsync(tofuBin, ['init', '-backend=false', '-input=false'], { cwd: dir });
-          const { stdout } = await execFileAsync(tofuBin, ['validate', '-json'], { cwd: dir });
-          expect(JSON.parse(stdout).valid).toBe(true);
+          await execFileAsync(tofuBin, ['fmt', '-write=false', '-list=false', '-no-color', dir], {
+            timeout: 10_000,
+          });
+          if (openStackMirrorRoot) {
+            const cliConfig = path.join(dir, 'offline-validation.tfrc');
+            await fs.writeFile(
+              cliConfig,
+              `provider_installation {\n  filesystem_mirror { path = ${JSON.stringify(openStackMirrorRoot)} }\n}\n`,
+            );
+            const env = { ...process.env, TF_CLI_CONFIG_FILE: cliConfig };
+            await execFileAsync(tofuBin, ['init', '-backend=false', '-input=false', '-no-color'], {
+              cwd: dir,
+              env,
+              timeout: 30_000,
+            });
+            const { stdout } = await execFileAsync(tofuBin, ['validate', '-json'], {
+              cwd: dir,
+              env,
+              timeout: 30_000,
+            });
+            expect(JSON.parse(stdout).valid).toBe(true);
+          }
         }
       } finally {
         await fs.rm(tmpDir, { recursive: true, force: true });
