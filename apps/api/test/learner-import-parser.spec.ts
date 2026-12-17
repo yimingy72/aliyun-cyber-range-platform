@@ -91,7 +91,8 @@ describe('R1.1 bounded real import parser', () => {
     const extra: Record<string, string> = kind === 's' ? { 'xl/sharedStrings.xml': `<sst xmlns="${ns}"><si><t>${username}</t></si><si><t>${password}</t></si></sst>` } : {};
     const rows = await parseLearnerImport(xlsx(`<row r="2">${contents}</row>`, extra));
     expect(rows).toEqual([{ lineNumber: 2, username: '_x0041_', password: ' Pass_x0000_\rA😀9! ' }]);
-    expect(importPasswordIssue(rows[0].password, [])).toBeNull();
+    expect(importPasswordIssue(rows[0].password, [])).toContain('控制字符');
+    expect(importPasswordIssue(rows[0].password.replace('\r', ''), [])).toBeNull();
   });
   it.each(['inlineStr', 's'])('decodes each rich-text ST_Xstring node once in %s cells', async kind => {
     const username = '<r><t>_x00</t></r><r><t>41_</t></r>';

@@ -18,7 +18,7 @@ import { AdminUserDto, CreateAdminUserDto } from './dto/admin-user.dto';
 import { PrismaService } from '../database/prisma.service';
 import { KeycloakAdminService } from './keycloak-admin.service';
 import { getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
-import { generateRandomPassword, identityPasswordInputIssue } from '../identity/identity-credential';
+import { generateRandomPassword, identityPasswordInputIssue, localPasswordPolicyIssue } from '../identity/identity-credential';
 
 type AdminUserLike = Pick<PlatformUserRecord, 'id' | 'username' | 'role' | 'status' | 'createdAt' | 'updatedAt'> & { loginUsername?: string };
 type UserWriteRecovery = (tx: Prisma.TransactionClient) => Promise<AdminUserDto | void>;
@@ -169,6 +169,11 @@ export class AdminUsersService {
         subject: user.oidcSubject,
         password: resolvedPassword,
       });
+    } else if (password !== undefined && password !== '') {
+      const policyIssue = localPasswordPolicyIssue(password);
+      if (policyIssue) {
+        throw new BadRequestException(policyIssue);
+      }
     }
 
     try {

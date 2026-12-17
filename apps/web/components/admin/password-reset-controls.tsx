@@ -15,17 +15,17 @@ const RANDOM_DIGITS = '23456789';
 const RANDOM_SYMBOLS = '!@#$%&*-_';
 
 function randomIndex(max: number): number {
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const limit = Math.floor(0x100000000 / max) * max;
-    const buffer = new Uint32Array(1);
-    let value = 0;
-    do {
-      crypto.getRandomValues(buffer);
-      value = buffer[0]!;
-    } while (value >= limit);
-    return value % max;
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new Error('当前浏览器环境不支持安全随机数生成，无法自动生成密码。');
   }
-  return Math.floor(Math.random() * max);
+  const limit = Math.floor(0x100000000 / max) * max;
+  const buffer = new Uint32Array(1);
+  let value = 0;
+  do {
+    crypto.getRandomValues(buffer);
+    value = buffer[0]!;
+  } while (value >= limit);
+  return value % max;
 }
 
 /**
@@ -54,8 +54,8 @@ export function generateRandomPassword(length = 16): string {
 export function validateCustomPassword(value: string): string | null {
   if (!value) return null;
   if (value.trim().length === 0) return '密码不能仅包含空白字符。';
+  if (/[\x00-\x1F\x7F]/.test(value)) return '密码不能包含控制字符（如换行或制表符），请重新输入。';
   if (value.length > 256) return '密码不能超过 256 位。';
-  if (value.includes('\0')) return '密码不能包含空字符。';
   if (/[\uD800-\uDFFF]/u.test(value)) return '密码包含无效的 Unicode 字符，请重新输入。';
   return null;
 }
@@ -88,13 +88,13 @@ export function PasswordResetInputField({
       <Label htmlFor={id} className="text-sm font-medium text-foreground">
         {label}
       </Label>
-      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+      <div data-password-control-row="" className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
         <Input
           id={id}
           ref={inputRef}
           aria-label={ariaLabel}
           aria-invalid={Boolean(error) || undefined}
-          className="min-w-0 flex-1 font-mono"
+          className="min-w-[11rem] flex-1 font-mono max-sm:w-full max-sm:basis-full"
           type={visible ? 'text' : 'password'}
           autoComplete="new-password"
           maxLength={256}
@@ -106,7 +106,6 @@ export function PasswordResetInputField({
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
             type="button"
-            size="sm"
             variant="outline"
             disabled={disabled}
             aria-pressed={visible}
@@ -116,7 +115,6 @@ export function PasswordResetInputField({
           </Button>
           <Button
             type="button"
-            size="sm"
             variant="outline"
             disabled={disabled}
             onClick={() => {
@@ -247,10 +245,10 @@ export function StaticPasswordRecordView({
             )}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        <div data-password-control-row="" className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           <Input
             aria-label={`${username}的密码`}
-            className="min-w-0 flex-1 font-mono"
+            className="min-w-[11rem] flex-1 font-mono max-sm:w-full max-sm:basis-full"
             type={revealed ? 'text' : 'password'}
             value={password}
             readOnly
@@ -259,14 +257,13 @@ export function StaticPasswordRecordView({
           <div className="flex shrink-0 items-center gap-1.5">
             <Button
               type="button"
-              size="sm"
               variant="outline"
               aria-pressed={revealed}
               onClick={() => setRevealed(current => !current)}
             >
               {revealed ? '隐藏' : '显示'}
             </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => void copy()}>
+            <Button type="button" variant="outline" onClick={() => void copy()}>
               复制账号信息
             </Button>
           </div>

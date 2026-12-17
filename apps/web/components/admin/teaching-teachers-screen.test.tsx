@@ -232,14 +232,43 @@ describe('TeachingTeachersScreen UX upgrades', () => {
       expect.objectContaining({ workspaceId: 'space-a' }),
     ));
 
-    // Inline result shows clean badge + password with zero nested clutter
+    // Inline result shows clean badge + password with zero nested clutter and only ONE timestamp
     await resetDialog.findByText('密码已重置');
     await resetDialog.findByDisplayValue('CustomTeacher!2026');
+    expect(resetDialog.getAllByText(/2026-12-17/)).toHaveLength(1);
     expect(resetDialog.queryByText('重设密码')).toBeNull();
     expect(resetDialog.queryByText('已完成身份同步。')).toBeNull();
     expect(resetDialog.queryByText('操作编号')).toBeNull();
     expect(resetDialog.queryByRole('button', { name: '刷新状态' })).toBeNull();
     expect(resetDialog.queryByRole('button', { name: '查看账号密码' })).toBeNull();
     expect(resetDialog.queryByRole('button', { name: '下载账号密码' })).toBeNull();
+  });
+
+  it('does not show a false password-reset toast when opening a completed non-password receipt', async () => {
+    mocks.fetchOperation.mockResolvedValueOnce({
+      id: 'op-1',
+      userId: 'teacher-1',
+      kind: 'profile',
+      status: 'completed',
+      state: 'completed',
+      stage: 'completed',
+      message: '已完成身份同步。',
+      retryable: false,
+      requiresReview: false,
+      credentialAvailable: false,
+      allowedActions: [],
+      reconciliation: { subject: null, username: 'os_teacher_1585', cloudWorkspaceId: 'space-a', roles: [], status: null, expectedUpdatedAt: '2026-12-17T02:00:00.000Z' },
+      affectedClasses: [],
+    });
+
+    render(<TeachingTeachersScreen />);
+    const activeRow = await screen.findByRole('row', { name: /os_teacher_1585/ });
+    const more = within(activeRow).getByRole('button', { name: '教师“OpenStack 实训导师”的更多操作' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: '最近操作' }));
+
+    await screen.findByRole('dialog', { name: '账号操作' });
+    await waitFor(() => expect(mocks.fetchOperation).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('密码已重置。')).toBeNull();
   });
 });

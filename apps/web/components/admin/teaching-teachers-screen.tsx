@@ -183,8 +183,16 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
         onClose={() => setPasswordTarget(null)}
       />
     </AdminDialog> : null}
-    {action && session.token && workspaceId && allowed ? <TeacherAccountDialog action={action} token={session.token} workspaceId={workspaceId}
-      writable={writable} onClose={() => setAction(null)} onUpdate={() => void reload()} onNotice={setNotice} /> : null}
+    {action && session.token && workspaceId && allowed ? <TeacherAccountDialog
+      key={action.kind === 'create' ? 'create' : action.kind === 'receipt' ? `receipt:${action.operationId}` : `${action.kind}:${action.teacher.id}`}
+      action={action}
+      token={session.token}
+      workspaceId={workspaceId}
+      writable={writable}
+      onClose={() => setAction(null)}
+      onUpdate={() => void reload()}
+      onNotice={setNotice}
+    /> : null}
   </section></div>;
 }
 

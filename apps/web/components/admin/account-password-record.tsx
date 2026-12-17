@@ -140,15 +140,15 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
               {record.passwordSetAt ? <>设置于 <time dateTime={record.passwordSetAt} className="font-mono">{localDateTime(record.passwordSetAt)}</time></> : '设置时间未记录'}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-            <Input aria-label={`${record.username}的密码`} className="min-w-0 flex-1 font-mono"
+          <div data-password-control-row="" className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+            <Input aria-label={`${record.username}的密码`} className="min-w-[11rem] flex-1 font-mono max-sm:w-full max-sm:basis-full"
               type={revealed === record.operationId ? 'text' : 'password'} value={record.password} readOnly autoComplete="off" />
             <div className="flex shrink-0 items-center gap-1.5">
-              <Button type="button" size="sm" variant="outline" aria-pressed={revealed === record.operationId}
+              <Button type="button" variant="outline" aria-pressed={revealed === record.operationId}
                 onClick={() => setRevealed(value => value === record.operationId ? null : record.operationId)}>
                 {revealed === record.operationId ? '隐藏' : '显示'}
               </Button>
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void copy(record)}>复制账号信息</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => void copy(record)}>复制账号信息</Button>
             </div>
           </div>
         </div>)}

@@ -43,8 +43,9 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
   const [poll, setPoll] = useState(0);
   const request = useRef<AbortController | null>(null);
   const operationId = action.kind === 'receipt' ? action.operationId : null;
-  const options = useRef({ token, workspaceId, onUpdate, onNotice });
-  options.current = { token, workspaceId, onUpdate, onNotice };
+  const isPasswordReset = action.kind === 'password';
+  const options = useRef({ token, workspaceId, onUpdate, onNotice, isPasswordReset });
+  options.current = { token, workspaceId, onUpdate, onNotice, isPasswordReset };
   const load = useCallback(async (id: string) => {
     if (request.current) return;
     const controller = new AbortController();
@@ -57,7 +58,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
       if (!controller.signal.aborted) {
         setOperation(result);
         current.onUpdate();
-        if (operationState(result).tone === 'success') current.onNotice('密码已重置。');
+        if (current.isPasswordReset && operationState(result).tone === 'success') current.onNotice('密码已重置。');
       }
     } catch (failure) {
       if (!controller.signal.aborted) setError(message(failure));
@@ -71,12 +72,12 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
     return () => { request.current?.abort(); request.current = null; };
   }, [load, operationId]);
 
-  const isPasswordReset = action.kind === 'password';
   const passwordError = isPasswordReset ? validateCustomPassword(password) : null;
   const resetState = isPasswordReset && operation ? operationState(operation) : null;
+  const resetTerminal = resetState?.terminal ?? true;
 
   useEffect(() => {
-    if (!isPasswordReset || !operation || !resetState || resetState.terminal || busy || operation.errorCode || reconciling) return;
+    if (!isPasswordReset || !operation || resetTerminal || busy || operation.errorCode || reconciling) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void fetchTeachingTeacherOperation(resolveAdminApiBaseUrl(), token, operation.id, { workspaceId, signal: controller.signal })
@@ -92,7 +93,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
         });
     }, 1500);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [isPasswordReset, operation, resetState, busy, reconciling, token, workspaceId, poll]);
+  }, [isPasswordReset, operation?.id, operation?.status, operation?.updatedAt, operation?.errorCode, resetTerminal, busy, reconciling, token, workspaceId, poll]);
 
   async function retryResetOperation() {
     if (!operation || busy || request.current || !writable || !operation.allowedActions.includes('retry')) return;
@@ -141,7 +142,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
       setOperation(result);
       onUpdate();
       if (result.status === 'completed') {
-        onNotice(`${title}已完成。`);
+        onNotice(isPasswordReset ? '密码已重置。' : `${title}已完成。`);
         if (!result.credentialAvailable && !isPasswordReset) onClose();
       }
     } catch (failure) {
@@ -171,7 +172,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
     const resetBody = operation && resetState ? (
       resetState.tone === 'success' ? (
         <div className="grid gap-3.5">
-          <PasswordResetSuccessHeader timestamp={operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt} />
+          <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt)} />
           {canReadCredential ? (
             <AccountPasswordRecord
               key={`${operation.id}:${token}:${writable}:${workspaceId}`}

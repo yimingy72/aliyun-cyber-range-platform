@@ -184,6 +184,9 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
     return updateTeachingLearnerAccountStatus(base, token, userId, { ...input, status: originalAction === 'enable' ? 'active' : 'disabled' }, { workspaceId, signal });
   }
 
+  const pollCallbacks = useRef({ apply, revoke });
+  pollCallbacks.current = { apply, revoke };
+
   useEffect(() => { setSubject(operation?.reconciliation?.subject ?? ''); setIdentityConfirmed(false); }, [operation?.id, operation?.updatedAt]);
   const isPollingReset = Boolean(
     isPasswordResetFlow && operation && !revoked && !busy
@@ -197,12 +200,12 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
       void fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal: controller.signal })
         .then(async result => {
           if (controller.signal.aborted) return;
-          await apply(result);
+          await pollCallbacks.current.apply(result);
           setPoll(value => value + 1);
         })
         .catch(failure => {
           if (!controller.signal.aborted) {
-            revoke(failure);
+            pollCallbacks.current.revoke(failure);
             setError(teachingErrorMessage(failure instanceof Error ? failure.message : '操作状态查询失败，请重试。', isPlatformAdmin));
           }
         });
@@ -310,7 +313,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
             {operation ? (
               operation.state === 'completed' ? (
                 <div className="grid gap-3.5">
-                  <PasswordResetSuccessHeader timestamp={operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt} />
+                  <PasswordResetSuccessHeader timestamp={canViewResetPassword ? undefined : (operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt)} />
                   {canViewResetPassword ? (
                     <AccountPasswordRecord
                       key={`${operation.id}:${token}:${workspaceId}`}

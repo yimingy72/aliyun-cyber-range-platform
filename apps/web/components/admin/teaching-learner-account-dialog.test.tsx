@@ -144,12 +144,15 @@ describe('R0.4 scoped learner account actions', () => {
     expect(window.sessionStorage.getItem('teaching-learner-operations:teacher:space-a')).not.toContain('NewSecret');
   });
 
-  it('supports generating a strong random password inline and rejects whitespace-only custom passwords', async () => {
+  it('supports generating a strong random password inline and rejects whitespace-only or control-char custom passwords', async () => {
     render(<TeachingLearnerAccountDialog {...props} action="resetPassword" />);
     await waitFor(() => expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(false));
     const input = screen.getByLabelText('新密码') as HTMLInputElement;
     fireEvent.change(input, { target: { value: '   ' } });
     expect(screen.getByRole('alert').textContent).toBe('密码不能仅包含空白字符。');
+    expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(input, { target: { value: 'Valid\tPass1!' } });
+    expect(screen.getByRole('alert').textContent).toContain('控制字符');
     expect((screen.getByRole('button', { name: '确认重置' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '随机生成' }));
     expect(input.type).toBe('text');

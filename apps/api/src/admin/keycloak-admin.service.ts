@@ -155,6 +155,10 @@ export class KeycloakAdminService {
       body: JSON.stringify({ type: 'password', value: input.password, temporary: false }),
     });
 
+    if (response.status === 400) {
+      throw new BadRequestException('密码未满足身份服务策略，请修改后重试。');
+    }
+
     if (response.status !== 204) {
       throw new KeycloakAdminError('Failed to reset Keycloak user password', response.status);
     }

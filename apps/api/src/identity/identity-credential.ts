@@ -29,9 +29,19 @@ function credentialKey() {
 
 export function identityPasswordInputIssue(value: string) {
   if (value.length > 0 && value.trim().length === 0) return '密码不能仅包含空白字符。';
-  if (value.length > 256 || value.includes('\0')) return '密码不能超过 256 位或包含空字符，并须满足身份服务当前策略。';
+  if (/[\x00-\x1F\x7F]/.test(value)) return '密码不能包含控制字符（如换行或制表符），请重新输入。';
+  if (value.length > 256) return '密码不能超过 256 位，并须满足身份服务当前策略。';
   // Unicode mode treats a valid surrogate pair as one code point.
   if (/[\uD800-\uDFFF]/u.test(value)) return '密码包含无效的 Unicode 字符，请重新输入。';
+  return null;
+}
+
+export function localPasswordPolicyIssue(value: string) {
+  const inputIssue = identityPasswordInputIssue(value);
+  if (inputIssue) return inputIssue;
+  if (value.length < 8) return '密码至少需要 8 位。';
+  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(pattern => pattern.test(value)).length;
+  if (classes < 2) return '密码须包含字母、数字或特殊字符中的至少两类。';
   return null;
 }
 

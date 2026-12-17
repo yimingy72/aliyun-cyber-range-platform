@@ -1,5 +1,6 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { AdminUsersService } from '../src/admin/admin-users.service';
+import { KeycloakAdminService } from '../src/admin/keycloak-admin.service';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import {
   decryptIdentityCredential,
@@ -7,6 +8,7 @@ import {
   generateRandomPassword,
   identityPassword,
   identityPasswordInputIssue,
+  localPasswordPolicyIssue,
 } from '../src/identity/identity-credential';
 import { PlatformAccountsService } from '../src/identity/platform-accounts.service';
 import { TeachingLearnerLifecycleService } from '../src/teaching/teaching-learner-lifecycle.service';
@@ -31,25 +33,49 @@ describe('custom and random password reset contracts', () => {
     jest.restoreAllMocks();
   });
 
-  it('rejects whitespace-only, overlong, null-byte, and isolated-surrogate passwords with 400-level issue', () => {
+  it('rejects whitespace-only, ASCII control chars, overlong, and isolated-surrogate passwords with 400-level issue', () => {
     expect(identityPasswordInputIssue('')).toBeNull();
     expect(identityPasswordInputIssue('   ')).toContain('空白');
     expect(identityPasswordInputIssue('\t\n')).toContain('空白');
+    expect(identityPasswordInputIssue('Valid123!\n')).toContain('控制字符');
+    expect(identityPasswordInputIssue('Valid123!\r')).toContain('控制字符');
+    expect(identityPasswordInputIssue('Valid\t123!')).toContain('控制字符');
+    expect(identityPasswordInputIssue('Valid\x7f123!')).toContain('控制字符');
     expect(identityPasswordInputIssue('a'.repeat(257))).toBeTruthy();
     expect(identityPasswordInputIssue('Valid123!\0')).toBeTruthy();
     expect(identityPasswordInputIssue('Valid123!\uD800')).toBeTruthy();
     expect(identityPasswordInputIssue('CustomReset!2026')).toBeNull();
 
     expect(() => identityPassword('   ')).toThrow(BadRequestException);
+    expect(() => identityPassword('Valid\nPass1!')).toThrow(BadRequestException);
+    expect(() => identityPassword('Valid\tPass1!')).toThrow(BadRequestException);
     expect(() => identityPassword('x'.repeat(257))).toThrow(BadRequestException);
     expect(() => identityPassword('abc\0def')).toThrow(BadRequestException);
     expect(() => identityPassword('abc\uD800')).toThrow(BadRequestException);
+
+    expect(localPasswordPolicyIssue('short1')).toContain('8 位');
+    expect(localPasswordPolicyIssue('onlyletters')).toContain('至少两类');
+    expect(localPasswordPolicyIssue('ValidPass1')).toBeNull();
 
     const randomFromEmpty = identityPassword('');
     const randomFromUndefined = identityPassword(undefined);
     expect(randomFromEmpty.length).toBeGreaterThanOrEqual(16);
     expect(randomFromUndefined.length).toBeGreaterThanOrEqual(16);
     expect(randomFromEmpty).not.toBe(randomFromUndefined);
+  });
+
+  it('maps Keycloak HTTP 400 password-policy rejection in resetUserPassword to BadRequestException', async () => {
+    process.env.KEYCLOAK_ADMIN_BASE_URL = 'https://kc.test';
+    process.env.KEYCLOAK_ADMIN_CLIENT_ID = 'admin-cli';
+    process.env.KEYCLOAK_ADMIN_CLIENT_SECRET = 'secret';
+    process.env.KEYCLOAK_REALM = 'cyber-range';
+    const fetchSpy = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'kc-token', expires_in: 60 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ errorMessage: 'Invalid password' }), { status: 400 }));
+
+    const kc = new KeycloakAdminService();
+    await expect(kc.resetUserPassword({ subject: 'sub-1', password: 'weak' })).rejects.toThrow(BadRequestException);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('generates strong random passwords containing all four character classes', () => {
@@ -117,6 +143,7 @@ describe('custom and random password reset contracts', () => {
         const { keycloak, repository, service } = createService();
 
         await expect(service.resetUserPassword(userRecord.id, '   ')).rejects.toThrow(BadRequestException);
+        await expect(service.resetUserPassword(userRecord.id, 'Bad\nPass1!')).rejects.toThrow(BadRequestException);
         await expect(service.resetUserPassword(userRecord.id, 'x'.repeat(257))).rejects.toThrow(BadRequestException);
         await expect(service.resetUserPassword(userRecord.id, 'Bad\0Pass!')).rejects.toThrow(BadRequestException);
         expect(keycloak.resetUserPassword).not.toHaveBeenCalled();
@@ -129,6 +156,24 @@ describe('custom and random password reset contracts', () => {
         });
         expect(repository.updatePlatformUser).toHaveBeenCalledTimes(1);
         expect(JSON.stringify(result)).not.toContain(custom);
+      }));
+
+    it('enforces local password policy fallback when oidcSubject is absent', async () =>
+      runInCloudWorkspace(workspace, async () => {
+        const localUser = { ...userRecord, oidcSubject: null };
+        const keycloak = { resetUserPassword: jest.fn(async () => undefined) };
+        const repository = {
+          getPlatformUserById: jest.fn(async () => ({ ...localUser })),
+          updatePlatformUser: jest.fn(async (_id: string, data: { passwordHash: string }) => ({ ...localUser, ...data })),
+        };
+        const service = new AdminUsersService(repository as never, { $transaction: jest.fn() } as never, keycloak as never);
+
+        await expect(service.resetUserPassword(localUser.id, 'short1')).rejects.toThrow(BadRequestException);
+        await expect(service.resetUserPassword(localUser.id, 'alllowercase')).rejects.toThrow(BadRequestException);
+        expect(repository.updatePlatformUser).not.toHaveBeenCalled();
+
+        await expect(service.resetUserPassword(localUser.id, 'LocalStrong1!')).resolves.toMatchObject({ id: localUser.id });
+        expect(repository.updatePlatformUser).toHaveBeenCalledTimes(1);
       }));
   });
 

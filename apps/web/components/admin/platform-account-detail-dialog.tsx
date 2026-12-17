@@ -186,8 +186,9 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   useEffect(() => () => request.current?.abort(), []);
   const passwordError = action === 'password' ? validateCustomPassword(password) : null;
   const resetState = action === 'password' && passwordOperation ? operationState(passwordOperation) : null;
+  const resetTerminal = resetState?.terminal ?? true;
   useEffect(() => {
-    if (action !== 'password' || !passwordOperation || !resetState || resetState.terminal || busy || passwordOperation.errorCode || reconciling) return;
+    if (action !== 'password' || !passwordOperation || resetTerminal || busy || passwordOperation.errorCode || reconciling) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void fetchIdentityOperation(resolveAdminApiBaseUrl(), token, passwordOperation.id, controller.signal)
@@ -202,7 +203,7 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
         });
     }, 1500);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [action, passwordOperation, resetState, busy, reconciling, token, poll]);
+  }, [action, passwordOperation?.id, passwordOperation?.status, passwordOperation?.updatedAt, passwordOperation?.errorCode, resetTerminal, busy, reconciling, token, poll]);
   const dirty = displayName !== (account.displayName ?? '') || Boolean(password || grant || confirmExternalDisabled);
   const draft = useAccountDraft(dirty && (action === 'grant' || !operationId.current) && !passwordOperation, onClose);
   const locked = busy || Boolean(error && operationId.current && action !== 'grant');
@@ -300,7 +301,17 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
               }
             }
             return;
-          } catch { /* Keep the same intent so a retry cannot duplicate the action. */ }
+          } catch (lookupFailure) {
+            if (
+              failure instanceof AdminApiError
+              && failure.status >= 400
+              && failure.status < 500
+              && lookupFailure instanceof AdminApiError
+              && lookupFailure.status === 404
+            ) {
+              operationId.current = null;
+            }
+          }
         }
         if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '操作未确认，请查询原操作或重试。');
       }
@@ -325,7 +336,7 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
       {passwordOperation && resetState ? (
         resetState.tone === 'success' ? (
           <div className="grid gap-3.5">
-            <PasswordResetSuccessHeader timestamp={passwordOperation.passwordSetAt ?? passwordOperation.updatedAt ?? passwordOperation.createdAt} />
+            <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (passwordOperation.passwordSetAt ?? passwordOperation.updatedAt ?? passwordOperation.createdAt)} />
             {canReadCredential ? (
               <AccountPasswordRecord
                 key={`${passwordOperation.id}:${token}`}

@@ -646,13 +646,14 @@ export function UsersScreen({
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
                                   disabled={isSubmitting || workspace?.isReadOnly}
-                                  onSelect={() =>
+                                  onSelect={() => {
+                                    setActionErrorMessage(null);
                                     setResetPasswordState({
                                       userId: user.id,
                                       username: user.username,
                                       password: '',
-                                    })
-                                  }
+                                    });
+                                  }}
                                 >
                                   重置密码
                                 </DropdownMenuItem>
@@ -769,7 +770,7 @@ export function UsersScreen({
       >
         {resetPasswordState?.completed ? (
           <div className="grid gap-3.5">
-            <PasswordResetSuccessHeader timestamp={resetPasswordState.completed.resetAt} />
+            <PasswordResetSuccessHeader />
             <StaticPasswordRecordView
               username={resetPasswordState.username}
               password={resetPasswordState.completed.password}
