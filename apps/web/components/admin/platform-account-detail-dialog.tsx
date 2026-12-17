@@ -11,11 +11,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
-import { fetchIdentityOperation, fetchPermissionCatalog, fetchPlatformAccount, fetchPlatformRole, grantAccountRole, moduleLabels, operationState, resetPlatformAccountPassword,
+import { fetchIdentityOperation, fetchPermissionCatalog, fetchPlatformAccount, fetchPlatformRole, grantAccountRole, moduleLabels, operationState, resetPlatformAccountPassword, retryIdentityOperation,
   revokeAccountRole, roleScopeTypes, scopeLabels, setPlatformAccountStatus, updatePlatformAccount,
   type AccountRoleInput, type IdentityOperation, type PlatformAccount, type PlatformAccountDetail, type PlatformAccountScope, type PlatformRole, type RoleScope } from '@/lib/platform-accounts-api';
 import { AccountPasswordRecord } from './account-password-record';
 import { IdentityOperationPanel } from './identity-operation-panel';
+import { IdentityOperationReconcileDialog } from './identity-operation-reconcile-dialog';
+import {
+  PasswordResetFailureState,
+  PasswordResetInputField,
+  PasswordResetPendingState,
+  PasswordResetSuccessHeader,
+  validateCustomPassword,
+} from './password-reset-controls';
 import { accountClassLabel, accountDisplayUsername, accountStatusLabel, accountTargetLabel } from './platform-account-display';
 import { auditActionLabel, formatAccountTime } from './platform-audit-display';
 import { AdminDialog } from './shared/admin-dialog';
@@ -110,7 +118,7 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
             {data.learnerLogin ? <><dt className="text-muted-foreground">班级登录名</dt><dd>{data.learnerLogin.username} · <span className="font-mono">{data.learnerLogin.classCode}</span></dd></> : null}
             <dt className="text-muted-foreground">可访问模块</dt><dd>{data.modules.map(item => moduleLabels[item] ?? '其它已授权模块').join('、') || '个人账号'}</dd>
             <dt className="text-muted-foreground">创建时间</dt><dd className="font-mono text-xs">{formatAccountTime(data.createdAt)}</dd>
-          </dl><div className="mt-4">{!action && (!scope || status === '启用' || status === '有效') ? <AccountPasswordRecord key={`${id}:${token}:${canWrite}:${data.updatedAt}:${data.version}`} kind={!scope && data.accountLifecycle === 'class_managed' ? 'learner' : 'account'} id={id} token={token} workspaceId={data.cloudWorkspaceId ?? undefined} /> : null}</div><details className="mt-4 text-xs"><summary className="cursor-pointer text-muted-foreground">内部标识</summary><p className="mt-2 break-all font-mono">用户编号 {data.id}</p></details><div className="mt-5 flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!canEdit} onClick={() => setAction('edit')}>编辑资料</Button><Button size="sm" variant="outline" disabled={!canReset} onClick={() => setAction('password')}>重设密码</Button><Button size="sm" variant={data.status === 'active' ? 'destructive' : 'outline'} disabled={!canEditStatus} onClick={() => setAction(data.status === 'active' ? 'disabled' : 'active')}>{data.status === 'active' ? '停用账号' : '启用账号'}</Button></div>{id === actorId ? <div className="mt-3 grid justify-items-start gap-2"><p className="text-xs text-muted-foreground">本人密码请从个人账号修改；停用本人账号请由另一位有效管理员处理。</p><Button size="sm" variant="outline" asChild><AdminRouteLink href="/admin/account">前往个人账号</AdminRouteLink></Button></div> : null}</TabsContent>
+          </dl><div className="mt-4">{!action && (!scope || status === '启用' || status === '有效') ? <AccountPasswordRecord key={`${id}:${token}:${canWrite}:${data.updatedAt}:${data.version}`} kind={!scope && data.accountLifecycle === 'class_managed' ? 'learner' : 'account'} id={id} token={token} workspaceId={data.cloudWorkspaceId ?? undefined} /> : null}</div><details className="mt-4 text-xs"><summary className="cursor-pointer text-muted-foreground">内部标识</summary><p className="mt-2 break-all font-mono">用户编号 {data.id}</p></details><div className="mt-5 flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!canEdit} onClick={() => setAction('edit')}>编辑资料</Button><Button size="sm" variant="outline" disabled={!canReset} onClick={() => setAction('password')}>重置密码</Button><Button size="sm" variant={data.status === 'active' ? 'destructive' : 'outline'} disabled={!canEditStatus} onClick={() => setAction(data.status === 'active' ? 'disabled' : 'active')}>{data.status === 'active' ? '停用账号' : '启用账号'}</Button></div>{id === actorId ? <div className="mt-3 grid justify-items-start gap-2"><p className="text-xs text-muted-foreground">本人密码请从个人账号修改；停用本人账号请由另一位有效管理员处理。</p><Button size="sm" variant="outline" asChild><AdminRouteLink href="/admin/account">前往个人账号</AdminRouteLink></Button></div> : null}</TabsContent>
           <TabsContent value="roles" className="pt-3"><div className="grid gap-3">{data.assignments.filter(item => item.status === 'active').map(item => <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3" key={item.id}><div className="grid gap-1"><span className="font-medium">{item.role.name}</span><span className="text-xs text-muted-foreground">{scopeLabels[item.scopeType]}{item.scopeType === 'class' ? ` · ${data.classes.find(classRow => classRow.id === item.scopeId)?.name ?? item.scopeId}` : ''}</span></div><Button size="sm" variant="ghost" disabled={!canWrite} onClick={() => { setRevoking({ id: item.id, name: item.role.name }); setActionError(null); }}>撤销</Button></div>)}
             {!data.assignments.some(item => item.status === 'active') ? <AsyncContentState variant="empty" title="此账号暂无有效角色。" /> : null}<Button className="justify-self-start" size="sm" disabled={!canWrite || data.accountLifecycle === 'legacy_review'} onClick={() => setAction('grant')}>授予角色</Button></div></TabsContent>
           <TabsContent value="classes" className="pt-3">{data.classes.length ? <ul className="grid gap-3">{data.classes.map(item => <li className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 text-sm" key={item.id}><span>{item.name}<span className="ml-2 font-mono text-xs text-muted-foreground">{item.code}</span></span><span className="text-xs text-muted-foreground">{item.relation === 'teacher' ? '任课老师' : item.relation === 'learner' ? '所属学员' : '关联班级'}</span></li>)}</ul> : <p className="py-4 text-sm text-muted-foreground">此账号尚未关联班级。</p>}</TabsContent>
@@ -142,7 +150,9 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
         const ids = Array.isArray(stored) ? stored.filter((item): item is string => typeof item === 'string') : [];
         window.sessionStorage.setItem(key, JSON.stringify([id, ...ids.filter(item => item !== id)].slice(0, 10)));
       } catch { /* The server retains accepted operations if browser storage is blocked. */ }
-    }} onClose={() => { if (directAction) onClose(); else setAction(null); }} onSaved={operation => {
+    }} onClose={() => { if (directAction) onClose(); else setAction(null); }} onOperationUpdate={operation => {
+      received(operation);
+    }} onSaved={operation => {
       setAction(null);
       if (operation) { received(operation); setTab('operations'); }
       if (!operation || operationState(operation).tone !== 'success') { void reload(); onChanged(); }
@@ -153,12 +163,15 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
   </>;
 }
 
-function AccountActionDialog({ action, account, token, roles, returnFocusId, onIntent, onClose, onSaved }: {
+function AccountActionDialog({ action, account, token, roles, returnFocusId, onIntent, onClose, onOperationUpdate, onSaved }: {
   action: AccountAction; account: PlatformAccountDetail; token: string; roles: PlatformRole[]; returnFocusId?: string;
-  onIntent: (id: string) => void; onClose: () => void; onSaved: (operation?: IdentityOperation) => void;
+  onIntent: (id: string) => void; onClose: () => void; onOperationUpdate?: (operation: IdentityOperation) => void; onSaved: (operation?: IdentityOperation) => void;
 }) {
   const [displayName, setDisplayName] = useState(account.displayName ?? '');
   const [password, setPassword] = useState('');
+  const [passwordOperation, setPasswordOperation] = useState<IdentityOperation | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const [poll, setPoll] = useState(0);
   const [confirmExternalDisabled, setConfirmExternalDisabled] = useState(false);
   const [grant, setGrant] = useState<AccountRoleInput | null>(null);
   const [confirmedGrant, setConfirmedGrant] = useState(false);
@@ -168,9 +181,31 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   const operationId = useRef<string | null>(null);
+  const operationUpdateRef = useRef(onOperationUpdate);
+  operationUpdateRef.current = onOperationUpdate;
   useEffect(() => () => request.current?.abort(), []);
+  const passwordError = action === 'password' ? validateCustomPassword(password) : null;
+  const resetState = action === 'password' && passwordOperation ? operationState(passwordOperation) : null;
+  const resetTerminal = resetState?.terminal ?? true;
+  useEffect(() => {
+    if (action !== 'password' || !passwordOperation || resetTerminal || busy || passwordOperation.errorCode || reconciling) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void fetchIdentityOperation(resolveAdminApiBaseUrl(), token, passwordOperation.id, controller.signal)
+        .then(result => {
+          if (controller.signal.aborted) return;
+          setPasswordOperation(result);
+          operationUpdateRef.current?.(result);
+          setPoll(value => value + 1);
+        })
+        .catch(failure => {
+          if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '状态查询失败，请重试。');
+        });
+    }, 1500);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [action, passwordOperation?.id, passwordOperation?.status, passwordOperation?.updatedAt, passwordOperation?.errorCode, resetTerminal, busy, reconciling, token, poll]);
   const dirty = displayName !== (account.displayName ?? '') || Boolean(password || grant || confirmExternalDisabled);
-  const draft = useAccountDraft(dirty && (action === 'grant' || !operationId.current), onClose);
+  const draft = useAccountDraft(dirty && (action === 'grant' || !operationId.current) && !passwordOperation, onClose);
   const locked = busy || Boolean(error && operationId.current && action !== 'grant');
   const offeredRoles = roles.map(role => roleReviews[role.key]?.role ?? role);
   const selectedRole = offeredRoles.find(role => role.key === grant?.roleKey);
@@ -179,8 +214,12 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   const validGrantScope = Boolean(grant && selectedRole && accountRoleScopes(selectedRole, account).includes(grant.scopeType)
     && (grant.scopeType === 'platform' ? grant.scopeId === '' : grant.scopeType === 'workspace' ? grant.scopeId === account.cloudWorkspaceId : account.availableClasses.some(item => item.id === grant.scopeId)));
   const externalDisabled = account.accessBlockReasons.includes('external_disabled');
-  const ready = action === 'edit' ? Boolean(displayName.trim()) : action === 'grant' ? confirmedGrant && validGrantScope && !needsRoleReview : action === 'active' && externalDisabled ? confirmExternalDisabled : true;
-  const titles = { edit: '编辑账号资料', password: '重设登录密码', active: '启用账号', disabled: '停用账号', grant: '授予角色' };
+  const ready = action === 'edit' ? Boolean(displayName.trim())
+    : action === 'grant' ? confirmedGrant && validGrantScope && !needsRoleReview
+    : action === 'active' && externalDisabled ? confirmExternalDisabled
+    : action === 'password' ? !passwordError
+    : true;
+  const titles = { edit: '编辑账号资料', password: `重置密码 · ${accountDisplayUsername(account)}`, active: '启用账号', disabled: '停用账号', grant: '授予角色' };
   async function reviewGrantRole() {
     if (!grant || !selectedRole || busy) return;
     const controller = new AbortController(); request.current = controller;
@@ -201,6 +240,22 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '角色重新核对失败，请重试。');
     } finally { if (!controller.signal.aborted) setBusy(false); }
   }
+  async function refreshOrRetryPassword(kind: 'refresh' | 'retry') {
+    if (!passwordOperation || busy || request.current) return;
+    const controller = new AbortController(); request.current = controller; setBusy(true); setError(null);
+    try {
+      const base = resolveAdminApiBaseUrl();
+      const result = kind === 'retry'
+        ? await retryIdentityOperation(base, token, passwordOperation.id, controller.signal)
+        : await fetchIdentityOperation(base, token, passwordOperation.id, controller.signal);
+      if (!controller.signal.aborted) {
+        setPasswordOperation(result);
+        onOperationUpdate?.(result);
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '操作失败，请重试。');
+    } finally { if (request.current === controller) request.current = null; if (!controller.signal.aborted) setBusy(false); }
+  }
   async function submit() {
     if (!ready || busy) return;
     const controller = new AbortController(); request.current = controller; setBusy(true); setError(null);
@@ -216,7 +271,15 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
       else if (action === 'grant') await grantAccountRole(base, token, account.id, grant!, controller.signal);
       else if (action === 'password') operation = await resetPlatformAccountPassword(base, token, account.id, { operationId: operationId.current, ...(password ? { password } : {}) }, controller.signal);
       else operation = await setPlatformAccountStatus(base, token, account.id, { operationId: operationId.current, status: action, ...(confirmExternalDisabled ? { confirmExternalDisabled: true } : {}) }, controller.signal);
-      if (!controller.signal.aborted) { setPassword(''); onSaved(operation); }
+      if (!controller.signal.aborted) {
+        setPassword('');
+        if (action === 'password' && operation) {
+          setPasswordOperation(operation);
+          onOperationUpdate?.(operation);
+        } else {
+          onSaved(operation);
+        }
+      }
     } catch (failure) {
       if (!controller.signal.aborted) {
         if (action === 'grant') {
@@ -228,22 +291,146 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
         if (action !== 'grant') {
           try {
             const operation = await fetchIdentityOperation(resolveAdminApiBaseUrl(), token, operationId.current!, controller.signal);
-            if (!controller.signal.aborted) { setPassword(''); onSaved(operation); }
+            if (!controller.signal.aborted) {
+              setPassword('');
+              if (action === 'password') {
+                setPasswordOperation(operation);
+                onOperationUpdate?.(operation);
+              } else {
+                onSaved(operation);
+              }
+            }
             return;
-          } catch { /* Keep the same intent so a retry cannot duplicate the action. */ }
+          } catch (lookupFailure) {
+            if (
+              failure instanceof AdminApiError
+              && failure.status >= 400
+              && failure.status < 500
+              && lookupFailure instanceof AdminApiError
+              && lookupFailure.status === 404
+            ) {
+              operationId.current = null;
+            }
+          }
         }
         if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '操作未确认，请查询原操作或重试。');
       }
     }
-    finally { if (!controller.signal.aborted) setBusy(false); }
+    finally { if (request.current === controller) request.current = null; if (!controller.signal.aborted) setBusy(false); }
   }
   const changed = () => { operationId.current = null; setError(null); };
+
+  if (action === 'password') {
+    const canReadCredential = Boolean(passwordOperation?.credentialAvailable && passwordOperation.allowedActions.includes('credential'));
+    return <><AdminDialog
+      open
+      size="standard"
+      title={titles.password}
+      pending={busy}
+      returnFocusId={returnFocusId}
+      onOpenChange={open => { if (!open) draft.close(); }}
+      footer={passwordOperation
+        ? <Button type="button" variant="outline" disabled={busy} onClick={onClose}>关闭</Button>
+        : <><Button type="button" variant="outline" disabled={busy} onClick={draft.close}>取消</Button><Button type="submit" form="platform-account-action" disabled={busy || !ready}>{busy ? '正在重置…' : error && operationId.current ? '重试本次操作' : '确认重置'}</Button></>}
+    >
+      {passwordOperation && resetState ? (
+        resetState.tone === 'success' ? (
+          <div className="grid gap-3.5">
+            <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (passwordOperation.passwordSetAt ?? passwordOperation.updatedAt ?? passwordOperation.createdAt)} />
+            {canReadCredential ? (
+              <AccountPasswordRecord
+                key={`${passwordOperation.id}:${token}`}
+                kind="identity-operation"
+                id={passwordOperation.id}
+                token={token}
+                automatic
+                hideHeaderClose
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">密码已重置，原会话已退出。当前账号无密码查看权限。</p>
+            )}
+          </div>
+        ) : !resetState.terminal && !passwordOperation.errorCode ? (
+          <div className="grid gap-3">
+            {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
+            <PasswordResetPendingState busy={busy} onRefresh={() => void refreshOrRetryPassword('refresh')} />
+          </div>
+        ) : (
+          <>
+            <PasswordResetFailureState
+              message={error || passwordOperation.errorMessage || passwordOperation.message || '密码重置未完成，请重试。'}
+              operationId={passwordOperation.id}
+              actions={
+                <>
+                  {passwordOperation.status === 'failed' ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        setPasswordOperation(null);
+                        operationId.current = null;
+                        setError(null);
+                      }}
+                    >
+                      重新输入
+                    </Button>
+                  ) : null}
+                  {passwordOperation.retryable && passwordOperation.allowedActions.includes('retry') ? (
+                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void refreshOrRetryPassword('retry')}>
+                      重试
+                    </Button>
+                  ) : null}
+                  {!resetState.terminal ? (
+                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void refreshOrRetryPassword('refresh')}>
+                      刷新状态
+                    </Button>
+                  ) : null}
+                  {passwordOperation.allowedActions.includes('reconcile') ? (
+                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setReconciling(true)}>
+                      核验并继续
+                    </Button>
+                  ) : null}
+                </>
+              }
+            />
+            {reconciling && passwordOperation.allowedActions.includes('reconcile') ? (
+              <IdentityOperationReconcileDialog
+                key={`${passwordOperation.id}:${passwordOperation.reconciliation.expectedUpdatedAt}`}
+                operation={passwordOperation}
+                token={token}
+                writable={!busy}
+                onClose={() => setReconciling(false)}
+                onComplete={value => {
+                  setReconciling(false);
+                  setPasswordOperation(value);
+                  onOperationUpdate?.(value);
+                }}
+              />
+            ) : null}
+          </>
+        )
+      ) : (
+        <form id="platform-account-action" className="grid gap-3.5" onSubmit={event => { event.preventDefault(); void submit(); }}>
+          {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
+          <PasswordResetInputField
+            id="platform-reset-password"
+            value={password}
+            disabled={locked}
+            error={passwordError}
+            onChange={next => { setPassword(next); changed(); }}
+          />
+        </form>
+      )}
+    </AdminDialog>{draft.confirmation}</>;
+  }
+
   return <><AdminDialog open title={titles[action]} pending={busy} returnFocusId={returnFocusId} onOpenChange={open => { if (!open) draft.close(); }} footer={<><Button variant="outline" disabled={busy} onClick={draft.close}>取消</Button><Button type="submit" form="platform-account-action" disabled={busy || !ready} variant={action === 'disabled' ? 'destructive' : 'default'}>{busy ? '正在处理…' : error && operationId.current && action !== 'grant' ? '重试本次操作' : '确认'}</Button></>}>
     <form id="platform-account-action" className="grid gap-4" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <p className="break-words text-sm" aria-label="操作目标">{accountTargetLabel(account)}</p>
       {error ? <AdminNotice tone="error" actions={action === 'grant' && needsRoleReview ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void reviewGrantRole()}>重新核对角色</Button> : undefined}>{error}</AdminNotice> : null}
       {action === 'edit' ? <label className="grid gap-1 text-sm">姓名<Input aria-label="修改姓名" value={displayName} required maxLength={80} disabled={locked} onChange={event => { setDisplayName(event.target.value); changed(); }} /></label> : null}
-      {action === 'password' ? <><label className="grid gap-1 text-sm">新密码（可选）<Input aria-label="新密码" value={password} type="password" autoComplete="new-password" maxLength={256} disabled={locked} onChange={event => { setPassword(event.target.value); changed(); }} /></label><p className="text-sm text-muted-foreground">留空生成随机密码，自填需满足当前身份服务的密码策略。完成后可查看、复制或下载平台保存的密码，现有认证会话会撤销。</p></> : null}
       {action === 'active' ? <p className="text-sm">确认启用此账号？平台将核对身份状态。班级到期、外部停用或待核验原因不会被此操作自动解除。</p> : null}
       {action === 'active' && externalDisabled ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认外部停用恢复" checked={confirmExternalDisabled} disabled={locked} onCheckedChange={value => { setConfirmExternalDisabled(value === true); changed(); }} /><span>我已核验此账号在身份服务中的外部停用原因，明确同意解除该外部停用并恢复。</span></label> : null}
       {action === 'disabled' ? <p className="text-sm">确认停用此账号？账号会立即失去平台访问权，随后同步身份服务并撤销会话；角色、班级与历史记录保留。</p> : null}

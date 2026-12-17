@@ -1,4 +1,4 @@
-import { IsIn, IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 import type { UserRole, UserStatus } from '../admin.repository';
 
@@ -40,9 +40,10 @@ export class UpdateAdminUserStatusDto {
 }
 
 export class ResetAdminUserPasswordDto {
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  password!: string;
+  @MaxLength(256)
+  password?: string;
 }
 
 export class AdminUserDto {

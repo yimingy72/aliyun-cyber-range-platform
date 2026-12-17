@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
@@ -17,6 +18,7 @@ import { AdminUserDto, CreateAdminUserDto } from './dto/admin-user.dto';
 import { PrismaService } from '../database/prisma.service';
 import { KeycloakAdminService } from './keycloak-admin.service';
 import { getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { generateRandomPassword, identityPasswordInputIssue, localPasswordPolicyIssue } from '../identity/identity-credential';
 
 type AdminUserLike = Pick<PlatformUserRecord, 'id' | 'username' | 'role' | 'status' | 'createdAt' | 'updatedAt'> & { loginUsername?: string };
 type UserWriteRecovery = (tx: Prisma.TransactionClient) => Promise<AdminUserDto | void>;
@@ -143,7 +145,14 @@ export class AdminUsersService {
     });
   }
 
-  async resetUserPassword(userId: string, password: string): Promise<AdminUserDto> {
+  async resetUserPassword(userId: string, password?: string): Promise<AdminUserDto> {
+    if (password !== undefined && password !== '') {
+      const issue = identityPasswordInputIssue(password);
+      if (issue) {
+        throw new BadRequestException(issue);
+      }
+    }
+    const resolvedPassword = password || generateRandomPassword();
     const cloudWorkspaceId = this.requireWritableWorkspace();
     const scope = getCurrentCloudWorkspaceScope();
     const managerSelfReset = Boolean(scope && !('system' in scope) && scope.isPlatformManager && scope.actorUserId === userId);
@@ -153,13 +162,18 @@ export class AdminUsersService {
     if (!user || (managerSelfReset && (!user.isPlatformManager || user.cloudWorkspaceId !== null))) {
       throw new NotFoundException('Platform user not found');
     }
-    const passwordHash = hashPassword(password);
+    const passwordHash = hashPassword(resolvedPassword);
 
     if (user.oidcSubject) {
       await this.keycloakAdminService.resetUserPassword({
         subject: user.oidcSubject,
-        password,
+        password: resolvedPassword,
       });
+    } else if (password !== undefined && password !== '') {
+      const policyIssue = localPasswordPolicyIssue(password);
+      if (policyIssue) {
+        throw new BadRequestException(policyIssue);
+      }
     }
 
     try {

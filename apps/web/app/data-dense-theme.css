@@ -232,6 +232,10 @@ html[data-platform-theme='data-dense'] {
     transition-duration: var(--dense-hover-duration);
   }
   & [data-platform-button][data-size^='icon'] { width: 26px; padding: 0; }
+  & [data-password-control-row] [data-platform-button] {
+    min-height: var(--dense-workbench-control-height);
+    height: var(--dense-workbench-control-height);
+  }
   & [data-slot='table-cell'][data-column-id='actions'] [data-platform-button][data-variant='ghost']:is(:not([data-size^='icon']), [aria-haspopup='menu']) {
     border: 1px solid var(--dense-line);
     background: var(--card);

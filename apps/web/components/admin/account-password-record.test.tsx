@@ -71,11 +71,20 @@ describe('controlled saved password view', () => {
   it('shows missing records and retries reading without sending a password mutation', async () => {
     mocks.learner.mockRejectedValueOnce(new AdminApiError(409, 'missing', { code: 'PASSWORD_RECORD_UNAVAILABLE' }));
     render(<AccountPasswordRecord kind="learner" id="user-a" token="token" automatic />);
-    await screen.findByText(/没有可显示的密码保存记录/);
+    await screen.findByText(/暂无平台保存的密码记录/);
     fireEvent.click(screen.getByRole('button', { name: '重试读取' }));
     await screen.findByDisplayValue(password);
     expect(mocks.learner).toHaveBeenCalledTimes(2);
     expect(mocks.operation).not.toHaveBeenCalled();
+  });
+  it('omits redundant heading, explanatory fine print, and download button for single-account password records', async () => {
+    render(<AccountPasswordRecord kind="account" id="user-a" token="token" automatic hideHeaderClose />);
+    await screen.findByDisplayValue(password);
+    expect(screen.queryByText('平台最近设置的密码')).toBeNull();
+    expect(screen.queryByText(/此值由平台最近创建或重置时保存/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '下载账号密码' })).toBeNull();
+    expect(screen.getByRole('button', { name: '显示' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '复制账号信息' })).toBeTruthy();
   });
   it('localizes a native fetch TypeError while reading and retries the same saved record', async () => {
     mocks.account.mockRejectedValueOnce(new TypeError('Failed to fetch'));
@@ -87,14 +96,14 @@ describe('controlled saved password view', () => {
     expect(mocks.account).toHaveBeenCalledTimes(2);
     expect(mocks.operation).not.toHaveBeenCalled();
   });
-  it('localizes a native fetch TypeError before download and only retries reading', async () => {
+  it('localizes a native fetch TypeError before copy and only retries reading', async () => {
     render(<AccountPasswordRecord kind="account" id="user-a" token="token" automatic />);
     await screen.findByDisplayValue(password);
     mocks.account.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    fireEvent.click(screen.getByRole('button', { name: '下载账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制账号信息' }));
     await screen.findByText('密码读取失败，请检查网络后重试读取。');
     expect(screen.queryByText('Failed to fetch')).toBeNull();
-    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '重试读取' }));
     await screen.findByDisplayValue(password);
     expect(mocks.account).toHaveBeenCalledTimes(3);
@@ -115,16 +124,16 @@ describe('controlled saved password view', () => {
     expect(screen.queryByDisplayValue(password)).toBeNull();
     expect(mocks.operation).not.toHaveBeenCalled();
   });
-  it('keeps a secret-only forbidden result local and clears the value before a rejected download', async () => {
+  it('keeps a secret-only forbidden result local and clears the value before a rejected copy', async () => {
     const onDenied = vi.fn();
     render(<AccountPasswordRecord kind="account" id="user-a" token="token" automatic onDenied={onDenied} />);
     await screen.findByDisplayValue(password);
     mocks.account.mockRejectedValueOnce(new AdminApiError(403, '仅原密码接收人且当前仍有权限时可查看。', { code: 'PASSWORD_READ_FORBIDDEN' }));
-    fireEvent.click(screen.getByRole('button', { name: '下载账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制账号信息' }));
     await screen.findByText('仅原密码接收人且当前仍有权限时可查看。');
     expect(screen.queryByDisplayValue(password)).toBeNull();
     expect(onDenied).not.toHaveBeenCalled();
-    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   });
   it.each([401, 403, 404])('reports actual identity or object-scope loss for HTTP %s', async status => {
     const onDenied = vi.fn();
@@ -134,27 +143,27 @@ describe('controlled saved password view', () => {
     await waitFor(() => expect(onDenied).toHaveBeenCalledWith(failure));
     expect(screen.queryByDisplayValue(password)).toBeNull();
   });
-  it('rechecks permission before optional download and clears the value if access is denied', async () => {
+  it('rechecks permission before copy and clears the value if access is denied', async () => {
     mocks.account.mockResolvedValueOnce({ operationId: 'op-a', username: '同名学员', password }).mockRejectedValueOnce(new AdminApiError(403, 'denied'));
     render(<AccountPasswordRecord kind="account" id="user-a" token="token" automatic />);
     await screen.findByDisplayValue(password);
-    fireEvent.click(screen.getByRole('button', { name: '下载账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制账号信息' }));
     await screen.findByText('当前无权查看这些账号密码，请重新核验权限与班级范围。');
     expect(screen.queryByDisplayValue(password)).toBeNull();
-    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   });
-  it('keeps a closed view clear when a download response arrives late', async () => {
+  it('keeps a closed view clear when a copy recheck response arrives late', async () => {
     let finish!: (value: unknown) => void;
     render(<AccountPasswordRecord kind="account" id="user-a" token="token" automatic />);
     await screen.findByDisplayValue(password);
     mocks.account.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    fireEvent.click(screen.getByRole('button', { name: '下载账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制账号信息' }));
     const signal = mocks.account.mock.calls[1][3] as AbortSignal;
     fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
     expect(signal.aborted).toBe(true);
     await act(async () => finish({ operationId: 'op-a', password }));
     expect(screen.queryByDisplayValue(password)).toBeNull();
-    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   });
 });
 

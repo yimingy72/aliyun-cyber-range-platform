@@ -135,7 +135,7 @@ type TeacherAccountCommand =
   | { action: 'create'; operationId: string; username: string; displayName: string }
   | { action: 'edit'; id: string; operationId: string; displayName: string; expectedVersion: number }
   | { action: 'status'; id: string; operationId: string; status: 'active' | 'disabled' }
-  | { action: 'password'; id: string; operationId: string };
+  | { action: 'password'; id: string; operationId: string; password?: string };
 
 export function fetchTeachingTeacherAccounts(base: string, token: string, options: TeachingListOptions) {
   return send<TeachingPage<TeachingTeacherAccount> & { pending: (IdentityOperation & { username?: string })[] }>(

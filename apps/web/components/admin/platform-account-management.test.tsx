@@ -4,7 +4,7 @@ import type { AdminProfile } from '@/lib/admin-types';
 import type { IdentityOperation, PlatformAccount, PlatformAccountDetail, PlatformRole } from '@/lib/platform-accounts-api';
 
 const mocks = vi.hoisted(() => ({
-  accounts: vi.fn(), rolesPage: vi.fn(), roleDetail: vi.fn(), audit: vi.fn(), detail: vi.fn(), roles: vi.fn(), permissions: vi.fn(), impact: vi.fn(), saveRole: vi.fn(), create: vi.fn(), claim: vi.fn(), accountPassword: vi.fn(), learnerPassword: vi.fn(), operation: vi.fn(), preview: vi.fn(), reconcile: vi.fn(), retry: vi.fn(), spaces: vi.fn(),
+  accounts: vi.fn(), rolesPage: vi.fn(), roleDetail: vi.fn(), audit: vi.fn(), detail: vi.fn(), roles: vi.fn(), permissions: vi.fn(), impact: vi.fn(), saveRole: vi.fn(), create: vi.fn(), resetPassword: vi.fn(), claim: vi.fn(), accountPassword: vi.fn(), learnerPassword: vi.fn(), operation: vi.fn(), preview: vi.fn(), reconcile: vi.fn(), retry: vi.fn(), spaces: vi.fn(),
   profile: { value: null as AdminProfile | null }, session: { profile: { id: 'admin' }, token: 'token', isReady: true, isAdmin: true },
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }) }));
@@ -13,12 +13,13 @@ vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ profi
 vi.mock('@/lib/admin-api', async original => ({ ...await original<typeof import('@/lib/admin-api')>(), fetchCloudWorkspaces: mocks.spaces }));
 vi.mock('@/lib/platform-accounts-api', async original => ({ ...await original<typeof import('@/lib/platform-accounts-api')>(),
   fetchPlatformAccounts: mocks.accounts, fetchPlatformAudit: mocks.audit, fetchPlatformAccount: mocks.detail, fetchPlatformRoles: mocks.roles, fetchPlatformRolesPage: mocks.rolesPage, fetchPlatformRole: mocks.roleDetail, fetchPermissionCatalog: mocks.permissions,
-  fetchRoleImpact: mocks.impact, savePlatformRole: mocks.saveRole, createPlatformAccount: mocks.create, claimIdentityCredential: mocks.claim, readPlatformAccountPassword: mocks.accountPassword,
+  fetchRoleImpact: mocks.impact, savePlatformRole: mocks.saveRole, createPlatformAccount: mocks.create, resetPlatformAccountPassword: mocks.resetPassword, claimIdentityCredential: mocks.claim, readPlatformAccountPassword: mocks.accountPassword,
   fetchIdentityOperation: mocks.operation, previewPlatformIdentity: mocks.preview, reconcileIdentityOperation: mocks.reconcile, retryIdentityOperation: mocks.retry,
 }));
 
 vi.mock('@/lib/teaching-api', async original => ({ ...await original<typeof import('@/lib/teaching-api')>(), readTeachingLearnerPassword: mocks.learnerPassword }));
 
+import { AdminApiError } from '@/lib/admin-api';
 import { AuthorizationRoleDetailScreen } from './authorization-role-detail-screen';
 import { AuthorizationRolesScreen } from './authorization-roles-screen';
 import { IdentityOperationPanel } from './identity-operation-panel';
@@ -145,7 +146,7 @@ describe('platform account and role safety flows', () => {
     render(<IdentityOperationPanel operation={operation({ credentialAvailable: true })} token="token" writable onUpdate={vi.fn()} onNotice={vi.fn()} />);
     expect(mocks.claim).not.toHaveBeenCalled(); expect(screen.queryByDisplayValue('private-password')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
-    const password = await screen.findByLabelText('new-teacher的平台最近设置的密码');
+    const password = await screen.findByLabelText('new-teacher的密码');
     expect(password).toHaveProperty('type', 'password');
     fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
     await waitFor(() => expect(screen.queryByDisplayValue('private-password')).toBeNull());
@@ -295,7 +296,7 @@ describe('platform account and role safety flows', () => {
       assignments: [], classes: [], createdAt: '2026-11-13T00:00:00.000Z', modules: ['workbench'], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [] };
     mocks.detail.mockResolvedValue(account);
     render(<PlatformAccountDetailDialog id="admin" actorId="admin" token="token" writable roles={[role]} onClose={vi.fn()} onChanged={vi.fn()} onNotice={vi.fn()} />);
-    expect(await screen.findByRole('button', { name: '重设密码' })).toHaveProperty('disabled', true);
+    expect(await screen.findByRole('button', { name: '重置密码' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('button', { name: '停用账号' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('link', { name: '前往个人账号' }).getAttribute('href')).toBe('/admin/account');
   });
@@ -438,6 +439,47 @@ describe('platform account and role safety flows', () => {
     await waitFor(() => expect(mocks.audit).toHaveBeenLastCalledWith(expect.any(String), 'token',
       expect.objectContaining({ from: undefined, to: undefined }), expect.any(AbortSignal)));
     expect(screen.getByRole('button', { name: '时间范围' })).toBe(trigger);
+  });
+
+  it('unlocks the password input and permits resubmitting after a synchronous 400 and absent operation 404', async () => {
+    const account: PlatformAccountDetail = {
+      ...accountRow,
+      modules: ['teaching'],
+      operations: [],
+      lastAudit: [],
+      availableClasses: [],
+      accessBlockReasons: [],
+    };
+    mocks.detail.mockResolvedValue(account);
+    mocks.resetPassword
+      .mockRejectedValueOnce(new AdminApiError(400, '密码未满足策略，请修改后重试。'))
+      .mockResolvedValueOnce(operation({ id: 'op-reset-ok', kind: 'password', credentialAvailable: true, allowedActions: ['credential'] }));
+    mocks.operation.mockRejectedValueOnce(new AdminApiError(404, '操作不存在。'));
+    mocks.claim.mockResolvedValueOnce({
+      operationId: 'op-reset-ok',
+      userId: account.id,
+      username: account.loginUsername,
+      password: 'FixedStrong!2026',
+      passwordSetAt: '2026-12-17T02:28:00.000Z',
+      passwordMeaning: 'platform_last_set',
+    });
+
+    render(<PlatformAccountDetailDialog id={account.id} actorId="admin" token="token" writable roles={[role]} initialAction="password" onClose={vi.fn()} onChanged={vi.fn()} onNotice={vi.fn()} />);
+    const input = await screen.findByLabelText('新密码') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'bad-policy-pw' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }));
+
+    await screen.findByText('密码未满足策略，请修改后重试。');
+    expect(input.disabled).toBe(false);
+    expect(screen.getByRole('button', { name: '确认重置' })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'FixedStrong!2026' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }));
+
+    await screen.findByText('密码已重置');
+    await screen.findByDisplayValue('FixedStrong!2026');
+    expect(mocks.resetPassword).toHaveBeenCalledTimes(2);
+    expect(mocks.resetPassword.mock.calls[1][3].operationId).not.toBe(mocks.resetPassword.mock.calls[0][3].operationId);
   });
 
   it('drops secrets and unknown fields from audit differences', () => {

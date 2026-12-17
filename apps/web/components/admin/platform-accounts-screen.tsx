@@ -304,7 +304,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
                         <DropdownMenuItem disabled={!context.writable || !account.learnerActions?.viewPassword} onSelect={() => setLearnerAction({ kind: 'viewPassword', account })}>查看密码</DropdownMenuItem>
                         <DropdownMenuItem disabled={!canEdit} onSelect={() => openDetail(moreId, 'edit')}>编辑</DropdownMenuItem>
                       </> : <DropdownMenuItem onSelect={() => openDetail(moreId)}>用户详情</DropdownMenuItem>}
-                      <DropdownMenuItem disabled={!canChangeIdentity || Boolean(account.accessIssue) || state !== '有效' && state !== '启用'} onSelect={() => openDetail(moreId, 'password')}>重设密码</DropdownMenuItem>
+                      <DropdownMenuItem disabled={!canChangeIdentity || Boolean(account.accessIssue) || state !== '有效' && state !== '启用'} onSelect={() => openDetail(moreId, 'password')}>重置密码</DropdownMenuItem>
                       <DropdownMenuItem disabled={!canChangeStatus} onSelect={() => openDetail(moreId, statusAction)}>{statusAction === 'disabled' ? '停用账号' : '启用账号'}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -315,9 +315,10 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
       </AdminPaginatedList>
     </AdminListToolbar>
     {learnerView && learnerAction && token && workspaceId && context.writable && (learnerAction.kind === 'viewPassword'
-      ? <AdminDialog open title="查看密码" description={accountTargetLabel(learnerAction.account)} returnFocusId={`account-more-${learnerAction.account.id}`}
-          onOpenChange={open => { if (!open) setLearnerAction(null); }}>
-          <AccountPasswordRecord automatic kind="learner" id={learnerAction.account.id} token={token} workspaceId={workspaceId} onClose={() => setLearnerAction(null)} />
+      ? <AdminDialog open size="standard" title="查看密码" returnFocusId={`account-more-${learnerAction.account.id}`}
+          onOpenChange={open => { if (!open) setLearnerAction(null); }}
+          footer={<Button type="button" variant="outline" onClick={() => setLearnerAction(null)}>关闭</Button>}>
+          <AccountPasswordRecord automatic hideHeaderClose kind="learner" id={learnerAction.account.id} token={token} workspaceId={workspaceId} onClose={() => setLearnerAction(null)} />
         </AdminDialog>
       : <TeachingLearnerAccountDialog action="delete" actorId={context.profile!.id} token={token} workspaceId={workspaceId} isPlatformAdmin
           learner={{ id: learnerAction.account.id, username: accountDisplayUsername(learnerAction.account),

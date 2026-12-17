@@ -14,8 +14,14 @@ import {
   type TeachingLearnerOperation, type TeachingOperationActor,
 } from '@/lib/teaching-api';
 import { AccountPasswordRecord } from './account-password-record';
+import {
+  PasswordResetFailureState,
+  PasswordResetInputField,
+  PasswordResetPendingState,
+  PasswordResetSuccessHeader,
+  validateCustomPassword,
+} from './password-reset-controls';
 import { AdminDialog } from './shared/admin-dialog';
-import { AdminFormField } from './shared/admin-form-field';
 import { AdminNotice } from './shared/admin-notice';
 import { useAccountDraft } from './use-account-draft';
 import { teachingErrorMessage } from './teaching-workspace-scope';
@@ -58,11 +64,14 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [canResendOriginal, setCanResendOriginal] = useState(false);
   const [revoked, setRevoked] = useState(false);
+  const [poll, setPoll] = useState(0);
   const operationId = useRef(initialOperation?.id ?? null);
   const originalSubmission = useRef<{ userId: string; action: TeachingLearnerAccountAction;
     input: { operationId: string; expectedVersion: number; password?: string } } | null>(null);
   const request = useRef<AbortController | null>(null);
   const notified = useRef<string | null>(null);
+  const isPasswordResetFlow = !initialOperation && action === 'resetPassword';
+  const passwordError = validateCustomPassword(password);
   const draft = useAccountDraft(Boolean(password) && (!operationId.current || Boolean(operation?.credentialRecoveryRequired)), onClose);
   useEffect(() => () => { request.current?.abort(); originalSubmission.current = null; }, []);
   const loadActions = useCallback(async () => {
@@ -147,11 +156,23 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
 
   async function submit() {
     if (!learner || !capabilities?.allowedActions[action] || operationId.current || busy || revoked) return;
+    if (action === 'resetPassword' && passwordError) return;
     const id = crypto.randomUUID(); operationId.current = id; remember(id);
     originalSubmission.current = { userId: learner.id, action, input: { operationId: id, expectedVersion: capabilities.identityVersion,
       ...(action === 'resetPassword' && password ? { password } : {}) } };
     await run(sendOriginal, true);
     setPassword('');
+  }
+
+  function restartResetInput() {
+    operationId.current = null;
+    originalSubmission.current = null;
+    setOperation(null);
+    setError(null);
+    setUnconfirmed(false);
+    setCanResendOriginal(false);
+    setPassword('');
+    void loadActions();
   }
 
   function sendOriginal(signal: AbortSignal) {
@@ -163,10 +184,254 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
     return updateTeachingLearnerAccountStatus(base, token, userId, { ...input, status: originalAction === 'enable' ? 'active' : 'disabled' }, { workspaceId, signal });
   }
 
+  const pollCallbacks = useRef({ apply, revoke });
+  pollCallbacks.current = { apply, revoke };
+
   useEffect(() => { setSubject(operation?.reconciliation?.subject ?? ''); setIdentityConfirmed(false); }, [operation?.id, operation?.updatedAt]);
+  const isPollingReset = Boolean(
+    isPasswordResetFlow && operation && !revoked && !busy
+    && ['queued', 'running', 'preparing'].includes(operation.state)
+    && !operation.errorCode && !operation.requiresReview && !operation.credentialRecoveryRequired,
+  );
+  useEffect(() => {
+    if (!isPollingReset || !operation) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal: controller.signal })
+        .then(async result => {
+          if (controller.signal.aborted) return;
+          await pollCallbacks.current.apply(result);
+          setPoll(value => value + 1);
+        })
+        .catch(failure => {
+          if (!controller.signal.aborted) {
+            pollCallbacks.current.revoke(failure);
+            setError(teachingErrorMessage(failure instanceof Error ? failure.message : '操作状态查询失败，请重试。', isPlatformAdmin));
+          }
+        });
+    }, 1500);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [isPollingReset, operation?.id, operation?.state, operation?.updatedAt, base, token, workspaceId, isPlatformAdmin, poll]);
+
   const createReconciliation = operation?.type === 'learner_create' && Boolean(operation?.requiresReview);
-  const title = operation ? '学员账号操作回执' : `${learnerAccountActionLabels[action]}学员账号`;
   const currentClass = learner?.classes.find(item => item.current !== false && !item.removedAt);
+  const resetTargetLabel = learner?.username || operation?.username || '学员';
+
+  if (isPasswordResetFlow) {
+    const canViewResetPassword = Boolean(operation?.state === 'completed' && (operation.allowedActions.viewPassword ?? operation.allowedActions.claimCredential) && !revoked);
+    const resetInProgress = Boolean(operation && ['queued', 'running', 'preparing'].includes(operation.state) && !operation.errorCode && !operation.requiresReview && !operation.credentialRecoveryRequired);
+    const resetFooter = (
+      <>
+        <Button type="button" variant="outline" disabled={busy} onClick={draft.close}>
+          {operation || operationId.current || revoked ? '关闭' : '取消'}
+        </Button>
+        {!operation && !operationId.current && !revoked ? (
+          <Button
+            type="submit"
+            form="teaching-learner-reset-password"
+            disabled={busy || loading || !capabilities?.allowedActions.resetPassword || Boolean(passwordError)}
+          >
+            {busy ? '正在重置…' : '确认重置'}
+          </Button>
+        ) : null}
+      </>
+    );
+
+    return (
+      <>
+        <AdminDialog
+          open
+          size="standard"
+          title={`重置密码 · ${resetTargetLabel}`}
+          pending={busy}
+          returnFocusId={returnFocusId}
+          onOpenChange={open => { if (!open) draft.close(); }}
+          footer={resetFooter}
+        >
+          <div className="grid gap-3.5">
+            {error && !operation ? <AdminNotice tone="error">{error}</AdminNotice> : null}
+
+            {!operation && !revoked ? (
+              <form
+                id="teaching-learner-reset-password"
+                className="grid gap-3.5"
+                onSubmit={event => {
+                  event.preventDefault();
+                  void submit();
+                }}
+              >
+                {loading ? <p role="status" className="text-xs text-muted-foreground">正在核验账号权限…</p> : null}
+                {!loading && !capabilities?.allowedActions.resetPassword ? (
+                  <AdminNotice
+                    tone="warning"
+                    actions={!operationId.current ? (
+                      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void loadActions()}>
+                        重新核验账号
+                      </Button>
+                    ) : undefined}
+                  >
+                    {capabilities?.blockedReason || '账号状态或权限已变化，请重新核验。'}
+                  </AdminNotice>
+                ) : null}
+                <PasswordResetInputField
+                  id="learner-reset-password"
+                  value={password}
+                  disabled={busy || Boolean(operationId.current)}
+                  error={passwordError}
+                  onChange={next => {
+                    setPassword(next);
+                    if (error) setError(null);
+                  }}
+                />
+                {unconfirmed && operationId.current ? (
+                  <AdminNotice tone="warning">
+                    提交结果尚未确认，请核验原操作。
+                    <p className="mt-1 break-all font-mono text-xs">{operationId.current}</p>
+                  </AdminNotice>
+                ) : null}
+                {operationId.current ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void run(signal => fetchTeachingLearnerOperation(base, token, operationId.current!, { workspaceId, signal }))}
+                    >
+                      核验原操作
+                    </Button>
+                    {canResendOriginal ? (
+                      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run(sendOriginal, true)}>
+                        重新发送原请求
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </form>
+            ) : null}
+
+            {operation ? (
+              operation.state === 'completed' ? (
+                <div className="grid gap-3.5">
+                  <PasswordResetSuccessHeader timestamp={canViewResetPassword ? undefined : (operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt)} />
+                  {canViewResetPassword ? (
+                    <AccountPasswordRecord
+                      key={`${operation.id}:${token}:${workspaceId}`}
+                      kind="learner-operation"
+                      id={operation.id}
+                      token={token}
+                      workspaceId={workspaceId}
+                      automatic
+                      hideHeaderClose
+                      onDenied={failure => {
+                        revoke(failure);
+                        setError(teachingErrorMessage(failure.message, isPlatformAdmin));
+                      }}
+                    />
+                  ) : (
+                    <p className="text-sm text-muted-foreground">密码已重置，原会话已退出。当前账号无密码查看权限。</p>
+                  )}
+                </div>
+              ) : resetInProgress ? (
+                <div className="grid gap-3">
+                  {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
+                  <PasswordResetPendingState
+                    busy={busy}
+                    onRefresh={() => void run(signal => fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}
+                  />
+                </div>
+              ) : (
+                <div className="grid gap-3.5">
+                  <PasswordResetFailureState
+                    message={error || operation.message || '密码重置未完成，请重试。'}
+                    operationId={operation.id}
+                    actions={
+                      <>
+                        {operation.state === 'failed' ? (
+                          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={restartResetInput}>
+                            重新输入
+                          </Button>
+                        ) : null}
+                        {!['completed', 'failed', 'superseded'].includes(operation.state) ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || revoked}
+                            onClick={() => void run(signal => fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}
+                          >
+                            刷新状态
+                          </Button>
+                        ) : null}
+                        {operation.allowedActions.retry && !operation.credentialRecoveryRequired ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || revoked}
+                            onClick={() => void run(signal => retryTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}
+                          >
+                            重试
+                          </Button>
+                        ) : null}
+                        {operation.allowedActions.reconcile && operation.updatedAt && !operation.credentialRecoveryRequired ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || revoked}
+                            onClick={() => void run(signal => reconcileTeachingLearnerOperation(base, token, operation.id, { expectedUpdatedAt: operation.updatedAt! }, { workspaceId, signal }))}
+                          >
+                            核验原身份并继续
+                          </Button>
+                        ) : null}
+                      </>
+                    }
+                  />
+                  {operation.credentialRecoveryRequired && operation.allowedActions.regenerateCredential && operation.updatedAt ? (
+                    <div className="grid gap-3">
+                      <PasswordResetInputField
+                        id="learner-recovery-password"
+                        value={password}
+                        disabled={busy || revoked}
+                        error={passwordError}
+                        hint="原密码结果未确认，重新设置将覆盖当前密码。"
+                        onChange={setPassword}
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy || revoked || Boolean(passwordError)}
+                          onClick={() => {
+                            void run(
+                              signal => reconcileTeachingLearnerOperation(
+                                base,
+                                token,
+                                operation.id,
+                                { expectedUpdatedAt: operation.updatedAt!, resetExpiredCredential: true, ...(password ? { password } : {}) },
+                                { workspaceId, signal },
+                              ),
+                              true,
+                            );
+                          }}
+                        >
+                          重新生成密码并继续
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )
+            ) : null}
+          </div>
+        </AdminDialog>
+        {draft.confirmation}
+      </>
+    );
+  }
+
+  const title = operation ? '学员账号操作回执' : `${learnerAccountActionLabels[action]}学员账号`;
   return <>
     <AdminDialog open title={title} pending={busy} returnFocusId={returnFocusId} onOpenChange={open => { if (!open) draft.close(); }} footer={<>
       <Button variant="outline" disabled={busy} onClick={draft.close}>
@@ -192,12 +457,6 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
           {!loading && !operationId.current ? <Button variant="outline" disabled={busy} onClick={() => void loadActions()}>
             重新核验账号
           </Button> : null}
-          {action === 'resetPassword' ? <AdminFormField label="新密码（可选）" htmlFor="learner-reset-password"
-            hint="留空生成随机密码。成功后可查看、复制或下载平台保存的密码。">
-            <Input id="learner-reset-password" aria-label="学员新密码" type="password" autoComplete="new-password"
-              maxLength={256} disabled={busy || Boolean(operationId.current)} value={password}
-              onChange={event => setPassword(event.target.value)} />
-          </AdminFormField> : null}
           {action === 'disable' ? <p className="text-sm">禁用后将立即停止该学员的新业务访问，并同步身份服务及撤销登录会话。</p> : null}
           {action === 'enable' ? <p className="text-sm">仅恢复本班已记录的教师禁用；其他已记录的访问限制仍会阻止启用。</p> : null}
           {action === 'delete' && capabilities ? <div className="grid gap-2 text-sm" aria-label="删除账号影响">
@@ -240,12 +499,15 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
               ? '本次重置尚未执行，继续时将重新生成密码并替换当前密码。'
               : '原密码结果未确认，重新设置将覆盖当前密码。'}
           </AdminNotice> : null}
-          {operation.credentialRecoveryRequired && operation.allowedActions.regenerateCredential ? <AdminFormField
-            label="新密码（可选）" htmlFor="learner-recovery-password"
-            hint="留空重新生成随机密码，成功后可查看、复制或下载新密码。">
-            <Input id="learner-recovery-password" aria-label="学员新密码" type="password" autoComplete="new-password"
-              maxLength={256} disabled={busy || revoked} value={password} onChange={event => setPassword(event.target.value)} />
-          </AdminFormField> : null}
+          {operation.credentialRecoveryRequired && operation.allowedActions.regenerateCredential ? <PasswordResetInputField
+            id="learner-recovery-password"
+            ariaLabel="学员新密码"
+            value={password}
+            disabled={busy || revoked}
+            error={passwordError}
+            hint="留空重新生成随机密码，成功后可直接查看或复制。"
+            onChange={setPassword}
+          /> : null}
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" disabled={busy || revoked}
               onClick={() => void run(signal => fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}>
@@ -260,7 +522,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
               核验原身份并继续
             </Button> : null}
             {operation.allowedActions.regenerateCredential && operation.credentialRecoveryRequired && operation.updatedAt ? <Button
-              disabled={busy || revoked} onClick={() => {
+              disabled={busy || revoked || Boolean(passwordError)} onClick={() => {
                 void run(signal => reconcileTeachingLearnerOperation(base, token, operation.id,
                   { expectedUpdatedAt: operation.updatedAt!, resetExpiredCredential: true, ...(password ? { password } : {}) },
                   { workspaceId, signal }), true);
@@ -279,7 +541,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
             请将本页操作编号交给管理员核验。处理后点击“刷新操作状态”查看结果。
           </AdminNotice> : null}
         </> : null}
-        {operation?.state === 'completed' && (operation.allowedActions.viewPassword ?? operation.allowedActions.claimCredential) && !revoked ? <AccountPasswordRecord key={`${operation.id}:${token}:${workspaceId}`} kind="learner-operation" id={operation.id} token={token} workspaceId={workspaceId} automatic onDenied={failure => { revoke(failure); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }} /> : null}
+        {operation?.state === 'completed' && (operation.allowedActions.viewPassword ?? operation.allowedActions.claimCredential) && !revoked ? <AccountPasswordRecord key={`${operation.id}:${token}:${workspaceId}`} kind="learner-operation" id={operation.id} token={token} workspaceId={workspaceId} automatic hideHeaderClose onDenied={failure => { revoke(failure); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }} /> : null}
       </div>
     </AdminDialog>
     {draft.confirmation}

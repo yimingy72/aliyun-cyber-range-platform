@@ -164,7 +164,6 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
       open
       size="standard"
       title="查看密码"
-      description={passwordTarget.teacher.displayName ? `${passwordTarget.teacher.displayName}（${passwordTarget.teacher.username}）` : passwordTarget.teacher.username}
       returnFocusId={passwordTarget.returnFocusId}
       onOpenChange={open => { if (!open) setPasswordTarget(null); }}
       footer={<Button type="button" variant="outline" onClick={() => setPasswordTarget(null)}>关闭</Button>}
@@ -184,8 +183,16 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
         onClose={() => setPasswordTarget(null)}
       />
     </AdminDialog> : null}
-    {action && session.token && workspaceId && allowed ? <TeacherAccountDialog action={action} token={session.token} workspaceId={workspaceId}
-      writable={writable} onClose={() => setAction(null)} onUpdate={() => void reload()} onNotice={setNotice} /> : null}
+    {action && session.token && workspaceId && allowed ? <TeacherAccountDialog
+      key={action.kind === 'create' ? 'create' : action.kind === 'receipt' ? `receipt:${action.operationId}` : `${action.kind}:${action.teacher.id}`}
+      action={action}
+      token={session.token}
+      workspaceId={workspaceId}
+      writable={writable}
+      onClose={() => setAction(null)}
+      onUpdate={() => void reload()}
+      onNotice={setNotice}
+    /> : null}
   </section></div>;
 }
 

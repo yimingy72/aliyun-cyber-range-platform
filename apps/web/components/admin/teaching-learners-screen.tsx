@@ -533,12 +533,25 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       open
       size="standard"
       title="查看密码"
-      description={passwordTarget.learner.username}
       returnFocusId={passwordTarget.returnFocusId}
       onOpenChange={open => { if (!open) setPasswordTarget(null); }}
       footer={<Button type="button" variant="outline" onClick={() => setPasswordTarget(null)}>关闭</Button>}
     >
-      <AccountPasswordRecord automatic hideHeaderClose kind="learner" id={passwordTarget.learner.id} token={session.token} workspaceId={workspaceId} onClose={() => setPasswordTarget(null)} />
+      <AccountPasswordRecord
+        automatic
+        hideHeaderClose
+        kind="learner"
+        id={passwordTarget.learner.id}
+        token={session.token}
+        workspaceId={workspaceId}
+        onResetPassword={writableWorkspace && passwordTarget.learner.accountActions?.allowedActions.resetPassword ? () => {
+          const target = passwordTarget.learner;
+          const focusId = passwordTarget.returnFocusId;
+          setPasswordTarget(null);
+          setAccountTarget({ learner: target, action: 'resetPassword', returnFocusId: focusId });
+        } : undefined}
+        onClose={() => setPasswordTarget(null)}
+      />
     </AdminDialog> : null}
     {renameTarget && session.token && workspaceId ? <TeachingLearnerRenameDialog
       key={renameTarget.learner.id}

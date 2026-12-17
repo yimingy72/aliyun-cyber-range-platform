@@ -115,11 +115,13 @@ describe('UI02 account identification', () => {
     expect(mocks.password).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('menuitem', { name: '查看密码' }));
     const dialog = await screen.findByRole('dialog', { name: '查看密码' });
-    await within(dialog).findByLabelText('张同学的平台最近设置的密码');
+    await within(dialog).findByLabelText('张同学的密码');
     expect(within(dialog).getByText('攻防二班')).toBeTruthy();
+    expect(within(dialog).queryByText('平台最近设置的密码')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: '下载账号密码' })).toBeNull();
     expect(mocks.password).toHaveBeenCalledWith(expect.any(String), 'token', 'two', { workspaceId: 'space-a', signal: expect.any(AbortSignal) });
     expect(mocks.detail).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole('button', { name: '关闭密码' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
     expect(new URLSearchParams(window.location.search).get('search')).toBe('张');
     expect(new URLSearchParams(window.location.search).get('pageSize')).toBe('50');
     expect(new URLSearchParams(window.location.search).get('classId')).toBe('class-two');
