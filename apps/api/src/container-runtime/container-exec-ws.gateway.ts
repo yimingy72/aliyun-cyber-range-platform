@@ -6,6 +6,10 @@ import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/co
 import { HttpAdapterHost } from '@nestjs/core';
 
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import {
+  ensureSelectiveHttpUpgradePolicy,
+  isWebSocketUpgradeRequest,
+} from '../bootstrap/http-upgrade-policy';
 import { PrismaService } from '../database/prisma.service';
 import { ContainerExecTerminalService } from './container-exec-terminal.service';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
@@ -16,6 +20,12 @@ const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_FRAME_BYTES = 64 * 1024;
 const WS_PATH_REGEX = /^\/ws\/openstack\/containers\/([^/]+)\/exec(?:\?.*)?$/;
 const PROTOCOL_TOKEN_PREFIX = 'cexec-token.';
+
+export function isContainerExecWebSocketUpgradeRequest(
+  req: Pick<IncomingMessage, 'method' | 'url' | 'headers'>,
+): boolean {
+  return isWebSocketUpgradeRequest(req) && WS_PATH_REGEX.test(req.url ?? '');
+}
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
@@ -295,9 +305,14 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
     if (!httpServer || typeof httpServer.on !== 'function') {
       return;
     }
+    ensureSelectiveHttpUpgradePolicy(httpServer, isContainerExecWebSocketUpgradeRequest);
     httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex) => {
-      const url = req.url ?? '';
-      if (!WS_PATH_REGEX.test(url)) return;
+      if (!isContainerExecWebSocketUpgradeRequest(req)) {
+        if (typeof httpServer.listenerCount === 'function' && httpServer.listenerCount('upgrade') <= 1) {
+          writeHttpRejection(socket, 404, 'Not Found');
+        }
+        return;
+      }
       void this.handleUpgrade(req, socket);
     });
   }

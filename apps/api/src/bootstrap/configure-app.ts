@@ -1,7 +1,11 @@
+import type { Server } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
+import { ensureSelectiveHttpUpgradePolicy } from './http-upgrade-policy';
+
 export function configureApp(app: INestApplication) {
+  ensureSelectiveHttpUpgradePolicy(app.getHttpServer?.() as Server | undefined);
   // Compiled topologies carry the graph, scripts and provision specs together.
   (app as NestExpressApplication).useBodyParser('json', { limit: 8 * 1024 * 1024 });
   app.useGlobalPipes(
