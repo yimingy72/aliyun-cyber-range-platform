@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -66,6 +67,7 @@ public final class PlatformBrowserLoginFactory extends UsernamePasswordFormFacto
         private static final String STAFF = "platform-staff";
         private static final String CHOICES = "platform-browser-choices";
         private static final HttpClient HTTP = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(3)).build();
 
         BrowserLogin(KeycloakSession session) {
@@ -95,9 +97,12 @@ public final class PlatformBrowserLoginFactory extends UsernamePasswordFormFacto
                     context.challenge(Response.ok(Map.of(
                         "options", options.size() > 1 ? options.stream().map(Option::label).toList() : List.of(),
                         "action", action))
-                        .type("application/json").header("Cache-Control", "no-store").build());
+                        .type(MediaType.APPLICATION_JSON).header("Cache-Control", "no-store").build());
                 } catch (DirectoryUnavailable error) {
-                    context.challenge(Response.status(error.status).header("Cache-Control", "no-store").build());
+                    context.challenge(Response.status(error.status)
+                        .type(MediaType.APPLICATION_JSON)
+                        .entity(Map.of("error", error.status == 429 ? "rate_limited" : "unavailable"))
+                        .header("Cache-Control", "no-store").build());
                 }
                 return;
             }
