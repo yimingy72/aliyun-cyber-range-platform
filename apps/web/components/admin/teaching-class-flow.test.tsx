@@ -139,7 +139,7 @@ describe('R0.3 class workflow', () => {
     mocks.remove.mockResolvedValueOnce({});
     fireEvent.keyDown(screen.getByRole('button', { name: '班级“中文培训班”的更多操作' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: '删除班级' }));
-    expect(screen.getByRole('dialog', { name: '删除班级' }).textContent).toContain('本班进行中的作答将中断，学员账号、答卷和历史成绩保留');
+    expect(screen.getByRole('dialog', { name: '删除班级' }).textContent).toContain('停止本班登录与考核，历史成绩保留');
     fireEvent.click(within(screen.getByRole('dialog', { name: '删除班级' })).getByRole('button', { name: '删除班级' }));
     const error = await screen.findByText(message);
     expect(screen.getAllByText(message)).toHaveLength(1);

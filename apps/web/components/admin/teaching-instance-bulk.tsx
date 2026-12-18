@@ -66,12 +66,12 @@ async function runByInstance(items: Target[], signal: AbortSignal, processItem: 
 function wireAction(action: Action) { return action === 'node_reboot' ? 'reboot' : action; }
 function isNodeAction(action: Action) { return action === 'start' || action === 'stop' || action === 'node_reboot'; }
 function impact(action: Action) {
-  if (action === 'cancel_schedule') return '将取消清单里尚未执行的预约，已经变更的预约需要重新核对。';
-  if (action === 'expiry') return '缩短回收时间会提前结束学员的使用，延长时间受本轮作答、班级和任务期限限制。';
-  if (action === 'schedule_stop' || action === 'schedule_resume') return '到点会再次核对学生的使用期限和当前授权。已有预约将由新时间替换。';
-  if (action === 'release') return '回收会删除所选环境及其中的文件，学员已提交的答案保留。';
-  if (action === 'resume' || action === 'start') return '将启动所选主机并继续计费，学员作答时间照常。';
-  return '所选主机的连接会中断，学员未保存的工作可能丢失。';
+  if (action === 'cancel_schedule') return '将取消所选未执行预约。';
+  if (action === 'expiry') return '到点将自动销毁，修改不重启实例。';
+  if (action === 'schedule_stop' || action === 'schedule_resume') return '已有预约将被新时间替换。';
+  if (action === 'release') return '回收后数据不可恢复，已交答案保留。';
+  if (action === 'resume' || action === 'start') return '将启动所选主机。';
+  return '将中断所选主机连接。';
 }
 
 function receiptText(status: string) {

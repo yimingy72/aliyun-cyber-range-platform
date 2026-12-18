@@ -198,7 +198,7 @@ function TeachingClassesContent({ context, initialQuery, routeReady }: { context
       if (target && canAccessAdminPath(profile, '/admin/workbench', { workspaceId })) router.replace(target, { scroll: false });
     }} onCreated={row => { invalidateCatalog(); setShowCreate(false); createOrigin.current = null; router.push(teachingClassHref(row.id, returnTo, 'learners')); }} /> : null}
     <ConfirmActionDialog open={Boolean(pendingDelete)} title="删除班级"
-      description={pendingDelete ? `确认删除“${pendingDelete.name}”？将解除${pendingDelete.learnerCount == null ? '当前学员' : `当前 ${pendingDelete.learnerCount} 位学员`}的班级关系，停止本班登录和考核。本班进行中的作答将中断，学员账号、答卷和历史成绩保留。` : ''}
+      description={pendingDelete ? `删除“${pendingDelete.name}”后将停止本班登录与考核，历史成绩保留。` : ''}
       confirmLabel="删除班级" pending={busy} onOpenChange={open => { if (!open) setPendingDelete(null); }} onConfirm={() => { if (pendingDelete) void run(() => deleteTeachingClass(apiBaseUrl, session.token!, pendingDelete.id, { workspaceId }), () => { setPendingDelete(null); setNotice('班级已删除，学员账号和历史记录保留。'); }); }} />
     {classSheet && session.token && workspaceId ? <TeachingClassDetailDialog key={classSheet.row.id} classRow={classSheet.row} initialTab={classSheet.mode === 'teachers' ? 'teachers' : undefined} returnFocusId={`class-more-${classSheet.row.id}`} token={session.token} profile={profile} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} writable={writableWorkspace} onClose={() => setClassSheet(null)} onChanged={() => { void reload(); }} onNotice={setNotice} /> : null}
   </section></div>;
@@ -258,7 +258,7 @@ function TeachingClassCreateDialog({ token, workspaceId, actorId, isPlatformAdmi
   }
   return <><TeachingConfigSheet title="创建班级" returnFocusId="create-teaching-class" pending={pending} onClose={leave.close} footer={<><Button variant="outline" disabled={pending} onClick={leave.close}>取消</Button><Button disabled={pending || !writable || !submitted && (!name.trim() || !expiry || expiry.getTime() <= Date.now() || mustChooseTeacher && !teachers.length)} onClick={() => void create()}>{pending ? '正在创建…' : submitted ? '恢复本次创建' : '创建班级'}</Button></>}><div className="grid gap-4">
     {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
-    {submitted ? <AdminNotice tone="warning">本次创建已提交，结果待确认。恢复将核验同一次请求，可关闭后重新进入。</AdminNotice> : null}
+    {submitted ? <AdminNotice tone="warning">创建已提交，结果待确认。</AdminNotice> : null}
     <AdminFormField htmlFor="new-class-name" label="班级名称" required><Input id="new-class-name" aria-label="班级名称" maxLength={80} disabled={pending || Boolean(submitted)} value={name} onChange={event => setName(event.target.value)} /></AdminFormField>
     <div className="grid items-start gap-4 sm:grid-cols-2">
       <AdminFormField htmlFor="new-class-expiry" label="到期时间" required><DateTimePicker id="new-class-expiry" aria-label="班级到期时间" disabled={pending || Boolean(submitted)} value={expiresAt} onValueChange={setExpiresAt} /></AdminFormField>

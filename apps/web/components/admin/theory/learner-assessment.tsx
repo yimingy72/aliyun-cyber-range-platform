@@ -441,7 +441,7 @@ function TaskEntry({ id }: { id: string }) {
               {row.canStart && availableSeconds !== null && Number.isFinite(availableSeconds) && <p>
                 按 {dateLabel(row.serverNow)} 的服务器时间估算，可用 {availableDurationLabel(availableSeconds)}。
               </p>}
-              <p>确认后立即开始计时。截止取个人答题时长、考核结束和班级到期中的最早时间。</p>
+              <p>确认后立即开始计时。</p>
               {!row.canStart && <p role="status">{learnerTaskMessage(row)}</p>}
               <ErrorMessage message={mutation.error} retry={task.retry} />
             </div>

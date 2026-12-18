@@ -161,7 +161,7 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
     <div className={batchId ? 'flex min-h-0 flex-1 flex-col gap-3' : 'grid gap-3'}>
       {error && (!batchId || batch) ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       {!batchId && !revoked ? <>
-        <p className="text-sm">共 {learners.length} 名学员，每人生成独立随机密码。成功后可按权限查看、复制或下载。</p>
+        <p className="text-sm">共 {learners.length} 名学员，每人生成独立随机密码。</p>
         <div className={`admin-table-scroll max-h-64 ${styles.list}`} role="region" aria-label="所选学员" tabIndex={0}><AdminDataTable label="确认重置名单" columns={confirmationColumns}>{tableColumns => learners.map(learner => <TableRow key={learner.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
           <span className="whitespace-normal wrap-anywhere">{column.id === 'username' ? learner.username : learner.classes.find(item => item.current !== false && !item.removedAt)?.name || '待分班'}</span>
         </AdminDataTableCell>)}</TableRow>)}</AdminDataTable></div>
@@ -197,7 +197,7 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
         </> : null}
         {passwordsOpen && selected.length ? <div ref={passwordSection} tabIndex={-1}><AccountPasswordRecord kind="password-reset-batch" id={batchId} token={token} workspaceId={workspaceId} operationIds={selected} automatic onClose={() => setPasswordsOpen(false)}
           onDenied={() => { setSelected([]); setPasswordsOpen(false); setRefresh(value => value + 1); }} /></div> : null}
-        <p className="text-xs text-muted-foreground">关闭后已受理操作继续执行。需要再查看时，打开本批学员详情，在“账号操作记录”中查看该批结果。</p>
+        <p className="text-xs text-muted-foreground">关闭窗口不影响后台执行。</p>
       </> : null}
     </div>
   </AdminDialog>;

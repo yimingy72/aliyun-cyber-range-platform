@@ -65,7 +65,7 @@ export function IdentityOperationReconcileDialog({ operation, token, writable, o
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   return <AdminDialog open title="核验并继续" size="wide" pending={busy} onOpenChange={open => { if (!open) onClose(); }}
-    description="读取并核对真实身份与当前角色后，继续原账号操作。不会重新创建或更换已确认的身份。"
+    description="核对真实身份后继续原操作。"
     footer={<><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy || !ready} onClick={() => void submit()}>{busy ? '正在处理…' : '确认核验并继续'}</Button></>}>
     <div className="grid gap-4">{!canReconcile ? <AdminNotice tone="warning">当前操作已不允许核验继续，请关闭并刷新原操作。</AdminNotice> : null}{error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       <label className="grid gap-1 text-sm">身份编号（Keycloak subject）<div className="flex gap-2"><Input aria-label="核验身份编号" className="font-mono" value={subject} readOnly={Boolean(snapshot.subject)} disabled={busy} maxLength={192} onChange={event => { setSubject(event.target.value); setPreview(null); setConfirmed(false); }} /><Button variant="outline" disabled={busy || !canReconcile || !subject.trim()} onClick={() => void inspect()}>读取并核对</Button></div></label>
@@ -76,8 +76,8 @@ export function IdentityOperationReconcileDialog({ operation, token, writable, o
           const role = roles.find(item => item.key === grant.roleKey);
           return <div className="grid gap-1 text-sm" key={`${grant.roleKey}:${grant.scopeType}:${grant.scopeId}`}><span className="font-medium">{role?.name ?? '角色已不存在'} · {scopeLabels[grant.scopeType]}</span><span className="text-xs text-muted-foreground">{role?.permissions.map(key => catalog.find(item => item.key === key)?.label ?? '待更新功能').join('、')}</span></div>;
         })}{!validRoles ? <AdminNotice tone="error">原角色已删除或范围不再适用。请调整角色定义后，关闭并刷新原操作重新核验。</AdminNotice> : null}</section> : null}
-        {external ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="核验外部停用原因" checked={confirmExternal} disabled={busy} onCheckedChange={value => setConfirmExternal(value === true)} /><span>我已核验外部停用原因，明确同意解除此次外部停用。</span></label> : null}
-        <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认核验结果" checked={confirmed} disabled={busy || !canReconcile || !validIdentity || !validRoles} onCheckedChange={value => setConfirmed(value === true)} /><span>我已核对真实身份、目标账号与角色范围，确认继续原操作。核验已有身份不代表知晓原密码。</span></label>
+        {external ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="核验外部停用原因" checked={confirmExternal} disabled={busy} onCheckedChange={value => setConfirmExternal(value === true)} /><span>确认解除外部停用。</span></label> : null}
+        <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认核验结果" checked={confirmed} disabled={busy || !canReconcile || !validIdentity || !validRoles} onCheckedChange={value => setConfirmed(value === true)} /><span>确认核对无误并继续原操作。</span></label>
       </> : null}
     </div>
   </AdminDialog>;

@@ -2392,6 +2392,10 @@ button.admin-page-header-metric[aria-pressed="true"] {
   background: var(--card);
 }
 
+.admin-dialog-header + .admin-dialog-footer {
+  border-top: 0;
+}
+
 .template-switch-cidr-block {
   grid-column: 1 / -1;
 }

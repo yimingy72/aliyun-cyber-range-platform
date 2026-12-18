@@ -2587,7 +2587,6 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
 
           {collectDraft ? (
             <AdminDialog open title="收录到平台" size="compact"
-              description="仅在平台生效，不修改云端镜像。"
               pending={pendingActionKeys.includes(`collect:${collectDraft.snapshot.id}`)}
               onOpenChange={open => { if (!open && !collectSubmittingRef.current) setCollectDraft(null); }}
               footer={<>
@@ -2622,7 +2621,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             <AdminDialog
               open
               title={deletingTag ? '确认删除镜像标签' : '管理镜像标签'}
-              description={deletingTag ? `删除“${deletingTag.name}”及当前账号下所有镜像的此标签关联，镜像和云资源会保留。` : undefined}
+              description={deletingTag ? `删除标签“${deletingTag.name}”，不影响镜像本身。` : undefined}
               pending={pendingActionKeys.includes('delete:platform-image-tag')}
               onOpenChange={(open) => { if (!open) { setTagManagerOpen(false); setDeletingTag(null); setTagManagerError(''); } }}
               footer={deletingTag ? <>
@@ -2644,13 +2643,6 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           {imageImportDraft ? (
             <ImageCenterDialog
               size={isOpenStack ? 'wide' : 'standard'}
-              description={
-                isOpenStack
-                  ? hasSwiftObjectStorage
-                    ? '将使用 OpenStack Swift SLO 分段临时链接断点续传，合并后导入 Glance。'
-                    : '当前环境未启用 Swift 对象存储，将自动通过服务端流式直传至 OpenStack Glance。'
-                  : undefined
-              }
               footer={
                 <>
                   <Button disabled={pendingActionKeys.includes('create:image-import')} type="button" variant="outline" onClick={closeImageImportDialog}>
@@ -2677,12 +2669,6 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                   void handleSubmitImageImport();
                 }}
               >
-                {!isOpenStack ? (
-                  <p className="image-import-dialog-copy">
-                    {(!workspace || canManageCloud) && <>文件会直接上传到已配置的私有 {objectStorageName} Bucket，再由{providerName}导入为自定义镜像。</>}
-                    主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。
-                  </p>
-                ) : null}
                 <fieldset className={cn('grid gap-3 border-0 p-0', isOpenStack ? 'sm:grid-cols-2' : 'gap-4')} disabled={pendingActionKeys.includes('create:image-import')}>
                   <div className={cn('grid min-w-0 gap-1.5', isOpenStack ? 'sm:col-span-2' : undefined)}>
                     <Label htmlFor="image-import-file">系统盘镜像文件</Label>
@@ -2706,7 +2692,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                       }}
                       required
                     />
-                    <small>{isOpenStack ? '支持 QCOW2、RAW、VMDK、VHD、ISO 格式。' : '仅支持 QCOW2、RAW、VHD；首期只导入系统盘。'}</small>
+                    <small className="text-xs text-muted-foreground">{isOpenStack ? '支持 QCOW2、RAW、VMDK、VHD、ISO。' : '支持 QCOW2、RAW、VHD。'}</small>
                   </div>
                   <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-name">镜像名</Label>
@@ -2746,7 +2732,6 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                   {provider === 'tencent_cloud' ? <div className="grid gap-1.5">
                     <Label htmlFor="image-import-os-version">操作系统版本</Label>
                     <Input aria-label="上传镜像操作系统版本" id="image-import-os-version" value={imageImportDraft.osVersion} onChange={(event) => updateImageImportDraft({ osVersion: event.target.value })} placeholder="填写镜像实际系统版本" required />
-                    <p className="text-sm text-muted-foreground">发行版和版本须与镜像一致，提交后由腾讯云核验支持矩阵。</p>
                   </div> : null}
                   <div className="grid min-w-0 gap-1.5">
                     <Label htmlFor="image-import-architecture">架构</Label>
@@ -2842,7 +2827,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           {confirmState?.type === 'unpublish-platform' ? (
             <AdminConfirmationDialog
               confirmLabel="确认回退为私有"
-              description={`“${confirmState.asset.displayName}”将从平台镜像列表移除，镜像仍保留在所有者的“我的镜像”。`}
+              description={`从平台列表移除“${confirmState.asset.displayName}”，仍保留在我的镜像。`}
               open
               pending={pendingActionKeys.includes(`unpublish:platform:${confirmState.asset.id}`)}
               title="删除(回退为私有)"
@@ -2855,10 +2840,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             <AdminConfirmationDialog
               confirmLabel={confirmState.asset.sourceScope === 'public' ? '确认移除' : '确认删除'}
               description={confirmState.asset.sourceScope === 'public'
-                ? `移除“${confirmState.asset.displayName}”的个人收录，公共云镜像仍保留。`
+                ? `移除“${confirmState.asset.displayName}”的收录，不影响云端镜像。`
                 : isOpenStack
-                  ? `将删除“${confirmState.asset.displayName}”在 OpenStack Glance 中的镜像及其平台记录，并连带清理关联的 Cinder 快照。云端删除不可恢复。`
-                  : `将删除“${confirmState.asset.displayName}”在${providerName}的云镜像及其平台记录。云端删除不可恢复，关联快照保留。`}
+                  ? `删除“${confirmState.asset.displayName}”及关联快照，云端删除不可恢复。`
+                  : `删除“${confirmState.asset.displayName}”的云镜像及记录，删除不可恢复。`}
               open
               pending={pendingActionKeys.includes(`remove:platform:${confirmState.asset.id}`)}
               title={confirmState.asset.sourceScope === 'public' ? '移除镜像收录' : '删除云镜像'}
@@ -2870,7 +2855,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           {confirmState?.type === 'remove-container' ? (
             <AdminConfirmationDialog
               confirmLabel="确认删除"
-              description={`删除“${confirmState.asset.displayName}”后会将其移出平台收录目录，不会删除仓库中的原始镜像。`}
+              description={`移出“${confirmState.asset.displayName}”收录，不删除原仓库镜像。`}
               open
               pending={pendingActionKeys.includes(`remove:container:${confirmState.asset.id}`)}
               title="确认删除容器镜像"
@@ -2881,7 +2866,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
 
           {confirmState?.type === 'delete-custom' ? (
             <AdminDialog
-              description={`镜像：${confirmState.snapshot.sourceImageName}（${confirmState.snapshot.imageId}）。${confirmState.snapshot.status === 'Deleted' ? '云镜像已删除，所属快照仍需单独回收。' : '删除后无法再使用该镜像创建实例。'}`}
+              description={`镜像：${confirmState.snapshot.sourceImageName}（${confirmState.snapshot.imageId}）。${confirmState.snapshot.status === 'Deleted' ? '云镜像已删除，快照需单独回收。' : '删除后不可恢复。'}`}
               open
               pending={pendingActionKeys.includes(`delete:custom:${confirmState.snapshot.id}`)}
               size="compact"
@@ -2899,12 +2884,12 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 <RadioGroup aria-label="删除范围" disabled={pendingActionKeys.includes(`delete:custom:${confirmState.snapshot.id}`)} name="custom-image-delete-scope" value={confirmState.deleteOwnedSnapshots ? 'snapshots' : 'image'} onValueChange={(value) => setConfirmState({ ...confirmState, deleteOwnedSnapshots: value === 'snapshots' })}>
                 {confirmState.snapshot.status !== 'Deleted' && confirmState.snapshot.ownedSnapshotCleanup?.status !== 'deleting' ? <label className="flex items-start gap-2">
                   <RadioGroupItem value="image" />
-                  <span>仅删除镜像<span className="mt-1 block text-xs text-muted-foreground">保留关联快照，快照存储费用继续产生。</span></span>
+                  <span>仅删除镜像<span className="mt-1 block text-xs text-muted-foreground">保留关联快照，继续计费。</span></span>
                 </label> : null}
                 {confirmState.snapshot.ownedSnapshotCleanup ? <label className="flex items-start gap-2">
                   <RadioGroupItem value="snapshots" />
-                  <span>{confirmState.snapshot.status === 'Deleted' ? '回收所属快照' : '同时清理所属快照'}<span className="mt-1 block text-xs text-muted-foreground">{confirmState.snapshot.ownedSnapshotCleanup.snapshotCount} 个待回收。{isOpenStack ? '将连带清理关联的 Cinder 快照，回收后无法恢复。' : '仅清理本平台打包生成且无其它引用的快照；回收后无法恢复。'}</span></span>
-                </label> : <p className="text-xs text-muted-foreground">该镜像缺少可核验的打包快照来源，平台不会自动删除其快照。</p>}
+                  <span>{confirmState.snapshot.status === 'Deleted' ? '回收所属快照' : '同时清理所属快照'}<span className="mt-1 block text-xs text-muted-foreground">{confirmState.snapshot.ownedSnapshotCleanup.snapshotCount} 个待回收，回收后不可恢复。</span></span>
+                </label> : <p className="text-xs text-muted-foreground">无关联打包快照可自动清理。</p>}
                 </RadioGroup>
               </fieldset>
               {actionErrorMessage ? <AdminNotice tone="error" className="mt-3">{actionErrorMessage}</AdminNotice> : null}

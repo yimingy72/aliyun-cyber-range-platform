@@ -263,7 +263,6 @@ export function ContainerExecTerminalDialog({
       open={open}
       size="wide"
       title={`容器终端 · ${containerLabel || instanceId}`}
-      description="交互式容器终端，支持键盘直接输入与命令行发送。"
       onOpenChange={next => {
         if (!next && wsRef.current) {
           try {
@@ -323,7 +322,7 @@ export function ContainerExecTerminalDialog({
           <Input
             aria-label="终端命令输入"
             disabled={status !== 'connected'}
-            placeholder="输入命令并回车执行（或直接点击上方终端区域交互输入）"
+            placeholder="输入命令并回车执行"
             className="font-mono text-xs"
             value={commandInput}
             onChange={e => setCommandInput(e.target.value)}

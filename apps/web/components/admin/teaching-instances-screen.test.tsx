@@ -169,7 +169,7 @@ it('confirms a single-host stop, shows the accepted request, then exposes recove
   fireEvent.click(await screen.findByRole('button', { name: '练习环境' }));
   const panel = within(screen.getByRole('dialog'));
   fireEvent.click(panel.getByRole('button', { name: '节省停机' }));
-  expect(panel.getByText(/继续占用名额/)).toBeTruthy();
+  expect(panel.getByText(/停机将断开连接，磁盘保留/)).toBeTruthy();
   fireEvent.click(panel.getByRole('button', { name: '确认节省停机' }));
   expect(await panel.findByText('节省停机请求已受理。')).toBeTruthy();
   expect(panel.queryByRole('button', { name: '恢复开机' })).toBeNull();

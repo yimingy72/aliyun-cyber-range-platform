@@ -210,7 +210,7 @@ describe('R0.4 scoped learner account actions', () => {
   it('reports identity deletion separately from unconfirmed resource release', async () => {
     render(<TeachingLearnerAccountDialog {...props} action="delete" />);
     await waitFor(() => expect((screen.getByRole('button', { name: '确认删除' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.getByLabelText('删除账号影响').textContent).toContain('当前班级关系将关闭');
+    expect(screen.getByLabelText('删除账号影响').textContent).toContain('删除后无法登录，历史答卷与成绩保留');
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await screen.findByText('登录账号已删除。');
     const effects = screen.getByLabelText('账号删除分项结果');

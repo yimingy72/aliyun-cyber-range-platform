@@ -761,7 +761,7 @@ export function OpenStackContainersPanel({
         title="销毁容器实例"
         confirmLabel="确认销毁"
         pending={Boolean(destroyTarget && busyId === destroyTarget.instanceId)}
-        description={destroyTarget ? `确认销毁容器实例“${readLeaseName(destroyTarget)}”？容器内未持久化的数据将无法恢复。` : ''}
+        description={destroyTarget ? `销毁“${readLeaseName(destroyTarget)}”后容器数据不可恢复。` : ''}
         onOpenChange={next => {
           if (!next) setDestroyTarget(null);
         }}

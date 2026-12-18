@@ -132,11 +132,7 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
         <AdminFormField htmlFor="class-edit-name" label="班级名称" required><Input id="class-edit-name" aria-label="修改班级名称" disabled={busy || !canManage || !detail} maxLength={80} value={name} onChange={event => { setName(event.target.value); setImpact(null); }} /></AdminFormField>
         <AdminFormField htmlFor="class-edit-expiry" label="到期时间" required><DateTimePicker id="class-edit-expiry" aria-label="修改班级到期时间" disabled={busy || !canManage || !detail} value={expiresAt} onValueChange={value => { setExpiresAt(value); setImpact(null); }} /></AdminFormField>
       </form>
-      {impact ? <AdminNotice tone="warning"><div className="grid gap-2">
-        <strong>缩短班级期限将影响以下对象</strong>
-        <span>当前学员 {impact.affectedLearnerCount} 人。到期后将停止本班学员登录，保留账号与历史记录。</span>
-        <span>若新班级期限早于学员当前作答的截止时间，该轮作答将按新期限自动收卷。</span>
-      </div></AdminNotice> : null}
+      {impact ? <AdminNotice tone="warning">缩短期限将影响 {impact.affectedLearnerCount} 名学员，到期后停止登录并自动收卷。</AdminNotice> : null}
   </>;
   const teacherContent = <section aria-label="任课老师管理" className="grid gap-3">
         <div className="flex min-w-0 flex-wrap items-end gap-2"><AdminFormField label="选择共管老师" className="w-64"><Combobox ariaLabel="共管老师" value={selectedCandidate ? `${selectedCandidate.displayName || selectedCandidate.loginUsername}（${selectedCandidate.loginUsername}）` : teacherQuery} selectedValue={selectedCandidate?.id} onValueChange={setTeacherQuery} disabled={busy || !canManage} placeholder="按姓名或用户名搜索" options={candidates.map(item => ({ value: item.id, label: `${item.displayName || item.loginUsername}（${item.loginUsername}）` }))} /></AdminFormField><Button variant="outline" disabled={busy || !canManage || !selectedCandidate} onClick={() => { if (selectedCandidate) void run(signal => bindClassTeacher(apiBaseUrl, token, row.id, selectedCandidate.id, { workspaceId, signal }), '已绑定共管老师。').then(succeeded => { if (succeeded) setTeacherQuery(''); }); }}>绑定老师</Button></div>
@@ -156,7 +152,7 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
         ? editForm : <TeachingLearnersScreen routeClassId={row.id} embedded embeddedClass={row} onChanged={() => void load()} />)}
     </div>;
   const confirmations = <>
-    <ConfirmActionDialog open={Boolean(pendingTeacher)} title={pendingTeacher?.id === profile?.id ? '解除自己的班级绑定' : '解除老师绑定'} description={pendingTeacher?.id === profile?.id ? '解除后你将失去该班管理入口。其他老师和学员账号保留。' : `确认解除“${pendingTeacher?.displayName || pendingTeacher?.loginUsername || ''}”的共管权限？班级至少保留一位有效老师。`} confirmLabel="确认解除" pending={busy} onOpenChange={open => { if (!open) setPendingTeacher(null); }} onConfirm={() => {
+    <ConfirmActionDialog open={Boolean(pendingTeacher)} title={pendingTeacher?.id === profile?.id ? '解除自己的班级绑定' : '解除老师绑定'} description={pendingTeacher?.id === profile?.id ? '解除后你将失去该班管理权限。' : `确认解除“${pendingTeacher?.displayName || pendingTeacher?.loginUsername || ''}”的共管权限？`} confirmLabel="确认解除" pending={busy} onOpenChange={open => { if (!open) setPendingTeacher(null); }} onConfirm={() => {
       if (pendingTeacher) void run(signal => unbindClassTeacher(apiBaseUrl, token, row.id, pendingTeacher.id, pendingTeacher.id === profile?.id, { workspaceId, signal }), '已解除老师绑定。', pendingTeacher.id === profile?.id && !isPlatformAdmin);
     }} />
     {leave.confirmation}

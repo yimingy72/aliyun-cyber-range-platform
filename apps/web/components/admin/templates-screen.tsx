@@ -1217,8 +1217,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
           <Button type="button" variant="outline" onClick={() => setLaunchConflict(null)}>取消</Button>
           <Button asChild><AdminRouteLink href={originalLaunchHref(launchConflict)}>返回原拓扑核验</AdminRouteLink></Button>
         </>}>
-        <p className="text-sm">「{launchConflict.templateName || launchConflict.payload.templateId}」的创建结果尚未确认。
-          请从{launchConflict.payload.usePublishedVersion ? '平台发布版' : '我的拓扑'}查询原请求。</p>
+        <p className="text-sm">「{launchConflict.templateName || launchConflict.payload.templateId}」创建结果待确认，请在{launchConflict.payload.usePublishedVersion ? '平台发布版' : '我的拓扑'}查看原请求。</p>
       </AdminDialog> : null}
 
       <RangeInstanceCreateDialog
@@ -1246,7 +1245,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
         confirmLabel="删除拓扑"
         description={
           confirmState
-            ? `删除“${getScenarioDisplayName(confirmState.template)}”后将无法恢复。如果存在未销毁实例，必须先销毁这些实例后才能删除拓扑；已销毁实例历史会保留。`
+            ? `删除“${getScenarioDisplayName(confirmState.template)}”后不可恢复，需先销毁关联实例。`
             : ''
         }
         open={confirmState?.type === 'delete'}

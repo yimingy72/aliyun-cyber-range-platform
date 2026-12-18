@@ -1124,7 +1124,7 @@ describe('TemplatesScreen', () => {
 
     const dialog = screen.getByRole('dialog', { name: '删除拓扑' });
     expect(
-      within(dialog).getByText(/如果存在未销毁实例，必须先销毁这些实例后才能删除拓扑；已销毁实例历史会保留。/),
+      within(dialog).getByText(/删除“企业攻防靶场”后不可恢复，需先销毁关联实例。/),
     ).toBeTruthy();
   });
 
@@ -1434,7 +1434,7 @@ describe('TemplatesScreen', () => {
 
     expect(screen.getByRole('dialog', { name: '删除拓扑' })).toBeTruthy();
     expect(
-      screen.getByText(/如果存在未销毁实例，必须先销毁这些实例后才能删除拓扑；已销毁实例历史会保留。/),
+      screen.getByText(/删除“办公网横向移动靶场”后不可恢复，需先销毁关联实例。/),
     ).toBeTruthy();
   });
 

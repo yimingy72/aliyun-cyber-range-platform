@@ -78,7 +78,6 @@ describe('role pages and revision protection', () => {
     render(<AuthorizationRoleDetailScreen roleId={role.id} initialEdit />);
     const images = await screen.findByRole('group', { name: '镜像' });
     expect(within(images).getAllByRole('checkbox')).toHaveLength(5);
-    expect(within(images).getByText('镜像中心需“进入靶场”和“查看已发布镜像”。“我的镜像”及镜像导出任务另需“查看本人私有镜像”。')).toBeTruthy();
     expect(within(screen.getByRole('group', { name: '拓扑' })).getAllByRole('checkbox')).toHaveLength(5);
     expect(within(screen.getByRole('group', { name: '单实例' })).getAllByRole('checkbox')).toHaveLength(4);
     expect(within(screen.getByRole('group', { name: '编排实例' })).getAllByRole('checkbox')).toHaveLength(5);
@@ -97,7 +96,7 @@ describe('role pages and revision protection', () => {
       expect(checkbox).toHaveProperty('ariaChecked', 'false');
       expect(checkbox).toHaveProperty('disabled', false);
     }
-    expect(screen.getByText('有未保存的修改。保存后，在用户详情选择授权范围。')).toBeTruthy();
+    expect(screen.getByText('有未保存的修改。')).toBeTruthy();
     const save = screen.getByRole('button', { name: '保存角色' });
     expect(save).toHaveProperty('disabled', false);
     fireEvent.click(save);
@@ -176,7 +175,7 @@ describe('role pages and revision protection', () => {
     expect(dialog.getByRole('cell', { name: '账号所属范围' })).toBeTruthy();
     expect(dialog.queryByText(/教学习题空间/)).toBeNull();
     expect(dialog.getAllByText('观察员乙')).toHaveLength(1);
-    expect(dialog.getByText(/只撤销该角色的授权，账号和其他角色保留/)).toBeTruthy();
+    expect(dialog.getByText(/仅撤销该角色授权，账号不受影响/)).toBeTruthy();
     const force = dialog.getByRole('button', { name: '强制删除角色' });
     fireEvent.click(force);
     fireEvent.click(force);

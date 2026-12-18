@@ -451,7 +451,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         open
         title="放弃本轮并重新练习？"
         pending={mutation.busy}
-        description={mutation.error || '确认后立即开始新一轮。本轮作答作废，已开启的靶机将被回收。'}
+        description={mutation.error || '重开后本轮作答作废，已开启的靶机将被回收。'}
         cancelLabel="继续本轮"
         confirmLabel="确认重开"
         returnFocusId="restart-practice"

@@ -158,8 +158,8 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
       if (!operation || operationState(operation).tone !== 'success') { void reload(); onChanged(); }
       onNotice(operation ? '账号操作已受理，请查看结果。' : '账号资料与授权已保存。');
     }} /> : null}
-    {revoking && canWrite ? <AdminDialog open title="撤销角色授权" pending={busy} onOpenChange={open => { if (!open) setRevoking(null); }} description={`确认撤销“${revoking.name}”？相关操作权限会立即收回，账号生命周期和历史记录保留。`}
-      footer={<><Button variant="outline" disabled={busy} onClick={() => setRevoking(null)}>取消</Button><Button variant="destructive" disabled={busy} onClick={() => void revoke()}>确认撤销</Button></>}>{data ? <p className="mb-3 break-words text-sm" aria-label="操作目标">{accountTargetLabel(data)}</p> : null}{actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : <p className="text-sm text-muted-foreground">最后一位管理员或任课老师的授权可能需要先交接。</p>}</AdminDialog> : null}
+    {revoking && canWrite ? <AdminDialog open title="撤销角色授权" pending={busy} onOpenChange={open => { if (!open) setRevoking(null); }} description={`撤销“${revoking.name}”后相关权限立即收回。`}
+      footer={<><Button variant="outline" disabled={busy} onClick={() => setRevoking(null)}>取消</Button><Button variant="destructive" disabled={busy} onClick={() => void revoke()}>确认撤销</Button></>}>{data ? <p className="mb-3 break-words text-sm" aria-label="操作目标">{accountTargetLabel(data)}</p> : null}{actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : null}</AdminDialog> : null}
   </>;
 }
 
@@ -431,9 +431,9 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
       <p className="break-words text-sm" aria-label="操作目标">{accountTargetLabel(account)}</p>
       {error ? <AdminNotice tone="error" actions={action === 'grant' && needsRoleReview ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void reviewGrantRole()}>重新核对角色</Button> : undefined}>{error}</AdminNotice> : null}
       {action === 'edit' ? <label className="grid gap-1 text-sm">姓名<Input aria-label="修改姓名" value={displayName} required maxLength={80} disabled={locked} onChange={event => { setDisplayName(event.target.value); changed(); }} /></label> : null}
-      {action === 'active' ? <p className="text-sm">确认启用此账号？平台将核对身份状态。班级到期、外部停用或待核验原因不会被此操作自动解除。</p> : null}
-      {action === 'active' && externalDisabled ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认外部停用恢复" checked={confirmExternalDisabled} disabled={locked} onCheckedChange={value => { setConfirmExternalDisabled(value === true); changed(); }} /><span>我已核验此账号在身份服务中的外部停用原因，明确同意解除该外部停用并恢复。</span></label> : null}
-      {action === 'disabled' ? <p className="text-sm">确认停用此账号？账号会立即失去平台访问权，随后同步身份服务并撤销会话；角色、班级与历史记录保留。</p> : null}
+      {action === 'active' ? <p className="text-sm">确认启用此账号？</p> : null}
+      {action === 'active' && externalDisabled ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认外部停用恢复" checked={confirmExternalDisabled} disabled={locked} onCheckedChange={value => { setConfirmExternalDisabled(value === true); changed(); }} /><span>确认解除外部停用并恢复。</span></label> : null}
+      {action === 'disabled' ? <p className="text-sm">停用后立即收回平台访问权，历史记录保留。</p> : null}
       {action === 'grant' ? <>
         <AccountRolePicker roles={offeredRoles} account={account} classes={account.availableClasses} value={grant} onChange={value => { setGrant(value); setConfirmedGrant(false); changed(); }} disabled={locked} />
         {needsRoleReview && !error ? <AdminNotice tone="warning" actions={<Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void reviewGrantRole()}>重新核对角色</Button>}>角色已变化，请重新读取当前功能与范围后确认。</AdminNotice> : null}
@@ -443,7 +443,7 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
           <p>可用范围为{accountRoleScopes(reviewedRole.role, account).map(scope => scopeLabels[scope]).join('、') || '暂无适用于该账号的范围'}。</p>
           {needsRoleReview ? <p className="text-muted-foreground">当前摘要尚未重新核对，请再次读取最新角色。</p> : !validGrantScope ? <AdminNotice tone="warning">原授权范围已不适用于当前角色，请明确选择合法范围后再确认。</AdminNotice> : null}
         </section> : null}
-        {grant ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认授权影响" checked={confirmedGrant} disabled={locked || needsRoleReview || !validGrantScope} onCheckedChange={value => setConfirmedGrant(value === true)} /><span>向 {account.learnerLogin?.username ?? account.loginUsername} 授予“{selectedRole?.name}”，范围为{scopeLabels[grant.scopeType]}{grant.scopeType === 'class' ? ` · ${account.availableClasses.find(item => item.id === grant.scopeId)?.name ?? ''}` : ''}。保存后立即按此范围生效，账号类型和期限保留。</span></label> : null}
+        {grant ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认授权影响" checked={confirmedGrant} disabled={locked || needsRoleReview || !validGrantScope} onCheckedChange={value => setConfirmedGrant(value === true)} /><span>确认向 {account.learnerLogin?.username ?? account.loginUsername} 授予“{selectedRole?.name}”（{scopeLabels[grant.scopeType]}{grant.scopeType === 'class' ? ` · ${account.availableClasses.find(item => item.id === grant.scopeId)?.name ?? ''}` : ''}）。</span></label> : null}
       </> : null}
     </form>
   </AdminDialog>{draft.confirmation}</>;
@@ -498,8 +498,8 @@ export function PlatformAccountBatchDialog({ action, actorId, accounts, roles, t
     if (!controller.signal.aborted) setBusy(false);
   }
   return <AdminDialog open title={action === 'grant' ? '批量授予角色' : action === 'disabled' ? '批量停用账号' : '批量启用账号'} size="wide" pending={busy} onOpenChange={open => { if (!open) onClose(); }}
-    description={`本次明确选择 ${accounts.length} 个账号，逐项处理并保留每项结果。`} footer={<><Button variant="outline" disabled={busy} onClick={onClose}>{definitionChanged ? '关闭并重新核对' : started ? '完成并关闭' : '取消'}</Button><Button disabled={busy || !ready || definitionChanged || started && !Object.values(results).some(result => result.error)} onClick={() => void execute()}>{busy ? '正在逐项处理…' : definitionChanged ? '需重新核对角色' : started ? '重试未完成项' : '确认执行'}</Button></>}>
-    <div className="grid gap-4">{definitionChanged ? <AdminNotice tone="warning">角色功能或适用范围已变化，后续未完成项尚未授权。请关闭并重新核对当前角色，再明确选择未完成的账号。</AdminNotice> : null}{action === 'grant' ? <AccountRolePicker roles={offeredRoles} account={roleAccount} classes={[]} value={grant} disabled={busy || started} onChange={setGrant} /> : <p className="text-sm">{action === 'disabled' ? '停用后立即收回平台访问权。班级和历史记录保留，身份同步失败可逐项重试。' : '逐项核对身份并启用账号，其它班级或外部停用原因不会被自动解除。'}</p>}
+    description={`已选 ${accounts.length} 个账号。`} footer={<><Button variant="outline" disabled={busy} onClick={onClose}>{definitionChanged ? '关闭并重新核对' : started ? '完成并关闭' : '取消'}</Button><Button disabled={busy || !ready || definitionChanged || started && !Object.values(results).some(result => result.error)} onClick={() => void execute()}>{busy ? '正在逐项处理…' : definitionChanged ? '需重新核对角色' : started ? '重试未完成项' : '确认执行'}</Button></>}>
+    <div className="grid gap-4">{definitionChanged ? <AdminNotice tone="warning">角色定义已变化，后续未完成项尚未授权，请关闭后重新核对。</AdminNotice> : null}{action === 'grant' ? <AccountRolePicker roles={offeredRoles} account={roleAccount} classes={[]} value={grant} disabled={busy || started} onChange={setGrant} /> : <p className="text-sm">{action === 'disabled' ? '停用后立即收回平台访问权，历史记录保留。' : '将逐项启用所选账号。'}</p>}
       <ul className="grid gap-3">{accounts.map(account => <li key={account.id} className="grid gap-2 border-t border-border pt-3"><div className="flex flex-wrap justify-between gap-2 text-sm"><span className="min-w-0 flex-1 break-words" aria-label="操作目标">{accountTargetLabel(account)}</span><span>{results[account.id]?.completed ? '已授予' : results[account.id]?.error ? '未完成' : results[account.id]?.operation ? '已受理' : '待执行'}</span></div>
         {results[account.id]?.error ? <AdminNotice tone="error">{results[account.id].error}</AdminNotice> : null}
         {results[account.id]?.operation ? <IdentityOperationPanel operation={results[account.id].operation!} token={token} writable={!busy} onNotice={onNotice} onUpdate={operation => setResults(current => ({ ...current, [account.id]: { operation } }))} /> : null}</li>)}</ul>

@@ -16,12 +16,12 @@ const defaults = { apiBaseUrl: '', token: 'token', scopeKey: 'scope', target: pr
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 const ready = () => { api.fetchInstancePower.mockResolvedValue({ instances: [], jobs: [], warnings: ['云盘仍可能计费'] }); api.previewInstancePower.mockResolvedValue(preview); api.submitInstancePower.mockResolvedValue({ status: 'accepted' }); };
 describe('power dialog', () => {
-  it('requires target preview and a separate acknowledgement before submission', async () => {
+  it('requires target preview before submission without a redundant disclaimer checkbox', async () => {
     ready(); render(<InstancePowerDialog {...defaults} />);
     fireEvent.click(screen.getByRole('button', { name: '核对目标与影响' }));
     const confirm = await screen.findByRole('button', { name: '确认节省停机' }) as HTMLButtonElement;
-    expect(screen.getByText('i-original')).toBeTruthy(); expect(confirm.disabled).toBe(true); expect(api.submitInstancePower).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('checkbox', { name: '确认启停操作影响' })); fireEvent.click(confirm);
+    expect(screen.getByText('i-original')).toBeTruthy(); expect(confirm.disabled).toBe(false); expect(screen.queryByRole('checkbox')).toBeNull(); expect(api.submitInstancePower).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
     await waitFor(() => expect(api.submitInstancePower).toHaveBeenCalledTimes(1));
   });
   it('uses Beijing time independently of the browser timezone', async () => {
@@ -33,7 +33,7 @@ describe('power dialog', () => {
   it('offers original-task lookup instead of a second submission after an unknown result', async () => {
     ready(); api.submitInstancePower.mockRejectedValue(new Error('结果未确认'));
     render(<InstancePowerDialog {...defaults} />); fireEvent.click(screen.getByRole('button', { name: '核对目标与影响' }));
-    await screen.findByRole('button', { name: '确认节省停机' }); fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: '确认节省停机' }));
+    await screen.findByRole('button', { name: '确认节省停机' }); fireEvent.click(screen.getByRole('button', { name: '确认节省停机' }));
     expect(await screen.findByRole('button', { name: '查询原任务' })).toBeTruthy();
     expect((screen.getByRole('button', { name: '确认节省停机' }) as HTMLButtonElement).disabled).toBe(true); expect(api.submitInstancePower).toHaveBeenCalledTimes(1);
   });

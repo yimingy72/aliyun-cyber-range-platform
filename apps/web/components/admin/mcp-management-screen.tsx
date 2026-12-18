@@ -364,7 +364,7 @@ export function McpManagementScreen() {
           <>
             {!canManage && !data.enabled ? (
               <AdminNotice tone="warning">
-                平台管理员已暂时关闭 MCP Server，当前无法通过 AI Agent 调用平台工具，恢复开启后即可正常使用。
+                管理员已关闭 MCP Server，暂不可用。
               </AdminNotice>
             ) : null}
 
@@ -703,7 +703,7 @@ export function McpManagementScreen() {
           <ConfirmActionDialog
             open={confirmDisableOpen}
             title="关闭 MCP Server？"
-            description="关闭后外部 AI Agent 的 MCP 连接与工具调用将被立即拒绝，MCP 服务进程仍保持健康在线，随时可重新开启。"
+            description="关闭后外部 MCP 调用将被拒绝，随时可重新开启。"
             confirmLabel="确认关闭"
             pending={pendingKey === 'server'}
             onOpenChange={setConfirmDisableOpen}

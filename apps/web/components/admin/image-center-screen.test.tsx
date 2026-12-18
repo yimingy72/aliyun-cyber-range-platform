@@ -854,7 +854,7 @@ describe('ImageCenterScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: '管理标签' }));
     fireEvent.click(await screen.findByRole('button', { name: '删除标签 关键资产' }));
     const confirmation = await screen.findByRole('dialog', { name: '确认删除镜像标签' });
-    expect(within(confirmation).getByText(/所有镜像的此标签关联，镜像和云资源会保留/)).toBeTruthy();
+    expect(within(confirmation).getByText(/删除标签“关键资产”，不影响镜像本身/)).toBeTruthy();
     expect(deletePlatformImageTagMock).not.toHaveBeenCalled();
     fireEvent.click(within(confirmation).getByRole('button', { name: '取消' }));
     expect(deletePlatformImageTagMock).not.toHaveBeenCalled();
@@ -1080,7 +1080,7 @@ describe('ImageCenterScreen', () => {
     expect(within(dialog).getByRole('combobox', { name: '上传镜像架构' })).toBeTruthy();
     expect(within(dialog).getByRole('combobox', { name: '上传镜像启动模式' })).toBeTruthy();
     expect(within(dialog).getByRole('combobox', { name: '上传镜像格式' })).toBeTruthy();
-    expect(screen.getByText('文件会直接上传到已配置的私有 OSS Bucket，再由阿里云导入为自定义镜像。主机名和密码会作为后续创建实例的默认值，不会修改原始镜像文件。')).toBeTruthy();
+    expect(within(dialog).getByText('支持 QCOW2、RAW、VHD。')).toBeTruthy();
   });
 
   it('opens the same local image upload form from 平台镜像', async () => {
@@ -1968,7 +1968,7 @@ describe('ImageCenterScreen', () => {
   it('does not offer automatic snapshot deletion without platform ownership proof', async () => {
     const dialog = await openCustomDelete();
     expect(within(dialog).queryByRole('radio', { name: /同时清理所属快照/ })).toBeNull();
-    expect(within(dialog).getByText(/缺少可核验的打包快照来源/)).toBeTruthy();
+    expect(within(dialog).getByText(/无关联打包快照可自动清理/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(deleteCustomImageSnapshotMock).not.toHaveBeenCalled();
   });

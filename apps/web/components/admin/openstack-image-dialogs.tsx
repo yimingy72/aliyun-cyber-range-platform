@@ -327,7 +327,7 @@ export function OpenStackGlancePropertiesDialog({
       open
       size="standard"
       title={`编辑硬件属性 · ${asset.displayName}`}
-      description="修改 Glance 镜像元数据，新建实例生效。"
+      description="仅对新建实例生效。"
       pending={saving}
       onOpenChange={open => {
         if (!open && !saving) onClose();
@@ -607,8 +607,7 @@ export function OpenStackImageExportsDialog({
     <AdminDialog
       open={open}
       size="standard"
-      title="OpenStack 虚拟机镜像导出"
-      description="支持 Swift 临时下载链接或服务端流式下载。"
+      title="导出虚拟机镜像"
       onOpenChange={onOpenChange}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">

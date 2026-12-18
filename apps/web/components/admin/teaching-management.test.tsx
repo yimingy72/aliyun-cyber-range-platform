@@ -63,21 +63,21 @@ describe('M03 class management', () => {
     showClass({ initialTab: 'learners' }); await waitFor(() => expect(screen.getByLabelText('修改班级到期时间')).toHaveProperty('disabled', false));
     fireEvent.change(screen.getByLabelText('修改班级到期时间'), { target: { value: '2099-01-01 10:00' } });
     fireEvent.click(screen.getByRole('button', { name: '查看期限影响' }));
-    await screen.findByText('缩短班级期限将影响以下对象'); expect(mocks.update).not.toHaveBeenCalled();
-    expect(screen.getByText(/该轮作答将按新期限自动收卷/)).toBeTruthy();
+    await screen.findByText(/缩短期限将影响 2 名学员/); expect(mocks.update).not.toHaveBeenCalled();
+    expect(screen.getByText(/到期后停止登录并自动收卷/)).toBeTruthy();
     expect(screen.queryByText(/进行中任务 0|运行实例 0|尚未接入/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '确认缩短并保存' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(expect.any(String), 'token', 'a', expect.objectContaining({ expectedVersion: 3, impactToken: 'impact-v3', confirmImpact: true }), expect.objectContaining({ workspaceId: 'space-a' })));
   });
   it('invalidates an impact preview when the requested date changes', async () => {
     showClass({ initialTab: 'learners' }); await waitFor(() => expect(screen.getByLabelText('修改班级到期时间')).toHaveProperty('disabled', false)); fireEvent.change(screen.getByLabelText('修改班级到期时间'), { target: { value: '2099-01-01 10:00' } });
-    fireEvent.click(screen.getByRole('button', { name: '查看期限影响' })); await screen.findByText('缩短班级期限将影响以下对象');
+    fireEvent.click(screen.getByRole('button', { name: '查看期限影响' })); await screen.findByText(/缩短期限将影响 2 名学员/);
     fireEvent.change(screen.getByLabelText('修改班级到期时间'), { target: { value: '2099-02-01 10:00' } });
-    expect(screen.queryByText('缩短班级期限将影响以下对象')).toBeNull(); expect(screen.getByRole('button', { name: '查看期限影响' })).toBeTruthy();
+    expect(screen.queryByText(/缩短期限将影响 2 名学员/)).toBeNull(); expect(screen.getByRole('button', { name: '查看期限影响' })).toBeTruthy();
   });
   it('requires confirmation before self-unbinding and closes lost access', async () => {
     showClass(); fireEvent.click(within(await screen.findByRole('row', { name: /王老师/ })).getByRole('button', { name: '解除绑定' }));
-    expect(mocks.unbind).not.toHaveBeenCalled(); expect(screen.getByText(/解除后你将失去该班管理入口/)).toBeTruthy();
+    expect(mocks.unbind).not.toHaveBeenCalled(); expect(screen.getByText(/解除后你将失去该班管理权限/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认解除' }));
     await waitFor(() => expect(mocks.unbind).toHaveBeenCalledWith(expect.any(String), 'token', 'a', 'teacher', true, expect.objectContaining({ workspaceId: 'space-a' })));
     await waitFor(() => expect(close).toHaveBeenCalled());
@@ -113,7 +113,7 @@ describe('M03 learner management', () => {
   });
   it('shows class-only and manual block reasons without claiming automatic recovery', async () => {
     mocks.learner.mockResolvedValue({ ...learner, status: 'disabled', accessBlockReasons: ['class_expired:a:version', 'manual_disabled'], syncSummary: { pending: 1, failed: 0 } });
-    showLearner(); await screen.findByText('账号被手工禁用'); expect(screen.getByText('班级已到期')).toBeTruthy(); expect(screen.getByText(/不会解除人工或外部停用/)).toBeTruthy();
+    showLearner(); await screen.findByText('账号被手工禁用'); expect(screen.getByText('班级已到期')).toBeTruthy(); expect(screen.getByText('当前访问受限')).toBeTruthy();
   });
   it('creates a username-only learner and custom password with class revision, then reads the saved value', async () => {
     render(<TeachingLearnerCreateDialog classes={[classA]} token="token" workspaceId="space-a" isPlatformAdmin={false} onClose={close} onCreated={changed} />);

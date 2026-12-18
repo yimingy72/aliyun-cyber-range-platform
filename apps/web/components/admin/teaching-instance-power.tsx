@@ -121,18 +121,15 @@ export function TeachingInstancePower({ request, instanceId, version, action, sc
   const commandName = command?.action === 'release' ? '销毁' : command?.action === 'reboot' ? '重启' : '电源';
   const privateInstance = managedInstance && !managedInstance.classInstance;
   const caution = selection === 'release' && workspaceRelease
-    ? `将回收主机和随实例磁盘，实例上的文件和配置无法恢复。${managedInstance.classInstance ? '学员已保存的答案会保留。' : ''}`
-    : selection === 'release' && range ? '销毁将回收本题全部节点，各节点上的文件和配置无法恢复。回收完成后才释放名额，已保存的答案保留。'
-    : selection === 'release' && canRecreate ? '销毁后，本机文件和配置无法恢复。确认回收后，可在本轮有效期和题目名额内重新开启。已保存的答案保留，截止时间不变。'
-    : selection === 'release' ? '销毁后，这台靶机上的文件和配置将无法恢复，当前不支持重新创建。已保存的答案保留，本轮截止时间不变。'
-    : selection === 'reboot' ? '重启会中断当前连接，未保存的数据可能丢失。'
-    : selection === 'stop' ? '停机会中断这个节点的连接。整题仍占用名额，截止时间不变。'
-    : selection === 'start' && isNode ? '将启动原节点。作答截止时间照常。'
-    : selection === 'economical_stop' ? privateInstance
-      ? '停机会中断当前连接。磁盘保留，原回收时间照常。'
-      : '停机将断开当前连接并丢失未保存到磁盘的数据。环境继续占用名额，作答截止时间照常。'
-    : privateInstance ? '原实例开机后，请核对公网 IP。回收时间照常。'
-      : learnerBase ? '将恢复这台靶机，作答截止时间照常。' : '恢复原实例后请核对 IP 地址。作答截止时间照常。';
+    ? `回收后实例数据不可恢复。${managedInstance.classInstance ? '已交答案保留。' : ''}`
+    : selection === 'release' && range ? '销毁后全部节点数据不可恢复，已交答案保留。'
+    : selection === 'release' && canRecreate ? '销毁后数据不可恢复，有效期内可重建。'
+    : selection === 'release' ? '销毁后数据不可恢复，且不可重建。'
+    : selection === 'reboot' ? '重启将中断当前连接。'
+    : selection === 'stop' ? '停机将中断节点连接。'
+    : selection === 'start' && isNode ? '将启动该节点。'
+    : selection === 'economical_stop' ? '停机将断开连接，磁盘保留。'
+    : '将恢复主机运行，到期时间不变。';
   return <div className="grid gap-2">
     {error ? <AdminNotice tone="error">{error}</AdminNotice> : receipt && <AdminNotice tone={['failed','cancelled','needs_review','rejected'].includes(receipt.status) ? 'warning' : 'info'}>{receiptMessage(receipt, !!learnerBase)}</AdminNotice>}
     {selection && <AdminNotice tone="warning">{caution}</AdminNotice>}

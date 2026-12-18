@@ -98,7 +98,7 @@ describe('OpenStackAccountFormFields remote OpenStack hardening config', () => {
     fireEvent.change(screen.getByLabelText(/Swift 公网基地址覆盖/), {
       target: { value: 'https://swift.remote.example.com:8080' },
     });
-    fireEvent.click(screen.getByLabelText(/浏览器无法直连 Swift 时改走平台流式代理/));
+    fireEvent.click(screen.getByLabelText(/Swift 走平台流式代理/));
     fireEvent.change(screen.getByLabelText(/Registry 拉取地址/), {
       target: { value: 'platform.example.com:8443' },
     });

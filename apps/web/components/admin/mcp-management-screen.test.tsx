@@ -264,7 +264,7 @@ describe('McpManagementScreen', () => {
 
     expect(await screen.findByText('查询教学班级')).toBeTruthy();
     // Shows disabled server notice for non-admin.
-    expect(screen.getByText(/平台管理员已暂时关闭 MCP Server/)).toBeTruthy();
+    expect(screen.getByText(/管理员已关闭 MCP Server/)).toBeTruthy();
     // Shows one-click copy for prompt and CLI/JSON.
     expect(screen.getByRole('button', { name: '一键复制' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '客户端 JSON' })).toBeTruthy();

@@ -9,7 +9,7 @@ const defaults={nodeName:'Smoke Node',preview,loading:false,pending:false,error:
 describe('destructive node reset dialog',()=>{
   it('names the irreversible system disk and requires the exact name, with cancel focused',()=>{
     const onConfirm=vi.fn();render(<RangeNodeResetDialog {...defaults} onConfirm={onConfirm}/>);
-    expect(screen.getByText('d-temp')).toBeTruthy();expect(screen.getByText(/永久丢失/)).toBeTruthy();
+    expect(screen.getByText('d-temp')).toBeTruthy();expect(screen.getByText(/不可恢复/)).toBeTruthy();
     const confirm=screen.getByRole('button',{name:'确认清空系统盘并重置'}) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);expect(document.activeElement).toBe(screen.getByRole('button',{name:'取消'}));
     fireEvent.change(screen.getByLabelText('确认重置节点名称'),{target:{value:'Smoke Node'}});expect(confirm.disabled).toBe(false);

@@ -53,7 +53,7 @@ export function WorkspaceRangeReleaseDialog({ apiBaseUrl, token, workspaceId, ra
   </>}>
     {error && <AdminNotice tone="error">{error}</AdminNotice>}
     {challenge ? <div className="grid gap-3"><p><strong>{challenge.summary.name}</strong> 包含 {challenge.summary.hostCount} 台主机，共 {challenge.summary.resourceCount} 项已核验资源。</p>
-      <AdminNotice tone="warning">整套回收会断开所有节点，环境内的文件将无法恢复。{challenge.summary.source === 'class' && '学员已提交的答案会保留。'}</AdminNotice>
+      <AdminNotice tone="warning">回收后环境数据无法恢复。{challenge.summary.source === 'class' && '已提交答案保留。'}</AdminNotice>
     </div> : !error && <ContentActivity label="正在核对原编排" />}
   </AdminDialog>;
 }

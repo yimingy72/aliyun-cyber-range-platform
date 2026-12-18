@@ -28,8 +28,8 @@ describe('R1.2 persistent credential recovery panel', () => {
     expect((screen.getByRole('checkbox', { name: '恢复学员2的凭据' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '选择全部可恢复项' }));
     fireEvent.click(screen.getByRole('button', { name: '重新生成所选凭据（1）' }));
-    expect(screen.getByText('本次准确目标共 1 人，新凭据接收人为负责老师。')).toBeTruthy();
-    expect(screen.getAllByText(/将替换当前密码并撤销会话/).length).toBeGreaterThan(0);
+    expect(screen.getByText('目标共 1 人，接收人：负责老师。')).toBeTruthy();
+    expect(screen.getAllByText(/将替换当前密码并撤销/).length).toBeGreaterThan(0);
     const button = screen.getByRole('button', { name: '确认替换 1 人密码并生成新凭据' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true); fireEvent.click(screen.getByRole('checkbox', { name: '确认替换密码并撤销会话' })); fireEvent.click(button);
     await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));

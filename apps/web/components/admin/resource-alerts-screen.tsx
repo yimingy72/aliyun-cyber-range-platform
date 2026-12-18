@@ -131,7 +131,7 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
       }
       if (sourceRef.current !== started) return;
       if (result.alertId !== selected.preview.alertId) throw new Error('回收任务响应不一致，请核查原任务。');
-      setReview(null); setNotice('回收作业已受理，云端核验完成后关闭告警。'); await refresh();
+      setReview(null); setNotice('回收任务已受理。'); await refresh();
     } catch (failure) {
       if (sourceRef.current === started) {
         setError(failure instanceof Error ? failure.message : '回收结果未知，请查看原告警与作业。');
@@ -161,7 +161,7 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
     {error && visible.length > 0 ? <AdminNotice tone="error" className="mb-3">{error}</AdminNotice> : null}
     <AdminActionNotice message={notice} tone="info" onDismiss={() => setNotice(null)} />
     <AdminDataTable rangeDirectory columns={columns} label="资源告警列表" isRefreshing={loading && rows !== null}>
-      {cols => rows === null && !error ? <TableLoadingState columnCount={cols.length} rowCount={5} label="读取资源告警" /> : !visible.length ? <AdminDataTableState columns={cols} variant={error ? 'error' : 'empty'} title={error ? '检查未完成' : '暂无平台资源告警'} description={error ?? '范围仅限已证明由平台创建的资源；检查状态见上方。'} onRetry={error ? () => void refresh() : undefined} /> :
+      {cols => rows === null && !error ? <TableLoadingState columnCount={cols.length} rowCount={5} label="读取资源告警" /> : !visible.length ? <AdminDataTableState columns={cols} variant={error ? 'error' : 'empty'} title={error ? '检查未完成' : '暂无平台资源告警'} description={error ?? undefined} onRetry={error ? () => void refresh() : undefined} /> :
         visible.map(row => <TableRow key={row.id}>
           <AdminDataTableCell column={cols[0]}><div className="flex items-center gap-2">{types[row.type] ?? row.type}<span className={`admin-pill admin-pill-${row.status === 'resolved' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'}`}>{labels[row.status]}</span></div><div className="mt-1 break-all whitespace-normal text-xs text-muted-foreground">{row.resourceId}</div></AdminDataTableCell>
           <AdminDataTableCell column={cols[1]}><div className="truncate" title={row.rangeInstanceId ?? undefined}>{row.rangeName ?? row.rangeInstanceId ?? '无完整关联记录'}</div><div className="mt-1 text-xs text-muted-foreground">{row.regionId}</div></AdminDataTableCell>
@@ -169,7 +169,7 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
           <AdminDataTableCell column={cols[3]}><Button disabled={busy || row.status === 'reclaiming' || row.status === 'resolved'} size="sm" variant="outline" onClick={() => void inspect(row.id)}>查看清单</Button></AdminDataTableCell>
         </TableRow>)}
     </AdminDataTable>
-    <AdminDialog open={Boolean(review)} title="确认残留资源回收" description="只回收以下准确资源；来源和占用会在确认后再次核验。" pending={busy} onOpenChange={open => { if (!open) setReview(null); }}
+    <AdminDialog open={Boolean(review)} title="确认残留资源回收" description="仅回收下列残留资源，回收后不可恢复。" pending={busy} onOpenChange={open => { if (!open) setReview(null); }}
       footer={<><Button disabled={busy} variant="outline" onClick={() => setReview(null)}>取消</Button><Button disabled={busy || !review?.preview.reclaimable} variant="destructive" onClick={() => void confirm()}>确认回收</Button></>}>
       {review ? <><p className="mb-3 text-sm">资源地域 {review.preview.regionId}</p>
         {review.preview.reason ? <AdminNotice tone="error" className="mb-3">{review.preview.reason}</AdminNotice> : null}

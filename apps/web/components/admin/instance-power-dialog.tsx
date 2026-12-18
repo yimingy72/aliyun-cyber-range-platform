@@ -3,7 +3,6 @@
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { InstancePowerAction, InstancePowerControl, InstancePowerPreview, InstancePowerTarget, InstancePowerView } from '@/lib/admin-types';
@@ -43,7 +42,7 @@ function hostPowerLabel(host: InstancePowerPreview['plans'][number]['hosts'][num
 
 export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name, returnFocusId, disabled, onChanged, initialMode, onClose, allowSchedule = true, scheduleOnly, scheduleResume }: InstancePowerDialogProps & { token: string; initialMode: InstancePowerMode; onClose: () => void; allowSchedule?: boolean; scheduleOnly?: boolean; scheduleResume?: boolean }) {
   const [mode, setMode] = useState(initialMode), [view, setView] = useState<InstancePowerView | null>(null);
-  const [date, setDate] = useState(''), [preview, setPreview] = useState<InstancePowerPreview | null>(null), [confirmed, setConfirmed] = useState(false);
+  const [date, setDate] = useState(''), [preview, setPreview] = useState<InstancePowerPreview | null>(null);
   const [pending, setPending] = useState(false), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
   const [cancelSelection, setCancelSelection] = useState<InstancePowerView['instances'] | null>(null), [attempt, setAttempt] = useState(0), [uncertain, setUncertain] = useState(false);
   const operation = useRef<PowerOperation | null>(null), busy = useRef(false), generation = useRef(0), changedRef = useRef(onChanged);
@@ -52,7 +51,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
   const lastStatus = useRef('');
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++generation.current; }; }, []);
-  useEffect(() => { ++generation.current; busy.current = false; setPending(false); setPreview(null); setConfirmed(false); operation.current = null; setView(null); setError(null); setNotice(null); setUncertain(false); lastStatus.current = ''; }, [scope]);
+  useEffect(() => { ++generation.current; busy.current = false; setPending(false); setPreview(null); operation.current = null; setView(null); setError(null); setNotice(null); setUncertain(false); lastStatus.current = ''; }, [scope]);
   const readError = useInstanceDialogPolling(scope, attempt, busy, {
     read: signal => fetchInstancePower(apiBaseUrl, token, target, signal),
     failureMessage: '启停任务读取失败。',
@@ -90,15 +89,15 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
     const scopeAtRequest = scope;
     const result = await previewInstancePower(apiBaseUrl, token, target, action, at);
     if (!mounted.current || request !== generation.current || scopeRef.current !== scopeAtRequest) return;
-    setPreview(result); setConfirmed(false); operation.current = { idempotencyKey: crypto.randomUUID() };
+    setPreview(result); operation.current = { idempotencyKey: crypto.randomUUID() };
   }
   async function submit() {
-    if (!preview || !confirmed || !operation.current || uncertain) return;
+    if (!preview || !operation.current || uncertain) return;
     const request = generation.current;
     try {
       await submitInstancePower(apiBaseUrl, token, preview, operation.current);
       if (!mounted.current || request !== generation.current || scopeRef.current !== scope) return;
-      setNotice(preview.scheduledAt ? '预约已保存，届时会重新核验原实例。原到期时间未改变。' : '启停任务已受理；以逐台云端核验结果为准，不代表现在已经停止计费或已开机。');
+      setNotice(preview.scheduledAt ? '预约已保存。' : '启停任务已受理。');
       lastStatus.current = ''; setPreview(null); setMode('manage'); setAttempt(value => value + 1); changedRef.current?.();
     } catch (failure) { if (mounted.current && request === generation.current && scopeRef.current === scope) setUncertain(true); throw failure; }
   }
@@ -114,27 +113,26 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
     const request = generation.current;
     await verifyInstancePowerJob(apiBaseUrl, token, target, jobId);
     if (!mounted.current || request !== generation.current || scopeRef.current !== scope) return;
-    setNotice('已请求核验原任务，不会补发停机或开机。'); setAttempt(value => value + 1);
+    setNotice('已重新核验任务状态。'); setAttempt(value => value + 1);
   }
   function switchMode(next: InstancePowerMode) {
-    setMode(next); setPreview(null); setConfirmed(false); setUncertain(false); operation.current = null;
+    setMode(next); setPreview(null); setUncertain(false); operation.current = null;
   }
   return <>
     <AdminDialog open returnFocusId={returnFocusId} onOpenChange={open => !open && onClose()} pending={pending} title={`${mode === 'manage' ? (scheduleOnly ? '管理启停预约' : '启停任务') : scheduling ? `预约${actionLabel}` : mode === 'resume' ? '恢复原实例开机' : '立即节省停机'} · ${name}`} size="wide"
-      description="只控制原 ECS 启停，不销毁主机、磁盘或靶场网络。所有预约时间均为北京时间（UTC+08:00）。"
+      description="仅控制电源状态，不销毁磁盘与网络。"
       footer={<><Button variant="outline" type="button" disabled={pending} onClick={onClose}>关闭</Button>
-        {mode !== 'manage' ? preview ? <Button type="button" disabled={pending || !confirmed || uncertain} onClick={() => void act(submit)}>{pending ? '提交中…' : scheduling ? '确认保存预约' : mode === 'resume' ? '确认恢复开机' : '确认节省停机'}</Button>
+        {mode !== 'manage' ? preview ? <Button type="button" disabled={pending || uncertain} onClick={() => void act(submit)}>{pending ? '提交中…' : scheduling ? '确认保存预约' : mode === 'resume' ? '确认恢复开机' : '确认节省停机'}</Button>
           : <Button type="button" disabled={pending || scheduling && !date} onClick={() => void act(prepare)}>{pending ? '核验中…' : '核对目标与影响'}</Button> : null}</>}>
       <div className="space-y-4 [overflow-wrap:anywhere]">
         {(error || readError) ? <AdminNotice tone="error">{error || readError}</AdminNotice> : null}
         {notice ? <AdminNotice tone="info">{notice}</AdminNotice> : null}
-        {uncertain ? <div className="space-y-2 text-sm"><p>提交结果尚需核对，请先查看原任务，不要新建重复请求。</p><Button variant="outline" type="button" onClick={() => { setMode('manage'); setAttempt(value => value + 1); }}>查询原任务</Button></div> : null}
-        {scheduling ? <label className="block space-y-2"><span className="text-sm font-medium">一次性预约时间 · 北京时间</span><DateTimePicker aria-label={`${actionLabel}预约时间`} value={date} disabled={pending} onValueChange={value => { setDate(value); setPreview(null); setConfirmed(false); }} /><p className="text-xs text-muted-foreground">支持修改、取消。到点遇到其他任务会等待最多 5 分钟；错过窗口会标记未执行，不会无限延后补发。</p></label> : null}
-        <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground empty:hidden">{(preview?.warnings ?? (resuming ? [] : view?.warnings) ?? []).map(warning => <li key={warning}>{warning}</li>)}</ul>
+        {uncertain ? <div className="space-y-2 text-sm"><p>提交结果待确认，请查看原任务状态。</p><Button variant="outline" type="button" onClick={() => { setMode('manage'); setAttempt(value => value + 1); }}>查询原任务</Button></div> : null}
+        {scheduling ? <label className="block space-y-2"><span className="text-sm font-medium">预约时间（北京时间）</span><DateTimePicker aria-label={`${actionLabel}预约时间`} value={date} disabled={pending} onValueChange={value => { setDate(value); setPreview(null); }} /></label> : null}
         {preview ? <section aria-label="启停操作确认清单" className="space-y-3 border-t pt-3">
           <h3 className="font-semibold">将处理 {preview.plans.length} 个实例 / {preview.plans.reduce((count, plan) => count + plan.hosts.length, 0)} 台 ECS</h3>
           {preview.scheduledAt ? <p>预约执行：{time(preview.scheduledAt)}</p> : null}
-          {preview.replacingSchedule ? <p className="text-sm">本次将替换所列实例已有的未来预约，不新增第二份预约。</p> : null}
+          {preview.replacingSchedule ? <p className="text-sm text-muted-foreground">将替换已有预约。</p> : null}
           <div className="admin-table-scroll max-h-64" role="region" aria-label="实例启停影响清单" tabIndex={0}>
             <Table className={`w-full table-fixed ${styles.dialogTable}`}>
               <colgroup><col/>{!scheduleOnly && <col style={{width:'26%'}}/>}<col style={{width:ADMIN_TABLE_WIDTHS.status}}/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/></colgroup>
@@ -146,8 +144,8 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
               </TableRow>))}</TableBody>
             </Table>
           </div>
-          {preview.skipped.length ? <p className="text-xs text-muted-foreground">跳过已回收 / 创建失败记录：{preview.skipped.map(item => item.name).join('、')}</p> : null}
-          <label className="flex items-start gap-2 text-sm"><Checkbox checked={confirmed} onCheckedChange={value => setConfirmed(value === true)} aria-label="确认启停操作影响" /><span>{resuming ? '已核对开机时间和实例，接受开机后产生的费用。' : '我已核对以上准确目标与时间，接受断开连接、剩余费用和再次开机可能失败的影响。'}</span></label>
+          {preview.skipped.length ? <p className="text-xs text-muted-foreground">已跳过：{preview.skipped.map(item => item.name).join('、')}</p> : null}
+          <p className="text-sm text-muted-foreground">{resuming ? '恢复开机后将继续计费。' : '停机将断开当前连接，原到期时间不变。'}</p>
         </section> : null}
         {mode === 'manage' ? <>
           <div className="flex flex-wrap gap-2">{allowSchedule && <Button type="button" variant="outline" disabled={pending} onClick={() => switchMode(scheduleResume ? 'schedule-resume' : 'schedule')}>新建 / 修改预约</Button>}{!scheduleOnly && <Button type="button" variant="outline" disabled={pending} onClick={() => switchMode('resume')}>恢复开机</Button>}
@@ -157,7 +155,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
             <TableCell data-label="实例">{instance.name}</TableCell><TableCell data-label="启停状态"><div>{instancePowerLabel(instance.powerControl) ?? '未记录节省停机'}{instance.powerControl?.error ? <p className="text-destructive">{instance.powerControl.error}</p> : null}</div></TableCell>
             <TableCell data-label="预约"><div>{instance.powerControl?.schedule ? <>{instance.powerControl.schedule.action === 'resume' ? '恢复开机' : '节省停机'} · {SCHEDULE[instance.powerControl.schedule.status]} · {time(instance.powerControl.schedule.at)}<p>{instance.powerControl.schedule.message}</p></> : '无预约'}</div></TableCell></TableRow>)}</TableBody></Table></div>}
           {!scheduleOnly && <section className="space-y-3" aria-label="启停任务记录"><h3 className="font-semibold">原任务及逐台核验记录</h3>
-            {view && !view.jobs.length ? <p className="text-sm text-muted-foreground">尚无执行任务。未来预约会在到点时进入队列，服务重启不会丢失预约。</p> : null}
+            {view && !view.jobs.length ? <p className="text-sm text-muted-foreground">暂无执行记录。</p> : null}
             {view?.jobs.slice(0, 20).map(job => <details key={job.id} className="border-t pt-2"><summary className="cursor-pointer text-sm">{job.action === 'economical_stop' ? '节省停机' : '恢复开机'} · {JOB[job.status] ?? job.status} · {time(job.createdAt)}</summary>
               <div className="space-y-2 py-2 text-sm"><p className="break-all">任务 ID：{job.id}</p>{job.error ? <p className="text-destructive">{job.error}</p> : null}
                 {job.steps.map((step, index) => <p key={step.name + index} className="break-all">{step.name}：{step.message}</p>)}

@@ -54,9 +54,9 @@ export function RangeInstanceCreateDialog({ open, pending, onOpenChange, onConfi
         {templateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" type="button" onClick={onRetryTemplates}>重试</Button>}>{templateError}</AdminNotice> : !loadingTemplates && !templateOptions.length ? <p className="text-xs text-muted-foreground">暂无可用模板，请先在编排中心页创建模板。</p> : null}
       </AdminFormField> : null}
       <AdminFormField label="实例名" htmlFor={`${formId}-name`} required><Input id={`${formId}-name`} aria-label="实例名" ref={initialFocusRef ?? nameRef} disabled={pending || canReplay} value={name} onChange={(event) => onNameChange(event.target.value)} required /></AdminFormField>
-      {onQuantityChange ? <AdminFormField label="创建数量" htmlFor={`${formId}-quantity`} required hint="每套独立创建和计费；多套实例名自动追加编号，共用本次到期时间。"><Input className="max-w-28" id={`${formId}-quantity`} aria-label="编排实例数量" type="number" min="1" max="99" step="1" disabled={pending || canReplay} value={quantity} onChange={(event) => onQuantityChange(event.target.value)} required /></AdminFormField> : null}
+      {onQuantityChange ? <AdminFormField label="创建数量" htmlFor={`${formId}-quantity`} required hint="多套将自动追加编号。"><Input className="max-w-28" id={`${formId}-quantity`} aria-label="编排实例数量" type="number" min="1" max="99" step="1" disabled={pending || canReplay} value={quantity} onChange={(event) => onQuantityChange(event.target.value)} required /></AdminFormField> : null}
       <AdminFormField label="到期时间" htmlFor={`${formId}-expiry`} required hint={tencentCloud ? '到期时间至少在 10 分钟后。' : undefined}><DateTimePicker id={`${formId}-expiry`} aria-label="到期时间" disabled={pending || canReplay} value={expiresAt} onValueChange={onExpiryChange} required /></AdminFormField>
-      {Number(quantity) > 1 && (pending || acceptedCount > 0) ? <AdminNotice tone="info">已受理 {acceptedCount} / {quantity} 套；云资源创建进度请在实例列表查看。</AdminNotice> : null}
+      {Number(quantity) > 1 && (pending || acceptedCount > 0) ? <AdminNotice tone="info">已受理 {acceptedCount} / {quantity} 套。</AdminNotice> : null}
       {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
     </form>
   </AdminDialog>;

@@ -2502,8 +2502,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       <ConfirmActionDialog
         confirmLabel={pendingRecoveryTrigger === 'retry' ? '确认重试' : '确认回收'}
         description={pendingRecoveryTrigger === 'retry'
-          ? `将重新执行回收任务，继续删除“${detail?.name?.trim() || rangeId}”的剩余云资源；回收完成后无法恢复。`
-          : `将回收“${detail?.name?.trim() || rangeId}”已创建的云主机与随实例磁盘；回收完成后无法恢复。`}
+          ? `将重试回收“${detail?.name?.trim() || rangeId}”的剩余资源，不可恢复。`
+          : `将回收“${detail?.name?.trim() || rangeId}”已创建资源，不可恢复。`}
         open={pendingRecoveryTrigger !== null && canPerformRecovery(pendingRecoveryTrigger)}
         pending={isRecoverySubmitting}
         title={pendingRecoveryTrigger === 'retry' ? '重试回收实例资源' : '回收失败实例资源'}
@@ -2518,7 +2518,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
           }
         }}
       />
-      <AdminDialog open={canCopyTemplate && isTemplateCopyDialogOpen} title="另存为新拓扑" description="保存当前草稿为新的私有编排拓扑，原拓扑和运行资源保持不变。" pending={isCopyingTemplate}
+      <AdminDialog open={canCopyTemplate && isTemplateCopyDialogOpen} title="另存为新拓扑" description="保存为新的私有编排拓扑。" pending={isCopyingTemplate}
         onOpenChange={setIsTemplateCopyDialogOpen} footer={<><Button disabled={isCopyingTemplate} variant="outline" onClick={() => setIsTemplateCopyDialogOpen(false)}>取消</Button><Button disabled={isCopyingTemplate || !templateCopyName.trim()} onClick={() => void handleConfirmCopyTemplate()}>{isCopyingTemplate ? '正在保存…' : '保存新拓扑'}</Button></>}>
         <div className="grid gap-3"><label className="grid gap-2 text-sm"><span>新拓扑名称</span><Input autoFocus maxLength={80} aria-label="新拓扑名称" value={templateCopyName} disabled={isCopyingTemplate} onChange={event => setTemplateCopyName(event.target.value)} /></label><label className="grid gap-2 text-sm"><span>描述</span><Input aria-label="新拓扑描述" value={templateCopyDescription} disabled={isCopyingTemplate} onChange={event => setTemplateCopyDescription(event.target.value)} /></label></div>
       </AdminDialog>
