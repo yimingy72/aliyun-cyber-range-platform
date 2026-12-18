@@ -3518,7 +3518,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       {rebootTarget?.workspaceReboot && canManageReboot && <AdminDialog open title={`重启 ${rebootTarget.name || rebootTarget.id}`}
         returnFocusId={`single-actions-${rebootTarget.id}`} onOpenChange={open => { if (!open) setRebootTarget(null); }}>
         <div className="grid gap-3">
-          <p className="text-sm">重启期间这台主机会短暂中断服务。</p>
+          <p className="text-sm">重启将短暂中断服务。</p>
           <TeachingInstanceReboot request={requestManagedInstance} instanceId={rebootTarget.id}
             endpoint={`/admin/instances/${encodeURIComponent(rebootTarget.id)}/reboot`} label="确认重启"
             version={rebootTarget.workspaceReboot.version} canReboot={currentReboot?.canReboot === true
@@ -3621,7 +3621,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           title="销毁容器实例"
           confirmLabel="确认销毁"
           pending={containerBusyId === containerDestroyTarget.instanceId}
-          description={`确认销毁容器实例“${readContainerLeaseName(containerDestroyTarget)}”？容器内未持久化的数据将无法恢复。`}
+          description={`销毁“${readContainerLeaseName(containerDestroyTarget)}”后容器数据不可恢复。`}
           onOpenChange={(open) => {
             if (!open && containerBusyId !== containerDestroyTarget.instanceId) setContainerDestroyTarget(null);
           }}
@@ -3666,10 +3666,10 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           confirmLabel={confirmAction.kind === 'batch-destroy' ? '确认销毁整批' : confirmAction.kind === 'retry' ? '确认重试' : '确认销毁'}
           description={
             confirmAction.kind === 'batch-destroy'
-              ? `将销毁批次“${confirmAction.batchName}”中 ${confirmAction.instanceCount} 台运行中的实例及随实例磁盘，销毁后无法恢复。`
+              ? `将销毁“${confirmAction.batchName}”中 ${confirmAction.instanceCount} 台实例，数据不可恢复。`
               : confirmAction.kind === 'retry'
-                ? `将重试销毁“${confirmAction.instance.name?.trim() || confirmAction.instance.id}”的剩余云资源，完成后无法恢复。`
-                : `将销毁“${confirmAction.instance.name?.trim() || confirmAction.instance.id}”的云主机及随实例磁盘，销毁后无法恢复。`
+                ? `将重试销毁“${confirmAction.instance.name?.trim() || confirmAction.instance.id}”的剩余资源，不可恢复。`
+                : `销毁“${confirmAction.instance.name?.trim() || confirmAction.instance.id}”后实例与数据不可恢复。`
           }
           open
           pending={isConfirmPending}

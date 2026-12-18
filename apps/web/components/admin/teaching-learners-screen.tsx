@@ -589,7 +589,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
     {removeTarget ? <ConfirmActionDialog
       open
       title="移出当前班级"
-      description={`确认将“${removeTarget.learner.displayName || removeTarget.learner.username}”移出“${removeTarget.classRow.name}”？账号与历史记录保留，旧班级登录立即失效。`}
+      description={`将“${removeTarget.learner.displayName || removeTarget.learner.username}”移出“${removeTarget.classRow.name}”？旧班级登录失效，历史记录保留。`}
       confirmLabel="确认移出"
       returnFocusId={removeTarget.returnFocusId}
       pending={removing}

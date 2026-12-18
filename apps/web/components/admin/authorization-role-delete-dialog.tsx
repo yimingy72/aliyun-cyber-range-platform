@@ -113,7 +113,7 @@ export function DeleteRoleDialog({ role, token, workspaceId, onClose, onDeleted,
     footer={<><Button ref={cancel} variant="outline" disabled={deleting} onClick={onClose}>取消</Button>
       <Button variant="destructive" disabled={!impact || loading || deleting} onClick={() => void remove()}>{deleting ? '正在删除…' : confirmLabel}</Button></>}>
     <div className={hasImpactedAccounts ? 'flex min-h-0 flex-1 flex-col gap-3 text-sm' : 'grid gap-3 text-sm'}>
-      <p className="break-words">删除自定义角色「{name}」？只撤销该角色的授权，账号和其他角色保留。</p>
+      <p className="break-words">删除角色「{name}」？仅撤销该角色授权，账号不受影响。</p>
       {loading && !impact && <p role="status" className="text-muted-foreground">正在核对删除影响…</p>}
       {error && <AdminNotice tone="error" actions={<Button variant="outline" size="sm" onClick={() => void loadImpact()}>重新核对</Button>}>{error}</AdminNotice>}
       {impact && (impact.total === 0 ? <p className="text-muted-foreground">没有受影响的账号。</p> :

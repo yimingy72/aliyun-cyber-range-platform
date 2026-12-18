@@ -28,7 +28,7 @@ type AdminDialogProps = {
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   returnFocusId?: string;
   onOpenChange: (open: boolean) => void;
-  children: React.ReactNode;
+  children?: React.ReactNode;
   footer?: React.ReactNode;
 };
 
@@ -81,7 +81,7 @@ export function AdminDialog({
           </div> : <DialogTitle>{title}</DialogTitle>}
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
-        <div className="admin-dialog-body">{children}</div>
+        {children ? <div className="admin-dialog-body">{children}</div> : null}
         {footer ? <DialogFooter className="admin-dialog-footer">{footer}</DialogFooter> : null}
       </DialogContent>
     </Dialog>
@@ -130,8 +130,6 @@ export function AdminConfirmationDialog({
       size="compact"
       title={title}
       onOpenChange={onOpenChange}
-    >
-      <span className="sr-only">确认操作</span>
-    </AdminDialog>
+    />
   );
 }

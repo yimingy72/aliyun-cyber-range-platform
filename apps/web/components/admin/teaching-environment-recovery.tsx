@@ -51,8 +51,8 @@ export function TeachingEnvironmentRecovery({ context, endpoint, name, deadline,
     <div className="grid gap-3 text-sm">
       {read.error && <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={read.retry}>重新读取</Button>}>{teachingErrorMessage(read.error, false)}</AdminNotice>}
       {!read.data && !read.error && <ContentActivity label="正在核对原环境" />}
-      {ready && <><p>{reset ? `「${confirmedName}」系统盘中的改动将清空。保留 ${preview.data?.dataDiskCount ?? 0} 块数据盘，完成后恢复${preview.data?.originalPowerState === 'Running' ? '开机' : '关机'}。`
-        : `「${name}」将回收，学员在原实例上保存的文件会丢失。确认释放后，使用本轮题目绑定的镜像或编排重新创建。`}</p>
+      {ready && <><p>{reset ? `重置后“${confirmedName}”系统盘数据不可恢复，保留 ${preview.data?.dataDiskCount ?? 0} 块数据盘。`
+        : `重建将销毁“${name}”现有数据，并按原题重新创建。`}</p>
         <p>本轮使用截止 <time className="font-mono">{new Date(preview.data?.deadline ?? deadline).toLocaleString('zh-CN')}</time></p>
         <label className="grid gap-1.5">输入完整名称「{confirmedName}」确认<Input value={typed} autoComplete="off" onChange={event => setTyped(event.target.value)} /></label></>}
       {!reset && rebuild.data && !receipt && !context.canStart && <p>此实例没有重建记录。</p>}

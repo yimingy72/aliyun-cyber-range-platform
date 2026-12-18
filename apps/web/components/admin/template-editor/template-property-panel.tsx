@@ -892,7 +892,7 @@ function renderHostFields(
         })}
       </PropertyGroup>
 
-      <PropertyGroup title="DNS 配置" disabled={options?.runtimeExistingNode} description="Windows 启动时设置指定网卡 DNS，初始化脚本结束后再次确认。">
+      <PropertyGroup title="DNS 配置" disabled={options?.runtimeExistingNode} description="仅支持 Windows 镜像。">
         <PropertyField label="配置方式">
           <PropertySelect
             ariaLabel="DNS 配置方式"
@@ -908,9 +908,9 @@ function renderHostFields(
           />
         </PropertyField>
         {selectedNode.dns ? <>
-          {dnsUnavailable ? <AdminNotice tone="warning" role="alert">当前镜像不是 Windows，无法应用自定义 DNS。请选择 Windows 镜像或自动获取 DNS。</AdminNotice>
-            : !selectedImageOs ? <small className="template-property-field-hint">镜像操作系统尚未确认。保存时会校验 Windows 镜像，自定义 DNS 不会应用到未知系统。</small> : null}
-          <PropertyField label="DNS 服务器" hint="每行一个 IPv4 地址，最多 4 个，按优先顺序填写。域成员应使用域控 DNS。">
+          {dnsUnavailable ? <AdminNotice tone="warning" role="alert">仅 Windows 镜像支持自定义 DNS。</AdminNotice>
+            : !selectedImageOs ? <small className="template-property-field-hint">保存时将校验 Windows 镜像。</small> : null}
+          <PropertyField label="DNS 服务器" hint="每行一个 IPv4，最多 4 个。">
             <DnsServerField
               key={selectedNode.id}
               servers={selectedNode.dns.servers}
@@ -940,9 +940,9 @@ function renderHostFields(
               />
               <span className="min-w-0 break-words">网卡 {index + 1}{index === 0 ? '（主网卡）' : ''} · {nic.privateIp || '未填写私网 IP'}{switchById.get(nic.switchId)?.label ? ` · ${switchById.get(nic.switchId)!.label}` : ''}</span>
             </label>)}
-            <small className="template-property-field-hint">默认作用于主网卡。未选择的网卡保留原 DNS。</small>
+            <small className="template-property-field-hint">默认作用于主网卡。</small>
           </fieldset>
-          <PropertyField label="验证域名（可选）" hint="填写 AD 域名时，额外检查域控 SRV 记录，例如 lab.example。">
+          <PropertyField label="验证域名（可选）" hint="填写 AD 域名用于检查 SRV 记录。">
             <Input aria-label="DNS 验证域名" placeholder="lab.example" value={selectedNode.dns.domain ?? ''}
               onChange={(event) => onUpdateNode(selectedNode.id, {
                 ...selectedNode,
@@ -951,8 +951,7 @@ function renderHostFields(
             />
           </PropertyField>
           {dnsErrors.length > 0 ? <AdminNotice tone="error">{dnsErrors.join('；')}</AdminNotice> : null}
-          <small className="template-property-field-hint">实例详情会单独显示 DNS 验证结果。配置失败不会自动重建实例。</small>
-        </> : <small className="template-property-field-hint">使用网络自动下发的 DNS，无需修改主机配置。</small>}
+        </> : null}
       </PropertyGroup>
 
       <PropertyGroup title="初始化脚本" disabled={options?.runtimeExistingNode}>

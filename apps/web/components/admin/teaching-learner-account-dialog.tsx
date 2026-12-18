@@ -457,13 +457,11 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
           {!loading && !operationId.current ? <Button variant="outline" disabled={busy} onClick={() => void loadActions()}>
             重新核验账号
           </Button> : null}
-          {action === 'disable' ? <p className="text-sm">禁用后将立即停止该学员的新业务访问，并同步身份服务及撤销登录会话。</p> : null}
-          {action === 'enable' ? <p className="text-sm">仅恢复本班已记录的教师禁用；其他已记录的访问限制仍会阻止启用。</p> : null}
-          {action === 'delete' && capabilities ? <div className="grid gap-2 text-sm" aria-label="删除账号影响">
-            <p>对应登录账号将被删除，当前班级关系将关闭。</p>
-            <p>历史用户编号、答卷、成绩、费用及审计保留。</p>
-            <p>进行中活动 {capabilities.deleteImpact.activities === null ? '数量未核验' : `${capabilities.deleteImpact.activities} 项`}</p>
-            <p>环境 {capabilities.deleteImpact.environments === null ? '数量未核验' : `${capabilities.deleteImpact.environments} 个`}，资源回收结果单列核验。</p>
+          {action === 'disable' ? <p className="text-sm">禁用后立即收回登录权限，历史记录保留。</p> : null}
+          {action === 'enable' ? <p className="text-sm">确认启用该学员账号？</p> : null}
+          {action === 'delete' && capabilities ? <div className="grid gap-1.5 text-sm" aria-label="删除账号影响">
+            <p>删除后无法登录，历史答卷与成绩保留。</p>
+            <p className="text-xs text-muted-foreground">进行中活动 {capabilities.deleteImpact.activities === null ? '待核验' : `${capabilities.deleteImpact.activities} 项`} · 关联环境 {capabilities.deleteImpact.environments === null ? '待核验' : `${capabilities.deleteImpact.environments} 个`}</p>
           </div> : null}
         </> : null}
         {unconfirmed && operationId.current ? <AdminNotice tone="warning">

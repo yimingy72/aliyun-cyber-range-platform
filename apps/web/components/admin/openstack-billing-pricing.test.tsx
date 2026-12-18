@@ -151,7 +151,7 @@ describe('OpenStack internal estimate billing & versioned pricing config', () =>
     render(<BillingScreen apiBaseUrl="https://api.test" />);
     expect(await screen.findByText('OpenStack Web 靶机')).toBeTruthy();
     expect(screen.getAllByText('内部估算').length).toBeGreaterThan(0);
-    expect(screen.getByText(/未配置单价：/)).toBeTruthy();
+    expect(screen.getByText(/尚未配置 OpenStack 内部单价/)).toBeTruthy();
     expect(screen.queryByText(/私有云不计费/)).toBeNull();
     expect(screen.getByRole('button', { name: /导出账单/ })).toBeTruthy();
 

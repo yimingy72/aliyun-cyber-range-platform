@@ -86,7 +86,6 @@ describe('creator-filtered partial batch action requests', () => {
     const dialog = await screen.findByRole('dialog', { name: `立即节省停机 · ${member.name}` });
     fireEvent.click(within(dialog).getByRole('button', { name: '核对目标与影响' }));
     await within(dialog).findByText('将处理 1 个实例 / 1 台 ECS');
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: '确认启停操作影响' }));
     fireEvent.click(within(dialog).getByRole('button', { name: '确认节省停机' }));
     await waitFor(() => expect(requests.filter(request => request.method === 'POST')).toEqual([
       { path: powerPath, method: 'POST', body: { action: 'economical_stop', planDigest: 'a'.repeat(64) } },

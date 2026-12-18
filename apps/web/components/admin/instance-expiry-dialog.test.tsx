@@ -27,20 +27,20 @@ async function prepare(at: string) {
 }
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 describe('expiry dialog', () => {
-  it('previews a Beijing-time selection, then requires acknowledgement before submitting', async () => {
+  it('previews a Beijing-time selection, then submits directly on confirmation without a disclaimer checkbox', async () => {
     const preview = ready(); render(<InstanceExpiryDialog {...props} />); await prepare(preview.expiresAt);
     expect(api.previewInstanceExpiry).toHaveBeenCalledWith('', 'token', props.target, preview.expiresAt);
-    expect((screen.getByRole('button', { name: '确认修改' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('到点将自动销毁，修改不重启实例。')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect((screen.getByRole('button', { name: '确认修改' }) as HTMLButtonElement).disabled).toBe(false);
     expect(api.submitInstanceExpiry).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('checkbox', { name: '确认回收范围和时间' }));
     fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
     await waitFor(() => expect(api.submitInstanceExpiry).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/修改任务已受理/)).toBeTruthy();
+    expect(await screen.findByText(/已提交修改/)).toBeTruthy();
   });
   it('keeps original request identity when recovering an unknown submit response', async () => {
     const preview = ready(); api.submitInstanceExpiry.mockRejectedValueOnce(new Error('unknown'));
     render(<InstanceExpiryDialog {...props} />); await prepare(preview.expiresAt);
-    fireEvent.click(screen.getByRole('checkbox', { name: '确认回收范围和时间' }));
     fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
     await screen.findByText('unknown');
     const operation = api.submitInstanceExpiry.mock.calls[0][3];

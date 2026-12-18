@@ -190,9 +190,9 @@ export function OpenStackPricingDialog({
     <AdminDialog
       open={open}
       size="wide"
-      className="h-[min(44rem,calc(100dvh-5rem))]"
+      className="h-[min(46rem,calc(100dvh-4rem))]"
       title="OpenStack 内部估算单价配置"
-      description="配置版本化资源单价。新版本仅对生效时间后的费用生效，历史已出账记录不受影响。"
+      description="仅对生效时间后的费用生效。"
       pending={saving}
       onOpenChange={next => {
         if (!next && !saving) onOpenChange(false);
@@ -208,7 +208,7 @@ export function OpenStackPricingDialog({
         </>
       }
     >
-      <div className="grid gap-4">
+      <div className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border/70 bg-muted/20 px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">内部估算</Badge>
@@ -249,9 +249,9 @@ export function OpenStackPricingDialog({
         ) : null}
 
         {loading ? (
-          <p className="text-sm text-muted-foreground">正在加载当前单价与 OpenStack Flavor 列表…</p>
+          <p className="text-sm text-muted-foreground">正在加载单价配置…</p>
         ) : (
-          <form id="openstack-pricing-form" className="grid gap-4" onSubmit={e => void handleSubmit(e)}>
+          <form id="openstack-pricing-form" className="grid gap-3" onSubmit={e => void handleSubmit(e)}>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1">
                 <Label htmlFor="pricing-default-vcpu" className="text-xs">默认每 vCPU 单价（元/小时）</Label>
@@ -416,7 +416,7 @@ export function OpenStackPricingDialog({
                   })}
                 </div>
               ) : (
-                <p className="text-xs text-muted-foreground">未拉取到 Flavor 列表，可直接添加 Flavor 名称或使用默认 vCPU/内存单价。</p>
+                <p className="text-xs text-muted-foreground">暂未获取到规格列表，可手动添加。</p>
               )}
             </div>
 
@@ -447,7 +447,7 @@ export function OpenStackPricingDialog({
                 checked={draft.chargeComputeWhenStopped}
                 onChange={e => setDraft(prev => ({ ...prev, chargeComputeWhenStopped: e.target.checked }))}
               />
-              <span>os-stop 停机期间继续计算主机计算单价（shelve 搁置不计计算费）</span>
+              <span>停机（os-stop）期间继续计费（搁置不计费）</span>
             </label>
           </form>
         )}

@@ -551,7 +551,7 @@ export function OpenStackAccountFormFields({
           aria-expanded={showAdvanced}
           onClick={() => setShowAdvanced(prev => !prev)}
         >
-          <span>高级配置（远程对接、端点覆盖、Swift、noVNC、容器宿主机）</span>
+          <span>高级配置</span>
           <ChevronDown aria-hidden="true" className={`size-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`} />
         </button>
 
@@ -565,8 +565,8 @@ export function OpenStackAccountFormFields({
                 disabled={disabled || testing}
                 value={state.targetAccessMode}
                 options={[
-                  { label: '直连 OpenStack 浮动 IP（同网段/局域网）', value: 'direct_fip' },
-                  { label: '通过平台统一端口映射（云上平台 + 远程 OpenStack）', value: 'platform_port_mapping' },
+                  { label: '直连浮动 IP', value: 'direct_fip' },
+                  { label: '平台统一端口映射', value: 'platform_port_mapping' },
                 ]}
                 onValueChange={value =>
                   onChange({
@@ -584,7 +584,7 @@ export function OpenStackAccountFormFields({
                   id="openstack-platform-ingress-host"
                   name="platformIngressHost"
                   disabled={disabled || testing}
-                  placeholder="留空默认使用平台主地址，如 localhost 或 range.school.edu"
+                  placeholder="留空默认使用平台主地址"
                   value={state.platformIngressHost}
                   onChange={e => onChange({ ...state, platformIngressHost: e.target.value })}
                 />
@@ -616,8 +616,8 @@ export function OpenStackAccountFormFields({
                 disabled={disabled || testing}
                 value={state.powerStopMode}
                 options={[
-                  { label: 'os-stop（默认，保留计算槽位快速开机）', value: 'os-stop' },
-                  { label: 'shelve（搁置释放宿主机计算资源）', value: 'shelve' },
+                  { label: 'os-stop（保留槽位，快速开机）', value: 'os-stop' },
+                  { label: 'shelve（搁置，释放宿主机资源）', value: 'shelve' },
                 ]}
                 onValueChange={value =>
                   onChange({ ...state, powerStopMode: value === 'shelve' ? 'shelve' : 'os-stop' })
@@ -700,7 +700,7 @@ export function OpenStackAccountFormFields({
                   disabled={disabled || testing}
                   onChange={e => onChange({ ...state, swiftForceStreamProxy: e.target.checked })}
                 />
-                <span>浏览器无法直连 Swift 时改走平台流式代理</span>
+                <span>Swift 走平台流式代理</span>
               </label>
             </div>
 
@@ -849,7 +849,7 @@ export function OpenStackAccountFormFields({
                       })
                     }
                   />
-                  <span>外部平台模式（通过 Floating IP 对接远程容器宿主机）</span>
+                  <span>外部平台模式（通过浮动 IP 对接宿主机）</span>
                 </label>
               </div>
             </div>

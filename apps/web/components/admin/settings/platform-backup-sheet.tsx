@@ -69,8 +69,8 @@ export function PlatformBackupSheet({ apiBaseUrl, token, workspaceId, name, prov
 
   return <RangeConfigSheet open title="平台数据备份" returnFocusId={`range-cloud-account-menu-${workspaceId}`} pending={sending} onOpenChange={open => { if (!open) onClose(); }}
     description={isOpenStack
-      ? '支持 OpenStack Swift 对象存储与本地目录快照备份，可随时触发手动备份或绑定 Swift 备份容器。'
-      : '绑定后会自动查找桶中最新的完整备份。空白平台会自动导入，已有业务数据的平台会保留现有数据。'}
+      ? '支持本地与 Swift 对象存储备份。'
+      : '绑定 OSS 存储桶用于检测与手动备份。'}
     footer={showForm ? <>
       {(location || isOpenStack) && <Button variant="outline" disabled={sending} onClick={() => { setEditing(false); setError(''); }}>取消</Button>}
       <Button type="submit" form="platform-backup-bucket" disabled={busy || !bucket.trim() || !region.trim()}>

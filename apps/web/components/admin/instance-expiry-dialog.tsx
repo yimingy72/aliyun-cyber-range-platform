@@ -7,7 +7,6 @@ import styles from './instance-list.module.css';
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useInstanceDialogPolling } from './use-instance-dialog-polling';
@@ -28,7 +27,7 @@ export function InstanceExpiryDialog(props: Props) {
 
 function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, disabled, onClose, onChanged }: Props) {
   const [view, setView] = useState<ExpiryView | null>(null), [date, setDate] = useState('');
-  const [preview, setPreview] = useState<ExpiryPreview | null>(null), [confirmed, setConfirmed] = useState(false);
+  const [preview, setPreview] = useState<ExpiryPreview | null>(null);
   const [pending, setPending] = useState(false), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
   const [uncertain, setUncertain] = useState(false), [revision, setRevision] = useState(0);
   const mounted = useRef(true), busy = useRef(false), operation = useRef<ExpiryOperation | null>(null);
@@ -65,39 +64,39 @@ function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, d
     if (!Number.isFinite(at.getTime()) || at.getTime() < Date.now() + 30 * 60_000) throw new Error('新回收时间需至少在 30 分钟后（北京时间）。');
     const result = await previewInstanceExpiry(apiBaseUrl, token, target, at.toISOString());
     if (!mounted.current) return;
-    setPreview(result); setConfirmed(false); setNotice(null); operation.current = { idempotencyKey: crypto.randomUUID() };
+    setPreview(result); setNotice(null); operation.current = { idempotencyKey: crypto.randomUUID() };
   }
   async function submit() {
-    if (!preview || !confirmed || !operation.current) return;
+    if (!preview || !operation.current) return;
     try {
       await submitInstanceExpiry(apiBaseUrl, token, preview, operation.current, submission.current.signal);
       if (!mounted.current) return;
-      setUncertain(false); setPreview(null); setConfirmed(false);
-      setNotice('修改任务已受理，请以“已生效”为准。延期尚未完成时仍按原时间回收；提前回收已按新时间安排。');
+      setUncertain(false); setPreview(null);
+      setNotice('已提交修改，生效后将更新回收时间。');
       signature.current = ''; setRevision(value => value + 1); onChangedRef.current?.();
     } catch (failure) { if (mounted.current) setUncertain(true); throw failure; }
   }
   async function verify(jobId: string) {
     await verifyInstanceExpiry(apiBaseUrl, token, target, jobId);
     if (!mounted.current) return;
-    setNotice('已请求核验原任务；本次不会重新发送云端修改。'); setRevision(value => value + 1);
+    setNotice('已重新核验任务状态。'); setRevision(value => value + 1);
   }
   const processing = view?.jobs.some(job => ['pending', 'running'].includes(job.status));
   return <AdminDialog open returnFocusId={returnFocusId} title={target.kind.endsWith('_batch') ? '修改整批回收时间' : '修改回收时间'} description={name} pending={pending} onOpenChange={open => { if (!open) onClose(); }}
     footer={<><Button type="button" variant="outline" disabled={pending} onClick={onClose}>关闭</Button>
-      {preview ? <><Button type="button" variant="outline" disabled={pending || uncertain} onClick={() => { setPreview(null); setConfirmed(false); }}>返回修改</Button>
-        <Button type="button" disabled={pending || disabled || !confirmed} onClick={() => void act(submit)}>{pending ? '正在提交…' : uncertain ? '核对提交结果' : '确认修改'}</Button></>
+      {preview ? <><Button type="button" variant="outline" disabled={pending || uncertain} onClick={() => { setPreview(null); }}>返回修改</Button>
+        <Button type="button" disabled={pending || disabled} onClick={() => void act(submit)}>{pending ? '正在提交…' : uncertain ? '核对提交结果' : '确认修改'}</Button></>
         : <Button type="button" disabled={pending || disabled || !view || !date || processing} onClick={() => void act(prepare)}>{pending ? '正在核验…' : '预览修改'}</Button>}</>}>
     <div className="space-y-4">
       {(error || readError) ? <AdminNotice tone="error" className="whitespace-pre-wrap">{error || readError}</AdminNotice> : null}
       {notice ? <AdminNotice tone="info">{notice}</AdminNotice> : null}
-      {uncertain ? <p className="text-sm text-destructive">提交结果未确认，请核对原提交结果或查看下方任务，勿重新建立请求。</p> : null}
+      {uncertain ? <p className="text-sm text-destructive">提交结果待确认，请核对下方任务状态。</p> : null}
       {!view ? <ContentActivity label="正在读取当前回收时间" /> : null}
       {!preview ? <>
         <div className="space-y-2"><label htmlFor="instance-expiry-time" className="text-sm font-medium">新回收时间（北京时间）</label>
           <DateTimePicker id="instance-expiry-time" aria-label="新回收时间（北京时间）" value={date} disabled={pending || disabled || processing}
             onValueChange={value => { initialized.current = true; setDate(value); setError(null); }} />
-          <p className="text-xs text-muted-foreground">至少 30 分钟后。原回收时间不足 5 分钟、已有活动任务或启停预约时不可修改。</p></div>
+          <p className="text-xs text-muted-foreground">至少 30 分钟后。</p></div>
         {view ? <div className="admin-table-scroll max-h-48" role="region" aria-label="当前平台回收时间列表" tabIndex={0}><Table className={`w-full table-fixed ${styles.dialogTable}`}><colgroup><col/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>当前平台回收时间</TableHead></TableRow></TableHeader>
           <TableBody>{view.instances.map(row => <TableRow key={row.id}><TableCell data-label="实例">{row.name}</TableCell><TableCell data-label="当前平台回收时间" className="font-mono tabular-nums">{time(row.expiresAt)}</TableCell></TableRow>)}</TableBody></Table></div> : null}
       </> : <>
@@ -107,9 +106,7 @@ function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, d
           {preview.plans.map(plan => <TableRow key={plan.instanceId}><TableCell data-label="实例">{plan.instanceName}</TableCell><TableCell data-label="原回收时间" className="font-mono tabular-nums">{time(plan.expiresAt)}</TableCell>
             <TableCell data-label="变更" className={Date.parse(plan.expiresAt) > Date.parse(preview.expiresAt) ? 'text-destructive' : ''}>{Date.parse(plan.expiresAt) > Date.parse(preview.expiresAt) ? '提前回收' : '延长使用'}</TableCell></TableRow>)}</TableBody></Table></div>
         {preview.skipped.length ? <p className="text-sm text-muted-foreground">不修改：{preview.skipped.map(row => row.name + '（' + row.reason + '）').join('、')}</p> : null}
-        <ul className="list-disc space-y-1 pl-5 text-sm">{preview.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
-        <label className="flex items-start gap-2 text-sm"><Checkbox checked={confirmed} disabled={pending || uncertain} onCheckedChange={value => setConfirmed(value === true)} aria-label="确认回收范围和时间" />
-          已核对实例范围和时间；到点后将销毁实例及关联资源，不是停机。</label>
+        <p className="text-sm text-muted-foreground">到点将自动销毁，修改不重启实例。</p>
       </>}
       {view?.jobs.length ? <section aria-label="回收时间修改记录" className="space-y-2 border-t pt-3"><div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">修改记录</h3><Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => setRevision(value => value + 1)}>刷新</Button></div>

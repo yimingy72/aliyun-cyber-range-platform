@@ -1366,7 +1366,7 @@ it('rechecks the original release after acceptance and keeps a reboot receipt di
   await screen.findByText('重启请求已受理。');
   expect(screen.queryByText('重启已完成。')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '销毁靶机' }));
-  expect(screen.getByText(/文件和配置将无法恢复/)).toBeTruthy();
+  expect(screen.getByText(/销毁后数据不可恢复/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '取消' }));
   expect(posts.size).toBe(1);
   fireEvent.click(screen.getByRole('button', { name: '销毁靶机' }));

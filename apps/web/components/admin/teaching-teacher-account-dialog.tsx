@@ -300,7 +300,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
       {wantsName ? <AdminFormField label="教师姓名" htmlFor="teacher-name">
         <Input id="teacher-name" required maxLength={80} disabled={busy || Boolean(frozen)} value={displayName} onChange={event => setDisplayName(event.currentTarget.value)} />
       </AdminFormField> : null}
-      {action.kind === 'status' && status === 'disabled' ? <p className="text-sm">账号禁用后无法登录，保留原班级关系。如为班级唯一有效教师，请先交接。</p> : null}
+      {action.kind === 'status' && status === 'disabled' ? <p className="text-sm">禁用后无法登录，保留原班级关系。</p> : null}
       {error && <AdminNotice tone="error">{error}</AdminNotice>}
       {frozen && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>查询原操作</Button>}
     </form>;

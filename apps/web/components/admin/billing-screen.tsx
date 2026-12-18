@@ -296,7 +296,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
           ] }} />
         <AdminWorkbenchControls title="账目清单" views={billingViews} actions={billedTotal} filters={billingFilters} />
       </>
-      {isPricingUnconfigured?<AdminNotice tone="warning" className="mb-3" actions={canManageOpenStackPricing&&onOpenPricing?<Button type="button" size="sm" variant="outline" onClick={onOpenPricing}>去配置单价</Button>:undefined}>未配置单价：当前 OpenStack 工作空间尚未设置内部核算单价，配置后将按版本自动估算费用。</AdminNotice>:null}
+      {isPricingUnconfigured?<AdminNotice tone="warning" className="mb-3" actions={canManageOpenStackPricing&&onOpenPricing?<Button type="button" size="sm" variant="outline" onClick={onOpenPricing}>去配置单价</Button>:undefined}>尚未配置 OpenStack 内部单价，配置后将自动估算费用。</AdminNotice>:null}
       {loadError?<AdminNotice tone="error" className="mb-3" actions={<Button variant="outline" size="sm" onClick={refresh}>重试加载</Button>}>{loadError}{result?' 当前显示上次数据。':''}</AdminNotice>:null}
       {actionError?<AdminNotice tone="error" className="mb-3">{actionError}</AdminNotice>:null}
       {result?.integrity&&result.integrity.unrepresentedRows>0?<AdminNotice tone="warning" role="alert" className="mb-3">有 {result.integrity.unrepresentedRows} 条出账明细尚未关联账目。</AdminNotice>:null}

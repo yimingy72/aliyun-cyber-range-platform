@@ -101,7 +101,7 @@ export function TeachingLegacyImports({ context, classId, page, onPage }: {
   }
   return <>
     <AdminActionNotice message={notice} onDismiss={() => setNotice(null)} />
-    <p className="my-3 text-xs text-muted-foreground">历史未完成记录按原稳定身份核验。确认原 subject 与发行方后继续原记录，密码交付可从原学员重置密码处理。</p>
+    <p className="my-3 text-xs text-muted-foreground">确认原身份编号后可继续绑定历史未完成记录。</p>
     <AdminPaginatedList className={`${styles.list} ${styles.results}`} footer={<ImportPagination label="历史导入分页" page={page} total={data?.total} pageSize={data?.pageSize ?? 25} loading={loading && context.canLoad && Boolean(workspaceId)} onPage={onPage} />}>
       <AdminDataTable label="历史导入待核验记录" columns={columns}>{(tableColumns, visible) => loading && context.canLoad && workspaceId ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label="正在加载历史待核验记录" />
         : revoked || error || actionError && !target ? <AdminDataTableState columns={tableColumns} variant="error" title="历史记录无法读取" description={actionError || error || '权限或范围已变化，请返回重新核验。'} onRetry={reload} />
@@ -120,8 +120,7 @@ export function TeachingLegacyImports({ context, classId, page, onPage }: {
         <p>{target.username} · {target.class ? `${target.class.name}（${target.class.code}）` : '原班级未知'}</p>
         <label className="grid gap-1">原身份编号（subject）<Input aria-label="历史原身份编号" className="font-mono" value={subject} maxLength={192} readOnly={Boolean(target.externalSubject)} disabled={busy || !target.allowedActions.reconcile} onChange={event => { setSubject(event.target.value); setConfirmed(false); }} /></label>
         <div className="grid gap-1"><span>身份发行方（issuer）</span><span className="break-all font-mono text-xs">{target.issuer || '原发行方未知'}</span></div>
-        <label className="flex items-start gap-2"><Checkbox aria-label="确认历史原身份与发行方" checked={confirmed} disabled={busy || !target.allowedActions.reconcile} onCheckedChange={value => setConfirmed(value === true)} /><span>已核对原学员、原班级、原身份编号与发行方，确认继续原身份绑定。</span></label>
-        <p className="text-xs text-muted-foreground">本次核验沿原身份完成平台绑定，保留原密码。缺少可证明的稳定身份时，请按记录原因做专项核验。</p>
+        <label className="flex items-start gap-2"><Checkbox aria-label="确认历史原身份与发行方" checked={confirmed} disabled={busy || !target.allowedActions.reconcile} onCheckedChange={value => setConfirmed(value === true)} /><span>确认继续原身份绑定。</span></label>
       </div>
     </AdminDialog> : null}
     {operation && session.token && workspaceId ? <TeachingLearnerAccountDialog initialOperation={operation} token={session.token} workspaceId={workspaceId} actorId={context.profile?.id} isPlatformAdmin={isPlatformAdmin} onClose={() => { setOperation(null); void reload(); }} onChanged={() => reload()} onRevoked={() => { clearTarget(); setRevoked(true); setActionError('权限或范围已变化，请重新核验原记录。'); }} /> : null}

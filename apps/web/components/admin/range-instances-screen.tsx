@@ -1066,8 +1066,8 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
         <ConfirmActionDialog
           confirmLabel={confirmDestroyTarget.status === 'destroy_failed' ? '确认重试' : '确认销毁'}
           description={confirmDestroyTarget.status === 'destroy_failed'
-            ? `将重新执行回收任务，继续删除“${getInstanceDisplayName(confirmDestroyTarget)}”的剩余云资源；回收完成后无法恢复。`
-            : `将销毁“${getInstanceDisplayName(confirmDestroyTarget)}”的全部云主机与随实例磁盘；销毁后无法恢复。`}
+            ? `将重试回收“${getInstanceDisplayName(confirmDestroyTarget)}”的剩余资源，回收后不可恢复。`
+            : `销毁“${getInstanceDisplayName(confirmDestroyTarget)}”后实例与数据不可恢复。`}
           open
           pending={isConfirmingDestroy}
           title={confirmDestroyTarget.status === 'destroy_failed' ? '重试回收编排实例' : '销毁编排实例'}
@@ -1098,7 +1098,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
       ) : null}
 
       {batchDestroyTarget && isPageActive ? <AdminDialog open title="销毁整批编排实例" size="compact"
-        description={`将回收批次“${batchDestroyTarget.name}”中以下 ${batchDestroyTarget.instances.length} 套编排实例的全部云主机、磁盘及靶场网络，数据无法恢复。不会影响其他批次。`}
+        description={`将销毁“${batchDestroyTarget.name}”下 ${batchDestroyTarget.instances.length} 套编排实例，数据不可恢复。`}
         pending={isSubmittingAction !== null} onOpenChange={open => { if (!open && !submittingRef.current) setBatchDestroyTarget(null); }}
         footer={<><Button disabled={isSubmittingAction !== null} onClick={() => setBatchDestroyTarget(null)} type="button" variant="outline">取消</Button>
           <Button disabled={isSubmittingAction !== null} onClick={() => void performBatchDestroy()} type="button" variant="destructive">确认销毁整批</Button></>}>
@@ -1106,21 +1106,21 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
           {batchDestroyTarget.instances.map(instance => <li className="break-all" key={instance.id}><strong>{getInstanceDisplayName(instance)}</strong>
             <span className="block text-xs text-muted-foreground">{instance.id}{instance.status === 'destroy_failed' ? ' · 重试回收剩余资源' : ''}</span></li>)}
         </ul>
-        {batchDestroyTarget.skipped ? <p className="mt-3 text-xs text-muted-foreground">另有 {batchDestroyTarget.skipped} 套处理中、待确认或不可回收记录，本次跳过，不重复提交。</p> : null}
-        {isSubmittingAction ? <p className="mt-3 text-sm" role="status">已处理 {batchProgress} / {batchDestroyTarget.instances.length} 套请求，受理不代表云端已回收。</p> : null}
+        {batchDestroyTarget.skipped ? <p className="mt-3 text-xs text-muted-foreground">另有 {batchDestroyTarget.skipped} 套不可回收，已跳过。</p> : null}
+        {isSubmittingAction ? <p className="mt-3 text-sm" role="status">已处理 {batchProgress} / {batchDestroyTarget.instances.length} 套。</p> : null}
       </AdminDialog> : null}
 
       {exportTarget && isPageActive ? <AdminDialog open title="导出靶场信息" size="compact"
-        description={`导出“${exportTarget.name}”当前视图中的 ${exportTarget.instances.length} 套编排实例，每个主机节点一行。IP、端口和状态以平台已部署记录为准。`}
+        description={`导出“${exportTarget.name}”共 ${exportTarget.instances.length} 套实例（每节点一行）。`}
         pending={exportPending} onOpenChange={open => { if (!open && !exportPendingRef.current) setExportTarget(null); }}
         footer={<><Button disabled={exportPending} onClick={() => setExportTarget(null)} type="button" variant="outline">取消</Button>
           <Button disabled={exportPending} onClick={() => void exportInstances()} type="button">{exportPending ? '正在导出…' : '导出 CSV'}</Button></>}>
-        <p className="text-sm text-muted-foreground">包含批次、实例、节点、镜像、私网 IP、公网入口、端口映射和到期时间。不会修改云资源。</p>
+        <p className="text-sm text-muted-foreground">包含节点 IP、公网入口、端口映射与到期时间。</p>
         {exportTarget.instances.every(canExportCredentials) ? <label className="mt-4 flex items-start gap-2 text-sm">
           <Checkbox checked={includeCredentials} disabled={exportPending} onCheckedChange={checked => setIncludeCredentials(checked === true)} />
           包含节点登录账号和密码（敏感）
         </label> : null}
-        {includeCredentials ? <p className="mt-2 text-xs text-destructive">CSV 将包含明文登录凭据，请妥善保管；仅在本次导出中读取，不写入列表缓存。</p> : null}
+        {includeCredentials ? <p className="mt-2 text-xs text-destructive">导出文件包含明文登录凭据，请妥善保管。</p> : null}
         {exportError ? <AdminNotice tone="error" className="mt-3">{exportError}</AdminNotice> : null}
       </AdminDialog> : null}
     </div>
