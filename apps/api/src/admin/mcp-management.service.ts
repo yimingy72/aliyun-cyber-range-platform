@@ -510,7 +510,7 @@ export class McpManagementService {
       }
     }
 
-    const canManage = isAdmin || platformPermissions.has('platform.mcp.manage');
+    const canManage = platformPermissions.has('platform.mcp.manage');
     const canView =
       canManage ||
       allPermissions.has('platform.mcp.use') ||

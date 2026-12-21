@@ -4,7 +4,8 @@ import { accountAccessInclude, type AccountAccessSnapshot } from '@aliyun-cyber-
 import type { ClassIdentityOperation, Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { hasCurrentOidcIdentity, lockAuthorization } from '../authorization/authorization-invariants';
-import { effectivePermissions, platformRbacMode } from '../authorization/permission-catalog';
+import { platformRbacMode } from '../authorization/permission-catalog';
+import { hasPermission, type AccessGrant } from '../authorization/platform-access';
 import { PrismaService } from '../database/prisma.service';
 import { KeycloakAccountProvisioner } from '../identity/keycloak-account-provisioner';
 import { classBlockReason, currentClassIssue, isClassBlock, nonClassBlocks } from './class-lifecycle-policy';
@@ -224,8 +225,24 @@ export class ClassIdentityWorkerService {
       && user.identitySyncVersion === op.accountVersion && user.identityActiveOperationId === op.id;
   }
   private async hasAccountPermission(tx: Prisma.TransactionClient, userId: string) {
-    const rows = await tx.userRoleAssignment.findMany({ where: { userId, status: 'active' }, include: { role: { include: { permissions: true } } } });
-    return rows.some(row => row.scopeType === 'platform' && effectivePermissions(row.role.key, row.role.permissions.map(item => item.permission)).includes('account.self.read'));
+    const [rows, overrides] = await Promise.all([
+      tx.userRoleAssignment.findMany({ where: { userId, status: 'active' }, include: { role: { include: { permissions: true } } } }),
+      tx.userPermissionOverride?.findMany ? tx.userPermissionOverride.findMany({ where: { userId } }) : Promise.resolve([]),
+    ]);
+    const grants: AccessGrant[] = [
+      ...rows.map((row): AccessGrant => ({
+        id: row.id, userId: row.userId, roleKey: row.role.key,
+        permissions: row.role.permissions.map(item => item.permission),
+        scopeType: row.scopeType, scopeId: row.scopeId, status: row.status, userStatus: 'active',
+      })),
+      ...overrides.map((row): AccessGrant => ({
+        id: `override:${row.id}`, userId: row.userId,
+        roleKey: row.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
+        permissions: [row.permission], scopeType: row.scopeType, scopeId: row.scopeId,
+        status: 'active', userStatus: 'active', overrideEffect: row.effect,
+      })),
+    ];
+    return hasPermission(grants, userId, 'account.self.read', { type: 'platform' });
   }
   private shouldDisable(userId: string) {
     return this.transaction(async tx => {

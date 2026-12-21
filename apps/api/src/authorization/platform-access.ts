@@ -15,6 +15,7 @@ export type PermissionOverrideEffect = 'grant' | 'deny';
 
 export const CORE_PLATFORM_ADMIN_PERMISSIONS = [
   'module.workbench.access',
+  'platform.settings.manage',
   'iam.user.read',
   'iam.role.assign',
   'iam.user.provision',
@@ -153,10 +154,14 @@ export function modulesFor(grants: readonly AccessGrant[], userId: string, feeWo
       }));
 }
 
+export function requiresWorkspaceForOverride(permission: PermissionKey): boolean {
+  return permission === 'module.range.access' || permission.startsWith('range.')
+    || permission === 'module.teaching.access' || permission.startsWith('teaching.')
+    || permission === 'iam.user.create_learner';
+}
+
 export function defaultOverrideScope(permission: PermissionKey, cloudWorkspaceId: string | null): { scopeType: AccessScopeType; scopeId: string } {
-  const needsWorkspace = permission === 'module.range.access' || permission.startsWith('range.')
-    || permission === 'module.teaching.access' || permission.startsWith('teaching.') || permission === 'iam.user.create_learner';
-  if (needsWorkspace && cloudWorkspaceId) return { scopeType: 'workspace', scopeId: cloudWorkspaceId };
+  if (requiresWorkspaceForOverride(permission) && cloudWorkspaceId) return { scopeType: 'workspace', scopeId: cloudWorkspaceId };
   return { scopeType: 'platform', scopeId: '' };
 }
 

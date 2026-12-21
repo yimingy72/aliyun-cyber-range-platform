@@ -28,6 +28,7 @@ type RawEnrollment = {
 };
 
 type RawRole = { key: string; permissions: string[] };
+type RawOverride = { permission: string; effect: 'grant' | 'deny' };
 
 type RawLearnerRow = {
   id: string;
@@ -42,6 +43,7 @@ type RawLearnerRow = {
   oidcSubject: string | null;
   enrollments: RawEnrollment[];
   roles: RawRole[];
+  overrides?: RawOverride[];
   pendingPhases: string[];
 };
 
@@ -96,6 +98,7 @@ export async function readLearnerParticipation(
       u."oidcSubject",
       COALESCE(e.enrollments, '[]'::jsonb) AS enrollments,
       COALESCE(r.roles, '[]'::jsonb) AS roles,
+      COALESCE(o.overrides, '[]'::jsonb) AS overrides,
       COALESCE(p.phases, ARRAY[]::text[]) AS "pendingPhases"
     FROM "PlatformUser" u
     LEFT JOIN LATERAL (
@@ -140,6 +143,14 @@ export async function readLearnerParticipation(
       WHERE ura."userId" = u.id AND ura.status = 'active' AND ura."scopeType" = 'platform' AND ura."scopeId" = ''
     ) r ON true
     LEFT JOIN LATERAL (
+      SELECT jsonb_agg(jsonb_build_object(
+        'permission', upo.permission,
+        'effect', upo.effect::text
+      )) AS overrides
+      FROM "UserPermissionOverride" upo
+      WHERE upo."userId" = u.id AND upo."scopeType" = 'platform' AND upo."scopeId" = ''
+    ) o ON true
+    LEFT JOIN LATERAL (
       SELECT array_agg(ip.phase) AS phases
       FROM "IdentityProvisioning" ip
       WHERE ip."platformUserId" = u.id AND ip.phase <> 'completed'
@@ -170,7 +181,14 @@ export async function readLearnerParticipation(
     }));
     const current = classEnrollments[0];
     const roles = Array.isArray(row.roles) ? row.roles : [];
-    const permissions = new Set(roles.flatMap(role => effectivePermissions(role.key, Array.isArray(role.permissions) ? role.permissions : [])));
+    const permissions = new Set<string>(roles.flatMap(role => effectivePermissions(role.key, Array.isArray(role.permissions) ? role.permissions : [])));
+    const overrides = Array.isArray(row.overrides) ? row.overrides : [];
+    for (const override of overrides) {
+      if (override?.effect === 'grant' && typeof override.permission === 'string') permissions.add(override.permission);
+    }
+    for (const override of overrides) {
+      if (override?.effect === 'deny' && typeof override.permission === 'string') permissions.delete(override.permission);
+    }
     const blocked = (row.pendingPhases ?? []).some(phase => provisioningBlocksAccess(phase));
     const identityValid = row.lifecycleType === 'class_managed' && hasCurrentOidcIdentity(row);
     const participationAllowed = permissions.has('module.assessment.access') && permissions.has('learning.task.participate') && !blocked;

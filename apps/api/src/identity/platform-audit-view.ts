@@ -67,6 +67,27 @@ export function auditDetails(value: Prisma.JsonValue | null, kind: string) {
       if (kind === 'role' && key === 'permissions' && Array.isArray(field)) {
         selected.permissions = field.filter((permission): permission is string => typeof permission === 'string' && isPermission(permission));
       }
+      if (kind === 'platform_account' && key === 'roles' && Array.isArray(field)) {
+        selected.roles = field
+          .filter((entry): entry is Prisma.JsonObject => Boolean(entry && typeof entry === 'object' && !Array.isArray(entry) && typeof (entry as Prisma.JsonObject).roleKey === 'string'))
+          .map((entry) => ({
+            roleKey: String(entry.roleKey),
+            ...(typeof entry.scopeType === 'string' ? { scopeType: entry.scopeType } : {}),
+          }));
+      }
+      if (kind === 'platform_account' && key === 'permissionOverrides' && Array.isArray(field)) {
+        selected.permissionOverrides = field
+          .filter((entry): entry is Prisma.JsonObject => Boolean(
+            entry && typeof entry === 'object' && !Array.isArray(entry)
+            && typeof (entry as Prisma.JsonObject).permission === 'string'
+            && isPermission(String((entry as Prisma.JsonObject).permission))
+            && ((entry as Prisma.JsonObject).effect === 'grant' || (entry as Prisma.JsonObject).effect === 'deny'),
+          ))
+          .map((entry) => ({
+            permission: String(entry.permission),
+            effect: String(entry.effect),
+          }));
+      }
     }
     return selected;
   };

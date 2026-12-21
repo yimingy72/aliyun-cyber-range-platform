@@ -120,10 +120,10 @@ export class PlatformAccessService {
     const member = platformAdmin || user.status === 'active' && user.cloudWorkspaceId === workspaceId && Boolean(await db.workspaceMembership.findUnique({
       where: { userId_cloudWorkspaceId: { userId: actor.id, cloudWorkspaceId: workspaceId } },
     }));
-    const workspaceWide = platformAdmin || member && hasPermission(grants, actor.id, 'teaching.class.scope_all', { type: 'workspace', id: workspaceId });
+    const workspaceWide = member && hasPermission(grants, actor.id, 'teaching.class.scope_all', { type: 'workspace', id: workspaceId });
     const allows = (permission: PermissionKey, classId?: string) => permission === 'teaching.billing.read'
       ? user.lifecycleType === 'staff' && member && hasPermission(grants, actor.id, permission, { type: 'workspace', id: workspaceId })
-      : platformAdmin || member && hasTeachingPermission(grants, actor.id, permission, workspaceId, classId);
+      : member && hasTeachingPermission(grants, actor.id, permission, workspaceId, classId);
     return { allows, member, platformAdmin, workspaceWide, grants, userStatus: user.status, userWorkspaceId: user.cloudWorkspaceId ?? null };
   }
 

@@ -1,9 +1,13 @@
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { canAccessMcpTool, getMcpToolCatalogEntry } from '@aliyun-cyber-range/scenario-runtime';
 
+import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
+import { McpManagementService } from '../src/admin/mcp-management.service';
 import { AuthorizationController } from '../src/authorization/authorization.controller';
 import { PlatformAccessService } from '../src/authorization/platform-access.service';
 import {
+  CORE_PLATFORM_ADMIN_PERMISSIONS,
   defaultOverrideScope,
   hasPermission,
   isPlatformAdmin,
@@ -13,6 +17,7 @@ import {
 } from '../src/authorization/platform-access';
 import { KeycloakAccountProvisioner } from '../src/identity/keycloak-account-provisioner';
 import { PlatformAccountsService } from '../src/identity/platform-accounts.service';
+import { auditDetails } from '../src/identity/platform-audit-view';
 import type { AuthenticatedPlatformRequest } from '../src/auth/request-auth-context';
 
 const ISSUER = 'https://identity.example/realms/cyber-range';
@@ -189,11 +194,21 @@ describe('platform user permission overrides, rename, and delete', () => {
             return u;
           }),
           findFirst: jest.fn(async ({ where }: any) => {
+            const matchText = (actual: string | null | undefined, cond: any) => {
+              if (!cond) return true;
+              if (typeof cond === 'string') return actual === cond;
+              if (typeof cond.equals === 'string') {
+                return cond.mode === 'insensitive'
+                  ? (actual ?? '').toLowerCase() === cond.equals.toLowerCase()
+                  : actual === cond.equals;
+              }
+              return true;
+            };
             for (const u of users.values()) {
               if (where.id?.not && u.id === where.id.not) continue;
               if (where.id && typeof where.id === 'string' && u.id !== where.id) continue;
-              if (where.loginUsername && u.loginUsername !== where.loginUsername) continue;
-              if (where.username && u.username !== where.username) continue;
+              if (where.loginUsername && !matchText(u.loginUsername, where.loginUsername)) continue;
+              if (where.username && !matchText(u.username, where.username)) continue;
               if (where.cloudWorkspaceId && u.cloudWorkspaceId !== where.cloudWorkspaceId) continue;
               return u;
             }
@@ -297,18 +312,20 @@ describe('platform user permission overrides, rename, and delete', () => {
       return { service, users, audits, directory, tx, stats: () => ({ revokedAssignments, deletedOverrides, deletedTeachers, deletedMemberships, deletedLogins, clearedCredentials }) };
     }
 
-    it('rejects invalid username format with 400 and duplicate username with 409', async () => {
+    it('rejects invalid username format with 400 and case-insensitive duplicate username with 409', async () => {
       const { service } = buildAccountsService();
       await expect(service.update(adminReq(), 'staff-2', { username: 'bad name!', displayName: '杨老师', expectedVersion: 2 }))
         .rejects.toThrow(BadRequestException);
       await expect(service.update(adminReq(), 'staff-2', { username: 'admin', displayName: '杨老师', expectedVersion: 2 }))
         .rejects.toThrow(ConflictException);
+      await expect(service.update(adminReq(), 'staff-2', { username: 'ADMIN', displayName: '杨老师', expectedVersion: 2 }))
+        .rejects.toThrow(ConflictException);
     });
 
-    it('renames username end-to-end (Keycloak + DB + audit log)', async () => {
+    it('renames mixed-case username to canonical lowercase end-to-end (Keycloak + DB + audit log)', async () => {
       const { service, users, audits, directory } = buildAccountsService();
       const result = await service.update(adminReq(), 'staff-2', {
-        operationId: 'op-rename-001', username: 'yym_new', displayName: '杨新名', expectedVersion: 2,
+        operationId: 'op-rename-001', username: 'Yym_New', displayName: '杨新名', expectedVersion: 2,
       });
       expect((directory.updateProfile as jest.Mock)).toHaveBeenCalledWith('sub-staff-2', '杨新名', 'yym_new');
       expect(users.get('staff-2').loginUsername).toBe('yym_new');
@@ -319,6 +336,14 @@ describe('platform user permission overrides, rename, and delete', () => {
         before: { username: 'yym', displayName: '杨老师' },
         after: { username: 'yym_new', displayName: '杨新名' },
       });
+    });
+
+    it('throws ServiceUnavailableException instead of HTTP 200 when Keycloak profile sync remains incomplete', async () => {
+      const { service, directory } = buildAccountsService();
+      (directory.updateProfile as jest.Mock).mockRejectedValueOnce(new ServiceUnavailableException('Keycloak 503'));
+      await expect(service.update(adminReq(), 'staff-2', {
+        operationId: 'op-rename-503', username: 'yym_503', displayName: '杨新名', expectedVersion: 2,
+      })).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('forbids deleting self and forbids deleting the last active platform admin', async () => {
@@ -363,6 +388,38 @@ describe('platform user permission overrides, rename, and delete', () => {
       expect(s.deletedLogins).toBe(1);
       expect(s.clearedCredentials).toBe(1);
       expect(audits.find(a => a.action === 'platform_account_delete')).toBeTruthy();
+    });
+
+    it('marks sole-teacher active classes takeoverRequired=true BEFORE deleting ClassTeacher rows and records affectedClasses in audit', async () => {
+      const callOrder: string[] = [];
+      let teacherRowPresent = true;
+      const { service, users, audits, tx } = buildAccountsService();
+      tx.teachingClass.findMany = jest.fn(async () => {
+        callOrder.push('teachingClass.findMany');
+        if (!teacherRowPresent) return [];
+        return [{
+          id: 'cls-sole', name: '渗透一班', cloudWorkspaceId: 'ws-1', deletedAt: null,
+          teachers: [{ user: { ...users.get('staff-2'), workspaceMemberships: [{ cloudWorkspaceId: 'ws-1' }] } }],
+        }];
+      });
+      tx.teachingClass.update = jest.fn(async ({ where, data }: any) => {
+        callOrder.push(`teachingClass.update:${where.id}:${data.takeoverRequired}`);
+        return { id: where.id, ...data };
+      });
+      tx.classTeacher.deleteMany = jest.fn(async () => {
+        callOrder.push('classTeacher.deleteMany');
+        teacherRowPresent = false;
+        return { count: 1 };
+      });
+
+      await service.remove(adminReq('admin-1'), 'staff-2');
+      expect(callOrder).toEqual([
+        'teachingClass.findMany',
+        'teachingClass.update:cls-sole:true',
+        'classTeacher.deleteMany',
+      ]);
+      const deleteAudit = audits.find(a => a.action === 'platform_account_delete');
+      expect(deleteAudit?.changes?.affectedClasses).toEqual([{ id: 'cls-sole', name: '渗透一班' }]);
     });
   });
 
@@ -438,20 +495,82 @@ describe('platform user permission overrides, rename, and delete', () => {
       return { controller, users };
     }
 
-    it('prevents self-lockout when admin tries to remove own platform_admin role or deny own core permission', async () => {
+    it('prevents self-lockout when admin tries to remove own platform_admin role or deny own core permission (including platform.settings.manage)', async () => {
       const { controller } = buildAuthController();
+      expect(CORE_PLATFORM_ADMIN_PERMISSIONS).toContain('platform.settings.manage');
       await expect(controller.updateAccountAccess(adminReq('admin-1'), 'admin-1', { roles: [] }))
         .rejects.toThrow(ConflictException);
       await expect(controller.updateAccountAccess(adminReq('admin-1'), 'admin-1', {
         permissionOverrides: [{ permission: 'iam.role.assign', effect: 'deny' }],
       })).rejects.toThrow(ConflictException);
+      await expect(controller.updateAccountAccess(adminReq('admin-1'), 'admin-1', {
+        permissionOverrides: [{ permission: 'platform.settings.manage', effect: 'deny' }],
+      })).rejects.toThrow(ConflictException);
     });
 
-    it('prevents privilege escalation when actor lacks a permission they attempt to grant', async () => {
-      const { controller } = buildAuthController(['range.image.delete']);
-      await expect(controller.updateAccountAccess(adminReq('admin-1'), 'staff-2', {
+    it('prevents privilege escalation via grant override, clearing own deny override, clearing another user deny override, or assign()', async () => {
+      // 1. Direct grant override escalation
+      const h1 = buildAuthController(['range.image.delete']);
+      await expect(h1.controller.updateAccountAccess(adminReq('admin-1'), 'staff-2', {
         permissionOverrides: [{ permission: 'range.image.delete', effect: 'grant' }],
       })).rejects.toThrow(ForbiddenException);
+
+      // 2. Self-escalation by clearing own deny override
+      const h2 = buildAuthController(['range.image.delete']);
+      await expect(h2.controller.updateAccountAccess(adminReq('admin-1'), 'admin-1', {
+        permissionOverrides: [],
+      })).rejects.toThrow(ForbiddenException);
+
+      // 3. Escalating another user by removing their deny override on a permission actor lacks
+      const h3 = buildAuthController(['range.image.delete']);
+      h3.users.get('staff-2').roleAssignments = [{
+        id: 'ra-2', userId: 'staff-2', roleId: 'role-range-author', scopeType: 'workspace', scopeId: 'ws-1', status: 'active',
+        role: { id: 'role-range-author', key: 'range_author', name: '靶场制作者', preset: true, revision: 1, permissions: [] },
+      }];
+      h3.users.get('staff-2').permissionOverrides = [{
+        id: 'ov-s2', userId: 'staff-2', permission: 'range.image.delete', effect: 'deny', scopeType: 'platform', scopeId: '',
+      }];
+      await expect(h3.controller.updateAccountAccess(adminReq('admin-1'), 'staff-2', {
+        permissionOverrides: [],
+      })).rejects.toThrow(ForbiddenException);
+
+      // 4. Role escalation via POST /assignments (assign)
+      const h4 = buildAuthController(['range.image.delete']);
+      const prismaMock = (h4.controller as any).prisma;
+      prismaMock.platformRole.findUnique = jest.fn(async () => ({
+        id: 'role-range-author', key: 'range_author', name: '靶场制作者', preset: true, revision: 1, permissions: [],
+      }));
+      await expect(h4.controller.assign(adminReq('admin-1'), {
+        userId: 'staff-2', roleKey: 'range_author', scopeType: 'workspace', scopeId: 'ws-1',
+      })).rejects.toThrow(ForbiddenException);
+    });
+
+    it('enforces lifecycle and null-workspace boundaries on permissionOverrides', async () => {
+      const { controller, users } = buildAuthController();
+      // Staff cannot be granted learner-only permissions
+      await expect(controller.updateAccountAccess(adminReq('admin-1'), 'staff-2', {
+        permissionOverrides: [{ permission: 'learning.task.participate', effect: 'grant' }],
+      })).rejects.toThrow(ConflictException);
+
+      // Learner cannot be granted staff/range permissions
+      users.set('learner-1', {
+        id: 'learner-1', loginUsername: 'stu1', status: 'active', lifecycleType: 'class_managed',
+        cloudWorkspaceId: 'ws-1', selectedCloudWorkspaceId: null, oidcIssuer: ISSUER, oidcSubject: 'sub-stu1',
+        accessBlockReasons: [], accountDeletedAt: null, classEnrollments: [], roleAssignments: [], permissionOverrides: [],
+      });
+      await expect(controller.updateAccountAccess(adminReq('admin-1'), 'learner-1', {
+        permissionOverrides: [{ permission: 'range.image.read', effect: 'grant' }],
+      })).rejects.toThrow(ConflictException);
+
+      // Non-admin staff with cloudWorkspaceId === null cannot be granted workspace-scoped permissions
+      users.set('staff-unbound', {
+        id: 'staff-unbound', loginUsername: 'unbound', status: 'active', lifecycleType: 'staff',
+        cloudWorkspaceId: null, selectedCloudWorkspaceId: null, oidcIssuer: ISSUER, oidcSubject: 'sub-unbound',
+        accessBlockReasons: [], accountDeletedAt: null, classEnrollments: [], roleAssignments: [], permissionOverrides: [],
+      });
+      await expect(controller.updateAccountAccess(adminReq('admin-1'), 'staff-unbound', {
+        permissionOverrides: [{ permission: 'range.image.read', effect: 'grant' }],
+      })).rejects.toThrow(ConflictException);
     });
 
     it('saves per-user permission overrides cleanly and returns effectivePermissions', async () => {
@@ -463,6 +582,141 @@ describe('platform user permission overrides, rename, and delete', () => {
       expect(users.get('staff-2').permissionOverrides).toEqual([
         expect.objectContaining({ permission: 'range.image.read', effect: 'grant', scopeType: 'workspace', scopeId: 'ws-1' }),
       ]);
+    });
+  });
+
+  describe('CloudWorkspacesService, MCP, teachingScope, and auditDetails honor UserPermissionOverride', () => {
+    it('honors deny and grant overrides in CloudWorkspacesService.list and current', async () => {
+      const overridesByUser = new Map<string, any[]>();
+      const assignmentsByUser = new Map<string, any[]>([
+        ['admin-1', [{
+          id: 'ra-a1', userId: 'admin-1', roleId: 'role-platform-admin', scopeType: 'platform', scopeId: '', status: 'active',
+          role: { id: 'role-platform-admin', key: 'platform_admin', name: '平台管理员', permissions: [] },
+          user: { status: 'active' },
+        }]],
+        ['user-1', [{
+          id: 'ra-u1', userId: 'user-1', roleId: 'role-teacher', scopeType: 'workspace', scopeId: 'ws-1', status: 'active',
+          role: { id: 'role-teacher', key: 'teacher', name: '老师', permissions: [] },
+          user: { status: 'active' },
+        }]],
+      ]);
+      const prisma: any = {
+        platformUser: {
+          findUnique: jest.fn(async ({ where }: any) => ({
+            id: where.id, status: 'active',
+            cloudWorkspaceId: where.id === 'user-1' ? 'ws-1' : null,
+            selectedCloudWorkspaceId: 'ws-1',
+          })),
+        },
+        userRoleAssignment: { findMany: jest.fn(async ({ where }: any) => assignmentsByUser.get(where.userId) ?? []) },
+        userPermissionOverride: { findMany: jest.fn(async ({ where }: any) => overridesByUser.get(where.userId) ?? []) },
+        cloudWorkspace: {
+          findMany: jest.fn(async () => []),
+          findUnique: jest.fn(async () => ({ id: 'ws-1', provider: 'alibaba_cloud', accountUid: 'uid-1', displayName: '空间一', isReadOnly: false, archivedAt: null, activeCloudAccountContextId: 'ctx-1' })),
+        },
+        cloudAccountContext: {
+          findMany: jest.fn(async () => [{ id: 'ctx-1', cloudWorkspaceId: 'ws-1', provider: 'alibaba_cloud', accountUid: 'uid-1', displayName: '默认', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-a', imageImportBucket: '', providerConfig: null, status: 'ready', bucketStatus: 'ready', lastVerifiedAt: null }]),
+        },
+      };
+      const access = new PlatformAccessService(prisma);
+      const workspaces = new CloudWorkspacesService(prisma, undefined, access);
+
+      // Denying platform.settings.manage blocks admin from CloudWorkspacesService.list()
+      overridesByUser.set('admin-1', [{
+        id: 'ov-deny-settings', userId: 'admin-1', permission: 'platform.settings.manage', effect: 'deny',
+        scopeType: 'platform', scopeId: '', user: { status: 'active' },
+      }]);
+      await expect(workspaces.list({ id: 'admin-1', username: 'admin', role: 'admin', isPlatformManager: true, cloudWorkspaceId: null }))
+        .rejects.toThrow(ForbiddenException);
+
+      // Denying module.range.access hides contexts & disables range capabilities from current()
+      overridesByUser.set('admin-1', [{
+        id: 'ov-deny-range', userId: 'admin-1', permission: 'module.range.access', effect: 'deny',
+        scopeType: 'platform', scopeId: '', user: { status: 'active' },
+      }]);
+      const deniedView = await workspaces.current({ id: 'admin-1', username: 'admin', role: 'admin', isPlatformManager: true, cloudWorkspaceId: null }, 'ws-1');
+      expect(deniedView?.contexts).toEqual([]);
+      expect(deniedView?.capabilities.provisioning).toBe(false);
+
+      // Granting module.range.access to user-1 enables range metadata & capabilities in current()
+      overridesByUser.set('user-1', [{
+        id: 'ov-grant-range', userId: 'user-1', permission: 'module.range.access', effect: 'grant',
+        scopeType: 'workspace', scopeId: 'ws-1', user: { status: 'active' },
+      }]);
+      const grantedView = await workspaces.current({ id: 'user-1', username: 'teacher', role: 'user', isPlatformManager: false, cloudWorkspaceId: 'ws-1' }, 'ws-1');
+      expect(grantedView?.capabilities.provisioning).toBe(true);
+    });
+
+    it('honors denied platform.mcp.manage in McpManagementService, denied permissions in canAccessMcpTool, and denied teaching permissions in teachingScope', async () => {
+      // 1. canAccessMcpTool blocks tool when permissions set omits required permission even for isPlatformManager
+      const tool = getMcpToolCatalogEntry('range_template_list')!;
+      expect(canAccessMcpTool(tool, { rbacMode: 'enforce', isPlatformManager: true, permissions: ['module.workbench.access'] })).toBe(false);
+      expect(canAccessMcpTool(tool, { rbacMode: 'enforce', isPlatformManager: true, permissions: [...tool.requiredPermissions] })).toBe(true);
+
+      // 2. McpManagementService respects denied platform.mcp.manage
+      const prisma: any = {
+        mcpRuntimeConfig: { findUnique: jest.fn(async () => null) },
+        platformUser: { findUnique: jest.fn(async () => ({ id: 'admin-1', displayName: '管理员', loginUsername: 'admin', username: 'admin' })) },
+      };
+      const mockAccess = {
+        summarize: jest.fn(async () => ({
+          rbacMode: 'enforce',
+          roles: [{ id: 'role-platform-admin', name: '平台管理员' }],
+          permissions: ['module.workbench.access', 'platform.mcp.use'],
+          permissionGrants: [{ scopeType: 'platform', scopeId: '', permissions: ['module.workbench.access', 'platform.mcp.use'] }],
+        })),
+        platformAdmin: jest.fn(async () => true),
+      } as unknown as PlatformAccessService;
+      const mcpService = new McpManagementService(prisma, mockAccess);
+      const config = await mcpService.getConfig(adminReq('admin-1'), async () => ({ reachable: true, ok: true, mcpEnabled: true, error: null, checkedAt: new Date().toISOString() }));
+      expect(config.canManage).toBe(false);
+
+      // 3. PlatformAccessService.teachingScope respects deny overrides on platform_admin
+      const teachingPrisma: any = {
+        userRoleAssignment: {
+          findMany: jest.fn(async () => [{
+            id: 'ra-a1', userId: 'admin-1', roleId: 'role-platform-admin', scopeType: 'platform', scopeId: '', status: 'active',
+            role: { id: 'role-platform-admin', key: 'platform_admin', name: '平台管理员', permissions: [] },
+            user: { status: 'active' },
+          }]),
+        },
+        userPermissionOverride: {
+          findMany: jest.fn(async () => [{
+            id: 'ov-deny-teach', userId: 'admin-1', permission: 'teaching.class.manage', effect: 'deny',
+            scopeType: 'platform', scopeId: '', user: { status: 'active' },
+          }]),
+        },
+        platformUser: {
+          findUnique: jest.fn(async () => ({
+            id: 'admin-1', status: 'active', lifecycleType: 'staff', cloudWorkspaceId: null,
+            oidcIssuer: ISSUER, oidcSubject: 'sub-admin-1', accessBlockReasons: [], accountDeletedAt: null, classEnrollments: [],
+          })),
+        },
+        identityProvisioning: { findFirst: jest.fn(async () => null) },
+        workspaceMembership: { findUnique: jest.fn(async () => null) },
+      };
+      const teachingAccess = new PlatformAccessService(teachingPrisma);
+      const scope = await teachingAccess.teachingScope({ id: 'admin-1', role: 'admin', isPlatformManager: true }, 'ws-1');
+      expect(scope.allows('teaching.class.manage', 'cls-1')).toBe(false);
+      expect(scope.allows('teaching.class.read', 'cls-1')).toBe(true);
+    });
+
+    it('exposes sanitized roles and permissionOverrides in auditDetails for platform_account_access_update', () => {
+      const details = auditDetails({
+        userId: 'staff-2',
+        before: { roles: [{ roleKey: 'teacher', scopeType: 'workspace', scopeId: 'ws-1' }], permissionOverrides: [] },
+        after: {
+          roles: [{ roleKey: 'teacher', scopeType: 'workspace', scopeId: 'ws-1' }, { roleKey: 'range_author', scopeType: 'workspace', scopeId: 'ws-1' }],
+          permissionOverrides: [{ permission: 'range.image.read', effect: 'grant' }, { permission: 'invalid.perm', effect: 'grant' }],
+        },
+      }, 'platform_account');
+      expect(details).toEqual({
+        before: { roles: [{ roleKey: 'teacher', scopeType: 'workspace' }], permissionOverrides: [] },
+        after: {
+          roles: [{ roleKey: 'teacher', scopeType: 'workspace' }, { roleKey: 'range_author', scopeType: 'workspace' }],
+          permissionOverrides: [{ permission: 'range.image.read', effect: 'grant' }],
+        },
+      });
     });
   });
 });

@@ -364,9 +364,9 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
   async update(request: AuthenticatedPlatformRequest, id: string, input: UpdatePlatformAccountDto, teacherWorkspaceId?: string) {
     const operationId = input.operationId ?? randomUUID(), displayName = input.displayName?.trim();
     if (!displayName || displayName.length > 80) throw new BadRequestException('请填写姓名。');
-    const requestedUsername = input.username !== undefined ? input.username.trim() : undefined;
-    if (requestedUsername !== undefined && !/^[a-zA-Z0-9._@-]{1,64}$/.test(requestedUsername)) {
-      throw new BadRequestException('用户名格式无效，仅支持 1-64 位字母、数字及 . _ @ -。');
+    const requestedUsername = input.username !== undefined ? input.username.trim().toLowerCase() : undefined;
+    if (requestedUsername !== undefined && !/^[a-z0-9._@-]{1,64}$/.test(requestedUsername)) {
+      throw new BadRequestException('用户名格式无效，仅支持 1-64 位小写字母、数字及 . _ @ -。');
     }
     if (teacherWorkspaceId && requestedUsername !== undefined) {
       throw new ForbiddenException('教师管理入口暂不支持修改用户名。');
@@ -383,11 +383,14 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       const renaming = requestedUsername !== undefined && requestedUsername !== account.loginUsername;
       if (renaming) {
         if (account.lifecycleType !== 'staff') throw new ConflictException('仅平台职工账号支持修改用户名。');
-        const duplicateLogin = await tx.platformUser.findFirst({ where: { id: { not: id }, loginUsername: requestedUsername }, select: { id: true } });
+        const duplicateLogin = await tx.platformUser.findFirst({
+          where: { id: { not: id }, loginUsername: { equals: requestedUsername, mode: 'insensitive' } },
+          select: { id: true },
+        });
         if (duplicateLogin) throw new ConflictException('用户名已被其他平台账号使用，请更换用户名。');
         if (account.cloudWorkspaceId) {
           const duplicateWorkspace = await tx.platformUser.findFirst({
-            where: { id: { not: id }, cloudWorkspaceId: account.cloudWorkspaceId, username: requestedUsername },
+            where: { id: { not: id }, cloudWorkspaceId: account.cloudWorkspaceId, username: { equals: requestedUsername, mode: 'insensitive' } },
             select: { id: true },
           });
           if (duplicateWorkspace) throw new ConflictException('用户名在当前工作空间已被使用，请更换用户名。');
@@ -403,11 +406,17 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
     await this.execute(request, operationId, teacherWorkspaceId);
     if (teacherWorkspaceId) return this.operation(request, operationId, teacherWorkspaceId);
     const settled = await runInSystemCloudWorkspaceScope(() => this.prisma.identityAccountOperation.findUnique({ where: { id: operationId } }));
-    if (settled?.state === 'failed') {
-      if (settled.errorCode === 'identity_conflict') throw new ConflictException('用户名已在身份服务中被占用，请更换用户名。');
-      if (settled.errorCode === 'username_edit_disabled') throw new ConflictException('身份服务未开启用户名修改（editUsernameAllowed），请更新 Realm 配置后重试。');
-      if (settled.errorCode === 'password_policy') throw new BadRequestException('账号资料未满足身份服务策略，请修改后重试。');
-      throw new ConflictException(operationMessage(settled));
+    if (!settled || settled.state !== 'completed') {
+      if (settled?.state === 'failed') {
+        if (settled.errorCode === 'identity_conflict') throw new ConflictException('用户名已在身份服务中被占用，请更换用户名。');
+        if (settled.errorCode === 'username_edit_disabled') throw new ConflictException('身份服务未开启用户名修改（editUsernameAllowed），请更新 Realm 配置后重试。');
+        if (settled.errorCode === 'password_policy') throw new BadRequestException('账号资料未满足身份服务策略，请修改后重试。');
+        throw new ConflictException(operationMessage(settled));
+      }
+      if (settled && (settled.state === 'identity_unconfirmed' || settled.state === 'superseded')) {
+        throw new ConflictException(operationMessage(settled));
+      }
+      throw new ServiceUnavailableException(settled ? operationMessage(settled) : '身份同步尚未完成，请稍后重试。');
     }
     return this.detail(request, id);
   }
@@ -439,7 +448,7 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
         },
       });
       if (isAdmin) {
-        await assertAuthorizationManagers(tx, true, [id], true);
+        await assertAuthorizationManagers(tx, true, [], true);
       }
       return {
         id: account.id,
@@ -494,13 +503,6 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
         });
       }
       await tx.userPermissionOverride.deleteMany({ where: { userId: snapshot.id } });
-      await tx.classTeacher.deleteMany({ where: { userId: snapshot.id } });
-      await tx.workspaceMembership.deleteMany({ where: { userId: snapshot.id } });
-      await tx.learnerLoginContext.deleteMany({ where: { userId: snapshot.id } });
-      await tx.identityAccountOperation.updateMany({
-        where: { targetUserId: snapshot.id },
-        data: { encryptedCredential: null, savedEncryptedCredential: null },
-      });
       await tx.platformUser.update({
         where: { id: snapshot.id },
         data: {
@@ -511,9 +513,18 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
           accessBlockReasons: [...new Set([...snapshot.prevReasons.filter(r => r !== 'account_delete_pending'), 'account_deleted'])],
         },
       });
-      await assertAuthorizationManagers(tx, snapshot.isAdmin, [snapshot.id], true);
+      // Evaluate class takeover BEFORE deleting ClassTeacher rows so sole-teacher classes get takeoverRequired = true.
+      const affectedClasses = await assertAuthorizationManagers(tx, snapshot.isAdmin, [snapshot.id], true);
+      await tx.classTeacher.deleteMany({ where: { userId: snapshot.id } });
+      await tx.workspaceMembership.deleteMany({ where: { userId: snapshot.id } });
+      await tx.learnerLoginContext.deleteMany({ where: { userId: snapshot.id } });
+      await tx.identityAccountOperation.updateMany({
+        where: { targetUserId: snapshot.id },
+        data: { encryptedCredential: null, savedEncryptedCredential: null },
+      });
       await recordPlatformAudit(tx, request, 'platform_account_delete', snapshot.id, {
         before: { loginUsername: snapshot.loginUsername, displayName: snapshot.displayName, status: snapshot.prevStatus },
+        affectedClasses,
         result: 'completed',
         history: 'retained',
       }, 'platform_account');

@@ -31,6 +31,7 @@ import { useAdminData } from './use-admin-data';
 
 const CORE_SELF_PERMISSIONS = new Set([
   'module.workbench.access',
+  'platform.settings.manage',
   'iam.user.read',
   'iam.role.assign',
   'iam.user.provision',
@@ -38,7 +39,7 @@ const CORE_SELF_PERMISSIONS = new Set([
 ]);
 
 const ROLE_ORDER = ['platform_admin', 'teacher', 'range_author', 'range_admin', 'teaching_admin'];
-const USERNAME_PATTERN = /^[a-zA-Z0-9._@-]{1,64}$/;
+const USERNAME_PATTERN = /^[a-z0-9._@-]{1,64}$/;
 
 function defaultScopeForRole(role: PlatformRole, account: PlatformAccountDetail): AccountRoleInput | null {
   const scopes = roleScopeTypes(role);
@@ -125,6 +126,7 @@ export function PlatformAccountEditDialog({
   const [draftRoles, setDraftRoles] = useState<AccountRoleInput[]>([]);
   const [grantOverrides, setGrantOverrides] = useState<Set<string>>(() => new Set());
   const [denyOverrides, setDenyOverrides] = useState<Set<string>>(() => new Set());
+  const [committedBasic, setCommittedBasic] = useState<{ username: string; displayName: string; version?: number } | null>(null);
   const [initializedFor, setInitializedFor] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -152,13 +154,14 @@ export function PlatformAccountEditDialog({
       (account.permissionOverrides ?? []).filter((item) => item.effect === 'deny').map((item) => item.permission),
     );
     return {
-      username: account.loginUsername,
-      displayName: account.displayName ?? '',
+      username: committedBasic?.username ?? account.loginUsername,
+      displayName: committedBasic?.displayName ?? (account.displayName ?? ''),
+      version: committedBasic?.version ?? account.version,
       roles: baseRoles,
       grants: baseGrants,
       denies: baseDenies,
     };
-  }, [account]);
+  }, [account, committedBasic]);
 
   useEffect(() => {
     if (!account || !baseline) return;
@@ -211,14 +214,14 @@ export function PlatformAccountEditDialog({
 
   const isSelf = id === actorId;
   const canEditUsername = account?.accountLifecycle === 'staff';
-  const trimmedUsername = username.trim();
+  const trimmedUsername = username.trim().toLowerCase();
   const trimmedDisplayName = displayName.trim();
   const usernameInvalid = canEditUsername && (!trimmedUsername || !USERNAME_PATTERN.test(trimmedUsername));
   const displayNameInvalid = !trimmedDisplayName;
 
   const basicDirty = Boolean(
     baseline && (
-      (canEditUsername && trimmedUsername !== baseline.username)
+      (canEditUsername && trimmedUsername !== baseline.username.toLowerCase())
       || trimmedDisplayName !== baseline.displayName
     ),
   );
@@ -231,7 +234,7 @@ export function PlatformAccountEditDialog({
   const dirty = basicDirty || accessDirty;
 
   const draft = useAccountDraft(dirty, onClose);
-  const canSave = Boolean(account && dirty && !busy && !usernameInvalid && !displayNameInvalid);
+  const canSave = Boolean(account && dirty && !busy && (!basicDirty || (!usernameInvalid && !displayNameInvalid)));
 
   function toggleRole(role: PlatformRole) {
     if (!account || busy) return;
@@ -285,14 +288,24 @@ export function PlatformAccountEditDialog({
     try {
       if (basicDirty) {
         profileOpIdRef.current ??= crypto.randomUUID();
+        const currentBaselineUsername = baseline?.username ?? account.loginUsername;
+        const currentVersion = baseline?.version ?? account.version;
         const payload: { username?: string; displayName: string; expectedVersion?: number; operationId: string } = {
           operationId: profileOpIdRef.current,
           displayName: trimmedDisplayName,
-          expectedVersion: account.version,
-          ...(canEditUsername && trimmedUsername !== account.loginUsername ? { username: trimmedUsername } : {}),
+          expectedVersion: currentVersion,
+          ...(canEditUsername && trimmedUsername !== currentBaselineUsername.toLowerCase() ? { username: trimmedUsername } : {}),
         };
-        await updatePlatformAccount(base, token, account.id, payload, controller.signal);
+        const updated = await updatePlatformAccount(base, token, account.id, payload, controller.signal);
         profileOpIdRef.current = null;
+        if (!controller.signal.aborted) {
+          const nextUsername = updated?.loginUsername ?? trimmedUsername;
+          const nextDisplayName = updated?.displayName ?? trimmedDisplayName;
+          const nextVersion = updated?.version ?? (currentVersion !== undefined ? currentVersion + 1 : undefined);
+          setCommittedBasic({ username: nextUsername, displayName: nextDisplayName, version: nextVersion });
+          setUsername(nextUsername);
+          setDisplayName(nextDisplayName);
+        }
       }
       if (accessDirty) {
         const normalizedOverrides: Array<{ permission: string; effect: 'grant' | 'deny' }> = [];
@@ -386,7 +399,7 @@ export function PlatformAccountEditDialog({
                       }}
                     />
                     {usernameInvalid ? (
-                      <span className="text-xs text-destructive">仅支持 1-64 位字母、数字及 . _ @ -</span>
+                      <span className="text-xs text-destructive">仅支持 1-64 位小写字母、数字及 . _ @ -</span>
                     ) : null}
                   </label>
                   <label className="grid gap-1.5 text-sm">

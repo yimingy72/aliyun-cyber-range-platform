@@ -136,7 +136,7 @@ export function PermissionCategoryTabs({
           role="group"
           aria-label="权限分类"
           data-cel-view-buttons=""
-          className="inline-flex max-w-full flex-wrap items-center gap-1"
+          className="inline-flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {groups.map((group) => {
             const count = group.items.filter((item) => selectedSet.has(item.key)).length;
@@ -146,6 +146,7 @@ export function PermissionCategoryTabs({
                 key={group.id}
                 type="button"
                 size="sm"
+                className="shrink-0 whitespace-nowrap"
                 aria-pressed={active}
                 variant={active ? 'secondary' : 'ghost'}
                 onClick={() => setActiveId(group.id)}

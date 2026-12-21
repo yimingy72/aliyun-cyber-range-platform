@@ -7,8 +7,8 @@ import { AdminAuthGuard } from '../admin/admin-auth.guard';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
-import { compatibleRoleScope, CORE_PLATFORM_ADMIN_PERMISSIONS, defaultOverrideScope, permissionsForTarget } from './platform-access';
-import { customizablePermissions, effectivePermissions, isPermission, PERMISSIONS, type PermissionKey } from './permission-catalog';
+import { compatibleRoleScope, CORE_PLATFORM_ADMIN_PERMISSIONS, defaultOverrideScope, permissionsForTarget, requiresWorkspaceForOverride, type AccessGrant } from './platform-access';
+import { customizablePermissions, effectivePermissions, isPermission, LEARNER_SELF_PERMISSIONS, PERMISSIONS, type PermissionKey } from './permission-catalog';
 import { CreatePlatformRoleDto, AssignPlatformRoleDto, BindAccountWorkspaceDto, PlatformRoleQueryDto, UpdateAccountAccessDto } from './authorization.dto';
 import { lockAuthorization, assertAuthorizationManagers, hasCurrentOidcIdentity, assertNoPendingLearnerIdentityOperations } from './authorization-invariants';
 import { recordPlatformAudit } from './platform-audit';
@@ -257,6 +257,16 @@ export class AuthorizationController {
         if (!targetClass) throw new NotFoundException('班级不存在或尚未确认云空间归属。');
         if (user.cloudWorkspaceId !== targetClass.cloudWorkspaceId) throw new ConflictException('账号固定云空间与班级归属不一致。');
       }
+      const actorGrants = await this.access.grants(request.adminUser.id, tx);
+      const actorPermissions = permissionsForTarget(actorGrants, request.adminUser.id, { type: 'platform' });
+      const targetBeforeGrants = await this.access.grants(userId, tx);
+      const targetScope = scopeType === 'platform' ? { type: 'platform' as const } : { type: scopeType, id: scopeId };
+      const targetBeforeScopePerms = permissionsForTarget(targetBeforeGrants, userId, targetScope);
+      for (const perm of permissions) {
+        if (!targetBeforeScopePerms.has(perm) && !actorPermissions.has(perm)) {
+          throw new ForbiddenException('当前账号无法授予超出自身权限范围的角色。');
+        }
+      }
       const assignment = await tx.userRoleAssignment.upsert({
         where: { userId_roleId_scopeType_scopeId: { userId, roleId: role.id, scopeType, scopeId } },
         create: { id: randomUUID(), userId, roleId: role.id, scopeType, scopeId, grantedByUserId: request.adminUser.id },
@@ -321,16 +331,30 @@ export class AuthorizationController {
       const actorGrants = await this.access.grants(request.adminUser.id, tx);
       const actorPermissions = permissionsForTarget(actorGrants, request.adminUser.id, { type: 'platform' });
       const targetBeforeGrants = await this.access.grants(id, tx);
-      const targetBeforePermissions = new Set<PermissionKey>([
-        ...permissionsForTarget(targetBeforeGrants, id, { type: 'platform' }),
-        ...(user.cloudWorkspaceId ? permissionsForTarget(targetBeforeGrants, id, { type: 'workspace', id: user.cloudWorkspaceId }) : []),
-      ]);
+      const allClassIds = new Set<string>(
+        user.roleAssignments.filter(a => a.scopeType === 'class' && a.scopeId).map(a => a.scopeId),
+      );
+      for (const item of body.roles ?? []) {
+        if (item.scopeType === 'class' && item.scopeId) allClassIds.add(item.scopeId);
+      }
+      const collectEffective = (grants: readonly AccessGrant[]) => {
+        const set = new Set<PermissionKey>(permissionsForTarget(grants, id, { type: 'platform' }));
+        if (user.cloudWorkspaceId) {
+          for (const p of permissionsForTarget(grants, id, { type: 'workspace', id: user.cloudWorkspaceId })) set.add(p);
+        }
+        for (const classId of allClassIds) {
+          for (const p of permissionsForTarget(grants, id, { type: 'class', id: classId })) set.add(p);
+        }
+        return set;
+      };
+      const targetBeforePermissions = collectEffective(targetBeforeGrants);
 
       const beforeRoles = user.roleAssignments.map(a => ({ roleKey: a.role.key, scopeType: a.scopeType, scopeId: a.scopeId }));
       const beforeOverrides = user.permissionOverrides.map(o => ({ permission: o.permission, effect: o.effect }));
 
       const touchedRoleIds = new Set<string>();
       let needsAdminCheck = user.roleAssignments.some(a => a.role.key === 'platform_admin' && a.scopeType === 'platform');
+      let targetIsPlatformAdmin = needsAdminCheck;
 
       if (body.roles !== undefined) {
         const dedupedKeys = new Set<string>();
@@ -384,7 +408,8 @@ export class AuthorizationController {
         if (id === request.adminUser.id && !desired.some(d => d.roleKey === 'platform_admin' && d.scopeType === 'platform')) {
           throw new ConflictException('不能移除当前登录管理员本人的平台管理员角色。');
         }
-        if (desired.some(d => d.roleKey === 'platform_admin' && d.scopeType === 'platform')) needsAdminCheck = true;
+        targetIsPlatformAdmin = desired.some(d => d.roleKey === 'platform_admin' && d.scopeType === 'platform');
+        if (targetIsPlatformAdmin) needsAdminCheck = true;
 
         for (const existing of user.roleAssignments) {
           const keep = desired.some(d => d.roleId === existing.roleId && d.scopeType === existing.scopeType && d.scopeId === existing.scopeId);
@@ -417,14 +442,27 @@ export class AuthorizationController {
       }
 
       if (body.permissionOverrides !== undefined) {
+        const learnerSelfSet = new Set<string>(LEARNER_SELF_PERMISSIONS);
+        const learnerOnlySet = new Set<string>(['module.assessment.access', 'learning.task.participate']);
         const seen = new Set<string>();
         const normalized: Array<{ permission: PermissionKey; effect: 'grant' | 'deny'; scopeType: 'platform' | 'workspace' | 'class'; scopeId: string }> = [];
         for (const item of body.permissionOverrides) {
           if (!isPermission(item.permission)) throw new BadRequestException(`无效的权限标识：${item.permission}`);
           if (seen.has(item.permission)) throw new BadRequestException('请勿重复提交相同的权限覆盖项。');
           seen.add(item.permission);
-          if (item.effect === 'grant' && !targetBeforePermissions.has(item.permission) && !actorPermissions.has(item.permission)) {
-            throw new ForbiddenException('当前账号无法授予超出自身权限范围的细粒度权限。');
+          if (item.effect === 'grant') {
+            if (user.lifecycleType === 'staff' && learnerOnlySet.has(item.permission)) {
+              throw new ConflictException('职工账号不能授予仅限学员的学习中心权限。');
+            }
+            if (user.lifecycleType === 'class_managed' && !learnerSelfSet.has(item.permission)) {
+              throw new ConflictException('学员账号不能授予平台管理、靶场或教学权限。');
+            }
+            if (requiresWorkspaceForOverride(item.permission) && !user.cloudWorkspaceId && !targetIsPlatformAdmin) {
+              throw new ConflictException('该账号尚未绑定所属云空间，无法授予工作空间范围的靶场或教学权限。');
+            }
+            if (!targetBeforePermissions.has(item.permission) && !actorPermissions.has(item.permission)) {
+              throw new ForbiddenException('当前账号无法授予超出自身权限范围的细粒度权限。');
+            }
           }
           if (id === request.adminUser.id && item.effect === 'deny' && (CORE_PLATFORM_ADMIN_PERMISSIONS as readonly string[]).includes(item.permission)) {
             throw new ConflictException('不能移除当前登录管理员本人的核心管理权限。');
@@ -459,19 +497,23 @@ export class AuthorizationController {
         }
       }
 
+      const afterGrants = await this.access.grants(id, tx);
+      const targetAfterPermissions = collectEffective(afterGrants);
+      for (const perm of targetAfterPermissions) {
+        if (!targetBeforePermissions.has(perm) && !actorPermissions.has(perm)) {
+          throw new ForbiddenException('当前账号无法授予超出自身权限范围的权限。');
+        }
+      }
+
       await assertAuthorizationManagers(tx, needsAdminCheck, [id]);
 
-      const [updatedAssignments, updatedOverrides, afterGrants] = await Promise.all([
+      const [updatedAssignments, updatedOverrides] = await Promise.all([
         tx.userRoleAssignment.findMany({ where: { userId: id, status: 'active' }, include: { role: true } }),
         tx.userPermissionOverride.findMany({ where: { userId: id }, orderBy: { permission: 'asc' } }),
-        this.access.grants(id, tx),
       ]);
       const afterRoles = updatedAssignments.map(a => ({ roleKey: a.role.key, scopeType: a.scopeType, scopeId: a.scopeId }));
       const afterOverrides = updatedOverrides.map(o => ({ permission: o.permission, effect: o.effect }));
-      const effective = [...new Set([
-        ...permissionsForTarget(afterGrants, id, { type: 'platform' }),
-        ...(user.cloudWorkspaceId ? permissionsForTarget(afterGrants, id, { type: 'workspace', id: user.cloudWorkspaceId }) : []),
-      ])];
+      const effective = [...targetAfterPermissions];
 
       await recordPlatformAudit(tx, request, 'platform_account_access_update', id, {
         userId: id,
