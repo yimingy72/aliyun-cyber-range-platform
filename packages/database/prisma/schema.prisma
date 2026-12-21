@@ -286,6 +286,7 @@ model PlatformUser {
   singleInstanceBatches     SingleInstanceBatch[]
   imageImportJobs           ImageImportJob[]
   roleAssignments           UserRoleAssignment[]
+  permissionOverrides       UserPermissionOverride[]
   workspaceMemberships      WorkspaceMembership[]
   createdClasses            TeachingClass[]
   classTeacherSeats         ClassTeacher[]
@@ -1171,6 +1172,11 @@ enum RoleAssignmentStatus {
   revoked
 }
 
+enum PermissionOverrideEffect {
+  grant
+  deny
+}
+
 enum ImportRowAction {
   create
   reuse
@@ -1221,6 +1227,22 @@ model UserRoleAssignment {
 
   @@unique([userId, roleId, scopeType, scopeId])
   @@index([userId, status])
+}
+
+model UserPermissionOverride {
+  id              String                   @id @default(cuid())
+  userId          String
+  permission      String
+  effect          PermissionOverrideEffect
+  scopeType       AccessScopeType          @default(platform)
+  scopeId         String                   @default("")
+  grantedByUserId String?
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  user            PlatformUser             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, permission, scopeType, scopeId])
+  @@index([userId])
 }
 
 model WorkspaceMembership {

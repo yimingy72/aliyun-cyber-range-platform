@@ -11,6 +11,16 @@ import {
 
 export type AccessScopeType = 'platform' | 'workspace' | 'class';
 export type WorkbenchModule = 'workbench' | 'range' | 'teaching' | 'assessment';
+export type PermissionOverrideEffect = 'grant' | 'deny';
+
+export const CORE_PLATFORM_ADMIN_PERMISSIONS = [
+  'module.workbench.access',
+  'platform.settings.manage',
+  'iam.user.read',
+  'iam.role.assign',
+  'iam.user.provision',
+  'iam.user.disable',
+] as const satisfies readonly PermissionKey[];
 
 export type AccessGrant = {
   id: string;
@@ -24,6 +34,7 @@ export type AccessGrant = {
   scopeId: string;
   status: 'active' | 'revoked' | 'pending';
   userStatus: 'active' | 'disabled';
+  overrideEffect?: PermissionOverrideEffect;
 };
 
 export type AccessTarget =
@@ -78,22 +89,42 @@ function matchesTarget(grant: AccessGrant, target: AccessTarget) {
 }
 
 function allowsBillingScope(grant: AccessGrant) {
-  return grant.roleKey === 'platform_admin' ? grant.scopeType === 'platform' && grant.scopeId === '' : grant.scopeType === 'workspace';
+  if (grant.roleKey === 'platform_admin') return grant.scopeType === 'platform' && grant.scopeId === '';
+  if (grant.overrideEffect === 'grant') return grant.scopeType === 'workspace' || (grant.scopeType === 'platform' && grant.scopeId === '');
+  return grant.scopeType === 'workspace';
+}
+
+export function isPermissionDenied(grants: readonly AccessGrant[], userId: string, permission: PermissionKey, target: AccessTarget) {
+  return grants.some(grant => grant.overrideEffect === 'deny' && activeGrant(grant, userId)
+    && matchesTarget(grant, target) && grant.permissions.includes(permission));
+}
+
+function grantAllowsPermission(grant: AccessGrant, permission: PermissionKey) {
+  if (grant.overrideEffect === 'deny') return false;
+  if (grant.overrideEffect === 'grant') return isPermission(permission) && grant.permissions.includes(permission);
+  return roleHasPermission(grant.roleKey, grant.permissions, permission);
 }
 
 export function hasPermission(grants: readonly AccessGrant[], userId: string, permission: PermissionKey, target: AccessTarget) {
-  return grants.some(grant => activeGrant(grant, userId) && matchesTarget(grant, target)
+  if (isPermissionDenied(grants, userId, permission, target)) return false;
+  return grants.some(grant => grant.overrideEffect !== 'deny' && activeGrant(grant, userId) && matchesTarget(grant, target)
     && (permission !== 'teaching.billing.read' || allowsBillingScope(grant))
-    && roleHasPermission(grant.roleKey, grant.permissions, permission));
+    && grantAllowsPermission(grant, permission));
 }
 
 export function permissionsForTarget(grants: readonly AccessGrant[], userId: string, target: AccessTarget) {
   const result = new Set<PermissionKey>();
   for (const grant of grants) {
-    if (!activeGrant(grant, userId) || !matchesTarget(grant, target)) continue;
-    for (const permission of effectivePermissions(grant.roleKey, grant.permissions)) {
+    if (grant.overrideEffect === 'deny' || !activeGrant(grant, userId) || !matchesTarget(grant, target)) continue;
+    const perms = grant.overrideEffect === 'grant'
+      ? grant.permissions.filter(isPermission)
+      : effectivePermissions(grant.roleKey, grant.permissions);
+    for (const permission of perms) {
       if (permission !== 'teaching.billing.read' || allowsBillingScope(grant)) result.add(permission);
     }
+  }
+  for (const permission of [...result]) {
+    if (isPermissionDenied(grants, userId, permission, target)) result.delete(permission);
   }
   return result;
 }
@@ -105,16 +136,33 @@ export function hasTeachingPermission(grants: readonly AccessGrant[], userId: st
 }
 
 export function isPlatformAdmin(grants: readonly AccessGrant[], userId: string, legacyManager: boolean, mode: RbacMode) {
-  const granted = grants.some((grant) => grant.userId === userId && grant.status === 'active' && grant.userStatus === 'active'
-    && grant.roleKey === 'platform_admin' && grant.scopeType === 'platform');
+  const granted = grants.some((grant) => grant.overrideEffect === undefined && grant.userId === userId && grant.status === 'active' && grant.userStatus === 'active'
+    && grant.roleKey === 'platform_admin' && grant.scopeType === 'platform')
+    && !CORE_PLATFORM_ADMIN_PERMISSIONS.some((permission) => isPermissionDenied(grants, userId, permission, { type: 'platform' }));
   return mode === 'enforce' ? granted : legacyManager;
 }
 
 export function modulesFor(grants: readonly AccessGrant[], userId: string, feeWorkspaceId?: string): WorkbenchModule[] {
   return (Object.keys(MODULE_PERMISSION) as WorkbenchModule[]).filter((moduleName) =>
     moduleName === 'teaching' && Boolean(feeWorkspaceId && hasPermission(grants, userId, 'teaching.billing.read', { type: 'workspace', id: feeWorkspaceId }))
-      || grants.some(grant => activeGrant(grant, userId) && (grant.scopeType === 'platform' || Boolean(grant.scopeId))
-        && roleHasPermission(grant.roleKey, grant.permissions, MODULE_PERMISSION[moduleName])));
+      || grants.some(grant => {
+        if (grant.overrideEffect === 'deny' || !activeGrant(grant, userId) || !(grant.scopeType === 'platform' || Boolean(grant.scopeId))) return false;
+        const perm = MODULE_PERMISSION[moduleName];
+        if (!grantAllowsPermission(grant, perm)) return false;
+        const target: AccessTarget = grant.scopeType === 'platform' ? { type: 'platform' } : { type: grant.scopeType, id: grant.scopeId };
+        return !isPermissionDenied(grants, userId, perm, target);
+      }));
+}
+
+export function requiresWorkspaceForOverride(permission: PermissionKey): boolean {
+  return permission === 'module.range.access' || permission.startsWith('range.')
+    || permission === 'module.teaching.access' || permission.startsWith('teaching.')
+    || permission === 'iam.user.create_learner';
+}
+
+export function defaultOverrideScope(permission: PermissionKey, cloudWorkspaceId: string | null): { scopeType: AccessScopeType; scopeId: string } {
+  if (requiresWorkspaceForOverride(permission) && cloudWorkspaceId) return { scopeType: 'workspace', scopeId: cloudWorkspaceId };
+  return { scopeType: 'platform', scopeId: '' };
 }
 
 export function assertCanRevoke(grants: readonly AccessGrant[], assignmentId: string) {

@@ -2,17 +2,20 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlatformAccount, PlatformAccountDetail } from '@/lib/platform-accounts-api';
 
-const mocks = vi.hoisted(() => ({ accounts: vi.fn(), detail: vi.fn(), roles: vi.fn(), classes: vi.fn(), password: vi.fn(), status: vi.fn(), writable: true, workspaceId: 'space-a' }));
+const mocks = vi.hoisted(() => ({ accounts: vi.fn(), detail: vi.fn(), roles: vi.fn(), permissions: vi.fn(), classes: vi.fn(), password: vi.fn(), status: vi.fn(), update: vi.fn(), updateAccess: vi.fn(), remove: vi.fn(), writable: true, workspaceId: 'space-a' }));
 vi.mock('./use-admin-session', () => ({ useAdminSession: () => ({ token: 'token', isReady: true }) }));
 vi.mock('./use-platform-management', () => ({ usePlatformManagement: () => ({ source: 'admin', ready: true, isPlatformAdmin: true,
   writable: mocks.writable, profile: { id: 'admin' }, session: { token: 'token' } }) }));
 vi.mock('./cloud-workspace-provider', () => ({ useCloudWorkspace: () => ({ workspace: { id: mocks.workspaceId, displayName: '教学空间 A', isReadOnly: false } }) }));
 vi.mock('@/lib/platform-accounts-api', async original => ({ ...await original<typeof import('@/lib/platform-accounts-api')>(),
-  fetchPlatformAccounts: mocks.accounts, fetchPlatformAccount: mocks.detail, fetchPlatformRoles: mocks.roles, fetchPlatformLearnerClasses: mocks.classes, setPlatformAccountStatus: mocks.status }));
+  fetchPlatformAccounts: mocks.accounts, fetchPlatformAccount: mocks.detail, fetchPlatformRoles: mocks.roles, fetchPermissionCatalog: mocks.permissions,
+  fetchPlatformLearnerClasses: mocks.classes, setPlatformAccountStatus: mocks.status,
+  updatePlatformAccount: mocks.update, updatePlatformAccountAccess: mocks.updateAccess, deletePlatformAccount: mocks.remove }));
 vi.mock('@/lib/teaching-api', async original => ({ ...await original<typeof import('@/lib/teaching-api')>(), readTeachingLearnerPassword: mocks.password }));
 vi.mock('./identity-operation-panel', () => ({ IdentityOperationPanel: () => <p>已受理操作</p> }));
 import { PlatformAccountsScreen } from './platform-accounts-screen';
 import { PlatformAccountDetailDialog } from './platform-account-detail-dialog';
+import { auditDifference } from './platform-audit-screen';
 
 function learner(id: string, className: string): PlatformAccount {
   return { id, loginUsername: `technical-${id}`, displayName: '张同学', status: 'active', accountLifecycle: 'class_managed', cloudWorkspaceId: 'space-a',
@@ -28,8 +31,17 @@ beforeEach(() => {
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = vi.fn();
   mocks.accounts.mockResolvedValue({ items: learners, total: 2, page: 1, pageSize: 20 });
   mocks.roles.mockResolvedValue([]);
+  mocks.permissions.mockResolvedValue([
+    { key: 'module.workbench.access', label: '进入工作台', customizable: true, availableScopes: ['platform'] },
+    { key: 'module.range.access', label: '进入靶场', customizable: true, availableScopes: ['workspace'] },
+    { key: 'range.image.read', label: '查看已发布镜像', customizable: true, availableScopes: ['workspace'] },
+    { key: 'range.image.write', label: '导入和编辑本人镜像', customizable: true, availableScopes: ['workspace'] },
+  ]);
   mocks.classes.mockResolvedValue(learners.flatMap(account => account.classes.map(row => ({ ...row, code: row.id }))));
   mocks.status.mockResolvedValue({ id: 'status-one', status: 'completed', allowedActions: [], retryable: false, requiresReview: false });
+  mocks.update.mockResolvedValue({});
+  mocks.updateAccess.mockResolvedValue({ userId: 'staff-1', roles: [], permissionOverrides: [], effectivePermissions: [] });
+  mocks.remove.mockResolvedValue({ id: 'staff-1', deleted: true });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -175,5 +187,188 @@ describe('UI02 account identification', () => {
     fireEvent.click(screen.getByRole('button', { name: '停用账号' }));
     const dialog = screen.getByRole('dialog', { name: '停用账号' });
     expect(within(dialog).getByLabelText('操作目标').textContent).toBe('张同学 · 随班级管理 · 攻防二班');
+  });
+
+  it('opens exactly one unified tabbed edit dialog for platform users and saves username, roles, and permission overrides', async () => {
+    const rangeRole = {
+      id: 'role-range-author', key: 'range_author', name: '靶场制作者', description: '靶场能力',
+      preset: true, revision: 1, permissions: ['module.workbench.access', 'module.range.access', 'range.image.read'],
+      availableScopes: ['workspace' as const], assignmentCount: 1,
+    };
+    const staffAccount: PlatformAccount = {
+      id: 'staff-1', loginUsername: 'yym', displayName: '杨老师', status: 'active', accountLifecycle: 'staff',
+      cloudWorkspaceId: 'space-a', cloudWorkspace: { id: 'space-a', displayName: '教学空间 A', provider: 'alibaba_cloud' },
+      assignments: [{ id: 'a1', userId: 'staff-1', roleKey: 'range_author', scopeType: 'workspace', scopeId: 'space-a', status: 'active', role: rangeRole }],
+      classes: [{ id: 'cls-1', name: '渗透一班', code: 'C01', relation: 'teacher', expiresAt: '2099-12-31T00:00:00.000Z' }],
+      createdAt: '2026-11-17T00:00:00.000Z', version: 3,
+    };
+    const staffDetail: PlatformAccountDetail = {
+      ...staffAccount, modules: ['workbench', 'range'], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [],
+      permissionOverrides: [], effectivePermissions: rangeRole.permissions,
+    };
+    let resolveDetail!: (value: PlatformAccountDetail) => void;
+    mocks.accounts.mockResolvedValue({ items: [staffAccount], total: 1, page: 1, pageSize: 20 });
+    mocks.roles.mockResolvedValue([rangeRole]);
+    mocks.detail.mockReturnValueOnce(new Promise(resolve => { resolveDetail = resolve; }));
+
+    render(<PlatformAccountsScreen />);
+    const editBtn = await screen.findByRole('button', { name: '编辑 yym' });
+    fireEvent.click(editBtn);
+
+    // While loading: strictly ONE dialog (never a "用户详情" popup first!)
+    const loadingDialogs = await screen.findAllByRole('dialog');
+    expect(loadingDialogs).toHaveLength(1);
+    expect(screen.queryByRole('dialog', { name: '用户详情' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: '编辑用户 · yym' })).toBeTruthy();
+
+    resolveDetail(staffDetail);
+    const dialog = within(await screen.findByRole('dialog', { name: '编辑用户 · yym' }));
+    const usernameInput = await dialog.findByRole('textbox', { name: '用户名' });
+    expect(usernameInput).toHaveProperty('value', 'yym');
+    expect(dialog.getByRole('textbox', { name: '姓名' })).toHaveProperty('value', '杨老师');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+    // Edit username (mixed case -> canonical lowercase) & displayName
+    fireEvent.change(usernameInput, { target: { value: 'Yym_Renamed' } });
+    fireEvent.change(dialog.getByRole('textbox', { name: '姓名' }), { target: { value: '杨新名' } });
+
+    // Switch to 角色权限 tab and add a grant + deny override
+    fireEvent.mouseDown(dialog.getByRole('tab', { name: '角色权限' }), { button: 0, ctrlKey: false });
+    const permTabs = await dialog.findByRole('group', { name: '权限分类' });
+    fireEvent.click(within(permTabs).getByRole('button', { name: /靶场管理/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: '导入和编辑本人镜像' }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: '查看已发布镜像' }));
+    expect(dialog.getByText('额外')).toBeTruthy();
+    expect(dialog.getByText('已移除')).toBeTruthy();
+
+    // Switch to 班级关系 tab
+    fireEvent.mouseDown(dialog.getByRole('tab', { name: '班级关系' }), { button: 0, ctrlKey: false });
+    expect(await dialog.findByText('渗透一班')).toBeTruthy();
+    expect(dialog.getByText('任课老师')).toBeTruthy();
+
+    // Save calls both updatePlatformAccount and updatePlatformAccountAccess
+    fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(
+      expect.any(String), 'token', 'staff-1',
+      expect.objectContaining({ username: 'yym_renamed', displayName: '杨新名', expectedVersion: 3 }),
+      expect.any(AbortSignal),
+    ));
+    await waitFor(() => expect(mocks.updateAccess).toHaveBeenCalledWith(
+      expect.any(String), 'token', 'staff-1',
+      expect.objectContaining({
+        permissionOverrides: expect.arrayContaining([
+          { permission: 'range.image.write', effect: 'grant' },
+          { permission: 'range.image.read', effect: 'deny' },
+        ]),
+      }),
+      expect.any(AbortSignal),
+    ));
+  });
+
+  it('adds 删除 action in platform user overflow menu, disables it for self, and confirms deletion', async () => {
+    const selfRow: PlatformAccount = {
+      id: 'admin', loginUsername: 'admin', displayName: '管理员', status: 'active', accountLifecycle: 'staff',
+      cloudWorkspaceId: null, assignments: [], classes: [], createdAt: '2026-11-17T00:00:00.000Z',
+    };
+    const otherRow: PlatformAccount = {
+      id: 'staff-1', loginUsername: 'test', displayName: '测试老师', status: 'active', accountLifecycle: 'staff',
+      cloudWorkspaceId: 'space-a', assignments: [], classes: [], createdAt: '2026-11-17T00:00:00.000Z',
+    };
+    mocks.accounts.mockResolvedValue({ items: [selfRow, otherRow], total: 2, page: 1, pageSize: 20 });
+    render(<PlatformAccountsScreen />);
+
+    // Self row has 删除 disabled
+    const selfMore = await screen.findByRole('button', { name: /admin.*更多操作/ });
+    fireEvent.keyDown(selfMore, { key: 'ArrowDown' });
+    const selfDeleteItem = await screen.findByRole('menuitem', { name: '删除' });
+    expect(selfDeleteItem.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.keyDown(selfDeleteItem, { key: 'Escape' });
+
+    // Other row can delete
+    const otherMore = screen.getByRole('button', { name: /test.*更多操作/ });
+    fireEvent.keyDown(otherMore, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
+    const confirmDialog = within(await screen.findByRole('dialog', { name: '删除用户' }));
+    expect(confirmDialog.getByText('test')).toBeTruthy();
+    fireEvent.click(confirmDialog.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(expect.any(String), 'token', 'staff-1', expect.any(AbortSignal)));
+    await screen.findByText('已删除账号「test」。');
+  });
+
+  it('opens only one dialog when clicking learner 编辑 while detail is still loading and closes cleanly after save', async () => {
+    let resolveDetail!: (value: PlatformAccountDetail) => void;
+    mocks.detail.mockReturnValueOnce(new Promise(resolve => { resolveDetail = resolve; }));
+    mocks.update.mockResolvedValueOnce({ ...learners[1], displayName: '张新名', modules: [], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [], version: 2 });
+    render(<PlatformAccountsScreen initialQuery="view=learners" />);
+    const more = await screen.findByRole('button', { name: /攻防二班.*更多操作/ });
+    fireEvent.keyDown(more, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '编辑' }));
+    expect(await screen.findAllByRole('dialog')).toHaveLength(1);
+    expect(screen.queryByRole('dialog', { name: '用户详情' })).toBeNull();
+    resolveDetail({ ...learners[1], modules: [], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [], version: 1 });
+    const input = await screen.findByRole('textbox', { name: '修改姓名' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    fireEvent.change(input, { target: { value: '张新名' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('recovers cleanly from partial save without stale expectedVersion wedge and allows pure role/permission saves with empty legacy displayName', async () => {
+    const rangeRole = {
+      id: 'role-range-author', key: 'range_author', name: '靶场制作者', description: '靶场能力',
+      preset: true, revision: 1, permissions: ['module.workbench.access', 'module.range.access', 'range.image.read'],
+      availableScopes: ['workspace' as const], assignmentCount: 1,
+    };
+    const staffAccount: PlatformAccount = {
+      id: 'staff-1', loginUsername: 'yym', displayName: '', status: 'active', accountLifecycle: 'staff',
+      cloudWorkspaceId: 'space-a', cloudWorkspace: { id: 'space-a', displayName: '教学空间 A', provider: 'alibaba_cloud' },
+      assignments: [{ id: 'a1', userId: 'staff-1', roleKey: 'range_author', scopeType: 'workspace', scopeId: 'space-a', status: 'active', role: rangeRole }],
+      classes: [], createdAt: '2026-11-17T00:00:00.000Z', version: 3,
+    };
+    const staffDetail: PlatformAccountDetail = {
+      ...staffAccount, modules: ['workbench', 'range'], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [],
+      permissionOverrides: [], effectivePermissions: rangeRole.permissions,
+    };
+    mocks.accounts.mockResolvedValue({ items: [staffAccount], total: 1, page: 1, pageSize: 20 });
+    mocks.roles.mockResolvedValue([rangeRole]);
+    mocks.detail.mockResolvedValue(staffDetail);
+
+    // 1. Pure permission save succeeds even when legacy displayName is empty
+    render(<PlatformAccountsScreen />);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 yym' }));
+    const dialog = within(await screen.findByRole('dialog', { name: '编辑用户 · yym' }));
+    fireEvent.mouseDown(await dialog.findByRole('tab', { name: '角色权限' }), { button: 0, ctrlKey: false });
+    const permTabs = await dialog.findByRole('group', { name: '权限分类' });
+    fireEvent.click(within(permTabs).getByRole('button', { name: /靶场管理/ }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: '导入和编辑本人镜像' }));
+    const saveBtn = dialog.getByRole('button', { name: '保存' });
+    expect(saveBtn).toHaveProperty('disabled', false);
+
+    // 2. Now also edit basic info, let basic save succeed and access save fail once, then retry
+    fireEvent.mouseDown(dialog.getByRole('tab', { name: '基本信息' }), { button: 0, ctrlKey: false });
+    fireEvent.change(await dialog.findByRole('textbox', { name: '姓名' }), { target: { value: '杨老师' } });
+    mocks.update.mockResolvedValueOnce({ ...staffDetail, displayName: '杨老师', version: 4 });
+    mocks.updateAccess.mockRejectedValueOnce(new Error('权限校验失败')).mockResolvedValueOnce({ userId: 'staff-1', roles: [], permissionOverrides: [], effectivePermissions: [] });
+
+    fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+    await dialog.findByText('权限校验失败');
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.updateAccess).toHaveBeenCalledTimes(1);
+
+    // Retrying 保存 only calls updatePlatformAccountAccess (no duplicate updatePlatformAccount with stale version 3!)
+    fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(mocks.updateAccess).toHaveBeenCalledTimes(2));
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+
+    // 3. Verify auditDifference renders roles and permissionOverrides cleanly
+    expect(auditDifference({
+      before: { roles: [{ roleKey: 'teacher', scopeType: 'workspace' }], permissionOverrides: [] },
+      after: { roles: [{ roleKey: 'teacher', scopeType: 'workspace' }], permissionOverrides: [{ permission: 'range.image.read', effect: 'grant' }] },
+    })).toEqual([
+      { label: '修改前 · 角色', value: 'teacher' },
+      { label: '修改前 · 细粒度权限覆盖', value: '无覆盖' },
+      { label: '修改后 · 角色', value: 'teacher' },
+      { label: '修改后 · 细粒度权限覆盖', value: '额外授予 1 项' },
+    ]);
   });
 });

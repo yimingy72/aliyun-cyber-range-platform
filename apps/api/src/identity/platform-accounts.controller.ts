@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AdminAuthGuard } from '../admin/admin-auth.guard';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { AdoptPlatformAccountDto, CreatePlatformAccountDto, CreateTeachingTeacherDto, PlatformAccountPasswordDto, PlatformAccountStatusDto, ReconcilePlatformAccountOperationDto, UpdatePlatformAccountDto } from './platform-account.dto';
@@ -16,6 +16,7 @@ export class PlatformAccountsController {
   @Post('accounts/adopt') adopt(@Req() req: AuthenticatedPlatformRequest, @Body() body: AdoptPlatformAccountDto) { return this.accounts.adopt(req, body); }
   @Get('accounts/:id') @Header('Cache-Control', 'no-store') detail(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Query() query: Record<string, string>) { return this.accounts.detail(req, id, query); }
   @Patch('accounts/:id') update(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: UpdatePlatformAccountDto) { return this.accounts.update(req, id, body); }
+  @Delete('accounts/:id') remove(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string) { return this.accounts.remove(req, id); }
   @Post('accounts/:id/status') status(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: PlatformAccountStatusDto) { return this.accounts.setStatus(req, id, body); }
   @Post('accounts/:id/password') password(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: PlatformAccountPasswordDto) { return this.accounts.password(req, id, body); }
   @Get('operations/:id') @Header('Cache-Control', 'no-store') operation(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string) { return this.accounts.operation(req, id); }

@@ -143,7 +143,12 @@ describe('MCP catalog consistency and runtime policy enforcement', () => {
           token: 'admin-token',
           clientId: 'admin-client',
           scopes: [...ADMIN_SCOPES],
-          extra: { role: 'admin', isPlatformManager: true, rbacMode: 'enforce', platformPermissions: ['platform.mcp.use', 'platform.mcp.manage'] },
+          extra: {
+            role: 'admin',
+            isPlatformManager: true,
+            rbacMode: 'enforce',
+            platformPermissions: ['platform.mcp.use', 'platform.mcp.manage', 'module.range.access', 'range.image.read', 'range.template.read'],
+          },
         }),
         client: platformClient,
         getRuntimePolicy: async () => ({ enabled: true, disabledTools }),

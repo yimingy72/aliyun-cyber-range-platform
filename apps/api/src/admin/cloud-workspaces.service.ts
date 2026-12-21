@@ -5,7 +5,8 @@ import { PrismaService } from '../database/prisma.service';
 import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope, type CloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { platformRbacMode } from '../authorization/permission-catalog';
 import { lockAuthorization } from '../authorization/authorization-invariants';
-import { hasPermission, type AccessGrant } from '../authorization/platform-access';
+import { hasPermission, isPlatformAdmin, type AccessGrant } from '../authorization/platform-access';
+import { PlatformAccessService } from '../authorization/platform-access.service';
 import type { SessionUserProfile } from './admin-user-auth';
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
 import { decryptCloudCredential } from './cloud-credential-encryption';
@@ -28,6 +29,7 @@ export class CloudWorkspacesService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly cloudAccountContexts?: CloudAccountContextsService,
+    @Optional() private readonly access?: PlatformAccessService,
   ) {}
 
   async list(user: SessionUserProfile) {
@@ -168,21 +170,48 @@ export class CloudWorkspacesService {
     return space;
   }
 
+  private async userGrants(userId: string, db: Prisma.TransactionClient = this.prisma): Promise<AccessGrant[]> {
+    if (this.access) return this.access.grants(userId, db);
+    const [assignments, overrides] = await Promise.all([
+      db.userRoleAssignment.findMany({
+        where: { userId },
+        include: { role: { include: { permissions: true } }, user: { select: { status: true } } },
+      }),
+      db.userPermissionOverride?.findMany
+        ? db.userPermissionOverride.findMany({
+          where: { userId },
+          include: { user: { select: { status: true } } },
+        })
+        : Promise.resolve([]),
+    ]);
+    return [
+      ...assignments.map((row): AccessGrant => ({
+        id: row.id, userId: row.userId, roleKey: row.role.key, scopeType: row.scopeType,
+        scopeId: row.scopeId, status: row.status, userStatus: row.user.status,
+        permissions: row.role.permissions.map(item => item.permission),
+      })),
+      ...overrides.map((row): AccessGrant => ({
+        id: `override:${row.id}`, userId: row.userId,
+        roleKey: row.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
+        permissions: [row.permission], scopeType: row.scopeType, scopeId: row.scopeId,
+        status: 'active', userStatus: row.user.status, overrideEffect: row.effect,
+      })),
+    ];
+  }
+
   private async principal(user: SessionUserProfile, db: Prisma.TransactionClient = this.prisma): Promise<SessionUserProfile> {
     if (platformRbacMode() !== 'enforce') return user;
     const stored = await db.platformUser.findUnique({ where: { id: user.id },
       select: { status: true, cloudWorkspaceId: true, selectedCloudWorkspaceId: true } });
     if (!stored || stored.status !== 'active') throw new ForbiddenException('当前账号不可用。');
-    const manager = Boolean(await db.userRoleAssignment.count({ where: { userId: user.id, status: 'active', scopeType: 'platform', role: { key: 'platform_admin' } } }));
+    const grants = await this.userGrants(user.id, db);
+    const manager = isPlatformAdmin(grants, user.id, false, 'enforce');
     return { ...user, isPlatformManager: manager, cloudWorkspaceId: stored.cloudWorkspaceId, selectedCloudWorkspaceId: stored.selectedCloudWorkspaceId };
   }
 
   private async rangeMetadataAllowed(user: SessionUserProfile, workspaceId: string) {
     if (platformRbacMode() !== 'enforce') return true;
-    const assignments = await this.prisma.userRoleAssignment.findMany({ where: { userId: user.id, status: 'active', user: { status: 'active' } },
-      include: { role: { include: { permissions: true } } } });
-    const grants: AccessGrant[] = assignments.map(row => ({ id: row.id, userId: row.userId, roleKey: row.role.key, scopeType: row.scopeType,
-      scopeId: row.scopeId, status: row.status, userStatus: 'active', permissions: row.role.permissions.map(item => item.permission) }));
+    const grants = await this.userGrants(user.id);
     return hasPermission(grants, user.id, 'module.range.access', { type: 'workspace', id: workspaceId });
   }
 

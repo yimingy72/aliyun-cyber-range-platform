@@ -17,6 +17,7 @@ export type PlatformRole = {
 };
 export type PermissionItem = { key: string; label: string; customizable: boolean; availableScopes: RoleScope[] };
 export type AccountRoleInput = { roleKey: string; scopeType: RoleScope; scopeId: string; expectedRevision?: number };
+export type AccountPermissionOverride = { id?: string; permission: string; effect: 'grant' | 'deny'; scopeType?: RoleScope; scopeId?: string };
 export type AccountAssignment = AccountRoleInput & {
   id: string;
   userId: string;
@@ -63,6 +64,8 @@ export type PlatformAccount = {
   cloudWorkspaceId: string | null;
   cloudWorkspace?: Pick<CloudWorkspaceView, 'id' | 'displayName' | 'provider'> | null;
   assignments: AccountAssignment[];
+  permissionOverrides?: AccountPermissionOverride[];
+  effectivePermissions?: string[];
   classes: AccountClass[];
   createdAt: string;
   updatedAt?: string;
@@ -147,8 +150,22 @@ export function previewPlatformIdentity(base: string, token: string, subject: st
 export function adoptPlatformAccount(base: string, token: string, input: { operationId: string; subject: string; cloudWorkspaceId?: string; roles: AccountRoleInput[] }, signal?: AbortSignal, workspaceId?: string) {
   return post<IdentityOperation>(base, token, 'identity/accounts/adopt', input, signal, workspaceId);
 }
-export function updatePlatformAccount(base: string, token: string, id: string, input: { displayName: string; expectedVersion?: number; operationId: string }, signal?: AbortSignal) {
+export function updatePlatformAccount(base: string, token: string, id: string, input: { username?: string; displayName: string; expectedVersion?: number; operationId: string }, signal?: AbortSignal) {
   return request<PlatformAccountDetail>(base, token, `identity/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, signal);
+}
+export function deletePlatformAccount(base: string, token: string, id: string, signal?: AbortSignal) {
+  return request<{ id: string; deleted: boolean }>(base, token, `identity/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }, signal);
+}
+export function updatePlatformAccountAccess(base: string, token: string, id: string, input: {
+  roles?: AccountRoleInput[];
+  permissionOverrides?: Array<{ permission: string; effect: 'grant' | 'deny' }>;
+}, signal?: AbortSignal) {
+  return request<{
+    userId: string;
+    roles: AccountRoleInput[];
+    permissionOverrides: AccountPermissionOverride[];
+    effectivePermissions: string[];
+  }>(base, token, `authorization/accounts/${encodeURIComponent(id)}/access`, { method: 'PUT', body: JSON.stringify(input) }, signal);
 }
 export function setPlatformAccountStatus(base: string, token: string, id: string, input: { operationId: string; status: 'active' | 'disabled'; confirmExternalDisabled?: boolean }, signal?: AbortSignal) {
   return post<IdentityOperation>(base, token, `identity/accounts/${encodeURIComponent(id)}/status`, input, signal);

@@ -2,7 +2,7 @@ export const auditActionLabels: Record<string, string> = {
   platform_account_create: '创建账号', platform_account_adopt: '纳管身份', platform_account_update: '修改账号资料',
   platform_account_status: '更改账号状态', platform_account_disable: '停用账号', platform_account_enable: '启用账号',
   platform_account_password: '重设密码', platform_account_workspace_bind: '配置账号归属',
-  platform_account_profile: '修改账号资料', platform_account_credential_claim: '领取本次凭据',
+  platform_account_profile: '修改账号资料', platform_account_delete: '删除账号', platform_account_access_update: '调整账号角色与权限', platform_account_credential_claim: '领取本次凭据',
   platform_account_create_intent: '提交账号开通', platform_account_adopt_intent: '提交身份纳管',
   platform_account_profile_intent: '提交资料修改', platform_account_status_intent: '提交账号启停', platform_account_password_intent: '提交密码重设',
   platform_role_delete: '删除角色', platform_role_create: '创建角色', platform_role_update: '修改角色', platform_role_assign: '授予角色', platform_role_revoke: '撤销角色',

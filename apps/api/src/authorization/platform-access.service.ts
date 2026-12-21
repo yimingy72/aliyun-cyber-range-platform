@@ -7,7 +7,7 @@ import { provisioningBlocksAccess } from '../identity/import-policy';
 import { runInSystemCloudWorkspaceScope, type CloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import { effectivePermissions, isPermission, PRESET_ROLES, PRESET_ROLE_IDS, platformRbacMode, type PermissionKey, type PresetRoleKey } from './permission-catalog';
-import { hasPermission, hasTeachingPermission, isPlatformAdmin, modulesFor, type AccessGrant, type AccessTarget } from './platform-access';
+import { hasPermission, hasTeachingPermission, isPermissionDenied, isPlatformAdmin, modulesFor, type AccessGrant, type AccessTarget } from './platform-access';
 
 export type AccessActor = {
   id: string;
@@ -22,15 +22,30 @@ export class PlatformAccessService {
 
   async grants(userId?: string, db: Prisma.TransactionClient = this.prisma) {
     return runInSystemCloudWorkspaceScope(async () => {
-      const rows = await db.userRoleAssignment.findMany({
-        where: userId ? { userId } : undefined,
-        include: { role: { include: { permissions: true } }, user: { select: { status: true } } },
-      });
-      return rows.map((row): AccessGrant => ({
+      const [rows, overrides] = await Promise.all([
+        db.userRoleAssignment.findMany({
+          where: userId ? { userId } : undefined,
+          include: { role: { include: { permissions: true } }, user: { select: { status: true } } },
+        }),
+        db.userPermissionOverride?.findMany
+          ? db.userPermissionOverride.findMany({
+            where: userId ? { userId } : undefined,
+            include: { user: { select: { status: true } } },
+          })
+          : Promise.resolve([]),
+      ]);
+      const roleGrants = rows.map((row): AccessGrant => ({
         id: row.id, userId: row.userId, roleKey: row.role.key, roleId: row.role.id, roleName: row.role.name,
         permissions: row.role.permissions.map((permission) => permission.permission),
         scopeType: row.scopeType, scopeId: row.scopeId, status: row.status, userStatus: row.user.status,
       }));
+      const overrideGrants = overrides.map((row): AccessGrant => ({
+        id: `override:${row.id}`, userId: row.userId,
+        roleKey: row.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
+        permissions: [row.permission], scopeType: row.scopeType, scopeId: row.scopeId,
+        status: 'active', userStatus: row.user.status, overrideEffect: row.effect,
+      }));
+      return [...roleGrants, ...overrideGrants];
     });
   }
 
@@ -105,10 +120,10 @@ export class PlatformAccessService {
     const member = platformAdmin || user.status === 'active' && user.cloudWorkspaceId === workspaceId && Boolean(await db.workspaceMembership.findUnique({
       where: { userId_cloudWorkspaceId: { userId: actor.id, cloudWorkspaceId: workspaceId } },
     }));
-    const workspaceWide = platformAdmin || member && hasPermission(grants, actor.id, 'teaching.class.scope_all', { type: 'workspace', id: workspaceId });
+    const workspaceWide = member && hasPermission(grants, actor.id, 'teaching.class.scope_all', { type: 'workspace', id: workspaceId });
     const allows = (permission: PermissionKey, classId?: string) => permission === 'teaching.billing.read'
       ? user.lifecycleType === 'staff' && member && hasPermission(grants, actor.id, permission, { type: 'workspace', id: workspaceId })
-      : platformAdmin || member && hasTeachingPermission(grants, actor.id, permission, workspaceId, classId);
+      : member && hasTeachingPermission(grants, actor.id, permission, workspaceId, classId);
     return { allows, member, platformAdmin, workspaceWide, grants, userStatus: user.status, userWorkspaceId: user.cloudWorkspaceId ?? null };
   }
 
@@ -133,37 +148,51 @@ export class PlatformAccessService {
       const classGrants = grants.filter(grant => grant.scopeType === 'class').map(grant => grant.scopeId);
       const classIds = new Set(workspaceId && classGrants.length ? (await this.prisma.teachingClass.findMany({ where: { id: { in: classGrants },
         cloudWorkspaceId: workspaceId, deletedAt: null, teachers: { some: { userId } } }, select: { id: true } })).map(row => row.id) : []);
-      grants = grants.filter(grant => grant.scopeType === 'platform' || Boolean(workspaceId)
+      grants = grants.filter(grant => grant.overrideEffect === 'deny' || grant.scopeType === 'platform' || Boolean(workspaceId)
         && (grant.scopeType === 'workspace' ? grant.scopeId === workspaceId : classIds.has(grant.scopeId)))
-        .map(grant => ({ ...grant, roleKey: '', permissions: effectivePermissions(grant.roleKey, grant.permissions).filter(permission => {
-          if (permission === 'teaching.billing.read') return Boolean(feeWorkspaceId && grant.scopeType === 'workspace' && grant.scopeId === feeWorkspaceId);
-          if (permission === 'module.assessment.access' || permission === 'learning.task.participate') return canStudy && grant.scopeType === 'platform';
-          if (permission === 'module.range.access' || permission.startsWith('range.')) return Boolean(workspaceId);
-          if (permission === 'module.teaching.access' || permission.startsWith('teaching.') || permission === 'iam.user.create_learner') return Boolean(member);
-          return true;
-        }) }));
+        .map(grant => {
+          if (grant.overrideEffect === 'deny') return grant;
+          const basePerms = grant.overrideEffect === 'grant'
+            ? grant.permissions.filter(isPermission)
+            : effectivePermissions(grant.roleKey, grant.permissions);
+          return { ...grant, roleKey: '', permissions: basePerms.filter(permission => {
+            if (permission === 'teaching.billing.read') return Boolean(feeWorkspaceId && grant.scopeType === 'workspace' && grant.scopeId === feeWorkspaceId);
+            if (permission === 'module.assessment.access' || permission === 'learning.task.participate') return canStudy && grant.scopeType === 'platform';
+            if (permission === 'module.range.access' || permission.startsWith('range.')) return Boolean(workspaceId);
+            if (permission === 'module.teaching.access' || permission.startsWith('teaching.') || permission === 'iam.user.create_learner') return Boolean(member);
+            return true;
+          }) };
+        });
     }
+    const positiveGrants = grants.filter(grant => grant.overrideEffect !== 'deny');
     const roles = new Map<string, { id: string; name: string }>();
-    for (const grant of grants) {
-      if (grant.roleId && grant.roleName?.trim()) {
+    for (const grant of positiveGrants) {
+      if (!grant.overrideEffect && grant.roleId && grant.roleName?.trim()) {
         roles.set(grant.roleId, { id: grant.roleId, name: grant.roleName });
       }
     }
     const modules = modulesFor(grants, userId, feeWorkspaceId).filter(module => module !== 'assessment' || canStudy
       && hasPermission(grants, userId, 'learning.task.participate', { type: 'platform' }));
-    const summaryPermissions = (grant: AccessGrant) => grant.roleKey === ''
-      ? grant.permissions.filter(isPermission) : effectivePermissions(grant.roleKey, grant.permissions);
+    const summaryPermissions = (grant: AccessGrant) => {
+      const target: AccessTarget = grant.scopeType === 'platform' ? { type: 'platform' } : { type: grant.scopeType, id: grant.scopeId };
+      const raw = grant.overrideEffect === 'grant' || grant.roleKey === ''
+        ? grant.permissions.filter(isPermission)
+        : effectivePermissions(grant.roleKey, grant.permissions);
+      return raw.filter(permission => !isPermissionDenied(grants, userId, permission, target));
+    };
+    const permissionGrants = positiveGrants
+      .map((grant) => ({ scopeType: grant.scopeType, scopeId: grant.scopeId, permissions: summaryPermissions(grant) }))
+      .filter((grant) => grant.permissions.length > 0);
     return {
       rbacMode: mode, modules, workspaceOptional: !modules.includes('range'),
       roles: [...roles.values()].sort((left, right) => left.id.localeCompare(right.id)),
       accountLifecycle: account?.lifecycleType,
       ...(enrollment ? { username: enrollment.username!, learnerLogin: { username: enrollment.username!, classId: enrollment.classId, classCode: enrollment.class.code },
         currentClass: { name: enrollment.class.name, expiresAt: enrollment.class.expiresAt?.toISOString() ?? null } } : {}),
-      permissions: [...new Set(grants.filter((grant) => grant.scopeType === 'platform')
-        .flatMap(summaryPermissions))],
+      permissions: [...new Set(permissionGrants.filter((grant) => grant.scopeType === 'platform')
+        .flatMap((grant) => grant.permissions))],
       // Keep grants scoped; an A-write/B-read union must never drive buttons in B.
-      permissionGrants: grants.map((grant) => ({ scopeType: grant.scopeType, scopeId: grant.scopeId,
-        permissions: summaryPermissions(grant) })),
+      permissionGrants,
     };
   }
 

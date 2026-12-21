@@ -6,6 +6,7 @@ import { ADMIN_REPOSITORY, AdminRepository } from './admin.repository';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { KeycloakIdentityService, usesKeycloakRoles } from '../auth/keycloak-identity.service';
 import { roleHasPermission, platformRbacMode } from '../authorization/permission-catalog';
+import { CORE_PLATFORM_ADMIN_PERMISSIONS } from '../authorization/platform-access';
 import { provisioningBlocksAccess } from '../identity/import-policy';
 import { PrismaService } from '../database/prisma.service';
 
@@ -82,18 +83,28 @@ export class OidcPrincipalResolver {
       const issue = accountAccessIssue(account);
       if (issue) throw new UnauthorizedException(`账号当前不可用：${issue}`);
       const { classEnrollments: _enrollments, ...existing } = account;
-      const [pending, grants] = await Promise.all([
+      const [pending, grants, overrides] = await Promise.all([
         db.identityProvisioning.findFirst({ where: { platformUserId: existing.id, NOT: { phase: 'completed' } }, select: { phase: true } }),
         db.userRoleAssignment.findMany({ where: { userId: existing.id, status: 'active' },
           select: { scopeType: true, scopeId: true, role: { select: { key: true,
             permissions: { where: { permission: 'module.range.access' }, select: { permission: true } } } } } }),
+        db.userPermissionOverride?.findMany
+          ? db.userPermissionOverride.findMany({ where: { userId: existing.id }, select: { permission: true, effect: true, scopeType: true, scopeId: true } })
+          : Promise.resolve([]),
       ]);
       if (provisioningBlocksAccess(pending?.phase ?? null)) throw new UnauthorizedException('账号开通尚未完成');
-      if (grants.length === 0) throw new ForbiddenException('No platform role is assigned');
-      const platformAdmin = grants.some((grant) => grant.role.key === 'platform_admin' && grant.scopeType === 'platform');
-      const hasRange = grants.some((grant) => (platformAdmin || Boolean(existing.cloudWorkspaceId)
+      const grantOverrides = overrides.filter((item) => item.effect === 'grant');
+      const denyOverrides = overrides.filter((item) => item.effect === 'deny');
+      if (grants.length === 0 && grantOverrides.length === 0) throw new ForbiddenException('No platform role is assigned');
+      const platformAdmin = grants.some((grant) => grant.role.key === 'platform_admin' && grant.scopeType === 'platform')
+        && !CORE_PLATFORM_ADMIN_PERMISSIONS.some((permission) => denyOverrides.some((item) => item.scopeType === 'platform' && item.permission === permission));
+      const rangeDenied = denyOverrides.some((item) => item.permission === 'module.range.access'
+        && (item.scopeType === 'platform' || item.scopeType === 'workspace' && item.scopeId === existing.cloudWorkspaceId));
+      const hasRange = !rangeDenied && (grants.some((grant) => (platformAdmin || Boolean(existing.cloudWorkspaceId)
         && (grant.scopeType === 'platform' || grant.scopeType === 'workspace' && grant.scopeId === existing.cloudWorkspaceId))
-        && roleHasPermission(grant.role.key, grant.role.permissions.map(item => item.permission), 'module.range.access'));
+        && roleHasPermission(grant.role.key, grant.role.permissions.map(item => item.permission), 'module.range.access'))
+        || grantOverrides.some((item) => item.permission === 'module.range.access'
+          && (item.scopeType === 'platform' || Boolean(existing.cloudWorkspaceId) && item.scopeType === 'workspace' && item.scopeId === existing.cloudWorkspaceId)));
       return {
         ...existing,
         role: platformAdmin ? 'admin' as const : 'user' as const,

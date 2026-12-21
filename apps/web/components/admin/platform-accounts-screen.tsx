@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { TableRow } from '@/components/ui/table';
 import type { CloudWorkspaceView } from '@/lib/admin-types';
 import { accountDirectoryPrefix, accountQueryKey, readAccountDirectory } from '@/lib/platform-account-directory';
-import { fetchIdentityOperation, fetchPlatformLearnerClasses, fetchPlatformRoles, operationState, type IdentityOperation, type PlatformAccount, type PlatformAccountView } from '@/lib/platform-accounts-api';
+import { deletePlatformAccount, fetchIdentityOperation, fetchPlatformLearnerClasses, fetchPlatformRoles, operationState, type IdentityOperation, type PlatformAccount, type PlatformAccountView } from '@/lib/platform-accounts-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
@@ -33,6 +33,7 @@ import { usePlatformManagement } from './use-platform-management';
 
 const TeachingLearnerAccountDialog = dynamic(() => import('./teaching-learner-account-dialog').then(module => module.TeachingLearnerAccountDialog));
 const PlatformAccountCreateDialog = dynamic(() => import('./platform-account-create-dialog').then(module => module.PlatformAccountCreateDialog));
+const PlatformAccountEditDialog = dynamic(() => import('./platform-account-edit-dialog').then(module => module.PlatformAccountEditDialog));
 const PlatformAccountDetailDialog = dynamic(() => import('./platform-account-detail-dialog').then(module => module.PlatformAccountDetailDialog));
 const PlatformAccountBatchDialog = dynamic(() => import('./platform-account-detail-dialog').then(module => module.PlatformAccountBatchDialog));
 const IdentityOperationPanel = dynamic(() => import('./identity-operation-panel').then(module => module.IdentityOperationPanel),
@@ -127,12 +128,18 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
     const id = resetScope ? null : initialQuery.get('account');
     return id ? { id } : null;
   });
+  const [editingAccount, setEditingAccount] = useState<{ id: string; username: string; returnFocusId: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; username: string; returnFocusId: string } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => deleteRequest.current?.abort(), []);
   const [showOperations, setShowOperations] = useState(false);
   const [passwordOperationId, setPasswordOperationId] = useState<string | null>(null);
   const [createMode, setCreateMode] = useState<'create' | 'adopt' | null>(null);
   const [batch, setBatch] = useState<'active' | 'disabled' | 'grant' | null>(null);
   useEffect(() => {
-    if (error || !context.writable) { setSelected([]); setBatch(null); setLearnerAction(null); }
+    if (error || !context.writable) { setSelected([]); setBatch(null); setLearnerAction(null); setEditingAccount(null); setDeleteTarget(null); }
     if (!context.writable || !context.session.token) setCreateMode(null);
   }, [error, context.writable, context.session.token]);
   const [operations, setOperations] = useState<IdentityOperation[]>([]);
@@ -187,7 +194,32 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   const hasFilters = Boolean(search || status || activeRoleKey || activeClassId);
   const enableTargets = selected.filter(account => account.status === 'disabled' && account.canChangeStatus !== false);
   const disableTargets = selected.filter(account => account.status === 'active' && account.canChangeStatus !== false);
-  function resetSelection() { setSelected([]); setBatch(null); setDetail(null); }
+  function resetSelection() { setSelected([]); setBatch(null); setDetail(null); setEditingAccount(null); setDeleteTarget(null); setDeleteError(null); }
+  async function confirmDeletePlatformAccount() {
+    if (!deleteTarget || !token || deleteBusy) return;
+    const controller = new AbortController();
+    deleteRequest.current = controller;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await deletePlatformAccount(resolveAdminApiBaseUrl(), token, deleteTarget.id, controller.signal);
+      if (!controller.signal.aborted) {
+        const deletedName = deleteTarget.username;
+        setDeleteTarget(null);
+        setSelected(current => current.filter(item => item.id !== deleteTarget.id));
+        setNotice(`已删除账号「${deletedName}」。`);
+        void refreshDirectory();
+        void catalog.reload();
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setDeleteError(failure instanceof Error ? failure.message : '删除账号失败，请重试。');
+      }
+    } finally {
+      if (deleteRequest.current === controller) deleteRequest.current = null;
+      if (!controller.signal.aborted) setDeleteBusy(false);
+    }
+  }
   const changeFilter = (setter: (value: string) => void) => (value: string) => { setter(value === 'all' ? '' : value); setPage(1); resetSelection(); };
   function changeView(next: string) {
     setView(next === 'learners' ? 'learners' : 'platform');
@@ -297,7 +329,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
                 {column.id === 'actions' ? <div className="flex items-center gap-2">
                   {learnerView ? <Button id={`account-delete-${account.id}`} size="sm" variant="outline" disabled={!context.writable || workspace?.isReadOnly || !account.learnerActions?.delete}
                     aria-label={`删除 ${target}`} onClick={() => setLearnerAction({ kind: 'delete', account })}>删除</Button>
-                    : <Button id={editId} size="sm" variant="outline" disabled={!canEdit} aria-label={`编辑 ${username}`} onClick={() => openDetail(editId, 'edit')}>编辑</Button>}
+                    : <Button id={editId} size="sm" variant="outline" disabled={!canEdit} aria-label={`编辑 ${username}`} onClick={() => { setDetail(null); setEditingAccount({ id: account.id, username, returnFocusId: editId }); }}>编辑</Button>}
                   <DropdownMenu><DropdownMenuTrigger asChild><Button id={moreId} size="icon-sm" variant="outline" aria-label={`${target} 更多操作`}><MoreHorizontal aria-hidden="true" /></Button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       {learnerView ? <>
@@ -306,6 +338,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
                       </> : <DropdownMenuItem onSelect={() => openDetail(moreId)}>用户详情</DropdownMenuItem>}
                       <DropdownMenuItem disabled={!canChangeIdentity || Boolean(account.accessIssue) || state !== '有效' && state !== '启用'} onSelect={() => openDetail(moreId, 'password')}>重置密码</DropdownMenuItem>
                       <DropdownMenuItem disabled={!canChangeStatus} onSelect={() => openDetail(moreId, statusAction)}>{statusAction === 'disabled' ? '停用账号' : '启用账号'}</DropdownMenuItem>
+                      {!learnerView ? <DropdownMenuItem variant="destructive" disabled={!canChangeIdentity} onSelect={() => { setDeleteError(null); setDeleteTarget({ id: account.id, username, returnFocusId: moreId }); }}>删除</DropdownMenuItem> : null}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div> : null}
@@ -333,6 +366,42 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
       }} /> : null}
     {showOperations && token ? <AdminDialog open title="账号操作记录" size="wide" returnFocusId="account-operation-history" onOpenChange={open => { if (!open) { setShowOperations(false); setPasswordOperationId(null); } }} footer={<Button variant="outline" onClick={() => { setShowOperations(false); setPasswordOperationId(null); }}>关闭</Button>}>
       <div className="grid gap-4">{unresolved.length ? <AdminNotice tone="warning" actions={<Button size="sm" variant="outline" disabled={lookupBusy} onClick={() => void lookupOperations()}>查询原开通结果</Button>}>有 {unresolved.length} 项开通结果需要核对。{lookupError ?? '可关闭此窗口，稍后继续查询。'}</AdminNotice> : null}{operations.map(operation => <section className="grid gap-2" key={operation.id}>{operation.userId && operationState(operation).tone === 'success' ? <Button size="sm" variant="outline" onClick={() => { setShowOperations(false); setPasswordOperationId(null); setDetail({ id: operation.userId!, returnFocusId: 'account-operation-history' }); }}>进入用户详情</Button> : null}<IdentityOperationPanel automaticPassword={operation.id === passwordOperationId} operation={operation} token={token} writable={context.writable} onUpdate={updateOperation} onNotice={setNotice} /></section>)}</div>
+    </AdminDialog> : null}
+    {editingAccount && token && context.writable && catalog.data ? <PlatformAccountEditDialog
+      key={editingAccount.id}
+      id={editingAccount.id}
+      initialUsername={editingAccount.username}
+      actorId={context.profile!.id}
+      token={token}
+      roles={catalog.data}
+      scope={{ view: 'directory', workspaceId }}
+      returnFocusId={editingAccount.returnFocusId}
+      onClose={() => setEditingAccount(null)}
+      onSaved={message => {
+        const editedId = editingAccount.id;
+        setEditingAccount(null);
+        setNotice(message);
+        void refreshDirectory();
+        void catalog.reload();
+        if (editedId === context.profile?.id) context.refreshAccess?.();
+      }}
+    /> : null}
+    {deleteTarget && token && context.writable ? <AdminDialog
+      open
+      size="compact"
+      title="删除用户"
+      pending={deleteBusy}
+      returnFocusId={deleteTarget.returnFocusId}
+      onOpenChange={open => { if (!open) { setDeleteTarget(null); setDeleteError(null); } }}
+      footer={<>
+        <Button type="button" variant="outline" disabled={deleteBusy} onClick={() => { setDeleteTarget(null); setDeleteError(null); }}>取消</Button>
+        <Button type="button" variant="destructive" disabled={deleteBusy} onClick={() => void confirmDeletePlatformAccount()}>{deleteBusy ? '正在删除…' : '确认删除'}</Button>
+      </>}
+    >
+      <div className="grid gap-3">
+        <p className="text-sm">确认删除账号 <span className="font-semibold">{deleteTarget.username}</span>？</p>
+        {deleteError ? <AdminNotice tone="error">{deleteError}</AdminNotice> : null}
+      </div>
     </AdminDialog> : null}
     {detail && token ? <PlatformAccountDetailDialog key={`${detail.id}:${detail.action ?? ''}`} id={detail.id} scope={{ view: 'directory', workspaceId }} initialAction={detail.action}
       returnFocusId={detail.returnFocusId} actorId={context.profile!.id} token={token} writable={context.writable && Boolean(catalog.data)} roles={catalog.data ?? []}

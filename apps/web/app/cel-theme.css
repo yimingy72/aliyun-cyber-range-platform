@@ -278,6 +278,32 @@ html[data-platform-theme='cel'] {
     box-shadow: none;
   }
 
+  & .admin-dialog-content [data-cel-view-buttons] {
+    min-height: 30px;
+    padding: 2px;
+    gap: 2px;
+    border: var(--cel-outline);
+    border-radius: 0;
+    background: #f5f3ec;
+  }
+
+  & .admin-dialog-content [data-cel-view-buttons] button {
+    min-height: 24px;
+    height: auto;
+    padding: 3px 10px;
+    border-radius: 0;
+    color: var(--cel-ink);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  & .admin-dialog-content [data-cel-view-buttons] button[aria-pressed='true'] {
+    background: #fff;
+    color: var(--cel-ink);
+    font-weight: 800;
+    box-shadow: inset 0 -2px 0 var(--area-solid, var(--cel-ink));
+  }
+
   & .cel-workbench-controls [data-slot='tabs-trigger'] {
     height: 100%;
     padding-inline: 10px;

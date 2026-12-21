@@ -101,8 +101,9 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
     } catch (failure) { if (!controller.signal.aborted) setActionError(failure instanceof Error ? failure.message : '撤销失败，请重试。'); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
+  const hideDialogFrame = directAction || (presentation === 'dialog' && Boolean(action && data && canRunAction));
   return <>
-    {!directAction || !canRunAction || !data ? <AccountDetailFrame presentation={presentation} returnFocusId={returnFocusId} title={data ? accountDisplayUsername(data) : '用户详情'} onClose={onClose}>
+    {!hideDialogFrame ? <AccountDetailFrame presentation={presentation} returnFocusId={returnFocusId} title={data ? accountDisplayUsername(data) : '用户详情'} onClose={onClose}>
       {error ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => void reload()}>重试加载</Button>}>{error}</AdminNotice> : null}
       {!data && !error ? <ContentActivity label="正在加载用户详情" /> : data && !error ? <div className="grid gap-4">
         <div className="flex flex-wrap items-center gap-2"><span className={`admin-pill admin-pill-${status === '启用' || status === '有效' ? 'success' : 'neutral'}`}>{status}</span><span className="text-sm">{data.assignments.filter(item => item.status === 'active').map(item => item.role.name).join('、') || '暂无有效角色'}</span></div>
@@ -142,6 +143,20 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
         {localOperations.length && tab !== 'operations' ? <AdminNotice tone="info" actions={<Button size="sm" variant="outline" onClick={() => setTab('operations')}>查看操作进度</Button>}>本次账号操作已受理，完成后可在进度中查看账号密码或处理重试。</AdminNotice> : null}
       </div> : null}
     </AccountDetailFrame> : null}
+    {directAction && (!data || !canRunAction) ? (
+      <AdminDialog
+        open
+        size="standard"
+        title={action === 'password' ? '重置密码' : action === 'active' ? '启用账号' : action === 'disabled' ? '停用账号' : action === 'grant' ? '授予角色' : '编辑账号资料'}
+        returnFocusId={returnFocusId}
+        onOpenChange={open => { if (!open) onClose(); }}
+        footer={<Button type="button" variant="outline" onClick={onClose}>关闭</Button>}
+      >
+        {error ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => void reload()}>重试加载</Button>}>{error}</AdminNotice>
+          : !data ? <ContentActivity label="正在加载账号信息" />
+            : <AdminNotice tone="info">当前账号暂不可执行此操作。</AdminNotice>}
+      </AdminDialog>
+    ) : null}
     {action && data && canRunAction ? <AccountActionDialog key={action} action={action} account={data} token={token} roles={roles}
       returnFocusId={directAction ? returnFocusId : undefined} onIntent={id => {
       try {
@@ -153,6 +168,12 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
     }} onClose={() => { if (directAction) onClose(); else setAction(null); }} onOperationUpdate={operation => {
       received(operation);
     }} onSaved={operation => {
+      if (directAction) {
+        onChanged();
+        onNotice(operation ? '账号操作已受理，请查看结果。' : '账号资料与授权已保存。');
+        onClose();
+        return;
+      }
       setAction(null);
       if (operation) { received(operation); setTab('operations'); }
       if (!operation || operationState(operation).tone !== 'success') { void reload(); onChanged(); }

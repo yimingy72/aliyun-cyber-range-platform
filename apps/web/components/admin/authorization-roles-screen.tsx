@@ -48,7 +48,7 @@ function AuthorizationRolesContent({ context, workspaceId, initialSearch = '', i
   const [type, setType] = useState<'all' | 'preset' | 'custom'>(initialType === 'preset' || initialType === 'custom' ? initialType : 'all');
   const [page, setPage] = useState(initialPage);
   const { pageSize, setPageSize } = useAdminPageSize(initialPageSize);
-  const [editor, setEditor] = useState<{ id: string; mode: 'edit' | 'copy' } | null>(null);
+  const [editor, setEditor] = useState<{ mode: 'create' } | { id: string; mode: 'edit' | 'copy' } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PlatformRole | null>(null);
   const [notice, setNotice] = useState<{ message: string; tone?: 'info' } | null>(null);
   const catalog = useAdminData(fetchPermissionCatalog, context.isPlatformAdmin, permissionCatalogCacheKey, { revalidateOnMount: false });
@@ -66,7 +66,7 @@ function AuthorizationRolesContent({ context, workspaceId, initialSearch = '', i
   useEffect(() => { if (data) setPage(data.page); }, [data]);
   if (!context.ready) return <AdminRoutePlaceholder />;
   if (!context.isPlatformAdmin) return <AdminNotice tone="error">当前账号无权管理角色。</AdminNotice>;
-  const editing = data?.items.find(role => role.id === editor?.id);
+  const editing = editor && editor.mode !== 'create' ? data?.items.find(role => role.id === editor.id) ?? null : null;
   const labels = new Map(catalog.data?.map(item => [item.key, item.label]));
   const pagination = getPagination(data?.total ?? 0, data?.page ?? page, pageSize);
   const roleLink = (role: PlatformRole) => `/admin/workbench/roles/${encodeURIComponent(role.id)}?${new URLSearchParams({ returnTo })}`;
@@ -79,7 +79,9 @@ function AuthorizationRolesContent({ context, workspaceId, initialSearch = '', i
           <SelectContent><SelectItem value="all">全部角色</SelectItem><SelectItem value="preset">预置角色</SelectItem><SelectItem value="custom">自定义角色</SelectItem></SelectContent>
         </Select>
       </div>}
-      action={context.writable ? <Button asChild><AdminRouteLink href={`/admin/workbench/roles/new?${new URLSearchParams({ returnTo })}`}>创建角色</AdminRouteLink></Button> : <Button disabled>创建角色</Button>} />
+      action={context.writable
+        ? <Button id="role-create" disabled={!catalog.data} onClick={() => setEditor({ mode: 'create' })}>创建角色</Button>
+        : <Button disabled>创建角色</Button>} />
     {!context.writable ? <AdminNotice className="mt-3" tone="info">当前环境仅供查看，尚未开放账号与角色修改。</AdminNotice> : null}
     <AdminActionNotice message={notice?.message ?? null} tone={notice?.tone} onDismiss={() => setNotice(null)} />
     {catalog.error && <AdminNotice tone="error" actions={<Button variant="outline" onClick={() => void catalog.reload()}>重试权限目录</Button>}>{catalog.error}</AdminNotice>}
@@ -116,10 +118,22 @@ function AuthorizationRolesContent({ context, workspaceId, initialSearch = '', i
     {deleteTarget && context.writable && context.session.token && <DeleteRoleDialog role={deleteTarget} token={context.session.token} workspaceId={workspaceId}
       onClose={() => setDeleteTarget(null)} onMissing={refreshMissingRole}
       onDeleted={name => { setDeleteTarget(null); setNotice({ message: `已删除角色「${name}」。` }); void reload(); }} />}
-    {editor && editing && (editor.mode === 'copy' || !editing.preset) && context.writable && context.session.token && catalog.data &&
-      <RoleEditor key={`${editor.mode}:${editing.id}`} mode={editor.mode} title={editor.mode === 'copy' ? '复制角色' : '编辑角色'} role={editing}
-        token={context.session.token} catalog={catalog.data} onClose={() => setEditor(null)}
-        returnFocusId={`role-${editor.mode === 'copy' ? 'copy' : 'actions'}-${editing.id}`}
-        onSaved={() => { setEditor(null); setNotice({ message: editor.mode === 'copy' ? '角色副本已创建。' : '角色已保存。' }); void reload(); }} />}
+    {editor && (editor.mode === 'create' || (editing && (editor.mode === 'copy' || !editing.preset))) && context.writable && context.session.token && catalog.data &&
+      <RoleEditor
+        key={editor.mode === 'create' ? 'create' : `${editor.mode}:${editing!.id}`}
+        mode={editor.mode}
+        title={editor.mode === 'create' ? '创建角色' : editor.mode === 'copy' ? '复制角色' : '编辑角色'}
+        role={editor.mode === 'create' ? null : editing}
+        token={context.session.token}
+        catalog={catalog.data}
+        onClose={() => setEditor(null)}
+        returnFocusId={editor.mode === 'create' ? 'role-create' : `role-${editor.mode === 'copy' ? 'copy' : 'actions'}-${editing!.id}`}
+        onSaved={() => {
+          const message = editor.mode === 'create' ? '角色已创建。' : editor.mode === 'copy' ? '角色副本已创建。' : '角色已保存。';
+          setEditor(null);
+          setNotice({ message });
+          void reload();
+        }}
+      />}
   </section></div>;
 }

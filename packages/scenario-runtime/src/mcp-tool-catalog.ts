@@ -1395,11 +1395,13 @@ export function canAccessMcpTool(
   context: McpToolAccessContext,
 ): boolean {
   if (context.rbacMode === 'enforce') {
+    if (context.permissions) {
+      if (tool.adminOnly && context.isPlatformManager !== true) return false;
+      const permSet = context.permissions instanceof Set ? context.permissions : new Set(context.permissions);
+      return tool.requiredPermissions.every((permission) => permSet.has(permission));
+    }
     if (context.isPlatformManager === true) return true;
-    if (tool.adminOnly) return false;
-    if (!context.permissions) return false;
-    const permSet = context.permissions instanceof Set ? context.permissions : new Set(context.permissions);
-    return tool.requiredPermissions.every((permission) => permSet.has(permission));
+    return false;
   }
   if (tool.group === 'teaching') return false;
   if (tool.adminOnly) return context.isPlatformManager === true || context.role === 'admin';

@@ -47,8 +47,8 @@ function compactAuditId(id: string) {
 // Render only the documented non-sensitive audit fields; unknown payload keys stay out of the UI.
 export function auditDifference(details?: Record<string, unknown> | null): { label: string; value: string }[] {
   if (!details) return [];
-  const labels: Record<string, string> = { name: '名称', title: '标题', expiresAt: '到期时间', jobId: '作业编号', displayName: '姓名', status: '状态',
-    roleKey: '角色', userId: '被授权账号编号', scopeType: '范围类型', scopeId: '范围', affectedUsers: '影响人数', operationId: '操作编号', reason: '原因', permissions: '功能目录已调整',
+  const labels: Record<string, string> = { name: '名称', title: '标题', expiresAt: '到期时间', jobId: '作业编号', username: '用户名', loginUsername: '用户名', displayName: '姓名', status: '状态',
+    roleKey: '角色', roles: '角色', permissionOverrides: '细粒度权限覆盖', userId: '被授权账号编号', scopeType: '范围类型', scopeId: '范围', affectedUsers: '影响人数', operationId: '操作编号', reason: '原因', permissions: '功能目录已调整',
     disabledToolsCount: '已禁用工具数', hasCustomPrompt: '自定义引导语', toolName: '工具名称', presetAction: '快捷策略' };
   const rows: { label: string; value: string }[] = [];
   for (const [key, value] of Object.entries(details)) {
@@ -58,6 +58,15 @@ export function auditDifference(details?: Record<string, unknown> | null): { lab
       rows.push({ label: labels[key], value: scopeLabels[value] });
     } else if (key in labels && (key !== 'scopeId' || details.scopeType === 'class')) {
       if (key === 'permissions' && Array.isArray(value)) rows.push({ label: labels[key], value: `${value.length} 项` });
+      else if (key === 'roles' && Array.isArray(value)) {
+        const names = value.map(item => (item && typeof item === 'object' && 'roleKey' in item ? String((item as { roleKey: unknown }).roleKey) : '')).filter(Boolean);
+        rows.push({ label: labels[key], value: names.length ? names.join('、') : '无' });
+      } else if (key === 'permissionOverrides' && Array.isArray(value)) {
+        const grants = value.filter(item => item && typeof item === 'object' && (item as { effect?: unknown }).effect === 'grant').length;
+        const denies = value.filter(item => item && typeof item === 'object' && (item as { effect?: unknown }).effect === 'deny').length;
+        const summary = [grants ? `额外授予 ${grants} 项` : '', denies ? `移除 ${denies} 项` : ''].filter(Boolean).join('，');
+        rows.push({ label: labels[key], value: summary || '无覆盖' });
+      }
       else if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null) rows.push({ label: labels[key], value: value === null ? '—' : String(value) });
     }
   }

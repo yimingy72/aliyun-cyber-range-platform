@@ -254,14 +254,21 @@ describe('deployed workbench pages', () => {
       permissionGrants: [{
         scopeType: 'platform',
         scopeId: '',
-        permissions: ['module.workbench.access', 'platform.settings.manage', 'platform.mcp.use', 'platform.mcp.manage'],
+        permissions: ['module.workbench.access', 'iam.user.read', 'iam.role.assign', 'platform.settings.manage', 'platform.mcp.use', 'platform.mcp.manage'],
       }],
     });
     const workbenchItems = navigationForModule('workbench', admin);
-    expect(workbenchItems.map(item => item.href)).toContain('/admin/mcp');
+    expect(workbenchItems.map(item => item.href)).toEqual([
+      '/admin/workbench',
+      '/admin/workbench/accounts',
+      '/admin/workbench/roles',
+      '/admin/workbench/audit',
+      '/admin/mcp',
+      '/admin/workbench/settings',
+    ]);
     const settingsIdx = workbenchItems.findIndex(item => item.href === '/admin/workbench/settings');
     const mcpIdx = workbenchItems.findIndex(item => item.href === '/admin/mcp');
-    expect(mcpIdx).toBe(settingsIdx + 1);
+    expect(settingsIdx).toBe(mcpIdx + 1);
     expect(canAccessAdminPath(admin, '/admin/mcp')).toBe(true);
     expect(canAccessAdminPath(admin, '/admin/workbench/mcp')).toBe(true);
     expect(moduleFromPath('/admin/mcp')).toBe('workbench');
