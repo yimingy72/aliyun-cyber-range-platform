@@ -83,7 +83,8 @@ describe('role pages and revision protection', () => {
     expect(within(screen.getByRole('group', { name: '编排实例' })).getAllByRole('checkbox')).toHaveLength(5);
     expect(within(screen.getByRole('group', { name: '运行作业与连接信息' })).getAllByRole('checkbox')).toHaveLength(2);
     expect(within(screen.getByRole('group', { name: '模块入口' })).getAllByRole('checkbox')).toHaveLength(1);
-    expect(screen.getAllByRole('checkbox')).toHaveLength(rangeCatalog.length);
+    const panel = screen.getByRole('group', { name: '靶场管理' });
+    expect(within(panel).getAllByRole('checkbox')).toHaveLength(rangeCatalog.length);
     for (const item of rangeCatalog) expect(screen.getAllByRole('checkbox', { name: item.label })).toHaveLength(1);
   });
   it('saves exactly the selected permission without enforcing or adding page dependencies', async () => {
@@ -130,12 +131,41 @@ describe('role pages and revision protection', () => {
     const readKey = 'teaching.learner.password.read';
     mocks.permissions.mockResolvedValue([...catalog, { key: readKey, label: '查看普通学员保存密码', customizable: true, availableScopes: ['workspace', 'class'] }]);
     render(<AuthorizationRoleDetailScreen roleId={role.id} initialEdit />);
+    const categoryTabs = await screen.findByRole('group', { name: '权限分类' });
+    fireEvent.click(within(categoryTabs).getByRole('button', { name: /教学管理/ }));
     const control = await screen.findByRole('checkbox', { name: '查看普通学员保存密码' });
     expect(control).toHaveProperty('ariaChecked', 'false');
     expect(within(control.closest('fieldset')!).getByText('教学管理')).toBeTruthy();
     fireEvent.click(control);
     expect(control).toHaveProperty('ariaChecked', 'true');
     expect(mocks.save).not.toHaveBeenCalled();
+  });
+  it('opens role creation in a modal with segmented permission category tabs and category select-all', async () => {
+    mocks.permissions.mockResolvedValue([
+      { key: 'module.workbench.access', label: '进入工作台', customizable: true, availableScopes: ['platform'] },
+      { key: 'module.range.access', label: '进入靶场', customizable: true, availableScopes: ['workspace'] },
+      { key: 'range.image.read', label: '查看已发布镜像', customizable: true, availableScopes: ['workspace'] },
+      { key: 'teaching.class.read', label: '查看已绑定班级', customizable: true, availableScopes: ['workspace', 'class'] },
+    ]);
+    render(<AuthorizationRolesScreen />);
+    const createBtn = await screen.findByRole('button', { name: '创建角色' });
+    fireEvent.click(createBtn);
+    const dialog = within(await screen.findByRole('dialog', { name: '创建角色' }));
+    expect(mocks.push).not.toHaveBeenCalled();
+    const tabs = dialog.getByRole('group', { name: '权限分类' });
+    expect(within(tabs).getByRole('button', { name: /工作台.*0\/1/ }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(within(tabs).getByRole('button', { name: /靶场管理.*0\/2/ }));
+    expect(within(tabs).getByRole('button', { name: /靶场管理.*0\/2/ }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(dialog.getByRole('checkbox', { name: '全选靶场管理' }));
+    expect(within(tabs).getByRole('button', { name: /靶场管理.*2\/2/ })).toBeTruthy();
+    fireEvent.change(dialog.getByRole('textbox', { name: '角色名称' }), { target: { value: '镜像观察员' } });
+    fireEvent.change(dialog.getByRole('textbox', { name: '角色描述' }), { target: { value: '只读镜像权限' } });
+    fireEvent.click(dialog.getByRole('button', { name: '创建角色' }));
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      expect.any(String), 'token', null,
+      expect.objectContaining({ name: '镜像观察员', description: '只读镜像权限', permissions: ['module.range.access', 'range.image.read'] }),
+      expect.any(AbortSignal),
+    ));
   });
   it('opens edit in a dialog above the filtered role list', async () => {
     render(<AuthorizationRolesScreen initialSearch="观察" />);

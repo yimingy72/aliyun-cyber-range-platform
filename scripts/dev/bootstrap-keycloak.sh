@@ -63,6 +63,7 @@ done
   -s sslRequired=NONE \
   -s loginTheme=cyber-range \
   -s registrationAllowed=false \
+  -s editUsernameAllowed=true \
   -s accessTokenLifespan=604800 \
   -s ssoSessionIdleTimeout=604800 \
   -s ssoSessionMaxLifespan=604800

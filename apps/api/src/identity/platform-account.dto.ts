@@ -29,6 +29,7 @@ export class AdoptPlatformAccountDto {
 }
 export class UpdatePlatformAccountDto {
   @IsOptional() @IsString() @MinLength(8) @MaxLength(192) operationId?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(64) username?: string;
   @IsString() @MinLength(1) @MaxLength(80) displayName!: string;
   @IsOptional() @IsInt() @Min(1) expectedVersion?: number;
 }

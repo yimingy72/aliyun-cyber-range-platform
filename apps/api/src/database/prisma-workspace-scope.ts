@@ -9,6 +9,7 @@ const globalModels = new Set([
   'PlatformRole',
   'PlatformRolePermission',
   'UserRoleAssignment',
+  'UserPermissionOverride',
   'WorkspaceMembership',
   'TeachingClass',
   'ClassTeacher',

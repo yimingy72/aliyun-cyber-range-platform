@@ -7,7 +7,7 @@ import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context'
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { assertAuthorizationManagers, assertNoPendingLearnerIdentityOperations, hasCurrentOidcIdentity, lockAuthorization } from '../authorization/authorization-invariants';
 import { effectivePermissions, platformRbacMode } from '../authorization/permission-catalog';
-import { compatibleRoleScope, hasTeachingPermission, isPlatformAdmin, modulesFor, type AccessGrant } from '../authorization/platform-access';
+import { compatibleRoleScope, hasTeachingPermission, isPlatformAdmin, modulesFor, permissionsForTarget, type AccessGrant } from '../authorization/platform-access';
 import { PlatformAccessService } from '../authorization/platform-access.service';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PrismaService } from '../database/prisma.service';
@@ -24,11 +24,12 @@ const accountInclude = {
   ...accountAccessInclude,
   cloudWorkspace: { select: { id: true, displayName: true, provider: true } },
   roleAssignments: { include: { role: { include: { permissions: true } } } },
+  permissionOverrides: { orderBy: { permission: 'asc' } },
   classTeacherSeats: { include: { class: true } },
 } satisfies Prisma.PlatformUserInclude;
 type Account = Prisma.PlatformUserGetPayload<{ include: typeof accountInclude }>;
 type SavedRole = { roleKey: string; scopeType: 'platform' | 'workspace' | 'class'; scopeId: string; expectedRevision: number };
-type OperationData = { username?: string; displayName?: string; cloudWorkspaceId?: string; roles?: SavedRole[]; status?: 'active' | 'disabled'; enabled?: boolean;
+type OperationData = { username?: string; beforeUsername?: string; displayName?: string; cloudWorkspaceId?: string; roles?: SavedRole[]; status?: 'active' | 'disabled'; enabled?: boolean;
   confirmExternalDisabled?: boolean; affectedClasses?: Array<{ id: string; name: string }>; beforeDisplayName?: string | null; teacherWorkspaceId?: string };
 const terminal = new Set(['completed', 'failed', 'superseded']);
 const pendingReason = 'identity_sync_pending';
@@ -363,8 +364,15 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
   async update(request: AuthenticatedPlatformRequest, id: string, input: UpdatePlatformAccountDto, teacherWorkspaceId?: string) {
     const operationId = input.operationId ?? randomUUID(), displayName = input.displayName?.trim();
     if (!displayName || displayName.length > 80) throw new BadRequestException('请填写姓名。');
+    const requestedUsername = input.username !== undefined ? input.username.trim() : undefined;
+    if (requestedUsername !== undefined && !/^[a-zA-Z0-9._@-]{1,64}$/.test(requestedUsername)) {
+      throw new BadRequestException('用户名格式无效，仅支持 1-64 位字母、数字及 . _ @ -。');
+    }
+    if (teacherWorkspaceId && requestedUsername !== undefined) {
+      throw new ForbiddenException('教师管理入口暂不支持修改用户名。');
+    }
     const scope = teacherWorkspaceId ? { teacherWorkspaceId } : {};
-    const requestHash = digest({ id, displayName, expectedVersion: input.expectedVersion, ...scope });
+    const requestHash = digest({ id, ...(requestedUsername !== undefined ? { username: requestedUsername } : {}), displayName, expectedVersion: input.expectedVersion, ...scope });
     await this.write(request, async tx => {
       if (teacherWorkspaceId) await this.teacherTarget(tx, id, teacherWorkspaceId, true);
       else await this.assertDirectoryTarget(tx, request, id);
@@ -372,15 +380,146 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       const account = await this.managedAccount(tx, id);
       if (input.expectedVersion === undefined || input.expectedVersion !== account.identityProfileVersion) throw new ConflictException('账号资料已变化，请重新加载后保存。');
       await this.assertNoPending(tx, id);
+      const renaming = requestedUsername !== undefined && requestedUsername !== account.loginUsername;
+      if (renaming) {
+        if (account.lifecycleType !== 'staff') throw new ConflictException('仅平台职工账号支持修改用户名。');
+        const duplicateLogin = await tx.platformUser.findFirst({ where: { id: { not: id }, loginUsername: requestedUsername }, select: { id: true } });
+        if (duplicateLogin) throw new ConflictException('用户名已被其他平台账号使用，请更换用户名。');
+        if (account.cloudWorkspaceId) {
+          const duplicateWorkspace = await tx.platformUser.findFirst({
+            where: { id: { not: id }, cloudWorkspaceId: account.cloudWorkspaceId, username: requestedUsername },
+            select: { id: true },
+          });
+          if (duplicateWorkspace) throw new ConflictException('用户名在当前工作空间已被使用，请更换用户名。');
+        }
+      }
       const updated = await tx.platformUser.update({ where: { id }, data: { identitySyncVersion: { increment: 1 }, identityProfileVersion: { increment: 1 }, identityActiveOperationId: operationId } });
       const operation = await tx.identityAccountOperation.create({ data: { id: operationId, actorUserId: request.adminUser.id, targetUserId: id, type: 'profile',
-        requestHash, requestData: { displayName, beforeDisplayName: account.displayName, ...scope }, issuer: account.oidcIssuer!, externalSubject: account.oidcSubject,
+        requestHash, requestData: { displayName, beforeDisplayName: account.displayName, ...(renaming ? { username: requestedUsername, beforeUsername: account.loginUsername } : {}), ...scope },
+        issuer: account.oidcIssuer!, externalSubject: account.oidcSubject,
         accountVersion: updated.identitySyncVersion } });
       await this.intentAudit(tx, request, operation);
     }, teacherWorkspaceId);
     await this.execute(request, operationId, teacherWorkspaceId);
     if (teacherWorkspaceId) return this.operation(request, operationId, teacherWorkspaceId);
+    const settled = await runInSystemCloudWorkspaceScope(() => this.prisma.identityAccountOperation.findUnique({ where: { id: operationId } }));
+    if (settled?.state === 'failed') {
+      if (settled.errorCode === 'identity_conflict') throw new ConflictException('用户名已在身份服务中被占用，请更换用户名。');
+      if (settled.errorCode === 'username_edit_disabled') throw new ConflictException('身份服务未开启用户名修改（editUsernameAllowed），请更新 Realm 配置后重试。');
+      if (settled.errorCode === 'password_policy') throw new BadRequestException('账号资料未满足身份服务策略，请修改后重试。');
+      throw new ConflictException(operationMessage(settled));
+    }
     return this.detail(request, id);
+  }
+
+  async remove(request: AuthenticatedPlatformRequest, id: string) {
+    if (id === request.adminUser.id) throw new ConflictException('不能删除当前登录的本人账号。');
+    const snapshot = await this.write(request, async tx => {
+      await this.assertDirectoryTarget(tx, request, id);
+      const account = await tx.platformUser.findUnique({
+        where: { id },
+        include: {
+          ...accountAccessInclude,
+          roleAssignments: { where: { status: 'active' }, include: { role: true } },
+        },
+      });
+      if (!account || account.accountDeletedAt) throw new NotFoundException('账号不存在。');
+      if (account.lifecycleType === 'class_managed') throw new ConflictException('学员账号请从学员管理入口删除。');
+      await this.assertNoPending(tx, id);
+      await assertNoPendingLearnerIdentityOperations(tx, [id]);
+      const isAdmin = account.roleAssignments.some(a => a.role.key === 'platform_admin' && a.scopeType === 'platform');
+      const prevStatus = account.status;
+      const prevReasons = [...account.accessBlockReasons];
+      await tx.platformUser.update({
+        where: { id },
+        data: {
+          status: 'disabled',
+          accessBlockReasons: [...new Set([...prevReasons, 'account_delete_pending'])],
+          credentialVersion: { increment: 1 },
+        },
+      });
+      if (isAdmin) {
+        await assertAuthorizationManagers(tx, true, [id], true);
+      }
+      return {
+        id: account.id,
+        loginUsername: account.loginUsername,
+        displayName: account.displayName,
+        oidcIssuer: account.oidcIssuer,
+        oidcSubject: account.oidcSubject,
+        isAdmin,
+        prevStatus,
+        prevReasons,
+      };
+    });
+
+    const currentIssuer = process.env.OIDC_ISSUER?.trim();
+    if (snapshot.oidcSubject && currentIssuer && snapshot.oidcIssuer === currentIssuer) {
+      try {
+        try {
+          await this.directory.logout(snapshot.oidcSubject);
+        } catch (error) {
+          if (!(error instanceof NotFoundException)) throw error;
+        }
+        await this.directory.deleteUser(snapshot.oidcSubject);
+      } catch (error) {
+        await runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
+          await lockAuthorization(tx);
+          await tx.platformUser.updateMany({
+            where: { id: snapshot.id, accountDeletedAt: null },
+            data: { status: snapshot.prevStatus, accessBlockReasons: snapshot.prevReasons },
+          });
+        })).catch(() => undefined);
+        throw error instanceof ServiceUnavailableException
+          ? error
+          : new ServiceUnavailableException('身份服务删除账号失败，请稍后重试。');
+      }
+    }
+
+    await this.write(request, async tx => {
+      const current = await tx.platformUser.findUnique({
+        where: { id: snapshot.id },
+        include: { roleAssignments: { where: { status: 'active' } } },
+      });
+      if (!current || current.accountDeletedAt) return;
+      const touchedRoleIds = [...new Set(current.roleAssignments.map(a => a.roleId))];
+      if (current.roleAssignments.length) {
+        await tx.userRoleAssignment.updateMany({
+          where: { userId: snapshot.id, status: 'active' },
+          data: { status: 'revoked', revokedAt: new Date() },
+        });
+        await tx.platformRole.updateMany({
+          where: { id: { in: touchedRoleIds } },
+          data: { revision: { increment: 1 } },
+        });
+      }
+      await tx.userPermissionOverride.deleteMany({ where: { userId: snapshot.id } });
+      await tx.classTeacher.deleteMany({ where: { userId: snapshot.id } });
+      await tx.workspaceMembership.deleteMany({ where: { userId: snapshot.id } });
+      await tx.learnerLoginContext.deleteMany({ where: { userId: snapshot.id } });
+      await tx.identityAccountOperation.updateMany({
+        where: { targetUserId: snapshot.id },
+        data: { encryptedCredential: null, savedEncryptedCredential: null },
+      });
+      await tx.platformUser.update({
+        where: { id: snapshot.id },
+        data: {
+          accountDeletedAt: new Date(),
+          status: 'disabled',
+          identityActiveOperationId: null,
+          identitySyncVersion: { increment: 1 },
+          accessBlockReasons: [...new Set([...snapshot.prevReasons.filter(r => r !== 'account_delete_pending'), 'account_deleted'])],
+        },
+      });
+      await assertAuthorizationManagers(tx, snapshot.isAdmin, [snapshot.id], true);
+      await recordPlatformAudit(tx, request, 'platform_account_delete', snapshot.id, {
+        before: { loginUsername: snapshot.loginUsername, displayName: snapshot.displayName, status: snapshot.prevStatus },
+        result: 'completed',
+        history: 'retained',
+      }, 'platform_account');
+    });
+
+    return { id: snapshot.id, deleted: true };
   }
 
   async setStatus(request: AuthenticatedPlatformRequest, id: string, input: PlatformAccountStatusDto, teacherWorkspaceId?: string) {
@@ -724,11 +863,15 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       const preRequestFailure = error instanceof IdentityDirectoryPreRequestError;
       const unknown = !preRequestFailure && (error instanceof IdentityDirectoryTimeout || operation.type === 'create' && fresh.stage === 'create_requested'
         && !(error instanceof ConflictException) && !(error instanceof BadRequestException));
+      const profileConflictCode = operation.type === 'profile' && error instanceof ConflictException
+        ? (/editUsernameAllowed/i.test(error.message) ? 'username_edit_disabled' : 'identity_conflict')
+        : null;
       const code = preRequestFailure ? 'directory_unavailable'
+        : profileConflictCode ? profileConflictCode
         : error instanceof ForbiddenException ? 'authorization_changed' : error instanceof BadRequestException ? 'password_policy'
         : error instanceof NotFoundException ? 'identity_missing' : error instanceof ConflictException ? (operation.type === 'create' && !fresh.externalSubject ? 'identity_conflict' : 'role_changed')
         : unknown ? 'directory_outcome_unknown' : 'directory_unavailable';
-      const failed = !preRequestFailure && (error instanceof BadRequestException || code === 'identity_conflict' || code === 'identity_missing');
+      const failed = !preRequestFailure && (error instanceof BadRequestException || code === 'identity_conflict' || code === 'identity_missing' || code === 'username_edit_disabled');
       await runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
         await lockAuthorization(tx);
         await tx.identityAccountOperation.updateMany({ where: { id, executionToken: operation.executionToken }, data: {
@@ -738,6 +881,9 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
           ...(failed ? { encryptedCredential: null } : {}),
         } });
         if (failed && operation.type === 'password') await this.clearPasswordBlock(tx, operation);
+        if (failed && operation.type === 'profile') {
+          await tx.platformUser.updateMany({ where: { id: operation.targetUserId, identityActiveOperationId: operation.id }, data: { identityActiveOperationId: null } });
+        }
         await recordPlatformAudit(tx, request, `platform_account_${operation.type}_sync`, operation.targetUserId,
           { operationId: id, result: unknown ? 'pending_verification' : failed ? 'failed' : 'pending', errorCode: code }, 'platform_account');
       }));
@@ -811,7 +957,9 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
     if (operation.type === 'profile') {
       if (stage !== 'profile_updated') {
         await verifyTeacherChange();
-        await this.directory.updateProfile(subject, data.displayName!);
+        const renaming = Boolean(data.username && data.username !== data.beforeUsername);
+        if (renaming) await this.directory.updateProfile(subject, data.displayName!, data.username!);
+        else await this.directory.updateProfile(subject, data.displayName!);
         await this.checkpoint(operation, { stage: 'profile_updated' });
       }
     } else if (operation.type === 'password') {
@@ -867,7 +1015,15 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       const account = await this.managedAccount(tx, current.targetUserId);
       if (account.identitySyncVersion !== current.accountVersion || account.identityActiveOperationId !== current.id) throw new ConflictException('账号已有更新的操作。');
       if (operation.type === 'profile') {
-        await tx.platformUser.update({ where: { id: account.id }, data: { displayName: data.displayName, identityActiveOperationId: null } });
+        const renaming = Boolean(data.username && data.username !== data.beforeUsername);
+        await tx.platformUser.update({
+          where: { id: account.id },
+          data: {
+            displayName: data.displayName,
+            ...(renaming ? { loginUsername: data.username!, username: data.username! } : {}),
+            identityActiveOperationId: null,
+          },
+        });
       } else if (operation.type === 'password') {
         await tx.platformUser.update({ where: { id: account.id }, data: { accessBlockReasons: account.accessBlockReasons.filter(reason => reason !== passwordReason), identityActiveOperationId: null } });
       } else if (data.status === 'disabled') {
@@ -882,7 +1038,10 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       await tx.identityAccountOperation.update({ where: { id: current.id }, data: { state: 'completed', stage: 'completed', errorCode: null, executionToken: null, leaseExpiresAt: null, ...(operation.type === 'password' ? { encryptedCredential: null } : {}) } });
       if (operation.type === 'password' && current.savedEncryptedCredential) await clearOlderSavedPasswords(tx, current);
       await recordPlatformAudit(tx, request, `platform_account_${operation.type}`, account.id,
-        { operationId: current.id, result: 'completed', ...(operation.type === 'profile' ? { before: { displayName: data.beforeDisplayName ?? null }, after: { displayName: data.displayName! } } : {}),
+        { operationId: current.id, result: 'completed', ...(operation.type === 'profile' ? {
+          before: { ...(data.beforeUsername ? { username: data.beforeUsername } : {}), displayName: data.beforeDisplayName ?? null },
+          after: { ...(data.username ? { username: data.username } : {}), displayName: data.displayName! },
+        } : {}),
           ...(operation.type === 'status' ? { status: data.status!, explicitlyConfirmedExternalDisable: data.confirmExternalDisabled === true } : {}) }, 'platform_account');
     }, teacherWorkspaceId);
   }
@@ -950,8 +1109,22 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       scopeType: grant.scopeType, scopeId: grant.scopeId, status: grant.status, role: { id: grant.role.id, key: grant.role.key, name: grant.role.name,
         description: grant.role.description, preset: grant.role.preset, revision: grant.role.revision,
         permissions: effectivePermissions(grant.role.key, grant.role.permissions.map(item => item.permission)) } }));
-    const grants: AccessGrant[] = account.roleAssignments.map(grant => ({ id: grant.id, userId: account.id, roleKey: grant.role.key,
-      permissions: grant.role.permissions.map(item => item.permission), scopeType: grant.scopeType, scopeId: grant.scopeId, status: grant.status, userStatus: account.status }));
+    const overrideRows = account.permissionOverrides ?? [];
+    const grants: AccessGrant[] = [
+      ...account.roleAssignments.map(grant => ({ id: grant.id, userId: account.id, roleKey: grant.role.key,
+        permissions: grant.role.permissions.map(item => item.permission), scopeType: grant.scopeType, scopeId: grant.scopeId, status: grant.status, userStatus: account.status })),
+      ...overrideRows.map(override => ({
+        id: `override:${override.id}`, userId: account.id,
+        roleKey: override.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
+        permissions: [override.permission], scopeType: override.scopeType, scopeId: override.scopeId,
+        status: 'active' as const, userStatus: account.status, overrideEffect: override.effect,
+      })),
+    ];
+    const effective = [...new Set([
+      ...permissionsForTarget(grants, account.id, { type: 'platform' }),
+      ...(account.cloudWorkspaceId ? permissionsForTarget(grants, account.id, { type: 'workspace', id: account.cloudWorkspaceId }) : []),
+      ...teacherSeats.flatMap(seat => [...permissionsForTarget(grants, account.id, { type: 'class', id: seat.class.id })]),
+    ])];
     const enrollment = enrollments[0];
     const identityNeedsReview = workspaceId !== undefined && !hasCurrentOidcIdentity(account);
     const issue = identityNeedsReview ? 'identity_review_required' : accountAccessIssue(account, now);
@@ -962,7 +1135,10 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       accessIssue: issue, canChangeStatus,
       accountLifecycle: account.lifecycleType, version: account.identityProfileVersion, cloudWorkspaceId: showFixedWorkspace ? account.cloudWorkspaceId : null,
       cloudWorkspace: showFixedWorkspace ? account.cloudWorkspace : null, workspace: showFixedWorkspace ? account.cloudWorkspace : null,
-      assignments, modules: issue ? [] : modulesFor(grants, account.id),
+      assignments,
+      permissionOverrides: overrideRows.map(item => ({ id: item.id, permission: item.permission, effect: item.effect, scopeType: item.scopeType, scopeId: item.scopeId })),
+      effectivePermissions: effective,
+      modules: issue ? [] : modulesFor(grants, account.id),
       ...(enrollment ? { learnerLogin: { username: enrollment.username, classId: enrollment.classId, classCode: enrollment.class.code } } : {}),
       classes: [...teacherSeats.map(seat => ({ id: seat.class.id, name: seat.class.name, code: seat.class.code,
         relation: 'teacher', relationship: 'teacher', expiresAt: seat.class.expiresAt, cloudWorkspaceId: seat.class.cloudWorkspaceId, current: true })),
@@ -1171,7 +1347,7 @@ function operationMessage(operation: { state: string; errorCode: string | null }
   if (operation.state === 'completed') return '已完成身份同步。';
   if (operation.state === 'identity_unconfirmed') return '身份服务结果待核验；请在原操作核对明确 subject 后继续，不能重复创建。';
   if (operation.state === 'superseded') return '已有较新的账号操作，本次操作已停止。';
-  const errors: Record<string, string> = { identity_conflict: '身份或用户名冲突；未接管已有账号。', password_policy: '账号资料或密码不满足身份服务策略，请修改后重新发起。',
+  const errors: Record<string, string> = { identity_conflict: '身份或用户名冲突；未接管已有账号。', username_edit_disabled: '身份服务未开启用户名修改（editUsernameAllowed），请更新 Realm 配置后重试。', password_policy: '账号资料或密码不满足身份服务策略，请修改后重新发起。',
     authorization_changed: '当前管理员权限或角色已变化，请重新核对后重试。', role_changed: '角色或关联授权已变化，请重新核对。', external_disabled: '身份由外部停用，须管理员明确核验后恢复。',
     directory_unavailable: '平台已保留安全状态，身份同步待重试。', credential_expired: '初始凭据领取窗口已结束，请重新重置密码。' };
   return errors[operation.errorCode ?? ''] ?? (operation.state === 'failed' ? '操作失败，请核对后重新发起。' : '操作已保存，身份同步处理中。');

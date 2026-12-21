@@ -103,7 +103,52 @@ export class KeycloakAccountProvisioner {
     if (response.status !== 404 && !response.ok) throw new ServiceUnavailableException('账号删除服务暂时不可用。');
   }
 
-  updateProfile(subject: string, displayName: string) { return this.mutate(subject, '', 'PUT', { firstName: displayName }); }
+  async updateProfile(subject: string, displayName: string, username?: string) {
+    if (!username) {
+      return this.mutate(subject, '', 'PUT', { firstName: displayName });
+    }
+    const config = this.configuration();
+    const token = await this.token(config);
+    const send = () => this.raw(`${config.adminUrl}/users/${encodeURIComponent(subject)}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, firstName: displayName }),
+    });
+    let response = await send();
+    if (response.status === 400) {
+      await this.tryEnableEditUsername(config, token);
+      response = await send();
+    }
+    if (response.status === 404) throw new NotFoundException('指定身份不存在，请核对 subject。');
+    if (response.status === 409) throw new ConflictException('用户名已在身份服务中被占用，请更换用户名。');
+    if (response.status === 400) throw new IdentityDirectoryValidation('用户名或姓名未满足身份服务策略，请修改后重试。');
+    if (!response.ok) throw new ServiceUnavailableException('账号同步服务暂时不可用。');
+    let verified = await this.getUser(subject);
+    if (verified.username !== username) {
+      await this.tryEnableEditUsername(config, token);
+      const retry = await send();
+      if (retry.status === 409) throw new ConflictException('用户名已在身份服务中被占用，请更换用户名。');
+      if (retry.status === 400) throw new IdentityDirectoryValidation('用户名修改未满足身份服务策略，请检查格式或 Realm 配置。');
+      if (!retry.ok) throw new ServiceUnavailableException('账号同步服务暂时不可用。');
+      verified = await this.getUser(subject);
+      if (verified.username !== username) {
+        throw new ConflictException('身份服务未开启用户名修改（editUsernameAllowed），请更新 Realm 配置后重试。');
+      }
+    }
+  }
+
+  private async tryEnableEditUsername(config: Configuration, token: string) {
+    try {
+      await this.raw(config.adminUrl, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ editUsernameAllowed: true }),
+      });
+    } catch {
+      // Service account may lack manage-realm role; verification below handles it cleanly.
+    }
+  }
+
   setEnabled(subject: string, enabled: boolean) { return this.mutate(subject, '', 'PUT', { enabled }); }
   logout(subject: string) { return this.mutate(subject, '/logout', 'POST'); }
   resetPassword(subject: string, password: string) { return this.mutate(subject, '/reset-password', 'PUT', { type: 'password', value: password, temporary: false }); }

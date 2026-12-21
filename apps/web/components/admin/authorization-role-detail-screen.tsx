@@ -15,6 +15,7 @@ import { FixedPagePagination } from './admin-pagination';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
+import { PermissionCategoryTabs } from './shared/permission-category-tabs';
 import { useAdminData } from './use-admin-data';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import { useUnsavedChanges } from './use-unsaved-changes';
@@ -29,18 +30,6 @@ export function roleModules(role: PlatformRole) {
   return modules.join('、') || (role.permissions.includes('account.self.read') ? '个人账号' : '暂无模块入口');
 }
 
-const permissionGroup = (key: string) => key.startsWith('range.') || key === 'module.range.access' ? '靶场管理'
-  : key.startsWith('teaching.') || key === 'module.teaching.access' || key === 'iam.user.create_learner' ? '教学管理'
-    : key.startsWith('learning.') || key === 'module.assessment.access' ? '学习中心'
-    : key.startsWith('iam.') || key.startsWith('platform.') ? '账号与平台管理' : '工作台与个人账号';
-const rangePermissionSections = [
-  { title: '模块入口', prefixes: ['module.range.'], description: '' },
-  { title: '镜像', prefixes: ['range.image.'], description: '' },
-  { title: '拓扑', prefixes: ['range.template.'], description: '' },
-  { title: '单实例', prefixes: ['range.instance.'], description: '' },
-  { title: '编排实例', prefixes: ['range.orchestration.'], description: '' },
-  { title: '运行作业与连接信息', prefixes: ['range.job.', 'range.credentials.'], description: '' },
-];
 const staleMessage = '角色或关联授权已变化，请重新核对当前角色与影响范围。';
 type RoleDetailProps = { roleId?: string; copyFrom?: string; initialEdit?: boolean; returnTo?: string; saved?: boolean };
 
@@ -84,33 +73,11 @@ function RoleDetailContent({ context, roleId, copyFrom, initialEdit = false, ret
           : !data ? <ContentActivity label="正在加载角色" />
             : readOnlyRole ? <div className="grid gap-6 py-5">
               <dl className="grid gap-4 border-b border-border pb-5 text-sm [overflow-wrap:anywhere] sm:grid-cols-3"><div><dt className="text-muted-foreground">角色类型</dt><dd className="mt-1">{readOnlyRole.preset ? '预置角色 · 只读' : '自定义角色'}</dd></div><div><dt className="text-muted-foreground">主要模块</dt><dd className="mt-1">{roleModules(readOnlyRole)}</dd></div><div><dt className="text-muted-foreground">关联用户</dt><dd className="mt-1 font-mono tabular-nums">{readOnlyRole.memberCount ?? '未取得'}</dd></div><div className="sm:col-span-3"><dt className="text-muted-foreground">说明</dt><dd className="mt-1">{roleDescription(readOnlyRole) || '未填写'}</dd></div></dl>
-              <section id="permissions" aria-label="权限明细"><PermissionGroups catalog={data.catalog} selected={readOnlyRole.permissions} readOnly /></section>
+              <section id="permissions" aria-label="权限明细"><PermissionCategoryTabs catalog={data.catalog} selected={readOnlyRole.permissions} readOnly panelClassName="max-h-[26rem]" /></section>
               <p className="text-sm text-muted-foreground">适用范围：{readOnlyRole.availableScopes.map(scope => scopeLabels[scope]).join('、') || '暂无可授予范围'}。</p>
             </div> : null}
       </>}
   </section></div>;
-}
-
-function PermissionGroups({ catalog, selected, readOnly = false, disabled = false, onChange }: { catalog: PermissionItem[]; selected: string[]; readOnly?: boolean; disabled?: boolean; onChange?: (key: string, checked: boolean) => void }) {
-  const visible = readOnly ? catalog.filter(item => selected.includes(item.key)) : catalog.filter(item => item.customizable);
-  const groups = [...new Set(visible.map(item => permissionGroup(item.key)))];
-  return <div className="grid gap-6" aria-label="角色功能">{groups.map(group => {
-    const items = visible.filter(item => permissionGroup(item.key) === group);
-    const sections = group === '靶场管理' ? rangePermissionSections.map(section => ({ ...section,
-      items: items.filter(item => section.prefixes.some(prefix => item.key.startsWith(prefix))),
-    })).filter(section => section.items.length > 0) : [{ title: '', description: '', items }];
-    return <fieldset className="grid gap-4 border-b border-border pb-5 last:border-0" key={group}>
-      <legend className="mb-3 text-base font-semibold">{group}</legend>
-      {sections.map(section => <div className="grid min-w-0 gap-3" key={section.title} role="group" aria-label={section.title || group}>
-        {section.title ? <div className="grid gap-1"><h2 className="text-sm font-semibold">{section.title}</h2><p className="text-xs leading-relaxed text-muted-foreground">{section.description}</p></div>
-          : section.description ? <p className="text-xs leading-relaxed text-muted-foreground">{section.description}</p> : null}
-        <div className="grid gap-x-8 gap-y-3 sm:grid-cols-2">{section.items.map(item => <label className="flex min-w-0 items-start gap-2 text-sm" key={item.key}>
-          <Checkbox aria-label={item.label} checked={selected.includes(item.key)} disabled={readOnly || disabled} onCheckedChange={checked => onChange?.(item.key, checked === true)} />
-          <span className="min-w-0 break-words">{item.label}</span>
-        </label>)}</div>
-      </div>)}
-    </fieldset>;
-  })}</div>;
 }
 
 export function RoleEditor({ mode, role, catalog, token, title, onClose, returnFocusId, onSaved }: {
@@ -177,28 +144,76 @@ export function RoleEditor({ mode, role, catalog, token, title, onClose, returnF
     } catch (failure) { if (!request.signal.aborted) { setError(failure instanceof Error ? failure.message : '角色保存失败，请重试。'); setImpact(null); setConfirmed(false); if (mode === 'edit') setStale(true); } }
     finally { if (!request.signal.aborted) setBusy(false); }
   }
+  const submitLabel = busy
+    ? '正在处理…'
+    : mode === 'edit' && !impact
+      ? '查看影响并继续'
+      : inDialog && mode === 'create'
+        ? '创建角色'
+        : '保存角色';
   const controls = <>
-    <span className="mr-auto text-left text-xs text-muted-foreground">{dirty ? '有未保存的修改。' : '保存后可在用户详情中分配范围。'}</span>
-    <Button form="platform-role-form" type="submit" disabled={busy || stale || !name.trim() || !permissions.length || impact !== null && !confirmed}>{busy ? '正在处理…' : mode === 'edit' && !impact ? '查看影响并继续' : '保存角色'}</Button>
+    {!inDialog && dirty ? <span className="mr-auto text-left text-xs text-muted-foreground">有未保存的修改。</span> : null}
+    <Button form="platform-role-form" type="submit" disabled={busy || stale || !name.trim() || !permissions.length || impact !== null && !confirmed}>{submitLabel}</Button>
   </>;
-  const form = <div className="grid gap-6 py-5">
-    <form id="platform-role-form" className="grid gap-6" onSubmit={event => { event.preventDefault(); void submit(); }}>
+  const hasSupplemental = Boolean((rechecked && baseline) || impact);
+  const form = <div className={inDialog ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden' : 'grid gap-6 py-5'}>
+    <form
+      id="platform-role-form"
+      className={inDialog ? `flex min-h-0 flex-1 flex-col gap-4 ${hasSupplemental ? 'overflow-y-auto' : 'overflow-hidden'}` : 'grid gap-5'}
+      onSubmit={event => { event.preventDefault(); void submit(); }}
+    >
       {error ? <AdminNotice tone="error" actions={stale ? <Button type="button" variant="outline" disabled={busy} onClick={() => void loadImpact(1, true)}>重新核对当前角色</Button> : undefined}>{error}</AdminNotice> : null}
-      <div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-2 text-sm">角色名称<Input aria-label="角色名称" required maxLength={40} disabled={busy} value={name} onChange={event => { setName(event.target.value); invalidate(); }} /></label>
-        <label className="grid gap-2 text-sm">说明<Input aria-label="角色说明" maxLength={120} disabled={busy} value={description} onChange={event => { setDescription(event.target.value); invalidate(); }} /></label></div>
+      <div className="grid shrink-0 gap-4 sm:grid-cols-2">
+        <label className="grid gap-1.5 text-sm">
+          <span className="font-medium">角色名称</span>
+          <Input aria-label="角色名称" required maxLength={40} disabled={busy} value={name} onChange={event => { setName(event.target.value); invalidate(); }} />
+        </label>
+        <label className="grid gap-1.5 text-sm">
+          <span className="font-medium">角色描述</span>
+          <Input aria-label="角色描述" maxLength={120} disabled={busy} value={description} onChange={event => { setDescription(event.target.value); invalidate(); }} />
+        </label>
+      </div>
       {mode === 'copy' && role && role.permissions.some(key => !allowed.has(key)) ? <AdminNotice tone="info">副本仅保留可自定义的功能。</AdminNotice> : null}
-      <PermissionGroups catalog={catalog} selected={permissions} disabled={busy} onChange={(key, checked) => { setPermissions(current => checked ? [...current, key] : current.filter(item => item !== key)); invalidate(); }} />
+      <PermissionCategoryTabs
+        catalog={catalog}
+        selected={permissions}
+        disabled={busy}
+        panelClassName={inDialog ? (hasSupplemental ? 'h-[15rem] flex-none' : '') : 'h-[22rem] flex-none'}
+        onChange={(key, checked) => {
+          setPermissions(current => checked ? (current.includes(key) ? current : [...current, key]) : current.filter(item => item !== key));
+          invalidate();
+        }}
+        onToggleCategory={(keys, checked) => {
+          setPermissions(current => {
+            const next = new Set(current);
+            for (const key of keys) {
+              if (checked) next.add(key);
+              else next.delete(key);
+            }
+            return [...next];
+          });
+          invalidate();
+        }}
+      />
+      {rechecked && baseline ? <section className="grid gap-2 border-t border-border pt-4 text-sm" aria-label="当前角色核对"><h2 className="font-semibold">当前服务器角色</h2><p>{baseline.name} · 版本 <span className="font-mono">{baseline.revision}</span> · 关联用户 <span className="font-mono">{baseline.memberCount ?? '未取得'}</span></p><p>{catalog.filter(item => baseline.permissions.includes(item.key)).map(item => item.label).join('、')}</p><p className="text-muted-foreground">草稿已保留，请对照当前角色重新核对本次修改。</p></section> : null}
+      {impact ? <section className="grid gap-3 border-t border-border pt-4 [overflow-wrap:anywhere]" aria-label="角色变更影响"><h2 ref={impactHeading} tabIndex={-1} className="text-base font-semibold">本次变更影响 {impact.total} 项用户授权</h2><p className="text-sm text-muted-foreground">角色版本 <span className="font-mono">{impact.revision}</span>，保存后立即生效。</p>
+        {impact.items.length ? <ul className="divide-y divide-border text-sm">{impact.items.map(item => <li className="flex justify-between gap-4 py-2" key={item.id}><span>{item.user.displayName || item.user.loginUsername}<span className="ml-2 font-mono text-xs text-muted-foreground">{item.user.loginUsername}</span></span><span>{scopeLabels[item.scopeType]}{item.scopeType === 'class' && item.scopeId ? ` · ${item.scopeId}` : ''} · {item.user.status === 'active' ? '已启用' : '已停用'}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">当前没有用户使用此角色。</p>}
+        {impact.total > impact.pageSize && <FixedPagePagination label="角色变更影响分页" page={impact.page} pageSize={impact.pageSize}
+          total={impact.total} isPending={busy} onPageSelect={value => void loadImpact(value)} />}
+        <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认角色变更影响" disabled={busy || stale} checked={confirmed} onCheckedChange={value => setConfirmed(value === true)} /><span>确认调整此角色的功能。</span></label></section> : null}
     </form>
-    {rechecked && baseline ? <section className="grid gap-2 border-t border-border pt-4 text-sm" aria-label="当前角色核对"><h2 className="font-semibold">当前服务器角色</h2><p>{baseline.name} · 版本 <span className="font-mono">{baseline.revision}</span> · 关联用户 <span className="font-mono">{baseline.memberCount ?? '未取得'}</span></p><p>{catalog.filter(item => baseline.permissions.includes(item.key)).map(item => item.label).join('、')}</p><p className="text-muted-foreground">草稿已保留，请对照当前角色重新核对本次修改。</p></section> : null}
-    {impact ? <section className="grid gap-3 border-t border-border pt-4 [overflow-wrap:anywhere]" aria-label="角色变更影响"><h2 ref={impactHeading} tabIndex={-1} className="text-base font-semibold">本次变更影响 {impact.total} 项用户授权</h2><p className="text-sm text-muted-foreground">角色版本 <span className="font-mono">{impact.revision}</span>，保存后立即生效。</p>
-      {impact.items.length ? <ul className="divide-y divide-border text-sm">{impact.items.map(item => <li className="flex justify-between gap-4 py-2" key={item.id}><span>{item.user.displayName || item.user.loginUsername}<span className="ml-2 font-mono text-xs text-muted-foreground">{item.user.loginUsername}</span></span><span>{scopeLabels[item.scopeType]}{item.scopeType === 'class' && item.scopeId ? ` · ${item.scopeId}` : ''} · {item.user.status === 'active' ? '已启用' : '已停用'}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">当前没有用户使用此角色。</p>}
-      {impact.total > impact.pageSize && <FixedPagePagination label="角色变更影响分页" page={impact.page} pageSize={impact.pageSize}
-        total={impact.total} isPending={busy} onPageSelect={value => void loadImpact(value)} />}
-      <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认角色变更影响" disabled={busy || stale} checked={confirmed} onCheckedChange={value => setConfirmed(value === true)} /><span>确认调整此角色的功能。</span></label></section> : null}
     {!inDialog && <div className="sticky bottom-0 flex items-center justify-end gap-3 border-t border-border bg-card py-3">{controls}</div>}
   </div>;
-  return <>{inDialog ? <AdminDialog open title={title} size="wide" pending={busy} returnFocusId={returnFocusId} onOpenChange={open => { if (!open) draft.close(); }}
-    footer={<><Button variant="outline" disabled={busy} onClick={draft.close}>{returnFocusId ? '取消' : '返回角色列表'}</Button>{controls}</>}>{form}</AdminDialog>
+  return <>{inDialog ? <AdminDialog
+    open
+    title={title}
+    size="wide"
+    pending={busy}
+    returnFocusId={returnFocusId}
+    className="h-[min(44rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden"
+    onOpenChange={open => { if (!open) draft.close(); }}
+    footer={<><Button variant="outline" disabled={busy} onClick={draft.close}>{returnFocusId ? '取消' : '返回角色列表'}</Button>{controls}</>}
+  >{form}</AdminDialog>
     : <><AdminPageHeader title={title} action={<Button variant="outline" disabled={busy} onClick={draft.close}>返回角色列表</Button>} />{form}</>}
     {draft.confirmation}</>;
 }

@@ -47,7 +47,7 @@ function compactAuditId(id: string) {
 // Render only the documented non-sensitive audit fields; unknown payload keys stay out of the UI.
 export function auditDifference(details?: Record<string, unknown> | null): { label: string; value: string }[] {
   if (!details) return [];
-  const labels: Record<string, string> = { name: '名称', title: '标题', expiresAt: '到期时间', jobId: '作业编号', displayName: '姓名', status: '状态',
+  const labels: Record<string, string> = { name: '名称', title: '标题', expiresAt: '到期时间', jobId: '作业编号', username: '用户名', loginUsername: '用户名', displayName: '姓名', status: '状态',
     roleKey: '角色', userId: '被授权账号编号', scopeType: '范围类型', scopeId: '范围', affectedUsers: '影响人数', operationId: '操作编号', reason: '原因', permissions: '功能目录已调整',
     disabledToolsCount: '已禁用工具数', hasCustomPrompt: '自定义引导语', toolName: '工具名称', presetAction: '快捷策略' };
   const rows: { label: string; value: string }[] = [];

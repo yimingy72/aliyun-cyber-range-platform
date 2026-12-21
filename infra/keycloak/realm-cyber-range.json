@@ -5,6 +5,7 @@
   "displayName": "Cyber Range Platform",
   "loginTheme": "cyber-range",
   "registrationAllowed": false,
+  "editUsernameAllowed": true,
   "resetPasswordAllowed": false,
   "accessTokenLifespan": 604800,
   "ssoSessionIdleTimeout": 604800,

@@ -177,6 +177,15 @@ test('realm access tokens remain valid for seven days', () => {
   assert.match(bootstrapScript, /accessTokenLifespan=604800/);
 });
 
+test('realm enables username editing in both realm configs and bootstrap script', () => {
+  const unifiedRealm = JSON.parse(
+    fs.readFileSync(new URL('../infra/keycloak-unified/realm-cyber-range.json', import.meta.url), 'utf8'),
+  );
+  assert.equal(realmConfig.editUsernameAllowed, true);
+  assert.equal(unifiedRealm.editUsernameAllowed, true);
+  assert.match(bootstrapScript, /editUsernameAllowed=true/);
+});
+
 test('bootstrap script resolves the seeded admin by exact username and patches token mappers', () => {
   assert.match(bootstrapScript, /get users -r "\$REALM" -q exact=true -q username="\$username"/);
   assert.match(bootstrapScript, /ensure_preferred_username_mapper "\$PLATFORM_WEB_CLIENT_ID"/);

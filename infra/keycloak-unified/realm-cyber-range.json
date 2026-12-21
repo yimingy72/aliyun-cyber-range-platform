@@ -4,6 +4,7 @@
   "displayName": "Cyber Range Platform",
   "loginTheme": "cyber-range",
   "registrationAllowed": false,
+  "editUsernameAllowed": true,
   "resetPasswordAllowed": false,
   "accessTokenLifespan": 120,
   "roles": {
