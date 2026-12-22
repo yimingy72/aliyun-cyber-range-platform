@@ -40,7 +40,7 @@ export function normalizePublicHttpUrl(raw?: string | null): string | null {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (parsed.username || parsed.password) return null;
-    const pathname = parsed.pathname.replace(/\/+$/, '');
+    const pathname = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
     return `${parsed.origin}${pathname}`;
   } catch {
     return null;
@@ -137,12 +137,35 @@ export function serializeRuntimeConfigScript(config: PlatformRuntimePublicConfig
     authMode: config.authMode,
   };
   const safeJson = JSON.stringify(allowlisted)
+    .replace(/&/g, '\\u0026')
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/\//g, '\\u002f')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
   return `window.__PLATFORM_RUNTIME_CONFIG__=Object.freeze(${safeJson});`;
+}
+
+export function resolveRuntimePublicOrigin(env?: EnvRecord): string | null {
+  const winCfg = readWindowRuntimeConfig();
+  const candidates = [
+    winCfg?.oidcIssuer,
+    readDynamicEnv('PLATFORM_PUBLIC_URL', env),
+    readDynamicEnv('PLATFORM_PUBLIC_OIDC_ISSUER', env),
+    readDynamicEnv('OIDC_PUBLIC_ISSUER', env),
+    readDynamicEnv('NEXT_PUBLIC_OIDC_ISSUER', env),
+    readDynamicEnv('OIDC_ISSUER', env),
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizePublicHttpUrl(candidate);
+    if (!normalized) continue;
+    try {
+      return new URL(normalized).origin;
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return null;
 }
 
 export function resolveRuntimeAuthMode(env?: EnvRecord): PlatformAuthMode {

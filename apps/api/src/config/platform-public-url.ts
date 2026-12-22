@@ -8,11 +8,18 @@ export function normalizePlatformPublicUrl(raw?: string | null): string | null {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (parsed.username || parsed.password) return null;
-    const pathname = parsed.pathname.replace(/\/+$/, '');
+    const pathname = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
     return `${parsed.origin}${pathname}`;
   } catch {
     return null;
   }
+}
+
+export function normalizeExplicitServiceUrl(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return normalizePlatformPublicUrl(trimmed) ?? trimmed.replace(/\/+$/, '');
 }
 
 export function resolvePlatformPublicUrl(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -52,17 +59,19 @@ export function resolveOidcIssuer(
   env: NodeJS.ProcessEnv = process.env,
   fallback?: string,
 ): string | undefined {
-  const explicit = env.OIDC_ISSUER?.trim();
+  const explicit = normalizeExplicitServiceUrl(env.OIDC_ISSUER);
   if (explicit) return explicit;
   const publicUrl = resolvePlatformPublicUrl(env);
   if (publicUrl) {
     return `${publicUrl}/realms/${resolveKeycloakRealm(env)}`;
   }
+  const defaultIssuer = normalizeExplicitServiceUrl(env.OIDC_ISSUER_DEFAULT);
+  if (defaultIssuer) return defaultIssuer;
   return fallback;
 }
 
 export function resolveMcpPublicUrl(env: NodeJS.ProcessEnv = process.env): string | null {
-  const explicit = env.MCP_PUBLIC_URL?.trim();
+  const explicit = normalizeExplicitServiceUrl(env.MCP_PUBLIC_URL);
   if (explicit) return explicit;
   const publicUrl = resolvePlatformPublicUrl(env);
   if (publicUrl) {
@@ -74,7 +83,7 @@ export function resolveMcpPublicUrl(env: NodeJS.ProcessEnv = process.env): strin
 export function resolveOpenStackNoVncPublicBaseUrlFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const explicit = env.OPENSTACK_NOVNC_PUBLIC_BASE_URL?.trim();
+  const explicit = normalizeExplicitServiceUrl(env.OPENSTACK_NOVNC_PUBLIC_BASE_URL);
   if (explicit) return explicit;
   const publicUrl = resolvePlatformPublicUrl(env);
   if (publicUrl) {
@@ -117,5 +126,5 @@ export function resolveNestCorsOrigin(env: NodeJS.ProcessEnv = process.env): boo
     return true;
   }
   const origins = resolveAllowedCorsOrigins(env);
-  return origins.length > 0 ? origins : true;
+  return origins.length > 0 ? origins : false;
 }

@@ -22,7 +22,7 @@ export function normalizePlatformPublicUrl(raw?: string | null): string | undefi
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
     if (parsed.username || parsed.password) return undefined;
-    const pathname = parsed.pathname.replace(/\/+$/, '');
+    const pathname = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
     return `${parsed.origin}${pathname}`;
   } catch {
     return undefined;
@@ -30,24 +30,36 @@ export function normalizePlatformPublicUrl(raw?: string | null): string | undefi
 }
 
 export function resolveMcpOidcIssuer(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const explicit = env.OIDC_ISSUER?.trim();
-  if (explicit) return explicit;
+  const explicitRaw = env.OIDC_ISSUER?.trim();
+  if (explicitRaw) return normalizePlatformPublicUrl(explicitRaw) ?? explicitRaw.replace(/\/+$/, '');
   const publicUrl = normalizePlatformPublicUrl(env.PLATFORM_PUBLIC_URL);
-  if (!publicUrl) return undefined;
-  const realmRaw = env.KEYCLOAK_REALM?.trim();
-  const realm = realmRaw && /^[A-Za-z0-9._-]{1,128}$/.test(realmRaw) ? realmRaw : 'cyber-range';
-  return `${publicUrl}/realms/${realm}`;
+  if (publicUrl) {
+    const realmRaw = env.KEYCLOAK_REALM?.trim();
+    const realm = realmRaw && /^[A-Za-z0-9._-]{1,128}$/.test(realmRaw) ? realmRaw : 'cyber-range';
+    return `${publicUrl}/realms/${realm}`;
+  }
+  const defaultRaw = env.OIDC_ISSUER_DEFAULT?.trim();
+  if (defaultRaw) return normalizePlatformPublicUrl(defaultRaw) ?? defaultRaw.replace(/\/+$/, '');
+  return undefined;
 }
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
   const platformPublicUrl = normalizePlatformPublicUrl(env.PLATFORM_PUBLIC_URL);
+  const mcpOriginUrl = normalizePlatformPublicUrl(env.OIDC_MCP_PUBLIC_ORIGIN);
+  const explicitPublicUrl = env.MCP_PUBLIC_URL?.trim();
   const publicUrl =
-    env.MCP_PUBLIC_URL?.trim() || (platformPublicUrl ? `${platformPublicUrl}/mcp` : undefined);
+    (explicitPublicUrl
+      ? (normalizePlatformPublicUrl(explicitPublicUrl) ?? explicitPublicUrl)
+      : undefined) ||
+    (mcpOriginUrl ? `${mcpOriginUrl}/mcp` : undefined) ||
+    (platformPublicUrl ? `${platformPublicUrl}/mcp` : undefined) ||
+    normalizePlatformPublicUrl(env.MCP_PUBLIC_URL_DEFAULT);
   const allowedOrigins = parseList(env.MCP_ALLOWED_ORIGINS);
-  if (platformPublicUrl) {
-    const platformOrigin = new URL(platformPublicUrl).origin;
-    if (!allowedOrigins.some(origin => origin.toLowerCase() === platformOrigin.toLowerCase())) {
-      allowedOrigins.push(platformOrigin);
+  for (const originSource of [mcpOriginUrl, platformPublicUrl]) {
+    if (!originSource) continue;
+    const origin = new URL(originSource).origin;
+    if (!allowedOrigins.some(item => item.toLowerCase() === origin.toLowerCase())) {
+      allowedOrigins.push(origin);
     }
   }
   return {

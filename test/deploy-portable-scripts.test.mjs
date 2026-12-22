@@ -22,7 +22,7 @@ function withTempDir(fn) {
   }
 }
 
-test('all Caddyfiles forward X-Forwarded-Host with port to Keycloak', () => {
+test('all Caddyfiles forward X-Forwarded-Host with port to Keycloak and align Caddyfile.openstack vnc-proxy/redirect', () => {
   const caddyFiles = [
     'deploy/Caddyfile',
     'deploy/Caddyfile.direct',
@@ -41,6 +41,44 @@ test('all Caddyfiles forward X-Forwarded-Host with port to Keycloak', () => {
       `${rel} must forward X-Forwarded-Host with port to Keycloak`,
     );
   }
+  const openstackCaddy = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/Caddyfile.openstack'), 'utf8');
+  assert.match(openstackCaddy, /header_up Origin https:\/\/\{http\.request\.hostport\}/);
+  assert.match(openstackCaddy, /\{\$CADDY_HTTPS_PORT:443\}/);
+});
+
+test('Compose files use pure-Bash Keycloak healthcheck (no grep) and pass OIDC_ISSUER to web', () => {
+  for (const rel of ['docker-compose.yml', 'deploy/current-system/docker-compose.yml', 'deploy/current-system/docker-compose.images.yml']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const kcStart = content.indexOf('  keycloak:');
+    const kcEnd = content.indexOf('  keycloak-bootstrap:', kcStart);
+    const kcBlock = content.slice(kcStart, kcEnd);
+    assert.doesNotMatch(kcBlock, /\bgrep\b/, `${rel} keycloak healthcheck must not rely on grep (missing in ubi9-micro)`);
+    assert.match(kcBlock, /IFS= read -r status <&3/);
+
+    const webStart = content.indexOf('  web:');
+    const webEnd = content.indexOf('  mcp:', webStart);
+    const webBlock = content.slice(webStart, webEnd);
+    assert.match(webBlock, /OIDC_ISSUER: \$\{OIDC_ISSUER:-\}/, `${rel} web service must receive OIDC_ISSUER for legacy 39 compatibility`);
+  }
+});
+
+test('sync-keycloak-realm.sh embedded Python is Python 3.8-3.11 compatible (no backslashes inside f-string expressions)', () => {
+  const script = fs.readFileSync(SYNC_KC_SCRIPT, 'utf8');
+  assert.match(script, /^WAIT_SECONDS=90$/m);
+  const pyMatch = script.match(/build_payload_json \| python3 -c '([\s\S]*?)'\n  else/);
+  assert.ok(pyMatch, 'embedded python3 reconciler block should exist');
+  const pySource = pyMatch[1];
+  // Check every f-string expression {...} contains zero backslashes (PEP 701 restriction in Python <3.12)
+  for (const m of pySource.matchAll(/f"([^"]*)"/g)) {
+    for (const expr of m[1].matchAll(/\{([^}]*)\}/g)) {
+      assert.equal(expr[1].includes('\\'), false, `Backslash inside f-string expression breaks Python <3.12: {${expr[1]}}`);
+    }
+  }
+  const pyCheck = spawnSync('python3', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], {
+    input: pySource,
+    encoding: 'utf8',
+  });
+  assert.equal(pyCheck.status, 0, pyCheck.stderr);
 });
 
 test('rebind-public-url.sh rejects shell injection, CRLF, credentials, and invalid URLs', () => {
@@ -73,10 +111,17 @@ test('rebind-public-url.sh backs up .env (0600), updates URLs, and re-issues lea
     const tlsDir = path.join(tmp, 'tls');
     const envFile = path.join(tmp, '.env');
 
-    // 1. Generate initial internal CA + leaf cert for 10.10.10.10
+    // 1. Generate initial internal CA + leaf cert with companion SANs (localhost, 127.0.0.1, 10.37.129.2)
     const genRes = spawnSync(
       'bash',
-      [TLS_SCRIPT, '--output-dir', tlsDir, '--host', '10.10.10.10', '--ca-key-bits', '2048', '--server-key-bits', '2048'],
+      [
+        TLS_SCRIPT,
+        '--output-dir', tlsDir,
+        '--host', '10.10.10.1',
+        '--san', 'DNS:localhost,IP:127.0.0.1,IP:10.37.129.2',
+        '--ca-key-bits', '2048',
+        '--server-key-bits', '2048',
+      ],
       { encoding: 'utf8' },
     );
     assert.equal(genRes.status, 0, genRes.stderr);
@@ -87,22 +132,36 @@ test('rebind-public-url.sh backs up .env (0600), updates URLs, and re-issues lea
       { encoding: 'utf8' },
     ).trim();
 
+    const customCaddy = path.join(tmp, 'Caddyfile.custom');
+    fs.writeFileSync(
+      customCaddy,
+      [
+        'https://10.10.10.1:8443 {',
+        '  # peer 10.10.10.10 and 10.10.10.100 must NOT be corrupted',
+        '  reverse_proxy 10.10.10.10:8080',
+        '  header_up X-Origin https://10.10.10.100',
+        '}',
+      ].join('\n') + '\n',
+    );
+
     fs.writeFileSync(
       envFile,
       [
-        'PLATFORM_PUBLIC_URL=https://10.10.10.10:8443',
-        'CADDY_PUBLIC_HOST=10.10.10.10',
+        'PLATFORM_PUBLIC_URL="https://10.10.10.1:8443"',
+        'CADDY_PUBLIC_HOST=10.10.10.1',
         'CADDY_HTTPS_PORT=8443',
         'KEYCLOAK_REALM=cyber-range',
-        'KEYCLOAK_HOSTNAME=https://10.10.10.10:8443',
-        'WEB_PUBLIC_URL=https://10.10.10.10:8443',
-        'OIDC_ISSUER=https://10.10.10.10:8443/realms/cyber-range',
-        'NEXT_PUBLIC_OIDC_ISSUER=https://10.10.10.10:8443/realms/cyber-range',
-        'NEXT_PUBLIC_API_BASE_URL=https://10.10.10.10:8443/api',
-        'MCP_PUBLIC_URL=https://10.10.10.10:8443/mcp',
-        'OPENSTACK_NOVNC_PUBLIC_BASE_URL=https://10.10.10.10:8443/vnc-proxy',
-        'OPENSTACK_PORT_MAPPING_PUBLIC_HOST=10.10.10.10',
-        'IMAGE_IMPORT_ALLOWED_ORIGINS=https://10.10.10.10:8443',
+        'KEYCLOAK_HOSTNAME=https://10.10.10.1:8443',
+        'WEB_PUBLIC_URL="https://10.10.10.1:8443"',
+        'OIDC_ISSUER=https://10.10.10.1:8443/realms/cyber-range',
+        'NEXT_PUBLIC_OIDC_ISSUER=https://10.10.10.1:8443/realms/cyber-range',
+        'NEXT_PUBLIC_API_BASE_URL=https://10.10.10.1:8443/api',
+        'MCP_PUBLIC_URL=https://10.10.10.1:8443/mcp',
+        'OPENSTACK_NOVNC_PUBLIC_BASE_URL=https://10.10.10.1:8443/vnc-proxy',
+        'OPENSTACK_PORT_MAPPING_PUBLIC_HOST=10.10.10.1',
+        'IMAGE_IMPORT_ALLOWED_ORIGINS=https://10.10.10.1:8443,https://10.10.10.10:8443,https://10.10.10.100:8443',
+        'CORS_ORIGINS=https://10.10.10.1:8443,https://10.10.10.10:8443',
+        'MCP_ALLOWED_HOSTS=mcp:8787,10.10.10.1:8443,10.10.10.10:8443',
         `TLS_CERT_DIR=${tlsDir}`,
         'POSTGRES_PASSWORD=SuperSecretRandomValue123456',
       ].join('\n') + '\n',
@@ -112,21 +171,24 @@ test('rebind-public-url.sh backs up .env (0600), updates URLs, and re-issues lea
     // 2. Verify dry-run mutates nothing
     const dryRes = spawnSync(
       'bash',
-      [REBIND_SCRIPT, '--public-url', 'https://192.168.50.99:9443', '--env-file', envFile, '--sync-workspace-ingress', '--dry-run'],
+      [REBIND_SCRIPT, '--public-url', 'https://range.school.edu.cn', '--env-file', envFile, '--sync-workspace-ingress', '--dry-run'],
       { encoding: 'utf8' },
     );
     assert.equal(dryRes.status, 0, dryRes.stderr);
-    assert.match(dryRes.stdout, /PLATFORM_PUBLIC_URL: https:\/\/10\.10\.10\.10:8443 -> https:\/\/192\.168\.50\.99:9443/);
-    assert.match(dryRes.stdout, /re-issue leaf .*192\.168\.50\.99/);
-    assert.match(fs.readFileSync(envFile, 'utf8'), /PLATFORM_PUBLIC_URL=https:\/\/10\.10\.10\.10:8443/);
+    assert.match(dryRes.stdout, /PLATFORM_PUBLIC_URL: "https:\/\/10\.10\.10\.1:8443" -> "https:\/\/range\.school\.edu\.cn"/);
+    assert.match(dryRes.stdout, /CADDY_HTTPS_PORT: 8443 -> 443/);
+    assert.match(dryRes.stdout, /IdentityAccountOperation\.issuer/);
+    assert.match(dryRes.stdout, /re-issue leaf .*range\.school\.edu\.cn/);
+    assert.match(fs.readFileSync(envFile, 'utf8'), /PLATFORM_PUBLIC_URL="https:\/\/10\.10\.10\.1:8443"/);
 
-    // 3. Execute offline rebind (.env + TLS renewal only)
+    // 3. Execute offline rebind (.env + TLS renewal + custom Caddyfile)
     const runRes = spawnSync(
       'bash',
       [
         REBIND_SCRIPT,
-        '--public-url', 'https://192.168.50.99:9443',
+        '--public-url', 'https://range.school.edu.cn',
         '--env-file', envFile,
+        '--caddyfile', customCaddy,
         '--skip-restart',
         '--skip-keycloak-sync',
         '--skip-db-sync',
@@ -141,21 +203,31 @@ test('rebind-public-url.sh backs up .env (0600), updates URLs, and re-issues lea
     assert.equal(backups.length, 1);
     assert.equal(fs.statSync(path.join(tmp, backups[0])).mode & 0o777, 0o600);
 
-    // Check updated .env values and secret preservation
+    // Check updated .env values, exact token list replacement, port reset to 443, quote & secret preservation
     const updatedEnv = fs.readFileSync(envFile, 'utf8');
     assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
-    assert.match(updatedEnv, /^PLATFORM_PUBLIC_URL=https:\/\/192\.168\.50\.99:9443$/m);
-    assert.match(updatedEnv, /^CADDY_PUBLIC_HOST=192\.168\.50\.99$/m);
-    assert.match(updatedEnv, /^CADDY_HTTPS_PORT=9443$/m);
-    assert.match(updatedEnv, /^KEYCLOAK_HOSTNAME=https:\/\/192\.168\.50\.99:9443$/m);
-    assert.match(updatedEnv, /^OIDC_ISSUER=https:\/\/192\.168\.50\.99:9443\/realms\/cyber-range$/m);
+    assert.match(updatedEnv, /^PLATFORM_PUBLIC_URL="https:\/\/range\.school\.edu\.cn"$/m);
+    assert.match(updatedEnv, /^WEB_PUBLIC_URL="https:\/\/range\.school\.edu\.cn"$/m);
+    assert.match(updatedEnv, /^CADDY_PUBLIC_HOST=range\.school\.edu\.cn$/m);
+    assert.match(updatedEnv, /^CADDY_HTTPS_PORT=443$/m);
+    assert.match(updatedEnv, /^KEYCLOAK_HOSTNAME=https:\/\/range\.school\.edu\.cn$/m);
+    assert.match(updatedEnv, /^OIDC_ISSUER=https:\/\/range\.school\.edu\.cn\/realms\/cyber-range$/m);
     assert.match(updatedEnv, /^NEXT_PUBLIC_API_BASE_URL=\/api$/m);
-    assert.match(updatedEnv, /^MCP_PUBLIC_URL=https:\/\/192\.168\.50\.99:9443\/mcp$/m);
-    assert.match(updatedEnv, /^OPENSTACK_NOVNC_PUBLIC_BASE_URL=https:\/\/192\.168\.50\.99:9443\/vnc-proxy$/m);
-    assert.match(updatedEnv, /^OPENSTACK_PORT_MAPPING_PUBLIC_HOST=192\.168\.50\.99$/m);
+    assert.match(updatedEnv, /^MCP_PUBLIC_URL=https:\/\/range\.school\.edu\.cn\/mcp$/m);
+    assert.match(updatedEnv, /^OPENSTACK_NOVNC_PUBLIC_BASE_URL=https:\/\/range\.school\.edu\.cn\/vnc-proxy$/m);
+    assert.match(updatedEnv, /^OPENSTACK_PORT_MAPPING_PUBLIC_HOST=range\.school\.edu\.cn$/m);
+    assert.match(updatedEnv, /^IMAGE_IMPORT_ALLOWED_ORIGINS=https:\/\/range\.school\.edu\.cn,https:\/\/10\.10\.10\.10:8443,https:\/\/10\.10\.10\.100:8443$/m);
+    assert.match(updatedEnv, /^CORS_ORIGINS=https:\/\/range\.school\.edu\.cn,https:\/\/10\.10\.10\.10:8443$/m);
+    assert.match(updatedEnv, /^MCP_ALLOWED_HOSTS=mcp:8787,range\.school\.edu\.cn,10\.10\.10\.10:8443$/m);
     assert.match(updatedEnv, /^POSTGRES_PASSWORD=SuperSecretRandomValue123456$/m);
 
-    // Check CA preserved identically & leaf cert covers new SAN and verifies against original CA
+    // Check boundary-safe Caddyfile update did not corrupt 10.10.10.10 or 10.10.10.100
+    const updatedCaddy = fs.readFileSync(customCaddy, 'utf8');
+    assert.match(updatedCaddy, /^https:\/\/range\.school\.edu\.cn \{$/m);
+    assert.match(updatedCaddy, /reverse_proxy 10\.10\.10\.10:8080/);
+    assert.match(updatedCaddy, /https:\/\/10\.10\.10\.100/);
+
+    // Check CA preserved identically & ALL companion SANs + new SAN exist in leaf cert
     const newCaFingerprint = execFileSync(
       'openssl',
       ['x509', '-in', path.join(tlsDir, 'ca.crt'), '-noout', '-fingerprint', '-sha256'],
@@ -168,7 +240,11 @@ test('rebind-public-url.sh backs up .env (0600), updates URLs, and re-issues lea
       ['x509', '-in', path.join(tlsDir, 'server.crt'), '-noout', '-ext', 'subjectAltName'],
       { encoding: 'utf8' },
     );
-    assert.match(newSan, /IP Address:192\.168\.50\.99/);
+    assert.match(newSan, /DNS:range\.school\.edu\.cn/);
+    assert.match(newSan, /DNS:localhost/);
+    assert.match(newSan, /IP Address:127\.0\.0\.1/);
+    assert.match(newSan, /IP Address:10\.37\.129\.2/);
+    assert.match(newSan, /IP Address:10\.10\.10\.1/);
     assert.equal(fs.statSync(path.join(tlsDir, 'server.key')).mode & 0o777, 0o600);
     assert.equal(fs.statSync(path.join(tlsDir, 'ca.key')).mode & 0o777, 0o600);
   });
@@ -378,5 +454,37 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
     assert.equal(goodRes.status, 0, `${goodRes.stdout}\n${goodRes.stderr}`);
     assert.match(goodRes.stdout, /\[PASS\] TLS certificate SAN covers target host '10\.10\.10\.10'/);
     assert.match(goodRes.stdout, /0 failure\(s\)/);
+
+    // Trailing slash on PLATFORM_PUBLIC_URL warns cleanly
+    fs.writeFileSync(
+      envFile,
+      fs.readFileSync(envFile, 'utf8').replace('PLATFORM_PUBLIC_URL=https://10.10.10.10:8443', 'PLATFORM_PUBLIC_URL=https://10.10.10.10:8443/'),
+      { mode: 0o600 },
+    );
+    const slashRes = spawnSync('bash', [PREFLIGHT_SCRIPT, '--env-file', envFile, '--data-dir', tmp, '--min-disk-gb', '1', '--min-ram-mb', '512'], {
+      encoding: 'utf8',
+    });
+    assert.equal(slashRes.status, 0, slashRes.stderr);
+    assert.match(slashRes.stdout, /\[WARN\] PLATFORM_PUBLIC_URL has a trailing slash/);
+
+    // Unescaped regex dot bug regression: cert for 10.10.10.10 must NOT match 10x10x10x10
+    fs.writeFileSync(
+      envFile,
+      fs.readFileSync(envFile, 'utf8').replace('PLATFORM_PUBLIC_URL=https://10.10.10.10:8443/', 'PLATFORM_PUBLIC_URL=https://10x10x10x10:8443'),
+      { mode: 0o600 },
+    );
+    const dotRes = spawnSync('bash', [PREFLIGHT_SCRIPT, '--env-file', envFile, '--data-dir', tmp, '--min-disk-gb', '1', '--min-ram-mb', '512'], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(dotRes.status, 0);
+    assert.match(dotRes.stdout, /SAN does NOT cover target host '10x10x10x10'/);
   });
+});
+
+test('install-offline-bundle.sh splits custom port in --public-host cleanly between Caddy :443 and CADDY_HTTPS_PORT', () => {
+  const installer = fs.readFileSync(path.join(REPO_ROOT, 'scripts/openstack/install-offline-bundle.sh'), 'utf8');
+  assert.match(installer, /CADDY_PUBLIC_HOST=\$\{PUBLIC_HOST_ONLY\}/);
+  assert.match(installer, /CADDY_HTTPS_PORT=\$\{PUBLIC_PORT:-443\}/);
+  assert.match(installer, /https:\/\/\$\{PUBLIC_HOST_ONLY\} \{/);
+  assert.match(installer, /https_redir_target="https:\/\/\$\{PUBLIC_HOST_ONLY\}:\$\{PUBLIC_PORT\}\{uri\}"/);
 });

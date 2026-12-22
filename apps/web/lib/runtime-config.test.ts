@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveAdminApiBaseUrl } from './admin-api-base-url';
+import { resolveSameOriginVncUrl } from './admin-api';
 import { resolveAdminOidcClientId, resolveAdminOidcIssuer } from './admin-oidc-config';
 import { buildAdminOidcAuthorizeUrl } from './admin-oidc';
 import { PLATFORM_THEME_KEY } from './platform-theme';
@@ -124,10 +125,10 @@ describe('runtime public configuration', () => {
     expect(isKeycloakAuthMode()).toBe(true);
   });
 
-  it('escapes HTML/script-breaking characters and strictly allowlists only public fields', () => {
+  it('escapes HTML/script-breaking characters including ampersand and strictly allowlists only public fields', () => {
     const poisoned = {
       apiBaseUrl: '/api',
-      oidcIssuer: 'https://example.com/realms/x</script><img src=x>',
+      oidcIssuer: 'https://example.com/realms/x&y</script><img src=x>',
       oidcRealm: 'cyber-range',
       oidcClientId: 'web\u2028\u2029',
       authMode: 'legacy' as const,
@@ -139,12 +140,33 @@ describe('runtime public configuration', () => {
     expect(script).not.toContain('</script>');
     expect(script).not.toContain('<');
     expect(script).not.toContain('>');
+    expect(script).not.toContain('&');
     expect(script).not.toContain('\u2028');
     expect(script).not.toContain('\u2029');
     expect(script).not.toContain('DATABASE_URL');
     expect(script).not.toContain('super-secret-token');
+    expect(script).toContain('\\u0026');
     expect(script).toContain('\\u003c\\u002fscript\\u003e');
     expect(script).toContain('window.__PLATFORM_RUNTIME_CONFIG__=Object.freeze(');
+  });
+
+  it('rewrites alias-host /vnc-proxy URLs to window.location.origin under relative /api while leaving external VNC hosts untouched', () => {
+    window.__PLATFORM_RUNTIME_CONFIG__ = Object.freeze({
+      apiBaseUrl: '/api',
+      oidcIssuer: 'https://10.211.55.2:8443/realms/cyber-range',
+      oidcRealm: 'cyber-range',
+      oidcClientId: 'cyber-range',
+      authMode: 'keycloak',
+    });
+    vi.stubGlobal('location', { origin: 'https://127.0.0.1:8443' });
+
+    expect(
+      resolveSameOriginVncUrl('https://10.211.55.2:8443/vnc-proxy/vnc_auto.html?token=abc', '/api'),
+    ).toBe('https://127.0.0.1:8443/vnc-proxy/vnc_auto.html?token=abc');
+
+    expect(
+      resolveSameOriginVncUrl('https://external-vnc.example.com/vnc-proxy/vnc_auto.html?token=abc', '/api'),
+    ).toBe('https://external-vnc.example.com/vnc-proxy/vnc_auto.html?token=abc');
   });
 
   it('resolves internal server API base URL from INTERNAL_API_BASE_URL or PLATFORM_API_BASE_URL', () => {

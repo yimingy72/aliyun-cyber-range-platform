@@ -292,8 +292,10 @@ if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
   [[ -z "$TLS_DIR" ]] && TLS_DIR=$(read_env_value "$ENV_FILE" "TLS_CERT_DIR" || true)
 
   if [[ -n "$PUBLIC_URL_VAL" ]]; then
-    if [[ "$PUBLIC_URL_VAL" =~ ^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?/?$ ]]; then
+    if [[ "$PUBLIC_URL_VAL" =~ ^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?$ ]]; then
       pass "PLATFORM_PUBLIC_URL syntax valid (${PUBLIC_URL_VAL})"
+    elif [[ "$PUBLIC_URL_VAL" =~ ^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?/$ ]]; then
+      warn "PLATFORM_PUBLIC_URL has a trailing slash (${PUBLIC_URL_VAL}); remove the trailing '/' to prevent double slashes in Compose templates."
     else
       fail "PLATFORM_PUBLIC_URL is malformed: ${PUBLIC_URL_VAL}"
     fi
@@ -411,8 +413,57 @@ if [[ -n "$TLS_DIR" && -f "${TLS_DIR}/server.crt" ]]; then
     fi
 
     if [[ -n "$TARGET_HOST" ]]; then
-      san_text=$(openssl x509 -in "${TLS_DIR}/server.crt" -noout -ext subjectAltName 2>/dev/null || true)
-      if printf '%s\n' "$san_text" | grep -Eq "(^|,|[[:space:]])(DNS:${TARGET_HOST}|IP Address:${TARGET_HOST})(,|[[:space:]]|$)"; then
+      san_tokens=$(openssl x509 -in "${TLS_DIR}/server.crt" -noout -ext subjectAltName 2>/dev/null | awk '
+        /X509v3 Subject Alternative Name/ { next }
+        {
+          n = split($0, parts, ",")
+          for (i = 1; i <= n; i++) {
+            item = parts[i]
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", item)
+            if (item ~ /^DNS:/) print "DNS:" substr(item, 5)
+            else if (item ~ /^IP Address:/) print "IP:" substr(item, 12)
+            else if (item ~ /^IP:/) print "IP:" substr(item, 4)
+          }
+        }
+      ' || true)
+      san_matched=0
+      if [[ -n "$san_tokens" ]]; then
+        if command -v python3 >/dev/null 2>&1; then
+          if CERT_SANS="$san_tokens" TARGET_HOST="$TARGET_HOST" python3 -c '
+import ipaddress, os, sys
+target = os.environ["TARGET_HOST"].strip()
+try:
+    target_ip = ipaddress.ip_address(target)
+except ValueError:
+    target_ip = None
+for line in os.environ["CERT_SANS"].splitlines():
+    line = line.strip()
+    if line.startswith("IP:") and target_ip is not None:
+        try:
+            if ipaddress.ip_address(line[3:].strip()) == target_ip:
+                sys.exit(0)
+        except ValueError:
+            pass
+    elif line.startswith("DNS:") and target_ip is None:
+        if line[4:].strip().lower() == target.lower():
+            sys.exit(0)
+sys.exit(1)
+'; then
+            san_matched=1
+          fi
+        else
+          target_lc=$(printf '%s' "$TARGET_HOST" | tr '[:upper:]' '[:lower:]')
+          while IFS= read -r sline; do
+            sval="${sline#DNS:}"; sval="${sval#IP:}"
+            sval_lc=$(printf '%s' "$sval" | tr '[:upper:]' '[:lower:]')
+            if [[ "$sval_lc" == "$target_lc" ]]; then
+              san_matched=1
+              break
+            fi
+          done <<< "$san_tokens"
+        fi
+      fi
+      if [[ "$san_matched" -eq 1 ]]; then
         pass "TLS certificate SAN covers target host '${TARGET_HOST}'"
       else
         fail "TLS certificate ${TLS_DIR}/server.crt SAN does NOT cover target host '${TARGET_HOST}' (run rebind-public-url.sh or generate-internal-tls.sh)."

@@ -18,7 +18,7 @@ set -euo pipefail
 #      rebuilding any Docker image.
 #   5. Invokes sync-keycloak-realm.sh to reconcile Keycloak realm & client URIs.
 #   6. Atomically migrates stored DB issuer/URLs in a parameterized Postgres
-#      transaction (PlatformUser.oidcIssuer, IdentityOperation.issuer,
+#      transaction (PlatformUser.oidcIssuer, IdentityAccountOperation.issuer,
 #      ClassIdentityOperation.issuer, LearnerLoginContext.issuer,
 #      CloudAccountContext.providerConfig.novncPublicBaseUrl, and with
 #      --sync-workspace-ingress also platformIngressHost + active
@@ -421,15 +421,79 @@ build_compose_cmd() {
   fi
 }
 
-# Check if TLS leaf cert already covers NEW_HOST
+# Extract existing SAN tokens from an X.509 certificate as comma-separated DNS:/IP: entries
+extract_cert_sans() {
+  local cert_file="$1"
+  [[ -r "$cert_file" ]] || return 0
+  local san_text
+  san_text=$(openssl x509 -in "$cert_file" -noout -ext subjectAltName 2>/dev/null || true)
+  [[ -n "$san_text" ]] || return 0
+  printf '%s\n' "$san_text" | awk '
+    /X509v3 Subject Alternative Name/ { next }
+    {
+      n = split($0, parts, ",")
+      for (i = 1; i <= n; i++) {
+        item = parts[i]
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", item)
+        if (item ~ /^DNS:/) {
+          val = substr(item, 5)
+          if (val != "") print "DNS:" val
+        } else if (item ~ /^IP Address:/) {
+          val = substr(item, 12)
+          if (val != "") print "IP:" val
+        } else if (item ~ /^IP:/) {
+          val = substr(item, 4)
+          if (val != "") print "IP:" val
+        }
+      }
+    }
+  '
+}
+
+# Exact SAN match (escapes dots, compares DNS case-insensitively, canonicalizes IPv6 when python3/node available)
 cert_covers_host() {
   local cert_file="$1"
   local host="$2"
   [[ -r "$cert_file" ]] || return 1
-  local san_text
-  san_text=$(openssl x509 -in "$cert_file" -noout -ext subjectAltName 2>/dev/null || true)
-  [[ -n "$san_text" ]] || return 1
-  printf '%s\n' "$san_text" | grep -Eq "(^|,|[[:space:]])(DNS:${host}|IP Address:${host})(,|[[:space:]]|$)"
+  local sans
+  sans=$(extract_cert_sans "$cert_file")
+  [[ -n "$sans" ]] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    CERT_SANS="$sans" TARGET_HOST="$host" python3 -c '
+import ipaddress, os, sys
+target = os.environ["TARGET_HOST"].strip()
+try:
+    target_ip = ipaddress.ip_address(target)
+except ValueError:
+    target_ip = None
+for line in os.environ["CERT_SANS"].splitlines():
+    line = line.strip()
+    if line.startswith("IP:") and target_ip is not None:
+        try:
+            if ipaddress.ip_address(line[3:].strip()) == target_ip:
+                sys.exit(0)
+        except ValueError:
+            pass
+    elif line.startswith("DNS:") and target_ip is None:
+        if line[4:].strip().lower() == target.lower():
+            sys.exit(0)
+sys.exit(1)
+'
+    return $?
+  fi
+  local host_lc
+  host_lc=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+  local line val val_lc
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    val="${line#DNS:}"
+    val="${val#IP:}"
+    val_lc=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')
+    if [[ "$val_lc" == "$host_lc" ]]; then
+      return 0
+    fi
+  done <<< "$sans"
+  return 1
 }
 
 TLS_ACTION="skipped (--skip-tls)"
@@ -445,13 +509,14 @@ if [[ "$SKIP_TLS" -eq 0 ]]; then
   fi
 fi
 
-# Plan .env updates (key=value lines, evaluated cleanly via python3/awk without shell eval)
+# Plan .env updates (key=value lines, exact token matching on lists, quote-preserving, zero shell eval)
 compute_env_updates() {
   local env_path="$1"
   local out_path="$2"
   local mode="$3" # "preview" or "write"
   NEW_PUBLIC_URL_V="$PUBLIC_URL" \
   OLD_PUBLIC_URL_V="$OLD_PUBLIC_URL" \
+  NEW_SCHEME_V="$NEW_SCHEME" \
   NEW_HOST_V="$NEW_HOST" \
   OLD_HOST_V="$OLD_HOST" \
   NEW_AUTHORITY_V="$NEW_AUTHORITY" \
@@ -465,29 +530,32 @@ compute_env_updates() {
   ENV_OUT="$out_path" \
   UPDATE_MODE="$mode" \
   awk '
-    function replace_token(val, old_t, new_t,    idx) {
-      if (old_t == "" || old_t == new_t) return val
-      idx = index(val, old_t)
-      while (idx > 0) {
-        val = substr(val, 1, idx - 1) new_t substr(val, idx + length(old_t))
-        idx = index(substr(val, idx + length(new_t)), old_t)
-        if (idx > 0) idx = idx + (length(val) - length(substr(val, idx)))
-        break
-      }
-      return val
+    function trim(s) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      return s
     }
-    function replace_all_exact(val, old_t, new_t,    out, pos) {
+    function strip_trailing_slash(s) {
+      sub(/\/+$/, "", s)
+      return s
+    }
+    function replace_csv_exact(val, old_t, new_t, strip_slash,    n, i, parts, item, cmp, out) {
       if (old_t == "" || old_t == new_t) return val
+      n = split(val, parts, ",")
       out = ""
-      while ((pos = index(val, old_t)) > 0) {
-        out = out substr(val, 1, pos - 1) new_t
-        val = substr(val, pos + length(old_t))
+      for (i = 1; i <= n; i++) {
+        item = trim(parts[i])
+        cmp = strip_slash ? strip_trailing_slash(item) : item
+        if (cmp == old_t) {
+          item = new_t
+        }
+        out = (i == 1 ? item : out "," item)
       }
-      return out val
+      return out
     }
     BEGIN {
       new_url = ENVIRON["NEW_PUBLIC_URL_V"]
       old_url = ENVIRON["OLD_PUBLIC_URL_V"]
+      new_scheme = ENVIRON["NEW_SCHEME_V"]
       new_host = ENVIRON["NEW_HOST_V"]
       old_host = ENVIRON["OLD_HOST_V"]
       new_auth = ENVIRON["NEW_AUTHORITY_V"]
@@ -513,8 +581,17 @@ compute_env_updates() {
       prefix = substr(raw, 1, idx - 1)
       key = prefix
       sub(/^[[:space:]]*export[[:space:]]+/, "", key)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-      val = substr(raw, idx + 1)
+      key = trim(key)
+      orig_val = substr(raw, idx + 1)
+      val = orig_val
+      quote = ""
+      if (length(val) >= 2 && substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") {
+        quote = "\""
+        val = substr(val, 2, length(val) - 2)
+      } else if (length(val) >= 2 && substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'") {
+        quote = "'"'"'"
+        val = substr(val, 2, length(val) - 2)
+      }
       new_val = val
 
       if (key == "PLATFORM_PUBLIC_URL") {
@@ -525,39 +602,44 @@ compute_env_updates() {
       } else if (key == "KEYCLOAK_HOSTNAME") {
         new_val = new_url
       } else if (key == "WEB_PUBLIC_URL" || key == "OIDC_UNIFIED_WEB_ORIGIN" || key == "OIDC_MCP_PUBLIC_ORIGIN") {
-        if (val != "" && (old_url == "" || val == old_url || val == old_url "/")) new_val = new_url
+        if (val != "" && (old_url == "" || strip_trailing_slash(val) == old_url)) new_val = new_url
       } else if (key == "OIDC_UNIFIED_WEB_REDIRECT_URI") {
-        if (val != "" && (old_url == "" || val == old_url "/admin/callback")) new_val = new_url "/admin/callback"
+        if (val != "" && (old_url == "" || strip_trailing_slash(val) == old_url "/admin/callback")) new_val = new_url "/admin/callback"
       } else if (key == "OIDC_ISSUER" || key == "NEXT_PUBLIC_OIDC_ISSUER" || key == "PLATFORM_PUBLIC_OIDC_ISSUER" || key == "OIDC_PUBLIC_ISSUER") {
-        if (val != "" && (old_iss == "" || val == old_iss)) new_val = new_iss
+        if (val != "" && (old_iss == "" || strip_trailing_slash(val) == old_iss)) new_val = new_iss
       } else if (key == "NEXT_PUBLIC_API_BASE_URL" || key == "PLATFORM_PUBLIC_API_BASE_URL") {
-        if (val != "" && old_url != "" && (val == old_url "/api" || val == old_url "/api/")) new_val = "/api"
+        if (val != "" && old_url != "" && strip_trailing_slash(val) == old_url "/api") new_val = "/api"
       } else if (key == "MCP_PUBLIC_URL") {
-        if (val != "" && (old_url == "" || val == old_url "/mcp")) new_val = new_url "/mcp"
+        if (val != "" && (old_url == "" || strip_trailing_slash(val) == old_url "/mcp")) new_val = new_url "/mcp"
       } else if (key == "OPENSTACK_NOVNC_PUBLIC_BASE_URL") {
-        if (val != "" && (old_novnc == "" || val == old_novnc)) new_val = new_novnc
+        if (val != "" && (old_novnc == "" || strip_trailing_slash(val) == old_novnc)) new_val = new_novnc
       } else if (key == "OPENSTACK_PORT_MAPPING_PUBLIC_HOST") {
         if (val != "" && old_host != "" && val == old_host) new_val = new_host
       } else if (key == "IMAGE_IMPORT_ALLOWED_ORIGINS" || key == "MCP_ALLOWED_ORIGINS" || key == "CORS_ORIGINS") {
-        if (val != "" && old_url != "" && index(val, old_url) > 0) {
-          new_val = replace_all_exact(val, old_url, new_url)
+        if (val != "" && old_url != "") {
+          new_val = replace_csv_exact(val, old_url, new_url, 1)
         }
       } else if (key == "MCP_ALLOWED_HOSTS") {
-        if (val != "" && old_auth != "" && index(val, old_auth) > 0) {
-          new_val = replace_all_exact(val, old_auth, new_auth)
+        if (val != "" && old_auth != "") {
+          new_val = replace_csv_exact(val, old_auth, new_auth, 0)
         }
-      } else if (key == "CADDY_HTTPS_PORT" && new_port != "" && val != "" && val != new_port) {
-        new_val = new_port
+      } else if (key == "CADDY_HTTPS_PORT" && val != "") {
+        if (new_port != "" && val != new_port) {
+          new_val = new_port
+        } else if (new_port == "" && new_scheme == "https" && val != "443") {
+          new_val = "443"
+        }
       }
 
-      if (new_val != val) {
+      formatted_new = quote new_val quote
+      if (formatted_new != orig_val) {
         changed++
         if (mode == "preview") {
-          printf("  - %s: %s -> %s\n", key, val, new_val)
+          printf("  - %s: %s -> %s\n", key, orig_val, formatted_new)
         }
       }
       if (mode == "write") {
-        print prefix "=" new_val > out_file
+        print prefix "=" formatted_new > out_file
       }
     }
     END {
@@ -597,7 +679,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   fi
   if [[ "$SKIP_DB_SYNC" -eq 0 && -n "$OLD_PUBLIC_URL" && "$OLD_PUBLIC_URL" != "$PUBLIC_URL" ]]; then
     log_info "  - DB backup:         $( [[ "$SKIP_DB_BACKUP" -eq 0 ]] && printf 'pg_dump -Fc snapshot (mode 0600)' || printf 'skipped (--skip-db-backup)' )"
-    log_info "  - DB transaction:    UPDATE PlatformUser.oidcIssuer / IdentityOperation.issuer / ClassIdentityOperation.issuer / LearnerLoginContext.issuer (${OLD_ISSUER} -> ${NEW_ISSUER})"
+    log_info "  - DB transaction:    UPDATE PlatformUser.oidcIssuer / IdentityAccountOperation.issuer / ClassIdentityOperation.issuer / LearnerLoginContext.issuer (${OLD_ISSUER} -> ${NEW_ISSUER})"
     log_info "                       UPDATE CloudAccountContext.providerConfig.novncPublicBaseUrl (${OLD_NOVNC} -> ${NEW_NOVNC})"
     if [[ "$SYNC_WORKSPACE_INGRESS" -eq 1 ]]; then
       log_info "                       UPDATE CloudAccountContext.providerConfig.platformIngressHost & active PlatformPortMapping.publicHost (${OLD_HOST} -> ${NEW_HOST})"
@@ -653,9 +735,13 @@ if [[ "$SKIP_TLS" -eq 0 && -n "$TLS_DIR" && -f "${TLS_DIR}/server.crt" ]]; then
     cp "${TLS_DIR}/ca.crt" "${TLS_TMP_DIR}/ca.crt"
     cp "${TLS_DIR}/ca.key" "${TLS_TMP_DIR}/ca.key"
     chmod 0600 "${TLS_TMP_DIR}/ca.key"
-    # Preserve previous host in SAN too if different, so rolling switchover stays valid
+    # Preserve ALL existing SAN entries from the current server cert (e.g. localhost, 127.0.0.1, registry/companion SANs)
+    # and append NEW_HOST (deduplicated inside generate-internal-tls.sh).
+    EXISTING_SANS=$(extract_cert_sans "${TLS_DIR}/server.crt" | paste -sd ',' - || true)
     SAN_LIST="$NEW_HOST"
-    if [[ -n "$OLD_HOST" && "$OLD_HOST" != "$NEW_HOST" ]]; then
+    if [[ -n "$EXISTING_SANS" ]]; then
+      SAN_LIST="${NEW_HOST},${EXISTING_SANS}"
+    elif [[ -n "$OLD_HOST" && "$OLD_HOST" != "$NEW_HOST" ]]; then
       SAN_LIST="${NEW_HOST},${OLD_HOST}"
     fi
     "$TLS_GEN_SCRIPT" \
@@ -667,36 +753,57 @@ if [[ "$SKIP_TLS" -eq 0 && -n "$TLS_DIR" && -f "${TLS_DIR}/server.crt" ]]; then
       --force
     # Ensure ca.key remains intact with strict 0600 permissions
     install -m 0600 "${TLS_TMP_DIR}/ca.key" "${TLS_DIR}/ca.key"
-    log_info "Leaf TLS certificate re-issued in ${TLS_DIR} (existing internal Root CA preserved)."
+    log_info "Leaf TLS certificate re-issued in ${TLS_DIR} (existing internal Root CA and companion SANs preserved)."
   else
     log_warn "TLS certificate ${TLS_DIR}/server.crt does not cover '${NEW_HOST}', and ca.key is not present in ${TLS_DIR}; skipping automatic renewal."
   fi
 fi
 
-# 3. Optional custom Caddyfile update
+# 3. Optional custom Caddyfile update (boundary-safe token replacement so 10.10.10.1 never corrupts 10.10.10.10)
 if [[ -n "$CADDYFILE_PATH" && -r "$CADDYFILE_PATH" && -n "$OLD_HOST" && "$OLD_HOST" != "$NEW_HOST" ]]; then
   CADDY_BAK="${CADDYFILE_PATH}.bak.${TIMESTAMP}"
   cp "$CADDYFILE_PATH" "$CADDY_BAK"
   CADDY_TMP="${CADDYFILE_PATH}.tmp.$$"
-  OLD_AUTH_V="$OLD_AUTHORITY" NEW_AUTH_V="$NEW_AUTHORITY" OLD_HOST_V="$OLD_HOST" NEW_HOST_V="$NEW_HOST" \
-  awk '
-    function rep(s, a, b,    out, pos) {
-      if (a == "" || a == b) return s
-      out = ""
-      while ((pos = index(s, a)) > 0) {
-        out = out substr(s, 1, pos - 1) b
-        s = substr(s, pos + length(a))
-      }
-      return out s
-    }
-    {
-      line = rep($0, ENVIRON["OLD_AUTH_V"], ENVIRON["NEW_AUTH_V"])
-      line = rep(line, ENVIRON["OLD_HOST_V"], ENVIRON["NEW_HOST_V"])
-      print line
-    }
-  ' "$CADDYFILE_PATH" > "$CADDY_TMP"
-  mv "$CADDY_TMP" "$CADDYFILE_PATH"
-  log_info "Updated custom Caddyfile ${CADDYFILE_PATH} (backup: ${CADDY_BAK})."
+  if command -v python3 >/dev/null 2>&1; then
+    OLD_AUTH_V="$OLD_AUTHORITY" NEW_AUTH_V="$NEW_AUTHORITY" OLD_HOST_V="$OLD_HOST" NEW_HOST_V="$NEW_HOST" \
+    python3 -c '
+import os, re, sys
+text = sys.stdin.read()
+old_auth = os.environ["OLD_AUTH_V"]
+new_auth = os.environ["NEW_AUTH_V"]
+old_host = os.environ["OLD_HOST_V"]
+new_host = os.environ["NEW_HOST_V"]
+if old_auth and old_auth != new_auth:
+    text = re.sub(r"(?<![A-Za-z0-9._:-])" + re.escape(old_auth) + r"(?![A-Za-z0-9._:-])", lambda _: new_auth, text)
+if old_host and old_host != new_host:
+    text = re.sub(r"(?<![A-Za-z0-9._-])" + re.escape(old_host) + r"(?![A-Za-z0-9._-])", lambda _: new_host, text)
+sys.stdout.write(text)
+' < "$CADDYFILE_PATH" > "$CADDY_TMP"
+  elif command -v node >/dev/null 2>&1; then
+    OLD_AUTH_V="$OLD_AUTHORITY" NEW_AUTH_V="$NEW_AUTHORITY" OLD_HOST_V="$OLD_HOST" NEW_HOST_V="$NEW_HOST" \
+    node -e '
+const fs = require("node:fs");
+let text = fs.readFileSync(0, "utf8");
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const oldAuth = process.env.OLD_AUTH_V || "", newAuth = process.env.NEW_AUTH_V || "";
+const oldHost = process.env.OLD_HOST_V || "", newHost = process.env.NEW_HOST_V || "";
+if (oldAuth && oldAuth !== newAuth) {
+  text = text.replace(new RegExp(`(?<![A-Za-z0-9._:-])${esc(oldAuth)}(?![A-Za-z0-9._:-])`, "g"), () => newAuth);
+}
+if (oldHost && oldHost !== newHost) {
+  text = text.replace(new RegExp(`(?<![A-Za-z0-9._-])${esc(oldHost)}(?![A-Za-z0-9._-])`, "g"), () => newHost);
+}
+process.stdout.write(text);
+' < "$CADDYFILE_PATH" > "$CADDY_TMP"
+  else
+    log_warn "Neither python3 nor node available for boundary-safe Caddyfile rewrite; skipping ${CADDYFILE_PATH}."
+    rm -f "$CADDY_BAK"
+    CADDY_TMP=""
+  fi
+  if [[ -n "$CADDY_TMP" ]]; then
+    mv "$CADDY_TMP" "$CADDYFILE_PATH"
+    log_info "Updated custom Caddyfile ${CADDYFILE_PATH} (backup: ${CADDY_BAK})."
+  fi
 fi
 
 # 4. Recreate ONLY affected containers (ZERO docker build!)
@@ -708,10 +815,10 @@ if [[ "$SKIP_RESTART" -eq 0 ]]; then
   fi
   available_services=$("${COMPOSE_CMD[@]}" config --services 2>/dev/null || true)
   target_services=()
-  for svc in keycloak api provisioner-worker billing-worker web mcp caddy-direct caddy; do
+  for svc in keycloak api provisioner-worker billing-worker web mcp platform-ingress-gateway caddy-direct caddy; do
     if printf '%s\n' "$available_services" | grep -Fxq "$svc"; then
-      # Only recreate caddy/caddy-direct if currently running or enabled in config
-      if [[ "$svc" == "caddy" || "$svc" == "caddy-direct" || "$svc" == "billing-worker" ]]; then
+      # Only recreate optional/profiled services if currently running
+      if [[ "$svc" == "caddy" || "$svc" == "caddy-direct" || "$svc" == "billing-worker" || "$svc" == "platform-ingress-gateway" ]]; then
         running_id=$("${COMPOSE_CMD[@]}" ps -q "$svc" 2>/dev/null || true)
         [[ -n "$running_id" ]] || continue
       fi
@@ -786,23 +893,88 @@ if [[ "$SKIP_DB_SYNC" -eq 0 && -n "$OLD_PUBLIC_URL" && "$OLD_PUBLIC_URL" != "$PU
       -v sync_ingress="$SYNC_WORKSPACE_INGRESS" <<'SQL'
 BEGIN;
 
-UPDATE "PlatformUser"
-SET "oidcIssuer" = :'new_issuer'
-WHERE "oidcIssuer" = :'old_issuer';
+SELECT
+  set_config('rebind.old_issuer', :'old_issuer', true),
+  set_config('rebind.new_issuer', :'new_issuer', true),
+  set_config('rebind.old_host', :'old_host', true),
+  set_config('rebind.new_host', :'new_host', true),
+  set_config('rebind.old_origin', :'old_origin', true),
+  set_config('rebind.new_origin', :'new_origin', true),
+  set_config('rebind.old_novnc', :'old_novnc', true),
+  set_config('rebind.new_novnc', :'new_novnc', true),
+  set_config('rebind.sync_ingress', :'sync_ingress', true);
 
 DO $$
+DECLARE
+  v_old_issuer text := current_setting('rebind.old_issuer');
+  v_new_issuer text := current_setting('rebind.new_issuer');
+  v_conflicts integer;
 BEGIN
-  IF to_regclass('"IdentityOperation"') IS NOT NULL THEN
-    EXECUTE 'UPDATE "IdentityOperation" SET "issuer" = $1 WHERE "issuer" = $2'
-      USING :'new_issuer', :'old_issuer';
+  SELECT COUNT(*) INTO v_conflicts
+  FROM "PlatformUser" old_u
+  JOIN "PlatformUser" new_u
+    ON old_u."oidcSubject" IS NOT NULL
+   AND new_u."oidcSubject" = old_u."oidcSubject"
+   AND new_u."oidcIssuer" = v_new_issuer
+  WHERE old_u."oidcIssuer" = v_old_issuer
+    AND old_u.id <> new_u.id;
+
+  IF v_conflicts > 0 THEN
+    RAISE EXCEPTION 'Cannot rebind PlatformUser.oidcIssuer from % to %: % subject collision(s) already exist under target issuer',
+      v_old_issuer, v_new_issuer, v_conflicts;
+  END IF;
+END
+$$;
+
+DO $$
+DECLARE
+  v_old_issuer text := current_setting('rebind.old_issuer');
+  v_new_issuer text := current_setting('rebind.new_issuer');
+  v_has_lifecycle_trigger boolean;
+BEGIN
+  -- PlatformUser_lifecycle guards against accidental runtime mutation of oidcIssuer/oidcSubject.
+  -- During an explicit operator-invoked IP/domain rebind, disable only that trigger inside this
+  -- atomic transaction for the issuer rename and re-enable it immediately afterward.
+  SELECT EXISTS (
+    SELECT 1
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE c.relname = 'PlatformUser'
+      AND t.tgname = 'PlatformUser_lifecycle'
+      AND NOT t.tgisinternal
+      AND t.tgenabled <> 'D'
+  ) INTO v_has_lifecycle_trigger;
+
+  IF v_has_lifecycle_trigger THEN
+    EXECUTE 'ALTER TABLE "PlatformUser" DISABLE TRIGGER "PlatformUser_lifecycle"';
+  END IF;
+
+  UPDATE "PlatformUser"
+  SET "oidcIssuer" = v_new_issuer
+  WHERE "oidcIssuer" = v_old_issuer;
+
+  IF v_has_lifecycle_trigger THEN
+    EXECUTE 'ALTER TABLE "PlatformUser" ENABLE TRIGGER "PlatformUser_lifecycle"';
+  END IF;
+END
+$$;
+
+DO $$
+DECLARE
+  v_old_issuer text := current_setting('rebind.old_issuer');
+  v_new_issuer text := current_setting('rebind.new_issuer');
+BEGIN
+  IF to_regclass('"IdentityAccountOperation"') IS NOT NULL THEN
+    EXECUTE 'UPDATE "IdentityAccountOperation" SET "issuer" = $1 WHERE "issuer" = $2'
+      USING v_new_issuer, v_old_issuer;
   END IF;
   IF to_regclass('"ClassIdentityOperation"') IS NOT NULL THEN
     EXECUTE 'UPDATE "ClassIdentityOperation" SET "issuer" = $1 WHERE "issuer" = $2'
-      USING :'new_issuer', :'old_issuer';
+      USING v_new_issuer, v_old_issuer;
   END IF;
   IF to_regclass('"LearnerLoginContext"') IS NOT NULL THEN
     EXECUTE 'UPDATE "LearnerLoginContext" SET "issuer" = $1 WHERE "issuer" = $2'
-      USING :'new_issuer', :'old_issuer';
+      USING v_new_issuer, v_old_issuer;
   END IF;
 END
 $$;
@@ -811,31 +983,35 @@ UPDATE "CloudAccountContext"
 SET "providerConfig" = jsonb_set(
   "providerConfig",
   '{novncPublicBaseUrl}',
-  to_jsonb(:'new_novnc'::text),
+  to_jsonb(current_setting('rebind.new_novnc')::text),
   false
 )
 WHERE "providerConfig" IS NOT NULL
   AND jsonb_typeof("providerConfig") = 'object'
-  AND ("providerConfig"->>'novncPublicBaseUrl' = :'old_novnc'
-       OR "providerConfig"->>'novncPublicBaseUrl' = :'old_novnc' || '/');
+  AND ("providerConfig"->>'novncPublicBaseUrl' = current_setting('rebind.old_novnc')
+       OR "providerConfig"->>'novncPublicBaseUrl' = current_setting('rebind.old_novnc') || '/');
 
 DO $$
+DECLARE
+  v_sync_ingress text := current_setting('rebind.sync_ingress');
+  v_old_host text := current_setting('rebind.old_host');
+  v_new_host text := current_setting('rebind.new_host');
 BEGIN
-  IF :'sync_ingress' = '1' AND :'old_host' <> '' AND :'old_host' <> :'new_host' THEN
+  IF v_sync_ingress = '1' AND v_old_host <> '' AND v_old_host <> v_new_host THEN
     UPDATE "CloudAccountContext"
     SET "providerConfig" = jsonb_set(
       "providerConfig",
       '{platformIngressHost}',
-      to_jsonb(:'new_host'::text),
+      to_jsonb(v_new_host::text),
       false
     )
     WHERE "providerConfig" IS NOT NULL
       AND jsonb_typeof("providerConfig") = 'object'
-      AND "providerConfig"->>'platformIngressHost' = :'old_host';
+      AND "providerConfig"->>'platformIngressHost' = v_old_host;
 
     IF to_regclass('"PlatformPortMapping"') IS NOT NULL THEN
       EXECUTE 'UPDATE "PlatformPortMapping" SET "publicHost" = $1 WHERE "status" = ''active'' AND "publicHost" = $2'
-        USING :'new_host', :'old_host';
+        USING v_new_host, v_old_host;
     END IF;
   END IF;
 END

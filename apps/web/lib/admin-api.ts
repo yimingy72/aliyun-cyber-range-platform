@@ -1,5 +1,5 @@
 import { buildAdminApiUrl, formatAdminApiUrl } from './admin-api-base-url';
-import { isKeycloakAuthMode } from './runtime-config';
+import { isKeycloakAuthMode, resolveRuntimePublicOrigin } from './runtime-config';
 import type {
   AdminUser,
   AdminBootstrapData,
@@ -1787,8 +1787,18 @@ export function resolveSameOriginVncUrl(vncUrl: string | null | undefined, apiBa
     try {
       const parsedApi = new URL(apiBaseUrl, window.location.origin);
       const isReverseProxyApi = parsedApi.pathname.replace(/\/+$/, '') === '/api';
-      if (isReverseProxyApi && parsedVnc.origin === parsedApi.origin && parsedVnc.origin !== window.location.origin) {
-        return new URL(`${parsedVnc.pathname}${parsedVnc.search}${parsedVnc.hash}`, window.location.origin).toString();
+      if (isReverseProxyApi && parsedVnc.origin !== window.location.origin) {
+        const knownPlatformOrigins = new Set<string>();
+        if (/^https?:\/\//i.test(apiBaseUrl.trim())) {
+          knownPlatformOrigins.add(parsedApi.origin);
+        }
+        const runtimeOrigin = resolveRuntimePublicOrigin();
+        if (runtimeOrigin) {
+          knownPlatformOrigins.add(runtimeOrigin);
+        }
+        if (knownPlatformOrigins.has(parsedVnc.origin)) {
+          return new URL(`${parsedVnc.pathname}${parsedVnc.search}${parsedVnc.hash}`, window.location.origin).toString();
+        }
       }
     } catch {
       // Keep parsedVnc as-is if apiBaseUrl is not a valid URL.

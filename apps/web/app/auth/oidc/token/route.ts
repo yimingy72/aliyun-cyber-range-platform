@@ -17,8 +17,11 @@ export async function POST(request: Request) {
   if (runtimeConfig.authMode !== 'keycloak') return new Response(null, { status: 404 });
   const endpoint = process.env.OIDC_TOKEN_ENDPOINT?.trim();
   const secret = process.env.OIDC_UNIFIED_CLIENT_SECRET?.trim();
+  const explicitRedirectUri = normalizePublicHttpUrl(process.env.OIDC_UNIFIED_WEB_REDIRECT_URI);
+  const unifiedWebOrigin = normalizePublicHttpUrl(process.env['OIDC_UNIFIED_WEB_ORIGIN']);
   const platformPublicUrl = normalizePublicHttpUrl(process.env['PLATFORM_PUBLIC_URL']);
-  const redirectUri = process.env.OIDC_UNIFIED_WEB_REDIRECT_URI?.trim()
+  const redirectUri = explicitRedirectUri
+    || (unifiedWebOrigin ? `${unifiedWebOrigin}/admin/callback` : undefined)
     || (platformPublicUrl ? `${platformPublicUrl}/admin/callback` : undefined);
   const apiBaseUrl = resolveServerInternalApiBaseUrl();
   if (!endpoint || !secret || !redirectUri || !apiBaseUrl) return rejected(503);

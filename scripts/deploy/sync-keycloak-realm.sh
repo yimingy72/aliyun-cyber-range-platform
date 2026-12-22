@@ -32,7 +32,7 @@ REALM=""
 LOGIN_THEME="cyber-range"
 CLIENT_IDS=()
 KEEP_ORIGINS=()
-WAIT_SECONDS=30
+WAIT_SECONDS=90
 DRY_RUN=0
 
 usage() {
@@ -623,7 +623,7 @@ build_payload_json() {
         loginTheme: process.env.KC_SYNC_THEME,
         adminUsername: process.env.KC_SYNC_USER,
         adminPassword: process.env.KC_SYNC_PASS,
-        waitSeconds: Number(process.env.KC_SYNC_WAIT || "30"),
+        waitSeconds: Number(process.env.KC_SYNC_WAIT || "90"),
         origins: (process.env.KC_SYNC_ORIGINS || "").split("\n").filter(Boolean),
         clientIds: (process.env.KC_SYNC_CLIENTS || "").split("\n").filter(Boolean),
       }));
@@ -645,7 +645,7 @@ sys.stdout.write(json.dumps({
   "loginTheme": os.environ["KC_SYNC_THEME"],
   "adminUsername": os.environ["KC_SYNC_USER"],
   "adminPassword": os.environ["KC_SYNC_PASS"],
-  "waitSeconds": int(os.environ.get("KC_SYNC_WAIT", "30")),
+  "waitSeconds": int(os.environ.get("KC_SYNC_WAIT", "90")),
   "origins": [x for x in os.environ.get("KC_SYNC_ORIGINS", "").split("\n") if x],
   "clientIds": [x for x in os.environ.get("KC_SYNC_CLIENTS", "").split("\n") if x],
 }))
@@ -669,7 +669,7 @@ import json, sys, time, urllib.error, urllib.parse, urllib.request
 
 cfg = json.loads(sys.stdin.read())
 base = cfg["keycloakUrl"].rstrip("/")
-deadline = time.time() + max(0, int(cfg.get("waitSeconds", 30)))
+deadline = time.time() + max(0, int(cfg.get("waitSeconds", 90)))
 
 def req(url, method="GET", headers=None, data=None):
     r = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
@@ -712,7 +712,10 @@ while True:
     time.sleep(2)
 
 auth = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-realm_url = f"{base}/admin/realms/{urllib.parse.quote(cfg[\"realm\"], safe=\"\")}"
+realm = cfg["realm"]
+login_theme = cfg["loginTheme"]
+realm_q = urllib.parse.quote(realm, safe="")
+realm_url = f"{base}/admin/realms/{realm_q}"
 status, realm_rep = req(realm_url, "GET", {"Authorization": f"Bearer {token}"})
 if not (200 <= status < 300) or not isinstance(realm_rep, dict):
     raise RuntimeError(f"Failed to fetch realm (HTTP {status}).")
@@ -721,16 +724,16 @@ changes = []
 if realm_rep.get("editUsernameAllowed") is not True:
     realm_rep["editUsernameAllowed"] = True
     changes.append("editUsernameAllowed=true")
-if realm_rep.get("loginTheme") != cfg["loginTheme"]:
-    realm_rep["loginTheme"] = cfg["loginTheme"]
-    changes.append(f"loginTheme={cfg[\"loginTheme\"]}")
+if realm_rep.get("loginTheme") != login_theme:
+    realm_rep["loginTheme"] = login_theme
+    changes.append(f"loginTheme={login_theme}")
 if changes:
     status, _ = req(realm_url, "PUT", auth, json.dumps(realm_rep).encode("utf-8"))
     if not (200 <= status < 300):
         raise RuntimeError(f"Failed to update realm (HTTP {status}).")
-    print(f"[keycloak-sync] Updated realm \x27{cfg[\"realm\"]}\x27: " + ", ".join(changes))
+    print(f"[keycloak-sync] Updated realm \x27{realm}\x27: " + ", ".join(changes))
 else:
-    print(f"[keycloak-sync] Realm \x27{cfg[\"realm\"]}\x27 already up to date.")
+    print(f"[keycloak-sync] Realm \x27{realm}\x27 already up to date.")
 
 origins = cfg["origins"]
 desired_redirects = [f"{o}/admin/callback" for o in origins]
@@ -745,7 +748,8 @@ for cid in cfg["clientIds"]:
     if not match or not match.get("id"):
         print(f"[keycloak-sync] Client \x27{cid}\x27 not present in realm; skipping.")
         continue
-    curl = f"{realm_url}/clients/{urllib.parse.quote(match[\"id\"], safe=\"\")}"
+    match_id_q = urllib.parse.quote(match["id"], safe="")
+    curl = f"{realm_url}/clients/{match_id_q}"
     status, crep = req(curl, "GET", {"Authorization": f"Bearer {token}"})
     if not (200 <= status < 300) or not isinstance(crep, dict):
         raise RuntimeError(f"Failed to fetch client {cid} (HTTP {status}).")

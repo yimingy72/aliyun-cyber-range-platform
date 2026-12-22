@@ -34,5 +34,26 @@ describe('MCP authentication configuration', () => {
       oidcIssuer: 'https://sso.custom.example/realms/prod',
       allowedOrigins: ['https://extra.example', 'https://10.211.55.2:8443'],
     });
+    expect(
+      readConfig({
+        PLATFORM_API_BASE_URL: 'http://api:3001',
+        PLATFORM_PUBLIC_URL: 'https://10.211.55.2:8443/',
+        OIDC_MCP_PUBLIC_ORIGIN: 'https://mcp.school.edu.cn/',
+      }),
+    ).toMatchObject({
+      publicUrl: 'https://mcp.school.edu.cn/mcp',
+      oidcIssuer: 'https://10.211.55.2:8443/realms/cyber-range',
+      allowedOrigins: ['https://mcp.school.edu.cn', 'https://10.211.55.2:8443'],
+    });
+    expect(
+      readConfig({
+        PLATFORM_API_BASE_URL: 'http://api:3001',
+        MCP_PUBLIC_URL: 'https://10.211.55.2:8443//mcp/',
+        OIDC_ISSUER: 'https://10.211.55.2:8443//realms/cyber-range/',
+      }),
+    ).toMatchObject({
+      publicUrl: 'https://10.211.55.2:8443/mcp',
+      oidcIssuer: 'https://10.211.55.2:8443/realms/cyber-range',
+    });
   });
 });

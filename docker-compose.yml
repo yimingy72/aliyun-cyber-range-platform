@@ -56,7 +56,7 @@ services:
       - ./infra/keycloak:/opt/keycloak/data/import:ro
       - ./infra/keycloak/themes:/opt/keycloak/themes:ro
     healthcheck:
-      test: ["CMD", "bash", "-ec", "if exec 3<>/dev/tcp/127.0.0.1/9000 2>/dev/null; then printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; grep -q '200' <&3; else exec 3<>/dev/tcp/127.0.0.1/8080; fi"]
+      test: ["CMD", "bash", "-ec", "if exec 3<>/dev/tcp/127.0.0.1/9000 2>/dev/null; then printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; IFS= read -r status <&3; exec 3>&-; [[ \"$$status\" == *' 200 '* ]]; else exec 3<>/dev/tcp/127.0.0.1/8080; fi"]
       interval: 15s
       timeout: 5s
       retries: 12
@@ -113,7 +113,8 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
       PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
-      OIDC_ISSUER: ${OIDC_ISSUER:-${PLATFORM_PUBLIC_URL:-http://localhost:8080}/realms/${KEYCLOAK_REALM:-cyber-range}}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_ISSUER_DEFAULT: http://localhost:8080/realms/${KEYCLOAK_REALM:-cyber-range}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/certs}
       OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/token}
       MCP_GATEWAY_CLIENT_ID: ${MCP_OIDC_CLIENT_ID:-mcp-gateway}
@@ -214,7 +215,8 @@ services:
       NODE_ENV: ${NODE_ENV:-development}
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cyber_range}?schema=public
       PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-}
-      OIDC_ISSUER: ${OIDC_ISSUER:-${PLATFORM_PUBLIC_URL:-http://localhost:8080}/realms/${KEYCLOAK_REALM:-cyber-range}}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_ISSUER_DEFAULT: http://localhost:8080/realms/${KEYCLOAK_REALM:-cyber-range}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/certs}
       OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/token}
       MCP_GATEWAY_CLIENT_ID: ${MCP_OIDC_CLIENT_ID:-mcp-gateway}
@@ -291,6 +293,7 @@ services:
       PLATFORM_PUBLIC_API_BASE_URL: ${PLATFORM_PUBLIC_API_BASE_URL:-}
       PLATFORM_PUBLIC_OIDC_ISSUER: ${PLATFORM_PUBLIC_OIDC_ISSUER:-}
       OIDC_PUBLIC_ISSUER: ${OIDC_PUBLIC_ISSUER:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
       PLATFORM_OIDC_CLIENT_ID: ${PLATFORM_OIDC_CLIENT_ID:-}
       OIDC_PUBLIC_CLIENT_ID: ${OIDC_PUBLIC_CLIENT_ID:-}
       PLATFORM_AUTH_MODE: ${PLATFORM_AUTH_MODE:-}
@@ -328,7 +331,8 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cyber_range}?schema=public
       PLATFORM_API_BASE_URL: http://api:3001
       PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-}
-      OIDC_ISSUER: ${OIDC_ISSUER:-${PLATFORM_PUBLIC_URL:-http://localhost:8080}/realms/${KEYCLOAK_REALM:-cyber-range}}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_ISSUER_DEFAULT: http://localhost:8080/realms/${KEYCLOAK_REALM:-cyber-range}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/certs}
       OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/token}
       PLATFORM_API_AUDIENCE: ${PLATFORM_API_AUDIENCE:-platform-api}
@@ -338,7 +342,8 @@ services:
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-mcp:8787}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-cyber-range}
-      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-${PLATFORM_PUBLIC_URL:-http://localhost:8787}/mcp}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      MCP_PUBLIC_URL_DEFAULT: http://localhost:8787/mcp
     ports:
       - "${MCP_BIND_ADDRESS:-127.0.0.1}:${MCP_PORT:-8787}:8787"
     healthcheck:

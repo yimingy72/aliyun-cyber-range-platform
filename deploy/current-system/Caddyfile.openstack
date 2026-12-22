@@ -158,10 +158,10 @@
 					flush_interval -1
 					header_up -X-Vnc-Upstream
 					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.host}
-					header_up Origin https://{http.request.host}
+					header_up Host {http.request.hostport}
+					header_up Origin https://{http.request.hostport}
 					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Host {http.request.hostport}
 					header_up X-Forwarded-Proto https
 					header_up X-Forwarded-For {remote_host}
 					header_up X-Forwarded-Prefix /vnc-proxy
@@ -179,10 +179,10 @@
 					flush_interval -1
 					header_up -X-Vnc-Upstream
 					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.host}
-					header_up Origin http://{http.request.host}
+					header_up Host {http.request.hostport}
+					header_up Origin http://{http.request.hostport}
 					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Host {http.request.hostport}
 					header_up X-Forwarded-Proto http
 					header_up X-Forwarded-For {remote_host}
 					header_up X-Forwarded-Prefix /vnc-proxy
@@ -198,10 +198,10 @@
 					flush_interval -1
 					header_up -X-Vnc-Upstream
 					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.host}
-					header_up Origin http://{http.request.host}
+					header_up Host {http.request.hostport}
+					header_up Origin http://{http.request.hostport}
 					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.host}
+					header_up X-Forwarded-Host {http.request.hostport}
 					header_up X-Forwarded-Proto http
 					header_up X-Forwarded-For {remote_host}
 					header_up X-Forwarded-Prefix /vnc-proxy
@@ -260,5 +260,7 @@ https://{$CADDY_PUBLIC_HOST:localhost} {
 }
 
 :80 {
-	redir https://{$CADDY_PUBLIC_HOST:localhost}{uri} 308
+	@default_https expression `"{$CADDY_HTTPS_PORT:443}" == "443" || "{$CADDY_HTTPS_PORT:443}" == ""`
+	redir @default_https https://{$CADDY_PUBLIC_HOST:localhost}{uri} 308
+	redir https://{$CADDY_PUBLIC_HOST:localhost}:{$CADDY_HTTPS_PORT:443}{uri} 308
 }

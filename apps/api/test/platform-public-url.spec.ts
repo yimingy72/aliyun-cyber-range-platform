@@ -149,6 +149,26 @@ describe('PLATFORM_PUBLIC_URL single-source derivation', () => {
         CORS_ORIGINS: 'https://extra.school.edu.cn',
       }),
     ).toEqual(['https://extra.school.edu.cn', 'https://10.211.55.2:8443']);
+    // Fail closed when CORS_ORIGINS is explicitly configured but contains only malformed origins.
+    expect(resolveNestCorsOrigin({ CORS_ORIGINS: 'not-a-valid-origin, ftp://bad.example' })).toBe(false);
+    expect(resolveNestCorsOrigin({ CORS_ORIGINS: '*' })).toBe(true);
+  });
+
+  it('normalizes trailing slashes and double slashes in PLATFORM_PUBLIC_URL and explicit service URLs', () => {
+    expect(resolveOidcIssuer({ PLATFORM_PUBLIC_URL: 'https://10.211.55.2:8443/' })).toBe(
+      'https://10.211.55.2:8443/realms/cyber-range',
+    );
+    expect(resolveOidcIssuer({ OIDC_ISSUER: 'https://10.211.55.2:8443//realms/cyber-range/' })).toBe(
+      'https://10.211.55.2:8443/realms/cyber-range',
+    );
+    expect(resolveMcpPublicUrl({ MCP_PUBLIC_URL: 'https://10.211.55.2:8443//mcp/' })).toBe(
+      'https://10.211.55.2:8443/mcp',
+    );
+    expect(
+      resolveOpenStackNoVncPublicBaseUrlFromEnv({
+        OPENSTACK_NOVNC_PUBLIC_BASE_URL: 'https://10.211.55.2:8443//vnc-proxy/',
+      }),
+    ).toBe('https://10.211.55.2:8443/vnc-proxy');
   });
 
   it('includes PLATFORM_PUBLIC_URL in container exec WebSocket allowed origins', () => {
