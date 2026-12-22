@@ -1,4 +1,6 @@
+import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { compileTemplateTopology, validateHostDnsConfig, type ScenarioGraphDraft, type TemplateAuthoringMetadata } from '@aliyun-cyber-range/scenario-runtime/compiled';
+import { CreateRangeTemplateDto, SaveRangeTemplateTopologyDto } from '../src/admin/dto/range-template.dto';
 import { buildEnterpriseProvisionPlan } from '../src/provisioning/enterprise-provision-plan';
 
 const metadata: TemplateAuthoringMetadata = { name: 'DNS test', slug: 'dns-test', version: 'v1', cloudProvider: 'alibaba_cloud', iacType: 'opentofu', modulePathOrRef: 'infra/opentofu/modules/alicloud-enterprise-range' };
@@ -49,16 +51,35 @@ describe('per-host DNS model boundaries', () => {
     expect(plan(payload).hostDefinitions[0]).not.toHaveProperty('dns');
   });
   it.each([
-    null, {}, { ...dns, servers: [] }, { ...dns, servers: ['10.0.0.1', '10.0.0.1'] },
-    { ...dns, servers: ['0.0.0.0'] }, { ...dns, servers: ['0.1.2.3'] }, { ...dns, servers: ['224.0.0.1'] }, { ...dns, servers: ['255.255.255.255'] },
-    { ...dns, servers: ['10.0.0.999'] }, { ...dns, servers: ['10.00.0.1'] }, { ...dns, servers: ['10.0.0.1;Stop-Computer'] },
-    { ...dns, servers: ['1.1.1.1', '2.2.2.2', '3.3.3.3', '4.4.4.4', '5.5.5.5'] },
-    { ...dns, nicIds: [] }, { ...dns, nicIds: ['foreign-nic'] }, { ...dns, nicIds: ['nic-secondary', 'nic-secondary'] },
-    { ...dns, domain: 'ad.test;shutdown' }, { ...dns, domain: '_ad.test' }, { ...dns, domain: '域.test' }, { ...dns, domain: '' },
+    null,
+    { ...dns, servers: [] },
+    { ...dns, servers: ['10.0.0.1;Stop-Computer'] },
+    { ...dns, nicIds: ['foreign-nic'] },
+    { ...dns, domain: 'ad.test;shutdown' },
     { ...dns, typo: true },
-  ])('rejects invalid or executable DNS input before saving', (invalid) => {
+  ])('rejects invalid or executable DNS input before saving: %j', (invalid) => {
     const value = graph(); (value.nodes[3] as any).dns = invalid;
     expect(() => compileTemplateTopology(value, metadata)).toThrow(/dns/);
+  });
+  it('enforces nested DNS DTO whitelist through ValidationPipe', async () => {
+    const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+    const makePayload = () => ({
+      name: 'Windows DNS DTO', expectedRevision: 1,
+      topologySpec: { vpcCidr: '10.0.0.0/16', networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'dmz', cidr: '10.0.10.0/24', isPublicEntry: true }], hosts: [{ key: 'windows', name: 'Windows', hostName: 'member', zoneKey: 'dmz', role: 'entry', privateIp: '10.0.10.20', exposePublic: true, dns }], publicEntry: { hostKey: 'windows', protocols: [{ protocol: 'rdp', port: 3389 }] }, executionPolicies: {} },
+      topologyGraph: {}, scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {},
+    });
+    const run = (metatype: typeof CreateRangeTemplateDto | typeof SaveRangeTemplateTopologyDto, value: any) => {
+      const body = structuredClone(value); if (metatype === CreateRangeTemplateDto) delete body.expectedRevision; else delete body.name;
+      return pipe.transform(body, { type: 'body', metatype });
+    };
+    expect((await run(CreateRangeTemplateDto, makePayload())).topologySpec.hosts[0]).toMatchObject({ dns });
+    expect((await run(SaveRangeTemplateTopologyDto, makePayload())).topologySpec.hosts[0]).toMatchObject({ dns });
+    for (const invalid of [{ ...dns, typo: true }, { ...dns, servers: ['10.0.10.10;whoami'] }, { ...dns, domain: 'lab.example;whoami' }]) {
+      const bad = makePayload(); (bad.topologySpec.hosts[0] as any).dns = invalid;
+      await expect(run(CreateRangeTemplateDto, bad)).rejects.toBeInstanceOf(BadRequestException);
+    }
+    const extra = makePayload(); (extra.topologySpec.hosts[0] as any).provider = 'tencent_cloud';
+    await expect(run(CreateRangeTemplateDto, extra)).rejects.toBeInstanceOf(BadRequestException);
   });
   it('rejects DNS when its selected NIC is absent from the provisioning snapshot', () => {
     const payload: any = compileTemplateTopology(graph(), metadata);

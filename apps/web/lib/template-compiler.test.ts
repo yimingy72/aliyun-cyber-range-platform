@@ -3,12 +3,27 @@ import { describe, expect, it } from 'vitest';
 import { compileTopologyGraph } from './template-compiler';
 import type { RangeTemplateTopologySpec } from './admin-types';
 import type { TemplateNode } from './scenario-graph';
-import { createEnterpriseRangeSkeleton } from './template-topology-skeleton';
-import { syncTopologySpecFromNodes } from './template-topology-sync';
+
+function makeSkeletonNodes(): TemplateNode[] {
+  return [
+    { id: 'router-core', kind: 'router', label: '主路由器', routeRole: 'core', egressType: 'internet', bindEip: false },
+    {
+      id: 'switch-core', kind: 'switch', label: '业务交换机', zoneKey: 'core', cidr: '10.0.0.0/24', purpose: 'business-zone', aclRules: [],
+      nat: { snatEnabled: false, dnatMappings: [{ key: 'switch-core-dnat-entry', targetHostId: 'ecs-core-1', externalPort: 80, internalPort: 80, protocol: 'tcp' }] },
+    },
+    {
+      id: 'ecs-core-1', kind: 'ecs', label: '业务 ECS', instanceName: 'ecs-core-1', hostName: 'core-entry', zoneKey: 'core', role: 'host',
+      privateIp: '10.0.0.10', exposePublic: false, image: 'aliyun_linux_3_x64_20G_alibase', imageName: 'aliyun_linux_3_x64_20G_alibase',
+      imageId: 'aliyun_linux_3_x64_20G_alibase', cpu: 2, memory: 4, dnatMappings: [], networkInterfaces: [{ zoneKey: 'core', privateIp: '10.0.0.10' }],
+      portGroups: [], nics: [{ id: 'nic-core-1', switchId: 'switch-core', privateIp: '10.0.0.10', secondaryIps: [], securityGroupRules: [] }],
+      initScript: '', imageStrategy: { mode: 'fixed', imageId: 'aliyun_linux_3_x64_20G_alibase' }, instanceTypeStrategy: { mode: 'auto', preferredInstanceTypes: [] },
+    },
+  ];
+}
 
 describe('compileTopologyGraph', () => {
   it('keeps per-host DNS and selected NICs in the compiled graph on either provider', () => {
-    const nodes = createEnterpriseRangeSkeleton();
+    const nodes = makeSkeletonNodes();
     const host = nodes.find((node) => node.kind === 'ecs')!;
     if (host.kind !== 'ecs') throw new Error('Host fixture missing');
     host.dns = { servers: ['10.0.0.10'], nicIds: [host.nics![0]!.id], domain: 'lab.example' };
@@ -17,18 +32,20 @@ describe('compileTopologyGraph', () => {
     }
   });
   it('preserves Tencent on graph and derived NAT/EIP resources', () => {
-    const nodes = createEnterpriseRangeSkeleton();
-    const compiled = compileTopologyGraph({ nodes, topologySpec: syncTopologySpecFromNodes({ nodes }), cloudProvider: 'tencent_cloud' });
+    const nodes = makeSkeletonNodes();
+    const compiled = compileTopologyGraph({ nodes, cloudProvider: 'tencent_cloud' });
     expect(compiled.resources.every(resource => resource.provider === 'tencent_cloud')).toBe(true);
     expect(compiled.resources.some(resource => resource.type === 'nat_gateway')).toBe(true);
   });
 
   it('derives the compiled topology entry host from DNAT instead of a stale topologySpec', () => {
-    const nodes = createEnterpriseRangeSkeleton();
-    const topologySpec = syncTopologySpecFromNodes({ nodes });
-    topologySpec.publicEntry = {
-      ...topologySpec.publicEntry,
-      hostKey: 'legacy-entry',
+    const nodes = makeSkeletonNodes();
+    const topologySpec: RangeTemplateTopologySpec = {
+      vpcCidr: '10.0.0.0/16',
+      networkZones: [{ key: 'core', name: 'Core', purpose: 'business-zone', cidr: '10.0.0.0/24', isPublicEntry: true }],
+      hosts: [{ key: 'ecs-core-1', name: '业务 ECS', zoneKey: 'core', role: 'host', privateIp: '10.0.0.10', exposePublic: true }],
+      publicEntry: { hostKey: 'legacy-entry', protocols: [{ protocol: 'http', port: 80 }] },
+      executionPolicies: { allowSshIngress: true, allowHttpIngress: true },
     };
 
     expect(compileTopologyGraph({ nodes, topologySpec }).topology).toEqual(

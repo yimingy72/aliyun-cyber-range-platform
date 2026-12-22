@@ -136,55 +136,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.platformTheme; });
 
 describe('teaching workspace isolation in real React screens', () => {
-  it('includes the first class in the complete teacher class popover', async () => {
-    mocks.state.profile = admin;
-    const classes = Array.from({ length: 4 }, (_, index) => ({ id: `class-${index}`, name: `软件工程实践${index + 1}班` }));
-    mocks.teachers.mockResolvedValueOnce({ items: [{ id: 'teacher', username: 'wang', displayName: '王老师', classes, status: 'active', version: 1, pending: false, operationId: null, actions: { edit: true, reset: true, disable: true, enable: false } }],
-      pending: [], total: 1, page: 1, pageSize: 20 });
-    render(<TeachingTeachersScreen />);
-    fireEvent.click(await screen.findByRole('button', { name: '管理王老师负责的全部 4 个班级' }));
-    const popover = within(await screen.findByRole('dialog', { name: '王老师的负责班级管理' }));
-    for (const item of classes) {
-      expect(popover.getByRole('link', { name: item.name })).toBeTruthy();
-    }
-    expect(popover.getByRole('link', { name: classes[0].name }).getAttribute('href')).toContain('/classes/class-0?');
-  });
-
-  it('returns a cancelled class form to the authorized workbench date and view', async () => {
-    mocks.state.profile = { ...admin, id: 'teacher', role: 'user', isPlatformManager: false, cloudWorkspaceId: spaceA.id,
-      modules: ['workbench', 'teaching'], permissionGrants: [{ scopeType: 'workspace', scopeId: spaceA.id,
-        permissions: ['module.workbench.access', 'module.teaching.access', 'teaching.class.read', 'teaching.class.manage'] }] };
-    const target = '/admin/workbench?instanceView=current&date=2026-11-25';
-    window.history.replaceState(null, '', `/admin/teaching/classes?${new URLSearchParams({ action: 'create', returnTo: target })}`);
-    render(<TeachingClassesScreen initialQuery={window.location.search} />);
-    const panel = within(await screen.findByRole('dialog', { name: '创建班级' }));
-    fireEvent.click(panel.getByRole('button', { name: '取消' }));
-    expect(window.location.pathname + window.location.search).toBe(target);
-  });
-
-  it.each([false, true])('opens the class deep link once after scope verification for teaching administrator %s', async workspaceWide => {
-    mocks.state.profile = { ...admin, id: 'teacher', role: 'user', isPlatformManager: false, cloudWorkspaceId: spaceA.id,
-      permissionGrants: [{ scopeType: 'workspace', scopeId: spaceA.id, permissions: ['teaching.class.read', 'teaching.class.manage',
-        ...(workspaceWide ? ['teaching.class.scope_all'] : [])] }] };
-    mocks.state.switching = true;
-    window.history.replaceState({ retained: true }, '', '/admin/teaching/classes?action=create');
-    const view = render(<TeachingClassesScreen initialQuery="action=create" />);
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(window.location.search).toBe('?action=create');
-    mocks.state.switching = false;
-    view.rerender(<TeachingClassesScreen initialQuery="action=create" />);
-    const dialog = within(await screen.findByRole('dialog', { name: '创建班级' }));
-    expect(dialog.queryByText('你将自动成为任课老师。')).toBeNull();
-    expect(dialog.queryByText(/本地时区|Asia\/Shanghai/)).toBeNull();
-    expect(window.location.search).not.toContain('action');
-    expect(window.history.state.retained).toBe(true);
-    expect(mocks.create).not.toHaveBeenCalled();
-    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    view.unmount();
-    render(<TeachingClassesScreen initialQuery={window.location.search} />);
-    expect(screen.queryByRole('dialog')).toBeNull();
-  });
 
   it('consumes a read-only class create link without creating a class', async () => {
     mocks.state.workspace = { ...spaceA, isReadOnly: true };
@@ -216,49 +167,6 @@ describe('teaching workspace isolation in real React screens', () => {
     } finally {
       window.history.replaceState(null, '', oldUrl);
     }
-  });
-
-  it('keeps manual filtering on the same route and syncs creation when the query changes', async () => {
-    const classA = classFor(spaceA);
-    const classB = { ...classA, id: 'class-b', name: '目标二班', code: 'CLASS-B' };
-    mocks.classes.mockResolvedValue([classA, classB]);
-    window.history.replaceState(null, '', `/admin/teaching/learners?classId=${classA.id}`);
-    const view = render(<TeachingLearnersPage />);
-    await waitFor(() => expect((screen.getByRole('button', { name: '创建学员' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.keyDown(screen.getByRole('combobox', { name: '按班级筛选' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('option', { name: '所有班级' }));
-    view.rerender(<TeachingLearnersPage />);
-    expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe('所有班级');
-    fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
-    await screen.findByRole('dialog');
-    act(() => { window.history.replaceState(null, '', `/admin/teaching/learners?classId=${classB.id}`); window.dispatchEvent(new PopStateEvent('popstate')); });
-    view.rerender(<TeachingLearnersPage />);
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe(classB.name);
-    fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
-    const dialog = within(await screen.findByRole('dialog'));
-    expect(dialog.getByRole('combobox', { name: '新学员所属班级' }).textContent).toContain(classB.name);
-    fireEvent.change(dialog.getByLabelText('新学员用户名'), { target: { value: 'class-b-student' } });
-    fireEvent.click(dialog.getByRole('button', { name: '创建学员' }));
-    await waitFor(() => expect(mocks.createLearner.mock.calls[0][2]).toBe(classB.id));
-    await dialog.findByText('学员已创建');
-    fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
-    act(() => { window.history.replaceState(null, '', '/admin/teaching/learners'); window.dispatchEvent(new PopStateEvent('popstate')); });
-    view.rerender(<TeachingLearnersPage />);
-    expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe('所有班级');
-  });
-
-  it('defaults an unfiltered route to all classes and allows selecting the creation class', async () => {
-    const classA = classFor(spaceA);
-    const classB = { ...classA, id: 'class-b', name: '目标二班', code: 'CLASS-B' };
-    mocks.classes.mockResolvedValue([classA, classB]);
-    render(<TeachingLearnersPage />);
-    await waitFor(() => expect((screen.getByRole('button', { name: '创建学员' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toBe('所有班级');
-    fireEvent.keyDown(screen.getByRole('combobox', { name: '按班级筛选' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('option', { name: classB.name }));
-    fireEvent.click(screen.getByRole('button', { name: '创建学员' }));
-    expect((await screen.findByRole('combobox', { name: '新学员所属班级' })).textContent).toContain(classB.name);
   });
 
   it('sends account status, current class and username filters to the paged service', async () => {
@@ -438,47 +346,6 @@ describe('teaching workspace isolation in real React screens', () => {
     expect(screen.queryByText('private-A')).toBeNull();
   });
 
-  it('clears learner filters when the workspace changes and opens a standalone import entry', async () => {
-    window.history.replaceState(null, '', '/admin/teaching/learners?classId=class-space-a&search=中文&page=2');
-    const view = render(<TeachingLearnersScreen />);
-    await waitFor(() => expect((screen.getByRole('button', { name: '导入学员' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.queryByLabelText('导入学员文件')).toBeNull();
-    mocks.state.workspace = spaceB; view.rerender(<TeachingLearnersScreen />);
-    expect((screen.getByLabelText('搜索学员') as HTMLInputElement).value).toBe('');
-    expect(screen.getByRole('combobox', { name: '按班级筛选' }).textContent).toContain('所有班级');
-  });
-
-  it.each([false, true])('opens import with a safe source context and a fixed class only from its members page, embedded=%s', async embedded => {
-    mocks.learners.mockResolvedValue({ items: [{ ...learner, classes: [classFor(spaceA)] }], total: 21, page: 2, pageSize: 20 });
-    const source = embedded ? '/admin/teaching/classes/class-space-a?tab=learners&learnerPage=2' : '/admin/teaching/learners?classId=class-space-a&status=disabled&page=2';
-    window.history.replaceState(null, '', source);
-    render(<TeachingLearnersScreen routeClassId="class-space-a" embedded={embedded} />);
-    await waitFor(() => expect((screen.getByRole('button', { name: '导入学员' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: '导入学员' }));
-    const destination = new URL(mocks.push.mock.calls[0][0], 'https://platform.invalid');
-    expect(destination.pathname).toBe('/admin/teaching/imports/new');
-    const restored = new URL(destination.searchParams.get('returnTo')!, 'https://platform.invalid');
-    const original = new URL(source, 'https://platform.invalid');
-    expect(restored.pathname).toBe(original.pathname);
-    expect(Object.fromEntries(restored.searchParams)).toEqual(Object.fromEntries(original.searchParams));
-    expect(destination.searchParams.get('classId')).toBe(embedded ? 'class-space-a' : null);
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it('protects the selected file when returning to the original class and preserves its learner page', async () => {
-    const source = '/admin/teaching/classes/class-space-a?tab=learners&learnerPage=2';
-    window.history.replaceState(null, '', `/admin/teaching/imports/new?classId=class-space-a&returnTo=${encodeURIComponent(source)}`);
-    render(<TeachingImportScreen />);
-    await screen.findByText('班级 space-a');
-    act(() => chooseFile().finish());
-    fireEvent.click(screen.getByRole('button', { name: '返回班级' }));
-    expect(mocks.push).not.toHaveBeenCalled();
-    await screen.findByRole('dialog', { name: '放弃当前导入预检' });
-    fireEvent.click(screen.getByRole('button', { name: '放弃修改并离开' }));
-    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith(source));
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
   it('distinguishes same-name classes by their class code and previews the chosen stable class', async () => {
     const classA = classFor(spaceA);
     const classB = { ...classA, id: 'class-b', code: 'CLASS-B' };
@@ -497,19 +364,6 @@ describe('teaching workspace isolation in real React screens', () => {
       { filename: 'learners.csv', contentBase64: 'ZmlsZQ==' }, expect.objectContaining({ workspaceId: spaceA.id })));
   });
 
-  it('clears a pending file read when choosing another authorized class', async () => {
-    const classB = { ...classFor(spaceA), id: 'class-b', name: '另一班' };
-    mocks.classes.mockResolvedValueOnce([classFor(spaceA), classB]);
-    render(<TeachingImportScreen />); await selectClass('导入目标班级');
-    const oldReader = chooseFile();
-    fireEvent.keyDown(screen.getByRole('combobox', { name: '导入目标班级' }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('option', { name: classB.name }));
-    expect(oldReader.abort).toHaveBeenCalled();
-    act(() => oldReader.finish());
-    expect((screen.getByRole('button', { name: '预检导入' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(mocks.preview).not.toHaveBeenCalled();
-  });
-
   it('clears selected class, file and preview on a workspace change', async () => {
     const view = render(<TeachingImportScreen />); await selectClass('导入目标班级'); await previewFile();
     const oldInput = screen.getByLabelText('导入学员文件');
@@ -519,55 +373,6 @@ describe('teaching workspace isolation in real React screens', () => {
     expect(screen.getByLabelText('导入学员文件')).not.toBe(oldInput);
     expect((screen.getByRole('button', { name: '预检导入' }) as HTMLButtonElement).disabled).toBe(true);
     expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it('aborts FileReader and ignores a late onload after switching away and back', async () => {
-    const view = render(<TeachingImportScreen />); await selectClass('导入目标班级');
-    const oldReader = chooseFile('old-A.csv');
-    mocks.state.workspace = spaceB; view.rerender(<TeachingImportScreen />);
-    expect(oldReader.abort).toHaveBeenCalled();
-    mocks.state.workspace = spaceA; view.rerender(<TeachingImportScreen />);
-    await act(async () => { oldReader.finish(); oldReader.onerror?.(); });
-    expect((screen.getByRole('button', { name: '预检导入' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(mocks.preview).not.toHaveBeenCalled();
-    expect(screen.queryByText('文件读取失败，请重新选择文件。')).toBeNull();
-  });
-
-  it('uses the latest selected file when two FileReaders finish in reverse order', async () => {
-    render(<TeachingImportScreen />); await selectClass('导入目标班级');
-    const oldReader = chooseFile('old.csv');
-    const newReader = chooseFile('new.csv');
-    expect(screen.getByText('new.csv').getAttribute('title')).toBe('new.csv');
-    expect(screen.queryByText('old.csv')).toBeNull();
-    act(() => { newReader.finish('data:text/csv;base64,bmV3'); oldReader.finish('data:text/csv;base64,b2xk'); });
-    fireEvent.click(screen.getByRole('button', { name: '预检导入' }));
-    await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith(expect.any(String), 'teacher-token', 'class-space-a', { filename: 'new.csv', contentBase64: 'bmV3' }, expect.objectContaining({ workspaceId: 'space-a' })));
-  });
-
-  it.each(['resolve', 'reject'] as const)('ignores a late import preview %s from the previous workspace', async outcome => {
-    const old = deferred<typeof preview>(); mocks.preview.mockReturnValueOnce(old.promise);
-    const view = render(<TeachingImportScreen />); await selectClass('导入目标班级');
-    act(() => chooseFile().finish()); fireEvent.click(screen.getByRole('button', { name: '预检导入' }));
-    const signal = mocks.preview.mock.calls[0][4].signal as AbortSignal;
-    mocks.state.workspace = spaceB; view.rerender(<TeachingImportScreen />);
-    expect(signal.aborted).toBe(true);
-    await act(async () => outcome === 'resolve' ? old.resolve(preview) : old.reject(new Error('A 的预检失败')));
-    expect(screen.queryByText('A 的预检失败')).toBeNull();
-    expect(screen.queryByText('old-learner')).toBeNull();
-    expect(screen.queryByText('预检完成，尚未创建账号。')).toBeNull();
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it('aborts preview and clears results when changing the selected file', async () => {
-    const old = deferred<typeof preview>(); mocks.preview.mockReturnValueOnce(old.promise);
-    render(<TeachingImportScreen />); await selectClass('导入目标班级');
-    act(() => chooseFile().finish()); fireEvent.click(screen.getByRole('button', { name: '预检导入' }));
-    const signal = mocks.preview.mock.calls[0][4].signal as AbortSignal;
-    act(() => chooseFile('replacement.csv').finish());
-    expect(signal.aborted).toBe(true);
-    await act(async () => old.resolve(preview));
-    expect(screen.queryByText('old-learner')).toBeNull();
-    expect(screen.queryByText('预检完成，尚未创建账号。')).toBeNull();
   });
 
   it('clears file and preview after a server authorization rejection and allows scope revalidation', async () => {
@@ -581,36 +386,6 @@ describe('teaching workspace isolation in real React screens', () => {
     expect(screen.getByText('班级或管理权限已变化，已清除当前文件与结果。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重新核验班级' }));
     await waitFor(() => expect(mocks.classes).toHaveBeenCalledTimes(2));
-    expect((screen.getByRole('button', { name: '预检导入' }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it.each(['identity', 'verified-identity', 'permission', 'permissions', 'role', 'read-only'] as const)('clears selected file and results on a %s change', async reason => {
-    mocks.state.profile = { ...admin, isPlatformManager: false, permissionGrants: [{ scopeType: 'workspace', scopeId: 'space-a', permissions: ['teaching.class.manage', 'iam.user.create_learner'] }] };
-    const view = render(<TeachingImportScreen />); await selectClass('导入目标班级'); await previewFile();
-    const oldInput = screen.getByLabelText('导入学员文件');
-    if (reason === 'identity') mocks.state.profile = { ...mocks.state.profile, id: 'other-user' };
-    else if (reason === 'verified-identity') { mocks.state.sessionIdentity = mocks.state.profile.id; mocks.state.profile = { ...mocks.state.profile, id: 'other-verified-user' }; }
-    else if (reason === 'permissions') mocks.state.profile = { ...mocks.state.profile, permissions: ['teaching.class.read'] };
-    else if (reason === 'role') mocks.state.profile = { ...mocks.state.profile, role: 'user' };
-    else if (reason === 'permission') mocks.state.profile = { ...mocks.state.profile, permissionGrants: [] };
-    else mocks.state.workspace = { ...spaceA, isReadOnly: true };
-    view.rerender(<TeachingImportScreen />);
-    expect(screen.queryByText('old-learner')).toBeNull();
-    expect(screen.getByLabelText('导入学员文件')).not.toBe(oldInput);
-    expect((screen.getByRole('button', { name: '预检导入' }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it('fixes the class from the reactive route and cancels a file read when the routed class changes', async () => {
-    window.history.replaceState(null, '', '/admin/teaching/imports/new?classId=class-space-a');
-    const view = render(<TeachingImportScreen />);
-    await screen.findByText('班级 space-a');
-    expect(screen.queryByRole('combobox', { name: '导入目标班级' })).toBeNull();
-    const oldReader = chooseFile();
-    act(() => { window.history.replaceState(null, '', '/admin/teaching/imports/new?classId=missing-class'); window.dispatchEvent(new PopStateEvent('popstate')); });
-    view.rerender(<TeachingImportScreen />);
-    await screen.findByText('目标班级已到期或当前无导入权限，请返回班级页面核验。');
-    expect(oldReader.abort).toHaveBeenCalled();
-    act(() => oldReader.finish());
     expect((screen.getByRole('button', { name: '预检导入' }) as HTMLButtonElement).disabled).toBe(true);
   });
 

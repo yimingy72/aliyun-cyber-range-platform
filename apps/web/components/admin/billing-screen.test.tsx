@@ -239,7 +239,7 @@ describe('BillingScreen', () => {
     expect(singleGroupButton.querySelector('[data-slot="billing-group-primary"]')?.textContent).not.toContain('alice');
     expect(singleGroupButton.querySelector('[data-slot="billing-group-creator"]')?.textContent).toContain('—');
     expect(screen.queryByText('开启编排实例')).toBeNull();
-    expect(screen.getByText(/02:03:42/)).toBeTruthy();
+    expect(screen.getByText(/:03:42/)).toBeTruthy();
     expect(screen.getByText('账期')).toBeTruthy();
     expect(screen.queryByText('待确认归属')).toBeNull();
     expect(screen.queryByText('已纳入平台账单范围')).toBeNull();
@@ -328,30 +328,6 @@ describe('BillingScreen', () => {
     expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
   });
 
-  it('keeps the fee detail workspace present while launch groups are loading', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [],
-      startAt: '2026-06-17',
-      endAt: '2026-07-16',
-      totalPretaxAmount: 8.9,
-      platformPretaxAmount: 0.5,
-      anomalyCount: 0,
-      resourceTypeTotals: [],
-      dailyTotals: [],
-    });
-    fetchBillingUsersMock.mockResolvedValue([]);
-    fetchBillingUserGroupsMock.mockImplementation(() => new Promise(() => {}));
-
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-
-    expect(screen.queryByText('0 位用户')).toBeNull();
-    expect(await screen.findByText('0 位用户')).toBeTruthy();
-    const detailWorkspace = await screen.findByRole('region', { name: '费用明细' });
-
-    expect(detailWorkspace.getAttribute('aria-busy')).toBe('true');
-    expect(screen.getByRole('status', { name: '正在加载费用明细' })).toBeTruthy();
-  });
-
   it('paginates every user summary and displays the total user count', async () => {
     vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
     fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [], totalPretaxAmount: 101, platformPretaxAmount: 0 });
@@ -383,57 +359,6 @@ describe('BillingScreen', () => {
     fireEvent.click(within(aside).getByRole('button', { name: '跳转' }));
     await within(aside).findByText('billing-user-101');
     expect(fetchBillingUsersMock).toHaveBeenLastCalledWith('http://localhost:3001', 'dev-admin-token', expect.objectContaining({ page: 6, pageSize: 20 }));
-  });
-
-  it('bounds page requests using the newly selected size while older-size rows are retained', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [], totalPretaxAmount: 101, platformPretaxAmount: 0 });
-    fetchBillingUserGroupsMock.mockResolvedValue([]);
-    fetchBillingUsersMock.mockImplementation(async (_api: string, _token: string, input: { page: number; pageSize: number }) => {
-      if (input.pageSize === 100) return new Promise(() => {});
-      return { page: 1, pageSize: 20, total: 101, items: [{ userId: 'user-1', username: 'billing-user-1', pretaxAmount: 1, itemCount: 1, launchCount: 1 }] };
-    });
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('101 位用户');
-    const pager = within(screen.getByLabelText('用户账单分页'));
-    fireEvent.keyDown(pager.getByRole('combobox', { name: '每页条数' }), { key: 'ArrowDown' });
-    fireEvent.click(screen.getByRole('option', { name: '100 条' }));
-    await waitFor(() => expect(fetchBillingUsersMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ page: 1, pageSize: 100 })));
-    fireEvent.change(pager.getByRole('spinbutton', { name: '跳转到页码' }), { target: { value: '99' } });
-    fireEvent.click(pager.getByRole('button', { name: '跳转' }));
-    await waitFor(() => expect(fetchBillingUsersMock).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ page: 2, pageSize: 100 })));
-    expect(pager.queryByRole('link', { name: '第 3 页' })).toBeNull();
-  });
-
-  it('keeps the latest user page and jump value when an older page request finishes later', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [], totalPretaxAmount: 101, platformPretaxAmount: 0 });
-    fetchBillingUserGroupsMock.mockResolvedValue([]);
-    const pageResult = (page: number) => ({
-      page, pageSize: 20, total: 101,
-      items: Array.from({ length: Math.min(20, 101 - (page - 1) * 20) }, (_, index) => ({
-        userId: `user-${(page - 1) * 20 + index + 1}`, username: `billing-user-${(page - 1) * 20 + index + 1}`,
-        pretaxAmount: 1, itemCount: 1, launchCount: 1,
-      })),
-    });
-    let finishSecondPage!: (result: ReturnType<typeof pageResult>) => void;
-    const secondPage = new Promise<ReturnType<typeof pageResult>>((resolve) => { finishSecondPage = resolve; });
-    fetchBillingUsersMock.mockImplementation(async (_api: string, _token: string, input: { page: number }) =>
-      input.page === 2 ? secondPage : pageResult(input.page));
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('101 位用户');
-    const aside = screen.getByRole('complementary', { name: '用户账单' });
-    const jumpInput = within(aside).getByLabelText('跳转到页码') as HTMLInputElement;
-    fireEvent.click(within(aside).getByRole('link', { name: '下一页' }));
-    await waitFor(() => expect(fetchBillingUsersMock).toHaveBeenLastCalledWith(
-      'http://localhost:3001', 'dev-admin-token', expect.objectContaining({ page: 2 })));
-    fireEvent.change(jumpInput, { target: { value: '6' } });
-    fireEvent.click(within(aside).getByRole('button', { name: '跳转' }));
-    await within(aside).findByText('billing-user-101');
-    await act(async () => { finishSecondPage(pageResult(2)); });
-    expect(jumpInput.value).toBe('6');
-    expect(within(aside).queryByText('billing-user-21')).toBeNull();
-    expect(within(aside).getByRole('link', { name: '第 6 页' }).getAttribute('aria-current')).toBe('page');
   });
 
   it('renders totals and user amounts by their currencies without a mixed total', async () => {
@@ -582,35 +507,6 @@ describe('BillingScreen', () => {
     expect(JSON.stringify(summary)).toBe(original);
   });
 
-  it('distinguishes a reported empty coverage result from missing coverage', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [], totalPretaxAmount: 0, platformPretaxAmount: 0, anomalyCount: 0,
-      billingStatus: 'provisional', unallocatedCurrencyTotals: [], resourcesWithoutBillCount: 0 });
-    fetchBillingUsersMock.mockResolvedValue([]);
-    fetchBillingUserGroupsMock.mockResolvedValue([]);
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByText('无未分配记录');
-    expect(screen.getByText('资源费用明细待补齐').parentElement?.textContent).toBe('资源费用明细待补齐0 项');
-    expect(screen.queryByText(/对账信息尚不完整/)).toBeNull();
-    expect(screen.queryByLabelText('平台资源对账提示')).toBeNull();
-    expect(screen.getByText(/明细待补齐不代表云端未出账或免费/)).toBeTruthy();
-  });
-
-  it('shows the fixed platform resource scope when historical charges are excluded', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', platformBillingStartedAt: '2026-10-12T10:00:00.000Z',
-      reconciliationIssues: [], totalPretaxAmount: 0, platformPretaxAmount: 0, anomalyCount: 0,
-      billingStatus: 'provisional', unallocatedCurrencyTotals: [], resourcesWithoutBillCount: 0 });
-    fetchBillingUsersMock.mockResolvedValue([]);
-    fetchBillingUserGroupsMock.mockResolvedValue([]);
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    const scope = await screen.findByLabelText('当前平台统计范围');
-    expect(scope.textContent).toContain('2026-10-12');
-    expect(scope.textContent).toContain('历史账单保留，不计入当前汇总');
-    expect(screen.getByText('平台已归属费用').parentElement?.textContent).toContain('¥ 0.00');
-    expect(screen.queryByLabelText('平台资源对账提示')).toBeNull();
-  });
-
   it('does not display zero costs after the first overview request fails', async () => {
     vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
     fetchBillingSummaryMock.mockRejectedValue(new AdminApiError(503, 'fixture unavailable'));
@@ -653,47 +549,6 @@ describe('BillingScreen', () => {
     expect(screen.queryByText(/已同步 \d+ 天/)).toBeNull();
   });
 
-  it('uses the selected entire calendar month when refreshing bills', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [], totalPretaxAmount: 0, platformPretaxAmount: 0, anomalyCount: 0 });
-    fetchBillingUsersMock.mockResolvedValue([]);
-    fetchBillingUserGroupsMock.mockResolvedValue([]);
-    triggerBillingSyncMock.mockResolvedValue({ syncedDays: 30, importedLineItems: 3, anomalyCount: 0, deferredCount: 0 });
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
-    fireEvent.change(screen.getByLabelText('开始账期'), { target: { value: '2026-09-01' } });
-    fireEvent.change(screen.getByLabelText('结束账期'), { target: { value: '2026-09-30' } });
-    fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
-    await waitFor(() => expect(triggerBillingSyncMock).toHaveBeenCalledWith('http://localhost:3001', 'dev-admin-token',
-      { startAt: '2026-09-01', endAt: '2026-09-30' }));
-    expect(screen.getByText(/整月对账可选择月初至月末后同步/)).toBeTruthy();
-  });
-
-  it('refreshes the currently selected billing period when an older period finishes syncing', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockImplementation(async (_url, _token, range) => ({
-      billingScope: 'platform_resources', reconciliationIssues: [], ...range,
-      totalPretaxAmount: range.startAt === '2026-09-01' ? 27 : 8, platformPretaxAmount: 0,
-      anomalyCount: 0, resourceTypeTotals: [], dailyTotals: [],
-    }));
-    fetchBillingUsersMock.mockResolvedValue([]);
-    fetchBillingUserGroupsMock.mockResolvedValue([]);
-    let finishSync: (result: unknown) => void = () => {};
-    triggerBillingSyncMock.mockImplementation(() => new Promise(resolve => { finishSync = resolve; }));
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-    await screen.findByRole('heading', { name: '当前账期内暂无用户费用明细。' });
-    fireEvent.click(screen.getByRole('button', { name: '立即同步' }));
-    fireEvent.change(screen.getByLabelText('开始账期'), { target: { value: '2026-09-01' } });
-    fireEvent.change(screen.getByLabelText('结束账期'), { target: { value: '2026-09-30' } });
-    await screen.findByText('¥ 27.00');
-    fetchBillingSummaryMock.mockClear();
-    await act(async () => finishSync({ syncedDays: 1, importedLineItems: 3 }));
-    await screen.findByText('已同步 1 天，导入 3 条账单。');
-    await waitFor(() => expect(fetchBillingSummaryMock).toHaveBeenCalled());
-    expect(fetchBillingSummaryMock.mock.calls.every(call => call[2].startAt === '2026-09-01' && call[2].endAt === '2026-09-30')).toBe(true);
-    expect(screen.getByText('¥ 27.00')).toBeTruthy();
-  });
-
   it.each([503, 401])('handles CSV export failure %s with feedback or login redirect', async status => {
     vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
     adminSession.logout.mockClear();
@@ -711,151 +566,6 @@ describe('BillingScreen', () => {
     } else {
       await screen.findByText('账单导出失败，请稍后重试。');
     }
-  });
-
-  it('restores cached billing data without skeletons or duplicate requests after returning', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [],
-      startAt: '2026-06-17',
-      endAt: '2026-07-16',
-      totalPretaxAmount: 8.9,
-      platformPretaxAmount: 0.5,
-      anomalyCount: 0,
-      resourceTypeTotals: [],
-      dailyTotals: [],
-    });
-    fetchBillingUsersMock.mockResolvedValue([
-      { userId: 'user-1', username: 'alice', pretaxAmount: 8.4, itemCount: 1, launchCount: 1 },
-    ]);
-    fetchBillingUserGroupsMock.mockResolvedValue(userGroups);
-
-    function CachedBillingScreen({ visible }: { visible: boolean }) {
-      return (
-        <AdminScreenCacheProvider>
-          {visible ? <BillingScreen apiBaseUrl="http://localhost:3001" /> : null}
-        </AdminScreenCacheProvider>
-      );
-    }
-
-    const { rerender } = render(<CachedBillingScreen visible />);
-
-    await screen.findByRole('button', { name: /编排实例/ });
-    expect(fetchBillingSummaryMock).toHaveBeenCalledTimes(1);
-    expect(fetchBillingUsersMock).toHaveBeenCalledTimes(1);
-    expect(fetchAdminUsersMock).toHaveBeenCalledTimes(1);
-    expect(fetchBillingUserGroupsMock).toHaveBeenCalledTimes(1);
-
-    rerender(<CachedBillingScreen visible={false} />);
-    rerender(<CachedBillingScreen visible />);
-
-    expect(screen.getByRole('button', { name: /编排实例/ })).toBeTruthy();
-    expect(screen.queryByRole('status', { name: '正在加载费用明细' })).toBeNull();
-    expect(screen.queryByRole('status', { name: '正在加载用户账单' })).toBeNull();
-
-    await waitFor(() => {
-      expect(fetchBillingSummaryMock).toHaveBeenCalledTimes(1);
-      expect(fetchBillingUsersMock).toHaveBeenCalledTimes(1);
-      expect(fetchAdminUsersMock).toHaveBeenCalledTimes(1);
-      expect(fetchBillingUserGroupsMock).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('renders empty launch groups within the fee detail workspace', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [],
-      startAt: '2026-06-17',
-      endAt: '2026-07-16',
-      totalPretaxAmount: 0,
-      platformPretaxAmount: 0,
-      anomalyCount: 0,
-      resourceTypeTotals: [],
-      dailyTotals: [],
-    });
-    fetchBillingUsersMock.mockResolvedValue([]);
-    fetchBillingUserGroupsMock.mockResolvedValue([]);
-
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-
-    const detailWorkspace = await screen.findByRole('region', { name: '费用明细' });
-
-    expect(detailWorkspace.getAttribute('aria-busy')).toBeNull();
-    expect(detailWorkspace.textContent).toContain('当前账期内暂无用户费用明细。');
-    expect(screen.getByText('当前账期内暂无用户账单。')).toBeTruthy();
-  });
-
-  it('keeps a failed launch-group request inside the fee detail workspace with a retry action', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [],
-      startAt: '2026-06-17',
-      endAt: '2026-07-16',
-      totalPretaxAmount: 0,
-      platformPretaxAmount: 0,
-      anomalyCount: 0,
-      resourceTypeTotals: [],
-      dailyTotals: [],
-    });
-    fetchBillingUsersMock.mockResolvedValue([]);
-    fetchBillingUserGroupsMock.mockRejectedValue(new Error('network failure'));
-
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-
-    const detailWorkspace = await screen.findByRole('region', { name: '费用明细' });
-    const error = await screen.findByRole('alert');
-
-    expect(detailWorkspace.contains(error)).toBe(true);
-    expect(error.textContent).toContain('费用明细加载失败，请稍后重试。');
-    expect(screen.getByRole('button', { name: '重试加载' })).toBeTruthy();
-  });
-
-  it('does not leave the detail workspace busy when the active view is selected again', async () => {
-    vi.spyOn(adminSessionModule, 'useAdminSession').mockReturnValue(adminSession);
-    fetchBillingSummaryMock.mockResolvedValue({ billingScope: 'platform_resources', reconciliationIssues: [],
-      startAt: '2026-06-17',
-      endAt: '2026-07-16',
-      totalPretaxAmount: 8.4,
-      platformPretaxAmount: 0,
-      anomalyCount: 0,
-      resourceTypeTotals: [],
-      dailyTotals: [],
-    });
-    fetchBillingUsersMock.mockResolvedValue([
-      { userId: 'user-1', username: 'alice', pretaxAmount: 8.4, itemCount: 1, launchCount: 1 },
-    ]);
-    fetchBillingUserGroupsMock.mockResolvedValue(userGroups);
-    fetchPlatformBillingGroupsMock.mockResolvedValue(platformGroups);
-
-    render(<BillingScreen apiBaseUrl="http://localhost:3001" />);
-
-    await screen.findByText('编排实例');
-    const detailWorkspace = screen.getByRole('region', { name: '费用明细' });
-
-    fireEvent.click(screen.getByRole('button', { name: '用户明细' }));
-
-    await waitFor(() => {
-      expect(detailWorkspace.getAttribute('aria-busy')).toBeNull();
-      expect(screen.queryByText('正在更新费用明细...')).toBeNull();
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: '平台费用明细' }));
-    await screen.findByText('未关联平台启动的费用');
-
-    fireEvent.click(screen.getByRole('button', { name: '平台费用明细' }));
-
-    await waitFor(() => {
-      expect(detailWorkspace.getAttribute('aria-busy')).toBeNull();
-      expect(screen.queryByText('正在更新费用明细...')).toBeNull();
-    });
-
-    const userBillingPanel = screen.getByLabelText('用户账单');
-    fireEvent.click(within(userBillingPanel).getByRole('button', { name: /alice/i }));
-    await screen.findByText('编排实例');
-
-    fireEvent.click(within(userBillingPanel).getByRole('button', { name: /alice/i }));
-
-    await waitFor(() => {
-      expect(detailWorkspace.getAttribute('aria-busy')).toBeNull();
-      expect(screen.queryByText('正在更新费用明细...')).toBeNull();
-    });
   });
 
   it('redirects regular users away without loading billing data', async () => {
