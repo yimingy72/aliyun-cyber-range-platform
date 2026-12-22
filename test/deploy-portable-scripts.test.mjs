@@ -488,3 +488,13 @@ test('install-offline-bundle.sh splits custom port in --public-host cleanly betw
   assert.match(installer, /https:\/\/\$\{PUBLIC_HOST_ONLY\} \{/);
   assert.match(installer, /https_redir_target="https:\/\/\$\{PUBLIC_HOST_ONLY\}:\$\{PUBLIC_PORT\}\{uri\}"/);
 });
+
+test('rebind-public-url.sh SQL excludes tombstoned PlatformUser rows and scopes pg_trigger via to_regclass', () => {
+  const rebind = fs.readFileSync(REBIND_SCRIPT, 'utf8');
+  assert.match(rebind, /table_schema\s*=\s*current_schema\(\)/);
+  assert.match(rebind, /column_name\s*=\s*'accountDeletedAt'/);
+  assert.match(rebind, /old_u\."accountDeletedAt"\s+IS\s+NULL/);
+  assert.match(rebind, /WHERE "oidcIssuer" = \$2 AND "accountDeletedAt" IS NULL/);
+  assert.match(rebind, /t\.tgrelid\s*=\s*to_regclass\('"PlatformUser"'\)/);
+  assert.doesNotMatch(rebind, /c\.relname\s*=\s*'PlatformUser'/);
+});

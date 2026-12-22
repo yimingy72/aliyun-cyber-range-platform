@@ -908,16 +908,39 @@ DO $$
 DECLARE
   v_old_issuer text := current_setting('rebind.old_issuer');
   v_new_issuer text := current_setting('rebind.new_issuer');
+  v_has_account_deleted_at boolean;
   v_conflicts integer;
 BEGIN
-  SELECT COUNT(*) INTO v_conflicts
-  FROM "PlatformUser" old_u
-  JOIN "PlatformUser" new_u
-    ON old_u."oidcSubject" IS NOT NULL
-   AND new_u."oidcSubject" = old_u."oidcSubject"
-   AND new_u."oidcIssuer" = v_new_issuer
-  WHERE old_u."oidcIssuer" = v_old_issuer
-    AND old_u.id <> new_u.id;
+  SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'PlatformUser'
+      AND column_name = 'accountDeletedAt'
+  ) INTO v_has_account_deleted_at;
+
+  IF v_has_account_deleted_at THEN
+    EXECUTE $q$
+      SELECT COUNT(*)
+      FROM "PlatformUser" old_u
+      JOIN "PlatformUser" new_u
+        ON old_u."oidcSubject" IS NOT NULL
+       AND new_u."oidcSubject" = old_u."oidcSubject"
+       AND new_u."oidcIssuer" = $2
+      WHERE old_u."oidcIssuer" = $1
+        AND old_u."accountDeletedAt" IS NULL
+        AND old_u.id <> new_u.id
+    $q$ INTO v_conflicts USING v_old_issuer, v_new_issuer;
+  ELSE
+    SELECT COUNT(*) INTO v_conflicts
+    FROM "PlatformUser" old_u
+    JOIN "PlatformUser" new_u
+      ON old_u."oidcSubject" IS NOT NULL
+     AND new_u."oidcSubject" = old_u."oidcSubject"
+     AND new_u."oidcIssuer" = v_new_issuer
+    WHERE old_u."oidcIssuer" = v_old_issuer
+      AND old_u.id <> new_u.id;
+  END IF;
 
   IF v_conflicts > 0 THEN
     RAISE EXCEPTION 'Cannot rebind PlatformUser.oidcIssuer from % to %: % subject collision(s) already exist under target issuer',
@@ -931,27 +954,41 @@ DECLARE
   v_old_issuer text := current_setting('rebind.old_issuer');
   v_new_issuer text := current_setting('rebind.new_issuer');
   v_has_lifecycle_trigger boolean;
+  v_has_account_deleted_at boolean;
 BEGIN
   -- PlatformUser_lifecycle guards against accidental runtime mutation of oidcIssuer/oidcSubject.
   -- During an explicit operator-invoked IP/domain rebind, disable only that trigger inside this
   -- atomic transaction for the issuer rename and re-enable it immediately afterward.
+  -- Tombstoned rows (accountDeletedAt IS NOT NULL) are excluded to preserve deleted account immutability.
   SELECT EXISTS (
     SELECT 1
     FROM pg_trigger t
-    JOIN pg_class c ON c.oid = t.tgrelid
-    WHERE c.relname = 'PlatformUser'
+    WHERE t.tgrelid = to_regclass('"PlatformUser"')
       AND t.tgname = 'PlatformUser_lifecycle'
       AND NOT t.tgisinternal
       AND t.tgenabled <> 'D'
   ) INTO v_has_lifecycle_trigger;
 
+  SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'PlatformUser'
+      AND column_name = 'accountDeletedAt'
+  ) INTO v_has_account_deleted_at;
+
   IF v_has_lifecycle_trigger THEN
     EXECUTE 'ALTER TABLE "PlatformUser" DISABLE TRIGGER "PlatformUser_lifecycle"';
   END IF;
 
-  UPDATE "PlatformUser"
-  SET "oidcIssuer" = v_new_issuer
-  WHERE "oidcIssuer" = v_old_issuer;
+  IF v_has_account_deleted_at THEN
+    EXECUTE 'UPDATE "PlatformUser" SET "oidcIssuer" = $1 WHERE "oidcIssuer" = $2 AND "accountDeletedAt" IS NULL'
+      USING v_new_issuer, v_old_issuer;
+  ELSE
+    UPDATE "PlatformUser"
+    SET "oidcIssuer" = v_new_issuer
+    WHERE "oidcIssuer" = v_old_issuer;
+  END IF;
 
   IF v_has_lifecycle_trigger THEN
     EXECUTE 'ALTER TABLE "PlatformUser" ENABLE TRIGGER "PlatformUser_lifecycle"';
