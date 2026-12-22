@@ -2,6 +2,8 @@ import { createPublicKey, type JsonWebKey as NodeJsonWebKey, webcrypto } from 'n
 
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 
+import { resolveOidcIssuer } from '../config/platform-public-url';
+
 type OidcJwtHeader = {
   alg?: string;
   kid?: string;
@@ -40,7 +42,7 @@ export type VerifiedOidcJwtClaims = {
 
 @Injectable()
 export class OidcJwtVerifier {
-  private readonly issuer = this.requireEnv('OIDC_ISSUER');
+  private readonly issuer = this.requireIssuer();
   private readonly jwksUrl = this.requireEnv('OIDC_JWKS_URL');
   private readonly expectedAudience = process.env.PLATFORM_AUTH_MODE === 'keycloak'
     ? 'cyber-range-web' : process.env.PLATFORM_API_AUDIENCE?.trim() || 'platform-api';
@@ -189,6 +191,16 @@ export class OidcJwtVerifier {
     } catch {
       throw new UnauthorizedException('OIDC token is malformed');
     }
+  }
+
+  private requireIssuer() {
+    const value = resolveOidcIssuer();
+
+    if (!value) {
+      throw new Error('OIDC_ISSUER is required');
+    }
+
+    return value;
   }
 
   private requireEnv(name: string) {

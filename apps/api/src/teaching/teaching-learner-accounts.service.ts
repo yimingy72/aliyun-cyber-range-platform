@@ -10,6 +10,7 @@ import { hasTeachingPermission } from '../authorization/platform-access';
 import { PRESET_ROLE_IDS } from '../authorization/permission-catalog';
 import { PlatformAccessService } from '../authorization/platform-access.service';
 import { PrismaService } from '../database/prisma.service';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 import { credentialExpiry, credentialFingerprint, decryptIdentityCredential, encryptIdentityCredential, identityPassword } from '../identity/identity-credential';
 import { learnerTechnicalUsername, normalizeLearnerUsername } from '../identity/learner-identity';
 import { IdentityDirectoryTimeout, IdentityDirectoryValidation, KeycloakAccountProvisioner } from '../identity/keycloak-account-provisioner';
@@ -449,7 +450,7 @@ export class TeachingLearnerAccountsService {
     if (updated.count !== 1) throw new ConflictException('本次开通执行权已变化，请刷新原操作。');
   }
   private transaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) { return runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => { await lockAuthorization(tx); return work(tx); }, { timeout: 120000, maxWait: 30000 })); }
-  private issuer() { const value = process.env.OIDC_ISSUER?.trim(); if (!value) throw new ConflictException('身份发行方未配置。'); return value; }
+  private issuer() { const value = resolveOidcIssuer(); if (!value) throw new ConflictException('身份发行方未配置。'); return value; }
 }
 const messages: Record<string, string> = { directory_outcome_unknown: '身份服务结果不确定，请核验本次 subject。', identity_conflict: '身份或用户名冲突，请核对。',
   identity_validation: '账号资料、密码策略或凭据期限不符合要求。', authorization_or_class_changed: '班级、权限或身份状态变化，请处理后重试原操作。' };

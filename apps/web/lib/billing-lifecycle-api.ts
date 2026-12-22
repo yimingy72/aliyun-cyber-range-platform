@@ -1,4 +1,5 @@
 import { createAdminHeaders, readJson } from './admin-api';
+import { buildAdminApiUrl, formatAdminApiUrl } from './admin-api-base-url';
 
 export type BillingRange = { startAt: string; endAt: string };
 export type BillingRequestContext = { apiBaseUrl: string; token: string; workspaceId: string | null; principalKey?: string };
@@ -128,7 +129,7 @@ export function readCachedBillingDetail(context: BillingRequestContext, id: stri
 export function clearBillingReadCache() { entriesCache.clear(); detailsCache.clear(); generations.clear(); }
 
 function billingUrl(context: BillingRequestContext, path: string, range: BillingRange) {
-  const url = new URL(`${context.apiBaseUrl}/admin/billing/${path}`);
+  const url = buildAdminApiUrl(context.apiBaseUrl, `/admin/billing/${path}`);
   url.searchParams.set('startAt', range.startAt);
   url.searchParams.set('endAt', range.endAt);
   return url;
@@ -147,7 +148,7 @@ export async function fetchBillingEntries(context: BillingRequestContext, query:
   const generation = ++cacheSequence;
   generations.set(key,generation);
   try {
-    const value = await readJson<BillingEntriesResult>(await fetch(url, {
+    const value = await readJson<BillingEntriesResult>(await fetch(formatAdminApiUrl(context.apiBaseUrl, url), {
       headers: { ...createAdminHeaders(context.token, context.workspaceId), ...(options.refresh ? { 'cache-control':'no-cache' } : {}) }, cache: 'no-store', signal,
     }));
     if (!signal?.aborted && generations.get(key) === generation) { entriesCache.set(key,{at:Date.now(),value}); trim(entriesCache); }
@@ -160,7 +161,7 @@ export async function fetchBillingEntryDetail(context: BillingRequestContext, en
   if (!options.refresh && cached && Date.now()-cached.at < 30_000) return cached.value;
   const generation = ++cacheSequence; generations.set(key,generation);
   try {
-    const value = await readJson<BillingEntryDetail>(await fetch(billingUrl(context, `entries/${encodeURIComponent(entryId)}`, range), {
+    const value = await readJson<BillingEntryDetail>(await fetch(formatAdminApiUrl(context.apiBaseUrl, billingUrl(context, `entries/${encodeURIComponent(entryId)}`, range)), {
       headers: { ...createAdminHeaders(context.token, context.workspaceId), ...(options.refresh ? { 'cache-control':'no-cache' } : {}) }, cache: 'no-store', signal,
     }));
     if (!signal?.aborted && generations.get(key) === generation) { detailsCache.set(key,{at:Date.now(),value}); trim(detailsCache); }

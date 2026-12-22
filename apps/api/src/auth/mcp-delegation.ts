@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { UnauthorizedException } from '@nestjs/common';
 
+import { resolveOidcIssuer } from '../config/platform-public-url';
+
 export function verifyMcpDelegation(token: string) {
   const key = process.env.OIDC_MCP_DELEGATION_KEY;
   const [prefix, payload, signature, ...rest] = token.split('.');
@@ -17,7 +19,7 @@ export function verifyMcpDelegation(token: string) {
     throw fail();
   }
   const now = Math.floor(Date.now() / 1000);
-  if (!value || value.aud !== 'cyber-range-api-internal' || value.issuer !== process.env.OIDC_ISSUER?.trim() ||
+  if (!value || value.aud !== 'cyber-range-api-internal' || value.issuer !== resolveOidcIssuer() ||
       !Number.isInteger(value.exp) || value.exp <= now || value.exp > now + 20 ||
       typeof value.subject !== 'string' || !value.subject || typeof value.authorizedParty !== 'string' ||
       !value.authorizedParty || !Array.isArray(value.scopes) || value.scopes.some((scope: unknown) => typeof scope !== 'string')) throw fail();

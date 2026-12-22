@@ -1,3 +1,9 @@
+import {
+  normalizePublicHttpUrl,
+  readServerRuntimePublicConfig,
+  resolveServerInternalApiBaseUrl,
+} from '@/lib/runtime-config';
+
 export const dynamic = 'force-dynamic';
 
 function rejected(status = 401) {
@@ -7,11 +13,14 @@ function rejected(status = 401) {
 }
 
 export async function POST(request: Request) {
-  if (process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE !== 'keycloak') return new Response(null, { status: 404 });
-  const endpoint = process.env.OIDC_TOKEN_ENDPOINT;
-  const secret = process.env.OIDC_UNIFIED_CLIENT_SECRET;
-  const redirectUri = process.env.OIDC_UNIFIED_WEB_REDIRECT_URI;
-  const apiBaseUrl = process.env.PLATFORM_API_BASE_URL?.trim();
+  const runtimeConfig = readServerRuntimePublicConfig();
+  if (runtimeConfig.authMode !== 'keycloak') return new Response(null, { status: 404 });
+  const endpoint = process.env.OIDC_TOKEN_ENDPOINT?.trim();
+  const secret = process.env.OIDC_UNIFIED_CLIENT_SECRET?.trim();
+  const platformPublicUrl = normalizePublicHttpUrl(process.env['PLATFORM_PUBLIC_URL']);
+  const redirectUri = process.env.OIDC_UNIFIED_WEB_REDIRECT_URI?.trim()
+    || (platformPublicUrl ? `${platformPublicUrl}/admin/callback` : undefined);
+  const apiBaseUrl = resolveServerInternalApiBaseUrl();
   if (!endpoint || !secret || !redirectUri || !apiBaseUrl) return rejected(503);
   if (request.headers.get('origin') !== new URL(redirectUri).origin ||
       !request.headers.get('content-type')?.startsWith('application/x-www-form-urlencoded')) {
@@ -27,7 +36,7 @@ export async function POST(request: Request) {
   const state = params.get('state');
   const verifier = params.get('code_verifier');
   const body = new URLSearchParams({
-    client_id: process.env.NEXT_PUBLIC_OIDC_CLIENT_ID || 'cyber-range',
+    client_id: runtimeConfig.oidcClientId,
     client_secret: secret,
   });
   if (grant === 'authorization_code') {

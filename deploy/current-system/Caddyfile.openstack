@@ -218,12 +218,14 @@
 	handle /realms/* {
 		reverse_proxy keycloak:8080 {
 			header_up X-Forwarded-Proto {http.request.scheme}
+			header_up X-Forwarded-Host {http.request.hostport}
 		}
 	}
 
 	handle /resources/* {
 		reverse_proxy keycloak:8080 {
 			header_up X-Forwarded-Proto {http.request.scheme}
+			header_up X-Forwarded-Host {http.request.hostport}
 		}
 	}
 

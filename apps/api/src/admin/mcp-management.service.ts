@@ -20,6 +20,7 @@ import { platformRbacMode } from '../authorization/permission-catalog';
 import { PlatformAccessService } from '../authorization/platform-access.service';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PrismaService } from '../database/prisma.service';
+import { resolveMcpPublicUrl } from '../config/platform-public-url';
 import type { SessionUserProfile } from './admin-user-auth';
 
 export const MCP_CONFIG_ROW_ID = 'default';
@@ -420,8 +421,7 @@ export class McpManagementService {
   }
 
   private resolveMcpPublicUrl(): string | null {
-    const raw = process.env.MCP_PUBLIC_URL?.trim();
-    return raw && raw.length > 0 ? raw : null;
+    return resolveMcpPublicUrl();
   }
 
   private async readStoredConfig(db: Prisma.TransactionClient = this.prisma): Promise<StoredMcpConfig> {

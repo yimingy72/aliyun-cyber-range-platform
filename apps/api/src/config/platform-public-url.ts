@@ -1,0 +1,121 @@
+const DEFAULT_KEYCLOAK_REALM = 'cyber-range';
+
+export function normalizePlatformPublicUrl(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\t\s]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePlatformPublicUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  return normalizePlatformPublicUrl(env.PLATFORM_PUBLIC_URL);
+}
+
+export function resolvePlatformPublicOrigin(env: NodeJS.ProcessEnv = process.env): string | null {
+  const normalized = resolvePlatformPublicUrl(env);
+  if (!normalized) return null;
+  try {
+    return new URL(normalized).origin;
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePlatformPublicHost(env: NodeJS.ProcessEnv = process.env): string | null {
+  const normalized = resolvePlatformPublicUrl(env);
+  if (!normalized) return null;
+  try {
+    const host = new URL(normalized).hostname.replace(/^\[|\]$/g, '').trim();
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveKeycloakRealm(env: NodeJS.ProcessEnv = process.env): string {
+  const realm = env.KEYCLOAK_REALM?.trim();
+  if (realm && /^[A-Za-z0-9._-]{1,128}$/.test(realm)) {
+    return realm;
+  }
+  return DEFAULT_KEYCLOAK_REALM;
+}
+
+export function resolveOidcIssuer(
+  env: NodeJS.ProcessEnv = process.env,
+  fallback?: string,
+): string | undefined {
+  const explicit = env.OIDC_ISSUER?.trim();
+  if (explicit) return explicit;
+  const publicUrl = resolvePlatformPublicUrl(env);
+  if (publicUrl) {
+    return `${publicUrl}/realms/${resolveKeycloakRealm(env)}`;
+  }
+  return fallback;
+}
+
+export function resolveMcpPublicUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const explicit = env.MCP_PUBLIC_URL?.trim();
+  if (explicit) return explicit;
+  const publicUrl = resolvePlatformPublicUrl(env);
+  if (publicUrl) {
+    return `${publicUrl}/mcp`;
+  }
+  return null;
+}
+
+export function resolveOpenStackNoVncPublicBaseUrlFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const explicit = env.OPENSTACK_NOVNC_PUBLIC_BASE_URL?.trim();
+  if (explicit) return explicit;
+  const publicUrl = resolvePlatformPublicUrl(env);
+  if (publicUrl) {
+    return `${publicUrl}/vnc-proxy`;
+  }
+  return undefined;
+}
+
+export function resolveAllowedCorsOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
+  const origins: string[] = [];
+  const seen = new Set<string>();
+
+  const add = (raw?: string | null) => {
+    const normalized = normalizePlatformPublicUrl(raw);
+    if (!normalized) return;
+    let origin: string;
+    try {
+      origin = new URL(normalized).origin;
+    } catch {
+      return;
+    }
+    const key = origin.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      origins.push(origin);
+    }
+  };
+
+  for (const part of (env.CORS_ORIGINS ?? '').split(',')) {
+    add(part);
+  }
+  add(env.PLATFORM_PUBLIC_URL);
+
+  return origins;
+}
+
+export function resolveNestCorsOrigin(env: NodeJS.ProcessEnv = process.env): boolean | string[] {
+  const rawCors = env.CORS_ORIGINS?.trim();
+  if (!rawCors || rawCors === '*') {
+    return true;
+  }
+  const origins = resolveAllowedCorsOrigins(env);
+  return origins.length > 0 ? origins : true;
+}

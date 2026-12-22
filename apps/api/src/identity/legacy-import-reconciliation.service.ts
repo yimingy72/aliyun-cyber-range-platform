@@ -7,6 +7,7 @@ import { lockAuthorization } from '../authorization/authorization-invariants';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PlatformAccessService } from '../authorization/platform-access.service';
 import { PrismaService } from '../database/prisma.service';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 import { TeachingClassService } from '../teaching/teaching-class.service';
 import { TeachingLearnerAccountsService } from '../teaching/teaching-learner-accounts.service';
 import { credentialFingerprint } from './identity-credential';
@@ -33,7 +34,7 @@ export class TeachingLegacyImportReconciliationService {
   }
   async reconcile(request: AuthenticatedPlatformRequest, batchId: string, operationKey: string,
     input: { expectedSnapshot?: string; subject?: string; issuer?: string }, workspaceId?: string) {
-    if (!input || typeof input.subject !== 'string' || !input.subject.trim() || input.subject.length > 192 || input.issuer !== process.env.OIDC_ISSUER?.trim()) throw new BadRequestException('请明确核对原 subject 和当前发行方。');
+    if (!input || typeof input.subject !== 'string' || !input.subject.trim() || input.subject.length > 192 || input.issuer !== resolveOidcIssuer()) throw new BadRequestException('请明确核对原 subject 和当前发行方。');
     const operationId = await runInSystemCloudWorkspaceScope(() => this.prisma.$transaction(async tx => {
       await lockAuthorization(tx);
       const loaded = await this.load(request, batchId, operationKey, workspaceId, tx);
@@ -78,14 +79,14 @@ export class TeachingLegacyImportReconciliationService {
       : !target || target.cloudWorkspaceId !== batch.cloudWorkspaceId || target.deletedAt || !target.expiresAt || target.expiresAt <= new Date() ? '原班级、空间或有效期不可用。'
       : row.status === 'completed' ? '本行已完成。' : row.action !== 'create' && row.action !== 'reuse' ? '原行未确认为创建或既有账号，请专项核验。' : null;
     if (new Set([row.externalSubject, provision?.externalSubject, row.identityOperation?.externalSubject].filter(Boolean)).size > 1) blockedReason = '已保存的原subject不一致，请专项核验。';
-    if (row.identityOperation && row.identityOperation.issuer !== process.env.OIDC_ISSUER?.trim()) blockedReason = '原发行方已变化，不能切换目录恢复旧身份。';
+    if (row.identityOperation && row.identityOperation.issuer !== resolveOidcIssuer()) blockedReason = '原发行方已变化，不能切换目录恢复旧身份。';
     try { normalizeLearnerUsername(row.username); } catch { blockedReason = '原用户名不满足当前别名规则，须专项迁移核验。'; }
     const expectedSnapshot = credentialFingerprint(batch.id, JSON.stringify({ rowId: row.id, action: row.action, status: row.status, classId: row.classId,
       platformUserId, subjects: [row.externalSubject, provision?.externalSubject, row.identityOperation?.externalSubject], operationId: row.identityOperationId,
       operationUpdatedAt: row.identityOperation?.updatedAt, provisioningId: provision?.id, provisioningUpdatedAt: provision?.updatedAt, phase: provision?.phase, classVersion: target?.lifecycleVersion }));
     return { batchId: batch.id, operationKey: row.operationKey, lineNumber: row.lineNumber, username: row.username,
       class: target ? { id: target.id, name: target.name, code: target.code } : null, status: row.identityOperation?.state ?? row.status, errorCode: row.identityOperation?.errorCode ?? row.errorCode,
-      platformUserId, externalSubject, phase: provision?.phase ?? null, issuer: row.identityOperation?.issuer ?? process.env.OIDC_ISSUER?.trim() ?? null,
+      platformUserId, externalSubject, phase: provision?.phase ?? null, issuer: row.identityOperation?.issuer ?? resolveOidcIssuer() ?? null,
       expectedSnapshot, blockedReason, operationId: row.identityOperationId, allowedActions: { reconcile: !blockedReason && !(row.identityOperation?.leaseExpiresAt && row.identityOperation.leaseExpiresAt > new Date()) } };
   }
 }

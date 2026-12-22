@@ -1,6 +1,9 @@
 import { AdminLoginScreen } from '@/components/auth/admin-login-screen';
-import { resolveAdminOidcClientId, resolveAdminOidcIssuer } from '@/lib/admin-oidc-config';
+import { readServerRuntimePublicConfig } from '@/lib/runtime-config';
+
+export const dynamic = 'force-dynamic';
 
 export default function AdminLoginPage() {
-  return <AdminLoginScreen oidcIssuer={resolveAdminOidcIssuer()} oidcClientId={resolveAdminOidcClientId()} />;
+  const config = readServerRuntimePublicConfig();
+  return <AdminLoginScreen oidcIssuer={config.oidcIssuer} oidcClientId={config.oidcClientId} />;
 }

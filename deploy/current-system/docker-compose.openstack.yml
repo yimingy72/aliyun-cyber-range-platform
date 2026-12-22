@@ -42,6 +42,12 @@ services:
       - ${OPENSTACK_REGISTRY_CONFIG:-./registry-filesystem.yml}:/etc/docker/registry/config.yml:ro
       - ${OPENSTACK_REGISTRY_HTPASSWD_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry-auth/htpasswd}:/etc/docker/registry/htpasswd:ro
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry:/var/lib/registry
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 5000 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
 
   api:
     extra_hosts:
@@ -100,7 +106,7 @@ services:
       OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-}
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
       PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
-      OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
+      OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-${PLATFORM_PUBLIC_URL:-https://${CADDY_PUBLIC_HOST:-localhost}}/vnc-proxy}
       OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
       OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32049}
       OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
@@ -195,7 +201,7 @@ services:
       OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS: ${OPENSTACK_DOCKER_IMAGE_TIMEOUT_MS:-}
       TENCENTCLOUD_PROVIDER_ZIP_PATH: ""
       PROVIDER_MIRROR_OPTIONAL_PROVIDERS: ${PROVIDER_MIRROR_OPTIONAL_PROVIDERS:-tencentcloud,alicloud}
-      OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-https://${CADDY_PUBLIC_HOST:-localhost}/vnc-proxy}
+      OPENSTACK_NOVNC_PUBLIC_BASE_URL: ${OPENSTACK_NOVNC_PUBLIC_BASE_URL:-${PLATFORM_PUBLIC_URL:-https://${CADDY_PUBLIC_HOST:-localhost}}/vnc-proxy}
       OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
       OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32049}
       OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
@@ -325,6 +331,7 @@ services:
       NODE_ENV: production
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-cyber_range}?schema=public
       KEYCLOAK_ADMIN_BASE_URL: ${KEYCLOAK_ADMIN_BASE_URL:-http://keycloak:8080}
+      PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-}
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/certs}
       OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/token}

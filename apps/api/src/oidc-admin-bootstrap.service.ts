@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { KeycloakAdminService } from './admin/keycloak-admin.service';
 import { PrismaService } from './database/prisma.service';
 import { runInSystemCloudWorkspaceScope } from './auth/cloud-workspace-scope';
+import { resolveOidcIssuer } from './config/platform-public-url';
 
 @Injectable()
 export class OidcAdminBootstrapService {
@@ -23,7 +24,7 @@ export class OidcAdminBootstrapService {
 
   private async bindPlatformManager() {
     const adminUsername = process.env.ADMIN_USERNAME?.trim() || 'admin';
-    const issuer = process.env.OIDC_ISSUER?.trim() || 'http://localhost:8080/realms/cyber-range';
+    const issuer = resolveOidcIssuer(process.env, 'http://localhost:8080/realms/cyber-range')!;
     const user = await this.prisma.platformUser.findUnique({ where: { loginUsername: adminUsername } })
       ?? await this.prisma.platformUser.findUnique({ where: { id: 'admin' } });
 

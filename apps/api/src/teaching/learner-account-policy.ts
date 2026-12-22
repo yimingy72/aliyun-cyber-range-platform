@@ -1,5 +1,6 @@
 import { effectivePermissions, LEARNER_SELF_PERMISSIONS, type PermissionKey } from '../authorization/permission-catalog';
 import { hasTeachingPermission, type AccessGrant } from '../authorization/platform-access';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 
 export const learnerActionPermissions = {
   disable: 'teaching.learner.disable', enable: 'teaching.learner.enable',
@@ -19,7 +20,7 @@ export type LearnerAccountSnapshot = {
 };
 export function ordinaryLearnerIssue(user: LearnerAccountSnapshot): string | null {
   if (user.accountDeletedAt) return '登录账号已删除。';
-  if (user.lifecycleType !== 'class_managed' || !user.oidcSubject || user.oidcIssuer !== process.env.OIDC_ISSUER?.trim()) return '身份关联待管理员核验。';
+  if (user.lifecycleType !== 'class_managed' || !user.oidcSubject || user.oidcIssuer !== resolveOidcIssuer()) return '身份关联待管理员核验。';
   if (user.role === 'admin' || user.isPlatformManager || user.classTeacherSeats.length) return '目标具有工作人员或管理权限，请交管理员处理。';
   const assignments = user.roleAssignments.filter(row => row.status !== 'revoked');
   const permissions = assignments.flatMap(row => effectivePermissions(row.role.key, row.role.permissions.map(item => item.permission)));

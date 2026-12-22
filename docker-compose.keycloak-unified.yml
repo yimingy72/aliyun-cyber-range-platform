@@ -15,9 +15,9 @@ services:
         KEYCLOAK_BASE_IMAGE: ${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.8.2}
     environment:
       OIDC_UNIFIED_CLIENT_SECRET: ${OIDC_UNIFIED_CLIENT_SECRET:?set the Keycloak confidential client secret}
-      OIDC_UNIFIED_WEB_REDIRECT_URI: ${OIDC_UNIFIED_WEB_ORIGIN:?set the external web origin}/admin/callback
-      OIDC_UNIFIED_WEB_ORIGIN: ${OIDC_UNIFIED_WEB_ORIGIN:?set the external web origin}
-      OIDC_MCP_PUBLIC_ORIGIN: ${OIDC_MCP_PUBLIC_ORIGIN:?set the external MCP origin}
+      OIDC_UNIFIED_WEB_REDIRECT_URI: ${OIDC_UNIFIED_WEB_ORIGIN:-${PLATFORM_PUBLIC_URL:?set PLATFORM_PUBLIC_URL or OIDC_UNIFIED_WEB_ORIGIN}}/admin/callback
+      OIDC_UNIFIED_WEB_ORIGIN: ${OIDC_UNIFIED_WEB_ORIGIN:-${PLATFORM_PUBLIC_URL:?set PLATFORM_PUBLIC_URL or OIDC_UNIFIED_WEB_ORIGIN}}
+      OIDC_MCP_PUBLIC_ORIGIN: ${OIDC_MCP_PUBLIC_ORIGIN:-${PLATFORM_PUBLIC_URL:?set PLATFORM_PUBLIC_URL or OIDC_MCP_PUBLIC_ORIGIN}}
     volumes: !override
       - ${KEYCLOAK_UNIFIED_IMPORT_PATH:-./infra/keycloak-unified}:/opt/keycloak/data/import:ro
       - ${KEYCLOAK_THEMES_PATH:-./infra/keycloak/themes}:/opt/keycloak/themes:ro
@@ -49,19 +49,16 @@ services:
       OIDC_UNIFIED_CLIENT_UUID: ${OIDC_UNIFIED_CLIENT_UUID:-bc0e793f-4d21-4c8c-8d49-16d664b2ec50}
       OIDC_WORKSPACE_GROUP_MAP: ${OIDC_WORKSPACE_GROUP_MAP:-}
   web:
-    build:
-      args:
-        NEXT_PUBLIC_PLATFORM_AUTH_MODE: keycloak
-        NEXT_PUBLIC_OIDC_CLIENT_ID: cyber-range
     environment:
       <<: *unified-auth
+      PLATFORM_OIDC_CLIENT_ID: cyber-range
       NEXT_PUBLIC_PLATFORM_AUTH_MODE: keycloak
       NEXT_PUBLIC_OIDC_CLIENT_ID: cyber-range
-      OIDC_UNIFIED_WEB_REDIRECT_URI: ${OIDC_UNIFIED_WEB_ORIGIN:?set the external web origin}/admin/callback
+      OIDC_UNIFIED_WEB_REDIRECT_URI: ${OIDC_UNIFIED_WEB_ORIGIN:-${PLATFORM_PUBLIC_URL:?set PLATFORM_PUBLIC_URL or OIDC_UNIFIED_WEB_ORIGIN}}/admin/callback
   mcp:
     environment:
       <<: *unified-auth
-      MCP_PUBLIC_URL: ${OIDC_MCP_PUBLIC_ORIGIN:?set the external MCP origin}/mcp
+      MCP_PUBLIC_URL: ${OIDC_MCP_PUBLIC_ORIGIN:-${PLATFORM_PUBLIC_URL:?set PLATFORM_PUBLIC_URL or OIDC_MCP_PUBLIC_ORIGIN}}/mcp
       OIDC_MCP_DELEGATION_KEY: ${OIDC_MCP_DELEGATION_KEY:?set a separate high-entropy delegation key}
       OIDC_MCP_BROKER_KEY: ${OIDC_MCP_BROKER_KEY:?set a 32-byte hex encryption key}
       OIDC_MCP_ALLOWED_REDIRECTS: ${OIDC_MCP_ALLOWED_REDIRECTS:-}

@@ -1,5 +1,6 @@
 import { buildAdminOidcAuthorizeUrl, type AdminOidcAuthorizeInput } from './admin-oidc';
 import { resolveAdminApiBaseUrl } from './admin-api-base-url';
+import { isKeycloakAuthMode } from './runtime-config';
 
 export type LearnerLoginClass = { id: string; name: string; code: string };
 
@@ -30,7 +31,7 @@ export async function fetchLearnerLoginClasses(username: string, signal?: AbortS
 export async function buildLearnerOidcAuthorizeUrl(input: AdminOidcAuthorizeInput & {
   username: string; classId: string; signal?: AbortSignal;
 }) {
-  if (process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE !== 'keycloak') throw new LearnerLoginError(503);
+  if (!isKeycloakAuthMode()) throw new LearnerLoginError(503);
   const authorization = await buildAdminOidcAuthorizeUrl(input);
   input.signal?.throwIfAborted();
   const context = await post('login-context', {

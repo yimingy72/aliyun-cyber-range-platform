@@ -758,12 +758,14 @@ NOVNC
   handle /realms/* {
     reverse_proxy keycloak:8080 {
       header_up X-Forwarded-Proto http
+      header_up X-Forwarded-Host {http.request.hostport}
     }
   }
 
   handle /resources/* {
     reverse_proxy keycloak:8080 {
       header_up X-Forwarded-Proto http
+      header_up X-Forwarded-Host {http.request.hostport}
     }
   }
 
@@ -816,12 +818,14 @@ https://${PUBLIC_HOST} {
   handle /realms/* {
     reverse_proxy keycloak:8080 {
       header_up X-Forwarded-Proto https
+      header_up X-Forwarded-Host {http.request.hostport}
     }
   }
 
   handle /resources/* {
     reverse_proxy keycloak:8080 {
       header_up X-Forwarded-Proto https
+      header_up X-Forwarded-Host {http.request.hostport}
     }
   }
 
@@ -1108,8 +1112,9 @@ MCP_BIND_ADDRESS=127.0.0.1
 KEYCLOAK_PORT=8080
 KEYCLOAK_BIND_ADDRESS=127.0.0.1
 
+PLATFORM_PUBLIC_URL=${PUBLIC_ORIGIN}
 WEB_PUBLIC_URL=${PUBLIC_ORIGIN}
-NEXT_PUBLIC_API_BASE_URL=${PUBLIC_ORIGIN}/api
+NEXT_PUBLIC_API_BASE_URL=/api
 PLATFORM_API_BASE_URL=http://api:3001
 IMAGE_IMPORT_ALLOWED_ORIGINS=${PUBLIC_ORIGIN}
 
@@ -1275,7 +1280,32 @@ if [[ "$SKIP_START" -eq 0 ]]; then
   log_info "Waiting for service health checks..."
   wait_http_ok "API" "http://127.0.0.1:3001/health" 45 2
   wait_http_ok "MCP Gateway" "http://127.0.0.1:8787/healthz" 30 2
-  wait_http_ok "Web UI" "http://127.0.0.1:3000" 30 2
+  wait_http_ok "Web UI" "http://127.0.0.1:3000/runtime-config.json" 30 2
+
+  log_info "Verifying idempotent Prisma database migrations (prisma migrate deploy)..."
+  docker compose \
+    --env-file "$TARGET_ENV_FILE" \
+    -f "${COMPOSE_FILES[0]}" \
+    -f "${COMPOSE_FILES[1]}" \
+    -f "${COMPOSE_FILES[2]}" \
+    exec -T api pnpm --filter @aliyun-cyber-range/database prisma:migrate:deploy
+
+  SYNC_KC_SCRIPT="${BUNDLE_DIR}/scripts/sync-keycloak-realm.sh"
+  if [[ ! -x "$SYNC_KC_SCRIPT" && -x "${SCRIPT_DIR}/../deploy/sync-keycloak-realm.sh" ]]; then
+    SYNC_KC_SCRIPT="${SCRIPT_DIR}/../deploy/sync-keycloak-realm.sh"
+  fi
+  if [[ -x "$SYNC_KC_SCRIPT" ]]; then
+    log_info "Reconciling live Keycloak realm & OIDC client settings (fresh install & upgrade safe)..."
+    "$SYNC_KC_SCRIPT" \
+      --public-url "$PUBLIC_ORIGIN" \
+      --env-file "$TARGET_ENV_FILE" \
+      --compose-dir "$DEPLOY_DIR" \
+      --compose-file "${COMPOSE_FILES[0]}" \
+      --compose-file "${COMPOSE_FILES[1]}" \
+      --compose-file "${COMPOSE_FILES[2]}"
+  else
+    log_warn "sync-keycloak-realm.sh not found; skipping live Keycloak realm reconciliation."
+  fi
 else
   log_info "Skipping Docker Compose startup (--skip-start)."
 fi

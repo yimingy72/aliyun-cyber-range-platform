@@ -1,5 +1,6 @@
 import type { AdminSessionPayload } from './admin-types';
-import { PLATFORM_THEME_KEY, resolvePlatformTheme } from './platform-theme';
+import { PLATFORM_THEME_KEY, readExplicitPlatformTheme } from './platform-theme';
+import { isKeycloakAuthMode, resolveRuntimeOidcClientId } from './runtime-config';
 
 export const ADMIN_OIDC_STATE_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-state';
 export const ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-code-verifier';
@@ -32,12 +33,15 @@ export async function buildAdminOidcAuthorizeUrl(input: AdminOidcAuthorizeInput)
   url.searchParams.set('client_id', input.clientId);
   url.searchParams.set('redirect_uri', input.redirectUri);
   url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? 'openid web-access' : 'openid');
+  url.searchParams.set('scope', isKeycloakAuthMode() ? 'openid web-access' : 'openid');
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
   try {
-    url.searchParams.set('platform_theme', resolvePlatformTheme(window.localStorage.getItem(PLATFORM_THEME_KEY)));
+    const explicitTheme = readExplicitPlatformTheme(window.localStorage.getItem(PLATFORM_THEME_KEY));
+    if (explicitTheme) {
+      url.searchParams.set('platform_theme', explicitTheme);
+    }
   } catch {}
   if (input.action) url.searchParams.set('kc_action', input.action);
 
@@ -168,7 +172,7 @@ export async function refreshAdminOidcToken(input: {
 }
 
 function adminTokenEndpoint(issuer: string) {
-  return process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak'
+  return isKeycloakAuthMode()
     ? '/auth/oidc/token' : `${trimTrailingSlash(issuer)}/protocol/openid-connect/token`;
 }
 
@@ -184,12 +188,13 @@ export function parseAdminOidcSessionPayload(tokenResponse: AdminOidcTokenRespon
   const payload = decodeJwtPayload(accessToken);
   const subject = normalizeText(payload?.sub);
   const username = normalizeText(payload?.preferred_username) ?? normalizeText(payload?.email) ?? subject;
-  const clientRoles = payload?.resource_access?.[process.env.NEXT_PUBLIC_OIDC_CLIENT_ID || 'cyber-range']?.roles;
-  const configuredRoles = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? clientRoles : payload?.realm_access?.roles;
+  const keycloakMode = isKeycloakAuthMode();
+  const clientRoles = payload?.resource_access?.[resolveRuntimeOidcClientId()]?.roles;
+  const configuredRoles = keycloakMode ? clientRoles : payload?.realm_access?.roles;
   const roles = Array.isArray(configuredRoles) ? configuredRoles : [];
   // The API verifies identity and decides business access; the token may have no legacy client roles.
   const role = roles.includes('admin') ? 'admin' : roles.includes('user')
-    || process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? 'user' : null;
+    || keycloakMode ? 'user' : null;
 
   if (!subject || !username || !role) {
     return null;

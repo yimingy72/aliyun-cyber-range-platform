@@ -76,6 +76,8 @@ export function resolveAllowedContainerWsOrigins(
 
   for (const raw of (env.IMAGE_IMPORT_ALLOWED_ORIGINS ?? '').split(',')) addOrigin(raw);
   for (const raw of (env.CONTAINER_EXEC_ALLOWED_ORIGINS ?? '').split(',')) addOrigin(raw);
+  for (const raw of (env.CORS_ORIGINS ?? '').split(',')) addOrigin(raw);
+  addOrigin(env.PLATFORM_PUBLIC_URL);
   addOrigin(env.WEB_PUBLIC_URL);
   addOrigin(env.NEXT_PUBLIC_API_BASE_URL);
 

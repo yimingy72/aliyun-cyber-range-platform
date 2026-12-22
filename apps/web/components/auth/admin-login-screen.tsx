@@ -5,10 +5,12 @@ import { AdminNotice } from '../admin/shared/admin-notice';
 import { Button } from '../ui/button';
 import { parseAdminReturnTo } from '../../lib/admin-modules';
 import { buildAdminOidcAuthorizeUrl, clearPendingAdminOidcLogin, consumePendingAdminOidcLogin, writePendingAdminOidcLogin } from '../../lib/admin-oidc';
+import { resolveAdminOidcClientId, resolveAdminOidcIssuer } from '../../lib/admin-oidc-config';
+import { isKeycloakAuthMode } from '../../lib/runtime-config';
 
 type AdminLoginScreenProps = {
-  oidcIssuer: string;
-  oidcClientId: string;
+  oidcIssuer?: string;
+  oidcClientId?: string;
 };
 
 export function AdminLoginScreen({ oidcIssuer, oidcClientId }: AdminLoginScreenProps) {
@@ -17,14 +19,16 @@ export function AdminLoginScreen({ oidcIssuer, oidcClientId }: AdminLoginScreenP
 
   useEffect(() => {
     let active = true;
+    const effectiveIssuer = resolveAdminOidcIssuer(oidcIssuer);
+    const effectiveClientId = resolveAdminOidcClientId(oidcClientId);
     void buildAdminOidcAuthorizeUrl({
-      issuer: oidcIssuer,
-      clientId: oidcClientId,
+      issuer: effectiveIssuer,
+      clientId: effectiveClientId,
       redirectUri: `${window.location.origin}/admin/callback`,
     }).then(authorization => {
       if (!active) return;
       const url = new URL(authorization.url);
-      const unified = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak';
+      const unified = isKeycloakAuthMode();
       if (unified) url.searchParams.set('prompt', 'login');
       const restart = new URLSearchParams(window.location.hash?.slice(1)).get('restart');
       const previousLogin = unified && restart ? consumePendingAdminOidcLogin(restart) : null;

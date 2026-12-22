@@ -10,6 +10,7 @@ import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { lockAuthorization } from '../authorization/authorization-invariants';
 import { platformRbacMode } from '../authorization/permission-catalog';
 import { PrismaService } from '../database/prisma.service';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 import { normalizeLearnerUsername } from './learner-identity';
 
 const TTL_MS = 2 * 60_000;
@@ -48,7 +49,7 @@ export class LearnerAuthService {
         if (error instanceof BadRequestException) return [];
         throw error;
       });
-      const issuer = process.env.OIDC_ISSUER?.trim();
+      const issuer = resolveOidcIssuer();
       const staff = Boolean(staffSubject && issuer && await runInSystemCloudWorkspaceScope(() => this.prisma.platformUser.findFirst({
         where: { oidcIssuer: issuer, oidcSubject: staffSubject, lifecycleType: 'staff' },
         select: { id: true },
@@ -179,7 +180,7 @@ export class LearnerAuthService {
 
   private async assertEligible(db: Prisma.TransactionClient, account: AccountAccessSnapshot | null) {
     if (!account || account.lifecycleType !== 'class_managed' || accountAccessIssue(account) || !account.oidcIssuer || !account.oidcSubject
-      || account.oidcIssuer !== process.env.OIDC_ISSUER?.trim()
+      || account.oidcIssuer !== resolveOidcIssuer()
       || await db.identityProvisioning.count({ where: { platformUserId: account.id, NOT: { phase: 'completed' } } })
       || !await db.userRoleAssignment.count({ where: { userId: account.id, status: 'active' } })) throw rejected();
   }

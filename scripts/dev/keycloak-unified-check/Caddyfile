@@ -4,7 +4,9 @@
 	}
 	@keycloak path /realms/* /resources/* /admin/realms/*
 	handle @keycloak {
-		reverse_proxy keycloak:8080
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Host {http.request.hostport}
+		}
 	}
 	@mcp path /mcp /mcp/oauth/* /.well-known/oauth-* /healthz
 	handle @mcp {

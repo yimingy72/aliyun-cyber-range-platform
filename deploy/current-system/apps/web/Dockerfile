@@ -18,14 +18,12 @@ ENV npm_config_fetch_retries=$PNPM_FETCH_RETRIES
 ENV npm_config_fetch_retry_mintimeout=$PNPM_FETCH_RETRY_MIN_TIMEOUT
 ENV npm_config_fetch_retry_maxtimeout=$PNPM_FETCH_RETRY_MAX_TIMEOUT
 
-ARG NEXT_PUBLIC_API_BASE_URL=http://localhost:3001
-ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
-ARG NEXT_PUBLIC_OIDC_ISSUER=http://localhost:8080/realms/cyber-range
-ENV NEXT_PUBLIC_OIDC_ISSUER=$NEXT_PUBLIC_OIDC_ISSUER
-ARG NEXT_PUBLIC_OIDC_CLIENT_ID=platform-web
-ENV NEXT_PUBLIC_OIDC_CLIENT_ID=$NEXT_PUBLIC_OIDC_CLIENT_ID
-ARG NEXT_PUBLIC_PLATFORM_AUTH_MODE=legacy
-ENV NEXT_PUBLIC_PLATFORM_AUTH_MODE=$NEXT_PUBLIC_PLATFORM_AUTH_MODE
+# Portable build-once image: runtime public URLs & OIDC settings are injected at request time.
+# Optional legacy NEXT_PUBLIC_* build args are accepted for compatibility but never baked into ENV.
+ARG NEXT_PUBLIC_API_BASE_URL
+ARG NEXT_PUBLIC_OIDC_ISSUER
+ARG NEXT_PUBLIC_OIDC_CLIENT_ID
+ARG NEXT_PUBLIC_PLATFORM_AUTH_MODE
 
 RUN alpine_repo=$(printf '%s' "${ALPINE_REPOSITORY}" | tr -d '[:space:]'); \
     if [ -n "${alpine_repo}" ]; then \

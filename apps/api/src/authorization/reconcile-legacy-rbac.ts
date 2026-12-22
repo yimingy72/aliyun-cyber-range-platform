@@ -7,11 +7,12 @@ import { planLegacyMigration, type MigrationAssignment } from './platform-access
 import { PRESET_ROLE_IDS, platformRbacMode } from './permission-catalog';
 import { PlatformAccessService } from './platform-access.service';
 import { lockAuthorization } from './authorization-invariants';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 
 // Run with the API container's identity-read credentials. Default is a read-only report.
 export async function reconcileLegacyRbac(prisma: PrismaService, identity: KeycloakIdentityService, apply: boolean) {
   if (platformRbacMode() === 'enforce') throw new Error('Migration must run before enforce; never resynchronize legacy roles after cutover.');
-  const issuer = process.env.OIDC_ISSUER?.trim();
+  const issuer = resolveOidcIssuer();
   if (!issuer) throw new Error('OIDC_ISSUER is required');
   return runInSystemCloudWorkspaceScope(async () => {
     const alreadyManaged = await prisma.userRoleAssignment.count({ where: { grantedByUserId: { not: null } } });
