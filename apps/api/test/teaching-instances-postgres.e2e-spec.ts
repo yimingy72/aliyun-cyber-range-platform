@@ -39,7 +39,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
 (url ? describe : describe.skip)('learner-created range instances in isolated PostgreSQL', () => {
   const prefix = randomUUID();
   const id = (v: string) => `${prefix}-${v}`;
-  const issuer = 'https://teaching-instances.local.invalid/';
+  const issuer = 'https://teaching-instances.local.invalid';
   const at = (minutes: number) => new Date(Date.now() + minutes * 60000);
   const cloudHost = (key: string, rangeId = id(key)) => ({
     InstanceId: 'i-fixture-' + key, RegionId: 'cn-hangzhou', Status: 'Running',
