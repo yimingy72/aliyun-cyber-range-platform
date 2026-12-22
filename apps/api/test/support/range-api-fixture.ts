@@ -25,7 +25,7 @@ export async function createRangeApiFixture(provisioner: RangeProvisioner = new 
     accessKeySecret: '',
     imageImportBucket: '',
   };
-  const moduleRef = await overrideTestOidc(Test.createTestingModule({ imports: [AppModule] }))
+  const moduleRef = await overrideTestOidc(Test.createTestingModule({ imports: [AppModule] }), repository)
     .overrideProvider(ADMIN_REPOSITORY).useValue(repository)
     .overrideProvider(RANGE_PROVISIONER).useValue(provisioner)
     .overrideProvider(SystemConfigService).useValue({

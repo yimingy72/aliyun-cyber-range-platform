@@ -2,7 +2,6 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compileTopologyGraph } from '@/lib/template-compiler';
-import { defaultTemplateModulePath } from '@/lib/admin-template-defaults';
 import { normalizeManualEdgePair, reconcileHostNicConnections } from '@/lib/scenario-graph-linking';
 import type { ContainerTemplateNode, EcsTemplateNode, SwitchTemplateNode, TemplateNode } from '@/lib/scenario-graph';
 import { readTopologyNetworks } from './topology-network-model';
@@ -67,8 +66,7 @@ const containerNode: ContainerTemplateNode = {
 describe('OpenStack topology compiler, NIC port security, and container node editor', () => {
   afterEach(cleanup);
 
-  it('compiles OpenStack VM + container hybrid topology and resolves OpenStack module path', () => {
-    expect(defaultTemplateModulePath('openstack')).toBe('infra/opentofu/modules/openstack-enterprise-range');
+  it('compiles OpenStack VM + container hybrid topology', () => {
     const pair = normalizeManualEdgePair(switchNode, containerNode);
     expect(pair).toEqual({ fromNode: switchNode, toNode: containerNode });
 

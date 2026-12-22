@@ -266,7 +266,7 @@ describe('M03 persisted management recovery', () => {
     // Existing detail revalidation refreshes this same user without changing the password request target.
     view.rerender(<TeachingLearnerDetailDialog {...props} isPlatformAdmin />);
     await screen.findByRole('button', { name: '查看账号密码' });
-    expect(oldRead.aborted).toBe(true);
+    await waitFor(() => expect(oldRead.aborted).toBe(true));
     expect(screen.queryByDisplayValue(password)).toBeNull();
     expect(mocks.passwordRecord).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));

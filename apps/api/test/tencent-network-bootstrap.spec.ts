@@ -12,7 +12,7 @@ afterEach(async () => { await fs.rm(root,{ recursive: true, force: true }); jest
 function fixture() {
   const pool = new CidrPoolService(); jest.spyOn(pool,'getPool').mockReturnValue(['10.80.0.0/16']);
   const service = new SingleInstanceNetworkBootstrapService(pool) as any;
-  service.projectRootDir = '/app'; service.workspacesRootDir = root; service.env = {};
+  service.projectRootDir = path.resolve(__dirname, '../../..'); service.workspacesRootDir = root; service.env = {};
   const dir = path.join(root,singleNetworkWorkspaceKey(account.accountUid,account.defaultRegion,account.defaultZoneId,account.provider,account.cloudAccountContextId));
   const addresses = ['module.network.tencentcloud_vpc.shared','module.network.tencentcloud_subnet.shared','module.network.tencentcloud_security_group.shared','module.network.tencentcloud_security_group_rule_set.shared'];
   const runner = { init: jest.fn().mockResolvedValue({}), plan: jest.fn().mockResolvedValue({}),

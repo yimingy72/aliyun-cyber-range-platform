@@ -123,7 +123,7 @@ describe('single-instance OpenTofu batch execution', () => {
       output: jest.fn(),
     };
     const service = new SingleInstanceOpenTofuExecutionService(repository as unknown as AdminRepository, {} as SystemConfigService, native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: '/app', workspacesRootDir: root, env: { TENCENTCLOUD_PROVIDER_ZIP_PATH: '', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT: '', RANGE_PROVISIONER_MODE: 'opentofu', ALICLOUD_PROVIDER_ZIP_PATH: '', OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT: '' }, runner });
+      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { TENCENTCLOUD_PROVIDER_ZIP_PATH: '', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT: '', RANGE_PROVISIONER_MODE: 'opentofu', ALICLOUD_PROVIDER_ZIP_PATH: '', OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT: '' }, runner });
     const items = instances.map(instance => ({ instance, job: jobs.get(instance.lastJobId!)! }));
     function queueDestroy(index: number) {
       const instance = instances[index];
@@ -447,7 +447,7 @@ describe('single-instance OpenTofu batch execution', () => {
     await execute(process.env.OPENTOFU_BINARY ?? 'tofu', ['fmt', '-write=false', test.workspace]);
     if (process.env.SINGLE_TOFU_OFFLINE_VALIDATION === '1') {
       const cliConfig = path.join(test.workspace, 'offline-validation.tfrc');
-      const mirrorRoot = process.env.SINGLE_TOFU_PROVIDER_MIRROR_PATH ?? '/app/.local/provider-mirror';
+      const mirrorRoot = process.env.SINGLE_TOFU_PROVIDER_MIRROR_PATH ?? path.resolve(__dirname, '../../../.local/provider-mirror');
       await fs.writeFile(cliConfig, `provider_installation {
   filesystem_mirror { path = ${JSON.stringify(mirrorRoot)} }
 }
@@ -902,7 +902,7 @@ describe('single-instance OpenTofu batch execution', () => {
   it('uses dry-run simulation without native creation, provider installation or CLI execution', async () => {
     const test = fixture();
     const service = new SingleInstanceOpenTofuExecutionService(test.repository as unknown as AdminRepository, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: '/app', workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run', ALICLOUD_PROVIDER_ZIP_PATH: '/nonexistent.zip' }, runner: test.runner });
+      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run', ALICLOUD_PROVIDER_ZIP_PATH: '/nonexistent.zip' }, runner: test.runner });
     await service.executeCreateBatch(test.items, test.lease);
     expect(test.instances.every(instance => instance.resourceSummary?.mode === 'dry-run')).toBe(true);
     expect(test.runner.init).not.toHaveBeenCalled(); expect(test.native.executeCreateBatch).not.toHaveBeenCalled(); expect(test.cloud.size).toBe(0);
@@ -912,7 +912,7 @@ describe('single-instance OpenTofu batch execution', () => {
     const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
     const item = test.queueDestroy(0); if (operation === 'create') { item.job.jobType = 'retry'; item.instance.status = 'creating'; }
     const service = new SingleInstanceOpenTofuExecutionService(test.repository as unknown as AdminRepository, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: '/app', workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run' }, runner: test.runner });
+      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run' }, runner: test.runner });
     if (operation === 'create') await service.executeCreateBatch([item], test.lease); else await service.executeDestroyBatch([item], test.lease);
     expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.cloud.size).toBe(1); expect(test.stateMembers.size).toBe(1);
     expect(item.instance.status).toBe('destroy_failed'); expect(item.instance.resourceSummary?.mode).toBe('opentofu');

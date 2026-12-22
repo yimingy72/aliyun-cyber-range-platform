@@ -86,11 +86,12 @@ describe('Range instance node actions API', () => {
       return new Response(JSON.stringify({ RequestId: 'ok' }), { status: 200 });
     });
 
+    const memoryRepository = createMemoryAdminRepository();
     const moduleRef = await overrideTestOidc(Test.createTestingModule({
       imports: [AppModule],
-    }))
+    }), memoryRepository)
       .overrideProvider(ADMIN_REPOSITORY)
-      .useValue(createMemoryAdminRepository())
+      .useValue(memoryRepository)
       .overrideProvider(SystemConfigService)
       .useValue(createSystemConfigServiceStub())
       .compile();

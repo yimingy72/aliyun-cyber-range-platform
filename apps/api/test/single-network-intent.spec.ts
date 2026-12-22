@@ -35,7 +35,7 @@ describe('shared network durable apply intent', () => {
     jest.spyOn(cidr, 'getPool').mockReturnValue(['10.80.0.0/16']);
     bootstrap = new SingleInstanceNetworkBootstrapService(cidr);
     (bootstrap as any).workspacesRootDir = root;
-    (bootstrap as any).projectRootDir = '/app';
+    (bootstrap as any).projectRootDir = path.resolve(__dirname, '../../..');
     mode = 'success';
     runner = {
       init: jest.fn().mockResolvedValue({}), plan: jest.fn().mockResolvedValue({}),

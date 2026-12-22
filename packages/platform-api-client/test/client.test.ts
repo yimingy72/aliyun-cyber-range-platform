@@ -457,4 +457,41 @@ describe('PlatformApiClient', () => {
       ]),
     );
   });
+
+  it('encodes DNS reapply, draft discard, preview/apply, template copy, visibility, and job evidence paths', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith('/preview')) return new Response(JSON.stringify({ previewToken: 'approved', kind: 'expected-topology-diff' }));
+      if (url.endsWith('/apply')) return new Response(JSON.stringify({ jobId: 'update' }));
+      if (url.includes('/templates')) return new Response(JSON.stringify({ templateId: 'new-template', visibility: 'private' }));
+      if (url.includes('/scenarios?view=platform')) return new Response(JSON.stringify([{ id: 'pub-1', canManage: false }]));
+      if (url.includes('/draft')) return new Response(JSON.stringify({ id: 'range/owned', draftRevision: 8, draftTopologyGraph: null }));
+      if (url.includes('diagnostics/monthly')) return new Response(JSON.stringify({ billingWrites: 0 }));
+      return new Response(JSON.stringify({ id: 'job/1', status: 'verified' }));
+    });
+    const client = new PlatformApiClient({ baseUrl: 'https://platform.example', token: 'fixture', cloudWorkspaceId: 'ws-a', fetch: fetchMock as typeof fetch });
+
+    await client.runRangeInstanceNodeAction('range/1', 'host/1', 'apply-dns');
+    await client.discardRangeInstanceDraft('range/owned', 7);
+    const preview = await client.previewRangeInstanceDraft('range/1', 2);
+    await client.applyRangeInstanceDraft('range/1', 2, preview.previewToken);
+    await client.saveRangeInstanceAsTemplate('range/1', { name: 'Copy', expectedDraftRevision: 7 }, { idempotencyKey: 'stable-copy' });
+    await client.listRangeTemplates('platform');
+    await client.diagnoseBillingMonth({ billingCycle: '2026-10', ledgerIds: ['l-1', 'l-2'] });
+    await client.getProvisionJob('job/1', { includeEvidence: true, includeCloudEvents: true, cloudResourceIds: ['i-owned'] });
+
+    expect(calls.map(c => c.url)).toEqual([
+      'https://platform.example/admin/ranges/range%2F1/nodes/host%2F1/actions/apply-dns',
+      'https://platform.example/admin/ranges/range%2Fowned/draft?expectedDraftRevision=7',
+      'https://platform.example/admin/ranges/range%2F1/preview',
+      'https://platform.example/admin/ranges/range%2F1/apply',
+      'https://platform.example/admin/ranges/range%2F1/templates',
+      'https://platform.example/admin/scenarios?view=platform',
+      'https://platform.example/admin/billing/diagnostics/monthly?billingCycle=2026-10&ledgerIds=l-1%2Cl-2',
+      'https://platform.example/admin/provision-jobs/job%2F1?includeEvidence=true&includeCloudEvents=true&cloudResourceIds=i-owned',
+    ]);
+    expect(calls[1]!.init?.method).toBe('DELETE');
+    expect(new Headers(calls[4]!.init?.headers).get('x-idempotency-key')).toBe('stable-copy');
+  });
 });

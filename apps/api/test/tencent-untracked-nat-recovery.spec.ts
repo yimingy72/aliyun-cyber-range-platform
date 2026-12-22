@@ -35,7 +35,7 @@ async function fixture() {
     state.resources.push({ mode: 'managed', module: 'module.range', type: 'tencentcloud_nat_gateway', name: 'shared', instances: [{ index_key: 'shared', attributes: { id: input.resourceId, tags: { ...tags, CreationIntentId: intent } } }] });
     await fs.writeFile(path.join(dir,'terraform.tfstate'),JSON.stringify(state)); return {};
   }), apply: jest.fn() };
-  const provisioner = new OpenTofuRangeProvisioner({ projectRootDir:'/app', workspacesRootDir: root, runner: runner as any, env: { TENCENTCLOUD_PROVIDER_ZIP_PATH:'', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT:'' } });
+  const provisioner = new OpenTofuRangeProvisioner({ projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, runner: runner as any, env: { TENCENTCLOUD_PROVIDER_ZIP_PATH:'', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT:'' } });
   const candidate: any = { id: 'nat-fixture', kind: 'nat', tags: { ...tags, CreationIntentId: intent }, name: `range-fixture-${intent.slice(0,16)}`, vpcId:'vpc-fixture', natProductVersion: 2, bandwidth: 5000, maxConcurrent: 2000000, publicIpAddresses:['203.0.113.1'] };
   const originalEip = {id:'eip-fixture',tags:{...tags,CreationIntentId:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'},name:'range-fixture-bbbbbbbbbbbbbbbb',bandwidth:10,publicIp:'203.0.113.1'};
   const query = jest.spyOn(cloud,'describeTencentResourceInventory').mockImplementation(async (_account,kind) => kind === 'vpc' ? [{ id:'vpc-fixture',tags }] as any : kind === 'eip' ? [originalEip] as any : [candidate]);

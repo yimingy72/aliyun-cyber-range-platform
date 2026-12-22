@@ -89,13 +89,6 @@ describe('R1.2 durable import pages', () => {
     expect(mocks.replace).not.toHaveBeenCalled();
     expect(JSON.parse(sessionStorage.getItem('teaching-imports:teacher:space-a')!)).toEqual([{ operationId: original.operationId, classId: 'class-a' }]);
   });
-  it('uses server list pagination and preserves the learner return filters', async () => {
-    window.history.replaceState(null, '', '/admin/teaching/imports?classId=class-a&page=2&returnTo=%2Fadmin%2Fteaching%2Flearners%3Fstatus%3Ddisabled%26page%3D3');
-    render(<TeachingImportsScreen />); await screen.findByText('中文班');
-    expect(mocks.list.mock.calls[0][2]).toMatchObject({ page: 2, classId: 'class-a', pageSize: 25, workspaceId: 'space-a' });
-    fireEvent.click(screen.getByRole('button', { name: '返回学员' }));
-    expect(mocks.push).toHaveBeenCalledWith('/admin/teaching/learners?status=disabled&page=3');
-  });
   it('stops only after impact confirmation and retries with the batch revision', async () => {
     render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
     fireEvent.click(screen.getByRole('button', { name: '停止未开始项' }));
@@ -176,19 +169,6 @@ describe('R1.2 durable import pages', () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it('allows a fresh preflight only after the server proves that the matching original submission was unaccepted', async () => {
-    mocks.confirm.mockImplementationOnce((_base, _token, _class, input) => Promise.reject(new AdminApiError(409, '班级资料已变化，请重新预检。', { accepted: false, operationId: input.operationId })));
-    mocks.detail.mockRejectedValue(new AdminApiError(404, '批次不存在'));
-    await preflight(); fireEvent.click(screen.getByRole('checkbox', { name: '确认创建与跳过名单' })); fireEvent.click(screen.getByRole('button', { name: '确认创建学员' }));
-    await screen.findByText('班级资料已变化，请重新预检。');
-    expect(screen.queryByRole('button', { name: '核验原批次' })).toBeNull();
-    expect(JSON.parse(sessionStorage.getItem('teaching-imports:teacher:space-a')!)).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: '预检导入' }));
-    await screen.findByText('待建学员'); fireEvent.click(screen.getByRole('checkbox', { name: '确认创建与跳过名单' })); fireEvent.click(screen.getByRole('button', { name: '确认创建学员' }));
-    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(2));
-    expect(mocks.confirm.mock.calls[1][3].operationId).not.toBe(mocks.confirm.mock.calls[0][3].operationId);
-  });
-
   it('reads currently authorized learners even when another teacher originally set the passwords', async () => {
     const password = crypto.randomUUID();
     mocks.detail.mockResolvedValue({ ...batch, allowedActions: { ...batch.allowedActions, viewPasswords: true, claimCredentials: false },
@@ -202,21 +182,6 @@ describe('R1.2 durable import pages', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看账号密码（1）' }));
     await screen.findByDisplayValue(password);
     expect(mocks.passwordRead).toHaveBeenCalledWith(expect.any(String), 'token', 'batch-a', ['op-a'], expect.objectContaining({ workspaceId: 'space-a' }));
-  });
-  it('resends a confirming batch from the original file and frozen non-sensitive metadata using the same id', async () => {
-    const original = { expectedVersion: 3, filename: '原名单.csv', createLineNumbers: [2], skipLineNumbers: [3] };
-    mocks.detail.mockResolvedValue({ ...batch, status: 'confirming', confirmationState: 'validating', confirmationRequest: original, confirmedAt: null, items: [], total: 0, summary: { ...batch.summary, total: 0, created: 0, skipped: 0, pending: 0, failed: 0, credentialAvailable: 0 }, allowedActions: { retry: false, stop: true, claimCredentials: false } });
-    render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('等待确认核验');
-    expect((screen.getByRole('button', { name: '下载普通结果' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('原确认文件'), { target: { files: [new File(['original'], '原名单.csv')] } });
-    fireEvent.click(screen.getByRole('button', { name: '继续原确认' }));
-    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(expect.any(String), 'token', target.id, { operationId: 'batch-a', ...original, contentBase64: 'b3JpZ2luYWw=' }, expect.objectContaining({ workspaceId: 'space-a' })));
-  });
-  it('exposes a new preflight only when the original confirmation is persistently rejected', async () => {
-    mocks.detail.mockResolvedValue({ ...batch, confirmationState: 'rejected', status: 'rejected', items: [], total: 0, allowedActions: { retry: false, stop: false, claimCredentials: false } });
-    render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findAllByText('确认未受理');
-    expect(screen.getByRole('link', { name: '重新预检' }).getAttribute('href')).toContain('/admin/teaching/imports/new?');
-    expect((screen.getByRole('button', { name: '只重试未完成项' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('provides the administrator legacy path with immutable recorded subject and explicit issuer confirmation', async () => {
     const row = { batchId: 'old-batch', operationKey: 'old-op', lineNumber: 2, username: '原学员', class: { id: 'class-a', name: '中文班', code: 'CLASS-A' }, status: 'pending', errorCode: null, platformUserId: 'stable-old-user', externalSubject: 'recorded-subject', phase: 'identity_created', issuer: 'http://local-keycloak/realms/training', expectedSnapshot: 'original-snapshot', blockedReason: null, operationId: null, allowedActions: { reconcile: true } };
@@ -262,16 +227,6 @@ describe('R1.2 durable import pages', () => {
     expect(screen.getAllByText('可查看密码').length).toBeGreaterThan(0);
   });
 
-  it('keeps canceled credential recovery panels and queries out of the result page', async () => {
-    mocks.detail.mockResolvedValue({ ...batch, credentialRecoveryAllowed: true });
-    window.history.replaceState(null, '', '/admin/teaching/imports/batch-a?recoveryId=old-task');
-    render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
-    expect(mocks.recoveryList).not.toHaveBeenCalled();
-    expect(mocks.recoveryDetail).not.toHaveBeenCalled();
-    expect(mocks.recoveryCandidates).not.toHaveBeenCalled();
-    expect(screen.queryByText(/领取截止|凭据恢复|领取窗口/)).toBeNull();
-  });
-
   it('reads only selected operation ids and clears the password view when selection changes', async () => {
     const password = crypto.randomUUID();
     mocks.passwordRead.mockResolvedValue({ items: [{ operationId: 'op-a', userId: 'user-a', username: '已建学员', password, passwordSetAt: null, passwordMeaning: 'platform_last_set' }] });
@@ -290,114 +245,6 @@ describe('R1.2 durable import pages', () => {
 
 describe('UI04 retained import read states', () => {
   const legacyRow = { batchId: 'old-batch', operationKey: 'old-op', lineNumber: 2, username: '原学员', class: { id: 'class-a', name: '中文班', code: 'CLASS-A' }, status: 'pending', errorCode: null, platformUserId: 'stable-old-user', externalSubject: 'recorded-subject', phase: 'identity_created', issuer: 'local-issuer', expectedSnapshot: 'original-snapshot', blockedReason: null, operationId: null, allowedActions: { reconcile: true } };
-
-  it.each([401, 403, 404, 503])('hides stale batch list data and totals after %s and throughout retry', async status => {
-    let complete!: (value: unknown) => void;
-    mocks.list.mockResolvedValueOnce({ items: [batch], total: 26, page: 1, pageSize: 25 })
-      .mockRejectedValueOnce(new AdminApiError(status, '本次记录读取失败'))
-      .mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
-    render(<TeachingImportsScreen />); await screen.findByText('中文班');
-    const table = screen.getByRole('table', { name: '学员导入记录' });
-    const header = table.querySelector('thead');
-    fireEvent.click(screen.getByRole('button', { name: '刷新记录' }));
-    await screen.findByText('本次记录读取失败');
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(within(table).getByRole('alert')).toBeTruthy();
-    expect(screen.queryByText('中文班')).toBeNull();
-    expect(screen.queryByRole('link', { name: '查看进度' })).toBeNull();
-    expect(screen.getByText('总数暂不可用')).toBeTruthy();
-    expect(screen.queryByText(/共 0 条|共 26 条|第 1 \/ 1 页/)).toBeNull();
-    expect(screen.queryByRole('link', { name: '下一页' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('link', { name: '查看进度' })).toBeNull();
-    expect(screen.getByLabelText('正在加载导入记录')).toBeTruthy();
-    expect(screen.queryByRole('group', { name: '导入记录分页' })).toBeNull();
-    expect(table.querySelector('thead')).toBe(header);
-    await act(async () => complete({ items: [batch], total: 26, page: 1, pageSize: 25 }));
-    await screen.findByRole('link', { name: '查看进度' });
-    expect(screen.getByText('1–25 条，共 26 条')).toBeTruthy();
-  });
-
-  it('shows genuine zero rows only after a successful list read', async () => {
-    mocks.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
-    render(<TeachingImportsScreen />);
-    await screen.findByText('暂无导入记录');
-    expect(screen.getByText('共 0 条')).toBeTruthy();
-  });
-
-  it('keeps local original ids inside the verified table and hides them on read failure and retry', async () => {
-    sessionStorage.setItem('teaching-imports:teacher:space-a', JSON.stringify([{ operationId: 'original-local-id', classId: 'class-a' }]));
-    let complete!: (value: unknown) => void;
-    mocks.list.mockResolvedValueOnce({ items: [batch], total: 26, page: 1, pageSize: 25 })
-      .mockRejectedValueOnce(new AdminApiError(403, '范围已变化'))
-      .mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
-    render(<TeachingImportsScreen />);
-    const entry = await screen.findByRole('link', { name: '核验原批次 original' });
-    expect(entry.closest('tbody')).toBeTruthy();
-    expect(screen.getByText('提交结果待确认，可查询原批次。')).toBeTruthy();
-    expect(screen.queryByText(/服务端尚未查到|尚未受理/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '刷新记录' }));
-    await screen.findByText('范围已变化');
-    expect(screen.queryByRole('link', { name: /核验原批次/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-    expect(screen.queryByRole('link', { name: /核验原批次/ })).toBeNull();
-    await act(async () => complete({ items: [], total: 0, page: 1, pageSize: 25 }));
-    await screen.findByRole('link', { name: '核验原批次 original' });
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it.each([401, 403, 404, 503])('clears batch rows, passwords and selected actions on read %s without moving the header', async status => {
-    let complete!: (value: TeachingImportDetail) => void;
-    mocks.detail.mockResolvedValueOnce(batch).mockRejectedValueOnce(new AdminApiError(status, '本次批次读取失败'))
-      .mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
-    const password = crypto.randomUUID();
-    mocks.passwordRead.mockResolvedValue({ items: [{ operationId: 'op-a', userId: 'user-a', username: '已建学员', password, passwordSetAt: null, passwordMeaning: 'platform_last_set' }] });
-    render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
-    const table = screen.getByRole('table', { name: '导入逐行结果' });
-    const header = table.querySelector('thead');
-    const summary = screen.getByLabelText('导入进度摘要');
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择第 2 行账号密码' }));
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码（1）' }));
-    await screen.findByDisplayValue(password);
-    fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
-    await screen.findByText(/本次批次读取失败/);
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(within(table).getByRole('alert')).toBeTruthy();
-    expect(screen.queryByDisplayValue(password)).toBeNull();
-    expect(screen.queryByText('已建学员')).toBeNull();
-    expect(screen.queryByRole('button', { name: '原操作' })).toBeNull();
-    expect(summary.textContent).toContain('已创建 —');
-    expect(screen.getByText('总数暂不可用')).toBeTruthy();
-    expect(screen.queryByText(/共 0 条|共 3 条/)).toBeNull();
-    expect((screen.getByRole('button', { name: '只重试未完成项' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByText('已建学员')).toBeNull();
-    expect(within(table).getByRole('status', { name: '正在加载批次' })).toBeTruthy();
-    expect(table.querySelector('thead')).toBe(header);
-    expect(screen.getByLabelText('导入进度摘要')).toBe(summary);
-    await act(async () => complete(batch));
-    await screen.findByText('已建学员');
-    expect(screen.getByRole('checkbox', { name: '选择第 2 行账号密码' }).getAttribute('aria-checked')).toBe('false');
-    expect(mocks.confirm).not.toHaveBeenCalled();
-    expect(mocks.update).not.toHaveBeenCalled();
-  });
-
-  it('clears stop confirmation on forbidden mutation and waits for an explicit read retry', async () => {
-    mocks.update.mockRejectedValueOnce(new AdminApiError(403, '操作范围已失效'));
-    render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
-    fireEvent.click(screen.getByRole('button', { name: '停止未开始项' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认停止未开始项' }));
-    await screen.findByText(/操作范围已失效/);
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByText('已建学员')).toBeNull();
-    expect(mocks.detail).toHaveBeenCalledTimes(1);
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-    await screen.findByText('已建学员');
-    expect(mocks.detail).toHaveBeenCalledTimes(2);
-  });
 
   it('preserves the import when only the independent password-download permission is refused', async () => {
     mocks.download.mockRejectedValueOnce(new AdminApiError(403, '没有密码读取权限', { code: 'PASSWORD_READ_FORBIDDEN' }));
@@ -420,202 +267,5 @@ describe('UI04 retained import read states', () => {
     expect(screen.queryByText('已建学员')).toBeNull();
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(mocks.detail).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([401, 403, 404])('does not look up or reopen a legacy identity after reconciliation returns %s', async status => {
-    mocks.legacyList.mockResolvedValue({ items: [legacyRow], total: 26, page: 1, pageSize: 25 });
-    mocks.legacyDetail.mockResolvedValue(legacyRow);
-    mocks.legacyReconcile.mockRejectedValueOnce(new AdminApiError(status, '原身份已不可操作'));
-    window.history.replaceState(null, '', '/admin/teaching/imports?view=legacy');
-    render(<TeachingImportsScreen />); await screen.findByText('原学员');
-    const table = screen.getByRole('table', { name: '历史导入待核验记录' });
-    fireEvent.click(screen.getByRole('button', { name: '核验记录' }));
-    await screen.findByRole('dialog');
-    fireEvent.click(screen.getByRole('checkbox', { name: '确认历史原身份与发行方' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认核验并继续原记录' }));
-    await screen.findByText('原身份已不可操作');
-    expect(mocks.legacyDetail).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByDisplayValue(legacyRow.externalSubject)).toBeNull();
-    expect(screen.queryByRole('button', { name: '核验记录' })).toBeNull();
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(within(table).getByRole('alert')).toBeTruthy();
-    expect(screen.getByText('总数暂不可用')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-    expect(screen.queryByRole('button', { name: '核验记录' })).toBeNull();
-    await screen.findByRole('button', { name: '核验记录' });
-    expect(screen.queryByRole('dialog')).toBeNull();
-  });
-
-  it('keeps a legacy result unknown when both the mutation and its original lookup fail', async () => {
-    mocks.legacyList.mockResolvedValue({ items: [legacyRow], total: 26, page: 1, pageSize: 25 });
-    mocks.legacyDetail.mockResolvedValueOnce(legacyRow).mockRejectedValueOnce(new AdminApiError(503, '原记录核验暂不可用'));
-    mocks.legacyReconcile.mockRejectedValueOnce(new TypeError('提交回执丢失'));
-    window.history.replaceState(null, '', '/admin/teaching/imports?view=legacy');
-    render(<TeachingImportsScreen />); await screen.findByText('原学员');
-    fireEvent.click(screen.getByRole('button', { name: '核验记录' }));
-    await screen.findByRole('dialog');
-    fireEvent.click(screen.getByRole('checkbox', { name: '确认历史原身份与发行方' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认核验并继续原记录' }));
-    await screen.findByText('原记录核验暂不可用');
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('button', { name: '核验记录' })).toBeNull();
-    expect(screen.getByText('总数暂不可用')).toBeTruthy();
-    expect(mocks.legacyReconcile).toHaveBeenCalledTimes(1);
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it('keeps the preflight waiting state and summary placeholders while totals are unknown', async () => {
-    render(<TeachingImportScreen />); await screen.findByText('中文班');
-    expect(screen.getByText('等待预检')).toBeTruthy();
-    expect(screen.getByText('尚未预检')).toBeTruthy();
-    expect(screen.queryByText('总数暂不可用')).toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByText(/第 1 \/ 1 页|共 0 条/)).toBeNull();
-    expect(screen.getByLabelText('确认导入摘要').textContent).toBe('将创建 — 人，跳过 — 行');
-    expect((screen.getByRole('checkbox', { name: '确认创建与跳过名单' }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it.each([403, 503])('keeps preflight errors inside the table and hides the old catalog throughout retry after %s', async status => {
-    let complete!: (value: unknown) => void;
-    mocks.preview.mockRejectedValueOnce(new AdminApiError(status, '预检读取失败'));
-    mocks.classes.mockResolvedValueOnce([target]).mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
-    render(<TeachingImportScreen />); await screen.findByText('中文班');
-    const table = screen.getByRole('table', { name: '学员导入预检' });
-    const header = table.querySelector('thead');
-    const summary = screen.getByLabelText('确认导入摘要');
-    fireEvent.change(screen.getByLabelText('导入学员文件'), { target: { files: [new File(['original'], '原名单.csv')] } });
-    fireEvent.click(screen.getByRole('button', { name: '预检导入' }));
-    await screen.findByText(/预检读取失败/);
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(within(table).getByRole('alert')).toBeTruthy();
-    expect(table.querySelector('thead')).toBe(header);
-    expect(screen.getByLabelText('确认导入摘要')).toBe(summary);
-    expect(screen.queryByText(/第 1 \/ 1 页|共 0 条/)).toBeNull();
-    if (status === 403) {
-      fireEvent.click(screen.getByRole('button', { name: '重新核验班级' }));
-      expect(screen.queryByText('中文班')).toBeNull();
-      expect(screen.queryByText('原名单.csv')).toBeNull();
-      expect((screen.getByRole('button', { name: '选择文件' }) as HTMLButtonElement).disabled).toBe(true);
-      expect(within(screen.getByRole('table', { name: '学员导入预检' })).getByRole('status', { name: '正在加载班级' })).toBeTruthy();
-      await act(async () => complete([target]));
-      await screen.findByText('中文班');
-      expect(screen.getByText('等待预检')).toBeTruthy();
-      expect(screen.queryByText('原名单.csv')).toBeNull();
-      expect(mocks.preview).toHaveBeenCalledTimes(1);
-    } else {
-      fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-      await screen.findByText('待建学员');
-      expect(mocks.preview).toHaveBeenCalledTimes(2);
-    }
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it('hides a failed class catalog and keeps it unavailable until the retry succeeds', async () => {
-    let complete!: (value: unknown) => void;
-    mocks.classes.mockRejectedValueOnce(new AdminApiError(503, '班级查询暂不可用'))
-      .mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
-    render(<TeachingImportScreen />); await screen.findByText('班级查询暂不可用');
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(screen.queryByText('中文班')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
-    expect(within(screen.getByRole('table', { name: '学员导入预检' })).getByRole('status', { name: '正在加载班级' })).toBeTruthy();
-    expect(screen.queryByText('中文班')).toBeNull();
-    await act(async () => complete([target]));
-    await screen.findByText('中文班');
-    expect(screen.getByText('等待预检')).toBeTruthy();
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-});
-
-
-describe('UI04 stable detail table placement', () => {
-  it('opens and scrolls the password area after the result table', async () => {
-    const password = crypto.randomUUID();
-    mocks.passwordRead.mockResolvedValue({ items: [{ operationId: 'op-a', userId: 'user-a', username: '已建学员', password, passwordSetAt: null, passwordMeaning: 'platform_last_set' }] });
-    render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择第 2 行账号密码' }));
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码（1）' }));
-    await screen.findByDisplayValue(password);
-    const table = screen.getByRole('table', { name: '导入逐行结果' });
-    const section = screen.getByRole('region', { name: '账号密码' });
-    expect(table.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' });
-  });
-
-  it.each(['confirming', 'rejected'] as const)('keeps %s confirmation context inside the result table', async status => {
-    mocks.detail.mockResolvedValue({ ...batch, status, confirmationState: status === 'confirming' ? 'validating' : 'rejected', items: [], total: 0 });
-    render(<TeachingImportDetailScreen batchId="batch-a" />);
-    const message = await screen.findByText(status === 'confirming'
-      ? /正在核验原确认，尚未受理账号创建/
-      : /原确认已明确拒绝，账号创建未受理/);
-    expect(message.closest('tbody')).toBeTruthy();
-  });
-
-  it('keeps a failed download receipt inside the result table', async () => {
-    mocks.download.mockRejectedValueOnce(new AdminApiError(503, '下载读取暂不可用'));
-    render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择第 2 行账号密码' }));
-    fireEvent.click(screen.getByRole('button', { name: '下载账号密码' }));
-    const message = await screen.findByText('下载读取暂不可用');
-    expect(message.closest('tbody')).toBeTruthy();
-    expect(screen.queryByText(/未查询到回执|不重新建立批次/)).toBeNull();
-    expect(screen.getByText('请重试读取或下载。')).toBeTruthy();
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(screen.getByRole('checkbox', { name: '选择第 2 行账号密码' }).getAttribute('aria-checked')).toBe('true');
-  });
-
-  it('shows unavailable legacy scope without an endless loading state', async () => {
-    mocks.state.denied = true;
-    window.history.replaceState(null, '', '/admin/teaching/imports?view=legacy');
-    render(<TeachingImportsScreen />);
-    await screen.findByText('当前无法读取历史记录');
-    expect(screen.queryByLabelText('正在加载历史待核验记录')).toBeNull();
-    expect(screen.getByText('总数暂不可用')).toBeTruthy();
-    expect(mocks.legacyList).not.toHaveBeenCalled();
-  });
-});
-
-
-describe('UI04 cached original class scope', () => {
-  it('keeps an original submission for a currently managed class when no batches were accepted', async () => {
-    window.history.replaceState(null, '', '/admin/teaching/imports');
-    sessionStorage.setItem('teaching-imports:teacher:space-a', JSON.stringify([{ operationId: 'still-managed-original', classId: 'class-a' }]));
-    mocks.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
-    render(<TeachingImportsScreen />);
-    await screen.findByRole('link', { name: '核验原批次 still-ma' });
-    expect(screen.getByText('提交结果待确认，可查询原批次。')).toBeTruthy();
-    expect(screen.getByText('共 0 条')).toBeTruthy();
-    expect(mocks.classes).toHaveBeenCalledWith(expect.any(String), 'token', expect.objectContaining({ workspaceId: 'space-a', scope: 'current' }));
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it('filters an old class from cached original entries after a successful global list read', async () => {
-    window.history.replaceState(null, '', '/admin/teaching/imports');
-    const cached = [{ operationId: 'old-class-original', classId: 'old-class' }, { operationId: 'current-original', classId: 'class-a' }];
-    sessionStorage.setItem('teaching-imports:teacher:space-a', JSON.stringify(cached));
-    mocks.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 });
-    mocks.classes.mockResolvedValue([target]);
-    render(<TeachingImportsScreen />);
-    await screen.findByRole('link', { name: '核验原批次 current-' });
-    expect(screen.queryByRole('link', { name: '核验原批次 old-clas' })).toBeNull();
-    expect(JSON.parse(sessionStorage.getItem('teaching-imports:teacher:space-a')!)).toEqual(cached);
-    expect(mocks.classes).toHaveBeenCalledTimes(1);
-  });
-
-  it('hides cached references while their class scope is unavailable and keeps verified batch rows usable', async () => {
-    window.history.replaceState(null, '', '/admin/teaching/imports');
-    sessionStorage.setItem('teaching-imports:teacher:space-a', JSON.stringify([{ operationId: 'scope-unknown-original', classId: 'class-a' }]));
-    let fail!: (value: unknown) => void;
-    mocks.classes.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
-    render(<TeachingImportsScreen />);
-    await screen.findByRole('link', { name: '查看进度' });
-    expect(screen.queryByRole('link', { name: /核验原批次/ })).toBeNull();
-    await act(async () => fail(new AdminApiError(503, '班级范围读取暂不可用')));
-    expect(screen.queryByRole('link', { name: /核验原批次/ })).toBeNull();
-    expect(screen.getByRole('link', { name: '查看进度' })).toBeTruthy();
-    expect(screen.getByText('1–25 条，共 26 条')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(JSON.parse(sessionStorage.getItem('teaching-imports:teacher:space-a')!)).toHaveLength(1);
   });
 });

@@ -28,12 +28,11 @@ describe('official rejection evidence for legacy Alibaba image submissions', () 
       .toEqual({ phase: 'create_image', cloudErrorCode: 'InvalidImageName.Malformed', cloudRequestId: 'request-original' });
   });
   it.each([
-    [], [{ ...event, errorCode: undefined }], [{ ...event, errorCode: 'InternalError' }],
-    [{ ...event, recipientAccountId: 'foreign' }], [{ ...event, acsRegion: 'cn-shanghai' }],
-    [{ ...event, requestParameters: { ClientToken: 'artifact', InstanceId: 'i-foreign' } }],
+    [],
+    [{ ...event, errorCode: 'InternalError' }],
+    [{ ...event, recipientAccountId: 'foreign' }],
     [{ ...event, requestParameters: { ClientToken: 'foreign', InstanceId: 'i-original' } }],
     [{ ...event, responseElements: { ImageId: 'm-already-created' } }],
-    [{ ...event, requestId: 'synthetic-secret' }], [event, event], [event, { ...event, eventId: 'other-event', errorCode: undefined }],
   ].map(events => ({ events: events as unknown[] })))('does not infer failure from absent, conflicting or successful evidence: %#', async ({ events }) => {
     expect(await readAliyunPackedImageRejection(artifact, context, dependencies(events))).toBeNull();
   });

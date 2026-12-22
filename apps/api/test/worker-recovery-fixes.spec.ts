@@ -147,7 +147,7 @@ it('publishes the actual fallback zone before writing the executable workspace',
     jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockResolvedValue({ imageId: 'm-fixture', minimumSystemDiskSize: 40, requestId: 'fixture-read' });
     jest.spyOn(scheduling, 'selectZoneAndHostInstanceTypes').mockResolvedValue({ selectedZoneId: 'cn-hangzhou-i',
       attemptedZones: [], hostInstanceTypes: { entry: 'ecs.e-c1m1.large' } } as any);
-    const provisioner = new OpenTofuRangeProvisioner({ projectRootDir: '/app', workspacesRootDir: root,
+    const provisioner = new OpenTofuRangeProvisioner({ projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root,
       enableZoneScheduling: true, env: {}, availableImageIdResolver: async () => 'm-fixture' }) as any;
     jest.spyOn(provisioner, 'buildRunnerEnv').mockResolvedValue({});
     const onExecutionZoneSelected = jest.fn(async zone => {
