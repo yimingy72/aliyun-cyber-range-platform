@@ -12,7 +12,6 @@ import { SingleInstanceNetworkService } from '../src/admin/single-instance-netwo
 import { SingleInstancesService } from '../src/admin/single-instances.service';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap/configure-app';
-import { PrismaService } from '../src/database/prisma.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { CidrPoolService } from '../src/provisioning/cidr-pool.service';
 import { SingleInstanceNetworkBootstrapService } from '../src/provisioning/single-instance-network-bootstrap';
@@ -90,11 +89,12 @@ describe('single instances', () => {
       }),
     };
 
+    const memoryRepository = createMemoryAdminRepository();
     const moduleRef = await overrideTestOidc(Test.createTestingModule({
       imports: [AppModule],
-    }))
+    }), memoryRepository)
       .overrideProvider(ADMIN_REPOSITORY)
-      .useValue(createMemoryAdminRepository())
+      .useValue(memoryRepository)
       .overrideProvider(SystemConfigService)
       .useValue(createSystemConfigServiceStub())
       .overrideProvider(SingleInstanceNetworkBootstrapService)
@@ -151,16 +151,9 @@ describe('single instances', () => {
     adminToken = await loginAs(app);
   });
 
-  const lifecycleFixtureIds: string[] = [];
-
   async function createActiveLoginFixture(username: string, role: 'admin' | 'user') {
     const id = randomUUID();
-    const user = { id, username, role, passwordHash: 'unused', status: 'active' as const };
-    await workspaceScope.runInSystemCloudWorkspaceScope(() => app.get(PrismaService).platformUser.create({
-      data: { ...user, loginUsername: `single-test-${id}` },
-    }));
-    lifecycleFixtureIds.push(id);
-    await repository.createPlatformUser(user);
+    await repository.createPlatformUser({ id, username, role, passwordHash: 'unused', status: 'active' as const });
     return id;
   }
 
@@ -168,11 +161,6 @@ describe('single instances', () => {
     const worker = app.get(ProvisioningWorkerService) as unknown as { activeTasks: Set<Promise<void>> };
     while (worker.activeTasks.size > 0) {
       await Promise.allSettled([...worker.activeTasks]);
-    }
-    if (lifecycleFixtureIds.length) {
-      await workspaceScope.runInSystemCloudWorkspaceScope(() => app.get(PrismaService).platformUser.deleteMany({
-        where: { id: { in: lifecycleFixtureIds.splice(0) } },
-      }));
     }
     fetchMock.mockRestore();
     await app.close();
