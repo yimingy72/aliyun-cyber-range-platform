@@ -5,6 +5,7 @@ import {
   AdminApiError,
   completeImageImport,
   deleteCloudAccount,
+  deleteCustomImageSnapshot,
   fetchCloudWorkspaces,
   fetchPlatformImages,
   isPackedImageSubmissionUnconfirmed,
@@ -94,6 +95,15 @@ describe('workspace-scoped Web API, idempotency, and confirmation transport', ()
     expect(isPackedImageSubmissionUnconfirmed(unknown)).toBe(true);
     expect(isPackedImageSubmissionUnconfirmed(rejected)).toBe(false);
     expect(isPackedImageSubmissionUnconfirmed(new Error('云端明确拒绝'))).toBe(true);
+  });
+
+  it('rejects partial/accepted deleteCustomImageSnapshot states and preserves 409 ownership refusals', async () => {
+    for (const partial of [{ removed: false, status: 'deleting' }, { removed: true, status: 'deleting' }, { removed: false, status: 'deleted' }]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(partial), { status: 200 })));
+      await expect(deleteCustomImageSnapshot('http://fixture', 'fixture-token', 'source-1', { deleteOwnedSnapshots: true })).rejects.toThrow('尚未全部确认');
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: '快照被其它镜像共享，拒绝回收。' }), { status: 409 })));
+    await expect(deleteCustomImageSnapshot('http://fixture', 'fixture-token', 'source-1', { deleteOwnedSnapshots: true })).rejects.toThrow('快照被其它镜像共享');
   });
 
   it('enforces node reset confirmation target matching, workspace capture, and non-auto-retry safety', async () => {

@@ -72,10 +72,17 @@ describe('native cloud resource event evidence', () => {
     const deniedResult = await readAliyunResourceConfigTimelines(context, [ledger, { ...ledger, cloudResourceId: 'd-owned', cloudResourceType: 'disk' }], cfgDeps(fetchDenied));
     expect(deniedResult).toMatchObject({ complete: false, resources: [{ errorCode: 'NoPermission' }], unqueriedResourceIds: ['d-owned'] });
     expect(fetchDenied).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(deniedResult)).not.toContain(context.accessKeySecret);
 
     for (const bad of [{ ...record, AccountId: 'foreign' }, { ...record, ResourceId: 'i-foreign' }, { ...record, CaptureTime: '0' }]) {
       const badFetch = jest.fn().mockResolvedValue(cfgResp({ TotalCount: 1, ConfigurationList: [bad] }));
       expect(await readAliyunResourceConfigTimelines(context, [ledger], cfgDeps(badFetch))).toMatchObject({ complete: false, resources: [{ errorCode: 'CONFIG_TIMELINE_INCOMPLETE' }] });
+    }
+
+    for (const invalidScope of [{ ...ledger, cloudAccountUid: 'foreign' }, { ...ledger, tagsSnapshot: {} }, { ...ledger, billingStartAt: new Date('2020-01-01') }]) {
+      const scopeFetch = jest.fn();
+      expect(await readAliyunResourceConfigTimelines(context, [invalidScope], cfgDeps(scopeFetch))).toMatchObject({ complete: false });
+      expect(scopeFetch).not.toHaveBeenCalled();
     }
 
     const fetchUnused = jest.fn();
