@@ -19,8 +19,17 @@ const KNOWN_PACKAGES = new Set([
 const API_PATTERNS = [
   /^apps\/api\//,
   /^packages\/database\//,
+  /^packages\/platform-api-client\//,
   /^packages\/scenario-runtime\//,
   /^packages\/iac-runner\//,
+  /^infra\/opentofu\//,
+  /^scripts\/openstack\/tunnel\//,
+  /^scripts\/dev\/start-postgres\.sh$/,
+  /^scripts\/dev\/stop-postgres\.sh$/,
+  /^deploy\/current-system\/Caddyfile\.openstack/,
+  /^deploy\/current-system\/docker-compose\.openstack\.yml$/,
+  /^docs\/openstack-production-deployment\.md$/,
+  /^docs\/product\/training-platform-plan\/templates\/学员批量创建模板\.xlsx$/,
   /^\.env\.example$/,
 ];
 
@@ -35,6 +44,7 @@ const MCP_PATTERNS = [
   /^packages\/database\//,
   /^packages\/platform-api-client\//,
   /^packages\/scenario-runtime\//,
+  /^infra\/keycloak\/themes\//,
 ];
 
 const SCRIPTS_DEPLOY_PATTERNS = [
@@ -42,10 +52,14 @@ const SCRIPTS_DEPLOY_PATTERNS = [
   /^deploy\//,
   /^docker-compose[^/]*\.ya?ml$/,
   /^infra\/keycloak(?:-unified)?\//,
+  /^infra\/opentofu\//,
   /^test\//,
   /^\.dockerignore$/,
   /^\.env\.example$/,
   /^apps\/platform-backup\//,
+  /^apps\/api\/package\.json$/,
+  /^packages\/iac-runner\/package\.json$/,
+  /^apps\/web\/public\/brand\/platform-mark\.svg$/,
   /^apps\/api\/src\/provisioning\/automatic-destroy-policy\.ts$/,
   /^apps\/api\/src\/provisioning\/root-wrapper-template\.ts$/,
   /^apps\/api\/Dockerfile$/,
@@ -65,6 +79,8 @@ const OPENTOFU_PATTERNS = [
   /^deploy\/current-system\/scripts\/docker\/seed-provider-mirror\.sh$/,
   /^packages\/iac-runner\//,
   /^apps\/api\/src\/provisioning\//,
+  /^apps\/api\/src\/admin\/single-instance-opentofu-execution\.service\.ts$/,
+  /^apps\/api\/test\/single-instance-opentofu-execution\.spec\.ts$/,
 ];
 
 const DOCKER_BUILD_PATTERNS = [
@@ -72,6 +88,7 @@ const DOCKER_BUILD_PATTERNS = [
   /^docker-compose[^/]*\.ya?ml$/,
   /^deploy\//,
   /^infra\/keycloak\//,
+  /^scripts\/docker\/seed-provider-mirror\.sh$/,
   /^\.dockerignore$/,
 ];
 
@@ -158,14 +175,14 @@ function gitChangedFiles(baseSha, headSha) {
     return { files: [], diffFailed: true };
   }
   try {
-    const out = execFileSync('git', ['diff', '--name-only', `${normalizedBase}...${normalizedHead}`], {
+    const out = execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--name-only', `${normalizedBase}...${normalizedHead}`], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { files: out.split(/\r?\n/).filter(Boolean), diffFailed: false };
   } catch {
     try {
-      const out = execFileSync('git', ['diff', '--name-only', normalizedBase, normalizedHead], {
+      const out = execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--name-only', normalizedBase, normalizedHead], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });

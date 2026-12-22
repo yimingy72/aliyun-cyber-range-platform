@@ -38,7 +38,7 @@ describe.each([false, true])('approved runtime update safety, Tencent=%s', tence
     await fs.writeFile(path.join(workspace, 'terraform.tfstate'), JSON.stringify({ version: 4, lineage: 'owned-lineage', serial: 2,
       resources: [{ module: 'module.range', mode: 'managed', type: tencent ? 'tencentcloud_vpc' : 'alicloud_vpc', name: 'range', instances: [{ attributes: { id: 'vpc-owned', tags: f.billingTags } }] }] }));
     const runner = { init: jest.fn(), plan: jest.fn(), apply: jest.fn(), destroy: jest.fn() };
-    const provisioner = new OpenTofuRangeProvisioner({ projectRootDir: '/app', workspacesRootDir: dir, runner: runner as any, env: {} }) as any;
+    const provisioner = new OpenTofuRangeProvisioner({ projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: dir, runner: runner as any, env: {} }) as any;
     const applyStart = jest.fn();
     try {
       await expect(provisioner.prepareWorkspace({ rangeInstanceId: f.rangeInstanceId, templateModulePath: `infra/opentofu/modules/${tencent ? 'tencentcloud' : 'alicloud'}-enterprise-range`,

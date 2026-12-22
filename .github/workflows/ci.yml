@@ -295,12 +295,10 @@ jobs:
           cache: 'pnpm'
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
-      - name: Generate Prisma client and build backend deps
+      - name: Build API and backend workspace packages
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cyber_range?schema=public
-        run: |
-          pnpm --filter @aliyun-cyber-range/database prisma:generate
-          pnpm --filter @aliyun-cyber-range/scenario-runtime --filter @aliyun-cyber-range/iac-runner build
+        run: pnpm --filter @aliyun-cyber-range/api build
       - name: Run database schema config tests
         run: pnpm --filter @aliyun-cyber-range/database test
       - name: Provision isolated PostgreSQL test databases
@@ -553,16 +551,20 @@ jobs:
           done
 
           for entry in \
-            "scripts-and-keycloak:${RESULT_SCRIPTS_AND_KEYCLOAK}" \
-            "web:${RESULT_WEB}" \
-            "mcp:${RESULT_MCP}" \
-            "api-unit:${RESULT_API_UNIT}" \
-            "api-postgres:${RESULT_API_POSTGRES}" \
-            "opentofu:${RESULT_OPENTOFU}" \
-            "container-build:${RESULT_CONTAINER_BUILD}"; do
-            job_name="${entry%%:*}"
-            job_result="${entry#*:}"
-            if [ "$job_result" != "success" ] && [ "$job_result" != "skipped" ]; then
+            "scripts-and-keycloak:${RESULT_SCRIPTS_AND_KEYCLOAK}:${FLAG_SCRIPTS_DEPLOY}" \
+            "web:${RESULT_WEB}:${FLAG_WEB}" \
+            "mcp:${RESULT_MCP}:${FLAG_MCP}" \
+            "api-unit:${RESULT_API_UNIT}:${FLAG_API}" \
+            "api-postgres:${RESULT_API_POSTGRES}:${FLAG_API}" \
+            "opentofu:${RESULT_OPENTOFU}:${FLAG_OPENTOFU}" \
+            "container-build:${RESULT_CONTAINER_BUILD}:${FLAG_DOCKER_BUILD}"; do
+            IFS=':' read -r job_name job_result job_flag <<< "$entry"
+            if [ "${FLAG_RUN_ALL}" = "true" ] || [ "$job_flag" = "true" ]; then
+              if [ "$job_result" != "success" ]; then
+                echo "::error::Triggered job '${job_name}' ended with result '${job_result}' (expected 'success')."
+                failed=1
+              fi
+            elif [ "$job_result" != "success" ] && [ "$job_result" != "skipped" ]; then
               echo "::error::Job '${job_name}' ended with result '${job_result}'."
               failed=1
             fi

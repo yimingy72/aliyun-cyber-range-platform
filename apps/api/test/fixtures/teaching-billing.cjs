@@ -91,7 +91,7 @@ if (require.main === module) {
   if (flag !== '--workspace-id' || !workspaceId || !['/verify', '/teaching_billing_test'].includes(new URL(process.env.DATABASE_URL).pathname)) {
     throw new Error('Use a disposable verify or teaching_billing_test database and --workspace-id <id>');
   }
-  const { PrismaClient } = require(require.resolve('@aliyun-cyber-range/database/generated/client', { paths: [process.cwd(), '/app/apps/api'] }));
+  const { PrismaClient } = require(require.resolve('@aliyun-cyber-range/database/generated/client', { paths: [process.cwd(), require('node:path').resolve(__dirname, '../..'), '/app/apps/api'] }));
   const db = new PrismaClient();
   seedTeachingBilling(db, workspaceId).then(record => console.log(JSON.stringify(record))).catch(error => {
     console.error(error.message); process.exitCode = 1;

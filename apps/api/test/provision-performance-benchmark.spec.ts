@@ -449,7 +449,7 @@ describe('instance provisioning end-to-end performance and reliability benchmark
         {} as SystemConfigService,
         native as unknown as SingleInstanceBatchExecutionService,
         {
-          projectRootDir: '/app',
+          projectRootDir: path.resolve(__dirname, '../../..'),
           workspacesRootDir: tmpRoot,
           env: { RANGE_PROVISIONER_MODE: 'opentofu', ALICLOUD_PROVIDER_ZIP_PATH: '', OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT: '' },
           runner: runner as any,

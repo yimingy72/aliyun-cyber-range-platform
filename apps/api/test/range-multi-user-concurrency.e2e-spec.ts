@@ -191,7 +191,7 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
         return { stdout: 'destroy complete', stderr: '' };
       }),
     };
-    provisioner = new OpenTofuRangeProvisioner({ runner, projectRootDir: '/app', workspacesRootDir: root,
+    provisioner = new OpenTofuRangeProvisioner({ runner, projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root,
       env: { OPENTOFU_INSTANCE_TYPE: 'ecs.mock.large' },
       availableImageIdResolver: async () => asset.imageId,
     });

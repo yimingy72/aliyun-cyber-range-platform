@@ -29,7 +29,7 @@ describe('shared network recovery after API exit', () => {
     jest.spyOn(cidr, 'getPool').mockReturnValue(['10.80.0.0/16']);
     const bootstrap = new SingleInstanceNetworkBootstrapService(cidr) as any;
     bootstrap.workspacesRootDir = root;
-    bootstrap.projectRootDir = '/app';
+    bootstrap.projectRootDir = path.resolve(__dirname, '../../..');
     const runner = {
       init: jest.fn().mockResolvedValue({}), plan: jest.fn().mockResolvedValue({}),
       showPlan: jest.fn().mockResolvedValue({ planned_values: { root_module: { resources: addresses.map(address => ({ mode: 'managed', address })) } },
