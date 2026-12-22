@@ -72,18 +72,14 @@ sudo chcon -Rt container_file_t "${CYBER_RANGE_DATA_DIR}"
 | `TEACHING_ATTACHMENT_STORAGE` | `local` | 教学附件与教师 WP 存储模式；`local` 表示生产级本地持久化存储 |
 | `TEACHING_ATTACHMENT_ENVIRONMENT` | `production` | 本地存储命名空间前缀（仅允许小写字母、数字和 `-`） |
 | `TEACHING_ATTACHMENT_LOCAL_ROOT` | `/var/lib/cyber-range/teaching-attachments` | 容器内附件存储根目录（已绑定至数据盘） |
-| `CADDY_PUBLIC_HOST` | `10.20.30.40` 或 `range.internal` | 浏览器访问平台的宿主机 IP 或内网域名 |
+| `PLATFORM_PUBLIC_URL` | `https://10.20.30.40:8443` 或 `https://range.internal` | **推荐单一地址源**：自动推导 `KEYCLOAK_HOSTNAME`、`OIDC_ISSUER`、`MCP_PUBLIC_URL`、`OPENSTACK_NOVNC_PUBLIC_BASE_URL`、`OPENSTACK_PORT_MAPPING_PUBLIC_HOST` 与前端运行期 OIDC Issuer；切换 IP 时零重建镜像，直接执行 `scripts/deploy/rebind-public-url.sh` |
+| `CADDY_PUBLIC_HOST` | `10.20.30.40` 或 `range.internal` | 浏览器访问平台的宿主机 IP 或内网域名（不含端口） |
 | `CADDY_OPENSTACK_CONFIG` | `./Caddyfile.openstack` | 默认生产 HTTPS + `:80` 308 跳转；内网纯 HTTP 测试显式改为 `./Caddyfile.openstack.http` |
 | `CADDY_IMAGE_IMPORT_MAX_BODY` | `50GB` | `/api/admin/image-imports/*` 流式上传请求体上限 |
 | `OPENSTACK_NOVNC_UPSTREAM` | `host.docker.internal:6080`（生产必填控制面 IP:6080） | OpenStack 控制面 `nova-novncproxy` 地址（生产建议设为如 `10.0.0.10:6080`） |
-| `OPENSTACK_NOVNC_PUBLIC_BASE_URL` | `https://<CADDY_PUBLIC_HOST>/vnc-proxy` | 浏览器访问靶机控制台的外部统一基址 |
+| `OPENSTACK_NOVNC_PUBLIC_BASE_URL` | `${PLATFORM_PUBLIC_URL}/vnc-proxy`（可留空自动推导） | 浏览器访问靶机控制台的外部统一基址 |
 | `OPENSTACK_INSECURE` | `false` | 私有云自签 Keystone 证书时按需设为 `true` |
-| `WEB_PUBLIC_URL` | `https://<CADDY_PUBLIC_HOST>` | Web 外部访问基址（Keycloak 回调使用） |
-| `NEXT_PUBLIC_API_BASE_URL` | `https://<CADDY_PUBLIC_HOST>/api` | 前端 API 基址 |
-| `KEYCLOAK_HOSTNAME` | `https://<CADDY_PUBLIC_HOST>` | Keycloak 外部地址 |
-| `OIDC_ISSUER` | `https://<CADDY_PUBLIC_HOST>/realms/cyber-range` | OIDC Issuer |
-| `NEXT_PUBLIC_OIDC_ISSUER` | `https://<CADDY_PUBLIC_HOST>/realms/cyber-range` | 前端 OIDC Issuer |
-| `MCP_PUBLIC_URL` | `https://<CADDY_PUBLIC_HOST>/mcp` | MCP 外部入口 |
+| `NEXT_PUBLIC_API_BASE_URL` | `/api`（可留空默认同源 `/api`） | 前端运行期 API 基址（不再需要构建期固化） |
 | `BILLING_SYNC_INTERVAL_MS` | `0` | 纯 OpenStack 场景默认关闭阿里云账单轮询，且 `billing-worker` 默认归入 `billing` profile 不启动 |
 | `POSTGRES_PORT` | `5432` | 已收口绑定到 `127.0.0.1:${POSTGRES_PORT}:5432`，不对外部网卡暴露 |
 | `CLOUD_CREDENTIALS_ENCRYPTION_KEY` | `<64位十六进制密钥>` | 云账号凭据加密密钥 |

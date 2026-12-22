@@ -41,7 +41,7 @@ function renderFiltered(mode: Mode, filter = 'creator=me') {
       hosts: [{ nodeId: 'host', name: '匹配云主机', instanceId: 'i-matched', originalStatus: 'Running', originalStoppedMode: null }] }],
     skipped: [], warnings: [], replacingSchedule: false };
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
-    const path = new URL(input).pathname;
+    const path = new URL(input, 'http://localhost').pathname.replace(/^\/api(?=\/|$)/, '');
     const method = init?.method ?? 'GET';
     requests.push({ path, method, body: init?.body ? JSON.parse(String(init.body)) : null });
     let body: unknown;

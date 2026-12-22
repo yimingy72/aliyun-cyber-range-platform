@@ -124,7 +124,7 @@ test('image deployment passes the hosted web origin to Keycloak bootstrap', () =
   const keycloakBootstrapBlock = getKeycloakBootstrapBlock(imageDeploymentCompose);
 
   assert.ok(keycloakBootstrapBlock, 'image deployment keycloak-bootstrap service should exist');
-  assert.match(keycloakBootstrapBlock, /WEB_PUBLIC_URL: \$\{WEB_PUBLIC_URL:-http:\/\/localhost:3000\}/);
+  assert.match(keycloakBootstrapBlock, /WEB_PUBLIC_URL: \$\{WEB_PUBLIC_URL:-\$\{PLATFORM_PUBLIC_URL:-http:\/\/localhost:3000\}\}/);
 });
 
 test('all deployment modes pass the same administrator and OIDC client configuration to bootstrap', () => {

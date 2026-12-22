@@ -1,4 +1,5 @@
 import { ConflictException } from '@nestjs/common';
+import { resolveOpenStackNoVncPublicBaseUrlFromEnv } from '../config/platform-public-url';
 import type { RangeInstanceRecord } from './admin.repository';
 import { OpenStackClient } from './openstack-client';
 import {
@@ -10,11 +11,17 @@ import type { SystemCloudAccountContext } from './system-config.service';
 
 export function resolveOpenStackNoVncPublicBaseUrl(
   account: Pick<SystemCloudAccountContext, 'providerConfig'>,
+  env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   const fromConfig = account.providerConfig?.novncPublicBaseUrl?.trim();
   if (fromConfig) return fromConfig;
-  const fromEnv = process.env.OPENSTACK_NOVNC_PUBLIC_BASE_URL?.trim();
-  return fromEnv || undefined;
+  const fromEnv = resolveOpenStackNoVncPublicBaseUrlFromEnv(env);
+  if (fromEnv) return fromEnv;
+  const caddyHost = env.CADDY_PUBLIC_HOST?.trim();
+  if (caddyHost && !caddyHost.includes('://')) {
+    return `https://${caddyHost}/vnc-proxy`;
+  }
+  return undefined;
 }
 
 export type OpenStackClientOverrides = {

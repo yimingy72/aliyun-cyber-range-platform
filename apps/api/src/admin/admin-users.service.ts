@@ -12,6 +12,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 
+import { resolveOidcIssuer } from '../config/platform-public-url';
 import { ADMIN_REPOSITORY, AdminRepository, PlatformUserRecord, UserRole, UserStatus } from './admin.repository';
 import { hashPassword } from './admin-user-auth';
 import { AdminUserDto, CreateAdminUserDto } from './dto/admin-user.dto';
@@ -73,7 +74,7 @@ export class AdminUsersService {
         cloudWorkspaceId,
         isPlatformManager: false,
         passwordHash,
-        oidcIssuer: process.env.OIDC_ISSUER?.trim() || 'http://localhost:8080/realms/cyber-range',
+        oidcIssuer: resolveOidcIssuer(process.env, 'http://localhost:8080/realms/cyber-range')!,
         oidcSubject,
         role: input.role,
         status: 'active',

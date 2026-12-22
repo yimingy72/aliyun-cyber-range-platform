@@ -35,7 +35,7 @@ const url = process.env.LEARNER_ENVIRONMENT_TEST_DATABASE_URL;
 (url ? describe : describe.skip)('learner single environment intake and original jobs in PostgreSQL', () => {
   const prefix = randomUUID();
   const id = (name: string) => `${prefix}-${name}`;
-  const issuer = 'https://learner-environment.local.invalid/';
+  const issuer = 'https://learner-environment.local.invalid';
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
   const region = 'cn-shanghai', zone = 'cn-shanghai-e';
   const firstRegion = 'cn-beijing', firstZone = 'cn-beijing-h';

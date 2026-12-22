@@ -17,10 +17,11 @@ import { writeAdminSession } from '../../lib/admin-auth-storage';
 import { Button } from '../ui/button';
 import { AdminApiError, fetchAuthenticatedAdminProfile } from '../../lib/admin-api';
 import { resolveAdminApiBaseUrl } from '../../lib/admin-api-base-url';
+import { resolveAdminOidcClientId, resolveAdminOidcIssuer } from '../../lib/admin-oidc-config';
 
 type AdminOidcCallbackScreenProps = {
-  oidcIssuer: string;
-  oidcClientId: string;
+  oidcIssuer?: string;
+  oidcClientId?: string;
 };
 
 const expired = '此登录请求已失效，请在当前标签页重新登录。';
@@ -45,6 +46,8 @@ function startCallback(issuer: string, clientId: string, code: string | undefine
 }
 
 export function AdminOidcCallbackScreen({ oidcIssuer, oidcClientId }: AdminOidcCallbackScreenProps) {
+  const effectiveOidcIssuer = resolveAdminOidcIssuer(oidcIssuer);
+  const effectiveOidcClientId = resolveAdminOidcClientId(oidcClientId);
   const { replace } = useRouter();
   const searchParams = useSearchParams();
   const code = searchParams.get('code')?.trim();
@@ -52,7 +55,7 @@ export function AdminOidcCallbackScreen({ oidcIssuer, oidcClientId }: AdminOidcC
   const providerError = searchParams.get('error');
   const providerFailure = providerError === 'server_error' || providerError === 'temporarily_unavailable'
     ? unavailable : providerError !== null ? rejected : null;
-  const callbackKey = JSON.stringify([oidcIssuer, oidcClientId, code, state, providerFailure]);
+  const callbackKey = JSON.stringify([effectiveOidcIssuer, effectiveOidcClientId, code, state, providerFailure]);
   const attempt = useRef<{ key: string; callback: ReturnType<typeof startCallback> } | null>(null);
   const [failure, setFailure] = useState<{ key: string; message: string; returnTo?: string } | null>(null);
 
@@ -78,7 +81,7 @@ export function AdminOidcCallbackScreen({ oidcIssuer, oidcClientId }: AdminOidcC
       if (attempt.current?.key !== callbackKey) {
         try {
           // Replayed effects share the exchange because the pending credentials are single use.
-          attempt.current = { key: callbackKey, callback: startCallback(oidcIssuer, oidcClientId, code, state, providerFailure) };
+          attempt.current = { key: callbackKey, callback: startCallback(effectiveOidcIssuer, effectiveOidcClientId, code, state, providerFailure) };
         } catch {
           fail(storageReadFailed);
           return;
@@ -131,7 +134,7 @@ export function AdminOidcCallbackScreen({ oidcIssuer, oidcClientId }: AdminOidcC
     return () => {
       active = false;
     };
-  }, [callbackKey, code, oidcClientId, oidcIssuer, providerFailure, replace, state]);
+  }, [callbackKey, code, effectiveOidcClientId, effectiveOidcIssuer, providerFailure, replace, state]);
 
   if (!failure || failure.key !== callbackKey) {
     return null;

@@ -2,12 +2,15 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 
 import { DEFAULT_PLATFORM_THEME, initializePlatformTheme } from '@/lib/platform-theme';
+import { readServerRuntimePublicConfig, serializeRuntimeConfigScript } from '@/lib/runtime-config';
 
 import './globals.css';
 import './cel-theme.css';
 import './data-dense-theme.css';
 import './kontur-paper-theme.css';
 import './admin-notice.css';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: '云上综合靶场平台',
@@ -29,9 +32,13 @@ type RootLayoutProps = {
 };
 
 export default function RootLayout({ children }: RootLayoutProps) {
+  const runtimeConfigScript = serializeRuntimeConfigScript(readServerRuntimePublicConfig());
   return (
     <html lang="zh-CN" data-platform-theme={DEFAULT_PLATFORM_THEME} suppressHydrationWarning>
-      <head><script dangerouslySetInnerHTML={{ __html: initializePlatformTheme }} /></head>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: runtimeConfigScript }} />
+        <script dangerouslySetInnerHTML={{ __html: initializePlatformTheme }} />
+      </head>
       <body>{children}<div id="admin-notice-stack" className="admin-notice-stack" /></body>
     </html>
   );

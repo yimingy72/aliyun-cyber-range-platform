@@ -1,8 +1,9 @@
 import { AdminOidcCallbackScreen } from '@/components/auth/admin-oidc-callback-screen';
-import { resolveAdminOidcClientId, resolveAdminOidcIssuer } from '@/lib/admin-oidc-config';
+import { readServerRuntimePublicConfig } from '@/lib/runtime-config';
 
 export const dynamic = 'force-dynamic';
 
 export default function AdminCallbackPage() {
-  return <AdminOidcCallbackScreen oidcIssuer={resolveAdminOidcIssuer()} oidcClientId={resolveAdminOidcClientId()} />;
+  const config = readServerRuntimePublicConfig();
+  return <AdminOidcCallbackScreen oidcIssuer={config.oidcIssuer} oidcClientId={config.oidcClientId} />;
 }

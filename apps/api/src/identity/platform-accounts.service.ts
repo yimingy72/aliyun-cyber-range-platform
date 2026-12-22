@@ -11,6 +11,7 @@ import { compatibleRoleScope, hasTeachingPermission, isPlatformAdmin, modulesFor
 import { PlatformAccessService } from '../authorization/platform-access.service';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PrismaService } from '../database/prisma.service';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 import { credentialExpiry, credentialFingerprint, decryptIdentityCredential, encryptIdentityCredential, identityPassword } from './identity-credential';
 import { provisioningBlocksAccess } from './import-policy';
 import { accountAuditFilter, auditDetails, auditSnapshotName, auditTargetKind, auditText, isAuditAccount } from './platform-audit-view';
@@ -462,7 +463,7 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       };
     });
 
-    const currentIssuer = process.env.OIDC_ISSUER?.trim();
+    const currentIssuer = resolveOidcIssuer();
     if (snapshot.oidcSubject && currentIssuer && snapshot.oidcIssuer === currentIssuer) {
       try {
         try {
@@ -1261,7 +1262,7 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private issuer() {
-    const issuer = process.env.OIDC_ISSUER?.trim();
+    const issuer = resolveOidcIssuer();
     if (!issuer) throw new ServiceUnavailableException('账号开通服务未配置身份发行方。');
     return issuer;
   }
@@ -1313,7 +1314,7 @@ export async function assertCurrentDirectoryTarget(db: Prisma.TransactionClient,
 }
 
 function eligibleLearnerAccount(workspaceId: string | null, now: Date): Prisma.PlatformUserWhereInput {
-  const issuer = process.env.OIDC_ISSUER?.trim();
+  const issuer = resolveOidcIssuer();
   if (!issuer || platformRbacMode() !== 'enforce') return { id: { in: [] } };
   return {
     status: 'active',
@@ -1331,7 +1332,7 @@ function eligibleLearnerAccount(workspaceId: string | null, now: Date): Prisma.P
 function teacherWhere(workspaceId: string): Prisma.PlatformUserWhereInput {
   return { lifecycleType: 'staff', cloudWorkspaceId: workspaceId, status: { in: ['active', 'disabled'] },
     role: 'user', isPlatformManager: false, accountDeletedAt: null, oidcSubject: { not: null },
-    oidcIssuer: process.env.OIDC_ISSUER?.trim() ?? '',
+    oidcIssuer: resolveOidcIssuer() ?? '',
     workspaceMemberships: { some: { cloudWorkspaceId: workspaceId }, every: { cloudWorkspaceId: workspaceId } },
     classEnrollments: { none: { removedAt: null } },
     classTeacherSeats: { none: { class: { deletedAt: null, OR: [{ cloudWorkspaceId: null }, { cloudWorkspaceId: { not: workspaceId } }] } } },

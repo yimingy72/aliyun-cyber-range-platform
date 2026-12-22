@@ -255,8 +255,11 @@ fi
 TEMPLATE_ENV_SRC="${SCRIPT_DIR}/.env.openstack.example"
 TLS_SCRIPT_SRC="${SCRIPT_DIR}/generate-internal-tls.sh"
 INSTALL_SCRIPT_SRC="${SCRIPT_DIR}/install-offline-bundle.sh"
+SYNC_KC_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/sync-keycloak-realm.sh"
+REBIND_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/rebind-public-url.sh"
+PREFLIGHT_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/preflight-check.sh"
 
-for req_file in "$TEMPLATE_ENV_SRC" "$TLS_SCRIPT_SRC" "$INSTALL_SCRIPT_SRC"; do
+for req_file in "$TEMPLATE_ENV_SRC" "$TLS_SCRIPT_SRC" "$INSTALL_SCRIPT_SRC" "$SYNC_KC_SCRIPT_SRC" "$REBIND_SCRIPT_SRC" "$PREFLIGHT_SCRIPT_SRC"; do
   if [[ ! -r "$req_file" ]]; then
     log_err "Required companion file missing: ${req_file}"
     exit 1
@@ -374,7 +377,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   else
     log_info "[dry-run] Seed challenge images: omitted (optional)"
   fi
-  log_info "[dry-run] Templates & scripts: .env.openstack.example, generate-internal-tls.sh, install-offline-bundle.sh"
+  log_info "[dry-run] Templates & scripts: .env.openstack.example, generate-internal-tls.sh, install-offline-bundle.sh, sync-keycloak-realm.sh, rebind-public-url.sh, preflight-check.sh"
+  log_info "[dry-run] Portable web image: cyber-range-web:${IMAGE_TAG} requires ZERO customer IP/domain at build time (runtime configured via PLATFORM_PUBLIC_URL)"
   log_info "[dry-run] Integrity manifest: bundle-manifest.json + SHA256SUMS"
   exit 0
 fi
@@ -556,6 +560,9 @@ chmod 0644 "${STAGE_BUNDLE}/templates/.env.openstack.example"
 
 install -m 0755 "$TLS_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/generate-internal-tls.sh"
 install -m 0755 "$INSTALL_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/install-offline-bundle.sh"
+install -m 0755 "$SYNC_KC_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/sync-keycloak-realm.sh"
+install -m 0755 "$REBIND_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/rebind-public-url.sh"
+install -m 0755 "$PREFLIGHT_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/preflight-check.sh"
 
 # 6. Write bundle-manifest.json
 GIT_COMMIT="unknown"
@@ -566,6 +573,7 @@ fi
 cat > "${STAGE_BUNDLE}/bundle-manifest.json" <<EOF
 {
   "schemaVersion": 1,
+  "webImagePortable": true,
   "bundleName": "$(json_escape "$BUNDLE_BASENAME")",
   "platformVersion": "$(json_escape "$PLATFORM_VERSION")",
   "imageTag": "$(json_escape "$IMAGE_TAG")",

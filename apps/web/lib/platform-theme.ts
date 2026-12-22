@@ -19,6 +19,10 @@ try {
   document.documentElement.dataset.platformTheme = ${supportedPlatformThemes}.includes(savedTheme) ? savedTheme : '${DEFAULT_PLATFORM_THEME}';
 } catch {}`;
 
+export function readExplicitPlatformTheme(value?: string | null): PlatformTheme | null {
+  return value && Object.hasOwn(PLATFORM_THEMES, value) ? value as PlatformTheme : null;
+}
+
 export function resolvePlatformTheme(value?: string | null): PlatformTheme {
-  return value && Object.hasOwn(PLATFORM_THEMES, value) ? value as PlatformTheme : DEFAULT_PLATFORM_THEME;
+  return readExplicitPlatformTheme(value) ?? DEFAULT_PLATFORM_THEME;
 }

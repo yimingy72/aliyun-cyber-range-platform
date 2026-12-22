@@ -3,6 +3,7 @@ import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import { CORE_PLATFORM_ADMIN_PERMISSIONS, hasTeachingPermission, isPlatformAdmin, type AccessGrant } from './platform-access';
 import { provisioningBlocksAccess } from '../identity/import-policy';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 
 // All authorization writers, including account disable and role editing, take this lock first.
 export async function lockAuthorization(tx: Prisma.TransactionClient) {
@@ -69,6 +70,6 @@ export async function assertAuthorizationManagers(tx: Prisma.TransactionClient, 
 }
 
 export function hasCurrentOidcIdentity(user: { oidcIssuer: string | null; oidcSubject: string | null }) {
-  const issuer = process.env.OIDC_ISSUER?.trim();
+  const issuer = resolveOidcIssuer();
   return Boolean(user.oidcSubject?.trim() && issuer && user.oidcIssuer === issuer);
 }

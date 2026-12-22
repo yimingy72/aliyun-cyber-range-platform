@@ -127,7 +127,7 @@ export function resolvePlatformPortMappingPublicHost(
       // Fall through to URL extraction.
     }
   }
-  for (const urlRaw of [env.PLATFORM_PUBLIC_BASE_URL, env.NEXT_PUBLIC_API_BASE_URL]) {
+  for (const urlRaw of [env.PLATFORM_PUBLIC_URL, env.PLATFORM_PUBLIC_BASE_URL, env.NEXT_PUBLIC_API_BASE_URL]) {
     if (!urlRaw?.trim()) continue;
     try {
       const parsed = new URL(urlRaw.trim());
@@ -264,6 +264,7 @@ export class PlatformPortMappingService {
       process.env.REDIS_URL ?? '',
       process.env.KEYCLOAK_ADMIN_BASE_URL ?? '',
       process.env.OIDC_ISSUER ?? '',
+      process.env.PLATFORM_PUBLIC_URL ?? '',
       process.env.OIDC_JWKS_URL ?? '',
       process.env.OIDC_TOKEN_ENDPOINT ?? '',
       process.env.PLATFORM_API_BASE_URL ?? '',

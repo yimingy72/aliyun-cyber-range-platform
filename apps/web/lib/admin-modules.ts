@@ -1,5 +1,6 @@
 import { rangeClassBillingPath, teachingBillingPath } from './teaching-billing';
 import { canonicalContentDetail, contentListPathFromView, legacyContentPath, papersPath, questionsPath } from './teaching-content-paths';
+import { isKeycloakAuthMode } from './runtime-config';
 
 export type WorkbenchModule = 'workbench' | 'range' | 'teaching' | 'assessment';
 export type AdminAreaTone = 'violet' | 'blue' | 'green' | 'amber';
@@ -114,7 +115,7 @@ function canAccessPage(profile: ModuleProfile, page: AdminPage, context: Navigat
     return profile.isPlatformManager === true || profile.permissionGrants?.some(grant => grant.scopeType === 'workspace'
       && grant.scopeId === workspaceId && grant.permissions.includes('teaching.billing.read')) === true;
   }
-  const keycloakMode = context.keycloakMode ?? process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak';
+  const keycloakMode = context.keycloakMode ?? isKeycloakAuthMode();
   if (page.legacyOnly && (keycloakMode || profile.rbacMode === 'enforce')) return false;
   if (profile.rbacMode !== 'enforce') {
     if (page.module === 'teaching' || page.module === 'assessment') return false;

@@ -3,6 +3,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { ensureSelectiveHttpUpgradePolicy } from './http-upgrade-policy';
+import { resolveNestCorsOrigin } from '../config/platform-public-url';
 
 export function configureApp(app: INestApplication) {
   ensureSelectiveHttpUpgradePolicy(app.getHttpServer?.() as Server | undefined);
@@ -17,7 +18,7 @@ export function configureApp(app: INestApplication) {
   );
 
   app.enableCors({
-    origin: true,
+    origin: resolveNestCorsOrigin(),
     credentials: true,
     maxAge: 600,
     allowedHeaders: ['authorization', 'content-type', 'cache-control', 'x-cloud-workspace-id', 'x-request-id', 'x-idempotency-key', 'idempotency-key', 'x-confirmation-id', 'x-operation-confirmation-id', 'x-upload-session-token'],

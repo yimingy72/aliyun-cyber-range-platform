@@ -7,6 +7,9 @@
 - 离线交付打包脚本：[scripts/openstack/build-offline-bundle.sh](../scripts/openstack/build-offline-bundle.sh)
 - 内部自签/客户 CA 证书工具：[scripts/openstack/generate-internal-tls.sh](../scripts/openstack/generate-internal-tls.sh)
 - 离线内网一键安装脚本：[scripts/openstack/install-offline-bundle.sh](../scripts/openstack/install-offline-bundle.sh)
+- 零重建一键切换 IP/域名脚本：[scripts/deploy/rebind-public-url.sh](../scripts/deploy/rebind-public-url.sh)
+- Keycloak Realm 幂等同步脚本：[scripts/deploy/sync-keycloak-realm.sh](../scripts/deploy/sync-keycloak-realm.sh)
+- 内网部署前自检医生：[scripts/deploy/preflight-check.sh](../scripts/deploy/preflight-check.sh)
 - 环境变量模板：[scripts/openstack/.env.openstack.example](../scripts/openstack/.env.openstack.example)
 - 现有系统部署与恢复参考：[当前系统部署说明](../deploy/current-system/README.md)、[Keycloak 单客户端与 MCP OAuth 迁移](./operations/keycloak-unified-migration.md)、[平台备份与恢复](./operations/platform-oss-recovery.md)
 
@@ -830,25 +833,22 @@ docker build \
   --build-arg PRISMA_ENGINES_MIRROR=http://nexus.internal/repository/prisma/ \
   -t cyber-range-api:2026-12-14 .
 
-# 2. 构建 Web 镜像（重要：NEXT_PUBLIC_* 必须在构建期固化为客户目标域名/IP！）
+# 2. 构建通用 Web 镜像（一次构建、随处运行：无需传入任何客户 IP/域名 NEXT_PUBLIC_* 参数！）
+# 所有平台 Dockerfile 均兼容无 buildx 环境（DOCKER_BUILDKIT=0）。
 docker build \
   -f apps/web/Dockerfile \
   --build-arg NODE_BASE_IMAGE=registry.internal/library/node:22-alpine \
   --build-arg ALPINE_REPOSITORY=http://mirror.internal/alpine \
   --build-arg PNPM_REGISTRY=http://nexus.internal/repository/npm-group/ \
   --build-arg PRISMA_ENGINES_MIRROR=http://nexus.internal/repository/prisma/ \
-  --build-arg NEXT_PUBLIC_API_BASE_URL=https://range.internal/api \
-  --build-arg NEXT_PUBLIC_OIDC_ISSUER=https://range.internal/realms/cyber-range \
-  --build-arg NEXT_PUBLIC_OIDC_CLIENT_ID=cyber-range \
-  --build-arg NEXT_PUBLIC_PLATFORM_AUTH_MODE=keycloak \
   -t cyber-range-web:2026-12-14 .
 ```
 
-> **前端构建期固化强提醒（`cyber-range-web`）**：Next.js 在 `next build` 阶段会将 `NEXT_PUBLIC_API_BASE_URL`、`NEXT_PUBLIC_OIDC_ISSUER`、`NEXT_PUBLIC_OIDC_CLIENT_ID`（统一认证模式下为 `cyber-range`，旧模式为 `platform-web`）与 `NEXT_PUBLIC_PLATFORM_AUTH_MODE` 静态内联进浏览器端 JS 包。**离线打包构建 `cyber-range-web` 镜像前，必须通过 `--build-arg` 传入客户目标访问域名/IP**；部署宿主机上仅修改运行期 `.env` 不会改写已编译的前端 JS 产物。
+> **前端零重建可移植架构（Build-Once `cyber-range-web`）**：`apps/web` 已彻底移除构建期 `NEXT_PUBLIC_*` 地址固化，统一在服务端请求期向浏览器注入最小公开白名单 `window.__PLATFORM_RUNTIME_CONFIG__`（并提供 `GET /runtime-config.json` 诊断端点）。前端 API 默认走同源 `/api`，OIDC Issuer 默认取运行期 `PLATFORM_PUBLIC_URL` 或浏览器当前 `window.location.origin`，OIDC Client ID 与认证模式均在运行期生效。同一份 `cyber-range-web` 镜像拷入任意内网 IP/域名/端口环境均可零重建直接启动；旧部署显式传入的 `NEXT_PUBLIC_*` 环境变量继续 100% 兼容。
 
 ### 5.2 在联网构建机制作离线交付包
 
-在联网构建机确认所有平台服务镜像（特别注意 `cyber-range-web:<tag>` 已按 5.1 节固化客户目标 `NEXT_PUBLIC_*` 地址）以及 OpenTofu `terraform-provider-openstack/openstack v3.5.1`（`linux_amd64`）离线压缩包均已就绪后执行：
+在联网构建机确认所有平台服务镜像（`cyber-range-web:<tag>` 为通用无关地址镜像，一套离线交付包可复用部署到任意院校/专网环境）以及 OpenTofu `terraform-provider-openstack/openstack v3.5.1`（`linux_amd64`）离线压缩包均已就绪后执行：
 
 ```bash
 # 先干跑核对清单（不调用 docker save、不落盘）
@@ -978,22 +978,49 @@ bash scripts/openstack/generate-internal-tls.sh \
   sudo cp ca.crt /etc/docker/certs.d/range.internal:5000/ca.crt
   ```
 
-### 6.3 Keycloak 主机名与 OIDC 地址一致性要点
+### 6.3 单一地址源 `PLATFORM_PUBLIC_URL`、一键切换 IP/域名与 Keycloak 同步
 
-离线内网中最常见的登录失败原因是 **外部浏览器地址、Keycloak `KC_HOSTNAME`、`cyber-range-web` 构建期固化的 `NEXT_PUBLIC_*` 与后端 `OIDC_ISSUER` 不一致**：
-
-1. **外部地址严格一致**（假设通过 `https://range.internal` 访问）：
-   - `KEYCLOAK_HOSTNAME=https://range.internal`（若使用非 443 端口如 `https://range.internal:8443`，**必须**写完整含协议与端口的 URL）
-   - `OIDC_ISSUER=https://range.internal/realms/cyber-range`
-   - `NEXT_PUBLIC_OIDC_ISSUER=https://range.internal/realms/cyber-range`（与 `NEXT_PUBLIC_API_BASE_URL`、`NEXT_PUBLIC_OIDC_CLIENT_ID` 一并需在 `cyber-range-web` 镜像 `docker build --build-arg` 阶段即传入并固化，切换域名必须重新构建 Web 镜像）
-   - `WEB_PUBLIC_URL=https://range.internal`
-   - `MCP_PUBLIC_URL=https://range.internal/mcp`
+1. **单一地址源配置（推荐）**：只需在 `.env` 配置一个顶层变量 `PLATFORM_PUBLIC_URL`（如 `https://10.20.30.40:8443` 或 `https://range.school.edu.cn`，不含尾部斜杠），Compose 与后端服务会自动推导：
+   - `KEYCLOAK_HOSTNAME=${PLATFORM_PUBLIC_URL}`
+   - `OIDC_ISSUER=${PLATFORM_PUBLIC_URL}/realms/${KEYCLOAK_REALM:-cyber-range}`
+   - `MCP_PUBLIC_URL=${PLATFORM_PUBLIC_URL}/mcp`
+   - `OPENSTACK_NOVNC_PUBLIC_BASE_URL=${PLATFORM_PUBLIC_URL}/vnc-proxy`
+   - `OPENSTACK_PORT_MAPPING_PUBLIC_HOST`（自动提取主机名/IP）与 `CORS_ORIGINS`（自动并入该 Origin）
+   - `web` 镜像默认走同源 `/api` 并按运行期 `PLATFORM_PUBLIC_URL` / `window.location.origin` 动态拼接 OIDC Issuer（显式配置各子变量时仍以显式配置优先，100% 兼容存量部署）。
 2. **Compose 内部通信保持服务名**（严禁改为 `localhost` 或外部 IP）：
    - `OIDC_JWKS_URL=http://keycloak:8080/realms/cyber-range/protocol/openid-connect/certs`
    - `OIDC_TOKEN_ENDPOINT=http://keycloak:8080/realms/cyber-range/protocol/openid-connect/token`
    - `KEYCLOAK_ADMIN_BASE_URL=http://keycloak:8080`
-3. **反向代理头**：Caddy 转发 `/realms/*` 与 `/resources/*` 至 `keycloak:8080` 时必须携带 `X-Forwarded-Proto https`，并与 `KC_PROXY_HEADERS=xforwarded` 配套。
-4. 统一单客户端模式与主题更新细则参见 [Keycloak 单客户端与 MCP OAuth 迁移](./operations/keycloak-unified-migration.md)。
+   - `INTERNAL_API_BASE_URL=http://api:3001`（或 `PLATFORM_API_BASE_URL=http://api:3001`）
+3. **反向代理头（非 443 端口必配）**：Caddy 转发 `/realms/*` 与 `/resources/*` 至 `keycloak:8080` 时同时透传 `X-Forwarded-Proto` 与 `X-Forwarded-Host {http.request.hostport}`，确保 `:8443` 等自定义端口不会在 OIDC Discovery（`token_endpoint`/`jwks_uri`）中丢失。
+4. **部署前只读自检（`preflight-check.sh`）**：
+   ```bash
+   bash scripts/deploy/preflight-check.sh --env-file deploy/current-system/.env --data-dir /data/cyber-range
+   ```
+   自动检查 Docker/Compose 版本、`buildx`（无 buildx 时提示 `DOCKER_BUILDKIT=0`）、磁盘/内存、端口占用、`.env` 权限与弱密钥、TLS SAN 匹配以及升级场景下的数据库连通性。
+5. **一键零重建切换 IP / 域名 / 端口（`rebind-public-url.sh`）**：
+   ```bash
+   # 先 dry-run 预览变更（零落盘、零重启）
+   bash scripts/deploy/rebind-public-url.sh \
+     --public-url https://10.20.30.40:8443 \
+     --env-file deploy/current-system/.env \
+     --sync-workspace-ingress \
+     --dry-run
+
+   # 正式切换（约 20s 完成，零 docker build，自动保留既有 CA 仅重签叶子证书、同步 Keycloak 并事务更新库内旧 issuer/URL）
+   bash scripts/deploy/rebind-public-url.sh \
+     --public-url https://10.20.30.40:8443 \
+     --env-file deploy/current-system/.env \
+     --sync-workspace-ingress
+   ```
+6. **幂等同步运行中 Keycloak Realm 配置（`sync-keycloak-realm.sh`）**：
+   升级或手工调整后可随时单独执行（永不删用户、永不改用户密码、永不覆盖 Client Secret）：
+   ```bash
+   bash scripts/deploy/sync-keycloak-realm.sh \
+     --public-url https://10.20.30.40:8443 \
+     --env-file deploy/current-system/.env
+   ```
+7. 统一单客户端模式与主题更新细则参见 [Keycloak 单客户端与 MCP OAuth 迁移](./operations/keycloak-unified-migration.md)。
 
 ---
 

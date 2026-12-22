@@ -67,7 +67,7 @@ export function createOAuthBroker(config: McpConfig) {
   if (!publicUrl) throw new Error('MCP_PUBLIC_URL is required for the OAuth broker');
   const origin = publicUrl.origin;
   const endpoint = process.env.OIDC_TOKEN_ENDPOINT?.trim();
-  const issuer = process.env.OIDC_ISSUER?.trim();
+  const issuer = config.oidcIssuer?.trim() || process.env.OIDC_ISSUER?.trim();
   const client = process.env.OIDC_UNIFIED_CLIENT_ID?.trim() || 'cyber-range';
   const secret = process.env.OIDC_UNIFIED_CLIENT_SECRET?.trim();
   if (!endpoint || !issuer || !secret) throw new Error('Keycloak broker authentication is not configured');

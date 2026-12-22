@@ -1,12 +1,9 @@
-const DEFAULT_OIDC_ISSUER = 'http://localhost:8080/realms/cyber-range';
-const DEFAULT_OIDC_CLIENT_ID = 'platform-web';
+import { resolveRuntimeOidcClientId, resolveRuntimeOidcIssuer } from './runtime-config';
 
-export function resolveAdminOidcIssuer(value = process.env.NEXT_PUBLIC_OIDC_ISSUER) {
-  const normalizedValue = value?.trim();
-  return normalizedValue || DEFAULT_OIDC_ISSUER;
+export function resolveAdminOidcIssuer(value?: string) {
+  return resolveRuntimeOidcIssuer(value);
 }
 
-export function resolveAdminOidcClientId(value = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID) {
-  const normalizedValue = value?.trim();
-  return normalizedValue || DEFAULT_OIDC_CLIENT_ID;
+export function resolveAdminOidcClientId(value?: string) {
+  return resolveRuntimeOidcClientId(value);
 }

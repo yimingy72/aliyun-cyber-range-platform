@@ -7,6 +7,7 @@ import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context'
 import { lockAuthorization } from '../authorization/authorization-invariants';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PrismaService } from '../database/prisma.service';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 import { PlatformAccessService } from '../authorization/platform-access.service';
 import { credentialExpiry, credentialFingerprint, decryptIdentityCredential, encryptIdentityCredential, identityPassword } from '../identity/identity-credential';
 import { IdentityDirectoryTimeout, IdentityDirectoryValidation, KeycloakAccountProvisioner } from '../identity/keycloak-account-provisioner';
@@ -172,7 +173,7 @@ export class TeachingLearnerLifecycleService {
   }
   async assertDirectoryActor(request: AuthenticatedPlatformRequest, tx: Prisma.TransactionClient) {
     const user = await tx.platformUser.findUnique({ where: { id: request.adminUser.id }, include: accountAccessInclude });
-    if (!user || accountAccessIssue(user) || user.oidcIssuer !== process.env.OIDC_ISSUER?.trim() || !user.oidcSubject) throw new ForbiddenException('执行者身份不可用。');
+    if (!user || accountAccessIssue(user) || user.oidcIssuer !== resolveOidcIssuer() || !user.oidcSubject) throw new ForbiddenException('执行者身份不可用。');
     const external = await this.directory.getUser(user.oidcSubject);
     if (!external.enabled || external.username !== user.loginUsername) throw new ForbiddenException('执行者目录身份已停用或变化。');
   }
@@ -513,7 +514,7 @@ export class TeachingLearnerLifecycleService {
       await this.classes.manageable(request.adminUser, data.classId, workspaceId, learnerActionPermissions[data.action], tx);
       if (data.importCredentialRecoveryId) await this.classes.manageable(request.adminUser, data.classId, workspaceId, 'teaching.class.manage', tx);
     }
-    if (op.issuer !== process.env.OIDC_ISSUER?.trim()) throw new ConflictException('身份发行方已变化，请交管理员核验原操作。');
+    if (op.issuer !== resolveOidcIssuer()) throw new ConflictException('身份发行方已变化，请交管理员核验原操作。');
     const user = await this.target(tx, op.targetUserId);
     if (user.oidcIssuer !== op.issuer || user.oidcSubject !== op.externalSubject) throw new ConflictException('原身份关联已变化，请交管理员核验。');
     if (!user.accountDeletedAt) {

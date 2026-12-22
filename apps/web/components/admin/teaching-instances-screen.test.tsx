@@ -47,13 +47,18 @@ it('keeps both teaching navigation entries independent of private range capabili
   expect(canAccessAdminPath(profile, '/admin/teaching/ranges', { workspaceId: 'other' })).toBe(false);
 });
 
+function parseTestApiUrl(input: string) {
+  const url = new URL(input, 'http://localhost');
+  return { url, pathname: url.pathname.replace(/^\/api(?=\/|$)/, '') };
+}
+
 it('sends the three drill-down filters and shows a read-only class with no release action', async () => {
   state.releaseClass = 'B';
   const origin = '/admin/teaching/tasks/T?view=grades';
   window.history.replaceState(null, '', `/admin/teaching/ranges?classId=A&taskId=T&learnerId=L&search=期中&view=history&returnTo=${encodeURIComponent(origin)}`);
   const fetch = vi.fn(async (input: string) => {
-    const url = new URL(input);
-    expect(url.pathname).toBe('/admin/teaching/instances/range');
+    const { url, pathname } = parseTestApiUrl(input);
+    expect(pathname).toBe('/admin/teaching/instances/range');
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ classId: 'A', taskId: 'T', learnerId: 'L', search: '期中', view: 'history' });
     expect(url.searchParams.has('returnTo')).toBe(false);
     return list([{ ...row, status: 'destroyed' }]);
@@ -86,19 +91,19 @@ it('confirms release with the exact version and checks its pending job through a
   let completeRead!: () => void;
   const pendingRead = new Promise<void>(resolve => { completeRead = resolve; });
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
-    const url = new URL(input);
+    const { url, pathname } = parseTestApiUrl(input);
     if (init.method === 'POST') {
-      expect(url.pathname).toBe('/admin/teaching/instances/single/inst1/release');
+      expect(pathname).toBe('/admin/teaching/instances/single/inst1/release');
       expect(JSON.parse(String(init.body))).toEqual({ expectedVersion: row.version });
       released = true;
       return Response.json({ status: 'pending_destroy', jobId: 'original' });
     }
-    if (url.pathname === activityPath) {
+    if (pathname === activityPath) {
       expect(url.searchParams.get('page')).toBe('1');
       return Response.json({ nodes: [], jobs: { items: [{ id: 'original', jobType: 'destroy', status: 'pending',
         createdAt: row.job.updatedAt, finishedAt: null }], total: 1, page: 1, pageSize: 20 } });
     }
-    expect(url.pathname).toBe(listPath);
+    expect(pathname).toBe(listPath);
     if (released) await pendingRead;
     return list([released ? { ...row, status: 'pending_destroy', job: { ...row.job, type: 'destroy', status: 'pending' } } : row]);
   });
@@ -123,7 +128,7 @@ it('confirms release with the exact version and checks its pending job through a
   expect(await jobs.findByText('回收')).toBeTruthy();
   expect(jobs.getByText('处理中')).toBeTruthy();
   fireEvent.click(panel.getByRole('button', { name: '核对实例状态' }));
-  const gets = (path: string) => fetch.mock.calls.filter(([input, init]) => (init.method ?? 'GET') === 'GET' && new URL(input).pathname === path);
+  const gets = (path: string) => fetch.mock.calls.filter(([input, init]) => (init.method ?? 'GET') === 'GET' && parseTestApiUrl(input).pathname === path);
   await waitFor(() => {
     expect(gets(listPath)).toHaveLength(3);
     expect(gets(activityPath)).toHaveLength(2);
@@ -147,7 +152,7 @@ it('confirms a single-host stop, shows the accepted request, then exposes recove
   vi.stubGlobal('crypto', { randomUUID: () => requestId });
   let status = 'idle';
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
-    const { pathname } = new URL(input);
+    const { pathname } = parseTestApiUrl(input);
     if (init.method === 'POST') {
       expect(pathname).toBe('/admin/teaching/instances/single/inst1/power');
       expect(JSON.parse(String(init.body))).toEqual({ action: 'economical_stop', expectedVersion: row.version, requestId });
@@ -183,7 +188,7 @@ it('keeps the original reboot ID after a timeout, recovers on reopen and retries
   const commands: { expectedVersion: string; requestId: string }[] = [];
   let checks = 0;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
-    const path = new URL(input).pathname;
+    const path = parseTestApiUrl(input).pathname;
     if (path === '/admin/teaching/instances/single') return Response.json({ items: [{ ...row, canReboot: true }], total: 1 });
     if (init.method === 'POST') {
       const command = JSON.parse(String(init.body));
@@ -232,12 +237,12 @@ it('exports the task and filters through an authenticated download independently
     static revokeObjectURL = revoke;
   });
   vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
-    const url = new URL(input);
-    if (url.pathname.endsWith('/task-export') || url.pathname.endsWith('/task-credentials.xlsx')) {
+    const { url, pathname } = parseTestApiUrl(input);
+    if (pathname.endsWith('/task-export') || pathname.endsWith('/task-credentials.xlsx')) {
       expect(new Headers(init.headers).get('Authorization')).toBe('Bearer test');
-      expect(init.method).toBe(url.pathname.endsWith('.xlsx') ? 'POST' : 'GET');
+      expect(init.method).toBe(pathname.endsWith('.xlsx') ? 'POST' : 'GET');
       expect(Object.fromEntries(url.searchParams)).toEqual({ view: 'current', classId: 'A', taskId: 'task-a', search: '练习' });
-      exports.push(url.pathname);
+      exports.push(pathname);
       return new Response('实例名称,班级', { headers: { 'Content-Type': 'text/csv' } });
     }
     return list([row]);
@@ -269,7 +274,7 @@ it('previews the selected task environments and leaves an ineligible row out of 
   const releaseRequest = new Map<string, () => void>();
   vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
     if (init.method === 'POST') {
-      const path = new URL(input, 'http://localhost').pathname;
+      const path = parseTestApiUrl(input).pathname;
       submissions.push(path);
       expect(JSON.parse(String(init.body))).toEqual({ expectedVersion: first.version });
       await new Promise<void>(resolve => releaseRequest.set(path, resolve));

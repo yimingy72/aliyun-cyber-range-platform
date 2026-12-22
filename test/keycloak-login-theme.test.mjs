@@ -83,6 +83,7 @@ test('defaults Keycloak login theme to kontur-paper and supports query passthrou
   assert.deepEqual(runScript('', 'cel'), { theme: 'cel', saved: 'cel' });
   assert.deepEqual(runScript('?platform_theme=data-dense'), { theme: 'data-dense', saved: 'data-dense' });
   assert.deepEqual(runScript('?platform_theme=cel'), { theme: 'cel', saved: 'cel' });
+  assert.deepEqual(runScript('?platform_theme=kontur-paper'), { theme: 'kontur-paper', saved: null });
   assert.deepEqual(runScript('?platform_theme=kontur-paper', 'cel'), { theme: 'kontur-paper', saved: 'kontur-paper' });
   assert.deepEqual(runScript('?platform_theme=classic'), { theme: 'kontur-paper', saved: null });
 });

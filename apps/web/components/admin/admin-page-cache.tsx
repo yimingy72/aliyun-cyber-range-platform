@@ -4,10 +4,13 @@ import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, u
 import { ReadonlyURLSearchParams, useSearchParams } from 'next/navigation';
 
 import { resolveAdminApiBaseUrl } from '../../lib/admin-api-base-url';
+import { isKeycloakAuthMode } from '../../lib/runtime-config';
 import { contentCatalogSurface } from '../../lib/teaching-content-paths';
 import { AdminContentTransition } from './admin-content-transition';
 import { RangeInstanceDetailLoading } from './range-instance-detail-loading';
 import { deferAdminScreen } from './shared/defer-admin-screen';
+
+const UsersScreenEntry = deferAdminScreen(() => import('./users-screen').then(module => module.UsersScreen));
 
 // Retain mounted page state without bundling every workspace into the common shell.
 const retainedScreens = {
@@ -15,13 +18,19 @@ const retainedScreens = {
   '/admin/instances': deferAdminScreen(() => import('./single-instances-screen').then(module => module.SingleInstancesScreen)),
   '/admin/scenarios': deferAdminScreen(() => import('./templates-screen').then(module => module.TemplatesScreen)),
   '/admin/ranges': deferAdminScreen(() => import('./range-instances-screen').then(module => module.RangeInstancesScreen)),
-  ...(process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak' ? {} : {
-    '/admin/users': deferAdminScreen(() => import('./users-screen').then(module => module.UsersScreen)),
-  }),
   '/admin/billing': deferAdminScreen(() => import('./billing-screen').then(module => module.BillingScreen)),
   '/admin/settings/cloud': deferAdminScreen(() => import('./settings/settings-screen').then(module => module.SettingsScreen)),
   '/admin/workbench/settings': deferAdminScreen(() => import('./settings/settings-screen').then(module => module.SettingsScreen)),
 };
+
+function retainedScreenFor(pathname: string) {
+  if (pathname === '/admin/users') {
+    return isKeycloakAuthMode() ? null : UsersScreenEntry;
+  }
+  return Object.hasOwn(retainedScreens, pathname)
+    ? retainedScreens[pathname as keyof typeof retainedScreens]
+    : null;
+}
 // These module entry points can start reading the destination before the Router's flight response arrives.
 const WorkbenchEntry = deferAdminScreen(() => import('./workbench-home-screen').then(module => module.WorkbenchHomeScreen));
 const ClassesEntry = deferAdminScreen<{ initialQuery?: string; routeReady?: boolean }>(() => import('./teaching-classes-screen').then(module => module.TeachingClassesScreen));
@@ -33,7 +42,7 @@ const moduleEntries = { '/admin/workbench': WorkbenchEntry, '/admin/teaching/cla
   '/admin/assessment/practice': AssessmentEntry, '/admin/workbench/accounts': AccountsEntry, '/admin/teaching/tasks': TasksEntry };
 export function isDirectAdminEntry(href: string) {
   const path = href.split(/[?#]/, 1)[0]!;
-  return Object.hasOwn(moduleEntries, path) || Object.hasOwn(retainedScreens, href) || rangeDetailRoute.test(path);
+  return Object.hasOwn(moduleEntries, path) || Boolean(retainedScreenFor(href)) || rangeDetailRoute.test(path);
 }
 // These route leaves render only the client screen in this shared admin layout.
 // Detail pages, nested layouts and server-owned routes still go through Next navigation.
@@ -49,20 +58,17 @@ export type AdminRouteQuery = ReturnType<typeof useSearchParams>;
 const AdminRouteQueryContext = createContext<AdminRouteQuery | undefined>(undefined);
 
 export function preloadAdminScreen(pathname: string) {
-  const screen = Object.hasOwn(moduleEntries, pathname) ? moduleEntries[pathname as keyof typeof moduleEntries] : Object.hasOwn(retainedScreens, pathname)
-    ? retainedScreens[pathname as keyof typeof retainedScreens]
-    : rangeDetailRoute.test(pathname) ? RangeInstanceDetailScreen
-      : templateEditorRoute.test(pathname) ? TemplateEditorScreen : null;
+  const screen = Object.hasOwn(moduleEntries, pathname) ? moduleEntries[pathname as keyof typeof moduleEntries] : retainedScreenFor(pathname)
+    ?? (rangeDetailRoute.test(pathname) ? RangeInstanceDetailScreen
+      : templateEditorRoute.test(pathname) ? TemplateEditorScreen : null);
   // Navigation will retry through the lazy screen if a speculative import fails.
   void screen?.preload().catch(() => undefined);
 }
 
 function createRetainedAdminPage(pathname: string) {
   const apiBaseUrl = resolveAdminApiBaseUrl();
-  if (Object.hasOwn(retainedScreens, pathname)) {
-    const Screen = retainedScreens[pathname as keyof typeof retainedScreens];
-    if (Screen) return <Screen apiBaseUrl={apiBaseUrl} />;
-  }
+  const Screen = retainedScreenFor(pathname);
+  if (Screen) return <Screen apiBaseUrl={apiBaseUrl} />;
   try {
     const rangeId = rangeDetailRoute.exec(pathname)?.[1];
     if (rangeId) return <RangeInstanceDetailScreen apiBaseUrl={apiBaseUrl} rangeId={decodeURIComponent(rangeId)} />;
@@ -155,7 +161,7 @@ export const AdminPageCache = memo(function AdminPageCache({
   const scrollKey = waiting ? destination : surfaceKey;
 
   const detailRoute = rangeDetailRoute.test(destination) ? rangeDetailRoute : templateEditorRoute.test(destination) ? templateEditorRoute : null;
-  const canRetain = Boolean(detailRoute) || Object.hasOwn(retainedScreens, destination);
+  const canRetain = Boolean(detailRoute) || Boolean(retainedScreenFor(destination));
   const pages = retainedPagesRef.current;
   const retainedPage = pages.get(destination);
   if (retainedPage && detailRoute) {

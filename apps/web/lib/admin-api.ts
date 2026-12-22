@@ -1,3 +1,5 @@
+import { buildAdminApiUrl, formatAdminApiUrl } from './admin-api-base-url';
+import { isKeycloakAuthMode, resolveRuntimePublicOrigin } from './runtime-config';
 import type {
   AdminUser,
   AdminBootstrapData,
@@ -295,14 +297,14 @@ export async function fetchAdminBootstrap(
   options?: { templateView?: RangeTemplateView },
 ): Promise<AdminBootstrapData> {
   const headers = createAdminHeaders(token);
-  const scenarioUrl = new URL(`${apiBaseUrl}/admin/scenarios`);
+  const scenarioUrl = buildAdminApiUrl(apiBaseUrl, '/admin/scenarios');
 
   if (options?.templateView) {
     scenarioUrl.searchParams.set('view', options.templateView);
   }
 
   const [templatesResponse, instancesResponse, jobsResponse] = await Promise.all([
-    fetch(scenarioUrl, { headers }),
+    fetch(formatAdminApiUrl(apiBaseUrl, scenarioUrl), { headers }),
     fetch(`${apiBaseUrl}/admin/ranges`, { headers }),
     fetch(`${apiBaseUrl}/admin/provision-jobs`, { headers }),
   ]);
@@ -323,12 +325,12 @@ export async function fetchRangeTemplates(
   view: RangeTemplateView,
   options?: { creator?: 'me'; templateId?: string },
 ) {
-  const url = new URL(`${apiBaseUrl}/admin/scenarios`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/scenarios');
   url.searchParams.set('view', view);
   if (options?.creator) url.searchParams.set('creator', options.creator);
   if (options?.templateId) url.searchParams.set('templateId', options.templateId);
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -346,14 +348,14 @@ export async function fetchRangeTemplateById(apiBaseUrl: string, token: string, 
 type InstanceListOptions = { view?: 'active' | 'history'; owner?: InstanceOwnerFilter; source?: InstanceSourceFilter; creator?: 'me'; instanceId?: string; historyJobs?: boolean };
 
 async function fetchInstanceDirectory<T>(apiBaseUrl: string, token: string, collection: 'ranges' | 'instances', options?: InstanceListOptions) {
-  const url = new URL(`${apiBaseUrl}/admin/${collection}`);
+  const url = buildAdminApiUrl(apiBaseUrl, `/admin/${collection}`);
   if (options?.view) url.searchParams.set('view', options.view);
   if (options?.historyJobs) url.searchParams.set('historyJobs', 'true');
   if (options?.owner) url.searchParams.set('owner', options.owner);
   if (options?.source && options.source !== 'all') url.searchParams.set('source', options.source);
   if (options?.creator) url.searchParams.set('creator', options.creator);
   if (options?.instanceId) url.searchParams.set('instanceId', options.instanceId);
-  return readJson<T>(await fetch(url, { headers: createAdminHeaders(token) }));
+  return readJson<T>(await fetch(formatAdminApiUrl(apiBaseUrl, url), { headers: createAdminHeaders(token) }));
 }
 
 export function fetchRangeInstances(apiBaseUrl: string, token: string, options?: InstanceListOptions) {
@@ -377,13 +379,13 @@ export async function fetchProvisionJobs(
   token: string,
   options?: { instanceMode?: 'single' | 'range' },
 ) {
-  const url = new URL(`${apiBaseUrl}/admin/provision-jobs`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/provision-jobs');
 
   if (options?.instanceMode) {
     url.searchParams.set('instanceMode', options.instanceMode);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -654,7 +656,7 @@ export async function fetchBillingSummary(
   token: string,
   options?: { startAt?: string; endAt?: string },
 ): Promise<BillingSummary> {
-  const url = new URL(`${apiBaseUrl}/admin/billing/summary`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/summary');
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -664,7 +666,7 @@ export async function fetchBillingSummary(
     url.searchParams.set('endAt', options.endAt);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -676,7 +678,7 @@ export async function fetchBillingUsers(
   token: string,
   options?: { startAt?: string; endAt?: string; page?: number; pageSize?: 20 | 50 | 100 },
 ): Promise<PaginatedResult<BillingUserSummary>> {
-  const url = new URL(`${apiBaseUrl}/admin/billing/users`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/users');
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -694,7 +696,7 @@ export async function fetchBillingUsers(
     url.searchParams.set('pageSize', String(options.pageSize));
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -706,7 +708,7 @@ export async function fetchBillingUserGroups(
   token: string,
   options?: { userId?: string; startAt?: string; endAt?: string; page?: number; pageSize?: 20 | 50 | 100 },
 ): Promise<PaginatedResult<BillingLaunchGroup>> {
-  const url = new URL(`${apiBaseUrl}/admin/billing/user-groups`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/user-groups');
 
   if (options?.userId) {
     url.searchParams.set('userId', options.userId);
@@ -728,7 +730,7 @@ export async function fetchBillingUserGroups(
     url.searchParams.set('pageSize', String(options.pageSize));
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -740,7 +742,7 @@ export async function fetchPlatformBillingGroups(
   token: string,
   options?: { startAt?: string; endAt?: string; page?: number; pageSize?: 20 | 50 | 100 },
 ): Promise<PaginatedResult<BillingLaunchGroup>> {
-  const url = new URL(`${apiBaseUrl}/admin/billing/platform/groups`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/platform/groups');
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -758,7 +760,7 @@ export async function fetchPlatformBillingGroups(
     url.searchParams.set('pageSize', String(options.pageSize));
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -771,7 +773,7 @@ export async function fetchBillingUserItems(
   userId: string,
   options?: { startAt?: string; endAt?: string },
 ): Promise<BillingLineItem[]> {
-  const url = new URL(`${apiBaseUrl}/admin/billing/users/${userId}/items`);
+  const url = buildAdminApiUrl(apiBaseUrl, `/admin/billing/users/${userId}/items`);
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -781,7 +783,7 @@ export async function fetchBillingUserItems(
     url.searchParams.set('endAt', options.endAt);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -793,7 +795,7 @@ export async function fetchPlatformBillingItems(
   token: string,
   options?: { startAt?: string; endAt?: string },
 ): Promise<BillingLineItem[]> {
-  const url = new URL(`${apiBaseUrl}/admin/billing/platform/items`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/platform/items');
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -803,7 +805,7 @@ export async function fetchPlatformBillingItems(
     url.searchParams.set('endAt', options.endAt);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -815,7 +817,7 @@ export async function fetchBillingAnomalies(
   token: string,
   options?: { startAt?: string; endAt?: string },
 ): Promise<BillingAnomaly[]> {
-  const url = new URL(`${apiBaseUrl}/admin/billing/anomalies`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/anomalies');
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -825,7 +827,7 @@ export async function fetchBillingAnomalies(
     url.searchParams.set('endAt', options.endAt);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -859,7 +861,7 @@ export async function exportPlatformBillingCsv(
   options?: { startAt?: string; endAt?: string },
   workspaceId: string | null = readCloudWorkspaceSelection(),
 ) {
-  const url = new URL(`${apiBaseUrl}/admin/billing/export/platform.csv`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/export/platform.csv');
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -869,7 +871,7 @@ export async function exportPlatformBillingCsv(
     url.searchParams.set('endAt', options.endAt);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token, workspaceId),
   });
 
@@ -882,7 +884,7 @@ export async function exportBillingUsersCsv(
   options?: { startAt?: string; endAt?: string },
   workspaceId: string | null = readCloudWorkspaceSelection(),
 ) {
-  const url = new URL(`${apiBaseUrl}/admin/billing/export/users.csv`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/export/users.csv');
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -892,7 +894,7 @@ export async function exportBillingUsersCsv(
     url.searchParams.set('endAt', options.endAt);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token, workspaceId),
   });
 
@@ -906,7 +908,7 @@ export async function exportBillingUserItemsCsv(
   options?: { startAt?: string; endAt?: string },
   workspaceId: string | null = readCloudWorkspaceSelection(),
 ) {
-  const url = new URL(`${apiBaseUrl}/admin/billing/export/users/${userId}.csv`);
+  const url = buildAdminApiUrl(apiBaseUrl, `/admin/billing/export/users/${userId}.csv`);
 
   if (options?.startAt) {
     url.searchParams.set('startAt', options.startAt);
@@ -916,7 +918,7 @@ export async function exportBillingUserItemsCsv(
     url.searchParams.set('endAt', options.endAt);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token, workspaceId),
   });
 
@@ -939,7 +941,7 @@ export async function saveCloudConfig(
 }
 
 export async function fetchAdminUsers(apiBaseUrl: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()): Promise<AdminUser[]> {
-  const isKeycloak = process.env.NEXT_PUBLIC_PLATFORM_AUTH_MODE === 'keycloak';
+  const isKeycloak = isKeycloakAuthMode();
   const path = isKeycloak ? '/admin/billing/workspace-members' : '/admin/users';
   const response = await fetch(`${apiBaseUrl}${path}`, {
     headers: createAdminHeaders(token, workspaceId),
@@ -1189,12 +1191,12 @@ export async function collectImageCatalogItem(
 }
 
 export async function fetchPlatformImages(apiBaseUrl: string, token: string, view: PlatformImageView | 'selectable' = 'platform', options?: { creator?: 'me'; assetId?: string }) {
-  const url = new URL(`${apiBaseUrl}/admin/platform-images`);
+  const url = buildAdminApiUrl(apiBaseUrl, '/admin/platform-images');
   url.searchParams.set('view', view);
   if (options?.creator) url.searchParams.set('creator', options.creator);
   if (options?.assetId) url.searchParams.set('assetId', options.assetId);
 
-  const response = await fetch(url, {
+  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
     headers: createAdminHeaders(token),
   });
 
@@ -1785,8 +1787,18 @@ export function resolveSameOriginVncUrl(vncUrl: string | null | undefined, apiBa
     try {
       const parsedApi = new URL(apiBaseUrl, window.location.origin);
       const isReverseProxyApi = parsedApi.pathname.replace(/\/+$/, '') === '/api';
-      if (isReverseProxyApi && parsedVnc.origin === parsedApi.origin && parsedVnc.origin !== window.location.origin) {
-        return new URL(`${parsedVnc.pathname}${parsedVnc.search}${parsedVnc.hash}`, window.location.origin).toString();
+      if (isReverseProxyApi && parsedVnc.origin !== window.location.origin) {
+        const knownPlatformOrigins = new Set<string>();
+        if (/^https?:\/\//i.test(apiBaseUrl.trim())) {
+          knownPlatformOrigins.add(parsedApi.origin);
+        }
+        const runtimeOrigin = resolveRuntimePublicOrigin();
+        if (runtimeOrigin) {
+          knownPlatformOrigins.add(runtimeOrigin);
+        }
+        if (knownPlatformOrigins.has(parsedVnc.origin)) {
+          return new URL(`${parsedVnc.pathname}${parsedVnc.search}${parsedVnc.hash}`, window.location.origin).toString();
+        }
       }
     } catch {
       // Keep parsedVnc as-is if apiBaseUrl is not a valid URL.

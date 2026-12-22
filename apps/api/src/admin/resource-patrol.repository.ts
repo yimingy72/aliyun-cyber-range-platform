@@ -6,6 +6,7 @@ import { requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope } from '
 import type { RangeInstanceRecord, RangeResourceSummary } from './admin.repository';
 import type { PatrolSettings, ResourceAlertStatus, ResourceIdentity, StoredResourceAlert } from './resource-alert-types';
 import { usesKeycloakRoles } from '../auth/keycloak-identity.service';
+import { resolveOidcIssuer } from '../config/platform-public-url';
 import { OidcPrincipalResolver } from './oidc-principal-resolver';
 
 export function storedResourceAlert(row: any): StoredResourceAlert {
@@ -28,7 +29,7 @@ export class ResourcePatrolRepository {
   private async assertManager(manager: { id: string; isPlatformManager: boolean; status: string; oidcIssuer?: string | null; oidcSubject?: string | null } | null) {
     if (!manager) throw new ConflictException('指定巡检管理员不可用。');
     if (usesKeycloakRoles()) {
-      if (!this.identities || !manager.oidcIssuer || manager.oidcIssuer !== process.env.OIDC_ISSUER?.trim() || !manager.oidcSubject) {
+      if (!this.identities || !manager.oidcIssuer || manager.oidcIssuer !== resolveOidcIssuer() || !manager.oidcSubject) {
         throw new ConflictException('指定巡检管理员的身份绑定不可用。');
       }
       const current = await this.identities.resolve({ issuer: manager.oidcIssuer, subject: manager.oidcSubject });

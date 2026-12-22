@@ -1,4 +1,5 @@
 import { createPublicKey, type JsonWebKey as NodeJsonWebKey, webcrypto } from 'node:crypto';
+import { resolveMcpOidcIssuer } from './config.js';
 
 type OidcJwtHeader = {
   alg?: string;
@@ -37,7 +38,7 @@ export type VerifiedOidcJwtClaims = {
 };
 
 export class OidcJwtVerifier {
-  private readonly issuer = this.requireEnv('OIDC_ISSUER');
+  private readonly issuer = this.requireIssuer();
   private readonly jwksUrl = this.requireEnv('OIDC_JWKS_URL');
   constructor(private readonly expectedAudience = process.env.MCP_OIDC_AUDIENCE?.trim() || 'mcp-gateway') {}
   private cachedKeys: OidcJwk[] | null = null;
@@ -184,6 +185,14 @@ export class OidcJwtVerifier {
     } catch {
       throw new Error('OIDC token is malformed');
     }
+  }
+
+  private requireIssuer() {
+    const value = resolveMcpOidcIssuer();
+    if (!value) {
+      throw new Error('OIDC_ISSUER is required');
+    }
+    return value;
   }
 
   private requireEnv(name: string) {

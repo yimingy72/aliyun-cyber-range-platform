@@ -94,16 +94,21 @@ const attempt = {
     },
   ],
 };
+function parseTestApiUrl(input: string) {
+  const url = new URL(input, 'http://localhost');
+  return { url, pathname: url.pathname.replace(/^\/api(?=\/|$)/, '') };
+}
+
 function respond(handler: (path: string, method: string, body: Record<string, unknown>, init: RequestInit) => unknown) {
   const calls = vi.fn(async (input: string, init: RequestInit = {}) => {
-    const url = new URL(input);
+    const { url, pathname } = parseTestApiUrl(input);
     const result = await handler(
-      url.pathname + url.search,
+      pathname + url.search,
       init.method ?? 'GET',
       typeof init.body === 'string' ? JSON.parse(init.body) : {},
       init,
     );
-    if (result === undefined) throw new Error(`未预期的请求 ${init.method ?? 'GET'} ${url.pathname}`);
+    if (result === undefined) throw new Error(`未预期的请求 ${init.method ?? 'GET'} ${pathname}`);
     if (result instanceof Response) return result;
     return new Response(JSON.stringify(result), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
@@ -164,7 +169,7 @@ it('normalizes an invalid task page and avoids reading tasks after losing its pe
   const calls = respond(path => path.includes('/tasks?') ? page([]) : undefined);
   const view = render(<TeacherTasks />);
   await screen.findByText('暂无班级任务。');
-  expect(new URL(calls.mock.calls[0][0]).searchParams.get('page')).toBe('1');
+  expect(parseTestApiUrl(calls.mock.calls[0][0]).url.searchParams.get('page')).toBe('1');
   mocks.grants = [];
   view.rerender(<TeacherTasks />);
   expect(screen.getByText('当前账号没有任务读取权限。')).toBeTruthy();
@@ -834,8 +839,8 @@ it('keeps the agenda window, authorized back link, task search and page through 
   expect(screen.getByRole('columnheader', { name: '已开卷人数' }).getAttribute('data-align')).toBe('left');
   expect(screen.getByRole('cell', { name: '网络协议复习试卷' })).toBeTruthy();
   expect(within(screen.getByRole('cell', { name: '2' })).getByTitle('开始过本任务的学员，多轮只计一次')).toBeTruthy();
-  const listUrl = new URL(calls.mock.calls[0][0]);
-  expect(listUrl.pathname).toBe('/admin/teaching/theory/tasks');
+  const { url: listUrl, pathname: listPathname } = parseTestApiUrl(calls.mock.calls[0][0]);
+  expect(listPathname).toBe('/admin/teaching/theory/tasks');
   expect(Object.fromEntries(listUrl.searchParams)).toMatchObject({
     scheduleDate: '2026-11-20', scheduleDays: '1', timeZone: 'Asia/Shanghai', page: '2', search: '网络',
   });
