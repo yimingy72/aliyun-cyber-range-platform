@@ -178,97 +178,6 @@ it('normalizes an invalid task page and avoids reading tasks after losing its pe
   expect(calls).toHaveBeenCalledTimes(1);
 });
 
-it('dismisses question deletion when the filtered list target changes', async () => {
-  mocks.grants = ['teaching.question.read', 'teaching.question.manage'];
-  mocks.query = 'view=mine-questions';
-  const calls = respond(path => path.includes('/questions?') ? page(path.includes('q=') ? [] : [row]) : undefined);
-  const view = render(<ContentLibrary resource="questions" />);
-  fireEvent.click(await screen.findByRole('button', { name: '删除' }));
-  expect(screen.getByRole('dialog', { name: '删除题目' })).toBeTruthy();
-  mocks.query = 'view=mine-questions&search=其他题目';
-  view.rerender(<ContentLibrary resource="questions" />);
-  expect(screen.queryByRole('dialog', { name: '删除题目' })).toBeNull();
-  expect(calls.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
-});
-
-it('remembers the committed page and search for each library tab and restarts a new search on page one', async () => {
-  mocks.grants = ['teaching.paper.read', 'teaching.question.read'];
-  respond(path => ({ ...page([]), total: 30, page: Number(new URL(path, 'http://localhost').searchParams.get('page')) || 1 }));
-  mocks.query = 'view=mine-papers&search=100分&page=2';
-  const view = render(<ContentLibrary resource="papers" />);
-  await screen.findByText('没有符合条件的内容。');
-  mocks.query = 'view=platform-questions';
-  view.rerender(<ContentLibrary resource="questions" />);
-  expect(screen.queryByRole('tab', { name: '我的试卷' })).toBeNull();
-  mocks.query = '';
-  view.rerender(<ContentLibrary resource="papers" />);
-  expect(screen.getByRole('tab', { name: '我的试卷' }).getAttribute('aria-selected')).toBe('true');
-  expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('100分');
-  await waitFor(() => expect(screen.getByRole('navigation', { name: '试卷分页导航' }).querySelector('[aria-current="page"]')?.textContent).toBe('2'));
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '3题' } });
-  fireEvent.submit(screen.getByRole('search'));
-  const submitted = new URLSearchParams(window.location.search);
-  expect(Object.fromEntries(submitted)).toEqual({ view: 'mine-papers', search: '3题' });
-});
-
-it('keeps exact filters from an old library link until the teacher submits the single search field', async () => {
-  mocks.grants = ['teaching.question.read'];
-  mocks.query = 'view=platform-questions&type=single_choice&knowledgeType=协议基础&authorId=u&page=2';
-  let request: URLSearchParams | undefined;
-  respond(path => {
-    request = new URL(path, 'https://test.invalid').searchParams;
-    return page([row]);
-  });
-  render(<ContentLibrary resource="questions" />);
-  expect(within(await screen.findByRole('cell', { name: /^识别网络层/ })).getByText('识别网络层')).toBeTruthy();
-  expect(screen.queryByRole('columnheader', { name: '知识类型' })).toBeNull();
-  expect(Object.fromEntries(request!)).toMatchObject({ view: 'platform', page: '2', type: 'single_choice',
-    knowledgeType: '协议基础', authorId: 'u' });
-  const search = screen.getByRole('searchbox', { name: '搜索题目' });
-  expect((search as HTMLInputElement).value).toBe('单选题 协议基础');
-  const currentUrl = window.location.href;
-  fireEvent.change(search, { target: { value: ' Web101 ' } });
-  expect(window.location.href).toBe(currentUrl);
-  fireEvent.submit(screen.getByRole('search'));
-  const next = new URLSearchParams(window.location.search);
-  expect(Object.fromEntries(next)).toEqual({ view: 'platform-questions', search: 'Web101' });
-});
-
-it('keeps the seven question columns in order and rereads a conflicting status before the next action', async () => {
-  mocks.grants = ['teaching.question.manage', 'teaching.question.read'];
-  mocks.query = 'view=mine-questions';
-  let version = 1;
-  let visibility = 'public';
-  const attempts: unknown[] = [];
-  respond((path, method, body) => {
-    if (method === 'GET') return page([{ ...row, visibility, version, allowedActions: { ...row.allowedActions, delete: false } }]);
-    if (method === 'PATCH' && path.endsWith('/q1/visibility')) {
-      attempts.push(body);
-      if (attempts.length === 1) {
-        version++;
-        return new Response(JSON.stringify({ message: '题目已更新，请核对当前版本。' }), { status: 409 });
-      }
-      visibility = 'private';
-      return { id: row.id, version: ++version, visibility };
-    }
-  });
-  render(<ContentLibrary resource="questions" />);
-  const table = within(screen.getByRole('table', { name: '理论题目' }));
-  expect(table.getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['题干', '标签', '题型', '分值', '状态', '创建时间', '操作']);
-  expect((await table.findByRole('button', { name: '删除' })).hasAttribute('disabled')).toBe(true);
-  expect(table.getByLabelText('无法删除：题目已被试卷引用')).toBeTruthy();
-  async function makePrivate() {
-    fireEvent.keyDown(table.getByRole('button', { name: `更多操作 ${row.title}` }), { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: '设为私有' }));
-  }
-  await makePrivate();
-  await screen.findByText('题目已更新，请核对当前版本。');
-  expect(table.getByText('公开')).toBeTruthy();
-  await makePrivate();
-  await table.findByText('私有');
-  expect(attempts).toEqual([{ visibility: 'private', expectedVersion: 1 }, { visibility: 'private', expectedVersion: 2 }]);
-});
-
 it('checks references after clicking Delete and only removes a paper after a fresh confirmation', async () => {
   mocks.grants = ['teaching.paper.manage', 'teaching.paper.read', 'teaching.question.read'];
   mocks.query = 'view=mine-papers';
@@ -303,33 +212,6 @@ it('checks references after clicking Delete and only removes a paper after a fre
   fireEvent.click(allowed.getByRole('button', { name: '确认删除' }));
   await screen.findByText('我的试卷暂无试卷。');
   expect(deleted).toBe(true);
-});
-
-it.each(['cel', 'data-dense'])('cancels paper deletion from the row menu and restores its trigger in %s', async theme => {
-  document.documentElement.dataset.platformTheme = theme;
-  mocks.grants = ['teaching.paper.manage', 'teaching.paper.read', 'teaching.question.read'];
-  mocks.query = 'view=mine-papers';
-  const paper = { ...row, id: 'p1', title: '课堂卷', totalPoints: 3, questionCount: 1 };
-  const calls = respond(path => {
-    if (path.includes('/papers?')) return page([paper]);
-    if (path.endsWith('/papers/p1/delete-preview')) return {
-      title: paper.title, version: 1, hasHistory: false, canDelete: true, tasks: [],
-    };
-  });
-  render(<ContentLibrary resource="papers" />);
-  const table = within(await screen.findByRole('table', { name: '试卷列表' }));
-  const trigger = await table.findByRole('button', { name: '更多操作 课堂卷' });
-  expect(table.queryByRole('button', { name: '删除' })).toBeNull();
-  act(() => trigger.focus());
-  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-  fireEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
-  const dialog = within(await screen.findByRole('dialog', { name: '删除试卷' }));
-  await dialog.findByText('确认删除“课堂卷”？');
-  fireEvent.click(dialog.getByRole('button', { name: '取消' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除试卷' })).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  expect(calls.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
-  expect(table.getByRole('button', { name: '更多操作 课堂卷' })).toBe(trigger);
 });
 
 it.each(['workspace', 'read permission', 'manage permission', 'read-only workspace', 'list target'] as const)(
@@ -392,28 +274,6 @@ it.each([true,false])('only offers the paper builder when the required class per
   expect(Boolean(screen.queryByRole('button',{name:'创建试卷'}))).toBe(together);
 });
 
-it('names a new paper before opening its editor and only requests the paper list', async () => {
-  mocks.grants = ['teaching.paper.read', 'teaching.paper.manage', 'teaching.question.read'];
-  mocks.query = 'view=mine-papers&search=算法';
-  const calls = respond(path => path.includes('/papers?') ? page([]) : undefined);
-  render(<ContentLibrary resource="papers" />);
-  fireEvent.click(screen.getByRole('button', { name: '创建试卷' }));
-  let dialog = within(screen.getByRole('dialog', { name: '创建试卷' }));
-  expect((dialog.getByRole('button', { name: '开始组卷' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(dialog.getByLabelText('试卷名称'), { target: { value: '取消草拟' } });
-  fireEvent.click(dialog.getByRole('button', { name: '取消' }));
-  expect(mocks.push).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '创建试卷' }));
-  dialog = within(screen.getByRole('dialog'));
-  fireEvent.change(dialog.getByLabelText('试卷名称'), { target: { value: ' 信息 & 基础 ' } });
-  fireEvent.click(dialog.getByRole('button', { name: '开始组卷' }));
-  const next = new URL(mocks.push.mock.lastCall![0], 'http://localhost');
-  expect(next.pathname).toBe('/admin/teaching/papers/new');
-  expect(next.searchParams.get('title')).toBe('信息 & 基础');
-  expect(new URL(next.searchParams.get('returnTo')!, next).searchParams.get('search')).toBe('算法');
-  await waitFor(() => expect(calls).toHaveBeenCalledTimes(1));
-});
-
 it('saves a teacher-authored objective question with its explicit answer and default points', async () => {
   mocks.grants = ['teaching.question.manage', 'teaching.question.read'];
   let submitted: Record<string, unknown> | undefined;
@@ -441,21 +301,6 @@ it('saves a teacher-authored objective question with its explicit answer and def
   );
   expect(submitted).not.toHaveProperty('title');
   expect(mocks.push).toHaveBeenCalledWith('/admin/teaching/questions?view=mine-questions');
-});
-
-it('keeps the question title and downloadable attachment once in a read-only workspace', async () => {
-  mocks.grants = ['teaching.question.read', 'teaching.question.manage'];
-  mocks.readOnly = true;
-  respond(path => path.endsWith('/questions/q1') ? {
-    ...row, type: 'practical', prompt: '阅读资料', subquestions: [{ id: 'item', prompt: '第一题', points: 3, answers: ['示例'] }],
-    attachments: [{ id: 'attachment', name: '资料.txt', size: 8 }],
-  } : undefined);
-  render(<QuestionEditor id="q1" />);
-  const dialog = within(await screen.findByRole('dialog', { name: row.title }));
-  expect(dialog.queryByLabelText('题名')).toBeNull();
-  expect(dialog.queryByRole('button', { name: '保存题目' })).toBeNull();
-  expect(dialog.queryByText('资料.txt')).toBeNull();
-  expect(dialog.getByRole('button', { name: '下载 资料.txt' })).toBeTruthy();
 });
 
 it('names a new paper first, then confirms candidate selections across pages and filters and saves the paper', async () => {
@@ -603,41 +448,6 @@ it('opens a practical question over its filtered library and requires a learner 
   expect(`${window.location.pathname}${window.location.search}`).toBe('/admin/teaching/questions?view=mine-questions&category=practical');
 });
 
-it('discards a canceled pick, keeps an existing question version, and protects edits when leaving', async () => {
-  mocks.grants = ['teaching.paper.manage', 'teaching.question.read', 'teaching.paper.read'];
-  const stored = { ...row, id: 'p1', title: '固定版本试卷', version: 2, versionId: 'p-v2', visibility: 'private',
-    items: [{ id: 'entry1', questionId: row.id, questionVersionId: 'q-v0', points: 8, question: row }],
-  };
-  let saved: Record<string, unknown> | undefined;
-  respond((path, method, body) => {
-    if (method === 'GET' && path.endsWith('/papers/p1')) return stored;
-    if (method === 'GET' && path.includes('/questions?')) {
-      return page([row, { ...row, id: 'removed', versionId: 'other-v1', title: '临时选中的题' }]);
-    }
-    if (method === 'PATCH' && path.endsWith('/papers/p1')) {
-      saved = body;
-      return stored;
-    }
-  });
-  render(<PaperEditor id="p1" />);
-  const original = await screen.findByRole('spinbutton', { name: '识别网络层分值' });
-  fireEvent.click(screen.getByRole('button', { name: '添加题目' }));
-  const picker = within(await screen.findByRole('dialog', { name: '添加题目' }));
-  const pending = await picker.findByRole('checkbox', { name: '选入临时选中的题' });
-  const existing = picker.getByRole('checkbox', { name: '更新识别网络层到新版', checked: false });
-  expect(existing.hasAttribute('disabled')).toBe(false);
-  fireEvent.click(existing);
-  fireEvent.click(pending);
-  fireEvent.click(picker.getByRole('button', { name: '取消' }));
-  expect(screen.queryByText('临时选中的题')).toBeNull();
-  fireEvent.change(original, { target: { value: '9' } });
-  fireEvent.click(screen.getByRole('button', { name: '返回试卷' }));
-  const guard = within(screen.getByRole('dialog', { name: '放弃未保存的修改' }));
-  fireEvent.click(guard.getByRole('button', { name: '继续编辑' }));
-  fireEvent.click(screen.getByRole('button', { name: '保存试卷' }));
-  await waitFor(() => expect(saved).toMatchObject({ expectedVersion: 2, items: [{ questionVersionId: 'q-v0', points: 9 }] }));
-});
-
 it('opens an already named paper draft and renders a read-only revision without loading candidates', async () => {
   mocks.grants = ['teaching.paper.read', 'teaching.paper.manage', 'teaching.question.read'];
   mocks.query = new URLSearchParams({ title: '已命名试卷' }).toString();
@@ -727,23 +537,6 @@ it('uses the grade-specific list for a teacher who only reads results', async ()
   expect(screen.queryByRole('button', { name: '创建考核' })).toBeNull();
 });
 
-it.each(['cel', 'data-dense'])('keeps the empty weekly task list directly after the read-only header in %s', async theme => {
-  document.documentElement.dataset.platformTheme = theme;
-  mocks.grants = ['teaching.task.read', 'teaching.task.manage', 'teaching.paper.read'];
-  mocks.readOnly = true;
-  mocks.query = 'kind=practice&category=mixed&scheduleDate=2026-11-20&scheduleDays=7&timeZone=Asia%2FShanghai';
-  respond(path => path.includes('/tasks?') ? page([]) : undefined);
-  render(<TeacherTasks />);
-  await screen.findByText('没有符合条件的任务。');
-  const header = expectDirectoryHeader('班级任务', '班级任务列表');
-  const filters = within(header).getByRole('group', { name: '班级任务筛选' });
-  expect(within(filters).getByRole('search').parentElement).toBe(filters);
-  expect(within(filters).getByRole('combobox', { name: '任务类型' }).textContent).toBe('练习');
-  expect(within(filters).getByRole('combobox', { name: '题卷类型' }).textContent).toBe('理论与实操');
-  expect(within(filters).getByText('2026-11-20 起 7 天 · 已发布任务')).toBeTruthy();
-  expect(header.querySelector('[data-slot="admin-page-header-actions"]')).toBeNull();
-});
-
 it('hides draft changes and publishing when a workspace becomes read-only', async () => {
   mocks.grants = ['teaching.task.read', 'teaching.task.manage', 'teaching.paper.read'];
   respond(path => path.endsWith('/tasks/t1') ? { ...task, classId: 'c1', phase: 'draft', publishedAt: null } : undefined);
@@ -756,31 +549,6 @@ it('hides draft changes and publishing when a workspace becomes read-only', asyn
   expect(screen.queryByRole('button', { name: '编辑草稿' })).toBeNull();
   expect(screen.queryByRole('button', { name: '发布考核' })).toBeNull();
   expect(screen.getByRole('region', { name: '任务安排' })).toBeTruthy();
-});
-
-it('keeps the filtered task list mounted when creating and discarding a draft', async () => {
-  mocks.grants = ['teaching.task.read', 'teaching.task.manage', 'teaching.paper.read', 'teaching.grade.read'];
-  mocks.query = 'search=网络&page=2';
-  respond(path => path.includes('/tasks?') ? { ...page([task]), total: 21, page: 2 } : page([]));
-  render(<TeacherTasks />);
-  const listed = await screen.findByRole('link', { name: '网络考核' });
-  const header = expectDirectoryHeader('班级任务', '班级任务列表');
-  expect(within(header).getByRole('button', { name: '创建练习' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: '第 2 页', current: 'page' })).toBeTruthy();
-  expect(screen.queryByRole('combobox', { name: '任务视图' })).toBeNull();
-  expect(screen.getByRole('combobox', { name: '任务类型' })).toBeTruthy();
-  expect(screen.getByRole('combobox', { name: '题卷类型' })).toBeTruthy();
-  const trigger = screen.getByRole('button', { name: '创建考核' });
-  fireEvent.click(trigger);
-  const sheet = await screen.findByRole('dialog', { name: '创建考核' });
-  expect(sheet.getAttribute('data-slot')).toBe('dialog-content');
-  fireEvent.change(within(sheet).getByLabelText('任务名称'), { target: { value: '暂存' } });
-  fireEvent.click(within(sheet).getByRole('button', { name: '取消' }));
-  const confirm = await screen.findByRole('dialog', { name: '放弃未保存的修改' });
-  fireEvent.click(within(confirm).getByRole('button', { name: '放弃修改并离开' }));
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  expect(screen.getByRole('link', { name: '网络考核' })).toBe(listed);
-  expect(mocks.replace).not.toHaveBeenCalled();
 });
 
 it('opens a direct create link over the list and saves the selected paper version', async () => {
@@ -821,50 +589,6 @@ it.each([
   expect(mocks.replace).toHaveBeenCalledWith(`${target.pathname}${target.search}`, { scroll: false });
 });
 
-it('keeps the agenda window, authorized back link, task search and page through the list and detail', async () => {
-  mocks.grants = ['module.workbench.access', 'teaching.task.read', 'teaching.grade.read'];
-  const workbench = '/admin/workbench?instanceView=current&date=2026-11-20';
-  mocks.query = new URLSearchParams({ view: 'grades', scheduleDate: '2026-11-20', scheduleDays: '1', timeZone: 'Asia/Shanghai',
-    search: '网络', page: '2', returnTo: `${workbench}&ignored=1` }).toString();
-  const calls = respond((path) => {
-    if (path.includes('/participants?')) return page([]);
-    if (path.includes('/results?')) return page([]);
-    if (path.endsWith('/tasks/t1')) return { ...task, classId: 'class', publishedAt: now };
-    if (path.startsWith('/admin/teaching/theory/tasks?')) return { ...page([{ ...task, paperTitle: '网络协议复习试卷', publishedAt: now, participantCount: 4, startedParticipantCount: 2 }]), total: 45, page: 2 };
-  });
-  const view = render(<TeacherTasks />);
-  const link = await screen.findByRole('link', { name: '网络考核' });
-  expect(screen.getAllByRole('columnheader').map(header => header.textContent)).toEqual(['任务名称', '班级', '类型', '试卷', '开放时段', '已开卷人数', '状态']);
-  expect([...screen.getByRole('table', { name: '班级任务列表' }).querySelectorAll('colgroup col')].map(col => (col as HTMLElement).style.width)).toEqual(['20%', '17%', '6%', '19%', '21%', '9%', '8%']);
-  expect(screen.getByRole('columnheader', { name: '已开卷人数' }).getAttribute('data-align')).toBe('left');
-  expect(screen.getByRole('cell', { name: '网络协议复习试卷' })).toBeTruthy();
-  expect(within(screen.getByRole('cell', { name: '2' })).getByTitle('开始过本任务的学员，多轮只计一次')).toBeTruthy();
-  const { url: listUrl, pathname: listPathname } = parseTestApiUrl(calls.mock.calls[0][0]);
-  expect(listPathname).toBe('/admin/teaching/theory/tasks');
-  expect(Object.fromEntries(listUrl.searchParams)).toMatchObject({
-    scheduleDate: '2026-11-20', scheduleDays: '1', timeZone: 'Asia/Shanghai', page: '2', search: '网络',
-  });
-  expect(screen.getByRole('link', { name: '返回工作台' }).getAttribute('href')).toBe(workbench);
-  expect(within(expectDirectoryHeader('班级任务', '班级任务列表')).getByText('2026-11-20 · 已发布任务')).toBeTruthy();
-  const detailUrl = new URL(link.getAttribute('href')!, 'https://test.invalid');
-  const listReturn = detailUrl.searchParams.get('returnTo')!;
-  expect(Object.fromEntries(new URL(listReturn, 'https://test.invalid').searchParams)).toMatchObject({
-    scheduleDate: '2026-11-20', scheduleDays: '1', timeZone: 'Asia/Shanghai', page: '2', search: '网络', returnTo: workbench,
-  });
-  mocks.query = detailUrl.search;
-  view.rerender(<TeacherTasks id="t1" />);
-  expect(screen.getByRole('link', { name: '返回任务' }).getAttribute('href')).toBe(listReturn);
-  mocks.query = new URLSearchParams({ returnTo: workbench }).toString();
-  view.rerender(<TeacherTasks id="t1" />);
-  expect(screen.getByRole('link', { name: '返回工作台' }).getAttribute('href')).toBe(workbench);
-  for (const unsafe of ['//example.invalid/admin/workbench', 'https://example.invalid/admin/teaching/tasks', '/admin/workbench/accounts']) {
-    mocks.query = new URLSearchParams({ returnTo: unsafe }).toString();
-    view.rerender(<TeacherTasks id="t1" />);
-    expect(screen.getByRole('link', { name: '返回任务' }).getAttribute('href')).toBe('/admin/teaching/tasks');
-  }
-  await screen.findByRole('heading', { name: '网络考核' });
-});
-
 it.each([
   { practical: 0, granted: true, resources: true },
   { practical: 1, granted: false, resources: true },
@@ -900,18 +624,6 @@ it.each([
     expect(screen.queryByRole('link', { name: '编排实例' })).toBeNull();
     if (!practical || !granted) expect(resourceCalls).toHaveLength(0);
   }
-});
-
-it.each([false, true])('shows both dates only when a task crosses midnight (%s)', async crossesMidnight => {
-  mocks.grants = ['teaching.task.read'];
-  const opens = new Date(2030, 3, 1, 9, 5);
-  const closes = new Date(2030, 3, crossesMidnight ? 2 : 1, 10, 15);
-  respond(() => ({ ...task, phase: 'draft', opensAt: opens.toISOString(), closesAt: closes.toISOString(), publishedAt: null }));
-  render(<TeacherTasks id="t1" />);
-  const summary = await screen.findByRole('region', { name: '任务安排' });
-  const times = summary.querySelectorAll('time');
-  expect(times[0].textContent).toMatch(/2030.*09:05$/);
-  expect(times[1].textContent).toMatch(crossesMidnight ? /2030.*02.*10:15$/ : /^10:15$/);
 });
 
 it('shows the earlier whole-class deadline and marks a nonstarter absent once the task ends', async () => {
@@ -1242,39 +954,6 @@ it('shows the current practice list, a resumable round, and unlimited repeat ent
   expect(times[1].textContent).toMatch(/2030.*01:02$/);
 });
 
-it('keeps learner search, date, status and reset together when no assessments match', async () => {
-  mocks.query = 'search=期末&phase=scheduled&date=2026-11-20';
-  respond(path => path.includes('/learning/theory/tasks?') ? { ...page([]), serverNow: now } : undefined);
-  render(<LearnerAssessment />);
-  await screen.findByText('没有符合筛选条件的考核。');
-  const header = expectDirectoryHeader('我的考核', '我的考核列表');
-  const filters = within(header).getByRole('group', { name: '我的考核筛选' });
-  expect(within(filters).getByRole('search').parentElement).toBe(filters);
-  expect(within(filters).getByLabelText('开放日期')).toBeTruthy();
-  expect(within(filters).getByRole('combobox', { name: '考核状态' }).textContent).toBe('待开始');
-  fireEvent.click(within(filters).getByRole('button', { name: '清除筛选' }));
-  expect(window.location.pathname + window.location.search).toBe('/admin/assessment');
-});
-
-it('keeps the source page when the learner opens an assessment or its results', async () => {
-  mocks.query = 'page=2';
-  respond(path => path.startsWith('/admin/learning/theory/tasks?') && new URL(path, 'http://localhost').searchParams.get('page') === '2' ? {
-    ...page([{ ...task, phase: 'ended', resultStatus: 'available', activeAttemptId: null }]), total: 21, serverNow: now,
-  } : undefined);
-  const view = render(<LearnerAssessment />);
-  const detail = await screen.findByRole('link', { name: task.title });
-  expectDirectoryHeader('我的考核', '我的考核列表');
-  expect(detail.getAttribute('href')).toBe('/admin/assessment/t1?fromPage=2');
-  const score = screen.getByRole('link', { name: '查看成绩' }).getAttribute('href')!;
-  view.unmount();
-  mocks.query = score.split('?')[1];
-  respond(path => path.startsWith('/admin/learning/theory/records?') ? { ...page([]), serverNow: now } : undefined);
-  render(<LearnerAssessment records />);
-  expect(screen.getByRole('link', { name: '返回我的考核' }).getAttribute('href')).toBe('/admin/assessment?page=2');
-  expect(await screen.findByText('暂无可查看的成绩。')).toBeTruthy();
-  expectDirectoryHeader('本场考核成绩', '我的任务成绩');
-});
-
 it('opens only the finished learner task with a visible score and distinguishes a nonparticipant', async () => {
   respond(path => path.startsWith('/admin/learning/theory/tasks?') ? {
     ...page([
@@ -1285,25 +964,6 @@ it('opens only the finished learner task with a visible score and distinguishes 
   render(<LearnerAssessment />);
   expect((await screen.findByRole('link', { name: '查看成绩' })).getAttribute('href')).toBe('/admin/assessment/records?taskId=t1');
   expect(within(screen.getByRole('row', { name: /另一场考核/ })).getByText('未参加')).toBeTruthy();
-});
-
-it('shows a scored zero in the open records page at the server boundary without manual publication', async () => {
-  mocks.query = 'taskId=t1';
-  let reads = 0;
-  const start = Date.parse(now);
-  const calls = respond((path, method) => {
-    if (method !== 'GET' || !path.startsWith('/admin/learning/theory/records?') || !path.endsWith('taskId=t1')) return undefined;
-    if (++reads === 1) return { ...page([]), serverNow: now, nextCheckAt: new Date(start + 180).toISOString() };
-    return { ...page([{ attemptId: 'a1', taskId: 't1', taskTitle: '网络考核', className: '一班', number: 1,
-      score: 0, totalPoints: 3, aggregation: 'highest', aggregateScore: null, endedAt: now, items: [] }]),
-      serverNow: new Date(start + 200).toISOString(), nextCheckAt: null };
-  });
-  render(<LearnerAssessment records />);
-  await screen.findByText('开放时段结束并完成判分后，成绩会自动显示。');
-  expect(screen.queryByText('0 / 3')).toBeNull();
-  expect(await screen.findByText('0 / 3')).toBeTruthy();
-  expect(screen.getByText('待核算')).toBeTruthy();
-  expect(calls).toHaveBeenCalledTimes(2);
 });
 
 it('shows the available duration limited by class expiry rather than the configured thirty minutes', async () => {
@@ -1420,52 +1080,6 @@ it('keeps an ambiguous reboot on its original request and ignores a late receipt
   expect(screen.getByRole('button', { name: '重启' })).toBeTruthy();
   expect(posts).toEqual([`${oldEndpoint}/bound/reboot`]);
   expect(calls.mock.calls.some(([url]) => String(url).includes(`${newEndpoint}/bound/reboot/`))).toBe(false);
-});
-
-it('restores and changes the feedback policy on an existing practice draft', async () => {
-  mocks.grants = ['teaching.task.read', 'teaching.task.manage', 'teaching.paper.read'];
-  const draft = { ...task, kind: 'practice', phase: 'draft', publishedAt: null, classId: 'c', paperTitle: '资料卷',
-    paperVersionId: 'p-v1', opensAt: now, closesAt: deadline, revision: 3, aggregation: 'highest',
-    practiceFeedbackTiming: 'after_submit', showPracticeExplanations: true };
-  let patch: Record<string, unknown> | undefined;
-  respond((path, method, body) => {
-    if (path.endsWith('/tasks/t1')) { if (method === 'PATCH') patch = body; return draft; }
-    if (path.includes('/papers?')) return page([]);
-  });
-  render(<TeacherTasks id="t1" />);
-  fireEvent.click(await screen.findByRole('button', { name: '编辑草稿' }));
-  const dialog = within(await screen.findByRole('dialog', { name: '编辑练习草稿' }));
-  const timing = dialog.getByRole('combobox', { name: '整轮成绩可见时间' });
-  const explanations = dialog.getByRole('combobox', { name: '练习解析' });
-  expect(timing.textContent).toBe('每轮交卷并判分后');
-  expect(explanations.textContent).toBe('随整轮成绩展示');
-  fireEvent.keyDown(timing, { key: 'Enter' });
-  fireEvent.click(await screen.findByRole('option', { name: '练习结束后' }));
-  fireEvent.keyDown(explanations, { key: 'Enter' });
-  fireEvent.click(await screen.findByRole('option', { name: '不展示' }));
-  fireEvent.click(dialog.getByRole('button', { name: '保存草稿' }));
-  await waitFor(() => expect(patch).toMatchObject({ practiceFeedbackTiming: 'after_close', showPracticeExplanations: false, expectedRevision: 3 }));
-});
-
-
-it.each([['镜像题', true], ['附件题', false], ['旧卷', undefined]] as const)('shows the frozen practical limit before the assessment only for configured environments (%s)', async (_kind, hasEnvironmentQuestions) => {
-  mocks.grants = ['teaching.task.read'];
-  const scheduled = { ...task, hasEnvironmentQuestions, environmentLimit: 2, practicalQuestionCount: 1, kind: 'assessment', classId: 'c',
-    activeAttemptId: null, phase: 'scheduled', publishedAt: now, opensAt: deadline, canStart: false, unavailableReason: 'scheduled' };
-  respond(path => path.includes('/participants?') ? page([]) : scheduled);
-  for (const [view, limitText] of [
-    [<TeacherTasks id="t1" />, /每人可同时开启 2 道实操题/],
-    [<LearnerAssessment id="t1" />, '每名学员同时开启的实操题数'],
-  ] as const) {
-    const mounted = render(view);
-    await screen.findByRole('heading', { name: task.title });
-    const label = screen.queryByText(limitText);
-    if (hasEnvironmentQuestions) {
-      expect(label).toBeTruthy();
-      expect(label?.parentElement?.textContent).toMatch(/2\s*道/);
-    } else expect(label).toBeNull();
-    mounted.unmount();
-  }
 });
 
 

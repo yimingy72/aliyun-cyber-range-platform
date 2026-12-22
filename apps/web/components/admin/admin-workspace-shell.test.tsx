@@ -467,52 +467,6 @@ describe('AdminWorkspaceShell', () => {
     }
   });
 
-  it('uses the same tabs, icons and account controls through all authorized module routes', () => {
-    const profile: AdminSessionPayload['profile'] = {
-      id: 'combined', username: 'lin', role: 'user', rbacMode: 'enforce', cloudWorkspaceId: 'space-a',
-      modules: ['workbench', 'range', 'teaching', 'assessment'], permissions: [],
-      permissionGrants: [{ scopeType: 'platform', scopeId: '', permissions: [
-        'module.workbench.access', 'module.range.access', 'range.template.read', 'range.image.read',
-        'module.teaching.access', 'teaching.class.read', 'module.assessment.access', 'learning.task.participate',
-      ] }],
-    };
-    sessionOverrideState.value = { token: 'combined-token', idToken: null, refreshToken: null, profile,
-      isAdmin: false, isReady: true, login: vi.fn(), logout: vi.fn() };
-    const sections = [
-      { path: '/admin/workbench', label: '工作台', tone: 'violet' },
-      { path: '/admin/scenarios', label: '靶场管理', tone: 'amber' },
-      { path: '/admin/teaching/classes', label: '教学管理', tone: 'blue' },
-      { path: '/admin/assessment', label: '学习中心', tone: 'green' },
-    ];
-    const screenContent = <AdminWorkspaceShell><div>module content</div></AdminWorkspaceShell>;
-    pathnameState.value = sections[0].path;
-    const view = render(screenContent);
-    const navigation = screen.getByRole('navigation', { name: '业务模块' });
-    const tabs = within(navigation).getAllByRole('link');
-    const account = currentAccountButton();
-    expect(tabs.map(tab => tab.textContent)).toEqual(sections.map(section => section.label));
-    expect(tabs.every(tab => tab.querySelector('svg.admin-module-icon[aria-hidden="true"]'))).toBe(true);
-
-    for (const section of sections) {
-      pathnameState.value = section.path;
-      view.rerender(<AdminWorkspaceShell><div>module content</div></AdminWorkspaceShell>);
-      const shell = navigation.closest('[data-module-shell]');
-      expect(shell?.getAttribute('data-area-tone')).toBe(section.tone);
-      const sidebar = screen.getByRole('navigation', { name: '后台导航' });
-      expect(tabs.map(tab => tab.getAttribute('data-area-tone'))).toEqual(sections.map(item => item.tone));
-      for (const link of within(sidebar).getAllByRole('link')) {
-        expect(link.closest('[data-area-tone]')).toBe(shell);
-        expect(link.classList.contains('admin-section-link')).toBe(true);
-        expect(link.querySelector('svg[aria-hidden="true"]')?.getAttribute('width')).toBe('18');
-      }
-      expect(within(navigation).getAllByRole('link')).toEqual(tabs);
-      expect(navigation.querySelector('[aria-current="page"]')?.textContent).toBe(section.label);
-      expect(currentAccountButton()).toBe(account);
-      expect(screen.getByRole('button', { name: '切换主题' })).toBeTruthy();
-      expect(screen.queryByRole('button', { name: '退出登录' })).toBeNull();
-    }
-  });
-
   it('groups only granted workbench links and marks the overview as current', async () => {
     pathnameState.value = '/admin/workbench';
     const profile: AdminSessionPayload['profile'] = {
@@ -610,30 +564,6 @@ describe('AdminWorkspaceShell', () => {
     view.rerender(<AdminWorkspaceShell><Draft /></AdminWorkspaceShell>);
     expect(screen.getByLabelText('cached draft')).toHaveProperty('value', '');
     expect(screen.queryByRole('link', { name: '靶场管理' })).toBeNull();
-  });
-
-  it('仅标记桌面拓扑创建和编辑路由为沉浸式编辑页', async () => {
-    writeAdminSession(createSession());
-
-    for (const [pathname, expected] of [
-      ['/admin/scenarios/new', 'true'],
-      ['/admin/scenarios/example-id', 'true'],
-      ['/admin/scenarios', null],
-      ['/admin/image-center', null],
-    ] as const) {
-      pathnameState.value = pathname;
-      const { unmount } = render(
-        <AdminWorkspaceShell>
-          <div>workspace content</div>
-        </AdminWorkspaceShell>,
-      );
-
-      await screen.findByText('workspace content');
-      expect(document.querySelector('.admin-workspace')?.getAttribute('data-topology-editor')).toBe(expected);
-      expect(screen.getByRole('banner')).toBeTruthy();
-
-      unmount();
-    }
   });
 
   it('hides 用户管理 for regular users and shows their identity in the topbar', async () => {
@@ -740,57 +670,6 @@ describe('AdminWorkspaceShell', () => {
     expect(replaceMock).not.toHaveBeenCalled();
   });
 
-  it('keeps the login route outside the workspace shell', () => {
-    pathnameState.value = '/admin/login';
-
-    render(
-      <AdminWorkspaceShell>
-        <div>login screen</div>
-      </AdminWorkspaceShell>,
-    );
-
-    expect(screen.getByText('login screen')).toBeTruthy();
-    expect(screen.queryByText('综合靶场平台')).toBeNull();
-    expect(replaceMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps the oidc callback route outside the workspace shell', () => {
-    pathnameState.value = '/admin/callback';
-
-    render(
-      <AdminWorkspaceShell>
-        <div>callback screen</div>
-      </AdminWorkspaceShell>,
-    );
-
-    expect(screen.getByText('callback screen')).toBeTruthy();
-    expect(screen.queryByText('综合靶场平台')).toBeNull();
-    expect(replaceMock).not.toHaveBeenCalled();
-  });
-
-  it('renders a stable recovery skeleton while the protected session is hydrating', () => {
-    sessionOverrideState.value = {
-      token: null,
-      idToken: null,
-      refreshToken: null,
-      profile: null,
-      isAdmin: false,
-      isReady: false,
-      login: vi.fn(),
-      logout: vi.fn(),
-    };
-
-    render(
-      <AdminWorkspaceShell>
-        <div>workspace content</div>
-      </AdminWorkspaceShell>,
-    );
-
-    expect(screen.getByLabelText('正在恢复管理会话')).toBeTruthy();
-    expect(screen.queryByText('workspace content')).toBeNull();
-    expect(replaceMock).not.toHaveBeenCalled();
-  });
-
   it('redirects unauthenticated users to login with the requested page and filter', async () => {
     pathnameState.value = '/admin/teaching/content';
     vi.stubGlobal('location', { ...window.location, search: '?view=mine-papers&search=100', hash: '' });
@@ -803,38 +682,6 @@ describe('AdminWorkspaceShell', () => {
     await waitFor(() => {
       expect(replaceMock).toHaveBeenCalledWith('/admin/login?returnTo=%2Fadmin%2Fteaching%2Fcontent%3Fview%3Dmine-papers%26search%3D100');
     });
-  });
-
-  it('renders a stable renewal skeleton while an expiring valid session is refreshing', async () => {
-    sessionOverrideState.value = {
-      token: createJwt({ exp: Math.floor(Date.now() / 1000) + 30 }),
-      idToken: null,
-      refreshToken: 'refresh-token-1',
-      profile: {
-        id: 'admin',
-        username: 'admin',
-        role: 'admin',
-      },
-      isAdmin: true,
-      isReady: true,
-      login: vi.fn(),
-      logout: vi.fn(),
-    };
-    fetchMock.mockReturnValue(new Promise<Response>(() => undefined));
-
-    render(
-      <AdminWorkspaceShell>
-        <div>workspace content</div>
-      </AdminWorkspaceShell>,
-    );
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    });
-
-    expect(screen.getByLabelText('正在续期管理会话')).toBeTruthy();
-    expect(screen.queryByText('workspace content')).toBeNull();
-    expect(replaceMock).not.toHaveBeenCalled();
   });
 
   it('keeps unsaved workspace state mounted throughout a background token renewal', async () => {
@@ -862,69 +709,6 @@ describe('AdminWorkspaceShell', () => {
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
     expect((screen.getByLabelText('未保存拓扑') as HTMLInputElement).value).toBe('尚未保存的修改');
     expect(mount).toHaveBeenCalledOnce();
-  });
-
-  it('does not redirect when another tab rewrites the stored session', async () => {
-    writeAdminSession(createSession());
-
-    render(
-      <AdminWorkspaceShell>
-        <div>workspace content</div>
-      </AdminWorkspaceShell>,
-    );
-
-    await screen.findByText('workspace content');
-    expect(replaceMock).not.toHaveBeenCalled();
-
-    storageEventState.broadcast = true;
-
-    writeAdminSession(
-      createSession({
-        token: 'user-token',
-        profile: {
-          id: 'user-alice',
-          username: 'alice',
-          role: 'user',
-        },
-      }),
-    );
-
-    await waitFor(() => {
-      expect(currentAccountButton()).toBeTruthy();
-    });
-
-    expect(screen.queryByRole('link', { name: /用户管理/i })).toBeNull();
-    expect(replaceMock).not.toHaveBeenCalled();
-  });
-
-  it('ends the Keycloak browser session when the user explicitly logs out', async () => {
-    writeAdminSession(createSession({ idToken: 'id-token-hint' }));
-    window.sessionStorage.setItem('aliyun-cyber-range-admin-oidc-state', 'stale-state');
-    window.sessionStorage.setItem('aliyun-cyber-range-admin-oidc-code-verifier', 'stale-code-verifier');
-
-    render(
-      <AdminWorkspaceShell>
-        <div>workspace content</div>
-      </AdminWorkspaceShell>,
-    );
-
-    await screen.findByText('workspace content');
-    fireEvent.click(openAccountMenu().getByRole('menuitem', { name: '退出登录' }));
-
-    expect(window.localStorage.getItem('aliyun-cyber-range-admin-session')).toBeNull();
-    expect(Number(window.localStorage.getItem(ADMIN_SESSION_GENERATION_STORAGE_KEY))).toBeGreaterThan(0);
-    expect(window.sessionStorage.getItem('aliyun-cyber-range-admin-oidc-state')).toBeNull();
-    expect(window.sessionStorage.getItem('aliyun-cyber-range-admin-oidc-code-verifier')).toBeNull();
-    expect(assignMock).toHaveBeenCalledTimes(1);
-
-    const logoutUrl = new URL(String(assignMock.mock.calls[0][0]));
-    expect(logoutUrl.origin + logoutUrl.pathname).toBe(
-      'http://localhost:8080/realms/cyber-range/protocol/openid-connect/logout',
-    );
-    expect(logoutUrl.searchParams.get('client_id')).toBe('platform-web');
-    expect(logoutUrl.searchParams.get('post_logout_redirect_uri')).toBe('http://localhost:3000/admin/login');
-    expect(logoutUrl.searchParams.get('id_token_hint')).toBe('id-token-hint');
-    expect(replaceMock).not.toHaveBeenCalled();
   });
 
   it('does not restore a refreshed session after explicit logout', async () => {

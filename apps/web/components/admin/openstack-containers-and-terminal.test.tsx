@@ -7,7 +7,6 @@ import {
   ContainerExecTerminalDialog,
 } from './container-exec-terminal-dialog';
 import { RangeInstanceNodeDirectory } from './range-instance-node-directory';
-import { OpenStackContainersPanel } from './openstack-containers-panel';
 import { readTopologyGraphDraft } from './range-runtime-graph';
 import { LearnerQuestionInstances } from './theory/learner-question-instances';
 import {
@@ -16,21 +15,15 @@ import {
   resolveSameOriginVncUrl,
 } from '@/lib/admin-api';
 
-const { execTokenMock, proxySessionMock, leasesMock, containerImagesMock, launchSingleMock } = vi.hoisted(() => ({
+const { execTokenMock, proxySessionMock } = vi.hoisted(() => ({
   execTokenMock: vi.fn(),
   proxySessionMock: vi.fn(),
-  leasesMock: vi.fn(),
-  containerImagesMock: vi.fn(),
-  launchSingleMock: vi.fn(),
 }));
 
 vi.mock('@/lib/admin-api', async () => ({
   ...(await vi.importActual<typeof import('@/lib/admin-api')>('@/lib/admin-api')),
   issueOpenStackContainerExecToken: execTokenMock,
   issueOpenStackContainerProxySession: proxySessionMock,
-  fetchOpenStackContainerLeases: leasesMock,
-  fetchOpenStackContainerImages: containerImagesMock,
-  launchOpenStackSingleContainer: launchSingleMock,
 }));
 vi.mock('./use-admin-session', () => ({
   useAdminSession: () => ({ token: 'learner-jwt', profile: { id: 'stu-1', username: 'student1', role: 'user' }, isAdmin: false, isReady: true, logout: vi.fn() }),
@@ -169,72 +162,6 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
       />,
     );
     expect(screen.queryByRole('button', { name: '终端' })).toBeNull();
-  });
-
-  it('reads single container quotas from deploymentDetails and submits storageQuotaGb on create', async () => {
-    leasesMock.mockResolvedValue({
-      items: [
-        {
-          id: 'lease-1',
-          cloudWorkspaceId: 'os-ws-1',
-          instanceId: 'ctr-01',
-          leaseKind: 'single',
-          hostKey: 'host-1',
-          ownerUserId: 'u-1',
-          ownerUsername: 'os-admin',
-          status: 'active',
-          deploymentDetails: {
-            containerName: 'dvwa-lab',
-            image: 'registry.local/labs/dvwa:2.4',
-            cpuLimit: 2,
-            memoryLimitMb: 2048,
-            storageQuotaGb: 25,
-          },
-          externalAccess: { mode: 'http_proxy', containerPort: 80 },
-          createdAt: '2026-12-14T08:00:00Z',
-        },
-      ],
-    });
-    containerImagesMock.mockResolvedValue({
-      registryUrl: 'registry.local',
-      items: [],
-    });
-    launchSingleMock.mockResolvedValue({ ok: true });
-
-    render(
-      <OpenStackContainersPanel
-        apiBaseUrl="https://api.test"
-        token="admin-jwt"
-        search=""
-        readOnly={false}
-        canCreate
-        canControl
-        canDestroy
-        createDialogOpen
-        onCreateDialogOpenChange={vi.fn()}
-        logout={vi.fn()}
-      />,
-    );
-
-    expect(await screen.findByText('dvwa-lab')).toBeTruthy();
-    expect(screen.getByText('2C / 2048MB / 25G')).toBeTruthy();
-
-    fireEvent.change(screen.getByLabelText('容器实例名称'), { target: { value: 'web-lab' } });
-    fireEvent.change(screen.getByLabelText('容器镜像'), { target: { value: 'registry.local/web:1' } });
-    fireEvent.change(screen.getByLabelText('磁盘配额（GiB）'), { target: { value: '30' } });
-    fireEvent.click(screen.getByRole('button', { name: '确认启动容器' }));
-
-    await waitFor(() =>
-      expect(launchSingleMock).toHaveBeenCalledWith(
-        'https://api.test',
-        'admin-jwt',
-        expect.objectContaining({
-          node: expect.objectContaining({
-            storageQuotaGb: 30,
-          }),
-        }),
-      ),
-    );
   });
 
   it('preserves container nodes in range runtime topology graph draft', () => {

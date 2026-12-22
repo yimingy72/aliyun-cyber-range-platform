@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 
 import { CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
+import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { PrismaService } from '../src/database/prisma.service';
 
 const context = { id: 'context-test', displayName: 'Test account', provider: 'alibaba_cloud' as const, accountUid: 'test-account', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', accessKeyId: 'test-access-key', accessKeySecret: 'test-access-secret', imageImportBucket: '', isActive: true, status: 'ready' as const, bucketStatus: 'unconfigured', lastError: null, lastVerifiedAt: null, createdAt: new Date(), updatedAt: new Date() };
@@ -143,5 +144,15 @@ describe('Cloud configuration region and Bucket validation', () => {
   it.each([undefined, 'not!base64', Buffer.from('not XML').toString('base64')])('does not infer a valid Bucket from a plain or malformed 404 header', async (header) => {
     const { service } = fixture(); jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ AccountId: 'test-account' })).mockResolvedValueOnce(new Response(null, { status: 404, headers: header ? { 'x-oss-err': header } : {} }));
     await expect(service.saveFromCloudConfig({ ...input, imageImportBucket: 'training-image-imports' })).resolves.toMatchObject({ bucketStatus: 'unavailable' });
+  });
+
+  it('reports only the workspace default context as active and never leaks secrets', async () => {
+    const row = { cloudWorkspaceId: 'space-a', provider: 'alibaba_cloud', displayName: '训练地域', accountUid: '111', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', accessKeyId: 'fixture-key', accessKeySecret: 'private-secret', imageImportBucket: '', status: 'ready', bucketStatus: 'unconfigured', lastError: null, lastVerifiedAt: null, createdAt: new Date(), updatedAt: new Date() };
+    const original = [{ ...row, id: 'old-context', isActive: true }, { ...row, id: 'default-context', regionId: 'cn-beijing', zoneId: 'cn-beijing-k', isActive: false }];
+    const db = { cloudAccountContext: { findMany: jest.fn(async () => original) }, cloudWorkspace: { findUnique: jest.fn(async () => ({ id: 'space-a', activeCloudAccountContextId: 'default-context' })) } };
+    const service = new CloudAccountContextsService(db as never);
+    const result = await runInCloudWorkspace({ cloudWorkspaceId: 'space-a', provider: 'alibaba_cloud', accountUid: '111', actorUserId: 'manager' }, () => service.list());
+    expect(result.map(c => [c.id, c.isActive])).toEqual([['old-context', false], ['default-context', true]]);
+    expect(JSON.stringify(result)).not.toContain('private-secret');
   });
 });

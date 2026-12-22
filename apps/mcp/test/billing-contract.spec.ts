@@ -6,6 +6,7 @@ import { billingTools } from '../src/tools/billing';
 import { billingReconciliationResourceSchema, billingSummaryOutputSchema, billingUserSummarySchema } from '../src/tools/output-schemas';
 import type { PlatformApiClientLike } from '@aliyun-cyber-range/platform-api-client';
 import { createHttpApp } from '../src/http-app';
+import { createToolRegistry } from '../src/server';
 
 const pendingResource: BillingReconciliationResource = {
   resourceKey: 'ledger:ledger-original', ledgerId: 'ledger-original', cloudWorkspaceId: 'workspace-ali', cloudProvider: 'alibaba_cloud',
@@ -94,5 +95,31 @@ describe('billing currency and export contracts', () => {
     expect(billingSummaryOutputSchema.safeParse({ result: { ...result, billingScope: 'cloud_account' } }).success).toBe(false);
     const { billingScope: _scope, reconciliationIssues: _issues, billingStatus: _status, unallocatedCurrencyTotals: _amounts, resourcesWithoutBillCount: _count, ...legacy } = result;
     expect(billingSummaryOutputSchema.parse({ result: legacy })).toEqual({ result: legacy });
+  });
+
+  it('enforces admin+billing:read and strict input schemas for billing_entry_* and billing_monthly_diagnose', async () => {
+    const entry = { id: 'instance:failed', billingStatus: 'not_applicable', amounts: [], resourceCount: 0 };
+    const diagPayload = { billingCycle: '2026-10', coverage: 'official_monthly_diagnostic_only', complete: true, billingWrites: 0, resources: [], queries: [] };
+    const fetch = vi.fn(async (url: string) => {
+      if (url.includes('diagnostics/monthly')) return new Response(JSON.stringify(diagPayload));
+      return new Response(JSON.stringify(url.includes('entries/') ? { entry, resources: [], events: [] } : { version: 2, items: [entry], total: 1 }));
+    });
+    const registry = createToolRegistry(new PlatformApiClient({ baseUrl: 'https://platform.example', token: 'fixture', cloudWorkspaceId: 'workspace', fetch: fetch as typeof globalThis.fetch }));
+    expect(await registry.callTool('billing_entry_list', ['billing:read'], { startAt: '2026-10-01', endAt: '2026-10-31', billStatus: 'not_applicable' }, 'admin'))
+      .toMatchObject({ structuredContent: { result: { items: [entry] } } });
+    expect(await registry.callTool('billing_entry_get', ['billing:read'], { entryId: entry.id }, 'admin')).toMatchObject({ structuredContent: { result: { entry } } });
+    expect(fetch.mock.calls[1]![0]).toBe('https://platform.example/admin/billing/entries/instance%3Afailed');
+    expect(await registry.callTool('billing_monthly_diagnose', ['billing:read'], { billingCycle: '2026-10', ledgerIds: ['ledger-1'] }, 'admin'))
+      .toMatchObject({ structuredContent: { result: diagPayload } });
+
+    expect(registry.listTools(['billing:read'], 'user').map(t => t.name)).not.toContain('billing_entry_list');
+    await expect(registry.callTool('billing_entry_list', ['jobs:read'], {}, 'admin')).rejects.toThrow('Forbidden');
+    await expect(registry.callTool('billing_monthly_diagnose', ['billing:read'], { billingCycle: '2026-10', ledgerIds: ['ledger-1'] }, 'user')).rejects.toThrow('Forbidden');
+    for (const bad of [{ cloudAccountUid: 'foreign' }, { billStatus: 'free' }, { startAt: '2026-10-01' }]) {
+      await expect(registry.callTool('billing_entry_list', ['billing:read'], bad, 'admin')).rejects.toThrow('Invalid input');
+    }
+    for (const bad of [{ ledgerIds: [] }, { ledgerIds: ['../foreign'] }, { billingCycle: '2026-13' }]) {
+      await expect(registry.callTool('billing_monthly_diagnose', ['billing:read'], { billingCycle: '2026-10', ledgerIds: ['ledger-1'], ...bad }, 'admin')).rejects.toThrow('Invalid input');
+    }
   });
 });

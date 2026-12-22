@@ -47,7 +47,7 @@ test('host provider download script verifies a downloaded archive and reuses the
     execFileSync('/bin/sh', [downloadScriptPath], { cwd: repoRoot, env, stdio: 'pipe' });
     assert.deepEqual(fs.readFileSync(providerArchivePath), archive);
   } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    removeTempTree(tempRoot);
   }
 });
 
@@ -81,7 +81,7 @@ for (const scriptRelativePath of [
       assert.equal(fs.existsSync(path.join(mirrorRoot, 'registry.opentofu.org')), false);
       assert.equal(fs.existsSync(workspacesRoot), true);
     } finally {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+      removeTempTree(tempRoot);
     }
   });
 
@@ -115,9 +115,24 @@ for (const scriptRelativePath of [
       assert.equal(fs.statSync(executable).mode & 0o222, 0);
       assert.ok(fs.statSync(executable).mode & 0o111);
     } finally {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+      removeTempTree(tempRoot);
     }
   });
+}
+
+function removeTempTree(dir) {
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    if (!fs.existsSync(current)) continue;
+    try { fs.chmodSync(current, 0o755); } catch {}
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else { try { fs.chmodSync(full, 0o644); } catch {} }
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 test('container build and compose configuration use the host provider cache', () => {
@@ -166,5 +181,5 @@ test('concurrent Docker seeds reuse one immutable mirror and publish its path to
     const marker = fs.statSync(path.join(readyRoot, '.provider-ready.json'));
     await promisify(execFile)('/bin/sh', [path.join(repoRoot, 'scripts/docker/seed-provider-mirror.sh'), 'true'], { env });
     assert.equal(fs.statSync(path.join(readyRoot, '.provider-ready.json')).ino, marker.ino);
-  } finally { fs.rmSync(tempRoot, { recursive: true, force: true }); }
+  } finally { removeTempTree(tempRoot); }
 });

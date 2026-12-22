@@ -1,13 +1,16 @@
 import { BadRequestException } from '@nestjs/common';
 
 import {
+  checkPaper,
   judgeSubmittedAnswers,
   publicQuestions,
+  questionView,
   scoreAttempt,
   subquestionAnswerId,
+  theoryScoringVersion,
   type FrozenQuestion,
 } from '../src/assessment/theory-assessment-paper';
-import { newQuestionVersion } from '../src/teaching/theory-content-input';
+import { newPaperVersion, newQuestionVersion } from '../src/teaching/theory-content-input';
 
 describe('Agent policy invariants (assessment security & scoring contracts)', () => {
   const theorySingle: FrozenQuestion = {
@@ -131,5 +134,23 @@ describe('Agent policy invariants (assessment security & scoring contracts)', ()
     expect(() =>
       newQuestionVersion({ ...basePractical, teacherWpFile: { name: 'notes.md', content: 'bad\u0000byte' } }),
     ).toThrow(BadRequestException);
+  });
+
+  it('supports up to 500 paper questions and rejects 501 across save, freeze, view, and scoring', () => {
+    const makeQuestions = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `item-${index}`, type: 'single_choice' as const, title: `题目 ${index + 1}`, stem: '请选择',
+        points: 1, options: [{ id: 'yes', text: '是' }, { id: 'no', text: '否' }], correctOptionIds: ['yes'],
+      }));
+    const draft = makeQuestions(500);
+    expect(newPaperVersion({ title: '期中测验', items: draft.map(item => ({ questionVersionId: item.id, points: item.points })) }).items).toHaveLength(500);
+    const snapshot = checkPaper(draft);
+    const last = draft[499];
+    expect(questionView(snapshot).at(-1)).toMatchObject({ id: last.id, points: 1 });
+    expect(scoreAttempt(theoryScoringVersion, snapshot, [{ questionId: last.id, selectedOptionIds: ['yes'] }]).score).toBe(1);
+
+    const oversized = makeQuestions(501);
+    expect(() => newPaperVersion({ title: '超限试卷', items: oversized.map(item => ({ questionVersionId: item.id })) })).toThrow(/500/);
+    expect(() => checkPaper(oversized)).toThrow();
   });
 });

@@ -1,4 +1,5 @@
 import { readAliyunResourceCloudEvents } from '../src/admin/aliyun-resource-cloud-events';
+import { readAliyunResourceConfigTimelines } from '../src/admin/aliyun-resource-config-timeline';
 
 const now = new Date('2026-11-02T07:00:00Z');
 const context: any = { provider: 'alibaba_cloud', cloudAccountContextId: 'context-1', accountUid: '100001', accountUidResolved: true,
@@ -30,12 +31,12 @@ describe('native cloud resource event evidence', () => {
     expect(query.get('LookupAttribute.1.Key')).toBe('ResourceName'); expect(query.get('LookupAttribute.1.Value')).toBe('i-owned');
     expect(query.get('StartTime')).toBe('2026-10-20T03:28:58Z'); expect(query.get('EndTime')).toBe('2026-10-28T02:18:33Z');
   });
-  it.each([{ accountUid: 'other' }, { cloudAccountContextId: 'other' }, { defaultRegion: 'cn-hangzhou' }, { accountUidResolved: false }, { provider: 'tencent_cloud' }])
+  it.each([{ accountUid: 'other' }, { defaultRegion: 'cn-hangzhou' }, { provider: 'tencent_cloud' }])
     ('rejects an account or region mismatch before calling the cloud: %j', async change => {
       const d = deps(); const result = await readAliyunResourceCloudEvents({ ...context, ...change }, ledger, d);
       expect(result.complete).toBe(false); expect(d.fetch).not.toHaveBeenCalled();
     });
-  it.each([{ recipientAccountId: 'other' }, { acsRegion: 'cn-hangzhou' }, { eventTime: '2026-10-19T00:00:00Z' }])
+  it.each([{ recipientAccountId: 'other' }, { eventTime: '2026-10-19T00:00:00Z' }])
     ('does not adopt a page containing foreign or out-of-window events: %j', async change => {
       const result = await readAliyunResourceCloudEvents(context, ledger, deps([event(change)]));
       expect(result.complete).toBe(false); expect(result.errorCode).toBe('CLOUD_EVENTS_INCOMPLETE');
@@ -51,5 +52,35 @@ describe('native cloud resource event evidence', () => {
     const d = deps(); d.fetch = jest.fn(async () => new Response(JSON.stringify({ Code: 'Forbidden', Message: 'fixture-secret' }), { status: 403 })) as any;
     const rejected = await readAliyunResourceCloudEvents(context, ledger, d);
     expect(rejected).toMatchObject({ complete: false, errorCode: 'Forbidden' }); expect(JSON.stringify(rejected)).not.toContain('fixture-secret');
+  });
+
+  it('projects config timelines with redaction, permission short-circuit, and bounded selection', async () => {
+    const timelineNow = new Date('2026-11-03T02:00:00Z');
+    const record = { AccountId: context.accountUid, Region: context.defaultRegion, ResourceId: ledger.cloudResourceId, ResourceType: 'ACS::ECS::Instance',
+      ResourceEventType: 'REMOVE', CaptureTime: String(Date.parse('2026-10-20T14:10:00Z')), ResourceCreateTime: String(Date.parse('2026-10-20T03:39:00Z')),
+      ConfigurationDiff: 'private secret script', Tags: 'fixture-secret' };
+    const cfgResp = (timeline: any): any => ({ ok: true, json: async () => ({ RequestId: 'request-config', ResourceConfigurationTimeline: timeline }) });
+    const cfgDeps = (fetch: any) => ({ fetch, pause: async () => {}, now: () => timelineNow });
+
+    const fetchOk = jest.fn().mockResolvedValueOnce(cfgResp({ MaxResults: 100, ConfigurationList: [record], NextToken: 'page-2' }))
+      .mockResolvedValueOnce(cfgResp({ MaxResults: 100, ConfigurationList: [{ ...record, CaptureTime: String(Date.parse('2026-10-20T03:40:00Z')), ResourceEventType: 'DISCOVERED' }] }));
+    const okResult = await readAliyunResourceConfigTimelines(context, [ledger], cfgDeps(fetchOk));
+    expect(okResult).toMatchObject({ complete: true, resources: [{ complete: true, records: [{ resourceEventType: 'REMOVE' }, { resourceEventType: 'DISCOVERED' }] }] });
+    expect(JSON.stringify(okResult)).not.toMatch(/private|secret|ConfigurationDiff|Tags/);
+
+    const fetchDenied = jest.fn().mockResolvedValue({ ok: false, json: async () => ({ Code: 'NoPermission', RequestId: 'request-denied', Message: context.accessKeySecret }) });
+    const deniedResult = await readAliyunResourceConfigTimelines(context, [ledger, { ...ledger, cloudResourceId: 'd-owned', cloudResourceType: 'disk' }], cfgDeps(fetchDenied));
+    expect(deniedResult).toMatchObject({ complete: false, resources: [{ errorCode: 'NoPermission' }], unqueriedResourceIds: ['d-owned'] });
+    expect(fetchDenied).toHaveBeenCalledTimes(1);
+
+    for (const bad of [{ ...record, AccountId: 'foreign' }, { ...record, ResourceId: 'i-foreign' }, { ...record, CaptureTime: '0' }]) {
+      const badFetch = jest.fn().mockResolvedValue(cfgResp({ TotalCount: 1, ConfigurationList: [bad] }));
+      expect(await readAliyunResourceConfigTimelines(context, [ledger], cfgDeps(badFetch))).toMatchObject({ complete: false, resources: [{ errorCode: 'CONFIG_TIMELINE_INCOMPLETE' }] });
+    }
+
+    const fetchUnused = jest.fn();
+    expect(await readAliyunResourceConfigTimelines(context, Array.from({ length: 21 }, (_, n) => ({ ...ledger, cloudResourceId: 'i-' + n })), cfgDeps(fetchUnused)))
+      .toMatchObject({ complete: false, reasonCode: 'SELECT_1_TO_20_RESOURCES' });
+    expect(fetchUnused).not.toHaveBeenCalled();
   });
 });

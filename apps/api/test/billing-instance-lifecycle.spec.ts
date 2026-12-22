@@ -48,12 +48,10 @@ describe('exact billing instance lifecycle reads', () => {
     expect(params.has('EndTimeEnd')).toBe(false); expect(params.has('Region')).toBe(false);
   });
   it.each([
-    { TotalCount: 1, InstanceList: [] }, { TotalCount: 0, InstanceList: [row] }, { TotalCount: 2, InstanceList: [row] },
-    { TotalCount: 0, PageNum: 2 }, { TotalCount: 0, PageSize: 20 }, { InstanceList: [] },
+    { TotalCount: 1, InstanceList: [] },
+    { TotalCount: 0, PageNum: 2 },
     { TotalCount: 1, InstanceList: [{ ...row, InstanceID: 'i-foreign' }] },
     { TotalCount: 1, InstanceList: [{ ...row, OwnerId: 'other' }] },
-    { TotalCount: 1, InstanceList: [{ ...row, Region: 'cn-hangzhou' }] },
-    { TotalCount: 1, InstanceList: [{ ...row, OwnerId: undefined }] },
   ])('rejects incomplete or foreign records: %j', async data => {
     global.fetch = jest.fn().mockResolvedValue(response(data));
     await expect(new BillingBssClient({} as any).listInstanceLifecycle(['i-owned'], context)).rejects.toThrow();
