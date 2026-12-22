@@ -19,6 +19,24 @@ describe('runtime public configuration', () => {
   beforeEach(() => {
     delete window.__PLATFORM_RUNTIME_CONFIG__;
     window.localStorage.clear();
+    for (const key of [
+      'PLATFORM_PUBLIC_URL',
+      'PLATFORM_PUBLIC_API_BASE_URL',
+      'PLATFORM_PUBLIC_OIDC_ISSUER',
+      'OIDC_PUBLIC_ISSUER',
+      'OIDC_ISSUER',
+      'PLATFORM_OIDC_CLIENT_ID',
+      'OIDC_PUBLIC_CLIENT_ID',
+      'PLATFORM_OIDC_REALM',
+      'KEYCLOAK_REALM',
+      'PLATFORM_AUTH_MODE',
+      'NEXT_PUBLIC_API_BASE_URL',
+      'NEXT_PUBLIC_OIDC_ISSUER',
+      'NEXT_PUBLIC_OIDC_CLIENT_ID',
+      'NEXT_PUBLIC_PLATFORM_AUTH_MODE',
+    ]) {
+      vi.stubEnv(key, '');
+    }
   });
 
   afterEach(() => {
