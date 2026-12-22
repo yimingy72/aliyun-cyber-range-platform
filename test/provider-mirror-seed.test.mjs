@@ -21,6 +21,16 @@ function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function makeWritableRecursive(dir) {
+  if (!fs.existsSync(dir)) return;
+  fs.chmodSync(dir, 0o755);
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) makeWritableRecursive(full);
+    else fs.chmodSync(full, 0o644);
+  }
+}
+
 test('host provider download script verifies a downloaded archive and reuses the cache', () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-mirror-download-'));
   const mirrorRoot = path.join(tempRoot, 'mirror');
@@ -115,6 +125,7 @@ for (const scriptRelativePath of [
       assert.equal(fs.statSync(executable).mode & 0o222, 0);
       assert.ok(fs.statSync(executable).mode & 0o111);
     } finally {
+      makeWritableRecursive(tempRoot);
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
@@ -166,5 +177,8 @@ test('concurrent Docker seeds reuse one immutable mirror and publish its path to
     const marker = fs.statSync(path.join(readyRoot, '.provider-ready.json'));
     await promisify(execFile)('/bin/sh', [path.join(repoRoot, 'scripts/docker/seed-provider-mirror.sh'), 'true'], { env });
     assert.equal(fs.statSync(path.join(readyRoot, '.provider-ready.json')).ino, marker.ino);
-  } finally { fs.rmSync(tempRoot, { recursive: true, force: true }); }
+  } finally {
+    makeWritableRecursive(tempRoot);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });

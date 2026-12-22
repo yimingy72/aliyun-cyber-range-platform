@@ -2,30 +2,352 @@ name: Container verification
 
 on:
   push:
+    branches:
+      - master
   pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      run_full:
+        description: 'Run all verification jobs regardless of changed paths'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
-  verify:
+  changes:
+    name: Classify changes
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
+    outputs:
+      run_all: ${{ steps.filter.outputs.run_all }}
+      api: ${{ steps.filter.outputs.api }}
+      web: ${{ steps.filter.outputs.web }}
+      mcp: ${{ steps.filter.outputs.mcp }}
+      scripts_deploy: ${{ steps.filter.outputs.scripts_deploy }}
+      opentofu: ${{ steps.filter.outputs.opentofu }}
+      provider_alicloud_rebuild: ${{ steps.filter.outputs.provider_alicloud_rebuild }}
+      provider_tencent_rebuild: ${{ steps.filter.outputs.provider_tencent_rebuild }}
+      docker_build: ${{ steps.filter.outputs.docker_build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && 'origin/master' || github.event.before) }}
+          HEAD_SHA: HEAD
+          INPUT_RUN_FULL: ${{ inputs.run_full }}
+        run: node scripts/ci/classify-changes.mjs
+
+  invariants:
+    name: Repo invariants & CI contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Free disk for Docker and provider builds
+      - name: Check repository invariants and doc links
+        run: node scripts/ci/check-repo-invariants.mjs --check-docs
+      - name: Verify API test partition is disjoint and exhaustive
+        run: node scripts/ci/select-api-tests.mjs --mode=verify-partition
+      - name: Validate workflow YAML syntax
+        run: python3 -c "import glob, yaml; [yaml.safe_load(open(f, encoding='utf-8')) for f in sorted(glob.glob('.github/workflows/*.yml'))]; print('Workflow YAML valid.')"
+
+  scripts-and-keycloak:
+    name: Scripts, Compose & Keycloak
+    needs: [changes]
+    if: needs.changes.outputs.scripts_deploy == 'true' || needs.changes.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check shell script syntax
         shell: bash
         run: |
-          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
-            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          set -euo pipefail
+          while IFS= read -r script_file; do
+            bash -n "$script_file"
+          done < <(git ls-files '*.sh')
+      - name: Validate Docker Compose configs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for compose_file in docker-compose.yml deploy/current-system/docker-compose.yml deploy/current-system/docker-compose.images.yml; do
+            docker compose --env-file /dev/null -f "$compose_file" config --quiet
+          done
+          docker compose --env-file /dev/null \
+            -f deploy/current-system/docker-compose.yml \
+            -f deploy/current-system/docker-compose.openstack.yml \
+            config --quiet
+      - name: Verify .dockerignore secret exclusions
+        run: bash scripts/ci/check-dockerignore.sh
+      - name: Run root deploy, Keycloak, and contract tests
+        env:
+          TZ: UTC
+        run: node --test test/*.test.mjs
+
+  web:
+    name: Web typecheck, Vitest & build
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Cache Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/**') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles('pnpm-lock.yaml') }}-
+            ${{ runner.os }}-nextjs-
+      - name: Generate Prisma client and build shared packages
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cyber_range?schema=public
+        run: |
+          pnpm --filter @aliyun-cyber-range/database prisma:generate
+          pnpm --filter @aliyun-cyber-range/scenario-runtime --filter @aliyun-cyber-range/platform-api-client build
+      - name: Test shared frontend packages
+        env:
+          TZ: UTC
+        run: |
+          pnpm --filter @aliyun-cyber-range/scenario-runtime test
+          pnpm --filter @aliyun-cyber-range/platform-api-client test
+      - name: Typecheck web app
+        run: pnpm --filter @aliyun-cyber-range/web typecheck
+      - name: Run web Vitest suite
+        env:
+          TZ: UTC
+          NODE_ENV: test
+        run: pnpm --filter @aliyun-cyber-range/web test
+      - name: Build web app for production
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+          NODE_ENV: production
+        run: pnpm --filter @aliyun-cyber-range/web build
+
+  mcp:
+    name: MCP build & Vitest
+    needs: [changes]
+    if: needs.changes.outputs.mcp == 'true' || needs.changes.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma client and build shared packages
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cyber_range?schema=public
+        run: |
+          pnpm --filter @aliyun-cyber-range/database prisma:generate
+          pnpm --filter @aliyun-cyber-range/scenario-runtime --filter @aliyun-cyber-range/platform-api-client build
+      - name: Test shared packages
+        env:
+          TZ: UTC
+        run: |
+          pnpm --filter @aliyun-cyber-range/scenario-runtime test
+          pnpm --filter @aliyun-cyber-range/platform-api-client test
+      - name: Build MCP server
+        run: pnpm --filter @aliyun-cyber-range/mcp build
+      - name: Run MCP Vitest suite
+        env:
+          TZ: UTC
+          NODE_ENV: test
+        run: pnpm --filter @aliyun-cyber-range/mcp test
+
+  api-unit:
+    name: API build & unit suites
+    needs: [changes]
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - name: Cache OpenTofu CLI binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/tofu
+          key: ${{ runner.os }}-opentofu-1.13.1
+      - name: Install OpenTofu CLI
+        run: bash scripts/ci/install-tofu.sh
+      - name: Restore cached Alibaba Cloud provider mirror (read-only)
+        uses: actions/cache/restore@v4
+        with:
+          path: .local/provider-fast-wait/mirror
+          key: ${{ runner.os }}-alicloud-fast-wait-mirror-${{ hashFiles('scripts/provider/alicloud-fast-wait/**') }}
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build and test backend workspace packages
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cyber_range?schema=public
+          TZ: UTC
+        run: |
+          pnpm --filter @aliyun-cyber-range/database prisma:generate
+          pnpm --filter @aliyun-cyber-range/scenario-runtime --filter @aliyun-cyber-range/iac-runner build
+          pnpm --filter @aliyun-cyber-range/scenario-runtime test
+          pnpm --filter @aliyun-cyber-range/iac-runner test
+      - name: Build API, workers, and ingress gateway
+        run: |
+          pnpm --filter @aliyun-cyber-range/api build
+          test -f apps/api/dist/apps/api/src/main.js
+          test -f apps/api/dist/apps/api/src/worker-main.js
+          test -f apps/api/dist/apps/api/src/billing-worker-main.js
+          test -f apps/api/dist/apps/api/src/gateway/platform-ingress-gateway-main.js
+      - name: Run non-Postgres API Jest suites in parallel
+        shell: bash
+        env:
+          TZ: UTC
+          NODE_ENV: test
+          ADMIN_USERNAME: admin
+          ADMIN_TOKEN: dev-admin-token
+          OIDC_ISSUER: https://test-issuer.example/realms/cyber-range
+          OIDC_JWKS_URL: https://test-issuer.example/realms/cyber-range/certs
+          OIDC_TOKEN_ENDPOINT: https://test-issuer.example/realms/cyber-range/token
+          RANGE_PROVISIONER_MODE: dry-run
+          ALICLOUD_ACCESS_KEY: ''
+          ALICLOUD_SECRET_KEY: ''
+        run: |
+          set -euo pipefail
+          source scripts/provider/alicloud-fast-wait/manifest.env
+          mirror_zip="$PWD/.local/provider-fast-wait/mirror/registry.opentofu.org/aliyun/alicloud/terraform-provider-alicloud_${ALICLOUD_PROVIDER_VERSION}_linux_amd64.zip"
+          if [ -f "$mirror_zip" ] && [ "$(sha256sum "$mirror_zip" | awk '{print $1}')" = "$ALICLOUD_PROVIDER_CUSTOM_SHA256" ]; then
+            export SINGLE_TOFU_OFFLINE_VALIDATION=1
+            export SINGLE_TOFU_PROVIDER_MIRROR_PATH="$PWD/.local/provider-fast-wait/mirror"
+            echo "Verified Alibaba Cloud provider mirror cache hit; enabling SINGLE_TOFU_OFFLINE_VALIDATION=1."
           fi
-          df -h /
+          node scripts/ci/run-api-jest.mjs --mode=unit --max-workers=50%
+
+  api-postgres:
+    name: API Postgres e2e & DB migration suites
+    needs: [changes]
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cyber_range
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d cyber_range"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma client and build backend deps
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cyber_range?schema=public
+        run: |
+          pnpm --filter @aliyun-cyber-range/database prisma:generate
+          pnpm --filter @aliyun-cyber-range/scenario-runtime --filter @aliyun-cyber-range/iac-runner build
+      - name: Run database schema config tests
+        run: pnpm --filter @aliyun-cyber-range/database test
+      - name: Provision isolated PostgreSQL test databases
+        run: bash scripts/ci/setup-native-postgres.sh
+      - name: Run Postgres API Jest suites
+        env:
+          TZ: UTC
+          NODE_ENV: test
+          ADMIN_USERNAME: admin
+          ADMIN_TOKEN: dev-admin-token
+          OIDC_ISSUER: https://test-issuer.example/realms/cyber-range
+          OIDC_JWKS_URL: https://test-issuer.example/realms/cyber-range/certs
+          OIDC_TOKEN_ENDPOINT: https://test-issuer.example/realms/cyber-range/token
+          RANGE_PROVISIONER_MODE: dry-run
+          ALICLOUD_ACCESS_KEY: ''
+          ALICLOUD_SECRET_KEY: ''
+        run: node scripts/ci/run-api-jest.mjs --mode=postgres
+      - name: Run cloud workspace migration smoke test
+        run: pnpm --filter @aliyun-cyber-range/database smoke:workspace-migration
+
+  opentofu:
+    name: OpenTofu modules & offline provider mirrors
+    needs: [changes]
+    if: needs.changes.outputs.opentofu == 'true' || needs.changes.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - name: Cache OpenTofu CLI binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/tofu
+          key: ${{ runner.os }}-opentofu-1.13.1
+      - name: Install OpenTofu CLI
+        run: bash scripts/ci/install-tofu.sh
+      - name: Cache Alibaba Cloud provider mirror zip
+        uses: actions/cache@v4
+        with:
+          path: .local/provider-fast-wait/mirror
+          key: ${{ runner.os }}-alicloud-fast-wait-mirror-${{ hashFiles('scripts/provider/alicloud-fast-wait/**') }}
       - name: Cache pinned provider source and Go build artifacts
         uses: actions/cache@v4
         with:
@@ -35,9 +357,215 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .local/tencentcloud-idempotency
-          # Includes the source archive and Go cache; provider verification still runs in Docker.
+          # Includes the source archive, mirror zip, and Go cache; provider verification still runs in Docker.
           key: ${{ runner.os }}-tencentcloud-provider-${{ hashFiles('scripts/provider/tencentcloud-idempotency/*') }}
-      - name: Check repository invariants
-        run: node scripts/ci/check-repo-invariants.mjs --check-docs
-      - name: Test, build and validate in Docker
-        run: bash scripts/ci/verify-docker.sh
+      - name: Ensure verified Alibaba Cloud provider mirror
+        shell: bash
+        env:
+          FORCE_REBUILD: ${{ needs.changes.outputs.provider_alicloud_rebuild }}
+        run: |
+          set -euo pipefail
+          source scripts/provider/alicloud-fast-wait/manifest.env
+          mirror_zip="$PWD/.local/provider-fast-wait/mirror/registry.opentofu.org/aliyun/alicloud/terraform-provider-alicloud_${ALICLOUD_PROVIDER_VERSION}_linux_amd64.zip"
+          if [ "$FORCE_REBUILD" = "true" ] || [ ! -f "$mirror_zip" ] || [ "$(sha256sum "$mirror_zip" | awk '{print $1}')" != "$ALICLOUD_PROVIDER_CUSTOM_SHA256" ]; then
+            if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+              sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+            fi
+            ALICLOUD_PROVIDER_BUILD_OUTPUT="$PWD/.local/provider-fast-wait" sh scripts/provider/alicloud-fast-wait/build.sh
+            sudo chown -R "$(id -u):$(id -g)" "$PWD/.local/provider-fast-wait" 2>/dev/null || true
+          else
+            echo "Reusing checksum-verified Alibaba Cloud provider archive (${ALICLOUD_PROVIDER_VERSION})."
+          fi
+          tmp_ws="$(mktemp -d)"
+          trap 'chmod -R u+w "$tmp_ws" 2>/dev/null || true; rm -rf "$tmp_ws"' EXIT
+          OPENTOFU_PROVIDER_MIRROR_ROOT="$PWD/.local/provider-fast-wait/mirror" \
+            OPENTOFU_WORKSPACES_ROOT="$tmp_ws" \
+            sh scripts/docker/seed-provider-mirror.sh tofu version -json
+      - name: Ensure verified Tencent Cloud provider mirror & offline OpenTofu validation
+        shell: bash
+        env:
+          FORCE_REBUILD: ${{ needs.changes.outputs.provider_tencent_rebuild }}
+        run: |
+          set -euo pipefail
+          source scripts/provider/tencentcloud-idempotency/manifest.env
+          mirror_zip="$PWD/.local/tencentcloud-idempotency/mirror/registry.opentofu.org/tencentcloudstack/tencentcloud/terraform-provider-tencentcloud_${TENCENTCLOUD_PROVIDER_VERSION}_linux_amd64.zip"
+          if [ "$FORCE_REBUILD" = "true" ] || [ ! -f "$mirror_zip" ] || [ "$(sha256sum "$mirror_zip" | awk '{print $1}')" != "$TENCENTCLOUD_PROVIDER_CUSTOM_SHA256" ]; then
+            if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+              sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+            fi
+            TENCENTCLOUD_PROVIDER_BUILD_OUTPUT="$PWD/.local/tencentcloud-idempotency" sh scripts/provider/tencentcloud-idempotency/build.sh
+            sudo chown -R "$(id -u):$(id -g)" "$PWD/.local/tencentcloud-idempotency" 2>/dev/null || true
+          else
+            echo "Reusing checksum-verified Tencent Cloud provider archive (${TENCENTCLOUD_PROVIDER_VERSION})."
+          fi
+          TENCENTCLOUD_PROVIDER_MIRROR_HOST_PATH="$PWD/.local/tencentcloud-idempotency/mirror" \
+            sh scripts/dev/validate-tencentcloud-opentofu.sh
+      - name: Validate Alibaba Cloud OpenTofu formatting, modules, and tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/provider/alicloud-fast-wait/manifest.env
+          ALICLOUD_PROVIDER_ZIP_PATH="$PWD/.local/provider-fast-wait/mirror/registry.opentofu.org/aliyun/alicloud/terraform-provider-alicloud_${ALICLOUD_PROVIDER_VERSION}_linux_amd64.zip" \
+            pnpm iac:validate
+      - name: Verify API generated single-instance root wrapper offline with OpenTofu
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cyber_range?schema=public
+          SINGLE_TOFU_OFFLINE_VALIDATION: '1'
+          TZ: UTC
+          NODE_ENV: test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @aliyun-cyber-range/database prisma:generate
+          pnpm --filter @aliyun-cyber-range/scenario-runtime --filter @aliyun-cyber-range/iac-runner build
+          pnpm --filter @aliyun-cyber-range/iac-runner test
+          SINGLE_TOFU_PROVIDER_MIRROR_PATH="$PWD/.local/provider-fast-wait/mirror" \
+            pnpm --filter @aliyun-cyber-range/api exec jest --runInBand --forceExit --runTestsByPath test/single-instance-opentofu-execution.spec.ts
+
+  container-build:
+    name: Docker image build (${{ matrix.name }})
+    needs: [changes]
+    if: needs.changes.outputs.docker_build == 'true' || needs.changes.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            context: .
+            file: apps/api/Dockerfile
+            scope: docker-api
+            build_args: |
+              PNPM_REGISTRY=https://registry.npmjs.org
+              ALPINE_REPOSITORY=https://dl-cdn.alpinelinux.org/alpine
+              PRISMA_ENGINES_MIRROR=https://binaries.prisma.sh
+          - name: web
+            context: .
+            file: apps/web/Dockerfile
+            scope: docker-web
+            build_args: |
+              PNPM_REGISTRY=https://registry.npmjs.org
+              ALPINE_REPOSITORY=https://dl-cdn.alpinelinux.org/alpine
+              PRISMA_ENGINES_MIRROR=https://binaries.prisma.sh
+          - name: mcp
+            context: .
+            file: apps/mcp/Dockerfile
+            scope: docker-mcp
+            build_args: |
+              PNPM_REGISTRY=https://registry.npmjs.org
+              ALPINE_REPOSITORY=https://dl-cdn.alpinelinux.org/alpine
+              PRISMA_ENGINES_MIRROR=https://binaries.prisma.sh
+          - name: keycloak
+            context: infra/keycloak
+            file: infra/keycloak/Dockerfile
+            scope: docker-keycloak
+            build_args: ''
+          - name: deploy-api
+            context: .
+            file: deploy/current-system/apps/api/Dockerfile
+            scope: docker-deploy-api
+            build_args: |
+              PNPM_REGISTRY=https://registry.npmjs.org
+              ALPINE_REPOSITORY=https://dl-cdn.alpinelinux.org/alpine
+              PRISMA_ENGINES_MIRROR=https://binaries.prisma.sh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Build ${{ matrix.name }} image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: false
+          load: false
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=gha,scope=${{ matrix.scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+
+  verify:
+    name: verify
+    if: always()
+    needs:
+      - changes
+      - invariants
+      - scripts-and-keycloak
+      - web
+      - mcp
+      - api-unit
+      - api-postgres
+      - opentofu
+      - container-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate required CI gates
+        shell: bash
+        env:
+          RESULT_CHANGES: ${{ needs.changes.result }}
+          RESULT_INVARIANTS: ${{ needs.invariants.result }}
+          RESULT_SCRIPTS_AND_KEYCLOAK: ${{ needs.scripts-and-keycloak.result }}
+          RESULT_WEB: ${{ needs.web.result }}
+          RESULT_MCP: ${{ needs.mcp.result }}
+          RESULT_API_UNIT: ${{ needs.api-unit.result }}
+          RESULT_API_POSTGRES: ${{ needs.api-postgres.result }}
+          RESULT_OPENTOFU: ${{ needs.opentofu.result }}
+          RESULT_CONTAINER_BUILD: ${{ needs.container-build.result }}
+          FLAG_RUN_ALL: ${{ needs.changes.outputs.run_all }}
+          FLAG_API: ${{ needs.changes.outputs.api }}
+          FLAG_WEB: ${{ needs.changes.outputs.web }}
+          FLAG_MCP: ${{ needs.changes.outputs.mcp }}
+          FLAG_SCRIPTS_DEPLOY: ${{ needs.changes.outputs.scripts_deploy }}
+          FLAG_OPENTOFU: ${{ needs.changes.outputs.opentofu }}
+          FLAG_DOCKER_BUILD: ${{ needs.changes.outputs.docker_build }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### CI Verification Summary"
+            echo ""
+            echo "| Job | Result |"
+            echo "| :--- | :--- |"
+            echo "| changes | ${RESULT_CHANGES} |"
+            echo "| invariants | ${RESULT_INVARIANTS} |"
+            echo "| scripts-and-keycloak | ${RESULT_SCRIPTS_AND_KEYCLOAK} |"
+            echo "| web | ${RESULT_WEB} |"
+            echo "| mcp | ${RESULT_MCP} |"
+            echo "| api-unit | ${RESULT_API_UNIT} |"
+            echo "| api-postgres | ${RESULT_API_POSTGRES} |"
+            echo "| opentofu | ${RESULT_OPENTOFU} |"
+            echo "| container-build | ${RESULT_CONTAINER_BUILD} |"
+            echo ""
+            echo "Flags: \`run_all=${FLAG_RUN_ALL}\` \`api=${FLAG_API}\` \`web=${FLAG_WEB}\` \`mcp=${FLAG_MCP}\` \`scripts_deploy=${FLAG_SCRIPTS_DEPLOY}\` \`opentofu=${FLAG_OPENTOFU}\` \`docker_build=${FLAG_DOCKER_BUILD}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          failed=0
+          for entry in \
+            "changes:${RESULT_CHANGES}" \
+            "invariants:${RESULT_INVARIANTS}"; do
+            job_name="${entry%%:*}"
+            job_result="${entry#*:}"
+            if [ "$job_result" != "success" ]; then
+              echo "::error::Required job '${job_name}' ended with result '${job_result}'."
+              failed=1
+            fi
+          done
+
+          for entry in \
+            "scripts-and-keycloak:${RESULT_SCRIPTS_AND_KEYCLOAK}" \
+            "web:${RESULT_WEB}" \
+            "mcp:${RESULT_MCP}" \
+            "api-unit:${RESULT_API_UNIT}" \
+            "api-postgres:${RESULT_API_POSTGRES}" \
+            "opentofu:${RESULT_OPENTOFU}" \
+            "container-build:${RESULT_CONTAINER_BUILD}"; do
+            job_name="${entry%%:*}"
+            job_result="${entry#*:}"
+            if [ "$job_result" != "success" ] && [ "$job_result" != "skipped" ]; then
+              echo "::error::Job '${job_name}' ended with result '${job_result}'."
+              failed=1
+            fi
+          done
+
+          exit "$failed"
