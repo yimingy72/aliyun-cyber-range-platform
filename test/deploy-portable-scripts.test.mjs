@@ -78,7 +78,9 @@ test('sync-keycloak-realm.sh embedded Python is Python 3.8-3.11 compatible (no b
     input: pySource,
     encoding: 'utf8',
   });
-  assert.equal(pyCheck.status, 0, pyCheck.stderr);
+  if (pyCheck.error?.code !== 'ENOENT') {
+    assert.equal(pyCheck.status, 0, pyCheck.stderr);
+  }
 });
 
 test('rebind-public-url.sh rejects shell injection, CRLF, credentials, and invalid URLs', () => {
@@ -392,6 +394,23 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
   withTempDir((tmp) => {
     const tlsDir = path.join(tmp, 'tls');
     const envFile = path.join(tmp, '.env');
+    const fakeBin = path.join(tmp, 'bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeBin, 'docker'),
+      [
+        '#!/bin/sh',
+        'case "$1" in',
+        '  version) echo "27.5.1" ;;',
+        '  compose) echo "2.32.4" ;;',
+        '  buildx) echo "github.com/docker/buildx v0.20.0" ;;',
+        '  ps) exit 0 ;;',
+        '  *) exit 0 ;;',
+        'esac',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const preflightEnv = { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` };
 
     const genRes = spawnSync(
       'bash',
@@ -420,6 +439,7 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
 
     const badRes = spawnSync('bash', [PREFLIGHT_SCRIPT, '--env-file', envFile, '--data-dir', tmp], {
       encoding: 'utf8',
+      env: preflightEnv,
     });
     assert.notEqual(badRes.status, 0);
     assert.match(badRes.stdout, /unreplaced template placeholder/);
@@ -450,6 +470,7 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
 
     const goodRes = spawnSync('bash', [PREFLIGHT_SCRIPT, '--env-file', envFile, '--data-dir', tmp, '--min-disk-gb', '1', '--min-ram-mb', '512'], {
       encoding: 'utf8',
+      env: preflightEnv,
     });
     assert.equal(goodRes.status, 0, `${goodRes.stdout}\n${goodRes.stderr}`);
     assert.match(goodRes.stdout, /\[PASS\] TLS certificate SAN covers target host '10\.10\.10\.10'/);
@@ -463,6 +484,7 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
     );
     const slashRes = spawnSync('bash', [PREFLIGHT_SCRIPT, '--env-file', envFile, '--data-dir', tmp, '--min-disk-gb', '1', '--min-ram-mb', '512'], {
       encoding: 'utf8',
+      env: preflightEnv,
     });
     assert.equal(slashRes.status, 0, slashRes.stderr);
     assert.match(slashRes.stdout, /\[WARN\] PLATFORM_PUBLIC_URL has a trailing slash/);
@@ -475,6 +497,7 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
     );
     const dotRes = spawnSync('bash', [PREFLIGHT_SCRIPT, '--env-file', envFile, '--data-dir', tmp, '--min-disk-gb', '1', '--min-ram-mb', '512'], {
       encoding: 'utf8',
+      env: preflightEnv,
     });
     assert.notEqual(dotRes.status, 0);
     assert.match(dotRes.stdout, /SAN does NOT cover target host '10x10x10x10'/);
