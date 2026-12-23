@@ -31,6 +31,7 @@ import {
   ContainerRegistryClient,
   decryptContainerRegistryPassword,
   encryptContainerRegistryConfigSecrets,
+  isSameRegistryOrigin,
 } from '../container-runtime/container-registry-client';
 import { extractRegistryHostPort } from '../container-runtime/registry-endpoint';
 import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
@@ -472,19 +473,36 @@ export class CloudAccountContextsService {
       let existingRow: {
         provider: string;
         accountUid: string;
+        status: string;
+        cloudWorkspaceId: string | null;
         providerConfig: Prisma.JsonValue | null;
       } | null = null;
+      let workspaceArchived = false;
       if (input.cloudAccountContextId) {
         existingRow = await this.prisma.cloudAccountContext.findUnique({
           where: { id: input.cloudAccountContextId },
-          select: { provider: true, accountUid: true, providerConfig: true },
+          select: {
+            provider: true,
+            accountUid: true,
+            status: true,
+            cloudWorkspaceId: true,
+            providerConfig: true,
+          },
         });
+        if (existingRow?.cloudWorkspaceId) {
+          const space = await this.prisma.cloudWorkspace.findUnique({
+            where: { id: existingRow.cloudWorkspaceId },
+            select: { archivedAt: true },
+          });
+          workspaceArchived = Boolean(space?.archivedAt);
+        }
       } else if (input.cloudWorkspaceId) {
         const space = await this.prisma.cloudWorkspace.findUnique({
           where: { id: input.cloudWorkspaceId },
-          select: { id: true, provider: true, activeCloudAccountContextId: true },
+          select: { id: true, provider: true, archivedAt: true, activeCloudAccountContextId: true },
         });
-        if (space?.provider === 'openstack') {
+        workspaceArchived = Boolean(space?.archivedAt);
+        if (space?.provider === 'openstack' && !workspaceArchived) {
           existingRow = await this.prisma.cloudAccountContext.findFirst({
             where: {
               cloudWorkspaceId: space.id,
@@ -492,18 +510,33 @@ export class CloudAccountContextsService {
               ...(space.activeCloudAccountContextId ? { id: space.activeCloudAccountContextId } : {}),
             },
             orderBy: { updatedAt: 'desc' },
-            select: { provider: true, accountUid: true, providerConfig: true },
+            select: {
+              provider: true,
+              accountUid: true,
+              status: true,
+              cloudWorkspaceId: true,
+              providerConfig: true,
+            },
           });
         }
       }
       if (
-        existingRow?.provider === 'openstack' &&
+        !workspaceArchived &&
+        existingRow &&
+        existingRow.provider === 'openstack' &&
+        existingRow.status !== 'disabled' &&
         existingRow.providerConfig &&
         typeof existingRow.providerConfig === 'object' &&
         !Array.isArray(existingRow.providerConfig)
       ) {
         const storedCfg = existingRow.providerConfig as OpenStackProviderConfig;
-        password = decryptContainerRegistryPassword(storedCfg.containerRegistry, existingRow.accountUid);
+        const storedReg = storedCfg.containerRegistry;
+        if (storedReg?.encryptedPassword && storedReg.url) {
+          if (!isSameRegistryOrigin(sanitized.url, storedReg.url)) {
+            throw new BadRequestException('修改容器镜像仓库地址后请重新输入密码。');
+          }
+          password = decryptContainerRegistryPassword(storedReg, existingRow.accountUid);
+        }
       }
     }
 

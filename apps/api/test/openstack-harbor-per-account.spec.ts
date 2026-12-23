@@ -2,12 +2,16 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
+import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
 import {
   maskOpenStackProviderConfigForView,
   redactCloudAccountAuditPayload,
   sanitizeOpenStackProviderConfig,
 } from '../src/admin/openstack-types';
 import { OpenStackContainerImagesService } from '../src/admin/openstack-container-images.service';
+import * as openStackHealthPatrol from '../src/admin/openstack-health-patrol';
+import { ResourceAlertsService } from '../src/admin/resource-alerts.service';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import {
   ContainerRegistryClient,
@@ -18,10 +22,24 @@ import {
 import { ContainerHostPoolService } from '../src/container-runtime/container-host-pool.service';
 import type { ContainerHostRecord } from '../src/container-runtime/container-runtime.types';
 import type { DockerMtlsClientLike } from '../src/container-runtime/docker-mtls-client';
-import { mergeWorkspaceContainerHostInfrastructure } from '../src/container-runtime/openstack-container-host-driver';
+import {
+  buildContainerHostCloudInitUserData,
+  mergeWorkspaceContainerHostInfrastructure,
+} from '../src/container-runtime/openstack-container-host-driver';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
-const DUMMY_CA_CERT = '-----BEGIN CERTIFICATE-----\nMIIB_HARBOR_TEST_CA\n-----END CERTIFICATE-----';
+const VALID_TEST_CA_CERT =
+  '-----BEGIN CERTIFICATE-----\n' +
+  'MIIBmDCCAT+gAwIBAgIUYgWvAZVLvee3LGsVvSb1ZHDZmqswCgYIKoZIzj0EAwIw\n' +
+  'IjEgMB4GA1UEAwwXQ3liZXItUmFuZ2UtVW5pdFRlc3QtQ0EwHhcNMjYxMjIzMDQz\n' +
+  'OTUzWhcNMzYxMjIwMDQzOTUzWjAiMSAwHgYDVQQDDBdDeWJlci1SYW5nZS1Vbml0\n' +
+  'VGVzdC1DQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABKO2gezasyYDJ7MLj54m\n' +
+  'vZWVEVnFit6BZfAIbH7vyLcs/Tx3VE4zAX8hV8Zf1l9y7R8URNsxO5VfhllNlM5+\n' +
+  'idijUzBRMB0GA1UdDgQWBBSJdnSftRWL3UnthLifLceICgDX/zAfBgNVHSMEGDAW\n' +
+  'gBSJdnSftRWL3UnthLifLceICgDX/zAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49\n' +
+  'BAMCA0cAMEQCIGEZRRK4DjmfFaTYuw9ko+8k56AxjJ8mq4AD+C6HZfxTAiBxEJEf\n' +
+  'bn/EfsfpyaJHDYOIAP6vgcFPd3bgkc959/8CkQ==\n' +
+  '-----END CERTIFICATE-----';
 
 describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () => {
   const prevEncKey = process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY;
@@ -71,7 +89,7 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
           pullHost: '10.37.129.10:443',
           username: 'robot$cyber-range+platform',
           password: 'super-secret-password',
-          caCertPem: DUMMY_CA_CERT,
+          caCertPem: VALID_TEST_CA_CERT,
         },
       });
       expect(valid.containerRegistry).toEqual({
@@ -81,7 +99,7 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
         project: 'cyber-range',
         username: 'robot$cyber-range+platform',
         password: 'super-secret-password',
-        caCertPem: DUMMY_CA_CERT,
+        caCertPem: VALID_TEST_CA_CERT,
         insecureSkipVerify: false,
       });
 
@@ -108,10 +126,41 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
         }),
       ).toThrow();
 
+      for (const badPullHost of ['127.0.0.1:5000', '..', '.evil.com', 'evil.com.', 'a..b.com', 'harbor/sub']) {
+        expect(() =>
+          sanitizeOpenStackProviderConfig({
+            ...baseCfg,
+            containerRegistry: { url: 'https://harbor.school.edu.cn', pullHost: badPullHost },
+          }),
+        ).toThrow();
+      }
+
+      // P1-1: Reject malformed/fake X.509 PEM certificates and trailing non-PEM text
+      for (const badPem of [
+        '-----BEGIN CERTIFICATE-----\nMIIB_FAKE_NOT_REAL_X509\n-----END CERTIFICATE-----',
+        `${VALID_TEST_CA_CERT}\nINJECTED_TRAILER`,
+      ]) {
+        expect(() =>
+          sanitizeOpenStackProviderConfig({
+            ...baseCfg,
+            containerRegistry: { url: 'https://harbor.school.edu.cn', caCertPem: badPem },
+          }),
+        ).toThrow();
+      }
+
+      // P1-1: Cloud-init certs.d path must reject traversal hosts
       expect(() =>
-        sanitizeOpenStackProviderConfig({
-          ...baseCfg,
-          containerRegistry: { url: 'https://harbor.school.edu.cn', pullHost: '127.0.0.1:5000' },
+        buildContainerHostCloudInitUserData({
+          poolId: 'pool-1',
+          hostKey: 'chost-1',
+          bootstrapToken: 'tok-1234567890123456',
+          bootstrapEndpointUrl: 'https://platform.school.edu.cn/api/internal/openstack/container-hosts/bootstrap-tls',
+          dockerTlsCaCertPem: VALID_TEST_CA_CERT,
+          dockerTlsPort: 2376,
+          dockerMtu: 1400,
+          usernsRemapRequired: true,
+          privateRegistryEndpoint: '..',
+          privateRegistryCaCertPem: VALID_TEST_CA_CERT,
         }),
       ).toThrow();
     });
@@ -135,7 +184,7 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
       expect(encrypted?.encryptedPassword).toMatch(/^cloud-credential:v1:/);
       expect(JSON.stringify(encrypted)).not.toContain('HarborSecretA!99');
 
-      // Blank/omitted password on edit preserves existing encrypted password
+      // Blank/omitted password on edit preserves existing encrypted password ONLY on the same Origin
       const preserved = encryptContainerRegistryConfigSecrets(
         {
           type: 'harbor',
@@ -149,6 +198,33 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
       );
       expect(preserved?.encryptedPassword).toBe(encrypted?.encryptedPassword);
       expect(decryptContainerRegistryPassword(preserved, 'aaa11111:proj-a')).toBe('HarborSecretA!99');
+
+      // P0-1: Changing registry Origin (host/port/scheme) with blank password MUST NOT carry over old encryptedPassword
+      const changedOrigin = encryptContainerRegistryConfigSecrets(
+        {
+          type: 'harbor',
+          url: 'https://evil-harbor.school.edu.cn',
+          project: 'cyber-range',
+          username: 'robot-a',
+        },
+        encrypted,
+        'aaa11111:proj-a',
+        encKey,
+      );
+      expect(changedOrigin?.encryptedPassword).toBeUndefined();
+
+      const changedPort = encryptContainerRegistryConfigSecrets(
+        {
+          type: 'harbor',
+          url: 'https://harbor-a.school.edu.cn:8443',
+          project: 'cyber-range',
+          username: 'robot-a',
+        },
+        encrypted,
+        'aaa11111:proj-a',
+        encKey,
+      );
+      expect(changedPort?.encryptedPassword).toBeUndefined();
 
       // Cross-account AAD isolation: Workspace B cannot decrypt Workspace A's secret
       expect(() => decryptContainerRegistryPassword(preserved, 'bbb22222:proj-b')).toThrow(/无法解密/);
@@ -171,6 +247,143 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
       });
       expect(JSON.stringify(audit)).not.toContain('HarborSecretA!99');
       expect(JSON.stringify(audit)).not.toContain('os-secret');
+    });
+
+    it('P0-1: blocks stored-password reuse across Origin changes and on archived/disabled accounts in testOpenStackRegistryConnection', async () => {
+      const encKey = Buffer.from(testEncKeyHex, 'hex');
+      const storedEncrypted = encryptContainerRegistryConfigSecrets(
+        {
+          type: 'harbor',
+          url: 'https://harbor-a.school.edu.cn',
+          project: 'cyber-range',
+          username: 'robot-a',
+          password: 'HarborSecretA!99',
+        },
+        undefined,
+        'aaa11111:proj-a',
+        encKey,
+      );
+      const prismaMock = {
+        cloudAccountContext: {
+          findUnique: jest.fn(async () => ({
+            id: 'ctx-1',
+            provider: 'openstack',
+            status: 'ready',
+            accountUid: 'aaa11111:proj-a',
+            cloudWorkspaceId: 'ws-a',
+            providerConfig: { ...baseCfg, containerRegistry: storedEncrypted },
+          })),
+        },
+        cloudWorkspace: {
+          findUnique: jest.fn(async () => ({ archivedAt: null })),
+        },
+      };
+      const svc = new CloudAccountContextsService(prismaMock as never);
+
+      // Origin change with blank password is rejected cleanly before any outbound request
+      await expect(
+        svc.testOpenStackRegistryConnection({
+          cloudAccountContextId: 'ctx-1',
+          containerRegistry: {
+            type: 'harbor',
+            url: 'https://attacker-collector.school.edu.cn',
+            project: 'cyber-range',
+            username: 'robot-a',
+          },
+        }),
+      ).rejects.toThrow(/修改容器镜像仓库地址后请重新输入密码/);
+
+      // Archived workspace must NOT reuse stored password even for same Origin
+      prismaMock.cloudWorkspace.findUnique.mockResolvedValueOnce({ archivedAt: new Date() } as never);
+      const testConnSpy = jest
+        .spyOn(ContainerRegistryClient.prototype, 'testConnection')
+        .mockResolvedValueOnce({
+          ok: true,
+          type: 'harbor',
+          url: 'https://harbor-a.school.edu.cn',
+          pullHost: 'harbor-a.school.edu.cn',
+          project: 'cyber-range',
+          message: 'ok',
+        });
+      await svc.testOpenStackRegistryConnection({
+        cloudAccountContextId: 'ctx-1',
+        containerRegistry: {
+          type: 'harbor',
+          url: 'https://harbor-a.school.edu.cn',
+          project: 'cyber-range',
+          username: 'robot-a',
+        },
+      });
+      const constructedConfig = (testConnSpy.mock.instances[0] as unknown as { config: { password?: string } }).config;
+      expect(constructedConfig.password).toBeUndefined();
+      testConnSpy.mockRestore();
+    });
+
+    it('P1-4: strips containerRegistry.encryptedPassword when archiving/deleting an OpenStack workspace', async () => {
+      const updatedConfigs: unknown[] = [];
+      const tx = {
+        $executeRaw: jest.fn(async () => 0),
+        platformUser: {
+          findUnique: jest.fn(async () => ({ id: 'admin-1', username: 'admin', role: 'admin', isPlatformManager: true, selectedCloudWorkspaceId: 'ws-other' })),
+          findFirst: jest.fn(async () => null),
+          updateMany: jest.fn(async () => ({ count: 0 })),
+        },
+        cloudWorkspace: {
+          findUnique: jest.fn(async () => ({
+            id: 'ws-del',
+            displayName: 'Old OS',
+            provider: 'openstack',
+            accountUid: 'aaa11111:proj-a',
+            isReadOnly: false,
+            archivedAt: new Date(),
+          })),
+          findUniqueOrThrow: jest.fn(async () => ({
+            id: 'ws-del',
+            displayName: 'Old OS',
+            provider: 'openstack',
+            accountUid: 'aaa11111:proj-a',
+            isReadOnly: false,
+            archivedAt: new Date(),
+          })),
+          update: jest.fn(async () => ({})),
+        },
+        cloudAccountContext: {
+          findMany: jest.fn(async () => [
+            {
+              id: 'ctx-del',
+              accessKeyId: 'ak-1',
+              providerConfig: {
+                ...baseCfg,
+                containerRegistry: {
+                  type: 'harbor',
+                  url: 'https://harbor.school.edu.cn',
+                  encryptedPassword: 'cloud-credential:v1:secret-cipher',
+                },
+              },
+            },
+          ]),
+          updateMany: jest.fn(async () => ({ count: 1 })),
+          update: jest.fn(async (args: { data: { providerConfig: unknown } }) => {
+            updatedConfigs.push(args.data.providerConfig);
+            return {};
+          }),
+        },
+        systemCloudConfig: {
+          findUnique: jest.fn(async () => null),
+        },
+      };
+      const prismaMock = {
+        ...tx,
+        $transaction: jest.fn(async (fn: (client: typeof tx) => unknown) => fn(tx)),
+      };
+      const svc = new CloudWorkspacesService(prismaMock as never);
+      await svc.remove(
+        { id: 'admin-1', username: 'admin', role: 'admin', isPlatformManager: true },
+        'ws-del',
+      );
+      expect(updatedConfigs).toHaveLength(1);
+      expect(JSON.stringify(updatedConfigs[0])).not.toContain('encryptedPassword');
+      expect(JSON.stringify(updatedConfigs[0])).not.toContain('secret-cipher');
     });
   });
 
@@ -345,6 +558,79 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
       expect(res.repositoryCount).toBe(1);
       expect(tokenCalls.length).toBeGreaterThanOrEqual(1);
     });
+
+    it('P0-2 & P2-2 & P2-3: locks Bearer realm to same Origin, fails closed on Harbor 404, and caps response body size', async () => {
+      // P0-2: Cross-origin realm and HTTPS->HTTP downgrade MUST be rejected before sending Basic Auth
+      for (const badRealm of [
+        'https://evil-token.school.edu.cn/service/token',
+        'http://oci.school.edu.cn/service/token',
+      ]) {
+        const sentUrls: string[] = [];
+        const client = new ContainerRegistryClient(
+          {
+            source: 'workspace',
+            type: 'oci_registry',
+            url: 'https://oci.school.edu.cn',
+            pullHost: 'oci.school.edu.cn',
+            username: 'user1',
+            password: 'SecretPassword!',
+            insecureSkipVerify: false,
+          },
+          {
+            fetchImpl: jest.fn(async (input) => {
+              const u = String(input);
+              sentUrls.push(u);
+              return new Response('unauthorized', {
+                status: 401,
+                headers: {
+                  'www-authenticate': `Bearer realm="${badRealm}",service="harbor-registry"`,
+                },
+              });
+            }) as unknown as typeof fetch,
+          },
+        );
+        await expect(client.testConnection()).rejects.toThrow(/同源|跨源/);
+        expect(sentUrls).toEqual(['https://oci.school.edu.cn/v2/']);
+      }
+
+      // P2-2: Harbor 404 on project repositories fails closed instead of falling back to global /v2/_catalog
+      const seenCatalogUrls: string[] = [];
+      const harbor404Client = new ContainerRegistryClient(
+        {
+          source: 'workspace',
+          type: 'harbor',
+          url: 'https://harbor.school.edu.cn',
+          pullHost: 'harbor.school.edu.cn',
+          project: 'missing-proj',
+          insecureSkipVerify: false,
+        },
+        {
+          fetchImpl: jest.fn(async (input) => {
+            const u = String(input);
+            seenCatalogUrls.push(u);
+            return new Response('not found', { status: 404 });
+          }) as unknown as typeof fetch,
+        },
+      );
+      await expect(harbor404Client.listCatalogImages()).rejects.toThrow(/项目「missing-proj」不存在/);
+      expect(seenCatalogUrls.some((u) => u.includes('/v2/_catalog'))).toBe(false);
+
+      // P2-3: Oversized (>10 MiB) response body rejected cleanly
+      const hugeClient = new ContainerRegistryClient(
+        {
+          source: 'workspace',
+          type: 'harbor',
+          url: 'https://harbor.school.edu.cn',
+          pullHost: 'harbor.school.edu.cn',
+          project: 'cyber-range',
+          insecureSkipVerify: false,
+        },
+        {
+          fetchImpl: jest.fn(async () => new Response('x'.repeat(10 * 1024 * 1024 + 1024), { status: 200 })) as unknown as typeof fetch,
+        },
+      );
+      await expect(hugeClient.testConnection()).rejects.toThrow(/10 MiB|安全上限/);
+    });
   });
 
   describe('4. Per-workspace runtime isolation, Harbor project snapshot prefixing, and shared-host image GC', () => {
@@ -358,7 +644,7 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
           project: 'lab-a',
           username: 'robot-a',
           password: 'SecretA-Password',
-          caCertPem: DUMMY_CA_CERT,
+          caCertPem: VALID_TEST_CA_CERT,
         },
         undefined,
         'a1b2c3d4:proj-a',
@@ -377,7 +663,7 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
       });
       expect(merged.privateRegistryPullHost).toBe('10.37.129.10');
       expect(merged.registryProject).toBe('lab-a');
-      expect(merged.infrastructure.privateRegistryCaCertPem).toBe(DUMMY_CA_CERT);
+      expect(merged.infrastructure.privateRegistryCaCertPem).toBe(VALID_TEST_CA_CERT);
       expect(merged.registryAuth).toEqual({
         username: 'robot-a',
         password: 'SecretA-Password',
@@ -492,10 +778,21 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
         }),
       );
 
-      // Shared single-container host idle unused image GC triggers when disk usage >= 80%
+      // Shared single-container host idle unused image GC triggers when disk usage >= 80%,
+      // passes workspace registryAuth + until min-age filter + preserveImages for helper image
       const summary = await pool.reconcileIdlePool();
-      expect(getHostDiskUsagePercent).toHaveBeenCalled();
-      expect(pruneImages).toHaveBeenCalledWith({ all: true });
+      expect(getHostDiskUsagePercent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          registryAuth: expect.objectContaining({ username: 'robot-a', serveraddress: '10.37.129.10' }),
+        }),
+      );
+      expect(pruneImages).toHaveBeenCalledWith(
+        expect.objectContaining({
+          all: true,
+          until: '1h',
+          preserveImages: [expect.stringContaining('alpine:3.20')],
+        }),
+      );
       expect(summary.prunedImages).toEqual([
         expect.objectContaining({
           diskUsagePercent: 86,
@@ -510,6 +807,134 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
       const lowSummary = await pool.pruneSharedHostUnusedImages({ diskUsageThresholdPercent: 80 });
       expect(lowSummary).toEqual([]);
       expect(pruneImages).not.toHaveBeenCalled();
+
+      // P1-2: In-flight pullImage -> createContainer prevents concurrent GC on that host
+      let releasePull!: () => void;
+      (mockDocker.pullImage as jest.Mock).mockImplementationOnce(
+        () => new Promise((resolve) => { releasePull = () => resolve({ image: '10.37.129.10/lab-a/dvwa:v2', statusLines: [] }); }),
+      );
+      const pendingLaunch = pool.scheduleSingleContainer({
+        singleInstanceId: 'inst-2',
+        cloudWorkspaceId: 'ws-a',
+        ownerId: 'u2',
+        node: {
+          nodeKey: 'web2',
+          name: 'web2',
+          image: '10.37.129.10/lab-a/dvwa:v2',
+          zoneKey: 'single',
+          fixedIp: '172.30.0.3',
+          subnetCidr: '172.30.0.0/24',
+        },
+      });
+      await new Promise((r) => setImmediate(r));
+      const skippedDuringPull = await pool.pruneSharedHostUnusedImages({ force: true, cloudWorkspaceId: 'ws-a' });
+      expect(skippedDuringPull).toEqual([]);
+      expect(pruneImages).not.toHaveBeenCalled();
+      releasePull();
+      await pendingLaunch;
+
+      // P1-2: Updating workspace pullHost evicts stale DockerMtlsClient cache before checkHostHealth
+      const factoryPullHosts: Array<string | undefined> = [];
+      const dynamicPool = new ContainerHostPoolService(
+        { poolId: 'pool-sync', minWarmHosts: 0, maxPoolHosts: 4, idleTtlMs: 600_000, maxSingleContainersPerHost: 16 },
+        {
+          ...driver,
+          resolveWorkspaceRuntimeConfig: jest.fn(async () => ({
+            ...merged,
+            privateRegistryPullHost: '10.37.129.20',
+            registryProject: 'lab-b',
+          })),
+        },
+        (host) => {
+          factoryPullHosts.push(host.registryPullHost);
+          return mockDocker;
+        },
+      );
+      dynamicPool.registerHost({
+        hostKey: 'single-1',
+        instanceId: 'srv-sync-1',
+        poolId: 'pool-sync',
+        cloudWorkspaceId: 'ws-a',
+        registryPullHost: '10.37.129.10',
+        registryProject: 'lab-a',
+        managementPortId: 'p1',
+        managementIp: '10.90.0.10',
+        dockerEndpoint: 'https://10.90.0.10:2376',
+        availabilityZone: 'nova',
+        state: 'shared_single',
+        usernsRemapEnabled: true,
+        leasedRangeInstanceId: null,
+        leasedSingleInstanceId: null,
+        activeSingleContainerIds: [],
+        allocatedProxyPorts: {},
+        allocatedTcpForwardPorts: {},
+        attachedZonePorts: {},
+        createdAt: new Date().toISOString(),
+        lastUsedAt: new Date().toISOString(),
+        healthy: true,
+      });
+      await dynamicPool.scheduleSingleContainer({
+        singleInstanceId: 'inst-sync',
+        cloudWorkspaceId: 'ws-a',
+        ownerId: 'u3',
+        node: {
+          nodeKey: 'web3',
+          name: 'web3',
+          image: '10.37.129.20/lab-b/dvwa:v1',
+          zoneKey: 'single',
+          fixedIp: '172.30.0.4',
+          subnetCidr: '172.30.0.0/24',
+        },
+      });
+      expect(factoryPullHosts).toEqual(['10.37.129.20']);
+    });
+
+    it('P2-4 & P1-2: auto-resolves stale container_registry alert when removed and triggers patrol image GC', async () => {
+      const probeSpy = jest.spyOn(openStackHealthPatrol, 'probeOpenStackWorkspaceHealth').mockResolvedValueOnce({
+        regionId: 'RegionOne',
+        keystoneAvailable: true,
+        swiftConfigured: false,
+        registryConfigured: false,
+        checks: [],
+      });
+      const resolvedIds: string[] = [];
+      const storeMock = {
+        list: jest.fn(async () => [
+          {
+            id: 'alert-reg-1',
+            type: 'openstack_health',
+            provider: 'openstack',
+            accountUid: 'a1b2c3d4:proj-a',
+            regionId: 'RegionOne',
+            resourceId: 'openstack-health:endpoint:container_registry',
+            status: 'pending',
+          },
+        ]),
+        observe: jest.fn(),
+        resolve: jest.fn(async (id: string) => {
+          resolvedIds.push(id);
+        }),
+      };
+      const pruneMock = jest.fn(async () => []);
+      const alertsSvc = new ResourceAlertsService(
+        {} as never,
+        {} as never,
+        storeMock as never,
+        {} as never,
+        { pruneSharedHostUnusedImages: pruneMock } as never,
+      );
+      const res = await alertsSvc.patrolOpenStackHealth({
+        provider: 'openstack',
+        accountUid: 'a1b2c3d4:proj-a',
+        defaultRegion: 'RegionOne',
+        defaultZoneId: 'nova',
+        accessKeyId: 'ak',
+        accessKeySecret: 'sk',
+      } as never);
+      expect(resolvedIds).toEqual(['alert-reg-1']);
+      expect(res.alertsResolved).toBe(1);
+      expect(pruneMock).toHaveBeenCalledTimes(1);
+      probeSpy.mockRestore();
     });
 
     it('returns harborUrl and configured metadata in OpenStackContainerImagesService.list()', async () => {

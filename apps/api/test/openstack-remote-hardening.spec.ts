@@ -50,7 +50,18 @@ import {
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(__dirname, '../../..');
-const DUMMY_CA_CERT = '-----BEGIN CERTIFICATE-----\nMIIB_TEST_CA\n-----END CERTIFICATE-----';
+const DUMMY_CA_CERT =
+  '-----BEGIN CERTIFICATE-----\n' +
+  'MIIBmDCCAT+gAwIBAgIUYgWvAZVLvee3LGsVvSb1ZHDZmqswCgYIKoZIzj0EAwIw\n' +
+  'IjEgMB4GA1UEAwwXQ3liZXItUmFuZ2UtVW5pdFRlc3QtQ0EwHhcNMjYxMjIzMDQz\n' +
+  'OTUzWhcNMzYxMjIwMDQzOTUzWjAiMSAwHgYDVQQDDBdDeWJlci1SYW5nZS1Vbml0\n' +
+  'VGVzdC1DQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABKO2gezasyYDJ7MLj54m\n' +
+  'vZWVEVnFit6BZfAIbH7vyLcs/Tx3VE4zAX8hV8Zf1l9y7R8URNsxO5VfhllNlM5+\n' +
+  'idijUzBRMB0GA1UdDgQWBBSJdnSftRWL3UnthLifLceICgDX/zAfBgNVHSMEGDAW\n' +
+  'gBSJdnSftRWL3UnthLifLceICgDX/zAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49\n' +
+  'BAMCA0cAMEQCIGEZRRK4DjmfFaTYuw9ko+8k56AxjJ8mq4AD+C6HZfxTAiBxEJEf\n' +
+  'bn/EfsfpyaJHDYOIAP6vgcFPd3bgkc959/8CkQ==\n' +
+  '-----END CERTIFICATE-----';
 const DUMMY_SERVER_CERT = '-----BEGIN CERTIFICATE-----\nMIIB_TEST_SRV\n-----END CERTIFICATE-----';
 const DUMMY_SERVER_KEY = '-----BEGIN PRIVATE KEY-----\nMIIB_TEST_KEY\n-----END PRIVATE KEY-----';
 

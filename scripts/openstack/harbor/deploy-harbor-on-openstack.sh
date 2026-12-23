@@ -388,21 +388,32 @@ done
 mkdir -p "$INSTALL_DIR" "$DATA_VOLUME" "$TLS_DIR"
 
 # 1. Persist or load Harbor admin/DB secrets (mode 0600, idempotent across re-runs)
+# Load persisted secrets first, then re-apply explicit --secrets-file so caller-supplied secrets always win.
 PERSISTED_SECRETS_FILE="${DATA_VOLUME%/}/.harbor-secrets.env"
+if [[ -L "$PERSISTED_SECRETS_FILE" ]]; then
+  log_err "Refusing to read or write symlinked secrets file: ${PERSISTED_SECRETS_FILE}"
+  exit 2
+fi
 if [[ -f "$PERSISTED_SECRETS_FILE" ]]; then
   set -a
   # shellcheck disable=SC1090
   source "$PERSISTED_SECRETS_FILE"
   set +a
 fi
+if [[ -n "$ENV_SECRETS_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_SECRETS_FILE"
+  set +a
+fi
 HARBOR_ADMIN_PASSWORD="${HARBOR_ADMIN_PASSWORD:-$(rand_password)}"
 HARBOR_DB_PASSWORD="${HARBOR_DB_PASSWORD:-$(rand_password)}"
 (
   umask 077
-  cat > "${PERSISTED_SECRETS_FILE}.tmp.$$" <<EOF
-HARBOR_ADMIN_PASSWORD=${HARBOR_ADMIN_PASSWORD}
-HARBOR_DB_PASSWORD=${HARBOR_DB_PASSWORD}
-EOF
+  {
+    printf 'HARBOR_ADMIN_PASSWORD=%q\n' "$HARBOR_ADMIN_PASSWORD"
+    printf 'HARBOR_DB_PASSWORD=%q\n' "$HARBOR_DB_PASSWORD"
+  } > "${PERSISTED_SECRETS_FILE}.tmp.$$"
   chmod 0600 "${PERSISTED_SECRETS_FILE}.tmp.$$"
   mv "${PERSISTED_SECRETS_FILE}.tmp.$$" "$PERSISTED_SECRETS_FILE"
 )
@@ -528,7 +539,6 @@ with open(os.environ["TEMPLATE_PATH"], "r", encoding="utf-8") as fh:
     tmpl = fh.read()
 
 ca_bundle = os.environ.get("CA_BUNDLE_PATH", "").strip()
-ca_block = f"ca_bundle: {yq(ca_bundle)}" if ca_bundle else "# ca_bundle: /path/to/ca.crt"
 
 storage = os.environ["STORAGE_BACKEND"]
 if storage == "swift":
@@ -551,7 +561,7 @@ if storage == "swift":
         swift_lines.append(f"    tenantid: {yq(os.environ['SWIFT_TENANTID'])}")
     swift_lines.extend([
         "  redirect:",
-        "    disabled: true",
+        "    disable: true",
     ])
     storage_block = "\n".join(swift_lines)
 else:
@@ -571,7 +581,6 @@ replacements = {
     "__HARBOR_ADMIN_PASSWORD__": yq(os.environ["HARBOR_ADMIN_PASSWORD"]),
     "__HARBOR_DB_PASSWORD__": yq(os.environ["HARBOR_DB_PASSWORD"]),
     "__HARBOR_DATA_VOLUME__": yq(os.environ["DATA_VOLUME"]),
-    "__HARBOR_CA_BUNDLE_BLOCK__": ca_block,
     "__HARBOR_STORAGE_SERVICE_BLOCK__": storage_block,
     "__HARBOR_OFFLINE_BOOL__": os.environ["OFFLINE_BOOL"],
 }

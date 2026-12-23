@@ -141,12 +141,15 @@ describe('OpenStack Glance legacy preset & Container Images tab', () => {
     expect(harborBtn.target).toBe('_blank');
     expect(harborBtn.rel).toContain('noopener');
     const headers = Array.from(document.querySelectorAll('thead th')).map(th => th.textContent?.trim());
-    expect(headers.indexOf('创建人')).toBeLessThan(headers.indexOf('状态'));
+    expect(headers).toEqual(['镜像名', '镜像引用', '大小', '来源', '创建人', '状态', '操作']);
+    expect(headers).not.toContain('摘要');
+    expect(screen.getByRole('button', { name: '查看镜像详情 DVWA 漏洞靶机' })).toBeTruthy();
+    expect(screen.getByText('已发布')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '同步 Registry' }));
+    fireEvent.click(screen.getByRole('button', { name: '同步镜像' }));
     await waitFor(() => expect(syncContainerImagesMock).toHaveBeenCalledWith('https://api.test', 'test-token'));
     await waitFor(() => expect(listContainerImagesMock).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText(/已从私有仓库同步 1 个容器镜像/)).toBeTruthy();
+    expect(await screen.findByText(/已从镜像仓库同步 1 个容器镜像/)).toBeTruthy();
 
     cleanup();
     // Non-platform manager cannot delete another user's container image
@@ -166,7 +169,7 @@ describe('OpenStack Glance legacy preset & Container Images tab', () => {
       />,
     );
     expect(await screen.findByText('DVWA 漏洞靶机')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '同步 Registry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '同步镜像' })).toBeNull();
     expect(screen.queryByRole('button', { name: /删除容器镜像/ })).toBeNull();
   });
 });

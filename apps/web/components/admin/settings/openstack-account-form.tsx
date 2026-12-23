@@ -1083,22 +1083,24 @@ export function OpenStackAccountFormFields({
                     }
                   />
                 </div>
-                <div className="grid gap-1">
-                  <Label htmlFor="openstack-pool-registry-host" className="text-xs">Registry 拉取地址</Label>
-                  <Input
-                    id="openstack-pool-registry-host"
-                    name="containerHostPool.registryPullHost"
-                    disabled={disabled || testing}
-                    placeholder="platform.example.com:8443"
-                    value={state.containerHostPool.registryPullHost}
-                    onChange={e =>
-                      onChange({
-                        ...state,
-                        containerHostPool: { ...state.containerHostPool, registryPullHost: e.target.value },
-                      })
-                    }
-                  />
-                </div>
+                {!state.containerRegistry.url.trim() ? (
+                  <div className="grid gap-1">
+                    <Label htmlFor="openstack-pool-registry-host" className="text-xs">Registry 拉取地址</Label>
+                    <Input
+                      id="openstack-pool-registry-host"
+                      name="containerHostPool.registryPullHost"
+                      disabled={disabled || testing}
+                      placeholder="platform.example.com:8443"
+                      value={state.containerHostPool.registryPullHost}
+                      onChange={e =>
+                        onChange({
+                          ...state,
+                          containerHostPool: { ...state.containerHostPool, registryPullHost: e.target.value },
+                        })
+                      }
+                    />
+                  </div>
+                ) : null}
                 <div className="grid gap-1">
                   <Label htmlFor="openstack-pool-bootstrap-url" className="text-xs">平台引导回调地址</Label>
                   <Input

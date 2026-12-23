@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 
 export type OpenStackAuthType = 'application_credential' | 'password';
 export type OpenStackEndpointInterface = 'public' | 'internal';
@@ -565,9 +565,21 @@ function isForbiddenIpv4Address(ipv4: string): boolean {
   );
 }
 
+const VALID_MULTI_LABEL_DNS_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
 export function isForbiddenRemoteEndpointHost(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!normalized) return true;
+  if (
+    normalized.includes('/') ||
+    normalized.includes('\\') ||
+    normalized.includes('..') ||
+    normalized.startsWith('.') ||
+    normalized.endsWith('.')
+  ) {
+    return true;
+  }
   if (
     normalized === 'localhost' ||
     normalized.endsWith('.localhost') ||
@@ -603,8 +615,11 @@ export function isForbiddenRemoteEndpointHost(hostname: string): boolean {
   if (CONTAINER_INTERNAL_SHORT_HOSTS.has(normalized)) {
     return true;
   }
-  // Reject bare single-label hostnames (e.g. Docker Compose service names without domain/IP)
-  if (!normalized.includes('.')) {
+  if (IPV4_PATTERN.test(normalized)) {
+    return false;
+  }
+  // Reject bare single-label hostnames, malformed labels, or dot-segment traversal like ".."
+  if (!VALID_MULTI_LABEL_DNS_PATTERN.test(normalized)) {
     return true;
   }
   return false;
@@ -622,10 +637,38 @@ export function normalizeOpenStackNoVncUpstreamUrl(raw: string): string {
   return parsed.origin;
 }
 
+export function validateStrictCertificatePemChain(raw: string, fieldLabel: string): string {
+  const normalized = raw.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) {
+    throw new Error(`${fieldLabel} 不能为空`);
+  }
+  const pemBlockPattern =
+    /-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----/g;
+  const blocks = normalized.match(pemBlockPattern);
+  if (!blocks || blocks.length === 0) {
+    throw new Error(`${fieldLabel} 必须是完整的 X.509 PEM 证书（仅允许标准 BEGIN/END CERTIFICATE 块）`);
+  }
+  const strippedRemainder = normalized.replace(pemBlockPattern, '').trim();
+  if (strippedRemainder.length > 0) {
+    throw new Error(`${fieldLabel} 包含非证书正文内容，仅允许粘贴标准 X.509 PEM 证书块`);
+  }
+  for (const block of blocks) {
+    try {
+      new X509Certificate(block);
+    } catch {
+      throw new Error(`${fieldLabel} 包含无法解析或已损坏的 X.509 证书，请核对 PEM 内容`);
+    }
+  }
+  return blocks.join('\n');
+}
+
 export function normalizeContainerHostRegistryPullHost(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed || /[\s@#?]/.test(trimmed)) {
+  if (!trimmed || /[\s@#?\\]/.test(trimmed)) {
     throw new Error('容器宿主机 Registry 拉取地址（registryPullHost）格式无效，请填写如 registry.example.com:5050 或 10.37.129.2:8443');
+  }
+  if (!trimmed.includes('://') && (trimmed.includes('/') || trimmed.includes('..') || trimmed.startsWith('.') || trimmed.endsWith('.'))) {
+    throw new Error('容器宿主机 Registry 拉取地址（registryPullHost）不能包含路径或非法点段，请填写合法的主机名或 IP:端口');
   }
   let parsed: URL;
   try {
@@ -640,7 +683,7 @@ export function normalizeContainerHostRegistryPullHost(raw: string): string {
     throw new Error('容器宿主机 Registry 拉取地址不能包含凭据、路径或查询参数');
   }
   if (isForbiddenRemoteEndpointHost(parsed.hostname)) {
-    throw new Error('容器宿主机 Registry 拉取地址不能填写 localhost、127.0.0.1、::1 或容器内部短名（如 registry:5000 / api:3001），请填写宿主机可达的域名或 IP:端口');
+    throw new Error('容器宿主机 Registry 拉取地址不能填写 localhost、127.0.0.1、::1、非法主机名或容器内部短名（如 registry:5000 / api:3001），请填写宿主机可达的域名或 IP:端口');
   }
   return parsed.host;
 }
@@ -756,10 +799,10 @@ export function sanitizeOpenStackContainerRegistryConfig(
     throw new Error('containerRegistry.username 包含非法控制字符或特殊字符');
   }
 
-  const caCertPem = readOptStr('caCertPem', 32_768);
-  if (caCertPem && !/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(caCertPem)) {
-    throw new Error('containerRegistry.caCertPem 必须是有效的 PEM 证书');
-  }
+  const rawCaCertPem = readOptStr('caCertPem', 32_768);
+  const caCertPem = rawCaCertPem
+    ? validateStrictCertificatePemChain(rawCaCertPem, 'containerRegistry.caCertPem')
+    : undefined;
 
   let insecureSkipVerify: boolean | undefined;
   if (input.insecureSkipVerify !== undefined) {
@@ -947,10 +990,10 @@ function sanitizeOpenStackContainerHostPoolConfig(raw: unknown): OpenStackContai
     ? normalizeContainerHostRegistryPullHost(registryPullHostRaw)
     : undefined;
 
-  const registryCaCertPem = readOptStr('registryCaCertPem', 32_768);
-  if (registryCaCertPem && !/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(registryCaCertPem)) {
-    throw new Error('containerHostPool.registryCaCertPem 必须是有效的 PEM 证书');
-  }
+  const rawRegistryCaCertPem = readOptStr('registryCaCertPem', 32_768);
+  const registryCaCertPem = rawRegistryCaCertPem
+    ? validateStrictCertificatePemChain(rawRegistryCaCertPem, 'containerHostPool.registryCaCertPem')
+    : undefined;
 
   const sanitized: OpenStackContainerHostPoolConfig = {
     ...(managementNetworkId ? { managementNetworkId } : {}),

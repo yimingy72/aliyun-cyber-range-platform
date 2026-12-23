@@ -67,6 +67,18 @@ type RegistryHttpResponse = {
 const REPO_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/;
 const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const DEFAULT_REGISTRY_TIMEOUT_MS = 15_000;
+const MAX_REGISTRY_RESPONSE_BYTES = 10 * 1024 * 1024;
+
+export function isSameRegistryOrigin(leftUrl?: string | null, rightUrl?: string | null): boolean {
+  const left = leftUrl?.trim();
+  const right = rightUrl?.trim();
+  if (!left || !right) return false;
+  try {
+    return new URL(left).origin.toLowerCase() === new URL(right).origin.toLowerCase();
+  } catch {
+    return false;
+  }
+}
 
 export function buildContainerRegistryCredentialBinding(accountUid: string): CloudCredentialBinding {
   return {
@@ -99,7 +111,10 @@ export function encryptContainerRegistryConfigSecrets(
       buildContainerRegistryCredentialBinding(accountUid),
       encryptionKey,
     );
-  } else if (existingConfig?.encryptedPassword) {
+  } else if (
+    existingConfig?.encryptedPassword &&
+    isSameRegistryOrigin(nextConfig.url, existingConfig.url)
+  ) {
     encryptedPassword = existingConfig.encryptedPassword;
   }
   return {
@@ -315,7 +330,14 @@ export class ContainerRegistryClient {
       resp.headers.forEach((value, key) => {
         respHeaders[key.toLowerCase()] = value;
       });
+      const declaredLen = Number.parseInt(respHeaders['content-length'] ?? '', 10);
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_REGISTRY_RESPONSE_BYTES) {
+        throw new BadRequestException('镜像仓库响应体超过 10 MiB 安全上限，已中止读取。');
+      }
       const text = method === 'HEAD' ? '' : await resp.text();
+      if (Buffer.byteLength(text, 'utf8') > MAX_REGISTRY_RESPONSE_BYTES) {
+        throw new BadRequestException('镜像仓库响应体超过 10 MiB 安全上限，已中止读取。');
+      }
       return {
         ok: resp.ok,
         status: resp.status,
@@ -349,8 +371,22 @@ export class ContainerRegistryClient {
       const transport = isHttps ? https : http;
       const req = transport.request(reqOptions, (res) => {
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let totalBytes = 0;
+        let settled = false;
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_REGISTRY_RESPONSE_BYTES) {
+            settled = true;
+            req.destroy();
+            reject(new BadRequestException('镜像仓库响应体超过 10 MiB 安全上限，已中止读取。'));
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on('end', () => {
+          if (settled) return;
+          settled = true;
           const respHeaders: Record<string, string> = {};
           for (const [k, v] of Object.entries(res.headers)) {
             if (typeof v === 'string') respHeaders[k.toLowerCase()] = v;
@@ -364,7 +400,11 @@ export class ContainerRegistryClient {
             text: method === 'HEAD' ? '' : Buffer.concat(chunks).toString('utf8'),
           });
         });
-        res.on('error', reject);
+        res.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        });
       });
       req.on('timeout', () => {
         req.destroy(Object.assign(new Error('Request timed out'), { code: 'ETIMEDOUT' }));
@@ -387,12 +427,14 @@ export class ContainerRegistryClient {
     if (realmUrl.username || realmUrl.password) {
       throw new BadRequestException('镜像仓库 Bearer realm 不允许包含内嵌凭据。');
     }
-    if (isBlockedMetadataHost(realmUrl.hostname)) {
-      throw new BadRequestException('镜像仓库 Bearer realm 指向被禁止的元数据地址。');
+    if (isBlockedMetadataHost(realmUrl.hostname) || isForbiddenRemoteEndpointHost(realmUrl.hostname)) {
+      throw new BadRequestException('镜像仓库 Bearer realm 指向被禁止的本地、元数据或内部地址。');
     }
     const baseOrigin = new URL(this.config.url).origin.toLowerCase();
-    if (realmUrl.origin.toLowerCase() !== baseOrigin && isForbiddenRemoteEndpointHost(realmUrl.hostname)) {
-      throw new BadRequestException('镜像仓库 Bearer realm 指向被禁止的本地或内部地址。');
+    if (realmUrl.origin.toLowerCase() !== baseOrigin) {
+      throw new BadRequestException(
+        '镜像仓库 Bearer Token 认证地址必须与仓库地址同源（协议、主机与端口一致），已拒绝跨源或降级凭据转发。',
+      );
     }
     return realmUrl;
   }
@@ -639,8 +681,7 @@ export class ContainerRegistryClient {
     }
     try {
       if (this.config.type === 'harbor' && this.config.project) {
-        const harborResult = await this.listHarborProjectImages(this.config.project);
-        if (harborResult) return harborResult;
+        return await this.listHarborProjectImages(this.config.project);
       }
       return await this.listOciV2Images();
     } catch (err) {
@@ -648,14 +689,16 @@ export class ContainerRegistryClient {
     }
   }
 
-  private async listHarborProjectImages(project: string): Promise<ContainerRegistryCatalogResult | null> {
+  private async listHarborProjectImages(project: string): Promise<ContainerRegistryCatalogResult> {
     const repositories: string[] = [];
     for (let page = 1; page <= 20; page += 1) {
       const resp = await this.requestHarborApi(
         `/api/v2.0/projects/${encodeURIComponent(project)}/repositories?page=${page}&page_size=100`,
       );
       if (resp.status === 404 && page === 1) {
-        return null;
+        throw new BadRequestException(
+          `Harbor 项目「${project}」不存在或 Harbor v2 API 不可达（HTTP 404），请确认项目名或仓库类型配置。`,
+        );
       }
       if (resp.status === 401 || resp.status === 403) {
         throw new BadRequestException(`Harbor 仓库同步鉴权失败（HTTP ${resp.status}），请检查用户名、密码及项目权限。`);
@@ -678,33 +721,36 @@ export class ContainerRegistryClient {
     for (const fullRepo of repositories) {
       const repoSubpath = fullRepo.startsWith(prefix) ? fullRepo.slice(prefix.length) : fullRepo;
       const encodedSubpath = encodeHarborRepoSubpath(repoSubpath);
-      const artResp = await this.requestHarborApi(
-        `/api/v2.0/projects/${encodeURIComponent(project)}/repositories/${encodedSubpath}/artifacts?with_tag=true&page=1&page_size=100`,
-      );
-      if (!artResp.ok || !artResp.text) continue;
-      const artifacts = JSON.parse(artResp.text) as Array<{
-        digest?: unknown;
-        size?: unknown;
-        tags?: Array<{ name?: unknown }> | null;
-      }>;
-      if (!Array.isArray(artifacts)) continue;
-      for (const art of artifacts) {
-        const digest = typeof art.digest === 'string' && art.digest.trim() ? art.digest.trim() : null;
-        const sizeBytes =
-          typeof art.size === 'number' && Number.isFinite(art.size) && art.size >= 0
-            ? String(Math.trunc(art.size))
-            : null;
-        if (!Array.isArray(art.tags)) continue;
-        for (const tagObj of art.tags) {
-          const tag = typeof tagObj?.name === 'string' ? tagObj.name.trim() : '';
-          if (!tag || !TAG_PATTERN.test(tag)) continue;
-          images.push({
-            repository: fullRepo,
-            tag,
-            digest,
-            sizeBytes,
-          });
+      for (let artPage = 1; artPage <= 50; artPage += 1) {
+        const artResp = await this.requestHarborApi(
+          `/api/v2.0/projects/${encodeURIComponent(project)}/repositories/${encodedSubpath}/artifacts?with_tag=true&page=${artPage}&page_size=100`,
+        );
+        if (!artResp.ok || !artResp.text) break;
+        const artifacts = JSON.parse(artResp.text) as Array<{
+          digest?: unknown;
+          size?: unknown;
+          tags?: Array<{ name?: unknown }> | null;
+        }>;
+        if (!Array.isArray(artifacts) || artifacts.length === 0) break;
+        for (const art of artifacts) {
+          const digest = typeof art.digest === 'string' && art.digest.trim() ? art.digest.trim() : null;
+          const sizeBytes =
+            typeof art.size === 'number' && Number.isFinite(art.size) && art.size >= 0
+              ? String(Math.trunc(art.size))
+              : null;
+          if (!Array.isArray(art.tags)) continue;
+          for (const tagObj of art.tags) {
+            const tag = typeof tagObj?.name === 'string' ? tagObj.name.trim() : '';
+            if (!tag || !TAG_PATTERN.test(tag)) continue;
+            images.push({
+              repository: fullRepo,
+              tag,
+              digest,
+              sizeBytes,
+            });
+          }
         }
+        if (artifacts.length < 100) break;
       }
     }
 

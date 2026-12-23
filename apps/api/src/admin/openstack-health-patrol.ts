@@ -22,6 +22,7 @@ export type OpenStackHealthProbeResult = {
   regionId: string;
   keystoneAvailable: boolean;
   swiftConfigured: boolean;
+  registryConfigured: boolean;
   checks: OpenStackHealthCheckItem[];
 };
 
@@ -137,7 +138,13 @@ export async function probeOpenStackWorkspaceHealth(
       reason: `OpenStack Keystone 认证服务不可用或项目身份不匹配（${safeOpenStackCode(error)}），请检查认证地址与凭据状态。`,
       metrics: { errorCode: safeOpenStackCode(error) },
     });
-    return { regionId, keystoneAvailable: false, swiftConfigured: false, checks };
+    return {
+      regionId,
+      keystoneAvailable: false,
+      swiftConfigured: false,
+      registryConfigured: Boolean(account.providerConfig?.containerRegistry?.url?.trim()),
+      checks,
+    };
   }
 
   // 2-7. Parallel probes for Nova, Neutron, Glance, Cinder, optional Swift, and optional Harbor/OCI Registry.
@@ -371,5 +378,11 @@ export async function probeOpenStackWorkspaceHealth(
   ]);
 
   checks.push(...novaChecks, ...neutronChecks, ...glanceChecks, ...cinderChecks, ...swiftProbe.checks, ...registryChecks);
-  return { regionId, keystoneAvailable: true, swiftConfigured: swiftProbe.configured, checks };
+  return {
+    regionId,
+    keystoneAvailable: true,
+    swiftConfigured: swiftProbe.configured,
+    registryConfigured: Boolean(account.providerConfig?.containerRegistry?.url?.trim()),
+    checks,
+  };
 }

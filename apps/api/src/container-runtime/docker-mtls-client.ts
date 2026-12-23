@@ -213,6 +213,7 @@ export interface DockerMtlsClientLike {
   pruneImages?(options?: {
     all?: boolean;
     until?: string;
+    preserveImages?: string[];
   }): Promise<{ imagesDeleted: number; spaceReclaimedBytes: number }>;
   getHostDiskUsagePercent?(options?: {
     helperImage?: string;
@@ -717,32 +718,79 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   async pruneImages(options?: {
     all?: boolean;
     until?: string;
+    preserveImages?: string[];
   }): Promise<{ imagesDeleted: number; spaceReclaimedBytes: number }> {
     const filters: Record<string, string[]> = {};
     if (options?.all !== false) {
       // Docker /images/prune with dangling=["false"] removes all unused images not referenced by any container.
       filters.dangling = ['false'];
     }
-    if (options?.until?.trim()) {
-      filters.until = [options.until.trim()];
-    }
+    const rawUntil =
+      options?.until?.trim() ||
+      process.env.OPENSTACK_CONTAINER_HOST_IMAGE_GC_MIN_AGE?.trim() ||
+      '1h';
+    const effectiveUntil = /^\d+[smhd]$/.test(rawUntil) ? rawUntil : '1h';
+    filters.until = [effectiveUntil];
     const query =
       Object.keys(filters).length > 0
         ? `?${new URLSearchParams({ filters: JSON.stringify(filters) }).toString()}`
         : '';
-    const res = await this.requestJson<{
-      ImagesDeleted?: Array<{ Untagged?: string; Deleted?: string }> | null;
-      SpaceReclaimed?: number;
-    }>('POST', `/images/prune${query}`, {
-      timeoutMs: this.imageOperationTimeoutMs,
-    });
-    return {
-      imagesDeleted: Array.isArray(res.ImagesDeleted) ? res.ImagesDeleted.length : 0,
-      spaceReclaimedBytes:
-        typeof res.SpaceReclaimed === 'number' && Number.isFinite(res.SpaceReclaimed)
-          ? res.SpaceReclaimed
-          : 0,
-    };
+
+    // Temporarily pin preserved images (such as the maintenance helper image just used to probe disk usage)
+    // via unstarted 0-resource containers so Docker's Created-time-based `until` prune never deletes them.
+    const pinContainerIds: string[] = [];
+    const uniquePreserve = [
+      ...new Set((options?.preserveImages ?? []).map((img) => img.trim()).filter(Boolean)),
+    ];
+    for (const rawImg of uniquePreserve) {
+      const normalizedImg = this.normalizeImageRef(rawImg);
+      try {
+        await this.requestRaw('GET', `/images/${encodeURIComponent(normalizedImg)}/json`, {
+          timeoutMs: 5_000,
+        });
+        const pinName = `cr-prune-pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const created = await this.requestJson<{ Id: string }>(
+          'POST',
+          `/containers/create?name=${encodeURIComponent(pinName)}`,
+          {
+            body: {
+              Image: normalizedImg,
+              Cmd: ['/bin/true'],
+              Labels: {
+                'cyber-range.managed': 'true',
+                'cyber-range.role': 'image-prune-pin',
+              },
+            },
+            timeoutMs: 10_000,
+          },
+        );
+        if (created?.Id) {
+          pinContainerIds.push(created.Id);
+        }
+      } catch {
+        // Best-effort pin: if image is absent locally or cannot be pinned, continue prune safely.
+      }
+    }
+
+    try {
+      const res = await this.requestJson<{
+        ImagesDeleted?: Array<{ Untagged?: string; Deleted?: string }> | null;
+        SpaceReclaimed?: number;
+      }>('POST', `/images/prune${query}`, {
+        timeoutMs: this.imageOperationTimeoutMs,
+      });
+      return {
+        imagesDeleted: Array.isArray(res.ImagesDeleted) ? res.ImagesDeleted.length : 0,
+        spaceReclaimedBytes:
+          typeof res.SpaceReclaimed === 'number' && Number.isFinite(res.SpaceReclaimed)
+            ? res.SpaceReclaimed
+            : 0,
+      };
+    } finally {
+      for (const pinId of pinContainerIds) {
+        await this.removeContainer(pinId, { force: true, removeVolumes: true }).catch(() => undefined);
+      }
+    }
   }
 
   async getHostDiskUsagePercent(options?: {

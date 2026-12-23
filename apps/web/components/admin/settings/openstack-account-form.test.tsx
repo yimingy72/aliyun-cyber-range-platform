@@ -280,5 +280,9 @@ describe('OpenStackAccountFormFields remote OpenStack hardening config', () => {
     fireEvent.click(screen.getByRole('button', { name: /测试仓库连接/ }));
     await waitFor(() => expect(testRegistryMock).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/连通成功 · Harbor v2\.11\.1/)).toBeTruthy();
+
+    // P2-1: When containerRegistry.url is set, duplicate legacy containerHostPool.registryPullHost input is hidden in advanced section
+    fireEvent.click(screen.getByRole('button', { name: /高级配置/ }));
+    expect(screen.queryByLabelText(/Registry 拉取地址/)).toBeNull();
   });
 });

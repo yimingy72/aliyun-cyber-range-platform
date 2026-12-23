@@ -35,6 +35,7 @@ import {
   HostBootstrapTokenService,
 } from './host-bootstrap-token.service';
 import {
+  extractRegistryHostPort,
   resolveConfiguredRegistryPullHost,
   resolveRegistryPullHost,
   rewritePrivateRegistryImageRef,
@@ -324,7 +325,7 @@ export interface RealOpenStackContainerHostDriverOptions {
   maxWaitMs?: number;
 }
 
-function buildContainerHostCloudInitUserData(input: {
+export function buildContainerHostCloudInitUserData(input: {
   poolId: string;
   hostKey: string;
   bootstrapEndpointUrl: string;
@@ -461,14 +462,20 @@ function buildContainerHostCloudInitUserData(input: {
     .map((line) => `      ${line}`)
     .join('\n');
 
-  const sanitizedRegistryEndpoint = input.privateRegistryEndpoint
-    ?.trim()
-    .replace(/^https?:\/\//i, '')
-    .replace(/\/.*$/, '');
+  const rawPrivateRegistryEndpoint = input.privateRegistryEndpoint?.trim() ?? '';
+  const candidateEndpoint = extractRegistryHostPort(rawPrivateRegistryEndpoint);
   const safeRegistryEndpoint =
-    sanitizedRegistryEndpoint && /^[A-Za-z0-9._-]+(?::\d+)?$/.test(sanitizedRegistryEndpoint)
-      ? sanitizedRegistryEndpoint
+    candidateEndpoint &&
+    !candidateEndpoint.includes('/') &&
+    !candidateEndpoint.includes('..') &&
+    !candidateEndpoint.startsWith('.') &&
+    !candidateEndpoint.endsWith('.') &&
+    /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(?::\d{1,5})?$/.test(candidateEndpoint)
+      ? candidateEndpoint
       : '';
+  if (rawPrivateRegistryEndpoint && !safeRegistryEndpoint) {
+    throw new Error('Invalid privateRegistryEndpoint for container host cloud-init.');
+  }
   const lines = [
     '#cloud-config',
     'write_files:',

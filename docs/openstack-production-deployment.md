@@ -52,7 +52,7 @@
 
 **分开部署与 OpenStack 侧 Harbor + Swift 联动要点**：
 - 容器镜像仓库（默认 **Harbor v2.x**）部署在 OpenStack 集群侧独立基础服务/网关 VM 上，后端通过 `storage_service.swift` 对接 OpenStack Swift（默认容器 `cyber-range-harbor`），镜像层直接持久化在 Swift 中，平台宿主机零镜像存储压力；
-- **必配 `storage_service.redirect.disabled: true`**：默认 Swift storage driver 会在拉取镜像层时返回 307 重定向到 OpenStack 内部 Swift 端口（`8080`），关闭重定向后由 Harbor 统一流式下发，容器宿主机仅需访问 Harbor HTTPS 端点；
+- **必配 `storage_service.redirect.disable: true`**：默认 Swift storage driver 会在拉取镜像层时返回 307 重定向到 OpenStack 内部 Swift 端口（`8080`），关闭重定向后由 Harbor 统一流式下发，容器宿主机仅需访问 Harbor HTTPS 端点；
 - 容器宿主机侧 `/var/lib/docker` **必须**保持在宿主机本地盘或 Cinder XFS（`pquota`）卷上，严禁挂载 Swift；共享单容器宿主机（`shared_single`）在巡检期间当 `/var/lib/docker` 使用率超过阈值（默认 `80%`，可通过 `OPENSTACK_CONTAINER_HOST_IMAGE_GC_THRESHOLD_PERCENT` 调整）时会自动触发安全的未使用镜像清理（`docker image prune`），防止长期运行撑满磁盘；
 - **按 OpenStack 云账号独立配置 Harbor / OCI 仓库**：在平台「基础配置 → OpenStack 云账号 → 容器镜像仓库（Harbor / OCI）」中分别填写：
   - `仓库类型`：`Harbor`（默认，走 Harbor v2 API 同步与检测）或 `通用 OCI Registry`（走标准 OCI Distribution v2 + Bearer Token 交换）；

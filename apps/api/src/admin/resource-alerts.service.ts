@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { ADMIN_REPOSITORY, type AdminRepository, type RangeInstanceRecord } from './admin.repository';
 import type { SessionUserProfile } from './admin-user-auth';
@@ -11,6 +11,8 @@ import type { ResourceAlertStatus, ResourceAlertView, ResourceIdentity, Resource
 import { OpenStackRequestError } from './openstack-client';
 import { isProtectedOpenStackContainerHost } from './openstack-account-client';
 import { probeOpenStackWorkspaceHealth } from './openstack-health-patrol';
+import { ContainerHostPoolService } from '../container-runtime/container-host-pool.service';
+import { ContainerHostPoolPersistenceService } from '../container-runtime/container-host-pool-persistence.service';
 
 const inactive = new Set(['destroyed','create_failed','destroy_failed']);
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -41,7 +43,9 @@ export class ResourceAlertsService {
   private readonly logger = new Logger(ResourceAlertsService.name);
   constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository,
     private readonly systemConfig: SystemConfigService, private readonly store: ResourcePatrolRepository,
-    private readonly cloud: ResourcePatrolCloudClient) {}
+    private readonly cloud: ResourcePatrolCloudClient,
+    @Optional() private readonly containerPool?: ContainerHostPoolService,
+    @Optional() private readonly containerPersistence?: ContainerHostPoolPersistenceService) {}
 
   async getPatrol(user: SessionUserProfile) {
     this.assertManager(user);
@@ -249,6 +253,37 @@ export class ResourceAlertsService {
         if (assertCurrent) await assertCurrent();
         await this.store.resolve(staleSwiftAlert.id, now, leaseToken);
         alertsResolved += 1;
+      }
+    }
+
+    // If containerRegistry was removed from workspace providerConfig (VM-only mode), auto-resolve stale registry alerts.
+    if (probe.keystoneAvailable && !probe.registryConfigured) {
+      const staleRegistryAlert = existingById.get('openstack-health:endpoint:container_registry');
+      if (staleRegistryAlert) {
+        if (assertCurrent) await assertCurrent();
+        await this.store.resolve(staleRegistryAlert.id, now, leaseToken);
+        alertsResolved += 1;
+      }
+    }
+
+    // Periodic shared container host idle image GC (isolated per-host best-effort; never stalls patrol).
+    if (probe.keystoneAvailable && this.containerPool) {
+      const scope = getCurrentCloudWorkspaceScope();
+      const cloudWorkspaceId =
+        scope && !('system' in scope) && scope.cloudWorkspaceId
+          ? scope.cloudWorkspaceId
+          : undefined;
+      try {
+        if (cloudWorkspaceId && this.containerPersistence) {
+          await this.containerPersistence.hydrateWorkspaceHostsIntoPool(cloudWorkspaceId).catch(() => undefined);
+        }
+        await this.containerPool.pruneSharedHostUnusedImages(
+          cloudWorkspaceId ? { cloudWorkspaceId } : undefined,
+        );
+      } catch (gcError) {
+        this.logger.warn(
+          `OpenStack shared container host image GC skipped during health patrol: ${gcError instanceof Error ? gcError.message : 'unknown error'}`,
+        );
       }
     }
 

@@ -129,13 +129,33 @@ export class CloudWorkspacesService {
         await this.assertNotSelected(tx, user, id);
         if (!space.archivedAt) await this.assertRemovalSafe(tx, id);
         const deletedAt = space.archivedAt ?? new Date();
-        const contexts = await tx.cloudAccountContext.findMany({ where: { cloudWorkspaceId: id }, select: { accessKeyId: true } });
+        const contexts = await tx.cloudAccountContext.findMany({
+          where: { cloudWorkspaceId: id },
+          select: { id: true, accessKeyId: true, providerConfig: true },
+        });
         const config = await tx.systemCloudConfig.findUnique({ where: { id: 'default' } });
         if (config?.accessKeyId && contexts.some(context => context.accessKeyId === config.accessKeyId)) {
           await tx.systemCloudConfig.update({ where: { id: 'default' }, data: { accessKeyId: '', accessKeySecret: '' } });
         }
         await tx.cloudAccountContext.updateMany({ where: { cloudWorkspaceId: id }, data: { accessKeyId: '', accessKeySecret: '', isActive: false,
           status: 'disabled', bucketStatus: 'unconfigured', lastError: null, lastVerifiedAt: null } });
+        for (const ctx of contexts) {
+          if (ctx.providerConfig && typeof ctx.providerConfig === 'object' && !Array.isArray(ctx.providerConfig)) {
+            const cfg = { ...(ctx.providerConfig as Record<string, unknown>) };
+            if (cfg.containerRegistry && typeof cfg.containerRegistry === 'object' && !Array.isArray(cfg.containerRegistry)) {
+              const reg = { ...(cfg.containerRegistry as Record<string, unknown>) };
+              if ('encryptedPassword' in reg || 'password' in reg) {
+                delete reg.encryptedPassword;
+                delete reg.password;
+                cfg.containerRegistry = reg;
+                await tx.cloudAccountContext.update({
+                  where: { id: ctx.id },
+                  data: { providerConfig: cfg as Prisma.InputJsonValue },
+                });
+              }
+            }
+          }
+        }
         await tx.cloudWorkspace.update({ where: { id }, data: { archivedAt: deletedAt, activeCloudAccountContextId: null } });
         await tx.platformUser.updateMany({ where: { selectedCloudWorkspaceId: id }, data: { selectedCloudWorkspaceId: null } });
         return { id: space.id, displayName: space.displayName, provider: space.provider, accountUid: space.accountUid, deletedAt, retainedData: true as const };

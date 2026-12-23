@@ -2289,7 +2289,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           filtersAtStart
           onSearchChange={setSearchName}
           searchLabel={showOpenStackContainers ? '筛选容器镜像' : showAcr ? '筛选 ACR 镜像' : '筛选镜像名'}
-          searchPlaceholder={showOpenStackContainers ? '搜索仓库名、Tag 或摘要' : showAcr ? '搜索仓库、标签或地域' : '搜索镜像名、ID 或区域'}
+          searchPlaceholder={showOpenStackContainers ? '搜索镜像名、仓库或标签' : showAcr ? '搜索仓库、标签或地域' : '搜索镜像名、ID 或区域'}
           searchValue={searchName}
           searchControls={showOpenStackContainers ? null : isCloudView ? (
             <>

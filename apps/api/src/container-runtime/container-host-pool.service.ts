@@ -268,6 +268,7 @@ export class ContainerHostPoolService {
   private readonly singleDeployments = new Map<string, ManagedContainerDeployment>();
   private readonly singleDeploymentWorkspaces = new Map<string, string | undefined>();
   private readonly clientCache = new Map<string, DockerMtlsClientLike>();
+  private readonly inFlightPullCountByHost = new Map<string, number>();
   private readonly activeExternalTcpForwards = new Set<string>();
   private readonly reservedHostKeys = new Set<string>();
   private hostSequence = 0;
@@ -344,8 +345,13 @@ export class ContainerHostPoolService {
 
   registerHost(host: ContainerHostRecord): void {
     const wsId = host.cloudWorkspaceId?.trim() || undefined;
+    const storageKey = hostStorageKey(host.hostKey, wsId);
+    const previous = this.hosts.get(storageKey);
+    if (previous && previous.registryPullHost !== host.registryPullHost) {
+      this.evictDockerClient(storageKey);
+    }
     this.reserveHostKey(host.hostKey, wsId);
-    this.hosts.set(hostStorageKey(host.hostKey, wsId), {
+    this.hosts.set(storageKey, {
       ...host,
       ...(wsId ? { cloudWorkspaceId: wsId } : {}),
       role: host.role ?? host.state,
@@ -548,40 +554,46 @@ export class ContainerHostPoolService {
         effectivePullHost ?? host.registryPullHost,
       );
       for (const binding of plan.containerBindings) {
-        if (request.pullImages !== false && !pulledImages.has(binding.spec.image)) {
-          await client.pullImage(binding.spec.image, effectiveRegistryAuth);
-          pulledImages.add(binding.spec.image);
-        }
+        const endPull = this.beginHostPull(host);
+        let created: { id: string; warnings: string[] };
+        try {
+          if (request.pullImages !== false && !pulledImages.has(binding.spec.image)) {
+            await client.pullImage(binding.spec.image, effectiveRegistryAuth);
+            pulledImages.add(binding.spec.image);
+          }
 
-        const created = await client.createContainer({
-          name: binding.containerName,
-          image: binding.spec.image,
-          instanceId: request.rangeInstanceId,
-          nodeKey: binding.nodeKey,
-          ownerId: request.ownerId ?? 'platform',
-          hostPlacement: 'dedicated_range',
-          networkName: binding.dockerNetworkName,
-          fixedIp: binding.fixedIp,
-          ports: binding.spec.ports,
-          env: binding.spec.env,
-          command: binding.spec.command,
-          entrypoint: binding.spec.entrypoint,
-          workingDir: binding.spec.workingDir,
-          cpuLimit: binding.spec.cpuLimit,
-          memoryLimitMb: binding.spec.memoryLimitMb,
-          pidLimit: binding.spec.pidLimit,
-          storageQuotaGb: binding.spec.storageQuotaGb,
-          privileged: binding.spec.privileged,
-          hostNetwork: binding.spec.hostNetwork,
-          hostPid: binding.spec.hostPid,
-          hostIpc: binding.spec.hostIpc,
-          bindMounts: binding.spec.bindMounts,
-          devices: binding.spec.devices,
-          capabilitiesAdd: binding.spec.capabilitiesAdd,
-          capabilitiesDrop: binding.spec.capabilitiesDrop,
-          readonlyRootfs: binding.spec.readonlyRootfs,
-          labels: binding.labels,
-        });
+          created = await client.createContainer({
+            name: binding.containerName,
+            image: binding.spec.image,
+            instanceId: request.rangeInstanceId,
+            nodeKey: binding.nodeKey,
+            ownerId: request.ownerId ?? 'platform',
+            hostPlacement: 'dedicated_range',
+            networkName: binding.dockerNetworkName,
+            fixedIp: binding.fixedIp,
+            ports: binding.spec.ports,
+            env: binding.spec.env,
+            command: binding.spec.command,
+            entrypoint: binding.spec.entrypoint,
+            workingDir: binding.spec.workingDir,
+            cpuLimit: binding.spec.cpuLimit,
+            memoryLimitMb: binding.spec.memoryLimitMb,
+            pidLimit: binding.spec.pidLimit,
+            storageQuotaGb: binding.spec.storageQuotaGb,
+            privileged: binding.spec.privileged,
+            hostNetwork: binding.spec.hostNetwork,
+            hostPid: binding.spec.hostPid,
+            hostIpc: binding.spec.hostIpc,
+            bindMounts: binding.spec.bindMounts,
+            devices: binding.spec.devices,
+            capabilitiesAdd: binding.spec.capabilitiesAdd,
+            capabilitiesDrop: binding.spec.capabilitiesDrop,
+            readonlyRootfs: binding.spec.readonlyRootfs,
+            labels: binding.labels,
+          });
+        } finally {
+          endPull();
+        }
         const tracker: { containerId: string; pid?: number; policy?: PlannedContainerNftablesPolicy } = {
           containerId: created.id,
         };
@@ -884,43 +896,49 @@ export class ContainerHostPoolService {
         request.registryAuth ?? workspaceRuntime.registryAuth,
         effectivePullHost ?? host.registryPullHost,
       );
-      if (request.pullImage !== false) {
-        await client.pullImage(plan.spec.image, effectiveRegistryAuth);
-      }
+      const endPull = this.beginHostPull(host);
+      let created: { id: string; warnings: string[] };
+      try {
+        if (request.pullImage !== false) {
+          await client.pullImage(plan.spec.image, effectiveRegistryAuth);
+        }
 
-      // P1-2: Pass caller ports (stripped on shared_single) separately from scheduler-allocated platformAllocatedPorts.
-      const created = await client.createContainer({
-        name: plan.containerName,
-        image: plan.spec.image,
-        instanceId: request.singleInstanceId,
-        nodeKey: plan.spec.nodeKey,
-        ownerId: request.ownerId,
-        hostPlacement,
-        networkName: plan.network.name,
-        ports: plan.spec.ports,
-        platformAllocatedPorts: accessPlan.platformAllocatedPorts,
-        env: plan.spec.env,
-        command: plan.spec.command,
-        entrypoint: plan.spec.entrypoint,
-        workingDir: plan.spec.workingDir,
-        cpuLimit: plan.spec.cpuLimit,
-        memoryLimitMb: plan.spec.memoryLimitMb,
-        pidLimit: plan.spec.pidLimit,
-        storageQuotaGb: plan.spec.storageQuotaGb,
-        privileged: plan.spec.privileged,
-        hostNetwork: plan.spec.hostNetwork,
-        hostPid: plan.spec.hostPid,
-        hostIpc: plan.spec.hostIpc,
-        bindMounts: plan.spec.bindMounts,
-        devices: plan.spec.devices,
-        capabilitiesAdd: plan.spec.capabilitiesAdd,
-        capabilitiesDrop: plan.spec.capabilitiesDrop,
-        readonlyRootfs: plan.spec.readonlyRootfs,
-        labels: {
-          ...plan.labels,
-          'cyber-range.single-placement': requiresDedicatedHost ? 'dedicated_fallback' : 'shared_single',
-        },
-      });
+        // P1-2: Pass caller ports (stripped on shared_single) separately from scheduler-allocated platformAllocatedPorts.
+        created = await client.createContainer({
+          name: plan.containerName,
+          image: plan.spec.image,
+          instanceId: request.singleInstanceId,
+          nodeKey: plan.spec.nodeKey,
+          ownerId: request.ownerId,
+          hostPlacement,
+          networkName: plan.network.name,
+          ports: plan.spec.ports,
+          platformAllocatedPorts: accessPlan.platformAllocatedPorts,
+          env: plan.spec.env,
+          command: plan.spec.command,
+          entrypoint: plan.spec.entrypoint,
+          workingDir: plan.spec.workingDir,
+          cpuLimit: plan.spec.cpuLimit,
+          memoryLimitMb: plan.spec.memoryLimitMb,
+          pidLimit: plan.spec.pidLimit,
+          storageQuotaGb: plan.spec.storageQuotaGb,
+          privileged: plan.spec.privileged,
+          hostNetwork: plan.spec.hostNetwork,
+          hostPid: plan.spec.hostPid,
+          hostIpc: plan.spec.hostIpc,
+          bindMounts: plan.spec.bindMounts,
+          devices: plan.spec.devices,
+          capabilitiesAdd: plan.spec.capabilitiesAdd,
+          capabilitiesDrop: plan.spec.capabilitiesDrop,
+          readonlyRootfs: plan.spec.readonlyRootfs,
+          labels: {
+            ...plan.labels,
+            'cyber-range.single-placement': requiresDedicatedHost ? 'dedicated_fallback' : 'shared_single',
+          },
+        });
+      } finally {
+        endPull();
+      }
       createdContainerId = created.id;
       await client.startContainer(created.id);
 
@@ -1096,9 +1114,6 @@ export class ContainerHostPoolService {
 
     const resolvedImage = this.resolvePullImageRef(deployment.spec.image, host.registryPullHost);
     deployment.spec.image = resolvedImage;
-    if (options?.pullImage) {
-      await client.pullImage(resolvedImage, this.alignRegistryAuth(options.registryAuth, host.registryPullHost));
-    }
 
     const hostPlacement: ContainerHostPlacement =
       deployment.deploymentMode === 'single_isolated'
@@ -1119,40 +1134,50 @@ export class ContainerHostPoolService {
       });
     }
 
-    const recreated = await client.createContainer({
-      name: deployment.containerName,
-      image: deployment.spec.image,
-      instanceId: deployment.instanceId,
-      nodeKey: deployment.nodeKey,
-      ownerId: deployment.ownerId,
-      hostPlacement,
-      networkName: deployment.dockerNetworkName,
-      fixedIp: deployment.fixedIp,
-      ports: deployment.spec.ports,
-      platformAllocatedPorts: platformAllocatedPorts.length > 0 ? platformAllocatedPorts : undefined,
-      env: deployment.spec.env,
-      command: deployment.spec.command,
-      entrypoint: deployment.spec.entrypoint,
-      workingDir: deployment.spec.workingDir,
-      cpuLimit: deployment.spec.cpuLimit,
-      memoryLimitMb: deployment.spec.memoryLimitMb,
-      pidLimit: deployment.spec.pidLimit,
-      storageQuotaGb: deployment.spec.storageQuotaGb,
-      privileged: deployment.spec.privileged,
-      hostNetwork: deployment.spec.hostNetwork,
-      hostPid: deployment.spec.hostPid,
-      hostIpc: deployment.spec.hostIpc,
-      bindMounts: deployment.spec.bindMounts,
-      devices: deployment.spec.devices,
-      capabilitiesAdd: deployment.spec.capabilitiesAdd,
-      capabilitiesDrop: deployment.spec.capabilitiesDrop,
-      readonlyRootfs: deployment.spec.readonlyRootfs,
-      labels: {
-        ...(deployment.spec.labels ?? {}),
-        'cyber-range.mode': deployment.deploymentMode,
-        ...(deployment.fixedIp ? { 'cyber-range.fixed-ip': deployment.fixedIp } : {}),
-      },
-    });
+    const endPull = this.beginHostPull(host);
+    let recreated: { id: string; warnings: string[] };
+    try {
+      if (options?.pullImage) {
+        await client.pullImage(resolvedImage, this.alignRegistryAuth(options.registryAuth, host.registryPullHost));
+      }
+
+      recreated = await client.createContainer({
+        name: deployment.containerName,
+        image: deployment.spec.image,
+        instanceId: deployment.instanceId,
+        nodeKey: deployment.nodeKey,
+        ownerId: deployment.ownerId,
+        hostPlacement,
+        networkName: deployment.dockerNetworkName,
+        fixedIp: deployment.fixedIp,
+        ports: deployment.spec.ports,
+        platformAllocatedPorts: platformAllocatedPorts.length > 0 ? platformAllocatedPorts : undefined,
+        env: deployment.spec.env,
+        command: deployment.spec.command,
+        entrypoint: deployment.spec.entrypoint,
+        workingDir: deployment.spec.workingDir,
+        cpuLimit: deployment.spec.cpuLimit,
+        memoryLimitMb: deployment.spec.memoryLimitMb,
+        pidLimit: deployment.spec.pidLimit,
+        storageQuotaGb: deployment.spec.storageQuotaGb,
+        privileged: deployment.spec.privileged,
+        hostNetwork: deployment.spec.hostNetwork,
+        hostPid: deployment.spec.hostPid,
+        hostIpc: deployment.spec.hostIpc,
+        bindMounts: deployment.spec.bindMounts,
+        devices: deployment.spec.devices,
+        capabilitiesAdd: deployment.spec.capabilitiesAdd,
+        capabilitiesDrop: deployment.spec.capabilitiesDrop,
+        readonlyRootfs: deployment.spec.readonlyRootfs,
+        labels: {
+          ...(deployment.spec.labels ?? {}),
+          'cyber-range.mode': deployment.deploymentMode,
+          ...(deployment.fixedIp ? { 'cyber-range.fixed-ip': deployment.fixedIp } : {}),
+        },
+      });
+    } finally {
+      endPull();
+    }
     await client.startContainer(recreated.id);
 
     deployment.containerId = recreated.id;
@@ -1269,6 +1294,7 @@ export class ContainerHostPoolService {
     force?: boolean;
     cloudWorkspaceId?: string;
     helperImage?: string;
+    minAge?: string;
   }): Promise<SharedHostImageGcEntry[]> {
     const envThreshold = Number.parseInt(
       process.env.OPENSTACK_CONTAINER_HOST_IMAGE_GC_THRESHOLD_PERCENT ?? '',
@@ -1278,26 +1304,68 @@ export class ContainerHostPoolService {
       options?.diskUsageThresholdPercent ??
       (Number.isFinite(envThreshold) ? envThreshold : 80);
     const thresholdPercent = Math.min(98, Math.max(50, Math.trunc(rawThreshold)));
+    const rawMinAge =
+      options?.minAge?.trim() ||
+      process.env.OPENSTACK_CONTAINER_HOST_IMAGE_GC_MIN_AGE?.trim() ||
+      '1h';
+    const minAge = /^\d+[smhd]$/.test(rawMinAge) ? rawMinAge : '1h';
+    const rawHelperImage =
+      options?.helperImage?.trim() ||
+      process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() ||
+      'alpine:3.20';
     const results: SharedHostImageGcEntry[] = [];
 
     for (const host of [...this.hosts.values()]) {
       if (host.state !== 'shared_single' || !host.healthy) continue;
       if (options?.cloudWorkspaceId && !this.matchesWorkspace(host, options.cloudWorkspaceId)) continue;
-      const client = this.getDockerClient(host);
-      if (typeof client.pruneImages !== 'function') continue;
+      // Never prune a host that has an in-flight pullImage -> createContainer flow.
+      if (this.hasInFlightPull(host)) continue;
 
       try {
+        const workspaceRuntime = await this.resolveWorkspaceRuntime(host.cloudWorkspaceId).catch(() => ({
+          infrastructure: this.config.infrastructure,
+          privateRegistryPullHost: undefined,
+          registryProject: undefined,
+          registryAuth: undefined,
+        }));
+        const registryChanged = this.syncHostRegistryContext(
+          host,
+          workspaceRuntime.privateRegistryPullHost,
+          workspaceRuntime.registryProject,
+        );
+        if (registryChanged) {
+          await this.notifyHostUpdated(host, host.cloudWorkspaceId);
+        }
+        const client = this.getDockerClient(host);
+        if (typeof client.pruneImages !== 'function') continue;
+
+        const effectivePullHost = workspaceRuntime.privateRegistryPullHost ?? host.registryPullHost;
+        const resolvedHelperImage = this.resolvePullImageRef(rawHelperImage, effectivePullHost);
+        const effectiveRegistryAuth = this.alignRegistryAuth(
+          workspaceRuntime.registryAuth,
+          effectivePullHost,
+        );
+
         let usagePercent: number | null = null;
         if (!options?.force) {
           if (typeof client.getHostDiskUsagePercent !== 'function') {
             continue;
           }
-          usagePercent = await client.getHostDiskUsagePercent({ helperImage: options?.helperImage });
+          usagePercent = await client.getHostDiskUsagePercent({
+            helperImage: resolvedHelperImage,
+            registryAuth: effectiveRegistryAuth,
+          });
           if (usagePercent === null || usagePercent < thresholdPercent) {
             continue;
           }
         }
-        const pruned = await client.pruneImages({ all: true });
+        // Re-check in-flight pulls after disk probe to eliminate pull-vs-prune race windows.
+        if (this.hasInFlightPull(host)) continue;
+        const pruned = await client.pruneImages({
+          all: true,
+          until: minAge,
+          preserveImages: [resolvedHelperImage],
+        });
         results.push({
           hostKey: host.hostKey,
           diskUsagePercent: usagePercent,
@@ -1646,17 +1714,12 @@ export class ContainerHostPoolService {
       .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
     for (const candidate of warmCandidates) {
+      this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
       if (await this.checkHostHealth(candidate)) {
         candidate.state = 'leased_range';
         candidate.role = 'leased_range';
         candidate.leasedRangeInstanceId = rangeInstanceId;
         candidate.lastUsedAt = this.clock().toISOString();
-        if (registryPullHost && !candidate.registryPullHost) {
-          candidate.registryPullHost = registryPullHost;
-        }
-        if (registryProject && !candidate.registryProject) {
-          candidate.registryProject = registryProject;
-        }
         await this.notifyHostReady(candidate, cloudWorkspaceId);
         return candidate;
       }
@@ -1750,17 +1813,12 @@ export class ContainerHostPoolService {
       .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
     for (const candidate of warmCandidates) {
+      this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
       if (await this.checkHostHealth(candidate)) {
         candidate.state = 'leased_dedicated_single';
         candidate.role = 'leased_dedicated_single';
         candidate.leasedSingleInstanceId = singleInstanceId;
         candidate.lastUsedAt = this.clock().toISOString();
-        if (registryPullHost && !candidate.registryPullHost) {
-          candidate.registryPullHost = registryPullHost;
-        }
-        if (registryProject && !candidate.registryProject) {
-          candidate.registryProject = registryProject;
-        }
         await this.notifyHostReady(candidate, cloudWorkspaceId);
         return candidate;
       }
@@ -1858,12 +1916,10 @@ export class ContainerHostPoolService {
       let didAwaitHealthCheck = false;
       for (const candidate of sharedCandidates) {
         didAwaitHealthCheck = true;
+        const registryChanged = this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
         if (await this.checkHostHealth(candidate)) {
-          if (registryPullHost && !candidate.registryPullHost) {
-            candidate.registryPullHost = registryPullHost;
-          }
-          if (registryProject && !candidate.registryProject) {
-            candidate.registryProject = registryProject;
+          if (registryChanged) {
+            await this.notifyHostUpdated(candidate, cloudWorkspaceId);
           }
           return candidate;
         }
@@ -1888,13 +1944,11 @@ export class ContainerHostPoolService {
 
       for (const candidate of prewarmedUsernsCandidates) {
         didAwaitHealthCheck = true;
+        this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
         if (await this.checkHostHealth(candidate)) {
           candidate.state = 'shared_single';
           candidate.role = 'shared_single';
           candidate.lastUsedAt = this.clock().toISOString();
-          if (registryPullHost && !candidate.registryPullHost) {
-            candidate.registryPullHost = registryPullHost;
-          }
           await this.notifyHostReady(candidate, cloudWorkspaceId);
           return candidate;
         }
@@ -2105,6 +2159,59 @@ export class ContainerHostPoolService {
     deployment.containerPid = pid;
   }
 
+  private beginHostPull(host: ContainerHostRecord): () => void {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    this.inFlightPullCountByHost.set(key, (this.inFlightPullCountByHost.get(key) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = (this.inFlightPullCountByHost.get(key) ?? 1) - 1;
+      if (next <= 0) {
+        this.inFlightPullCountByHost.delete(key);
+      } else {
+        this.inFlightPullCountByHost.set(key, next);
+      }
+    };
+  }
+
+  private hasInFlightPull(host: ContainerHostRecord): boolean {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    return (this.inFlightPullCountByHost.get(key) ?? 0) > 0;
+  }
+
+  private evictDockerClient(storageKey: string): void {
+    const cached = this.clientCache.get(storageKey);
+    if (cached) {
+      try {
+        cached.close();
+      } catch {
+        // Ignore agent destroy errors.
+      }
+      this.clientCache.delete(storageKey);
+    }
+  }
+
+  private syncHostRegistryContext(
+    host: ContainerHostRecord,
+    registryPullHost?: string,
+    registryProject?: string,
+  ): boolean {
+    let changed = false;
+    const normalizedPullHost = extractRegistryHostPort(registryPullHost) ?? undefined;
+    if (normalizedPullHost && host.registryPullHost !== normalizedPullHost) {
+      host.registryPullHost = normalizedPullHost;
+      this.evictDockerClient(hostStorageKey(host.hostKey, host.cloudWorkspaceId));
+      changed = true;
+    }
+    const normalizedProject = registryProject?.trim() || undefined;
+    if (normalizedProject && host.registryProject !== normalizedProject) {
+      host.registryProject = normalizedProject;
+      changed = true;
+    }
+    return changed;
+  }
+
   private getDockerClient(host: ContainerHostRecord): DockerMtlsClientLike {
     const cacheKey = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
     let cached = this.clientCache.get(cacheKey);
@@ -2117,15 +2224,8 @@ export class ContainerHostPoolService {
 
   private releaseHostResources(host: ContainerHostRecord): void {
     const storageKey = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
-    const cached = this.clientCache.get(storageKey);
-    if (cached) {
-      try {
-        cached.close();
-      } catch {
-        // Ignore agent destroy errors.
-      }
-      this.clientCache.delete(storageKey);
-    }
+    this.evictDockerClient(storageKey);
+    this.inFlightPullCountByHost.delete(storageKey);
     host.state = 'destroyed';
     host.leasedRangeInstanceId = null;
     host.leasedSingleInstanceId = null;
