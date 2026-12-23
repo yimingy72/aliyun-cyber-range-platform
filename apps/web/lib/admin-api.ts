@@ -72,6 +72,8 @@ import type {
   OpenStackDiscoveryPayload,
   OpenStackPricingListResponse,
   OpenStackPricingVersion,
+  OpenStackRegistryTestInput,
+  OpenStackRegistryTestResult,
   OpenStackSloSegmentsStatusPayload,
   OpenStackSloSegmentUrlPayload,
   PlatformImageOpenStackPropertiesPayload,
@@ -1435,6 +1437,14 @@ export async function testSavedOpenStackConnection(apiBaseUrl: string, token: st
   }));
 }
 
+export async function testOpenStackRegistryConnection(apiBaseUrl: string, token: string, payload: OpenStackRegistryTestInput) {
+  return readJson<OpenStackRegistryTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/test-registry`, {
+    method: 'POST',
+    headers: createAdminHeaders(token, null),
+    body: JSON.stringify(payload),
+  }));
+}
+
 export async function discoverOpenStackResources(apiBaseUrl: string, token: string, payload: OpenStackDiscoverInput) {
   return readJson<OpenStackDiscoveryPayload>(await fetch(`${apiBaseUrl}/admin/openstack/discover`, {
     method: 'POST',
@@ -1757,6 +1767,14 @@ export function resolveSameOriginContainerProxyUrl(proxyPath: string | null | un
 }
 
 /**
+ * Matches API endpoints that plant the same-origin `cr_vproxy` HttpOnly cookie
+ * so callers route through `resolveSameOriginProxyApiBaseUrl` with `credentials: 'include'`.
+ */
+export function isVncProxySessionEndpoint(path: string): boolean {
+  return /\/(?:open-vnc|class-hosts\/vnc)(?:$|\?)/.test(path);
+}
+
+/**
  * Aligns platform-hosted `/vnc-proxy/...` console URLs with `window.location.origin` when the
  * user accesses the same Caddy gateway via an alias host, preserving external VNC hosts untouched.
  */
@@ -1805,6 +1823,79 @@ export function resolveSameOriginVncUrl(vncUrl: string | null | undefined, apiBa
     }
   }
   return parsedVnc.toString();
+}
+
+const HTTPS_ONLY_CLOUD_VNC_HOSTS = new Set(['g.alicdn.com', 'img.qcloud.com']);
+
+/**
+ * Validates and normalizes a VNC console URL for safe `<iframe>` embedding or new-window handoff.
+ * Rejects control characters, overbroad relative paths, non-http(s) protocols, embedded credentials,
+ * and non-HTTPS cloud console hosts (including explicit ports or trailing dots).
+ */
+export function resolveAllowedVncEmbedUrl(
+  rawUrl: string | null | undefined,
+  apiBaseUrl: string,
+): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) {
+    return null;
+  }
+
+  const isRelativeVncProxy = trimmed.startsWith('/vnc-proxy/');
+  const isAbsoluteHttp = /^https?:\/\//i.test(trimmed);
+  if (!isRelativeVncProxy && !isAbsoluteHttp) {
+    return null;
+  }
+
+  const browserOrigin =
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin ?? '')
+      ? window.location.origin
+      : undefined;
+
+  let rawParsed: URL;
+  try {
+    rawParsed = new URL(trimmed, isRelativeVncProxy ? browserOrigin : undefined);
+  } catch {
+    return null;
+  }
+  if (rawParsed.protocol !== 'http:' && rawParsed.protocol !== 'https:') {
+    return null;
+  }
+  if (!rawParsed.hostname || rawParsed.username || rawParsed.password) {
+    return null;
+  }
+  if (isRelativeVncProxy) {
+    if (!rawParsed.pathname.startsWith('/vnc-proxy/')) {
+      return null;
+    }
+    if (browserOrigin && rawParsed.origin !== browserOrigin) {
+      return null;
+    }
+  }
+
+  const aligned = resolveSameOriginVncUrl(trimmed, apiBaseUrl);
+  if (!aligned) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(aligned);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (!parsed.hostname || parsed.username || parsed.password) {
+    return null;
+  }
+  if (isRelativeVncProxy && !parsed.pathname.startsWith('/vnc-proxy/')) {
+    return null;
+  }
+  const normalizedHostname = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (HTTPS_ONLY_CLOUD_VNC_HOSTS.has(normalizedHostname) && parsed.protocol !== 'https:') {
+    return null;
+  }
+  return parsed.toString();
 }
 
 export async function issueOpenStackContainerProxySession(

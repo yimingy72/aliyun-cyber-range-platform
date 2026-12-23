@@ -832,7 +832,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           networkZones,
           slots,
           pullImages: true,
-          registryAuth: this.resolveContainerRegistryAuth(),
+          // Let ContainerHostPoolService resolve per-workspace Harbor/OCI credentials first,
+          // falling back to env OPENSTACK_REGISTRY_* only when workspace config is absent.
         });
 
         if (this.containerPersistence && cloudWorkspaceId) {

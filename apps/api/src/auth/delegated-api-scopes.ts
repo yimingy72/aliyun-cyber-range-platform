@@ -43,7 +43,7 @@ const rules: ScopeRule[] = [
   { method: 'GET', path: /^\/admin\/system-config\/instance-type-availability$/, any: ['settings:read', 'instances:read', 'instances:create', 'ranges:create', 'ranges:write'] },
   { method: 'POST', path: /^\/admin\/tencent-cloud\/regions\/query$/, all: ['settings:read'] },
   { method: 'GET', path: /^\/admin\/tencent-cloud\/contexts\/[^/]+\/images$/, all: ['settings:read', 'images:read'] },
-  { method: 'POST', path: /^\/admin\/openstack\/(?:test-connection|discover|contexts\/[^/]+\/test-connection)$/, all: ['settings:read'] },
+  { method: 'POST', path: /^\/admin\/openstack\/(?:test-connection|test-registry|discover|contexts\/[^/]+\/test-connection)$/, all: ['settings:read'] },
   { method: 'GET', path: /^\/admin\/openstack\/contexts\/[^/]+\/(?:regions|availability-zones|external-networks|flavors|limits|images)$/, all: ['settings:read'] },
   { method: 'GET', path: /^\/admin\/openstack\/container-images$/, all: ['images:read'] },
   { method: 'POST', path: /^\/admin\/openstack\/container-images(?:\/sync)?$/, all: ['images:write'] },

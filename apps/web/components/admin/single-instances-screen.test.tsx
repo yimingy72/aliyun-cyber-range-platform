@@ -1049,18 +1049,14 @@ describe('SingleInstancesScreen', () => {
     expect(await screen.findByText('running-lab')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '打开 VNC' }));
 
-    await waitFor(() =>
-      expect(openWindowMock).toHaveBeenCalledWith(
-        '',
-        '_blank',
-      ),
-    );
-    expect(openedWindowState.opener).toBeNull();
-    await waitFor(() =>
-      expect(openedWindowState.location.href).toBe(
+    const dialog = await screen.findByRole('dialog', { name: 'VNC 控制台 · running-lab' });
+    await waitFor(() => {
+      const iframe = dialog.querySelector('iframe');
+      expect(iframe?.getAttribute('src')).toBe(
         'https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html?vncUrl=wss%3A%2F%2Fvnc.example.test&instanceId=i-instance-1&isWindows=false',
-      ),
-    );
+      );
+    });
+    expect(openWindowMock).not.toHaveBeenCalled();
   });
 
   it('exports batch instances as csv', async () => {

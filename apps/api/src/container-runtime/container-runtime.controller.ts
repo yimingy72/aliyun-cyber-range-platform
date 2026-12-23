@@ -26,11 +26,16 @@ import {
   type PlatformAccessEntry,
 } from '../admin/platform-port-mapping.service';
 import type { OpenStackTargetAccessMode } from '../admin/openstack-types';
+import { SystemConfigService } from '../admin/system-config.service';
 import {
   getCurrentCloudWorkspaceScope,
   runInCloudWorkspace,
 } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
+import {
+  buildDockerRegistryAuth,
+  resolveWorkspaceContainerRegistryConfig,
+} from './container-registry-client';
 import { ContainerExecTerminalService } from './container-exec-terminal.service';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
 import { ContainerHostPoolService } from './container-host-pool.service';
@@ -126,14 +131,25 @@ export class ContainerRuntimeController {
     private readonly execTerminal: ContainerExecTerminalService,
     @Optional() private readonly proxyAuth?: ContainerProxyAuthService,
     @Optional() private readonly portMappings?: PlatformPortMappingService,
+    @Optional() private readonly systemConfig?: SystemConfigService,
   ) {}
 
-  private resolveRegistryAuth() {
+  private async resolveWorkspaceRegistryRuntime() {
+    if (this.systemConfig) {
+      const account = await this.systemConfig.getExecutionAccountContext().catch(() => null);
+      const resolved = resolveWorkspaceContainerRegistryConfig(account);
+      return {
+        pullHost: resolved.pullHost || undefined,
+        registryAuth: buildDockerRegistryAuth(resolved),
+      };
+    }
     const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
     const password = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
     const serveraddress = resolveRegistryPullHost();
-    if (!username || !password || !serveraddress) return undefined;
-    return { username, password, serveraddress };
+    return {
+      pullHost: serveraddress || undefined,
+      registryAuth: username && password && serveraddress ? { username, password, serveraddress } : undefined,
+    };
   }
 
   @Get('hosts')
@@ -261,7 +277,10 @@ export class ContainerRuntimeController {
       throw new ConflictException(`容器实例 “${singleInstanceId}” 已存在，请勿重复创建。`);
     }
 
-    const normalizedImage = rewritePrivateRegistryImageRef(body.node.image.trim());
+    const workspaceRegistry = await this.resolveWorkspaceRegistryRuntime();
+    const normalizedImage = rewritePrivateRegistryImageRef(body.node.image.trim(), {
+      pullHost: workspaceRegistry.pullHost,
+    });
     const normalizedNode: OpenStackContainerNodeSpec = {
       ...body.node,
       image: normalizedImage,
@@ -308,7 +327,7 @@ export class ContainerRuntimeController {
       internalOnly: body.internalOnly,
       subnetCidr: body.subnetCidr,
       pullImage: body.pullImage,
-      registryAuth: this.resolveRegistryAuth(),
+      registryAuth: workspaceRegistry.registryAuth,
     };
 
     if (waitSync) {
@@ -345,7 +364,7 @@ export class ContainerRuntimeController {
       internalOnly?: boolean;
       subnetCidr?: string;
       pullImage?: boolean;
-      registryAuth?: ReturnType<ContainerRuntimeController['resolveRegistryAuth']>;
+      registryAuth?: { username: string; password: string; serveraddress: string };
     },
     rethrowOnError: boolean,
   ) {
@@ -597,6 +616,7 @@ export class ContainerRuntimeController {
     if (!body?.targetRepo?.trim() || !body?.targetTag?.trim()) {
       throw new BadRequestException('targetRepo 和 targetTag 为必填项。');
     }
+    const workspaceRegistry = await this.resolveWorkspaceRegistryRuntime();
     const snapshot = await this.poolService.snapshotContainerNode(
       { instanceId: lease.instanceId },
       {
@@ -605,7 +625,7 @@ export class ContainerRuntimeController {
         comment: body.comment,
         author: request.adminUser.username,
         push: body.push,
-        registryAuth: this.resolveRegistryAuth(),
+        registryAuth: workspaceRegistry.registryAuth,
       },
     );
     return snapshot;

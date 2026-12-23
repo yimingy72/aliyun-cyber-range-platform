@@ -8,10 +8,16 @@ import { FAILED_CREATE_CLEANUP_PROOF_STEP, FAILED_CREATE_SWITCH_PROOF_STEP, read
 import { discoveryRegion, isRegionId, isZoneId, listCloudRegions, listCloudZones } from './cloud-region-discovery';
 import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
 import type { SaveCloudAccountContextDto } from './dto/cloud-account-context.dto';
-import type { OpenStackConnectionTestDto, OpenStackDiscoverDto } from './dto/openstack-catalog.dto';
+import type {
+  OpenStackConnectionTestDto,
+  OpenStackDiscoverDto,
+  OpenStackRegistryTestDto,
+} from './dto/openstack-catalog.dto';
 import { decryptCloudCredential, encryptCloudCredential, readCloudCredentialEncryptionKey } from './cloud-credential-encryption';
 import { OpenStackClient, OpenStackRequestError } from './openstack-client';
 import {
+  maskOpenStackProviderConfigForView,
+  sanitizeOpenStackContainerRegistryConfig,
   sanitizeOpenStackProviderConfig,
   sortOpenStackFlavors,
   type OpenStackAvailabilityZone,
@@ -21,6 +27,13 @@ import {
   type OpenStackProviderConfig,
   type OpenStackRegion,
 } from './openstack-types';
+import {
+  ContainerRegistryClient,
+  decryptContainerRegistryPassword,
+  encryptContainerRegistryConfigSecrets,
+  isSameRegistryOrigin,
+} from '../container-runtime/container-registry-client';
+import { extractRegistryHostPort } from '../container-runtime/registry-endpoint';
 import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
 import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope, type CloudWorkspaceProvider } from '../auth/cloud-workspace-scope';
 
@@ -293,6 +306,12 @@ export class CloudAccountContextsService {
       resolvedProjectName = validation.projectName ?? providerConfig.projectName;
 
       const existingPlacement = await this.existingOpenStackPlacement(input, accountUid);
+      const existingProviderConfig =
+        existingPlacement?.providerConfig &&
+        typeof existingPlacement.providerConfig === 'object' &&
+        !Array.isArray(existingPlacement.providerConfig)
+          ? (existingPlacement.providerConfig as OpenStackProviderConfig)
+          : undefined;
       if (requestedRegion) {
         if (validation.regions.length > 0 && !validation.regions.includes(requestedRegion)) {
           throw new BadRequestException(`OpenStack 区域 ${requestedRegion} 未在 Keystone 目录中发现。`);
@@ -341,6 +360,13 @@ export class CloudAccountContextsService {
         }
       }
 
+      const encryptedContainerRegistry = encryptContainerRegistryConfigSecrets(
+        providerConfig.containerRegistry,
+        existingProviderConfig?.containerRegistry,
+        accountUid,
+        encryptionKey,
+      );
+
       resolvedProviderConfig = {
         ...providerConfig,
         projectId: validation.projectId,
@@ -348,6 +374,11 @@ export class CloudAccountContextsService {
         ...(externalNetworkId ? { externalNetworkId } : {}),
         ...(externalNetworkName ? { externalNetworkName } : {}),
       };
+      if (encryptedContainerRegistry) {
+        resolvedProviderConfig.containerRegistry = encryptedContainerRegistry;
+      } else {
+        delete resolvedProviderConfig.containerRegistry;
+      }
     } catch (error) {
       if (error instanceof OpenStackRequestError) {
         throw new BadRequestException(`OpenStack 账号校验失败（${error.code}），请检查 Keystone 端点、凭据与网络连通性。`);
@@ -421,6 +452,112 @@ export class CloudAccountContextsService {
       }
       throw error;
     }
+  }
+
+  async testOpenStackRegistryConnection(
+    input: OpenStackRegistryTestDto,
+    options?: { fetchImpl?: typeof fetch },
+  ) {
+    let sanitized;
+    try {
+      sanitized = sanitizeOpenStackContainerRegistryConfig(input?.containerRegistry);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : '容器镜像仓库配置无效。');
+    }
+    if (!sanitized?.url) {
+      throw new BadRequestException('请先填写容器镜像仓库地址（URL）。');
+    }
+
+    let password = sanitized.password;
+    if (!password && (input.cloudAccountContextId || input.cloudWorkspaceId)) {
+      let existingRow: {
+        provider: string;
+        accountUid: string;
+        status: string;
+        cloudWorkspaceId: string | null;
+        providerConfig: Prisma.JsonValue | null;
+      } | null = null;
+      let workspaceArchived = false;
+      if (input.cloudAccountContextId) {
+        existingRow = await this.prisma.cloudAccountContext.findUnique({
+          where: { id: input.cloudAccountContextId },
+          select: {
+            provider: true,
+            accountUid: true,
+            status: true,
+            cloudWorkspaceId: true,
+            providerConfig: true,
+          },
+        });
+        if (existingRow?.cloudWorkspaceId) {
+          const space = await this.prisma.cloudWorkspace.findUnique({
+            where: { id: existingRow.cloudWorkspaceId },
+            select: { archivedAt: true },
+          });
+          workspaceArchived = Boolean(space?.archivedAt);
+        }
+      } else if (input.cloudWorkspaceId) {
+        const space = await this.prisma.cloudWorkspace.findUnique({
+          where: { id: input.cloudWorkspaceId },
+          select: { id: true, provider: true, archivedAt: true, activeCloudAccountContextId: true },
+        });
+        workspaceArchived = Boolean(space?.archivedAt);
+        if (space?.provider === 'openstack' && !workspaceArchived) {
+          existingRow = await this.prisma.cloudAccountContext.findFirst({
+            where: {
+              cloudWorkspaceId: space.id,
+              provider: 'openstack',
+              ...(space.activeCloudAccountContextId ? { id: space.activeCloudAccountContextId } : {}),
+            },
+            orderBy: { updatedAt: 'desc' },
+            select: {
+              provider: true,
+              accountUid: true,
+              status: true,
+              cloudWorkspaceId: true,
+              providerConfig: true,
+            },
+          });
+        }
+      }
+      if (
+        !workspaceArchived &&
+        existingRow &&
+        existingRow.provider === 'openstack' &&
+        existingRow.status !== 'disabled' &&
+        existingRow.providerConfig &&
+        typeof existingRow.providerConfig === 'object' &&
+        !Array.isArray(existingRow.providerConfig)
+      ) {
+        const storedCfg = existingRow.providerConfig as OpenStackProviderConfig;
+        const storedReg = storedCfg.containerRegistry;
+        if (storedReg?.encryptedPassword && storedReg.url) {
+          if (!isSameRegistryOrigin(sanitized.url, storedReg.url)) {
+            throw new BadRequestException('修改容器镜像仓库地址后请重新输入密码。');
+          }
+          password = decryptContainerRegistryPassword(storedReg, existingRow.accountUid);
+        }
+      }
+    }
+
+    const type = sanitized.type ?? 'harbor';
+    const pullHost = sanitized.pullHost || extractRegistryHostPort(sanitized.url) || '';
+    const client = new ContainerRegistryClient(
+      {
+        source: 'workspace',
+        type,
+        url: sanitized.url,
+        pullHost,
+        ...(sanitized.project ? { project: sanitized.project } : {}),
+        ...(sanitized.username ? { username: sanitized.username } : {}),
+        ...(password ? { password } : {}),
+        ...(sanitized.caCertPem ? { caCertPem: sanitized.caCertPem } : {}),
+        insecureSkipVerify: Boolean(sanitized.insecureSkipVerify),
+        ...(type === 'harbor' ? { harborUiUrl: sanitized.url } : {}),
+      },
+      { fetchImpl: options?.fetchImpl },
+    );
+    return client.testConnection();
   }
 
   async discoverOpenStackResources(input: OpenStackDiscoverDto): Promise<OpenStackDiscoveryPayload> {
@@ -591,7 +728,7 @@ export class CloudAccountContextsService {
         ...(space.activeCloudAccountContextId ? { id: space.activeCloudAccountContextId } : {}),
       },
       orderBy: { createdAt: 'asc' },
-      select: { regionId: true, zoneId: true },
+      select: { regionId: true, zoneId: true, providerConfig: true },
     });
   }
 
@@ -1284,9 +1421,10 @@ export class CloudAccountContextsService {
     createdAt: Date;
     updatedAt: Date;
   }): CloudAccountContextView {
-    const providerConfig = context.providerConfig && typeof context.providerConfig === 'object' && !Array.isArray(context.providerConfig)
+    const rawProviderConfig = context.providerConfig && typeof context.providerConfig === 'object' && !Array.isArray(context.providerConfig)
       ? (context.providerConfig as OpenStackProviderConfig)
       : null;
+    const providerConfig = maskOpenStackProviderConfigForView(rawProviderConfig);
     return {
       ...(context.cloudWorkspaceId ? { cloudWorkspaceId: context.cloudWorkspaceId } : {}),
       id: context.id,

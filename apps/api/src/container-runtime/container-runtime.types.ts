@@ -228,6 +228,8 @@ export interface DockerExecCreateOptions {
   workingDir?: string;
   env?: Record<string, string>;
   tty?: boolean;
+  /** Initial PTY dimensions as [rows, cols] per Docker Engine API ConsoleSize. */
+  consoleSize?: [number, number];
   privileged?: boolean;
   hostPlacement?: ContainerHostPlacement;
 }
@@ -306,6 +308,7 @@ export interface PoolInfrastructureContract {
   platformSourceCidrs?: string[];
   privateRegistryEndpoint?: string;
   privateRegistryCaCertPem?: string;
+  privateRegistryInsecure?: boolean;
 }
 
 export interface AttachedZoneHostInterface {
@@ -339,6 +342,7 @@ export interface ContainerHostRecord {
   poolId: string;
   cloudWorkspaceId?: string;
   registryPullHost?: string;
+  registryProject?: string;
   flavorTierKey?: string;
   managementPortId: string;
   managementIp: string;

@@ -227,6 +227,15 @@ describe('ContainerExecTerminalService', () => {
     await new Promise((r) => setImmediate(r));
     expect(docker.writtenInputs).toEqual(['whoami\n']);
     expect(docker.resizes).toEqual([{ execId: 'exec-abc', cols: 132, rows: 42 }]);
+    expect(docker.dockerClient.createExec).toHaveBeenCalledWith(
+      'ctr-web',
+      expect.objectContaining({
+        tty: true,
+        privileged: false,
+        env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        consoleSize: [24, 80],
+      }),
+    );
 
     // Client disconnect closes Docker exec stream and triggers best-effort inspectExec
     transportMock.emitClientClose();
@@ -292,5 +301,77 @@ describe('ContainerExecTerminalService', () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(docker.isStreamClosed()).toBe(true);
     expect(transportMock.closeEvents[0]).toEqual({ code: 4008, reason: 'Terminal session idle timeout' });
+  });
+
+  it('forwards raw PTY control sequences verbatim, validates resize bounds (cols 10..500, rows 4..200), and survives resize errors', async () => {
+    const docker = createExecDockerClient();
+    (docker.dockerClient.resizeExec as jest.Mock).mockRejectedValueOnce(new Error('exec not yet attached'));
+    const transportMock = createMockTransport();
+    const service = new ContainerExecTerminalService(
+      { tokenSecret: VALID_SECRET },
+      { resolveDockerClient: async () => docker.dockerClient },
+    );
+
+    const issued = service.issueExecToken({
+      userId: 'user-pty',
+      workspaceId: 'ws-1',
+      instanceId: 'inst-pty',
+      hostKey: 'host-1',
+      containerId: 'ctr-pty',
+    });
+
+    await service.openTerminalSession({
+      token: issued.token,
+      expectedContext: { userId: 'user-pty', workspaceId: 'ws-1', instanceId: 'inst-pty' },
+      transport: transportMock.transport,
+    });
+
+    // Raw interactive keystrokes & escape sequences are forwarded verbatim without appending newlines
+    for (const seq of ['ls', '\t', '\r', '\x03', '\x04', '\x7f', '\x1b[A']) {
+      transportMock.emitClientMessage({ type: 'input', data: seq });
+    }
+    expect(docker.writtenInputs).toEqual(['ls', '\t', '\r', '\x03', '\x04', '\x7f', '\x1b[A']);
+
+    // Non-object JSON control frames ("null", "[1]") return INVALID_CONTROL_FRAME cleanly without throwing
+    transportMock.emitClientMessage('null');
+    transportMock.emitClientMessage('[1]');
+    expect(
+      transportMock.sentMessages
+        .map((m) => JSON.parse(m))
+        .filter((m) => m.type === 'error' && m.code === 'INVALID_CONTROL_FRAME'),
+    ).toHaveLength(2);
+
+    // Out-of-range / non-integer resize frames are rejected before hitting Docker API
+    for (const bad of [
+      { cols: 9, rows: 24 },
+      { cols: 501, rows: 24 },
+      { cols: 80, rows: 3 },
+      { cols: 80, rows: 201 },
+      { cols: 80.5, rows: 24 },
+    ]) {
+      transportMock.emitClientMessage({ type: 'resize', ...bad });
+    }
+    expect(docker.dockerClient.resizeExec).not.toHaveBeenCalled();
+    expect(
+      transportMock.sentMessages
+        .map((m) => JSON.parse(m))
+        .filter((m) => m.type === 'error' && m.code === 'INVALID_RESIZE'),
+    ).toHaveLength(5);
+
+    // Valid resize failure logs gracefully and does NOT close or crash the live session
+    transportMock.emitClientMessage({ type: 'resize', cols: 100, rows: 30 });
+    await new Promise((r) => setImmediate(r));
+    expect(docker.dockerClient.resizeExec).toHaveBeenCalledWith('exec-abc', 100, 30);
+    expect(service.listActiveSessions()).toHaveLength(1);
+    expect(transportMock.closeEvents).toHaveLength(0);
+
+    // Subsequent resize and stdin continue working normally
+    transportMock.emitClientMessage({ type: 'resize', cols: 120, rows: 36 });
+    transportMock.emitClientMessage({ type: 'input', data: 'pwd\r' });
+    await new Promise((r) => setImmediate(r));
+    expect(docker.resizes).toEqual([{ execId: 'exec-abc', cols: 120, rows: 36 }]);
+    expect(docker.writtenInputs.at(-1)).toBe('pwd\r');
+
+    transportMock.emitClientClose();
   });
 });

@@ -210,6 +210,15 @@ export interface DockerMtlsClientLike {
     registryAuth?: DockerRegistryAuth;
     timeoutMs?: number;
   }): Promise<{ exitCode: number; output: string }>;
+  pruneImages?(options?: {
+    all?: boolean;
+    until?: string;
+    preserveImages?: string[];
+  }): Promise<{ imagesDeleted: number; spaceReclaimedBytes: number }>;
+  getHostDiskUsagePercent?(options?: {
+    helperImage?: string;
+    registryAuth?: DockerRegistryAuth;
+  }): Promise<number | null>;
   close(): void;
 }
 
@@ -706,6 +715,106 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     };
   }
 
+  async pruneImages(options?: {
+    all?: boolean;
+    until?: string;
+    preserveImages?: string[];
+  }): Promise<{ imagesDeleted: number; spaceReclaimedBytes: number }> {
+    const filters: Record<string, string[]> = {};
+    if (options?.all !== false) {
+      // Docker /images/prune with dangling=["false"] removes all unused images not referenced by any container.
+      filters.dangling = ['false'];
+    }
+    const rawUntil =
+      options?.until?.trim() ||
+      process.env.OPENSTACK_CONTAINER_HOST_IMAGE_GC_MIN_AGE?.trim() ||
+      '1h';
+    const effectiveUntil = /^\d+[smhd]$/.test(rawUntil) ? rawUntil : '1h';
+    filters.until = [effectiveUntil];
+    const query =
+      Object.keys(filters).length > 0
+        ? `?${new URLSearchParams({ filters: JSON.stringify(filters) }).toString()}`
+        : '';
+
+    // Temporarily pin preserved images (such as the maintenance helper image just used to probe disk usage)
+    // via unstarted 0-resource containers so Docker's Created-time-based `until` prune never deletes them.
+    const pinContainerIds: string[] = [];
+    const uniquePreserve = [
+      ...new Set((options?.preserveImages ?? []).map((img) => img.trim()).filter(Boolean)),
+    ];
+    for (const rawImg of uniquePreserve) {
+      const normalizedImg = this.normalizeImageRef(rawImg);
+      try {
+        await this.requestRaw('GET', `/images/${encodeURIComponent(normalizedImg)}/json`, {
+          timeoutMs: 5_000,
+        });
+        const pinName = `cr-prune-pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const created = await this.requestJson<{ Id: string }>(
+          'POST',
+          `/containers/create?name=${encodeURIComponent(pinName)}`,
+          {
+            body: {
+              Image: normalizedImg,
+              Cmd: ['/bin/true'],
+              Labels: {
+                'cyber-range.managed': 'true',
+                'cyber-range.role': 'image-prune-pin',
+              },
+            },
+            timeoutMs: 10_000,
+          },
+        );
+        if (created?.Id) {
+          pinContainerIds.push(created.Id);
+        }
+      } catch {
+        // Best-effort pin: if image is absent locally or cannot be pinned, continue prune safely.
+      }
+    }
+
+    try {
+      const res = await this.requestJson<{
+        ImagesDeleted?: Array<{ Untagged?: string; Deleted?: string }> | null;
+        SpaceReclaimed?: number;
+      }>('POST', `/images/prune${query}`, {
+        timeoutMs: this.imageOperationTimeoutMs,
+      });
+      return {
+        imagesDeleted: Array.isArray(res.ImagesDeleted) ? res.ImagesDeleted.length : 0,
+        spaceReclaimedBytes:
+          typeof res.SpaceReclaimed === 'number' && Number.isFinite(res.SpaceReclaimed)
+            ? res.SpaceReclaimed
+            : 0,
+      };
+    } finally {
+      for (const pinId of pinContainerIds) {
+        await this.removeContainer(pinId, { force: true, removeVolumes: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  async getHostDiskUsagePercent(options?: {
+    helperImage?: string;
+    registryAuth?: DockerRegistryAuth;
+  }): Promise<number | null> {
+    const helperImage = options?.helperImage?.trim() || process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20';
+    try {
+      const res = await this.runHostMaintenanceCommand({
+        image: helperImage,
+        command: ["df -P /host/var/lib/docker 2>/dev/null | awk 'NR==2 {gsub(/%/,\"\",$5); print $5}'"],
+        registryAuth: options?.registryAuth,
+        timeoutMs: 15_000,
+      });
+      if (res.exitCode !== 0) return null;
+      const line = res.output.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
+      if (!/^\d{1,3}$/.test(line)) return null;
+      const pct = Number.parseInt(line, 10);
+      return pct >= 0 && pct <= 100 ? pct : null;
+    } catch {
+      return null;
+    }
+  }
+
   async createIpvlanNetwork(spec: DockerIpvlanNetworkCreateSpec): Promise<{ id: string; warning?: string }> {
     const mtu = validateMtu(spec.mtu);
     const networkOptions: Record<string, string> = {
@@ -808,11 +917,23 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     }
 
     const envList = Object.entries(options?.env ?? {}).map(([k, v]) => `${k}=${v}`);
+    const consoleSize =
+      Array.isArray(options?.consoleSize) &&
+      options.consoleSize.length === 2 &&
+      Number.isInteger(options.consoleSize[0]) &&
+      options.consoleSize[0] >= 4 &&
+      options.consoleSize[0] <= 200 &&
+      Number.isInteger(options.consoleSize[1]) &&
+      options.consoleSize[1] >= 10 &&
+      options.consoleSize[1] <= 500
+        ? ([options.consoleSize[0], options.consoleSize[1]] as [number, number])
+        : undefined;
     const payload = {
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
       Tty: options?.tty ?? true,
+      ConsoleSize: consoleSize,
       Privileged: options?.hostPlacement === 'shared_single' ? false : Boolean(options?.privileged),
       Cmd: options?.cmd && options.cmd.length > 0 ? options.cmd : ['/bin/sh'],
       User: options?.user,
@@ -1010,8 +1131,8 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   }
 
   async resizeExec(execId: string, cols: number, rows: number): Promise<void> {
-    if (!Number.isInteger(cols) || cols < 1 || cols > 500 || !Number.isInteger(rows) || rows < 1 || rows > 500) {
-      throw new Error('Terminal resize dimensions must be integers between 1 and 500.');
+    if (!Number.isInteger(cols) || cols < 10 || cols > 500 || !Number.isInteger(rows) || rows < 4 || rows > 200) {
+      throw new Error('Terminal resize dimensions must be integers (cols 10..500, rows 4..200).');
     }
     const params = new URLSearchParams({ w: String(cols), h: String(rows) }).toString();
     await this.requestRaw('POST', `/exec/${encodeURIComponent(execId)}/resize?${params}`, {

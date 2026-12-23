@@ -77,6 +77,8 @@ import type {
   OpenStackPricingVersion,
   OpenStackContainerImage,
   OpenStackContainerImageListResponse,
+  OpenStackRegistryTestInput,
+  OpenStackRegistryTestResult,
   RegisterOpenStackContainerImageInput,
 } from './types';
 
@@ -573,6 +575,13 @@ export class PlatformApiClient implements PlatformApiClientLike {
       `/admin/openstack/contexts/${encodeURIComponent(contextId)}/test-connection`,
       { method: 'POST' },
     );
+  }
+
+  testOpenStackRegistryConnection(payload: OpenStackRegistryTestInput) {
+    return this.request<OpenStackRegistryTestResult>('/admin/openstack/test-registry', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   }
 
   discoverOpenStackResources(payload: OpenStackDiscoverInput) {

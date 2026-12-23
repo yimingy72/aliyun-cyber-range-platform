@@ -1,12 +1,21 @@
 import React, { useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOpenStackProviderConfig,
   createEmptyOpenStackForm,
   OpenStackAccountFormFields,
   type OpenStackFormState,
 } from './openstack-account-form';
+
+const { testRegistryMock } = vi.hoisted(() => ({
+  testRegistryMock: vi.fn(),
+}));
+
+vi.mock('@/lib/admin-api', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/admin-api')>('@/lib/admin-api')),
+  testOpenStackRegistryConnection: testRegistryMock,
+}));
 
 function StatefulHarness({ initial }: { initial?: OpenStackFormState }) {
   const [state, setState] = useState<OpenStackFormState>(() => initial ?? createEmptyOpenStackForm());
@@ -203,5 +212,77 @@ describe('OpenStackAccountFormFields remote OpenStack hardening config', () => {
     });
     expect(rebuiltDirect.targetAccessMode).toBe('direct_fip');
     expect(rebuiltDirect.platformIngressHost).toBeUndefined();
+  });
+
+  it('hydrates Harbor containerRegistry with hasPassword hint, omits blank password on save, and tests connection', async () => {
+    testRegistryMock.mockResolvedValueOnce({
+      ok: true,
+      type: 'harbor',
+      url: 'https://harbor.school.edu.cn',
+      pullHost: '10.37.129.10',
+      project: 'cyber-range',
+      version: 'v2.11.1',
+      repositoryCount: 4,
+      message: '连通成功 · Harbor v2.11.1 · 项目 cyber-range（4 个仓库）',
+    });
+
+    const existing = createEmptyOpenStackForm({
+      id: 'ctx-harbor',
+      provider: 'openstack',
+      accountUid: 'aabbccdd:proj1',
+      regionId: 'RegionOne',
+      zoneId: 'nova',
+      displayName: 'Harbor Lab',
+      isActive: true,
+      status: 'ready',
+      imageImportBucket: '',
+      bucketStatus: 'unconfigured',
+      lastError: null,
+      lastVerifiedAt: null,
+      createdAt: '2026-12-15T00:00:00Z',
+      updatedAt: '2026-12-15T00:00:00Z',
+      providerConfig: {
+        authUrl: 'https://keystone.school.edu.cn:5000/v3',
+        authType: 'application_credential',
+        containerRegistry: {
+          type: 'harbor',
+          url: 'https://harbor.school.edu.cn',
+          pullHost: '10.37.129.10',
+          project: 'cyber-range',
+          username: 'robot$cyber-range+platform',
+          hasPassword: true,
+        },
+      },
+    });
+
+    render(<StatefulHarness initial={existing} />);
+
+    // Open Harbor external link & preserved password placeholder
+    const openHarborLink = screen.getByRole('link', { name: /打开 Harbor/ }) as HTMLAnchorElement;
+    expect(openHarborLink.href).toBe('https://harbor.school.edu.cn/');
+    expect(openHarborLink.target).toBe('_blank');
+    expect(openHarborLink.rel).toContain('noopener');
+    expect(screen.getByPlaceholderText('已配置，留空保持不变')).toBeTruthy();
+
+    // Leaving password blank omits password field from serialized payload
+    const parsed = JSON.parse(screen.getByTestId('serialized-config').textContent || '{}');
+    expect(parsed.containerRegistry).toEqual({
+      type: 'harbor',
+      url: 'https://harbor.school.edu.cn',
+      pullHost: '10.37.129.10',
+      project: 'cyber-range',
+      username: 'robot$cyber-range+platform',
+      insecureSkipVerify: false,
+    });
+    expect(parsed.containerRegistry.password).toBeUndefined();
+
+    // Clicking "测试仓库连接" invokes API and renders diagnostic status
+    fireEvent.click(screen.getByRole('button', { name: /测试仓库连接/ }));
+    await waitFor(() => expect(testRegistryMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/连通成功 · Harbor v2\.11\.1/)).toBeTruthy();
+
+    // P2-1: When containerRegistry.url is set, duplicate legacy containerHostPool.registryPullHost input is hidden in advanced section
+    fireEvent.click(screen.getByRole('button', { name: /高级配置/ }));
+    expect(screen.queryByLabelText(/Registry 拉取地址/)).toBeNull();
   });
 });

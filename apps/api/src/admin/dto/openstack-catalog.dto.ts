@@ -8,7 +8,10 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-import { OpenStackProviderConfigDto } from './cloud-account-context.dto';
+import {
+  OpenStackContainerRegistryConfigDto,
+  OpenStackProviderConfigDto,
+} from './cloud-account-context.dto';
 
 export class OpenStackConnectionTestDto {
   @IsString()
@@ -65,4 +68,22 @@ export class OpenStackDiscoverDto {
   @Matches(/\S/)
   @MaxLength(64)
   regionId?: string;
+}
+
+export class OpenStackRegistryTestDto {
+  @ValidateNested()
+  @Type(() => OpenStackContainerRegistryConfigDto)
+  containerRegistry!: OpenStackContainerRegistryConfigDto;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(192)
+  cloudWorkspaceId?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(192)
+  cloudAccountContextId?: string;
 }

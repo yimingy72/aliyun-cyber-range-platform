@@ -112,6 +112,46 @@ export class OpenStackContainerHostPoolConfigDto {
   registryCaCertPem?: string;
 }
 
+export class OpenStackContainerRegistryConfigDto {
+  @IsOptional()
+  @IsIn(['harbor', 'oci_registry'])
+  type?: 'harbor' | 'oci_registry';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  url?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  pullHost?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  project?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  username?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  password?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32768)
+  caCertPem?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  insecureSkipVerify?: boolean;
+}
+
 export class OpenStackProviderConfigDto {
   @IsString()
   @Matches(/\S/)
@@ -183,6 +223,11 @@ export class OpenStackProviderConfigDto {
   @ValidateNested()
   @Type(() => OpenStackContainerHostPoolConfigDto)
   containerHostPool?: OpenStackContainerHostPoolConfigDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OpenStackContainerRegistryConfigDto)
+  containerRegistry?: OpenStackContainerRegistryConfigDto;
 
   @IsOptional()
   @IsArray()

@@ -1,14 +1,26 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw, Send, Terminal, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { issueOpenStackContainerExecToken } from '@/lib/admin-api';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { AdminDialog } from './shared/admin-dialog';
-import { AdminNotice } from './shared/admin-notice';
+import './container-exec-terminal.css';
 
 export const CONTAINER_EXEC_WS_PROTOCOL_PREFIX = 'cexec-token.';
+
+const MIN_COLS = 10;
+const MAX_COLS = 500;
+const MIN_ROWS = 4;
+const MAX_ROWS = 200;
+const RESIZE_DEBOUNCE_MS = 50;
+
+export function clampTerminalDimensions(cols: number, rows: number): { cols: number; rows: number } {
+  const safeCols = Number.isFinite(cols) ? Math.trunc(cols) : 80;
+  const safeRows = Number.isFinite(rows) ? Math.trunc(rows) : 24;
+  return {
+    cols: Math.max(MIN_COLS, Math.min(MAX_COLS, safeCols)),
+    rows: Math.max(MIN_ROWS, Math.min(MAX_ROWS, safeRows)),
+  };
+}
 
 export function buildContainerExecWsConnection(apiBaseUrl: string, wsPath: string, token: string): {
   url: string;
@@ -34,7 +46,29 @@ export function buildContainerExecWsConnection(apiBaseUrl: string, wsPath: strin
 
 type ConnectionState = 'connecting' | 'connected' | 'exited' | 'disconnected' | 'error';
 
-const MAX_OUTPUT_CHARS = 80_000;
+const TERMINAL_THEME = {
+  background: '#0d1117',
+  foreground: '#e6edf3',
+  cursor: '#58a6ff',
+  cursorAccent: '#0d1117',
+  selectionBackground: 'rgba(88, 166, 255, 0.32)',
+  black: '#484f58',
+  red: '#ff7b72',
+  green: '#3fb950',
+  yellow: '#d29922',
+  blue: '#58a6ff',
+  magenta: '#bc8cff',
+  cyan: '#39c5cf',
+  white: '#b1bac4',
+  brightBlack: '#6e7681',
+  brightRed: '#ffa198',
+  brightGreen: '#56d364',
+  brightYellow: '#e3b341',
+  brightBlue: '#79c0ff',
+  brightMagenta: '#d2a8ff',
+  brightCyan: '#56d4dd',
+  brightWhite: '#f0f6fc',
+} as const;
 
 export function ContainerExecTerminalDialog({
   apiBaseUrl,
@@ -55,215 +89,361 @@ export function ContainerExecTerminalDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [status, setStatus] = useState<ConnectionState>('connecting');
-  const [output, setOutput] = useState('');
-  const [error, setError] = useState('');
-  const [exitCode, setExitCode] = useState<number | null>(null);
-  const [commandInput, setCommandInput] = useState('');
-  const [reconnectSeq, setReconnectSeq] = useState(0);
-
+  const [mountNode, setMountNode] = useState<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const viewportRef = useRef<HTMLPreElement | null>(null);
-
-  const appendOutput = useCallback((chunk: string) => {
-    setOutput(prev => {
-      const next = prev + chunk;
-      return next.length > MAX_OUTPUT_CHARS ? next.slice(next.length - MAX_OUTPUT_CHARS) : next;
-    });
-  }, []);
-
-  const sendControl = useCallback((payload: Record<string, unknown>) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    }
-  }, []);
-
-  const measureAndResize = useCallback(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const cols = Math.max(40, Math.min(240, Math.floor((el.clientWidth || 720) / 8.2)));
-    const rows = Math.max(12, Math.min(80, Math.floor((el.clientHeight || 360) / 18)));
-    sendControl({ type: 'resize', cols, rows });
-  }, [sendControl]);
+  const terminalFocusRef = useRef<(() => void) | null>(null);
+  const connectionStateRef = useRef<ConnectionState>('connecting');
 
   useEffect(() => {
-    if (!open || !token || !instanceId) return;
-    let cancelled = false;
-    setStatus('connecting');
-    setOutput('');
-    setError('');
-    setExitCode(null);
+    if (!open || !mountNode || !token || !instanceId) return;
 
-    const closeSocket = () => {
+    let cancelled = false;
+    let state: ConnectionState = 'connecting';
+    const setConnectionState = (next: ConnectionState) => {
+      state = next;
+      connectionStateRef.current = next;
+    };
+    setConnectionState('connecting');
+    let lastSentCols = 0;
+    let lastSentRows = 0;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    let rafId: number | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    let cleanupTerminal: (() => void) | null = null;
+
+    const closeSocket = (reason = 'client_closed') => {
       const current = wsRef.current;
       wsRef.current = null;
       if (current && (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING)) {
         try {
-          current.close(1000, 'client_closed');
+          current.close(1000, reason);
         } catch {
-          // Ignore close error during unmount.
+          // Ignore close error during unmount or reconnect.
         }
       }
     };
 
-    void (async () => {
-      try {
-        const issued = await issueOpenStackContainerExecToken(
-          apiBaseUrl,
-          token,
-          instanceId,
-          {
-            ...(nodeKey ? { nodeKey } : {}),
-          },
-          execTokenPath,
-        );
-        if (cancelled) return;
-        const { url, protocols } = buildContainerExecWsConnection(apiBaseUrl, issued.wsPath, issued.token);
-        const ws = new WebSocket(url, protocols);
-        wsRef.current = ws;
-
-        ws.onopen = () => {
-          if (cancelled) {
-            ws.close(1000, 'cancelled');
-            return;
-          }
-          setStatus('connected');
-          measureAndResize();
-        };
-
-        ws.onmessage = event => {
-          if (cancelled) return;
-          const raw = typeof event.data === 'string' ? event.data : '';
-          if (!raw) return;
-          try {
-            const msg = JSON.parse(raw) as
-              | { type: 'ready'; sessionId?: string }
-              | { type: 'output'; data?: string }
-              | { type: 'exit'; exitCode?: number | null }
-              | { type: 'error'; message?: string }
-              | { type: 'pong' };
-            if (msg.type === 'ready') {
-              setStatus('connected');
-              measureAndResize();
-            } else if (msg.type === 'output' && typeof msg.data === 'string') {
-              appendOutput(msg.data);
-            } else if (msg.type === 'exit') {
-              setExitCode(msg.exitCode ?? null);
-              setStatus('exited');
-            } else if (msg.type === 'error') {
-              setError(msg.message || '容器终端发生错误。');
-            }
-          } catch {
-            appendOutput(raw);
-          }
-        };
-
-        ws.onerror = () => {
-          if (cancelled) return;
-          setStatus('error');
-          setError('容器 WebSocket 连接异常，请确认容器处于运行中状态后重试。');
-        };
-
-        ws.onclose = event => {
-          if (cancelled) return;
-          setStatus(prev => (prev === 'exited' || prev === 'error' ? prev : 'disconnected'));
-          if (event.code !== 1000 && event.reason) {
-            setError(prev => prev || `终端连接已断开（${event.code}: ${event.reason}）。`);
-          }
-        };
-      } catch (failure) {
-        if (cancelled) return;
-        setStatus('error');
-        setError(failure instanceof Error ? failure.message : '获取容器终端临时令牌失败。');
+    const sendControl = (payload: Record<string, unknown>) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
       }
+    };
+
+    const sendResize = (cols: number, rows: number, force = false) => {
+      const clamped = clampTerminalDimensions(cols, rows);
+      if (!force && clamped.cols === lastSentCols && clamped.rows === lastSentRows) {
+        return;
+      }
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        lastSentCols = clamped.cols;
+        lastSentRows = clamped.rows;
+        ws.send(JSON.stringify({ type: 'resize', cols: clamped.cols, rows: clamped.rows }));
+      }
+    };
+
+    void (async () => {
+      const [{ Terminal }, { FitAddon }, { WebLinksAddon }] = await Promise.all([
+        import('@xterm/xterm'),
+        import('@xterm/addon-fit'),
+        import('@xterm/addon-web-links'),
+      ]);
+      if (cancelled) return;
+
+      if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
+        Object.defineProperty(window, 'matchMedia', {
+          configurable: true,
+          writable: true,
+          value: (query: string) => ({
+            matches: false,
+            media: query,
+            onchange: null,
+            addListener: () => undefined,
+            removeListener: () => undefined,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+            dispatchEvent: () => false,
+          }),
+        });
+      }
+
+      const isCompactViewport = typeof window !== 'undefined' && window.innerWidth <= 640;
+      const terminal = new Terminal({
+        cursorBlink: true,
+        cursorStyle: 'block',
+        convertEol: false,
+        scrollback: 5000,
+        fontSize: isCompactViewport ? 12 : 13,
+        lineHeight: 1.35,
+        fontFamily:
+          "'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
+        theme: TERMINAL_THEME,
+      });
+
+      const fitAddon = new FitAddon();
+      const webLinksAddon = new WebLinksAddon();
+      terminal.loadAddon(fitAddon);
+      terminal.loadAddon(webLinksAddon);
+      terminal.open(mountNode);
+      terminalFocusRef.current = () => terminal.focus();
+
+      const fitTerminal = (forceSend = false) => {
+        if (cancelled) return;
+        try {
+          fitAddon.fit();
+        } catch {
+          // Layout may not be measurable yet in headless/test environments.
+        }
+        sendResize(terminal.cols, terminal.rows, forceSend);
+      };
+
+      terminal.attachCustomKeyEventHandler((event) => {
+        if (event.type !== 'keydown') return true;
+        const key = event.key.toLowerCase();
+        const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
+        const hasSelection = terminal.hasSelection();
+
+        // Copy: Ctrl+Shift+C, or Cmd+C / Ctrl+C when text is selected (otherwise Ctrl+C sends SIGINT ^C).
+        if (
+          key === 'c' &&
+          ((event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) ||
+            (isMac && event.metaKey && !event.ctrlKey && !event.altKey && hasSelection) ||
+            (!isMac && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && hasSelection))
+        ) {
+          const selected = terminal.getSelection();
+          if (selected && typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+            void navigator.clipboard.writeText(selected).catch(() => undefined);
+            terminal.clearSelection();
+            event.preventDefault();
+          }
+          // When Clipboard API is unavailable (e.g. non-HTTPS LAN), keep selection intact and let native copy run without sending ^C.
+          return false;
+        }
+
+        // Paste: Ctrl+Shift+V reads clipboard explicitly; Cmd+V / Ctrl+V lets native paste flow into xterm.
+        if (key === 'v' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
+          event.preventDefault();
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+            void navigator.clipboard
+              .readText()
+              .then((text) => {
+                if (text) terminal.paste(text);
+              })
+              .catch(() => undefined);
+          }
+          return false;
+        }
+        if (
+          key === 'v' &&
+          ((isMac && event.metaKey && !event.ctrlKey && !event.altKey) ||
+            (!isMac && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey))
+        ) {
+          return false;
+        }
+
+        return true;
+      });
+
+      const onResizeDisposable = terminal.onResize(({ cols, rows }) => {
+        sendResize(cols, rows);
+      });
+
+      let connectAttempt = 0;
+
+      const connectSession = async () => {
+        const attemptId = ++connectAttempt;
+        closeSocket('reconnecting');
+        setConnectionState('connecting');
+        lastSentCols = 0;
+        lastSentRows = 0;
+        let receivedOutput = false;
+        let wroteDisconnectNotice = false;
+
+        terminal.write('\x1b[90m正在连接容器终端...\x1b[0m');
+
+        const clearConnectingHint = () => {
+          if (!receivedOutput) {
+            receivedOutput = true;
+            terminal.write('\r\x1b[2K');
+          }
+        };
+
+        try {
+          const issued = await issueOpenStackContainerExecToken(
+            apiBaseUrl,
+            token,
+            instanceId,
+            {
+              ...(nodeKey ? { nodeKey } : {}),
+            },
+            execTokenPath,
+          );
+          if (cancelled || attemptId !== connectAttempt) return;
+
+          const { url, protocols } = buildContainerExecWsConnection(apiBaseUrl, issued.wsPath, issued.token);
+          const ws = new WebSocket(url, protocols);
+          wsRef.current = ws;
+
+          ws.onopen = () => {
+            if (cancelled || attemptId !== connectAttempt) {
+              ws.close(1000, 'cancelled');
+              return;
+            }
+            setConnectionState('connected');
+            fitTerminal(true);
+            terminal.focus();
+          };
+
+          ws.onmessage = (event) => {
+            if (cancelled || attemptId !== connectAttempt) return;
+            const raw = typeof event.data === 'string' ? event.data : '';
+            if (!raw) return;
+            try {
+              const msg = JSON.parse(raw) as
+                | { type: 'ready'; sessionId?: string }
+                | { type: 'output'; data?: string }
+                | { type: 'exit'; exitCode?: number | null }
+                | { type: 'error'; message?: string }
+                | { type: 'pong' };
+              if (msg.type === 'ready') {
+                setConnectionState('connected');
+                clearConnectingHint();
+                fitTerminal(true);
+                terminal.focus();
+              } else if (msg.type === 'output' && typeof msg.data === 'string') {
+                clearConnectingHint();
+                terminal.write(msg.data);
+              } else if (msg.type === 'exit') {
+                clearConnectingHint();
+                setConnectionState('exited');
+                wroteDisconnectNotice = true;
+                terminal.write(
+                  `\r\n\x1b[33m[会话已结束（退出码 ${msg.exitCode ?? '未知'}），按 Enter 重新连接]\x1b[0m\r\n`,
+                );
+              } else if (msg.type === 'error') {
+                clearConnectingHint();
+                terminal.write(`\r\n\x1b[31m[${msg.message || '容器终端发生错误'}]\x1b[0m\r\n`);
+              }
+            } catch {
+              clearConnectingHint();
+              terminal.write(raw);
+            }
+          };
+
+          ws.onerror = () => {
+            if (cancelled || attemptId !== connectAttempt || wroteDisconnectNotice) return;
+            clearConnectingHint();
+            setConnectionState('error');
+            wroteDisconnectNotice = true;
+            terminal.write(
+              '\r\n\x1b[31m[终端连接异常，请确认容器处于运行中状态]\x1b[0m\r\n\x1b[33m[连接已断开，按 Enter 重新连接]\x1b[0m\r\n',
+            );
+          };
+
+          ws.onclose = (event) => {
+            if (cancelled || attemptId !== connectAttempt || wroteDisconnectNotice) return;
+            clearConnectingHint();
+            setConnectionState('disconnected');
+            wroteDisconnectNotice = true;
+            const detail = event.code !== 1000 && event.reason ? `（${event.reason}）` : '';
+            terminal.write(`\r\n\x1b[33m[连接已断开${detail}，按 Enter 重新连接]\x1b[0m\r\n`);
+          };
+        } catch (failure) {
+          if (cancelled || attemptId !== connectAttempt) return;
+          clearConnectingHint();
+          setConnectionState('error');
+          const message = failure instanceof Error ? failure.message : '获取容器终端临时令牌失败';
+          terminal.write(
+            `\r\n\x1b[31m[${message}]\x1b[0m\r\n\x1b[33m[连接已断开，按 Enter 重新连接]\x1b[0m\r\n`,
+          );
+        }
+      };
+
+      const onDataDisposable = terminal.onData((data) => {
+        if (state === 'connected') {
+          sendControl({ type: 'input', data });
+          return;
+        }
+        if ((state === 'disconnected' || state === 'exited' || state === 'error') && (data === '\r' || data === '\n')) {
+          terminal.reset();
+          void connectSession();
+        }
+      });
+
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          if (resizeTimer) clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(() => {
+            resizeTimer = null;
+            fitTerminal(false);
+          }, RESIZE_DEBOUNCE_MS);
+        });
+        resizeObserver.observe(mountNode);
+      }
+
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          fitTerminal(false);
+          terminal.focus();
+        });
+      } else {
+        fitTerminal(false);
+        terminal.focus();
+      }
+
+      cleanupTerminal = () => {
+        terminalFocusRef.current = null;
+        onDataDisposable.dispose();
+        onResizeDisposable.dispose();
+        webLinksAddon.dispose();
+        fitAddon.dispose();
+        terminal.dispose();
+      };
+
+      void connectSession();
     })();
 
     return () => {
       cancelled = true;
-      closeSocket();
+      if (resizeTimer) {
+        clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      closeSocket('client_closed');
+      connectionStateRef.current = 'disconnected';
+      if (cleanupTerminal) {
+        cleanupTerminal();
+        cleanupTerminal = null;
+      }
     };
-  }, [open, apiBaseUrl, token, instanceId, nodeKey, execTokenPath, reconnectSeq, appendOutput, measureAndResize]);
-
-  useEffect(() => {
-    if (!open || typeof ResizeObserver === 'undefined') return;
-    const el = viewportRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => measureAndResize());
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [open, measureAndResize]);
-
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [output]);
-
-  function handleKeyDown(event: React.KeyboardEvent<HTMLPreElement>) {
-    if (status !== 'connected') return;
-    if (event.ctrlKey && !event.altKey && !event.metaKey) {
-      const key = event.key.toLowerCase();
-      if (key === 'c') {
-        event.preventDefault();
-        sendControl({ type: 'input', data: '\x03' });
-        return;
-      }
-      if (key === 'd') {
-        event.preventDefault();
-        sendControl({ type: 'input', data: '\x04' });
-        return;
-      }
-      if (key === 'l') {
-        event.preventDefault();
-        sendControl({ type: 'input', data: '\x0c' });
-        return;
-      }
-      return;
-    }
-    if (event.metaKey || event.altKey) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      sendControl({ type: 'input', data: '\r' });
-    } else if (event.key === 'Backspace') {
-      event.preventDefault();
-      sendControl({ type: 'input', data: '\x7f' });
-    } else if (event.key === 'Tab') {
-      event.preventDefault();
-      sendControl({ type: 'input', data: '\t' });
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      sendControl({ type: 'input', data: '\x1b[A' });
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      sendControl({ type: 'input', data: '\x1b[B' });
-    } else if (event.key.length === 1) {
-      event.preventDefault();
-      sendControl({ type: 'input', data: event.key });
-    }
-  }
-
-  function sendCommandLine() {
-    if (status !== 'connected') return;
-    sendControl({ type: 'input', data: `${commandInput}\r` });
-    setCommandInput('');
-  }
-
-  const statusText: Record<ConnectionState, string> = {
-    connecting: '正在建立安全终端连接…',
-    connected: '已连接',
-    exited: `会话已结束（退出码 ${exitCode ?? '未知'}）`,
-    disconnected: '连接已断开',
-    error: '连接失败',
-  };
+  }, [open, mountNode, apiBaseUrl, token, instanceId, nodeKey, execTokenPath]);
 
   return (
     <AdminDialog
       open={open}
       size="wide"
+      className="container-terminal-dialog"
       title={`容器终端 · ${containerLabel || instanceId}`}
-      onOpenChange={next => {
+      onEscapeKeyDown={(event) => {
+        const current = connectionStateRef.current;
+        if (
+          current === 'connected' ||
+          (current === 'connecting' && Boolean(mountNode && document.activeElement && mountNode.contains(document.activeElement)))
+        ) {
+          event.preventDefault();
+        }
+      }}
+      onOpenChange={(next) => {
         if (!next && wsRef.current) {
           try {
             wsRef.current.close(1000, 'dialog_closed');
@@ -274,64 +454,13 @@ export function ContainerExecTerminalDialog({
         }
         onOpenChange(next);
       }}
-      footer={
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Terminal aria-hidden="true" className="size-3.5" />
-            <span role="status">{statusText[status]}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => setOutput('')}>
-              <Trash2 aria-hidden="true" className="size-3.5" />
-              清屏
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setReconnectSeq(seq => seq + 1)}
-            >
-              <RefreshCw aria-hidden="true" className="size-3.5" />
-              重新连接
-            </Button>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              关闭
-            </Button>
-          </div>
-        </div>
-      }
     >
-      <div className="grid gap-3">
-        {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
-        <pre
-          ref={viewportRef}
-          tabIndex={0}
-          aria-label="容器终端输出区"
-          onKeyDown={handleKeyDown}
-          className="h-80 w-full overflow-auto rounded-[var(--radius)] border border-slate-700 bg-slate-950 p-3 font-mono text-xs leading-5 text-slate-100 whitespace-pre-wrap break-all focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          {output || (status === 'connecting' ? '正在连接到容器终端...\n' : '终端已就绪，点击此处直接键入或在下方输入命令。\n')}
-        </pre>
-        <form
-          className="flex items-center gap-2"
-          onSubmit={e => {
-            e.preventDefault();
-            sendCommandLine();
-          }}
-        >
-          <Input
-            aria-label="终端命令输入"
-            disabled={status !== 'connected'}
-            placeholder="输入命令并回车执行"
-            className="font-mono text-xs"
-            value={commandInput}
-            onChange={e => setCommandInput(e.target.value)}
-          />
-          <Button type="submit" size="sm" disabled={status !== 'connected'}>
-            <Send aria-hidden="true" className="size-3.5" />
-            发送
-          </Button>
-        </form>
+      <div className="container-terminal-frame" onClick={() => terminalFocusRef.current?.()}>
+        <div
+          ref={setMountNode}
+          aria-label="容器交互式终端"
+          className="container-terminal-surface"
+        />
       </div>
     </AdminDialog>
   );

@@ -21,6 +21,7 @@ import type {
   OpenStackDiscoveryPayload,
   PlatformImageAsset,
 } from '../../../lib/admin-types';
+import { buildContainerImageSelectOptions } from '@/lib/container-image-options';
 import type {
   ContainerTemplateNode,
   DnatExternalPortConflict,
@@ -1546,14 +1547,7 @@ function ContainerPropertyFields({
                   ariaLabel="选择容器镜像"
                   emptyOptionLabel="从内置仓库选择容器镜像"
                   value={openStackContainerImages.some(img => img.imageReference === selectedNode.image) ? selectedNode.image : ''}
-                  options={openStackContainerImages.map(img => {
-                    const repoTag = `${img.repository}:${img.tag}`;
-                    const label = img.displayName && img.displayName.trim() !== repoTag ? `${img.displayName} · ${repoTag}` : repoTag;
-                    return {
-                      label,
-                      value: img.imageReference,
-                    };
-                  })}
+                  options={buildContainerImageSelectOptions(openStackContainerImages)}
                   onValueChange={value => {
                     if (value) {
                       onUpdateNode(selectedNode.id, { ...selectedNode, image: value });

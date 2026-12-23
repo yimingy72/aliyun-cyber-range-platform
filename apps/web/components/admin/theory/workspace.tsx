@@ -5,7 +5,7 @@ import { cloneElement, isValidElement, useCallback, useEffect, useId, useMemo, u
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRow } from '@/components/ui/table';
-import { createAdminHeaders, readJson, resolveSameOriginProxyApiBaseUrl } from '@/lib/admin-api';
+import { createAdminHeaders, isVncProxySessionEndpoint, readJson, resolveSameOriginProxyApiBaseUrl } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { allowedTheoryPermission, directoryCachePrefix, readTheoryDirectory } from '@/lib/theory-directory-read';
 import { adminMinuteFormatter } from '@/lib/admin-screen';
@@ -51,7 +51,7 @@ export function useTheoryRequest(learner = false) {
       if (method === 'GET' && body === undefined) return readTheoryDirectory<T>(baseUrl, token, workspaceId ?? null, path, signal);
       const headers = new Headers(createAdminHeaders(token, workspaceId ?? null));
       if (body instanceof FormData) headers.delete('Content-Type');
-      const isProxySessionEndpoint = /\/open-vnc(?:$|\?)/.test(path);
+      const isProxySessionEndpoint = isVncProxySessionEndpoint(path);
       const effectiveBaseUrl = isProxySessionEndpoint ? resolveSameOriginProxyApiBaseUrl(baseUrl) : baseUrl;
       try {
         const response = await fetch(`${effectiveBaseUrl}${path}`, {

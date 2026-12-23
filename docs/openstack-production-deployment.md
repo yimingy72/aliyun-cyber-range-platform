@@ -7,6 +7,7 @@
 - 离线交付打包脚本：[scripts/openstack/build-offline-bundle.sh](../scripts/openstack/build-offline-bundle.sh)
 - 内部自签/客户 CA 证书工具：[scripts/openstack/generate-internal-tls.sh](../scripts/openstack/generate-internal-tls.sh)
 - 离线内网一键安装脚本：[scripts/openstack/install-offline-bundle.sh](../scripts/openstack/install-offline-bundle.sh)
+- OpenStack 侧 Harbor + Swift 部署套件：[scripts/openstack/harbor/deploy-harbor-on-openstack.sh](../scripts/openstack/harbor/deploy-harbor-on-openstack.sh) / [harbor.yml.tmpl](../scripts/openstack/harbor/harbor.yml.tmpl)
 - 零重建一键切换 IP/域名脚本：[scripts/deploy/rebind-public-url.sh](../scripts/deploy/rebind-public-url.sh)
 - Keycloak Realm 幂等同步脚本：[scripts/deploy/sync-keycloak-realm.sh](../scripts/deploy/sync-keycloak-realm.sh)
 - 内网部署前自检医生：[scripts/deploy/preflight-check.sh](../scripts/deploy/preflight-check.sh)
@@ -27,13 +28,15 @@
 | `web` | `cyber-range-web:<tag>` | 教学、竞赛与管理前端控制台 |
 | `mcp` | `cyber-range-mcp:<tag>` | OIDC 保护的 Streamable HTTP MCP 网关 |
 | `caddy` (`caddy-direct`) | `caddy:2.10-alpine` | 统一 HTTPS 入口、Keycloak/API/Web/MCP 及可选 noVNC 反向代理 |
-| `registry` | `registry:2` | 内网私有 HTTPS 容器镜像仓库（复用内部 CA 证书），承载种子题目镜像并供容器宿主机离线拉取 |
+| `platform-ingress-gateway`（可选 profile） | `cyber-range-api:<tag>` | 远程 OpenStack 靶机动态 TCP 端口映射网关（`--profile ingress-gateway`） |
+
+> **容器镜像仓库解耦架构（OpenStack 侧 Harbor + Swift）**：平台控制面 Compose 栈**不再内置 `registry:2` 容器**，平台仅负责调度、用户/班级管理、教学与考试竞赛等上层能力。容器镜像仓库统一部署在各 **OpenStack 集群侧独立基础服务/网关 VM** 上（默认部署 **Harbor v2.x**，提供图形化项目/镜像/标签管理，存储后端对接 **OpenStack Swift**），并在平台「基础配置 → OpenStack 云账号 → 容器镜像仓库」按云账号独立配置接入（实现多套 OpenStack 集群凭据、项目与 CA 证书完全隔离）。
 
 网络连通性要求：
 
 1. **浏览器 / 学员终端 → 平台宿主机**：TCP `443`（以及可选 `80` 跳转 HTTPS）。若使用内网 noVNC 控制台代理，统一复用平台 `443` 端口下的 `/vnc-proxy/*` WebSocket 路由（对应 `OPENSTACK_NOVNC_PUBLIC_BASE_URL`），无需向学员网段暴露 OpenStack 控制面。
-2. **平台宿主机 → OpenStack API 端点**：仅需平台宿主机单向访问 Keystone、Nova、Glance、Neutron、Cinder、可选 Swift 及 noVNC Proxy（如 `6080`）端点。
-3. **靶场容器宿主机 VM → 平台私有 Registry**：允许靶场容器宿主机通过 **HTTPS** 拉取平台内置 `registry:2`（默认 `5000` 端口，使用内部/客户 CA 签发证书，**不向 `0.0.0.0` 暴露无鉴权明文 HTTP Registry**），并在容器宿主机配置信任内部 CA 证书。
+2. **平台宿主机 → OpenStack API 端点 & Harbor**：仅需平台宿主机单向访问 Keystone、Nova、Glance、Neutron、Cinder、可选 Swift、noVNC Proxy（如 `6080`）以及该 OpenStack 集群侧的 **Harbor HTTPS API**（用于连通性检测、目录同步与删除制品）。
+3. **靶场容器宿主机 VM → OpenStack 侧 Harbor**：靶场容器宿主机直接在 OpenStack 内网通过 **HTTPS** 拉取/推送同集群侧 Harbor 镜像（无需跨越广域网回源平台宿主机），并在云账号配置中填入 Harbor 的 CA 证书后由 cloud-init 自动写入 `/etc/docker/certs.d/<pullHost>/ca.crt`。
 
 ### 1.1 平台与 OpenStack 分开部署（推荐生产架构）
 
@@ -47,14 +50,29 @@
 | ④ | 学员终端 / 平台宿主机 → Neutron 外部网 Floating IP 网段 | TCP/UDP（按安全组与 DNAT 规则） | 虚拟机公网入口与容器预留端口 FIP/DNAT 均分配自 Neutron 外部网络（如 `public-ext`）；靶机安全组仍屏蔽 `169.254.169.254/32` 裸非 root 元数据访问。 |
 | ⑤ | **平台控制面 ↔ 容器宿主机管理面（核心链路）** | **TCP `2376`（强制 mTLS） + 代理高端口 `30000-44999` + 双向 HTTPS** | **推荐方案（FIP + 严格源 IP 安全组 + mTLS）**：在 `PoolInfrastructureContract` 启用 `externalPlatformMode: true` 与 `externalNetworkId`，为容器宿主机管理网卡绑定 Floating IP；其 Neutron 安全组对 TCP `2376` 与 Caddy 代理端口（`30000-44999`）**仅放行外部平台固定出口源 IP（`platformSourceCidrs: ["<platform-ip>/32"]`，严禁 `0.0.0.0/0`）**，叠加双向 mTLS 证书校验；容器宿主机出向通过 `https://<platform-ip>:<port>` 访问一次性引导回呼接口与私有 HTTPS Registry（`privateRegistryEndpoint`），并在金镜像与 cloud-init 中注入平台内部根 CA（`/usr/local/share/ca-certificates/cyber-range-platform-ca.crt` 与 `/etc/docker/certs.d/<registry>/ca.crt`）。 |
 
-**分开部署与 Swift Registry 联动要点**：
-- 平台内置私有 OCI Registry（`registry:2`）使用 `deploy/current-system/docker-compose.openstack-registry-swift.yml` 的 **Swift storage driver**，镜像层直接持久化在 OpenStack Swift（如 `cyber-range-registry` 容器）中，平台宿主机无需为镜像层囤积大盘；
-- **分开部署必配 `storage.redirect.disable: true`**：默认 Swift storage driver 会在拉取镜像层时向 Docker 客户端返回 307 重定向到 OpenStack 内部 Swift 端口（`8080`），而分开部署下容器宿主机无权也不应直连 OpenStack 控制面。关闭重定向后由私有 Registry 统一代理流式下发，容器宿主机仅需访问平台 Registry HTTPS 端口；
-- 容器宿主机侧 `/var/lib/docker` **必须**保持在宿主机本地盘或 Cinder XFS（`pquota`）卷上，严禁挂载 Swift；
-- 私有 Registry 对容器宿主机开放独立 TLS 端口（如 `5050` 或通过内部网关 `443`/`8443`）并强制 `htpasswd` 鉴权，绝不暴露无鉴权明文 HTTP Registry；
-- **区分私有 Registry API 地址与宿主机拉取地址**：
-  - `OPENSTACK_REGISTRY_URL`（或 `OPENSTACK_PRIVATE_REGISTRY_URL`）：供平台 `api` / `provisioner-worker` 容器内部访问 Registry HTTP API（例如 `https://registry:5000`，用于同步镜像目录 `/v2/_catalog` 与删除 Manifest）；
-  - `OPENSTACK_PRIVATE_REGISTRY_PULL_HOST`（例如 `10.37.129.2:5050` 或 `registry.internal:5050`，未配置时依次回退 `OPENSTACK_REGISTRY_PUBLIC_ENDPOINT`、`OPENSTACK_CONTAINER_REGISTRY_ENDPOINT` 及 `OPENSTACK_REGISTRY_URL` 的 `host:port`）：供 OpenStack 容器宿主机 VM 实际执行 `docker pull` / `docker push` / 快照提交时使用的外部可达地址；同步入库 `OpenStackContainerImage.imageReference` 亦统一写入该地址，并在运行时对残留的内部主机名（如 `registry:5000/...`）自动改写；
+**分开部署与 OpenStack 侧 Harbor + Swift 联动要点**：
+- 容器镜像仓库（默认 **Harbor v2.x**）部署在 OpenStack 集群侧独立基础服务/网关 VM 上，后端通过 `storage_service.swift` 对接 OpenStack Swift（默认容器 `cyber-range-harbor`），镜像层直接持久化在 Swift 中，平台宿主机零镜像存储压力；
+- **必配 `storage_service.redirect.disable: true`**：默认 Swift storage driver 会在拉取镜像层时返回 307 重定向到 OpenStack 内部 Swift 端口（`8080`），关闭重定向后由 Harbor 统一流式下发，容器宿主机仅需访问 Harbor HTTPS 端点；
+- 容器宿主机侧 `/var/lib/docker` **必须**保持在宿主机本地盘或 Cinder XFS（`pquota`）卷上，严禁挂载 Swift；共享单容器宿主机（`shared_single`）在巡检期间当 `/var/lib/docker` 使用率超过阈值（默认 `80%`，可通过 `OPENSTACK_CONTAINER_HOST_IMAGE_GC_THRESHOLD_PERCENT` 调整）时会自动触发安全的未使用镜像清理（`docker image prune`），防止长期运行撑满磁盘；
+- **按 OpenStack 云账号独立配置 Harbor / OCI 仓库**：在平台「基础配置 → OpenStack 云账号 → 容器镜像仓库（Harbor / OCI）」中分别填写：
+  - `仓库类型`：`Harbor`（默认，走 Harbor v2 API 同步与检测）或 `通用 OCI Registry`（走标准 OCI Distribution v2 + Bearer Token 交换）；
+  - `仓库地址（url）`：平台后端可达的 Harbor HTTPS 地址（如 `https://harbor.school.edu.cn` 或经 WireGuard 隧道可达的 `https://10.37.129.10`）；
+  - `宿主机拉取地址（pullHost，可选）`：OpenStack 容器宿主机 VM 实际在 OpenStack 内网执行 `docker pull`/`push` 的 `host[:port]`（留空自动取自 `url`）；
+  - `默认项目名（project）`：如 `cyber-range`，容器快照提交推送自动规范为 `<pullHost>/<project>/<repo>:<tag>`；
+  - `用户名 / 密码`：推荐使用 Harbor 项目级 Robot 账号，密码在落库前经 `CLOUD_CREDENTIALS_ENCRYPTION_KEY` AES-256-GCM 加密存储，接口响应永不回传明文；
+  - `CA 证书 PEM`：可选，自动随 cloud-init 写入容器宿主机的 `/etc/docker/certs.d/<pullHost>/ca.crt`。
+- **一键部署 OpenStack 侧 Harbor + Swift**：
+  ```bash
+  # 在 OpenStack 基础服务/网关 VM 上执行（支持离线包 --offline-installer 或在线版本 --harbor-version）
+  # 先将 Swift 凭据写入 mode 0600 的 /root/harbor-swift.env（SWIFT_AUTHURL / SWIFT_USERNAME / SWIFT_PASSWORD / SWIFT_TENANT / SWIFT_DOMAIN / SWIFT_REGION）
+  sudo bash scripts/openstack/harbor/deploy-harbor-on-openstack.sh \
+    --hostname 10.37.129.10 \
+    --storage swift \
+    --swift-env-file /root/harbor-swift.env \
+    --project cyber-range
+  ```
+  部署完成后脚本自动验证 `/api/v2.0/health`、幂等创建 `cyber-range` 项目与平台专用 Robot 账号，并输出可直接填入平台云账号设置的地址、项目名、凭据路径与 `ca.crt` 路径。
+
 - **容器宿主机 `systemd-networkd` 与控制面防越权边界**：热插拔防抢占配置（`90-cyber-range-no-dhcp-hotplug.network`）须显式限定物理网卡（`Name=en* eth*` 且 `Kind=!*`），避免误管 Docker `veth*` 虚拟网卡导致桥接断开；`OPENSTACK_CONTAINER_CONTROL_PLANE_CIDRS` 应填写 OpenStack 控制面与管理网段，避免将外部学员/客户端源 IP 误加入控制面黑名单而拦截 FIP/DNAT 回包。
 
 **Caddy 引导接口源 IP 收口（已内置于 `Caddyfile.openstack` 的 `@bootstrap_tls`）**：
@@ -81,10 +99,9 @@ handle @bootstrap_tls {
 
 1. **Keystone 目录广告内网 IP → 配置 `endpointOverrides`**：
    - 在云账号高级配置中填写 `endpointOverrides`（支持 `identity`、`compute`、`network`、`image`、`volumev3`、`objectStore`），平台 API 客户端与全部 3 类 OpenTofu 根模板（企业靶场、单机共享网络、单机批次）都会自动渲染 `provider "openstack" { endpoint_overrides = { ... } }`（自动将 `objectStore` 映射为 `"object-store"`），彻底避免 OpenTofu `plan/apply/destroy` 误连远程内网地址。
-2. **远程宿主机拉取私有 Registry 与 TLS 引导回调 → 配置 Caddy 白名单**：
-   - 无需再额外暴露 `:5050` 端口，直接复用平台统一 HTTPS 入口即可：
-     - `CADDY_BOOTSTRAP_ALLOWED_IPS`（默认 `private_ranges`）：追加远程 OpenStack 容器宿主机出口公网/NAT CIDR（多个网段用空格分隔，例如 `private_ranges 203.0.113.0/24`），仅放行精确路径 `/api/internal/openstack/container-hosts/bootstrap-tls`；
-     - `CADDY_REGISTRY_ALLOWED_IPS`（默认 `private_ranges`）：追加远程容器宿主机出口 CIDR，放行 `/v2/*` 私有镜像仓库（仍强制 `htpasswd` 鉴权）。
+2. **远程宿主机 TLS 引导回调与 OpenStack 侧 Harbor 接入**：
+   - `CADDY_BOOTSTRAP_ALLOWED_IPS`（默认 `private_ranges`）：追加远程 OpenStack 容器宿主机出口公网/NAT CIDR（多个网段用空格分隔，例如 `private_ranges 203.0.113.0/24`），仅放行精确路径 `/api/internal/openstack/container-hosts/bootstrap-tls`；
+   - 容器镜像仓库部署在各自 OpenStack 集群侧（Harbor + Swift），在对应云账号的 `providerConfig.containerRegistry` 中配置 Harbor 地址、宿主机内网拉取地址、项目名、凭据及 CA 证书即可，平台 Caddy 不再承载 `/v2/*` 反代。
 3. **远程 Swift 浏览器不可直连 → 配置 `swiftPublicBaseUrl` / `swiftBrowserDirect`**：
    - 若远程 Swift 有公网/反代域名，在云账号高级配置填写 `swiftPublicBaseUrl`（优先于全局 `OPENSTACK_SWIFT_PUBLIC_BASE_URL`）；
    - 若远程 Swift 仅对平台后端可达、学员/管理员浏览器无法直连，关闭 `swiftBrowserDirect`（设为 `false`，前端勾选「浏览器无法直连 Swift 时改走平台流式代理」），平台将强制对镜像导出走 `stream_proxy`、镜像导入 `auto` 策略走平台后端流式透传（不让浏览器直连 Swift SLO）。
@@ -886,8 +903,7 @@ cyber-range-openstack-offline-<version>-<tag>/
 │   ├── cyber-range-api.tar
 │   ├── cyber-range-web.tar
 │   ├── cyber-range-mcp.tar
-│   ├── caddy-2.10-alpine.tar
-│   └── registry-2.tar
+│   └── caddy-2.10-alpine.tar
 ├── provider-mirror/
 │   └── registry.opentofu.org/terraform-provider-openstack/openstack/
 │       ├── terraform-provider-openstack_3.5.1_linux_amd64.zip
@@ -941,8 +957,8 @@ sudo bash /opt/cyber-range-bundles/cyber-range-openstack-offline-v2.5.0-2026-12-
 2. 离线 `docker load` 全部平台服务镜像，补齐 `cyber-range-provisioner-worker:<tag>` 标签，并将 `KEYCLOAK_IMAGE` 默认设为 `cyber-range-keycloak:26.8.2`（自带 `kcadm.sh`，使 `keycloak-bootstrap` 零公网拉取即可离线运行）；启动前逐一核验所有必需离线镜像（含 `docker-compose.openstack.yml` 中 `billing-worker` 复用的 `cyber-range-api:<tag>`）；
 3. 将 OpenTofu OpenStack Provider Mirror 部署至 `${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/provider-mirror`；
 4. 调用 `openssl rand` 生成全部高熵随机密钥（DB 密码、Keycloak 管理员与客户端密钥、32 字节 AES-256-GCM 加密密钥 `CLOUD_CREDENTIALS_ENCRYPTION_KEY` / `IDENTITY_CREDENTIAL_ENCRYPTION_KEY` / `OIDC_MCP_BROKER_KEY` 等），经临时文件 `umask 077` 原子写入权限 `0600` 的 `.env`，杜绝弱密码；
-5. 按所选 `--tls-mode` 生成或导入 TLS 证书、自动将 `ca.crt` 写入平台宿主机 `/etc/docker/certs.d/<registry>/ca.crt`、渲染 Caddyfile（noVNC 路由统一为 `/vnc-proxy/*`）并对齐 Keycloak 主机名（`http-lab` 模式亦使用 `COMPOSE_PROFILES=direct-tls` 暴露 `:80`，绝不激活 `quick-tunnel` 拉取 `cloudflared`）；
-6. 启动 `docker-compose.yml` + `docker-compose.images.yml` + `docker-compose.openstack.yml`（其中 `docker-compose.openstack.yml` 负责 `billing-worker` 的离线 `image` 覆盖与 HTTPS 私有 `registry:2` 编排），等待健康检查通过后，通过 **HTTPS + 内部 CA** 将 `seed-images/` 内的种子题目镜像幂等推送至平台内置私有 Registry。
+5. 按所选 `--tls-mode` 生成或导入 TLS 证书、渲染 Caddyfile（noVNC 路由统一为 `/vnc-proxy/*`）并对齐 Keycloak 主机名（`http-lab` 模式亦使用 `COMPOSE_PROFILES=direct-tls` 暴露 `:80`，绝不激活 `quick-tunnel` 拉取 `cloudflared`）；
+6. 启动纯控制面平台栈 `docker-compose.yml` + `docker-compose.images.yml` + `docker-compose.openstack.yml`（不含内置 `registry` 容器），等待健康检查通过；若安装时显式传入了 `--private-registry <harbor-host>`，可选将 `seed-images/` 内的种子题目镜像幂等推送至 OpenStack 侧 Harbor 仓库。
 
 ---
 
