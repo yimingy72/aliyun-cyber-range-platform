@@ -32,6 +32,8 @@ REALM=""
 LOGIN_THEME="cyber-range"
 CLIENT_IDS=()
 KEEP_ORIGINS=()
+PLATFORM_API_URL=""
+SYNC_BROWSER_FLOW=""
 WAIT_SECONDS=90
 DRY_RUN=0
 
@@ -54,6 +56,9 @@ Options:
   --client-id <id>          OIDC clientId to reconcile (repeatable; default: active web clients)
   --keep-origin <origin>    Extra allowed origin to preserve (repeatable, e.g. https://old.example)
   --login-theme <theme>     Keycloak login theme (default: ${LOGIN_THEME})
+  --platform-api-url <url>  Internal API URL for platform-browser-login SPI (default: http://api:3001)
+  --sync-browser-flow       Ensure platform-browser-login flow is bound to unified cyber-range client
+                            (auto-enabled when PLATFORM_AUTH_MODE=keycloak)
   --wait-seconds <sec>      Max seconds to wait for Keycloak readiness (default: ${WAIT_SECONDS})
   --dry-run                 Print planned reconciliation without mutating Keycloak
   -h, --help                Show this help message
@@ -209,6 +214,15 @@ while [[ $# -gt 0 ]]; do
       LOGIN_THEME="$2"
       shift 2
       ;;
+    --platform-api-url)
+      require_opt_arg "$1" $#
+      PLATFORM_API_URL="$2"
+      shift 2
+      ;;
+    --sync-browser-flow)
+      SYNC_BROWSER_FLOW=1
+      shift
+      ;;
     --wait-seconds)
       require_opt_arg "$1" $#
       WAIT_SECONDS="$2"
@@ -289,6 +303,16 @@ KC_PORT="${ENV_KC_PORT:-${KEYCLOAK_PORT:-8080}}"
 KC_USER="${KEYCLOAK_ADMIN_USERNAME:-${ENV_KC_USER:-admin}}"
 KC_PASS="${KEYCLOAK_ADMIN_PASSWORD:-${ENV_KC_PASS:-}}"
 PROJECT_NAME="${PROJECT_NAME:-${ENV_PROJECT:-}}"
+EFFECTIVE_AUTH_MODE="${ENV_AUTH_MODE:-${PLATFORM_AUTH_MODE:-}}"
+if [[ -z "$SYNC_BROWSER_FLOW" ]]; then
+  if [[ "$EFFECTIVE_AUTH_MODE" == "keycloak" ]]; then
+    SYNC_BROWSER_FLOW=1
+  else
+    SYNC_BROWSER_FLOW=0
+  fi
+fi
+PLATFORM_API_URL="${PLATFORM_API_URL:-${PLATFORM_BROWSER_LOGIN_API_URL:-http://api:3001}}"
+PLATFORM_API_URL=$(validate_http_origin "--platform-api-url" "$PLATFORM_API_URL")
 
 # Build target origin list (target origin + loopback alias if localhost/127.0.0.1 + --keep-origin)
 ORIGINS=()
@@ -357,6 +381,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "[dry-run] Target clientIds:   ${CLIENT_IDS[*]} (existing clients only; secrets untouched)"
   log_info "[dry-run] Redirect URIs:      $(printf '%s/admin/callback ' "${ORIGINS[@]}")"
   log_info "[dry-run] Post-logout URIs:   $(printf '%s/admin/login ' "${ORIGINS[@]}")"
+  if [[ "$SYNC_BROWSER_FLOW" -eq 1 ]]; then
+    log_info "[dry-run] Browser SPI flow:   ensure 'platform browser' (platform-browser-login -> ${PLATFORM_API_URL}) bound to confidential cyber-range client"
+  fi
   log_info "[dry-run] Non-destructive:    users, passwords, secrets, and mappers are NEVER modified."
   exit 0
 fi
@@ -594,6 +621,187 @@ async function main() {
   if (updatedClients === 0) {
     throw new Error(`None of the target OIDC clients (${cfg.clientIds.join(', ')}) were found in realm '${cfg.realm}'.`);
   }
+
+  // 3. Reconcile platform-browser-login flow for unified confidential client (idempotent, non-destructive)
+  if (cfg.syncBrowserFlow) {
+    const unifiedRes = await fetchJson(`${realmUrl}/clients?clientId=cyber-range`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const unifiedClient = unifiedRes.ok && Array.isArray(unifiedRes.json)
+      ? unifiedRes.json.find((c) => c && c.clientId === 'cyber-range')
+      : null;
+    if (unifiedClient && !unifiedClient.publicClient && !unifiedClient.directAccessGrantsEnabled) {
+      const providersRes = await fetchJson(`${realmUrl}/authentication/authenticator-providers`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const hasProvider = providersRes.ok && Array.isArray(providersRes.json)
+        && providersRes.json.some((p) => p && p.id === 'platform-browser-login');
+      if (!hasProvider) {
+        console.warn('[keycloak-sync] WARN: platform-browser-login authenticator not loaded in Keycloak image; skipping browser flow binding.');
+      } else {
+        const flowAlias = 'platform browser';
+        const providerId = 'platform-browser-login';
+        const stockProviderId = 'auth-username-password-form';
+        const apiUrl = String(cfg.platformApiUrl || 'http://api:3001').replace(/\/+$/, '');
+
+        const flowsRes = await fetchJson(`${realmUrl}/authentication/flows`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!flowsRes.ok || !Array.isArray(flowsRes.json)) {
+          throw new Error(`Failed to list authentication flows (HTTP ${flowsRes.status}).`);
+        }
+        let flows = flowsRes.json;
+        let targetFlow = flows.find((f) => f && f.alias === flowAlias);
+        const configuredBrowser = unifiedClient.authenticationFlowBindingOverrides?.browser;
+        if (!targetFlow) {
+          const sourceAlias = configuredBrowser
+            ? flows.find((f) => f && f.id === configuredBrowser)?.alias
+            : realmRep.browserFlow;
+          if (!sourceAlias) {
+            throw new Error('No source browser flow found to copy for platform-browser-login.');
+          }
+          const copyRes = await fetchJson(`${realmUrl}/authentication/flows/${encodeURIComponent(sourceAlias)}/copy`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ newName: flowAlias }),
+          });
+          if (!copyRes.ok) {
+            throw new Error(`Failed to copy browser flow '${sourceAlias}' (HTTP ${copyRes.status}).`);
+          }
+          const refreshedFlows = await fetchJson(`${realmUrl}/authentication/flows`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          flows = Array.isArray(refreshedFlows.json) ? refreshedFlows.json : [];
+          targetFlow = flows.find((f) => f && f.alias === flowAlias);
+          if (!targetFlow) {
+            throw new Error('Copied platform browser flow was not found.');
+          }
+          console.log(`[keycloak-sync] Created authentication flow '${flowAlias}' from '${sourceAlias}'.`);
+        }
+
+        const execUrl = `${realmUrl}/authentication/flows/${encodeURIComponent(flowAlias)}/executions`;
+        const getExecs = async () => {
+          const r = await fetchJson(execUrl, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+          if (!r.ok || !Array.isArray(r.json)) throw new Error(`Failed to list executions for '${flowAlias}' (HTTP ${r.status}).`);
+          return r.json;
+        };
+        let executions = await getExecs();
+        const original = executions.find((e) => e && e.providerId === stockProviderId);
+        let replacement = executions.find((e) => e && e.providerId === providerId);
+        if (original) {
+          const parent = executions.slice(0, executions.indexOf(original)).reverse().find((e) => e && e.flowId && e.level === original.level - 1);
+          const parentFlowRes = parent?.flowId
+            ? await fetchJson(`${realmUrl}/authentication/flows/${encodeURIComponent(parent.flowId)}`, {
+                method: 'GET',
+                headers: { Authorization: `Bearer ${token}` },
+              })
+            : null;
+          const parentFlow = parentFlowRes?.ok ? parentFlowRes.json : null;
+          if (!parentFlow || original.requirement !== 'REQUIRED') {
+            throw new Error('Expected a REQUIRED username/password execution inside browser forms flow.');
+          }
+          const parentExecUrl = `${realmUrl}/authentication/flows/${encodeURIComponent(parentFlow.alias)}/executions`;
+          if (!replacement) {
+            const addRes = await fetchJson(`${parentExecUrl}/execution`, {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ provider: providerId }),
+            });
+            if (!addRes.ok) throw new Error(`Failed to add '${providerId}' execution (HTTP ${addRes.status}).`);
+            executions = await getExecs();
+            replacement = executions.find((e) => e && e.providerId === providerId);
+          }
+          if (!replacement) throw new Error('Added platform-browser-login execution was not found.');
+          const reqRes = await fetchJson(execUrl, {
+            method: 'PUT',
+            headers: authHeaders,
+            body: JSON.stringify({ ...replacement, requirement: original.requirement }),
+          });
+          if (!reqRes.ok) throw new Error(`Failed to set '${providerId}' requirement (HTTP ${reqRes.status}).`);
+          while (true) {
+            const sibRes = await fetchJson(parentExecUrl, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+            const siblings = (Array.isArray(sibRes.json) ? sibRes.json : []).filter((e) => e && e.level === 0);
+            const repPos = siblings.findIndex((e) => e.id === replacement.id);
+            const origPos = siblings.findIndex((e) => e.id === original.id);
+            if (repPos <= origPos + 1) break;
+            const raiseRes = await fetchJson(`${realmUrl}/authentication/executions/${encodeURIComponent(replacement.id)}/raise-priority`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!raiseRes.ok) throw new Error(`Failed to raise '${providerId}' priority (HTTP ${raiseRes.status}).`);
+            const nextSibRes = await fetchJson(parentExecUrl, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+            const nextSiblings = (Array.isArray(nextSibRes.json) ? nextSibRes.json : []).filter((e) => e && e.level === 0);
+            if (nextSiblings[repPos]?.id === replacement.id) {
+              throw new Error('Could not preserve platform-browser-login execution position.');
+            }
+          }
+          const delRes = await fetchJson(`${realmUrl}/authentication/executions/${encodeURIComponent(original.id)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!delRes.ok) throw new Error(`Failed to remove stock password execution (HTTP ${delRes.status}).`);
+          console.log(`[keycloak-sync] Replaced '${stockProviderId}' with '${providerId}' in '${flowAlias}'.`);
+        }
+
+        const updatedExecs = (await getExecs()).filter((e) => e && e.providerId === providerId);
+        if (updatedExecs.length !== 1 || updatedExecs[0].requirement !== 'REQUIRED') {
+          throw new Error('Expected platform-browser-login execution to be REQUIRED exactly once.');
+        }
+        const desiredConfig = { alias: 'platform internal API', config: { 'platform-api-url': apiUrl } };
+        if (updatedExecs[0].authenticationConfig) {
+          const curCfgRes = await fetchJson(`${realmUrl}/authentication/config/${encodeURIComponent(updatedExecs[0].authenticationConfig)}`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          const curUrl = curCfgRes.ok ? curCfgRes.json?.config?.['platform-api-url'] : null;
+          if (curUrl !== apiUrl) {
+            const putCfg = await fetchJson(`${realmUrl}/authentication/config/${encodeURIComponent(updatedExecs[0].authenticationConfig)}`, {
+              method: 'PUT',
+              headers: authHeaders,
+              body: JSON.stringify(desiredConfig),
+            });
+            if (!putCfg.ok) throw new Error(`Failed to update platform-browser-login config (HTTP ${putCfg.status}).`);
+            console.log(`[keycloak-sync] Updated '${providerId}' API URL to ${apiUrl}.`);
+          }
+        } else {
+          const postCfg = await fetchJson(`${realmUrl}/authentication/executions/${encodeURIComponent(updatedExecs[0].id)}/config`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify(desiredConfig),
+          });
+          if (!postCfg.ok) throw new Error(`Failed to configure platform-browser-login API URL (HTTP ${postCfg.status}).`);
+          console.log(`[keycloak-sync] Configured '${providerId}' API URL to ${apiUrl}.`);
+        }
+
+        if (configuredBrowser !== targetFlow.id) {
+          const clientDetailUrl = `${realmUrl}/clients/${encodeURIComponent(unifiedClient.id)}`;
+          const latestClientRes = await fetchJson(clientDetailUrl, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+          if (!latestClientRes.ok || !latestClientRes.json) {
+            throw new Error(`Failed to reload cyber-range client for flow binding (HTTP ${latestClientRes.status}).`);
+          }
+          const latestClient = latestClientRes.json;
+          delete latestClient.secret;
+          latestClient.authenticationFlowBindingOverrides = {
+            ...(latestClient.authenticationFlowBindingOverrides || {}),
+            browser: targetFlow.id,
+          };
+          const bindRes = await fetchJson(clientDetailUrl, {
+            method: 'PUT',
+            headers: authHeaders,
+            body: JSON.stringify(latestClient),
+          });
+          if (!bindRes.ok) throw new Error(`Failed to bind '${flowAlias}' to cyber-range client (HTTP ${bindRes.status}).`);
+          console.log(`[keycloak-sync] Bound authentication flow '${flowAlias}' to client 'cyber-range'.`);
+        } else {
+          console.log(`[keycloak-sync] Client 'cyber-range' browser flow '${flowAlias}' already up to date.`);
+        }
+      }
+    }
+  }
 }
 
 main().catch((err) => {
@@ -616,6 +824,8 @@ build_payload_json() {
     KC_SYNC_WAIT="$WAIT_SECONDS" \
     KC_SYNC_ORIGINS="$origins_csv" \
     KC_SYNC_CLIENTS="$client_ids_csv" \
+    KC_SYNC_BROWSER_FLOW="$SYNC_BROWSER_FLOW" \
+    KC_SYNC_API_URL="$PLATFORM_API_URL" \
     node -e '
       process.stdout.write(JSON.stringify({
         keycloakUrl: process.env.KC_SYNC_URL,
@@ -626,6 +836,8 @@ build_payload_json() {
         waitSeconds: Number(process.env.KC_SYNC_WAIT || "90"),
         origins: (process.env.KC_SYNC_ORIGINS || "").split("\n").filter(Boolean),
         clientIds: (process.env.KC_SYNC_CLIENTS || "").split("\n").filter(Boolean),
+        syncBrowserFlow: process.env.KC_SYNC_BROWSER_FLOW === "1",
+        platformApiUrl: process.env.KC_SYNC_API_URL || "http://api:3001",
       }));
     '
   elif [[ "$HOST_RUNTIME" == "python3" ]]; then
@@ -637,6 +849,8 @@ build_payload_json() {
     KC_SYNC_WAIT="$WAIT_SECONDS" \
     KC_SYNC_ORIGINS="$origins_csv" \
     KC_SYNC_CLIENTS="$client_ids_csv" \
+    KC_SYNC_BROWSER_FLOW="$SYNC_BROWSER_FLOW" \
+    KC_SYNC_API_URL="$PLATFORM_API_URL" \
     python3 -c '
 import json, os, sys
 sys.stdout.write(json.dumps({
@@ -648,6 +862,8 @@ sys.stdout.write(json.dumps({
   "waitSeconds": int(os.environ.get("KC_SYNC_WAIT", "90")),
   "origins": [x for x in os.environ.get("KC_SYNC_ORIGINS", "").split("\n") if x],
   "clientIds": [x for x in os.environ.get("KC_SYNC_CLIENTS", "").split("\n") if x],
+  "syncBrowserFlow": os.environ.get("KC_SYNC_BROWSER_FLOW") == "1",
+  "platformApiUrl": os.environ.get("KC_SYNC_API_URL", "http://api:3001"),
 }))
 '
   else
@@ -776,6 +992,121 @@ for cid in cfg["clientIds"]:
 
 if updated == 0:
     raise RuntimeError("No target OIDC clients found in realm.")
+
+if cfg.get("syncBrowserFlow"):
+    q_u = urllib.parse.urlencode({"clientId": "cyber-range"})
+    status, ulist = req(f"{realm_url}/clients?{q_u}", "GET", {"Authorization": f"Bearer {token}"})
+    uclient = next((c for c in (ulist or []) if isinstance(c, dict) and c.get("clientId") == "cyber-range"), None) if 200 <= status < 300 else None
+    if uclient and not uclient.get("publicClient") and not uclient.get("directAccessGrantsEnabled"):
+        status, providers = req(f"{realm_url}/authentication/authenticator-providers", "GET", {"Authorization": f"Bearer {token}"})
+        has_provider = 200 <= status < 300 and isinstance(providers, list) and any(isinstance(p, dict) and p.get("id") == "platform-browser-login" for p in providers)
+        if not has_provider:
+            print("[keycloak-sync] WARN: platform-browser-login authenticator not loaded; skipping browser flow binding.", file=sys.stderr)
+        else:
+            flow_alias = "platform browser"
+            provider_id = "platform-browser-login"
+            stock_id = "auth-username-password-form"
+            api_url = str(cfg.get("platformApiUrl") or "http://api:3001").rstrip("/")
+            status, flows = req(f"{realm_url}/authentication/flows", "GET", {"Authorization": f"Bearer {token}"})
+            if not (200 <= status < 300) or not isinstance(flows, list):
+                raise RuntimeError(f"Failed to list authentication flows (HTTP {status}).")
+            target_flow = next((f for f in flows if isinstance(f, dict) and f.get("alias") == flow_alias), None)
+            configured_browser = (uclient.get("authenticationFlowBindingOverrides") or {}).get("browser")
+            if not target_flow:
+                source_alias = next((f.get("alias") for f in flows if isinstance(f, dict) and f.get("id") == configured_browser), None) if configured_browser else realm_rep.get("browserFlow")
+                if not source_alias:
+                    raise RuntimeError("No source browser flow found to copy.")
+                src_q = urllib.parse.quote(source_alias, safe="")
+                status, _ = req(f"{realm_url}/authentication/flows/{src_q}/copy", "POST", auth, json.dumps({"newName": flow_alias}).encode("utf-8"))
+                if not (200 <= status < 300):
+                    raise RuntimeError(f"Failed to copy browser flow (HTTP {status}).")
+                _, flows = req(f"{realm_url}/authentication/flows", "GET", {"Authorization": f"Bearer {token}"})
+                target_flow = next((f for f in (flows or []) if isinstance(f, dict) and f.get("alias") == flow_alias), None)
+                if not target_flow:
+                    raise RuntimeError("Copied platform browser flow not found.")
+            alias_q = urllib.parse.quote(flow_alias, safe="")
+            exec_url = f"{realm_url}/authentication/flows/{alias_q}/executions"
+            status, execs = req(exec_url, "GET", {"Authorization": f"Bearer {token}"})
+            if not (200 <= status < 300) or not isinstance(execs, list):
+                raise RuntimeError(f"Failed to list flow executions (HTTP {status}).")
+            orig = next((e for e in execs if isinstance(e, dict) and e.get("providerId") == stock_id), None)
+            repl = next((e for e in execs if isinstance(e, dict) and e.get("providerId") == provider_id), None)
+            if orig:
+                orig_idx = execs.index(orig)
+                parent = next((e for e in reversed(execs[:orig_idx]) if isinstance(e, dict) and e.get("flowId") and e.get("level") == orig.get("level", 0) - 1), None)
+                pflow = None
+                if parent and parent.get("flowId"):
+                    pf_q = urllib.parse.quote(parent["flowId"], safe="")
+                    st, pflow = req(f"{realm_url}/authentication/flows/{pf_q}", "GET", {"Authorization": f"Bearer {token}"})
+                    if not (200 <= st < 300):
+                        pflow = None
+                if not pflow or orig.get("requirement") != "REQUIRED":
+                    raise RuntimeError("Expected REQUIRED username/password execution inside browser forms flow.")
+                p_alias_q = urllib.parse.quote(pflow["alias"], safe="")
+                p_exec_url = f"{realm_url}/authentication/flows/{p_alias_q}/executions"
+                if not repl:
+                    st, _ = req(f"{p_exec_url}/execution", "POST", auth, json.dumps({"provider": provider_id}).encode("utf-8"))
+                    if not (200 <= st < 300):
+                        raise RuntimeError(f"Failed to add platform-browser-login execution (HTTP {st}).")
+                    _, execs = req(exec_url, "GET", {"Authorization": f"Bearer {token}"})
+                    repl = next((e for e in (execs or []) if isinstance(e, dict) and e.get("providerId") == provider_id), None)
+                if not repl:
+                    raise RuntimeError("Added platform-browser-login execution not found.")
+                repl_upd = dict(repl)
+                repl_upd["requirement"] = orig["requirement"]
+                st, _ = req(exec_url, "PUT", auth, json.dumps(repl_upd).encode("utf-8"))
+                if not (200 <= st < 300):
+                    raise RuntimeError(f"Failed to update execution requirement (HTTP {st}).")
+                while True:
+                    _, sibs_raw = req(p_exec_url, "GET", {"Authorization": f"Bearer {token}"})
+                    sibs = [e for e in (sibs_raw or []) if isinstance(e, dict) and e.get("level") == 0]
+                    rpos = next((i for i, e in enumerate(sibs) if e.get("id") == repl["id"]), -1)
+                    opos = next((i for i, e in enumerate(sibs) if e.get("id") == orig["id"]), -1)
+                    if rpos <= opos + 1:
+                        break
+                    rid_q = urllib.parse.quote(repl["id"], safe="")
+                    st, _ = req(f"{realm_url}/authentication/executions/{rid_q}/raise-priority", "POST", {"Authorization": f"Bearer {token}"})
+                    if not (200 <= st < 300):
+                        raise RuntimeError(f"Failed to raise execution priority (HTTP {st}).")
+                    _, next_raw = req(p_exec_url, "GET", {"Authorization": f"Bearer {token}"})
+                    next_sibs = [e for e in (next_raw or []) if isinstance(e, dict) and e.get("level") == 0]
+                    if rpos < len(next_sibs) and next_sibs[rpos].get("id") == repl["id"]:
+                        raise RuntimeError("Could not preserve execution position.")
+                oid_q = urllib.parse.quote(orig["id"], safe="")
+                st, _ = req(f"{realm_url}/authentication/executions/{oid_q}", "DELETE", {"Authorization": f"Bearer {token}"})
+                if not (200 <= st < 300):
+                    raise RuntimeError(f"Failed to delete stock password execution (HTTP {st}).")
+            _, execs = req(exec_url, "GET", {"Authorization": f"Bearer {token}"})
+            upd = [e for e in (execs or []) if isinstance(e, dict) and e.get("providerId") == provider_id]
+            if len(upd) != 1 or upd[0].get("requirement") != "REQUIRED":
+                raise RuntimeError("platform-browser-login execution must be REQUIRED exactly once.")
+            cfg_body = {"alias": "platform internal API", "config": {"platform-api-url": api_url}}
+            if upd[0].get("authenticationConfig"):
+                cfg_q = urllib.parse.quote(upd[0]["authenticationConfig"], safe="")
+                st, cur_cfg = req(f"{realm_url}/authentication/config/{cfg_q}", "GET", {"Authorization": f"Bearer {token}"})
+                cur_url = (cur_cfg.get("config") or {}).get("platform-api-url") if 200 <= st < 300 and isinstance(cur_cfg, dict) else None
+                if cur_url != api_url:
+                    st, _ = req(f"{realm_url}/authentication/config/{cfg_q}", "PUT", auth, json.dumps(cfg_body).encode("utf-8"))
+                    if not (200 <= st < 300):
+                        raise RuntimeError(f"Failed to update authenticator config (HTTP {st}).")
+            else:
+                uid_q = urllib.parse.quote(upd[0]["id"], safe="")
+                st, _ = req(f"{realm_url}/authentication/executions/{uid_q}/config", "POST", auth, json.dumps(cfg_body).encode("utf-8"))
+                if not (200 <= st < 300):
+                    raise RuntimeError(f"Failed to create authenticator config (HTTP {st}).")
+            if configured_browser != target_flow["id"]:
+                ucid_q = urllib.parse.quote(uclient["id"], safe="")
+                uclient_url = f"{realm_url}/clients/{ucid_q}"
+                st, urep = req(uclient_url, "GET", {"Authorization": f"Bearer {token}"})
+                if not (200 <= st < 300) or not isinstance(urep, dict):
+                    raise RuntimeError(f"Failed to reload cyber-range client (HTTP {st}).")
+                urep.pop("secret", None)
+                overrides = dict(urep.get("authenticationFlowBindingOverrides") or {})
+                overrides["browser"] = target_flow["id"]
+                urep["authenticationFlowBindingOverrides"] = overrides
+                st, _ = req(uclient_url, "PUT", auth, json.dumps(urep).encode("utf-8"))
+                if not (200 <= st < 300):
+                    raise RuntimeError(f"Failed to bind platform browser flow (HTTP {st}).")
 '
   else
     log_err "Neither node nor python3 is available."

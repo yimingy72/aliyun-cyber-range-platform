@@ -869,6 +869,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "  - Bundle dir:               ${BUNDLE_DIR}"
   log_info "  - Image tag / Keycloak:     ${IMAGE_TAG} / ${KEYCLOAK_IMAGE_REF}"
   log_info "  - Public host / Origin:     ${PUBLIC_HOST} (${PUBLIC_ORIGIN}, SNI=${PUBLIC_HOST_ONLY})"
+  log_info "  - Auth / RBAC default:      PLATFORM_AUTH_MODE=keycloak (cyber-range + platform-browser-login), PLATFORM_RBAC_MODE=enforce"
   log_info "  - Keycloak hostname:        ${KEYCLOAK_HOSTNAME_VAL} (OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range)"
   log_info "  - Data directory:           ${DATA_DIR}"
   log_info "  - Deploy directory:         ${DEPLOY_DIR}"
@@ -1134,18 +1135,23 @@ KEYCLOAK_DB_PASSWORD=${KC_DB_PASS}
 
 OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range
 NEXT_PUBLIC_OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range
-NEXT_PUBLIC_OIDC_CLIENT_ID=platform-web
+PLATFORM_OIDC_CLIENT_ID=cyber-range
+OIDC_PUBLIC_CLIENT_ID=cyber-range
+NEXT_PUBLIC_OIDC_CLIENT_ID=cyber-range
 OIDC_JWKS_URL=http://keycloak:8080/realms/cyber-range/protocol/openid-connect/certs
 OIDC_TOKEN_ENDPOINT=http://keycloak:8080/realms/cyber-range/protocol/openid-connect/token
 KEYCLOAK_ADMIN_BASE_URL=http://keycloak:8080
 KEYCLOAK_ADMIN_CLIENT_ID=platform-admin
 KEYCLOAK_ADMIN_CLIENT_SECRET=${KC_ADMIN_CLIENT_SEC}
 
-PLATFORM_AUTH_MODE=legacy
-PLATFORM_RBAC_MODE=off
+PLATFORM_AUTH_MODE=keycloak
+NEXT_PUBLIC_PLATFORM_AUTH_MODE=keycloak
+PLATFORM_RBAC_MODE=enforce
 OIDC_UNIFIED_CLIENT_ID=cyber-range
+OIDC_UNIFIED_CLIENT_UUID=bc0e793f-4d21-4c8c-8d49-16d664b2ec50
 OIDC_UNIFIED_CLIENT_SECRET=${UNIFIED_CLIENT_SEC}
 OIDC_UNIFIED_WEB_ORIGIN=${PUBLIC_ORIGIN}
+OIDC_UNIFIED_WEB_REDIRECT_URI=${PUBLIC_ORIGIN}/admin/callback
 OIDC_MCP_PUBLIC_ORIGIN=${PUBLIC_ORIGIN}
 OIDC_MCP_DELEGATION_KEY=${MCP_DELEGATION_KEY}
 OIDC_MCP_BROKER_KEY=${MCP_BROKER_KEY}
