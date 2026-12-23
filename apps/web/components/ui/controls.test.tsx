@@ -8,9 +8,9 @@ import { AdminDialog } from '../admin/shared/admin-dialog';
 
 afterEach(cleanup);
 
-function DateField({ includeTime = true }: { includeTime?: boolean }) {
-  const [value, setValue] = useState(includeTime ? '2026-10-13T16:30' : '2026-10-13');
-  return <form><DateTimePicker aria-label="到期时间" id="expiry" includeTime={includeTime} value={value} onValueChange={setValue} /><output aria-label="保存值">{value}</output></form>;
+function DateField({ includeTime = true, initialValue, required }: { includeTime?: boolean; initialValue?: string; required?: boolean }) {
+  const [value, setValue] = useState(initialValue ?? (includeTime ? '2026-10-13T16:30' : '2026-10-13'));
+  return <form><DateTimePicker aria-label="到期时间" id="expiry" includeTime={includeTime} required={required} value={value} onValueChange={setValue} /><output aria-label="保存值">{value}</output></form>;
 }
 
 describe('shared form controls', () => {
@@ -35,11 +35,64 @@ describe('shared form controls', () => {
     fireEvent.click(input);
     const calendar = screen.getByRole('dialog', { name: '选择到期时间' });
     expect(calendar.closest('form')).toBeNull();
+    expect(calendar.hasAttribute('data-date-time-picker')).toBe(true);
+    // Calendar grid must render synchronously on the first frame with no loading placeholder.
+    expect(within(calendar).queryByLabelText('正在加载日历')).toBeNull();
+    expect(calendar.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(calendar.querySelectorAll('table th').length).toBe(7);
+    expect(calendar.querySelectorAll('table button').length).toBeGreaterThanOrEqual(28);
     fireEvent.change(within(calendar).getByLabelText('时间'), { target: { value: '17:45' } });
     expect(screen.getByLabelText('保存值').textContent).toBe('2026-10-13T16:30');
     fireEvent.click(within(calendar).getByRole('button', { name: '确定' }));
     expect(screen.getByLabelText('保存值').textContent).toBe('2026-10-13T17:45');
     expect(document.activeElement).toBe(input);
+  });
+
+  it('does not re-toggle or reset draft when clicking the input while already open, and supports day/preset/clear/confirm actions', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 9, 13, 10, 0, 0));
+      render(<DateField initialValue="2026-10-13T16:30" />);
+      const input = screen.getByRole('textbox', { name: '到期时间' });
+      const trigger = screen.getByRole('button', { name: '选择到期时间' });
+
+      // Click input to open synchronously with full calendar grid.
+      fireEvent.click(input);
+      const popover = screen.getByRole('dialog', { name: '选择到期时间' });
+      expect(popover.querySelectorAll('table button').length).toBeGreaterThanOrEqual(28);
+
+      // Select day 20, then click input again — popover stays open and draft is preserved.
+      const day20 = within(popover).getAllByRole('button', { name: /20/ }).find(btn => btn.textContent?.trim() === '20');
+      expect(day20).toBeTruthy();
+      fireEvent.click(day20!);
+      fireEvent.click(input);
+      expect(screen.getByRole('dialog', { name: '选择到期时间' })).toBe(popover);
+      fireEvent.click(within(popover).getByRole('button', { name: '确定' }));
+      expect(screen.getByLabelText('保存值').textContent).toBe('2026-10-20T16:30');
+      expect(screen.queryByRole('dialog', { name: '选择到期时间' })).toBeNull();
+
+      // Open via trigger button and test quick preset buttons.
+      fireEvent.click(trigger);
+      const presetPopover = screen.getByRole('dialog', { name: '选择到期时间' });
+      fireEvent.click(within(presetPopover).getByRole('button', { name: '4 小时后' }));
+      expect(screen.getByLabelText('保存值').textContent).toBe('2026-10-13T14:00');
+      expect(screen.queryByRole('dialog', { name: '选择到期时间' })).toBeNull();
+
+      // Open and test Clear button.
+      fireEvent.click(input);
+      const clearPopover = screen.getByRole('dialog', { name: '选择到期时间' });
+      fireEvent.click(within(clearPopover).getByRole('button', { name: '清空' }));
+      expect(screen.getByLabelText('保存值').textContent).toBe('');
+      expect(screen.queryByRole('dialog', { name: '选择到期时间' })).toBeNull();
+
+      // Trigger toggles open and closed cleanly without double-toggling.
+      fireEvent.click(trigger);
+      expect(screen.getByRole('dialog', { name: '选择到期时间' })).toBeTruthy();
+      fireEvent.click(trigger);
+      expect(screen.queryByRole('dialog', { name: '选择到期时间' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('supports keyboard opening, manual entry and a date-only field', () => {
