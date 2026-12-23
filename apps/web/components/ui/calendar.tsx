@@ -25,7 +25,7 @@ export function Calendar({ className, ...props }: ComponentProps<typeof DayPicke
         weekday: 'h-8 text-xs font-normal text-muted-foreground',
         day: 'p-0 text-center',
         day_button: cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'mx-auto size-9 font-normal tabular-nums'),
-        selected: '[&>button]:bg-primary [&>button]:text-primary-foreground [&>button:hover]:bg-primary',
+        selected: '[&>button]:bg-primary [&>button]:text-primary-foreground [&>button:hover]:bg-primary [&>button:hover]:text-primary-foreground',
         today: '[&>button]:ring-1 [&>button]:ring-primary/40',
         outside: 'text-muted-foreground',
         disabled: 'opacity-40',
