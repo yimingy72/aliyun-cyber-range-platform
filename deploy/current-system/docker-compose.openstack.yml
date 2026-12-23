@@ -30,7 +30,6 @@ services:
   # legacy mode, set PLATFORM_AUTH_MODE=legacy and KEYCLOAK_IMPORT_PATH=../../infra/keycloak.
   keycloak:
     environment:
-      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: ${KC_HOSTNAME_BACKCHANNEL_DYNAMIC:-true}
       OIDC_UNIFIED_CLIENT_SECRET: ${OIDC_UNIFIED_CLIENT_SECRET:-}
       OIDC_UNIFIED_WEB_ORIGIN: ${OIDC_UNIFIED_WEB_ORIGIN:-${PLATFORM_PUBLIC_URL:-https://localhost}}
       OIDC_UNIFIED_WEB_REDIRECT_URI: ${OIDC_UNIFIED_WEB_REDIRECT_URI:-${PLATFORM_PUBLIC_URL:-https://localhost}/admin/callback}
@@ -41,10 +40,17 @@ services:
   keycloak-bootstrap:
     environment:
       PLATFORM_AUTH_MODE: ${PLATFORM_AUTH_MODE:-keycloak}
+      KEYCLOAK_IMPORT_PATH: ${KEYCLOAK_IMPORT_PATH:-../../infra/keycloak-unified}
     entrypoint: ["/bin/bash", "-ec"]
     command:
       - |
-        if [ "${PLATFORM_AUTH_MODE:-keycloak}" = "legacy" ]; then
+        if [ "$${PLATFORM_AUTH_MODE:-keycloak}" = "legacy" ]; then
+          case "$${KEYCLOAK_IMPORT_PATH:-}" in
+            *keycloak-unified*)
+              echo "ERROR: PLATFORM_AUTH_MODE=legacy requires KEYCLOAK_IMPORT_PATH=../../infra/keycloak (current: $${KEYCLOAK_IMPORT_PATH})." >&2
+              exit 1
+              ;;
+          esac
           exec /bin/sh /opt/keycloak/bootstrap-keycloak.sh
         fi
         for attempt in $$(seq 1 45); do

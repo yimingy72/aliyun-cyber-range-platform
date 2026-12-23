@@ -321,6 +321,7 @@ if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
   # Check required & weak secrets (NEVER print secret values!)
   weak_found=0
   placeholder_found=0
+  AUTH_MODE_VAL=$(read_env_value "$ENV_FILE" "PLATFORM_AUTH_MODE" || true)
   for skey in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD ADMIN_PASSWORD ADMIN_TOKEN PLATFORM_IMAGE_SECRET_KEY KEYCLOAK_ADMIN_CLIENT_SECRET MCP_OIDC_CLIENT_SECRET; do
     sval=$(read_env_value "$ENV_FILE" "$skey" || true)
     if [[ -z "$sval" ]]; then
@@ -338,6 +339,45 @@ if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
         ;;
     esac
   done
+  for ukey in OIDC_UNIFIED_CLIENT_SECRET OIDC_MCP_DELEGATION_KEY OIDC_MCP_BROKER_KEY KEYCLOAK_PROVISIONER_CLIENT_SECRET; do
+    uval=$(read_env_value "$ENV_FILE" "$ukey" || true)
+    if [[ -z "$uval" ]]; then
+      if [[ "$AUTH_MODE_VAL" == "keycloak" && ( "$ukey" == "OIDC_UNIFIED_CLIENT_SECRET" || "$ukey" == "OIDC_MCP_DELEGATION_KEY" || "$ukey" == "OIDC_MCP_BROKER_KEY" ) ]]; then
+        fail "Unified auth key '${ukey}' is required when PLATFORM_AUTH_MODE=keycloak."
+        placeholder_found=$((placeholder_found + 1))
+      fi
+      continue
+    fi
+    case "$uval" in
+      *__GENERATE_*__*|replace-with-*)
+        fail "Secret key '${ukey}' still contains an unreplaced template placeholder."
+        placeholder_found=$((placeholder_found + 1))
+        ;;
+    esac
+  done
+  # Catch any other unreplaced __GENERATE_*__ template placeholder across .env without printing values
+  while IFS= read -r pkey; do
+    [[ -n "$pkey" ]] || continue
+    case "$pkey" in
+      POSTGRES_PASSWORD|KEYCLOAK_DB_PASSWORD|KEYCLOAK_ADMIN_PASSWORD|ADMIN_PASSWORD|ADMIN_TOKEN|PLATFORM_IMAGE_SECRET_KEY|KEYCLOAK_ADMIN_CLIENT_SECRET|MCP_OIDC_CLIENT_SECRET|OIDC_UNIFIED_CLIENT_SECRET|OIDC_MCP_DELEGATION_KEY|OIDC_MCP_BROKER_KEY|KEYCLOAK_PROVISIONER_CLIENT_SECRET|CLOUD_CREDENTIALS_ENCRYPTION_KEY|IDENTITY_CREDENTIAL_ENCRYPTION_KEY)
+        continue
+        ;;
+    esac
+    fail "Env key '${pkey}' still contains an unreplaced template placeholder."
+    placeholder_found=$((placeholder_found + 1))
+  done < <(awk '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    {
+      line = $0
+      sub(/^[[:space:]]*export[[:space:]]+/, "", line)
+      idx = index(line, "=")
+      if (idx == 0) next
+      name = substr(line, 1, idx - 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+      val = substr(line, idx + 1)
+      if (val ~ /__GENERATE_[A-Z0-9_]+__/) print name
+    }
+  ' "$ENV_FILE")
   if [[ "$weak_found" -eq 0 && "$placeholder_found" -eq 0 ]]; then
     pass "Checked core secret keys in .env (no weak defaults or template placeholders)"
   fi
@@ -346,11 +386,20 @@ if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
   for hkey in CLOUD_CREDENTIALS_ENCRYPTION_KEY IDENTITY_CREDENTIAL_ENCRYPTION_KEY OIDC_MCP_BROKER_KEY; do
     hval=$(read_env_value "$ENV_FILE" "$hkey" || true)
     if [[ -n "$hval" ]]; then
-      if [[ "$hval" =~ ^[0-9a-fA-F]{64}$ ]]; then
-        pass "${hkey} is a valid 64-hex AES-256 key"
-      else
-        fail "${hkey} is set but is NOT a 64-character hex string."
-      fi
+      case "$hval" in
+        *__GENERATE_*__*|replace-with-*)
+          if [[ "$hkey" != "OIDC_MCP_BROKER_KEY" ]]; then
+            fail "Secret key '${hkey}' still contains an unreplaced template placeholder."
+          fi
+          ;;
+        *)
+          if [[ "$hval" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            pass "${hkey} is a valid 64-hex AES-256 key"
+          else
+            fail "${hkey} is set but is NOT a 64-character hex string."
+          fi
+          ;;
+      esac
     fi
   done
 else

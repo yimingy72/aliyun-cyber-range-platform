@@ -95,6 +95,10 @@ fi
   --rolename view-realm
 
 PLATFORM_WEB_CLIENT_ID=$(/opt/keycloak/bin/kcadm.sh get clients -r "$REALM" -q clientId=platform-web | json_first_id)
+if [ -z "$PLATFORM_WEB_CLIENT_ID" ]; then
+  echo "ERROR: Legacy client 'platform-web' was not found in realm '$REALM'. If using PLATFORM_AUTH_MODE=legacy with docker-compose.openstack.yml, set KEYCLOAK_IMPORT_PATH=../../infra/keycloak (or switch PLATFORM_AUTH_MODE=keycloak)." >&2
+  exit 1
+fi
 PLATFORM_ADMIN_CLIENT_ID=$(/opt/keycloak/bin/kcadm.sh get clients -r "$REALM" -q clientId="$KEYCLOAK_ADMIN_CLIENT_ID" | json_first_id)
 SMOKE_CLIENT_ID=$(/opt/keycloak/bin/kcadm.sh get clients -r "$REALM" -q clientId="$MCP_SMOKE_CLIENT_ID" | json_first_id)
 MCP_SMOKE_SERVICE_CLIENT_ID=$(/opt/keycloak/bin/kcadm.sh get clients -r "$REALM" -q clientId="$MCP_SMOKE_OIDC_CLIENT_ID" | json_first_id)

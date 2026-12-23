@@ -305,10 +305,12 @@ KC_PASS="${KEYCLOAK_ADMIN_PASSWORD:-${ENV_KC_PASS:-}}"
 PROJECT_NAME="${PROJECT_NAME:-${ENV_PROJECT:-}}"
 EFFECTIVE_AUTH_MODE="${ENV_AUTH_MODE:-${PLATFORM_AUTH_MODE:-}}"
 if [[ -z "$SYNC_BROWSER_FLOW" ]]; then
-  if [[ "$EFFECTIVE_AUTH_MODE" == "keycloak" ]]; then
+  if [[ "$EFFECTIVE_AUTH_MODE" == "legacy" ]]; then
+    SYNC_BROWSER_FLOW=0
+  elif [[ "$EFFECTIVE_AUTH_MODE" == "keycloak" ]]; then
     SYNC_BROWSER_FLOW=1
   else
-    SYNC_BROWSER_FLOW=0
+    SYNC_BROWSER_FLOW="auto"
   fi
 fi
 PLATFORM_API_URL="${PLATFORM_API_URL:-${PLATFORM_BROWSER_LOGIN_API_URL:-http://api:3001}}"
@@ -381,8 +383,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "[dry-run] Target clientIds:   ${CLIENT_IDS[*]} (existing clients only; secrets untouched)"
   log_info "[dry-run] Redirect URIs:      $(printf '%s/admin/callback ' "${ORIGINS[@]}")"
   log_info "[dry-run] Post-logout URIs:   $(printf '%s/admin/login ' "${ORIGINS[@]}")"
-  if [[ "$SYNC_BROWSER_FLOW" -eq 1 ]]; then
+  if [[ "$SYNC_BROWSER_FLOW" == "1" ]]; then
     log_info "[dry-run] Browser SPI flow:   ensure 'platform browser' (platform-browser-login -> ${PLATFORM_API_URL}) bound to confidential cyber-range client"
+  elif [[ "$SYNC_BROWSER_FLOW" == "auto" ]]; then
+    log_info "[dry-run] Browser SPI flow:   auto (bind 'platform browser' if confidential cyber-range client and platform-browser-login SPI are present -> ${PLATFORM_API_URL})"
   fi
   log_info "[dry-run] Non-destructive:    users, passwords, secrets, and mappers are NEVER modified."
   exit 0
@@ -623,7 +627,7 @@ async function main() {
   }
 
   // 3. Reconcile platform-browser-login flow for unified confidential client (idempotent, non-destructive)
-  if (cfg.syncBrowserFlow) {
+  if (cfg.syncBrowserFlow === true || cfg.syncBrowserFlow === 'auto') {
     const unifiedRes = await fetchJson(`${realmUrl}/clients?clientId=cyber-range`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
@@ -639,7 +643,9 @@ async function main() {
       const hasProvider = providersRes.ok && Array.isArray(providersRes.json)
         && providersRes.json.some((p) => p && p.id === 'platform-browser-login');
       if (!hasProvider) {
-        console.warn('[keycloak-sync] WARN: platform-browser-login authenticator not loaded in Keycloak image; skipping browser flow binding.');
+        if (cfg.syncBrowserFlow === true) {
+          console.warn('[keycloak-sync] WARN: platform-browser-login authenticator not loaded in Keycloak image; skipping browser flow binding.');
+        }
       } else {
         const flowAlias = 'platform browser';
         const providerId = 'platform-browser-login';
@@ -836,7 +842,7 @@ build_payload_json() {
         waitSeconds: Number(process.env.KC_SYNC_WAIT || "90"),
         origins: (process.env.KC_SYNC_ORIGINS || "").split("\n").filter(Boolean),
         clientIds: (process.env.KC_SYNC_CLIENTS || "").split("\n").filter(Boolean),
-        syncBrowserFlow: process.env.KC_SYNC_BROWSER_FLOW === "1",
+        syncBrowserFlow: process.env.KC_SYNC_BROWSER_FLOW === "1" ? true : process.env.KC_SYNC_BROWSER_FLOW === "auto" ? "auto" : false,
         platformApiUrl: process.env.KC_SYNC_API_URL || "http://api:3001",
       }));
     '
@@ -853,6 +859,8 @@ build_payload_json() {
     KC_SYNC_API_URL="$PLATFORM_API_URL" \
     python3 -c '
 import json, os, sys
+raw_sync = os.environ.get("KC_SYNC_BROWSER_FLOW", "0")
+sync_mode = True if raw_sync == "1" else ("auto" if raw_sync == "auto" else False)
 sys.stdout.write(json.dumps({
   "keycloakUrl": os.environ["KC_SYNC_URL"],
   "realm": os.environ["KC_SYNC_REALM"],
@@ -862,7 +870,7 @@ sys.stdout.write(json.dumps({
   "waitSeconds": int(os.environ.get("KC_SYNC_WAIT", "90")),
   "origins": [x for x in os.environ.get("KC_SYNC_ORIGINS", "").split("\n") if x],
   "clientIds": [x for x in os.environ.get("KC_SYNC_CLIENTS", "").split("\n") if x],
-  "syncBrowserFlow": os.environ.get("KC_SYNC_BROWSER_FLOW") == "1",
+  "syncBrowserFlow": sync_mode,
   "platformApiUrl": os.environ.get("KC_SYNC_API_URL", "http://api:3001"),
 }))
 '
@@ -887,10 +895,16 @@ cfg = json.loads(sys.stdin.read())
 base = cfg["keycloakUrl"].rstrip("/")
 deadline = time.time() + max(0, int(cfg.get("waitSeconds", 90)))
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req_obj, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req_obj.full_url, code, f"Unexpected HTTP redirect ({code})", headers, fp)
+
+opener = urllib.request.build_opener(NoRedirect)
+
 def req(url, method="GET", headers=None, data=None):
     r = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(r, timeout=10) as resp:
+        with opener.open(r, timeout=10) as resp:
             body = resp.read().decode("utf-8")
             return resp.status, (json.loads(body) if body else None)
     except urllib.error.HTTPError as e:
@@ -993,7 +1007,7 @@ for cid in cfg["clientIds"]:
 if updated == 0:
     raise RuntimeError("No target OIDC clients found in realm.")
 
-if cfg.get("syncBrowserFlow"):
+if cfg.get("syncBrowserFlow") in (True, "auto"):
     q_u = urllib.parse.urlencode({"clientId": "cyber-range"})
     status, ulist = req(f"{realm_url}/clients?{q_u}", "GET", {"Authorization": f"Bearer {token}"})
     uclient = next((c for c in (ulist or []) if isinstance(c, dict) and c.get("clientId") == "cyber-range"), None) if 200 <= status < 300 else None
@@ -1001,7 +1015,8 @@ if cfg.get("syncBrowserFlow"):
         status, providers = req(f"{realm_url}/authentication/authenticator-providers", "GET", {"Authorization": f"Bearer {token}"})
         has_provider = 200 <= status < 300 and isinstance(providers, list) and any(isinstance(p, dict) and p.get("id") == "platform-browser-login" for p in providers)
         if not has_provider:
-            print("[keycloak-sync] WARN: platform-browser-login authenticator not loaded; skipping browser flow binding.", file=sys.stderr)
+            if cfg.get("syncBrowserFlow") is True:
+                print("[keycloak-sync] WARN: platform-browser-login authenticator not loaded; skipping browser flow binding.", file=sys.stderr)
         else:
             flow_alias = "platform browser"
             provider_id = "platform-browser-login"

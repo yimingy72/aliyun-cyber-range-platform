@@ -869,8 +869,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "  - Bundle dir:               ${BUNDLE_DIR}"
   log_info "  - Image tag / Keycloak:     ${IMAGE_TAG} / ${KEYCLOAK_IMAGE_REF}"
   log_info "  - Public host / Origin:     ${PUBLIC_HOST} (${PUBLIC_ORIGIN}, SNI=${PUBLIC_HOST_ONLY})"
-  log_info "  - Auth / RBAC default:      PLATFORM_AUTH_MODE=keycloak (cyber-range + platform-browser-login), PLATFORM_RBAC_MODE=enforce"
-  log_info "  - Keycloak hostname:        ${KEYCLOAK_HOSTNAME_VAL} (OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range)"
+  log_info "  - Auth / RBAC default:      PLATFORM_AUTH_MODE=keycloak (cyber-range + platform-browser-login + keycloak-provisioner + first-admin bootstrap), PLATFORM_RBAC_MODE=enforce"
+  log_info "  - Keycloak hostname:        ${KEYCLOAK_ORIGIN} (OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range)"
   log_info "  - Data directory:           ${DATA_DIR}"
   log_info "  - Deploy directory:         ${DEPLOY_DIR}"
   log_info "  - Compose profile:          direct-tls (never activates quick-tunnel/cloudflared)"
@@ -896,7 +896,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "      ADMIN_TOKEN, PLATFORM_IMAGE_SECRET_KEY, CLOUD_CREDENTIALS_ENCRYPTION_KEY,"
   log_info "      IDENTITY_CREDENTIAL_ENCRYPTION_KEY, KEYCLOAK_ADMIN_CLIENT_SECRET, MCP_OIDC_CLIENT_SECRET,"
   log_info "      MCP_SMOKE_CLIENT_SECRET, MCP_SMOKE_OIDC_CLIENT_SECRET, OIDC_UNIFIED_CLIENT_SECRET,"
-  log_info "      OIDC_MCP_DELEGATION_KEY, OIDC_MCP_BROKER_KEY"
+  log_info "      KEYCLOAK_PROVISIONER_CLIENT_SECRET, OIDC_MCP_DELEGATION_KEY, OIDC_MCP_BROKER_KEY"
   log_info "  - Compose stack files (docker-compose.openstack.yml pins offline billing-worker & registry):"
   for cf in "${COMPOSE_FILES[@]}"; do
     if [[ -f "$cf" ]]; then
@@ -1056,6 +1056,7 @@ else
   MCP_SMOKE_SEC=$(rand_hex_32)
   MCP_SMOKE_OIDC_SEC=$(rand_hex_32)
   UNIFIED_CLIENT_SEC=$(rand_hex_32)
+  KC_PROVISIONER_SEC=$(rand_hex_32)
   MCP_DELEGATION_KEY=$(rand_hex_32)
   MCP_BROKER_KEY=$(rand_hex_32)
 
@@ -1124,7 +1125,7 @@ PLATFORM_API_BASE_URL=http://api:3001
 IMAGE_IMPORT_ALLOWED_ORIGINS=${PUBLIC_ORIGIN}
 
 KEYCLOAK_REALM=cyber-range
-KEYCLOAK_HOSTNAME=${KEYCLOAK_HOSTNAME_VAL}
+KEYCLOAK_HOSTNAME=${KEYCLOAK_ORIGIN}
 KC_PROXY_HEADERS=xforwarded
 KEYCLOAK_FEATURES=token-exchange:v1,admin-fine-grained-authz:v1
 KEYCLOAK_ADMIN_USERNAME=kc-admin
@@ -1155,6 +1156,8 @@ OIDC_UNIFIED_WEB_REDIRECT_URI=${PUBLIC_ORIGIN}/admin/callback
 OIDC_MCP_PUBLIC_ORIGIN=${PUBLIC_ORIGIN}
 OIDC_MCP_DELEGATION_KEY=${MCP_DELEGATION_KEY}
 OIDC_MCP_BROKER_KEY=${MCP_BROKER_KEY}
+KEYCLOAK_PROVISIONER_CLIENT_ID=keycloak-provisioner
+KEYCLOAK_PROVISIONER_CLIENT_SECRET=${KC_PROVISIONER_SEC}
 
 MCP_OIDC_CLIENT_ID=mcp-gateway
 MCP_OIDC_CLIENT_SECRET=${MCP_CLIENT_SEC}
@@ -1315,6 +1318,293 @@ if [[ "$SKIP_START" -eq 0 ]]; then
       --compose-file "${COMPOSE_FILES[2]}"
   else
     log_warn "sync-keycloak-realm.sh not found; skipping live Keycloak realm reconciliation."
+  fi
+
+  # Idempotent unified-mode first-boot bootstrap:
+  #   1) Ensures dedicated keycloak-provisioner service-account client (for creating class learners)
+  #   2) On a brand-new installation (single unbound/pending admin seed in Postgres + 0 human users
+  #      in Keycloak), creates ADMIN_USERNAME with ADMIN_PASSWORD + cyber-range admin role, binds
+  #      PlatformUser(id='admin') to (oidcIssuer, oidcSubject), and activates legacy-admin-admin.
+  #   All secrets are streamed via stdin (.env file) to the api container — never passed in argv.
+  read_target_env_val() {
+    local k="$1"
+    awk -v key="$k" '
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+      {
+        line = $0
+        sub(/^[[:space:]]*export[[:space:]]+/, "", line)
+        idx = index(line, "=")
+        if (idx == 0) next
+        name = substr(line, 1, idx - 1)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+        if (name != key) next
+        val = substr(line, idx + 1)
+        sub(/\r$/, "", val)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+        if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
+            (substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
+          val = substr(val, 2, length(val) - 2)
+        }
+        res = val
+      }
+      END { if (res != "") print res }
+    ' "$TARGET_ENV_FILE"
+  }
+
+  EFFECTIVE_AUTH_MODE=$(read_target_env_val "PLATFORM_AUTH_MODE" || true)
+  if [[ "$EFFECTIVE_AUTH_MODE" == "keycloak" ]]; then
+    PG_USER_BOOT=$(read_target_env_val "POSTGRES_USER" || true); PG_USER_BOOT="${PG_USER_BOOT:-postgres}"
+    PG_DB_BOOT=$(read_target_env_val "POSTGRES_DB" || true); PG_DB_BOOT="${PG_DB_BOOT:-cyber_range}"
+    BOOT_OIDC_ISSUER=$(read_target_env_val "OIDC_ISSUER" || true)
+    BOOT_OIDC_ISSUER="${BOOT_OIDC_ISSUER:-${KEYCLOAK_ORIGIN}/realms/cyber-range}"
+    BOOT_ADMIN_USER=$(read_target_env_val "ADMIN_USERNAME" || true); BOOT_ADMIN_USER="${BOOT_ADMIN_USER:-admin}"
+
+    NEED_FIRST_ADMIN=$(docker compose \
+      --env-file "$TARGET_ENV_FILE" \
+      -f "${COMPOSE_FILES[0]}" \
+      -f "${COMPOSE_FILES[1]}" \
+      -f "${COMPOSE_FILES[2]}" \
+      exec -T postgres psql -U "$PG_USER_BOOT" -d "$PG_DB_BOOT" -tA -v issuer="$BOOT_OIDC_ISSUER" <<'SQL'
+SELECT CASE
+  WHEN (SELECT COUNT(*) FROM "PlatformUser") = 1
+   AND EXISTS (
+     SELECT 1 FROM "PlatformUser" u
+     JOIN "UserRoleAssignment" g
+       ON g."userId" = u.id
+      AND g.id = 'legacy-admin-admin'
+      AND g."roleId" = 'role-platform-admin'
+      AND g."scopeType" = 'platform'
+      AND g."scopeId" = ''
+      AND g."grantedByUserId" IS NULL
+      AND g."revokedAt" IS NULL
+     WHERE u.id = 'admin'
+       AND u."isPlatformManager" = true
+       AND u.status = 'active'
+       AND g.status IN ('pending', 'active')
+       AND (u."oidcSubject" IS NULL OR (g.status = 'pending' AND u."oidcIssuer" = :'issuer'))
+   )
+  THEN '1' ELSE '0'
+END;
+SQL
+    )
+    NEED_FIRST_ADMIN=$(printf '%s' "$NEED_FIRST_ADMIN" | tr -d '[:space:]')
+
+    log_info "Ensuring unified Keycloak provisioner client & initial admin identity (idempotent, zero argv secrets)..."
+    BOOT_SUBJECT=$(docker compose \
+      --env-file "$TARGET_ENV_FILE" \
+      -f "${COMPOSE_FILES[0]}" \
+      -f "${COMPOSE_FILES[1]}" \
+      -f "${COMPOSE_FILES[2]}" \
+      exec -T api node -e '
+const fs = require("node:fs");
+const needFirstAdmin = process.argv[1] === "1";
+
+function parseEnv(raw) {
+  const out = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const cleaned = trimmed.replace(/^export\s+/, "");
+    const idx = cleaned.indexOf("=");
+    if (idx <= 0) continue;
+    const k = cleaned.slice(0, idx).trim();
+    let v = cleaned.slice(idx + 1).trim();
+    if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
+      v = v.slice(1, -1);
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+async function fetchJson(url, options) {
+  const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000), ...options });
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch {}
+  return { ok: res.ok, status: res.status, json, headers: res.headers };
+}
+
+async function main() {
+  const env = parseEnv(fs.readFileSync(0, "utf8"));
+  const base = (env.KEYCLOAK_ADMIN_BASE_URL || "http://keycloak:8080").replace(/\/+$/, "");
+  const realm = env.KEYCLOAK_REALM || "cyber-range";
+  const kcUser = env.KEYCLOAK_ADMIN_USERNAME || "admin";
+  const kcPass = env.KEYCLOAK_ADMIN_PASSWORD || "";
+  if (!kcPass) throw new Error("KEYCLOAK_ADMIN_PASSWORD missing in .env");
+
+  const tokenRes = await fetchJson(`${base}/realms/master/protocol/openid-connect/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "password", client_id: "admin-cli", username: kcUser, password: kcPass }),
+  });
+  if (!tokenRes.ok || !tokenRes.json?.access_token) {
+    throw new Error(`Keycloak admin auth failed (HTTP ${tokenRes.status}).`);
+  }
+  const token = tokenRes.json.access_token;
+  const authGet = { Authorization: `Bearer ${token}` };
+  const authJson = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  const realmUrl = `${base}/admin/realms/${encodeURIComponent(realm)}`;
+
+  // 1. Ensure dedicated keycloak-provisioner service-account client (never overwrites existing secret)
+  const unifiedClientId = env.OIDC_UNIFIED_CLIENT_ID || "cyber-range";
+  const provClientId = (env.KEYCLOAK_PROVISIONER_CLIENT_ID || "").trim();
+  const provSecret = (env.KEYCLOAK_PROVISIONER_CLIENT_SECRET || "").trim();
+  if (provClientId && provSecret && provClientId !== unifiedClientId) {
+    const provList = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(provClientId)}`, { method: "GET", headers: authGet });
+    let prov = provList.ok && Array.isArray(provList.json) ? provList.json.find((c) => c && c.clientId === provClientId) : null;
+    if (!prov) {
+      const createProv = await fetchJson(`${realmUrl}/clients`, {
+        method: "POST",
+        headers: authJson,
+        body: JSON.stringify({
+          clientId: provClientId,
+          name: "Platform Identity Provisioner",
+          enabled: true,
+          protocol: "openid-connect",
+          publicClient: false,
+          secret: provSecret,
+          standardFlowEnabled: false,
+          directAccessGrantsEnabled: false,
+          serviceAccountsEnabled: true,
+          redirectUris: [],
+          webOrigins: [],
+        }),
+      });
+      if (!createProv.ok) throw new Error(`Failed to create provisioner client (HTTP ${createProv.status}).`);
+      const reloadProv = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(provClientId)}`, { method: "GET", headers: authGet });
+      prov = reloadProv.ok && Array.isArray(reloadProv.json) ? reloadProv.json.find((c) => c && c.clientId === provClientId) : null;
+      console.error(`[install] Provisioned Keycloak client "${provClientId}".`);
+    }
+    if (prov?.id) {
+      const scopesRes = await fetchJson(`${realmUrl}/client-scopes`, { method: "GET", headers: authGet });
+      const kcAdminScope = Array.isArray(scopesRes.json) ? scopesRes.json.find((s) => s && s.name === "kc-admin-api") : null;
+      if (kcAdminScope?.id) {
+        const curOpt = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes`, { method: "GET", headers: authGet });
+        if (!Array.isArray(curOpt.json) || !curOpt.json.some((s) => s && s.name === "kc-admin-api")) {
+          await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes/${encodeURIComponent(kcAdminScope.id)}`, { method: "PUT", headers: authGet });
+        }
+      }
+      const saRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/service-account-user`, { method: "GET", headers: authGet });
+      const rmList = await fetchJson(`${realmUrl}/clients?clientId=realm-management`, { method: "GET", headers: authGet });
+      const rmClient = Array.isArray(rmList.json) ? rmList.json.find((c) => c && c.clientId === "realm-management") : null;
+      if (saRes.ok && saRes.json?.id && rmClient?.id) {
+        const rmRolesRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(rmClient.id)}/roles`, { method: "GET", headers: authGet });
+        const desired = new Set(["view-users", "query-users", "manage-users", "query-clients", "view-clients", "view-realm"]);
+        const toGrant = (Array.isArray(rmRolesRes.json) ? rmRolesRes.json : []).filter((r) => r && desired.has(r.name));
+        if (toGrant.length > 0) {
+          await fetchJson(`${realmUrl}/users/${encodeURIComponent(saRes.json.id)}/role-mappings/clients/${encodeURIComponent(rmClient.id)}`, {
+            method: "POST",
+            headers: authJson,
+            body: JSON.stringify(toGrant),
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Bootstrap initial admin user ONLY on a fresh installation with unbound/pending admin seed
+  if (!needFirstAdmin) {
+    return;
+  }
+  const adminUsername = (env.ADMIN_USERNAME || "admin").trim();
+  const adminPassword = env.ADMIN_PASSWORD || "";
+  const usersRes = await fetchJson(`${realmUrl}/users?max=100`, { method: "GET", headers: authGet });
+  if (!usersRes.ok || !Array.isArray(usersRes.json)) {
+    throw new Error(`Failed to query Keycloak users (HTTP ${usersRes.status}).`);
+  }
+  const humans = usersRes.json.filter((u) => u && !u.serviceAccountClientId && !String(u.username || "").startsWith("service-account-"));
+  if (humans.length > 1 || (humans.length === 1 && humans[0].username !== adminUsername)) {
+    console.error("[install] Existing human Keycloak users detected; skipping automatic first-admin bootstrap.");
+    return;
+  }
+  const unifiedList = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(unifiedClientId)}`, { method: "GET", headers: authGet });
+  const unifiedClient = Array.isArray(unifiedList.json) ? unifiedList.json.find((c) => c && c.clientId === unifiedClientId) : null;
+  if (!unifiedClient?.id) throw new Error(`Unified client "${unifiedClientId}" not found in realm "${realm}".`);
+  const adminRoleRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(unifiedClient.id)}/roles/admin`, { method: "GET", headers: authGet });
+  if (!adminRoleRes.ok || !adminRoleRes.json?.id) throw new Error("Unified client admin role not found.");
+
+  let subjectId = "";
+  if (humans.length === 0) {
+    if (!adminPassword || adminPassword === "change-me") {
+      throw new Error("ADMIN_PASSWORD must be set to a strong password for initial admin bootstrap.");
+    }
+    const createRes = await fetchJson(`${realmUrl}/users`, {
+      method: "POST",
+      headers: authJson,
+      body: JSON.stringify({
+        username: adminUsername,
+        enabled: true,
+        email: `${adminUsername}@bootstrap.invalid`,
+        emailVerified: true,
+        firstName: "Platform",
+        lastName: "Admin",
+        requiredActions: [],
+        credentials: [{ type: "password", value: adminPassword, temporary: false }],
+      }),
+    });
+    if (!createRes.ok) throw new Error(`Failed to create initial admin user (HTTP ${createRes.status}).`);
+    const loc = createRes.headers.get("location") || "";
+    subjectId = loc.replace(/\/+$/, "").split("/").pop() || "";
+    console.error(`[install] Created initial Keycloak admin user "${adminUsername}".`);
+  } else {
+    subjectId = humans[0].id || "";
+  }
+  if (!subjectId) {
+    const matchRes = await fetchJson(`${realmUrl}/users?username=${encodeURIComponent(adminUsername)}&exact=true`, { method: "GET", headers: authGet });
+    const match = Array.isArray(matchRes.json) ? matchRes.json.find((u) => u && u.username === adminUsername && u.enabled) : null;
+    subjectId = match?.id || "";
+  }
+  if (!subjectId) throw new Error("Could not resolve initial admin subject in Keycloak.");
+
+  const rolePath = `${realmUrl}/users/${encodeURIComponent(subjectId)}/role-mappings/clients/${encodeURIComponent(unifiedClient.id)}`;
+  const compRes = await fetchJson(`${rolePath}/composite`, { method: "GET", headers: authGet });
+  const hasAdminRole = Array.isArray(compRes.json) && compRes.json.some((r) => r && r.id === adminRoleRes.json.id);
+  if (!hasAdminRole) {
+    const grantRes = await fetchJson(rolePath, { method: "POST", headers: authJson, body: JSON.stringify([adminRoleRes.json]) });
+    if (!grantRes.ok) throw new Error(`Failed to grant admin role to initial admin (HTTP ${grantRes.status}).`);
+  }
+  process.stdout.write(subjectId);
+}
+
+main().catch((err) => {
+  console.error(`[install] ERROR: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});
+' "$NEED_FIRST_ADMIN" < "$TARGET_ENV_FILE")
+
+    BOOT_SUBJECT=$(printf '%s' "$BOOT_SUBJECT" | tr -d '[:space:]')
+    if [[ "$NEED_FIRST_ADMIN" == "1" && -n "$BOOT_SUBJECT" ]]; then
+      log_info "Binding initial PlatformUser(id='admin') to Keycloak subject and activating platform_admin grant..."
+      docker compose \
+        --env-file "$TARGET_ENV_FILE" \
+        -f "${COMPOSE_FILES[0]}" \
+        -f "${COMPOSE_FILES[1]}" \
+        -f "${COMPOSE_FILES[2]}" \
+        exec -T postgres psql -U "$PG_USER_BOOT" -d "$PG_DB_BOOT" \
+        -v ON_ERROR_STOP=1 \
+        -v admin_user="$BOOT_ADMIN_USER" \
+        -v oidc_issuer="$BOOT_OIDC_ISSUER" \
+        -v admin_subject="$BOOT_SUBJECT" <<'SQL'
+BEGIN;
+LOCK TABLE "PlatformUser" IN SHARE ROW EXCLUSIVE MODE;
+UPDATE "PlatformUser"
+SET username = :'admin_user',
+    "loginUsername" = :'admin_user',
+    "oidcIssuer" = :'oidc_issuer',
+    "oidcSubject" = :'admin_subject'
+WHERE id = 'admin'
+  AND "oidcSubject" IS NULL
+  AND "oidcIssuer" IS NULL;
+UPDATE "UserRoleAssignment"
+SET status = 'active'
+WHERE id = 'legacy-admin-admin'
+  AND "userId" = 'admin'
+  AND status = 'pending';
+COMMIT;
+SQL
+      log_info "Initial unified admin identity bound and activated."
+    fi
   fi
 else
   log_info "Skipping Docker Compose startup (--skip-start)."

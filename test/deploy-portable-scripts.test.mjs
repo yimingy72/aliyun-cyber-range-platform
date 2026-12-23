@@ -81,6 +81,9 @@ test('sync-keycloak-realm.sh embedded Python is Python 3.8-3.11 compatible (no b
   if (pyCheck.error?.code !== 'ENOENT') {
     assert.equal(pyCheck.status, 0, pyCheck.stderr);
   }
+  assert.match(pySource, /class NoRedirect\(urllib\.request\.HTTPRedirectHandler\):/);
+  assert.match(pySource, /opener\.open\(r, timeout=10\)/);
+  assert.doesNotMatch(pySource, /urllib\.request\.urlopen\(/);
 });
 
 test('rebind-public-url.sh rejects shell injection, CRLF, credentials, and invalid URLs', () => {
@@ -433,6 +436,10 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
         'PLATFORM_IMAGE_SECRET_KEY=0123456789abcdef0123456789abcdef',
         'KEYCLOAK_ADMIN_CLIENT_SECRET=0123456789abcdef0123456789abcdef',
         'MCP_OIDC_CLIENT_SECRET=0123456789abcdef0123456789abcdef',
+        'OIDC_UNIFIED_CLIENT_SECRET=__GENERATE_HEX_32__',
+        'OIDC_MCP_DELEGATION_KEY=__GENERATE_HEX_32__',
+        'OIDC_MCP_BROKER_KEY=__GENERATE_HEX_32__',
+        'KEYCLOAK_PROVISIONER_CLIENT_SECRET=__GENERATE_HEX_32__',
       ].join('\n') + '\n',
       { mode: 0o600 },
     );
@@ -442,7 +449,11 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
       env: preflightEnv,
     });
     assert.notEqual(badRes.status, 0);
-    assert.match(badRes.stdout, /unreplaced template placeholder/);
+    assert.match(badRes.stdout, /POSTGRES_PASSWORD.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /OIDC_UNIFIED_CLIENT_SECRET.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /OIDC_MCP_DELEGATION_KEY.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /OIDC_MCP_BROKER_KEY.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /KEYCLOAK_PROVISIONER_CLIENT_SECRET.*unreplaced template placeholder/);
     assert.match(badRes.stdout, /SAN does NOT cover target host '192\.168\.1\.99'/);
 
     // Good env matching cert SAN and valid secrets
@@ -527,8 +538,12 @@ test('OpenStack intranet defaults enable unified Keycloak mode while preserving 
   const openstackCompose = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/docker-compose.openstack.yml'), 'utf8');
   assert.match(openstackCompose, /\$\{KEYCLOAK_IMPORT_PATH:-\.\.\/\.\.\/infra\/keycloak-unified\}:\/opt\/keycloak\/data\/import:ro/);
   assert.match(openstackCompose, /PLATFORM_AUTH_MODE: \$\{PLATFORM_AUTH_MODE:-keycloak\}/);
-  assert.match(openstackCompose, /KC_HOSTNAME_BACKCHANNEL_DYNAMIC: \$\{KC_HOSTNAME_BACKCHANNEL_DYNAMIC:-true\}/);
+  assert.doesNotMatch(openstackCompose, /KC_HOSTNAME_BACKCHANNEL_DYNAMIC:\s*\$\{KC_HOSTNAME_BACKCHANNEL_DYNAMIC:-true\}/);
+  assert.match(openstackCompose, /PLATFORM_AUTH_MODE=legacy requires KEYCLOAK_IMPORT_PATH=\.\.\/\.\.\/infra\/keycloak/);
   assert.match(openstackCompose, /exec \/bin\/sh \/opt\/keycloak\/bootstrap-keycloak\.sh/);
+
+  const baseEnvExample = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/.env.example'), 'utf8');
+  assert.match(baseEnvExample, /^NEXT_PUBLIC_OIDC_CLIENT_ID=$/m, 'base .env.example must leave NEXT_PUBLIC_OIDC_CLIENT_ID blank for auto selection');
 
   for (const rel of ['deploy/current-system/docker-compose.yml', 'deploy/current-system/docker-compose.images.yml']) {
     const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
@@ -547,7 +562,12 @@ test('OpenStack intranet defaults enable unified Keycloak mode while preserving 
     assert.match(content, /^NEXT_PUBLIC_OIDC_CLIENT_ID=cyber-range$/m, `${rel} must default clientId=cyber-range`);
     assert.match(content, /^OIDC_UNIFIED_CLIENT_UUID=bc0e793f-4d21-4c8c-8d49-16d664b2ec50$/m);
     assert.match(content, /^PLATFORM_RBAC_MODE=enforce$/m, `${rel} must default RBAC enforce for learner login`);
+    assert.match(content, /^KEYCLOAK_PROVISIONER_CLIENT_ID=keycloak-provisioner$/m, `${rel} must wire keycloak-provisioner client`);
   }
+
+  const installer = fs.readFileSync(path.join(REPO_ROOT, 'scripts/openstack/install-offline-bundle.sh'), 'utf8');
+  assert.match(installer, /^KEYCLOAK_HOSTNAME=\$\{KEYCLOAK_ORIGIN\}$/m, 'installer must write full-URL KEYCLOAK_HOSTNAME');
+  assert.match(installer, /id = 'legacy-admin-admin'/, 'installer must idempotently bind & activate initial admin on fresh unified boot');
 });
 
 test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow in unified keycloak mode without sending secret', async () => {
@@ -684,8 +704,12 @@ test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   try {
-    const runSync = () =>
+    const runSync = (extraEnv = {}) =>
       new Promise((resolve) => {
+        const cleanEnv = { ...process.env, ...extraEnv };
+        if (!Object.hasOwn(extraEnv, 'PLATFORM_AUTH_MODE')) {
+          delete cleanEnv.PLATFORM_AUTH_MODE;
+        }
         execFile(
           'bash',
           [
@@ -697,8 +721,7 @@ test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow
           {
             encoding: 'utf8',
             env: {
-              ...process.env,
-              PLATFORM_AUTH_MODE: 'keycloak',
+              ...cleanEnv,
               KEYCLOAK_ADMIN_USERNAME: 'kc-admin',
               KEYCLOAK_ADMIN_PASSWORD: 'super-secret-password',
             },
@@ -709,6 +732,13 @@ test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow
         );
       });
 
+    // Explicit legacy override must skip platform-browser-login binding
+    const legacySkip = await runSync({ PLATFORM_AUTH_MODE: 'legacy' });
+    assert.equal(legacySkip.status, 0, legacySkip.stderr);
+    assert.equal(clientState.authenticationFlowBindingOverrides.browser, undefined);
+    assert.equal(mutations, 0);
+
+    // Omitted PLATFORM_AUTH_MODE must auto-detect confidential cyber-range + SPI and bind flow
     const first = await runSync();
     assert.equal(first.status, 0, first.stderr);
     assert.equal(clientState.authenticationFlowBindingOverrides.browser, 'flow-platform-browser');
@@ -718,7 +748,7 @@ test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow
     assert.ok(mutationsAfterFirst > 0);
 
     // Second run must be a 100% idempotent no-op
-    const second = await runSync();
+    const second = await runSync({ PLATFORM_AUTH_MODE: 'keycloak' });
     assert.equal(second.status, 0, second.stderr);
     assert.equal(mutations, mutationsAfterFirst);
   } finally {
