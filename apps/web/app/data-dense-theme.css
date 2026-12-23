@@ -246,12 +246,26 @@ html[data-platform-theme='data-dense'] {
   }
 
   & [data-platform-button][data-variant='default'] {
+    border: 1px solid transparent;
     background: var(--area-solid, var(--dense-focus));
     color: var(--area-on-solid, #0f172a);
   }
   & [data-platform-button][data-variant='default']:hover:not(:disabled) {
     background: var(--brand-primary-strong);
     color: var(--card);
+  }
+  & [data-platform-button][data-variant='destructive'] {
+    border: 1px solid transparent;
+    background: var(--dense-error-text);
+    color: #fff;
+  }
+  & [data-platform-button][data-variant='destructive']:hover:not(:disabled) {
+    background: #991b1b;
+    color: #fff;
+  }
+  & :is(.admin-dialog-body, .admin-dialog-footer) [data-platform-button]:not([data-size='xs']):not([data-size='icon-xs']):not([data-variant='link']) {
+    min-height: var(--dense-workbench-control-height);
+    height: var(--dense-workbench-control-height);
   }
   & :is(.cel-workbench-tools, [data-slot='admin-page-header-actions'], .admin-paginated-list-footer) :is([data-platform-button], [data-slot='pagination-link']) {
     min-height: var(--dense-workbench-control-height);
@@ -356,9 +370,15 @@ html[data-platform-theme='data-dense'] {
     box-shadow: none;
   }
   & :is([data-slot='dialog-content'], [data-slot='popover-content']) { padding: 12px; }
-  & [data-slot='dialog-content'].admin-dialog-content { padding: 0; }
+  & [data-slot='dialog-content'].admin-dialog-content {
+    padding: 0;
+    border-color: color-mix(in srgb, var(--dense-muted) 28%, var(--dense-line));
+    border-radius: 6px;
+    background: var(--card);
+    box-shadow: 0 18px 40px -12px rgb(15 23 42 / 18%), 0 2px 6px rgb(15 23 42 / 6%);
+  }
   & [data-slot='popover-content'][data-date-time-picker] { padding: 0; }
-  & .admin-dialog-body { padding: 12px; }
+  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > .admin-dialog-body { padding: 16px; }
   & :is([data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='popover-content'][role='presentation']) { padding: 4px; }
   & [data-slot='select-content'][data-align-trigger='false'] {
     min-width: var(--radix-select-trigger-width);
@@ -382,15 +402,45 @@ html[data-platform-theme='data-dense'] {
     font-size: 12px;
     line-height: 1.35;
   }
-  & :is([data-slot='dialog-header'], [data-slot='dialog-footer'], [data-slot='sheet-header'], [data-slot='sheet-footer']) { gap: 8px; padding: 8px 12px; }
-  & .admin-dialog-content > [data-slot='dialog-header'] {
-    min-height: 40px;
+  & :is([data-slot='dialog-header'], [data-slot='dialog-footer'], [data-slot='sheet-header'], [data-slot='sheet-footer']) { gap: 8px; padding: 10px 16px; border-color: var(--dense-line); }
+  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-header'] {
+    min-height: 44px;
     justify-content: center;
-    padding-inline-end: 48px;
+    gap: 4px;
+    padding: 10px 48px 10px 16px;
+    background: var(--dense-surface);
   }
-  & .admin-dialog-content > [data-slot='dialog-close'] { top: 6px; right: 12px; }
-  & :is([data-slot='dialog-title'], [data-slot='sheet-title']) { font-size: 14px; }
-  & :is([data-slot='dialog-description'], [data-slot='sheet-description']) { font-size: 12px; }
+  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog):not(:has(.admin-dialog-body)) > [data-slot='dialog-header'] {
+    gap: 8px;
+    padding: 16px 48px 14px 16px;
+    border-bottom: 0;
+    background: var(--card);
+  }
+  & .admin-dialog-content > [data-slot='dialog-footer'] {
+    min-height: 48px;
+    padding: 10px 16px;
+    background: var(--dense-surface);
+  }
+  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-close'] {
+    top: 8px;
+    right: 10px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--dense-muted);
+  }
+  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-close']:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dense-ink) 7%, transparent);
+    color: var(--dense-ink);
+  }
+  & .admin-dialog-summary {
+    padding: 10px 12px;
+    border-color: var(--dense-line);
+    border-radius: var(--dense-radius);
+    background: var(--dense-surface);
+    font-size: 12px;
+  }
+  & :is([data-slot='dialog-title'], [data-slot='sheet-title']) { font-size: 14px; font-weight: 650; line-height: 1.35; color: var(--dense-ink); }
+  & :is([data-slot='dialog-description'], [data-slot='sheet-description']) { font-size: 12px; line-height: 1.45; color: var(--dense-muted); }
   & .admin-login-title { font-size: 16px; font-weight: 650; }
   & .admin-login-card { padding: 16px; gap: 12px; }
   & .admin-login-copy, & .admin-login-form { gap: 8px; }

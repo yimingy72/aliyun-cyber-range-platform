@@ -3527,7 +3527,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         <AdminDialog
           open
           size="compact"
-          title="保存新容器镜像（docker commit）"
+          title="保存为容器镜像"
           pending={containerSnapshotBusy}
           onOpenChange={(open) => {
             if (!open && !containerSnapshotBusy) setContainerSnapshotTarget(null);

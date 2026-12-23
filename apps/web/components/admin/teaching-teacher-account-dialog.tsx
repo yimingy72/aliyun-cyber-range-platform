@@ -184,7 +184,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
               hideHeaderClose
             />
           ) : (
-            <p className="text-sm text-muted-foreground">密码已重置，原会话已退出。当前账号无密码查看权限。</p>
+            <p className="text-sm text-muted-foreground">密码已重置，当前账号无密码查看权限。</p>
           )}
         </div>
       ) : !resetState.terminal && !operation.errorCode ? (
@@ -300,13 +300,27 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
       {wantsName ? <AdminFormField label="教师姓名" htmlFor="teacher-name">
         <Input id="teacher-name" required maxLength={80} disabled={busy || Boolean(frozen)} value={displayName} onChange={event => setDisplayName(event.currentTarget.value)} />
       </AdminFormField> : null}
-      {action.kind === 'status' && status === 'disabled' ? <p className="text-sm">禁用后无法登录，保留原班级关系。</p> : null}
+      {action.kind === 'status' && teacher ? (
+        <div className="grid gap-3.5">
+          <dl className="admin-dialog-summary">
+            <dt>用户名</dt><dd className="font-mono">{teacher.username}</dd>
+            {teacher.displayName && teacher.displayName !== teacher.username ? (
+              <><dt>教师姓名</dt><dd>{teacher.displayName}</dd></>
+            ) : null}
+          </dl>
+          {status === 'disabled' ? (
+            <AdminNotice tone="warning">确认禁用该教师账号？原班级关系将保留。</AdminNotice>
+          ) : (
+            <p className="text-sm leading-relaxed text-foreground">确认启用该教师账号？</p>
+          )}
+        </div>
+      ) : null}
       {error && <AdminNotice tone="error">{error}</AdminNotice>}
       {frozen && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>查询原操作</Button>}
     </form>;
 
-  if (isRename && !operation) {
-    return <AdminDialog open size="compact" title={dialogTitle} closeLabel="关闭重命名" pending={busy} returnFocusId={returnFocusId}
+  if ((isRename || action.kind === 'status') && !operation) {
+    return <AdminDialog open size="compact" title={dialogTitle} closeLabel={isRename ? '关闭重命名' : `关闭${dialogTitle}`} pending={busy} returnFocusId={returnFocusId}
       onOpenChange={open => { if (!open) onClose(); }} footer={dialogFooter}>
       {body}
     </AdminDialog>;

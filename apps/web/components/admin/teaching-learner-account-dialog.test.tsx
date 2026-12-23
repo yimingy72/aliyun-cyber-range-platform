@@ -210,11 +210,17 @@ describe('R0.4 scoped learner account actions', () => {
   it('reports identity deletion separately from unconfirmed resource release', async () => {
     render(<TeachingLearnerAccountDialog {...props} action="delete" />);
     await waitFor(() => expect((screen.getByRole('button', { name: '确认删除' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.getByLabelText('删除账号影响').textContent).toContain('删除后无法登录，历史答卷与成绩保留');
+    expect(screen.queryByRole('button', { name: '重新核验账号' })).toBeNull();
+    expect(screen.getByLabelText('删除账号影响').textContent).toContain('删除后账号不可恢复，历史答卷与成绩保留。');
+    expect(screen.getByLabelText('删除账号影响').textContent).not.toContain('待核验');
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await screen.findByText('登录账号已删除。');
     const effects = screen.getByLabelText('账号删除分项结果');
-    expect(effects.textContent).toContain('已删除'); expect(effects.textContent).toContain('已关闭'); expect(effects.textContent).toContain('未确认释放');
+    expect(effects.textContent).toContain('已关闭');
+    expect(effects.textContent).toContain('保留');
+    expect(effects.textContent).not.toContain('未确认释放');
+    expect(effects.textContent).not.toContain('处置结果未核验');
+    expect(screen.queryByRole('button', { name: '刷新操作状态' })).toBeNull();
     expect(mocks.remove).toHaveBeenCalledTimes(1); expect(mocks.status).not.toHaveBeenCalled();
   });
 

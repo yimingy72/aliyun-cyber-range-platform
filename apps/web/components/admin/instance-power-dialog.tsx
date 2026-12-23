@@ -120,7 +120,6 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
   }
   return <>
     <AdminDialog open returnFocusId={returnFocusId} onOpenChange={open => !open && onClose()} pending={pending} title={`${mode === 'manage' ? (scheduleOnly ? '管理启停预约' : '启停任务') : scheduling ? `预约${actionLabel}` : mode === 'resume' ? '恢复原实例开机' : '立即节省停机'} · ${name}`} size="wide"
-      description="仅控制电源状态，不销毁磁盘与网络。"
       footer={<><Button variant="outline" type="button" disabled={pending} onClick={onClose}>关闭</Button>
         {mode !== 'manage' ? preview ? <Button type="button" disabled={pending || uncertain} onClick={() => void act(submit)}>{pending ? '提交中…' : scheduling ? '确认保存预约' : mode === 'resume' ? '确认恢复开机' : '确认节省停机'}</Button>
           : <Button type="button" disabled={pending || scheduling && !date} onClick={() => void act(prepare)}>{pending ? '核验中…' : '核对目标与影响'}</Button> : null}</>}>
@@ -154,7 +153,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
           {!view ? <ContentActivity label="正在读取启停任务" /> : <div className="admin-table-scroll max-h-56" role="region" aria-label="实例启停状态列表" tabIndex={0}><Table className={`table-fixed ${styles.dialogTable}`}><colgroup><col/><col style={{width:'28%'}}/><col style={{width:'40%'}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>启停状态</TableHead><TableHead>预约</TableHead></TableRow></TableHeader><TableBody>{view.instances.map(instance => <TableRow key={instance.id}>
             <TableCell data-label="实例">{instance.name}</TableCell><TableCell data-label="启停状态"><div>{instancePowerLabel(instance.powerControl) ?? '未记录节省停机'}{instance.powerControl?.error ? <p className="text-destructive">{instance.powerControl.error}</p> : null}</div></TableCell>
             <TableCell data-label="预约"><div>{instance.powerControl?.schedule ? <>{instance.powerControl.schedule.action === 'resume' ? '恢复开机' : '节省停机'} · {SCHEDULE[instance.powerControl.schedule.status]} · {time(instance.powerControl.schedule.at)}<p>{instance.powerControl.schedule.message}</p></> : '无预约'}</div></TableCell></TableRow>)}</TableBody></Table></div>}
-          {!scheduleOnly && <section className="space-y-3" aria-label="启停任务记录"><h3 className="font-semibold">原任务及逐台核验记录</h3>
+          {!scheduleOnly && <section className="space-y-3" aria-label="启停任务记录"><h3 className="font-semibold">执行记录</h3>
             {view && !view.jobs.length ? <p className="text-sm text-muted-foreground">暂无执行记录。</p> : null}
             {view?.jobs.slice(0, 20).map(job => <details key={job.id} className="border-t pt-2"><summary className="cursor-pointer text-sm">{job.action === 'economical_stop' ? '节省停机' : '恢复开机'} · {JOB[job.status] ?? job.status} · {time(job.createdAt)}</summary>
               <div className="space-y-2 py-2 text-sm"><p className="break-all">任务 ID：{job.id}</p>{job.error ? <p className="text-destructive">{job.error}</p> : null}
@@ -165,7 +164,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
         </> : null}
       </div>
     </AdminDialog>
-    {cancelSelection ? <AdminDialog open title="取消启停预约" description={`将取消以下 ${cancelSelection.length} 个实例的预约。`} pending={pending} onOpenChange={open => { if (!open) setCancelSelection(null); }} footer={<><Button type="button" variant="outline" disabled={pending} onClick={() => setCancelSelection(null)}>返回</Button><Button type="button" variant="destructive" disabled={pending} onClick={() => void act(cancel)}>确认取消预约</Button></>}>
+    {cancelSelection ? <AdminDialog open size="compact" title="取消启停预约" description={`将取消以下 ${cancelSelection.length} 个实例的预约。`} pending={pending} onOpenChange={open => { if (!open) setCancelSelection(null); }} footer={<><Button type="button" variant="outline" disabled={pending} onClick={() => setCancelSelection(null)}>返回</Button><Button type="button" variant="destructive" disabled={pending} onClick={() => void act(cancel)}>确认取消预约</Button></>}>
       <ul className="list-disc pl-5 text-sm">{cancelSelection.map(instance => <li key={instance.id}>{instance.name} · {instance.powerControl!.schedule!.action === 'resume' ? '恢复开机' : '节省停机'} · {time(instance.powerControl!.schedule!.at)}</li>)}</ul>
     </AdminDialog> : null}
   </>;

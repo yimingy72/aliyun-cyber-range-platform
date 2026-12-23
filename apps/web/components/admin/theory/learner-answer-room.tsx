@@ -431,7 +431,13 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         </>}
       >
         <div className={styles.submitSummary}>
-          <p>已完整提交 {answered} 题，部分提交 {partial} 题，未提交 {attempt.questions.length - answered - partial} 题。</p>
+          <p>
+            {answered === attempt.questions.length && partial === 0
+              ? `全部 ${answered} 题已提交。`
+              : partial === 0
+                ? `已完整提交 ${answered} 题，未提交 ${attempt.questions.length - answered} 题。`
+                : `已完整提交 ${answered} 题，部分提交 ${partial} 题，未提交 ${attempt.questions.length - answered - partial} 题。`}
+          </p>
           {hasDraft ? <p className={styles.submitWarning}>还有 {drafts.size} 项修改未提交，交卷后将丢失。</p> : <p>交卷后无法修改本轮答案。</p>}
           {(hasDraft || answered < attempt.questions.length) && <Button variant="outline" disabled={mutation.busy} onClick={() => {
             const next = progress.find(item => item.dirty || !item.complete);
@@ -451,7 +457,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         open
         title="放弃本轮并重新练习？"
         pending={mutation.busy}
-        description={mutation.error || '重开后本轮作答作废，已开启的靶机将被回收。'}
+        description={mutation.error || (attempt.questions.some(item => item.type === 'practical') ? '重开后本轮作答作废，已开启的靶机将被回收。' : '重开后本轮作答作废。')}
         cancelLabel="继续本轮"
         confirmLabel="确认重开"
         returnFocusId="restart-practice"

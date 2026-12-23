@@ -68,7 +68,7 @@ export function PasswordResetInputField({
   onChange,
   disabled = false,
   error,
-  hint = '重置后原会话将退出。',
+  hint,
   inputRef,
 }: {
   id: string;

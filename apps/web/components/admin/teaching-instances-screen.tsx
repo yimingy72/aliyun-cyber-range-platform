@@ -428,7 +428,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
       request={api.request} token={context.session.token!} actions={bulkActions} onClose={() => setBulkTask(null)} onChanged={list.retry} />}
     {selection && readable && <TeachingConfigSheet
       title={selected?.name ?? '实例详情'}
-      description={selected ? `${mode === 'single' ? '单机实例' : '编排实例'} · ${selected.className}` : undefined}
+      description={selected ? (mode === 'single' ? '单机实例' : '编排实例') : undefined}
       headerActions={selected ? <InstanceStatus row={selected} /> : undefined}
       className={selected && selection.version === undefined ? styles.detailDialog : undefined}
       returnFocusId={selection.triggerId}
@@ -436,7 +436,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
       onClose={close}
       footer={<>
         {selected?.taskId && !taskId && <Button asChild variant="outline"><AdminRouteLink href={`${path}?${new URLSearchParams({ classId: selected.classId, taskId: selected.taskId })}`} onClick={close}>查看同任务实例</AdminRouteLink></Button>}
-        <Button variant="outline" onClick={check} disabled={busy || verifyingRelease}>核对实例状态</Button>
+        <Button variant="outline" onClick={check} disabled={busy || verifyingRelease}>刷新状态</Button>
         {selected && canRelease(selected) && !error && (selection.version === selected.version
           ? <Button variant="destructive" disabled={busy} onClick={() => void release(selected)}>确认回收</Button>
           : <Button variant="outline" onClick={() => open(selected, true)}>回收实例</Button>)}
@@ -445,7 +445,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
       <div className={selected && selection.version === undefined ? 'flex min-h-0 flex-1 flex-col gap-3.5' : 'grid gap-4'}>
         {error && <AdminNotice tone="error">{error}</AdminNotice>}
         {list.error ? <AdminNotice tone="error">{teachingErrorMessage(list.error, context.isPlatformAdmin)}</AdminNotice>
-        : !list.data ? <p role="status">正在核对实例状态…</p>
+        : !list.data ? <p role="status">正在加载…</p>
         : !selected ? <AdminNotice tone="info">此实例已不在当前列表，请返回核对当前或历史实例。</AdminNotice>
         : (() => {
           const extraMetric: [string, React.ReactNode] | null = mode === 'single' && isPlatformPortMappingMode(selected)

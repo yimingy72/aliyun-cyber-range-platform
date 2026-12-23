@@ -181,17 +181,17 @@ function PlatformAuditContent({ context }: { context: ReturnType<typeof usePlatf
       </div> : null}
     </AdminDialog>
     <AdminDialog open={detail !== null} title="操作详情" returnFocusId={detailTrigger.current} onOpenChange={open => { if (!open) setDetail(null); }} footer={<Button variant="outline" onClick={() => setDetail(null)}>关闭</Button>}>
-      {detail ? <div className="grid gap-4 text-sm"><dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2 [overflow-wrap:anywhere]">
-        <dt className="text-muted-foreground">操作</dt><dd>{auditActionLabel(detail.action)}</dd>
-        <dt className="text-muted-foreground">结果</dt><dd>{resultLabels[detail.result ?? ''] ?? '已记录'}</dd>
-        <dt className="text-muted-foreground">时间</dt><dd className="font-mono">{formatAccountTime(detail.createdAt)}</dd>
-        <dt className="text-muted-foreground">操作者</dt><dd>{detail.actor?.displayName || detail.actor?.loginUsername || '未记录姓名'}</dd>
-        <dt className="text-muted-foreground">操作者编号</dt><dd className="break-all font-mono">{detail.actorUserId ?? '未记录'}</dd>
-        <dt className="text-muted-foreground">目标类型</dt><dd>{auditObjectLabel(detail)}</dd>
-        {detail.targetName ? <><dt className="text-muted-foreground">目标名称</dt><dd className="break-all">{detail.targetName}</dd></> : null}
-        <dt className="text-muted-foreground">目标编号</dt><dd className="break-all font-mono">{detail.targetId}</dd>
-        {auditDifference(detail.details).map((row, index) => <div className="contents" key={`${row.label}-${index}`}><dt className="text-muted-foreground">{row.label}</dt><dd className="break-all">{row.value}</dd></div>)}
-      </dl>{!auditDifference(detail.details).length ? <p className="text-muted-foreground">此操作没有额外资料变更。</p> : null}</div> : null}
+      {detail ? <div className="grid gap-3.5 text-sm"><dl className="admin-dialog-summary">
+        <dt>操作</dt><dd>{auditActionLabel(detail.action)}</dd>
+        <dt>结果</dt><dd>{resultLabels[detail.result ?? ''] ?? '已记录'}</dd>
+        <dt>时间</dt><dd className="font-mono">{formatAccountTime(detail.createdAt)}</dd>
+        <dt>操作者</dt><dd>{detail.actor?.displayName || detail.actor?.loginUsername || '未记录姓名'}</dd>
+        <dt>操作者编号</dt><dd className="font-mono">{detail.actorUserId ?? '未记录'}</dd>
+        <dt>目标类型</dt><dd>{auditObjectLabel(detail)}</dd>
+        {detail.targetName ? <><dt>目标名称</dt><dd>{detail.targetName}</dd></> : null}
+        <dt>目标编号</dt><dd className="font-mono">{detail.targetId}</dd>
+        {auditDifference(detail.details).map((row, index) => <div className="contents" key={`${row.label}-${index}`}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
+      </dl></div> : null}
     </AdminDialog>
   </section></div>;
 }

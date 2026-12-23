@@ -187,7 +187,7 @@ describe('role pages and revision protection', () => {
     fireEvent.click(confirm);
     expect(mocks.remove).not.toHaveBeenCalled();
     finishRead(emptyDeletionImpact);
-    await dialog.findByText('没有受影响的账号。');
+    await dialog.findByText('确认删除角色「观察员」？（暂无关联账号）');
     fireEvent.click(confirm);
     expect(mocks.remove).toHaveBeenCalledWith(expect.any(String), 'token', role.id, 3, expect.any(AbortSignal), { impactToken: undefined, workspaceId: undefined });
     await screen.findByText('已删除角色「观察员」。');
@@ -205,7 +205,7 @@ describe('role pages and revision protection', () => {
     expect(dialog.getByRole('cell', { name: '账号所属范围' })).toBeTruthy();
     expect(dialog.queryByText(/教学习题空间/)).toBeNull();
     expect(dialog.getAllByText('观察员乙')).toHaveLength(1);
-    expect(dialog.getByText(/仅撤销该角色授权，账号不受影响/)).toBeTruthy();
+    expect(dialog.getByText(/删除角色「观察员」将撤销以下 2 个账号的该角色授权，账号不受影响。/)).toBeTruthy();
     const force = dialog.getByRole('button', { name: '强制删除角色' });
     fireEvent.click(force);
     fireEvent.click(force);

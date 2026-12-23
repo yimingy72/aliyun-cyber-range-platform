@@ -108,15 +108,16 @@ export function DeleteRoleDialog({ role, token, workspaceId, onClose, onDeleted,
   const confirmLabel = impact && impact.total > 0 ? '强制删除角色' : '确认删除';
   const hasImpactedAccounts = Boolean(impact && impact.total > 0);
   const columns = impact?.items.some(account => account.scopeLabels?.length) ? scopedAccountColumns : [singleAccountColumn];
-  return <AdminDialog open title="删除角色" className={hasImpactedAccounts ? 'h-[min(32rem,calc(100dvh-5rem))] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden' : undefined} pending={deleting} initialFocusRef={cancel} returnFocusId={`role-actions-${role.id}`}
+  return <AdminDialog open size={hasImpactedAccounts ? 'standard' : 'compact'} title="删除角色" className={hasImpactedAccounts ? 'h-[min(32rem,calc(100dvh-5rem))] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden' : undefined} pending={deleting} initialFocusRef={cancel} returnFocusId={`role-actions-${role.id}`}
     onOpenChange={open => { if (!open) onClose(); }}
     footer={<><Button ref={cancel} variant="outline" disabled={deleting} onClick={onClose}>取消</Button>
       <Button variant="destructive" disabled={!impact || loading || deleting} onClick={() => void remove()}>{deleting ? '正在删除…' : confirmLabel}</Button></>}>
     <div className={hasImpactedAccounts ? 'flex min-h-0 flex-1 flex-col gap-3 text-sm' : 'grid gap-3 text-sm'}>
-      <p className="break-words">删除角色「{name}」？仅撤销该角色授权，账号不受影响。</p>
-      {loading && !impact && <p role="status" className="text-muted-foreground">正在核对删除影响…</p>}
+      {!impact ? <p className="break-words">确认删除角色「{name}」？</p> : null}
+      {loading && !impact && <p role="status" className="text-muted-foreground">正在检查关联账号…</p>}
       {error && <AdminNotice tone="error" actions={<Button variant="outline" size="sm" onClick={() => void loadImpact()}>重新核对</Button>}>{error}</AdminNotice>}
-      {impact && (impact.total === 0 ? <p className="text-muted-foreground">没有受影响的账号。</p> :
+      {impact && (impact.total === 0 ? <p className="break-words">确认删除角色「{name}」？（暂无关联账号）</p> : <>
+        <p className="break-words">删除角色「{name}」将撤销以下 {impact.total} 个账号的该角色授权，账号不受影响。</p>
         <section aria-label="受影响的账号" className="flex min-h-0 flex-1 flex-col gap-2">
           <h3 className="font-semibold">受影响的账号（{impact.total} 个）</h3>
           <AdminPaginatedList className="min-h-0 flex-1"
@@ -132,7 +133,7 @@ export function DeleteRoleDialog({ role, token, workspaceId, onClose, onDeleted,
                 {visibleColumns[1] && <AdminDataTableCell column={visibleColumns[1]}>{account.scopeLabels?.map(label => label.startsWith('工作空间 · ') ? scopeLabels.workspace : label).join('、') || '—'}</AdminDataTableCell>}
               </TableRow>)}</AdminDataTable>
           </AdminPaginatedList>
-        </section>)}
+        </section></>)}
     </div>
   </AdminDialog>;
 }

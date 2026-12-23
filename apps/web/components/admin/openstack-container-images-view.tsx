@@ -481,7 +481,7 @@ export function OpenStackContainerImagesView({
         title="确认删除容器镜像"
         description={
           deleting
-            ? `将从目录移除 ${deleting.repository}:${deleting.tag}（更新于 ${formatAdminDateTime(deleting.updatedAt)}）。`
+            ? `确认移除容器镜像 ${deleting.repository}:${deleting.tag}？`
             : undefined
         }
         pending={deleteBusy}

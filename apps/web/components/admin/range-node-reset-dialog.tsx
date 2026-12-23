@@ -21,10 +21,10 @@ export function RangeNodeResetDialog({nodeName,preview,loading,pending,error,unc
         {pending?'正在提交…':uncertain?'核对原提交':'确认清空系统盘并重置'}
       </Button></>}>
     <div className="grid gap-4 text-sm">
-      {loading?<p role="status">正在核验节点信息…</p>:null}
-      {preview?<><dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 break-all">
-        <dt>节点 / ECS</dt><dd>{preview.nodeName} / {preview.instanceId}</dd>
-        <dt>系统盘</dt><dd>{preview.systemDiskId}</dd><dt>原镜像</dt><dd>{preview.imageId}</dd>
+      {loading?<p role="status">正在加载…</p>:null}
+      {preview?<><dl className="admin-dialog-summary">
+        <dt>节点 / ECS</dt><dd className="font-mono">{preview.nodeName} / {preview.instanceId}</dd>
+        <dt>系统盘</dt><dd className="font-mono">{preview.systemDiskId}</dd><dt>原镜像</dt><dd className="font-mono">{preview.imageId}</dd>
         <dt>完成后电源</dt><dd>{preview.originalPowerState==='Running'?'恢复运行':'恢复关机'}</dd>
       </dl><p className="text-muted-foreground">仅重置系统盘，保留 IP、网络与{preview.dataDiskIds.length?` ${preview.dataDiskIds.length} 块数据盘`:'数据盘'}。</p>
       <label className="grid gap-2"><span>输入完整节点名称「{preview.nodeName}」确认</span>

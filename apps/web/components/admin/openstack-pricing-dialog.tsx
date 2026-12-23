@@ -332,7 +332,7 @@ export function OpenStackPricingDialog({
                 />
               </div>
               {draft.containerPricingMode === 'host_share' ? (
-                <div className="grid gap-1">
+                <div className="grid gap-1 sm:col-span-2">
                   <Label htmlFor="pricing-ctr-host" className="text-xs">容器宿主机单价（元/小时）</Label>
                   <Input
                     id="pricing-ctr-host"

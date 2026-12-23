@@ -20,7 +20,7 @@ function ready() {
   return preview;
 }
 async function prepare(at: string) {
-  await screen.findByText('当前平台回收时间');
+  await screen.findByText('当前回收时间');
   fireEvent.change(screen.getByLabelText('新回收时间（北京时间）'), { target: { value: local(at) } });
   fireEvent.click(screen.getByRole('button', { name: '预览修改' }));
   await screen.findByRole('button', { name: '确认修改' });
@@ -51,7 +51,7 @@ describe('expiry dialog', () => {
   });
   it('rejects past or too-close dates locally', async () => {
     ready(); render(<InstanceExpiryDialog {...props} />);
-    await screen.findByText('当前平台回收时间');
+    await screen.findByText('当前回收时间');
     fireEvent.change(screen.getByLabelText('新回收时间（北京时间）'), { target: { value: '2020-01-01T01:00' } });
     fireEvent.click(screen.getByRole('button', { name: '预览修改' }));
     expect((await screen.findByRole('alert')).textContent).toContain('30 分钟'); expect(api.previewInstanceExpiry).not.toHaveBeenCalled();
@@ -59,7 +59,7 @@ describe('expiry dialog', () => {
   it('does not leak an old preview into a new workspace', async () => {
     const preview = ready(); let resolve!: (value: ExpiryPreview) => void;
     api.previewInstanceExpiry.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
-    const result = render(<InstanceExpiryDialog {...props} />); await screen.findByText('当前平台回收时间');
+    const result = render(<InstanceExpiryDialog {...props} />); await screen.findByText('当前回收时间');
     fireEvent.change(screen.getByLabelText('新回收时间（北京时间）'), { target: { value: local(preview.expiresAt) } });
     fireEvent.click(screen.getByRole('button', { name: '预览修改' }));
     result.rerender(<InstanceExpiryDialog {...props} scopeKey="other" />);

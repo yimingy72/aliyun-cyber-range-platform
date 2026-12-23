@@ -68,9 +68,6 @@ export function PlatformBackupSheet({ apiBaseUrl, token, workspaceId, name, prov
   const storageModeLabel = storageMode === 'swift' ? 'Swift 对象存储' : storageMode === 'local' ? '本地目录备份' : '阿里云 OSS';
 
   return <RangeConfigSheet open title="平台数据备份" returnFocusId={`range-cloud-account-menu-${workspaceId}`} pending={sending} onOpenChange={open => { if (!open) onClose(); }}
-    description={isOpenStack
-      ? '支持本地与 Swift 对象存储备份。'
-      : '绑定 OSS 存储桶用于检测与手动备份。'}
     footer={showForm ? <>
       {(location || isOpenStack) && <Button variant="outline" disabled={sending} onClick={() => { setEditing(false); setError(''); }}>取消</Button>}
       <Button type="submit" form="platform-backup-bucket" disabled={busy || !bucket.trim() || !region.trim()}>

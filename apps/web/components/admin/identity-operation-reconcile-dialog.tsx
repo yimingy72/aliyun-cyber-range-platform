@@ -65,12 +65,11 @@ export function IdentityOperationReconcileDialog({ operation, token, writable, o
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   return <AdminDialog open title="核验并继续" size="wide" pending={busy} onOpenChange={open => { if (!open) onClose(); }}
-    description="核对真实身份后继续原操作。"
     footer={<><Button variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy || !ready} onClick={() => void submit()}>{busy ? '正在处理…' : '确认核验并继续'}</Button></>}>
     <div className="grid gap-4">{!canReconcile ? <AdminNotice tone="warning">当前操作已不允许核验继续，请关闭并刷新原操作。</AdminNotice> : null}{error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
-      <label className="grid gap-1 text-sm">身份编号（Keycloak subject）<div className="flex gap-2"><Input aria-label="核验身份编号" className="font-mono" value={subject} readOnly={Boolean(snapshot.subject)} disabled={busy} maxLength={192} onChange={event => { setSubject(event.target.value); setPreview(null); setConfirmed(false); }} /><Button variant="outline" disabled={busy || !canReconcile || !subject.trim()} onClick={() => void inspect()}>读取并核对</Button></div></label>
+      <label className="grid gap-1 text-sm">身份编号（Subject）<div className="flex gap-2"><Input aria-label="核验身份编号" className="font-mono" value={subject} readOnly={Boolean(snapshot.subject)} disabled={busy} maxLength={192} onChange={event => { setSubject(event.target.value); setPreview(null); setConfirmed(false); }} /><Button variant="outline" disabled={busy || !canReconcile || !subject.trim()} onClick={() => void inspect()}>读取并核对</Button></div></label>
       {snapshot.username ? <p className="text-sm">本次操作目标用户名：<span className="font-mono">{snapshot.username}</span></p> : null}
-      {preview ? <><dl className="grid grid-cols-[6rem_1fr] gap-2 text-sm"><dt className="text-muted-foreground">真实用户名</dt><dd className="font-mono">{preview.username}</dd><dt className="text-muted-foreground">姓名</dt><dd>{preview.displayName || '未填写'}</dd><dt className="text-muted-foreground">身份状态</dt><dd>{preview.enabled ? '启用' : '停用'}</dd><dt className="text-muted-foreground">身份来源</dt><dd className="break-all font-mono text-xs">{preview.issuer}</dd><dt className="text-muted-foreground">身份编号</dt><dd className="break-all font-mono text-xs">{preview.subject}</dd></dl>
+      {preview ? <><dl className="admin-dialog-summary"><dt>真实用户名</dt><dd className="font-mono">{preview.username}</dd><dt>姓名</dt><dd>{preview.displayName || '未填写'}</dd><dt>身份状态</dt><dd>{preview.enabled ? '启用' : '停用'}</dd><dt>身份来源</dt><dd className="font-mono text-xs">{preview.issuer}</dd></dl>
         {!validIdentity ? <AdminNotice tone="error">读取到的身份与本次目标不一致，或已有关联。请核对原操作，不能在此接管其它账号。</AdminNotice> : null}
         {hasRoles && roles ? <section className="grid gap-3 border-t border-border pt-3"><h3 className="text-sm font-semibold">重新确认原角色与当前功能</h3>{snapshot.roles.map(grant => {
           const role = roles.find(item => item.key === grant.roleKey);

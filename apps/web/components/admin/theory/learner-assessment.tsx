@@ -438,10 +438,11 @@ function TaskEntry({ id }: { id: string }) {
               <Button disabled={mutation.busy || !row.canStart} onClick={start}>{mutation.busy ? '正在开始…' : '确认开始'}</Button>
             </>}>
             <div className="grid gap-3">
-              {row.canStart && availableSeconds !== null && Number.isFinite(availableSeconds) && <p>
-                按 {dateLabel(row.serverNow)} 的服务器时间估算，可用 {availableDurationLabel(availableSeconds)}。
-              </p>}
-              <p>确认后立即开始计时。</p>
+              <p>
+                {row.canStart && availableSeconds !== null && Number.isFinite(availableSeconds)
+                  ? `确认后立即开始计时，本次可用 ${availableDurationLabel(availableSeconds)}。`
+                  : '确认后立即开始计时。'}
+              </p>
               {!row.canStart && <p role="status">{learnerTaskMessage(row)}</p>}
               <ErrorMessage message={mutation.error} retry={task.retry} />
             </div>

@@ -12,7 +12,7 @@ export function RangeChangePreviewDialog({ preview, pending, onClose, onConfirm 
 }) {
   const hasChanges = Boolean(preview && (preview.addedNetworks?.length || preview.addedHosts.length || preview.deletedHosts.length || preview.ruleChanges.length || preview.resourceChanges.length));
   return <AdminDialog open={Boolean(preview)} title="确认应用变更" size="wide" pending={pending}
-    description="回收的主机及磁盘数据不可恢复。"
+    description={preview?.deletedHosts.length ? '回收的主机及磁盘数据不可恢复。' : undefined}
     onOpenChange={open => { if (!open && !pending) onClose(); }}
     footer={<><Button disabled={pending} variant="outline" onClick={onClose}>取消</Button><Button disabled={pending || !hasChanges} onClick={onConfirm}>{pending ? '正在提交…' : '确认应用变更'}</Button></>}>
     {preview ? <div className="grid gap-4 text-sm">
