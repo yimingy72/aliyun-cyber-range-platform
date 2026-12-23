@@ -148,6 +148,35 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
     await waitFor(() => expect(wsConstructorSpy).toHaveBeenCalledTimes(2));
   });
 
+  it('keeps dialog open on Escape while connected (for vim/less/readline) and allows Escape close after disconnect', async () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ContainerExecTerminalDialog
+        apiBaseUrl="https://range.example.com"
+        token="admin-jwt"
+        instanceId="ctr-01"
+        containerLabel="DVWA 容器"
+        open
+        onOpenChange={onOpenChange}
+      />,
+    );
+
+    await waitFor(() => expect(wsInstances).toHaveLength(1));
+    await waitFor(() => {
+      const text = document.querySelector('.container-terminal-surface')?.textContent ?? '';
+      expect(text).toContain('root@dvwa:/#');
+    });
+
+    // While connected, Escape must NOT close the dialog so interactive apps receive ESC
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+
+    // After disconnect, Escape closes the dialog cleanly
+    wsInstances[0]!.onclose?.({ code: 1006, reason: '' });
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it('formats concise container image dropdown labels without duplicated host:port parentheses and disambiguates only on collision', () => {
     const unique = buildContainerImageSelectOptions([
       {

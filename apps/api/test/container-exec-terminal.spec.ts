@@ -332,6 +332,15 @@ describe('ContainerExecTerminalService', () => {
     }
     expect(docker.writtenInputs).toEqual(['ls', '\t', '\r', '\x03', '\x04', '\x7f', '\x1b[A']);
 
+    // Non-object JSON control frames ("null", "[1]") return INVALID_CONTROL_FRAME cleanly without throwing
+    transportMock.emitClientMessage('null');
+    transportMock.emitClientMessage('[1]');
+    expect(
+      transportMock.sentMessages
+        .map((m) => JSON.parse(m))
+        .filter((m) => m.type === 'error' && m.code === 'INVALID_CONTROL_FRAME'),
+    ).toHaveLength(2);
+
     // Out-of-range / non-integer resize frames are rejected before hitting Docker API
     for (const bad of [
       { cols: 9, rows: 24 },

@@ -92,12 +92,18 @@ export function ContainerExecTerminalDialog({
   const [mountNode, setMountNode] = useState<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const terminalFocusRef = useRef<(() => void) | null>(null);
+  const connectionStateRef = useRef<ConnectionState>('connecting');
 
   useEffect(() => {
     if (!open || !mountNode || !token || !instanceId) return;
 
     let cancelled = false;
     let state: ConnectionState = 'connecting';
+    const setConnectionState = (next: ConnectionState) => {
+      state = next;
+      connectionStateRef.current = next;
+    };
+    setConnectionState('connecting');
     let lastSentCols = 0;
     let lastSentRows = 0;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -206,11 +212,12 @@ export function ContainerExecTerminalDialog({
             (!isMac && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && hasSelection))
         ) {
           const selected = terminal.getSelection();
-          if (selected && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          if (selected && typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
             void navigator.clipboard.writeText(selected).catch(() => undefined);
+            terminal.clearSelection();
+            event.preventDefault();
           }
-          terminal.clearSelection();
-          event.preventDefault();
+          // When Clipboard API is unavailable (e.g. non-HTTPS LAN), keep selection intact and let native copy run without sending ^C.
           return false;
         }
 
@@ -235,12 +242,6 @@ export function ContainerExecTerminalDialog({
           return false;
         }
 
-        // Keep Escape inside interactive terminal apps (vim/less/readline) while connected.
-        if (event.key === 'Escape' && state === 'connected') {
-          event.stopPropagation();
-          return true;
-        }
-
         return true;
       });
 
@@ -253,7 +254,7 @@ export function ContainerExecTerminalDialog({
       const connectSession = async () => {
         const attemptId = ++connectAttempt;
         closeSocket('reconnecting');
-        state = 'connecting';
+        setConnectionState('connecting');
         lastSentCols = 0;
         lastSentRows = 0;
         let receivedOutput = false;
@@ -289,7 +290,7 @@ export function ContainerExecTerminalDialog({
               ws.close(1000, 'cancelled');
               return;
             }
-            state = 'connected';
+            setConnectionState('connected');
             fitTerminal(true);
             terminal.focus();
           };
@@ -306,7 +307,7 @@ export function ContainerExecTerminalDialog({
                 | { type: 'error'; message?: string }
                 | { type: 'pong' };
               if (msg.type === 'ready') {
-                state = 'connected';
+                setConnectionState('connected');
                 clearConnectingHint();
                 fitTerminal(true);
                 terminal.focus();
@@ -315,7 +316,7 @@ export function ContainerExecTerminalDialog({
                 terminal.write(msg.data);
               } else if (msg.type === 'exit') {
                 clearConnectingHint();
-                state = 'exited';
+                setConnectionState('exited');
                 wroteDisconnectNotice = true;
                 terminal.write(
                   `\r\n\x1b[33m[会话已结束（退出码 ${msg.exitCode ?? '未知'}），按 Enter 重新连接]\x1b[0m\r\n`,
@@ -333,7 +334,7 @@ export function ContainerExecTerminalDialog({
           ws.onerror = () => {
             if (cancelled || attemptId !== connectAttempt || wroteDisconnectNotice) return;
             clearConnectingHint();
-            state = 'error';
+            setConnectionState('error');
             wroteDisconnectNotice = true;
             terminal.write(
               '\r\n\x1b[31m[终端连接异常，请确认容器处于运行中状态]\x1b[0m\r\n\x1b[33m[连接已断开，按 Enter 重新连接]\x1b[0m\r\n',
@@ -343,7 +344,7 @@ export function ContainerExecTerminalDialog({
           ws.onclose = (event) => {
             if (cancelled || attemptId !== connectAttempt || wroteDisconnectNotice) return;
             clearConnectingHint();
-            state = 'disconnected';
+            setConnectionState('disconnected');
             wroteDisconnectNotice = true;
             const detail = event.code !== 1000 && event.reason ? `（${event.reason}）` : '';
             terminal.write(`\r\n\x1b[33m[连接已断开${detail}，按 Enter 重新连接]\x1b[0m\r\n`);
@@ -351,7 +352,7 @@ export function ContainerExecTerminalDialog({
         } catch (failure) {
           if (cancelled || attemptId !== connectAttempt) return;
           clearConnectingHint();
-          state = 'error';
+          setConnectionState('error');
           const message = failure instanceof Error ? failure.message : '获取容器终端临时令牌失败';
           terminal.write(
             `\r\n\x1b[31m[${message}]\x1b[0m\r\n\x1b[33m[连接已断开，按 Enter 重新连接]\x1b[0m\r\n`,
@@ -419,6 +420,7 @@ export function ContainerExecTerminalDialog({
         resizeObserver = null;
       }
       closeSocket('client_closed');
+      connectionStateRef.current = 'disconnected';
       if (cleanupTerminal) {
         cleanupTerminal();
         cleanupTerminal = null;
@@ -432,6 +434,15 @@ export function ContainerExecTerminalDialog({
       size="wide"
       className="container-terminal-dialog"
       title={`容器终端 · ${containerLabel || instanceId}`}
+      onEscapeKeyDown={(event) => {
+        const current = connectionStateRef.current;
+        if (
+          current === 'connected' ||
+          (current === 'connecting' && Boolean(mountNode && document.activeElement && mountNode.contains(document.activeElement)))
+        ) {
+          event.preventDefault();
+        }
+      }}
       onOpenChange={(next) => {
         if (!next && wsRef.current) {
           try {
@@ -444,12 +455,13 @@ export function ContainerExecTerminalDialog({
         onOpenChange(next);
       }}
     >
-      <div
-        ref={setMountNode}
-        aria-label="容器交互式终端"
-        className="container-terminal-surface"
-        onClick={() => terminalFocusRef.current?.()}
-      />
+      <div className="container-terminal-frame" onClick={() => terminalFocusRef.current?.()}>
+        <div
+          ref={setMountNode}
+          aria-label="容器交互式终端"
+          className="container-terminal-surface"
+        />
+      </div>
     </AdminDialog>
   );
 }

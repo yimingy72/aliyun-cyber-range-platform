@@ -28,6 +28,7 @@ type AdminDialogProps = {
   pending?: boolean;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   returnFocusId?: string;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
   onOpenChange: (open: boolean) => void;
   children?: React.ReactNode;
   footer?: React.ReactNode;
@@ -45,6 +46,7 @@ export function AdminDialog({
   pending = false,
   initialFocusRef,
   returnFocusId,
+  onEscapeKeyDown,
   onOpenChange,
   children,
   footer,
@@ -64,13 +66,21 @@ export function AdminDialog({
     }
   };
 
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    if (pending) {
+      event.preventDefault();
+      return;
+    }
+    onEscapeKeyDown?.(event);
+  };
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         className={cn('admin-dialog-content', `admin-dialog-size-${size}`, className)}
         closeButtonDisabled={pending}
         closeLabel={closeLabel}
-        onEscapeKeyDown={preventPendingClose}
+        onEscapeKeyDown={handleEscapeKeyDown}
         onInteractOutside={preventPendingClose}
         {...focus}
         {...(!description ? { 'aria-describedby': undefined } : {})}

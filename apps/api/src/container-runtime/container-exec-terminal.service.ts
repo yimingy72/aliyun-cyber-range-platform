@@ -533,9 +533,9 @@ export class ContainerExecTerminalService {
       resetIdleTimer();
 
       const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
-      let message: ContainerExecControlMessage;
+      let parsed: unknown;
       try {
-        message = JSON.parse(text) as ContainerExecControlMessage;
+        parsed = JSON.parse(text);
       } catch {
         sendServerMessage({
           type: 'error',
@@ -544,6 +544,15 @@ export class ContainerExecTerminalService {
         });
         return;
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        sendServerMessage({
+          type: 'error',
+          code: 'INVALID_CONTROL_FRAME',
+          message: 'Control message must be a JSON object.',
+        });
+        return;
+      }
+      const message = parsed as ContainerExecControlMessage;
 
       if (message.type === 'input') {
         if (typeof message.data === 'string' && message.data.length > 0) {
