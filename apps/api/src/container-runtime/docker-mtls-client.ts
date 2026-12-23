@@ -808,11 +808,23 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     }
 
     const envList = Object.entries(options?.env ?? {}).map(([k, v]) => `${k}=${v}`);
+    const consoleSize =
+      Array.isArray(options?.consoleSize) &&
+      options.consoleSize.length === 2 &&
+      Number.isInteger(options.consoleSize[0]) &&
+      options.consoleSize[0] >= 4 &&
+      options.consoleSize[0] <= 200 &&
+      Number.isInteger(options.consoleSize[1]) &&
+      options.consoleSize[1] >= 10 &&
+      options.consoleSize[1] <= 500
+        ? ([options.consoleSize[0], options.consoleSize[1]] as [number, number])
+        : undefined;
     const payload = {
       AttachStdin: true,
       AttachStdout: true,
       AttachStderr: true,
       Tty: options?.tty ?? true,
+      ConsoleSize: consoleSize,
       Privileged: options?.hostPlacement === 'shared_single' ? false : Boolean(options?.privileged),
       Cmd: options?.cmd && options.cmd.length > 0 ? options.cmd : ['/bin/sh'],
       User: options?.user,
@@ -1010,8 +1022,8 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
   }
 
   async resizeExec(execId: string, cols: number, rows: number): Promise<void> {
-    if (!Number.isInteger(cols) || cols < 1 || cols > 500 || !Number.isInteger(rows) || rows < 1 || rows > 500) {
-      throw new Error('Terminal resize dimensions must be integers between 1 and 500.');
+    if (!Number.isInteger(cols) || cols < 10 || cols > 500 || !Number.isInteger(rows) || rows < 4 || rows > 200) {
+      throw new Error('Terminal resize dimensions must be integers (cols 10..500, rows 4..200).');
     }
     const params = new URLSearchParams({ w: String(cols), h: String(rows) }).toString();
     await this.requestRaw('POST', `/exec/${encodeURIComponent(execId)}/resize?${params}`, {

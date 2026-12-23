@@ -3,9 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildContainerExecWsConnection,
+  clampTerminalDimensions,
   CONTAINER_EXEC_WS_PROTOCOL_PREFIX,
   ContainerExecTerminalDialog,
 } from './container-exec-terminal-dialog';
+import { buildContainerImageSelectOptions } from '@/lib/container-image-options';
 import { RangeInstanceNodeDirectory } from './range-instance-node-directory';
 import { readTopologyGraphDraft } from './range-runtime-graph';
 import { LearnerQuestionInstances } from './theory/learner-question-instances';
@@ -32,9 +34,18 @@ vi.mock('./use-admin-session', () => ({
 describe('OpenStack container exec WebSocket terminal & DNS capability hiding', () => {
   const OriginalWebSocket = globalThis.WebSocket;
   const wsConstructorSpy = vi.fn();
+  const wsInstances: Array<{
+    send: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+    onopen: (() => void) | null;
+    onmessage: ((e: { data: string }) => void) | null;
+    onerror: (() => void) | null;
+    onclose: ((e: { code: number; reason: string }) => void) | null;
+  }> = [];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    wsInstances.length = 0;
     execTokenMock.mockResolvedValue({
       token: 'cexec-v1.payload.sig',
       expiresAt: '2026-12-14T09:00:00Z',
@@ -53,10 +64,11 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
       close = vi.fn();
       constructor(url: string, protocols?: string | string[]) {
         wsConstructorSpy(url, protocols);
+        wsInstances.push(this);
         setTimeout(() => {
           this.onopen?.();
           this.onmessage?.({ data: JSON.stringify({ type: 'ready', sessionId: 's-1' }) });
-          this.onmessage?.({ data: JSON.stringify({ type: 'output', data: 'root@dvwa:/# ' }) });
+          this.onmessage?.({ data: JSON.stringify({ type: 'output', data: '\x1b[1;34mbin\x1b[0m root@dvwa:/# ' }) });
         }, 0);
       }
     }
@@ -79,7 +91,7 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
     expect(conn.protocols).toEqual([`${CONTAINER_EXEC_WS_PROTOCOL_PREFIX}cexec-v1.abc.xyz`]);
   });
 
-  it('connects terminal dialog, renders output, and sends input frames cleanly', async () => {
+  it('mounts xterm.js terminal without command input or footer chrome, sends resize frames, and handles Enter-to-reconnect', async () => {
     render(
       <ContainerExecTerminalDialog
         apiBaseUrl="https://range.example.com"
@@ -97,7 +109,91 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
         ['cexec-token.cexec-v1.payload.sig'],
       ),
     );
-    expect(await screen.findByText(/root@dvwa:\/#/)).toBeTruthy();
+    expect(document.querySelector('.container-terminal-surface .xterm')).toBeTruthy();
+
+    // No command input bar or footer controls ("已连接", "清屏", "重新连接", "关闭")
+    expect(screen.queryByPlaceholderText('输入命令并回车执行')).toBeNull();
+    expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '清屏' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重新连接' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '关闭' })).toBeNull();
+    expect(screen.queryByText('已连接')).toBeNull();
+
+    // Initial resize frame sent with clamped bounds
+    await waitFor(() => {
+      const sentFrames = wsInstances[0]!.send.mock.calls.map(([raw]) => JSON.parse(String(raw)));
+      expect(sentFrames).toContainEqual(
+        expect.objectContaining({
+          type: 'resize',
+          cols: expect.any(Number),
+          rows: expect.any(Number),
+        }),
+      );
+    });
+    expect(clampTerminalDimensions(5, 1)).toEqual({ cols: 10, rows: 4 });
+    expect(clampTerminalDimensions(999, 999)).toEqual({ cols: 500, rows: 200 });
+
+    // Raw ANSI output rendered cleanly via xterm.js without leaking raw escape sequences
+    await waitFor(() => {
+      const text = document.querySelector('.container-terminal-surface')?.textContent ?? '';
+      expect(text).toContain('root@dvwa:/#');
+      expect(text).not.toContain('[1;34m');
+    });
+
+    // Unexpected close allows pressing Enter inside xterm to reconnect cleanly
+    wsInstances[0]!.onclose?.({ code: 1006, reason: '' });
+    const helperTextarea = document.querySelector('.xterm-helper-textarea') as HTMLTextAreaElement | null;
+    expect(helperTextarea).toBeTruthy();
+    fireEvent.keyDown(helperTextarea!, { key: 'Enter', keyCode: 13 });
+    await waitFor(() => expect(wsConstructorSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it('formats concise container image dropdown labels without duplicated host:port parentheses and disambiguates only on collision', () => {
+    const unique = buildContainerImageSelectOptions([
+      {
+        id: 'img-1',
+        registryUrl: '10.37.129.2:5050',
+        repository: 'lab/alpine-web',
+        tag: 'v1',
+        imageReference: '10.37.129.2:5050/lab/alpine-web:v1',
+        displayName: 'lab/alpine-web:v1',
+      },
+      {
+        id: 'img-2',
+        registryUrl: 'registry.local',
+        repository: 'labs/dvwa',
+        tag: 'latest',
+        imageReference: 'registry.local/labs/dvwa:latest',
+        displayName: 'DVWA',
+      },
+    ]);
+    expect(unique).toEqual([
+      { label: 'lab/alpine-web:v1', value: '10.37.129.2:5050/lab/alpine-web:v1' },
+      { label: 'DVWA · labs/dvwa:latest', value: 'registry.local/labs/dvwa:latest' },
+    ]);
+
+    const colliding = buildContainerImageSelectOptions([
+      {
+        id: 'img-a',
+        registryUrl: '10.37.129.2:5050',
+        repository: 'lab/alpine-web',
+        tag: 'v1',
+        imageReference: '10.37.129.2:5050/lab/alpine-web:v1',
+        displayName: 'lab/alpine-web:v1',
+      },
+      {
+        id: 'img-b',
+        registryUrl: 'harbor.corp:5000',
+        repository: 'lab/alpine-web',
+        tag: 'v1',
+        imageReference: 'harbor.corp:5000/lab/alpine-web:v1',
+        displayName: 'lab/alpine-web:v1',
+      },
+    ]);
+    expect(colliding).toEqual([
+      { label: 'lab/alpine-web:v1 · 10.37.129.2:5050', value: '10.37.129.2:5050/lab/alpine-web:v1' },
+      { label: 'lab/alpine-web:v1 · harbor.corp:5000', value: 'harbor.corp:5000/lab/alpine-web:v1' },
+    ]);
   });
 
   it('hides DNS verify button when allowDnsVerify is false and shows container terminal/proxy buttons', () => {

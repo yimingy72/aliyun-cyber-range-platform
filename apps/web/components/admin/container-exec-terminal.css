@@ -1,0 +1,50 @@
+@import "@xterm/xterm/css/xterm.css";
+
+[data-slot='dialog-content'].admin-dialog-content.container-terminal-dialog {
+  width: min(62rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  padding: 0;
+}
+
+[data-slot='dialog-content'].admin-dialog-content.container-terminal-dialog > .admin-dialog-body {
+  padding: 0;
+  overflow: hidden;
+  background: #0d1117;
+  display: flex;
+  flex-direction: column;
+}
+
+.container-terminal-surface {
+  position: relative;
+  width: 100%;
+  height: min(68dvh, 34rem);
+  min-height: 20rem;
+  padding: 10px 12px;
+  background: #0d1117;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.container-terminal-surface .xterm {
+  width: 100%;
+  height: 100%;
+}
+
+.container-terminal-surface .xterm-viewport {
+  background-color: #0d1117 !important;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 148, 158, 0.4) #0d1117;
+}
+
+@media (max-width: 640px) {
+  [data-slot='dialog-content'].admin-dialog-content.container-terminal-dialog {
+    width: calc(100vw - 1rem);
+    max-width: calc(100vw - 1rem);
+  }
+
+  .container-terminal-surface {
+    height: min(65dvh, 26rem);
+    min-height: 16rem;
+    padding: 8px;
+  }
+}

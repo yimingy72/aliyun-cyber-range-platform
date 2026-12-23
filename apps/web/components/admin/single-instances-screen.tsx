@@ -51,6 +51,7 @@ import { readAdminSession } from '../../lib/admin-auth-storage';
 import { canUseRangePermission } from '@/lib/admin-modules';
 import { cloudExpiryError, instanceTypeLookupError, minimumSystemDiskSize, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
 import { sortOpenStackFlavors } from '@/lib/openstack-flavors';
+import { buildContainerImageSelectOptions } from '@/lib/container-image-options';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { RangeActionHint } from './range-action-hint';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
@@ -3168,10 +3169,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     disabled={containerCreateBusy}
                     emptyOptionLabel="请选择容器镜像"
                     value={containerCreateForm.image}
-                    options={containerImages.map((img) => ({
-                      label: `${img.displayName || `${img.repository}:${img.tag}`} (${img.imageReference})`,
-                      value: img.imageReference,
-                    }))}
+                    options={buildContainerImageSelectOptions(containerImages)}
                     onValueChange={(value) => setContainerCreateForm((prev) => ({ ...prev, image: value }))}
                   />
                 ) : (

@@ -228,6 +228,8 @@ export interface DockerExecCreateOptions {
   workingDir?: string;
   env?: Record<string, string>;
   tty?: boolean;
+  /** Initial PTY dimensions as [rows, cols] per Docker Engine API ConsoleSize. */
+  consoleSize?: [number, number];
   privileged?: boolean;
   hostPlacement?: ContainerHostPlacement;
 }

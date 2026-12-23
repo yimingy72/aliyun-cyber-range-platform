@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 
 import type {
   ContainerExecBridgeTransport,
@@ -83,6 +83,7 @@ export interface ActiveContainerExecSession {
 
 @Injectable()
 export class ContainerExecTerminalService {
+  private readonly logger = new Logger(ContainerExecTerminalService.name);
   private readonly secretKey: Buffer;
   private readonly defaultTtlSeconds: number;
   private readonly defaultIdleTimeoutMs: number;
@@ -389,6 +390,11 @@ export class ContainerExecTerminalService {
         user: payload.user,
         tty: true,
         privileged: false,
+        env: {
+          TERM: 'xterm-256color',
+          COLORTERM: 'truecolor',
+        },
+        consoleSize: [24, 80],
       });
       if (closed) {
         request.onClosed?.('client_disconnected_during_handshake');
@@ -557,24 +563,24 @@ export class ContainerExecTerminalService {
       if (message.type === 'resize') {
         if (
           Number.isInteger(message.cols) &&
-          message.cols >= 1 &&
+          message.cols >= 10 &&
           message.cols <= 500 &&
           Number.isInteger(message.rows) &&
-          message.rows >= 1 &&
-          message.rows <= 500
+          message.rows >= 4 &&
+          message.rows <= 200
         ) {
-          void dockerClient.resizeExec(exec.id, message.cols, message.rows).catch(() => {
-            sendServerMessage({
-              type: 'error',
-              code: 'RESIZE_FAILED',
-              message: 'Failed to resize terminal.',
-            });
+          void dockerClient.resizeExec(exec.id, message.cols, message.rows).catch((error: unknown) => {
+            this.logger.warn(
+              `Container exec resize failed for session ${sessionId} (${message.cols}x${message.rows}): ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
           });
         } else {
           sendServerMessage({
             type: 'error',
             code: 'INVALID_RESIZE',
-            message: 'Resize dimensions must be integers between 1 and 500.',
+            message: 'Resize dimensions must be integers (cols 10..500, rows 4..200).',
           });
         }
         return;
