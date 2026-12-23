@@ -64,14 +64,7 @@ function learnerColumns(embedded: boolean, canSelect: boolean): readonly AdminDa
       { id: 'actions', label: '操作', priority: 'primary', width: '30%', minWidth: '9.25rem' },
     ];
   }
-  return canSelect ? [
-    { id: 'selected', label: '选择', priority: 'primary', width: '4%', minWidth: '2.25rem' },
-    { id: 'name', label: '用户名', priority: 'primary', width: '24%', minWidth: '6.5rem' },
-    { id: 'classes', label: '所属班级', priority: 'secondary', width: '28%', minWidth: '9.5rem' },
-    { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '18%', minWidth: '10.5rem', align: 'left' },
-    { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '4rem' },
-    { id: 'actions', label: '操作', priority: 'primary', width: '16%', minWidth: '8rem' },
-  ] : [
+  return [
     { id: 'name', label: '用户名', priority: 'primary', width: '26%', minWidth: '6.5rem' },
     { id: 'classes', label: '所属班级', priority: 'secondary', width: '30%', minWidth: '9.5rem' },
     { id: 'expiresAt', label: '到期时间', priority: 'secondary', width: '18%', minWidth: '10.5rem', align: 'left' },
@@ -300,11 +293,9 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       controller?.abort();
     };
   }, [exportAllowed, classFilter, statusFilter, search, session.sessionGeneration]);
-  const canReset = writableWorkspace && (embedded
-    ? hasTeachingPermission(profile, 'teaching.learner.reset_password', workspaceId, routeClassId)
-    : hasTeachingPermission(profile, 'teaching.learner.reset_password', workspaceId)
-      || classes.some(row => hasTeachingPermission(profile, 'teaching.learner.reset_password', workspaceId, row.id)));
-  const canSelect = canReset || canExport;
+  const canReset = embedded && writableWorkspace
+    && hasTeachingPermission(profile, 'teaching.learner.reset_password', workspaceId, routeClassId);
+  const canSelect = embedded && (canReset || canExport);
   const resettable = (learner: ManagedLearner) => learner.accountActions?.allowedActions.resetPassword === true
     && Number.isSafeInteger(learner.accountActions.identityVersion) && Number.isSafeInteger(learner.accountActions.credentialVersion);
   const exportable = (learner: ManagedLearner) => canExport && learnerAccountState(learner) === 'active' && learner.accountActions?.blockedReason === null
@@ -383,9 +374,9 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
         <Select value={statusFilter} onValueChange={value => updateFilters({ [statusKey]: value })}><SelectTrigger aria-label="学员账号状态" className="w-28"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">所有状态</SelectItem><SelectItem value="active">有效</SelectItem><SelectItem value="disabled">已停用</SelectItem></SelectContent></Select>
       </div>
     </div>;
-  const pageCheckbox = <Checkbox aria-label="全选本页可操作学员" title="全选本页可操作学员" checked={pageChecked}
+  const pageCheckbox = canSelect ? <Checkbox aria-label="全选本页可操作学员" title="全选本页可操作学员" checked={pageChecked}
     disabled={exporting || Boolean(listError) || !pageTargets.length || selected.length >= 500 && pageChecked !== true}
-    onCheckedChange={value => togglePage(value === true)} />;
+    onCheckedChange={value => togglePage(value === true)} /> : null;
   const visibleColumns = learnerColumns(embedded, canSelect)
     .map(column => column.id === 'selected' ? { ...column, header: pageCheckbox } : column);
   if (awaitingClass) return null;
@@ -508,7 +499,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
         : <AdminDataTableState columns={tableColumns} title={filtered ? '没有符合筛选条件的学员' : '还没有学员'} description={filtered ? '请调整搜索或筛选条件。' : undefined} variant="empty" />}
       </>}
     </AdminDataTable></AdminPaginatedList>
-    {selectionOpen ? <AdminDialog open title={`已选 ${selected.length} 名学员`} onOpenChange={open => { if (!open) setSelectionOpen(false); }} footer={<Button variant="outline" onClick={() => setSelectionOpen(false)}>关闭</Button>}>
+    {canSelect && selectionOpen ? <AdminDialog open title={`已选 ${selected.length} 名学员`} onOpenChange={open => { if (!open) setSelectionOpen(false); }} footer={<Button variant="outline" onClick={() => setSelectionOpen(false)}>关闭</Button>}>
       <ul className="grid max-h-80 gap-2 overflow-y-auto">{selected.map(learner => <li key={learner.id} className="flex items-center justify-between gap-3 text-sm">
         <span className="min-w-0 break-all">{learner.username} · {learner.classes.find(item => item.current !== false && !item.removedAt)?.name || '待分班'}</span>
         {mixedActions && <span className="ms-auto shrink-0 text-xs text-muted-foreground">
@@ -648,7 +639,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       onClose={() => setHistoryOperation(null)}
       onCreated={refreshMembership}
     /> : null}
-    {resetOpen && session.token && workspaceId ? <TeachingPasswordResetDialog learners={resetTargets} returnTo={returnTo} actorId={profile?.id} token={session.token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin}
+    {canReset && resetOpen && session.token && workspaceId ? <TeachingPasswordResetDialog learners={resetTargets} returnTo={returnTo} actorId={profile?.id} token={session.token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin}
       onClose={() => { setResetOpen(false); void refreshMembership(); }} onAccepted={() => { setSelected(values => values.filter(learner => !resetTargets.some(target => target.id === learner.id))); void refreshMembership(); }}
       onRevoked={() => { setSelected([]); setError('账号管理范围已变化，请重新加载学员列表。'); }} /> : null}
     {accountTarget && session.token && workspaceId ? <TeachingLearnerAccountDialog key={`${accountTarget.learner.id}:${accountTarget.action}`} learner={accountTarget.learner} action={accountTarget.action} actorId={profile?.id} token={session.token} workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} returnFocusId={accountTarget.returnFocusId} onClose={() => setAccountTarget(null)} onChanged={async result => { await refreshMembership(); if (active()) { setNotice(result.message); setNoticeTone(result.state === 'completed' ? 'success' : result.state === 'failed' ? 'error' : 'warning'); } }} onRevoked={() => { setError('账号管理范围已变化，请重新加载学员列表。'); }} /> : null}

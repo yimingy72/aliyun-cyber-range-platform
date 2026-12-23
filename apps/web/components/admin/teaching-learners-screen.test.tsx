@@ -277,14 +277,25 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
 });
 
 
-describe('UI01 active batch reset list entry', () => {
-  it('retains exact selected learners across server pages and confirms their full names and classes', async () => {
+describe('UI01 learner list selection boundaries', () => {
+  it('omits row selection checkboxes and bulk action bar on the standalone learners management screen', async () => {
+    render(<TeachingLearnersScreen />);
+    await screen.findByRole('button', { name: '中文学员' });
+    const table = screen.getByRole('table', { name: '学员列表' });
+    expect(within(table).getAllByRole('columnheader').map(header => header.textContent?.trim())).toEqual(['用户名', '所属班级', '到期时间', '状态', '操作']);
+    expect(within(table).queryByRole('columnheader', { name: '选择' })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('group', { name: '学员批量操作' })).toBeNull();
+  });
+
+  it('retains exact selected learners across server pages in embedded class view and confirms their full names and classes', async () => {
+    mocks.route.path = '/admin/teaching/classes/class-a';
     const second = { ...learner, id: 'learner-b', username: '第二页学员' };
     mocks.learners.mockResolvedValueOnce({ items: [learner], total: 26, page: 1, pageSize: 25 });
-    const view = render(<TeachingLearnersScreen />);
+    const view = render(<TeachingLearnersScreen routeClassId={classA.id} embedded />);
     fireEvent.click(await screen.findByRole('checkbox', { name: '选择中文学员' }));
     mocks.learners.mockResolvedValueOnce({ items: [second], total: 26, page: 2, pageSize: 25 });
-    mocks.route.query = 'page=2'; view.rerender(<TeachingLearnersScreen />);
+    mocks.route.query = 'learnerPage=2'; view.rerender(<TeachingLearnersScreen routeClassId={classA.id} embedded />);
     fireEvent.click(await screen.findByRole('checkbox', { name: '选择第二页学员' }));
     expect(screen.getByText('已选 2 人')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '批量重置密码' }));
@@ -293,18 +304,20 @@ describe('UI01 active batch reset list entry', () => {
     expect(table.getAllByText(classA.name)).toHaveLength(2);
   });
 
-  it('selects only rows with the server reset action and both versions, then clears selection on actual identity changes', async () => {
+  it('selects only rows with the server reset action and both versions in embedded class view, then clears selection on actual identity changes', async () => {
+    mocks.route.path = '/admin/teaching/classes/class-a';
+    teacher.permissionGrants![0].permissions = ['teaching.class.read', 'teaching.class.manage', 'iam.user.create_learner', 'teaching.learner.reset_password'];
     const denied = { ...learner, id: 'denied', username: '只读学员', accountActions: { ...accountActions, allowedActions: { ...accountActions.allowedActions, resetPassword: false } } };
     const old = { ...learner, id: 'old', username: '待刷新版本学员', accountActions: { ...accountActions, credentialVersion: undefined } };
     mocks.learners.mockResolvedValue({ items: [learner, denied, old], total: 3, page: 1, pageSize: 25 });
-    const view = render(<TeachingLearnersScreen />);
+    const view = render(<TeachingLearnersScreen routeClassId={classA.id} embedded />);
     await screen.findByRole('button', { name: learner.username });
     expect((screen.getByRole('checkbox', { name: '选择只读学员' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('checkbox', { name: '选择待刷新版本学员' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('group', { name: '学员批量操作' })).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: '全选本页可操作学员' }));
     expect(screen.getByText('已选 1 人')).toBeTruthy();
-    mocks.session.profile.id = 'other-user'; view.rerender(<TeachingLearnersScreen />);
+    mocks.session.profile.id = 'other-user'; view.rerender(<TeachingLearnersScreen routeClassId={classA.id} embedded />);
     expect(screen.queryByRole('group', { name: '学员批量操作' })).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
