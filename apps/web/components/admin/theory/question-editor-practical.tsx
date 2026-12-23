@@ -40,67 +40,99 @@ export function PracticalSubquestions({
           </Button>
         )}
       </div>
-      <div className={styles.flagColumns} aria-hidden="true">
-        <span>小题</span><span>正确答案</span><span>分值</span>
-      </div>
-      {value.map((sub, index) => {
-        const label = `Flag ${index + 1}`;
-        return (
-          <div key={sub.id} className={styles.flagItem}>
-            {sub.prompt && sub.prompt !== label && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{sub.prompt}</p>}
-            <div className={styles.flagColumns}>
-              <div className="text-sm">
-                <label htmlFor={`flag-${sub.id}`}>{label}</label> <span className={styles.compactLabel} aria-hidden="true">正确答案</span>
+      <div className={styles.flagTable}>
+        <div className={styles.flagColumns} data-readonly={readonly || undefined} aria-hidden="true">
+          <span>小题</span>
+          <span>小题说明</span>
+          <span>正确答案</span>
+          <span className="text-center">分值</span>
+          {!readonly && <span />}
+        </div>
+        {value.map((sub, index) => {
+          const label = `Flag ${index + 1}`;
+          const answerValue = sub.answers[0] ?? '';
+          const multilineAnswer = answerValue.includes('\n');
+          return (
+            <div key={sub.id} className={styles.flagItem}>
+              <div className={styles.flagColumns} data-readonly={readonly || undefined}>
+                <label htmlFor={`flag-${sub.id}`} className={styles.flagIndex}>{label}</label>
+                <div className={styles.flagPromptCell}>
+                  <span className={styles.compactLabel} aria-hidden="true">小题说明</span>
+                  <Input
+                    id={`flag-prompt-${sub.id}`}
+                    aria-label={`${label} 小题说明`}
+                    maxLength={500}
+                    placeholder={`可选，默认 ${label}`}
+                    value={sub.prompt}
+                    onChange={(event) => update(sub.id, { prompt: event.target.value })}
+                  />
+                </div>
+                <div className={styles.flagAnswerCell}>
+                  <span className={styles.compactLabel} aria-hidden="true">正确答案</span>
+                  {multilineAnswer ? (
+                    <Textarea
+                      id={`flag-${sub.id}`}
+                      className="resize-none font-mono"
+                      rows={2}
+                      required
+                      maxLength={2000}
+                      value={answerValue}
+                      onChange={(event) => update(sub.id, { answers: [event.target.value, ...sub.answers.slice(1)] })}
+                    />
+                  ) : (
+                    <Input
+                      id={`flag-${sub.id}`}
+                      className="font-mono"
+                      required
+                      maxLength={2000}
+                      value={answerValue}
+                      onChange={(event) => update(sub.id, { answers: [event.target.value, ...sub.answers.slice(1)] })}
+                    />
+                  )}
+                </div>
+                <div className={styles.flagPointsCell}>
+                  <span className={styles.compactLabel} aria-hidden="true">分值</span>
+                  <Input
+                    id={`flag-points-${sub.id}`}
+                    aria-label={`${label} 分数`}
+                    required
+                    type="number"
+                    min=".01"
+                    max="10000"
+                    step=".01"
+                    className="text-center font-mono tabular-nums"
+                    value={sub.points}
+                    onChange={(event) => update(sub.id, { points: event.target.value })}
+                  />
+                </div>
+                {!readonly && (
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    className={styles.flagRemoveButton}
+                    aria-label={`移除 ${label}`}
+                    disabled={value.length === 1}
+                    onClick={() => onChange(value.filter((item) => item.id !== sub.id))}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                )}
               </div>
-              <Textarea
-                id={`flag-${sub.id}`}
-                className="font-mono"
-                rows={1}
-                required
-                maxLength={2000}
-                value={sub.answers[0]}
-                onChange={(event) => update(sub.id, { answers: [event.target.value, ...sub.answers.slice(1)] })}
-              />
-              <span className={styles.compactLabel} aria-hidden="true">分值</span>
-              <Input
-                id={`flag-points-${sub.id}`}
-                aria-label={`${label} 分数`}
-                required
-                type="number"
-                min=".01"
-                max="10000"
-                step=".01"
-                className="text-right font-mono tabular-nums"
-                value={sub.points}
-                onChange={(event) => update(sub.id, { points: event.target.value })}
-              />
-              {!readonly && (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className="size-8"
-                  aria-label={`移除 ${label}`}
-                  disabled={value.length === 1}
-                  onClick={() => onChange(value.filter((item) => item.id !== sub.id))}
-                >
-                  <Trash2 aria-hidden="true" />
-                </Button>
+              {sub.answers.length > 1 && (
+                <details className={styles.flagEquivalents}>
+                  <summary>已有等价答案（{sub.answers.length - 1}）</summary>
+                  {sub.answers.slice(1).map((answer, i) => (
+                    <pre key={i} className="whitespace-pre-wrap break-all font-mono">
+                      {answer}
+                    </pre>
+                  ))}
+                </details>
               )}
             </div>
-            {sub.answers.length > 1 && (
-              <details className="text-sm">
-                <summary>已有等价答案（{sub.answers.length - 1}）</summary>
-                {sub.answers.slice(1).map((answer, i) => (
-                  <pre key={i} className="whitespace-pre-wrap break-all font-mono">
-                    {answer}
-                  </pre>
-                ))}
-              </details>
-            )}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </section>
   );
 }

@@ -2355,8 +2355,8 @@ button.admin-page-header-metric[aria-pressed="true"] {
   padding: 0;
   overflow: hidden;
   border-radius: 8px;
-  border-color: #dfe6ee;
-  box-shadow: 0 18px 42px rgba(31, 45, 72, 0.18);
+  border-color: var(--border);
+  box-shadow: 0 20px 44px -12px rgb(15 23 42 / 18%), 0 2px 8px rgb(15 23 42 / 6%);
 }
 
 .admin-dialog-size-compact {
@@ -2369,31 +2369,96 @@ button.admin-page-header-metric[aria-pressed="true"] {
 
 .admin-dialog-header {
   min-width: 0;
-  gap: 6px;
-  padding: 16px 48px 12px 20px;
+  min-height: 48px;
+  justify-content: center;
+  gap: 4px;
+  padding: 14px 52px 12px 20px;
   border-bottom: 1px solid var(--border);
 }
 
 .admin-dialog-header [data-slot='dialog-title'] {
-  color: #1f2f49;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--foreground);
+}
+
+.admin-dialog-header [data-slot='dialog-description'] {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.admin-dialog-content > [data-slot='dialog-close'] {
+  top: 10px;
+  right: 12px;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.admin-dialog-content > [data-slot='dialog-close']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--foreground);
 }
 
 .admin-dialog-body {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 16px 20px;
+  padding: 18px 20px;
 }
 
 .admin-dialog-footer {
-  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 52px;
   padding: 12px 20px;
   border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+}
+
+.admin-dialog-content:not(:has(.admin-dialog-body)) > .admin-dialog-header {
+  gap: 8px;
+  padding: 18px 52px 16px 20px;
+  border-bottom: 0;
   background: var(--card);
 }
 
 .admin-dialog-header + .admin-dialog-footer {
-  border-top: 0;
+  border-top: 1px solid var(--border);
+}
+
+.admin-dialog-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 16px;
+  row-gap: 8px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--muted) 58%, var(--card));
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.admin-dialog-summary dt {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.admin-dialog-summary dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--foreground);
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .template-switch-cidr-block {

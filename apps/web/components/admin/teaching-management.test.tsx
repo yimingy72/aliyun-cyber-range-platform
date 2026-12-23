@@ -123,7 +123,7 @@ describe('M03 learner management', () => {
     await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.any(String), 'token', 'a', expect.objectContaining({ username: 'student02', displayName: 'student02', password: 'custom-password', expectedVersion: 3 }), expect.objectContaining({ workspaceId: 'space-a' })));
     await screen.findByDisplayValue('new-secret');
     expect(screen.queryByRole('button', { name: '刷新开通状态' })).toBeNull();
-    expect(screen.getByText(completed.id).closest('details')).toHaveProperty('open', false);
+    expect(screen.queryByText(completed.id)).toBeNull();
     expect(mocks.credential).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
     expect(screen.queryByDisplayValue('new-secret')).toBeNull();

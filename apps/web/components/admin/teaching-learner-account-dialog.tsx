@@ -260,7 +260,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
                   void submit();
                 }}
               >
-                {loading ? <p role="status" className="text-xs text-muted-foreground">正在核验账号权限…</p> : null}
+                {loading ? <p role="status" className="text-xs text-muted-foreground">正在加载…</p> : null}
                 {!loading && !capabilities?.allowedActions.resetPassword ? (
                   <AdminNotice
                     tone="warning"
@@ -329,7 +329,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
                       }}
                     />
                   ) : (
-                    <p className="text-sm text-muted-foreground">密码已重置，原会话已退出。当前账号无密码查看权限。</p>
+                    <p className="text-sm text-muted-foreground">密码已重置，当前账号无密码查看权限。</p>
                   )}
                 </div>
               ) : resetInProgress ? (
@@ -433,7 +433,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
 
   const title = operation ? '学员账号操作回执' : `${learnerAccountActionLabels[action]}学员账号`;
   return <>
-    <AdminDialog open title={title} pending={busy} returnFocusId={returnFocusId} onOpenChange={open => { if (!open) draft.close(); }} footer={<>
+    <AdminDialog open size={operation ? 'standard' : 'compact'} title={title} pending={busy} returnFocusId={returnFocusId} onOpenChange={open => { if (!open) draft.close(); }} footer={<>
       <Button variant="outline" disabled={busy} onClick={draft.close}>
         {operation || operationId.current || revoked ? '关闭' : '取消'}
       </Button>
@@ -443,26 +443,41 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
         onClick={() => void submit()}
       >确认{learnerAccountActionLabels[action]}</Button> : null}
     </>}>
-      <div className="grid gap-4">
+      <div className="grid gap-3.5">
         {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
         {!operation && !revoked ? <>
-          <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-2 text-sm">
-            <dt>用户名</dt><dd className="break-all">{learner?.username}</dd>
+          <dl className="admin-dialog-summary">
+            <dt>用户名</dt><dd className="font-mono">{learner?.username}</dd>
             <dt>当前班级</dt><dd>{currentClass?.name || '待分班'}</dd>
           </dl>
-          {loading ? <p role="status" className="text-sm">正在核验账号操作权限…</p> : null}
-          {!loading && !capabilities?.allowedActions[action] ? <AdminNotice tone="warning">
-            {capabilities?.blockedReason || '账号状态或权限已变化，请重新核验。'}
-          </AdminNotice> : null}
-          {!loading && !operationId.current ? <Button variant="outline" disabled={busy} onClick={() => void loadActions()}>
-            重新核验账号
-          </Button> : null}
-          {action === 'disable' ? <p className="text-sm">禁用后立即收回登录权限，历史记录保留。</p> : null}
-          {action === 'enable' ? <p className="text-sm">确认启用该学员账号？</p> : null}
-          {action === 'delete' && capabilities ? <div className="grid gap-1.5 text-sm" aria-label="删除账号影响">
-            <p>删除后无法登录，历史答卷与成绩保留。</p>
-            <p className="text-xs text-muted-foreground">进行中活动 {capabilities.deleteImpact.activities === null ? '待核验' : `${capabilities.deleteImpact.activities} 项`} · 关联环境 {capabilities.deleteImpact.environments === null ? '待核验' : `${capabilities.deleteImpact.environments} 个`}</p>
-          </div> : null}
+          {loading ? <p role="status" className="text-xs text-muted-foreground">正在加载…</p> : null}
+          {!loading && !capabilities?.allowedActions[action] ? (
+            <AdminNotice
+              tone="warning"
+              actions={!operationId.current ? (
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void loadActions()}>
+                  重新核验账号
+                </Button>
+              ) : undefined}
+            >
+              {capabilities?.blockedReason || '账号状态或权限已变化，请重新核验。'}
+            </AdminNotice>
+          ) : null}
+          {action === 'disable' ? <p className="text-sm leading-relaxed text-muted-foreground">禁用后该学员无法登录，历史记录保留。</p> : null}
+          {action === 'enable' ? <p className="text-sm leading-relaxed text-foreground">确认启用该学员账号？</p> : null}
+          {action === 'delete' && capabilities ? (
+            <AdminNotice tone="warning" aria-label="删除账号影响">
+              <p>删除后账号不可恢复，历史答卷与成绩保留。</p>
+              {(capabilities.deleteImpact.activities !== null || capabilities.deleteImpact.environments !== null) ? (
+                <p className="mt-1 text-xs opacity-90">
+                  {[
+                    capabilities.deleteImpact.activities !== null ? `进行中活动 ${capabilities.deleteImpact.activities} 项` : null,
+                    capabilities.deleteImpact.environments !== null ? `关联环境 ${capabilities.deleteImpact.environments} 个` : null,
+                  ].filter(Boolean).join(' · ')}
+                </p>
+              ) : null}
+            </AdminNotice>
+          ) : null}
         </> : null}
         {unconfirmed && operationId.current ? <AdminNotice tone="warning">
           提交结果尚未确认，请核验原操作。
@@ -473,24 +488,35 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
           核验原操作
         </Button> : null}
         {!operation && canResendOriginal && !revoked ? <div className="grid gap-2">
-          <p className="text-sm">服务端尚未查询到原操作，可重新发送本次已确认的原请求。关闭窗口后，本机不再保留请求中的密码。</p>
+          <p className="text-sm">服务端尚未查询到原操作，可重新发送本次已确认的原请求。{action === 'resetPassword' ? '关闭窗口后，本机不再保留请求中的密码。' : ''}</p>
           <Button variant="outline" disabled={busy} onClick={() => void run(sendOriginal, true)}>重新发送原请求</Button>
         </div> : null}
         {operation ? <>
           <AdminNotice tone={operation.state === 'completed' ? 'success' : operation.state === 'failed' ? 'error' : 'warning'}>
             {operation.message}
           </AdminNotice>
-          <p className="text-xs text-muted-foreground">操作编号 <span className="break-all font-mono">{operation.id}</span></p>
-          {operation.actors || operation.credentialDelivery ? <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2 text-sm" aria-label="账号操作归属">
-            <dt>发起人</dt><dd className="break-words">{actorLabel(operation.actors?.initiator)}</dd>
-            <dt>后续处理</dt><dd className="break-words">{operation.actors?.recovery ? actorLabel(operation.actors.recovery) : '尚无后续处理'}</dd>
+          {(operation.state !== 'completed' || operation.requiresReview) ? (
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer">操作编号</summary>
+              <p className="mt-1 break-all font-mono">{operation.id}</p>
+            </details>
+          ) : null}
+          {(operation.actors || operation.credentialDelivery) && (operation.actors?.recovery || operation.state !== 'completed') ? <dl className="admin-dialog-summary" aria-label="账号操作归属">
+            <dt>发起人</dt><dd>{actorLabel(operation.actors?.initiator)}</dd>
+            <dt>后续处理</dt><dd>{operation.actors?.recovery ? actorLabel(operation.actors.recovery) : '尚无后续处理'}</dd>
           </dl> : null}
-          {operation.type === 'learner_delete' ? <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2 text-sm" aria-label="账号删除分项结果">
-            <dt>登录账号</dt><dd>{operation.accountDeletedAt ? '已删除' : '删除结果待确认'}</dd>
+          {operation.type === 'learner_delete' ? <dl className="admin-dialog-summary" aria-label="账号删除分项结果">
+            {!(operation.state === 'completed' && operation.accountDeletedAt) ? (
+              <><dt>登录账号</dt><dd>{operation.accountDeletedAt ? '已删除' : '删除结果待确认'}</dd></>
+            ) : null}
             <dt>班级关系</dt><dd>{operation.effects?.enrollment === 'closed' ? '已关闭' : '待核验'}</dd>
             <dt>历史记录</dt><dd>保留</dd>
-            <dt>活动与答卷</dt><dd>{operation.effects?.activities == null ? '处置结果未核验' : `${operation.effects.activities} 项`}</dd>
-            <dt>资源回收</dt><dd>{operation.effects?.resourceRecovery === 'not_integrated' ? '未确认释放' : operation.effects?.resourceRecovery || '待核验'}</dd>
+            {operation.effects?.activities != null ? (
+              <><dt>活动与答卷</dt><dd>{`${operation.effects.activities} 项`}</dd></>
+            ) : null}
+            {operation.effects?.resourceRecovery && operation.effects.resourceRecovery !== 'not_integrated' ? (
+              <><dt>资源回收</dt><dd>{operation.effects.resourceRecovery}</dd></>
+            ) : null}
           </dl> : null}
           {operation.credentialRecoveryRequired ? <AdminNotice tone="warning">
             {operation.passwordResetBatchId && operation.stage === 'awaiting_validation'
@@ -506,28 +532,33 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
             hint="留空重新生成随机密码，成功后可直接查看或复制。"
             onChange={setPassword}
           /> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" disabled={busy || revoked}
-              onClick={() => void run(signal => fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}>
-              刷新操作状态
-            </Button>
-            {operation.allowedActions.retry && !operation.credentialRecoveryRequired ? <Button variant="outline" disabled={busy || revoked}
-              onClick={() => void run(signal => retryTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}>
-              重试原操作
-            </Button> : null}
-            {operation.allowedActions.reconcile && operation.updatedAt && !operation.credentialRecoveryRequired && !createReconciliation ? <Button variant="outline" disabled={busy || revoked}
-              onClick={() => void run(signal => reconcileTeachingLearnerOperation(base, token, operation.id, { expectedUpdatedAt: operation.updatedAt! }, { workspaceId, signal }))}>
-              核验原身份并继续
-            </Button> : null}
-            {operation.allowedActions.regenerateCredential && operation.credentialRecoveryRequired && operation.updatedAt ? <Button
-              disabled={busy || revoked || Boolean(passwordError)} onClick={() => {
-                void run(signal => reconcileTeachingLearnerOperation(base, token, operation.id,
-                  { expectedUpdatedAt: operation.updatedAt!, resetExpiredCredential: true, ...(password ? { password } : {}) },
-                  { workspaceId, signal }), true);
-              }}>
-              重新生成密码并继续
-            </Button> : null}
-          </div>
+          {(!['completed', 'failed', 'superseded'].includes(operation.state)
+            || (operation.allowedActions.retry && !operation.credentialRecoveryRequired)
+            || (operation.allowedActions.reconcile && operation.updatedAt && !operation.credentialRecoveryRequired && !createReconciliation)
+            || (operation.allowedActions.regenerateCredential && operation.credentialRecoveryRequired && operation.updatedAt)) ? (
+            <div className="flex flex-wrap gap-2">
+              {!['completed', 'failed', 'superseded'].includes(operation.state) ? <Button variant="outline" disabled={busy || revoked}
+                onClick={() => void run(signal => fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}>
+                刷新操作状态
+              </Button> : null}
+              {operation.allowedActions.retry && !operation.credentialRecoveryRequired ? <Button variant="outline" disabled={busy || revoked}
+                onClick={() => void run(signal => retryTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal }))}>
+                重试原操作
+              </Button> : null}
+              {operation.allowedActions.reconcile && operation.updatedAt && !operation.credentialRecoveryRequired && !createReconciliation ? <Button variant="outline" disabled={busy || revoked}
+                onClick={() => void run(signal => reconcileTeachingLearnerOperation(base, token, operation.id, { expectedUpdatedAt: operation.updatedAt! }, { workspaceId, signal }))}>
+                核验原身份并继续
+              </Button> : null}
+              {operation.allowedActions.regenerateCredential && operation.credentialRecoveryRequired && operation.updatedAt ? <Button
+                disabled={busy || revoked || Boolean(passwordError)} onClick={() => {
+                  void run(signal => reconcileTeachingLearnerOperation(base, token, operation.id,
+                    { expectedUpdatedAt: operation.updatedAt!, resetExpiredCredential: true, ...(password ? { password } : {}) },
+                    { workspaceId, signal }), true);
+                }}>
+                重新生成密码并继续
+              </Button> : null}
+            </div>
+          ) : null}
           {createReconciliation && operation.allowedActions.reconcile && isPlatformAdmin ? <section className="grid gap-3 border-t border-border pt-3" aria-label="核验学员身份">
             <p className="text-sm">请核对身份服务中的原用户名与身份编号，再继续本次原操作。</p>
             <p className="break-all font-mono text-xs">{operation.reconciliation?.username}</p>

@@ -145,7 +145,7 @@ export function OpenStackGlancePropertyFields({
         </div>
       </div>
 
-      <div className="grid gap-2.5 sm:grid-cols-3">
+      <div className={showOsType ? 'grid gap-2.5 sm:grid-cols-3' : 'grid gap-2.5 sm:grid-cols-6'}>
         {showOsType ? (
           <div className="grid min-w-0 gap-1">
             <Label htmlFor="glance-os-type" className="text-xs">os_type</Label>
@@ -164,7 +164,7 @@ export function OpenStackGlancePropertyFields({
           </div>
         ) : null}
 
-        <div className="grid min-w-0 gap-1">
+        <div className={showOsType ? 'grid min-w-0 gap-1' : 'grid min-w-0 gap-1 sm:col-span-2'}>
           <Label htmlFor="glance-disk-bus" className="text-xs">磁盘总线（hw_disk_bus）</Label>
           <AdminSelectField
             id="glance-disk-bus"
@@ -183,7 +183,7 @@ export function OpenStackGlancePropertyFields({
           />
         </div>
 
-        <div className="grid min-w-0 gap-1">
+        <div className={showOsType ? 'grid min-w-0 gap-1' : 'grid min-w-0 gap-1 sm:col-span-2'}>
           <Label htmlFor="glance-vif-model" className="text-xs">网卡型号（hw_vif_model）</Label>
           <AdminSelectField
             id="glance-vif-model"
@@ -201,7 +201,7 @@ export function OpenStackGlancePropertyFields({
           />
         </div>
 
-        <div className="grid min-w-0 gap-1">
+        <div className={showOsType ? 'grid min-w-0 gap-1' : 'grid min-w-0 gap-1 sm:col-span-2'}>
           <Label htmlFor="glance-machine-type" className="text-xs">机型架构（hw_machine_type）</Label>
           <AdminSelectField
             id="glance-machine-type"
@@ -218,7 +218,7 @@ export function OpenStackGlancePropertyFields({
           />
         </div>
 
-        <div className="grid min-w-0 gap-1">
+        <div className={showOsType ? 'grid min-w-0 gap-1' : 'grid min-w-0 gap-1 sm:col-span-3'}>
           <Label htmlFor="glance-video-model" className="text-xs">显卡型号（hw_video_model）</Label>
           <AdminSelectField
             id="glance-video-model"
@@ -237,7 +237,7 @@ export function OpenStackGlancePropertyFields({
           />
         </div>
 
-        <div className="grid min-w-0 gap-1">
+        <div className={showOsType ? 'grid min-w-0 gap-1' : 'grid min-w-0 gap-1 sm:col-span-3'}>
           <Label htmlFor="glance-qga" className="text-xs">QEMU Guest Agent</Label>
           <AdminSelectField
             id="glance-qga"

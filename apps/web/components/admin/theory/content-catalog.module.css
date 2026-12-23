@@ -25,7 +25,7 @@
 .answerOption input:not([type='checkbox'], [type='radio']) { flex: 1; min-width: 0; }
 .answerOption input:is([type='checkbox'], [type='radio']) { accent-color: var(--primary); }
 .optionLetter { font-family: var(--font-mono,monospace); color: var(--muted-foreground); }
-.attachments { display: grid; align-content: start; gap: .25rem; min-width: 0; }
+.attachments { display: grid; align-content: start; gap: 6px; min-width: 0; }
 .draftState { align-self: center; margin-inline-end: auto; color: var(--muted-foreground); font-size: .8125rem; }
 
 .practicalDialog:global(.admin-dialog-content) { width: min(55rem, calc(100vw - 3rem)); }
@@ -40,7 +40,7 @@
 .practicalForm > label textarea { min-height: 4.5rem; }
 .formAuthor { max-width: min(12rem, 35vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); font-size: .8125rem; }
 .fieldTitle { font-size: var(--ui-font-meta); line-height: var(--ui-line-row-body); font-weight: 500; }
-.resourceField { display: grid; min-width: 0; align-content: start; gap: 5px; }
+.resourceField { display: grid; min-width: 0; align-content: start; gap: 6px; }
 .sourceSelection { display: flex; align-items: baseline; min-width: 0; gap: 8px; }
 .sourceSelection > span:first-child:not(:only-child) {
   flex: none;
@@ -48,26 +48,89 @@
   padding-inline-end: 8px;
   color: var(--muted-foreground);
 }
-.flagEditor { display: grid; min-width: 0; gap: 6px; padding-block-start: 8px; border-block-start: 1px solid var(--border); container-type: inline-size; }
+.flagEditor { display: grid; min-width: 0; gap: 8px; padding-block-start: 10px; border-block-start: 1px solid var(--border); container-type: inline-size; }
 .flagToolbar, .sourceDetailsTitle, .sourceToolbar { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 .flagToolbar h3, .sourceDetails h3 { font-size: var(--ui-font-group-title); font-weight: var(--ui-weight-section-title); }
-.flagColumns { display: grid; grid-template-columns: 3.75rem minmax(0, 1fr) 5.75rem 2rem; align-items: center; gap: 8px; }
+.flagTable {
+  display: grid;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+.flagColumns {
+  display: grid;
+  grid-template-columns: 4rem minmax(8.5rem, .85fr) minmax(0, 1.35fr) 5.25rem var(--ui-button-height, 2rem);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.flagColumns[data-readonly='true'] {
+  grid-template-columns: 4rem minmax(8.5rem, .85fr) minmax(0, 1.35fr) 5.25rem;
+}
 .flagColumns[aria-hidden] {
-  padding-block: 4px;
-  font-size: .8125rem;
+  padding: 7px 12px;
+  font-size: .75rem;
+  font-weight: 600;
   color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted) 68%, var(--card));
   border-block-end: 1px solid var(--border);
 }
-.flagColumns[aria-hidden] > :last-child { text-align: end; }
-.flagColumns textarea { min-height: 2rem; min-width: 0; }
-.flagItem { display: grid; min-width: 0; gap: 4px; }
-.flagItem + .flagItem { border-block-start: 1px solid var(--border); padding-block-start: 6px; }
+.flagItem { display: grid; min-width: 0; gap: 8px; padding: 10px 12px; }
+.flagItem + .flagItem { border-block-start: 1px solid var(--border); }
+.flagIndex {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ui-button-height, 2rem);
+  font-family: var(--font-mono, monospace);
+  font-size: .8125rem;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.flagPromptCell, .flagAnswerCell, .flagPointsCell { display: grid; min-width: 0; gap: 4px; }
+.flagPointsCell input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.flagPointsCell input[type='number']::-webkit-inner-spin-button,
+.flagPointsCell input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.flagRemoveButton {
+  width: var(--ui-button-height, 2rem);
+  height: var(--ui-button-height, 2rem);
+  min-height: var(--ui-button-height, 2rem);
+  color: var(--muted-foreground);
+}
+.flagRemoveButton:hover:not(:disabled) {
+  color: var(--destructive);
+}
+.flagEquivalents {
+  padding-inline-start: calc(4rem + 8px);
+  font-size: .8125rem;
+  color: var(--muted-foreground);
+}
+.flagEquivalents summary { cursor: pointer; }
 .compactLabel { display: none; }
-@container (width < 34rem) {
+@container (width < 40rem) {
   .flagColumns[aria-hidden] { display: none; }
-  .flagItem .flagColumns { grid-template-columns: minmax(0, 1fr) auto 6rem 2rem; }
-  .flagItem .flagColumns textarea { grid-row: 2; grid-column: 1 / -1; min-height: 4rem; }
-  .compactLabel { display: inline; font-size: .8125rem; color: var(--muted-foreground); }
+  .flagItem .flagColumns {
+    grid-template-columns: minmax(0, 1fr) 5.5rem var(--ui-button-height, 2rem);
+    align-items: end;
+  }
+  .flagItem .flagColumns[data-readonly='true'] {
+    grid-template-columns: minmax(0, 1fr) 5.5rem;
+  }
+  .flagIndex { grid-column: 1 / -1; min-height: 0; }
+  .flagPromptCell { grid-column: 1 / -1; }
+  .flagAnswerCell { grid-column: 1 / 2; }
+  .flagPointsCell { grid-column: 2 / 3; }
+  .flagRemoveButton { grid-column: 3 / 4; }
+  .flagEquivalents { padding-inline-start: 0; }
+  .compactLabel { display: block; font-size: .75rem; font-weight: 500; color: var(--muted-foreground); }
 }
 
 .sourceDialog:global(.admin-dialog-content) {

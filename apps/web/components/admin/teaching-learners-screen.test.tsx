@@ -270,7 +270,8 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('button', { name: '中文学员' })).toBeNull();
     expect(mocks.classes).toHaveBeenCalledTimes(2);
-    expect(screen.getByLabelText('账号删除分项结果').textContent).toContain('未确认释放');
+    expect(screen.getByLabelText('账号删除分项结果').textContent).toContain('已关闭');
+    expect(screen.getByLabelText('账号删除分项结果').textContent).not.toContain('未确认释放');
     expect(mocks.router.push).not.toHaveBeenCalled();
   });
 });

@@ -204,3 +204,30 @@ it('distinguishes two versions of the same template even when their labels repea
   expect(screen.queryByRole('checkbox',{name:'原文件机'})).toBeNull();
   expect((screen.getByRole('checkbox',{name:'新文件机'}) as HTMLInputElement).checked).toBe(false);
 });
+
+it('renders practical Flag prompt and single-line answer as aligned inputs and saves updated prompt', async () => {
+  const original = {
+    ...question,
+    type: 'practical' as const,
+    image: { id: 'img-1', name: 'OpenStack 容器靶机镜像' },
+    ports: [8080],
+    subquestions: [{ id: 'sub-1', prompt: '输入容器核验码', points: 50, answers: ['flag{hybrid_ok}'] }],
+    attachments: [],
+  };
+  render(<QuestionForm question={original} back="/admin/teaching/questions?category=practical" onSaved={() => {}} />);
+  const promptInput = screen.getByLabelText('Flag 1 小题说明') as HTMLInputElement;
+  const answerInput = screen.getByLabelText('Flag 1') as HTMLInputElement;
+  expect(promptInput.tagName).toBe('INPUT');
+  expect(promptInput.value).toBe('输入容器核验码');
+  expect(answerInput.tagName).toBe('INPUT');
+  expect(answerInput.value).toBe('flag{hybrid_ok}');
+  fireEvent.change(promptInput, { target: { value: '提交容器服务 Flag' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存题目' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(
+    '/admin/teaching/theory/questions/question-id',
+    'PATCH',
+    expect.objectContaining({
+      subquestions: [{ id: 'sub-1', prompt: '提交容器服务 Flag', points: 50, answers: ['flag{hybrid_ok}'] }],
+    }),
+  ));
+});

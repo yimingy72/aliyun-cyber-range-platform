@@ -1111,12 +1111,11 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
       </AdminDialog> : null}
 
       {exportTarget && isPageActive ? <AdminDialog open title="导出靶场信息" size="compact"
-        description={`导出“${exportTarget.name}”共 ${exportTarget.instances.length} 套实例（每节点一行）。`}
+        description={`导出「${exportTarget.name}」共 ${exportTarget.instances.length} 套实例（含 IP、入口与到期时间）。`}
         pending={exportPending} onOpenChange={open => { if (!open && !exportPendingRef.current) setExportTarget(null); }}
         footer={<><Button disabled={exportPending} onClick={() => setExportTarget(null)} type="button" variant="outline">取消</Button>
           <Button disabled={exportPending} onClick={() => void exportInstances()} type="button">{exportPending ? '正在导出…' : '导出 CSV'}</Button></>}>
-        <p className="text-sm text-muted-foreground">包含节点 IP、公网入口、端口映射与到期时间。</p>
-        {exportTarget.instances.every(canExportCredentials) ? <label className="mt-4 flex items-start gap-2 text-sm">
+        {exportTarget.instances.every(canExportCredentials) ? <label className="flex items-start gap-2 text-sm">
           <Checkbox checked={includeCredentials} disabled={exportPending} onCheckedChange={checked => setIncludeCredentials(checked === true)} />
           包含节点登录账号和密码（敏感）
         </label> : null}
