@@ -263,7 +263,7 @@ html[data-platform-theme='data-dense'] {
     background: #991b1b;
     color: #fff;
   }
-  & :is(.admin-dialog-body, .admin-dialog-footer) [data-platform-button]:not([data-size='xs']):not([data-size='icon-xs']):not([data-variant='link']) {
+  & :where(.admin-dialog-body, .admin-dialog-footer) [data-platform-button]:where(:not([data-size='xs']):not([data-size='icon-xs']):not([data-variant='link'])) {
     min-height: var(--dense-workbench-control-height);
     height: var(--dense-workbench-control-height);
   }
@@ -403,14 +403,14 @@ html[data-platform-theme='data-dense'] {
     line-height: 1.35;
   }
   & :is([data-slot='dialog-header'], [data-slot='dialog-footer'], [data-slot='sheet-header'], [data-slot='sheet-footer']) { gap: 8px; padding: 10px 16px; border-color: var(--dense-line); }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-header'] {
+  & .admin-dialog-content > [data-slot='dialog-header'] {
     min-height: 44px;
     justify-content: center;
     gap: 4px;
     padding: 10px 48px 10px 16px;
     background: var(--dense-surface);
   }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog):not(:has(.admin-dialog-body)) > [data-slot='dialog-header'] {
+  & .admin-dialog-content:not(:has(.admin-dialog-body)) > [data-slot='dialog-header'] {
     gap: 8px;
     padding: 16px 48px 14px 16px;
     border-bottom: 0;
@@ -421,14 +421,14 @@ html[data-platform-theme='data-dense'] {
     padding: 10px 16px;
     background: var(--dense-surface);
   }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-close'] {
+  & .admin-dialog-content > [data-slot='dialog-close'] {
     top: 8px;
     right: 10px;
     border-color: transparent;
     background: transparent;
     color: var(--dense-muted);
   }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-close']:hover:not(:disabled) {
+  & .admin-dialog-content > [data-slot='dialog-close']:hover:not(:disabled) {
     background: color-mix(in srgb, var(--dense-ink) 7%, transparent);
     color: var(--dense-ink);
   }

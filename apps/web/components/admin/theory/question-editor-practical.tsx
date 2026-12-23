@@ -45,7 +45,7 @@ export function PracticalSubquestions({
           <span>小题</span>
           <span>小题说明</span>
           <span>正确答案</span>
-          <span className="text-right">分值</span>
+          <span className="text-center">分值</span>
           {!readonly && <span />}
         </div>
         {value.map((sub, index) => {
@@ -100,7 +100,7 @@ export function PracticalSubquestions({
                     min=".01"
                     max="10000"
                     step=".01"
-                    className="text-right font-mono tabular-nums"
+                    className="text-center font-mono tabular-nums"
                     value={sub.points}
                     onChange={(event) => update(sub.id, { points: event.target.value })}
                   />

@@ -90,6 +90,15 @@
   white-space: nowrap;
 }
 .flagPromptCell, .flagAnswerCell, .flagPointsCell { display: grid; min-width: 0; gap: 4px; }
+.flagPointsCell input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.flagPointsCell input[type='number']::-webkit-inner-spin-button,
+.flagPointsCell input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
 .flagRemoveButton {
   width: var(--ui-button-height, 2rem);
   height: var(--ui-button-height, 2rem);

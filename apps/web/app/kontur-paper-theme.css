@@ -685,14 +685,14 @@ html[data-platform-theme='kontur-paper'] {
     padding: 12px 20px;
     border-color: var(--kontur-line);
   }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-header'] {
+  & .admin-dialog-content > [data-slot='dialog-header'] {
     min-height: 48px;
     justify-content: center;
     gap: 4px;
     padding: 12px 52px 12px 20px;
     background: var(--kontur-paper);
   }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog):not(:has(.admin-dialog-body)) > [data-slot='dialog-header'] {
+  & .admin-dialog-content:not(:has(.admin-dialog-body)) > [data-slot='dialog-header'] {
     gap: 8px;
     padding: 18px 52px 16px 20px;
     border-bottom: 0;
@@ -703,14 +703,14 @@ html[data-platform-theme='kontur-paper'] {
     padding: 12px 20px;
     background: color-mix(in srgb, var(--kontur-paper) 60%, var(--kontur-card));
   }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-close'] {
+  & .admin-dialog-content > [data-slot='dialog-close'] {
     top: 9px;
     right: 12px;
     border-color: transparent;
     background: transparent;
     color: var(--kontur-muted);
   }
-  & .admin-dialog-content:not(.container-terminal-dialog):not(.vm-vnc-dialog) > [data-slot='dialog-close']:hover:not(:disabled) {
+  & .admin-dialog-content > [data-slot='dialog-close']:hover:not(:disabled) {
     background: color-mix(in srgb, var(--kontur-ink) 8%, transparent);
     color: var(--kontur-ink);
   }
