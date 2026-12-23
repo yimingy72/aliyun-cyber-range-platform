@@ -177,7 +177,17 @@ describe('OpenStack topology compiler, NIC port security, and container node edi
       );
     }
 
-    render(<Harness />);
+    const { container } = render(<Harness />);
+    expect(screen.getByText('基础信息')).toBeTruthy();
+    expect(container.querySelector('.template-property-group-badge')?.textContent).toBe('容器');
+    expect(screen.getAllByRole('combobox', { name: '容器镜像' })).toHaveLength(1);
+    expect(screen.queryByLabelText('容器镜像地址')).toBeNull();
+    expect(screen.queryByDisplayValue(containerNode.image)).toBeNull();
+    expect(screen.queryByText(/子网网段/)).toBeNull();
+    expect(screen.getByText('CPU (核)')).toBeTruthy();
+    expect(screen.getByText('内存 (MiB)')).toBeTruthy();
+    expect(screen.getByText('磁盘 (GiB)')).toBeTruthy();
+
     fireEvent.click(screen.getByLabelText('容器高权限模式'));
     expect(screen.getByText(/独占容器宿主机运行/)).toBeTruthy();
     expect((current as ContainerTemplateNode).privileged).toBe(true);
@@ -189,6 +199,78 @@ describe('OpenStack topology compiler, NIC port security, and container node edi
     expect((current as ContainerTemplateNode).env).toEqual({ FLAG: 'flag{test}' });
     fireEvent.change(envInput, { target: { value: 'FLAG=flag{test}\nNEW_KEY=123' } });
     expect((current as ContainerTemplateNode).env).toEqual({ FLAG: 'flag{test}', NEW_KEY: '123' });
+  });
+
+  it('preserves a legacy container imageRef as a fallback select option and hides any raw input when no images are synced', () => {
+    const legacyNode: ContainerTemplateNode = {
+      ...containerNode,
+      image: '10.37.129.110/legacy/custom-app:v0.9',
+    };
+    const syncedImage = {
+      id: 'ci-2',
+      cloudWorkspaceId: 'os-ws-1',
+      registryUrl: '10.37.129.110',
+      repository: 'cyber-range/alpine-web',
+      tag: 'v1',
+      imageReference: '10.37.129.110/cyber-range/alpine-web:v1',
+      digest: null,
+      sizeBytes: null,
+      displayName: 'cyber-range/alpine-web:v1',
+      description: null,
+      sourceType: 'registry_sync' as const,
+      ownerUserId: null,
+      visibility: 'platform' as const,
+      lastSyncedAt: null,
+      createdAt: '2026-12-14T00:00:00Z',
+      updatedAt: '2026-12-14T00:00:00Z',
+    };
+
+    let latest: ContainerTemplateNode = legacyNode;
+    function LegacyHarness() {
+      const [node, setNode] = React.useState<ContainerTemplateNode>(legacyNode);
+      return (
+        <TemplatePropertyPanel
+          selectedNode={node}
+          allNodes={[switchNode, ecsNode, node]}
+          cloudProvider="openstack"
+          openStackContainerImages={[syncedImage]}
+          onUpdateNode={(_, next) => {
+            latest = next as ContainerTemplateNode;
+            setNode(latest);
+          }}
+        />
+      );
+    }
+
+    const view = render(<LegacyHarness />);
+    expect(screen.queryByLabelText('容器镜像地址')).toBeNull();
+    const selectTrigger = screen.getByRole('combobox', { name: '容器镜像' });
+    expect(selectTrigger.textContent).toContain('legacy/custom-app:v0.9');
+
+    fireEvent.click(selectTrigger);
+    expect(screen.getByRole('option', { name: 'legacy/custom-app:v0.9' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: 'cyber-range/alpine-web:v1' }));
+    expect(latest.image).toBe('10.37.129.110/cyber-range/alpine-web:v1');
+
+    fireEvent.click(screen.getByRole('combobox', { name: '容器镜像' }));
+    expect(screen.queryByRole('option', { name: 'legacy/custom-app:v0.9' })).toBeNull();
+
+    view.unmount();
+
+    const emptyImageNode: ContainerTemplateNode = { ...containerNode, image: '' };
+    render(
+      <TemplatePropertyPanel
+        selectedNode={emptyImageNode}
+        allNodes={[switchNode, ecsNode, emptyImageNode]}
+        cloudProvider="openstack"
+        openStackContainerImages={[]}
+        onUpdateNode={vi.fn()}
+      />,
+    );
+    expect(screen.queryByLabelText('容器镜像地址')).toBeNull();
+    const emptySelect = screen.getByRole('combobox', { name: '容器镜像' }) as HTMLButtonElement;
+    expect(emptySelect.disabled).toBe(true);
+    expect(emptySelect.textContent).toContain('暂无可用容器镜像');
   });
 
   it('includes containers in topology subnet zones, DNAT target options, and reconciles switch->container edges', () => {

@@ -223,6 +223,24 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
       { label: 'lab/alpine-web:v1 · 10.37.129.2:5050', value: '10.37.129.2:5050/lab/alpine-web:v1' },
       { label: 'lab/alpine-web:v1 · harbor.corp:5000', value: 'harbor.corp:5000/lab/alpine-web:v1' },
     ]);
+
+    const withFallback = buildContainerImageSelectOptions(
+      [
+        {
+          id: 'img-1',
+          registryUrl: '10.37.129.110',
+          repository: 'cyber-range/alpine-web',
+          tag: 'v1',
+          imageReference: '10.37.129.110/cyber-range/alpine-web:v1',
+          displayName: 'cyber-range/alpine-web:v1',
+        },
+      ],
+      '10.37.129.2:5050/cyber-range/alpine-web:v1',
+    );
+    expect(withFallback).toEqual([
+      { label: '10.37.129.2:5050/cyber-range/alpine-web:v1', value: '10.37.129.2:5050/cyber-range/alpine-web:v1' },
+      { label: 'cyber-range/alpine-web:v1', value: '10.37.129.110/cyber-range/alpine-web:v1' },
+    ]);
   });
 
   it('hides DNS verify button when allowDnsVerify is false and shows container terminal/proxy buttons', () => {
