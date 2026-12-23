@@ -81,6 +81,9 @@ test('sync-keycloak-realm.sh embedded Python is Python 3.8-3.11 compatible (no b
   if (pyCheck.error?.code !== 'ENOENT') {
     assert.equal(pyCheck.status, 0, pyCheck.stderr);
   }
+  assert.match(pySource, /class NoRedirect\(urllib\.request\.HTTPRedirectHandler\):/);
+  assert.match(pySource, /opener\.open\(r, timeout=10\)/);
+  assert.doesNotMatch(pySource, /urllib\.request\.urlopen\(/);
 });
 
 test('rebind-public-url.sh rejects shell injection, CRLF, credentials, and invalid URLs', () => {
@@ -433,6 +436,10 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
         'PLATFORM_IMAGE_SECRET_KEY=0123456789abcdef0123456789abcdef',
         'KEYCLOAK_ADMIN_CLIENT_SECRET=0123456789abcdef0123456789abcdef',
         'MCP_OIDC_CLIENT_SECRET=0123456789abcdef0123456789abcdef',
+        'OIDC_UNIFIED_CLIENT_SECRET=__GENERATE_HEX_32__',
+        'OIDC_MCP_DELEGATION_KEY=__GENERATE_HEX_32__',
+        'OIDC_MCP_BROKER_KEY=__GENERATE_HEX_32__',
+        'KEYCLOAK_PROVISIONER_CLIENT_SECRET=__GENERATE_HEX_32__',
       ].join('\n') + '\n',
       { mode: 0o600 },
     );
@@ -442,7 +449,11 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
       env: preflightEnv,
     });
     assert.notEqual(badRes.status, 0);
-    assert.match(badRes.stdout, /unreplaced template placeholder/);
+    assert.match(badRes.stdout, /POSTGRES_PASSWORD.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /OIDC_UNIFIED_CLIENT_SECRET.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /OIDC_MCP_DELEGATION_KEY.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /OIDC_MCP_BROKER_KEY.*unreplaced template placeholder/);
+    assert.match(badRes.stdout, /KEYCLOAK_PROVISIONER_CLIENT_SECRET.*unreplaced template placeholder/);
     assert.match(badRes.stdout, /SAN does NOT cover target host '192\.168\.1\.99'/);
 
     // Good env matching cert SAN and valid secrets
@@ -520,4 +531,233 @@ test('rebind-public-url.sh SQL excludes tombstoned PlatformUser rows and scopes 
   assert.match(rebind, /WHERE "oidcIssuer" = \$2 AND "accountDeletedAt" IS NULL/);
   assert.match(rebind, /t\.tgrelid\s*=\s*to_regclass\('"PlatformUser"'\)/);
   assert.doesNotMatch(rebind, /c\.relname\s*=\s*'PlatformUser'/);
+  assert.match(rebind, /UPDATE "LearnerLoginContext" SET "issuer" = \$1 WHERE "issuer" = \$2/);
+});
+
+test('OpenStack intranet defaults enable unified Keycloak mode while preserving base compose legacy compatibility', () => {
+  const openstackCompose = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/docker-compose.openstack.yml'), 'utf8');
+  assert.match(openstackCompose, /\$\{KEYCLOAK_IMPORT_PATH:-\.\.\/\.\.\/infra\/keycloak-unified\}:\/opt\/keycloak\/data\/import:ro/);
+  assert.match(openstackCompose, /PLATFORM_AUTH_MODE: \$\{PLATFORM_AUTH_MODE:-keycloak\}/);
+  assert.doesNotMatch(openstackCompose, /KC_HOSTNAME_BACKCHANNEL_DYNAMIC:\s*\$\{KC_HOSTNAME_BACKCHANNEL_DYNAMIC:-true\}/);
+  assert.match(openstackCompose, /PLATFORM_AUTH_MODE=legacy requires KEYCLOAK_IMPORT_PATH=\.\.\/\.\.\/infra\/keycloak/);
+  assert.match(openstackCompose, /exec \/bin\/sh \/opt\/keycloak\/bootstrap-keycloak\.sh/);
+
+  const baseEnvExample = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/.env.example'), 'utf8');
+  assert.match(baseEnvExample, /^NEXT_PUBLIC_OIDC_CLIENT_ID=$/m, 'base .env.example must leave NEXT_PUBLIC_OIDC_CLIENT_ID blank for auto selection');
+
+  for (const rel of ['deploy/current-system/docker-compose.yml', 'deploy/current-system/docker-compose.images.yml']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const apiBlock = content.slice(content.indexOf('  api:'), content.indexOf('  provisioner-worker:'));
+    assert.match(apiBlock, /PLATFORM_AUTH_MODE: \$\{PLATFORM_AUTH_MODE:-\}/, `${rel} api must keep empty/legacy default for 39 compatibility`);
+    assert.match(apiBlock, /OIDC_UNIFIED_CLIENT_SECRET: \$\{OIDC_UNIFIED_CLIENT_SECRET:-\}/);
+    const webBlock = content.slice(content.indexOf('  web:'), content.indexOf('  mcp:'));
+    assert.match(webBlock, /OIDC_UNIFIED_CLIENT_SECRET: \$\{OIDC_UNIFIED_CLIENT_SECRET:-\}/);
+    assert.match(webBlock, /OIDC_TOKEN_ENDPOINT:/);
+  }
+
+  for (const rel of ['scripts/openstack/install-offline-bundle.sh', 'scripts/openstack/.env.openstack.example']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.match(content, /^PLATFORM_AUTH_MODE=keycloak$/m, `${rel} must default to unified keycloak mode`);
+    assert.match(content, /^NEXT_PUBLIC_PLATFORM_AUTH_MODE=keycloak$/m, `${rel} must set web authMode=keycloak`);
+    assert.match(content, /^NEXT_PUBLIC_OIDC_CLIENT_ID=cyber-range$/m, `${rel} must default clientId=cyber-range`);
+    assert.match(content, /^OIDC_UNIFIED_CLIENT_UUID=bc0e793f-4d21-4c8c-8d49-16d664b2ec50$/m);
+    assert.match(content, /^PLATFORM_RBAC_MODE=enforce$/m, `${rel} must default RBAC enforce for learner login`);
+    assert.match(content, /^KEYCLOAK_PROVISIONER_CLIENT_ID=keycloak-provisioner$/m, `${rel} must wire keycloak-provisioner client`);
+  }
+
+  const installer = fs.readFileSync(path.join(REPO_ROOT, 'scripts/openstack/install-offline-bundle.sh'), 'utf8');
+  assert.match(installer, /^KEYCLOAK_HOSTNAME=\$\{KEYCLOAK_ORIGIN\}$/m, 'installer must write full-URL KEYCLOAK_HOSTNAME');
+  assert.match(installer, /id = 'legacy-admin-admin'/, 'installer must idempotently bind & activate initial admin on fresh unified boot');
+  assert.match(installer, /name: "realm-management-roles"[\s\S]*?"claim\.name": "resource_access\.realm-management\.roles"/, 'keycloak-provisioner must emit resource_access.realm-management.roles');
+  assert.match(installer, /name: "identity-subject"[\s\S]*?"claim\.name": "sub"/, 'keycloak-provisioner must emit sub claim');
+  assert.match(installer, /\/protocol-mappers\/models/, 'installer must idempotently reconcile keycloak-provisioner protocol mappers');
+  assert.match(installer, /if \(!putScope\.ok\) throw new Error/);
+  assert.match(installer, /if \(!addMapper\.ok\) throw new Error/);
+  assert.match(installer, /if \(!grantProvRoles\.ok\) throw new Error/);
+});
+
+test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow in unified keycloak mode without sending secret', async () => {
+  const realmState = { realm: 'cyber-range', editUsernameAllowed: true, loginTheme: 'cyber-range', browserFlow: 'browser' };
+  const clientState = {
+    id: 'bc0e793f-4d21-4c8c-8d49-16d664b2ec50',
+    clientId: 'cyber-range',
+    publicClient: false,
+    directAccessGrantsEnabled: false,
+    secret: 'top-secret-never-touch',
+    redirectUris: ['https://10.20.30.40:8443/admin/callback'],
+    webOrigins: ['https://10.20.30.40:8443'],
+    attributes: { 'post.logout.redirect.uris': 'https://10.20.30.40:8443/admin/login' },
+    authenticationFlowBindingOverrides: {},
+  };
+  const flows = [{ id: 'flow-browser', alias: 'browser' }, { id: 'flow-forms', alias: 'platform browser forms' }];
+  let executions = [
+    { id: 'exec-forms', flowId: 'flow-forms', level: 0, requirement: 'ALTERNATIVE' },
+    { id: 'exec-stock', providerId: 'auth-username-password-form', level: 1, requirement: 'REQUIRED' },
+  ];
+  const configs = new Map();
+  let mutations = 0;
+  let secretSent = false;
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      const p = u.pathname;
+      if (req.method === 'POST' && p === '/realms/master/protocol/openid-connect/token') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'mock-token' }));
+        return;
+      }
+      if (p === '/admin/realms/cyber-range' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(realmState));
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/clients' && req.method === 'GET') {
+        const cid = u.searchParams.get('clientId');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(cid === 'cyber-range' ? [clientState] : []));
+        return;
+      }
+      if (p === `/admin/realms/cyber-range/clients/${clientState.id}` && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(clientState));
+        return;
+      }
+      if (p === `/admin/realms/cyber-range/clients/${clientState.id}` && req.method === 'PUT') {
+        mutations += 1;
+        const parsed = JSON.parse(body);
+        if (Object.hasOwn(parsed, 'secret')) secretSent = true;
+        Object.assign(clientState, parsed);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/authenticator-providers' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([{ id: 'platform-browser-login' }]));
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/flows' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(flows));
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/flows/flow-forms' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(flows[1]));
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/flows/browser/copy' && req.method === 'POST') {
+        mutations += 1;
+        flows.push({ id: 'flow-platform-browser', alias: JSON.parse(body).newName });
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/flows/platform%20browser/executions' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(executions));
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/flows/platform%20browser%20forms/executions/execution' && req.method === 'POST') {
+        mutations += 1;
+        executions.push({ id: 'exec-platform', providerId: JSON.parse(body).provider, level: 1, requirement: 'DISABLED' });
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/flows/platform%20browser/executions' && req.method === 'PUT') {
+        mutations += 1;
+        const parsed = JSON.parse(body);
+        executions = executions.map((e) => (e.id === parsed.id ? { ...e, requirement: parsed.requirement } : e));
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/flows/platform%20browser%20forms/executions' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(executions.filter((e) => e.level === 1).map((e) => ({ ...e, level: 0 }))));
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/executions/exec-stock' && req.method === 'DELETE') {
+        mutations += 1;
+        executions = executions.filter((e) => e.id !== 'exec-stock');
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/executions/exec-platform/config' && req.method === 'POST') {
+        mutations += 1;
+        configs.set('cfg-1', JSON.parse(body));
+        executions = executions.map((e) => (e.id === 'exec-platform' ? { ...e, authenticationConfig: 'cfg-1' } : e));
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (p === '/admin/realms/cyber-range/authentication/config/cfg-1' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(configs.get('cfg-1')));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const runSync = (extraEnv = {}) =>
+      new Promise((resolve) => {
+        const cleanEnv = { ...process.env, ...extraEnv };
+        if (!Object.hasOwn(extraEnv, 'PLATFORM_AUTH_MODE')) {
+          delete cleanEnv.PLATFORM_AUTH_MODE;
+        }
+        execFile(
+          'bash',
+          [
+            SYNC_KC_SCRIPT,
+            '--public-url', 'https://10.20.30.40:8443',
+            '--keycloak-url', `http://127.0.0.1:${port}`,
+            '--realm', 'cyber-range',
+          ],
+          {
+            encoding: 'utf8',
+            env: {
+              ...cleanEnv,
+              KEYCLOAK_ADMIN_USERNAME: 'kc-admin',
+              KEYCLOAK_ADMIN_PASSWORD: 'super-secret-password',
+            },
+          },
+          (error, stdout, stderr) => {
+            resolve({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout, stderr });
+          },
+        );
+      });
+
+    // Explicit legacy override must skip platform-browser-login binding
+    const legacySkip = await runSync({ PLATFORM_AUTH_MODE: 'legacy' });
+    assert.equal(legacySkip.status, 0, legacySkip.stderr);
+    assert.equal(clientState.authenticationFlowBindingOverrides.browser, undefined);
+    assert.equal(mutations, 0);
+
+    // Omitted PLATFORM_AUTH_MODE must auto-detect confidential cyber-range + SPI and bind flow
+    const first = await runSync();
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(clientState.authenticationFlowBindingOverrides.browser, 'flow-platform-browser');
+    assert.equal(configs.get('cfg-1')?.config?.['platform-api-url'], 'http://api:3001');
+    assert.equal(secretSent, false, 'Must NEVER send client secret during flow binding');
+    const mutationsAfterFirst = mutations;
+    assert.ok(mutationsAfterFirst > 0);
+
+    // Second run must be a 100% idempotent no-op
+    const second = await runSync({ PLATFORM_AUTH_MODE: 'keycloak' });
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(mutations, mutationsAfterFirst);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
