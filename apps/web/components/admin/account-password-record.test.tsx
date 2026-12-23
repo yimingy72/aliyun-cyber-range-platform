@@ -20,18 +20,21 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('controlled saved password view', () => {
-  it.each(['cel', 'data-dense'])('reads repeatedly only after explicit opening and clears on close in %s', async theme => {
+  it.each(['kontur-paper', 'data-dense', 'cel'])('renders masked control row by default, reveals plaintext in place, and clears on hide in %s', async theme => {
     document.documentElement.dataset.platformTheme = theme;
-    render(<AccountPasswordRecord kind="account" id="user-a" token="token" />);
+    render(<AccountPasswordRecord kind="account" id="user-a" token="token" heading={<span>登录凭据</span>} />);
     expect(mocks.account).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    expect(screen.getByDisplayValue('••••••••••••')).toHaveProperty('readOnly', true);
+    expect(screen.queryByRole('button', { name: '关闭密码' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     const input = await screen.findByDisplayValue(password);
-    expect(input).toHaveProperty('type', 'password');
-    fireEvent.click(screen.getByRole('button', { name: '显示' }));
     expect(input).toHaveProperty('type', 'text');
-    fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
+    expect(screen.queryByRole('button', { name: '关闭密码' })).toBeNull();
+    expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '隐藏密码' }));
     expect(screen.queryByDisplayValue(password)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    expect(screen.getByDisplayValue('••••••••••••')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue(password);
     expect(mocks.account).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem('account-password')).toBeNull();
@@ -68,10 +71,24 @@ describe('controlled saved password view', () => {
     expect(screen.queryByDisplayValue(password)).toBeNull();
     expect(mocks.learner).toHaveBeenCalledTimes(1);
   });
-  it('shows missing records and retries reading without sending a password mutation', async () => {
+  it('shows a calm info notice with direct reset action and no retry button when no saved password exists', async () => {
+    const onReset = vi.fn();
     mocks.learner.mockRejectedValueOnce(new AdminApiError(409, 'missing', { code: 'PASSWORD_RECORD_UNAVAILABLE' }));
+    render(<AccountPasswordRecord kind="learner" id="user-a" token="token" onResetPassword={onReset} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
+    const noticeText = await screen.findByText(/暂无平台保存的密码记录/);
+    expect(noticeText.closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('info');
+    expect(screen.queryByRole('button', { name: '重试读取' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重置密码' }));
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(mocks.learner).toHaveBeenCalledTimes(1);
+    expect(mocks.operation).not.toHaveBeenCalled();
+  });
+  it('shows error tone and retry button for transient 5xx unreadable errors without mutating passwords', async () => {
+    mocks.learner.mockRejectedValueOnce(new AdminApiError(503, 'unreadable', { code: 'PASSWORD_RECORD_UNREADABLE' }));
     render(<AccountPasswordRecord kind="learner" id="user-a" token="token" automatic />);
-    await screen.findByText(/暂无平台保存的密码记录/);
+    const noticeText = await screen.findByText('已保存的密码暂时无法读取，请重试读取。');
+    expect(noticeText.closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('error');
     fireEvent.click(screen.getByRole('button', { name: '重试读取' }));
     await screen.findByDisplayValue(password);
     expect(mocks.learner).toHaveBeenCalledTimes(2);
@@ -115,11 +132,13 @@ describe('controlled saved password view', () => {
     await screen.findByText('账号身份关联已变化，请刷新后重试。');
     expect(screen.queryByText('密码读取失败，请检查网络后重试读取。')).toBeNull();
   });
-  it('keeps a learner password-read function denial local without replacing the password', async () => {
+  it('keeps a learner password-read function denial as calm info without retry or replacing the password', async () => {
     const onDenied = vi.fn();
     mocks.learner.mockRejectedValueOnce(new AdminApiError(403, '当前没有查看普通学员保存密码的功能权限，请联系管理员调整授权。', { code: 'PASSWORD_READ_FORBIDDEN' }));
     render(<AccountPasswordRecord kind="learner" id="user-a" token="token" workspaceId="space-a" automatic onDenied={onDenied} />);
-    await screen.findByText('当前没有查看普通学员保存密码的功能权限，请联系管理员调整授权。');
+    const noticeText = await screen.findByText('当前没有查看普通学员保存密码的功能权限，请联系管理员调整授权。');
+    expect(noticeText.closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('info');
+    expect(screen.queryByRole('button', { name: '重试读取' })).toBeNull();
     expect(onDenied).not.toHaveBeenCalled();
     expect(screen.queryByDisplayValue(password)).toBeNull();
     expect(mocks.operation).not.toHaveBeenCalled();
@@ -148,7 +167,7 @@ describe('controlled saved password view', () => {
     render(<AccountPasswordRecord kind="account" id="user-a" token="token" automatic />);
     await screen.findByDisplayValue(password);
     fireEvent.click(screen.getByRole('button', { name: '复制账号信息' }));
-    await screen.findByText('当前无权查看这些账号密码，请重新核验权限与班级范围。');
+    await screen.findByText('当前无权查看账号密码，请确认权限与班级范围。');
     expect(screen.queryByDisplayValue(password)).toBeNull();
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   });

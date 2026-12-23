@@ -18,11 +18,13 @@ set -euo pipefail
 #      rebuilding any Docker image.
 #   5. Invokes sync-keycloak-realm.sh to reconcile Keycloak realm & client URIs.
 #   6. Atomically migrates stored DB issuer/URLs in a parameterized Postgres
-#      transaction (PlatformUser.oidcIssuer, IdentityAccountOperation.issuer,
-#      ClassIdentityOperation.issuer, LearnerLoginContext.issuer,
-#      CloudAccountContext.providerConfig.novncPublicBaseUrl, and with
-#      --sync-workspace-ingress also platformIngressHost + active
-#      PlatformPortMapping.publicHost), taking a pre-rebind pg_dump backup first.
+#      transaction (PlatformUser.oidcIssuer, ClassIdentityOperation.issuer,
+#      LearnerLoginContext.issuer, CloudAccountContext.providerConfig.novncPublicBaseUrl,
+#      and with --sync-workspace-ingress also platformIngressHost + active
+#      PlatformPortMapping.publicHost), and atomically re-encrypts
+#      IdentityAccountOperation.savedEncryptedCredential + issuer via
+#      reencrypt-identity-passwords.mjs so AES-256-GCM AAD stays valid,
+#      taking a pre-rebind pg_dump backup first.
 #   7. Runs built-in HTTPS + /api/health + /runtime-config.json + OIDC discovery
 #      issuer verification.
 # ==============================================================================
@@ -391,6 +393,7 @@ fi
 
 # Locate companion scripts (work both from repo and extracted offline bundle)
 SYNC_KC_SCRIPT="${SCRIPT_DIR}/sync-keycloak-realm.sh"
+REENCRYPT_SCRIPT="${SCRIPT_DIR}/reencrypt-identity-passwords.mjs"
 TLS_GEN_SCRIPT="${REPO_ROOT}/scripts/openstack/generate-internal-tls.sh"
 if [[ ! -x "$TLS_GEN_SCRIPT" && -x "${SCRIPT_DIR}/generate-internal-tls.sh" ]]; then
   TLS_GEN_SCRIPT="${SCRIPT_DIR}/generate-internal-tls.sh"
@@ -679,7 +682,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   fi
   if [[ "$SKIP_DB_SYNC" -eq 0 && -n "$OLD_PUBLIC_URL" && "$OLD_PUBLIC_URL" != "$PUBLIC_URL" ]]; then
     log_info "  - DB backup:         $( [[ "$SKIP_DB_BACKUP" -eq 0 ]] && printf 'pg_dump -Fc snapshot (mode 0600)' || printf 'skipped (--skip-db-backup)' )"
-    log_info "  - DB transaction:    UPDATE PlatformUser.oidcIssuer / IdentityAccountOperation.issuer / ClassIdentityOperation.issuer / LearnerLoginContext.issuer (${OLD_ISSUER} -> ${NEW_ISSUER})"
+    log_info "  - DB transaction:    UPDATE PlatformUser.oidcIssuer / ClassIdentityOperation.issuer / LearnerLoginContext.issuer (${OLD_ISSUER} -> ${NEW_ISSUER})"
+    log_info "                       REENCRYPT IdentityAccountOperation.issuer + savedEncryptedCredential via ${REENCRYPT_SCRIPT} (preserves AES-256-GCM AAD)"
     log_info "                       UPDATE CloudAccountContext.providerConfig.novncPublicBaseUrl (${OLD_NOVNC} -> ${NEW_NOVNC})"
     if [[ "$SYNC_WORKSPACE_INGRESS" -eq 1 ]]; then
       log_info "                       UPDATE CloudAccountContext.providerConfig.platformIngressHost & active PlatformPortMapping.publicHost (${OLD_HOST} -> ${NEW_HOST})"
@@ -877,6 +881,60 @@ if [[ "$SKIP_DB_SYNC" -eq 0 && -n "$OLD_PUBLIC_URL" && "$OLD_PUBLIC_URL" != "$PU
       )
     fi
 
+    # Resolve how to atomically re-encrypt IdentityAccountOperation.savedEncryptedCredential
+    # alongside IdentityAccountOperation.issuer (never bare-UPDATE issuer on encrypted rows,
+    # because savedEncryptedCredential binds issuer into AES-256-GCM AAD!).
+    API_CID=$("${COMPOSE_CMD[@]}" ps -q api 2>/dev/null | head -n 1 || true)
+    ENV_CRED_KEY=$(read_env_value "$ENV_FILE" "IDENTITY_CREDENTIAL_ENCRYPTION_KEY" || true)
+    if [[ -z "$ENV_CRED_KEY" ]]; then
+      ENV_CRED_KEY=$(read_env_value "$ENV_FILE" "IDENTITY_CREDENTIAL_KEY" || true)
+    fi
+    if [[ -z "$ENV_CRED_KEY" ]]; then
+      ENV_CRED_KEY="${IDENTITY_CREDENTIAL_ENCRYPTION_KEY:-${IDENTITY_CREDENTIAL_KEY:-}}"
+    fi
+    HAS_VALID_ENV_KEY=0
+    if [[ "$ENV_CRED_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
+      HAS_VALID_ENV_KEY=1
+    fi
+
+    REENCRYPT_MODE="none"
+    if [[ -r "$REENCRYPT_SCRIPT" ]]; then
+      if [[ -n "$API_CID" ]] && docker exec "$API_CID" sh -c 'printf "%s" "${IDENTITY_CREDENTIAL_ENCRYPTION_KEY:-${IDENTITY_CREDENTIAL_KEY:-}}" | grep -Eq "^[a-fA-F0-9]{64}$"' >/dev/null 2>&1; then
+        REENCRYPT_MODE="api_container"
+      elif command -v node >/dev/null 2>&1 && [[ "$HAS_VALID_ENV_KEY" -eq 1 ]]; then
+        REENCRYPT_MODE="host_node"
+      fi
+    fi
+
+    run_identity_password_reencrypt() {
+      local mode_flag="${1:-}"
+      local extra_args=()
+      [[ -n "$mode_flag" ]] && extra_args+=("$mode_flag")
+      if [[ "$REENCRYPT_MODE" == "api_container" ]]; then
+        docker exec -i -w /app/apps/api "$API_CID" \
+          node --input-type=module - \
+          --old-issuer "$OLD_ISSUER" \
+          --new-issuer "$NEW_ISSUER" \
+          "${extra_args[@]+"${extra_args[@]}"}" < "$REENCRYPT_SCRIPT"
+      elif [[ "$REENCRYPT_MODE" == "host_node" ]]; then
+        node "$REENCRYPT_SCRIPT" \
+          --pg-container "$PG_CID" \
+          --pg-user "$PG_USER" \
+          --pg-db "$PG_DB" \
+          --env-file "$ENV_FILE" \
+          --old-issuer "$OLD_ISSUER" \
+          --new-issuer "$NEW_ISSUER" \
+          "${extra_args[@]+"${extra_args[@]}"}"
+      else
+        return 1
+      fi
+    }
+
+    if [[ "$REENCRYPT_MODE" != "none" ]]; then
+      log_info "Pre-verifying IdentityAccountOperation saved password re-encryption (${REENCRYPT_MODE}, dry-run)..."
+      run_identity_password_reencrypt --dry-run
+    fi
+
     log_info "Running atomic parameterized DB migration (${OLD_ISSUER} -> ${NEW_ISSUER})..."
     docker exec -i "$PG_CID" psql \
       -U "$PG_USER" \
@@ -1001,10 +1059,6 @@ DECLARE
   v_old_issuer text := current_setting('rebind.old_issuer');
   v_new_issuer text := current_setting('rebind.new_issuer');
 BEGIN
-  IF to_regclass('"IdentityAccountOperation"') IS NOT NULL THEN
-    EXECUTE 'UPDATE "IdentityAccountOperation" SET "issuer" = $1 WHERE "issuer" = $2'
-      USING v_new_issuer, v_old_issuer;
-  END IF;
   IF to_regclass('"ClassIdentityOperation"') IS NOT NULL THEN
     EXECUTE 'UPDATE "ClassIdentityOperation" SET "issuer" = $1 WHERE "issuer" = $2'
       USING v_new_issuer, v_old_issuer;
@@ -1056,6 +1110,53 @@ $$;
 
 COMMIT;
 SQL
+
+    if [[ "$REENCRYPT_MODE" != "none" ]]; then
+      log_info "Re-encrypting IdentityAccountOperation saved passwords and updating issuer atomically (${REENCRYPT_MODE})..."
+      run_identity_password_reencrypt
+    else
+      # Safely update only non-encrypted rows; NEVER mutate issuer on rows with savedEncryptedCredential
+      # without IDENTITY_CREDENTIAL_ENCRYPTION_KEY, or AES-256-GCM AAD verification would break.
+      ENCRYPTED_LEFT=$(docker exec -i "$PG_CID" psql \
+        -U "$PG_USER" \
+        -d "$PG_DB" \
+        -v ON_ERROR_STOP=1 \
+        -qAt \
+        -v old_issuer="$OLD_ISSUER" \
+        -v new_issuer="$NEW_ISSUER" <<'SQL'
+BEGIN;
+SELECT set_config('rebind.old_issuer', :'old_issuer', true),
+       set_config('rebind.new_issuer', :'new_issuer', true);
+DO $$
+DECLARE
+  v_old_issuer text := current_setting('rebind.old_issuer');
+  v_new_issuer text := current_setting('rebind.new_issuer');
+BEGIN
+  IF to_regclass('"IdentityAccountOperation"') IS NOT NULL THEN
+    EXECUTE 'UPDATE "IdentityAccountOperation" SET "issuer" = $1 WHERE "issuer" = $2 AND "savedEncryptedCredential" IS NULL'
+      USING v_new_issuer, v_old_issuer;
+  END IF;
+END
+$$;
+COMMIT;
+SELECT CASE
+  WHEN to_regclass('"IdentityAccountOperation"') IS NULL THEN 0
+  ELSE (
+    SELECT COUNT(*)
+    FROM "IdentityAccountOperation"
+    WHERE issuer = :'old_issuer'
+      AND "savedEncryptedCredential" IS NOT NULL
+  )
+END;
+SQL
+      )
+      ENCRYPTED_LEFT=$(printf '%s\n' "$ENCRYPTED_LEFT" | tail -n 1 | tr -d '[:space:]')
+      if [[ -n "$ENCRYPTED_LEFT" && "$ENCRYPTED_LEFT" =~ ^[0-9]+$ && "$ENCRYPTED_LEFT" -gt 0 ]]; then
+        log_warn "Skipped ${ENCRYPTED_LEFT} IdentityAccountOperation row(s) containing AES-256-GCM savedEncryptedCredential because IDENTITY_CREDENTIAL_ENCRYPTION_KEY or Node/api runtime is unavailable; ciphertexts were NOT corrupted."
+        log_warn "Once IDENTITY_CREDENTIAL_ENCRYPTION_KEY is configured, run: node ${REENCRYPT_SCRIPT} --pg-container ${PG_CID} --pg-user ${PG_USER} --pg-db ${PG_DB} --env-file ${ENV_FILE} --old-issuer ${OLD_ISSUER} --new-issuer ${NEW_ISSUER}"
+      fi
+    fi
+
     log_info "Database issuer/URL migration committed successfully."
   fi
 fi

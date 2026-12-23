@@ -189,23 +189,23 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
             </dl>
             {!action && (!scope || status === '启用' || status === '有效') ? (
               <div className="grid gap-2 rounded-[var(--radius)] border border-border bg-muted/20 p-3.5">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <KeyRound className="size-3.5" aria-hidden="true" />
-                  <span>登录凭据</span>
-                </div>
-                <AccountPasswordRecord key={`${id}:${token}:${canWrite}:${data.updatedAt}:${data.version}`} kind={!scope && data.accountLifecycle === 'class_managed' ? 'learner' : 'account'} id={id} token={token} workspaceId={data.cloudWorkspaceId ?? undefined} />
+                <AccountPasswordRecord
+                  key={`${id}:${token}:${canWrite}:${data.updatedAt}:${data.version}`}
+                  kind={!scope && data.accountLifecycle === 'class_managed' ? 'learner' : 'account'}
+                  id={id}
+                  token={token}
+                  workspaceId={data.cloudWorkspaceId ?? undefined}
+                  heading={<><KeyRound className="size-3.5" aria-hidden="true" /><span>登录凭据</span></>}
+                  onResetPassword={canReset ? () => setAction('password') : undefined}
+                />
               </div>
             ) : null}
             {id === actorId ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                <span>本人密码请从个人账号修改；停用本人账号请由另一位有效管理员处理。</span>
+                <span>本人密码请前往个人账号修改。</span>
                 <Button size="sm" variant="outline" asChild><AdminRouteLink href="/admin/account">前往个人账号</AdminRouteLink></Button>
               </div>
             ) : null}
-            <details className="rounded-[var(--radius)] border border-border/75 bg-muted/15 px-3.5 py-2 text-xs">
-              <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">内部标识</summary>
-              <p className="mt-1.5 break-all font-mono text-muted-foreground">用户编号 {data.id}</p>
-            </details>
           </TabsContent>
           <TabsContent value="roles" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pt-1">
             <div className="flex items-center justify-between gap-2">
@@ -282,6 +282,10 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
                 <dt className="text-xs text-muted-foreground">身份同步</dt>
                 <dd className="text-foreground">{data.sync?.message || (data.sync?.status === 'synced' ? '已同步' : data.sync?.status === 'failed' ? '同步失败，请处理下方操作' : data.sync ? '处理中或待核验' : '尚无同步记录')}</dd>
               </div>
+              <div className="grid gap-1 sm:col-span-2">
+                <dt className="text-xs text-muted-foreground">用户编号</dt>
+                <dd className="break-all font-mono text-xs text-muted-foreground">{data.id}</dd>
+              </div>
               {data.oidcSubject ? (
                 <div className="grid gap-1 sm:col-span-2">
                   <dt className="text-xs text-muted-foreground">身份编号</dt>
@@ -320,7 +324,7 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
             </section>
           </TabsContent>
         </Tabs>
-        {localOperations.length && tab !== 'operations' ? <AdminNotice tone="info" actions={<Button size="sm" variant="outline" onClick={() => setTab('operations')}>查看操作进度</Button>}>本次账号操作已受理，完成后可在进度中查看账号密码或处理重试。</AdminNotice> : null}
+        {localOperations.length && tab !== 'operations' ? <AdminNotice tone="info" actions={<Button size="sm" variant="outline" onClick={() => setTab('operations')}>查看操作进度</Button>}>账号操作已受理，可在「身份与操作」查看进度。</AdminNotice> : null}
       </div> : null}
     </AccountDetailFrame> : null}
     {directAction && (!data || !canRunAction) ? (
@@ -359,7 +363,7 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
       if (!operation || operationState(operation).tone !== 'success') { void reload(); onChanged(); }
       onNotice(operation ? '账号操作已受理，请查看结果。' : '账号资料与授权已保存。');
     }} /> : null}
-    {revoking && canWrite ? <AdminDialog open title="撤销角色授权" pending={busy} onOpenChange={open => { if (!open) setRevoking(null); }} description={`撤销“${revoking.name}”后相关权限立即收回。`}
+    {revoking && canWrite ? <AdminDialog open title="撤销角色授权" pending={busy} onOpenChange={open => { if (!open) setRevoking(null); }} description={`确认撤销「${revoking.name}」角色？`}
       footer={<><Button variant="outline" disabled={busy} onClick={() => setRevoking(null)}>取消</Button><Button variant="destructive" disabled={busy} onClick={() => void revoke()}>确认撤销</Button></>}>{data ? <p className="mb-3 break-words text-sm" aria-label="操作目标">{accountTargetLabel(data)}</p> : null}{actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : null}</AdminDialog> : null}
   </>;
 }
@@ -634,12 +638,12 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
       {action === 'edit' ? <label className="grid gap-1 text-sm">姓名<Input aria-label="修改姓名" value={displayName} required maxLength={80} disabled={locked} onChange={event => { setDisplayName(event.target.value); changed(); }} /></label> : null}
       {action === 'active' ? <p className="text-sm">确认启用此账号？</p> : null}
       {action === 'active' && externalDisabled ? <label className="flex items-start gap-2 text-sm"><Checkbox aria-label="确认外部停用恢复" checked={confirmExternalDisabled} disabled={locked} onCheckedChange={value => { setConfirmExternalDisabled(value === true); changed(); }} /><span>确认解除外部停用并恢复。</span></label> : null}
-      {action === 'disabled' ? <p className="text-sm">停用后立即收回平台访问权，历史记录保留。</p> : null}
+      {action === 'disabled' ? <p className="text-sm">确认停用该账号？历史记录保留。</p> : null}
       {action === 'grant' ? <>
         <AccountRolePicker roles={offeredRoles} account={account} classes={account.availableClasses} value={grant} onChange={value => { setGrant(value); setConfirmedGrant(false); changed(); }} disabled={locked} />
         {needsRoleReview && !error ? <AdminNotice tone="warning" actions={<Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void reviewGrantRole()}>重新核对角色</Button>}>角色已变化，请重新读取当前功能与范围后确认。</AdminNotice> : null}
         {reviewedRole ? <section className="grid gap-2 border border-border p-3 text-sm" aria-label="当前授权角色核对">
-          <h3 className="font-semibold">{reviewedRole.role.name} · 版本 <span className="font-mono">{reviewedRole.role.revision}</span></h3>
+          <h3 className="font-semibold">{reviewedRole.role.name}</h3>
           <p>当前功能为{reviewedRole.permissionLabels.join('、') || '暂无功能'}。</p>
           <p>可用范围为{accountRoleScopes(reviewedRole.role, account).map(scope => scopeLabels[scope]).join('、') || '暂无适用于该账号的范围'}。</p>
           {needsRoleReview ? <p className="text-muted-foreground">当前摘要尚未重新核对，请再次读取最新角色。</p> : !validGrantScope ? <AdminNotice tone="warning">原授权范围已不适用于当前角色，请明确选择合法范围后再确认。</AdminNotice> : null}
