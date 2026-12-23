@@ -1502,7 +1502,7 @@ function TemplateEditorScreenContent({
 
     for (const containerNode of containerNodes) {
       if (!containerNode.image?.trim()) {
-        validationErrors.push(`${containerNode.label} 请填写或选择容器镜像`);
+        validationErrors.push(`${containerNode.label} 请选择容器镜像`);
       }
       const linkedSwitch = containerNode.switchId ? switchById.get(containerNode.switchId) ?? null : null;
       if (!containerNode.switchId) {

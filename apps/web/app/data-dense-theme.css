@@ -362,8 +362,24 @@ html[data-platform-theme='data-dense'] {
     min-width: var(--radix-select-trigger-width);
     width: var(--radix-select-trigger-width);
   }
-  & [role='listbox'] [role='option'][data-platform-button] { height: auto; min-height: 26px; }
-  & :is([data-slot='select-item'], [data-slot^='dropdown-menu-'][role^='menuitem']) { min-height: 24px; padding-block: 2px; font-size: 12px; }
+  & [role='combobox'] + [data-platform-button][data-size^='icon'] {
+    width: calc(var(--dense-workbench-control-height) - 4px);
+    height: calc(var(--dense-workbench-control-height) - 4px);
+    min-height: 0;
+  }
+  & [role='listbox'] [role='option'][data-platform-button] {
+    height: auto;
+    min-height: 30px;
+    padding: 5px 8px;
+    line-height: 1.35;
+  }
+  & :is([data-slot='select-item'], [data-slot^='dropdown-menu-'][role^='menuitem']) {
+    height: auto;
+    min-height: 26px;
+    padding-block: 4px;
+    font-size: 12px;
+    line-height: 1.35;
+  }
   & :is([data-slot='dialog-header'], [data-slot='dialog-footer'], [data-slot='sheet-header'], [data-slot='sheet-footer']) { gap: 8px; padding: 8px 12px; }
   & .admin-dialog-content > [data-slot='dialog-header'] {
     min-height: 40px;

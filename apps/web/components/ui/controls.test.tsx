@@ -92,4 +92,24 @@ describe('shared form controls', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
     expect((screen.getByRole('combobox') as HTMLInputElement).disabled).toBe(true);
   });
+
+  it('truncates long option labels and descriptions on single lines with full hover titles', () => {
+    const description = 'RegionOne · c5c22b1f-d347-4acc-8a8c-bc6e1521867e';
+    render(
+      <Combobox
+        ariaLabel="镜像名"
+        value=""
+        onValueChange={vi.fn()}
+        options={[{ value: 'img-1', label: 'cirros-0.6.2-x86_64', description }]}
+      />,
+    );
+    fireEvent.click(screen.getByRole('combobox', { name: '镜像名' }));
+    const option = screen.getByRole('option', { name: 'cirros-0.6.2-x86_64' });
+    const titleEl = within(option).getByText('cirros-0.6.2-x86_64');
+    const descEl = within(option).getByText(description);
+    expect(titleEl.className).toContain('truncate');
+    expect(titleEl.getAttribute('title')).toBe('cirros-0.6.2-x86_64');
+    expect(descEl.className).toContain('truncate');
+    expect(descEl.getAttribute('title')).toBe(description);
+  });
 });

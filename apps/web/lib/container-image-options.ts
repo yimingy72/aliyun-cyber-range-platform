@@ -47,6 +47,7 @@ function buildConciseImageLabel(
 
 export function buildContainerImageSelectOptions(
   images: ContainerImageOptionSource[],
+  currentImageRef?: string,
 ): Array<{ label: string; value: string }> {
   const baseItems = images.map((img) => ({
     img,
@@ -62,7 +63,7 @@ export function buildContainerImageSelectOptions(
     labelHostCounts.set(key, (labelHostCounts.get(key) ?? 0) + 1);
   }
 
-  return baseItems.map(({ img, baseLabel, host }) => {
+  const options = baseItems.map(({ img, baseLabel, host }) => {
     if ((labelCounts.get(baseLabel) ?? 0) <= 1) {
       return {
         label: baseLabel,
@@ -77,4 +78,17 @@ export function buildContainerImageSelectOptions(
       value: img.imageReference,
     };
   });
+
+  const rawCurrent = currentImageRef ?? '';
+  const trimmedCurrent = rawCurrent.trim();
+  if (trimmedCurrent && !options.some((item) => item.value === rawCurrent)) {
+    const concise = stripRegistryHostPrefix(trimmedCurrent) || trimmedCurrent;
+    const collides = options.some((item) => item.label === concise);
+    options.unshift({
+      label: collides ? trimmedCurrent : concise,
+      value: rawCurrent,
+    });
+  }
+
+  return options;
 }

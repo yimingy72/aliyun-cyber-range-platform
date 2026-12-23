@@ -250,7 +250,7 @@
 
 .template-property-stack {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   width: 100%;
   align-content: start;
@@ -275,8 +275,8 @@
 
 .template-property-group {
   display: grid;
-  gap: 8px;
-  padding: 7px;
+  gap: 10px;
+  padding: 10px;
   border-radius: 8px;
   background: #f8fafc;
   border: 1px solid #e8edf3;
@@ -288,7 +288,7 @@
 
 .template-property-group-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   min-width: 0;
@@ -431,13 +431,13 @@
 
 .template-property-form {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 .template-property-form-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 10px;
-  row-gap: 10px;
+  row-gap: 12px;
   align-items: start;
 }
 
@@ -445,8 +445,33 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  gap: 5px;
+  gap: 6px;
   align-content: start;
+}
+
+.template-property-field-compact-label > .template-property-field-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.template-property-port-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.template-property-port-row > [data-slot='input'],
+.template-property-port-row > [data-slot='select-trigger'],
+.template-property-port-row > .template-property-port-delete[data-platform-button] {
+  height: var(--template-property-control-height, 32px);
+  min-height: var(--template-property-control-height, 32px);
+}
+
+.template-property-port-row > .template-property-port-delete[data-platform-button] {
+  padding-inline: 10px;
+  color: var(--destructive);
 }
 
 .template-property-field textarea {
@@ -1559,6 +1584,7 @@ html[data-platform-theme='cel'] {
 
 /* data-dense-theme */
 html[data-platform-theme='data-dense'] {
+  & .template-property-panel { --template-property-control-height: var(--dense-workbench-control-height); }
   & .topology-flow-tool-button { border-radius: var(--dense-radius); box-shadow: none; }
 }
 
@@ -1764,6 +1790,7 @@ html[data-platform-theme='kontur-paper'] {
     background: var(--kontur-green-tint);
     color: var(--kontur-green);
   }
+  & .template-property-panel { --template-property-control-height: var(--kontur-control-height); }
   & .template-property-panel :is(.template-property-inline-button, .template-property-save-button) {
     border-color: var(--kontur-line);
     border-radius: 0;
