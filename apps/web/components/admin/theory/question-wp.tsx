@@ -10,7 +10,7 @@ const Markdown = dynamic(() => import('react-markdown'), {
 });
 
 export function QuestionWpPreview({ markdown }: { markdown: string }) {
-  return <article aria-label="WP 预览" tabIndex={0} className="max-h-44 min-h-12 overflow-auto rounded-md border border-border p-3 text-sm leading-relaxed [overflow-wrap:anywhere] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-semibold [&_p+p]:mt-2 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6 [&_pre]:overflow-auto [&_pre]:bg-muted [&_pre]:p-2 [&_blockquote]:border-l-2 [&_blockquote]:pl-3">
+  return <article aria-label="WP 预览" tabIndex={0} className="max-h-44 min-h-12 overflow-auto rounded-[var(--radius)] border border-border bg-muted/30 p-3 text-sm leading-relaxed [overflow-wrap:anywhere] [&_h1]:text-xl [&_h2]:text-lg [&_h3]:text-base [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-semibold [&_p+p]:mt-2 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6 [&_pre]:overflow-auto [&_pre]:bg-muted [&_pre]:p-2 [&_blockquote]:border-l-2 [&_blockquote]:pl-3">
     {markdown ? <Markdown skipHtml components={{
       img: ({ alt }) => alt ? <span>{alt}</span> : null,
       a: ({ children }) => <span>{children}</span>,
@@ -25,7 +25,7 @@ export function QuestionWpField({ markdown, filename, readonly, onSelect }: {
   const input = useRef<HTMLInputElement>(null);
   const statusId = useId();
   return <div className="grid gap-2">
-    <div className="flex min-w-0 items-center gap-2"><strong>WP</strong>
+    <div className="flex min-w-0 flex-wrap items-center gap-2.5"><strong className="text-sm font-semibold">WP</strong>
     {!readonly && <>
       <input ref={input} type="file" hidden accept=".md,.markdown" aria-label="上传 WP Markdown 文件" onChange={event => {
         const file = event.currentTarget.files?.[0];

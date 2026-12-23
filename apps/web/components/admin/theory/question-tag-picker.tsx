@@ -34,7 +34,7 @@ export function QuestionTagPicker({ value, onChange, disabled }: {
     onChange([...value, next]);
     setName('');
   }
-  return <div className="grid min-w-0 content-start gap-1">
+  return <div className="grid min-w-0 content-start gap-1.5">
     <span className={styles.fieldTitle}>标签</span>
     <DropdownMenu open={open} onOpenChange={visible => { setOpen(visible); if (!visible) setName(''); }}>
       <DropdownMenuTrigger asChild><Button type="button" variant="outline" disabled={disabled} aria-label="选择题目标签" className="min-w-0 justify-between">

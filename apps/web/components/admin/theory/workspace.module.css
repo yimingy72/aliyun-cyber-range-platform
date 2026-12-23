@@ -23,7 +23,7 @@
 .field {
   display: grid;
   align-content: start;
-  gap: 5px;
+  gap: 6px;
   font-size: 14px;
   min-width: 0;
 }
