@@ -105,7 +105,8 @@ describe('M03 class management', () => {
 
 describe('M03 learner management', () => {
   it('transfers the stable learner with both class revisions only after confirmation', async () => {
-    showLearner(); await screen.findByText('student-id');
+    showLearner(); await screen.findByRole('button', { name: '预览调班' });
+    expect(screen.queryByText('账号标识')).toBeNull();
     fireEvent.keyDown(screen.getByRole('combobox', { name: '调班目标班级' }), { key: 'ArrowDown' }); fireEvent.click(await screen.findByRole('option', { name: '二班（CLASS-B）' }));
     fireEvent.click(screen.getByRole('button', { name: '预览调班' })); expect(mocks.transfer).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认调班' }));
@@ -122,11 +123,11 @@ describe('M03 learner management', () => {
     await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.any(String), 'token', 'a', expect.objectContaining({ username: 'student02', displayName: 'student02', password: 'custom-password', expectedVersion: 3 }), expect.objectContaining({ workspaceId: 'space-a' })));
     await screen.findByDisplayValue('new-secret');
     expect(screen.queryByRole('button', { name: '刷新开通状态' })).toBeNull();
-    expect(screen.getByText(completed.id).closest('details')).toHaveProperty('open', false);
+    expect(screen.queryByText(completed.id)).toBeNull();
     expect(mocks.credential).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
     expect(screen.queryByDisplayValue('new-secret')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue('new-secret');
     expect(mocks.credential).toHaveBeenCalledTimes(2);
   });
@@ -258,22 +259,23 @@ describe('M03 persisted management recovery', () => {
     const props = { learner, classes: [classA, classB], token: 'token', profile: teacher, workspaceId: 'space-a', writable: true,
       onClose: close, onChanged: changed, onNotice: notice };
     const view = render(<TeachingLearnerDetailDialog {...props} isPlatformAdmin={false} />);
-    await screen.findByRole('button', { name: '查看账号密码' });
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    await screen.findByRole('button', { name: '查看密码' });
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue(password);
     const oldRead = mocks.passwordRecord.mock.calls[0][3].signal as AbortSignal;
     mocks.learner.mockResolvedValueOnce(nextLearner);
     // Existing detail revalidation refreshes this same user without changing the password request target.
     view.rerender(<TeachingLearnerDetailDialog {...props} isPlatformAdmin />);
-    await screen.findByRole('button', { name: '查看账号密码' });
+    await screen.findByRole('button', { name: '查看密码' });
     await waitFor(() => expect(oldRead.aborted).toBe(true));
     expect(screen.queryByDisplayValue(password)).toBeNull();
     expect(mocks.passwordRecord).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue(password);
     const passwordView = within(screen.getByRole('region', { name: '账号密码' }));
-    expect(passwordView.getByText(nextLearner.username)).toBeTruthy();
-    expect(passwordView.getByText(change === 'class' ? classB.name : classA.name)).toBeTruthy();
+    expect(passwordView.queryByText(nextLearner.username)).toBeNull();
+    expect(passwordView.queryByText(change === 'class' ? classB.name : classA.name)).toBeNull();
+    expect(passwordView.getByLabelText(`${nextLearner.username}的密码`)).toBeTruthy();
     expect(mocks.passwordRecord).toHaveBeenCalledTimes(2);
     expect(mocks.passwordRecord.mock.calls.every(call => call[2] === learner.id)).toBe(true);
   });

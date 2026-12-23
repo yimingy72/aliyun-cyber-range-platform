@@ -527,6 +527,12 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       isPlatformAdmin={isPlatformAdmin}
       returnFocusId={detailTarget.returnFocusId}
       onOpenOperations={() => { const learner = detailTarget.learner; setDetailTarget(null); setOperationsTarget(learner); }}
+      onResetPassword={writableWorkspace && detailTarget.learner.accountActions?.allowedActions.resetPassword ? () => {
+        const target = detailTarget.learner;
+        const focusId = detailTarget.returnFocusId;
+        setDetailTarget(null);
+        setAccountTarget({ learner: target, action: 'resetPassword', returnFocusId: focusId });
+      } : undefined}
       onClose={() => setDetailTarget(null)}
     /> : null}
     {passwordTarget && session.token && workspaceId ? <AdminDialog
@@ -589,7 +595,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
     {removeTarget ? <ConfirmActionDialog
       open
       title="移出当前班级"
-      description={`将“${removeTarget.learner.displayName || removeTarget.learner.username}”移出“${removeTarget.classRow.name}”？旧班级登录失效，历史记录保留。`}
+      description={`将“${removeTarget.learner.displayName || removeTarget.learner.username}”移出“${removeTarget.classRow.name}”？历史记录保留。`}
       confirmLabel="确认移出"
       returnFocusId={removeTarget.returnFocusId}
       pending={removing}

@@ -127,12 +127,12 @@ export function TeachingInstancePower({ request, instanceId, version, action, sc
     : selection === 'release' ? '销毁后数据不可恢复，且不可重建。'
     : selection === 'reboot' ? '重启将中断当前连接。'
     : selection === 'stop' ? '停机将中断节点连接。'
-    : selection === 'start' && isNode ? '将启动该节点。'
+    : selection === 'start' && isNode ? null
     : selection === 'economical_stop' ? '停机将断开连接，磁盘保留。'
     : '将恢复主机运行，到期时间不变。';
   return <div className="grid gap-2">
     {error ? <AdminNotice tone="error">{error}</AdminNotice> : receipt && <AdminNotice tone={['failed','cancelled','needs_review','rejected'].includes(receipt.status) ? 'warning' : 'info'}>{receiptMessage(receipt, !!learnerBase)}</AdminNotice>}
-    {selection && <AdminNotice tone="warning">{caution}</AdminNotice>}
+    {selection && caution ? <AdminNotice tone="warning">{caution}</AdminNotice> : null}
     <div className={`flex flex-wrap gap-2${managedInstance ? ' justify-end' : ''}`}>
       {command && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(command, 'GET')}>核对原{commandName}请求</Button>}
       {command && missing && allowed.includes(command.action) && version === command.expectedVersion

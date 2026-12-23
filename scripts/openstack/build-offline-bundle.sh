@@ -257,9 +257,10 @@ TLS_SCRIPT_SRC="${SCRIPT_DIR}/generate-internal-tls.sh"
 INSTALL_SCRIPT_SRC="${SCRIPT_DIR}/install-offline-bundle.sh"
 SYNC_KC_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/sync-keycloak-realm.sh"
 REBIND_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/rebind-public-url.sh"
+REENCRYPT_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/reencrypt-identity-passwords.mjs"
 PREFLIGHT_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/preflight-check.sh"
 
-for req_file in "$TEMPLATE_ENV_SRC" "$TLS_SCRIPT_SRC" "$INSTALL_SCRIPT_SRC" "$SYNC_KC_SCRIPT_SRC" "$REBIND_SCRIPT_SRC" "$PREFLIGHT_SCRIPT_SRC"; do
+for req_file in "$TEMPLATE_ENV_SRC" "$TLS_SCRIPT_SRC" "$INSTALL_SCRIPT_SRC" "$SYNC_KC_SCRIPT_SRC" "$REBIND_SCRIPT_SRC" "$REENCRYPT_SCRIPT_SRC" "$PREFLIGHT_SCRIPT_SRC"; do
   if [[ ! -r "$req_file" ]]; then
     log_err "Required companion file missing: ${req_file}"
     exit 1
@@ -561,6 +562,7 @@ install -m 0755 "$TLS_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/generate-internal-tls
 install -m 0755 "$INSTALL_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/install-offline-bundle.sh"
 install -m 0755 "$SYNC_KC_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/sync-keycloak-realm.sh"
 install -m 0755 "$REBIND_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/rebind-public-url.sh"
+install -m 0755 "$REENCRYPT_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/reencrypt-identity-passwords.mjs"
 install -m 0755 "$PREFLIGHT_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/preflight-check.sh"
 
 # 6. Write bundle-manifest.json

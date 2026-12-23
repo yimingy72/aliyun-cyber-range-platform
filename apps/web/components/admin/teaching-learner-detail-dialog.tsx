@@ -1,7 +1,7 @@
 'use client';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
-import { CalendarClock, GraduationCap, KeyRound, ShieldCheck, User } from 'lucide-react';
+import { CalendarClock, GraduationCap, KeyRound, User } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -159,9 +159,9 @@ export function TeachingLearnerRenameDialog({
   );
 }
 
-export function TeachingLearnerSummaryDialog({ learner, classes, token, profile, workspaceId, isPlatformAdmin, returnFocusId, onOpenOperations, onClose }: {
+export function TeachingLearnerSummaryDialog({ learner, classes, token, profile, workspaceId, isPlatformAdmin, returnFocusId, onOpenOperations, onResetPassword, onClose }: {
   learner: ManagedLearner; classes: TeachingClass[]; token: string; profile: AdminProfile | null; workspaceId: string; isPlatformAdmin: boolean;
-  returnFocusId?: string; onOpenOperations?: () => void; onClose: () => void;
+  returnFocusId?: string; onOpenOperations?: () => void; onResetPassword?: () => void; onClose: () => void;
 }) {
   const base = resolveAdminApiBaseUrl();
   const [detail, setDetail] = useState<TeachingLearnerDetail | null>(null);
@@ -192,6 +192,7 @@ export function TeachingLearnerSummaryDialog({ learner, classes, token, profile,
   const sourceClass = classes.find(item => item.id === (detail?.currentClassId ?? learner.currentClassId ?? currentClass?.id));
   const expiry = detail?.expiresAt ?? learner.expiresAt ?? sourceClass?.expiresAt ?? currentClass?.expiresAt ?? null;
   const canViewPassword = canViewTeachingLearnerPassword(row, profile, workspaceId);
+  const canResetPassword = Boolean(onResetPassword && (detail?.accountActions?.allowedActions.resetPassword ?? learner.accountActions?.allowedActions.resetPassword ?? true));
   const syncText = hasSyncAnomaly(row) ? syncAnomalyMessage(row) : null;
   const syncFailed = Boolean(row.syncSummary?.failed || (!Array.isArray(row.sync) && row.sync?.status === 'failed') || (Array.isArray(row.sync) && row.sync.some(item => Boolean(item.errorCode) || item.state === 'failed')));
   const accountState = learnerAccountState(row);
@@ -221,15 +222,7 @@ export function TeachingLearnerSummaryDialog({ learner, classes, token, profile,
       </div>
 
       <dl className="grid grid-cols-1 gap-3 rounded-[var(--radius)] border border-border bg-card p-3.5 text-sm sm:grid-cols-2">
-        <div className="grid gap-1">
-          <dt className="text-xs text-muted-foreground">用户名</dt>
-          <dd className="font-mono text-xs font-medium text-foreground">{row.username || '—'}</dd>
-        </div>
-        <div className="grid gap-1">
-          <dt className="text-xs text-muted-foreground">显示名</dt>
-          <dd className="text-sm text-foreground">{row.displayName || '未设置'}</dd>
-        </div>
-        <div className="grid gap-1.5 sm:col-span-2">
+        <div className="grid min-w-0 content-start gap-1.5">
           <dt className="flex items-center gap-1 text-xs text-muted-foreground">
             <GraduationCap className="size-3.5" aria-hidden="true" />
             <span>所属班级</span>
@@ -248,21 +241,12 @@ export function TeachingLearnerSummaryDialog({ learner, classes, token, profile,
             )}
           </dd>
         </div>
-        <div className="grid gap-1">
+        <div className="grid min-w-0 content-start gap-1.5">
           <dt className="flex items-center gap-1 text-xs text-muted-foreground">
             <CalendarClock className="size-3.5" aria-hidden="true" />
             <span>到期时间</span>
           </dt>
           <dd className="font-mono text-xs text-foreground">{localDateTime(expiry) || '待分班'}</dd>
-        </div>
-        <div className="grid gap-1">
-          <dt className="flex items-center gap-1 text-xs text-muted-foreground">
-            <ShieldCheck className="size-3.5" aria-hidden="true" />
-            <span>账号状态</span>
-          </dt>
-          <dd>
-            <span className={`admin-pill admin-pill-${accountState === 'active' ? 'success' : 'warning'}`}>{learnerStateLabel(row)}</span>
-          </dd>
         </div>
       </dl>
 
@@ -273,16 +257,14 @@ export function TeachingLearnerSummaryDialog({ learner, classes, token, profile,
 
       {canViewPassword && !error ? (
         <div className="grid gap-2.5 rounded-[var(--radius)] border border-border bg-muted/20 p-3.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <KeyRound className="size-3.5" aria-hidden="true" />
-            <span>登录凭据</span>
-          </div>
           <AccountPasswordRecord
             key={`${row.id}:${row.currentClassId ?? currentClass?.id ?? ''}:${row.username}:${token}:${workspaceId}`}
             kind="learner"
             id={row.id}
             token={token}
             workspaceId={workspaceId}
+            heading={<><KeyRound className="size-3.5" aria-hidden="true" /><span>登录凭据</span></>}
+            onResetPassword={canResetPassword ? onResetPassword : undefined}
             onDenied={failure => { setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }}
           />
         </div>
@@ -448,10 +430,10 @@ export function TeachingLearnerDetailDialog({ learner, classes, token, profile, 
   const content = <>
     <div className="grid min-w-0 grid-cols-1 gap-5 wrap-anywhere">
       {error ? <AdminNotice tone="error" actions={<Button variant="outline" disabled={busy} onClick={() => void load()}>重新加载</Button>}>{error}</AdminNotice> : null}
-      <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm"><dt className="text-muted-foreground">用户名</dt><dd>{row.username || '—'}</dd>{row.displayName && row.displayName !== row.username ? <><dt className="text-muted-foreground">显示名</dt><dd>{row.displayName}</dd></> : null}<dt className="text-muted-foreground">当前班级</dt><dd>{sourceClass?.name || currentClass?.name || (hasCurrentClass ? '班级资料暂不可用' : '待分班')}</dd><dt className="text-muted-foreground">到期时间</dt><dd className="font-mono text-xs">{localDateTime(detail?.expiresAt ?? sourceClass?.expiresAt ?? null) || '等待分班'}</dd><dt className="text-muted-foreground">账号状态</dt><dd><span className={`admin-pill admin-pill-${learnerAccountState(row) === 'active' ? 'success' : 'warning'}`}>{learnerStateLabel(row)}</span></dd></dl>
+      <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm">{isPage ? <><dt className="text-muted-foreground">用户名</dt><dd>{row.username || '—'}</dd></> : null}{row.displayName && row.displayName !== row.username ? <><dt className="text-muted-foreground">显示名</dt><dd>{row.displayName}</dd></> : null}<dt className="text-muted-foreground">当前班级</dt><dd>{sourceClass?.name || currentClass?.name || (hasCurrentClass ? '班级资料暂不可用' : '待分班')}</dd><dt className="text-muted-foreground">到期时间</dt><dd className="font-mono text-xs">{localDateTime(detail?.expiresAt ?? sourceClass?.expiresAt ?? null) || '等待分班'}</dd><dt className="text-muted-foreground">账号状态</dt><dd><span className={`admin-pill admin-pill-${learnerAccountState(row) === 'active' ? 'success' : 'warning'}`}>{learnerStateLabel(row)}</span></dd></dl>
       {row.accessBlockReasons?.length ? <AdminNotice tone="warning"><div className="grid gap-1"><strong>当前访问受限</strong>{row.accessBlockReasons.map(reason => <span key={reason}>{learnerBlockLabel(reason)}</span>)}</div></AdminNotice> : null}
-      {Array.isArray(row.sync) && row.sync.length ? <AdminNotice tone={row.syncSummary?.failed ? 'error' : 'info'}><div className="grid gap-1"><span>身份同步{row.syncSummary?.failed ? '存在失败' : row.syncSummary?.pending ? '处理中' : '已完成'}</span>{row.sync.slice(0, 3).map(item => <span className="text-xs" key={item.id}>{syncLabel(item)}</span>)}</div></AdminNotice> : row.sync && !Array.isArray(row.sync) ? <AdminNotice tone={row.sync.status === 'failed' ? 'error' : 'info'}>{row.sync.message || `身份同步：${row.sync.status}`}</AdminNotice> : null}
-      {detail && !error && !accountAction ? <AccountPasswordRecord key={`${detail.id}:${detail.currentClassId ?? currentClass?.id ?? ''}:${detail.username}:${token}:${workspaceId}:${writable}`} kind="learner" id={detail.id} token={token} workspaceId={workspaceId} onDenied={failure => { setDetail(null); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }} /> : null}
+      {hasSyncAnomaly(row) ? (Array.isArray(row.sync) && row.sync.length ? <AdminNotice tone={row.syncSummary?.failed ? 'error' : 'info'}><div className="grid gap-1"><span>身份同步{row.syncSummary?.failed ? '存在失败' : '处理中'}</span>{row.sync.filter(item => item.state !== 'completed' || Boolean(item.errorCode)).slice(0, 3).map(item => <span className="text-xs" key={item.id}>{syncLabel(item)}</span>)}</div></AdminNotice> : row.sync && !Array.isArray(row.sync) ? <AdminNotice tone={row.sync.status === 'failed' ? 'error' : 'info'}>{row.sync.message || `身份同步：${row.sync.status}`}</AdminNotice> : <AdminNotice tone={row.syncSummary?.failed ? 'error' : 'info'}>{row.syncSummary?.failed ? '身份同步存在失败，请在操作记录中查看。' : '身份状态同步中，请稍候核对。'}</AdminNotice>) : null}
+      {detail && !error && !accountAction ? <AccountPasswordRecord key={`${detail.id}:${detail.currentClassId ?? currentClass?.id ?? ''}:${detail.username}:${token}:${workspaceId}:${writable}`} kind="learner" id={detail.id} token={token} workspaceId={workspaceId} onResetPassword={writable && detail.accountActions?.allowedActions.resetPassword ? () => setAccountAction('resetPassword') : undefined} onDenied={failure => { setDetail(null); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }} /> : null}
       {detail && writable ? <section aria-label="学员账号管理" className="grid gap-3 border-t border-border pt-4"><h3 className="text-sm font-semibold">登录账号</h3><TeachingLearnerAccountButtons learner={detail} disabled={busy} onAction={setAccountAction} /></section> : null}
       <section aria-label="学员班级管理" className="@container grid min-w-0 grid-cols-1 gap-3 border-t border-border pt-4">
         <div><h3 className="text-sm font-semibold">{hasCurrentClass ? '调班' : '恢复班级关系'}</h3></div>
@@ -465,10 +447,9 @@ export function TeachingLearnerDetailDialog({ learner, classes, token, profile, 
         </div>
         {target ? <p className="text-xs text-muted-foreground">目标班级有效至 <span className="font-mono">{localDateTime(target.expiresAt)}</span>。</p> : null}
       </section>
-      <details className="border-t border-border pt-4"><summary className="cursor-pointer text-sm text-muted-foreground">账号标识</summary><p className="mt-2 break-all font-mono text-xs">{row.id}</p></details>
       {sourceClass ? <section className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4"><div><h3 className="text-sm font-semibold">移出当前班级</h3><p className="mt-1 text-xs text-muted-foreground">移出后旧班级登录失效，历史记录保留。</p></div><Button variant="destructive" disabled={busy || !detail || !canManageSource} onClick={() => setPending('remove')}>移出班级</Button></section> : null}
     </div>
-    <ConfirmActionDialog open={Boolean(pending)} title={pending === 'remove' ? '移出班级' : pending === 'restore' ? '恢复班级关系' : '确认调班'} description={pending === 'remove' ? `将“${row.displayName || row.username}”移出“${sourceClass?.name ?? ''}”？旧班级登录失效，历史记录保留。` : `将“${row.displayName || row.username}”${pending === 'restore' ? '恢复到' : '调入'}“${target?.name ?? ''}”（用户名 ${username}）？`} confirmLabel={pending === 'remove' ? '确认移出' : pending === 'restore' ? '确认恢复' : '确认调班'} pending={busy} onOpenChange={open => { if (!open) setPending(null); }} onConfirm={() => void submit()} />
+    <ConfirmActionDialog open={Boolean(pending)} title={pending === 'remove' ? '移出班级' : pending === 'restore' ? '恢复班级关系' : '确认调班'} description={pending === 'remove' ? `将“${row.displayName || row.username}”移出“${sourceClass?.name ?? ''}”？历史记录保留。` : `将“${row.displayName || row.username}”${pending === 'restore' ? '恢复到' : '调入'}“${target?.name ?? ''}”（用户名 ${username}）？`} confirmLabel={pending === 'remove' ? '确认移出' : pending === 'restore' ? '确认恢复' : '确认调班'} pending={busy} onOpenChange={open => { if (!open) setPending(null); }} onConfirm={() => void submit()} />
   </>;
   if (isPage) return <><section className="admin-workbench-surface">
     <AdminPageHeader title={deleteReceipt ? deleteReceipt.accountDeletedAt ? '学员账号已删除' : '学员账号删除处理中' : detail ? row.username : '学员详情'} action={<>{onOpenOperations ? <Button variant="outline" disabled={busy || !detail && !deleteReceipt} onClick={onOpenOperations}>账号操作记录</Button> : null}<Button variant="outline" disabled={busy} onClick={onClose}>返回列表</Button></>} />

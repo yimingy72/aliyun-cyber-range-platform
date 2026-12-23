@@ -93,7 +93,7 @@ describe('R1.2 durable import pages', () => {
     render(<TeachingImportDetailScreen batchId="batch-a" />); await screen.findByText('已建学员');
     fireEvent.click(screen.getByRole('button', { name: '停止未开始项' }));
     const dialog = within(screen.getByRole('dialog'));
-    expect(dialog.getByText(/已创建账号保留/)).toBeTruthy(); expect(mocks.update).not.toHaveBeenCalled();
+    expect(dialog.getByText(/已创建的账号不受影响/)).toBeTruthy(); expect(mocks.update).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: '确认停止未开始项' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(expect.any(String), 'token', 'batch-a', 'stop', 4, expect.any(Object)));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

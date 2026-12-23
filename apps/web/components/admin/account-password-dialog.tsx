@@ -80,7 +80,7 @@ function PasswordForm({ onOpenChange, returnFocusId }: {
     open
     size="compact"
     title="修改密码"
-    description="修改成功后，请使用新密码重新登录。"
+    description="修改后需重新登录。"
     pending={pending}
     initialFocusRef={firstField}
     returnFocusId={returnFocusId}

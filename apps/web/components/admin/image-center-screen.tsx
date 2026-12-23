@@ -2608,17 +2608,18 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                     disabled={Boolean(collectDraft.asset) || collectSubmittingRef.current}
                     placeholder="请输入平台镜像名" onChange={event => setCollectDraft({ ...collectDraft, displayName: event.target.value, error: '' })} />
                 </div>
-                <fieldset disabled={collectSubmittingRef.current} className="grid gap-2">
-                  <legend className="mb-2 text-sm font-medium">已有标签（可选）</legend>
-                  <div className="grid max-h-48 gap-2 overflow-y-auto">
-                    {platformImageTags.map(tag => <label className="flex items-center gap-2 text-sm" key={tag.id}>
-                      <Checkbox checked={collectDraft.tagIds.includes(tag.id)} onCheckedChange={checked => setCollectDraft({ ...collectDraft,
-                        tagIds: checked === true ? [...new Set([...collectDraft.tagIds, tag.id])] : collectDraft.tagIds.filter(id => id !== tag.id), error: '' })} />
-                      {tag.name}
-                    </label>)}
-                    {!platformImageTags.length ? <p className="text-xs text-muted-foreground">暂无已有标签，可先不设置。</p> : null}
-                  </div>
-                </fieldset>
+                {platformImageTags.length > 0 ? (
+                  <fieldset disabled={collectSubmittingRef.current} className="grid gap-2">
+                    <legend className="mb-2 text-sm font-medium">已有标签（可选）</legend>
+                    <div className="grid max-h-48 gap-2 overflow-y-auto">
+                      {platformImageTags.map(tag => <label className="flex items-center gap-2 text-sm" key={tag.id}>
+                        <Checkbox checked={collectDraft.tagIds.includes(tag.id)} onCheckedChange={checked => setCollectDraft({ ...collectDraft,
+                          tagIds: checked === true ? [...new Set([...collectDraft.tagIds, tag.id])] : collectDraft.tagIds.filter(id => id !== tag.id), error: '' })} />
+                        {tag.name}
+                      </label>)}
+                    </div>
+                  </fieldset>
+                ) : null}
                 {collectDraft.error ? <AdminNotice tone="error">{collectDraft.error}</AdminNotice> : null}
               </form>
             </AdminDialog>
@@ -2837,7 +2838,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
               description={`从平台列表移除“${confirmState.asset.displayName}”，仍保留在我的镜像。`}
               open
               pending={pendingActionKeys.includes(`unpublish:platform:${confirmState.asset.id}`)}
-              title="删除(回退为私有)"
+              title="回退为私有"
               onConfirm={() => void handleUnpublishPlatformAsset(confirmState.asset)}
               onOpenChange={(open) => !open && closeConfirmDialog()}
             />

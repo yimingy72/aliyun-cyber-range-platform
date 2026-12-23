@@ -17,8 +17,8 @@ type SaveDialogProps = {
 
 function SaveButtons({ pending, onClose, onSave }: SaveDialogProps) {
   return <>
-    <Button disabled={pending} type="button" variant="outline" onClick={onClose}>取消编辑</Button>
-    <Button disabled={pending} type="button" onClick={onSave}>保存信息</Button>
+    <Button disabled={pending} type="button" variant="outline" onClick={onClose}>取消</Button>
+    <Button disabled={pending} type="button" onClick={onSave}>保存</Button>
   </>;
 }
 
@@ -45,7 +45,7 @@ export function TemplateMetadataDialog({ draft, onChange, ...props }: SaveDialog
 
 export function ImageRenameDialog({ name, onChange, ...props }: SaveDialogProps & { name: string; onChange: (name: string) => void }) {
   const nameRef = useRef<HTMLInputElement>(null);
-  return <AdminDialog open pending={props.pending} title="编辑镜像名称" initialFocusRef={nameRef}
+  return <AdminDialog open size="compact" pending={props.pending} title="编辑镜像名称" initialFocusRef={nameRef}
     returnFocusId={props.returnFocusId} footer={<SaveButtons {...props} />} onOpenChange={open => !open && props.onClose()}>
     <div className="grid gap-3">
       {props.error ? <AdminNotice tone="error">{props.error}</AdminNotice> : null}

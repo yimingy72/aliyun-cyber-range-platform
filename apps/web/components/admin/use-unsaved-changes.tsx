@@ -73,9 +73,9 @@ export function useUnsavedChanges({ when, onClose, onDiscard, title = '放弃未
   return {
     cancel,
     close: () => { if (blocking.current()) { setError(null); setIntent({ proceed: onClose }); } else onClose(); },
-    confirmation: intent ? <AdminDialog open title={title} pending={pending || leaving} onOpenChange={open => { if (!open) cancel(); }}
+    confirmation: intent ? <AdminDialog open size="compact" title={title} pending={pending || leaving} onOpenChange={open => { if (!open) cancel(); }}
       footer={<><Button variant="outline" disabled={pending || leaving} onClick={cancel}>继续编辑</Button><Button variant="destructive" disabled={pending || leaving} onClick={() => void confirm()}>放弃修改并离开</Button></>}>
-      <div className="grid gap-3"><p className="text-sm">此表单的修改尚未保存，离开后需要重新填写。</p>{intent.warning ? <AdminNotice tone="warning">{intent.warning}</AdminNotice> : null}{error ? <AdminNotice tone="error">{error}</AdminNotice> : null}</div>
+      <div className="grid gap-3"><p className="text-sm">未保存的修改将丢失。</p>{intent.warning ? <AdminNotice tone="warning">{intent.warning}</AdminNotice> : null}{error ? <AdminNotice tone="error">{error}</AdminNotice> : null}</div>
     </AdminDialog> : null,
   };
 }

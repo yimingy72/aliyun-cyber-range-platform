@@ -97,8 +97,8 @@ function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, d
           <DateTimePicker id="instance-expiry-time" aria-label="新回收时间（北京时间）" value={date} disabled={pending || disabled || processing}
             onValueChange={value => { initialized.current = true; setDate(value); setError(null); }} />
           <p className="text-xs text-muted-foreground">至少 30 分钟后。</p></div>
-        {view ? <div className="admin-table-scroll max-h-48" role="region" aria-label="当前平台回收时间列表" tabIndex={0}><Table className={`w-full table-fixed ${styles.dialogTable}`}><colgroup><col/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>当前平台回收时间</TableHead></TableRow></TableHeader>
-          <TableBody>{view.instances.map(row => <TableRow key={row.id}><TableCell data-label="实例">{row.name}</TableCell><TableCell data-label="当前平台回收时间" className="font-mono tabular-nums">{time(row.expiresAt)}</TableCell></TableRow>)}</TableBody></Table></div> : null}
+        {view ? <div className="admin-table-scroll max-h-48" role="region" aria-label="当前平台回收时间列表" tabIndex={0}><Table className={`w-full table-fixed ${styles.dialogTable}`}><colgroup><col/><col style={{width:ADMIN_TABLE_WIDTHS.dateTime}}/></colgroup><TableHeader><TableRow><TableHead>实例</TableHead><TableHead>当前回收时间</TableHead></TableRow></TableHeader>
+          <TableBody>{view.instances.map(row => <TableRow key={row.id}><TableCell data-label="实例">{row.name}</TableCell><TableCell data-label="当前回收时间" className="font-mono tabular-nums">{time(row.expiresAt)}</TableCell></TableRow>)}</TableBody></Table></div> : null}
       </> : <>
         <div className="rounded-md border bg-muted/30 p-3"><p className="text-sm text-muted-foreground">统一修改为 · 北京时间</p><p className="mt-1 font-semibold">{time(preview.expiresAt)}</p>
           <p className="mt-1 text-sm">影响 {preview.plans.length} 个实例，共 {preview.plans.reduce((sum, plan) => sum + plan.hosts.length, 0)} 台云主机</p></div>

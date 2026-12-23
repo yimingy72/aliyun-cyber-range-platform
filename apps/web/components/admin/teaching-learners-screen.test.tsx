@@ -72,10 +72,39 @@ describe('R0.3 learner list and stable details', () => {
     expect(screen.getByRole('link', { name: '下一页' }).getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(trigger);
     const dialog = within(await screen.findByRole('dialog', { name: '学员详情' }));
-    expect(dialog.getAllByText('历史显示名').length).toBeGreaterThan(0);
+    expect(dialog.getAllByText('历史显示名')).toHaveLength(1);
     expect(dialog.getByText('网络安全一班')).toBeTruthy();
+    expect(dialog.queryByText('账号状态')).toBeNull();
+    expect(dialog.queryByText('用户名')).toBeNull();
+    expect(dialog.queryByText('显示名')).toBeNull();
+    expect(dialog.getByDisplayValue('••••••••••••')).toHaveProperty('readOnly', true);
     expect(dialog.getByRole('button', { name: '操作记录' })).toBeTruthy();
-    expect(dialog.getByRole('button', { name: '查看账号密码' })).toBeTruthy();
+    expect(dialog.getByRole('button', { name: '查看密码' })).toBeTruthy();
+  });
+
+  it('reveals password in place and offers direct reset password from learner summary when no password is saved', async () => {
+    const secret = 'LearnerPwd!2026';
+    mocks.passwordRecord
+      .mockResolvedValueOnce({ operationId: 'op-1', userId: learner.id, username: learner.username, password: secret, passwordSetAt: '2026-12-23T07:00:00Z', passwordMeaning: 'platform_last_set' })
+      .mockRejectedValueOnce(new AdminApiError(409, 'missing', { code: 'PASSWORD_RECORD_UNAVAILABLE' }));
+    render(<TeachingLearnersScreen />);
+    fireEvent.click(await screen.findByRole('button', { name: '中文学员' }));
+    const dialog = within(await screen.findByRole('dialog', { name: '学员详情' }));
+    expect(dialog.queryByText('账号状态')).toBeNull();
+    expect(dialog.getByDisplayValue('••••••••••••')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '查看密码' }));
+    expect(await dialog.findByDisplayValue(secret)).toHaveProperty('type', 'text');
+    expect(dialog.queryByRole('button', { name: '关闭密码' })).toBeNull();
+    expect(dialog.getByRole('button', { name: '复制' })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '隐藏密码' }));
+    expect(dialog.queryByDisplayValue(secret)).toBeNull();
+    expect(dialog.getByDisplayValue('••••••••••••')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '查看密码' }));
+    const info = await dialog.findByText(/暂无平台保存的密码记录/);
+    expect(info.closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('info');
+    expect(dialog.queryByRole('button', { name: '重试读取' })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '重置密码' }));
+    await screen.findByRole('dialog', { name: /重置密码/ });
   });
 
   it('fixes the class in its reusable list and creation dialog', async () => {
@@ -141,13 +170,14 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     mocks.passwordRecord.mockRejectedValueOnce(new AdminApiError(403, '当前没有查看普通学员保存密码的功能权限。', { code: 'PASSWORD_READ_FORBIDDEN' }));
     render(<TeachingLearnerDetailScreen learnerId={learner.id} />);
     await screen.findByRole('heading', { name: '中文学员' });
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     const passwordView = within(screen.getByRole('region', { name: '账号密码' }));
-    await passwordView.findByText('当前没有查看普通学员保存密码的功能权限。');
+    const noticeText = await passwordView.findByText('当前没有查看普通学员保存密码的功能权限。');
+    expect(noticeText.closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('info');
     expect(screen.getByRole('heading', { name: '中文学员' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '重置密码' })).toHaveProperty('disabled', false);
     expect(screen.getByRole('button', { name: '移出班级' })).toHaveProperty('disabled', false);
-    expect(passwordView.getByRole('button', { name: '重试读取' })).toBeTruthy();
+    expect(passwordView.queryByRole('button', { name: '重试读取' })).toBeNull();
     expect(screen.queryByText('账号管理范围已变化，请返回学员列表重新核验。')).toBeNull();
     expect(mocks.learner).toHaveBeenCalledTimes(1);
     expect(mocks.resetPassword).not.toHaveBeenCalled();
@@ -163,7 +193,7 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
       allowedActions: { retry: false, reconcile: false, claimCredential: false } });
     render(<TeachingLearnerDetailScreen learnerId={learner.id} />);
     await screen.findByRole('heading', { name: '中文学员' });
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await waitFor(() => expect(mocks.passwordRecord).toHaveBeenCalledTimes(1));
     const oldSignal = mocks.passwordRecord.mock.calls[0][3].signal as AbortSignal;
     fireEvent.click(screen.getByRole('button', { name: '重置密码' }));
@@ -173,7 +203,7 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     const dialog = within(screen.getByRole('dialog'));
     await dialog.findByText('密码已重置');
     fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
-    fireEvent.click(await screen.findByRole('button', { name: '查看账号密码' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue(newPassword);
     await act(async () => finishOld({ operationId: 'old-setting', userId: learner.id, username: learner.username, password: oldPassword }));
     expect(screen.queryByDisplayValue(oldPassword)).toBeNull();
@@ -240,7 +270,8 @@ describe('R0.4 learner list and deletion receipt entry points', () => {
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('button', { name: '中文学员' })).toBeNull();
     expect(mocks.classes).toHaveBeenCalledTimes(2);
-    expect(screen.getByLabelText('账号删除分项结果').textContent).toContain('未确认释放');
+    expect(screen.getByLabelText('账号删除分项结果').textContent).toContain('已关闭');
+    expect(screen.getByLabelText('账号删除分项结果').textContent).not.toContain('未确认释放');
     expect(mocks.router.push).not.toHaveBeenCalled();
   });
 });

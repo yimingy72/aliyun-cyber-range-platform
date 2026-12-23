@@ -161,7 +161,7 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
     <div className={batchId ? 'flex min-h-0 flex-1 flex-col gap-3' : 'grid gap-3'}>
       {error && (!batchId || batch) ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       {!batchId && !revoked ? <>
-        <p className="text-sm">共 {learners.length} 名学员，每人生成独立随机密码。</p>
+        <p className="text-sm">将为以下 {learners.length} 名学员生成新随机密码。</p>
         <div className={`admin-table-scroll max-h-64 ${styles.list}`} role="region" aria-label="所选学员" tabIndex={0}><AdminDataTable label="确认重置名单" columns={confirmationColumns}>{tableColumns => learners.map(learner => <TableRow key={learner.id}>{tableColumns.map(column => <AdminDataTableCell key={column.id} column={column}>
           <span className="whitespace-normal wrap-anywhere">{column.id === 'username' ? learner.username : learner.classes.find(item => item.current !== false && !item.removedAt)?.name || '待分班'}</span>
         </AdminDataTableCell>)}</TableRow>)}</AdminDataTable></div>
@@ -177,7 +177,20 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
         {!revoked ? <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" disabled={loading || busy} onClick={() => setRefresh(value => value + 1)}>{batch && !unconfirmed ? '刷新结果' : '查询原批次'}</Button>
           {canReplay ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void sendOriginal()}>重新发送原请求</Button> : null}
-          {batch ? <span className="text-sm" role="status">当前可见 {batch.total} 人 · 成功 {batch.summary.completed} · 失败 {batch.summary.failed} · 待核验 {batch.summary.pending + batch.summary.identityUnconfirmed} · 排队 {batch.summary.queued} · 执行中 {batch.summary.running}</span> : null}
+          {batch ? (
+            <span className="text-sm" role="status">
+              {[
+                `当前可见 ${batch.total} 人`,
+                `成功 ${batch.summary.completed}`,
+                batch.summary.failed > 0 ? `失败 ${batch.summary.failed}` : null,
+                batch.summary.pending + batch.summary.identityUnconfirmed > 0
+                  ? `待核验 ${batch.summary.pending + batch.summary.identityUnconfirmed}`
+                  : null,
+                batch.summary.queued > 0 ? `排队 ${batch.summary.queued}` : null,
+                batch.summary.running > 0 ? `执行中 ${batch.summary.running}` : null,
+              ].filter(Boolean).join(' · ')}
+            </span>
+          ) : null}
         </div> : null}
         {batch?.hasUnavailableItems ? <AdminNotice tone="warning">部分学员已超出当前管理范围，以下仅展示当前可见结果。请按当前班级和权限核验。</AdminNotice> : null}
         <div className={`admin-table-scroll min-h-0 flex-1 ${styles.list}`} role="region" aria-label="重置结果列表" tabIndex={0}>
@@ -197,7 +210,7 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
         </> : null}
         {passwordsOpen && selected.length ? <div ref={passwordSection} tabIndex={-1}><AccountPasswordRecord kind="password-reset-batch" id={batchId} token={token} workspaceId={workspaceId} operationIds={selected} automatic onClose={() => setPasswordsOpen(false)}
           onDenied={() => { setSelected([]); setPasswordsOpen(false); setRefresh(value => value + 1); }} /></div> : null}
-        <p className="text-xs text-muted-foreground">关闭窗口不影响后台执行。</p>
+        {batch && batch.summary.queued + batch.summary.running > 0 ? <p className="text-xs text-muted-foreground">关闭窗口不影响后台执行。</p> : null}
       </> : null}
     </div>
   </AdminDialog>;

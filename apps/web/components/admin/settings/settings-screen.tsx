@@ -244,7 +244,6 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
       open={showForm && canBind && isPageActive}
       returnFocusId={editing ? `${isDense ? 'range-edit-cloud-account' : 'range-cloud-account-menu'}-${editing.id}` : 'range-bind-cloud-account'}
       title={`${editing ? '编辑' : '绑定'}${provider === 'openstack' ? ' OpenStack ' : cloudProviderLabel(provider)}账号`}
-      description={editing ? '请重新输入该账号凭据。' : undefined}
       initialFocusRef={accessKeyRef}
       pending={isSaving}
       onOpenChange={open => { if (!open) closeAccountForm(); }}

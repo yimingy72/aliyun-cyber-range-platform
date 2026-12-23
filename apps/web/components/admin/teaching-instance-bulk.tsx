@@ -215,7 +215,7 @@ export function TeachingInstanceBulk({ mode, taskId, classId, actions, request, 
   const targets = stage !== 'select' ? selected : host ? nodes.data?.nodes.map(node => target(host, node)) : rows?.map(row => target(row));
   const eligibleCount = selected.filter(item => !skipReason(item)).length;
   return <TeachingConfigSheet title="批量操作教学实例" pending={busy} onClose={onClose} returnFocusId="teaching-bulk-open" footer={<>
-    {stage === 'select' && <Button disabled={busy || !selected.some(item => item.eligible) || needsDate && !(at && at.valueOf() > Date.now())} onClick={() => void review()}>核对所选对象（{selected.length}）</Button>}
+    {stage === 'select' && <Button disabled={busy || !selected.some(item => item.eligible) || needsDate && !(at && at.valueOf() > Date.now())} onClick={() => void review()}>下一步（已选 {selected.length} 项）</Button>}
     {stage === 'review' && <><Button variant="outline" onClick={() => setStage('select')}>返回选择</Button>
       <Button disabled={!eligibleCount} variant={action === 'release' ? 'destructive' : 'default'} onClick={() => void submit(selected)}>确认{labels[action]}</Button></>}
     {stage === 'receipts' && <Button variant="outline" disabled={busy} onClick={onClose}>完成</Button>}

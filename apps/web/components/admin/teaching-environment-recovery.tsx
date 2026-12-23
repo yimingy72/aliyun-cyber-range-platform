@@ -50,7 +50,7 @@ export function TeachingEnvironmentRecovery({ context, endpoint, name, deadline,
     </>}>
     <div className="grid gap-3 text-sm">
       {read.error && <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={read.retry}>重新读取</Button>}>{teachingErrorMessage(read.error, false)}</AdminNotice>}
-      {!read.data && !read.error && <ContentActivity label="正在核对原环境" />}
+      {!read.data && !read.error && <ContentActivity label="正在加载…" />}
       {ready && <><p>{reset ? `重置后“${confirmedName}”系统盘数据不可恢复，保留 ${preview.data?.dataDiskCount ?? 0} 块数据盘。`
         : `重建将销毁“${name}”现有数据，并按原题重新创建。`}</p>
         <p>本轮使用截止 <time className="font-mono">{new Date(preview.data?.deadline ?? deadline).toLocaleString('zh-CN')}</time></p>

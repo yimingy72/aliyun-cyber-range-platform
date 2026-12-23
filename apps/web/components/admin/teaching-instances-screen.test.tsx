@@ -118,7 +118,7 @@ it('confirms release with the exact version and checks its pending job through a
   const panel = within(screen.getByRole('dialog'));
   expect(panel.getByText(/林同学 将失去/)).toBeTruthy();
   fireEvent.click(panel.getByRole('button', { name: '确认回收' }));
-  expect(await panel.findByText('正在核对实例状态…')).toBeTruthy();
+  expect(await panel.findByText('正在加载…')).toBeTruthy();
   expect(panel.queryByRole('button', { name: /确认回收|回收实例/ })).toBeNull();
   expect(screen.queryByRole('button', { name: '回收' })).toBeNull();
   await act(async () => completeRead());
@@ -127,7 +127,7 @@ it('confirms release with the exact version and checks its pending job through a
   const jobs = within(await panel.findByRole('table', { name: '作业记录' }));
   expect(await jobs.findByText('回收')).toBeTruthy();
   expect(jobs.getByText('处理中')).toBeTruthy();
-  fireEvent.click(panel.getByRole('button', { name: '核对实例状态' }));
+  fireEvent.click(panel.getByRole('button', { name: '刷新状态' }));
   const gets = (path: string) => fetch.mock.calls.filter(([input, init]) => (init.method ?? 'GET') === 'GET' && parseTestApiUrl(input).pathname === path);
   await waitFor(() => {
     expect(gets(listPath)).toHaveLength(3);
@@ -289,7 +289,7 @@ it('previews the selected task environments and leaves an ineligible row out of 
   for (const item of others) fireEvent.click(dialog.getByRole('checkbox', { name: `选择 林同学 ${item.name}` }));
   fireEvent.click(dialog.getByRole('checkbox', { name: '选择 林同学 开通中的环境' }));
   expect(dialog.queryByText('其他任务')).toBeNull();
-  fireEvent.click(dialog.getByRole('button', { name: /核对所选对象/ }));
+  fireEvent.click(dialog.getByRole('button', { name: /下一步（已选/ }));
   expect(submissions).toEqual([]);
   fireEvent.click(dialog.getByRole('button', { name: '确认回收环境' }));
   const paths = [first, ...others].map(item => `/admin/teaching/instances/single/${item.id}/release`);
@@ -316,7 +316,7 @@ it('advances only sibling nodes on the same confirmed environment version', asyn
   render(<TeachingInstanceBulk mode="range" taskId="task-a" classId="A" actions={['stop']} request={request as never} token="fixture" onClose={() => {}} onChanged={() => {}} />);
   fireEvent.click(await screen.findByRole('button', { name: '选择节点' }));
   for (const name of ['入口', '应用']) fireEvent.click(await screen.findByRole('checkbox', { name: `选择 林同学 练习环境 / ${name}` }));
-  fireEvent.click(screen.getByRole('button', { name: /核对所选对象/ }));
+  fireEvent.click(screen.getByRole('button', { name: /下一步（已选/ }));
   fireEvent.click(screen.getByRole('button', { name: '确认节点停机' }));
   await waitFor(() => expect(screen.getAllByText('已受理')).toHaveLength(2));
   expect(versions).toEqual(['version-0', 'version-1']);
@@ -332,7 +332,7 @@ it('cancels only the appointment version shown in the task bulk preview', async 
   render(<TeachingInstanceBulk mode="single" taskId="task-a" classId="A" actions={['cancel_schedule']}
     request={vi.fn().mockResolvedValue({ items: [source], total: 1, page: 1, pageSize: 20 })} token="fixture" onClose={() => {}} onChanged={() => {}} />);
   fireEvent.click(await screen.findByRole('checkbox', { name: '选择 林同学 练习环境' }));
-  fireEvent.click(screen.getByRole('button', { name: /核对所选对象/ }));
+  fireEvent.click(screen.getByRole('button', { name: /下一步（已选/ }));
   expect(bodies).toEqual([]);
   fireEvent.click(await screen.findByRole('button', { name: '确认取消预约' }));
   await screen.findByText('已取消预约');

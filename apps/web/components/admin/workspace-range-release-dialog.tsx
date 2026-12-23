@@ -47,13 +47,13 @@ export function WorkspaceRangeReleaseDialog({ apiBaseUrl, token, workspaceId, ra
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '原请求结果待核对。');
     } finally { if (!controller.signal.aborted) { flight.current = null; setPending(false); } }
   }
-  return <AdminDialog open title="回收整套编排" returnFocusId="workspace-range-release" pending={pending} onOpenChange={open => { if (!open) onClose(); }} footer={<>
+  return <AdminDialog open size="compact" title="回收整套编排" returnFocusId="workspace-range-release" pending={pending} onOpenChange={open => { if (!open) onClose(); }} footer={<>
     <Button variant="outline" disabled={pending} onClick={onClose}>取消</Button>
     {challenge ? <Button variant="destructive" disabled={pending} onClick={() => void confirm()}>确认回收</Button> : error && <Button variant="outline" onClick={() => setRevision(value => value + 1)}>重新核对</Button>}
   </>}>
     {error && <AdminNotice tone="error">{error}</AdminNotice>}
     {challenge ? <div className="grid gap-3"><p><strong>{challenge.summary.name}</strong> 包含 {challenge.summary.hostCount} 台主机，共 {challenge.summary.resourceCount} 项已核验资源。</p>
       <AdminNotice tone="warning">回收后环境数据无法恢复。{challenge.summary.source === 'class' && '已提交答案保留。'}</AdminNotice>
-    </div> : !error && <ContentActivity label="正在核对原编排" />}
+    </div> : !error && <ContentActivity label="正在加载…" />}
   </AdminDialog>;
 }
