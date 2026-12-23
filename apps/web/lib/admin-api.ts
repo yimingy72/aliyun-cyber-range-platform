@@ -1819,7 +1819,8 @@ const HTTPS_ONLY_CLOUD_VNC_HOSTS = new Set(['g.alicdn.com', 'img.qcloud.com']);
 
 /**
  * Validates and normalizes a VNC console URL for safe `<iframe>` embedding or new-window handoff.
- * Rejects non-http(s) protocols, protocol-relative URLs, embedded credentials, and non-HTTPS cloud console hosts.
+ * Rejects control characters, overbroad relative paths, non-http(s) protocols, embedded credentials,
+ * and non-HTTPS cloud console hosts (including explicit ports or trailing dots).
  */
 export function resolveAllowedVncEmbedUrl(
   rawUrl: string | null | undefined,
@@ -1827,9 +1828,42 @@ export function resolveAllowedVncEmbedUrl(
 ): string | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.startsWith('//') || /[\r\n\\]/.test(trimmed)) {
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) {
     return null;
   }
+
+  const isRelativeVncProxy = trimmed.startsWith('/vnc-proxy/');
+  const isAbsoluteHttp = /^https?:\/\//i.test(trimmed);
+  if (!isRelativeVncProxy && !isAbsoluteHttp) {
+    return null;
+  }
+
+  const browserOrigin =
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin ?? '')
+      ? window.location.origin
+      : undefined;
+
+  let rawParsed: URL;
+  try {
+    rawParsed = new URL(trimmed, isRelativeVncProxy ? browserOrigin : undefined);
+  } catch {
+    return null;
+  }
+  if (rawParsed.protocol !== 'http:' && rawParsed.protocol !== 'https:') {
+    return null;
+  }
+  if (!rawParsed.hostname || rawParsed.username || rawParsed.password) {
+    return null;
+  }
+  if (isRelativeVncProxy) {
+    if (!rawParsed.pathname.startsWith('/vnc-proxy/')) {
+      return null;
+    }
+    if (browserOrigin && rawParsed.origin !== browserOrigin) {
+      return null;
+    }
+  }
+
   const aligned = resolveSameOriginVncUrl(trimmed, apiBaseUrl);
   if (!aligned) return null;
   let parsed: URL;
@@ -1844,7 +1878,11 @@ export function resolveAllowedVncEmbedUrl(
   if (!parsed.hostname || parsed.username || parsed.password) {
     return null;
   }
-  if (HTTPS_ONLY_CLOUD_VNC_HOSTS.has(parsed.host) && parsed.protocol !== 'https:') {
+  if (isRelativeVncProxy && !parsed.pathname.startsWith('/vnc-proxy/')) {
+    return null;
+  }
+  const normalizedHostname = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (HTTPS_ONLY_CLOUD_VNC_HOSTS.has(normalizedHostname) && parsed.protocol !== 'https:') {
     return null;
   }
   return parsed.toString();

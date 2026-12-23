@@ -38,6 +38,21 @@ describe('VmVncDialog and VNC URL policy', () => {
     expect(resolveAllowedVncEmbedUrl('https://user:pass@g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html', '/api')).toBeNull();
     expect(resolveAllowedVncEmbedUrl('http://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html', '/api')).toBeNull();
     expect(resolveAllowedVncEmbedUrl('//evil.example.test/vnc', '/api')).toBeNull();
+    // P1-1 regressions: control chars, overbroad relative paths, pre-alignment credentials, and cloud hosts with explicit port / trailing dot.
+    expect(resolveAllowedVncEmbedUrl('\t//evil.example.test/vnc', '/api')).toBeNull();
+    expect(resolveAllowedVncEmbedUrl('/vnc-proxy/vnc_auto.html\u0007?token=1', '/api')).toBeNull();
+    expect(resolveAllowedVncEmbedUrl('/admin/login', '/api')).toBeNull();
+    expect(resolveAllowedVncEmbedUrl('foo/bar', '/api')).toBeNull();
+    expect(resolveAllowedVncEmbedUrl('/vnc-proxy/../admin/login', '/api')).toBeNull();
+    expect(
+      resolveAllowedVncEmbedUrl(
+        'https://user:pass@127.0.0.1:8443/vnc-proxy/vnc_lite.html?token=abc',
+        'https://127.0.0.1:8443/api',
+      ),
+    ).toBeNull();
+    expect(resolveAllowedVncEmbedUrl('http://g.alicdn.com:8080/aliyun/ecs-console-vnc2/0.0.8/index.html', '/api')).toBeNull();
+    expect(resolveAllowedVncEmbedUrl('http://img.qcloud.com:8080/qcloud/app/active_vnc/index.html', '/api')).toBeNull();
+    expect(resolveAllowedVncEmbedUrl('http://g.alicdn.com./aliyun/ecs-console-vnc2/0.0.8/index.html', '/api')).toBeNull();
 
     expect(isVncProxySessionEndpoint('/admin/instances/i-1/actions/open-vnc')).toBe(true);
     expect(isVncProxySessionEndpoint('/admin/instances/i-1/class-hosts/vnc')).toBe(true);
@@ -236,5 +251,107 @@ describe('VmVncDialog and VNC URL policy', () => {
       );
     });
     expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the active iframe intact with a dismissible notice when popup is blocked, and closes pending blank popup on dialog close', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValueOnce(null);
+    const url = 'https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html?token=live';
+
+    const view = render(
+      <VmVncDialog
+        open
+        title="popup-blocked-vm"
+        apiBaseUrl="/api"
+        initialUrl={url}
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('iframe')?.getAttribute('src')).toBe(url);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '新窗口' }));
+    expect(openSpy).toHaveBeenCalledWith('', '_blank');
+    expect((await screen.findByRole('status')).textContent).toContain('浏览器阻止了新窗口');
+    // Active VNC iframe stays mounted and fullscreen stays usable.
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe(url);
+    expect(screen.getByRole('button', { name: '全屏' })).toHaveProperty('disabled', false);
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+    expect(screen.queryByText(/浏览器阻止了新窗口/)).toBeNull();
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe(url);
+
+    // Verify pending blank popup is closed if modal closes while fresh token request is still in-flight.
+    const pendingPopup = {
+      opener: window as Window | null,
+      close: vi.fn(),
+      location: { replace: vi.fn() },
+    };
+    openSpy.mockReturnValueOnce(pendingPopup as unknown as Window);
+    let resolveSecond!: (value: string) => void;
+    const loadUrl = vi
+      .fn()
+      .mockResolvedValueOnce(url)
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { resolveSecond = resolve; }));
+
+    view.rerender(
+      <VmVncDialog
+        open
+        title="pending-popup-vm"
+        apiBaseUrl="/api"
+        loadUrl={loadUrl}
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('iframe')?.getAttribute('src')).toBe(url);
+    });
+    // Updating title alone must not trigger a VNC reconnect.
+    view.rerender(
+      <VmVncDialog
+        open
+        title="pending-popup-vm-renamed"
+        apiBaseUrl="/api"
+        loadUrl={loadUrl}
+        onOpenChange={vi.fn()}
+      />,
+    );
+    expect(loadUrl).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '新窗口' }));
+    expect(loadUrl).toHaveBeenCalledTimes(2);
+
+    view.rerender(
+      <VmVncDialog
+        open={false}
+        title="pending-popup-vm-renamed"
+        apiBaseUrl="/api"
+        loadUrl={loadUrl}
+        onOpenChange={vi.fn()}
+      />,
+    );
+    expect(pendingPopup.close).toHaveBeenCalledTimes(1);
+    resolveSecond(url);
+  });
+
+  it('invokes onExpired at most once when deadline has passed', async () => {
+    const onExpired = vi.fn();
+    render(
+      <VmVncDialog
+        open
+        title="expired-vm"
+        apiBaseUrl="/api"
+        initialUrl="/vnc-proxy/vnc_auto.html?token=1"
+        deadline={new Date(Date.now() - 1000).toISOString()}
+        onExpired={onExpired}
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    expect((await screen.findByRole('status')).textContent).toContain('本轮靶机使用时间已结束');
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(onExpired).toHaveBeenCalledTimes(1);
   });
 });

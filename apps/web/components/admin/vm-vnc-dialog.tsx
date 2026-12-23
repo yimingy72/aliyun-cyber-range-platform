@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw } from 'lucide-react';
+import { AlertCircle, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { resolveAllowedVncEmbedUrl } from '@/lib/admin-api';
@@ -45,6 +45,7 @@ export function VmVncDialog({
   const [loading, setLoading] = useState(false);
   const [openingExternal, setOpeningExternal] = useState(false);
   const [error, setError] = useState('');
+  const [popupNotice, setPopupNotice] = useState('');
   const [expired, setExpired] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reloadSeq, setReloadSeq] = useState(0);
@@ -53,6 +54,8 @@ export function VmVncDialog({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const loadControllerRef = useRef<AbortController | null>(null);
   const externalControllerRef = useRef<AbortController | null>(null);
+  const externalPopupRef = useRef<Window | null>(null);
+  const expiredNotifiedRef = useRef(false);
   const loadUrlRef = useRef(loadUrl);
   const onOpenChangeRef = useRef(onOpenChange);
   const onExpiredRef = useRef(onExpired);
@@ -81,6 +84,8 @@ export function VmVncDialog({
     loadControllerRef.current = null;
     externalControllerRef.current?.abort();
     externalControllerRef.current = null;
+    externalPopupRef.current?.close();
+    externalPopupRef.current = null;
   }, []);
 
   const markExpired = useCallback(() => {
@@ -90,8 +95,12 @@ export function VmVncDialog({
     setLoading(false);
     setOpeningExternal(false);
     setError('');
+    setPopupNotice('');
     setExpired(true);
-    onExpiredRef.current?.();
+    if (!expiredNotifiedRef.current) {
+      expiredNotifiedRef.current = true;
+      onExpiredRef.current?.();
+    }
   }, [abortPendingRequests, exitViewportFullscreen]);
 
   // Sync fullscreen button state with browser fullscreen changes.
@@ -113,9 +122,11 @@ export function VmVncDialog({
   // Enforce deadline expiry and keep countdown badge fresh.
   useEffect(() => {
     if (!open || !hasValidDeadline) {
+      expiredNotifiedRef.current = false;
       setExpired(false);
       return;
     }
+    expiredNotifiedRef.current = false;
     let tickTimer: ReturnType<typeof setTimeout> | undefined;
 
     function scheduleTick() {
@@ -146,15 +157,16 @@ export function VmVncDialog({
       setLoading(false);
       setOpeningExternal(false);
       setError('');
+      setPopupNotice('');
+      return;
+    }
+
+    if (expired) {
       return;
     }
 
     if (hasValidDeadline && parsedDeadline <= Date.now()) {
       markExpired();
-      return;
-    }
-
-    if (expired) {
       return;
     }
 
@@ -167,6 +179,7 @@ export function VmVncDialog({
         return;
       }
       setError('');
+      setPopupNotice('');
       setLoading(false);
       setEmbedUrl(resolved);
       return;
@@ -185,6 +198,7 @@ export function VmVncDialog({
     loadControllerRef.current = controller;
     setEmbedUrl(null);
     setError('');
+    setPopupNotice('');
     setLoading(true);
 
     void (async () => {
@@ -216,7 +230,6 @@ export function VmVncDialog({
     };
   }, [
     open,
-    title,
     initialUrl,
     apiBaseUrl,
     reloadSeq,
@@ -260,14 +273,17 @@ export function VmVncDialog({
 
     const popup = window.open('', '_blank');
     if (!popup) {
-      setError('浏览器阻止了新窗口，请允许此站点打开弹窗。');
+      setPopupNotice('浏览器阻止了新窗口，请允许此站点打开弹窗。');
       return;
     }
     popup.opener = null;
+    setPopupNotice('');
 
     // Immediately unmount in-page iframe so two VNC clients never kick each other.
     loadControllerRef.current?.abort();
     loadControllerRef.current = null;
+    externalPopupRef.current?.close();
+    externalPopupRef.current = popup;
     setEmbedUrl(null);
     setLoading(false);
     setError('');
@@ -282,6 +298,7 @@ export function VmVncDialog({
       try {
         const freshRaw = await loader(controller.signal);
         if (controller.signal.aborted) {
+          if (externalPopupRef.current === popup) externalPopupRef.current = null;
           popup.close();
           return;
         }
@@ -289,9 +306,11 @@ export function VmVncDialog({
         if (!freshUrl) {
           throw new Error('未获取到有效的 VNC 控制台地址，请稍后重试。');
         }
+        if (externalPopupRef.current === popup) externalPopupRef.current = null;
         popup.location.replace(freshUrl);
         onOpenChangeRef.current(false);
       } catch (failure) {
+        if (externalPopupRef.current === popup) externalPopupRef.current = null;
         popup.close();
         if (!controller.signal.aborted) {
           setError(failure instanceof Error ? failure.message : '打开新窗口失败，请稍后重试。');
@@ -307,10 +326,12 @@ export function VmVncDialog({
 
     const staticUrl = resolveAllowedVncEmbedUrl(initialUrl, apiBaseUrl);
     if (!staticUrl) {
+      if (externalPopupRef.current === popup) externalPopupRef.current = null;
       popup.close();
       setError('控制台地址协议无效或不受支持。');
       return;
     }
+    if (externalPopupRef.current === popup) externalPopupRef.current = null;
     popup.location.replace(staticUrl);
     onOpenChangeRef.current(false);
   }
@@ -320,6 +341,7 @@ export function VmVncDialog({
       abortPendingRequests();
       exitViewportFullscreen();
       setEmbedUrl(null);
+      setPopupNotice('');
     }
     onOpenChange(nextOpen);
   }
@@ -350,7 +372,7 @@ export function VmVncDialog({
             size="sm"
             variant="outline"
             className="vm-vnc-header-btn"
-            disabled={expired || !embedUrl || openingExternal}
+            disabled={expired || !embedUrl || Boolean(error) || openingExternal}
             onClick={() => void handleToggleFullscreen()}
           >
             {isFullscreen ? (
@@ -375,6 +397,20 @@ export function VmVncDialog({
       }
     >
       <div ref={viewportRef} className="vm-vnc-viewport" data-slot="vm-vnc-viewport">
+        {popupNotice && !expired ? (
+          <div className="vm-vnc-popup-notice" role="status">
+            <AlertCircle aria-hidden="true" className="size-3.5 shrink-0 text-amber-400" />
+            <span>{popupNotice}</span>
+            <button
+              type="button"
+              className="vm-vnc-popup-notice-close"
+              aria-label="关闭提示"
+              onClick={() => setPopupNotice('')}
+            >
+              <X aria-hidden="true" className="size-3.5" />
+            </button>
+          </div>
+        ) : null}
         {expired ? (
           <div className="vm-vnc-state" role="status">
             <AlertCircle aria-hidden="true" className="size-5 text-amber-400" />

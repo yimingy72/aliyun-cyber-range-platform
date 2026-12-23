@@ -41,10 +41,48 @@
   justify-content: center;
   width: 100%;
   height: min(78dvh, 48rem);
-  min-height: 26rem;
+  min-height: min(26rem, calc(100dvh - 6rem));
+  max-height: 100%;
   background: #0d1117;
   color: #e6edf3;
   overflow: hidden;
+}
+
+.vm-vnc-popup-notice {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 2;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border: 1px solid rgba(240, 246, 252, 0.18);
+  border-radius: 4px;
+  background: rgba(22, 27, 34, 0.94);
+  color: #e6edf3;
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.vm-vnc-popup-notice-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #8b949e;
+  cursor: pointer;
+}
+
+.vm-vnc-popup-notice-close:hover {
+  background: rgba(240, 246, 252, 0.12);
+  color: #f0f6fc;
 }
 
 .vm-vnc-viewport:fullscreen {
@@ -109,7 +147,7 @@
 
   .vm-vnc-viewport {
     height: min(70dvh, 30rem);
-    min-height: 18rem;
+    min-height: min(18rem, calc(100dvh - 5rem));
   }
 
   .vm-vnc-header-actions {

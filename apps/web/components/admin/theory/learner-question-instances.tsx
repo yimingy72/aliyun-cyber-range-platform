@@ -296,20 +296,23 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
         onOpenChange={open => { if (!open) setTerminalTarget(null); }}
       />
     ) : null}
-    {vncTarget ? (
-      <VmVncDialog
-        key={`${scope}:${vncTarget.key}`}
-        open
-        title={vncTarget.label}
-        apiBaseUrl={apiBaseUrl}
-        initialUrl={vncTarget.directUrl}
-        returnFocusId={vncTarget.returnFocusId}
-        loadUrl={vncTarget.directUrl ? undefined : async (signal) => {
-          const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncTarget.endpoint, 'POST', {}, signal);
-          return result.vncUrl ?? result.webTerminalUrl ?? null;
-        }}
-        onOpenChange={open => { if (!open) setVncTarget(null); }}
-      />
-    ) : null}
+    {vncTarget ? (() => {
+      const directUrl = vncTarget.directUrl?.trim() || null;
+      return (
+        <VmVncDialog
+          key={`${scope}:${vncTarget.key}`}
+          open
+          title={vncTarget.label}
+          apiBaseUrl={apiBaseUrl}
+          initialUrl={directUrl}
+          returnFocusId={vncTarget.returnFocusId}
+          loadUrl={directUrl ? undefined : async (signal) => {
+            const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncTarget.endpoint, 'POST', {}, signal);
+            return result.vncUrl ?? result.webTerminalUrl ?? null;
+          }}
+          onOpenChange={open => { if (!open) setVncTarget(null); }}
+        />
+      );
+    })() : null}
   </section>;
 });
