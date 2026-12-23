@@ -19,6 +19,7 @@ export type AdminDialogSize = 'compact' | 'standard' | 'wide';
 type AdminDialogProps = {
   open: boolean;
   title: string;
+  titleBadge?: React.ReactNode;
   closeLabel?: string;
   headerActions?: React.ReactNode;
   className?: string;
@@ -35,6 +36,7 @@ type AdminDialogProps = {
 export function AdminDialog({
   open,
   title,
+  titleBadge,
   closeLabel,
   headerActions,
   className,
@@ -76,8 +78,14 @@ export function AdminDialog({
       >
         <DialogHeader className="admin-dialog-header">
           {headerActions ? <div className="flex min-w-0 items-center justify-between gap-3">
-            <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
+            <div className="flex min-w-0 items-center gap-2">
+              <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
+              {titleBadge ? <span className="shrink-0">{titleBadge}</span> : null}
+            </div>
             <div className="flex shrink-0 items-center gap-2">{headerActions}</div>
+          </div> : titleBadge ? <div className="flex min-w-0 items-center gap-2">
+            <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
+            <span className="shrink-0">{titleBadge}</span>
           </div> : <DialogTitle>{title}</DialogTitle>}
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>

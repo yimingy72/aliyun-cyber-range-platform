@@ -421,6 +421,31 @@ describe('platform user permission overrides, rename, and delete', () => {
       const deleteAudit = audits.find(a => a.action === 'platform_account_delete');
       expect(deleteAudit?.changes?.affectedClasses).toEqual([{ id: 'cls-sole', name: '渗透一班' }]);
     });
+
+    it('keeps list() and detail() role assignments consistent for null-workspace admin with class teacher assignments', async () => {
+      const { service, users, tx } = buildAccountsService();
+      const cls = { id: 'cls-1', name: '渗透一班', code: 'C01', cloudWorkspaceId: 'ws-1', deletedAt: null, expiresAt: null };
+      const admin = users.get('admin-1');
+      admin.classTeacherSeats = [{ classId: 'cls-1', userId: 'admin-1', class: cls }];
+      admin.roleAssignments = [
+        ...admin.roleAssignments,
+        {
+          id: 'ra-admin-teacher', userId: 'admin-1', roleId: 'role-teacher', scopeType: 'class', scopeId: 'cls-1', status: 'active',
+          role: { id: 'role-teacher', key: 'teacher', name: '老师', description: '', preset: true, revision: 1, permissions: [] },
+        },
+      ];
+      tx.cloudWorkspace = {
+        findFirst: jest.fn(async () => ({ id: 'ws-1' })),
+        findUnique: jest.fn(async () => ({ id: 'ws-1', archivedAt: null })),
+      };
+      tx.teachingClass.findMany = jest.fn(async () => [cls]);
+
+      const listed = await service.list(adminReq('admin-1'), { view: 'platform', workspaceId: 'ws-1' });
+      const detailed = await service.detail(adminReq('admin-1'), 'admin-1', { view: 'directory', workspaceId: 'ws-1' });
+      const listedAdmin = listed.items.find((item: any) => item.id === 'admin-1')!;
+      expect(listedAdmin.assignments.map((a: any) => a.roleKey)).toEqual(['platform_admin', 'teacher']);
+      expect(detailed.assignments.map((a: any) => a.roleKey)).toEqual(['platform_admin', 'teacher']);
+    });
   });
 
   describe('AuthorizationController.updateAccountAccess security invariants', () => {
@@ -582,6 +607,22 @@ describe('platform user permission overrides, rename, and delete', () => {
       expect(users.get('staff-2').permissionOverrides).toEqual([
         expect.objectContaining({ permission: 'range.image.read', effect: 'grant', scopeType: 'workspace', scopeId: 'ws-1' }),
       ]);
+    });
+
+    it('aligns GET /roles permission count with GET /permissions by excluding hidden legacy teaching.grade.publish', async () => {
+      const { controller } = buildAuthController();
+      const prismaMock = (controller as any).prisma;
+      prismaMock.userRoleAssignment.groupBy = jest.fn(async () => []);
+      prismaMock.platformRole.findMany = jest.fn(async () => [
+        { id: 'role-platform-admin', key: 'platform_admin', name: '平台管理员', description: '', preset: true, revision: 1, permissions: [], _count: { assignments: 1 } },
+      ]);
+      const [roles, perms] = await Promise.all([
+        controller.roles(adminReq('admin-1'), {}),
+        controller.permissions(adminReq('admin-1')),
+      ]);
+      const adminRole = (roles as any[])[0];
+      expect(adminRole.permissions).not.toContain('teaching.grade.publish');
+      expect(adminRole.permissions.length).toBe(perms.length);
     });
   });
 

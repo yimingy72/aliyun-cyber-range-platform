@@ -225,12 +225,13 @@ export function PlatformAccountEditDialog({
       || trimmedDisplayName !== baseline.displayName
     ),
   );
-  const accessDirty = Boolean(
-    baseline && (
-      serializeRoles(draftRoles) !== serializeRoles(baseline.roles)
-      || serializeOverrides(grantOverrides, denyOverrides) !== serializeOverrides(baseline.grants, baseline.denies)
-    ),
+  const rolesDirty = Boolean(
+    baseline && serializeRoles(draftRoles) !== serializeRoles(baseline.roles),
   );
+  const overridesDirty = Boolean(
+    baseline && serializeOverrides(grantOverrides, denyOverrides) !== serializeOverrides(baseline.grants, baseline.denies),
+  );
+  const accessDirty = rolesDirty || overridesDirty;
   const dirty = basicDirty || accessDirty;
 
   const draft = useAccountDraft(dirty, onClose);
@@ -316,7 +317,7 @@ export function PlatformAccountEditDialog({
           if (inheritedKeys.has(perm)) normalizedOverrides.push({ permission: perm, effect: 'deny' });
         }
         await updatePlatformAccountAccess(base, token, account.id, {
-          roles: draftRoles,
+          ...(rolesDirty ? { roles: draftRoles } : {}),
           permissionOverrides: normalizedOverrides,
         }, controller.signal);
       }
@@ -336,6 +337,10 @@ export function PlatformAccountEditDialog({
 
   const titleName = account ? accountDisplayUsername(account) : initialUsername;
   const dialogTitle = titleName ? `编辑用户 · ${titleName}` : '编辑用户';
+  const hasPlatformAdmin = draftRoles.some((item) => item.roleKey === 'platform_admin');
+  const visibleRoles = hasPlatformAdmin
+    ? roleCatalog.filter((role) => role.key === 'platform_admin' || draftRoles.some((item) => item.roleKey === role.key))
+    : roleCatalog;
 
   return (
     <>
@@ -423,7 +428,7 @@ export function PlatformAccountEditDialog({
 
               <TabsContent value="access" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 overflow-hidden pt-1">
                 <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3" role="group" aria-label="账号角色">
-                  {roleCatalog.map((role) => {
+                  {visibleRoles.map((role) => {
                     const checked = draftRoles.some((item) => item.roleKey === role.key);
                     const assignable = checked || Boolean(defaultScopeForRole(role, account));
                     const locked = busy || !assignable || (isSelf && role.key === 'platform_admin') || account.accountLifecycle === 'legacy_review';
@@ -447,6 +452,9 @@ export function PlatformAccountEditDialog({
                       </label>
                     );
                   })}
+                  {hasPlatformAdmin ? (
+                    <span className="admin-pill admin-pill-success">已包含全部模块权限</span>
+                  ) : null}
                 </div>
                 <PermissionCategoryTabs
                   catalog={catalog}
