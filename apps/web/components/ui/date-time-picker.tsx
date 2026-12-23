@@ -1,18 +1,14 @@
 'use client';
 
 import { type ComponentProps, useEffect, useId, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
 import { CalendarDays } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { Calendar } from '@/components/ui/calendar';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
-
-const Calendar = dynamic(() => import('@/components/ui/calendar').then(module => module.Calendar), {
-  loading: () => <div aria-label="正在加载日历" aria-busy="true" className="h-72 w-64 max-w-full" />,
-});
 
 type DateTimePickerProps = Omit<ComponentProps<typeof Input>, 'value' | 'onChange' | 'type'> & {
   value: string;
@@ -49,7 +45,7 @@ export function DateTimePicker({ value, onValueChange, includeTime = true, class
   }, [value, includeTime]);
 
   function changeOpen(next: boolean) {
-    if (disabled || readOnly) return;
+    if (disabled || readOnly || next === open) return;
     if (next) {
       const nextDraft = value || formatLocalDate(new Date(Date.now() + 3_600_000), includeTime);
       setDraft(nextDraft);
@@ -95,7 +91,15 @@ export function DateTimePicker({ value, onValueChange, includeTime = true, class
             }}
           />
           <PopoverTrigger asChild>
-            <Button aria-label={`选择${label}`} className="absolute top-0.5 right-0.5" disabled={disabled || readOnly} size="icon-sm" type="button" variant="ghost">
+            <Button
+              aria-label={`选择${label}`}
+              className="absolute inset-y-0 right-0.5 my-auto"
+              data-date-time-picker-trigger=""
+              disabled={disabled || readOnly}
+              size="icon-sm"
+              type="button"
+              variant="ghost"
+            >
               <CalendarDays aria-hidden="true" />
             </Button>
           </PopoverTrigger>
@@ -104,6 +108,7 @@ export function DateTimePicker({ value, onValueChange, includeTime = true, class
       <PopoverContent
         aria-label={`选择${label}`}
         className="flex flex-col overflow-hidden p-0"
+        data-date-time-picker=""
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => { if (anchorRef.current?.contains(event.target as Node)) event.preventDefault(); }}
@@ -127,13 +132,13 @@ export function DateTimePicker({ value, onValueChange, includeTime = true, class
               <Label className="shrink-0 text-xs whitespace-nowrap" htmlFor={timeId}>时间</Label>
               <Input id={timeId} type="time" value={draft.slice(11)} onChange={(event) => setDraft(`${draft.slice(0, 10)}T${event.target.value}`)} />
             </div>
-            <div className="flex gap-1">
+            <div className="grid grid-cols-3 gap-1.5">
               {[1, 4, 24].map((hours) => <Button key={hours} size="sm" type="button" variant="outline" onClick={() => commit(formatLocalDate(new Date(Date.now() + hours * 3_600_000), true))}>{hours === 24 ? '1 天后' : `${hours} 小时后`}</Button>)}
             </div>
           </div>
         ) : null}
         </div>
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-popover p-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-popover px-3 py-2.5">
           <Button disabled={props.required} size="sm" type="button" variant="ghost" onClick={() => commit('')}>清空</Button>
           <Button disabled={!selected} size="sm" type="button" onClick={() => commit(draft)}>确定</Button>
         </div>

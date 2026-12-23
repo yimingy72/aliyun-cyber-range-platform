@@ -597,7 +597,6 @@ function renderHostFields(
           const isPrimaryNic = index === 0;
           const securityGroupRules = isPrimaryNic ? getEffectiveSecurityGroupRules(nic) : nic.securityGroupRules;
           const selectedSwitch = switchById.get(nic.switchId) ?? null;
-          const ipHint = selectedSwitch ? `仅允许 ${selectedSwitch.cidr} 网段` : '仅允许已连接交换机的网段';
           const ipError =
             selectedSwitch && nic.privateIp && isCompleteIpv4(nic.privateIp) && !isIpv4InCidr(nic.privateIp, selectedSwitch.cidr)
               ? `私网 IP 不在 ${selectedSwitch.cidr} 网段内`
@@ -653,7 +652,7 @@ function renderHostFields(
                     options={switchOptions.map((switchNode) => ({ label: switchNode.label, value: switchNode.id }))}
                   />
                 </PropertyField>
-                <PropertyField label="私网 IP" hint={ipError ?? ipHint} className="template-property-field-full">
+                <PropertyField label="私网 IP" hint={ipError} className="template-property-field-full">
                   <Input
                     aria-label={`私网 IP ${index + 1}`}
                     disabled={!selectedSwitch}
@@ -676,7 +675,7 @@ function renderHostFields(
                     }}
                   />
                 </PropertyField>
-                <PropertyField label="辅助 IP" hint={secondaryIpError ?? ipHint} className="template-property-field-full">
+                <PropertyField label="辅助 IP" hint={secondaryIpError} className="template-property-field-full">
                   <Input
                     aria-label={`辅助 IP ${index + 1}`}
                     disabled={!selectedSwitch}
@@ -1524,6 +1523,8 @@ function ContainerPropertyFields({
     setRawEnvText(formatContainerEnvLines(selectedNode.env));
   }, [selectedNode.id]);
   const publicAccess = selectedNode.publicAccess ?? { mode: 'none' as const };
+  const containerImageOptions = buildContainerImageSelectOptions(openStackContainerImages, selectedNode.image);
+  const hasContainerImages = containerImageOptions.length > 0;
   const ipError =
     currentSwitch && selectedNode.fixedIp && isCompleteIpv4(selectedNode.fixedIp) && !isIpv4InCidr(selectedNode.fixedIp, currentSwitch.cidr)
       ? `固定 IP 不在 ${currentSwitch.cidr} 网段内`
@@ -1531,46 +1532,38 @@ function ContainerPropertyFields({
 
   return (
     <>
-      <PropertyGroup title="容器基础信息">
-        <PropertyFields className="template-property-fields" disabled={runtimeExistingNode}>
-          <PropertyField label="容器名称" className="template-property-field-full">
-            <Input
-              aria-label="容器名称"
-              value={selectedNode.label}
-              onChange={event => onUpdateNode(selectedNode.id, { ...selectedNode, label: event.target.value })}
-            />
-          </PropertyField>
-          <PropertyField label="容器镜像" className="template-property-field-full">
-            {openStackContainerImages.length > 0 ? (
-              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
-                <PropertySelect
-                  ariaLabel="选择容器镜像"
-                  emptyOptionLabel="从内置仓库选择容器镜像"
-                  value={openStackContainerImages.some(img => img.imageReference === selectedNode.image) ? selectedNode.image : ''}
-                  options={buildContainerImageSelectOptions(openStackContainerImages)}
-                  onValueChange={value => {
-                    if (value) {
-                      onUpdateNode(selectedNode.id, { ...selectedNode, image: value });
-                    }
-                  }}
-                />
-                <Input
-                  aria-label="容器镜像地址"
-                  placeholder="或手动输入镜像引用（如 registry/labs/dvwa:latest）"
-                  value={selectedNode.image}
-                  onChange={event => onUpdateNode(selectedNode.id, { ...selectedNode, image: event.target.value })}
-                />
-              </div>
-            ) : (
-              <Input
-                aria-label="容器镜像地址"
-                placeholder="例如：registry.internal:5000/labs/dvwa:latest"
-                value={selectedNode.image}
-                onChange={event => onUpdateNode(selectedNode.id, { ...selectedNode, image: event.target.value })}
-              />
-            )}
-          </PropertyField>
-          <PropertyField label="CPU 配额（核）">
+      <PropertyGroup
+        title="基础信息"
+        disabled={runtimeExistingNode}
+        action={<span className="template-property-group-badge">容器</span>}
+        actionClassName="template-property-group-action-badge"
+        formClassName="template-property-form"
+        headClassName="template-property-group-head-badge"
+      >
+        <PropertyField label="容器名称">
+          <Input
+            aria-label="容器名称"
+            value={selectedNode.label}
+            onChange={event => onUpdateNode(selectedNode.id, { ...selectedNode, label: event.target.value })}
+          />
+        </PropertyField>
+        <PropertyField
+          label="容器镜像"
+          hint={!openStackContainerImages.length ? '请先在镜像中心同步容器镜像' : undefined}
+        >
+          <PropertySelect
+            ariaLabel="容器镜像"
+            disabled={!hasContainerImages}
+            emptyOptionLabel={hasContainerImages ? '请选择容器镜像' : '暂无可用容器镜像'}
+            value={selectedNode.image}
+            options={containerImageOptions}
+            onValueChange={value => {
+              onUpdateNode(selectedNode.id, { ...selectedNode, image: value });
+            }}
+          />
+        </PropertyField>
+        <div className="grid min-w-0 grid-cols-3 gap-2">
+          <PropertyField label="CPU (核)" className="template-property-field-compact-label">
             <Input
               aria-label="容器 CPU 配额"
               type="number"
@@ -1582,7 +1575,7 @@ function ContainerPropertyFields({
               }
             />
           </PropertyField>
-          <PropertyField label="内存配额（MiB）">
+          <PropertyField label="内存 (MiB)" className="template-property-field-compact-label">
             <Input
               aria-label="容器内存配额"
               type="number"
@@ -1594,7 +1587,7 @@ function ContainerPropertyFields({
               }
             />
           </PropertyField>
-          <PropertyField label="磁盘配额（GiB）">
+          <PropertyField label="磁盘 (GiB)" className="template-property-field-compact-label">
             <Input
               aria-label="容器磁盘配额"
               type="number"
@@ -1606,93 +1599,90 @@ function ContainerPropertyFields({
               }
             />
           </PropertyField>
-          <div className="template-property-field-full grid gap-2 text-xs">
-            <label className="flex items-start gap-2">
-              <input
-                type="checkbox"
-                className="mt-0.5 shrink-0"
-                aria-label="容器高权限模式"
-                checked={Boolean(selectedNode.privileged)}
-                onChange={event =>
-                  onUpdateNode(selectedNode.id, { ...selectedNode, privileged: event.target.checked })
-                }
-              />
-              <span>启用高权限模式（privileged）</span>
-            </label>
-            {selectedNode.privileged ? (
-              <AdminNotice tone="warning">
-                高权限容器无法与其他租户共享宿主机，调度时将自动分配独占容器宿主机运行。
-              </AdminNotice>
-            ) : null}
-          </div>
-        </PropertyFields>
+        </div>
+        <div className="grid gap-2 pt-1 text-xs">
+          <label className="flex items-center gap-2">
+            <PropertyCheckbox
+              aria-label="容器高权限模式"
+              className="shrink-0"
+              checked={Boolean(selectedNode.privileged)}
+              onCheckedChange={checked =>
+                onUpdateNode(selectedNode.id, { ...selectedNode, privileged: checked === true })
+              }
+            />
+            <span className="leading-snug">启用高权限模式（privileged）</span>
+          </label>
+          {selectedNode.privileged ? (
+            <AdminNotice tone="warning">
+              高权限容器无法与其他租户共享宿主机，调度时将自动分配独占容器宿主机运行。
+            </AdminNotice>
+          ) : null}
+        </div>
       </PropertyGroup>
 
       {renderNodeIconGroup(selectedNode, onUpdateNode, readOnly)}
 
-      <PropertyGroup title="子网与公网访问">
-        <PropertyFields className="template-property-fields" disabled={runtimeExistingNode}>
-          <PropertyField label="所属子网 / 交换机" className="template-property-field-full">
-            <PropertySelect
-              ariaLabel="容器所属子网"
-              value={currentSwitch?.id ?? ''}
-              emptyOptionLabel="请选择交换机子网"
-              options={switches.map(sw => ({ label: `${sw.label} (${sw.cidr})`, value: sw.id }))}
-              onValueChange={nextSwitchId => {
-                const sw = switches.find(item => item.id === nextSwitchId);
-                onUpdateNode(selectedNode.id, {
-                  ...selectedNode,
-                  switchId: sw?.id ?? undefined,
-                  zoneKey: sw?.zoneKey ?? selectedNode.zoneKey,
-                });
-              }}
-            />
-          </PropertyField>
-          <PropertyField label="固定私网 IP" hint={ipError ?? (currentSwitch ? `子网网段 ${currentSwitch.cidr}` : '请先关联子网')} className="template-property-field-full">
+      <PropertyGroup title="子网与公网访问" disabled={runtimeExistingNode}>
+        <PropertyField label="所属子网 / 交换机">
+          <PropertySelect
+            ariaLabel="容器所属子网"
+            value={currentSwitch?.id ?? ''}
+            emptyOptionLabel="请选择交换机子网"
+            options={switches.map(sw => ({ label: `${sw.label} (${sw.cidr})`, value: sw.id }))}
+            onValueChange={nextSwitchId => {
+              const sw = switches.find(item => item.id === nextSwitchId);
+              onUpdateNode(selectedNode.id, {
+                ...selectedNode,
+                switchId: sw?.id ?? undefined,
+                zoneKey: sw?.zoneKey ?? selectedNode.zoneKey,
+              });
+            }}
+          />
+        </PropertyField>
+        <PropertyField label="固定私网 IP" hint={ipError}>
+          <Input
+            aria-label="容器固定 IP"
+            placeholder={currentSwitch ? '例如：10.0.0.101' : '请先关联子网'}
+            value={selectedNode.fixedIp}
+            onChange={event => onUpdateNode(selectedNode.id, { ...selectedNode, fixedIp: event.target.value.trim() })}
+          />
+        </PropertyField>
+        <PropertyField label="公网访问 / EIP 绑定">
+          <PropertySelect
+            ariaLabel="容器公网访问模式"
+            value={publicAccess.mode}
+            options={[
+              { label: '仅内网访问', value: 'none' },
+              { label: '绑定独立 Floating IP（EIP）', value: 'reserved_port_floating_ip' },
+              { label: 'HTTP 鉴权反代', value: 'http_proxy' },
+              { label: 'TCP 端口转发（DNAT）', value: 'tcp_port_forward' },
+            ]}
+            onValueChange={value => {
+              const mode = value as NonNullable<ContainerTemplateNode['publicAccess']>['mode'];
+              onUpdateNode(selectedNode.id, {
+                ...selectedNode,
+                publicAccess: mode === 'none' ? { mode: 'none' } : { ...publicAccess, mode, containerPort: publicAccess.containerPort ?? ports[0]?.containerPort ?? 80, protocol: publicAccess.protocol ?? 'tcp' },
+              });
+            }}
+          />
+        </PropertyField>
+        {publicAccess.mode !== 'none' ? (
+          <PropertyField label="暴露端口">
             <Input
-              aria-label="容器固定 IP"
-              placeholder="例如：10.0.0.101"
-              value={selectedNode.fixedIp}
-              onChange={event => onUpdateNode(selectedNode.id, { ...selectedNode, fixedIp: event.target.value.trim() })}
-            />
-          </PropertyField>
-          <PropertyField label="公网访问 / EIP 绑定" className="template-property-field-full">
-            <PropertySelect
-              ariaLabel="容器公网访问模式"
-              value={publicAccess.mode}
-              options={[
-                { label: '仅内网访问', value: 'none' },
-                { label: '绑定独立 Floating IP（EIP）', value: 'reserved_port_floating_ip' },
-                { label: 'HTTP 鉴权反代', value: 'http_proxy' },
-                { label: 'TCP 端口转发（DNAT）', value: 'tcp_port_forward' },
-              ]}
-              onValueChange={value => {
-                const mode = value as NonNullable<ContainerTemplateNode['publicAccess']>['mode'];
+              aria-label="容器暴露端口"
+              type="number"
+              min="1"
+              max="65535"
+              value={publicAccess.containerPort ?? 80}
+              onChange={event =>
                 onUpdateNode(selectedNode.id, {
                   ...selectedNode,
-                  publicAccess: mode === 'none' ? { mode: 'none' } : { ...publicAccess, mode, containerPort: publicAccess.containerPort ?? ports[0]?.containerPort ?? 80, protocol: publicAccess.protocol ?? 'tcp' },
-                });
-              }}
+                  publicAccess: { ...publicAccess, containerPort: Number(event.target.value) || 80 },
+                })
+              }
             />
           </PropertyField>
-          {publicAccess.mode !== 'none' ? (
-            <PropertyField label="暴露端口">
-              <Input
-                aria-label="容器暴露端口"
-                type="number"
-                min="1"
-                max="65535"
-                value={publicAccess.containerPort ?? 80}
-                onChange={event =>
-                  onUpdateNode(selectedNode.id, {
-                    ...selectedNode,
-                    publicAccess: { ...publicAccess, containerPort: Number(event.target.value) || 80 },
-                  })
-                }
-              />
-            </PropertyField>
-          ) : null}
-        </PropertyFields>
+        ) : null}
       </PropertyGroup>
 
       <PropertyGroup
@@ -1714,77 +1704,80 @@ function ContainerPropertyFields({
           </Button>
         }
       >
-        <div className="grid gap-2">
-          {ports.map((port, idx) => (
-            <div key={idx} className="flex items-center gap-2">
-              <Input
-                aria-label={`容器端口 ${idx + 1}`}
-                type="number"
-                min="1"
-                max="65535"
-                disabled={runtimeExistingNode}
-                value={port.containerPort}
-                onChange={event =>
-                  onUpdateNode(selectedNode.id, {
-                    ...selectedNode,
-                    ports: ports.map((item, i) => (i === idx ? { ...item, containerPort: Number(event.target.value) || 80 } : item)),
-                  })
-                }
-              />
-              <PropertySelect
-                ariaLabel={`容器端口协议 ${idx + 1}`}
-                disabled={runtimeExistingNode}
-                value={port.protocol ?? 'tcp'}
-                options={[
-                  { label: 'TCP', value: 'tcp' },
-                  { label: 'UDP', value: 'udp' },
-                ]}
-                onValueChange={value =>
-                  onUpdateNode(selectedNode.id, {
-                    ...selectedNode,
-                    ports: ports.map((item, i) => (i === idx ? { ...item, protocol: value === 'udp' ? 'udp' : 'tcp' } : item)),
-                  })
-                }
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                className="template-property-inline-button is-danger shrink-0"
-                disabled={runtimeExistingNode}
-                onClick={() =>
-                  onUpdateNode(selectedNode.id, {
-                    ...selectedNode,
-                    ports: ports.filter((_, i) => i !== idx),
-                  })
-                }
-              >
-                删除
-              </Button>
-            </div>
-          ))}
-          <PropertyField label="环境变量（每行 KEY=VALUE）" className="template-property-field-full">
-            <Textarea
-              aria-label="容器环境变量"
-              rows={3}
-              disabled={runtimeExistingNode}
-              className="font-mono text-xs"
-              placeholder={'FLAG=flag{demo}\nAPP_PORT=80'}
-              value={rawEnvText}
-              onChange={event => {
-                const nextRaw = event.target.value;
-                setRawEnvText(nextRaw);
-                const env: Record<string, string> = {};
-                for (const line of nextRaw.split('\n')) {
-                  const trimmed = line.trim();
-                  if (!trimmed) continue;
-                  const eq = trimmed.indexOf('=');
-                  if (eq > 0) env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-                }
-                onUpdateNode(selectedNode.id, { ...selectedNode, env });
-              }}
-            />
-          </PropertyField>
-        </div>
+        {ports.length > 0 ? (
+          <div className="grid gap-2">
+            {ports.map((port, idx) => (
+              <div key={idx} className="template-property-port-row">
+                <Input
+                  aria-label={`容器端口 ${idx + 1}`}
+                  type="number"
+                  min="1"
+                  max="65535"
+                  disabled={runtimeExistingNode}
+                  value={port.containerPort}
+                  onChange={event =>
+                    onUpdateNode(selectedNode.id, {
+                      ...selectedNode,
+                      ports: ports.map((item, i) => (i === idx ? { ...item, containerPort: Number(event.target.value) || 80 } : item)),
+                    })
+                  }
+                />
+                <PropertySelect
+                  ariaLabel={`容器端口协议 ${idx + 1}`}
+                  disabled={runtimeExistingNode}
+                  value={port.protocol ?? 'tcp'}
+                  options={[
+                    { label: 'TCP', value: 'tcp' },
+                    { label: 'UDP', value: 'udp' },
+                  ]}
+                  onValueChange={value =>
+                    onUpdateNode(selectedNode.id, {
+                      ...selectedNode,
+                      ports: ports.map((item, i) => (i === idx ? { ...item, protocol: value === 'udp' ? 'udp' : 'tcp' } : item)),
+                    })
+                  }
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="template-property-port-delete shrink-0"
+                  disabled={runtimeExistingNode}
+                  onClick={() =>
+                    onUpdateNode(selectedNode.id, {
+                      ...selectedNode,
+                      ports: ports.filter((_, i) => i !== idx),
+                    })
+                  }
+                >
+                  删除
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <PropertyField label="环境变量（每行 KEY=VALUE）">
+          <Textarea
+            aria-label="容器环境变量"
+            rows={3}
+            disabled={runtimeExistingNode}
+            className="font-mono text-xs"
+            placeholder={'FLAG=flag{demo}\nAPP_PORT=80'}
+            value={rawEnvText}
+            onChange={event => {
+              const nextRaw = event.target.value;
+              setRawEnvText(nextRaw);
+              const env: Record<string, string> = {};
+              for (const line of nextRaw.split('\n')) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                const eq = trimmed.indexOf('=');
+                if (eq > 0) env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+              }
+              onUpdateNode(selectedNode.id, { ...selectedNode, env });
+            }}
+          />
+        </PropertyField>
       </PropertyGroup>
     </>
   );

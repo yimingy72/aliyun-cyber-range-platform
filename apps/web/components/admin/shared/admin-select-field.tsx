@@ -57,9 +57,9 @@ export function AdminSelectField({
         <SelectValue placeholder={emptyOptionLabel ?? '请选择'} />
       </SelectTrigger>
       <SelectContent position="popper">
-        {emptyOptionLabel ? <SelectItem value={EMPTY_OPTION_VALUE}>{emptyOptionLabel}</SelectItem> : null}
+        {emptyOptionLabel ? <SelectItem title={emptyOptionLabel} value={EMPTY_OPTION_VALUE}>{emptyOptionLabel}</SelectItem> : null}
         {options.map((option) => (
-          <SelectItem disabled={option.disabled} key={option.value} value={option.value}>
+          <SelectItem disabled={option.disabled} key={option.value} title={option.label} value={option.value}>
             {option.label}
           </SelectItem>
         ))}

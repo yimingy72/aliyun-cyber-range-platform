@@ -441,9 +441,17 @@ html[data-platform-theme='cel'] {
 
   & .cel-range-status-options [data-position='popper'] { min-width: 0; }
 
+  & [role='listbox'] [role='option'][data-platform-button] {
+    height: auto;
+    min-height: 32px;
+    padding: 6px 8px;
+    line-height: 1.35;
+  }
   & :is([data-slot='select-item'], [data-slot^='dropdown-menu-'][data-slot$='item'], [data-slot='dropdown-menu-sub-trigger']) {
     border-radius: 0;
+    height: auto;
     font-weight: 750;
+    line-height: 1.35;
   }
   & :is([data-slot='select-item'], [data-slot^='dropdown-menu-'][data-slot$='item'], [data-slot='dropdown-menu-sub-trigger']):not([data-variant='destructive']):is([data-highlighted], [data-state='checked']) {
     background: var(--accent);
