@@ -1450,9 +1450,39 @@ async function main() {
   const unifiedClientId = env.OIDC_UNIFIED_CLIENT_ID || "cyber-range";
   const provClientId = (env.KEYCLOAK_PROVISIONER_CLIENT_ID || "").trim();
   const provSecret = (env.KEYCLOAK_PROVISIONER_CLIENT_SECRET || "").trim();
+  const provMappers = [
+    {
+      name: "identity-subject",
+      protocol: "openid-connect",
+      protocolMapper: "oidc-usermodel-property-mapper",
+      config: {
+        "access.token.claim": "true",
+        "user.attribute": "id",
+        "claim.name": "sub",
+        "jsonType.label": "String",
+        "id.token.claim": "true",
+        "introspection.token.claim": "true",
+      },
+    },
+    {
+      name: "realm-management-roles",
+      protocol: "openid-connect",
+      protocolMapper: "oidc-usermodel-client-role-mapper",
+      config: {
+        "access.token.claim": "true",
+        "usermodel.clientRoleMapping.clientId": "realm-management",
+        "claim.name": "resource_access.realm-management.roles",
+        "jsonType.label": "String",
+        "multivalued": "true",
+      },
+    },
+  ];
   if (provClientId && provSecret && provClientId !== unifiedClientId) {
     const provList = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(provClientId)}`, { method: "GET", headers: authGet });
-    let prov = provList.ok && Array.isArray(provList.json) ? provList.json.find((c) => c && c.clientId === provClientId) : null;
+    if (!provList.ok || !Array.isArray(provList.json)) {
+      throw new Error(`Failed to query provisioner client "${provClientId}" (HTTP ${provList.status}).`);
+    }
+    let prov = provList.json.find((c) => c && c.clientId === provClientId) || null;
     if (!prov) {
       const createProv = await fetchJson(`${realmUrl}/clients`, {
         method: "POST",
@@ -1469,38 +1499,64 @@ async function main() {
           serviceAccountsEnabled: true,
           redirectUris: [],
           webOrigins: [],
+          protocolMappers: provMappers,
         }),
       });
       if (!createProv.ok) throw new Error(`Failed to create provisioner client (HTTP ${createProv.status}).`);
       const reloadProv = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(provClientId)}`, { method: "GET", headers: authGet });
-      prov = reloadProv.ok && Array.isArray(reloadProv.json) ? reloadProv.json.find((c) => c && c.clientId === provClientId) : null;
+      if (!reloadProv.ok || !Array.isArray(reloadProv.json)) {
+        throw new Error(`Failed to reload provisioner client "${provClientId}" (HTTP ${reloadProv.status}).`);
+      }
+      prov = reloadProv.json.find((c) => c && c.clientId === provClientId) || null;
       console.error(`[install] Provisioned Keycloak client "${provClientId}".`);
     }
-    if (prov?.id) {
-      const scopesRes = await fetchJson(`${realmUrl}/client-scopes`, { method: "GET", headers: authGet });
-      const kcAdminScope = Array.isArray(scopesRes.json) ? scopesRes.json.find((s) => s && s.name === "kc-admin-api") : null;
-      if (kcAdminScope?.id) {
-        const curOpt = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes`, { method: "GET", headers: authGet });
-        if (!Array.isArray(curOpt.json) || !curOpt.json.some((s) => s && s.name === "kc-admin-api")) {
-          await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes/${encodeURIComponent(kcAdminScope.id)}`, { method: "PUT", headers: authGet });
-        }
-      }
-      const saRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/service-account-user`, { method: "GET", headers: authGet });
-      const rmList = await fetchJson(`${realmUrl}/clients?clientId=realm-management`, { method: "GET", headers: authGet });
-      const rmClient = Array.isArray(rmList.json) ? rmList.json.find((c) => c && c.clientId === "realm-management") : null;
-      if (saRes.ok && saRes.json?.id && rmClient?.id) {
-        const rmRolesRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(rmClient.id)}/roles`, { method: "GET", headers: authGet });
-        const desired = new Set(["view-users", "query-users", "manage-users", "query-clients", "view-clients", "view-realm"]);
-        const toGrant = (Array.isArray(rmRolesRes.json) ? rmRolesRes.json : []).filter((r) => r && desired.has(r.name));
-        if (toGrant.length > 0) {
-          await fetchJson(`${realmUrl}/users/${encodeURIComponent(saRes.json.id)}/role-mappings/clients/${encodeURIComponent(rmClient.id)}`, {
-            method: "POST",
-            headers: authJson,
-            body: JSON.stringify(toGrant),
-          });
-        }
+    if (!prov?.id) throw new Error(`Provisioner client "${provClientId}" ID could not be resolved.`);
+
+    const scopesRes = await fetchJson(`${realmUrl}/client-scopes`, { method: "GET", headers: authGet });
+    if (!scopesRes.ok || !Array.isArray(scopesRes.json)) {
+      throw new Error(`Failed to list client scopes (HTTP ${scopesRes.status}).`);
+    }
+    const kcAdminScope = scopesRes.json.find((s) => s && s.name === "kc-admin-api");
+    if (!kcAdminScope?.id) throw new Error("Required client scope kc-admin-api not found in realm.");
+    const curOpt = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes`, { method: "GET", headers: authGet });
+    if (!curOpt.ok || !Array.isArray(curOpt.json)) {
+      throw new Error(`Failed to read provisioner optional client scopes (HTTP ${curOpt.status}).`);
+    }
+    if (!curOpt.json.some((s) => s && s.name === "kc-admin-api")) {
+      const putScope = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes/${encodeURIComponent(kcAdminScope.id)}`, { method: "PUT", headers: authGet });
+      if (!putScope.ok) throw new Error(`Failed to attach kc-admin-api optional scope to provisioner client (HTTP ${putScope.status}).`);
+    }
+
+    const mappersUrl = `${realmUrl}/clients/${encodeURIComponent(prov.id)}/protocol-mappers/models`;
+    const curMappers = await fetchJson(mappersUrl, { method: "GET", headers: authGet });
+    if (!curMappers.ok || !Array.isArray(curMappers.json)) {
+      throw new Error(`Failed to list provisioner protocol mappers (HTTP ${curMappers.status}).`);
+    }
+    for (const mapper of provMappers) {
+      if (!curMappers.json.some((m) => m && m.name === mapper.name)) {
+        const addMapper = await fetchJson(mappersUrl, { method: "POST", headers: authJson, body: JSON.stringify(mapper) });
+        if (!addMapper.ok) throw new Error(`Failed to add provisioner protocol mapper "${mapper.name}" (HTTP ${addMapper.status}).`);
       }
     }
+
+    const saRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/service-account-user`, { method: "GET", headers: authGet });
+    if (!saRes.ok || !saRes.json?.id) throw new Error(`Failed to resolve provisioner service account user (HTTP ${saRes.status}).`);
+    const rmList = await fetchJson(`${realmUrl}/clients?clientId=realm-management`, { method: "GET", headers: authGet });
+    const rmClient = rmList.ok && Array.isArray(rmList.json) ? rmList.json.find((c) => c && c.clientId === "realm-management") : null;
+    if (!rmClient?.id) throw new Error(`Failed to resolve realm-management client (HTTP ${rmList.status}).`);
+    const rmRolesRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(rmClient.id)}/roles`, { method: "GET", headers: authGet });
+    if (!rmRolesRes.ok || !Array.isArray(rmRolesRes.json)) {
+      throw new Error(`Failed to list realm-management roles (HTTP ${rmRolesRes.status}).`);
+    }
+    const desired = new Set(["view-users", "query-users", "manage-users", "query-clients", "view-clients", "view-realm"]);
+    const toGrant = rmRolesRes.json.filter((r) => r && desired.has(r.name));
+    if (toGrant.length !== desired.size) throw new Error("Missing expected realm-management roles for provisioner service account.");
+    const grantProvRoles = await fetchJson(`${realmUrl}/users/${encodeURIComponent(saRes.json.id)}/role-mappings/clients/${encodeURIComponent(rmClient.id)}`, {
+      method: "POST",
+      headers: authJson,
+      body: JSON.stringify(toGrant),
+    });
+    if (!grantProvRoles.ok) throw new Error(`Failed to grant realm-management roles to provisioner service account (HTTP ${grantProvRoles.status}).`);
   }
 
   // 2. Bootstrap initial admin user ONLY on a fresh installation with unbound/pending admin seed

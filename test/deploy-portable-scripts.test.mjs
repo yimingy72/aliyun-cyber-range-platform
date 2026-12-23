@@ -568,6 +568,12 @@ test('OpenStack intranet defaults enable unified Keycloak mode while preserving 
   const installer = fs.readFileSync(path.join(REPO_ROOT, 'scripts/openstack/install-offline-bundle.sh'), 'utf8');
   assert.match(installer, /^KEYCLOAK_HOSTNAME=\$\{KEYCLOAK_ORIGIN\}$/m, 'installer must write full-URL KEYCLOAK_HOSTNAME');
   assert.match(installer, /id = 'legacy-admin-admin'/, 'installer must idempotently bind & activate initial admin on fresh unified boot');
+  assert.match(installer, /name: "realm-management-roles"[\s\S]*?"claim\.name": "resource_access\.realm-management\.roles"/, 'keycloak-provisioner must emit resource_access.realm-management.roles');
+  assert.match(installer, /name: "identity-subject"[\s\S]*?"claim\.name": "sub"/, 'keycloak-provisioner must emit sub claim');
+  assert.match(installer, /\/protocol-mappers\/models/, 'installer must idempotently reconcile keycloak-provisioner protocol mappers');
+  assert.match(installer, /if \(!putScope\.ok\) throw new Error/);
+  assert.match(installer, /if \(!addMapper\.ok\) throw new Error/);
+  assert.match(installer, /if \(!grantProvRoles\.ok\) throw new Error/);
 });
 
 test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow in unified keycloak mode without sending secret', async () => {
