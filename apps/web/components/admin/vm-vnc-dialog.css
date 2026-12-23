@@ -1,0 +1,124 @@
+[data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog {
+  width: min(76rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+}
+
+[data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog > [data-slot='dialog-header'] {
+  padding-block: 8px;
+}
+
+[data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog > [data-slot='dialog-close'] {
+  top: 8px;
+}
+
+[data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog > .admin-dialog-body {
+  padding: 0;
+  overflow: hidden;
+  background: #0d1117;
+}
+
+.vm-vnc-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.vm-vnc-header-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vm-vnc-deadline-badge {
+  white-space: nowrap;
+}
+
+.vm-vnc-viewport {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: min(78dvh, 48rem);
+  min-height: 26rem;
+  background: #0d1117;
+  color: #e6edf3;
+  overflow: hidden;
+}
+
+.vm-vnc-viewport:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  min-height: 0;
+}
+
+.vm-vnc-iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #0d1117;
+}
+
+.vm-vnc-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: 28rem;
+  padding: 24px;
+  text-align: center;
+}
+
+.vm-vnc-state-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #c9d1d9;
+  word-break: break-word;
+}
+
+.vm-vnc-retry-btn {
+  border-color: rgba(240, 246, 252, 0.24);
+  background: rgba(240, 246, 252, 0.08);
+  color: #f0f6fc;
+}
+
+.vm-vnc-retry-btn:hover:not(:disabled) {
+  background: rgba(240, 246, 252, 0.16);
+  color: #ffffff;
+}
+
+@media (max-width: 640px) {
+  [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog {
+    width: calc(100vw - 1rem);
+    max-width: calc(100vw - 1rem);
+    max-height: calc(100dvh - 1rem);
+  }
+
+  [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog > [data-slot='dialog-header'] {
+    padding-inline: 10px 46px;
+  }
+
+  [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog [data-slot='dialog-title'] {
+    font-size: 13px;
+  }
+
+  .vm-vnc-viewport {
+    height: min(70dvh, 30rem);
+    min-height: 18rem;
+  }
+
+  .vm-vnc-header-actions {
+    gap: 4px;
+  }
+
+  [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog .vm-vnc-header-btn[data-platform-button] {
+    padding-inline: 7px;
+    font-size: 11px;
+    gap: 4px;
+  }
+}

@@ -1757,6 +1757,14 @@ export function resolveSameOriginContainerProxyUrl(proxyPath: string | null | un
 }
 
 /**
+ * Matches API endpoints that plant the same-origin `cr_vproxy` HttpOnly cookie
+ * so callers route through `resolveSameOriginProxyApiBaseUrl` with `credentials: 'include'`.
+ */
+export function isVncProxySessionEndpoint(path: string): boolean {
+  return /\/(?:open-vnc|class-hosts\/vnc)(?:$|\?)/.test(path);
+}
+
+/**
  * Aligns platform-hosted `/vnc-proxy/...` console URLs with `window.location.origin` when the
  * user accesses the same Caddy gateway via an alias host, preserving external VNC hosts untouched.
  */
@@ -1805,6 +1813,41 @@ export function resolveSameOriginVncUrl(vncUrl: string | null | undefined, apiBa
     }
   }
   return parsedVnc.toString();
+}
+
+const HTTPS_ONLY_CLOUD_VNC_HOSTS = new Set(['g.alicdn.com', 'img.qcloud.com']);
+
+/**
+ * Validates and normalizes a VNC console URL for safe `<iframe>` embedding or new-window handoff.
+ * Rejects non-http(s) protocols, protocol-relative URLs, embedded credentials, and non-HTTPS cloud console hosts.
+ */
+export function resolveAllowedVncEmbedUrl(
+  rawUrl: string | null | undefined,
+  apiBaseUrl: string,
+): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith('//') || /[\r\n\\]/.test(trimmed)) {
+    return null;
+  }
+  const aligned = resolveSameOriginVncUrl(trimmed, apiBaseUrl);
+  if (!aligned) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(aligned);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (!parsed.hostname || parsed.username || parsed.password) {
+    return null;
+  }
+  if (HTTPS_ONLY_CLOUD_VNC_HOSTS.has(parsed.host) && parsed.protocol !== 'https:') {
+    return null;
+  }
+  return parsed.toString();
 }
 
 export async function issueOpenStackContainerProxySession(

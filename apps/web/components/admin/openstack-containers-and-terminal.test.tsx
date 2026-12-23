@@ -246,7 +246,15 @@ describe('OpenStack container exec WebSocket terminal & DNS capability hiding', 
 
     expect(await screen.findByText('OpenStack 靶机 VM')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '打开 VNC' }));
-    expect(openSpy).toHaveBeenCalledWith('https://novnc.lab.local/vnc_auto.html?token=abc', '_blank', 'noopener,noreferrer');
+    const vncDialog = await screen.findByRole('dialog', { name: 'VNC 控制台 · OpenStack 靶机 VM' });
+    await waitFor(() => {
+      expect(vncDialog.querySelector('iframe')?.getAttribute('src')).toBe(
+        'https://novnc.lab.local/vnc_auto.html?token=abc',
+      );
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '关闭弹窗' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'VNC 控制台 · OpenStack 靶机 VM' })).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: '访问服务' }));
     await waitFor(() =>

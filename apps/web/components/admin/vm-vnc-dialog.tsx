@@ -1,0 +1,420 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { resolveAllowedVncEmbedUrl } from '@/lib/admin-api';
+import { AdminDialog } from './shared/admin-dialog';
+import './vm-vnc-dialog.css';
+
+export type VmVncDialogProps = {
+  open: boolean;
+  title: string;
+  apiBaseUrl: string;
+  initialUrl?: string | null;
+  loadUrl?: (signal: AbortSignal) => Promise<string | null | undefined>;
+  deadline?: string | null;
+  returnFocusId?: string;
+  onOpenChange: (open: boolean) => void;
+  onExpired?: () => void;
+};
+
+function formatRemainingCountdown(deadlineMs: number, nowMs: number): string {
+  const remainingSeconds = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+  if (remainingSeconds <= 0) return '已到期';
+  const hours = Math.floor(remainingSeconds / 3600);
+  const minutes = Math.floor((remainingSeconds % 3600) / 60);
+  const seconds = remainingSeconds % 60;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return hours > 0 ? `剩余 ${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : `剩余 ${pad(minutes)}:${pad(seconds)}`;
+}
+
+export function VmVncDialog({
+  open,
+  title,
+  apiBaseUrl,
+  initialUrl,
+  loadUrl,
+  deadline,
+  returnFocusId,
+  onOpenChange,
+  onExpired,
+}: VmVncDialogProps) {
+  const [embedUrl, setEmbedUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [openingExternal, setOpeningExternal] = useState(false);
+  const [error, setError] = useState('');
+  const [expired, setExpired] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const loadControllerRef = useRef<AbortController | null>(null);
+  const externalControllerRef = useRef<AbortController | null>(null);
+  const loadUrlRef = useRef(loadUrl);
+  const onOpenChangeRef = useRef(onOpenChange);
+  const onExpiredRef = useRef(onExpired);
+
+  loadUrlRef.current = loadUrl;
+  onOpenChangeRef.current = onOpenChange;
+  onExpiredRef.current = onExpired;
+
+  const hasLoader = Boolean(loadUrl);
+  const parsedDeadline = deadline ? Date.parse(deadline) : Number.NaN;
+  const hasValidDeadline = Number.isFinite(parsedDeadline);
+
+  const exitViewportFullscreen = useCallback(() => {
+    if (
+      typeof document !== 'undefined' &&
+      document.fullscreenElement &&
+      document.fullscreenElement === viewportRef.current &&
+      typeof document.exitFullscreen === 'function'
+    ) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, []);
+
+  const abortPendingRequests = useCallback(() => {
+    loadControllerRef.current?.abort();
+    loadControllerRef.current = null;
+    externalControllerRef.current?.abort();
+    externalControllerRef.current = null;
+  }, []);
+
+  const markExpired = useCallback(() => {
+    abortPendingRequests();
+    exitViewportFullscreen();
+    setEmbedUrl(null);
+    setLoading(false);
+    setOpeningExternal(false);
+    setError('');
+    setExpired(true);
+    onExpiredRef.current?.();
+  }, [abortPendingRequests, exitViewportFullscreen]);
+
+  // Sync fullscreen button state with browser fullscreen changes.
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') {
+      setIsFullscreen(false);
+      return;
+    }
+    const syncFullscreen = () => {
+      setIsFullscreen(Boolean(viewportRef.current && document.fullscreenElement === viewportRef.current));
+    };
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+    };
+  }, [open]);
+
+  // Enforce deadline expiry and keep countdown badge fresh.
+  useEffect(() => {
+    if (!open || !hasValidDeadline) {
+      setExpired(false);
+      return;
+    }
+    let tickTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function scheduleTick() {
+      const current = Date.now();
+      setNowMs(current);
+      const remaining = parsedDeadline - current;
+      if (remaining <= 0) {
+        markExpired();
+        return;
+      }
+      setExpired(false);
+      tickTimer = setTimeout(scheduleTick, Math.min(remaining, 1000));
+    }
+
+    scheduleTick();
+
+    return () => {
+      if (tickTimer !== undefined) clearTimeout(tickTimer);
+    };
+  }, [open, hasValidDeadline, parsedDeadline, markExpired]);
+
+  // Load or validate VNC console URL when modal opens or user clicks retry.
+  useEffect(() => {
+    if (!open) {
+      abortPendingRequests();
+      exitViewportFullscreen();
+      setEmbedUrl(null);
+      setLoading(false);
+      setOpeningExternal(false);
+      setError('');
+      return;
+    }
+
+    if (hasValidDeadline && parsedDeadline <= Date.now()) {
+      markExpired();
+      return;
+    }
+
+    if (expired) {
+      return;
+    }
+
+    if (initialUrl !== undefined && initialUrl !== null && initialUrl !== '') {
+      const resolved = resolveAllowedVncEmbedUrl(initialUrl, apiBaseUrl);
+      if (!resolved) {
+        setEmbedUrl(null);
+        setLoading(false);
+        setError('控制台地址协议无效或不受支持。');
+        return;
+      }
+      setError('');
+      setLoading(false);
+      setEmbedUrl(resolved);
+      return;
+    }
+
+    const loader = loadUrlRef.current;
+    if (!loader) {
+      setEmbedUrl(null);
+      setLoading(false);
+      setError('未获取到可用的 VNC 控制台地址。');
+      return;
+    }
+
+    const controller = new AbortController();
+    loadControllerRef.current?.abort();
+    loadControllerRef.current = controller;
+    setEmbedUrl(null);
+    setError('');
+    setLoading(true);
+
+    void (async () => {
+      try {
+        const rawUrl = await loader(controller.signal);
+        if (controller.signal.aborted) return;
+        const resolved = resolveAllowedVncEmbedUrl(rawUrl, apiBaseUrl);
+        if (!resolved) {
+          throw new Error('控制台地址协议无效或未返回，请稍后重试。');
+        }
+        setEmbedUrl(resolved);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        setEmbedUrl(null);
+        setError(failure instanceof Error ? failure.message : 'VNC 控制台连接失败，请稍后重试。');
+      } finally {
+        if (loadControllerRef.current === controller) {
+          loadControllerRef.current = null;
+          setLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      if (loadControllerRef.current === controller) {
+        loadControllerRef.current = null;
+      }
+    };
+  }, [
+    open,
+    title,
+    initialUrl,
+    apiBaseUrl,
+    reloadSeq,
+    expired,
+    hasValidDeadline,
+    parsedDeadline,
+    abortPendingRequests,
+    exitViewportFullscreen,
+    markExpired,
+  ]);
+
+  // Ensure iframe & requests are torn down on unmount.
+  useEffect(() => {
+    return () => {
+      abortPendingRequests();
+      exitViewportFullscreen();
+    };
+  }, [abortPendingRequests, exitViewportFullscreen]);
+
+  async function handleToggleFullscreen() {
+    if (expired || !embedUrl || typeof document === 'undefined') return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    try {
+      if (document.fullscreenElement === viewport) {
+        await document.exitFullscreen?.();
+      } else if (typeof viewport.requestFullscreen === 'function') {
+        await viewport.requestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial in restricted environments.
+    }
+  }
+
+  async function handleOpenExternalWindow() {
+    if (expired || openingExternal) return;
+    if (hasValidDeadline && parsedDeadline <= Date.now()) {
+      markExpired();
+      return;
+    }
+
+    const popup = window.open('', '_blank');
+    if (!popup) {
+      setError('浏览器阻止了新窗口，请允许此站点打开弹窗。');
+      return;
+    }
+    popup.opener = null;
+
+    // Immediately unmount in-page iframe so two VNC clients never kick each other.
+    loadControllerRef.current?.abort();
+    loadControllerRef.current = null;
+    setEmbedUrl(null);
+    setLoading(false);
+    setError('');
+    exitViewportFullscreen();
+
+    const loader = loadUrlRef.current;
+    if (loader) {
+      const controller = new AbortController();
+      externalControllerRef.current?.abort();
+      externalControllerRef.current = controller;
+      setOpeningExternal(true);
+      try {
+        const freshRaw = await loader(controller.signal);
+        if (controller.signal.aborted) {
+          popup.close();
+          return;
+        }
+        const freshUrl = resolveAllowedVncEmbedUrl(freshRaw, apiBaseUrl);
+        if (!freshUrl) {
+          throw new Error('未获取到有效的 VNC 控制台地址，请稍后重试。');
+        }
+        popup.location.replace(freshUrl);
+        onOpenChangeRef.current(false);
+      } catch (failure) {
+        popup.close();
+        if (!controller.signal.aborted) {
+          setError(failure instanceof Error ? failure.message : '打开新窗口失败，请稍后重试。');
+        }
+      } finally {
+        if (externalControllerRef.current === controller) {
+          externalControllerRef.current = null;
+          setOpeningExternal(false);
+        }
+      }
+      return;
+    }
+
+    const staticUrl = resolveAllowedVncEmbedUrl(initialUrl, apiBaseUrl);
+    if (!staticUrl) {
+      popup.close();
+      setError('控制台地址协议无效或不受支持。');
+      return;
+    }
+    popup.location.replace(staticUrl);
+    onOpenChangeRef.current(false);
+  }
+
+  function handleDialogOpenChange(nextOpen: boolean) {
+    if (!nextOpen) {
+      abortPendingRequests();
+      exitViewportFullscreen();
+      setEmbedUrl(null);
+    }
+    onOpenChange(nextOpen);
+  }
+
+  const dialogTitle = `VNC 控制台 · ${title}`;
+  const countdownBadge = hasValidDeadline ? (
+    <Badge
+      variant={expired ? 'destructive' : 'outline'}
+      className="vm-vnc-deadline-badge font-mono text-[11px]"
+    >
+      {expired ? '已到期' : formatRemainingCountdown(parsedDeadline, nowMs)}
+    </Badge>
+  ) : undefined;
+
+  return (
+    <AdminDialog
+      open={open}
+      size="wide"
+      className="vm-vnc-dialog"
+      title={dialogTitle}
+      titleBadge={countdownBadge}
+      returnFocusId={returnFocusId}
+      onOpenChange={handleDialogOpenChange}
+      headerActions={
+        <div className="vm-vnc-header-actions">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="vm-vnc-header-btn"
+            disabled={expired || !embedUrl || openingExternal}
+            onClick={() => void handleToggleFullscreen()}
+          >
+            {isFullscreen ? (
+              <Minimize2 aria-hidden="true" className="size-3.5" />
+            ) : (
+              <Maximize2 aria-hidden="true" className="size-3.5" />
+            )}
+            <span>{isFullscreen ? '退出全屏' : '全屏'}</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="vm-vnc-header-btn"
+            disabled={expired || openingExternal}
+            onClick={() => void handleOpenExternalWindow()}
+          >
+            <ExternalLink aria-hidden="true" className="size-3.5" />
+            <span>{openingExternal ? '打开中…' : '新窗口'}</span>
+          </Button>
+        </div>
+      }
+    >
+      <div ref={viewportRef} className="vm-vnc-viewport" data-slot="vm-vnc-viewport">
+        {expired ? (
+          <div className="vm-vnc-state" role="status">
+            <AlertCircle aria-hidden="true" className="size-5 text-amber-400" />
+            <p className="vm-vnc-state-text">本轮靶机使用时间已结束。</p>
+          </div>
+        ) : error ? (
+          <div className="vm-vnc-state" role="alert">
+            <AlertCircle aria-hidden="true" className="size-5 text-red-400" />
+            <p className="vm-vnc-state-text">{error}</p>
+            {hasLoader ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="vm-vnc-retry-btn"
+                onClick={() => setReloadSeq(seq => seq + 1)}
+              >
+                <RefreshCw aria-hidden="true" className="size-3.5" />
+                重试
+              </Button>
+            ) : null}
+          </div>
+        ) : loading || openingExternal || !embedUrl ? (
+          <div className="vm-vnc-state" role="status">
+            <Loader2 aria-hidden="true" className="size-5 animate-spin text-slate-300" />
+            <p className="vm-vnc-state-text">
+              {openingExternal ? '正在新窗口打开 VNC 控制台…' : '正在连接 VNC 控制台…'}
+            </p>
+          </div>
+        ) : (
+          <iframe
+            className="vm-vnc-iframe"
+            src={embedUrl}
+            title={dialogTitle}
+            allow="fullscreen; clipboard-read; clipboard-write"
+            allowFullScreen
+            referrerPolicy="no-referrer"
+          />
+        )}
+      </div>
+    </AdminDialog>
+  );
+}

@@ -9,10 +9,10 @@ import { Button } from '@/components/ui/button';
 import {
   issueOpenStackContainerProxySession,
   resolveSameOriginContainerProxyUrl,
-  resolveSameOriginVncUrl,
 } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { ContainerExecTerminalDialog } from '../container-exec-terminal-dialog';
+import { VmVncDialog } from '../vm-vnc-dialog';
 import { AdminNotice } from '../shared/admin-notice';
 import { StatusBadge } from '../shared/status-badge';
 import { TeachingInstancePower, type TeachingPowerAction } from '../teaching-instance-power';
@@ -126,31 +126,23 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
   const [accessError, setAccessError] = useState('');
   const [busyAccessKey, setBusyAccessKey] = useState<string | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<{ instanceId: string; nodeKey?: string; label: string } | null>(null);
+  const [vncTarget, setVncTarget] = useState<{
+    key: string;
+    label: string;
+    endpoint: string;
+    directUrl?: string | null;
+    returnFocusId?: string;
+  } | null>(null);
 
-  async function handleOpenVnc(key: string, vncEndpoint: string, directUrl?: string | null) {
-    if (directUrl) {
-      const alignedDirectUrl = resolveSameOriginVncUrl(directUrl, apiBaseUrl);
-      if (!alignedDirectUrl) {
-        setAccessError('控制台地址协议无效，请刷新环境状态后重试。');
-        return;
-      }
-      window.open(alignedDirectUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    setBusyAccessKey(key);
+  function handleOpenVnc(
+    key: string,
+    label: string,
+    vncEndpoint: string,
+    directUrl?: string | null,
+    returnFocusId?: string,
+  ) {
     setAccessError('');
-    try {
-      const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncEndpoint, 'POST', {});
-      const targetUrl = result.vncUrl || result.webTerminalUrl;
-      if (!targetUrl) throw new Error('暂未获取到控制台地址，请确认环境处于运行中后重试。');
-      const alignedTargetUrl = resolveSameOriginVncUrl(targetUrl, apiBaseUrl);
-      if (!alignedTargetUrl) throw new Error('控制台地址协议无效，请稍后重试。');
-      window.open(alignedTargetUrl, '_blank', 'noopener,noreferrer');
-    } catch (failure) {
-      setAccessError(failure instanceof Error ? failure.message : '打开控制台失败，请稍后重试。');
-    } finally {
-      setBusyAccessKey(null);
-    }
+    setVncTarget({ key, label, endpoint: vncEndpoint, directUrl, returnFocusId });
   }
 
   async function handleOpenContainerProxy(key: string, instanceId: string) {
@@ -229,8 +221,8 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
                 <Entries entries={node.entries} platformPortMappings={node.platformPortMappings} usePlatformPortMapping={nodeUsePortMapping} />
                 <div className="flex flex-wrap items-center gap-1.5">
                   {!isContainerNode && isRunningNode && (node.canOpenVnc || node.vncUrl) ? (
-                    <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === nodeAccessKey}
-                      onClick={() => void handleOpenVnc(nodeAccessKey, `/learner/instances/${encodeURIComponent(row.id)}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl)}>
+                    <Button id={`learner-vnc-${nodeAccessKey}`} type="button" size="sm" variant="outline"
+                      onClick={() => handleOpenVnc(nodeAccessKey, node.name, `/learner/instances/${encodeURIComponent(row.id)}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl, `learner-vnc-${nodeAccessKey}`)}>
                       <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
                     </Button>
                   ) : null}
@@ -269,8 +261,8 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
           <Entries entries={row.entries} platformPortMappings={row.platformPortMappings} usePlatformPortMapping={singleUsePortMapping} />
           <div className="flex flex-wrap items-center gap-1.5">
             {!isContainerInstance && isRunningInstance && (row.canOpenVnc || row.vncUrl) ? (
-              <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === row.id}
-                onClick={() => void handleOpenVnc(row.id, `/learner/instances/${encodeURIComponent(row.id)}/open-vnc`, row.vncUrl)}>
+              <Button id={`learner-vnc-${row.id}`} type="button" size="sm" variant="outline"
+                onClick={() => handleOpenVnc(row.id, displayName, `/learner/instances/${encodeURIComponent(row.id)}/open-vnc`, row.vncUrl, `learner-vnc-${row.id}`)}>
                 <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
               </Button>
             ) : null}
@@ -302,6 +294,21 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
         execTokenPath={`/learner/instances/${encodeURIComponent(terminalTarget.instanceId)}/containers/exec-token`}
         open
         onOpenChange={open => { if (!open) setTerminalTarget(null); }}
+      />
+    ) : null}
+    {vncTarget ? (
+      <VmVncDialog
+        key={`${scope}:${vncTarget.key}`}
+        open
+        title={vncTarget.label}
+        apiBaseUrl={apiBaseUrl}
+        initialUrl={vncTarget.directUrl}
+        returnFocusId={vncTarget.returnFocusId}
+        loadUrl={vncTarget.directUrl ? undefined : async (signal) => {
+          const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncTarget.endpoint, 'POST', {}, signal);
+          return result.vncUrl ?? result.webTerminalUrl ?? null;
+        }}
+        onOpenChange={open => { if (!open) setVncTarget(null); }}
       />
     ) : null}
   </section>;

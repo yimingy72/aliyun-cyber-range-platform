@@ -20,7 +20,6 @@ import {
   fetchRangeInstanceDetail,
   issueOpenStackContainerProxySession,
   resolveSameOriginContainerProxyUrl,
-  resolveSameOriginVncUrl,
   runRangeInstanceNodeAction,
   saveRangeInstanceDraft,
   previewRangeInstanceDraft,
@@ -63,6 +62,7 @@ import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../lib/
 import { RangeInstanceNodeDirectory, type RangeNodeDnsVerification } from './range-instance-node-directory';
 import { PlatformMappedEntryCell, isPlatformPortMappingMode } from './shared/platform-port-mappings';
 import { ContainerExecTerminalDialog } from './container-exec-terminal-dialog';
+import { VmVncDialog } from './vm-vnc-dialog';
 import { RangeInstanceDetailContentLoading, RangeInstanceTopologyLoading } from './range-instance-detail-loading';
 import './template-editor/topology-workbench.css';
 import { AsyncContentState } from './shared/async-content-state';
@@ -885,6 +885,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const [packImageError, setPackImageError] = useState<string | null>(null);
   const [packTasksOpen, setPackTasksOpen] = useState(false);
   const [containerTerminalTarget, setContainerTerminalTarget] = useState<{ nodeKey: string; label: string } | null>(null);
+  const [vncTarget, setVncTarget] = useState<{ nodeId: string; label: string } | null>(null);
   const [packTaskId, setPackTaskId] = useState<string | null>(null);
   const [packImageUnconfirmed, setPackImageUnconfirmed] = useState(false);
   const [resetDialog,setResetDialog]=useState<{nodeId:string;nodeName:string;preview:RangeNodeResetPreview|null;loading:boolean;error:string|null;uncertain:boolean}|null>(null);
@@ -1794,6 +1795,13 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     if (action === 'verify-dns' && (!allowDnsVerify || !node.dns || node.cloudStatus !== 'Running')) return;
     if (['open-vnc', 'stop', 'reboot'].includes(action) && node.cloudStatus === 'Stopped') return;
 
+    if (action === 'open-vnc') {
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      setVncTarget({ nodeId, label: node.label || nodeId });
+      return;
+    }
+
     if (action === 'pack-image') {
       openPackImageDialog(nodeId);
       return;
@@ -1807,19 +1815,10 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     setPendingNodeAction({ nodeId, action });
     setErrorMessage(null);
     setSuccessMessage(null);
-    const vncWindow = action === 'open-vnc' ? window.open('', '_blank') : null;
 
     try {
-      if (action === 'open-vnc') {
-        if (!vncWindow) {
-          throw new Error('浏览器阻止了新窗口，请允许弹窗后重试。');
-        }
-
-        vncWindow.opener = null;
-      }
-
       const result = await runRangeInstanceNodeAction(apiBaseUrl, session.token, detail.id, nodeId, action, {});
-      if (scopeRef.current !== scopeKey) { vncWindow?.close(); return; }
+      if (scopeRef.current !== scopeKey) { return; }
       sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
       sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
 
@@ -1861,18 +1860,6 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
         setSuccessMessage('重启指令已提交。');
       }
 
-      if (action === 'open-vnc') {
-        const nextUrl = result.webTerminalUrl ?? result.vncUrl ?? null;
-        const alignedVncUrl = resolveSameOriginVncUrl(nextUrl, apiBaseUrl);
-
-        if (!alignedVncUrl) {
-          throw new Error('当前未获取到可用的 VNC 访问地址。');
-        }
-
-        vncWindow!.location.href = alignedVncUrl;
-        setSuccessMessage('VNC 页面已在新标签页打开。');
-      }
-
       if (action === 'start' || action === 'stop' || action === 'reboot') {
         window.setTimeout(() => {
           void reloadDetailSnapshot().then((payload) => {
@@ -1888,14 +1875,13 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
         }, 2500);
       }
     } catch (error: unknown) {
-      if (scopeRef.current !== scopeKey) { vncWindow?.close(); return; }
+      if (scopeRef.current !== scopeKey) { return; }
       if (isUnauthorizedAdminError(error)) {
         session.logout();
         router.replace('/admin/login');
         return;
       }
 
-      vncWindow?.close();
       const message = error instanceof Error ? error.message : '节点操作失败，请稍后重试。';
       setErrorMessage(action === 'verify-dns' ? `${message} 实例不会自动重建。` : message);
     } finally {
@@ -2494,6 +2480,29 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
           containerLabel={containerTerminalTarget.label}
           open
           onOpenChange={open => { if (!open) setContainerTerminalTarget(null); }}
+        />
+      ) : null}
+      {vncTarget && detail && session.token ? (
+        <VmVncDialog
+          key={`${scopeKey}:${vncTarget.nodeId}`}
+          open
+          title={vncTarget.label}
+          apiBaseUrl={apiBaseUrl}
+          loadUrl={async () => {
+            const token = readAdminSession()?.token ?? session.token;
+            if (!token) throw new Error('会话已失效，请重新登录。');
+            try {
+              const result = await runRangeInstanceNodeAction(apiBaseUrl, token, detail.id, vncTarget.nodeId, 'open-vnc', {});
+              return result.webTerminalUrl ?? result.vncUrl ?? null;
+            } catch (error: unknown) {
+              if (isUnauthorizedAdminError(error)) {
+                session.logout();
+                router.replace('/admin/login');
+              }
+              throw error;
+            }
+          }}
+          onOpenChange={open => { if (!open) setVncTarget(null); }}
         />
       ) : null}
       {canOperateNodes && resetDialog?<RangeNodeResetDialog key={resetDialog.nodeId} {...resetDialog} pending={pendingNodeAction?.action==='reset'}
