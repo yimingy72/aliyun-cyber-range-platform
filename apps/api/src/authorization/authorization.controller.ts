@@ -64,21 +64,24 @@ export class AuthorizationController {
       where: { roleId: { in: roles.map(role => role.id) }, status: 'active' } });
     const memberCounts = new Map<string, number>();
     for (const member of members) memberCounts.set(member.roleId, (memberCounts.get(member.roleId) ?? 0) + 1);
-    return roles.map((role) => ({
-      id: role.id,
-      key: role.key,
-      name: role.name,
-      description: role.description,
-      preset: role.preset,
-      revision: role.revision,
-      assignmentCount: role._count.assignments,
-      availableScopes: ['platform', 'workspace', 'class'].filter(scope => compatibleRoleScope(role.key, role.preset,
-        effectivePermissions(role.key, role.permissions.map(item => item.permission)), scope, scope === 'platform' ? '' : 'scope')),
-      scopeTypes: ['platform', 'workspace', 'class'].filter(scope => compatibleRoleScope(role.key, role.preset,
-        effectivePermissions(role.key, role.permissions.map(item => item.permission)), scope, scope === 'platform' ? '' : 'scope')),
-      memberCount: memberCounts.get(role.id) ?? 0,
-      permissions: effectivePermissions(role.key, role.permissions.map(item => item.permission)),
-    }));
+    return roles.map((role) => {
+      const rawPermissions = effectivePermissions(role.key, role.permissions.map(item => item.permission));
+      const scopes = ['platform', 'workspace', 'class'].filter(scope => compatibleRoleScope(role.key, role.preset,
+        rawPermissions, scope, scope === 'platform' ? '' : 'scope'));
+      return {
+        id: role.id,
+        key: role.key,
+        name: role.name,
+        description: role.description,
+        preset: role.preset,
+        revision: role.revision,
+        assignmentCount: role._count.assignments,
+        availableScopes: scopes,
+        scopeTypes: scopes,
+        memberCount: memberCounts.get(role.id) ?? 0,
+        permissions: rawPermissions.filter(key => key !== 'teaching.grade.publish'),
+      };
+    });
   }
 
   private rolePagination(query: { page?: string; pageSize?: string }) {
@@ -382,19 +385,19 @@ export class AuthorizationController {
           if (!compatibleRoleScope(role.key, role.preset, rolePerms, item.scopeType, item.scopeId)) {
             throw new ConflictException(`角色「${role.name}」与所选授权范围不匹配。`);
           }
+          const alreadyAssigned = user.roleAssignments.some(a => a.roleId === role.id && a.scopeType === item.scopeType && a.scopeId === item.scopeId);
           if (item.scopeType === 'workspace') {
             if (workspaceId && item.scopeId !== workspaceId) throw new NotFoundException('当前范围内工作空间不存在。');
             const workspace = await tx.cloudWorkspace.findUnique({ where: { id: item.scopeId } });
             if (!workspace || workspace.archivedAt) throw new NotFoundException('工作空间不存在。');
-            if (user.cloudWorkspaceId !== item.scopeId) throw new ConflictException('账号所属云空间与所选范围不一致，请先纳管工作空间。');
+            if (!alreadyAssigned && user.cloudWorkspaceId !== item.scopeId) throw new ConflictException('账号所属云空间与所选范围不一致，请先纳管工作空间。');
           }
           if (item.scopeType === 'class') {
             const targetClass = await tx.teachingClass.findFirst({ where: { id: item.scopeId, deletedAt: null,
               cloudWorkspaceId: workspaceId ?? { not: null }, cloudWorkspace: { archivedAt: null } } });
             if (!targetClass) throw new NotFoundException('班级不存在或尚未确认云空间归属。');
-            if (user.cloudWorkspaceId !== targetClass.cloudWorkspaceId) throw new ConflictException('账号固定云空间与班级归属不一致。');
+            if (!alreadyAssigned && user.cloudWorkspaceId !== targetClass.cloudWorkspaceId) throw new ConflictException('账号固定云空间与班级归属不一致。');
           }
-          const alreadyAssigned = user.roleAssignments.some(a => a.roleId === role.id && a.scopeType === item.scopeType && a.scopeId === item.scopeId);
           if (!alreadyAssigned) {
             for (const perm of rolePerms) {
               if (!actorPermissions.has(perm)) {

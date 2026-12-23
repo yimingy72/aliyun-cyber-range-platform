@@ -5,7 +5,6 @@ import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRow } from '@/components/ui/table';
@@ -35,27 +34,23 @@ const TeachingLearnerAccountDialog = dynamic(() => import('./teaching-learner-ac
 const PlatformAccountCreateDialog = dynamic(() => import('./platform-account-create-dialog').then(module => module.PlatformAccountCreateDialog));
 const PlatformAccountEditDialog = dynamic(() => import('./platform-account-edit-dialog').then(module => module.PlatformAccountEditDialog));
 const PlatformAccountDetailDialog = dynamic(() => import('./platform-account-detail-dialog').then(module => module.PlatformAccountDetailDialog));
-const PlatformAccountBatchDialog = dynamic(() => import('./platform-account-detail-dialog').then(module => module.PlatformAccountBatchDialog));
 const IdentityOperationPanel = dynamic(() => import('./identity-operation-panel').then(module => module.IdentityOperationPanel),
   { loading: () => <ContentActivity label="正在打开操作记录" /> });
 const AccountPasswordRecord = dynamic(() => import('./account-password-record').then(module => module.AccountPasswordRecord),
   { loading: () => <ContentActivity label="正在打开密码记录" /> });
 
-const selectionColumn: AdminDataColumn = { id: 'selection', label: '选择', priority: 'primary', width: '5.5%', minWidth: '3.75rem' };
 const actionColumn: AdminDataColumn = { id: 'actions', label: '操作', priority: 'primary', width: '13%', minWidth: '7.5rem' };
 const platformColumns: readonly AdminDataColumn[] = [
-  selectionColumn,
-  { id: 'name', label: '用户名', priority: 'primary', width: '28%', minWidth: '9rem' },
-  { id: 'roles', label: '角色', priority: 'secondary', width: '40.5%', minWidth: '11rem' },
+  { id: 'name', label: '用户名', priority: 'primary', width: '30%', minWidth: '9rem' },
+  { id: 'roles', label: '角色', priority: 'secondary', width: '44%', minWidth: '11rem' },
   { id: 'status', label: '状态', priority: 'secondary', width: '13%', minWidth: '7rem' },
   actionColumn,
 ];
 const learnerColumns: readonly AdminDataColumn[] = [
-  selectionColumn,
-  { id: 'name', label: '用户名', priority: 'primary', width: '23%', minWidth: '8.5rem' },
-  { id: 'classes', label: '班级', priority: 'secondary', width: '26.5%', minWidth: '9rem' },
-  { id: 'expiresAt', label: '到期时间', priority: 'tertiary', width: '20%', minWidth: '11rem', align: 'left' },
-  { id: 'status', label: '状态', priority: 'secondary', width: '12%', minWidth: '6.5rem' },
+  { id: 'name', label: '用户名', priority: 'primary', width: '25%', minWidth: '8.5rem' },
+  { id: 'classes', label: '班级', priority: 'secondary', width: '28%', minWidth: '9rem' },
+  { id: 'expiresAt', label: '到期时间', priority: 'tertiary', width: '21%', minWidth: '11rem', align: 'left' },
+  { id: 'status', label: '状态', priority: 'secondary', width: '13%', minWidth: '6.5rem' },
   actionColumn,
 ];
 const accountViews = [{ value: 'platform', label: '平台用户' }, { value: 'learners', label: '学员用户' }];
@@ -123,7 +118,6 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   const [classFilterOpened, setClassFilterOpened] = useState(false);
   const classes = useAdminData(loadClasses, context.isPlatformAdmin && learnerView && Boolean(workspaceId) && (classFilterOpened || Boolean(activeClassId)));
   const [learnerAction, setLearnerAction] = useState<{ kind: 'viewPassword' | 'delete'; account: PlatformAccount } | null>(null);
-  const [selected, setSelected] = useState<PlatformAccount[]>([]);
   const [detail, setDetail] = useState<{ id: string; action?: AccountAction; returnFocusId?: string } | null>(() => {
     const id = resetScope ? null : initialQuery.get('account');
     return id ? { id } : null;
@@ -137,9 +131,8 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   const [showOperations, setShowOperations] = useState(false);
   const [passwordOperationId, setPasswordOperationId] = useState<string | null>(null);
   const [createMode, setCreateMode] = useState<'create' | 'adopt' | null>(null);
-  const [batch, setBatch] = useState<'active' | 'disabled' | 'grant' | null>(null);
   useEffect(() => {
-    if (error || !context.writable) { setSelected([]); setBatch(null); setLearnerAction(null); setEditingAccount(null); setDeleteTarget(null); }
+    if (error || !context.writable) { setLearnerAction(null); setEditingAccount(null); setDeleteTarget(null); }
     if (!context.writable || !context.session.token) setCreateMode(null);
   }, [error, context.writable, context.session.token]);
   const [operations, setOperations] = useState<IdentityOperation[]>([]);
@@ -192,9 +185,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   if (!context.isPlatformAdmin) return <AdminNotice tone="error">当前账号无权管理平台用户。</AdminNotice>;
   const listLabel = learnerView ? '学员用户' : '平台用户';
   const hasFilters = Boolean(search || status || activeRoleKey || activeClassId);
-  const enableTargets = selected.filter(account => account.status === 'disabled' && account.canChangeStatus !== false);
-  const disableTargets = selected.filter(account => account.status === 'active' && account.canChangeStatus !== false);
-  function resetSelection() { setSelected([]); setBatch(null); setDetail(null); setEditingAccount(null); setDeleteTarget(null); setDeleteError(null); }
+  function resetOverlays() { setDetail(null); setEditingAccount(null); setDeleteTarget(null); setDeleteError(null); }
   async function confirmDeletePlatformAccount() {
     if (!deleteTarget || !token || deleteBusy) return;
     const controller = new AbortController();
@@ -206,7 +197,6 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
       if (!controller.signal.aborted) {
         const deletedName = deleteTarget.username;
         setDeleteTarget(null);
-        setSelected(current => current.filter(item => item.id !== deleteTarget.id));
         setNotice(`已删除账号「${deletedName}」。`);
         void refreshDirectory();
         void catalog.reload();
@@ -220,12 +210,12 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
       if (!controller.signal.aborted) setDeleteBusy(false);
     }
   }
-  const changeFilter = (setter: (value: string) => void) => (value: string) => { setter(value === 'all' ? '' : value); setPage(1); resetSelection(); };
+  const changeFilter = (setter: (value: string) => void) => (value: string) => { setter(value === 'all' ? '' : value); setPage(1); resetOverlays(); };
   function changeView(next: string) {
     setView(next === 'learners' ? 'learners' : 'platform');
     setClassFilterOpened(false);
     setPage(1);
-    resetSelection();
+    resetOverlays();
     setCreateMode(null);
     setLearnerAction(null);
   }
@@ -283,19 +273,12 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
           </SelectContent>
         </Select>}
       </>}>
-      {selected.length ? <div className="mb-3 flex min-h-8 flex-none flex-wrap items-center gap-2" role="group" aria-label="用户批量操作"><span className="mr-2 text-xs text-muted-foreground">已选择 {selected.length} 个账号</span>
-        <Button size="sm" variant="outline" disabled={!enableTargets.length} onClick={() => setBatch('active')}>批量启用</Button>
-        <Button size="sm" variant="outline" disabled={!disableTargets.length} onClick={() => setBatch('disabled')}>批量停用</Button>
-        {!learnerView ? <Button size="sm" variant="outline" onClick={() => setBatch('grant')}>批量授予角色</Button> : null}
-        <Button size="sm" variant="outline" onClick={() => setSelected([])}>清除选择</Button>
-      </div> : null}
       <AdminPaginatedList footer={<AdminPaginationControls label={`${listLabel}分页`} pageSize={pageSize} pagination={getPagination(data?.total ?? 0, page, pageSize)}
-        isTotalKnown={Boolean(data) && !error} isPending={!data && !error} onPageSelect={value => { setPage(value); resetSelection(); }}
-        onPageSizeChange={value => { setPageSize(value); setPage(1); resetSelection(); }} />}>
+        isTotalKnown={Boolean(data) && !error} isPending={!data && !error} onPageSelect={value => { setPage(value); resetOverlays(); }}
+        onPageSizeChange={value => { setPageSize(value); setPage(1); resetOverlays(); }} />}>
         <AdminDataTable label={`${listLabel}列表`} columns={learnerView ? learnerColumns : platformColumns}>{(tableColumns, visible) => error ? <AdminDataTableState columns={tableColumns} title={`${listLabel}加载失败`} description={error} variant="error" onRetry={() => void reload()} />
           : !data ? <TableLoadingState columnCount={tableColumns.length} label={`正在加载${listLabel}`} rowCount={5} />
             : data.items.length ? data.items.map(account => {
-              const checked = selected.some(item => item.id === account.id);
               const username = accountDisplayUsername(account);
               const currentClass = account.classes.find(item => item.id === account.learnerLogin?.classId);
               const affiliation = learnerView ? accountClassLabel(account)
@@ -312,8 +295,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
               const statusAction = account.status === 'active' ? 'disabled' : 'active';
               const canChangeStatus = canChangeIdentity && account.canChangeStatus !== false;
               const openDetail = (returnFocusId: string, action?: AccountAction) => setDetail({ id: account.id, action, returnFocusId });
-              return <TableRow key={account.id} data-state={checked ? 'selected' : undefined}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
-                {column.id === 'selection' ? <Checkbox aria-label={`选择账号 ${target}`} disabled={!canChangeIdentity} checked={checked} onCheckedChange={value => setSelected(current => value === true ? [...current, account] : current.filter(item => item.id !== account.id))} /> : null}
+              return <TableRow key={account.id}>{visible.map(column => <AdminDataTableCell key={column.id} column={column}>
                 {column.id === 'name' && <>
                   {learnerView ? <span className="block font-semibold whitespace-normal [overflow-wrap:anywhere]">{username}</span>
                     : <AdminDataTableText asChild><button id={nameId} type="button" className="max-w-full text-left font-semibold underline-offset-4 hover:underline" onClick={() => openDetail(nameId)}>{username}</button></AdminDataTableText>}
@@ -358,7 +340,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
             classes: learnerAction.account.classes.filter(row => row.id === learnerAction.account.learnerLogin?.classId).map(({ id, name }) => ({ id, name })) }}
           returnFocusId={`account-delete-${learnerAction.account.id}`} onClose={() => setLearnerAction(null)}
           onRevoked={() => { setLearnerAction(null); void reload(); }}
-          onChanged={() => { resetSelection(); void refreshDirectory(); }} />)}
+          onChanged={() => { resetOverlays(); void refreshDirectory(); }} />)}
     {createMode && canCreate && token && catalog.data ? <PlatformAccountCreateDialog mode={createMode} token={token} roles={catalog.data} workspace={workspace}
       returnFocusId={createMode === 'create' ? 'account-create' : 'account-adopt'} onIntent={rememberOperation} onClose={() => setCreateMode(null)} onSubmitted={operation => {
         setCreateMode(null); setPasswordOperationId(operation.id); updateOperation(operation); setShowOperations(true);
@@ -405,9 +387,11 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
     </AdminDialog> : null}
     {detail && token ? <PlatformAccountDetailDialog key={`${detail.id}:${detail.action ?? ''}`} id={detail.id} scope={{ view: 'directory', workspaceId }} initialAction={detail.action}
       returnFocusId={detail.returnFocusId} actorId={context.profile!.id} token={token} writable={context.writable && Boolean(catalog.data)} roles={catalog.data ?? []}
+      onEdit={target => {
+        const focusId = detail.returnFocusId ?? `account-name-${target.id}`;
+        setDetail(null);
+        setEditingAccount({ id: target.id, username: target.username, returnFocusId: focusId });
+      }}
       onClose={() => setDetail(null)} onChanged={() => { void refreshDirectory(); if (detail.id === context.profile?.id) context.refreshAccess?.(); }} onNotice={setNotice} /> : null}
-    {batch && token && catalog.data ? <PlatformAccountBatchDialog action={batch} actorId={context.profile!.id}
-      accounts={batch === 'active' ? enableTargets : batch === 'disabled' ? disableTargets : selected} roles={catalog.data} token={token}
-      onClose={() => { setSelected([]); setBatch(null); void refreshDirectory(); void catalog.reload(); }} onNotice={setNotice} /> : null}
   </section></div>;
 }

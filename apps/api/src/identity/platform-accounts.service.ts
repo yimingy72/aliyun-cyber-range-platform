@@ -125,8 +125,14 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
           distinct: ['targetUserId'] });
         const actorId = request.adminUser.id;
         const grants = view === 'learners' && workspaceId ? await this.access.grants(actorId, tx) : [];
+        const classScopeIds = workspaceId
+          ? [...new Set(rows.flatMap(row => row.roleAssignments.filter(grant => grant.scopeType === 'class' && grant.scopeId).map(grant => grant.scopeId)))]
+          : [];
+        const scopedClassIds = classScopeIds.length && workspaceId
+          ? (await tx.teachingClass.findMany({ where: { id: { in: classScopeIds }, cloudWorkspaceId: workspaceId, deletedAt: null }, select: { id: true } })).map(row => row.id)
+          : undefined;
         const items = rows.map(row => {
-          const account = this.accountDto(row, ops.find(op => op.targetUserId === row.id), view ? workspaceId ?? null : workspaceId, now);
+          const account = this.accountDto(row, ops.find(op => op.targetUserId === row.id), view ? workspaceId ?? null : workspaceId, now, scopedClassIds);
           if (view !== 'learners' || !workspaceId) return account;
           const canRead = !account.accessIssue && !ordinaryLearnerIssue(row) && account.learnerLogin &&
             hasTeachingPermission(grants, actorId, 'teaching.learner.password.read', workspaceId, account.learnerLogin.classId);
@@ -247,11 +253,19 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
           ? this.prisma.teachingClass.findMany({ where: { cloudWorkspaceId: account.cloudWorkspaceId, deletedAt: null },
             select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }) : [],
       ]);
+      const classScopeIds = !classes.length && workspaceId
+        ? [...new Set(account.roleAssignments.filter(grant => grant.scopeType === 'class' && grant.scopeId).map(grant => grant.scopeId))]
+        : [];
+      const scopedClassIds = classes.length
+        ? classes.map(row => row.id)
+        : classScopeIds.length && workspaceId
+          ? (await this.prisma.teachingClass.findMany({ where: { id: { in: classScopeIds }, cloudWorkspaceId: workspaceId, deletedAt: null }, select: { id: true } })).map(row => row.id)
+          : undefined;
       const latestPassword = await latestPasswordOperation(this.prisma, account);
       const pendingPassword = Boolean(await this.prisma.identityAccountOperation.count({ where: { targetUserId: id, state: { notIn: [...terminal] } } }));
       const learnerReadAllowed = Boolean(account.lifecycleType === 'class_managed' && account.classEnrollments[0]
         && (await this.access.teaching(request.adminUser, 'teaching.learner.password.read', account.cloudWorkspaceId!, account.classEnrollments[0].classId)).ok);
-      return { ...this.accountDto(account, operations[0], view ? workspaceId ?? null : workspaceId, undefined, classes.map(row => row.id)), oidcIssuer: account.oidcIssuer, oidcSubject: account.oidcSubject,
+      return { ...this.accountDto(account, operations[0], view ? workspaceId ?? null : workspaceId, undefined, scopedClassIds), oidcIssuer: account.oidcIssuer, oidcSubject: account.oidcSubject,
         accessBlockReasons: account.accessBlockReasons, lifecycleReviewReason: account.lifecycleReviewReason,
         operations: operations.map(op => this.operationDto(op, account, request.adminUser.id, latestPassword?.id, pendingPassword, learnerReadAllowed)), lastAudit, availableClasses: classes };
     });
@@ -1113,7 +1127,10 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       workspaceId === undefined || workspaceId !== null && row.cloudWorkspaceId === workspaceId && !row.deletedAt;
     const enrollments = account.classEnrollments.filter(row => visibleClass(row.class));
     const teacherSeats = account.classTeacherSeats.filter(seat => !seat.class.deletedAt && visibleClass(seat.class));
-    const classIds = new Set(availableClassIds ?? [...enrollments, ...teacherSeats].map(row => row.class.id));
+    const classIds = new Set([
+      ...[...enrollments, ...teacherSeats].map(row => row.class.id),
+      ...(availableClassIds ?? []),
+    ]);
     const visibleAssignments = workspaceId === undefined ? account.roleAssignments : account.roleAssignments.filter(grant =>
       grant.scopeType === 'platform' || grant.scopeType === 'workspace' && grant.scopeId === workspaceId
       || grant.scopeType === 'class' && classIds.has(grant.scopeId));

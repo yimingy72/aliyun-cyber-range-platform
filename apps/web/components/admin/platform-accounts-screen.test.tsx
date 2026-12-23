@@ -46,18 +46,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('UI02 account identification', () => {
-  it('keeps the selected learner identifiable in a narrow table and clears the action group', async () => {
+  it('omits the selection column in both views and keeps learners identifiable in a narrow table', async () => {
     const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(340);
     try {
       render(<PlatformAccountsScreen initialQuery="view=learners" />);
-      const checkbox = await screen.findByRole('checkbox', { name: /选择账号.*攻防二班/ });
-      const name = checkbox.closest('tr')!.querySelector('[data-column-id="name"]')!;
+      const deleteBtn = await screen.findByRole('button', { name: /删除.*攻防二班/ });
+      const name = deleteBtn.closest('tr')!.querySelector('[data-column-id="name"]')!;
       expect(name.textContent).toContain('有效 · 攻防二班');
       expect(name.textContent).toContain('到期 2099');
-      fireEvent.click(checkbox);
-      const actions = screen.getByRole('group', { name: '用户批量操作' });
-      expect(within(actions).getByRole('button', { name: '批量停用' })).toHaveProperty('disabled', false);
-      fireEvent.click(within(actions).getByRole('button', { name: '清除选择' }));
+      expect(screen.queryByRole('columnheader', { name: '选择' })).toBeNull();
+      expect(screen.queryByRole('checkbox')).toBeNull();
       expect(screen.queryByRole('group', { name: '用户批量操作' })).toBeNull();
     } finally { width.mockRestore(); }
   });
@@ -106,6 +104,7 @@ describe('UI02 account identification', () => {
     expect(within(table).getByText('已停用')).toBeTruthy();
     expect(within(table).getByText('有效')).toBeTruthy();
     expect(within(table).queryByText(/technical-/)).toBeNull();
+    expect(within(table).queryByRole('columnheader', { name: '选择' })).toBeNull();
     expect(within(table).queryByRole('columnheader', { name: '角色' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: '筛选角色' })).toBeNull();
     expect(screen.getByRole('combobox', { name: '筛选班级' })).toBeTruthy();
@@ -156,27 +155,97 @@ describe('UI02 account identification', () => {
     expect(mocks.accounts).toHaveBeenLastCalledWith(expect.any(String), 'token', expect.objectContaining({ workspaceId: 'space-b', page: 1 }), expect.any(AbortSignal));
   });
 
-  it('identifies the selected same-name learner by class before sending the exact account ID', async () => {
-    render(<PlatformAccountsScreen initialQuery="view=learners" />);
-    fireEvent.click(await screen.findByRole('checkbox', { name: '选择账号 张同学 · 随班级管理 · 攻防二班' }));
-    fireEvent.click(screen.getByRole('button', { name: '批量停用' }));
-    const dialog = await screen.findByRole('dialog', { name: '批量停用账号' });
-    expect(within(dialog).getByLabelText('操作目标').textContent).toBe('张同学 · 随班级管理 · 攻防二班');
-    expect(within(dialog).queryByText(/攻防一班|教学空间 A|technical-/)).toBeNull();
-    fireEvent.click(within(dialog).getByRole('button', { name: '确认执行' }));
-    await waitFor(() => expect(mocks.status).toHaveBeenCalledTimes(1));
-    expect(mocks.status).toHaveBeenCalledWith(expect.any(String), 'token', 'two', expect.objectContaining({ status: 'disabled' }), expect.any(AbortSignal));
+  it('hides unchecked subordinate roles when platform_admin is checked and reveals them when unchecked on another admin', async () => {
+    const adminRole = {
+      id: 'role-platform-admin', key: 'platform_admin', name: '平台管理员', description: '全平台',
+      preset: true, revision: 1, permissions: ['module.workbench.access', 'module.range.access'],
+      availableScopes: ['platform' as const], assignmentCount: 2,
+    };
+    const teacherRole = {
+      id: 'role-teacher', key: 'teacher', name: '老师', description: '教学',
+      preset: true, revision: 1, permissions: ['module.workbench.access'],
+      availableScopes: ['workspace' as const], assignmentCount: 1,
+    };
+    const rangeRole = {
+      id: 'role-range-author', key: 'range_author', name: '靶场制作者', description: '靶场',
+      preset: true, revision: 1, permissions: ['module.range.access'],
+      availableScopes: ['workspace' as const], assignmentCount: 1,
+    };
+    const selfAdmin: PlatformAccount = {
+      id: 'admin', loginUsername: 'admin', displayName: '管理员', status: 'active', accountLifecycle: 'staff',
+      cloudWorkspaceId: null,
+      assignments: [{ id: 'a-admin', userId: 'admin', roleKey: 'platform_admin', scopeType: 'platform', scopeId: '', status: 'active', role: adminRole }],
+      classes: [], createdAt: '2026-11-17T00:00:00.000Z', version: 1,
+    };
+    const otherAdmin: PlatformAccount = {
+      id: 'admin-2', loginUsername: 'admin2', displayName: '副管理员', status: 'active', accountLifecycle: 'staff',
+      cloudWorkspaceId: 'space-a',
+      assignments: [{ id: 'a-admin2', userId: 'admin-2', roleKey: 'platform_admin', scopeType: 'platform', scopeId: '', status: 'active', role: adminRole }],
+      classes: [], createdAt: '2026-11-17T00:00:00.000Z', version: 1,
+    };
+    mocks.accounts.mockResolvedValue({ items: [selfAdmin, otherAdmin], total: 2, page: 1, pageSize: 20 });
+    mocks.roles.mockResolvedValue([adminRole, teacherRole, rangeRole]);
+    mocks.detail.mockImplementation(async (_base, _token, id) => ({
+      ...(id === 'admin' ? selfAdmin : otherAdmin),
+      modules: ['workbench', 'range'], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [],
+      permissionOverrides: [], effectivePermissions: adminRole.permissions,
+    }));
+
+    render(<PlatformAccountsScreen />);
+    expect(screen.queryByRole('columnheader', { name: '选择' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑 admin' }));
+    const selfDialog = within(await screen.findByRole('dialog', { name: '编辑用户 · admin' }));
+    fireEvent.mouseDown(await selfDialog.findByRole('tab', { name: '角色权限' }), { button: 0, ctrlKey: false });
+    expect(await selfDialog.findByText('已包含全部模块权限')).toBeTruthy();
+    expect(selfDialog.getByRole('checkbox', { name: '角色 平台管理员' })).toHaveProperty('ariaChecked', 'true');
+    expect(selfDialog.queryByRole('checkbox', { name: '角色 老师' })).toBeNull();
+    expect(selfDialog.queryByRole('checkbox', { name: '角色 靶场制作者' })).toBeNull();
+    fireEvent.click(selfDialog.getByRole('button', { name: '取消' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 admin2' }));
+    const otherDialog = within(await screen.findByRole('dialog', { name: '编辑用户 · admin2' }));
+    fireEvent.mouseDown(await otherDialog.findByRole('tab', { name: '角色权限' }), { button: 0, ctrlKey: false });
+    expect(await otherDialog.findByText('已包含全部模块权限')).toBeTruthy();
+    expect(otherDialog.queryByRole('checkbox', { name: '角色 老师' })).toBeNull();
+    fireEvent.click(otherDialog.getByRole('checkbox', { name: '角色 平台管理员' }));
+    expect(otherDialog.queryByText('已包含全部模块权限')).toBeNull();
+    expect(otherDialog.getByRole('checkbox', { name: '角色 老师' })).toHaveProperty('disabled', false);
+    expect(otherDialog.getByRole('checkbox', { name: '角色 靶场制作者' })).toHaveProperty('disabled', false);
   });
 
-  it('clears selected targets and closes a pending confirmation after write permission is removed', async () => {
-    const view = render(<PlatformAccountsScreen initialQuery="view=learners" />);
-    fireEvent.click(await screen.findByRole('checkbox', { name: '选择账号 张同学 · 随班级管理 · 攻防二班' }));
-    fireEvent.click(screen.getByRole('button', { name: '批量停用' }));
-    await screen.findByRole('dialog', { name: '批量停用账号' });
-    mocks.writable = false; view.rerender(<PlatformAccountsScreen initialQuery="view=learners" />);
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '批量停用账号' })).toBeNull());
-    expect(screen.queryByLabelText('用户批量操作')).toBeNull();
-    expect(mocks.status).not.toHaveBeenCalled();
+  it('renders status badge in user detail header, anchors actions in footer, and transitions cleanly to edit modal', async () => {
+    const teacherRole = {
+      id: 'role-teacher', key: 'teacher', name: '老师', description: '教学',
+      preset: true, revision: 1, permissions: ['module.workbench.access'],
+      availableScopes: ['workspace' as const], assignmentCount: 1,
+    };
+    const staffRow: PlatformAccount = {
+      id: 'staff-1', loginUsername: 'os_teacher', displayName: 'OpenStack 实训导师', status: 'active', accountLifecycle: 'staff',
+      cloudWorkspaceId: 'space-a', cloudWorkspace: { id: 'space-a', displayName: '教学空间 A', provider: 'alibaba_cloud' },
+      assignments: [{ id: 'a1', userId: 'staff-1', roleKey: 'teacher', scopeType: 'workspace', scopeId: 'space-a', status: 'active', role: teacherRole }],
+      classes: [], createdAt: '2026-12-14T12:54:38.000Z', version: 1,
+    };
+    mocks.accounts.mockResolvedValue({ items: [staffRow], total: 1, page: 1, pageSize: 20 });
+    mocks.roles.mockResolvedValue([teacherRole]);
+    mocks.detail.mockResolvedValue({
+      ...staffRow, modules: ['workbench'], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [],
+      permissionOverrides: [], effectivePermissions: teacherRole.permissions,
+    });
+
+    render(<PlatformAccountsScreen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'os_teacher' }));
+    const dialogEl = await screen.findByRole('dialog', { name: 'os_teacher' });
+    const header = dialogEl.querySelector('.admin-dialog-header')!;
+    const footer = dialogEl.querySelector('.admin-dialog-footer')!;
+    expect(within(header as HTMLElement).getByText('启用')).toBeTruthy();
+    expect(within(footer as HTMLElement).getByRole('button', { name: '编辑资料' })).toBeTruthy();
+    expect(within(footer as HTMLElement).getByRole('button', { name: '重置密码' })).toBeTruthy();
+    expect(within(footer as HTMLElement).getByRole('button', { name: '停用账号' })).toBeTruthy();
+    expect(within(footer as HTMLElement).getByRole('button', { name: '关闭' })).toBeTruthy();
+
+    fireEvent.click(within(footer as HTMLElement).getByRole('button', { name: '编辑资料' }));
+    await screen.findByRole('dialog', { name: '编辑用户 · os_teacher' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
   });
 
   it('keeps the current class visible on details and in a single-account status confirmation', async () => {
