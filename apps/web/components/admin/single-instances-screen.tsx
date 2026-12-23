@@ -34,12 +34,13 @@ import {
   fetchOpenStackFlavors,
   fetchPlatformImages,
   fetchSingleInstances,
+  isVncProxySessionEndpoint,
   issueOpenStackContainerProxySession,
   launchOpenStackSingleContainer,
   launchSingleInstances,
   readJson,
   resolveSameOriginContainerProxyUrl,
-  resolveSameOriginVncUrl,
+  resolveSameOriginProxyApiBaseUrl,
   runOpenStackContainerAction,
   snapshotOpenStackContainer,
   triggerSingleInstanceAction,
@@ -108,6 +109,7 @@ const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').t
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then(module => module.PackedImageTasksDialog));
 const TeachingInstanceReboot = dynamic(() => import('./teaching-instance-reboot').then(module => module.TeachingInstanceReboot));
 const ContainerExecTerminalDialog = dynamic(() => import('./container-exec-terminal-dialog').then(module => module.ContainerExecTerminalDialog));
+import { VmVncDialog } from './vm-vnc-dialog';
 
 type SingleInstancesScreenProps = {
   apiBaseUrl?: string;
@@ -763,6 +765,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [containerCreateError, setContainerCreateError] = useState<string | null>(null);
   const [containerBusyId, setContainerBusyId] = useState<string | null>(null);
   const [containerTerminalTarget, setContainerTerminalTarget] = useState<{ instanceId: string; label: string } | null>(null);
+  const [vncTarget, setVncTarget] = useState<{ instanceId: string; name: string; returnFocusId?: string } | null>(null);
   const [containerSnapshotTarget, setContainerSnapshotTarget] = useState<OpenStackContainerLease | null>(null);
   const [containerSnapshotForm, setContainerSnapshotForm] = useState({ targetRepo: '', targetTag: 'v1', comment: '', push: true });
   const [containerSnapshotBusy, setContainerSnapshotBusy] = useState(false);
@@ -1875,6 +1878,16 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       return;
     }
 
+    if (action === 'open-vnc') {
+      setErrorMessage(null);
+      setVncTarget({
+        instanceId: instance.id,
+        name: instance.name?.trim() || instance.id,
+        returnFocusId: `single-vnc-${instance.id}`,
+      });
+      return;
+    }
+
     if (action === 'pack-image') {
       openPackImageDialog(instance);
       return;
@@ -1895,8 +1908,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
   const requestManagedInstance = useCallback(async function request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     if (!session.token) throw new Error('会话已失效，请重新登录。');
-    return readJson<T>(await fetch(`${apiBaseUrl}${path}`, {
-      method, body: body === undefined ? undefined : JSON.stringify(body), signal, cache: 'no-store',
+    const isProxySession = isVncProxySessionEndpoint(path);
+    const effectiveBaseUrl = isProxySession ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
+    return readJson<T>(await fetch(`${effectiveBaseUrl}${path}`, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+      cache: 'no-store',
+      ...(isProxySession ? { credentials: 'include' as const } : {}),
       headers: createAdminHeaders(session.token, permissionContext.workspaceId ?? null),
     }));
   }, [apiBaseUrl, permissionContext.workspaceId, session.token]);
@@ -1932,59 +1951,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
     setErrorMessage(null);
     setPendingActionInstanceId(instance.id);
-    const openedWindow =
-      action === 'open-vnc'
-        ? window.open('', '_blank')
-        : null;
 
     try {
-      const vncWindow = action === 'open-vnc' ? openedWindow : null;
-      if (action === 'open-vnc') {
-        if (!vncWindow) {
-          setErrorMessage('浏览器阻止了新窗口，请允许弹窗后重试。');
-          return;
-        }
-
-        vncWindow.opener = null;
-      }
-
-      const result = await triggerSingleInstanceAction(apiBaseUrl, session.token, instance.id, action, {});
-      if (!isCurrentLaunch()) { openedWindow?.close(); return; }
-
-      if (action === 'open-vnc') {
-        if (!vncWindow) {
-          setErrorMessage('浏览器阻止了新窗口，请允许弹窗后重试。');
-          return;
-        }
-
-        const nextUrl =
-          result &&
-          typeof result === 'object' &&
-          'webTerminalUrl' in result &&
-          typeof (result as { webTerminalUrl?: unknown }).webTerminalUrl === 'string'
-            ? (result as { webTerminalUrl: string }).webTerminalUrl.trim()
-            : result &&
-                typeof result === 'object' &&
-                'vncUrl' in result &&
-                typeof (result as { vncUrl?: unknown }).vncUrl === 'string'
-              ? (result as { vncUrl: string }).vncUrl.trim()
-            : '';
-
-        const alignedVncUrl = resolveSameOriginVncUrl(nextUrl, apiBaseUrl);
-        if (!alignedVncUrl) {
-          vncWindow.close();
-          setErrorMessage('VNC 地址未返回，请稍后重试。');
-          return;
-        }
-
-        vncWindow.location.href = alignedVncUrl;
-        return;
-      }
+      await triggerSingleInstanceAction(apiBaseUrl, session.token, instance.id, action, {});
+      if (!isCurrentLaunch()) { return; }
 
       screenCache?.invalidate(apiBaseUrl, session.token, 'single-instances:');
       await refreshSingleInstanceRows(session.token, listMode, true);
     } catch (error: unknown) {
-      openedWindow?.close();
       if (!isCurrentLaunch()) return;
       if (isUnauthorizedError(error)) {
         session.logout();
@@ -2251,7 +2225,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
 
     return (
       <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
-        {canConnect ? <Button size="sm" id={`host-connect-${instance.id}`} variant="outline" onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>连接靶机</Button> : actions.includes('open-vnc') ? <Button className="whitespace-nowrap shrink-0" disabled={isActionPending} onClick={() => void handleAction(instance, 'open-vnc')} size="sm" type="button" variant="outline"><Monitor aria-hidden="true" />打开 VNC</Button> : null}
+        {canConnect ? <Button size="sm" id={`host-connect-${instance.id}`} variant="outline" onClick={event => setHostTarget({ id: instance.id, triggerId: event.currentTarget.id })}>连接靶机</Button> : actions.includes('open-vnc') ? <Button id={`single-vnc-${instance.id}`} className="whitespace-nowrap shrink-0" disabled={isActionPending} onClick={() => void handleAction(instance, 'open-vnc')} size="sm" type="button" variant="outline"><Monitor aria-hidden="true" />打开 VNC</Button> : null}
         <InstancePowerMenu apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={`${launchScope}:${session.profile?.role}`}
           target={{ kind: 'single', id: instance.id }} name={instance.name || instance.id} label="更多" sources={[instance]}
           triggerId={triggerId} delegatedSchedule={delegatedSchedule} delegatedExpiry={delegatedExpiry}
@@ -3638,6 +3612,41 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           open
           onOpenChange={(open) => {
             if (!open) setContainerTerminalTarget(null);
+          }}
+        />
+      ) : null}
+
+      {isPageActive && vncTarget && session.token ? (
+        <VmVncDialog
+          key={`${launchScope}:${vncTarget.instanceId}`}
+          open
+          title={vncTarget.name}
+          apiBaseUrl={apiBaseUrl}
+          returnFocusId={vncTarget.returnFocusId}
+          loadUrl={async () => {
+            const token = readAdminSession()?.token ?? session.token;
+            if (!token) throw new Error('会话已失效，请重新登录。');
+            try {
+              const result = await triggerSingleInstanceAction(apiBaseUrl, token, vncTarget.instanceId, 'open-vnc', {});
+              const webTerminalUrl =
+                result && typeof result === 'object' && 'webTerminalUrl' in result && typeof (result as { webTerminalUrl?: unknown }).webTerminalUrl === 'string'
+                  ? (result as { webTerminalUrl: string }).webTerminalUrl.trim()
+                  : '';
+              const vncUrl =
+                result && typeof result === 'object' && 'vncUrl' in result && typeof (result as { vncUrl?: unknown }).vncUrl === 'string'
+                  ? (result as { vncUrl: string }).vncUrl.trim()
+                  : '';
+              return webTerminalUrl || vncUrl || null;
+            } catch (error: unknown) {
+              if (isUnauthorizedError(error)) {
+                session.logout();
+                router.replace('/admin/login');
+              }
+              throw error;
+            }
+          }}
+          onOpenChange={(open) => {
+            if (!open) setVncTarget(null);
           }}
         />
       ) : null}

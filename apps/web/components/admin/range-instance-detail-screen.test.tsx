@@ -1105,13 +1105,8 @@ describe('RangeInstanceDetailScreen', () => {
     expect(applyRangeInstanceDraftMock).not.toHaveBeenCalled();
   });
 
-  it('opens VNC in a new tab when the node action returns a terminal URL', async () => {
-    const vncWindow = {
-      close: vi.fn(),
-      location: { href: '' },
-      opener: window,
-    } as unknown as Window;
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(vncWindow);
+  it('opens VNC inside an in-page modal when the node action returns a terminal URL', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     fetchRangeInstanceDetailMock.mockResolvedValue({
       id: 'range-1',
       name: '攻防实例-一号',
@@ -1138,6 +1133,7 @@ describe('RangeInstanceDetailScreen', () => {
     const button = await screen.findByRole('button', { name: '打开 VNC' });
     fireEvent.click(button);
 
+    const dialog = await screen.findByRole('dialog', { name: 'VNC 控制台 · ECS 1' });
     await waitFor(() =>
       expect(runRangeInstanceNodeActionMock).toHaveBeenCalledWith(
         'http://localhost:3001',
@@ -1148,9 +1144,11 @@ describe('RangeInstanceDetailScreen', () => {
         {},
       ),
     );
-    expect(openSpy).toHaveBeenCalledWith('', '_blank');
-    expect(vncWindow.opener).toBeNull();
-    expect(vncWindow.location.href).toBe('https://example.test/vnc');
+    await waitFor(() => {
+      expect(dialog.querySelector('iframe')?.getAttribute('src')).toBe('https://example.test/vnc');
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+    openSpy.mockRestore();
   });
 
   it.each(['accepted', 'rejected', 'renewed'] as const)('pack image confirmation retains feedback for %s and submits only once', async outcome => {
