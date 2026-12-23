@@ -77,7 +77,7 @@ export function Combobox({ id, ariaLabel, value, selectedValue = value, onValueC
               if (event.key === 'Escape') { event.preventDefault(); setOpen(false); }
             }}
           />
-          <Button aria-label={`展开${ariaLabel}选项`} className="absolute top-1/2 right-0.5 -translate-y-1/2" disabled={disabled} size="icon-sm" type="button" variant="ghost" onClick={() => { setOpen(!open); inputRef.current?.focus(); }}>
+          <Button aria-label={`展开${ariaLabel}选项`} className="absolute inset-y-0 right-0.5 my-auto" disabled={disabled} size="icon-sm" type="button" variant="ghost" onClick={() => { setOpen(!open); inputRef.current?.focus(); }}>
             <ChevronDown aria-hidden="true" />
           </Button>
         </div>

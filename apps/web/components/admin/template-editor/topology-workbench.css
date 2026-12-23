@@ -1801,6 +1801,15 @@ html[data-platform-theme='kontur-paper'] {
     border-color: color-mix(in srgb, var(--kontur-error) 35%, var(--kontur-line));
     color: var(--kontur-error);
   }
+  & .template-property-panel .template-property-port-delete[data-platform-button] {
+    border-color: color-mix(in srgb, var(--kontur-error) 35%, var(--kontur-line));
+    color: var(--kontur-error);
+  }
+  & .template-property-panel .template-property-port-delete[data-platform-button]:hover:not(:disabled) {
+    border-color: var(--kontur-error);
+    background: var(--kontur-error-tint);
+    color: var(--kontur-error);
+  }
   & .template-property-panel .template-property-warning-note {
     border-radius: 0;
     border-color: color-mix(in srgb, var(--kontur-amber) 35%, var(--kontur-line));
