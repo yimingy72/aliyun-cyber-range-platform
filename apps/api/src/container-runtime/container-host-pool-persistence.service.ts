@@ -153,6 +153,8 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       proxyPorts: host.allocatedProxyPorts ?? {},
       tcpForwardPorts: host.allocatedTcpForwardPorts ?? {},
       activeSingleContainerIds: host.activeSingleContainerIds ?? [],
+      ...(host.registryPullHost ? { registryPullHost: host.registryPullHost } : {}),
+      ...(host.registryProject ? { registryProject: host.registryProject } : {}),
     } as Prisma.InputJsonValue;
     const resolvedRole = options?.roleOverride ?? host.role ?? host.state;
     const resolvedState = options?.stateOverride ?? host.state;
@@ -290,12 +292,20 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       proxyPorts?: Record<string, number>;
       tcpForwardPorts?: Record<string, number>;
       activeSingleContainerIds?: string[];
+      registryPullHost?: string;
+      registryProject?: string;
     };
     this.poolService.registerHost({
       hostKey: row.hostKey,
       instanceId: row.novaServerId,
       poolId: row.poolId,
       ...(row.cloudWorkspaceId ? { cloudWorkspaceId: row.cloudWorkspaceId } : {}),
+      ...(typeof allocated.registryPullHost === 'string' && allocated.registryPullHost.trim()
+        ? { registryPullHost: allocated.registryPullHost.trim() }
+        : {}),
+      ...(typeof allocated.registryProject === 'string' && allocated.registryProject.trim()
+        ? { registryProject: allocated.registryProject.trim() }
+        : {}),
       managementPortId: row.managementPortId ?? '',
       managementIp: row.managementIp,
       managementFloatingIp: row.managementFloatingIp ?? null,

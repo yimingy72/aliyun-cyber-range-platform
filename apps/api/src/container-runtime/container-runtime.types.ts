@@ -308,6 +308,7 @@ export interface PoolInfrastructureContract {
   platformSourceCidrs?: string[];
   privateRegistryEndpoint?: string;
   privateRegistryCaCertPem?: string;
+  privateRegistryInsecure?: boolean;
 }
 
 export interface AttachedZoneHostInterface {
@@ -341,6 +342,7 @@ export interface ContainerHostRecord {
   poolId: string;
   cloudWorkspaceId?: string;
   registryPullHost?: string;
+  registryProject?: string;
   flavorTierKey?: string;
   managementPortId: string;
   managementIp: string;

@@ -258,6 +258,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
             state={openStackForm}
             onChange={next => { setOpenStackForm(next); setActionError(null); }}
             disabled={isBusy}
+            cloudWorkspaceId={editing?.id}
             firstInputRef={accessKeyRef}
           />
         ) : (

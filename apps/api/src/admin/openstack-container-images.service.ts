@@ -4,9 +4,15 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import {
+  ContainerRegistryClient,
+  resolveWorkspaceContainerRegistryConfig,
+  type ResolvedContainerRegistryConfig,
+} from '../container-runtime/container-registry-client';
 import {
   formatPullableImageReference,
   resolveRegistryApiUrl,
@@ -16,6 +22,7 @@ import {
 import { PrismaService } from '../database/prisma.service';
 import type { SessionUserProfile } from './admin-user-auth';
 import { normalizeOpenStackAuthUrl } from './openstack-types';
+import { SystemConfigService } from './system-config.service';
 
 export type OpenStackContainerImageRecord = {
   id: string;
@@ -58,29 +65,25 @@ const REPO_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9
 const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const SHA256_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 
-function resolveDefaultRegistryUrl(): string {
-  return normalizeOpenStackAuthUrl(resolveRegistryApiUrl());
-}
-
 /**
- * P0-9: Locks all outbound OCI Registry requests strictly to the platform's configured
- * built-in Registry origin so user-supplied URLs can never trigger SSRF or exfiltrate
- * OPENSTACK_REGISTRY_USERNAME:PASSWORD Basic Auth credentials.
+ * P0-9: Locks all outbound OCI Registry requests strictly to the active workspace's configured
+ * Registry origin (or env fallback) so user-supplied URLs can never trigger SSRF or exfiltrate
+ * stored Harbor/Registry credentials.
  */
-function resolveLockedRegistryUrl(requestedUrl?: string): string {
-  const defaultUrl = resolveDefaultRegistryUrl();
+function assertLockedRegistryOrigin(activeRegistryUrl: string, requestedUrl?: string): string {
+  const normalizedDefault = normalizeOpenStackAuthUrl(activeRegistryUrl);
   if (!requestedUrl?.trim()) {
-    return defaultUrl;
+    return normalizedDefault;
   }
-  const normalized = normalizeOpenStackAuthUrl(requestedUrl.trim());
-  const defaultOrigin = new URL(defaultUrl).origin.toLowerCase();
-  const requestedOrigin = new URL(normalized).origin.toLowerCase();
+  const normalizedRequested = normalizeOpenStackAuthUrl(requestedUrl.trim());
+  const defaultOrigin = new URL(normalizedDefault).origin.toLowerCase();
+  const requestedOrigin = new URL(normalizedRequested).origin.toLowerCase();
   if (requestedOrigin !== defaultOrigin) {
     throw new BadRequestException(
-      `仅允许访问平台内置私有 Registry（${defaultOrigin}），禁止指定外部镜像仓库地址。`,
+      `仅允许访问当前工作空间配置的容器镜像仓库（${defaultOrigin}），禁止指定其他仓库地址。`,
     );
   }
-  return defaultUrl;
+  return normalizedDefault;
 }
 
 function validateOptionalDigest(rawDigest: string | undefined): string | null {
@@ -92,20 +95,55 @@ function validateOptionalDigest(rawDigest: string | undefined): string | null {
   return trimmed;
 }
 
-function buildRegistryAuthHeader(): string | undefined {
-  const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
-  const password = process.env.OPENSTACK_REGISTRY_PASSWORD;
-  if (!username || !password) return undefined;
-  return `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
-}
-
-function formatImageReference(registryUrl: string, repository: string, tag: string): string {
+function formatImageReference(pullHost: string, registryUrl: string, repository: string, tag: string): string {
+  if (pullHost) {
+    return `${pullHost}/${repository}:${tag}`;
+  }
   return formatPullableImageReference(repository, tag, registryUrl);
 }
 
 @Injectable()
 export class OpenStackContainerImagesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly systemConfig?: SystemConfigService,
+  ) {}
+
+  private async resolveWorkspaceRegistry(requireConfigured = false): Promise<ResolvedContainerRegistryConfig> {
+    if (this.systemConfig) {
+      const account = await this.systemConfig.getExecutionAccountContext().catch(() => null);
+      const resolved = resolveWorkspaceContainerRegistryConfig(account);
+      if (resolved.source !== 'none') {
+        return resolved;
+      }
+      if (requireConfigured) {
+        throw new BadRequestException(
+          '当前 OpenStack 账号尚未配置容器镜像仓库，请先在「基础配置 → OpenStack 云账号」中配置 Harbor 或 OCI 仓库地址。',
+        );
+      }
+      return resolved;
+    }
+
+    // Legacy / unit-test fallback when SystemConfigService is not injected
+    const envResolved = resolveWorkspaceContainerRegistryConfig(null);
+    if (envResolved.source !== 'none') {
+      return envResolved;
+    }
+    const defaultUrl = normalizeOpenStackAuthUrl(resolveRegistryApiUrl());
+    return {
+      source: 'env_fallback',
+      type: 'oci_registry',
+      url: defaultUrl,
+      pullHost: resolveRegistryPullHost(defaultUrl),
+      ...(process.env.OPENSTACK_REGISTRY_USERNAME?.trim()
+        ? { username: process.env.OPENSTACK_REGISTRY_USERNAME.trim() }
+        : {}),
+      ...(process.env.OPENSTACK_REGISTRY_PASSWORD
+        ? { password: process.env.OPENSTACK_REGISTRY_PASSWORD }
+        : {}),
+      insecureSkipVerify: false,
+    };
+  }
 
   private requireOpenStackScope(writable = false) {
     const scope = getCurrentCloudWorkspaceScope();
@@ -137,9 +175,11 @@ export class OpenStackContainerImagesService {
       },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     });
+    const registry = await this.resolveWorkspaceRegistry(false);
     const normalizedRows = rows.map((row) => ({
       ...row,
       imageReference: rewritePrivateRegistryImageRef(row.imageReference, {
+        pullHost: registry.pullHost || undefined,
         internalRegistryUrls: [row.registryUrl],
       }),
     }));
@@ -153,10 +193,13 @@ export class OpenStackContainerImagesService {
             row.imageReference.toLowerCase().includes(search),
         )
       : normalizedRows;
-    const registryUrl = resolveDefaultRegistryUrl();
     return {
-      registryUrl,
-      pullHost: resolveRegistryPullHost(registryUrl),
+      registryUrl: registry.url,
+      pullHost: registry.pullHost,
+      registryType: registry.type,
+      harborUrl: registry.harborUiUrl ?? null,
+      project: registry.project ?? null,
+      configured: registry.source !== 'none',
       items: filtered as OpenStackContainerImageRecord[],
     };
   }
@@ -166,15 +209,20 @@ export class OpenStackContainerImagesService {
     actor: SessionUserProfile,
   ): Promise<OpenStackContainerImageRecord> {
     const scope = this.requireOpenStackScope(true);
-    const repository = String(input.repository ?? '').trim().toLowerCase();
-    if (!REPO_PATTERN.test(repository) || repository.length > 255) {
+    const rawRepo = String(input.repository ?? '').trim().toLowerCase();
+    if (!REPO_PATTERN.test(rawRepo) || rawRepo.length > 255) {
       throw new BadRequestException('容器镜像仓库名（repository）格式无效，仅允许小写字母、数字、/、._-。');
     }
     const tag = String(input.tag ?? 'latest').trim();
     if (!TAG_PATTERN.test(tag)) {
       throw new BadRequestException('容器镜像标签（tag）格式无效。');
     }
-    const registryUrl = resolveLockedRegistryUrl(input.registryUrl);
+    const registry = await this.resolveWorkspaceRegistry(true);
+    const registryUrl = assertLockedRegistryOrigin(registry.url, input.registryUrl);
+    const repository =
+      registry.type === 'harbor' && registry.project && !rawRepo.includes('/')
+        ? `${registry.project}/${rawRepo}`
+        : rawRepo;
     const validatedDigest = validateOptionalDigest(input.digest);
 
     const isAdmin = actor.role === 'admin' || actor.isPlatformManager === true;
@@ -201,7 +249,7 @@ export class OpenStackContainerImagesService {
 
     const displayName = (input.displayName?.trim() || `${repository}:${tag}`).slice(0, 160);
     const description = input.description?.trim() ? input.description.trim().slice(0, 1000) : null;
-    const imageReference = formatImageReference(registryUrl, repository, tag);
+    const imageReference = formatImageReference(registry.pullHost, registryUrl, repository, tag);
     const sizeBytes =
       input.sizeBytes !== undefined && input.sizeBytes !== null && String(input.sizeBytes).trim() !== ''
         ? String(input.sizeBytes).trim()
@@ -254,103 +302,55 @@ export class OpenStackContainerImagesService {
       throw new ForbiddenException('仅平台管理员可以同步内置私有 OCI Registry 容器镜像目录。');
     }
 
-    const registryUrl = resolveLockedRegistryUrl(options.registryUrl);
-    const fetchFn = options.fetchImpl ?? globalThis.fetch;
-    const authHeader = buildRegistryAuthHeader();
-    const baseHeaders: Record<string, string> = {
-      Accept: 'application/json',
-      ...(authHeader ? { Authorization: authHeader } : {}),
-    };
-
-    const catalogResp = await fetchFn(`${registryUrl}/v2/_catalog?n=500`, {
-      method: 'GET',
-      headers: baseHeaders,
-    });
-    if (!catalogResp.ok) {
-      throw new BadRequestException(
-        `无法从内置私有 Registry (${registryUrl}) 获取镜像目录（HTTP ${catalogResp.status}）。`,
-      );
-    }
-    const catalogJson = (await catalogResp.json()) as { repositories?: unknown };
-    const repositories = Array.isArray(catalogJson?.repositories)
-      ? catalogJson.repositories.filter(
-          (repo): repo is string => typeof repo === 'string' && REPO_PATTERN.test(repo.trim()),
-        )
-      : [];
+    const registry = await this.resolveWorkspaceRegistry(true);
+    const registryUrl = assertLockedRegistryOrigin(registry.url, options.registryUrl);
+    const client = new ContainerRegistryClient(
+      { ...registry, url: registryUrl },
+      { fetchImpl: options.fetchImpl },
+    );
+    const catalog = await client.listCatalogImages();
 
     const now = new Date();
     const syncedItems: OpenStackContainerImageRecord[] = [];
 
-    for (const repo of repositories) {
-      const tagsResp = await fetchFn(`${registryUrl}/v2/${repo}/tags/list`, {
-        method: 'GET',
-        headers: baseHeaders,
-      });
-      if (!tagsResp.ok) continue;
-      const tagsJson = (await tagsResp.json()) as { tags?: unknown };
-      const tags = Array.isArray(tagsJson?.tags)
-        ? tagsJson.tags.filter((t): t is string => typeof t === 'string' && TAG_PATTERN.test(t.trim()))
-        : [];
-
-      for (const tag of tags) {
-        let digest: string | null = null;
-        let sizeBytes: string | null = null;
-        try {
-          const manifestResp = await fetchFn(`${registryUrl}/v2/${repo}/manifests/${encodeURIComponent(tag)}`, {
-            method: 'HEAD',
-            headers: {
-              ...baseHeaders,
-              Accept:
-                'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
-            },
-          });
-          if (manifestResp.ok) {
-            digest = manifestResp.headers.get('docker-content-digest')?.trim() || null;
-            const len = manifestResp.headers.get('content-length')?.trim();
-            if (len && /^\d+$/.test(len)) sizeBytes = len;
-          }
-        } catch {
-          // Best-effort manifest HEAD metadata.
-        }
-
-        const imageReference = formatImageReference(registryUrl, repo, tag);
-        const row = await this.prisma.openStackContainerImage.upsert({
-          where: {
-            cloudWorkspaceId_repository_tag: {
-              cloudWorkspaceId: scope.cloudWorkspaceId,
-              repository: repo,
-              tag,
-            },
-          },
-          create: {
+    for (const item of catalog.images) {
+      const imageReference = formatImageReference(registry.pullHost, registryUrl, item.repository, item.tag);
+      const row = await this.prisma.openStackContainerImage.upsert({
+        where: {
+          cloudWorkspaceId_repository_tag: {
             cloudWorkspaceId: scope.cloudWorkspaceId,
-            registryUrl,
-            repository: repo,
-            tag,
-            imageReference,
-            digest,
-            sizeBytes,
-            displayName: `${repo}:${tag}`,
-            sourceType: 'registry_sync',
-            ownerUserId: actor.id,
-            visibility: 'platform',
-            lastSyncedAt: now,
+            repository: item.repository,
+            tag: item.tag,
           },
-          update: {
-            registryUrl,
-            imageReference,
-            ...(digest ? { digest } : {}),
-            ...(sizeBytes ? { sizeBytes } : {}),
-            lastSyncedAt: now,
-          },
-        });
-        syncedItems.push(row as OpenStackContainerImageRecord);
-      }
+        },
+        create: {
+          cloudWorkspaceId: scope.cloudWorkspaceId,
+          registryUrl,
+          repository: item.repository,
+          tag: item.tag,
+          imageReference,
+          digest: item.digest,
+          sizeBytes: item.sizeBytes,
+          displayName: `${item.repository}:${item.tag}`,
+          sourceType: 'registry_sync',
+          ownerUserId: actor.id,
+          visibility: 'platform',
+          lastSyncedAt: now,
+        },
+        update: {
+          registryUrl,
+          imageReference,
+          ...(item.digest ? { digest: item.digest } : {}),
+          ...(item.sizeBytes ? { sizeBytes: item.sizeBytes } : {}),
+          lastSyncedAt: now,
+        },
+      });
+      syncedItems.push(row as OpenStackContainerImageRecord);
     }
 
     return {
       registryUrl,
-      repositoriesScanned: repositories.length,
+      repositoriesScanned: catalog.repositoriesScanned,
       syncedCount: syncedItems.length,
       items: syncedItems,
     };
@@ -375,19 +375,15 @@ export class OpenStackContainerImagesService {
 
     let deletedFromRegistry = false;
     if (options.deleteFromRegistry && existing.digest) {
-      const lockedRegistryUrl = resolveLockedRegistryUrl(existing.registryUrl);
+      const registry = await this.resolveWorkspaceRegistry(true);
+      const lockedRegistryUrl = assertLockedRegistryOrigin(registry.url, existing.registryUrl);
       const validDigest = validateOptionalDigest(existing.digest);
       if (validDigest) {
-        const fetchFn = options.fetchImpl ?? globalThis.fetch;
-        const authHeader = buildRegistryAuthHeader();
-        const resp = await fetchFn(
-          `${lockedRegistryUrl}/v2/${existing.repository}/manifests/${encodeURIComponent(validDigest)}`,
-          {
-            method: 'DELETE',
-            headers: authHeader ? { Authorization: authHeader } : undefined,
-          },
+        const client = new ContainerRegistryClient(
+          { ...registry, url: lockedRegistryUrl },
+          { fetchImpl: options.fetchImpl },
         );
-        deletedFromRegistry = resp.ok || resp.status === 404;
+        deletedFromRegistry = await client.deleteManifest(existing.repository, validDigest);
       }
     }
 

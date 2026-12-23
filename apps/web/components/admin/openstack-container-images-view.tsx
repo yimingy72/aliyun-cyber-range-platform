@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ExternalLink, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   deleteOpenStackContainerImage,
   fetchOpenStackContainerImages,
@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { TableRow } from '@/components/ui/table';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
+import { ImageTableName } from './image-table-name';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
 import { AdminDialog } from './shared/admin-dialog';
@@ -26,13 +27,13 @@ import { AdminSelectField } from './shared/admin-select-field';
 import { TableLoadingState } from './shared/table-loading-state';
 
 const CONTAINER_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'repo', label: '仓库 / Tag', priority: 'primary', width: '26%', minWidth: '7rem' },
-  { id: 'digest', label: '摘要', priority: 'secondary', width: '16%', minWidth: '8rem' },
+  { id: 'name', label: '镜像名', priority: 'primary', width: '24%', minWidth: '9.5rem' },
+  { id: 'reference', label: '镜像引用', priority: 'secondary', width: '24%', minWidth: '11rem' },
   { id: 'size', label: '大小', priority: 'tertiary', width: '9%', minWidth: '5.5rem' },
-  { id: 'source', label: '来源', priority: 'tertiary', width: '11%', minWidth: '6rem' },
-  { id: 'creator', label: '创建人', priority: 'secondary', width: '11%', minWidth: '6.5rem' },
-  { id: 'visibility', label: '状态', priority: 'primary', width: '10%', minWidth: '6.25rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '17%', minWidth: '5.5rem' },
+  { id: 'source', label: '来源', priority: 'tertiary', width: '10%', minWidth: '6rem' },
+  { id: 'creator', label: '创建人', priority: 'detail', width: '11%', minWidth: '6.5rem' },
+  { id: 'visibility', label: '状态', priority: 'tertiary', width: '9%', minWidth: '5.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '13%', minWidth: '6.5rem' },
 ];
 
 function formatBytes(raw?: string | null) {
@@ -43,6 +44,19 @@ function formatBytes(raw?: string | null) {
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${bytes} B`;
+}
+
+function toSafeHarborExternalUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function OpenStackContainerImagesView({
@@ -56,6 +70,7 @@ export function OpenStackContainerImagesView({
   canSync,
   canManagePlatform,
   currentUserId,
+  workspaceHarborUrl,
   logout,
 }: {
   apiBaseUrl: string;
@@ -68,11 +83,14 @@ export function OpenStackContainerImagesView({
   canSync: boolean;
   canManagePlatform?: boolean;
   currentUserId?: string | null;
+  workspaceHarborUrl?: string | null;
   logout: () => void;
 }) {
   const allowPlatformManage = canManagePlatform ?? canSync;
   const [items, setItems] = useState<OpenStackContainerImage[]>([]);
   const [registryUrl, setRegistryUrl] = useState('');
+  const [harborUrl, setHarborUrl] = useState<string | null>(workspaceHarborUrl ?? null);
+  const [registryConfigured, setRegistryConfigured] = useState<boolean>(true);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
@@ -102,6 +120,12 @@ export function OpenStackContainerImagesView({
       const response = await fetchOpenStackContainerImages(apiBaseUrl, token);
       setItems(response.items);
       setRegistryUrl(response.registryUrl);
+      if (response.harborUrl !== undefined) {
+        setHarborUrl(response.harborUrl);
+      } else if (workspaceHarborUrl !== undefined) {
+        setHarborUrl(workspaceHarborUrl);
+      }
+      setRegistryConfigured(response.configured !== false);
     } catch (failure) {
       if (isUnauthorizedAdminError(failure)) {
         logout();
@@ -126,13 +150,13 @@ export function OpenStackContainerImagesView({
       const result = await syncOpenStackContainerImages(apiBaseUrl, token);
       setRegistryUrl(result.registryUrl);
       await loadImages();
-      setNotice(`已从私有仓库同步 ${result.syncedCount} 个容器镜像（扫描 ${result.repositoriesScanned} 个仓库）。`);
+      setNotice(`已从镜像仓库同步 ${result.syncedCount} 个容器镜像（扫描 ${result.repositoriesScanned} 个仓库）。`);
     } catch (failure) {
       if (isUnauthorizedAdminError(failure)) {
         logout();
         return;
       }
-      setError(failure instanceof Error ? failure.message : '同步私有 Registry 容器镜像失败。');
+      setError(failure instanceof Error ? failure.message : '同步镜像仓库容器镜像失败。');
     } finally {
       setSyncing(false);
     }
@@ -199,7 +223,7 @@ export function OpenStackContainerImagesView({
           item.repository.toLowerCase().includes(normalized) ||
           item.tag.toLowerCase().includes(normalized) ||
           item.displayName.toLowerCase().includes(normalized) ||
-          (item.digest ?? '').toLowerCase().includes(normalized)
+          item.imageReference.toLowerCase().includes(normalized)
         );
       }),
     [items, normalized],
@@ -212,12 +236,22 @@ export function OpenStackContainerImagesView({
   const showActionsColumn = canDelete && !readOnly && (allowPlatformManage || filtered.some(canDeleteItem));
   const columns = showActionsColumn ? CONTAINER_IMAGE_COLUMNS : CONTAINER_IMAGE_COLUMNS.filter(c => c.id !== 'actions');
 
+  const safeHarborUrl = toSafeHarborExternalUrl(harborUrl ?? workspaceHarborUrl);
+
   const toolbarActions = (
     <div className="flex flex-wrap items-center gap-2">
+      {safeHarborUrl ? (
+        <Button asChild size="sm" variant="outline">
+          <a href={safeHarborUrl} target="_blank" rel="noopener noreferrer">
+            <ExternalLink aria-hidden="true" className="size-3.5" />
+            打开 Harbor
+          </a>
+        </Button>
+      ) : null}
       {canSync && !readOnly ? (
         <Button type="button" size="sm" variant="outline" disabled={syncing} onClick={() => void handleSync()}>
           <RefreshCw aria-hidden="true" className={syncing ? 'size-3.5 animate-spin' : 'size-3.5'} />
-          {syncing ? '正在同步…' : '同步 Registry'}
+          {syncing ? '正在同步…' : '同步镜像'}
         </Button>
       ) : null}
       {canWrite && !readOnly ? (
@@ -269,47 +303,63 @@ export function OpenStackContainerImagesView({
                 variant="empty"
                 title={normalized ? '没有匹配的容器镜像' : '暂无容器镜像'}
                 description={
-                  registryUrl
-                    ? `内置 Registry：${registryUrl}，可点击“同步 Registry”或“登记容器镜像”。`
-                    : '可点击“同步 Registry”或手动登记容器镜像。'
+                  !registryConfigured
+                    ? '当前 OpenStack 账号尚未配置容器镜像仓库，请先在基础配置中填写 Harbor / OCI 仓库地址。'
+                    : registryUrl
+                      ? `当前仓库：${registryUrl}，可点击“同步镜像”或“登记容器镜像”。`
+                      : '可点击“同步镜像”或手动登记容器镜像。'
                 }
               />
             ) : (
               paged.map(item => {
                 const repoTag = `${item.repository}:${item.tag}`;
-                const customDisplayName = item.displayName?.trim();
-                const showSecondaryRepoTag = Boolean(customDisplayName && customDisplayName !== repoTag);
+                const displayName = item.displayName?.trim() || repoTag;
+                const sizeLabel = formatBytes(item.sizeBytes);
+                const sourceLabel =
+                  item.sourceType === 'registry_sync'
+                    ? '仓库同步'
+                    : item.sourceType === 'snapshot'
+                      ? '容器快照'
+                      : '手动登记';
+                const creatorLabel = item.ownerUserId || '平台公共';
+                const statusLabel = item.visibility === 'platform' ? '已发布' : '私有';
                 return (
                 <TableRow key={item.id}>
                   <AdminDataTableCell column={allColumns[0]!} className="font-medium">
-                    <div className="grid min-w-0 gap-0.5">
-                      <AdminDataTableText className={showSecondaryRepoTag ? 'font-medium' : 'font-mono font-medium'}>
-                        {customDisplayName || repoTag}
-                      </AdminDataTableText>
-                      {showSecondaryRepoTag ? (
-                        <AdminDataTableText className="font-mono text-xs text-muted-foreground">
-                          {repoTag}
-                        </AdminDataTableText>
-                      ) : null}
-                    </div>
+                    <ImageTableName
+                      name={displayName}
+                      details={{
+                        '仓库 / 标签': repoTag,
+                        '拉取地址': item.imageReference,
+                        大小: sizeLabel,
+                        来源: sourceLabel,
+                        创建人: creatorLabel,
+                        状态: statusLabel,
+                        更新时间: formatAdminDateTime(item.updatedAt),
+                      }}
+                    />
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[1]!}>
-                    <AdminDataTableText className="font-mono text-xs text-muted-foreground" tooltipContent={item.digest ?? undefined}>
-                      {item.digest ? item.digest.slice(0, 19) : '—'}
+                    <AdminDataTableText className="font-mono text-xs text-muted-foreground">
+                      {repoTag}
                     </AdminDataTableText>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[2]!}>
-                    <span className="font-mono text-xs tabular-nums">{formatBytes(item.sizeBytes)}</span>
+                    <span className="font-mono text-xs tabular-nums">{sizeLabel}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[3]!}>
-                    <span className="text-xs">{item.sourceType === 'registry_sync' ? '仓库同步' : item.sourceType === 'snapshot' ? '容器快照' : '手动登记'}</span>
+                    <span className="text-xs">{sourceLabel}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[4]!}>
-                    <span className="text-xs">{item.ownerUserId || '平台公共'}</span>
+                    <span className="text-xs">{creatorLabel}</span>
                   </AdminDataTableCell>
                   <AdminDataTableCell column={allColumns[5]!}>
-                    <Badge variant={item.visibility === 'platform' ? 'default' : 'secondary'} data-status={item.visibility === 'platform' ? 'active' : undefined} className="whitespace-nowrap!">
-                      {item.visibility === 'platform' ? '平台可见' : '私有'}
+                    <Badge
+                      data-dense-tone={item.visibility === 'platform' ? 'success' : undefined}
+                      variant={item.visibility === 'platform' ? 'default' : 'secondary'}
+                      className="whitespace-nowrap!"
+                    >
+                      {statusLabel}
                     </Badge>
                   </AdminDataTableCell>
                   {allColumns[6] ? (
@@ -456,7 +506,7 @@ export function OpenStackContainerImagesView({
             disabled={deleteBusy}
             onChange={e => setDeleteFromRegistry(e.target.checked)}
           />
-          <span>同时从私有 Registry 删除镜像（不可恢复）</span>
+          <span>同时从镜像仓库删除镜像（不可恢复）</span>
         </label>
       </AdminDialog>
     </>

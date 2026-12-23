@@ -1,0 +1,50 @@
+# ==============================================================================
+# Harbor v2.x Configuration Template for OpenStack-Side Deployment
+# ==============================================================================
+# Rendered by scripts/openstack/harbor/deploy-harbor-on-openstack.sh
+# Default storage backend: OpenStack Swift (with redirect disabled so container
+# hosts never receive 307 redirects to internal Swift endpoints).
+# ==============================================================================
+
+hostname: __HARBOR_HOSTNAME__
+
+http:
+  port: __HARBOR_HTTP_PORT__
+
+https:
+  port: __HARBOR_HTTPS_PORT__
+  certificate: __HARBOR_TLS_CERT__
+  private_key: __HARBOR_TLS_KEY__
+
+# External URL advertised in Harbor UI / robot guidance / token realms
+external_url: __HARBOR_EXTERNAL_URL__
+
+harbor_admin_password: __HARBOR_ADMIN_PASSWORD__
+
+database:
+  password: __HARBOR_DB_PASSWORD__
+  max_idle_conns: 50
+  max_open_conns: 200
+
+data_volume: __HARBOR_DATA_VOLUME__
+
+# Storage backend (rendered to OpenStack Swift by default, or filesystem when --storage filesystem)
+__HARBOR_STORAGE_SERVICE_BLOCK__
+
+trivy:
+  ignore_unfixed: true
+  skip_update: __HARBOR_OFFLINE_BOOL__
+  offline_scan: __HARBOR_OFFLINE_BOOL__
+
+jobservice:
+  max_job_workers: 10
+  logger_sweeper_duration: 14
+
+log:
+  level: info
+  local:
+    rotate_count: 14
+    rotate_size: 200M
+    location: /var/log/harbor
+
+_version: 2.11.0

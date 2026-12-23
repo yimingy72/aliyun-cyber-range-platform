@@ -108,30 +108,8 @@
 		}
 	}
 
-	# Built-in private OCI Registry v2 endpoint: restricted to configured allowed source IPs (default: private_ranges).
-	# Registry itself enforces htpasswd Basic Auth; unauthorized source IPs are denied with 403.
-	@registry_private {
-		path /v2/*
-		remote_ip {$CADDY_REGISTRY_ALLOWED_IPS:private_ranges}
-	}
-	handle @registry_private {
-		request_body {
-			max_size {$CADDY_REGISTRY_MAX_BODY:20GB}
-		}
-		reverse_proxy registry:5000 {
-			flush_interval -1
-			header_up Host {http.request.host}
-			header_up X-Forwarded-Proto {http.request.scheme}
-			transport http {
-				dial_timeout 15s
-				read_timeout 1h
-				write_timeout 1h
-			}
-		}
-	}
-	handle /v2/* {
-		respond "Forbidden" 403
-	}
+	# Container image registries (Harbor + OpenStack Swift / OCI v2) are hosted on the OpenStack side
+	# and configured per OpenStack cloud account; the platform control plane does not expose /v2/*.
 
 	# OpenStack Nova noVNC dynamic multi-cloud proxy (WebSocket Upgrade + prefix strip + forward_auth).
 	# 1. Strip any client-forged X-Vnc-Upstream / X-Vnc-Upstream-Scheme headers before forward_auth.

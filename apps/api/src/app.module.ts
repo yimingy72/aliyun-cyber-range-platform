@@ -346,7 +346,7 @@ function resolveProjectRootDir() {
             resolvedPullHost ||
             process.env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
             process.env.OPENSTACK_REGISTRY_URL?.trim() ||
-            'http://registry:5000',
+            undefined,
           ...(resolvedPullHost ? { privateRegistryPullHost: resolvedPullHost } : {}),
           ...(infrastructure ? { infrastructure } : {}),
         };

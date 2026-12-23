@@ -13,7 +13,11 @@ import {
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
-import { OpenStackConnectionTestDto, OpenStackDiscoverDto } from './dto/openstack-catalog.dto';
+import {
+  OpenStackConnectionTestDto,
+  OpenStackDiscoverDto,
+  OpenStackRegistryTestDto,
+} from './dto/openstack-catalog.dto';
 
 @Controller('admin/openstack')
 @UseGuards(AdminAuthGuard)
@@ -29,6 +33,17 @@ export class OpenStackCatalogController {
       throw new ForbiddenException('仅管理员可测试 OpenStack 账号连通性。');
     }
     return this.cloudAccountContextsService.testOpenStackConnection(payload);
+  }
+
+  @Post('test-registry')
+  testRegistryConnection(
+    @Req() request: AuthenticatedPlatformRequest,
+    @Body() payload: OpenStackRegistryTestDto,
+  ) {
+    if (!request.adminUser.isPlatformManager) {
+      throw new ForbiddenException('仅管理员可测试容器镜像仓库连通性。');
+    }
+    return this.cloudAccountContextsService.testOpenStackRegistryConnection(payload);
   }
 
   @Post('discover')

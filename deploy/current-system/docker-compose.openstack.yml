@@ -59,36 +59,13 @@ services:
         done
         exit 1
 
-  # Built-in private OCI Registry (Distribution v2) for OpenStack container target images.
-  # Default backend: local/Cinder filesystem via single config file ./registry-filesystem.yml.
-  # To use OpenStack Swift backend, overlay ./docker-compose.openstack-registry-swift.yml so
-  # only ONE storage driver is ever configured (registry:2 rejects dual filesystem+swift keys).
-  # Auth: htpasswd is enforced in config.yml; host port binds strictly to loopback by default.
-  # NOTE: Container host /var/lib/docker MUST stay on local disk/Cinder and NEVER on Swift.
-  registry:
-    image: ${OPENSTACK_REGISTRY_IMAGE:-registry:2}
-    restart: unless-stopped
-    ports:
-      - "${OPENSTACK_REGISTRY_BIND_ADDRESS:-127.0.0.1}:${OPENSTACK_REGISTRY_PORT:-5000}:5000"
-    environment:
-      REGISTRY_CONFIGURATION_PATH: /etc/docker/registry/config.yml
-    volumes:
-      - ${OPENSTACK_REGISTRY_CONFIG:-./registry-filesystem.yml}:/etc/docker/registry/config.yml:ro
-      - ${OPENSTACK_REGISTRY_HTPASSWD_PATH:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry-auth/htpasswd}:/etc/docker/registry/htpasswd:ro
-      - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/registry:/var/lib/registry
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 5000 || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 6
-      start_period: 5s
+  # Container registries (Harbor backed by OpenStack Swift, or OCI v2) are deployed
+  # on the OpenStack side and configured per OpenStack cloud account in Platform Settings.
+  # Platform Compose stays pure control-plane with no built-in registry container.
 
   api:
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      registry:
-        condition: service_started
     environment:
       PLATFORM_AUTH_MODE: ${PLATFORM_AUTH_MODE:-keycloak}
       PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
@@ -98,7 +75,7 @@ services:
       PLATFORM_BACKUP_LOCAL_DIR: ${PLATFORM_BACKUP_LOCAL_DIR:-/var/lib/cyber-range/backups}
       OPENSTACK_BACKUP_TARGET: ${OPENSTACK_BACKUP_TARGET:-auto}
       OPENSTACK_BACKUP_SWIFT_CONTAINER: ${OPENSTACK_BACKUP_SWIFT_CONTAINER:-cyber-range-backups}
-      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-}
       OPENSTACK_PRIVATE_REGISTRY_PULL_HOST: ${OPENSTACK_PRIVATE_REGISTRY_PULL_HOST:-}
       OPENSTACK_REGISTRY_USERNAME: ${OPENSTACK_REGISTRY_USERNAME:-}
       OPENSTACK_REGISTRY_PASSWORD: ${OPENSTACK_REGISTRY_PASSWORD:-}
@@ -187,16 +164,13 @@ services:
   provisioner-worker:
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      registry:
-        condition: service_started
     environment:
       PLATFORM_AUTH_MODE: ${PLATFORM_AUTH_MODE:-keycloak}
       PLATFORM_RBAC_MODE: ${PLATFORM_RBAC_MODE:-enforce}
       TEACHING_ATTACHMENT_STORAGE: ${TEACHING_ATTACHMENT_STORAGE:-local}
       TEACHING_ATTACHMENT_ENVIRONMENT: ${TEACHING_ATTACHMENT_ENVIRONMENT:-production}
       TEACHING_ATTACHMENT_LOCAL_ROOT: ${TEACHING_ATTACHMENT_LOCAL_ROOT:-/var/lib/cyber-range/teaching-attachments}
-      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-}
       OPENSTACK_PRIVATE_REGISTRY_PULL_HOST: ${OPENSTACK_PRIVATE_REGISTRY_PULL_HOST:-}
       OPENSTACK_REGISTRY_USERNAME: ${OPENSTACK_REGISTRY_USERNAME:-}
       OPENSTACK_REGISTRY_PASSWORD: ${OPENSTACK_REGISTRY_PASSWORD:-}
@@ -335,16 +309,12 @@ services:
     profiles: !reset []
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      registry:
-        condition: service_started
     environment:
       CADDY_PUBLIC_HOST: ${CADDY_PUBLIC_HOST:-localhost}
       CADDY_HTTPS_PORT: ${CADDY_HTTPS_PORT:-443}
       CADDY_AUTO_HTTPS: ${CADDY_AUTO_HTTPS:-disable_redirects}
       CADDY_IMAGE_IMPORT_MAX_BODY: ${CADDY_IMAGE_IMPORT_MAX_BODY:-50GB}
       CADDY_BOOTSTRAP_ALLOWED_IPS: ${CADDY_BOOTSTRAP_ALLOWED_IPS:-private_ranges}
-      CADDY_REGISTRY_ALLOWED_IPS: ${CADDY_REGISTRY_ALLOWED_IPS:-private_ranges}
       # Production: set to OpenStack controller nova-novncproxy address, e.g. 10.0.0.10:6080.
       OPENSTACK_NOVNC_UPSTREAM: ${OPENSTACK_NOVNC_UPSTREAM:-host.docker.internal:6080}
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.openstack", "--adapter", "caddyfile"]
@@ -384,7 +354,7 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/certs}
       OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-cyber-range}/protocol/openid-connect/token}
-      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-http://registry:5000}
+      OPENSTACK_REGISTRY_URL: ${OPENSTACK_REGISTRY_URL:-}
       OPENSTACK_PORT_MAPPING_GATEWAY_BIND_HOST: ${OPENSTACK_PORT_MAPPING_GATEWAY_BIND_HOST:-0.0.0.0}
       OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST: ${OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_HOST:-127.0.0.1}
       OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT: ${OPENSTACK_PORT_MAPPING_GATEWAY_HEALTH_PORT:-3099}
