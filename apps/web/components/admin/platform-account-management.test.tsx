@@ -137,21 +137,22 @@ describe('platform account and role safety flows', () => {
     expect(mocks.create).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
     expect(screen.queryByDisplayValue(password)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue(password);
     expect(mocks.claim).toHaveBeenCalledTimes(2);
   });
-  it('claims credentials only on an explicit action and clears them on close', async () => {
+  it('claims credentials only on an explicit action and clears them on hide', async () => {
     mocks.claim.mockResolvedValue({ username: 'new-teacher', password: 'private-password' });
     render(<IdentityOperationPanel operation={operation({ credentialAvailable: true })} token="token" writable onUpdate={vi.fn()} onNotice={vi.fn()} />);
     expect(mocks.claim).not.toHaveBeenCalled(); expect(screen.queryByDisplayValue('private-password')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    expect(screen.getByDisplayValue('••••••••••••')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     const password = await screen.findByLabelText('new-teacher的密码');
-    expect(password).toHaveProperty('type', 'password');
-    fireEvent.click(screen.getByRole('button', { name: '关闭密码' }));
+    expect(password).toHaveProperty('type', 'text');
+    fireEvent.click(screen.getByRole('button', { name: '隐藏密码' }));
     await waitFor(() => expect(screen.queryByDisplayValue('private-password')).toBeNull());
     expect(mocks.claim).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: '查看账号密码' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue('private-password');
     expect(mocks.claim).toHaveBeenCalledTimes(2);
   });
@@ -201,7 +202,7 @@ describe('platform account and role safety flows', () => {
   });
   it('does not expose credential claiming when the server omits the credential action', () => {
     render(<IdentityOperationPanel operation={operation({ credentialAvailable: true, allowedActions: [] })} token="token" writable onUpdate={vi.fn()} onNotice={vi.fn()} />);
-    expect(screen.queryByRole('button', { name: '查看账号密码' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '查看密码' })).toBeNull();
     expect(screen.queryByText(/请在有效领取窗口内领取/)).toBeNull();
     expect(mocks.claim).not.toHaveBeenCalled();
   });
@@ -279,7 +280,8 @@ describe('platform account and role safety flows', () => {
       password, passwordSetAt: null, passwordMeaning: 'platform_last_set' };
     mocks.learnerPassword.mockResolvedValue(record); mocks.accountPassword.mockResolvedValue(record);
     render(<PlatformAccountDetailDialog id={account.id} actorId="admin" token="token" writable roles={[role]} onClose={vi.fn()} onChanged={vi.fn()} onNotice={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: '查看账号密码' }));
+    expect(await screen.findByDisplayValue('••••••••••••')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看密码' }));
     await screen.findByDisplayValue(password);
     if (accountLifecycle === 'class_managed') {
       expect(mocks.learnerPassword).toHaveBeenCalledWith(expect.any(String), 'token', account.id, expect.objectContaining({ workspaceId: account.cloudWorkspaceId, signal: expect.any(AbortSignal) }));
@@ -290,6 +292,23 @@ describe('platform account and role safety flows', () => {
       expect(mocks.learnerPassword).not.toHaveBeenCalled();
     }
     expect(screen.getByRole('dialog', { name: new RegExp(record.username) })).toBeTruthy();
+  });
+  it('shows a calm info notice with direct reset button in PlatformAccountDetailDialog when saved password is unavailable', async () => {
+    const account: PlatformAccountDetail = {
+      id: 'staff-no-pwd', loginUsername: 'staff-self-changed', displayName: '自改密用户', status: 'active',
+      accountLifecycle: 'staff', cloudWorkspaceId: space.id, cloudWorkspace: space, assignments: [], classes: [],
+      createdAt: '2026-11-17T00:00:00Z', modules: [], operations: [], lastAudit: [], availableClasses: [], accessBlockReasons: [],
+    };
+    mocks.detail.mockResolvedValue(account);
+    mocks.accountPassword.mockRejectedValueOnce(new AdminApiError(409, 'missing', { code: 'PASSWORD_RECORD_UNAVAILABLE' }));
+    render(<PlatformAccountDetailDialog id={account.id} actorId="admin" token="token" writable roles={[role]} onClose={vi.fn()} onChanged={vi.fn()} onNotice={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看密码' }));
+    const passwordRegion = within(screen.getByRole('region', { name: '账号密码' }));
+    const info = await passwordRegion.findByText(/暂无平台保存的密码记录/);
+    expect(info.closest('[data-slot="admin-notice"]')?.getAttribute('data-tone')).toBe('info');
+    expect(passwordRegion.queryByRole('button', { name: '重试读取' })).toBeNull();
+    fireEvent.click(passwordRegion.getByRole('button', { name: '重置密码' }));
+    await screen.findByRole('dialog', { name: /重置密码 · staff-self-changed/ });
   });
   it('routes the administrator to their personal account instead of allowing self disable or reset', async () => {
     const account: PlatformAccountDetail = { id: 'admin', loginUsername: 'admin', displayName: '管理员本人', status: 'active', accountLifecycle: 'staff', cloudWorkspaceId: null,
