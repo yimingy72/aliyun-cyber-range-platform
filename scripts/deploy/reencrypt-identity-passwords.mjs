@@ -24,6 +24,22 @@ import { fileURLToPath } from 'node:url';
 
 const HEX_KEY_RE = /^[a-fA-F0-9]{64}$/;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const PRISMA_ONLY_URL_PARAMS = [
+  'schema',
+  'pgbouncer',
+  'connection_limit',
+  'pool_timeout',
+  'socket_timeout',
+  'statement_cache_size',
+];
+
+export function sanitizePostgresUrl(databaseUrl) {
+  const url = new URL(databaseUrl);
+  for (const key of PRISMA_ONLY_URL_PARAMS) {
+    url.searchParams.delete(key);
+  }
+  return url.toString();
+}
 
 export function parseEncryptionKey(rawKey) {
   const value = typeof rawKey === 'string' ? rawKey.trim() : '';
@@ -55,12 +71,17 @@ export function parseEnvFileValue(filePath, keyName) {
 }
 
 export function resolveEncryptionKey({ env = process.env, envFile } = {}) {
-  const candidates = [
-    env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY,
-    env.IDENTITY_CREDENTIAL_KEY,
-    envFile ? parseEnvFileValue(envFile, 'IDENTITY_CREDENTIAL_ENCRYPTION_KEY') : '',
-    envFile ? parseEnvFileValue(envFile, 'IDENTITY_CREDENTIAL_KEY') : '',
-  ];
+  const candidates = envFile
+    ? [
+        parseEnvFileValue(envFile, 'IDENTITY_CREDENTIAL_ENCRYPTION_KEY'),
+        parseEnvFileValue(envFile, 'IDENTITY_CREDENTIAL_KEY'),
+        env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY,
+        env.IDENTITY_CREDENTIAL_KEY,
+      ]
+    : [
+        env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY,
+        env.IDENTITY_CREDENTIAL_KEY,
+      ];
   for (const candidate of candidates) {
     if (candidate && candidate.trim()) {
       return parseEncryptionKey(candidate);
@@ -253,7 +274,7 @@ async function loadPostgresDriver() {
 
 export async function reencryptWithDatabaseUrl({ databaseUrl, oldIssuer, newIssuer, key, dryRun = false }) {
   const postgres = await loadPostgresDriver();
-  const sql = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+  const sql = postgres(sanitizePostgresUrl(databaseUrl), { max: 1, onnotice: () => {} });
   try {
     return await sql.begin(async (tx) => {
       const [{ exists }] = await tx`
@@ -298,10 +319,8 @@ export async function reencryptWithDatabaseUrl({ databaseUrl, oldIssuer, newIssu
   }
 }
 
-export function reencryptWithPgContainer({ pgContainer, pgUser = 'postgres', pgDb = 'cyber_range', oldIssuer, newIssuer, key, dryRun = false }) {
-  const readSql = `
-SELECT set_config('reencrypt.old_issuer', :'old_issuer', true),
-       set_config('reencrypt.new_issuer', :'new_issuer', true);
+export function buildPgContainerReadSql() {
+  return `
 SELECT CASE
   WHEN to_regclass('"IdentityAccountOperation"') IS NULL THEN 'null'
   ELSE COALESCE(
@@ -316,7 +335,7 @@ SELECT CASE
           "credentialVersion",
           "savedEncryptedCredential"
         FROM "IdentityAccountOperation"
-        WHERE issuer IN (current_setting('reencrypt.old_issuer'), current_setting('reencrypt.new_issuer'))
+        WHERE issuer IN (:'old_issuer', :'new_issuer')
         ORDER BY id
       ) t
     ),
@@ -324,6 +343,10 @@ SELECT CASE
   )
 END;
 `;
+}
+
+export function reencryptWithPgContainer({ pgContainer, pgUser = 'postgres', pgDb = 'cyber_range', oldIssuer, newIssuer, key, dryRun = false }) {
+  const readSql = buildPgContainerReadSql();
 
   const rawOut = execFileSync(
     'docker',
@@ -530,8 +553,9 @@ async function main(cliArgs) {
   } else {
     const databaseUrl =
       opts.databaseUrl ||
+      (opts.envFile ? parseEnvFileValue(opts.envFile, 'DATABASE_URL') : '') ||
       process.env.DATABASE_URL ||
-      (opts.envFile ? parseEnvFileValue(opts.envFile, 'DATABASE_URL') : '');
+      '';
     if (!databaseUrl) {
       throw new Error('Provide --database-url, DATABASE_URL, or --pg-container.');
     }

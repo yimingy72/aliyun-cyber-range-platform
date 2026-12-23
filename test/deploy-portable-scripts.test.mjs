@@ -596,12 +596,37 @@ test('reencrypt-identity-passwords.mjs re-encrypts AES-GCM AAD cleanly, repairs 
   assert.equal(errMsg.includes(row.savedEncryptedCredential), false);
   assert.equal(errMsg.includes(wrongKeyHex), false);
 
-  // Env-file key loading supports IDENTITY_CREDENTIAL_ENCRYPTION_KEY and IDENTITY_CREDENTIAL_KEY
+  // Env-file key loading supports IDENTITY_CREDENTIAL_ENCRYPTION_KEY and prioritizes explicit --env-file over process.env
   withTempDir((tmp) => {
     const envFile = path.join(tmp, '.env');
     fs.writeFileSync(envFile, `IDENTITY_CREDENTIAL_ENCRYPTION_KEY="${keyHex}"\n`, { mode: 0o600 });
     assert.deepEqual(mod.resolveEncryptionKey({ env: {}, envFile }), keyBuf);
+    assert.deepEqual(
+      mod.resolveEncryptionKey({ env: { IDENTITY_CREDENTIAL_ENCRYPTION_KEY: 'cd'.repeat(32) }, envFile }),
+      keyBuf,
+      'explicit --env-file must take priority over ambient process.env',
+    );
   });
+
+  // sanitizePostgresUrl strips Prisma-only query parameters while preserving standard PostgreSQL options
+  assert.equal(
+    mod.sanitizePostgresUrl('postgresql://postgres:secret@postgres:5432/cyber_range?schema=public&pgbouncer=true&connection_limit=10&pool_timeout=20&socket_timeout=30&statement_cache_size=0&sslmode=require'),
+    'postgresql://postgres:secret@postgres:5432/cyber_range?sslmode=require',
+  );
+  assert.equal(
+    mod.sanitizePostgresUrl('postgresql://postgres:secret@postgres:5432/cyber_range?schema=public'),
+    'postgresql://postgres:secret@postgres:5432/cyber_range',
+  );
+
+  // buildPgContainerReadSql uses psql-quoted variables directly (never transaction-local set_config without BEGIN)
+  const readSql = mod.buildPgContainerReadSql();
+  assert.match(readSql, /WHERE issuer IN \(:'old_issuer', :'new_issuer'\)/);
+  assert.doesNotMatch(readSql, /set_config\(/);
+
+  // Offline bundle builder must package reencrypt-identity-passwords.mjs alongside rebind-public-url.sh
+  const bundleBuilder = fs.readFileSync(path.join(REPO_ROOT, 'scripts/openstack/build-offline-bundle.sh'), 'utf8');
+  assert.match(bundleBuilder, /REENCRYPT_SCRIPT_SRC="\$\{REPO_ROOT\}\/scripts\/deploy\/reencrypt-identity-passwords\.mjs"/);
+  assert.match(bundleBuilder, /install -m 0755 "\$REENCRYPT_SCRIPT_SRC" "\$\{STAGE_BUNDLE\}\/scripts\/reencrypt-identity-passwords\.mjs"/);
 });
 
 test('OpenStack intranet defaults enable unified Keycloak mode while preserving base compose legacy compatibility', () => {

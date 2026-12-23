@@ -222,7 +222,7 @@ export function TeachingLearnerSummaryDialog({ learner, classes, token, profile,
       </div>
 
       <dl className="grid grid-cols-1 gap-3 rounded-[var(--radius)] border border-border bg-card p-3.5 text-sm sm:grid-cols-2">
-        <div className="grid min-w-0 gap-1.5">
+        <div className="grid min-w-0 content-start gap-1.5">
           <dt className="flex items-center gap-1 text-xs text-muted-foreground">
             <GraduationCap className="size-3.5" aria-hidden="true" />
             <span>所属班级</span>
@@ -241,7 +241,7 @@ export function TeachingLearnerSummaryDialog({ learner, classes, token, profile,
             )}
           </dd>
         </div>
-        <div className="grid min-w-0 gap-1">
+        <div className="grid min-w-0 content-start gap-1.5">
           <dt className="flex items-center gap-1 text-xs text-muted-foreground">
             <CalendarClock className="size-3.5" aria-hidden="true" />
             <span>到期时间</span>
