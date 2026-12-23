@@ -2406,6 +2406,13 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 canSync={canManageCloud}
                 canManagePlatform={canManageCloud}
                 currentUserId={session.profile?.id ?? null}
+                workspaceHarborUrl={(() => {
+                  const activeCtx =
+                    workspace?.contexts?.find(ctx => ctx.id === workspace.activeCloudAccountContextId) ??
+                    workspace?.contexts?.[0];
+                  const reg = activeCtx?.providerConfig?.containerRegistry;
+                  return reg?.url && reg.type !== 'oci_registry' ? reg.url : null;
+                })()}
                 logout={session.logout}
               />
             ) : showMogong ? (

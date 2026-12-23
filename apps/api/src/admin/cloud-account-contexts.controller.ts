@@ -4,6 +4,7 @@ import { BadRequestException, Body, Controller, ForbiddenException, Get, Header,
 import { AdminAuthGuard } from './admin-auth.guard';
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
 import { BackupBucketDto, SaveCloudAccountContextDto } from './dto/cloud-account-context.dto';
+import { redactCloudAccountAuditPayload } from './openstack-types';
 import { SystemConfigService } from './system-config.service';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { OperationControlService, readOperationRequestMetadata } from '../operations/operation-control.service';
@@ -35,9 +36,10 @@ export class CloudAccountContextsController {
     const metadata = readOperationRequestMetadata(request);
     const execute = () => this.cloudAccountContextsService.saveAccountBinding(payload);
     const toolName = 'cloud_account_bind';
+    const redactedPayload = redactCloudAccountAuditPayload({ ...payload });
     if (request.authContext.source === 'mcp') {
       return this.operationControl.executeConfirmed({
-        context: request.authContext, metadata, toolName, arguments: { ...payload },
+        context: request.authContext, metadata, toolName, arguments: redactedPayload,
         targetType: 'cloud_account_context',
         resolveConfirmation: async () => ({
           targetId: payload.cloudWorkspaceId ?? null, targetSnapshot: { provider: payload.provider, regionId: payload.regionId, zoneId: payload.zoneId },
@@ -47,7 +49,7 @@ export class CloudAccountContextsController {
       });
     }
     const audit = { requestId: metadata.requestId, operationId: metadata.requestId, actorUserId: request.adminUser.id,
-      source: request.authContext.source, oauthClientId: request.authContext.oauthClientId, toolName, targetType: 'cloud_account_context', sanitizedInput: { ...payload } };
+      source: request.authContext.source, oauthClientId: request.authContext.oauthClientId, toolName, targetType: 'cloud_account_context', sanitizedInput: redactedPayload };
     await this.operationControl.audit({ ...audit, phase: 'requested' });
     try {
       const result = await execute();

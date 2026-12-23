@@ -11,7 +11,10 @@ import type { SessionUserProfile } from './admin-user-auth';
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
 import { decryptCloudCredential } from './cloud-credential-encryption';
 import { probeOpenStackObjectStorage } from './openstack-swift-client';
-import type { OpenStackProviderConfig } from './openstack-types';
+import {
+  maskOpenStackProviderConfigForView,
+  type OpenStackProviderConfig,
+} from './openstack-types';
 
 export const LEGACY_CLOUD_WORKSPACE_ID = 'legacy-unbound';
 
@@ -314,12 +317,20 @@ export class CloudWorkspacesService {
     const isOpenStack = space.provider === 'openstack';
     return {
       ...(discloseDetails ? space : { id: space.id, provider: space.provider, displayName: space.displayName, isReadOnly: space.isReadOnly, accountUid: null, activeCloudAccountContextId: null }),
-      contexts: discloseDetails ? contexts.map(context => ({ id: context.id, cloudWorkspaceId: context.cloudWorkspaceId, provider: context.provider,
-        displayName: context.displayName, accountUid: context.accountUid, regionId: context.regionId, zoneId: context.zoneId,
-        imageImportBucket: context.imageImportBucket,
-        ...(context.providerConfig !== null && context.providerConfig !== undefined ? { providerConfig: context.providerConfig } : {}),
-        isActive: context.id === space.activeCloudAccountContextId,
-        status: context.status, bucketStatus: context.bucketStatus, lastVerifiedAt: context.lastVerifiedAt })) : [],
+      contexts: discloseDetails ? contexts.map(context => {
+        const maskedProviderConfig =
+          context.providerConfig && typeof context.providerConfig === 'object' && !Array.isArray(context.providerConfig)
+            ? maskOpenStackProviderConfigForView(context.providerConfig as OpenStackProviderConfig)
+            : null;
+        return {
+          id: context.id, cloudWorkspaceId: context.cloudWorkspaceId, provider: context.provider,
+          displayName: context.displayName, accountUid: context.accountUid, regionId: context.regionId, zoneId: context.zoneId,
+          imageImportBucket: context.imageImportBucket,
+          ...(maskedProviderConfig ? { providerConfig: maskedProviderConfig } : {}),
+          isActive: context.id === space.activeCloudAccountContextId,
+          status: context.status, bucketStatus: context.bucketStatus, lastVerifiedAt: context.lastVerifiedAt,
+        };
+      }) : [],
       capabilities: {
         provisioning: activeReady,
         rangeProvisioning: activeReady

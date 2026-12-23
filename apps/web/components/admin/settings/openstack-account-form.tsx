@@ -1,15 +1,22 @@
 'use client';
 
 import { useState, type RefObject } from 'react';
-import { ChevronDown, PlugZap } from 'lucide-react';
-import { discoverOpenStackResources, testOpenStackConnection } from '@/lib/admin-api';
+import { ChevronDown, ExternalLink, PlugZap } from 'lucide-react';
+import {
+  discoverOpenStackResources,
+  testOpenStackConnection,
+  testOpenStackRegistryConnection,
+} from '@/lib/admin-api';
 import type {
   CloudAccountContext,
   OpenStackConnectionTestResult,
   OpenStackContainerHostPoolConfig,
+  OpenStackContainerRegistryConfig,
+  OpenStackContainerRegistryType,
   OpenStackDiscoveryPayload,
   OpenStackEndpointOverrideKey,
   OpenStackProviderConfig,
+  OpenStackRegistryTestResult,
   OpenStackTargetAccessMode,
   SaveCloudAccountInput,
 } from '@/lib/admin-types';
@@ -57,6 +64,17 @@ export type OpenStackFormState = {
     externalPlatformMode: boolean;
     externalPlatformModeExplicit?: boolean;
   };
+  containerRegistry: {
+    type: OpenStackContainerRegistryType;
+    url: string;
+    pullHost: string;
+    project: string;
+    username: string;
+    password: string;
+    hasPassword: boolean;
+    caCertPem: string;
+    insecureSkipVerify: boolean;
+  };
 };
 
 const ENDPOINT_OVERRIDE_FIELDS: Array<{ key: OpenStackEndpointOverrideKey; label: string; placeholder: string }> = [
@@ -74,10 +92,24 @@ function isOpenStackUuid(value: string) {
   return OPENSTACK_UUID_RE.test(value.trim());
 }
 
+function toSafeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function createEmptyOpenStackForm(context?: CloudAccountContext | null, displayName = ''): OpenStackFormState {
   const cfg = context?.providerConfig;
   const overrides = cfg?.endpointOverrides ?? {};
   const poolCfg = cfg?.containerHostPool;
+  const regCfg = cfg?.containerRegistry;
   return {
     displayName: displayName || context?.displayName || '',
     authUrl: cfg?.authUrl ?? '',
@@ -123,6 +155,34 @@ export function createEmptyOpenStackForm(context?: CloudAccountContext | null, d
       externalPlatformMode: Boolean(poolCfg?.externalPlatformMode),
       externalPlatformModeExplicit: poolCfg?.externalPlatformMode !== undefined,
     },
+    containerRegistry: {
+      type: regCfg?.type === 'oci_registry' ? 'oci_registry' : 'harbor',
+      url: regCfg?.url ?? '',
+      pullHost: regCfg?.pullHost ?? '',
+      project: regCfg?.project ?? (regCfg?.url && regCfg?.type !== 'oci_registry' ? 'cyber-range' : ''),
+      username: regCfg?.username ?? '',
+      password: '',
+      hasPassword: Boolean(regCfg?.hasPassword),
+      caCertPem: regCfg?.caCertPem ?? '',
+      insecureSkipVerify: Boolean(regCfg?.insecureSkipVerify),
+    },
+  };
+}
+
+export function buildOpenStackContainerRegistryPayload(
+  reg: OpenStackFormState['containerRegistry'],
+): OpenStackContainerRegistryConfig | undefined {
+  const url = reg.url.trim();
+  if (!url) return undefined;
+  return {
+    type: reg.type,
+    url,
+    ...(reg.pullHost.trim() ? { pullHost: reg.pullHost.trim() } : {}),
+    ...(reg.project.trim() ? { project: reg.project.trim() } : {}),
+    ...(reg.username.trim() ? { username: reg.username.trim() } : {}),
+    ...(reg.password ? { password: reg.password } : {}),
+    ...(reg.caCertPem.trim() ? { caCertPem: reg.caCertPem.trim() } : {}),
+    insecureSkipVerify: reg.insecureSkipVerify,
   };
 }
 
@@ -164,6 +224,7 @@ export function buildOpenStackProviderConfig(state: OpenStackFormState): OpenSta
       ? { externalPlatformMode: state.containerHostPool.externalPlatformMode }
       : {}),
   };
+  const containerRegistry = buildOpenStackContainerRegistryPayload(state.containerRegistry);
   return {
     authUrl: state.authUrl.trim(),
     authType: state.authType,
@@ -187,6 +248,7 @@ export function buildOpenStackProviderConfig(state: OpenStackFormState): OpenSta
     ...(state.swiftPublicBaseUrl.trim() ? { swiftPublicBaseUrl: state.swiftPublicBaseUrl.trim() } : {}),
     ...(state.swiftForceStreamProxy ? { swiftBrowserDirect: false } : {}),
     ...(Object.keys(containerHostPool).length > 0 ? { containerHostPool } : {}),
+    ...(containerRegistry ? { containerRegistry } : {}),
     ...(dnsNameservers.length > 0 ? { dnsNameservers } : {}),
     ...(Object.keys(endpointOverrides).length > 0 ? { endpointOverrides } : {}),
   };
@@ -211,6 +273,7 @@ export function OpenStackAccountFormFields({
   state,
   onChange,
   disabled,
+  cloudWorkspaceId,
   firstInputRef,
 }: {
   apiBaseUrl: string;
@@ -218,6 +281,7 @@ export function OpenStackAccountFormFields({
   state: OpenStackFormState;
   onChange: (next: OpenStackFormState) => void;
   disabled: boolean;
+  cloudWorkspaceId?: string;
   firstInputRef?: RefObject<HTMLInputElement | null>;
 }) {
   const [testing, setTesting] = useState(false);
@@ -225,9 +289,36 @@ export function OpenStackAccountFormFields({
   const [testResult, setTestResult] = useState<OpenStackConnectionTestResult | null>(null);
   const [discovery, setDiscovery] = useState<OpenStackDiscoveryPayload | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showRegistryCa, setShowRegistryCa] = useState(
+    () => Boolean(state.containerRegistry.caCertPem.trim() || state.containerRegistry.insecureSkipVerify),
+  );
+  const [testingRegistry, setTestingRegistry] = useState(false);
+  const [registryTestError, setRegistryTestError] = useState<string | null>(null);
+  const [registryTestResult, setRegistryTestResult] = useState<OpenStackRegistryTestResult | null>(null);
 
   const isAppCred = state.authType === 'application_credential';
   const canTest = Boolean(state.authUrl.trim() && state.accessKeyId.trim() && state.accessKeySecret.trim());
+  const registrySafeUrl = toSafeHttpUrl(state.containerRegistry.url);
+  const canTestRegistry = Boolean(state.containerRegistry.url.trim());
+
+  async function handleTestRegistry() {
+    const payload = buildOpenStackContainerRegistryPayload(state.containerRegistry);
+    if (!payload || testingRegistry || disabled) return;
+    setTestingRegistry(true);
+    setRegistryTestError(null);
+    setRegistryTestResult(null);
+    try {
+      const result = await testOpenStackRegistryConnection(apiBaseUrl, token, {
+        containerRegistry: payload,
+        ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+      });
+      setRegistryTestResult(result);
+    } catch (failure) {
+      setRegistryTestError(failure instanceof Error ? failure.message : '容器镜像仓库连通性测试失败。');
+    } finally {
+      setTestingRegistry(false);
+    }
+  }
 
   async function handleTestAndDiscover() {
     if (!canTest || testing || disabled) return;
@@ -542,6 +633,214 @@ export function OpenStackAccountFormFields({
             />
           )}
         </div>
+      </div>
+
+      <div className="rounded-[var(--radius)] border border-border/80 bg-muted/20 p-3">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">容器镜像仓库（Harbor / OCI）</span>
+          {registrySafeUrl && state.containerRegistry.type === 'harbor' ? (
+            <Button asChild size="sm" variant="outline" className="h-7 px-2 text-xs">
+              <a href={registrySafeUrl} target="_blank" rel="noopener noreferrer">
+                <ExternalLink aria-hidden="true" className="size-3" />
+                打开 Harbor
+              </a>
+            </Button>
+          ) : null}
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="grid min-w-0 gap-1">
+            <Label htmlFor="openstack-registry-type" className="text-xs">仓库类型</Label>
+            <AdminSelectField
+              id="openstack-registry-type"
+              ariaLabel="仓库类型"
+              disabled={disabled || testing || testingRegistry}
+              value={state.containerRegistry.type}
+              options={[
+                { label: 'Harbor', value: 'harbor' },
+                { label: '通用 OCI Registry', value: 'oci_registry' },
+              ]}
+              onValueChange={value => {
+                const nextType: OpenStackContainerRegistryType = value === 'oci_registry' ? 'oci_registry' : 'harbor';
+                setRegistryTestResult(null);
+                setRegistryTestError(null);
+                onChange({
+                  ...state,
+                  containerRegistry: {
+                    ...state.containerRegistry,
+                    type: nextType,
+                    project:
+                      nextType === 'harbor' && !state.containerRegistry.project.trim()
+                        ? 'cyber-range'
+                        : state.containerRegistry.project,
+                  },
+                });
+              }}
+            />
+          </div>
+
+          <div className="grid min-w-0 gap-1">
+            <Label htmlFor="openstack-registry-url" className="text-xs">仓库地址</Label>
+            <Input
+              id="openstack-registry-url"
+              name="containerRegistry.url"
+              disabled={disabled || testing || testingRegistry}
+              placeholder="https://harbor.example.internal"
+              value={state.containerRegistry.url}
+              onChange={e => {
+                setRegistryTestResult(null);
+                setRegistryTestError(null);
+                onChange({
+                  ...state,
+                  containerRegistry: { ...state.containerRegistry, url: e.target.value },
+                });
+              }}
+            />
+          </div>
+
+          <div className="grid min-w-0 gap-1">
+            <Label htmlFor="openstack-registry-pull-host" className="text-xs">宿主机拉取地址</Label>
+            <Input
+              id="openstack-registry-pull-host"
+              name="containerRegistry.pullHost"
+              disabled={disabled || testing || testingRegistry}
+              placeholder="可选，默认同仓库地址"
+              value={state.containerRegistry.pullHost}
+              onChange={e => {
+                setRegistryTestResult(null);
+                onChange({
+                  ...state,
+                  containerRegistry: { ...state.containerRegistry, pullHost: e.target.value },
+                });
+              }}
+            />
+          </div>
+
+          <div className="grid min-w-0 gap-1">
+            <Label htmlFor="openstack-registry-project" className="text-xs">默认项目名</Label>
+            <Input
+              id="openstack-registry-project"
+              name="containerRegistry.project"
+              disabled={disabled || testing || testingRegistry}
+              placeholder="如 cyber-range"
+              value={state.containerRegistry.project}
+              onChange={e => {
+                setRegistryTestResult(null);
+                onChange({
+                  ...state,
+                  containerRegistry: { ...state.containerRegistry, project: e.target.value },
+                });
+              }}
+            />
+          </div>
+
+          <div className="grid min-w-0 gap-1">
+            <Label htmlFor="openstack-registry-username" className="text-xs">用户名</Label>
+            <Input
+              id="openstack-registry-username"
+              name="containerRegistry.username"
+              autoComplete="off"
+              disabled={disabled || testing || testingRegistry}
+              placeholder="如 robot$cyber-range 或 admin"
+              value={state.containerRegistry.username}
+              onChange={e => {
+                setRegistryTestResult(null);
+                onChange({
+                  ...state,
+                  containerRegistry: { ...state.containerRegistry, username: e.target.value },
+                });
+              }}
+            />
+          </div>
+
+          <div className="grid min-w-0 gap-1">
+            <Label htmlFor="openstack-registry-password" className="text-xs">密码</Label>
+            <Input
+              id="openstack-registry-password"
+              name="containerRegistry.password"
+              type="password"
+              autoComplete="new-password"
+              disabled={disabled || testing || testingRegistry}
+              placeholder={state.containerRegistry.hasPassword ? '已配置，留空保持不变' : '仓库访问密码 / Robot Token'}
+              value={state.containerRegistry.password}
+              onChange={e => {
+                setRegistryTestResult(null);
+                onChange({
+                  ...state,
+                  containerRegistry: { ...state.containerRegistry, password: e.target.value },
+                });
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="mt-2.5 border-t border-border/50 pt-2">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between py-0.5 text-left text-xs text-muted-foreground hover:text-foreground"
+            aria-expanded={showRegistryCa}
+            onClick={() => setShowRegistryCa(prev => !prev)}
+          >
+            <span>CA 证书与 TLS 选项（可选）</span>
+            <ChevronDown aria-hidden="true" className={`size-3.5 transition-transform ${showRegistryCa ? 'rotate-180' : ''}`} />
+          </button>
+
+          {showRegistryCa ? (
+            <div className="mt-2 grid gap-2">
+              <div className="grid gap-1">
+                <Label htmlFor="openstack-registry-ca-cert" className="text-xs">仓库 CA 证书 PEM（可选）</Label>
+                <textarea
+                  id="openstack-registry-ca-cert"
+                  rows={2}
+                  disabled={disabled || testing || testingRegistry}
+                  placeholder="-----BEGIN CERTIFICATE-----"
+                  className="w-full rounded-[var(--radius)] border border-input bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
+                  value={state.containerRegistry.caCertPem}
+                  onChange={e =>
+                    onChange({
+                      ...state,
+                      containerRegistry: { ...state.containerRegistry, caCertPem: e.target.value },
+                    })
+                  }
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  id="openstack-registry-insecure"
+                  type="checkbox"
+                  checked={state.containerRegistry.insecureSkipVerify}
+                  disabled={disabled || testing || testingRegistry}
+                  onChange={e =>
+                    onChange({
+                      ...state,
+                      containerRegistry: { ...state.containerRegistry, insecureSkipVerify: e.target.checked },
+                    })
+                  }
+                />
+                <span>跳过仓库 TLS 证书校验（仅测试环境）</span>
+              </label>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canTestRegistry || disabled || testing || testingRegistry}
+            onClick={() => void handleTestRegistry()}
+          >
+            <PlugZap aria-hidden="true" className="size-3.5" />
+            {testingRegistry ? '正在测试仓库连接…' : '测试仓库连接'}
+          </Button>
+          {registryTestResult ? (
+            <span className="text-xs text-emerald-700" role="status">
+              {registryTestResult.message}
+            </span>
+          ) : null}
+        </div>
+        {registryTestError ? <AdminNotice tone="error" className="mt-2">{registryTestError}</AdminNotice> : null}
       </div>
 
       <div className="rounded-[var(--radius)] border border-border/80 bg-muted/20">

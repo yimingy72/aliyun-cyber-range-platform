@@ -32,7 +32,12 @@ describe('OpenStack Glance legacy preset & Container Images tab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listContainerImagesMock.mockResolvedValue({
-      registryUrl: 'registry.internal:5000',
+      registryUrl: 'https://harbor.school.edu.cn',
+      pullHost: '10.37.129.10',
+      registryType: 'harbor',
+      harborUrl: 'https://harbor.school.edu.cn',
+      project: 'cyber-range',
+      configured: true,
       items: [
         {
           id: 'ci-1',
@@ -131,6 +136,10 @@ describe('OpenStack Glance legacy preset & Container Images tab', () => {
     );
 
     expect(await screen.findByText('DVWA 漏洞靶机')).toBeTruthy();
+    const harborBtn = screen.getByRole('link', { name: /打开 Harbor/ }) as HTMLAnchorElement;
+    expect(harborBtn.href).toBe('https://harbor.school.edu.cn/');
+    expect(harborBtn.target).toBe('_blank');
+    expect(harborBtn.rel).toContain('noopener');
     const headers = Array.from(document.querySelectorAll('thead th')).map(th => th.textContent?.trim());
     expect(headers.indexOf('创建人')).toBeLessThan(headers.indexOf('状态'));
 

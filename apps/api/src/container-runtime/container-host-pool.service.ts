@@ -101,13 +101,21 @@ export interface OpenStackContainerHostDriver {
   attachPortToHost(instanceId: string, portId: string, cloudWorkspaceId?: string): Promise<AttachedInterfaceResult>;
   detachPortFromHost(instanceId: string, portId: string, cloudWorkspaceId?: string): Promise<void>;
   /**
-   * Resolves per-workspace container host pool infrastructure & Registry pull host overrides
-   * (merging `accountContext.providerConfig.containerHostPool` on top of global env fallback).
+   * Resolves per-workspace container host pool infrastructure & Registry pull host/auth overrides
+   * (merging `accountContext.providerConfig.containerRegistry` + `containerHostPool` on top of env fallback).
    */
   resolveWorkspaceRuntimeConfig?(
     cloudWorkspaceId?: string,
     baseInfrastructure?: PoolInfrastructureContract,
-  ): Promise<{ infrastructure?: PoolInfrastructureContract; privateRegistryPullHost?: string } | undefined>;
+  ): Promise<
+    | {
+        infrastructure?: PoolInfrastructureContract;
+        privateRegistryPullHost?: string;
+        registryProject?: string;
+        registryAuth?: DockerRegistryAuth;
+      }
+    | undefined
+  >;
   /**
    * Redline #9 & #12: Match hot-attached NIC strictly by MAC address (refusing MGMT_MAC),
    * flush accidental IP/routes, align MTU <= parent MTU, and execute `ip link set <dev> up`.
@@ -201,9 +209,17 @@ export interface SnapshotContainerOptions {
   registryAuth?: DockerRegistryAuth;
 }
 
+export interface SharedHostImageGcEntry {
+  hostKey: string;
+  diskUsagePercent: number | null;
+  imagesDeleted: number;
+  spaceReclaimedBytes: number;
+}
+
 export interface PoolReconcileSummary {
   reclaimedHostKeys: string[];
   provisionedHostKeys: string[];
+  prunedImages?: SharedHostImageGcEntry[];
   warmHostCount: number;
   sharedSingleHostCount: number;
   leasedRangeHostCount: number;
@@ -459,6 +475,7 @@ export class ContainerHostPoolService {
       request.cloudWorkspaceId,
       effectiveInfra,
       effectivePullHost,
+      workspaceRuntime.registryProject,
     );
     const client = this.getDockerClient(host);
 
@@ -526,7 +543,10 @@ export class ContainerHostPoolService {
       }
 
       const pulledImages = new Set<string>();
-      const effectiveRegistryAuth = this.alignRegistryAuth(request.registryAuth, effectivePullHost ?? host.registryPullHost);
+      const effectiveRegistryAuth = this.alignRegistryAuth(
+        request.registryAuth ?? workspaceRuntime.registryAuth,
+        effectivePullHost ?? host.registryPullHost,
+      );
       for (const binding of plan.containerBindings) {
         if (request.pullImages !== false && !pulledImages.has(binding.spec.image)) {
           await client.pullImage(binding.spec.image, effectiveRegistryAuth);
@@ -829,8 +849,14 @@ export class ContainerHostPoolService {
           request.cloudWorkspaceId,
           effectiveInfra,
           effectivePullHost,
+          workspaceRuntime.registryProject,
         )
-      : await this.acquireSharedSingleHost(request.cloudWorkspaceId, effectiveInfra, effectivePullHost);
+      : await this.acquireSharedSingleHost(
+          request.cloudWorkspaceId,
+          effectiveInfra,
+          effectivePullHost,
+          workspaceRuntime.registryProject,
+        );
 
     const hostPlacement: ContainerHostPlacement = requiresDedicatedHost ? 'dedicated_single' : 'shared_single';
     const client = this.getDockerClient(host);
@@ -854,7 +880,10 @@ export class ContainerHostPoolService {
       const network = await client.createIsolatedBridgeNetwork(plan.network);
       createdNetworkId = network.id;
 
-      const effectiveRegistryAuth = this.alignRegistryAuth(request.registryAuth, effectivePullHost ?? host.registryPullHost);
+      const effectiveRegistryAuth = this.alignRegistryAuth(
+        request.registryAuth ?? workspaceRuntime.registryAuth,
+        effectivePullHost ?? host.registryPullHost,
+      );
       if (request.pullImage !== false) {
         await client.pullImage(plan.spec.image, effectiveRegistryAuth);
       }
@@ -1156,7 +1185,13 @@ export class ContainerHostPoolService {
     options: SnapshotContainerOptions,
   ): Promise<ContainerSnapshotResult> {
     const { deployment, host, client } = this.resolveDeployment(ref);
-    const qualifiedRepo = this.qualifyRegistryRepo(options.targetRepo, host.registryPullHost);
+    const workspaceRuntime =
+      !options.registryAuth || !host.registryPullHost || !host.registryProject
+        ? await this.resolveWorkspaceRuntime(host.cloudWorkspaceId)
+        : undefined;
+    const effectivePullHost = host.registryPullHost ?? workspaceRuntime?.privateRegistryPullHost;
+    const effectiveProject = host.registryProject ?? workspaceRuntime?.registryProject;
+    const qualifiedRepo = this.qualifyRegistryRepo(options.targetRepo, effectivePullHost, effectiveProject);
 
     const commit = await client.commitContainer({
       containerId: deployment.containerId,
@@ -1172,7 +1207,10 @@ export class ContainerHostPoolService {
       const pushed = await client.pushImage({
         repo: qualifiedRepo,
         tag: options.targetTag,
-        registryAuth: this.alignRegistryAuth(options.registryAuth, host.registryPullHost),
+        registryAuth: this.alignRegistryAuth(
+          options.registryAuth ?? workspaceRuntime?.registryAuth,
+          effectivePullHost,
+        ),
       });
       digest = pushed.digest;
     }
@@ -1224,6 +1262,54 @@ export class ContainerHostPoolService {
     await this.driver.destroyHost(host);
     this.releaseHostResources(host);
     await this.notifyHostDestroyed(host.hostKey, cloudWorkspaceId ?? host.cloudWorkspaceId);
+  }
+
+  async pruneSharedHostUnusedImages(options?: {
+    diskUsageThresholdPercent?: number;
+    force?: boolean;
+    cloudWorkspaceId?: string;
+    helperImage?: string;
+  }): Promise<SharedHostImageGcEntry[]> {
+    const envThreshold = Number.parseInt(
+      process.env.OPENSTACK_CONTAINER_HOST_IMAGE_GC_THRESHOLD_PERCENT ?? '',
+      10,
+    );
+    const rawThreshold =
+      options?.diskUsageThresholdPercent ??
+      (Number.isFinite(envThreshold) ? envThreshold : 80);
+    const thresholdPercent = Math.min(98, Math.max(50, Math.trunc(rawThreshold)));
+    const results: SharedHostImageGcEntry[] = [];
+
+    for (const host of [...this.hosts.values()]) {
+      if (host.state !== 'shared_single' || !host.healthy) continue;
+      if (options?.cloudWorkspaceId && !this.matchesWorkspace(host, options.cloudWorkspaceId)) continue;
+      const client = this.getDockerClient(host);
+      if (typeof client.pruneImages !== 'function') continue;
+
+      try {
+        let usagePercent: number | null = null;
+        if (!options?.force) {
+          if (typeof client.getHostDiskUsagePercent !== 'function') {
+            continue;
+          }
+          usagePercent = await client.getHostDiskUsagePercent({ helperImage: options?.helperImage });
+          if (usagePercent === null || usagePercent < thresholdPercent) {
+            continue;
+          }
+        }
+        const pruned = await client.pruneImages({ all: true });
+        results.push({
+          hostKey: host.hostKey,
+          diskUsagePercent: usagePercent,
+          imagesDeleted: pruned.imagesDeleted,
+          spaceReclaimedBytes: pruned.spaceReclaimedBytes,
+        });
+      } catch {
+        // Best-effort GC: a single unreachable host must never abort patrol.
+      }
+    }
+
+    return results;
   }
 
   async reconcileIdlePool(now = this.clock()): Promise<PoolReconcileSummary> {
@@ -1338,9 +1424,12 @@ export class ContainerHostPoolService {
       }
     }
 
+    const prunedImages = await this.pruneSharedHostUnusedImages().catch(() => []);
+
     return {
       reclaimedHostKeys,
       provisionedHostKeys,
+      ...(prunedImages.length > 0 ? { prunedImages } : {}),
       warmHostCount: this.countByState('warm'),
       sharedSingleHostCount: this.countByState('shared_single'),
       leasedRangeHostCount: this.countByState('leased_range'),
@@ -1543,6 +1632,7 @@ export class ContainerHostPoolService {
     cloudWorkspaceId?: string,
     infrastructureOverride?: PoolInfrastructureContract,
     registryPullHost?: string,
+    registryProject?: string,
   ): Promise<ContainerHostRecord> {
     const warmCandidates = [...this.hosts.values()]
       .filter((h) => {
@@ -1563,6 +1653,9 @@ export class ContainerHostPoolService {
         candidate.lastUsedAt = this.clock().toISOString();
         if (registryPullHost && !candidate.registryPullHost) {
           candidate.registryPullHost = registryPullHost;
+        }
+        if (registryProject && !candidate.registryProject) {
+          candidate.registryProject = registryProject;
         }
         await this.notifyHostReady(candidate, cloudWorkspaceId);
         return candidate;
@@ -1622,6 +1715,7 @@ export class ContainerHostPoolService {
       ...created,
       ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
       ...(registryPullHost ? { registryPullHost } : {}),
+      ...(registryProject ? { registryProject } : {}),
       ...(preferredTier?.tierKey ? { flavorTierKey: preferredTier.tierKey } : {}),
       role: 'leased_range',
       state: 'leased_range',
@@ -1643,6 +1737,7 @@ export class ContainerHostPoolService {
     cloudWorkspaceId?: string,
     infrastructureOverride?: PoolInfrastructureContract,
     registryPullHost?: string,
+    registryProject?: string,
   ): Promise<ContainerHostRecord> {
     const warmCandidates = [...this.hosts.values()]
       .filter(
@@ -1662,6 +1757,9 @@ export class ContainerHostPoolService {
         candidate.lastUsedAt = this.clock().toISOString();
         if (registryPullHost && !candidate.registryPullHost) {
           candidate.registryPullHost = registryPullHost;
+        }
+        if (registryProject && !candidate.registryProject) {
+          candidate.registryProject = registryProject;
         }
         await this.notifyHostReady(candidate, cloudWorkspaceId);
         return candidate;
@@ -1710,6 +1808,7 @@ export class ContainerHostPoolService {
       ...created,
       ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
       ...(registryPullHost ? { registryPullHost } : {}),
+      ...(registryProject ? { registryProject } : {}),
       role: 'leased_dedicated_single',
       state: 'leased_dedicated_single',
       leasedRangeInstanceId: null,
@@ -1735,6 +1834,7 @@ export class ContainerHostPoolService {
     cloudWorkspaceId?: string,
     infrastructureOverride?: PoolInfrastructureContract,
     registryPullHost?: string,
+    registryProject?: string,
   ): Promise<ContainerHostRecord> {
     const wsKey = cloudWorkspaceId?.trim() || '__default__';
     while (true) {
@@ -1761,6 +1861,9 @@ export class ContainerHostPoolService {
         if (await this.checkHostHealth(candidate)) {
           if (registryPullHost && !candidate.registryPullHost) {
             candidate.registryPullHost = registryPullHost;
+          }
+          if (registryProject && !candidate.registryProject) {
+            candidate.registryProject = registryProject;
           }
           return candidate;
         }
@@ -1878,6 +1981,7 @@ export class ContainerHostPoolService {
           ...created,
           ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
           ...(registryPullHost ? { registryPullHost } : {}),
+          ...(registryProject ? { registryProject } : {}),
           role: 'shared_single',
           state: 'shared_single',
           usernsRemapEnabled: true,
@@ -2065,6 +2169,8 @@ export class ContainerHostPoolService {
   private async resolveWorkspaceRuntime(cloudWorkspaceId?: string): Promise<{
     infrastructure?: PoolInfrastructureContract;
     privateRegistryPullHost?: string;
+    registryProject?: string;
+    registryAuth?: DockerRegistryAuth;
   }> {
     if (typeof this.driver.resolveWorkspaceRuntimeConfig === 'function') {
       const resolved = await this.driver.resolveWorkspaceRuntimeConfig(
@@ -2076,12 +2182,20 @@ export class ContainerHostPoolService {
           infrastructure: resolved.infrastructure ?? this.config.infrastructure,
           privateRegistryPullHost:
             resolved.privateRegistryPullHost ?? this.resolvePullHost(resolved.infrastructure) ?? undefined,
+          ...(resolved.registryProject ? { registryProject: resolved.registryProject } : {}),
+          ...(resolved.registryAuth ? { registryAuth: resolved.registryAuth } : {}),
         };
       }
     }
+    const pullHost = this.resolvePullHost() ?? undefined;
+    const envUser = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
+    const envPass = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
     return {
       infrastructure: this.config.infrastructure,
-      privateRegistryPullHost: this.resolvePullHost() ?? undefined,
+      privateRegistryPullHost: pullHost,
+      ...(envUser && envPass && pullHost
+        ? { registryAuth: { username: envUser, password: envPass, serveraddress: pullHost } }
+        : {}),
     };
   }
 
@@ -2149,7 +2263,11 @@ export class ContainerHostPoolService {
     });
   }
 
-  private qualifyRegistryRepo(targetRepo: string, overridePullHost?: string): string {
+  private qualifyRegistryRepo(
+    targetRepo: string,
+    overridePullHost?: string,
+    registryProject?: string,
+  ): string {
     const trimmed = targetRepo.trim().replace(/^\/+|\/+$/g, '');
     if (!trimmed) {
       throw new Error('Snapshot targetRepo must not be empty.');
@@ -2163,10 +2281,15 @@ export class ContainerHostPoolService {
         internalRegistryUrls: this.config.privateRegistryUrl ? [this.config.privateRegistryUrl] : undefined,
       });
     }
+    const project = registryProject?.trim();
+    const repoPath =
+      project && trimmed !== project && !trimmed.startsWith(`${project}/`)
+        ? `${project}/${trimmed}`
+        : trimmed;
     if (!pullHost) {
-      return trimmed;
+      return repoPath;
     }
-    return `${pullHost}/${trimmed}`;
+    return `${pullHost}/${repoPath}`;
   }
 
   private async notifyHostProvisioning(host: ContainerHostRecord, cloudWorkspaceId?: string): Promise<void> {

@@ -180,7 +180,7 @@ describe('Item #68: Remote & Multi-OpenStack separated deployment hardening', ()
         expect(blockInternalIdx).toBeGreaterThan(bootstrapIdx);
         expect(content).toContain('remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}');
         expect(content).toContain('rewrite * /internal/openstack/container-hosts/bootstrap-tls');
-        expect(content).toContain('remote_ip {$CADDY_REGISTRY_ALLOWED_IPS:private_ranges}');
+        expect(content).not.toContain('reverse_proxy registry:5000');
         expect(content).toContain('request_header -X-Vnc-Upstream');
         expect(content).toContain('uri /internal/openstack/vnc-proxy-auth');
         expect(content).toContain('copy_headers X-Vnc-Upstream X-Vnc-Upstream-Scheme');
@@ -217,7 +217,7 @@ describe('Item #68: Remote & Multi-OpenStack separated deployment hardening', ()
       expect(docs).not.toContain('/api/internal/container-hosts/bootstrap-tls');
       expect(docs).toContain('/api/internal/openstack/container-hosts/bootstrap-tls');
       expect(docs).toContain('CADDY_BOOTSTRAP_ALLOWED_IPS');
-      expect(docs).toContain('CADDY_REGISTRY_ALLOWED_IPS');
+      expect(docs).toContain('providerConfig.containerRegistry');
       expect(docs).toContain('swiftBrowserDirect');
       expect(docs).toContain('novncUpstreamUrl');
     });

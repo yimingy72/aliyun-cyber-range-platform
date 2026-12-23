@@ -210,6 +210,14 @@ export interface DockerMtlsClientLike {
     registryAuth?: DockerRegistryAuth;
     timeoutMs?: number;
   }): Promise<{ exitCode: number; output: string }>;
+  pruneImages?(options?: {
+    all?: boolean;
+    until?: string;
+  }): Promise<{ imagesDeleted: number; spaceReclaimedBytes: number }>;
+  getHostDiskUsagePercent?(options?: {
+    helperImage?: string;
+    registryAuth?: DockerRegistryAuth;
+  }): Promise<number | null>;
   close(): void;
 }
 
@@ -704,6 +712,59 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       digest: parsed.digest,
       statusLines: parsed.statusLines,
     };
+  }
+
+  async pruneImages(options?: {
+    all?: boolean;
+    until?: string;
+  }): Promise<{ imagesDeleted: number; spaceReclaimedBytes: number }> {
+    const filters: Record<string, string[]> = {};
+    if (options?.all !== false) {
+      // Docker /images/prune with dangling=["false"] removes all unused images not referenced by any container.
+      filters.dangling = ['false'];
+    }
+    if (options?.until?.trim()) {
+      filters.until = [options.until.trim()];
+    }
+    const query =
+      Object.keys(filters).length > 0
+        ? `?${new URLSearchParams({ filters: JSON.stringify(filters) }).toString()}`
+        : '';
+    const res = await this.requestJson<{
+      ImagesDeleted?: Array<{ Untagged?: string; Deleted?: string }> | null;
+      SpaceReclaimed?: number;
+    }>('POST', `/images/prune${query}`, {
+      timeoutMs: this.imageOperationTimeoutMs,
+    });
+    return {
+      imagesDeleted: Array.isArray(res.ImagesDeleted) ? res.ImagesDeleted.length : 0,
+      spaceReclaimedBytes:
+        typeof res.SpaceReclaimed === 'number' && Number.isFinite(res.SpaceReclaimed)
+          ? res.SpaceReclaimed
+          : 0,
+    };
+  }
+
+  async getHostDiskUsagePercent(options?: {
+    helperImage?: string;
+    registryAuth?: DockerRegistryAuth;
+  }): Promise<number | null> {
+    const helperImage = options?.helperImage?.trim() || process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20';
+    try {
+      const res = await this.runHostMaintenanceCommand({
+        image: helperImage,
+        command: ["df -P /host/var/lib/docker 2>/dev/null | awk 'NR==2 {gsub(/%/,\"\",$5); print $5}'"],
+        registryAuth: options?.registryAuth,
+        timeoutMs: 15_000,
+      });
+      if (res.exitCode !== 0) return null;
+      const line = res.output.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
+      if (!/^\d{1,3}$/.test(line)) return null;
+      const pct = Number.parseInt(line, 10);
+      return pct >= 0 && pct <= 100 ? pct : null;
+    } catch {
+      return null;
+    }
   }
 
   async createIpvlanNetwork(spec: DockerIpvlanNetworkCreateSpec): Promise<{ id: string; warning?: string }> {

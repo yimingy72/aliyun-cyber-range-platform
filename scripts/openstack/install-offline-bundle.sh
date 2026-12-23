@@ -17,10 +17,11 @@ set -euo pipefail
 #   3. Deploy OpenTofu OpenStack Provider Mirror to ${CYBER_RANGE_DATA_DIR}/provider-mirror.
 #   4. Atomically generate high-entropy .env (mode 0600, no weak passwords).
 #   5. Configure internal-ca / custom-ca / http-lab TLS, Caddyfile (/vnc-proxy/*),
-#      Keycloak hostname, and HTTPS Private Registry trust (/etc/docker/certs.d).
-#   6. Start platform containers (`docker-compose.yml` + `docker-compose.images.yml`
-#      + `docker-compose.openstack.yml`), verify health checks, and idempotently
-#      push seed challenge images to the built-in HTTPS Private Registry.
+#      and Keycloak hostname.
+#   6. Start pure control-plane platform containers (`docker-compose.yml` +
+#      `docker-compose.images.yml` + `docker-compose.openstack.yml`), verify health
+#      checks, and optionally push seed challenge images to an OpenStack-side Harbor/OCI
+#      registry when --private-registry is explicitly supplied.
 # ==============================================================================
 
 SCRIPT_NAME=$(basename "$0")
@@ -75,8 +76,8 @@ Configuration (interactive if omitted unless --non-interactive is set):
   --custom-server-key <path>          Pre-issued server key (for --tls-mode custom-ca import)
   --openstack-novnc-upstream <url>    OpenStack noVNC proxy upstream URL (e.g. http://10.37.129.20:6080)
   --swift-enabled <true|false>        Enable OpenStack Swift storage mode (default: ${SWIFT_ENABLED})
-  --private-registry <host:port>      Built-in private registry endpoint (default: <public-host>:5000 over HTTPS,
-                                      or 127.0.0.1:5000 in http-lab mode)
+  --private-registry <host:port>      Optional OpenStack-side Harbor/OCI registry endpoint for pushing
+                                      bundled seed challenge images (e.g. harbor.openstack.internal)
   --docker-certs-dir <dir>            Docker CA trust base directory (default: ${DOCKER_CERTS_BASE_DIR})
 
 Execution Controls:
@@ -650,31 +651,20 @@ case "$KEYCLOAK_HOSTNAME_VAL" in
     ;;
 esac
 
-# Unified PRIVATE_REGISTRY & PRIVATE_REGISTRY_ENDPOINT (P0-4)
-if [[ -z "$PRIVATE_REGISTRY" ]]; then
-  if [[ "$TLS_MODE" == "http-lab" ]]; then
-    PRIVATE_REGISTRY="127.0.0.1:5000"
-  elif [[ "$PUBLIC_HOST_ONLY" == *:* ]]; then
-    PRIVATE_REGISTRY="[${PUBLIC_HOST_ONLY}]:5000"
+# Optional external/OpenStack-side Harbor/OCI registry target for seed pushes (no built-in platform registry)
+PRIVATE_REGISTRY_HOST=""
+if [[ -n "$PRIVATE_REGISTRY" ]]; then
+  if [[ "$PRIVATE_REGISTRY" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]{1,5})$ ]]; then
+    PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
+  elif [[ "$PRIVATE_REGISTRY" =~ ^([^:]+):([0-9]{1,5})$ ]]; then
+    PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
   else
-    PRIVATE_REGISTRY="${PUBLIC_HOST_ONLY}:5000"
+    PRIVATE_REGISTRY_HOST="$PRIVATE_REGISTRY"
   fi
 fi
 
-PRIVATE_REGISTRY_HOST=""
-if [[ "$PRIVATE_REGISTRY" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]{1,5})$ ]]; then
-  PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
-elif [[ "$PRIVATE_REGISTRY" =~ ^([^:]+):([0-9]{1,5})$ ]]; then
-  PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
-else
-  PRIVATE_REGISTRY_HOST="$PRIVATE_REGISTRY"
-fi
-
-# Build combined TLS SAN list (include PUBLIC_HOST_ONLY + PRIVATE_REGISTRY_HOST + optional --tls-san)
+# Build combined TLS SAN list (include PUBLIC_HOST_ONLY + optional --tls-san)
 COMBINED_TLS_SAN="$PUBLIC_HOST_ONLY"
-if [[ -n "$PRIVATE_REGISTRY_HOST" && "$PRIVATE_REGISTRY_HOST" != "$PUBLIC_HOST_ONLY" ]]; then
-  COMBINED_TLS_SAN="${COMBINED_TLS_SAN},${PRIVATE_REGISTRY_HOST}"
-fi
 if [[ -n "$TLS_SAN" ]]; then
   COMBINED_TLS_SAN="${COMBINED_TLS_SAN},${TLS_SAN}"
 fi
@@ -880,10 +870,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "  - Caddyfile target:         ${TARGET_CADDYFILE}"
   log_info "  - OpenStack noVNC upstream: ${OPENSTACK_NOVNC_UPSTREAM:-<disabled>} (route: /vnc-proxy/*)"
   log_info "  - Swift storage enabled:    ${SWIFT_ENABLED} (local fallback: TEACHING_ATTACHMENT_LOCAL_ROOT=${DATA_DIR%/}/attachments)"
-  log_info "  - Private registry target:  ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY} (bind=${PRIVATE_REGISTRY_BIND_ADDR})"
-  if [[ "$TLS_MODE" != "http-lab" ]]; then
-    log_info "  - Host Docker CA trust:     ${DOCKER_CERTS_BASE_DIR%/}/${PRIVATE_REGISTRY}/ca.crt"
-  fi
+  log_info "  - Container registry:       ${PRIVATE_REGISTRY:-<configured per OpenStack cloud account (Harbor on OpenStack side)>}"
   log_info "  - Provider mirror target:   ${TARGET_PROVIDER_MIRROR}"
   log_info "  - Platform image tarballs:"
   if [[ -d "${BUNDLE_DIR}/images" ]]; then
@@ -897,7 +884,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log_info "      IDENTITY_CREDENTIAL_ENCRYPTION_KEY, KEYCLOAK_ADMIN_CLIENT_SECRET, MCP_OIDC_CLIENT_SECRET,"
   log_info "      MCP_SMOKE_CLIENT_SECRET, MCP_SMOKE_OIDC_CLIENT_SECRET, OIDC_UNIFIED_CLIENT_SECRET,"
   log_info "      KEYCLOAK_PROVISIONER_CLIENT_SECRET, OIDC_MCP_DELEGATION_KEY, OIDC_MCP_BROKER_KEY"
-  log_info "  - Compose stack files (docker-compose.openstack.yml pins offline billing-worker & registry):"
+  log_info "  - Compose stack files (docker-compose.openstack.yml pins offline billing-worker; pure control-plane without built-in registry):"
   for cf in "${COMPOSE_FILES[@]}"; do
     if [[ -f "$cf" ]]; then
       log_info "      * ${cf} [present]"
@@ -905,10 +892,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
       log_info "      * ${cf} [missing - ensure OpenStack overlay branch is merged in deploy-dir]"
     fi
   done
-  if [[ "$SKIP_SEED_PUSH" -eq 0 && -d "${BUNDLE_DIR}/seed-images" ]]; then
+  if [[ "$SKIP_SEED_PUSH" -eq 0 && -n "$PRIVATE_REGISTRY" && -d "${BUNDLE_DIR}/seed-images" ]]; then
     log_info "  - Seed challenge images would be loaded and pushed to ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}"
   else
-    log_info "  - Seed challenge images push: skipped or none bundled"
+    log_info "  - Seed challenge images push: skipped (deploy Harbor on OpenStack side or pass --private-registry)"
   fi
   exit 0
 fi
@@ -932,7 +919,6 @@ mkdir -p \
   "$TARGET_PROVIDER_MIRROR" \
   "$TARGET_TLS_DIR" \
   "$TARGET_CADDY_DIR" \
-  "${DATA_DIR%/}/registry" \
   "${DATA_DIR%/}/attachments" \
   "${DATA_DIR%/}/backups" \
   "${DATA_DIR%/}/golden-images" \
@@ -1005,21 +991,17 @@ elif [[ "$TLS_MODE" == "custom-ca" ]]; then
   fi
   "$TLS_SCRIPT" "${tls_args[@]}"
 else
-  log_warn "TLS mode is 'http-lab'. Plain HTTP is intended ONLY for isolated lab testing; Private Registry is bound to 127.0.0.1 only."
+  log_warn "TLS mode is 'http-lab'. Plain HTTP is intended ONLY for isolated lab testing."
 fi
 
-# Install ca.crt into host Docker trust store for HTTPS Private Registry (P0-4)
-if [[ "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DIR}/ca.crt" ]]; then
+# Install ca.crt into host Docker trust store only when an external registry endpoint is explicitly targeted
+if [[ -n "$PRIVATE_REGISTRY" && "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DIR}/ca.crt" ]]; then
   HOST_DOCKER_CERT_DIR="${DOCKER_CERTS_BASE_DIR%/}/${PRIVATE_REGISTRY}"
   if mkdir -p "$HOST_DOCKER_CERT_DIR" 2>/dev/null && install -m 0644 "${TARGET_TLS_DIR}/ca.crt" "${HOST_DOCKER_CERT_DIR}/ca.crt" 2>/dev/null; then
     log_info "Installed internal CA into Docker trust store: ${HOST_DOCKER_CERT_DIR}/ca.crt"
   else
     log_warn "Could not write ${HOST_DOCKER_CERT_DIR}/ca.crt (run as root or pass --docker-certs-dir)."
     log_warn "Manual command: sudo install -D -m 0644 ${TARGET_TLS_DIR}/ca.crt ${HOST_DOCKER_CERT_DIR}/ca.crt"
-    if [[ "$SKIP_SEED_PUSH" -eq 0 ]]; then
-      log_err "Docker CA trust is required before pushing seed images to https://${PRIVATE_REGISTRY}."
-      exit 1
-    fi
   fi
 fi
 
@@ -1072,13 +1054,6 @@ else
 
   # Never activate quick-tunnel (cloudflared) in offline deployments (P0-3)
   COMPOSE_PROFILES_VAL="direct-tls"
-
-  REGISTRY_TLS_CERT=""
-  REGISTRY_TLS_KEY=""
-  if [[ "$TLS_MODE" != "http-lab" ]]; then
-    REGISTRY_TLS_CERT="/certs/fullchain.pem"
-    REGISTRY_TLS_KEY="/certs/server.key"
-  fi
 
   ENV_TMP="${DEPLOY_DIR%/}/.env.tmp.$$"
   (
@@ -1197,13 +1172,11 @@ BILLING_SYNC_INTERVAL_MS=21600000
 OPENSTACK_NOVNC_UPSTREAM=${OPENSTACK_NOVNC_UPSTREAM}
 OPENSTACK_NOVNC_PUBLIC_BASE_URL=${NOVNC_PUBLIC_BASE_URL}
 
-PRIVATE_REGISTRY_SCHEME=${PRIVATE_REGISTRY_SCHEME}
-PRIVATE_REGISTRY_BIND_ADDRESS=${PRIVATE_REGISTRY_BIND_ADDR}
-PRIVATE_REGISTRY_PORT=5000
-PRIVATE_REGISTRY_DATA_DIR=${DATA_DIR%/}/registry
-PRIVATE_REGISTRY_ENDPOINT=${PRIVATE_REGISTRY}
-REGISTRY_HTTP_TLS_CERTIFICATE=${REGISTRY_TLS_CERT}
-REGISTRY_HTTP_TLS_KEY=${REGISTRY_TLS_KEY}
+# Container registries (Harbor + Swift / OCI) live on the OpenStack side and are configured per OpenStack cloud account.
+OPENSTACK_REGISTRY_URL=
+OPENSTACK_PRIVATE_REGISTRY_PULL_HOST=
+OPENSTACK_REGISTRY_USERNAME=
+OPENSTACK_REGISTRY_PASSWORD=
 
 OPENSTACK_SWIFT_ENABLED=${SWIFT_ENABLED}
 TEACHING_ATTACHMENT_STORAGE=${ATTACHMENT_STORAGE}
@@ -1254,7 +1227,6 @@ verify_required_docker_images() {
     "cyber-range-web:${IMAGE_TAG}"
     "cyber-range-mcp:${IMAGE_TAG}"
     "caddy:2.10-alpine"
-    "registry:2"
   )
   local missing=0
   local img
@@ -1275,7 +1247,7 @@ if [[ "$SKIP_START" -eq 0 ]]; then
   for cf in "${COMPOSE_FILES[@]}"; do
     if [[ ! -f "$cf" ]]; then
       log_err "Required compose file missing: ${cf}"
-      log_err "Ensure --deploy-dir points to deploy/current-system with docker-compose.openstack.yml (which pins billing-worker and registry offline)."
+      log_err "Ensure --deploy-dir points to deploy/current-system with docker-compose.openstack.yml (which pins billing-worker offline)."
       exit 1
     fi
   done
@@ -1666,8 +1638,8 @@ else
   log_info "Skipping Docker Compose startup (--skip-start)."
 fi
 
-# 8. Idempotently load and push seed challenge images to built-in HTTPS Private Registry (P0-4)
-if [[ "$SKIP_SEED_PUSH" -eq 0 && -d "${BUNDLE_DIR}/seed-images" ]]; then
+# 8. Optional seed challenge image push when --private-registry targets an OpenStack-side Harbor/OCI registry
+if [[ "$SKIP_SEED_PUSH" -eq 0 && -n "$PRIVATE_REGISTRY" && -d "${BUNDLE_DIR}/seed-images" ]]; then
   seed_archives=()
   while IFS= read -r sa; do
     [[ -n "$sa" ]] && seed_archives+=("$sa")
@@ -1708,10 +1680,14 @@ else
 fi
 
 log_info "Installation complete."
-log_info "  - Platform URL:     ${PUBLIC_ORIGIN}"
-log_info "  - Keycloak Issuer:  ${KEYCLOAK_ORIGIN}/realms/cyber-range"
-log_info "  - Private Registry: ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}"
-log_info "  - Environment:      ${TARGET_ENV_FILE} (mode 0600)"
+log_info "  - Platform URL:       ${PUBLIC_ORIGIN}"
+log_info "  - Keycloak Issuer:    ${KEYCLOAK_ORIGIN}/realms/cyber-range"
+if [[ -n "$PRIVATE_REGISTRY" ]]; then
+  log_info "  - Seed Registry:      ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}"
+else
+  log_info "  - Container Registry: Configure OpenStack-side Harbor per cloud account in Platform Settings"
+fi
+log_info "  - Environment:        ${TARGET_ENV_FILE} (mode 0600)"
 if [[ "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DIR}/ca.crt" ]]; then
   log_info "  - Internal Root CA: ${TARGET_TLS_DIR}/ca.crt (distribute to client browsers and container hosts)"
 fi

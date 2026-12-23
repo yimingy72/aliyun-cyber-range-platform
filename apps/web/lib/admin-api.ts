@@ -72,6 +72,8 @@ import type {
   OpenStackDiscoveryPayload,
   OpenStackPricingListResponse,
   OpenStackPricingVersion,
+  OpenStackRegistryTestInput,
+  OpenStackRegistryTestResult,
   OpenStackSloSegmentsStatusPayload,
   OpenStackSloSegmentUrlPayload,
   PlatformImageOpenStackPropertiesPayload,
@@ -1432,6 +1434,14 @@ export async function testSavedOpenStackConnection(apiBaseUrl: string, token: st
   return readJson<OpenStackConnectionTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/test-connection`, {
     method: 'POST',
     headers: createAdminHeaders(token),
+  }));
+}
+
+export async function testOpenStackRegistryConnection(apiBaseUrl: string, token: string, payload: OpenStackRegistryTestInput) {
+  return readJson<OpenStackRegistryTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/test-registry`, {
+    method: 'POST',
+    headers: createAdminHeaders(token, null),
+    body: JSON.stringify(payload),
   }));
 }
 

@@ -1,6 +1,10 @@
 import { verifyOpenStackAccountIdentity } from './openstack-account-client';
 import { OpenStackRequestError } from './openstack-client';
 import type { SystemCloudAccountContext } from './system-config.service';
+import {
+  ContainerRegistryClient,
+  resolveWorkspaceContainerRegistryConfig,
+} from '../container-runtime/container-registry-client';
 
 export const DEFAULT_OPENSTACK_QUOTA_ALERT_THRESHOLD = 0.85;
 export const DEFAULT_OPENSTACK_HEALTH_TIMEOUT_MS = 4_000;
@@ -136,8 +140,8 @@ export async function probeOpenStackWorkspaceHealth(
     return { regionId, keystoneAvailable: false, swiftConfigured: false, checks };
   }
 
-  // 2-6. Parallel probes for Nova, Neutron, Glance, Cinder, and optional Swift so blackhole endpoints cannot stall patrol leases.
-  const [novaChecks, neutronChecks, glanceChecks, cinderChecks, swiftProbe] = await Promise.all([
+  // 2-7. Parallel probes for Nova, Neutron, Glance, Cinder, optional Swift, and optional Harbor/OCI Registry.
+  const [novaChecks, neutronChecks, glanceChecks, cinderChecks, swiftProbe, registryChecks] = await Promise.all([
     // 2. Nova Compute + Compute Quota (vCPU / RAM / Instances)
     (async (): Promise<OpenStackHealthCheckItem[]> => {
       try {
@@ -326,8 +330,46 @@ export async function probeOpenStackWorkspaceHealth(
         };
       }
     })(),
+
+    // 7. Optional per-workspace Harbor / OCI Container Registry
+    (async (): Promise<OpenStackHealthCheckItem[]> => {
+      if (!account.providerConfig?.containerRegistry?.url?.trim()) {
+        return [];
+      }
+      try {
+        const regConfig = resolveWorkspaceContainerRegistryConfig(account);
+        if (regConfig.source !== 'workspace' || !regConfig.url) {
+          return [];
+        }
+        const client = new ContainerRegistryClient(regConfig, { timeoutMs });
+        const result = await client.testConnection();
+        return [
+          {
+            resourceId: 'openstack-health:endpoint:container_registry',
+            category: 'endpoint',
+            component: 'container_registry',
+            status: 'ok',
+            reason: result.message,
+          },
+        ];
+      } catch (error) {
+        const reason =
+          error instanceof Error && error.message
+            ? error.message
+            : `容器镜像仓库不可用（${safeOpenStackCode(error)}）。`;
+        return [
+          {
+            resourceId: 'openstack-health:endpoint:container_registry',
+            category: 'endpoint',
+            component: 'container_registry',
+            status: 'alert',
+            reason,
+          },
+        ];
+      }
+    })(),
   ]);
 
-  checks.push(...novaChecks, ...neutronChecks, ...glanceChecks, ...cinderChecks, ...swiftProbe.checks);
+  checks.push(...novaChecks, ...neutronChecks, ...glanceChecks, ...cinderChecks, ...swiftProbe.checks, ...registryChecks);
   return { regionId, keystoneAvailable: true, swiftConfigured: swiftProbe.configured, checks };
 }

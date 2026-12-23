@@ -23,6 +23,33 @@ export type OpenStackContainerHostPoolConfig = {
   registryCaCertPem?: string;
 };
 export type OpenStackTargetAccessMode = 'direct_fip' | 'platform_port_mapping';
+export type OpenStackContainerRegistryType = 'harbor' | 'oci_registry';
+export type OpenStackContainerRegistryConfig = {
+  type?: OpenStackContainerRegistryType;
+  url?: string;
+  pullHost?: string;
+  project?: string;
+  username?: string;
+  password?: string;
+  hasPassword?: boolean;
+  caCertPem?: string;
+  insecureSkipVerify?: boolean;
+};
+export type OpenStackRegistryTestInput = {
+  containerRegistry: OpenStackContainerRegistryConfig;
+  cloudWorkspaceId?: string;
+  cloudAccountContextId?: string;
+};
+export type OpenStackRegistryTestResult = {
+  ok: true;
+  type: OpenStackContainerRegistryType;
+  url: string;
+  pullHost: string;
+  project?: string;
+  version?: string;
+  repositoryCount?: number;
+  message: string;
+};
 export type PlatformPortMappingResourceType = 'single_vm' | 'single_container' | 'range_dnat' | 'range_vm';
 export type PlatformAccessEntry = {
   id: string;
@@ -59,6 +86,7 @@ export type OpenStackProviderConfig = {
   swiftPublicBaseUrl?: string;
   swiftBrowserDirect?: boolean;
   containerHostPool?: OpenStackContainerHostPoolConfig;
+  containerRegistry?: OpenStackContainerRegistryConfig;
   dnsNameservers?: string[];
   bootFromVolume?: boolean;
   endpointInterface?: 'public' | 'internal';
@@ -201,6 +229,11 @@ export type OpenStackContainerImage = {
 
 export type OpenStackContainerImageListResponse = {
   registryUrl: string;
+  pullHost?: string;
+  registryType?: OpenStackContainerRegistryType;
+  harborUrl?: string | null;
+  project?: string | null;
+  configured?: boolean;
   items: OpenStackContainerImage[];
 };
 
@@ -851,6 +884,7 @@ export type PlatformApiClientLike = {
   packSingleInstanceImage(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
   testOpenStackConnection?(payload: OpenStackConnectionTestInput): Promise<OpenStackConnectionTestResult>;
   testSavedOpenStackConnection?(contextId: string): Promise<OpenStackConnectionTestResult>;
+  testOpenStackRegistryConnection?(payload: OpenStackRegistryTestInput): Promise<OpenStackRegistryTestResult>;
   discoverOpenStackResources?(payload: OpenStackDiscoverInput): Promise<OpenStackDiscoveryPayload>;
   getOpenStackPricing?(): Promise<OpenStackPricingListResponse>;
   createOpenStackPricingVersion?(payload: CreateOpenStackPricingVersionInput, operation?: OperationRequest): Promise<OpenStackPricingVersion>;

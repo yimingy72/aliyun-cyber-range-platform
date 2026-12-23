@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ExternalLink, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   deleteOpenStackContainerImage,
   fetchOpenStackContainerImages,
@@ -45,6 +45,19 @@ function formatBytes(raw?: string | null) {
   return `${bytes} B`;
 }
 
+function toSafeHarborExternalUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function OpenStackContainerImagesView({
   apiBaseUrl,
   token,
@@ -56,6 +69,7 @@ export function OpenStackContainerImagesView({
   canSync,
   canManagePlatform,
   currentUserId,
+  workspaceHarborUrl,
   logout,
 }: {
   apiBaseUrl: string;
@@ -68,11 +82,14 @@ export function OpenStackContainerImagesView({
   canSync: boolean;
   canManagePlatform?: boolean;
   currentUserId?: string | null;
+  workspaceHarborUrl?: string | null;
   logout: () => void;
 }) {
   const allowPlatformManage = canManagePlatform ?? canSync;
   const [items, setItems] = useState<OpenStackContainerImage[]>([]);
   const [registryUrl, setRegistryUrl] = useState('');
+  const [harborUrl, setHarborUrl] = useState<string | null>(workspaceHarborUrl ?? null);
+  const [registryConfigured, setRegistryConfigured] = useState<boolean>(true);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
@@ -102,6 +119,12 @@ export function OpenStackContainerImagesView({
       const response = await fetchOpenStackContainerImages(apiBaseUrl, token);
       setItems(response.items);
       setRegistryUrl(response.registryUrl);
+      if (response.harborUrl !== undefined) {
+        setHarborUrl(response.harborUrl);
+      } else if (workspaceHarborUrl !== undefined) {
+        setHarborUrl(workspaceHarborUrl);
+      }
+      setRegistryConfigured(response.configured !== false);
     } catch (failure) {
       if (isUnauthorizedAdminError(failure)) {
         logout();
@@ -212,8 +235,18 @@ export function OpenStackContainerImagesView({
   const showActionsColumn = canDelete && !readOnly && (allowPlatformManage || filtered.some(canDeleteItem));
   const columns = showActionsColumn ? CONTAINER_IMAGE_COLUMNS : CONTAINER_IMAGE_COLUMNS.filter(c => c.id !== 'actions');
 
+  const safeHarborUrl = toSafeHarborExternalUrl(harborUrl ?? workspaceHarborUrl);
+
   const toolbarActions = (
     <div className="flex flex-wrap items-center gap-2">
+      {safeHarborUrl ? (
+        <Button asChild size="sm" variant="outline">
+          <a href={safeHarborUrl} target="_blank" rel="noopener noreferrer">
+            <ExternalLink aria-hidden="true" className="size-3.5" />
+            打开 Harbor
+          </a>
+        </Button>
+      ) : null}
       {canSync && !readOnly ? (
         <Button type="button" size="sm" variant="outline" disabled={syncing} onClick={() => void handleSync()}>
           <RefreshCw aria-hidden="true" className={syncing ? 'size-3.5 animate-spin' : 'size-3.5'} />
@@ -269,9 +302,11 @@ export function OpenStackContainerImagesView({
                 variant="empty"
                 title={normalized ? '没有匹配的容器镜像' : '暂无容器镜像'}
                 description={
-                  registryUrl
-                    ? `内置 Registry：${registryUrl}，可点击“同步 Registry”或“登记容器镜像”。`
-                    : '可点击“同步 Registry”或手动登记容器镜像。'
+                  !registryConfigured
+                    ? '当前 OpenStack 账号尚未配置容器镜像仓库，请先在基础配置中填写 Harbor / OCI 仓库地址。'
+                    : registryUrl
+                      ? `当前仓库：${registryUrl}，可点击“同步 Registry”或“登记容器镜像”。`
+                      : '可点击“同步 Registry”或手动登记容器镜像。'
                 }
               />
             ) : (

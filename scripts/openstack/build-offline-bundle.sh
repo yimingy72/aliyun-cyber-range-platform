@@ -15,7 +15,7 @@ set -euo pipefail
 #      - cyber-range-web:<image-tag>
 #      - cyber-range-mcp:<image-tag>
 #      - caddy:2.10-alpine
-#      - registry:2
+#      (Container image registry / Harbor lives on the OpenStack side; see scripts/openstack/harbor/)
 #   2. OpenTofu terraform-provider-openstack/openstack v3.5.1 (linux_amd64)
 #      offline provider mirror zip + .sha256
 #   3. Optional container-host golden image (.qcow2) + .sha256 (embedded or external ref)
@@ -290,7 +290,6 @@ CORE_IMAGES=(
   "cyber-range-web.tar|cyber-range-web:${IMAGE_TAG}"
   "cyber-range-mcp.tar|cyber-range-mcp:${IMAGE_TAG}"
   "caddy-2.10-alpine.tar|caddy:2.10-alpine"
-  "registry-2.tar|registry:2"
 )
 
 if [[ "$INCLUDE_UPSTREAM_KEYCLOAK" -eq 1 ]]; then

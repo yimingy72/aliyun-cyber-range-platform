@@ -39,6 +39,10 @@ import {
   resolveRegistryPullHost,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
+import {
+  buildDockerRegistryAuth,
+  resolveWorkspaceContainerRegistryConfig,
+} from './container-registry-client';
 
 export function readPemFromEnvOrFile(pemEnvVar: string, pathEnvVar: string): string {
   const inline = process.env[pemEnvVar]?.trim();
@@ -139,10 +143,26 @@ export function resolveContainerHostBootTimeoutMs(
 
 export function mergeWorkspaceContainerHostInfrastructure(
   baseInfra: PoolInfrastructureContract | undefined,
-  account: Pick<SystemCloudAccountContext, 'providerConfig' | 'defaultZoneId'>,
+  account: Pick<SystemCloudAccountContext, 'providerConfig' | 'defaultZoneId'> & {
+    provider?: string;
+    accountUid?: string | null;
+  },
   env: NodeJS.ProcessEnv = process.env,
-): { infrastructure: PoolInfrastructureContract; privateRegistryPullHost?: string } {
+): {
+  infrastructure: PoolInfrastructureContract;
+  privateRegistryPullHost?: string;
+  registryProject?: string;
+  registryAuth?: DockerRegistryAuth;
+} {
   const poolCfg: OpenStackContainerHostPoolConfig | undefined = account.providerConfig?.containerHostPool;
+  const workspaceRegistry = resolveWorkspaceContainerRegistryConfig(
+    {
+      provider: account.provider ?? 'openstack',
+      accountUid: account.accountUid,
+      providerConfig: account.providerConfig,
+    },
+    env,
+  );
   const dockerTlsCaCertPem =
     baseInfra?.dockerTlsCaCertPem?.trim() ||
     readPemFromEnvOrFile('OPENSTACK_DOCKER_CA_CERT_PEM', 'OPENSTACK_DOCKER_CA_CERT_PATH');
@@ -166,11 +186,32 @@ export function mergeWorkspaceContainerHostInfrastructure(
     (Number.parseInt(env.OPENSTACK_CONTAINER_DOCKER_MTU ?? '1450', 10) || 1450);
 
   const privateRegistryPullHost =
+    (workspaceRegistry.source === 'workspace' && workspaceRegistry.pullHost) ||
     poolCfg?.registryPullHost?.trim() ||
     baseInfra?.privateRegistryEndpoint?.trim() ||
+    (workspaceRegistry.pullHost || undefined) ||
     resolveConfiguredRegistryPullHost(env) ||
     env.OPENSTACK_CONTAINER_REGISTRY_ENDPOINT?.trim() ||
     undefined;
+
+  const resolvedRegistryCaCertPem =
+    (workspaceRegistry.source === 'workspace' && workspaceRegistry.caCertPem) ||
+    poolCfg?.registryCaCertPem?.trim() ||
+    baseInfra?.privateRegistryCaCertPem?.trim() ||
+    workspaceRegistry.caCertPem ||
+    envRegistryCaCertPem ||
+    undefined;
+
+  const privateRegistryInsecure =
+    workspaceRegistry.source === 'workspace'
+      ? workspaceRegistry.insecureSkipVerify
+      : Boolean(baseInfra?.privateRegistryInsecure);
+
+  const registryAuth = buildDockerRegistryAuth(
+    privateRegistryPullHost
+      ? { ...workspaceRegistry, pullHost: privateRegistryPullHost }
+      : workspaceRegistry,
+  );
 
   const platformSourceCidrs =
     poolCfg?.platformSourceCidrs?.length
@@ -266,19 +307,15 @@ export function mergeWorkspaceContainerHostInfrastructure(
       undefined,
     ...(platformSourceCidrs?.length ? { platformSourceCidrs } : {}),
     ...(privateRegistryPullHost ? { privateRegistryEndpoint: privateRegistryPullHost } : {}),
-    ...((poolCfg?.registryCaCertPem?.trim() || baseInfra?.privateRegistryCaCertPem?.trim() || envRegistryCaCertPem)
-      ? {
-          privateRegistryCaCertPem:
-            poolCfg?.registryCaCertPem?.trim() ||
-            baseInfra?.privateRegistryCaCertPem?.trim() ||
-            envRegistryCaCertPem,
-        }
-      : {}),
+    ...(resolvedRegistryCaCertPem ? { privateRegistryCaCertPem: resolvedRegistryCaCertPem } : {}),
+    ...(privateRegistryInsecure ? { privateRegistryInsecure: true } : {}),
   };
 
   return {
     infrastructure,
     ...(privateRegistryPullHost ? { privateRegistryPullHost } : {}),
+    ...(workspaceRegistry.project ? { registryProject: workspaceRegistry.project } : {}),
+    ...(registryAuth ? { registryAuth } : {}),
   };
 }
 
@@ -300,6 +337,7 @@ function buildContainerHostCloudInitUserData(input: {
   controlPlaneCidrs?: string[];
   privateRegistryEndpoint?: string;
   privateRegistryCaCertPem?: string;
+  privateRegistryInsecure?: boolean;
 }): string {
   const indentedCa = input.dockerTlsCaCertPem
     .trim()
@@ -370,12 +408,15 @@ function buildContainerHostCloudInitUserData(input: {
     'shred -u "$RESP_FILE" 2>/dev/null || rm -f "$RESP_FILE"',
     'USERNS_JSON=""',
     'if [ "${DOCKER_USERNS_REMAP:-false}" = "true" ]; then USERNS_JSON="\\"userns-remap\\": \\"default\\","; fi',
+    'INSECURE_REG_JSON=""',
+    'if [ -n "${DOCKER_INSECURE_REGISTRY:-}" ]; then INSECURE_REG_JSON="\\"insecure-registries\\": [\\"${DOCKER_INSECURE_REGISTRY}\\"],"; fi',
     'cat >/etc/docker/daemon.json <<DEOF',
     '{',
     '  "data-root": "/var/lib/docker",',
     '  "storage-driver": "overlay2",',
     '  "mtu": ${DOCKER_MTU:-1450},',
     '  $USERNS_JSON',
+    '  $INSECURE_REG_JSON',
     '  "hosts": ["unix:///var/run/docker.sock", "tcp://$MGMT_IP:${DOCKER_TLS_PORT:-2376}"],',
     '  "tls": true,',
     '  "tlsverify": true,',
@@ -420,6 +461,14 @@ function buildContainerHostCloudInitUserData(input: {
     .map((line) => `      ${line}`)
     .join('\n');
 
+  const sanitizedRegistryEndpoint = input.privateRegistryEndpoint
+    ?.trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
+  const safeRegistryEndpoint =
+    sanitizedRegistryEndpoint && /^[A-Za-z0-9._-]+(?::\d+)?$/.test(sanitizedRegistryEndpoint)
+      ? sanitizedRegistryEndpoint
+      : '';
   const lines = [
     '#cloud-config',
     'write_files:',
@@ -455,6 +504,9 @@ function buildContainerHostCloudInitUserData(input: {
     `      DOCKER_TLS_PORT="${input.dockerTlsPort}"`,
     `      DOCKER_MTU="${input.dockerMtu}"`,
     `      DOCKER_USERNS_REMAP="${input.usernsRemapRequired ? 'true' : 'false'}"`,
+    ...(input.privateRegistryInsecure && safeRegistryEndpoint
+      ? [`      DOCKER_INSECURE_REGISTRY="${safeRegistryEndpoint}"`]
+      : []),
   ];
   const runcmd: string[] = [];
   if (input.privateRegistryCaCertPem?.trim()) {
@@ -464,21 +516,18 @@ function buildContainerHostCloudInitUserData(input: {
       .map((line) => `      ${line}`)
       .join('\n');
     lines.push(
-      '  - path: /usr/local/share/ca-certificates/cyber-range-platform-ca.crt',
+      '  - path: /usr/local/share/ca-certificates/cyber-range-registry-ca.crt',
       '    permissions: "0644"',
       '    content: |',
       indentedRegCa,
     );
-    if (input.privateRegistryEndpoint?.trim()) {
-      const sanitizedEndpoint = input.privateRegistryEndpoint.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-      if (/^[A-Za-z0-9._-]+(?::\d+)?$/.test(sanitizedEndpoint)) {
-        lines.push(
-          `  - path: /etc/docker/certs.d/${sanitizedEndpoint}/ca.crt`,
-          '    permissions: "0644"',
-          '    content: |',
-          indentedRegCa,
-        );
-      }
+    if (safeRegistryEndpoint) {
+      lines.push(
+        `  - path: /etc/docker/certs.d/${safeRegistryEndpoint}/ca.crt`,
+        '    permissions: "0644"',
+        '    content: |',
+        indentedRegCa,
+      );
     }
     runcmd.push('  - [ "update-ca-certificates" ]');
   }
@@ -522,7 +571,15 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
   async resolveWorkspaceRuntimeConfig(
     cloudWorkspaceId?: string,
     baseInfrastructure?: PoolInfrastructureContract,
-  ): Promise<{ infrastructure?: PoolInfrastructureContract; privateRegistryPullHost?: string } | undefined> {
+  ): Promise<
+    | {
+        infrastructure?: PoolInfrastructureContract;
+        privateRegistryPullHost?: string;
+        registryProject?: string;
+        registryAuth?: DockerRegistryAuth;
+      }
+    | undefined
+  > {
     if (!this.systemConfig) return undefined;
     try {
       const account = await this.resolveAccountContext(cloudWorkspaceId);
@@ -1033,6 +1090,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
         ],
         privateRegistryEndpoint: infra.privateRegistryEndpoint,
         privateRegistryCaCertPem: infra.privateRegistryCaCertPem,
+        privateRegistryInsecure: infra.privateRegistryInsecure,
       });
       assertNoPrivateKeyInCloudInit(userData);
       userDataBase64 = Buffer.from(userData, 'utf8').toString('base64');
@@ -1291,15 +1349,25 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     });
   }
 
-  private resolveMaintenanceHelperConfig(host?: ContainerHostRecord): { image: string; registryAuth?: DockerRegistryAuth } {
+  private async resolveMaintenanceHelperConfig(
+    host?: ContainerHostRecord,
+  ): Promise<{ image: string; registryAuth?: DockerRegistryAuth }> {
     const rawImage = process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20';
-    const pullHost = host?.registryPullHost || resolveRegistryPullHost();
+    const account = host?.cloudWorkspaceId
+      ? await this.resolveAccountContext(host.cloudWorkspaceId).catch(() => null)
+      : null;
+    const workspaceReg = resolveWorkspaceContainerRegistryConfig(account);
+    const pullHost =
+      host?.registryPullHost ||
+      workspaceReg.pullHost ||
+      resolveRegistryPullHost();
     const image = rewritePrivateRegistryImageRef(rawImage, { pullHost });
-    const username = process.env.OPENSTACK_REGISTRY_USERNAME?.trim();
-    const password = process.env.OPENSTACK_REGISTRY_PASSWORD?.trim();
+    const registryAuth = buildDockerRegistryAuth(
+      pullHost ? { ...workspaceReg, pullHost } : workspaceReg,
+    );
     return {
       image,
-      ...(username && password && pullHost ? { registryAuth: { username, password, serveraddress: pullHost } } : {}),
+      ...(registryAuth ? { registryAuth } : {}),
     };
   }
 
@@ -1309,7 +1377,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       throw new Error(`Invalid MAC address "${macAddress}" for ipvlan parent resolution.`);
     }
     const mtuArg = mtu && Number.isInteger(mtu) ? String(mtu) : '';
-    const helper = this.resolveMaintenanceHelperConfig(host);
+    const helper = await this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       const cmd = `for i in 1 2 3 4 5 6 7 8 9 10; do DEV=$(chroot /host /usr/local/sbin/cyber-range-prepare-ipvlan-parent.sh '${safeMac}' '${mtuArg}' 2>/dev/null) && [ -n "$DEV" ] && { echo "$DEV"; exit 0; }; sleep 1; done; exit 1`;
@@ -1334,7 +1402,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     guard: PlannedParentNetdevGuard,
   ): Promise<void> {
     const scriptB64 = Buffer.from(guard.renderApplyScript(linuxInterfaceName), 'utf8').toString('base64');
-    const helper = this.resolveMaintenanceHelperConfig(host);
+    const helper = await this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       const res = await docker.runHostMaintenanceCommand({
@@ -1355,7 +1423,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     _linuxInterfaceName: string,
     guard: PlannedParentNetdevGuard,
   ): Promise<void> {
-    const helper = this.resolveMaintenanceHelperConfig(host);
+    const helper = await this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       await docker.runHostMaintenanceCommand({
@@ -1377,7 +1445,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       throw new Error(`Invalid container PID ${containerPid}`);
     }
     const scriptB64 = Buffer.from(policy.applyScript, 'utf8').toString('base64');
-    const helper = this.resolveMaintenanceHelperConfig(host);
+    const helper = await this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       const res = await docker.runHostMaintenanceCommand({
@@ -1399,7 +1467,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     policy: PlannedContainerNftablesPolicy,
   ): Promise<void> {
     if (!Number.isInteger(containerPid) || containerPid <= 1) return;
-    const helper = this.resolveMaintenanceHelperConfig(host);
+    const helper = await this.resolveMaintenanceHelperConfig(host);
     const docker = this.createHostMtlsClient(host);
     try {
       await docker.runHostMaintenanceCommand({

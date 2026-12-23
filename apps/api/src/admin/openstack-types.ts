@@ -3,6 +3,23 @@ import { createHash } from 'node:crypto';
 export type OpenStackAuthType = 'application_credential' | 'password';
 export type OpenStackEndpointInterface = 'public' | 'internal';
 export type OpenStackTargetAccessMode = 'direct_fip' | 'platform_port_mapping';
+export type OpenStackContainerRegistryType = 'harbor' | 'oci_registry';
+
+export type OpenStackContainerRegistryConfig = {
+  type?: OpenStackContainerRegistryType;
+  url?: string;
+  pullHost?: string;
+  project?: string;
+  username?: string;
+  /** Write-only on input; NEVER returned in API responses or logs. */
+  password?: string;
+  /** Encrypted at rest in DB JSON; NEVER returned in API responses or logs. */
+  encryptedPassword?: string;
+  /** Read-only indicator returned in API responses. */
+  hasPassword?: boolean;
+  caCertPem?: string;
+  insecureSkipVerify?: boolean;
+};
 
 export type OpenStackEndpointOverrideKey =
   | 'identity'
@@ -46,6 +63,7 @@ export type OpenStackProviderConfig = {
   swiftPublicBaseUrl?: string;
   swiftBrowserDirect?: boolean;
   containerHostPool?: OpenStackContainerHostPoolConfig;
+  containerRegistry?: OpenStackContainerRegistryConfig;
   dnsNameservers?: string[];
   bootFromVolume?: boolean;
   endpointInterface?: OpenStackEndpointInterface;
@@ -641,6 +659,187 @@ export function normalizeContainerHostBootstrapEndpointUrl(raw: string): string 
   return normalized;
 }
 
+const CONTAINER_REGISTRY_PROJECT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const SHELL_META_OR_CONTROL_PATTERN = /[\r\n\t\0;|&$`"'<>\\]/;
+
+export function normalizeContainerRegistryUrl(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error('容器镜像仓库地址（containerRegistry.url）必须是字符串');
+  }
+  if (SHELL_META_OR_CONTROL_PATTERN.test(raw)) {
+    throw new Error('容器镜像仓库地址包含非法控制字符或特殊字符');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    throw new Error('容器镜像仓库地址不能为空且不能包含空白字符');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('容器镜像仓库地址必须是合法的 HTTP 或 HTTPS URL（如 https://harbor.example.internal）');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('容器镜像仓库地址仅支持 http:// 或 https:// 协议');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('容器镜像仓库地址禁止内嵌用户名或密码，请使用独立的用户名/密码字段');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('容器镜像仓库地址不能包含查询参数或锚点');
+  }
+  if (isForbiddenRemoteEndpointHost(parsed.hostname)) {
+    throw new Error(
+      '容器镜像仓库地址禁止指向回环地址、链路本地/云元数据地址（169.254.169.254）或容器内部短名（如 localhost / 127.0.0.1 / registry）',
+    );
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${pathname}`;
+}
+
+export function normalizeContainerRegistryProject(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error('容器镜像仓库默认项目名（containerRegistry.project）必须是字符串');
+  }
+  if (SHELL_META_OR_CONTROL_PATTERN.test(raw)) {
+    throw new Error('容器镜像仓库默认项目名包含非法字符');
+  }
+  const trimmed = raw.trim();
+  if (!CONTAINER_REGISTRY_PROJECT_PATTERN.test(trimmed)) {
+    throw new Error('容器镜像仓库默认项目名仅允许小写字母、数字和 ._-（1-63 位且以小写字母或数字开头）');
+  }
+  return trimmed;
+}
+
+export function sanitizeOpenStackContainerRegistryConfig(
+  raw: unknown,
+): OpenStackContainerRegistryConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('OpenStack providerConfig.containerRegistry 必须是对象');
+  }
+  const input = raw as Record<string, unknown>;
+  const readOptStr = (key: string, maxLength = 256): string | undefined => {
+    const val = input[key];
+    if (val === undefined || val === null || val === '') return undefined;
+    if (typeof val !== 'string') throw new Error(`containerRegistry.${key} 必须是字符串`);
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.length > maxLength) throw new Error(`containerRegistry.${key} 超过最大长度限制`);
+    return trimmed;
+  };
+
+  let type: OpenStackContainerRegistryType = 'harbor';
+  if (input.type !== undefined && input.type !== null && input.type !== '') {
+    if (input.type !== 'harbor' && input.type !== 'oci_registry') {
+      throw new Error('containerRegistry.type 必须是 harbor 或 oci_registry');
+    }
+    type = input.type;
+  }
+
+  const rawUrl = readOptStr('url', 512);
+  const rawPullHost = readOptStr('pullHost', 256);
+  const rawProject = readOptStr('project', 64);
+  const username = readOptStr('username', 128);
+  const rawPassword =
+    typeof input.password === 'string' && input.password !== '' && input.password !== '********'
+      ? input.password
+      : undefined;
+  if (input.password !== undefined && input.password !== null && typeof input.password !== 'string') {
+    throw new Error('containerRegistry.password 必须是字符串');
+  }
+  if (rawPassword && (rawPassword.length > 256 || /[\r\n\0]/.test(rawPassword))) {
+    throw new Error('containerRegistry.password 长度超限或包含非法换行符');
+  }
+  // Harbor robot accounts legitimately use `$` and `+` (e.g. `robot$cyber-range+platform`).
+  if (username && /[\r\n\t\0\s;|&`"'<>\\]/.test(username)) {
+    throw new Error('containerRegistry.username 包含非法控制字符或特殊字符');
+  }
+
+  const caCertPem = readOptStr('caCertPem', 32_768);
+  if (caCertPem && !/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(caCertPem)) {
+    throw new Error('containerRegistry.caCertPem 必须是有效的 PEM 证书');
+  }
+
+  let insecureSkipVerify: boolean | undefined;
+  if (input.insecureSkipVerify !== undefined) {
+    if (typeof input.insecureSkipVerify !== 'boolean') {
+      throw new Error('containerRegistry.insecureSkipVerify 必须是布尔值');
+    }
+    insecureSkipVerify = input.insecureSkipVerify;
+  }
+
+  // If no URL is provided, treat empty registry config as cleared/absent.
+  if (!rawUrl) {
+    if (rawPullHost || rawProject || username || rawPassword || caCertPem) {
+      throw new Error('配置容器镜像仓库时必须填写仓库地址（containerRegistry.url）');
+    }
+    return undefined;
+  }
+
+  const url = normalizeContainerRegistryUrl(rawUrl);
+  if (rawPullHost && SHELL_META_OR_CONTROL_PATTERN.test(rawPullHost)) {
+    throw new Error('容器镜像仓库宿主机拉取地址（containerRegistry.pullHost）包含非法字符');
+  }
+  const pullHost = rawPullHost ? normalizeContainerHostRegistryPullHost(rawPullHost) : undefined;
+  const project = rawProject
+    ? normalizeContainerRegistryProject(rawProject)
+    : type === 'harbor'
+      ? 'cyber-range'
+      : undefined;
+
+  return {
+    type,
+    url,
+    ...(pullHost ? { pullHost } : {}),
+    ...(project ? { project } : {}),
+    ...(username ? { username } : {}),
+    ...(rawPassword ? { password: rawPassword } : {}),
+    ...(caCertPem ? { caCertPem } : {}),
+    insecureSkipVerify: insecureSkipVerify ?? false,
+  };
+}
+
+export function maskOpenStackProviderConfigForView(
+  providerConfig: OpenStackProviderConfig | null | undefined,
+): OpenStackProviderConfig | null {
+  if (!providerConfig || typeof providerConfig !== 'object' || Array.isArray(providerConfig)) {
+    return null;
+  }
+  if (!providerConfig.containerRegistry) {
+    return { ...providerConfig };
+  }
+  const {
+    password: rawPassword,
+    encryptedPassword,
+    hasPassword: _ignored,
+    ...publicRegistry
+  } = providerConfig.containerRegistry;
+  return {
+    ...providerConfig,
+    containerRegistry: {
+      ...publicRegistry,
+      hasPassword: Boolean(encryptedPassword || rawPassword),
+    },
+  };
+}
+
+export function redactCloudAccountAuditPayload<T extends Record<string, unknown>>(payload: T): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...payload };
+  if ('accessKeySecret' in copy) copy.accessKeySecret = '[REDACTED]';
+  if (copy.providerConfig && typeof copy.providerConfig === 'object' && !Array.isArray(copy.providerConfig)) {
+    const cfg = { ...(copy.providerConfig as Record<string, unknown>) };
+    if (cfg.containerRegistry && typeof cfg.containerRegistry === 'object' && !Array.isArray(cfg.containerRegistry)) {
+      const reg = { ...(cfg.containerRegistry as Record<string, unknown>) };
+      if ('password' in reg && reg.password) reg.password = '[REDACTED]';
+      if ('encryptedPassword' in reg && reg.encryptedPassword) reg.encryptedPassword = '[REDACTED]';
+      cfg.containerRegistry = reg;
+    }
+    copy.providerConfig = cfg;
+  }
+  return copy;
+}
+
 function sanitizeOpenStackContainerHostPoolConfig(raw: unknown): OpenStackContainerHostPoolConfig | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -1006,6 +1205,7 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
   }
 
   const containerHostPool = sanitizeOpenStackContainerHostPoolConfig(input.containerHostPool);
+  const containerRegistry = sanitizeOpenStackContainerRegistryConfig(input.containerRegistry);
 
   let dnsNameservers: string[] | undefined;
   if (input.dnsNameservers !== undefined) {
@@ -1117,6 +1317,7 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
     ...(swiftPublicBaseUrl ? { swiftPublicBaseUrl } : {}),
     ...(swiftBrowserDirect !== undefined ? { swiftBrowserDirect } : {}),
     ...(containerHostPool ? { containerHostPool } : {}),
+    ...(containerRegistry ? { containerRegistry } : {}),
     ...(dnsNameservers !== undefined ? { dnsNameservers } : {}),
     ...(bootFromVolume !== undefined ? { bootFromVolume } : {}),
     ...(endpointInterface ? { endpointInterface } : {}),
