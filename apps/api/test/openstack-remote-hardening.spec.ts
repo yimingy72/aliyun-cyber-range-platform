@@ -513,6 +513,9 @@ describe('Item #68: Remote & Multi-OpenStack separated deployment hardening', ()
       const getServer = jest.fn(async () => ({ id: 'srv-auto-1', status: 'ACTIVE', availabilityZone: 'nova' }));
 
       const mockClient = {
+        listFlavors: jest.fn(async () => [
+          { id: 'flavor-uuid-cr2c4g', name: 'cr.2c4g', vcpus: 2, ram: 4096, disk: 40 },
+        ]),
         listImages: jest.fn(async () => [
           { id: 'img-ubuntu', name: 'ubuntu-22.04', status: 'active', tags: [], properties: {} },
           {
@@ -598,7 +601,7 @@ describe('Item #68: Remote & Multi-OpenStack separated deployment hardening', ()
         undefined,
       );
       expect(createServer).toHaveBeenCalledWith(
-        expect.objectContaining({ imageRef: 'img-chost-golden' }),
+        expect.objectContaining({ imageRef: 'img-chost-golden', flavorRef: 'flavor-uuid-cr2c4g' }),
         undefined,
       );
       // Verify 12-attempt cloud-init bootstrap retry loop

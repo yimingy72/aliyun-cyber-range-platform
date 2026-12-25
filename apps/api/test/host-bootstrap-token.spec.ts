@@ -145,4 +145,65 @@ describe('HostBootstrapTokenService (Redline #4 & P1-5)', () => {
     const b64CloudInit = `#cloud-config\nwrite_files:\n  - path: /etc/docker/tls/server-key.pem\n    encoding: b64\n    content: ${encodedKey}\n`;
     expect(() => assertNoPrivateKeyInCloudInit(b64CloudInit)).toThrow(/base64-encoded private key/);
   });
+
+  it('supports exact IP and strict non-/0 IPv4 CIDR in OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS while rejecting /0', async () => {
+    const prevAllowedNat = process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS;
+    const now = new Date('2026-12-14T13:00:00.000Z');
+    const service = new HostBootstrapTokenService({ tokenSecret: BOOTSTRAP_SECRET }, () => now);
+
+    const issue = (hostKey: string) =>
+      service.issueBootstrapToken({
+        poolId: 'pool-a',
+        hostKey,
+        hostRole: 'warm',
+        serverCertPem: SAMPLE_CERT,
+        serverKeyPem: SAMPLE_KEY,
+        expectedManagementIp: '10.240.0.15',
+      });
+
+    try {
+      // CIDR range + /32 + IPv4-mapped IPv6 sourceIp
+      process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS = '115.196.131.0/24, 198.51.100.7/32';
+      const tokCidr = issue('warm-cidr');
+      expect(
+        service.consumeBootstrapToken(tokCidr.token, {
+          poolId: 'pool-a',
+          hostKey: 'warm-cidr',
+          sourceIp: '::ffff:115.196.131.21',
+        }).hostKey,
+      ).toBe('warm-cidr');
+
+      const tokSlash32 = issue('warm-32');
+      expect(
+        service.consumeBootstrapToken(tokSlash32.token, {
+          poolId: 'pool-a',
+          hostKey: 'warm-32',
+          sourceIp: '198.51.100.7',
+        }).hostKey,
+      ).toBe('warm-32');
+
+      const tokOutside = issue('warm-outside');
+      expect(() =>
+        service.consumeBootstrapToken(tokOutside.token, {
+          poolId: 'pool-a',
+          hostKey: 'warm-outside',
+          sourceIp: '115.196.132.21',
+        }),
+      ).toThrow(/source IP/);
+
+      // /0 wildcard and malformed masks MUST be rejected
+      process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS = '0.0.0.0/0, 115.0.0.0/0, ::/0, 115.196.131.0/33';
+      const tokWildcard = issue('warm-wildcard');
+      expect(() =>
+        service.consumeBootstrapToken(tokWildcard.token, {
+          poolId: 'pool-a',
+          hostKey: 'warm-wildcard',
+          sourceIp: '115.196.131.21',
+        }),
+      ).toThrow(/source IP/);
+    } finally {
+      if (prevAllowedNat === undefined) delete process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS;
+      else process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS = prevAllowedNat;
+    }
+  });
 });

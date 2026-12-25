@@ -130,6 +130,67 @@ const DEFAULT_MGMT_SUBNET_NAME = 'cr-chost-mgmt-subnet';
 const DEFAULT_MGMT_SG_NAME = 'cr-chost-mgmt-sg';
 const DEFAULT_MGMT_ROUTER_NAME = 'cr-chost-mgmt-router';
 const DEFAULT_MGMT_SUBNET_CIDR = '10.90.0.0/24';
+const MAX_FLAVOR_SUMMARY_ITEMS = 12;
+
+export async function resolveOpenStackFlavorRef(
+  client: Pick<OpenStackClient, 'listFlavors'>,
+  input: {
+    flavorId?: string;
+    flavorName?: string;
+    fallbackFlavorId?: string;
+    fallbackFlavorName?: string;
+    regionId?: string;
+  },
+): Promise<string> {
+  const explicitRequestId = input.flavorId?.trim();
+  if (explicitRequestId) {
+    return explicitRequestId;
+  }
+
+  const requestedFromRequest = input.flavorName?.trim();
+  if (!requestedFromRequest) {
+    const explicitFallbackId = input.fallbackFlavorId?.trim();
+    if (explicitFallbackId) {
+      return explicitFallbackId;
+    }
+  }
+
+  const requested = requestedFromRequest || input.fallbackFlavorName?.trim();
+  if (!requested) {
+    throw new Error('PoolInfrastructureContract.flavorId or flavorName is required to boot a container host VM.');
+  }
+
+  const regionLabel = input.regionId?.trim() || 'default';
+  if (typeof client.listFlavors !== 'function') {
+    throw new Error(
+      `无法解析 OpenStack 容器宿主机 Flavor "${requested}"（区域: ${regionLabel}）：OpenStack 客户端未提供 listFlavors 方法，已拒绝将未解析的名称直接传递给 Nova。`,
+    );
+  }
+
+  const flavors = await client.listFlavors(input.regionId);
+  const exactById = flavors.find((flavor) => flavor.id?.trim() === requested);
+  if (exactById?.id?.trim()) {
+    return exactById.id.trim();
+  }
+  const exactByName = flavors.find((flavor) => flavor.name?.trim() === requested);
+  if (exactByName?.id?.trim()) {
+    return exactByName.id.trim();
+  }
+
+  const summaryItems = flavors
+    .slice(0, MAX_FLAVOR_SUMMARY_ITEMS)
+    .map((flavor) => `${flavor.name || '<unnamed>'} (${flavor.id || '<no-id>'})`);
+  const availableSummary =
+    flavors.length === 0
+      ? '当前区域无可用 Flavor'
+      : flavors.length > MAX_FLAVOR_SUMMARY_ITEMS
+        ? `${summaryItems.join(', ')} ...（共 ${flavors.length} 个）`
+        : summaryItems.join(', ');
+
+  throw new Error(
+    `未找到 OpenStack 容器宿主机 Flavor "${requested}"（区域: ${regionLabel}），已拒绝向 Nova 传递未解析的 flavorRef。当前区域可用 Flavor 摘要：[${availableSummary}]`,
+  );
+}
 
 export function resolveContainerHostBootTimeoutMs(
   override?: number,
@@ -948,12 +1009,12 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     if (!infra.goldenImageId?.trim()) {
       throw new Error('PoolInfrastructureContract.goldenImageId is required to boot a container host VM.');
     }
-    const flavorRef =
+    const configuredFlavor =
       request.flavorId?.trim() ||
       request.flavorName?.trim() ||
       infra.flavorId?.trim() ||
       infra.flavorName?.trim();
-    if (!flavorRef) {
+    if (!configuredFlavor) {
       throw new Error('PoolInfrastructureContract.flavorId or flavorName is required to boot a container host VM.');
     }
     if (!infra.managementNetworkId?.trim() || !infra.managementSubnetId?.trim() || !infra.managementSecurityGroupId?.trim()) {
@@ -985,6 +1046,14 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
         );
       }
     }
+
+    const flavorRef = await resolveOpenStackFlavorRef(client, {
+      flavorId: request.flavorId,
+      flavorName: request.flavorName,
+      fallbackFlavorId: infra.flavorId,
+      fallbackFlavorName: infra.flavorName,
+      regionId,
+    });
 
     const mgmtPort = await client.createPort(
       {
