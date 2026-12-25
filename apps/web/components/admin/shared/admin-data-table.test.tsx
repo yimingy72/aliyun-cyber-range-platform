@@ -267,4 +267,39 @@ describe('AdminDataTable', () => {
       widthSpy.mockRestore();
     }
   });
+
+  it('sets data-horizontal-overflow when scrollWidth exceeds clientWidth and scales rangeDirectory non-action columns with --range-column-scale', () => {
+    const columns = [
+      { id: 'name', label: '实例 / 批次', priority: 'primary' as const, width: '40%', minWidth: '8.75rem' },
+      { id: 'expires-at', label: '到期时间', priority: 'secondary' as const, width: '35%', minWidth: '7.5rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '25%', minWidth: '9.75rem' },
+    ];
+    const clientSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(1000);
+    try {
+      const { container } = render(
+        <AdminDataTable columns={columns} disableColumnCollapse label="缩放与吸顶测试" rangeDirectory>
+          {(tableColumns, visibleColumns) => (
+            <TableRow>
+              {visibleColumns.map(column => (
+                <AdminDataTableCell key={column.id} column={column}>{column.label}</AdminDataTableCell>
+              ))}
+            </TableRow>
+          )}
+        </AdminDataTable>,
+      );
+
+      const frame = container.querySelector<HTMLElement>('[data-slot="admin-data-table-frame"]');
+      expect(frame?.dataset.horizontalOverflow).toBe('true');
+      const minDetail = frame?.style.getPropertyValue('--admin-table-min-detail') ?? '';
+      expect(minDetail).toContain('calc(8.75rem * var(--range-column-scale, 1))');
+      expect(minDetail).toContain('calc(7.5rem * var(--range-column-scale, 1))');
+      expect(minDetail).toContain('9.75rem');
+      expect(minDetail).not.toContain('max(10rem');
+      expect(minDetail).not.toContain('max(9.75rem');
+    } finally {
+      clientSpy.mockRestore();
+      scrollSpy.mockRestore();
+    }
+  });
 });

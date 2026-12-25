@@ -125,11 +125,11 @@ const activeInstanceColumns: readonly AdminDataColumn[] = [
   { id: 'type', label: '类型', priority: 'detail', width: '5.5%', minWidth: '3.5rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: '16.5%', minWidth: '10.25rem' },
   { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '13.5%', minWidth: '8rem' },
-  { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '8.5%', minWidth: '5.5rem' },
-  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '10%', minWidth: '6.75rem', align: 'left' },
-  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5%', minWidth: '3.75rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '6.25rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '16.5%', minWidth: '9.75rem' },
+  { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '8.5%', minWidth: '5.25rem' },
+  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '11.5%', minWidth: '7.5rem', align: 'left' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5%', minWidth: '3.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '6rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '15%', minWidth: '9.75rem' },
 ];
 
 const historyInstanceColumns: readonly AdminDataColumn[] = [
@@ -137,11 +137,11 @@ const historyInstanceColumns: readonly AdminDataColumn[] = [
   { id: 'type', label: '类型', priority: 'detail', width: '5.5%', minWidth: '3.5rem' },
   { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: '16.5%', minWidth: '10.25rem' },
   { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '13.5%', minWidth: '8rem' },
-  { id: 'time-range', label: '起止时间', priority: 'secondary', width: '12.5%', minWidth: '8rem' },
-  { id: 'duration', label: '运行时长', priority: 'detail', width: '6%', minWidth: '4.25rem', align: 'left' },
-  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5%', minWidth: '3.75rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '6.25rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '16.5%', minWidth: '9.75rem' },
+  { id: 'time-range', label: '起止时间', priority: 'secondary', width: '13.5%', minWidth: '8.5rem' },
+  { id: 'duration', label: '运行时长', priority: 'detail', width: '6.5%', minWidth: '4.25rem', align: 'left' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5%', minWidth: '3.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '6rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '15%', minWidth: '9.75rem' },
 ];
 
 type CreateDialogState = {
@@ -2980,7 +2980,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       return (
                         <React.Fragment key={group.batch.id}>
                           <InstanceListRow data-expanded={isExpanded || undefined} data-row-kind="batch"
-                            name={group.batch.name} columns={columns} visibleColumns={visibleColumns}
+                            name={group.batch.name} hasRowExpansion columns={columns} visibleColumns={visibleColumns}
                             summaryColumn={history ? 'time-range' : 'expires-at'}
                             inlineColumns={history ? ['duration', 'created-by'] : ['created-by']}
                             fields={{
