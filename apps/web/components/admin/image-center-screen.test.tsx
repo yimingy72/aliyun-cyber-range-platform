@@ -566,10 +566,10 @@ describe('ImageCenterScreen', () => {
 
     const mineWidths = widthsByField(mineTable);
     expect(platformWidths).toEqual({
-      name: '22%', type: '8%', imageId: '20%', region: '9%', tags: '15%', createdBy: '12%', actions: '14%',
+      name: '22%', type: '8.5%', imageId: '19%', region: '9%', tags: '15%', createdBy: '10%', actions: '16.5%',
     });
     expect(mineWidths).toEqual({
-      name: '21%', type: '7%', imageId: '19%', region: '8%', tags: '13%', createdBy: '10%', status: '8%', actions: '14%',
+      name: '20%', type: '6.5%', imageId: '17%', region: '8%', tags: '12.5%', createdBy: '8.5%', status: '8.5%', actions: '19%',
     });
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '云上镜像来源' }));
@@ -581,7 +581,7 @@ describe('ImageCenterScreen', () => {
       '镜像名', '镜像 ID', '区域', '操作系统', '状态', '操作',
     ]);
     expect(widthsByField(cloudTable)).toEqual({
-      name: '28%', imageId: '22%', region: '10%', os: '16%', status: '10%', actions: '14%',
+      name: '27%', imageId: '21%', region: '10%', os: '16%', status: '10%', actions: '16%',
     });
     expect(within(cloudTable).getByRole('columnheader', { name: '操作系统' })).toBeTruthy();
     expect(await within(cloudTable).findByRole('cell', { name: 'Ubuntu 22.04' })).toBeTruthy();
