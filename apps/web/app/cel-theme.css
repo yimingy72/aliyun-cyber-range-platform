@@ -313,8 +313,8 @@ html[data-platform-theme='cel'] {
 
   & [data-workbench-directory] {
     & .admin-paginated-list { margin-block: 0 4px; }
-    & .admin-paginated-list-body { scrollbar-gutter: stable; }
-    & .admin-paginated-list-body:has([data-range-directory]) { overflow-y: scroll; scrollbar-gutter: auto; }
+    & .admin-paginated-list-body { scrollbar-gutter: auto; }
+    & .admin-paginated-list-body:has([data-range-directory]) { overflow: auto; scrollbar-gutter: auto; }
   }
 
   & .cel-workbench-controls ~ .mt-4:has(> [data-slot='admin-data-table-frame']) { margin-top: 0; }

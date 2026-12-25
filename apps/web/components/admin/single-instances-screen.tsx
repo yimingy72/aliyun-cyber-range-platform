@@ -52,7 +52,7 @@ import { readAdminSession } from '../../lib/admin-auth-storage';
 import { canUseRangePermission } from '@/lib/admin-modules';
 import { cloudExpiryError, instanceTypeLookupError, minimumSystemDiskSize, tencentImageError, verifiedTencentInstanceTypes } from '@/lib/cloud-execution-policy';
 import { sortOpenStackFlavors } from '@/lib/openstack-flavors';
-import { buildContainerImageSelectOptions } from '@/lib/container-image-options';
+import { buildContainerImageSelectOptions, stripRegistryHostPrefix } from '@/lib/container-image-options';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { RangeActionHint } from './range-action-hint';
 import { InstancePowerBadge, InstancePowerMenu } from './instance-power-menu';
@@ -121,27 +121,27 @@ type InstanceTypeFilter = 'all' | 'vm' | 'container';
 type CreateInstanceKind = 'vm' | 'container';
 
 const activeInstanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8rem' },
-  { id: 'type', label: '类型', priority: 'detail', width: '4.75rem' },
-  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(6.5rem, 9cqw, 14rem)', minWidth: '6.5rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
-  { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '9.5rem' },
-  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '9rem', align: 'left' },
-  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.75rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '14%', minWidth: '8.75rem' },
+  { id: 'type', label: '类型', priority: 'detail', width: '5.5%', minWidth: '3.5rem' },
+  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: '16.5%', minWidth: '10.25rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '13.5%', minWidth: '8rem' },
+  { id: 'credentials', label: '账号 / 密码', priority: 'tertiary', width: '8.5%', minWidth: '5.5rem' },
+  { id: 'expires-at', label: '到期时间', priority: 'secondary', width: '10%', minWidth: '6.75rem', align: 'left' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5%', minWidth: '3.75rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '6.25rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '16.5%', minWidth: '9.75rem' },
 ];
 
 const historyInstanceColumns: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '8rem' },
-  { id: 'type', label: '类型', priority: 'detail', width: '4.75rem' },
-  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: 'clamp(6.5rem, 9cqw, 14rem)', minWidth: '6.5rem' },
-  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '8.25rem' },
-  { id: 'time-range', label: '起止时间', priority: 'secondary', width: '11.5rem' },
-  { id: 'duration', label: '运行时长', priority: 'detail', width: '7rem', align: 'left' },
-  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.75rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '14%', minWidth: '8.75rem' },
+  { id: 'type', label: '类型', priority: 'detail', width: '5.5%', minWidth: '3.5rem' },
+  { id: 'image', label: '镜像 / 规格', priority: 'tertiary', width: '16.5%', minWidth: '10.25rem' },
+  { id: 'public-ip', label: '公网 IP', priority: 'secondary', width: '13.5%', minWidth: '8rem' },
+  { id: 'time-range', label: '起止时间', priority: 'secondary', width: '12.5%', minWidth: '8rem' },
+  { id: 'duration', label: '运行时长', priority: 'detail', width: '6%', minWidth: '4.25rem', align: 'left' },
+  { id: 'created-by', label: '创建人', priority: 'detail', width: '5.5%', minWidth: '3.75rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '10%', minWidth: '6.25rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '16.5%', minWidth: '9.75rem' },
 ];
 
 type CreateDialogState = {
@@ -2434,7 +2434,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                   ) : null
                 }
               >
-                <div className="min-w-0" data-instance-table={listMode === 'history' ? 'single-history' : 'single-active'} data-list-mode={listMode}><AdminDataTable rangeDirectory
+                <div className="w-full min-w-0" data-instance-table={listMode === 'history' ? 'single-history' : 'single-active'} data-list-mode={listMode}><AdminDataTable rangeDirectory disableColumnCollapse
                   columns={tableColumns}
                   contentVersion={tableContentVersions[listMode]}
                   isRefreshing={isBootstrapLoading || (isRefreshing && hasCurrentViewSnapshot)}
@@ -2485,9 +2485,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     const hasBatchRows = pagedRows.some((row) => row.kind === 'vm-batch' || row.kind === 'container');
                     const vmTypeBadge = <Badge variant="outline" className="font-normal whitespace-nowrap! shrink-0">VM</Badge>;
                     const containerTypeBadge = <Badge variant="secondary" className="font-normal whitespace-nowrap! shrink-0">容器</Badge>;
-                    const renderImageSpec = (label: string) => (
-                      <AdminDataTableText tooltipContent={label === '暂无' ? undefined : label}>{label}</AdminDataTableText>
-                    );
+                    const renderImageSpec = (label: string, fullLabel?: string) => {
+                      const title = fullLabel ?? (label === '暂无' ? undefined : label);
+                      return (
+                        <AdminDataTableText title={title} tooltipContent={title}>{label}</AdminDataTableText>
+                      );
+                    };
                     const renderContainerStatusBadge = (lease: OpenStackContainerLease) => {
                       const meta = resolveContainerStatusMeta(lease);
                       const isFailed = lease.status === 'failed' || lease.status === 'error';
@@ -2798,7 +2801,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     };
                     const renderContainerMemberRow = (lease: OpenStackContainerLease) => {
                       const name = readContainerLeaseName(lease);
-                      const image = readContainerLeaseImage(lease);
+                      const fullImage = readContainerLeaseImage(lease);
+                      const displayImage = fullImage !== '—' ? (stripRegistryHostPrefix(fullImage) || fullImage) : '—';
                       const quota = readContainerLeaseQuota(lease);
                       const specSummary = `${quota.cpu}C / ${quota.memoryMb}MB / ${quota.storageGb}G`;
                       const createdText = formatDateTime(lease.createdAt);
@@ -2828,8 +2832,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                             type: containerTypeBadge,
                             image: (
                               <div className={styles.containerMemberStack}>
-                                <AdminDataTableText tooltipContent={image === '—' ? undefined : `${image} · ${specSummary}`}>
-                                  {image}
+                                <AdminDataTableText
+                                  title={fullImage === '—' ? undefined : fullImage}
+                                  tooltipContent={fullImage === '—' ? undefined : `${fullImage} · ${specSummary}`}
+                                >
+                                  {displayImage}
                                 </AdminDataTableText>
                                 <span className={styles.containerMemberMeta} title={specSummary}>
                                   {specSummary}
@@ -2860,10 +2867,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       const isExpanded = expandedContainerIds.includes(lease.id);
                       const name = readContainerLeaseName(lease);
                       const containerCount = Math.max(1, lease.containerCount ?? 1);
-                      const image = readContainerLeaseImage(lease);
+                      const fullImage = readContainerLeaseImage(lease);
+                      const displayImage = fullImage !== '—' ? (stripRegistryHostPrefix(fullImage) || fullImage) : '—';
                       const quota = readContainerLeaseQuota(lease);
                       const specSummary = `${quota.cpu}C / ${quota.memoryMb}MB / ${quota.storageGb}G`;
-                      const imageSpecLabel = image !== '—' ? `${image} · ${specSummary}` : specSummary;
+                      const imageSpecLabel = displayImage !== '—' ? `${displayImage} · ${specSummary}` : specSummary;
+                      const imageSpecFullTitle = fullImage !== '—' ? `${fullImage} · ${specSummary}` : specSummary;
                       const createdText = formatDateTime(lease.createdAt);
                       const endedAt = lease.releasedAt ?? lease.updatedAt ?? null;
                       const isFailed = lease.status === 'failed' || lease.status === 'error';
@@ -2874,6 +2883,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                             name={name}
                             columns={columns}
                             visibleColumns={visibleColumns}
+                            hasRowExpansion
                             data-expanded={isExpanded || undefined}
                             data-row-kind="container"
                             data-home-instance-id={lease.instanceId}
@@ -2912,7 +2922,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                                 </>
                               ),
                               type: containerTypeBadge,
-                              image: renderImageSpec(imageSpecLabel),
+                              image: renderImageSpec(imageSpecLabel, imageSpecFullTitle),
                               'public-ip': renderContainerAccess(lease),
                               credentials: !history && <span className="text-muted-foreground">—</span>,
                               'expires-at': <AdminDataTableText className="text-muted-foreground" tooltipContent={`创建时间：${createdText}`}>—</AdminDataTableText>,

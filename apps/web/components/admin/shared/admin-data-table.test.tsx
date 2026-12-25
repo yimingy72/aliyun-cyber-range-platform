@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TableRow } from '@/components/ui/table';
+import { InstanceListRow } from '@/components/admin/instance-list-row';
 
 import {
   AdminDataTable,
@@ -162,5 +163,108 @@ describe('AdminDataTable', () => {
 
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('cell').getAttribute('colspan')).toBe(String(instanceColumns.length));
+  });
+
+  it('keeps all business columns visible at shrunk desktop/tablet widths (>= 640px) and normalizes percent widths to 100%', () => {
+    const wideColumns = [
+      { id: 'name', label: '实例 / 批次', priority: 'primary' as const, width: '16%', minWidth: '10rem' },
+      { id: 'type', label: '类型', priority: 'detail' as const, width: '6%', minWidth: '4rem' },
+      { id: 'image', label: '镜像 / 规格', priority: 'tertiary' as const, width: '18%', minWidth: '12rem' },
+      { id: 'public-ip', label: '公网 IP', priority: 'secondary' as const, width: '16%', minWidth: '10rem' },
+      { id: 'created-by', label: '创建人', priority: 'detail' as const, width: '8%', minWidth: '5rem' },
+      { id: 'status', label: '状态', priority: 'primary' as const, width: '12%', minWidth: '7rem' },
+      // Intentionally omit 24% actions column to verify automatic 100% normalization.
+    ];
+
+    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(820);
+    try {
+      const { container } = render(
+        <AdminDataTable columns={wideColumns} label="实例列表" rangeDirectory>
+          {(columns, visibleColumns) => (
+            <TableRow>
+              {visibleColumns.map(column => (
+                <AdminDataTableCell key={column.id} column={column}>{column.label}</AdminDataTableCell>
+              ))}
+            </TableRow>
+          )}
+        </AdminDataTable>,
+      );
+
+      const frame = container.querySelector<HTMLElement>('[data-slot="admin-data-table-frame"]');
+      expect(frame?.dataset.columnLevel).toBe('detail');
+      const cols = Array.from(container.querySelectorAll<HTMLTableColElement>('colgroup col'));
+      expect(cols).toHaveLength(wideColumns.length);
+      const totalPercent = cols.reduce((sum, col) => sum + parseFloat(col.style.width), 0);
+      expect(totalPercent).toBeCloseTo(100, 2);
+    } finally {
+      widthSpy.mockRestore();
+    }
+  });
+
+  it('normalizes remaining visible percent columns to 100% on very narrow mobile screens (< 640px) and blocks dual-expand on batch rows', () => {
+    const mobileColumns = [
+      { id: 'name', label: '实例 / 批次', priority: 'primary' as const, width: '25%', minWidth: '10rem' },
+      { id: 'type', label: '类型', priority: 'detail' as const, width: '15%', minWidth: '6rem' },
+      { id: 'created-by', label: '创建人', priority: 'detail' as const, width: '20%', minWidth: '8rem' },
+      { id: 'status', label: '状态', priority: 'primary' as const, width: '20%', minWidth: '8rem' },
+      { id: 'actions', label: '操作', priority: 'primary' as const, width: '20%', minWidth: '8rem' },
+    ];
+
+    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(360);
+    try {
+      const { container } = render(
+        <AdminDataTable columns={mobileColumns} label="移动端表格">
+          {(columns, visibleColumns) => (
+            <InstanceListRow
+              columns={columns}
+              visibleColumns={visibleColumns}
+              name="test"
+              data-row-kind="container"
+              fields={{
+                name: 'test',
+                type: '容器',
+                'created-by': 'admin',
+                status: '运行中',
+                actions: '操作',
+              }}
+            />
+          )}
+        </AdminDataTable>,
+      );
+
+      const frame = container.querySelector<HTMLElement>('[data-slot="admin-data-table-frame"]');
+      expect(frame?.dataset.columnLevel).toBe('primary');
+      const cols = Array.from(container.querySelectorAll<HTMLTableColElement>('colgroup col'));
+      expect(cols).toHaveLength(3);
+      const totalPercent = cols.reduce((sum, col) => sum + parseFloat(col.style.width), 0);
+      expect(totalPercent).toBeCloseTo(100, 2);
+      expect(container.querySelector('[data-instance-details]')).toBeNull();
+      expect(container.querySelector('tr[data-row-kind="details"]')).toBeNull();
+    } finally {
+      widthSpy.mockRestore();
+    }
+  });
+
+  it('never collapses columns when disableColumnCollapse is enabled even at narrow width', () => {
+    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(360);
+    try {
+      const { container } = render(
+        <AdminDataTable columns={instanceColumns} disableColumnCollapse label="批次实例列表">
+          {(columns, visibleColumns) => (
+            <TableRow>
+              {visibleColumns.map(column => (
+                <AdminDataTableCell key={column.id} column={column}>{column.label}</AdminDataTableCell>
+              ))}
+            </TableRow>
+          )}
+        </AdminDataTable>,
+      );
+
+      const frame = container.querySelector<HTMLElement>('[data-slot="admin-data-table-frame"]');
+      expect(frame?.dataset.columnLevel).toBe('detail');
+      expect(container.querySelectorAll('tbody td')).toHaveLength(instanceColumns.length);
+    } finally {
+      widthSpy.mockRestore();
+    }
   });
 });

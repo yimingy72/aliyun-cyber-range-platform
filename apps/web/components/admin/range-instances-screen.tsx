@@ -108,24 +108,24 @@ type RangeListSnapshot = {
 };
 
 const RANGE_ACTIVE_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '10.5rem' },
-  { id: 'template', label: '所属靶场', priority: 'tertiary', width: 'auto', minWidth: '9rem' },
-  { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary', width: '9rem' },
-  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '10rem', align: 'left' },
-  { id: 'createdBy', label: '创建人', priority: 'tertiary', width: '6.5rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 7rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 11rem)' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '20%', minWidth: '10.5rem' },
+  { id: 'template', label: '所属靶场', priority: 'tertiary', width: '16%', minWidth: '8.5rem' },
+  { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary', width: '15%', minWidth: '8.5rem' },
+  { id: 'createdAt', label: '创建时间', priority: 'secondary', width: '13.5%', minWidth: '8.75rem', align: 'left' },
+  { id: 'createdBy', label: '创建人', priority: 'tertiary', width: '7.5%', minWidth: '4.75rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '13.5%', minWidth: '7.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '14.5%', minWidth: '9.75rem' },
 ];
 
 const RANGE_HISTORY_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例 / 批次', priority: 'primary', width: 'auto', minWidth: '10rem' },
-  { id: 'template', label: '所属靶场', priority: 'tertiary', width: 'auto', minWidth: '8rem' },
-  { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary', width: '8.75rem' },
-  { id: 'timeRange', label: '起止时间', priority: 'secondary', width: '12.5rem' },
-  { id: 'duration', label: '持续时长', priority: 'detail', width: '7.5rem', align: 'left' },
-  { id: 'createdBy', label: '创建人', priority: 'detail', width: '6.25rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: 'var(--instance-status-width, 6.75rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', minWidth: 'var(--instance-actions-width, 9.25rem)' },
+  { id: 'name', label: '实例 / 批次', priority: 'primary', width: '17%', minWidth: '9.5rem' },
+  { id: 'template', label: '所属靶场', priority: 'tertiary', width: '13.5%', minWidth: '8rem' },
+  { id: 'dnatPublicIp', label: '公网 IP', priority: 'secondary', width: '14%', minWidth: '8.5rem' },
+  { id: 'timeRange', label: '起止时间', priority: 'secondary', width: '16.5%', minWidth: '10.5rem' },
+  { id: 'duration', label: '持续时长', priority: 'detail', width: '7.5%', minWidth: '5rem', align: 'left' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '6.5%', minWidth: '4.5rem' },
+  { id: 'status', label: '状态', priority: 'primary', width: '12%', minWidth: '7rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '13%', minWidth: '8.75rem' },
 ];
 
 function readRangeListMode(value: string | null): RangeListMode {
@@ -828,7 +828,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                 ) : null
               }
             >
-              <div className="range-instance-list-table min-w-0" data-instance-table={listMode === 'history' ? 'range-history' : 'range-active'} data-list-mode={listMode}><AdminDataTable rangeDirectory
+              <div className="range-instance-list-table w-full min-w-0" data-instance-table={listMode === 'history' ? 'range-history' : 'range-active'} data-list-mode={listMode}><AdminDataTable rangeDirectory disableColumnCollapse
                 columns={columns}
                 contentVersion={tableContentVersions[listMode]}
                 isRefreshing={isRefreshing}

@@ -16,6 +16,7 @@ type InstanceListRowProps = ComponentProps<typeof TableRow> & {
   summaryColumn?: string;
   inlineColumns?: readonly string[];
   indented?: boolean;
+  hasRowExpansion?: boolean;
 };
 
 function shortColumnLabel(label: string) {
@@ -33,16 +34,19 @@ function shortColumnLabel(label: string) {
     .replace(/时间$/, '');
 }
 
-export const InstanceListRow = memo(function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, inlineColumns, indented, ...row }: InstanceListRowProps) {
+export const InstanceListRow = memo(function InstanceListRow({ columns, visibleColumns, fields, name, summaryColumn, inlineColumns, indented, hasRowExpansion, ...row }: InstanceListRowProps) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
+  const rowKind = (row as Record<string, unknown>)['data-row-kind'];
+  // Never inject a second details expand/collapse row on hierarchical/batch rows that already manage subrow expansion.
+  const disallowDetailsRow = Boolean(indented || hasRowExpansion || rowKind === 'batch' || rowKind === 'container' || rowKind === 'single' || rowKind === 'member');
   const { inlineList, details } = useMemo(() => {
     const hidden = columns.filter(column => !visibleColumns.includes(column));
 
     let nextInline: AdminDataColumn[] = [];
     let nextDetails: AdminDataColumn[] = [];
 
-    if (indented) {
+    if (disallowDetailsRow) {
       const preferredOrder = inlineColumns !== undefined
         ? inlineColumns
         : (summaryColumn ? [summaryColumn] : hidden.map(column => column.id));
@@ -67,9 +71,9 @@ export const InstanceListRow = memo(function InstanceListRow({ columns, visibleC
     }
 
     return { inlineList: nextInline, details: nextDetails };
-  }, [columns, visibleColumns, summaryColumn, inlineColumns, indented]);
+  }, [columns, visibleColumns, summaryColumn, inlineColumns, disallowDetailsRow]);
 
-  const showDetails = !indented && expanded && details.length > 0;
+  const showDetails = !disallowDetailsRow && expanded && details.length > 0;
 
   return <>
     <TableRow {...row}>
