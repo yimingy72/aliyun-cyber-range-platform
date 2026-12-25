@@ -1,4 +1,5 @@
 export * from './container-runtime.types';
+export * from './bootstrap-ip-matcher';
 export * from './registry-endpoint';
 export * from './container-registry-client';
 export * from './container-secret-kdf';

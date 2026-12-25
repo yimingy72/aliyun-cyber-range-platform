@@ -135,14 +135,49 @@ describe('Stage 4B Security & Integration Review Fixes (P0-1..10, P1-1..7, P2-1.
       ).toThrow(/Missing strong secret material/);
     });
 
-    it('ignores forged X-Forwarded-For unless direct socket peer is an explicitly trusted proxy', () => {
+    it('ignores forged X-Forwarded-For unless direct socket peer matches exact IP or strict non-/0 IPv4 CIDR', () => {
       const untrustedReq = { socket: { remoteAddress: '::ffff:198.51.100.77' } } as any;
       expect(resolveTrustedBootstrapSourceIp(untrustedReq, '10.99.0.5, 198.51.100.77', '')).toBe('198.51.100.77');
+      expect(
+        resolveTrustedBootstrapSourceIp(untrustedReq, '10.99.0.5', '172.18.0.0/16, 127.0.0.1, ::1'),
+      ).toBe('198.51.100.77');
 
+      // Exact IPv4 (including IPv4-mapped IPv6 socket peer)
       const trustedProxyReq = { socket: { remoteAddress: '::ffff:10.0.0.2' } } as any;
       expect(
         resolveTrustedBootstrapSourceIp(trustedProxyReq, '1.2.3.4, 10.99.0.5', '10.0.0.2'),
       ).toBe('10.99.0.5');
+
+      // IPv4 CIDR (e.g. Docker Compose bridge where Caddy IP shifts from 172.18.0.9 -> 172.18.0.10)
+      const caddyRebuiltReq = { socket: { remoteAddress: '::ffff:172.18.0.10' } } as any;
+      expect(
+        resolveTrustedBootstrapSourceIp(caddyRebuiltReq, '1.2.3.4, 115.196.131.21, 172.18.0.9', '172.18.0.0/16'),
+      ).toBe('115.196.131.21');
+
+      // Exact IPv6 loopback ::1
+      const ipv6LoopbackReq = { socket: { remoteAddress: '::1' } } as any;
+      expect(
+        resolveTrustedBootstrapSourceIp(ipv6LoopbackReq, '115.196.131.21', '127.0.0.1, ::1'),
+      ).toBe('115.196.131.21');
+
+      // Strictly rejects /0 wildcards and malformed CIDR masks (never trusts forged X-Forwarded-For!)
+      for (const dangerousEnv of [
+        '0.0.0.0/0',
+        '10.0.0.0/0',
+        '172.18.0.0/0',
+        '172.18.0.0/00',
+        '::/0',
+        '172.18.0.0/33',
+        '172.18.0.0/-1',
+        '172.18.0.0/abc',
+      ]) {
+        expect(
+          resolveTrustedBootstrapSourceIp(caddyRebuiltReq, '10.99.0.5', dangerousEnv),
+        ).toBe('172.18.0.10');
+        expect(
+          resolveTrustedBootstrapSourceIp(untrustedReq, '10.99.0.5', dangerousEnv),
+        ).toBe('198.51.100.77');
+      }
     });
 
     it('atomically consumes bootstrap tokens once via async store and rate-limits repeated failed attempts', async () => {
@@ -908,6 +943,9 @@ describe('Stage 4B Security & Integration Review Fixes (P0-1..10, P1-1..7, P2-1.
       const deletedServers: string[] = [];
       const deletedPorts: string[] = [];
       const fakeClient = {
+        listFlavors: jest.fn(async () => [
+          { id: 'flavor-uuid-m1-medium', name: 'm1.medium', vcpus: 2, ram: 4096, disk: 40 },
+        ]),
         createPort: jest.fn(async () => ({ id: 'port-mgmt-1', fixedIps: [{ ipAddress: '10.99.0.15' }] })),
         createServer: jest.fn(async (input: any) => {
           createdPayloads.push(input);

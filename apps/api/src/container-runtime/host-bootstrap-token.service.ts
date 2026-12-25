@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
+import { isIpAllowedByList, normalizeBootstrapIp } from './bootstrap-ip-matcher';
 import type {
   HostBootstrapTokenPayload,
   HostTlsBundle,
@@ -339,16 +340,14 @@ export class HostBootstrapTokenService {
     if (context.hostKey.trim() !== decoded.hostKey) {
       throw new HostBootstrapTokenError('HOST_KEY_MISMATCH', 'Host bootstrap token hostKey mismatch.');
     }
-    const allowedNatIps = new Set(
-      (process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
+    const normalizedSourceIp = normalizeBootstrapIp(context.sourceIp);
+    const normalizedExpectedIp = decoded.expectedManagementIp
+      ? normalizeBootstrapIp(decoded.expectedManagementIp)
+      : '';
     if (
-      decoded.expectedManagementIp &&
-      context.sourceIp.trim() !== decoded.expectedManagementIp &&
-      !allowedNatIps.has(context.sourceIp.trim())
+      normalizedExpectedIp &&
+      normalizedSourceIp !== normalizedExpectedIp &&
+      !isIpAllowedByList(normalizedSourceIp, process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS)
     ) {
       throw new HostBootstrapTokenError(
         'SOURCE_IP_MISMATCH',
@@ -455,16 +454,14 @@ export class HostBootstrapTokenService {
     if (context.hostKey.trim() !== decoded.hostKey) {
       throw new HostBootstrapTokenError('HOST_KEY_MISMATCH', 'Host bootstrap token hostKey mismatch.');
     }
-    const allowedNatIps = new Set(
-      (process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
+    const normalizedSourceIp = normalizeBootstrapIp(context.sourceIp);
+    const normalizedExpectedIp = decoded.expectedManagementIp
+      ? normalizeBootstrapIp(decoded.expectedManagementIp)
+      : '';
     if (
-      decoded.expectedManagementIp &&
-      context.sourceIp.trim() !== decoded.expectedManagementIp &&
-      !allowedNatIps.has(context.sourceIp.trim())
+      normalizedExpectedIp &&
+      normalizedSourceIp !== normalizedExpectedIp &&
+      !isIpAllowedByList(normalizedSourceIp, process.env.OPENSTACK_BOOTSTRAP_ALLOWED_NAT_IPS)
     ) {
       throw new HostBootstrapTokenError(
         'SOURCE_IP_MISMATCH',

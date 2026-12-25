@@ -21,6 +21,7 @@ import { OidcJwtVerifier } from '../admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../admin/oidc-principal-resolver';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
+import { createBootstrapIpMatcher, normalizeBootstrapIp } from './bootstrap-ip-matcher';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
 import {
   CONTAINER_PROXY_COOKIE_NAME,
@@ -47,34 +48,26 @@ export type ExchangeHostBootstrapTlsDto = {
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_FAILURES = 10;
 
-function normalizeIp(raw: string | undefined): string {
-  return (raw ?? '').replace(/^::ffff:/, '').trim();
-}
-
 /**
  * Resolves the direct peer IP from the TCP socket. NEVER trusts client-forged X-Forwarded-For[0].
- * Only when the direct socket peer is explicitly listed in OPENSTACK_TRUSTED_PROXY_IPS does it
- * walk X-Forwarded-For from the RIGHT to find the rightmost untrusted hop.
+ * Only when the direct socket peer matches OPENSTACK_TRUSTED_PROXY_IPS (exact IPv4/IPv6 or strict
+ * non-/0 IPv4 CIDR such as `172.18.0.0/16`) does it walk X-Forwarded-For from the RIGHT to find
+ * the rightmost untrusted hop.
  */
 export function resolveTrustedBootstrapSourceIp(
   req: Pick<Request, 'socket'> & { ip?: string },
   forwardedFor?: string,
   trustedProxyIpsEnv = process.env.OPENSTACK_TRUSTED_PROXY_IPS,
 ): string {
-  const peerIp = normalizeIp(req.socket?.remoteAddress || req.ip);
-  const trustedSet = new Set(
-    (trustedProxyIpsEnv ?? '')
-      .split(',')
-      .map((entry) => normalizeIp(entry))
-      .filter(Boolean),
-  );
-  if (peerIp && trustedSet.has(peerIp) && forwardedFor) {
+  const peerIp = normalizeBootstrapIp(req.socket?.remoteAddress || req.ip);
+  const trustedMatcher = createBootstrapIpMatcher(trustedProxyIpsEnv);
+  if (peerIp && trustedMatcher.matches(peerIp) && forwardedFor) {
     const hops = forwardedFor
       .split(',')
-      .map((hop) => normalizeIp(hop))
+      .map((hop) => normalizeBootstrapIp(hop))
       .filter(Boolean);
     for (let i = hops.length - 1; i >= 0; i -= 1) {
-      if (!trustedSet.has(hops[i]!)) {
+      if (!trustedMatcher.matches(hops[i]!)) {
         return hops[i]!;
       }
     }

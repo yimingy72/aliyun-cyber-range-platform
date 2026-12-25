@@ -23,7 +23,12 @@ function DialogTrigger({
 function DialogPortal({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Portal>) {
-  return <DialogPrimitive.Portal container={overlayContainer()} data-slot="dialog-portal" {...props} />
+  const fullscreenTarget = overlayContainer()
+  // Never re-portal a dialog into a fullscreen element nested inside a dialog (e.g. VNC fullscreen shell).
+  const container = fullscreenTarget?.closest?.("[data-slot='dialog-content']")
+    ? undefined
+    : fullscreenTarget
+  return <DialogPrimitive.Portal container={container} data-slot="dialog-portal" {...props} />
 }
 
 function DialogClose({
