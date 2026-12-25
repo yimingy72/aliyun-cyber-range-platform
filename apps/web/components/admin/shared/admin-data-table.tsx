@@ -39,6 +39,7 @@ interface AdminDataTableProps {
   contentVersion?: number;
   isRefreshing?: boolean;
   rangeDirectory?: boolean;
+  disableColumnCollapse?: boolean;
 }
 
 interface AdminDataTableStateProps {
@@ -65,11 +66,13 @@ interface AdminDataTableTextProps {
   children: ReactNode;
   asChild?: boolean;
   className?: string;
+  title?: string;
   tooltipContent?: ReactNode;
 }
 
 const columnPriorityOrder = { primary: 0, secondary: 1, tertiary: 2, detail: 3 } as const;
 const fallbackColumnRem = 14;
+const COMPACT_ADAPTIVE_BREAKPOINT_PX = 640;
 type ColumnLevel = AdminDataColumn['priority'];
 
 type CssLengthContext = {
@@ -283,6 +286,10 @@ function resolveAdaptiveColumnLevel(
   availableWidth: number,
   frameEl: HTMLElement,
 ): ColumnLevel {
+  // Desktop, shrunk-window, and tablet widths keep every business column visible and scroll horizontally instead of collapsing columns into hidden detail rows.
+  if (availableWidth >= COMPACT_ADAPTIVE_BREAKPOINT_PX) {
+    return 'detail';
+  }
   const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   const style = getComputedStyle(frameEl);
   const isDataDense = document.documentElement.dataset.platformTheme === 'data-dense';
@@ -392,42 +399,68 @@ function observeTableViewport(viewport: HTMLElement, listener: () => void) {
   };
 }
 
-function useTableWidth(responsive: boolean, columns: readonly AdminDataColumn[], rangeDirectory: boolean) {
+function useTableWidth(
+  responsive: boolean,
+  columns: readonly AdminDataColumn[],
+  rangeDirectory: boolean,
+  disableColumnCollapse: boolean,
+) {
   const frame = useRef<HTMLDivElement>(null);
   const [level, setLevel] = useState<ColumnLevel>('detail');
+  const [isHorizontalOverflow, setIsHorizontalOverflow] = useState(false);
+  const [isDataDense, setIsDataDense] = useState(false);
   useLayoutEffect(() => {
-    if (!responsive || !frame.current) return;
+    if (!frame.current) return;
     const frameEl = frame.current;
-    const viewport = frameEl.closest<HTMLElement>('.admin-table-scroll') ?? frameEl;
+    const scrollContainer = frameEl.closest<HTMLElement>('.admin-table-scroll')
+      ?? frameEl.querySelector<HTMLElement>('[data-slot="table-container"]')
+      ?? frameEl;
+    const tableEl = frameEl.querySelector<HTMLElement>('[data-slot="table"]');
     let lastWidth = -1;
+    let lastScrollWidth = -1;
     let lastViewportWidth = -1;
     let lastTheme: string | undefined;
 
     function measure(force = false) {
-      const width = viewport.clientWidth;
+      const width = scrollContainer.clientWidth;
       if (!width) return;
+      const scrollWidth = scrollContainer.scrollWidth;
       const viewportWidth = window.innerWidth || width;
       const theme = document.documentElement.dataset.platformTheme;
       // Short-circuit vertical-only resizes or redundant observer ticks before getComputedStyle/CSS parsing.
-      if (!force && width === lastWidth && viewportWidth === lastViewportWidth && theme === lastTheme) {
+      if (!force && width === lastWidth && scrollWidth === lastScrollWidth && viewportWidth === lastViewportWidth && theme === lastTheme) {
         return;
       }
       lastWidth = width;
+      lastScrollWidth = scrollWidth;
       lastViewportWidth = viewportWidth;
       lastTheme = theme;
-      const next = resolveAdaptiveColumnLevel(columns, rangeDirectory, width, frameEl);
-      setLevel(current => (current === next ? current : next));
+      const dense = theme === 'data-dense';
+      setIsDataDense(current => (current === dense ? current : dense));
+      const overflowing = scrollWidth > width + 1;
+      setIsHorizontalOverflow(current => (current === overflowing ? current : overflowing));
+      if (responsive && !disableColumnCollapse) {
+        const next = resolveAdaptiveColumnLevel(columns, rangeDirectory, width, frameEl);
+        setLevel(current => (current === next ? current : next));
+      }
     }
 
     measure(true);
-    const stopResize = observeTableViewport(viewport, () => measure(false));
-    const stopTheme = subscribeThemeChange(() => measure(false));
+    const stopScrollResize = observeTableViewport(scrollContainer, () => measure(false));
+    const stopTableResize = tableEl ? observeTableViewport(tableEl, () => measure(false)) : () => {};
+    const stopTheme = subscribeThemeChange(() => measure(true));
     return () => {
-      stopResize();
+      stopScrollResize();
+      stopTableResize();
       stopTheme();
     };
-  }, [responsive, columns, rangeDirectory]);
-  return { frame, level: responsive ? level : 'primary' as const };
+  }, [responsive, disableColumnCollapse, columns, rangeDirectory]);
+  return {
+    frame,
+    level: disableColumnCollapse ? 'detail' as const : responsive ? level : 'primary' as const,
+    isHorizontalOverflow,
+    isDataDense,
+  };
 }
 
 const overflowMeasurements = new WeakMap<Element, (force?: boolean) => void>();
@@ -449,35 +482,59 @@ function observeOverflow(element: HTMLElement, measure: (force?: boolean) => voi
   };
 }
 
-function rangeColumnFloor(column: AdminDataColumn): string | null {
-  if (column.id === 'timeRange' || column.id === 'time-range') return '11rem';
-  if (/(?:At|-at)$/.test(column.id) || column.id === 'created') return '9.75rem';
-  if (column.id === 'credentials') return '10.75rem';
-  if (column.id === 'account') return '10rem';
-  if (column.id === 'public-ip' || column.id === 'dnatPublicIp') return '8.75rem';
-  if (column.id === 'duration') return '7.5rem';
-  if (column.id === 'createdBy' || column.id === 'created-by') return '6.25rem';
-  if (column.id === 'name') return '10rem';
-  return null;
-}
-
 function rangeColumnWidth(column: AdminDataColumn, width: string) {
   if (width.endsWith('%')) return width;
   if (column.id === 'actions' || column.id === 'action') return column.minWidth ?? ADMIN_TABLE_WIDTHS.rangeActions;
   if (width === 'auto') return width;
-  const scaled = `calc(${width} * var(--range-column-scale, 1))`;
-  const floor = rangeColumnFloor(column);
-  if (!floor) return scaled;
-  // Never scale below the semantic readability floor, and never exceed the column's own base width.
-  return column.id === 'name' ? `min(${width}, max(${floor}, ${scaled}))` : `max(${floor}, ${scaled})`;
+  return `calc(${width} * var(--range-column-scale, 1))`;
 }
 
-export function AdminDataTable({ label, columns, children, contentVersion, isRefreshing = false, rangeDirectory = false }: AdminDataTableProps) {
+function normalizeVisiblePercentWidths(
+  visibleColumns: readonly AdminDataColumn[],
+  preserveActionShareInDense = false,
+): Map<string, string> | null {
+  if (visibleColumns.length === 0 || !visibleColumns.every(column => column.width?.endsWith('%'))) {
+    return null;
+  }
+  const hasActionColumn = preserveActionShareInDense
+    && visibleColumns.some(column => column.id === 'actions' || column.id === 'action');
+  const parsed = visibleColumns.map(column => {
+    const raw = parseFloat(column.width!);
+    if (!Number.isFinite(raw) || raw <= 0) return NaN;
+    if (!hasActionColumn) return raw;
+    return (column.id === 'actions' || column.id === 'action') ? raw : raw * 0.83;
+  });
+  if (parsed.some(value => !Number.isFinite(value) || value <= 0)) {
+    return null;
+  }
+  const total = parsed.reduce((sum, value) => sum + value, 0);
+  if (!hasActionColumn && Math.abs(total - 100) <= 0.01) {
+    return null;
+  }
+  const flexIndex = Math.max(
+    0,
+    visibleColumns.findIndex(column => column.priority === 'primary' && column.id !== 'selection' && column.id !== 'selected' && column.id !== 'actions' && column.id !== 'action'),
+  );
+  const normalized = parsed.map(value => Math.round((value / total) * 10000) / 100);
+  const sumWithoutFlex = normalized.reduce((sum, value, index) => (index === flexIndex ? sum : sum + value), 0);
+  normalized[flexIndex] = Math.max(0.01, Math.round((100 - sumWithoutFlex) * 100) / 100);
+  return new Map(visibleColumns.map((column, index) => [column.id, `${normalized[index]}%`]));
+}
+
+export function AdminDataTable({
+  label,
+  columns,
+  children,
+  contentVersion,
+  isRefreshing = false,
+  rangeDirectory = false,
+  disableColumnCollapse = false,
+}: AdminDataTableProps) {
   const responsive = columns.some(column => column.priority !== 'primary');
-  const { frame, level } = useTableWidth(responsive, columns, rangeDirectory);
-  const visibleColumns = useMemo(() => responsive
+  const { frame, level, isHorizontalOverflow, isDataDense } = useTableWidth(responsive, columns, rangeDirectory, disableColumnCollapse);
+  const visibleColumns = useMemo(() => (responsive && !disableColumnCollapse)
     ? columns.filter(column => columnPriorityOrder[column.priority] <= columnPriorityOrder[level])
-    : columns, [columns, level, responsive]);
+    : columns, [columns, disableColumnCollapse, level, responsive]);
   const minimumWidths = useMemo(() => Object.fromEntries(Object.entries(columnPriorityOrder).map(([priority, minimum]) => [
     `--admin-table-min-${priority}`,
     `calc(${columns.filter(column => columnPriorityOrder[column.priority] <= minimum)
@@ -486,11 +543,16 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
         return rangeDirectory ? rangeColumnWidth(column, min) : min;
       }).join(' + ') || '0px'})`,
   ])) as CSSProperties, [columns, rangeDirectory]);
-  const degradedProportional = responsive
+  const normalizedPercents = useMemo(
+    () => normalizeVisiblePercentWidths(visibleColumns, rangeDirectory && isDataDense),
+    [visibleColumns, rangeDirectory, isDataDense],
+  );
+  const degradedMixed = !normalizedPercents
+    && responsive
     && visibleColumns.length < columns.length
     && visibleColumns.some(column => column.width?.endsWith('%'));
-  const degradedFlexColumnId = degradedProportional
-    ? (visibleColumns.find(column => column.priority === 'primary' && column.id !== 'selection' && column.id !== 'actions' && column.id !== 'action')?.id
+  const degradedFlexColumnId = degradedMixed
+    ? (visibleColumns.find(column => column.priority === 'primary' && column.id !== 'selection' && column.id !== 'selected' && column.id !== 'actions' && column.id !== 'action')?.id
       ?? visibleColumns[0]?.id)
     : undefined;
   return (
@@ -499,17 +561,20 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
         ref={frame}
         className="relative w-full overflow-hidden"
         data-column-level={level}
+        data-horizontal-overflow={isHorizontalOverflow || undefined}
         data-refreshing={isRefreshing || undefined}
         data-slot="admin-data-table-frame"
         data-range-directory={rangeDirectory || undefined}
         style={minimumWidths}
       >
         <span aria-hidden="true" className="admin-data-table-refresh-indicator" />
-        <Table aria-busy={isRefreshing || undefined} aria-label={label} className="min-w-full table-fixed" visibleColumnCount={visibleColumns.length}>
+        <Table aria-busy={isRefreshing || undefined} aria-label={label} className="w-full min-w-full table-fixed" visibleColumnCount={visibleColumns.length}>
           <colgroup>
-            {columns.map((column) => {
+            {visibleColumns.map((column) => {
               let width: string | undefined;
-              if (degradedProportional && column.width?.endsWith('%')) {
+              if (normalizedPercents) {
+                width = normalizedPercents.get(column.id);
+              } else if (degradedMixed && column.width?.endsWith('%')) {
                 if (column.id === degradedFlexColumnId) {
                   width = 'auto';
                 } else {
@@ -558,7 +623,7 @@ export function AdminDataTable({ label, columns, children, contentVersion, isRef
   );
 }
 
-export const AdminDataTableText = memo(function AdminDataTableText({ children, asChild = false, className, tooltipContent }: AdminDataTableTextProps) {
+export const AdminDataTableText = memo(function AdminDataTableText({ children, asChild = false, className, title, tooltipContent }: AdminDataTableTextProps) {
   const hasExplicitTooltip = tooltipContent !== undefined;
   const [isOverflowing, setIsOverflowing] = useState(false);
   const measuredOverflow = useRef(false);
@@ -612,7 +677,7 @@ export const AdminDataTableText = memo(function AdminDataTableText({ children, a
   const showTooltip = hasExplicitTooltip || isOverflowing;
   const Text = asChild ? Slot.Root : 'span';
   const text = (
-    <Text data-slot="admin-data-table-text" className={cn('block min-w-0 truncate', className)} ref={textRef} tabIndex={showTooltip && !asChild ? 0 : undefined}>
+    <Text data-slot="admin-data-table-text" className={cn('block min-w-0 truncate', className)} ref={textRef} title={title} tabIndex={showTooltip && !asChild ? 0 : undefined}>
       {children}
     </Text>
   );

@@ -1564,6 +1564,23 @@ button.admin-page-header-metric[aria-pressed="true"] {
   box-shadow: inset 0 -1px 0 var(--border);
 }
 
+/* Pin the rightmost actions column when a table overflows horizontally so action buttons stay visible and unclipped. */
+[data-slot='admin-data-table-frame'][data-horizontal-overflow='true'] [data-slot='table-head']:is([data-column-id='actions'], [data-column-id='action']) {
+  position: sticky;
+  right: 0;
+  z-index: calc(var(--layer-sticky, 10) + 1);
+  background: var(--muted);
+  box-shadow: inset 1px 0 0 var(--border), inset 0 -1px 0 var(--border), -6px 0 10px -6px rgb(15 23 42 / 14%);
+}
+
+[data-slot='admin-data-table-frame'][data-horizontal-overflow='true'] [data-slot='table-cell']:is([data-column-id='actions'], [data-column-id='action']) {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background: var(--admin-row-surface, var(--card));
+  box-shadow: inset 1px 0 0 var(--border), -6px 0 10px -6px rgb(15 23 42 / 14%);
+}
+
 /* A surrounding scroll region owns both axes and the outline. */
 .admin-table-scroll [data-slot='admin-data-table-frame'] {
   min-width: var(--admin-table-min-width);

@@ -5,7 +5,7 @@ type ContainerImageOptionSource = Pick<
   'id' | 'displayName' | 'repository' | 'tag' | 'imageReference' | 'registryUrl'
 >;
 
-function stripRegistryHostPrefix(reference: string): string {
+export function stripRegistryHostPrefix(reference: string): string {
   const trimmed = reference.trim();
   if (!trimmed) return '';
   const withoutScheme = trimmed.replace(/^https?:\/\//i, '');

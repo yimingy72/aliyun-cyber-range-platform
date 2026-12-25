@@ -150,35 +150,35 @@ const acrMatchLabels = {
   matched: 'ACR 已匹配', candidate: 'ACR 候选待确认', ambiguous: 'ACR 有多个候选', unmatched: 'ACR 未匹配', not_checked: 'ACR 待同步',
 };
 
-const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'secondary', width: '9%', minWidth: '5.5rem' };
+const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'secondary', width: '9%', minWidth: '4.75rem' };
 const PLATFORM_COLUMNS: readonly AdminDataColumn[] = [
-  { ...imageNameColumn, width: '22%', minWidth: '9.5rem' },
-  { ...imageTypeColumn, width: '8%', minWidth: '5rem' },
-  { ...imageIdColumn, width: '20%', minWidth: '11.5rem' },
+  { ...imageNameColumn, width: '22%', minWidth: '8.5rem' },
+  { ...imageTypeColumn, width: '8.5%', minWidth: '4.5rem' },
+  { ...imageIdColumn, width: '19%', minWidth: '9.5rem' },
   regionColumn,
-  { id: 'tags', label: '标签', priority: 'tertiary', width: '15%', minWidth: '8.5rem' },
-  { id: 'createdBy', label: '创建人', priority: 'detail', width: '12%', minWidth: '6.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '9.5rem' },
+  { id: 'tags', label: '标签', priority: 'tertiary', width: '15%', minWidth: '7rem' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '10%', minWidth: '4.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '16.5%', minWidth: '8.75rem' },
 ];
 
 const ASSET_COLUMNS: readonly AdminDataColumn[] = [
-  { ...imageNameColumn, width: '21%', minWidth: '9rem' },
-  { ...imageTypeColumn, width: '7%', minWidth: '4.75rem' },
-  { ...imageIdColumn, width: '19%', minWidth: '11rem' },
-  { ...regionColumn, width: '8%', minWidth: '5rem' },
-  { id: 'tags', label: '标签', priority: 'tertiary', width: '13%', minWidth: '8rem' },
-  { id: 'createdBy', label: '创建人', priority: 'detail', width: '10%', minWidth: '6.5rem' },
-  { id: 'status', label: '状态', priority: 'tertiary', width: '8%', minWidth: '5.5rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '9.5rem' },
+  { ...imageNameColumn, width: '20%', minWidth: '8rem' },
+  { ...imageTypeColumn, width: '6.5%', minWidth: '3.5rem' },
+  { ...imageIdColumn, width: '17%', minWidth: '8.5rem' },
+  { ...regionColumn, width: '8%', minWidth: '4.25rem' },
+  { id: 'tags', label: '标签', priority: 'tertiary', width: '12.5%', minWidth: '6.25rem' },
+  { id: 'createdBy', label: '创建人', priority: 'detail', width: '8.5%', minWidth: '4.25rem' },
+  { id: 'status', label: '状态', priority: 'tertiary', width: '8.5%', minWidth: '4.5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '19%', minWidth: '10rem' },
 ];
 
 const CLOUD_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
-  { ...imageNameColumn, width: '28%', minWidth: '10rem' },
-  { ...imageIdColumn, width: '22%', minWidth: '11.5rem' },
-  { ...regionColumn, width: '10%', minWidth: '5.5rem' },
-  { id: 'os', label: '操作系统', priority: 'tertiary', width: '16%', minWidth: '8.5rem' },
-  { id: 'status', label: '状态', priority: 'tertiary', width: '10%', minWidth: '6rem' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '14%', minWidth: '10rem' },
+  { ...imageNameColumn, width: '27%', minWidth: '9rem' },
+  { ...imageIdColumn, width: '21%', minWidth: '9.5rem' },
+  { ...regionColumn, width: '10%', minWidth: '4.75rem' },
+  { id: 'os', label: '操作系统', priority: 'tertiary', width: '16%', minWidth: '7.5rem' },
+  { id: 'status', label: '状态', priority: 'tertiary', width: '10%', minWidth: '5rem' },
+  { id: 'actions', label: '操作', priority: 'primary', width: '16%', minWidth: '9.5rem' },
 ];
 const PUBLIC_IMAGE_COLUMNS = CLOUD_IMAGE_COLUMNS.map(column => column.id === 'actions' ? { ...column, minWidth: '8.5rem' } : column);
 

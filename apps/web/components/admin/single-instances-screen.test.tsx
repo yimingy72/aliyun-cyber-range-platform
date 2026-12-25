@@ -1414,7 +1414,8 @@ describe('single instance user-flow regressions', () => {
     expect(containerMemberRow).toBeTruthy();
     expect(containerMemberRow?.querySelector('td[data-column-id="name"]')?.textContent).toContain('ctr-dvwa-01');
     expect(containerMemberRow?.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
-    expect(containerMemberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('registry.local/labs/dvwa:2.4');
+    expect(containerMemberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('labs/dvwa:2.4');
+    expect(containerMemberRow?.querySelector('td[data-column-id="image"] [title]')?.getAttribute('title')).toBe('registry.local/labs/dvwa:2.4');
     expect(containerMemberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('1C / 512MB / 10G');
     expect(containerMemberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('HTTP 反代 :80');
     expect(containerMemberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('/container-proxy/ctr-dvwa-01/');
@@ -1841,8 +1842,12 @@ describe('single instance user-flow regressions', () => {
     expect(memberRow).toBeTruthy();
     expect(memberRow?.querySelector('td[data-column-id="name"]')?.textContent).toContain('ctr-badge-nowrap-01');
     expect(memberRow?.querySelector('td[data-column-id="type"]')?.textContent).toBe('容器');
-    expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('10.37.129.2:5050/lab/alpine-web:v1');
+    expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('lab/alpine-web:v1');
+    expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).not.toContain('10.37.129.2:5050/');
+    expect(memberRow?.querySelector('td[data-column-id="image"] [title]')?.getAttribute('title')).toBe('10.37.129.2:5050/lab/alpine-web:v1');
     expect(memberRow?.querySelector('td[data-column-id="image"]')?.textContent).toContain('1C / 512MB / 10G');
+    expect(ctrRow.nextElementSibling).toBe(memberRow);
+    expect(table.querySelector('[data-instance-details]')).toBeNull();
     expect(memberRow?.querySelector('td[data-column-id="public-ip"]')?.textContent).toContain('/container-proxy/ctr-badge-nowrap-01/');
     expect(memberRow?.querySelector('td[data-column-id="duration"]')?.textContent).toBe('< 1 分钟');
     expect(memberRow?.querySelector('td[data-column-id="created-by"]')?.textContent).toBe('admin');

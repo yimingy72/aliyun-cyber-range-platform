@@ -480,7 +480,7 @@ html[data-platform-theme='kontur-paper'] {
 
   /* Tables: Swiss-ledger ruled ivory sheets */
   & [data-workbench-directory] .admin-paginated-list-body { scrollbar-gutter: auto; }
-  & [data-workbench-directory] .admin-paginated-list-body:has([data-range-directory]) { overflow-y: scroll; scrollbar-gutter: auto; }
+  & [data-workbench-directory] .admin-paginated-list-body:has([data-range-directory]) { overflow: auto; scrollbar-gutter: auto; }
   & .admin-table-scroll,
   & [data-slot='admin-data-table-frame'] {
     border: 1px solid var(--kontur-line);
@@ -529,6 +529,14 @@ html[data-platform-theme='kontur-paper'] {
     --admin-row-surface: color-mix(in srgb, var(--area-surface, var(--kontur-green-tint)) 55%, var(--kontur-card));
   }
   & [data-slot='admin-data-table-frame'] td[data-column-id] { box-shadow: none; }
+  & [data-slot='admin-data-table-frame'][data-horizontal-overflow='true'] [data-slot='table-head']:is([data-column-id='actions'], [data-column-id='action']) {
+    background: var(--kontur-table-head);
+    box-shadow: inset 1px 0 0 var(--kontur-line), inset 0 -1px 0 var(--kontur-line), -6px 0 10px -6px rgb(28 25 23 / 10%);
+  }
+  & [data-slot='admin-data-table-frame'][data-horizontal-overflow='true'] [data-slot='table-cell']:is([data-column-id='actions'], [data-column-id='action']) {
+    background: var(--admin-row-surface, var(--kontur-card));
+    box-shadow: inset 1px 0 0 var(--kontur-line), -6px 0 10px -6px rgb(28 25 23 / 10%);
+  }
   & .admin-pagination { font-size: 12px; color: var(--kontur-muted); }
 
   /* Status badges & pills: KONTUR StageChip style */

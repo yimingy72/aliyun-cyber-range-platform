@@ -289,8 +289,8 @@ html[data-platform-theme='data-dense'] {
   }
   & [data-slot='admin-data-table-frame'] col[data-dense-column][data-proportional] { width: var(--admin-column-width) !important; }
   & [data-range-directory] { --range-column-scale: .83; }
-  & [data-workbench-directory] .admin-paginated-list-body { scrollbar-gutter: stable; }
-  & [data-workbench-directory] .admin-paginated-list-body:has([data-range-directory]) { overflow-y: scroll; scrollbar-gutter: auto; }
+  & [data-workbench-directory] .admin-paginated-list-body { scrollbar-gutter: auto; }
+  & [data-workbench-directory] .admin-paginated-list-body:has([data-range-directory]) { overflow: auto; scrollbar-gutter: auto; }
   & .admin-table-scroll [data-range-directory],
   & [data-range-directory] [data-slot='table'] { min-width: var(--admin-table-min-width); }
   & .admin-table-scroll [data-range-directory] [data-slot='table'] { min-width: 100%; }
@@ -327,6 +327,14 @@ html[data-platform-theme='data-dense'] {
   & [data-slot='table-body'] > [data-slot='table-row']:not(:has(> td > .admin-list-empty)):is(:hover, :has([aria-expanded='true'])) { --admin-row-surface: var(--accent); }
   & [data-slot='table-body'] > [data-slot='table-row'][data-state='selected'] { --admin-row-surface: color-mix(in srgb, var(--primary) 12%, var(--card)); }
   & [data-slot='admin-data-table-frame'] td[data-column-id] { box-shadow: none; }
+  & [data-slot='admin-data-table-frame'][data-horizontal-overflow='true'] [data-slot='table-head']:is([data-column-id='actions'], [data-column-id='action']) {
+    background: var(--dense-surface);
+    box-shadow: inset 1px 0 0 var(--dense-line), inset 0 -1px 0 var(--border), -6px 0 10px -6px rgb(15 23 42 / 14%);
+  }
+  & [data-slot='admin-data-table-frame'][data-horizontal-overflow='true'] [data-slot='table-cell']:is([data-column-id='actions'], [data-column-id='action']) {
+    background: var(--admin-row-surface, var(--card));
+    box-shadow: inset 1px 0 0 var(--dense-line), -6px 0 10px -6px rgb(15 23 42 / 14%);
+  }
   & .admin-pagination { font-size: 12px; }
 
   & :is([data-slot='badge'], .admin-pill) {
