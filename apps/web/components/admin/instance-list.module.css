@@ -241,13 +241,21 @@
   white-space: nowrap;
 }
 
-.containerFailureReason {
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--destructive);
+.statusReasonTrigger {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  line-height: 1;
+}
+
+.statusReasonTrigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .containerMemberStack {
@@ -524,14 +532,12 @@
 
 @container instances (width >= 68rem) {
   tr:is([data-row-kind='batch'], [data-row-kind='single'], [data-row-kind='container']) .inlineMeta,
-  tr:is([data-row-kind='batch'], [data-row-kind='single'], [data-row-kind='container']) .toggle,
-  tr[data-row-kind='container'] .containerFailureReason {
+  tr:is([data-row-kind='batch'], [data-row-kind='single'], [data-row-kind='container']) .toggle {
     padding-inline-start: calc(1.25rem + 3px);
   }
 
   :global(html[data-platform-theme='kontur-paper']) tr:is([data-row-kind='batch'], [data-row-kind='single'], [data-row-kind='container']) .inlineMeta,
-  :global(html[data-platform-theme='kontur-paper']) tr:is([data-row-kind='batch'], [data-row-kind='single'], [data-row-kind='container']) .toggle,
-  :global(html[data-platform-theme='kontur-paper']) tr[data-row-kind='container'] .containerFailureReason {
+  :global(html[data-platform-theme='kontur-paper']) tr:is([data-row-kind='batch'], [data-row-kind='single'], [data-row-kind='container']) .toggle {
     padding-inline-start: calc(var(--kontur-control-height) + 3px);
   }
 }

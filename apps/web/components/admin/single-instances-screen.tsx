@@ -102,7 +102,7 @@ import styles from './instance-list.module.css';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { BatchCountTag, BatchStatusBadges, CompactTimeRange, InstanceListRow, StatusCountBadges } from './instance-list-row';
+import { BatchCountTag, BatchStatusBadges, CompactTimeRange, InstanceListRow, StatusCountBadges, StatusReasonBadge } from './instance-list-row';
 import { formatCompactMinute, type BatchStatusBadgeVariant } from '@/lib/range-instance-batches';
 
 const ManagedInstancePower = dynamic(() => import('./teaching-instance-power').then(module => module.TeachingInstancePower));
@@ -2498,17 +2498,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       const badge = meta.status === 'stopped'
                         ? <Badge aria-label={`状态：${meta.label}`} data-status="stopped" variant={meta.variant}>{meta.label}</Badge>
                         : <StatusBadge status={meta.status} />;
-                      if (!failureReason) return badge;
-                      return (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex">{badge}</span>
-                          </TooltipTrigger>
-                          <TooltipContent className="max-w-sm break-words whitespace-normal" sideOffset={6}>
-                            {failureReason}
-                          </TooltipContent>
-                        </Tooltip>
-                      );
+                      return <StatusReasonBadge badge={badge} label={meta.label} reason={failureReason} />;
                     };
                     const renderContainerCountStatusBadge = (lease: OpenStackContainerLease, count: number) => {
                       const meta = resolveContainerStatusMeta(lease);
@@ -2875,8 +2865,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                       const imageSpecFullTitle = fullImage !== '—' ? `${fullImage} · ${specSummary}` : specSummary;
                       const createdText = formatDateTime(lease.createdAt);
                       const endedAt = lease.releasedAt ?? lease.updatedAt ?? null;
-                      const isFailed = lease.status === 'failed' || lease.status === 'error';
-                      const failureReason = isFailed ? readContainerLeaseError(lease) : null;
                       return (
                         <React.Fragment key={`container:${lease.id}`}>
                           <InstanceListRow
@@ -2892,34 +2880,27 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                             inlineColumns={history ? ['duration', 'created-by'] : ['created-by']}
                             fields={{
                               name: (
-                                <>
-                                  <div className={styles.rangeNamePrimary}>
-                                    <Button
-                                      aria-expanded={isExpanded}
-                                      aria-label={`${isExpanded ? '收起' : '展开'}容器 ${name}`}
-                                      className={styles.batchExpandButton}
-                                      onClick={() =>
-                                        setExpandedContainerIds((current) =>
-                                          current.includes(lease.id)
-                                            ? current.filter((id) => id !== lease.id)
-                                            : [...current, lease.id],
-                                        )
-                                      }
-                                      size="icon-xs"
-                                      type="button"
-                                      variant="ghost"
-                                    >
-                                      {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-                                    </Button>
-                                    <AdminDataTableText asChild className="font-semibold"><strong title={name}>{name}</strong></AdminDataTableText>
-                                    <BatchCountTag count={containerCount} total={containerCount} unit="个" />
-                                  </div>
-                                  {failureReason ? (
-                                    <p className={styles.containerFailureReason} title={failureReason}>
-                                      {failureReason}
-                                    </p>
-                                  ) : null}
-                                </>
+                                <div className={styles.rangeNamePrimary}>
+                                  <Button
+                                    aria-expanded={isExpanded}
+                                    aria-label={`${isExpanded ? '收起' : '展开'}容器 ${name}`}
+                                    className={styles.batchExpandButton}
+                                    onClick={() =>
+                                      setExpandedContainerIds((current) =>
+                                        current.includes(lease.id)
+                                          ? current.filter((id) => id !== lease.id)
+                                          : [...current, lease.id],
+                                      )
+                                    }
+                                    size="icon-xs"
+                                    type="button"
+                                    variant="ghost"
+                                  >
+                                    {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                                  </Button>
+                                  <AdminDataTableText asChild className="font-semibold"><strong title={name}>{name}</strong></AdminDataTableText>
+                                  <BatchCountTag count={containerCount} total={containerCount} unit="个" />
+                                </div>
                               ),
                               type: containerTypeBadge,
                               image: renderImageSpec(imageSpecLabel, imageSpecFullTitle),
