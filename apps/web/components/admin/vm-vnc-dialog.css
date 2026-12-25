@@ -1,10 +1,14 @@
 [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog {
+  display: flex;
+  flex-direction: column;
   width: min(76rem, calc(100vw - 2rem));
   max-width: calc(100vw - 2rem);
   max-height: calc(100dvh - 2rem);
+  overflow: hidden;
 }
 
 [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog > [data-slot='dialog-header'] {
+  flex: 0 0 auto;
   padding-block: 8px;
 }
 
@@ -13,6 +17,10 @@
 }
 
 [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog > .admin-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   padding: 0;
   overflow: hidden;
   background: #0d1117;
@@ -34,15 +42,88 @@
   white-space: nowrap;
 }
 
+.vm-vnc-fullscreen-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  background: #0d1117;
+  overflow: hidden;
+}
+
+.vm-vnc-fullscreen-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 38px;
+  padding: 0 14px;
+  border-bottom: 1px solid rgba(240, 246, 252, 0.12);
+  background: #161b22;
+  color: #e6edf3;
+}
+
+.vm-vnc-fullscreen-bar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vm-vnc-fullscreen-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f0f6fc;
+}
+
+.vm-vnc-fullscreen-bar .vm-vnc-deadline-badge {
+  border-color: rgba(240, 246, 252, 0.24);
+  background: rgba(240, 246, 252, 0.08);
+  color: #e6edf3;
+}
+
+.vm-vnc-fullscreen-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vm-vnc-fullscreen-bar .vm-vnc-fullscreen-btn[data-platform-button] {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid rgba(240, 246, 252, 0.2);
+  background: rgba(240, 246, 252, 0.08);
+  color: #f0f6fc;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vm-vnc-fullscreen-bar .vm-vnc-fullscreen-btn[data-platform-button]:hover:not(:disabled) {
+  border-color: rgba(240, 246, 252, 0.34);
+  background: rgba(240, 246, 252, 0.16);
+  color: #ffffff;
+}
+
 .vm-vnc-viewport {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
   width: 100%;
-  height: min(78dvh, 48rem);
-  min-height: min(26rem, calc(100dvh - 6rem));
-  max-height: 100%;
+  height: min(76dvh, 46rem, calc(100dvh - 6.5rem));
+  min-height: min(22rem, calc(100dvh - 6.5rem));
+  max-height: calc(100dvh - 6.5rem);
   background: #0d1117;
   color: #e6edf3;
   overflow: hidden;
@@ -85,11 +166,23 @@
   color: #f0f6fc;
 }
 
-.vm-vnc-viewport:fullscreen {
+.vm-vnc-fullscreen-shell:fullscreen,
+.vm-vnc-fullscreen-shell[data-fullscreen='true'] {
   width: 100vw;
   height: 100vh;
+  max-width: none;
   max-height: none;
+  border-radius: 0;
+  background: #0d1117;
+}
+
+.vm-vnc-fullscreen-shell:fullscreen .vm-vnc-viewport,
+.vm-vnc-fullscreen-shell[data-fullscreen='true'] .vm-vnc-viewport {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
   min-height: 0;
+  max-height: none;
 }
 
 .vm-vnc-iframe {
@@ -138,7 +231,7 @@
   }
 
   [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog > [data-slot='dialog-header'] {
-    padding-inline: 10px 46px;
+    padding-inline: 10px 44px;
   }
 
   [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog [data-slot='dialog-title'] {
@@ -146,8 +239,9 @@
   }
 
   .vm-vnc-viewport {
-    height: min(70dvh, 30rem);
-    min-height: min(18rem, calc(100dvh - 5rem));
+    height: min(68dvh, 30rem, calc(100dvh - 5.5rem));
+    min-height: min(18rem, calc(100dvh - 5.5rem));
+    max-height: calc(100dvh - 5.5rem);
   }
 
   .vm-vnc-header-actions {
@@ -155,8 +249,8 @@
   }
 
   [data-slot='dialog-content'].admin-dialog-content.vm-vnc-dialog .vm-vnc-header-btn[data-platform-button] {
-    padding-inline: 7px;
+    padding-inline: 6px;
     font-size: 11px;
-    gap: 4px;
+    gap: 3px;
   }
 }

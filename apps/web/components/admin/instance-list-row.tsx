@@ -1,6 +1,7 @@
 import { type ComponentProps, type ReactNode, memo, useId, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { RangeInstance } from '@/lib/admin-types';
@@ -120,6 +121,62 @@ export function BatchCountTag({ count, total, unit }: { count: number; total: nu
   );
 }
 
+export function StatusReasonBadge({
+  badge,
+  reason,
+  label,
+}: {
+  badge: ReactNode;
+  reason?: string | null;
+  label: string;
+}) {
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  if (!reason) {
+    return <>{badge}</>;
+  }
+  return (
+    <Popover
+      open={popoverOpen}
+      onOpenChange={(nextOpen) => {
+        setPopoverOpen(nextOpen);
+        if (nextOpen) {
+          setTooltipOpen(false);
+        }
+      }}
+    >
+      <Tooltip
+        open={!popoverOpen && tooltipOpen}
+        onOpenChange={(nextOpen) => setTooltipOpen(!popoverOpen && nextOpen)}
+      >
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className={styles.statusReasonTrigger}
+              title={reason}
+              aria-label={`查看${label}原因`}
+            >
+              {badge}
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent className="pointer-events-none max-w-sm break-words whitespace-normal" sideOffset={6}>
+          {reason}
+        </TooltipContent>
+      </Tooltip>
+      <PopoverContent
+        align="end"
+        className="w-80 max-w-[calc(100vw-2rem)] p-3 text-xs leading-relaxed"
+        onCloseAutoFocus={(event) => event.preventDefault()}
+      >
+        <div className="mb-1 font-semibold text-destructive">失败原因</div>
+        <p className="m-0 break-words whitespace-pre-wrap text-foreground">{reason}</p>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export function StatusCountBadges({
   entries,
   tooltipByStatus,
@@ -148,14 +205,12 @@ export function StatusCountBadges({
           return badge;
         }
         return (
-          <Tooltip key={entry.status}>
-            <TooltipTrigger asChild>
-              <span className="inline-flex">{badge}</span>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-sm break-words whitespace-normal" sideOffset={6}>
-              {tooltip}
-            </TooltipContent>
-          </Tooltip>
+          <StatusReasonBadge
+            key={entry.status}
+            badge={badge}
+            label={entry.label}
+            reason={tooltip}
+          />
         );
       })}
     </div>

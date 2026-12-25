@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isVncProxySessionEndpoint, resolveAllowedVncEmbedUrl } from '@/lib/admin-api';
 import { ClassHostDialog } from './class-host-access';
-import { VmVncDialog } from './vm-vnc-dialog';
+import { applyVncEmbedScalingParams, VmVncDialog } from './vm-vnc-dialog';
 
 describe('VmVncDialog and VNC URL policy', () => {
   beforeEach(() => {
@@ -113,7 +113,9 @@ describe('VmVncDialog and VNC URL policy', () => {
       expect(node).toBeTruthy();
       return node!;
     });
-    expect(osIframe.getAttribute('src')).toBe(`${window.location.origin}/vnc-proxy/vnc_auto.html?path=vnc-proxy%2F%3Ftoken%3Dos-1`);
+    expect(osIframe.getAttribute('src')).toBe(
+      `${window.location.origin}/vnc-proxy/vnc_auto.html?path=vnc-proxy%2F%3Ftoken%3Dos-1&scale=true`,
+    );
   });
 
   it('rejects javascript: URLs and embedded credentials instead of rendering an iframe', async () => {
@@ -165,7 +167,9 @@ describe('VmVncDialog and VNC URL policy', () => {
 
     await waitFor(() => {
       const iframe = document.querySelector('iframe');
-      expect(iframe?.getAttribute('src')).toBe(`${window.location.origin}/vnc-proxy/vnc_lite.html?token=retry-ok`);
+      expect(iframe?.getAttribute('src')).toBe(
+        `${window.location.origin}/vnc-proxy/vnc_lite.html?token=retry-ok&scale=true`,
+      );
     });
     expect(loadUrl).toHaveBeenCalledTimes(2);
   });
@@ -247,7 +251,7 @@ describe('VmVncDialog and VNC URL policy', () => {
     await waitFor(() => {
       const iframe = vncDialog.querySelector('iframe');
       expect(iframe?.getAttribute('src')).toBe(
-        `${window.location.origin}/vnc-proxy/vnc_auto.html?path=vnc-proxy%2F%3Ftoken%3Dclass-os-1`,
+        `${window.location.origin}/vnc-proxy/vnc_auto.html?path=vnc-proxy%2F%3Ftoken%3Dclass-os-1&scale=true`,
       );
     });
     expect(openSpy).not.toHaveBeenCalled();
@@ -353,5 +357,175 @@ describe('VmVncDialog and VNC URL policy', () => {
     expect((await screen.findByRole('status')).textContent).toContain('本轮靶机使用时间已结束');
     expect(document.querySelector('iframe')).toBeNull();
     expect(onExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it('appends scale=true only to same-origin /vnc-proxy URLs without overwriting existing scale or cross-origin URLs', () => {
+    const sameOriginLite = `${window.location.origin}/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Dabc`;
+    expect(applyVncEmbedScalingParams(sameOriginLite)).toBe(`${sameOriginLite}&scale=true`);
+
+    const sameOriginPresetScale = `${window.location.origin}/vnc-proxy/vnc_lite.html?token=abc&scale=false`;
+    expect(applyVncEmbedScalingParams(sameOriginPresetScale)).toBe(sameOriginPresetScale);
+
+    const aliyunUrl = 'https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html?vncUrl=wss%3A%2F%2Fvnc.example.test';
+    expect(applyVncEmbedScalingParams(aliyunUrl)).toBe(aliyunUrl);
+
+    const tencentUrl = 'https://img.qcloud.com/qcloud/app/active_vnc/index.html?instanceVncUrl=wss%3A%2F%2Fvnc.qcloud.test';
+    expect(applyVncEmbedScalingParams(tencentUrl)).toBe(tencentUrl);
+  });
+
+  it('enhances same-origin noVNC iframe styles, hides #top_bar, wires Ctrl+Alt+Del, and tolerates cross-origin SecurityError', async () => {
+    const view = render(
+      <VmVncDialog
+        open
+        title="os-enhance-vm"
+        apiBaseUrl="/api"
+        initialUrl="/vnc-proxy/vnc_lite.html?path=vnc-proxy%2F%3Ftoken%3Denhance"
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    const iframe = await waitFor(() => {
+      const node = document.querySelector('iframe');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+
+    const iframeDoc = document.implementation.createHTMLDocument('noVNC');
+    iframeDoc.body.innerHTML = `
+      <div id="top_bar">
+        <span id="status">Connected to QEMU (instance-0000004f)</span>
+        <button id="sendCtrlAltDelButton" type="button">Send CtrlAltDel</button>
+      </div>
+      <div id="screen"><canvas width="1280" height="800"></canvas></div>
+    `;
+    const ctrlAltDelBtn = iframeDoc.getElementById('sendCtrlAltDelButton')!;
+    const ctrlAltDelClickSpy = vi.spyOn(ctrlAltDelBtn, 'click');
+    const resizeSpy = vi.fn();
+    const fakeIframeWindow = {
+      Event,
+      dispatchEvent: resizeSpy,
+      focus: vi.fn(),
+    };
+    Object.defineProperty(iframe, 'contentDocument', { configurable: true, get: () => iframeDoc });
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, get: () => fakeIframeWindow });
+
+    fireEvent.load(iframe);
+
+    const injectedStyle = iframeDoc.querySelector('style[data-platform-vnc-enhance]');
+    expect(injectedStyle).toBeTruthy();
+    expect(injectedStyle?.textContent).toContain('overflow: hidden !important');
+    expect(injectedStyle?.textContent).toContain('#0d1117');
+    expect(injectedStyle?.textContent).toContain('#top_bar { display: none !important; }');
+    expect(resizeSpy).toHaveBeenCalled();
+
+    const headerCadButton = await screen.findByRole('button', { name: 'Ctrl+Alt+Del' });
+    fireEvent.click(headerCadButton);
+    expect(ctrlAltDelClickSpy).toHaveBeenCalledTimes(1);
+
+    // Cross-origin iframe throwing SecurityError on contentDocument/contentWindow must skip silently.
+    view.rerender(
+      <VmVncDialog
+        open
+        title="aliyun-cross-origin"
+        apiBaseUrl="/api"
+        initialUrl="https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html?token=x"
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const crossIframe = await waitFor(() => {
+      const node = document.querySelector('iframe');
+      expect(node?.getAttribute('src')).toContain('g.alicdn.com');
+      return node!;
+    });
+    Object.defineProperty(crossIframe, 'contentDocument', {
+      configurable: true,
+      get: () => {
+        throw new DOMException('Blocked a frame with origin', 'SecurityError');
+      },
+    });
+    Object.defineProperty(crossIframe, 'contentWindow', {
+      configurable: true,
+      get: () => {
+        throw new DOMException('Blocked a frame with origin', 'SecurityError');
+      },
+    });
+
+    expect(() => fireEvent.load(crossIframe)).not.toThrow();
+    expect(screen.queryByRole('button', { name: 'Ctrl+Alt+Del' })).toBeNull();
+  });
+
+  it('requests fullscreen on the shell container, renders the slim fullscreen bar, and restores cleanly on exit', async () => {
+    render(
+      <VmVncDialog
+        open
+        title="fs-vm"
+        apiBaseUrl="/api"
+        initialUrl="/vnc-proxy/vnc_lite.html?token=fs-1"
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    const shell = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="vm-vnc-fullscreen-shell"]');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+
+    let activeFullscreenElement: Element | null = null;
+    const fullscreenElementDescriptor = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');
+    const exitFullscreenDescriptor = Object.getOwnPropertyDescriptor(document, 'exitFullscreen');
+
+    Object.defineProperty(document, 'fullscreenElement', {
+      configurable: true,
+      get: () => activeFullscreenElement,
+    });
+    const exitFullscreenMock = vi.fn().mockImplementation(async () => {
+      activeFullscreenElement = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    Object.defineProperty(document, 'exitFullscreen', {
+      configurable: true,
+      value: exitFullscreenMock,
+    });
+    const requestFullscreenMock = vi.fn().mockImplementation(async () => {
+      activeFullscreenElement = shell;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    Object.defineProperty(shell, 'requestFullscreen', {
+      configurable: true,
+      value: requestFullscreenMock,
+    });
+
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '全屏' }));
+      expect(requestFullscreenMock).toHaveBeenCalledTimes(1);
+
+      const fsBar = await waitFor(() => {
+        const bar = document.querySelector<HTMLElement>('[data-slot="vm-vnc-fullscreen-bar"]');
+        expect(bar).toBeTruthy();
+        return bar!;
+      });
+      expect(shell.getAttribute('data-fullscreen')).toBe('true');
+
+      fireEvent.click(within(fsBar).getByRole('button', { name: '退出全屏' }));
+      expect(exitFullscreenMock).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-slot="vm-vnc-fullscreen-bar"]')).toBeNull();
+        expect(shell.getAttribute('data-fullscreen')).toBeNull();
+      });
+      expect(screen.getByRole('button', { name: '全屏' })).toBeTruthy();
+    } finally {
+      if (fullscreenElementDescriptor) {
+        Object.defineProperty(document, 'fullscreenElement', fullscreenElementDescriptor);
+      } else {
+        delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+      }
+      if (exitFullscreenDescriptor) {
+        Object.defineProperty(document, 'exitFullscreen', exitFullscreenDescriptor);
+      } else {
+        delete (document as { exitFullscreen?: unknown }).exitFullscreen;
+      }
+    }
   });
 });

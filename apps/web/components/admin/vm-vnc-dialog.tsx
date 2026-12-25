@@ -1,12 +1,155 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ExternalLink, Loader2, Maximize2, Minimize2, RefreshCw, X } from 'lucide-react';
+import { AlertCircle, ExternalLink, Keyboard, Loader2, Maximize2, Minimize2, RefreshCw, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { resolveAllowedVncEmbedUrl } from '@/lib/admin-api';
 import { AdminDialog } from './shared/admin-dialog';
 import './vm-vnc-dialog.css';
+
+const VNC_ENHANCE_STYLE_ATTR = 'data-platform-vnc-enhance';
+
+/**
+ * Ensures same-origin OpenStack `/vnc-proxy/...` noVNC URLs enable native viewport scaling
+ * (`scale=true`) without mutating existing query parameters or cross-origin cloud consoles.
+ */
+export function applyVncEmbedScalingParams(resolvedUrl: string): string {
+  try {
+    const parsed = new URL(resolvedUrl);
+    if (!parsed.pathname.startsWith('/vnc-proxy/')) {
+      return resolvedUrl;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      /^https?:\/\//i.test(window.location?.origin ?? '') &&
+      parsed.origin !== window.location.origin
+    ) {
+      return resolvedUrl;
+    }
+    const hasScaleParam = Array.from(parsed.searchParams.keys()).some(
+      (key) => key.toLowerCase() === 'scale',
+    );
+    if (hasScaleParam) {
+      return resolvedUrl;
+    }
+    parsed.search = parsed.search ? `${parsed.search}&scale=true` : '?scale=true';
+    return parsed.toString();
+  } catch {
+    return resolvedUrl;
+  }
+}
+
+function notifySameOriginIframeResize(iframe: HTMLIFrameElement | null) {
+  if (!iframe) return;
+  try {
+    const win = iframe.contentWindow;
+    if (!win) return;
+    const EventCtor = (win as Window & { Event?: typeof Event }).Event ?? Event;
+    win.dispatchEvent(new EventCtor('resize'));
+  } catch {
+    // Cross-origin iframe cannot be accessed; ignore safely.
+  }
+}
+
+function focusVncIframe(iframe: HTMLIFrameElement | null) {
+  if (!iframe) return;
+  try {
+    iframe.focus();
+  } catch {
+    // Ignore focus denial.
+  }
+  try {
+    const win = iframe.contentWindow;
+    win?.focus?.();
+    const doc = iframe.contentDocument;
+    const canvas = doc?.querySelector<HTMLElement>(
+      '#screen canvas, #noVNC_screen canvas, #noVNC_canvas, canvas',
+    );
+    if (canvas && typeof canvas.focus === 'function') {
+      canvas.focus();
+    }
+  } catch {
+    // Cross-origin iframe cannot be accessed; ignore safely.
+  }
+}
+
+function enhanceSameOriginVncIframe(iframe: HTMLIFrameElement): { hasCtrlAltDel: boolean } {
+  try {
+    const doc = iframe.contentDocument;
+    const win = iframe.contentWindow;
+    if (!doc || !win) {
+      return { hasCtrlAltDel: false };
+    }
+
+    const ctrlAltDelBtn = doc.getElementById('sendCtrlAltDelButton');
+    const topBar = doc.getElementById('top_bar');
+    const hasCtrlAltDel = Boolean(ctrlAltDelBtn);
+    const hideTopBar = Boolean(topBar && ctrlAltDelBtn);
+
+    const styleHost = doc.head ?? doc.documentElement;
+    if (styleHost) {
+      let styleEl = doc.querySelector<HTMLStyleElement>(`style[${VNC_ENHANCE_STYLE_ATTR}]`);
+      if (!styleEl) {
+        styleEl = doc.createElement('style');
+        styleEl.setAttribute(VNC_ENHANCE_STYLE_ATTR, 'true');
+        styleHost.appendChild(styleEl);
+      }
+      styleEl.textContent = [
+        'html, body {',
+        '  margin: 0 !important;',
+        '  padding: 0 !important;',
+        '  width: 100% !important;',
+        '  height: 100% !important;',
+        '  overflow: hidden !important;',
+        '  background: #0d1117 !important;',
+        '}',
+        'body {',
+        '  display: flex !important;',
+        '  flex-direction: column !important;',
+        '}',
+        hideTopBar ? '#top_bar { display: none !important; }' : '',
+        '#screen, #noVNC_screen, #noVNC_container {',
+        '  flex: 1 1 auto !important;',
+        '  width: 100% !important;',
+        '  height: 100% !important;',
+        '  min-height: 0 !important;',
+        '  margin: 0 !important;',
+        '  padding: 0 !important;',
+        '  overflow: hidden !important;',
+        '  display: flex !important;',
+        '  align-items: center !important;',
+        '  justify-content: center !important;',
+        '  background: #0d1117 !important;',
+        '}',
+        '#screen > div, #noVNC_screen > div {',
+        '  overflow: hidden !important;',
+        '  background: #0d1117 !important;',
+        '}',
+        '#screen canvas, #noVNC_screen canvas, #noVNC_canvas {',
+        '  display: block;',
+        '  max-width: 100%;',
+        '  max-height: 100%;',
+        '  object-fit: contain;',
+        '  outline: none;',
+        '}',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
+
+    notifySameOriginIframeResize(iframe);
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        notifySameOriginIframeResize(iframe);
+      });
+    }
+    focusVncIframe(iframe);
+    return { hasCtrlAltDel };
+  } catch {
+    return { hasCtrlAltDel: false };
+  }
+}
 
 export type VmVncDialogProps = {
   open: boolean;
@@ -48,10 +191,12 @@ export function VmVncDialog({
   const [popupNotice, setPopupNotice] = useState('');
   const [expired, setExpired] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [canSendCtrlAltDel, setCanSendCtrlAltDel] = useState(false);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenShellRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const loadControllerRef = useRef<AbortController | null>(null);
   const externalControllerRef = useRef<AbortController | null>(null);
   const externalPopupRef = useRef<Window | null>(null);
@@ -68,11 +213,11 @@ export function VmVncDialog({
   const parsedDeadline = deadline ? Date.parse(deadline) : Number.NaN;
   const hasValidDeadline = Number.isFinite(parsedDeadline);
 
-  const exitViewportFullscreen = useCallback(() => {
+  const exitShellFullscreen = useCallback(() => {
     if (
       typeof document !== 'undefined' &&
       document.fullscreenElement &&
-      document.fullscreenElement === viewportRef.current &&
+      document.fullscreenElement === fullscreenShellRef.current &&
       typeof document.exitFullscreen === 'function'
     ) {
       void document.exitFullscreen().catch(() => undefined);
@@ -90,8 +235,9 @@ export function VmVncDialog({
 
   const markExpired = useCallback(() => {
     abortPendingRequests();
-    exitViewportFullscreen();
+    exitShellFullscreen();
     setEmbedUrl(null);
+    setCanSendCtrlAltDel(false);
     setLoading(false);
     setOpeningExternal(false);
     setError('');
@@ -101,16 +247,30 @@ export function VmVncDialog({
       expiredNotifiedRef.current = true;
       onExpiredRef.current?.();
     }
-  }, [abortPendingRequests, exitViewportFullscreen]);
+  }, [abortPendingRequests, exitShellFullscreen]);
 
-  // Sync fullscreen button state with browser fullscreen changes.
+  // Sync fullscreen state with browser fullscreen changes and resize/focus same-origin noVNC.
   useEffect(() => {
     if (!open || typeof document === 'undefined') {
       setIsFullscreen(false);
       return;
     }
     const syncFullscreen = () => {
-      setIsFullscreen(Boolean(viewportRef.current && document.fullscreenElement === viewportRef.current));
+      const nextFullscreen = Boolean(
+        fullscreenShellRef.current && document.fullscreenElement === fullscreenShellRef.current,
+      );
+      setIsFullscreen(nextFullscreen);
+      notifySameOriginIframeResize(iframeRef.current);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          notifySameOriginIframeResize(iframeRef.current);
+          if (nextFullscreen) {
+            focusVncIframe(iframeRef.current);
+          }
+        });
+      } else if (nextFullscreen) {
+        focusVncIframe(iframeRef.current);
+      }
     };
     syncFullscreen();
     document.addEventListener('fullscreenchange', syncFullscreen);
@@ -152,8 +312,9 @@ export function VmVncDialog({
   useEffect(() => {
     if (!open) {
       abortPendingRequests();
-      exitViewportFullscreen();
+      exitShellFullscreen();
       setEmbedUrl(null);
+      setCanSendCtrlAltDel(false);
       setLoading(false);
       setOpeningExternal(false);
       setError('');
@@ -174,6 +335,7 @@ export function VmVncDialog({
       const resolved = resolveAllowedVncEmbedUrl(initialUrl, apiBaseUrl);
       if (!resolved) {
         setEmbedUrl(null);
+        setCanSendCtrlAltDel(false);
         setLoading(false);
         setError('控制台地址协议无效或不受支持。');
         return;
@@ -181,13 +343,15 @@ export function VmVncDialog({
       setError('');
       setPopupNotice('');
       setLoading(false);
-      setEmbedUrl(resolved);
+      setCanSendCtrlAltDel(false);
+      setEmbedUrl(applyVncEmbedScalingParams(resolved));
       return;
     }
 
     const loader = loadUrlRef.current;
     if (!loader) {
       setEmbedUrl(null);
+      setCanSendCtrlAltDel(false);
       setLoading(false);
       setError('未获取到可用的 VNC 控制台地址。');
       return;
@@ -197,6 +361,7 @@ export function VmVncDialog({
     loadControllerRef.current?.abort();
     loadControllerRef.current = controller;
     setEmbedUrl(null);
+    setCanSendCtrlAltDel(false);
     setError('');
     setPopupNotice('');
     setLoading(true);
@@ -209,10 +374,11 @@ export function VmVncDialog({
         if (!resolved) {
           throw new Error('控制台地址协议无效或未返回，请稍后重试。');
         }
-        setEmbedUrl(resolved);
+        setEmbedUrl(applyVncEmbedScalingParams(resolved));
       } catch (failure) {
         if (controller.signal.aborted) return;
         setEmbedUrl(null);
+        setCanSendCtrlAltDel(false);
         setError(failure instanceof Error ? failure.message : 'VNC 控制台连接失败，请稍后重试。');
       } finally {
         if (loadControllerRef.current === controller) {
@@ -237,7 +403,7 @@ export function VmVncDialog({
     hasValidDeadline,
     parsedDeadline,
     abortPendingRequests,
-    exitViewportFullscreen,
+    exitShellFullscreen,
     markExpired,
   ]);
 
@@ -245,19 +411,38 @@ export function VmVncDialog({
   useEffect(() => {
     return () => {
       abortPendingRequests();
-      exitViewportFullscreen();
+      exitShellFullscreen();
     };
-  }, [abortPendingRequests, exitViewportFullscreen]);
+  }, [abortPendingRequests, exitShellFullscreen]);
+
+  function handleIframeLoad() {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    const { hasCtrlAltDel } = enhanceSameOriginVncIframe(iframe);
+    setCanSendCtrlAltDel(hasCtrlAltDel);
+  }
+
+  function handleSendCtrlAltDel() {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    try {
+      const btn = iframe.contentDocument?.getElementById('sendCtrlAltDelButton') as HTMLElement | null;
+      btn?.click();
+      focusVncIframe(iframe);
+    } catch {
+      // Cross-origin iframe cannot be accessed; ignore safely.
+    }
+  }
 
   async function handleToggleFullscreen() {
     if (expired || !embedUrl || typeof document === 'undefined') return;
-    const viewport = viewportRef.current;
-    if (!viewport) return;
+    const shell = fullscreenShellRef.current;
+    if (!shell) return;
     try {
-      if (document.fullscreenElement === viewport) {
+      if (document.fullscreenElement === shell) {
         await document.exitFullscreen?.();
-      } else if (typeof viewport.requestFullscreen === 'function') {
-        await viewport.requestFullscreen();
+      } else if (typeof shell.requestFullscreen === 'function') {
+        await shell.requestFullscreen();
       }
     } catch {
       // Ignore fullscreen denial in restricted environments.
@@ -285,9 +470,10 @@ export function VmVncDialog({
     externalPopupRef.current?.close();
     externalPopupRef.current = popup;
     setEmbedUrl(null);
+    setCanSendCtrlAltDel(false);
     setLoading(false);
     setError('');
-    exitViewportFullscreen();
+    exitShellFullscreen();
 
     const loader = loadUrlRef.current;
     if (loader) {
@@ -307,7 +493,7 @@ export function VmVncDialog({
           throw new Error('未获取到有效的 VNC 控制台地址，请稍后重试。');
         }
         if (externalPopupRef.current === popup) externalPopupRef.current = null;
-        popup.location.replace(freshUrl);
+        popup.location.replace(applyVncEmbedScalingParams(freshUrl));
         onOpenChangeRef.current(false);
       } catch (failure) {
         if (externalPopupRef.current === popup) externalPopupRef.current = null;
@@ -332,15 +518,16 @@ export function VmVncDialog({
       return;
     }
     if (externalPopupRef.current === popup) externalPopupRef.current = null;
-    popup.location.replace(staticUrl);
+    popup.location.replace(applyVncEmbedScalingParams(staticUrl));
     onOpenChangeRef.current(false);
   }
 
   function handleDialogOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
       abortPendingRequests();
-      exitViewportFullscreen();
+      exitShellFullscreen();
       setEmbedUrl(null);
+      setCanSendCtrlAltDel(false);
       setPopupNotice('');
     }
     onOpenChange(nextOpen);
@@ -355,6 +542,7 @@ export function VmVncDialog({
       {expired ? '已到期' : formatRemainingCountdown(parsedDeadline, nowMs)}
     </Badge>
   ) : undefined;
+  const showCtrlAltDel = canSendCtrlAltDel && Boolean(embedUrl) && !expired && !error && !openingExternal;
 
   return (
     <AdminDialog
@@ -364,9 +552,30 @@ export function VmVncDialog({
       title={dialogTitle}
       titleBadge={countdownBadge}
       returnFocusId={returnFocusId}
+      onEscapeKeyDown={(event) => {
+        if (
+          typeof document !== 'undefined' &&
+          fullscreenShellRef.current &&
+          document.fullscreenElement === fullscreenShellRef.current
+        ) {
+          event.preventDefault();
+        }
+      }}
       onOpenChange={handleDialogOpenChange}
       headerActions={
         <div className="vm-vnc-header-actions">
+          {showCtrlAltDel ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="vm-vnc-header-btn"
+              onClick={handleSendCtrlAltDel}
+            >
+              <Keyboard aria-hidden="true" className="size-3.5" />
+              <span>Ctrl+Alt+Del</span>
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
@@ -396,60 +605,103 @@ export function VmVncDialog({
         </div>
       }
     >
-      <div ref={viewportRef} className="vm-vnc-viewport" data-slot="vm-vnc-viewport">
-        {popupNotice && !expired ? (
-          <div className="vm-vnc-popup-notice" role="status">
-            <AlertCircle aria-hidden="true" className="size-3.5 shrink-0 text-amber-400" />
-            <span>{popupNotice}</span>
-            <button
-              type="button"
-              className="vm-vnc-popup-notice-close"
-              aria-label="关闭提示"
-              onClick={() => setPopupNotice('')}
-            >
-              <X aria-hidden="true" className="size-3.5" />
-            </button>
-          </div>
-        ) : null}
-        {expired ? (
-          <div className="vm-vnc-state" role="status">
-            <AlertCircle aria-hidden="true" className="size-5 text-amber-400" />
-            <p className="vm-vnc-state-text">本轮靶机使用时间已结束。</p>
-          </div>
-        ) : error ? (
-          <div className="vm-vnc-state" role="alert">
-            <AlertCircle aria-hidden="true" className="size-5 text-red-400" />
-            <p className="vm-vnc-state-text">{error}</p>
-            {hasLoader ? (
+      <div
+        ref={fullscreenShellRef}
+        className="vm-vnc-fullscreen-shell"
+        data-slot="vm-vnc-fullscreen-shell"
+        data-fullscreen={isFullscreen ? 'true' : undefined}
+      >
+        {isFullscreen ? (
+          <div className="vm-vnc-fullscreen-bar" data-slot="vm-vnc-fullscreen-bar">
+            <div className="vm-vnc-fullscreen-bar-title">
+              <span className="vm-vnc-fullscreen-title-text" title={dialogTitle}>
+                {dialogTitle}
+              </span>
+              {countdownBadge}
+            </div>
+            <div className="vm-vnc-fullscreen-bar-actions">
+              {showCtrlAltDel ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="vm-vnc-fullscreen-btn"
+                  onClick={handleSendCtrlAltDel}
+                >
+                  <Keyboard aria-hidden="true" className="size-3.5" />
+                  <span>Ctrl+Alt+Del</span>
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="vm-vnc-retry-btn"
-                onClick={() => setReloadSeq(seq => seq + 1)}
+                className="vm-vnc-fullscreen-btn"
+                onClick={() => void handleToggleFullscreen()}
               >
-                <RefreshCw aria-hidden="true" className="size-3.5" />
-                重试
+                <Minimize2 aria-hidden="true" className="size-3.5" />
+                <span>退出全屏</span>
               </Button>
-            ) : null}
+            </div>
           </div>
-        ) : loading || openingExternal || !embedUrl ? (
-          <div className="vm-vnc-state" role="status">
-            <Loader2 aria-hidden="true" className="size-5 animate-spin text-slate-300" />
-            <p className="vm-vnc-state-text">
-              {openingExternal ? '正在新窗口打开 VNC 控制台…' : '正在连接 VNC 控制台…'}
-            </p>
-          </div>
-        ) : (
-          <iframe
-            className="vm-vnc-iframe"
-            src={embedUrl}
-            title={dialogTitle}
-            allow="fullscreen; clipboard-read; clipboard-write"
-            allowFullScreen
-            referrerPolicy="no-referrer"
-          />
-        )}
+        ) : null}
+        <div className="vm-vnc-viewport" data-slot="vm-vnc-viewport">
+          {popupNotice && !expired ? (
+            <div className="vm-vnc-popup-notice" role="status">
+              <AlertCircle aria-hidden="true" className="size-3.5 shrink-0 text-amber-400" />
+              <span>{popupNotice}</span>
+              <button
+                type="button"
+                className="vm-vnc-popup-notice-close"
+                aria-label="关闭提示"
+                onClick={() => setPopupNotice('')}
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            </div>
+          ) : null}
+          {expired ? (
+            <div className="vm-vnc-state" role="status">
+              <AlertCircle aria-hidden="true" className="size-5 text-amber-400" />
+              <p className="vm-vnc-state-text">本轮靶机使用时间已结束。</p>
+            </div>
+          ) : error ? (
+            <div className="vm-vnc-state" role="alert">
+              <AlertCircle aria-hidden="true" className="size-5 text-red-400" />
+              <p className="vm-vnc-state-text">{error}</p>
+              {hasLoader ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="vm-vnc-retry-btn"
+                  onClick={() => setReloadSeq(seq => seq + 1)}
+                >
+                  <RefreshCw aria-hidden="true" className="size-3.5" />
+                  重试
+                </Button>
+              ) : null}
+            </div>
+          ) : loading || openingExternal || !embedUrl ? (
+            <div className="vm-vnc-state" role="status">
+              <Loader2 aria-hidden="true" className="size-5 animate-spin text-slate-300" />
+              <p className="vm-vnc-state-text">
+                {openingExternal ? '正在新窗口打开 VNC 控制台…' : '正在连接 VNC 控制台…'}
+              </p>
+            </div>
+          ) : (
+            <iframe
+              ref={iframeRef}
+              className="vm-vnc-iframe"
+              src={embedUrl}
+              title={dialogTitle}
+              allow="fullscreen; clipboard-read; clipboard-write"
+              allowFullScreen
+              referrerPolicy="no-referrer"
+              onLoad={handleIframeLoad}
+            />
+          )}
+        </div>
       </div>
     </AdminDialog>
   );

@@ -1685,10 +1685,20 @@ describe('single instance user-flow regressions', () => {
 
     render(<SingleInstancesScreen apiBaseUrl="http://localhost:3001" pollIntervalMs={60} />);
 
-    // Failed container row shows 创建失败 · 1 badge, visible error reason, and direct 销毁容器 button
+    // Failed container row keeps first column clean single-line and exposes error reason on 创建失败 status pill
     expect(await screen.findByText('失败演示容器')).toBeTruthy();
-    expect(screen.getByText(/拉取容器镜像失败（镜像不存在或仓库鉴权失败）/)).toBeTruthy();
-    expect(document.querySelector('[data-status="create_failed"]')?.textContent).toBe('创建失败 · 1');
+    const initialFailedRow = Array.from(screen.getByRole('table', { name: '实例列表' }).querySelectorAll('tbody tr'))
+      .find((row) => row.textContent?.includes('失败演示容器')) as HTMLElement | undefined;
+    expect(initialFailedRow).toBeTruthy();
+    const nameCell = initialFailedRow!.querySelector('td[data-column-id="name"]');
+    expect(nameCell?.textContent).not.toContain('拉取容器镜像失败');
+    const failedBadge = initialFailedRow!.querySelector('[data-status="create_failed"]');
+    expect(failedBadge?.textContent).toBe('创建失败 · 1');
+    const failedTrigger = failedBadge?.closest('button');
+    expect(failedTrigger?.getAttribute('title')).toContain('拉取容器镜像失败（镜像不存在或仓库鉴权失败）：manifest unknown');
+    fireEvent.click(failedTrigger as HTMLElement);
+    expect(await screen.findByText('拉取容器镜像失败（镜像不存在或仓库鉴权失败）：manifest unknown')).toBeTruthy();
+    fireEvent.click(failedTrigger as HTMLElement);
 
     // Launch new container asynchronously
     const dialog = await openCreateDialog({ waitForImages: false });
