@@ -66,7 +66,7 @@ function useImportRoute() {
   const params = useSearchParams();
   const returnTo = teachingReturnPath(params.get('returnTo'), 'learners');
   const classId = params.get('classId') ?? '';
-  const identity = JSON.stringify([context.session.token, context.source, context.profile?.id, context.profile?.role, context.profile?.permissions, context.workspace?.id, context.workspace?.isReadOnly, context.canLoad]);
+  const identity = JSON.stringify([context.session.sessionGeneration ?? 0, context.source, context.profile?.id, context.profile?.role, context.profile?.permissions, context.workspace?.id, context.workspace?.isReadOnly, context.canLoad]);
   return { context, params, returnTo, classId, identity };
 }
 

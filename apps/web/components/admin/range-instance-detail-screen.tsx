@@ -1,9 +1,19 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { AdminNotice } from './shared/admin-notice';
 import React from 'react';
-import { defaultSwitchCidr as readDefaultSwitchCidr, nextAvailableGraphId } from '@aliyun-cyber-range/scenario-runtime';
+import { nextAvailableGraphId } from '@aliyun-cyber-range/scenario-runtime';
+import {
+  cleanupEdgeReferencesAfterDeletion,
+  cleanupNodeReferencesAfterDeletion,
+  createDefaultEcsNode,
+  createDefaultSwitchNode,
+  createNodePosition,
+  readDefaultNodeLabel,
+  syncHostNicsWithLinkedSwitch,
+} from './template-editor/topology-graph-mutations';
 import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useUnsavedChanges } from './use-unsaved-changes';
@@ -15,9 +25,11 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   applyRangeInstanceDraft,
   fetchInstanceTypeAvailability,
+  fetchOpenStackContainerImages,
   fetchPlatformImages,
   fetchProvisionJobDetail,
   fetchRangeInstanceDetail,
+  fetchWorkspaceOpenStackFlavors,
   issueOpenStackContainerProxySession,
   resolveSameOriginContainerProxyUrl,
   runRangeInstanceNodeAction,
@@ -40,7 +52,10 @@ import { beginRangeRecoveryIntent, clearRangeRecoveryIntent, readRangeRecoveryIn
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '../../lib/admin-screen';
 import type {
+  CloudProvider,
   InstanceTypeAvailabilitySnapshot,
+  OpenStackContainerImage,
+  OpenStackDiscoveryPayload,
   PlatformAccessEntry,
   PlatformImageAsset,
   RangeInstanceDetail,
@@ -414,172 +429,6 @@ function readDefaultPackImageName(nodeLabel: string) {
   return `${nodeLabel || 'ecs'}-snapshot-${suffix}`;
 }
 
-
-function readDefaultNodeLabel(kind: TemplateNode['kind'], ordinal: number) {
-  if (kind === 'router') {
-    return 'Router';
-  }
-
-  return kind === 'switch' ? `交换机 ${ordinal}` : `ECS ${ordinal}`;
-}
-
-function createNodePosition(kind: TemplateNode['kind'], ordinal: number) {
-  const columnX = kind === 'router' ? 120 : kind === 'switch' ? 360 : 620;
-  const rowOffset = Math.floor(Math.max(ordinal - 1, 0) / 3) * 150;
-  const staggerOffset = ((Math.max(ordinal - 1, 0) % 3) - 1) * 24;
-
-  return {
-    x: columnX,
-    y: 180 + rowOffset + staggerOffset,
-  };
-}
-
-function createDefaultSwitchNode(id: string, label: string, ordinal: number): SwitchTemplateNode {
-  return {
-    id,
-    kind: 'switch',
-    label,
-    position: createNodePosition('switch', ordinal),
-    zoneKey: `zone-${ordinal}`,
-    cidr: readDefaultSwitchCidr(ordinal),
-    purpose: 'business-zone',
-    description: '',
-    aclRules: [],
-    nat: {
-      snatEnabled: false,
-      dnatMappings: [],
-    },
-  };
-}
-
-function createDefaultEcsNode(id: string, label: string, ordinal: number, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud'): EcsTemplateNode {
-  const preferredInstanceTypes = provider === 'tencent_cloud' || provider === 'openstack' ? [] : resolvePreferredInstanceTypes(2, 2);
-
-  return {
-    id,
-    kind: 'ecs',
-    label,
-    position: createNodePosition('ecs', ordinal),
-    instanceName: label,
-    hostName: `ecs-${ordinal}`,
-    zoneKey: 'core',
-    role: 'host',
-    privateIp: '',
-    customPassword: '',
-    exposePublic: false,
-    image: '',
-    imageName: '',
-    imageId: '',
-    cpu: 2,
-    memory: 2,
-    description: '',
-    bootPriority: 1,
-    bootWaitSeconds: 0,
-    dnatMappings: [],
-    networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
-    portGroups: [],
-    nics: [{
-      id: `${id}-nic-1`,
-      switchId: '',
-      privateIp: '',
-      secondaryIps: [],
-      securityGroupRules: [],
-    }],
-    initScript: '',
-    imageStrategy: { mode: 'fixed' },
-    instanceType: preferredInstanceTypes[0],
-    instanceTypeStrategy: preferredInstanceTypes.length > 0
-      ? { mode: 'prefer-list', preferredInstanceTypes: [...preferredInstanceTypes] }
-      : { mode: 'auto', preferredInstanceTypes: [] },
-  };
-}
-
-function syncHostNicsWithLinkedSwitch(hostNode: EcsTemplateNode, switchNode: SwitchTemplateNode): EcsTemplateNode {
-  const nics = hostNode.nics && hostNode.nics.length > 0
-    ? hostNode.nics
-    : [{
-        id: `${hostNode.id}-nic-1`,
-        switchId: '',
-        privateIp: '',
-        secondaryIps: [],
-        securityGroupRules: [],
-      }];
-  const linkedNicIndex = nics.findIndex((nic) => nic.switchId === switchNode.id);
-
-  if (linkedNicIndex >= 0) {
-    return linkedNicIndex === 0 && hostNode.zoneKey !== switchNode.zoneKey
-      ? { ...hostNode, zoneKey: switchNode.zoneKey }
-      : hostNode;
-  }
-
-  const emptyNicIndex = nics.findIndex((nic) => !nic.switchId);
-
-  if (emptyNicIndex >= 0) {
-    return {
-      ...hostNode,
-      ...(emptyNicIndex === 0 ? { zoneKey: switchNode.zoneKey } : {}),
-      nics: nics.map((nic, index) => index === emptyNicIndex ? { ...nic, switchId: switchNode.id } : nic),
-    };
-  }
-
-  return {
-    ...hostNode,
-    nics: [
-      ...nics,
-      {
-        id: nextAvailableGraphId(`${hostNode.id}-nic`, nics.map((nic) => nic.id)),
-        switchId: switchNode.id,
-        privateIp: '',
-        secondaryIps: [],
-        securityGroupRules: [],
-      },
-    ],
-  };
-}
-
-function cleanupNodeReferencesAfterDeletion(nodes: TemplateNode[], deletedNode: TemplateNode) {
-  return nodes.map((node) => {
-    if (deletedNode.kind === 'switch' && node.kind === 'ecs') {
-      return {
-        ...node,
-        nics: (node.nics ?? []).map((nic) => nic.switchId === deletedNode.id ? { ...nic, switchId: '' } : nic),
-      } satisfies TemplateNode;
-    }
-
-    if (deletedNode.kind === 'ecs' && node.kind === 'switch') {
-      return {
-        ...node,
-        nat: {
-          snatEnabled: node.nat?.snatEnabled ?? false,
-          dnatMappings: (node.nat?.dnatMappings ?? []).filter((mapping) => mapping.targetHostId !== deletedNode.id),
-        },
-      } satisfies TemplateNode;
-    }
-
-    return node;
-  });
-}
-
-function cleanupEdgeReferencesAfterDeletion(nodes: TemplateNode[], edge: TemplateEdge) {
-  const sourceNode = nodes.find((node) => node.id === edge.fromNodeId) ?? null;
-  const targetNode = nodes.find((node) => node.id === edge.toNodeId) ?? null;
-  const switchNode = sourceNode?.kind === 'switch' ? sourceNode : targetNode?.kind === 'switch' ? targetNode : null;
-  const hostNode = sourceNode?.kind === 'ecs' ? sourceNode : targetNode?.kind === 'ecs' ? targetNode : null;
-
-  if (!switchNode || !hostNode) {
-    return nodes;
-  }
-
-  return nodes.map((node) =>
-    node.id === hostNode.id && node.kind === 'ecs'
-      ? {
-          ...node,
-          nics: (node.nics ?? []).map((nic) => nic.switchId === switchNode.id ? { ...nic, switchId: '' } : nic),
-        }
-      : node,
-  );
-}
-
 function restoreDeployedHostDefinitions(nodes: TemplateNode[], runtimeGraph: Record<string, unknown> | null | undefined): TemplateNode[] {
   const deployedNodes = (Array.isArray(runtimeGraph?.nodes) ? runtimeGraph.nodes : []) as TemplateNode[];
   const deployed = new Map(deployedNodes.filter((node) => node.kind === 'ecs').map((node) => [node.id, node]));
@@ -809,9 +658,12 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const resourceKey = `range-instance-detail:${rangeId}:${session.profile?.id ?? 'current-session'}:${session.profile?.role ?? ''}`;
   const identityKey = `${apiBaseUrl}\u0000${session.profile?.id ?? 'current-session'}\u0000${session.profile?.role ?? ''}\u0000${rangeId}\u0000${workspace?.id ?? readCloudWorkspaceSelection() ?? ''}\u0000${accessKey}`;
   const scopeSession = readAdminSession();
-  const scopeKey = `${identityKey}\u0000${session.token}\u0000${scopeSession?.sessionGeneration ?? ''}`;
+  const scopeKey = `${identityKey}\u0000${session.token ? 1 : 0}\u0000${session.sessionGeneration ?? scopeSession?.sessionGeneration ?? ''}`;
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
+  const tokenRef = useRef(session.token);
+  tokenRef.current = session.token;
+  const readActiveToken = () => readAdminSession()?.token ?? tokenRef.current;
   const packIdentityRef = useRef(identityKey);
   packIdentityRef.current = identityKey;
   const packPendingRef = useRef<string | null>(null);
@@ -875,6 +727,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const [changePreview, setChangePreview] = useState<RangeInstanceChangePreview | null>(null);
   const copyRequestRef = useRef<{ scope: string; graph: string; name: string; description: string; revision: number; key: string } | null>(null);
   const [platformImageAssets, setPlatformImageAssets] = useState<PlatformImageAsset[]>([]);
+  const [openStackFlavors, setOpenStackFlavors] = useState<OpenStackDiscoveryPayload['flavors']>([]);
+  const [openStackContainerImages, setOpenStackContainerImages] = useState<OpenStackContainerImage[]>([]);
   const [instanceTypeAvailability, setInstanceTypeAvailability] = useState<InstanceTypeAvailabilitySnapshot | null>(null);
   const [pendingNodeAction, setPendingNodeAction] = useState<{
     nodeId: string;
@@ -977,21 +831,22 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   async function reloadDetailSnapshot() {
-    if (!canReadDetail || !session.token || scopeRef.current !== scopeKey) {
+    const activeToken = readActiveToken();
+    if (!canReadDetail || !activeToken || scopeRef.current !== scopeKey) {
       return null;
     }
 
     const request = ++detailRequestRef.current;
-    sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
-    const payload = await (screenCache?.load(apiBaseUrl, session.token, resourceKey,
-      () => fetchRangeInstanceDetail(apiBaseUrl, session.token!, rangeId)) ?? fetchRangeInstanceDetail(apiBaseUrl, session.token, rangeId));
+    sharedScreenCache?.invalidate(apiBaseUrl, activeToken, resourceKey);
+    const payload = await (screenCache?.load(apiBaseUrl, activeToken, resourceKey,
+      () => fetchRangeInstanceDetail(apiBaseUrl, activeToken, rangeId)) ?? fetchRangeInstanceDetail(apiBaseUrl, activeToken, rangeId));
     if (request !== detailRequestRef.current || scopeRef.current !== scopeKey) return null;
     receiveDetailSnapshot(payload);
     return payload;
   }
 
   useEffect(() => {
-    if (!isPageActive || !canReadDetail || !session.token || (!detail?.powerControl?.phase &&
+    if (!isPageActive || !canReadDetail || !tokenRef.current || (!detail?.powerControl?.phase &&
       (canReadJobs || !detail || !['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(detail.status) && !trackedUpdateJobId))) return;
     return startVisibilityPolling({
       intervalMs: 5000,
@@ -999,17 +854,18 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
         try { await reloadDetailSnapshot(); } catch { /* Keep the last verified snapshot. */ }
       },
     });
-  }, [isPageActive, scopeKey, session.token, detail?.powerControl?.phase, detail?.status, canReadDetail, canReadJobs, trackedUpdateJobId]);
+  }, [isPageActive, scopeKey, detail?.powerControl?.phase, detail?.status, canReadDetail, canReadJobs, trackedUpdateJobId]);
 
   useEffect(() => {
     if (!canReadDetail) { setErrorMessage('当前没有读取该编排实例的权限。'); return; }
-    if (!isPageActive || !session.isReady || !session.token) {
+    const token = readActiveToken();
+    if (!isPageActive || !session.isReady || !token) {
       return;
     }
 
     let isActive = true;
     const request = ++detailRequestRef.current;
-    const cached = screenCache?.read<RangeInstanceDetail>(apiBaseUrl, session.token, resourceKey);
+    const cached = screenCache?.read<RangeInstanceDetail>(apiBaseUrl, token, resourceKey);
     setErrorMessage(null);
     if (detailState.scope !== identityKey) {
       replaceTopologyDraft(null);
@@ -1032,7 +888,6 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       setTrackedUpdateJobId(canReadJobs ? acceptedRecoveryRef.current?.jobId ?? cached.data.lastJobId ?? null : null);
     }
     setIsRefreshingDetail(Boolean(cached && !cached.isFresh));
-    const token = session.token;
     queueMicrotask(async () => {
       if (!isActive) return;
       const load = () => fetchRangeInstanceDetail(apiBaseUrl, token, rangeId);
@@ -1064,7 +919,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, isPageActive, loadAttempt, rangeId, router, screenCache, session.isReady, session.token, session.profile?.id, session.profile?.role, identityKey, canReadDetail, canReadJobs]);
+  }, [apiBaseUrl, isPageActive, loadAttempt, rangeId, router, screenCache, session.isReady, scopeKey, session.profile?.id, session.profile?.role, identityKey, canReadDetail, canReadJobs]);
 
   function acceptRecoveryIntent(intent: RangeRecoveryIntent, jobId: string, message = '原请求已受理，正在跟踪任务。') {
     acceptedRecoveryRef.current = { intent, jobId };
@@ -1089,7 +944,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   useEffect(() => {
-    if (!canReadDetail || !isPageActive || !session.token || !pendingRecoveryLookup) return;
+    const token = readActiveToken();
+    if (!canReadDetail || !isPageActive || !token || !pendingRecoveryLookup) return;
     let isActive = true;
     let timer: number | undefined;
     const intent = pendingRecoveryLookup;
@@ -1098,8 +954,10 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       readRangeRecoveryIntent(recoveryScope)?.key === intent.key;
 
     async function refreshRecoveryResult() {
+      const currentToken = readActiveToken();
+      if (!currentToken) return;
       try {
-        const receipt = await fetchRangeRecoveryStatus(apiBaseUrl, session.token!, rangeId, intent.trigger, intent.key);
+        const receipt = await fetchRangeRecoveryStatus(apiBaseUrl, currentToken, rangeId, intent.trigger, intent.key);
         if (!isCurrent()) return;
         if (receipt.state === 'accepted' && receipt.jobId) {
           acceptRecoveryIntent(intent, receipt.jobId);
@@ -1126,21 +984,23 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
 
     void refreshRecoveryResult();
     return () => { isActive = false; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, session.token, pendingRecoveryLookup, scopeKey]);
+  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, pendingRecoveryLookup, scopeKey]);
 
   useEffect(() => {
-    if (!canReadJobs || !isPageActive || !session.token || detailState.scope !== identityKey || !trackedUpdateJobId || pendingRecoveryLookup ||
+    const initialToken = readActiveToken();
+    if (!canReadJobs || !isPageActive || !initialToken || detailState.scope !== identityKey || !trackedUpdateJobId || pendingRecoveryLookup ||
       (readRangeRecoveryIntent(recoveryScope) && !acceptedRecoveryRef.current)) {
       return;
     }
 
     let isActive = true;
     let timer: number | undefined;
-    const token = session.token;
     const jobId = trackedUpdateJobId;
     const detailStatus = detail?.status ?? '';
 
     async function refreshUpdateJob() {
+      const token = readActiveToken();
+      if (!token) return;
       try {
         const { job } = await fetchProvisionJobDetail(apiBaseUrl, token, jobId);
         if (!isActive || !isCurrentScope()) return;
@@ -1206,7 +1066,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       isActive = false;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, session.token, trackedUpdateJobId, pendingRecoveryLookup, scopeKey, canReadJobs]);
+  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, trackedUpdateJobId, pendingRecoveryLookup, scopeKey, canReadJobs]);
 
   const runtimeGraph = detail?.runtimeTopologyGraph;
   const deployedTopology = useMemo(() => readTopologyGraphDraft(runtimeGraph), [runtimeGraph]);
@@ -1262,7 +1122,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const leave = useUnsavedChanges({
     when: () => {
       const current = historyRef.current?.present;
-      if (!returnTo || !isPageActive || !canEditTopology || !current || !persistedSnapshotRef.current) return false;
+      if (!isPageActive || !canEditTopology || !current || !persistedSnapshotRef.current) return false;
       return readTopologyGraphSignature(current.nodes, current.edges, current.regions) !== persistedSnapshotRef.current;
     },
     onClose: () => { if (returnTo) router.push(returnTo); },
@@ -1305,14 +1165,33 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     }
   }, [selection, topologyNodes]);
 
+  const effectiveCloudProvider: CloudProvider | undefined = detail?.cloudProvider ?? workspace?.provider;
+  const activeCloudContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
+  const activeCloudContextRegion = workspace?.contexts?.find((item) => item.id === activeCloudContextId)?.regionId;
+
   useEffect(() => {
-    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !session.token || !canEditTopology || !canReadImage) {
+    const token = readActiveToken();
+    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !token || !canEditTopology || effectiveCloudProvider !== 'openstack') {
+      return;
+    }
+    let live = true;
+    void fetchWorkspaceOpenStackFlavors(apiBaseUrl, token, activeCloudContextRegion, workspace?.id ?? undefined)
+      .then((items) => { if (live) setOpenStackFlavors(items); })
+      .catch(() => undefined);
+    void fetchOpenStackContainerImages(apiBaseUrl, token)
+      .then((res) => { if (live) setOpenStackContainerImages(res.items ?? []); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [activeTab, activeCloudContextRegion, apiBaseUrl, canEditTopology, effectiveCloudProvider, isPageActive, scopeKey, session.isReady, workspace?.id]);
+
+  useEffect(() => {
+    const token = readActiveToken();
+    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !token || !canEditTopology || !canReadImage) {
       return;
     }
 
     let isActive = true;
 
-    const token = session.token;
     const loadImages = (view: 'platform' | 'mine') => {
       const load = () => fetchPlatformImages(apiBaseUrl, token, view);
       return screenCache ? screenCache.load(apiBaseUrl, token, `platform-images:${view}`, load) : load();
@@ -1346,7 +1225,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     return () => {
       isActive = false;
     };
-  }, [activeTab, apiBaseUrl, canEditTopology, canReadImage, canReadPrivateImage, identityKey, isPageActive, router, screenCache, session.isReady, session.token]);
+  }, [activeTab, apiBaseUrl, canEditTopology, canReadImage, canReadPrivateImage, identityKey, isPageActive, router, screenCache, session.isReady, scopeKey]);
 
   useEffect(() => {
     if (!canEditTopology || !isPageActive || !selectedTopologyNode || selectedTopologyNode.kind !== 'ecs') {
@@ -1354,7 +1233,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       return;
     }
 
-    if (!session.isReady || !session.token) {
+    const token = readActiveToken();
+    if (!session.isReady || !token) {
       return;
     }
 
@@ -1370,7 +1250,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     const requestId = instanceTypeAvailabilityRequestRef.current + 1;
     instanceTypeAvailabilityRequestRef.current = requestId;
 
-    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory, selectedTopologyNode.platformImageAssetId)
+    fetchInstanceTypeAvailability(apiBaseUrl, token, cpu, memory, selectedTopologyNode.platformImageAssetId)
       .then((payload) => {
         if (isActive && requestId === instanceTypeAvailabilityRequestRef.current) {
           setInstanceTypeAvailability(payload);
@@ -1401,7 +1281,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, isPageActive, router, selectedTopologyNode, session.isReady, session.token, canEditTopology, identityKey]);
+  }, [apiBaseUrl, isPageActive, router, selectedTopologyNode, session.isReady, scopeKey, canEditTopology, identityKey]);
 
   async function persistDraftChanges() {
     if (!canWriteOrchestration || !canOperateInstance || !session.token || !detail || !topologyDraft) {
@@ -1646,7 +1526,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       if (!request || request.scope !== identityKey || request.graph !== graph || request.name !== name || request.description !== description) {
         const saved = canWriteOrchestration ? await persistDraftChanges() : detail;
         if (!saved || saved.draftRevision == null) return;
-        request = { scope: identityKey, graph: JSON.stringify(readTopologyGraphDraft(saved.draftTopologyGraph ?? saved.runtimeTopologyGraph)), name, description, revision: saved.draftRevision, key: crypto.randomUUID() };
+        request = { scope: identityKey, graph: JSON.stringify(readTopologyGraphDraft(saved.draftTopologyGraph ?? saved.runtimeTopologyGraph)), name, description, revision: saved.draftRevision, key: createClientUuid() };
         copyRequestRef.current = request;
       }
       const result = await saveRangeInstanceAsTemplate(apiBaseUrl, session.token, detail.id, { name, description, expectedDraftRevision: request.revision }, request.key);
@@ -1753,7 +1633,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     const canResetNode = detail?.cloudProvider !== 'tencent_cloud' && workspace?.capabilities?.nodeReset !== false && (detail?.cloudProvider === 'alibaba_cloud' || detail?.cloudProvider === 'openstack');
     if(!session.token||!detail||!canOperateNodes||trackedUpdateJobId||!canResetNode)return;
     const node=directoryNodes.find(node=>node.id===nodeId),request=++resetPreviewRequestRef.current;
-    resetOperationRef.current={idempotencyKey:`node-reset:${crypto.randomUUID()}`};
+    resetOperationRef.current={idempotencyKey:`node-reset:${createClientUuid()}`};
     setResetDialog({nodeId,nodeName:node?.label??nodeId,preview:null,loading:true,error:null,uncertain:false});
     try {
       const preview=await previewRangeInstanceNodeReset(apiBaseUrl,session.token,detail.id,nodeId,recoveryScope.workspaceId);
@@ -1994,12 +1874,14 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
             bindEip: false,
           }
         : kind === 'switch'
-          ? { ...createDefaultSwitchNode(
+          ? createDefaultSwitchNode(
               nextNodeId,
               readDefaultNodeLabel('switch', kindOrdinal),
+              nextAvailableGraphId('zone', topologyNodes.filter((node): node is SwitchTemplateNode => node.kind === 'switch').map((node) => node.zoneKey)),
+              switchCidr,
               kindOrdinal,
-            ), cidr: switchCidr, zoneKey: nextAvailableGraphId('zone', topologyNodes.filter((node): node is SwitchTemplateNode => node.kind === 'switch').map((node) => node.zoneKey)) }
-          : createDefaultEcsNode(nextNodeId, readDefaultNodeLabel('ecs', kindOrdinal), kindOrdinal, detail?.cloudProvider ?? workspace?.provider);
+            )
+          : createDefaultEcsNode(nextNodeId, readDefaultNodeLabel('ecs', kindOrdinal), 'core', '', false, kindOrdinal, detail?.cloudProvider ?? workspace?.provider);
     const positionedNode =
       position && Number.isFinite(position.x) && Number.isFinite(position.y)
         ? { ...nextNode, position }
@@ -2128,7 +2010,20 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       }
 
       const privateIp = nextNode.nics?.[0]?.privateIp.trim() || nextNode.privateIp.trim();
-      const preferredInstanceTypes = (detail?.cloudProvider ?? workspace?.provider) === 'tencent_cloud' || (detail?.cloudProvider ?? workspace?.provider) === 'openstack' ? [] : resolvePreferredInstanceTypes(nextNode.cpu, nextNode.memory);
+      const provider = detail?.cloudProvider ?? workspace?.provider;
+      if (provider === 'openstack') {
+        const explicitFixedFlavor =
+          nextNode.instanceTypeStrategy?.mode === 'fixed' && Boolean(nextNode.instanceType?.trim());
+        return {
+          ...nextNode,
+          privateIp,
+          instanceType: explicitFixedFlavor ? nextNode.instanceType?.trim() : undefined,
+          instanceTypeStrategy: explicitFixedFlavor
+            ? { mode: 'fixed' as const, instanceType: nextNode.instanceType!.trim() }
+            : { mode: 'auto' as const, preferredInstanceTypes: [] },
+        };
+      }
+      const preferredInstanceTypes = provider === 'tencent_cloud' ? [] : resolvePreferredInstanceTypes(nextNode.cpu, nextNode.memory);
       return {
         ...nextNode,
         privateIp,
@@ -2410,10 +2305,17 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                     nodes={displayedDirectoryNodes}
                     onNodeAction={handleNodeAction}
                     onOpenContainerTerminal={(nodeId, label) => setContainerTerminalTarget({ nodeKey: nodeId, label })}
-                    onOpenContainerProxy={async () => {
-                      if (!session.token || !detail) return;
+                    onOpenContainerProxy={async (nodeId) => {
+                      const activeToken = readActiveToken();
+                      if (!activeToken || !detail) return;
                       try {
-                        const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, detail.id);
+                        const proxySession = await issueOpenStackContainerProxySession(
+                          apiBaseUrl,
+                          activeToken,
+                          detail.id,
+                          undefined,
+                          { nodeId, nodeKey: nodeId },
+                        );
                         const targetUrl = resolveSameOriginContainerProxyUrl(proxySession.proxyPath);
                         if (!targetUrl) {
                           setErrorMessage('返回的容器访问路径无效，请刷新页面后重试。');
@@ -2444,6 +2346,9 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                   regions={topologyDraft?.regions}
                   onRegionsChange={canEditTopology ? handleRegionsChange : undefined}
                   linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
+                  cloudProvider={effectiveCloudProvider}
+                  openStackFlavors={openStackFlavors}
+                  openStackContainerImages={openStackContainerImages}
                   instanceTypeAvailability={instanceTypeAvailability}
                   platformImageAssets={platformImageAssets}
                   runtimeNodeStatus={selectedTopologyNode ? detail?.powerControl?.hosts?.[selectedTopologyNode.id]?.status ?? detail?.nodeStatuses?.[selectedTopologyNode.id] ?? null : null}

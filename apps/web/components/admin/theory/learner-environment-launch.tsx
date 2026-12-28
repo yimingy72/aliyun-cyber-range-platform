@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -52,7 +53,7 @@ export function LearnerEnvironmentLaunch({ endpoint, scope, request, environment
   const blocked = !environment.canLaunch && !hasInstance && !requestId;
   return <div className="grid gap-2">
     <div className="flex flex-wrap items-center gap-3"><span className="text-sm">已占用实操题名额 <strong className="font-mono">{environment.used} / {environment.limit}</strong> 道</span>
-      {!requestId && environment.canLaunch && <Button type="button" size="sm" disabled={busy} onClick={() => void send(crypto.randomUUID(), 'POST')}>开启环境</Button>}
+      {!requestId && environment.canLaunch && <Button type="button" size="sm" disabled={busy} onClick={() => void send(createClientUuid(), 'POST')}>开启环境</Button>}
       {!requestId && (blocked || waitingForEntry) && <Button type="button" variant="outline" size="sm" onClick={refresh}>核对环境</Button>}
       {requestId && (error || receipt?.status === 'needs_review') && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void send(requestId, 'GET')}>核对原开启请求</Button>}
       {missing && requestId && environment.canLaunch && <Button type="button" size="sm" disabled={busy} onClick={() => void send(requestId, 'POST')}>重试原开启请求</Button>}

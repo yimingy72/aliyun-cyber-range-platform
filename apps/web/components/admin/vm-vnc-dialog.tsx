@@ -308,6 +308,13 @@ export function VmVncDialog({
     };
   }, [open, hasValidDeadline, parsedDeadline, markExpired]);
 
+  const hasValidDeadlineRef = useRef(hasValidDeadline);
+  hasValidDeadlineRef.current = hasValidDeadline;
+  const parsedDeadlineRef = useRef(parsedDeadline);
+  parsedDeadlineRef.current = parsedDeadline;
+  const markExpiredRef = useRef(markExpired);
+  markExpiredRef.current = markExpired;
+
   // Load or validate VNC console URL when modal opens or user clicks retry.
   useEffect(() => {
     if (!open) {
@@ -326,8 +333,8 @@ export function VmVncDialog({
       return;
     }
 
-    if (hasValidDeadline && parsedDeadline <= Date.now()) {
-      markExpired();
+    if (hasValidDeadlineRef.current && parsedDeadlineRef.current <= Date.now()) {
+      markExpiredRef.current();
       return;
     }
 
@@ -400,11 +407,8 @@ export function VmVncDialog({
     apiBaseUrl,
     reloadSeq,
     expired,
-    hasValidDeadline,
-    parsedDeadline,
     abortPendingRequests,
     exitShellFullscreen,
-    markExpired,
   ]);
 
   // Ensure iframe & requests are torn down on unmount.

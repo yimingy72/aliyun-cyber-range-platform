@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -51,7 +52,7 @@ export function PlatformAccountCreateDialog({ mode, token, roles, workspace, ret
   async function submit() {
     if (!ready || busy) return;
     const controller = new AbortController(); request.current = controller; setBusy(true); setError(null);
-    operationId.current ??= crypto.randomUUID();
+    operationId.current ??= createClientUuid();
     onIntent(operationId.current);
     const grants: AccountRoleInput[] = selection.map(item => ({ ...item, scopeId: item.scopeType === 'platform' ? '' : workspaceId!,
       expectedRevision: roles.find(role => role.key === item.roleKey)!.revision }));

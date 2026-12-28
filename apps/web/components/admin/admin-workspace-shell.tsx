@@ -466,7 +466,8 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
       void renewSession();
     }, delay);
 
-    const handleWindowFocus = () => {
+    const handleVisibilityOrFocus = () => {
+      if (document.hidden) return;
       const currentExpiresAt = session.token ? readAdminOidcTokenExpiresAt(session.token) : null;
 
       if (
@@ -478,8 +479,8 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
       }
     };
 
-    window.addEventListener('focus', handleWindowFocus);
-    window.addEventListener('visibilitychange', handleWindowFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       if (renewalTimeoutRef.current !== null) {
@@ -487,8 +488,8 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
         renewalTimeoutRef.current = null;
       }
 
-      window.removeEventListener('focus', handleWindowFocus);
-      window.removeEventListener('visibilitychange', handleWindowFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [
     isCallbackRoute,

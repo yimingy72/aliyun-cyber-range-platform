@@ -69,10 +69,6 @@ export type ManagedLearner = {
   classes: (Pick<TeachingClass, 'id' | 'name'> & Partial<Pick<TeachingClass, 'cloudWorkspaceId' | 'cloudWorkspace' | 'workspaceBindingStatus' | 'expiresAt' | 'code'>> & { current?: boolean; removedAt?: string | null; createdAt?: string })[];
 };
 
-export type ImportPreview = {
-  rows: { lineNumber: number; username: string; action: string; errorCode: string | null; classId: string | null }[];
-};
-
 export type SingleClassImportPreview = {
   templateVersion: 1;
   class: Pick<TeachingClass, 'id' | 'name' | 'code' | 'expiresAt'> & { lifecycleVersion: number };
@@ -92,12 +88,6 @@ export function previewSingleClassImport(apiBaseUrl: string, token: string, clas
   return send<SingleClassImportPreview>(`${apiBaseUrl}/admin/teaching/classes/${encodeURIComponent(classId)}/imports/preview`, token,
     { method: 'POST', body: JSON.stringify(input) }, options);
 }
-
-export type ImportConfirmation = {
-  batchId: string;
-  rows: { lineNumber: number; username: string; action: string; status: string; errorCode: string | null }[];
-  credentials: { username: string; classId: string; classCode: string; className: string; userId: string; temporaryPassword: string }[];
-};
 
 export function hasTeachingPermission(profile: AdminProfile | null, permission: string, workspaceId: string | undefined, classId?: string) {
   if (!profile || !workspaceId) return false;
@@ -223,10 +213,6 @@ export function createTeachingClass(apiBaseUrl: string, token: string, name: str
   return send<TeachingClass>(`${apiBaseUrl}/admin/teaching/classes`, token, { method: 'POST', body: JSON.stringify({ name, expiresAt, operationId: options.operationId, teacherIds: options.teacherIds }) }, options);
 }
 
-export function confirmTeachingClassWorkspace(apiBaseUrl: string, token: string, classId: string, options: TeachingRequestOptions) {
-  return send<TeachingClass>(`${apiBaseUrl}/admin/teaching/classes/${encodeURIComponent(classId)}/workspace`, token, { method: 'POST' }, options);
-}
-
 export function bindClassTeacher(apiBaseUrl: string, token: string, classId: string, userId: string, options: TeachingRequestOptions = {}) {
   return send<TeachingClass>(`${apiBaseUrl}/admin/teaching/classes/${encodeURIComponent(classId)}/teachers`, token, {
     method: 'POST', body: JSON.stringify({ userId }),
@@ -240,15 +226,6 @@ export function unbindClassTeacher(apiBaseUrl: string, token: string, classId: s
 
 export function deleteTeachingClass(apiBaseUrl: string, token: string, classId: string, options: TeachingRequestOptions = {}) {
   return send<{ id: string; accountsRetained: boolean }>(`${apiBaseUrl}/admin/teaching/classes/${encodeURIComponent(classId)}`, token, { method: 'DELETE' }, options);
-}
-
-export function fetchManagedLearners(apiBaseUrl: string, token: string, options: TeachingListOptions = {}) {
-  const params = new URLSearchParams();
-  if (options.scope === 'all') params.set('scope', 'all');
-  if (options.classId) params.set('classId', options.classId);
-  if (options.status) params.set('status', options.status);
-  if (options.search?.trim()) params.set('search', options.search.trim());
-  return send<ManagedLearner[]>(`${apiBaseUrl}/admin/teaching/learners${params.size ? `?${params}` : ''}`, token, undefined, options);
 }
 
 export function fetchManagedLearnerPage(apiBaseUrl: string, token: string, options: TeachingListOptions = {}) {
@@ -343,37 +320,10 @@ export function renameTeachingLearner(apiBaseUrl: string, token: string, userId:
   }, options);
 }
 
-export function lookupLearner(apiBaseUrl: string, token: string, query: { username?: string; studentNo?: string }, options: TeachingRequestOptions = {}) {
-  const params = new URLSearchParams();
-  if (query.username) params.set('username', query.username);
-  if (query.studentNo) params.set('studentNo', query.studentNo);
-  return send<{ id: string; username: string; displayName: string | null; studentNo: string | null }>(`${apiBaseUrl}/admin/teaching/learners/lookup?${params}`, token, undefined, options);
-}
-
 export function addLearnerToClass(apiBaseUrl: string, token: string, classId: string, userId: string, options: TeachingRequestOptions = {}) {
   return send<{ added: boolean }>(`${apiBaseUrl}/admin/teaching/classes/${encodeURIComponent(classId)}/learners`, token, {
     method: 'POST', body: JSON.stringify({ userId }),
   }, options);
-}
-
-export function previewAccountImport(apiBaseUrl: string, token: string, filename: string, contentBase64: string, options: TeachingRequestOptions = {}) {
-  return send<ImportPreview>(`${apiBaseUrl}/admin/identity/imports/preview`, token, {
-    method: 'POST', body: JSON.stringify({ filename, contentBase64 }),
-  }, options);
-}
-
-export function confirmAccountImport(apiBaseUrl: string, token: string, filename: string, contentBase64: string, options: TeachingRequestOptions = {}) {
-  return send<ImportConfirmation>(`${apiBaseUrl}/admin/identity/imports`, token, {
-    method: 'POST', body: JSON.stringify({ filename, contentBase64 }),
-  }, options);
-}
-
-export function fetchAuthorizationRoles(apiBaseUrl: string, token: string, signal?: AbortSignal) {
-  return send<{ id: string; key: string; name: string; preset: boolean; permissions: string[] }[]>(`${apiBaseUrl}/admin/authorization/roles`, token, undefined, { signal });
-}
-
-export function assignPlatformRole(apiBaseUrl: string, token: string, input: { userId: string; roleKey: string; scopeType: string; scopeId: string }) {
-  return send<{ userId: string }>(`${apiBaseUrl}/admin/authorization/assignments`, token, { method: 'POST', body: JSON.stringify(input) });
 }
 
 export type TeachingImportSummary = {
@@ -447,52 +397,6 @@ export function fetchLegacyTeachingImport(apiBaseUrl: string, token: string, bat
 export function reconcileLegacyTeachingImport(apiBaseUrl: string, token: string, batchId: string, operationKey: string,
   input: { expectedSnapshot: string; subject: string; issuer: string }, options: TeachingRequestOptions = {}) {
   return send<LegacyTeachingImportRow>(`${apiBaseUrl}/admin/identity/imports/${encodeURIComponent(batchId)}/rows/${encodeURIComponent(operationKey)}/reconciliation`, token, { method: 'POST', cache: 'no-store', body: JSON.stringify(input) }, options);
-}
-
-export type TeachingCredentialRecoveryMode = 'expired_unclaimed' | 'delivery_lost';
-export type TeachingCredentialRecoveryCandidate = {
-  rowId: string; userId: string; username: string; sourceOperationId: string;
-  expectedCredentialVersion: number; expectedIdentityVersion: number; eligible: boolean;
-  reasonCode: string | null; reason: string | null; deliveryState: string; expiresAt: string | null;
-  externalPasswordChanges: 'not_observable';
-};
-export type TeachingCredentialRecoveryInput = {
-  operationId: string; mode: TeachingCredentialRecoveryMode; confirmPasswordReplacement: true;
-  items: { rowId: string; sourceOperationId: string; expectedCredentialVersion: number; expectedIdentityVersion: number }[];
-};
-export type TeachingCredentialRecoverySummary = {
-  id: string; batchId: string; actorUserId: string; createdAt: string; status: string;
-  summary: { total: number; pending: number; running: number; completed: number; failed: number; unknown: number; stopped: number };
-  allowedActions: { retry: boolean; stop: boolean; regenerateExpiredMaterial: boolean };
-  initiator: { id: string; name: string }; recipient: { id: string; name: string } | null;
-};
-export type TeachingCredentialRecoveryDetail = TeachingCredentialRecoverySummary & TeachingPage<{
-  rowId: string; userId: string; username: string; operationId: string; status: string; stage: string;
-  errorCode: string | null; updatedAt: string; credentialAvailable: boolean; credentialState: string;
-  credentialRecipient: { id: string; name: string }; expiresAt: string | null;
-  allowedActions: { reconcile: boolean; retry: boolean; stop: boolean; regenerateExpiredMaterial: boolean };
-}>;
-export function fetchTeachingCredentialRecoveryCandidates(apiBaseUrl: string, token: string, batchId: string,
-  mode: TeachingCredentialRecoveryMode, options: TeachingRequestOptions & { page?: number; pageSize?: number } = {}) {
-  const params = new URLSearchParams({ mode, page: String(options.page ?? 1), pageSize: String(options.pageSize ?? 500) });
-  return send<TeachingPage<TeachingCredentialRecoveryCandidate> & { mode: TeachingCredentialRecoveryMode; externalPasswordChanges: 'not_observable' }>(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/credential-recovery-candidates?${params}`, token, { cache: 'no-store' }, options);
-}
-export function createTeachingCredentialRecovery(apiBaseUrl: string, token: string, batchId: string, input: TeachingCredentialRecoveryInput, options: TeachingRequestOptions = {}) {
-  return send<TeachingCredentialRecoveryDetail>(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/credential-recoveries`, token, { method: 'POST', cache: 'no-store', body: JSON.stringify(input) }, options);
-}
-export function fetchTeachingCredentialRecoveries(apiBaseUrl: string, token: string, batchId: string, options: TeachingRequestOptions = {}) {
-  return send<{ items: TeachingCredentialRecoverySummary[] }>(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/credential-recoveries`, token, { cache: 'no-store' }, options);
-}
-export function fetchTeachingCredentialRecovery(apiBaseUrl: string, token: string, batchId: string, recoveryId: string, options: TeachingRequestOptions & { page?: number; pageSize?: number } = {}) {
-  const params = new URLSearchParams({ page: String(options.page ?? 1), pageSize: String(options.pageSize ?? 500) });
-  return send<TeachingCredentialRecoveryDetail>(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/credential-recoveries/${encodeURIComponent(recoveryId)}?${params}`, token, { cache: 'no-store' }, options);
-}
-export function retryTeachingCredentialRecovery(apiBaseUrl: string, token: string, batchId: string, recoveryId: string, options: TeachingRequestOptions & { regenerateExpiredMaterial?: boolean } = {}) {
-  return send<TeachingCredentialRecoveryDetail>(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/credential-recoveries/${encodeURIComponent(recoveryId)}/retry`, token, { method: 'POST', cache: 'no-store', body: JSON.stringify({ regenerateExpiredMaterial: options.regenerateExpiredMaterial === true }) }, options);
-}
-
-export function stopTeachingCredentialRecovery(apiBaseUrl: string, token: string, batchId: string, recoveryId: string, options: TeachingRequestOptions = {}) {
-  return send<TeachingCredentialRecoveryDetail>(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/credential-recoveries/${encodeURIComponent(recoveryId)}/stop`, token, { method: 'POST', cache: 'no-store' }, options);
 }
 
 export function readTeachingLearnerPassword(base: string, token: string, id: string, options: TeachingRequestOptions = {}) {

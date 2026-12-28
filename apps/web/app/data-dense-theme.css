@@ -87,14 +87,6 @@ html[data-platform-theme='data-dense'] {
     border-color: var(--dense-line);
   }
   & .admin-topbar-meta { gap: 8px; }
-  & .admin-topbar-badge {
-    padding: 3px 8px;
-    border: 1px solid var(--dense-line);
-    border-radius: var(--dense-radius);
-    background: var(--dense-surface);
-    color: var(--dense-ink);
-    font-size: 12px;
-  }
 
   & .admin-module-nav a {
     padding: 2px 8px;
@@ -452,7 +444,6 @@ html[data-platform-theme='data-dense'] {
   & .admin-login-title { font-size: 16px; font-weight: 650; }
   & .admin-login-card { padding: 16px; gap: 12px; }
   & .admin-login-copy, & .admin-login-form { gap: 8px; }
-  & .admin-login-eyebrow { display: none; }
   & .admin-login-copy p { font-size: 12px; }
   & .admin-login-command { min-height: 28px; }
 

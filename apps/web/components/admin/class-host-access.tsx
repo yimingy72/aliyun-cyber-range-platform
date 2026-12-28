@@ -19,22 +19,34 @@ export function ClassHostDialog({ request, endpoint, name, nodeId, deadline, cre
   const [error, setError] = useState('');
   const [expired, setExpired] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const requestRef = useRef(request);
+  requestRef.current = request;
   useEffect(() => {
-    function clear() {
+    active.current?.abort();
+    active.current = null;
+    setLogin(null); setError(''); setPending(null); setVncOpen(false);
+    return () => {
       active.current?.abort();
       active.current = null;
-    }
-    setLogin(null); setError(''); setPending(null); setVncOpen(false); setExpired(false);
+    };
+  }, [endpoint, nodeId, credentials, vnc]);
+
+  useEffect(() => {
+    setExpired(false);
     let timer: ReturnType<typeof setTimeout>;
     function checkDeadline() {
       if (!deadline) return;
       const delay = Date.parse(deadline) - Date.now();
       if (delay > 0) timer = setTimeout(checkDeadline, Math.min(delay, 2_147_483_647));
-      else { clear(); setLogin(null); setPending(null); setExpired(true); }
+      else {
+        active.current?.abort();
+        active.current = null;
+        setLogin(null); setPending(null); setExpired(true);
+      }
     }
     checkDeadline();
-    return () => { clearTimeout(timer); clear(); };
-  }, [request, endpoint, nodeId, credentials, vnc, deadline]);
+    return () => { clearTimeout(timer); };
+  }, [deadline]);
 
   async function readCredentials() {
     if (active.current || expired || (deadline && Date.parse(deadline) <= Date.now())) return;
@@ -45,7 +57,7 @@ export function ClassHostDialog({ request, endpoint, name, nodeId, deadline, cre
     const path = `${endpoint}/class-hosts/credentials`;
     const body = nodeId ? { nodeId } : {};
     try {
-      const value = await request<{ username: string; password: string }>(path, 'POST', body, controller.signal);
+      const value = await requestRef.current<{ username: string; password: string }>(path, 'POST', body, controller.signal);
       if (!controller.signal.aborted) setLogin(value);
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '靶机连接信息暂时不可用。');
@@ -71,7 +83,7 @@ export function ClassHostDialog({ request, endpoint, name, nodeId, deadline, cre
         loadUrl={async (signal) => {
           const path = `${endpoint}/class-hosts/vnc`;
           const body = nodeId ? { nodeId } : {};
-          const result = await request<{ webTerminalUrl?: string | null; vncUrl?: string | null }>(path, 'POST', body, signal);
+          const result = await requestRef.current<{ webTerminalUrl?: string | null; vncUrl?: string | null }>(path, 'POST', body, signal);
           return result.webTerminalUrl ?? result.vncUrl ?? null;
         }}
         onExpired={() => setExpired(true)}

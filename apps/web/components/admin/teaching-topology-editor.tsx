@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -49,7 +50,7 @@ function Edit({ initial, endpoint, request, onClose }: { initial: DraftView; end
   function addHost() {
     const source = graph.nodes.find(node => node.id === sourceId);
     if (source?.kind !== 'ecs' || source.nics?.length !== 1 || !hostName.trim() || !ip.trim()) return;
-    const id = `host-${crypto.randomUUID()}`, privateIp = ip.trim(), nic = source.nics[0];
+    const id = `host-${createClientUuid()}`, privateIp = ip.trim(), nic = source.nics[0];
     setAdditions(new Map(additions).set(id, { id, sourceNodeId: source.id, privateIp }));
     change({ ...graph, nodes: [...graph.nodes, { ...source, id, label: hostName.trim(), privateIp,
       position: { x: (source.position?.x ?? 0) + 80, y: (source.position?.y ?? 0) + 80 }, nics: [{ ...nic, id: `${id}-nic`, privateIp, secondaryIps: [] }] }],
@@ -89,7 +90,7 @@ function Edit({ initial, endpoint, request, onClose }: { initial: DraftView; end
       <Button size="sm" disabled={busy || !dirty} onClick={() => void act('save')}>保存草稿</Button>
       <Button size="sm" variant="outline" disabled={busy || dirty || !saved.hasDraft} onClick={() => void act('preview')}>预览变更</Button>
       {saved.hasDraft && <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm('discard')}>丢弃草稿</Button>}
-      {saved.hasDraft && saved.templateRevision != null && <><Button size="sm" variant="outline" disabled={busy || dirty} onClick={() => { setRequestId(crypto.randomUUID()); setConfirm('copy'); }}>另存为模板</Button>
+      {saved.hasDraft && saved.templateRevision != null && <><Button size="sm" variant="outline" disabled={busy || dirty} onClick={() => { setRequestId(createClientUuid()); setConfirm('copy'); }}>另存为模板</Button>
         <Button size="sm" variant="outline" disabled={busy || dirty} onClick={() => setConfirm('sync')}>写回原稿</Button></>}
     </div>
     {node && <label className="flex items-center gap-2 text-sm">节点名称<Input className="max-w-64" value={node.label} maxLength={160} onChange={event => change({ ...graph, nodes: graph.nodes.map(item => item.id === node.id ? { ...item, label: event.target.value } : item) })} /></label>}

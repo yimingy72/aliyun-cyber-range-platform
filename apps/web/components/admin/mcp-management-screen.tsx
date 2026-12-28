@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Pencil, RefreshCw, RotateCcw, Terminal } from 'lucide-react';
 import type { McpToolGroupId, McpToolOperationType, McpToolStateItem } from '@aliyun-cyber-range/platform-api-client';
 
@@ -198,24 +198,35 @@ export function McpManagementScreen() {
     }
   }, [isRefreshing, reload]);
 
+  const mutationSeqRef = useRef(0);
+  const tokenRef = useRef(session.token);
+  tokenRef.current = session.token;
+
   const applyMutation = useCallback(
     async (key: string, payload: UpdateMcpConfigInput, successMessage: string): Promise<McpManagementConfigView | null> => {
-      if (!session.token) return null;
+      const activeToken = tokenRef.current;
+      if (!activeToken) return null;
+      const seq = ++mutationSeqRef.current;
       setPendingKey(key);
       setActionError(null);
       try {
-        const updated = await updateMcpManagementConfig(resolveAdminApiBaseUrl(), session.token, payload);
+        const updated = await updateMcpManagementConfig(resolveAdminApiBaseUrl(), activeToken, payload);
+        if (mutationSeqRef.current !== seq) return null;
         setData(updated);
         setNotice(successMessage);
         return updated;
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : '保存 MCP 配置失败。');
+        if (mutationSeqRef.current === seq) {
+          setActionError(err instanceof Error ? err.message : '保存 MCP 配置失败。');
+        }
         return null;
       } finally {
-        setPendingKey(null);
+        if (mutationSeqRef.current === seq) {
+          setPendingKey(null);
+        }
       }
     },
-    [session.token, setData],
+    [setData],
   );
 
   function handleServerSwitchRequest(nextEnabled: boolean) {
@@ -675,7 +686,7 @@ export function McpManagementScreen() {
                                 {column.id === 'toggle' && canManage ? (
                                   <ToggleSwitch
                                     checked={tool.enabled}
-                                    disabled={pendingKey === `tool:${tool.name}` || pendingKey === 'server'}
+                                    disabled={Boolean(pendingKey)}
                                     label={`${tool.enabled ? '禁用' : '启用'} ${tool.title}`}
                                     onToggle={(next) => toggleTool(tool, next)}
                                   />

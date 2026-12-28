@@ -224,14 +224,6 @@ html[data-platform-theme='kontur-paper'] {
   }
 
   & .admin-topbar-meta { gap: 10px; }
-  & .admin-topbar-badge {
-    padding: 3px 8px;
-    border: 1px solid var(--kontur-line);
-    border-radius: 0;
-    background: var(--kontur-card);
-    color: var(--kontur-ink);
-    font-size: 12px;
-  }
 
   & .admin-module-nav a {
     border-radius: 0;
@@ -742,14 +734,6 @@ html[data-platform-theme='kontur-paper'] {
   }
   & [data-slot='tooltip-content'] > svg { display: none; }
 
-  & .single-instance-credential-tooltip {
-    border: 1px solid var(--kontur-line-strong);
-    border-radius: 0;
-    background: var(--kontur-card);
-    color: var(--kontur-ink);
-    box-shadow: var(--kontur-shadow);
-  }
-
   /* Admin login page */
   & .admin-login-layout { width: min(440px, 100%); }
   & .admin-login-card {
@@ -761,13 +745,6 @@ html[data-platform-theme='kontur-paper'] {
     box-shadow: inset 0 3px 0 var(--kontur-green), var(--kontur-shadow);
   }
   & .admin-login-copy, & .admin-login-form { gap: 10px; }
-  & .admin-login-eyebrow {
-    color: var(--kontur-muted);
-    font-family: var(--kontur-font-mono);
-    font-size: 10px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-  }
   & .admin-login-title {
     font-family: var(--kontur-font-serif);
     font-size: 22px;

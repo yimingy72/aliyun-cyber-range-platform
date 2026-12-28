@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { managementReturnPath, platformAccountHref, teachingReturnPath, teachingLearnerHref } from './platform-management-navigation';
+import { managementReturnPath, teachingReturnPath, teachingLearnerHref } from './platform-management-navigation';
 
 describe('management detail return navigation', () => {
   it.each(['accounts', 'roles'] as const)('keeps only list filters for %s', section => {
@@ -8,10 +8,6 @@ describe('management detail return navigation', () => {
   });
   it.each(['https://evil.invalid/admin/workbench/accounts', '//evil.invalid', '/admin/workbench/accounts/other', '/admin/workbench/roles', '/admin/workbench/accounts?search=x#other', '/admin/workbench/accounts?search=\\evil'])('rejects an unsafe return URL %s', value => {
     expect(managementReturnPath(value, 'accounts')).toBe('/admin/workbench/accounts');
-  });
-  it('encodes both account identity and the validated return query', () => {
-    expect(platformAccountHref('user/id', '/admin/workbench/accounts?search=张&page=2'))
-      .toBe('/admin/workbench/accounts/user%2Fid?returnTo=%2Fadmin%2Fworkbench%2Faccounts%3Fsearch%3D%25E5%25BC%25A0%26page%3D2');
   });
   it('keeps the learner view and class when a saved account link is reopened', () => {
     expect(managementReturnPath('/admin/workbench/accounts?view=learners&classId=class-a&account=other', 'accounts'))

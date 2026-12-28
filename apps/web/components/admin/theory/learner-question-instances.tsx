@@ -145,7 +145,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
     setVncTarget({ key, label, endpoint: vncEndpoint, directUrl, returnFocusId });
   }
 
-  async function handleOpenContainerProxy(key: string, instanceId: string) {
+  async function handleOpenContainerProxy(key: string, instanceId: string, nodeId?: string) {
     if (!session.token) return;
     setBusyAccessKey(key);
     setAccessError('');
@@ -155,6 +155,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
         session.token,
         instanceId,
         `/learner/instances/${encodeURIComponent(instanceId)}/containers/proxy-session`,
+        nodeId ? { nodeId, nodeKey: nodeId } : undefined,
       );
       const targetUrl = resolveSameOriginContainerProxyUrl(proxySession.proxyPath);
       if (!targetUrl) {
@@ -228,7 +229,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
                   ) : null}
                   {isContainerNode && isRunningNode && (node.httpProxyEnabled || node.proxyPath) ? (
                     <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === nodeAccessKey}
-                      onClick={() => void handleOpenContainerProxy(nodeAccessKey, row.id)}>
+                      onClick={() => void handleOpenContainerProxy(nodeAccessKey, row.id, node.id)}>
                       <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
                     </Button>
                   ) : null}
@@ -305,6 +306,7 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
           title={vncTarget.label}
           apiBaseUrl={apiBaseUrl}
           initialUrl={directUrl}
+          deadline={data.environment?.deadline}
           returnFocusId={vncTarget.returnFocusId}
           loadUrl={directUrl ? undefined : async (signal) => {
             const result = await api.request<{ vncUrl?: string | null; webTerminalUrl?: string | null }>(vncTarget.endpoint, 'POST', {}, signal);

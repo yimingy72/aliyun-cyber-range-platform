@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { AdminRouteLink } from './shared/admin-route-link';
 import { teachingLearnerHref } from '@/lib/platform-management-navigation';
@@ -54,11 +55,21 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
   const [passwordsOpen, setPasswordsOpen] = useState(false);
   const [operation, setOperation] = useState<TeachingLearnerOperation | null>(null);
   const input = useRef<TeachingPasswordResetInput | null>(null);
-  const request = useRef<AbortController | null>(null);
+  const readRequest = useRef<AbortController | null>(null);
+  const mutationRequest = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const tokenRef = useRef(token); tokenRef.current = token;
   const passwordSection = useRef<HTMLDivElement | null>(null);
   const base = resolveAdminApiBaseUrl();
   const callbacks = useRef({ onAccepted, onRevoked }); callbacks.current = { onAccepted, onRevoked };
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readRequest.current?.abort();
+      mutationRequest.current?.abort();
+    };
+  }, []);
   useEffect(() => { if (passwordsOpen) passwordSection.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [passwordsOpen, selected]);
 
   function showFailure(failure: unknown) {
@@ -83,17 +94,17 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
 
   useEffect(() => {
     if (!batchId || revoked || operation) return;
-    const controller = new AbortController(); request.current?.abort(); request.current = controller;
+    const controller = new AbortController(); readRequest.current?.abort(); readRequest.current = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
     setLoading(true); setSelected([]); setPasswordsOpen(false);
     async function load() {
       try {
-        const result = await fetchTeachingPasswordReset(base, token, batchId!, { workspaceId, page, pageSize: 25, signal: controller.signal });
-        if (controller.signal.aborted) return;
+        const result = await fetchTeachingPasswordReset(base, tokenRef.current, batchId!, { workspaceId, page, pageSize: 25, signal: controller.signal });
+        if (controller.signal.aborted || !mountedRef.current) return;
         apply(result); setLoading(false);
         if (result.summary.queued + result.summary.running > 0) timer = setTimeout(() => void load(), 2000);
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !mountedRef.current) return;
         setLoading(false); showFailure(failure);
         if (failure instanceof AdminApiError && failure.status === 404 && input.current) {
           setUnconfirmed(true); setCanReplay(true);
@@ -101,13 +112,13 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
       }
     }
     void load();
-    return () => { controller.abort(); if (timer) clearTimeout(timer); };
-  }, [base, token, workspaceId, batchId, page, refresh, revoked, operation]);
+    return () => { controller.abort(); if (readRequest.current === controller) readRequest.current = null; if (timer) clearTimeout(timer); };
+  }, [base, workspaceId, batchId, page, refresh, revoked, operation]);
 
   async function submit() {
     if (busy || revoked || !confirmed || learners.length < 1 || learners.length > 500) return;
     if (!input.current) input.current = {
-      operationId: crypto.randomUUID(), confirmPasswordReplacement: true,
+      operationId: createClientUuid(), confirmPasswordReplacement: true,
       items: learners.map(learner => ({ userId: learner.id,
         expectedIdentityVersion: learner.accountActions!.identityVersion,
         expectedCredentialVersion: learner.accountActions!.credentialVersion! })),
@@ -117,14 +128,14 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
   async function sendOriginal() {
     if (!input.current || busy || revoked) return;
     const original = input.current;
-    const controller = new AbortController(); request.current?.abort(); request.current = controller;
+    const controller = new AbortController(); mutationRequest.current?.abort(); mutationRequest.current = controller;
     setBusy(true); setError(null); setRejections([]); setUnaccepted(false);
     try {
-      const result = await createTeachingPasswordReset(base, token, original, { workspaceId, signal: controller.signal });
-      if (controller.signal.aborted) return;
+      const result = await createTeachingPasswordReset(base, tokenRef.current, original, { workspaceId, signal: controller.signal });
+      if (controller.signal.aborted || !mountedRef.current) return;
       apply(result); callbacks.current.onAccepted?.();
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !mountedRef.current) return;
       const details = failure instanceof AdminApiError ? failure.details as { accepted?: boolean; items?: { userId: string; code: string; message: string }[] } | undefined : undefined;
       if (failure instanceof AdminApiError && [401, 403].includes(failure.status)) {
         showFailure(failure);
@@ -133,17 +144,20 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
         showFailure(failure);
       } else {
         try {
-          const result = await fetchTeachingPasswordReset(base, token, original.operationId, { workspaceId, signal: controller.signal });
-          if (controller.signal.aborted) return;
+          const result = await fetchTeachingPasswordReset(base, tokenRef.current, original.operationId, { workspaceId, signal: controller.signal });
+          if (controller.signal.aborted || !mountedRef.current) return;
           apply(result); callbacks.current.onAccepted?.();
         } catch (lookupFailure) {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || !mountedRef.current) return;
           setBatchId(original.operationId); setUnconfirmed(true);
           setCanReplay(lookupFailure instanceof AdminApiError && lookupFailure.status === 404);
           showFailure(lookupFailure);
         }
       }
-    } finally { if (!controller.signal.aborted) setBusy(false); }
+    } finally {
+      if (mutationRequest.current === controller) mutationRequest.current = null;
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   if (operation) return <TeachingLearnerAccountDialog key={operation.id} initialOperation={operation}

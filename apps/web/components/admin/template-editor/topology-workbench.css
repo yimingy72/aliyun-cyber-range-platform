@@ -144,31 +144,6 @@
   font-size: var(--template-property-title-size);
 }
 
-.template-property-panel-header-copy {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-
-.template-property-save-button {
-  min-height: 30px;
-  padding: 0 12px;
-  border: 1px solid #d7e1ec;
-  border-radius: 999px;
-  background: #eef4fb;
-  color: #22314d;
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.template-property-save-button:disabled {
-  cursor: default;
-  opacity: 0.56;
-}
-
 .template-property-shell {
   display: grid;
   gap: 8px;
@@ -187,65 +162,6 @@
 
 .template-property-readonly-shell:disabled {
   opacity: 1;
-}
-
-.template-property-node-header {
-  display: grid;
-  gap: 5px;
-  padding: 8px;
-  border-radius: 8px;
-  background: #f7f9fc;
-  border: 1px solid #e8edf3;
-}
-
-.template-property-kicker {
-  margin: 0;
-  color: #6a7b96;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.template-property-title-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-}
-
-.template-property-title-row strong {
-  color: #0f2038;
-  font-size: 14px;
-}
-
-.template-property-kind-badge {
-  padding: 5px 9px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.84);
-  border: 1px solid rgba(31, 95, 191, 0.16);
-  color: #22539c;
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.template-property-meta {
-  display: grid;
-  gap: 6px;
-}
-
-.template-property-meta code {
-  width: fit-content;
-  padding: 4px 8px;
-  border-radius: 8px;
-  background: rgba(20, 42, 72, 0.08);
-  color: #0f2038;
-  font-size: 12px;
-}
-
-.template-property-meta span {
-  color: #5a6a82;
-  font-size: 12px;
-  line-height: 1.45;
 }
 
 .template-property-stack {
@@ -388,13 +304,6 @@
   grid-column: 1 / -1;
 }
 
-.template-property-note {
-  margin: 0;
-  color: #5a6a82;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
 .template-property-empty-note {
   margin: 0;
   min-height: 38px;
@@ -479,11 +388,6 @@
   resize: vertical;
 }
 
-.template-property-field-switch-description textarea {
-  min-height: 74px;
-  resize: none;
-}
-
 .template-property-form-grid-switch {
   align-items: start;
 }
@@ -523,17 +427,6 @@
   line-height: 1.45;
 }
 
-.template-property-warning-note {
-  grid-column: 1 / -1;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(179, 106, 16, 0.18);
-  background: rgba(179, 106, 16, 0.08);
-  color: var(--warning);
-  font-size: var(--template-property-hint-size);
-  line-height: 1.5;
-}
-
 .template-property-check-card {
   padding: 12px;
   border-radius: 8px;
@@ -565,14 +458,6 @@
   margin: 0;
   color: #5a6a82;
   line-height: 1.6;
-}
-
-.template-property-placeholder-list {
-  margin: 0;
-  padding-left: 18px;
-  color: #5a6a82;
-  display: grid;
-  gap: 8px;
 }
 
 .template-editor-grid:has(.topology-flow-workbench) {

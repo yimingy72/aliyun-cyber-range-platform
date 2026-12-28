@@ -690,7 +690,7 @@ export function UsersScreen({
             closeCreateDialog();
           }
         }}
-        open={isCreateDialogOpen}
+        open={isPageActive && isCreateDialogOpen}
         pending={isSubmitting}
         title="创建用户"
       >
@@ -763,7 +763,7 @@ export function UsersScreen({
             closeResetPasswordDialog();
           }
         }}
-        open={resetPasswordState !== null}
+        open={isPageActive && resetPasswordState !== null}
         pending={isSubmitting}
         size="standard"
         title={resetPasswordState ? `重置密码 · ${resetPasswordState.username}` : '重置密码'}

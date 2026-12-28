@@ -30,11 +30,6 @@ export function managementReturnPath(value: string | null | undefined, section: 
   } catch { return path; }
 }
 
-export function platformAccountHref(id: string, returnTo: string) {
-  return `/admin/workbench/accounts/${encodeURIComponent(id)}?returnTo=${encodeURIComponent(managementReturnPath(returnTo, 'accounts'))}`;
-}
-
-
 export function teachingReturnPath(value: string | null | undefined, section: 'classes' | 'learners'): string {
   const fallback = `/admin/teaching/${section}`;
   if (section === 'classes' && (value === '/admin/workbench' || value === '/admin/workbench?instanceView=current')) return value;

@@ -7,6 +7,7 @@ import {
   ADMIN_OIDC_STATE_STORAGE_KEY,
   ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY,
   consumePendingAdminOidcLogin,
+  createCodeChallenge,
   exchangeAdminOidcCode,
   parseAdminOidcSessionPayload,
   refreshAdminOidcToken,
@@ -33,6 +34,16 @@ describe('admin OIDC helpers', () => {
     expect(url.searchParams.get('state')).toBe(authorization.state);
     expect(url.searchParams.get('code_challenge')).toBeTruthy();
     expect(authorization.codeVerifier).toBeTruthy();
+  });
+
+  it('computes RFC 7636 S256 PKCE code challenge via pure-JS SHA-256 when crypto.subtle is unavailable', async () => {
+    const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+    const longVerifier = 'a'.repeat(120);
+    const nativeLong = await createCodeChallenge(longVerifier);
+    const originalCrypto = globalThis.crypto;
+    vi.stubGlobal('crypto', { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) });
+    expect(await createCodeChallenge(verifier)).toBe('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
+    expect(await createCodeChallenge(longVerifier)).toBe(nativeLong);
   });
 
   it('atomically consumes a typed learner pending record and clears old storage keys', () => {

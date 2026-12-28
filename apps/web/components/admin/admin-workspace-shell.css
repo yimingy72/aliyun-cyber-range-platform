@@ -94,29 +94,6 @@
       width: 16px;
       height: 16px;
     }
-
-    & .admin-current-workspace {
-      display: none;
-    }
-
-    & .admin-topbar-workspace {
-      max-width: min(23vw, 18rem);
-    }
-
-    & :is(.admin-topbar-workspace [data-slot='select-trigger'], .admin-topbar-badge-group, .admin-topbar-badge) {
-      min-width: 0;
-    }
-
-    & .admin-topbar-badge {
-      padding: 0;
-      border: 0;
-      background: transparent;
-      font-size: 12px;
-    }
-
-    & .admin-topbar-badge a {
-      max-width: min(12vw, 14rem);
-    }
   }
 
   .admin-sidebar .admin-section-nav { overflow-y: auto; overscroll-behavior: contain; }

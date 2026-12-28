@@ -91,11 +91,12 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
   const [groupsPage, setGroupsPage] = useState(1);
   const [usersPage, setUsersPage] = useState(1);
   const { pageSize, setPageSize } = useAdminPageSize();
-  const overviewResource = `billing:overview:${range.startAt}:${range.endAt}:${usersPage}:${pageSize}`;
+  const workspaceId = workspace?.id ?? '';
+  const overviewResource = `billing:overview:${workspaceId}:${range.startAt}:${range.endAt}:${usersPage}:${pageSize}`;
   const groupsResource =
     detailView === 'users'
-      ? `billing:user-groups:${selectedUserId || 'all'}:${range.startAt}:${range.endAt}:${groupsPage}:${pageSize}`
-      : `billing:platform-groups:${range.startAt}:${range.endAt}:${groupsPage}:${pageSize}`;
+      ? `billing:user-groups:${workspaceId}:${selectedUserId || 'all'}:${range.startAt}:${range.endAt}:${groupsPage}:${pageSize}`
+      : `billing:platform-groups:${workspaceId}:${range.startAt}:${range.endAt}:${groupsPage}:${pageSize}`;
   const cachedOverview = screenCache?.read<BillingOverviewSnapshot>(apiBaseUrl, token, overviewResource);
   const cachedGroups = screenCache?.read<PaginatedResult<BillingLaunchGroup>>(apiBaseUrl, token, groupsResource);
   const [summary, setSummary] = useState<BillingSummary | null>(() => cachedOverview?.data.summary ?? null);
@@ -307,6 +308,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
     router,
     screenCache,
     token,
+    workspaceId,
   ]);
 
   useEffect(() => {
@@ -403,6 +405,7 @@ export function LegacyBillingScreen({ apiBaseUrl = 'http://localhost:3001', visi
     screenCache,
     selectedUserId,
     token,
+    workspaceId,
   ]);
 
   const usersPagination = getPagination(usersResult.total, usersPage, pageSize);

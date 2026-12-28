@@ -8,7 +8,7 @@ import { Plus, RefreshCw, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { TableCell, TableRow } from '@/components/ui/table';
-import { canAccessAdminPath, canUseRangePermission, moduleLinks, navigationForModule } from '@/lib/admin-modules';
+import { canAccessAdminPath, moduleLinks, navigationForModule } from '@/lib/admin-modules';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { adminMinuteFormatter } from '@/lib/admin-screen';
 import type { AdminProfile, CloudWorkspaceView } from '@/lib/admin-types';

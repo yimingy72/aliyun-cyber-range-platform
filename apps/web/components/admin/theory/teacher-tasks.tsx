@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminRouteLink, useAdminRouter } from '../shared/admin-route-link';
@@ -324,7 +325,7 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
     };
     const { classId, ...draftChanges } = body;
     const serialized = JSON.stringify(body);
-    if (requestId.current?.body !== serialized) requestId.current = { body: serialized, id: crypto.randomUUID() };
+    if (requestId.current?.body !== serialized) requestId.current = { body: serialized, id: createClientUuid() };
     const operationId = requestId.current.id;
     setError('');
     void mutation.run(

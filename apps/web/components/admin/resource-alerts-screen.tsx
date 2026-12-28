@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
@@ -108,7 +109,7 @@ export function ResourceAlertsPanel({ apiBaseUrl = '/api' }: { apiBaseUrl?: stri
       const preview = await previewResourceReclaim(apiBaseUrl, session.token, id);
       if (sourceRef.current !== started) return;
       if (preview.cloudWorkspaceId !== workspaceId) throw new Error('预览账号已变化，请重新查看。');
-      setReview({ preview, workspaceId, idempotencyKey: crypto.randomUUID() });
+      setReview({ preview, workspaceId, idempotencyKey: createClientUuid() });
     } catch (failure) { if (sourceRef.current === started) setError(failure instanceof Error ? failure.message : '资源核验失败。'); }
     finally { mutation.current = false; setBusy(false); }
   }

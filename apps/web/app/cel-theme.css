@@ -153,15 +153,7 @@ html[data-platform-theme='cel'] {
     font-weight: 800;
   }
 
-  & .admin-current-workspace { display: none; }
   & .admin-topbar-meta { width: auto; flex-shrink: 0; gap: 10px; }
-  & .admin-topbar-badge {
-    border: var(--cel-outline);
-    border-radius: 0;
-    background: var(--cel-paper);
-    color: var(--cel-ink);
-    font-weight: 800;
-  }
 
   & .admin-module-nav a {
     border-radius: 0;
@@ -253,7 +245,6 @@ html[data-platform-theme='cel'] {
     margin-inline-start: auto;
   }
   & .cel-image-toolbar-actions { width: auto; justify-content: flex-end; }
-  & .cel-image-filters-fit { width: auto; }
   & [data-slot='tabs']:has(> .cel-workbench-controls) { gap: 0; }
 
   & .cel-workbench-controls :is([data-slot='tabs-list'], [data-cel-view-buttons]) {
@@ -572,7 +563,6 @@ html[data-platform-theme='cel'] {
     border-bottom: var(--cel-outline);
     background: var(--cel-blue);
   }
-  & .admin-login-eyebrow { display: none; }
   & .admin-login-title {
     gap: 14px;
     color: var(--cel-ink);
@@ -582,7 +572,6 @@ html[data-platform-theme='cel'] {
   }
   & .admin-login-copy p { color: var(--cel-ink); font-weight: 650; }
   & .admin-login-form { padding: var(--login-gutter); }
-  & .admin-login-security { color: var(--muted-foreground); }
   & .admin-login-form .admin-login-command {
     min-height: 46px;
     background: var(--cel-yellow);
