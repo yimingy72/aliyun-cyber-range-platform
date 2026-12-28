@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AdminApiError } from './admin-api';
-import { clearBillingReadCache, fetchBillingEntries, fetchBillingEntryDetail, readCachedBillingDetail, reconcileBillingEntries } from './billing-lifecycle-api';
+import { clearBillingReadCache, fetchBillingEntries, fetchBillingEntryDetail, readCachedBillingDetail } from './billing-lifecycle-api';
 import { setCloudWorkspaceSelection } from './cloud-workspace-selection';
 
 const context = { apiBaseUrl: 'http://api:3001', token: 'fixture-token', workspaceId: 'frozen-space' };
@@ -51,21 +51,16 @@ describe('billing lifecycle API contract', () => {
     expect(init.cache).toBe('no-store');
   });
 
-  it('uses frozen authorization and workspace for both reads and reconciliation', async () => {
+  it('uses frozen authorization and workspace for billing reads', async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}')));
     vi.stubGlobal('fetch', fetchMock);
     setCloudWorkspaceSelection('fixture-user', 'another-space');
     await fetchBillingEntries(context, { ...range, view: 'platform', userId: 'must-not-leak', page: 3, pageSize: 50 });
-    await reconcileBillingEntries(context, { ...range, entryId: 'single:one' });
-    for (const [, init] of fetchMock.mock.calls) {
-      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture-token');
-      expect(new Headers(init.headers).get('x-cloud-workspace-id')).toBe('frozen-space');
-    }
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture-token');
+    expect(new Headers(init.headers).get('x-cloud-workspace-id')).toBe('frozen-space');
     const url = new URL(String(fetchMock.mock.calls[0]![0]));
     expect(Object.fromEntries(url.searchParams)).toEqual({ ...range, view: 'platform', page: '3', pageSize: '50' });
-    expect(fetchMock.mock.calls[1]![0]).toBe('http://api:3001/admin/billing/reconcile');
-    expect(fetchMock.mock.calls[1]![1].method).toBe('POST');
-    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual({ ...range, entryId: 'single:one' });
   });
 
   it.each([401, 403, 404, 500, 501])('preserves HTTP %s for the caller to decide fallback', async status => {

@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminRouteLink } from './shared/admin-route-link';
@@ -464,7 +465,7 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   async function submit() {
     if (!ready || busy) return;
     const controller = new AbortController(); request.current = controller; setBusy(true); setError(null);
-    operationId.current ??= crypto.randomUUID();
+    operationId.current ??= createClientUuid();
     if (action !== 'grant') onIntent(operationId.current);
     try {
       const base = resolveAdminApiBaseUrl();

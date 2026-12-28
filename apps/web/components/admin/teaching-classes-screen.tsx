@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminRouteLink, useAdminRouter } from './shared/admin-route-link';
@@ -241,7 +242,7 @@ function TeachingClassCreateDialog({ token, workspaceId, actorId, isPlatformAdmi
   const expiry = parseLocalDate(expiresAt);
   async function create() {
     if (running.current || !writable || !expiry) return;
-    const input = submitted ?? { name: name.trim(), expiresAt: expiry.toISOString(), teacherIds: teachers.map(item => item.id), operationId: crypto.randomUUID() };
+    const input = submitted ?? { name: name.trim(), expiresAt: expiry.toISOString(), teacherIds: teachers.map(item => item.id), operationId: createClientUuid() };
     if (!submitted && (!input.name || expiry.getTime() <= Date.now() || mustChooseTeacher && !input.teacherIds.length)) return;
     try { sessionStorage.setItem(storageKey, JSON.stringify(input)); } catch { setError('无法保存本次创建记录，请检查浏览器存储后重试。'); return; }
     setSubmitted(input); running.current = true; setPending(true); setError(null);

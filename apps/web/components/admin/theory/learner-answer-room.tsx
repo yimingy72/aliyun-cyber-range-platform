@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -278,7 +279,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
     );
   }
   function restartPractice() {
-    const receipt = restartReceipt.current ??= { operationId: crypto.randomUUID(), expectedRevision: attempt.revision };
+    const receipt = restartReceipt.current ??= { operationId: createClientUuid(), expectedRevision: attempt.revision };
     void mutation.run(async () => {
       try {
         return await api.request<Attempt>(`${learningApi}/tasks/${encodeURIComponent(attempt.taskId)}/attempts/restart`, 'POST',

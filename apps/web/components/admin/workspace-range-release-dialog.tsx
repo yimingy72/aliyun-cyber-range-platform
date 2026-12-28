@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useEffect, useRef, useState } from 'react';
 import { AdminApiError, createAdminHeaders, readJson } from '@/lib/admin-api';
@@ -14,7 +15,7 @@ export function WorkspaceRangeReleaseDialog({ apiBaseUrl, token, workspaceId, ra
 }) {
   const [challenge, setChallenge] = useState<Challenge | null>(null), [error, setError] = useState('');
   const [revision, setRevision] = useState(0), [pending, setPending] = useState(false);
-  const [key] = useState(() => crypto.randomUUID());
+  const [key] = useState(() => createClientUuid());
   const url = `${apiBaseUrl}/admin/ranges/${encodeURIComponent(rangeId)}/delegated-release`;
   const flight = useRef<AbortController | null>(null);
   useEffect(() => {

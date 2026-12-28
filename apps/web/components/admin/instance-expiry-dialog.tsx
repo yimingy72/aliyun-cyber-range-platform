@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
@@ -64,7 +65,7 @@ function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, d
     if (!Number.isFinite(at.getTime()) || at.getTime() < Date.now() + 30 * 60_000) throw new Error('新回收时间需至少在 30 分钟后（北京时间）。');
     const result = await previewInstanceExpiry(apiBaseUrl, token, target, at.toISOString());
     if (!mounted.current) return;
-    setPreview(result); setNotice(null); operation.current = { idempotencyKey: crypto.randomUUID() };
+    setPreview(result); setNotice(null); operation.current = { idempotencyKey: createClientUuid() };
   }
   async function submit() {
     if (!preview || !operation.current) return;

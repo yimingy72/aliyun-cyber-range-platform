@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   adminAreaTone, adminLandingPath, canAccessAdminPath, canUseRangePermission, defaultAdminPath, moduleFromPath, moduleLinks, moduleTones, MODULE_LINKS,
-  navigationForModule, platformRoleNames, visibleModules, type ModuleProfile,
+  navigationForModule, platformRoleNames, type ModuleProfile,
 } from './admin-modules';
+
+const visibleModules = (profile: ModuleProfile | null | undefined, context?: Parameters<typeof moduleLinks>[1]) =>
+  moduleLinks(profile, context).map(item => item.module);
 
 const legacyAdmin: ModuleProfile = { role: 'admin', isPlatformManager: true };
 const legacyMember: ModuleProfile = { role: 'user' };

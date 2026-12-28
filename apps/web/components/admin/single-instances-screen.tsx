@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { instanceHistoryJobs } from '@/lib/instance-history';
 
@@ -31,7 +32,7 @@ import {
   fetchInstanceTypeAvailability,
   fetchOpenStackContainerImages,
   fetchOpenStackContainerLeases,
-  fetchOpenStackFlavors,
+  fetchWorkspaceOpenStackFlavors,
   fetchPlatformImages,
   fetchSingleInstances,
   isVncProxySessionEndpoint,
@@ -794,7 +795,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [hasLoadedPlatformImages, setHasLoadedPlatformImages] = useState(Boolean(cachedPlatformImages && (!canReadPrivateImages || cachedMyImages)));
   const [imageLoadError, setImageLoadError] = useState(false);
   const [imageLoadAttempt, setImageLoadAttempt] = useState(0);
-  const [isLoading, setIsLoading] = useState(() => !cachedCurrentRows);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadedListMode, setLoadedListMode] = useState<ListMode | null>(() => (cachedCurrentRows ? listMode : null));
   const [tableContentVersions, setTableContentVersions] = useState<Record<ListMode, number>>({
@@ -963,15 +963,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       rowSnapshotRef.current[nextListMode] = JSON.stringify(cachedRows.data);
       loadedListModeRef.current = nextListMode;
       setLoadedListMode(nextListMode);
-      setIsLoading(false);
       setIsRefreshing(false);
       return cachedRows.data;
     }
 
     if (hasCurrentSnapshot && !quiet) {
       setIsRefreshing(true);
-    } else if (!hasCurrentSnapshot) {
-      setIsLoading(true);
     }
 
     try {
@@ -1005,7 +1002,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       throw error;
     } finally {
       if (requestId === listRequestIdRef.current) {
-        setIsLoading(false);
         setIsRefreshing(false);
       }
     }
@@ -1028,7 +1024,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       setTableContentVersions({ active: 0, history: 0 });
       setListErrorMessage(null);
       setErrorMessage(null);
-      setIsLoading(false);
       setIsRefreshing(false);
       return;
     }
@@ -1336,13 +1331,13 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const activeContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
   const activeContextRegion = workspace?.contexts?.find(c => c.id === activeContextId)?.regionId;
   useEffect(() => {
-    if (!isOpenStack || !isCreateOpen || !session.token || !activeContextId) return;
+    if (!isOpenStack || !isCreateOpen || !session.token) return;
     let live = true;
-    void fetchOpenStackFlavors(apiBaseUrl, session.token, activeContextId, activeContextRegion)
+    void fetchWorkspaceOpenStackFlavors(apiBaseUrl, session.token, activeContextRegion, workspace?.id ?? undefined)
       .then(items => { if (live) setOpenStackFlavors(items); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [isOpenStack, isCreateOpen, apiBaseUrl, session.token, activeContextId, activeContextRegion]);
+  }, [isOpenStack, isCreateOpen, apiBaseUrl, session.token, activeContextRegion, workspace?.id]);
 
   useEffect(() => {
     if (!isCreateOpen || !useOpenStackFlavorPicker) return;
@@ -1390,7 +1385,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   function setListModeWithUrl(nextMode: ListMode) {
     if (loadedListModeRef.current !== nextMode) {
       setListErrorMessage(null);
-      setIsLoading(true);
     }
 
     setListMode(nextMode);
@@ -1548,7 +1542,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         ...(parsedExtraPorts.ports.length > 0 ? { extraMappedPorts: parsedExtraPorts.ports } : {}),
         remark: createForm.remark.trim() || undefined,
       };
-      launchRequestRef.current = { fingerprint: launchFingerprint, key: crypto.randomUUID(), payload };
+      launchRequestRef.current = { fingerprint: launchFingerprint, key: createClientUuid(), payload };
     }
     const request = launchRequestRef.current!;
     launchPendingRef.current = true;

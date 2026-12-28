@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -157,7 +158,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
   async function submit() {
     if (!learner || !capabilities?.allowedActions[action] || operationId.current || busy || revoked) return;
     if (action === 'resetPassword' && passwordError) return;
-    const id = crypto.randomUUID(); operationId.current = id; remember(id);
+    const id = createClientUuid(); operationId.current = id; remember(id);
     originalSubmission.current = { userId: learner.id, action, input: { operationId: id, expectedVersion: capabilities.identityVersion,
       ...(action === 'resetPassword' && password ? { password } : {}) } };
     await run(sendOriginal, true);

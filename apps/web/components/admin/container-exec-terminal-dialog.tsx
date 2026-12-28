@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { issueOpenStackContainerExecToken } from '@/lib/admin-api';
+import { issueOpenStackContainerExecToken, resolveSameOriginProxyApiBaseUrl } from '@/lib/admin-api';
 import { AdminDialog } from './shared/admin-dialog';
 import './container-exec-terminal.css';
 
@@ -27,9 +27,10 @@ export function buildContainerExecWsConnection(apiBaseUrl: string, wsPath: strin
   protocols: [string];
 } {
   const normalizedPath = wsPath.startsWith('/') ? wsPath : `/${wsPath}`;
+  const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
   let wsUrl: string;
-  if (/^https?:\/\//i.test(apiBaseUrl)) {
-    const parsed = new URL(apiBaseUrl);
+  if (/^https?:\/\//i.test(effectiveApiBaseUrl)) {
+    const parsed = new URL(effectiveApiBaseUrl);
     const protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
     wsUrl = `${protocol}//${parsed.host}${normalizedPath}`;
   } else if (typeof window !== 'undefined' && window.location?.host) {

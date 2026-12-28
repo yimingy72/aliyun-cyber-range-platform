@@ -1,9 +1,19 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { AdminNotice } from './shared/admin-notice';
 import React from 'react';
-import { defaultSwitchCidr as readDefaultSwitchCidr, nextAvailableGraphId } from '@aliyun-cyber-range/scenario-runtime';
+import { nextAvailableGraphId } from '@aliyun-cyber-range/scenario-runtime';
+import {
+  cleanupEdgeReferencesAfterDeletion,
+  cleanupNodeReferencesAfterDeletion,
+  createDefaultEcsNode,
+  createDefaultSwitchNode,
+  createNodePosition,
+  readDefaultNodeLabel,
+  syncHostNicsWithLinkedSwitch,
+} from './template-editor/topology-graph-mutations';
 import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useUnsavedChanges } from './use-unsaved-changes';
@@ -412,172 +422,6 @@ function readNodeCredential(
 function readDefaultPackImageName(nodeLabel: string) {
   const suffix = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12);
   return `${nodeLabel || 'ecs'}-snapshot-${suffix}`;
-}
-
-
-function readDefaultNodeLabel(kind: TemplateNode['kind'], ordinal: number) {
-  if (kind === 'router') {
-    return 'Router';
-  }
-
-  return kind === 'switch' ? `交换机 ${ordinal}` : `ECS ${ordinal}`;
-}
-
-function createNodePosition(kind: TemplateNode['kind'], ordinal: number) {
-  const columnX = kind === 'router' ? 120 : kind === 'switch' ? 360 : 620;
-  const rowOffset = Math.floor(Math.max(ordinal - 1, 0) / 3) * 150;
-  const staggerOffset = ((Math.max(ordinal - 1, 0) % 3) - 1) * 24;
-
-  return {
-    x: columnX,
-    y: 180 + rowOffset + staggerOffset,
-  };
-}
-
-function createDefaultSwitchNode(id: string, label: string, ordinal: number): SwitchTemplateNode {
-  return {
-    id,
-    kind: 'switch',
-    label,
-    position: createNodePosition('switch', ordinal),
-    zoneKey: `zone-${ordinal}`,
-    cidr: readDefaultSwitchCidr(ordinal),
-    purpose: 'business-zone',
-    description: '',
-    aclRules: [],
-    nat: {
-      snatEnabled: false,
-      dnatMappings: [],
-    },
-  };
-}
-
-function createDefaultEcsNode(id: string, label: string, ordinal: number, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud'): EcsTemplateNode {
-  const preferredInstanceTypes = provider === 'tencent_cloud' || provider === 'openstack' ? [] : resolvePreferredInstanceTypes(2, 2);
-
-  return {
-    id,
-    kind: 'ecs',
-    label,
-    position: createNodePosition('ecs', ordinal),
-    instanceName: label,
-    hostName: `ecs-${ordinal}`,
-    zoneKey: 'core',
-    role: 'host',
-    privateIp: '',
-    customPassword: '',
-    exposePublic: false,
-    image: '',
-    imageName: '',
-    imageId: '',
-    cpu: 2,
-    memory: 2,
-    description: '',
-    bootPriority: 1,
-    bootWaitSeconds: 0,
-    dnatMappings: [],
-    networkInterfaces: [{ zoneKey: 'core', privateIp: '' }],
-    portGroups: [],
-    nics: [{
-      id: `${id}-nic-1`,
-      switchId: '',
-      privateIp: '',
-      secondaryIps: [],
-      securityGroupRules: [],
-    }],
-    initScript: '',
-    imageStrategy: { mode: 'fixed' },
-    instanceType: preferredInstanceTypes[0],
-    instanceTypeStrategy: preferredInstanceTypes.length > 0
-      ? { mode: 'prefer-list', preferredInstanceTypes: [...preferredInstanceTypes] }
-      : { mode: 'auto', preferredInstanceTypes: [] },
-  };
-}
-
-function syncHostNicsWithLinkedSwitch(hostNode: EcsTemplateNode, switchNode: SwitchTemplateNode): EcsTemplateNode {
-  const nics = hostNode.nics && hostNode.nics.length > 0
-    ? hostNode.nics
-    : [{
-        id: `${hostNode.id}-nic-1`,
-        switchId: '',
-        privateIp: '',
-        secondaryIps: [],
-        securityGroupRules: [],
-      }];
-  const linkedNicIndex = nics.findIndex((nic) => nic.switchId === switchNode.id);
-
-  if (linkedNicIndex >= 0) {
-    return linkedNicIndex === 0 && hostNode.zoneKey !== switchNode.zoneKey
-      ? { ...hostNode, zoneKey: switchNode.zoneKey }
-      : hostNode;
-  }
-
-  const emptyNicIndex = nics.findIndex((nic) => !nic.switchId);
-
-  if (emptyNicIndex >= 0) {
-    return {
-      ...hostNode,
-      ...(emptyNicIndex === 0 ? { zoneKey: switchNode.zoneKey } : {}),
-      nics: nics.map((nic, index) => index === emptyNicIndex ? { ...nic, switchId: switchNode.id } : nic),
-    };
-  }
-
-  return {
-    ...hostNode,
-    nics: [
-      ...nics,
-      {
-        id: nextAvailableGraphId(`${hostNode.id}-nic`, nics.map((nic) => nic.id)),
-        switchId: switchNode.id,
-        privateIp: '',
-        secondaryIps: [],
-        securityGroupRules: [],
-      },
-    ],
-  };
-}
-
-function cleanupNodeReferencesAfterDeletion(nodes: TemplateNode[], deletedNode: TemplateNode) {
-  return nodes.map((node) => {
-    if (deletedNode.kind === 'switch' && node.kind === 'ecs') {
-      return {
-        ...node,
-        nics: (node.nics ?? []).map((nic) => nic.switchId === deletedNode.id ? { ...nic, switchId: '' } : nic),
-      } satisfies TemplateNode;
-    }
-
-    if (deletedNode.kind === 'ecs' && node.kind === 'switch') {
-      return {
-        ...node,
-        nat: {
-          snatEnabled: node.nat?.snatEnabled ?? false,
-          dnatMappings: (node.nat?.dnatMappings ?? []).filter((mapping) => mapping.targetHostId !== deletedNode.id),
-        },
-      } satisfies TemplateNode;
-    }
-
-    return node;
-  });
-}
-
-function cleanupEdgeReferencesAfterDeletion(nodes: TemplateNode[], edge: TemplateEdge) {
-  const sourceNode = nodes.find((node) => node.id === edge.fromNodeId) ?? null;
-  const targetNode = nodes.find((node) => node.id === edge.toNodeId) ?? null;
-  const switchNode = sourceNode?.kind === 'switch' ? sourceNode : targetNode?.kind === 'switch' ? targetNode : null;
-  const hostNode = sourceNode?.kind === 'ecs' ? sourceNode : targetNode?.kind === 'ecs' ? targetNode : null;
-
-  if (!switchNode || !hostNode) {
-    return nodes;
-  }
-
-  return nodes.map((node) =>
-    node.id === hostNode.id && node.kind === 'ecs'
-      ? {
-          ...node,
-          nics: (node.nics ?? []).map((nic) => nic.switchId === switchNode.id ? { ...nic, switchId: '' } : nic),
-        }
-      : node,
-  );
 }
 
 function restoreDeployedHostDefinitions(nodes: TemplateNode[], runtimeGraph: Record<string, unknown> | null | undefined): TemplateNode[] {
@@ -1646,7 +1490,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       if (!request || request.scope !== identityKey || request.graph !== graph || request.name !== name || request.description !== description) {
         const saved = canWriteOrchestration ? await persistDraftChanges() : detail;
         if (!saved || saved.draftRevision == null) return;
-        request = { scope: identityKey, graph: JSON.stringify(readTopologyGraphDraft(saved.draftTopologyGraph ?? saved.runtimeTopologyGraph)), name, description, revision: saved.draftRevision, key: crypto.randomUUID() };
+        request = { scope: identityKey, graph: JSON.stringify(readTopologyGraphDraft(saved.draftTopologyGraph ?? saved.runtimeTopologyGraph)), name, description, revision: saved.draftRevision, key: createClientUuid() };
         copyRequestRef.current = request;
       }
       const result = await saveRangeInstanceAsTemplate(apiBaseUrl, session.token, detail.id, { name, description, expectedDraftRevision: request.revision }, request.key);
@@ -1753,7 +1597,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     const canResetNode = detail?.cloudProvider !== 'tencent_cloud' && workspace?.capabilities?.nodeReset !== false && (detail?.cloudProvider === 'alibaba_cloud' || detail?.cloudProvider === 'openstack');
     if(!session.token||!detail||!canOperateNodes||trackedUpdateJobId||!canResetNode)return;
     const node=directoryNodes.find(node=>node.id===nodeId),request=++resetPreviewRequestRef.current;
-    resetOperationRef.current={idempotencyKey:`node-reset:${crypto.randomUUID()}`};
+    resetOperationRef.current={idempotencyKey:`node-reset:${createClientUuid()}`};
     setResetDialog({nodeId,nodeName:node?.label??nodeId,preview:null,loading:true,error:null,uncertain:false});
     try {
       const preview=await previewRangeInstanceNodeReset(apiBaseUrl,session.token,detail.id,nodeId,recoveryScope.workspaceId);
@@ -1994,12 +1838,14 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
             bindEip: false,
           }
         : kind === 'switch'
-          ? { ...createDefaultSwitchNode(
+          ? createDefaultSwitchNode(
               nextNodeId,
               readDefaultNodeLabel('switch', kindOrdinal),
+              nextAvailableGraphId('zone', topologyNodes.filter((node): node is SwitchTemplateNode => node.kind === 'switch').map((node) => node.zoneKey)),
+              switchCidr,
               kindOrdinal,
-            ), cidr: switchCidr, zoneKey: nextAvailableGraphId('zone', topologyNodes.filter((node): node is SwitchTemplateNode => node.kind === 'switch').map((node) => node.zoneKey)) }
-          : createDefaultEcsNode(nextNodeId, readDefaultNodeLabel('ecs', kindOrdinal), kindOrdinal, detail?.cloudProvider ?? workspace?.provider);
+            )
+          : createDefaultEcsNode(nextNodeId, readDefaultNodeLabel('ecs', kindOrdinal), 'core', '', false, kindOrdinal, detail?.cloudProvider ?? workspace?.provider);
     const positionedNode =
       position && Number.isFinite(position.x) && Number.isFinite(position.y)
         ? { ...nextNode, position }

@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
@@ -153,7 +154,7 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
     if (!target || !session.token || busy) return;
     if (!frozen.current) {
       if (!file || !preview || !selected.length || !confirmed) return;
-      frozen.current = { operationId: crypto.randomUUID(), expectedVersion: preview.class.lifecycleVersion, ...file,
+      frozen.current = { operationId: createClientUuid(), expectedVersion: preview.class.lifecycleVersion, ...file,
         createLineNumbers: [...selected], skipLineNumbers: preview.rows.filter(row => !selected.includes(row.lineNumber)).map(row => row.lineNumber) };
     }
     const submission = frozen.current;

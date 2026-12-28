@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { TopologyPropertyPanelShell } from './topology-property-panel-shell';
 import { TopologyNodeIconPicker } from './topology-node-icons';
+import { isCompleteIpv4, isIpv4InCidr } from './topology-graph-mutations';
 
 import React, { type ReactNode, createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { nextAvailableGraphId, validateAliyunEcsPassword } from '@aliyun-cyber-range/scenario-runtime';
@@ -131,34 +132,6 @@ function buildCidrFromParts(parts: { first: string; second: string; third: strin
   const prefix = String(Math.max(17, Math.min(29, Number(parts.prefix) || 24)));
 
   return `${first}.${second}.${third}.0/${prefix}`;
-}
-
-function parseIpv4ToNumber(value: string) {
-  const octets = value.split('.').map((item) => Number(item));
-
-  if (octets.length !== 4 || octets.some((item) => !Number.isInteger(item) || item < 0 || item > 255)) {
-    return null;
-  }
-
-  return (((octets[0]! << 24) >>> 0) + ((octets[1]! << 16) >>> 0) + ((octets[2]! << 8) >>> 0) + (octets[3] ?? 0)) >>> 0;
-}
-
-function isIpv4InCidr(ip: string, cidr: string) {
-  const [networkIp = '', prefixText = ''] = cidr.split('/');
-  const ipNumber = parseIpv4ToNumber(ip);
-  const networkNumber = parseIpv4ToNumber(networkIp);
-  const prefix = Number(prefixText);
-
-  if (ipNumber === null || networkNumber === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    return false;
-  }
-
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  return (ipNumber & mask) === (networkNumber & mask);
-}
-
-function isCompleteIpv4(value: string) {
-  return parseIpv4ToNumber(value) !== null;
 }
 
 const PropertyDisabledContext = createContext(false);

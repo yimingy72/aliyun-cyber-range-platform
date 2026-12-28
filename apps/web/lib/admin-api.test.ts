@@ -7,8 +7,11 @@ import {
   deleteCloudAccount,
   deleteCustomImageSnapshot,
   fetchCloudWorkspaces,
+  fetchOpenStackFlavors,
   fetchPlatformImages,
+  fetchWorkspaceOpenStackFlavors,
   isPackedImageSubmissionUnconfirmed,
+  issueOpenStackContainerExecToken,
   launchRangeInstance,
   launchSingleInstances,
   packedImageTaskIdFromError,
@@ -145,5 +148,27 @@ describe('workspace-scoped Web API, idempotency, and confirmation transport', ()
     expect(operation.confirmationId).toBe('confirm-1');
     await expect(resetRangeInstanceNode('http://api', 'token', preview, preview.nodeName, 'space', operation)).resolves.toMatchObject({ jobId: 'original-job' });
     expect(retryFetcher.mock.calls[2]![1].headers['x-idempotency-key']).toBe('reset-1');
+  });
+
+  it('unwraps OpenStack flavor envelopes for both context and workspace endpoints', async () => {
+    const flavor = { id: 'flv-1', name: 'm1.medium', vcpus: 4, ram: 8192, disk: 40 };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ provider: 'openstack', flavors: [flavor] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [flavor] })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchOpenStackFlavors('https://api.test', 'token', 'ctx-1', 'RegionOne')).resolves.toEqual([flavor]);
+    await expect(fetchWorkspaceOpenStackFlavors('https://api.test', 'token', 'RegionOne', 'ws-os')).resolves.toEqual([flavor]);
+    expect(fetchMock.mock.calls[1]![0]).toBe('https://api.test/admin/openstack/flavors?regionId=RegionOne');
+    expect(fetchMock.mock.calls[1]![1].headers['x-cloud-workspace-id']).toBe('ws-os');
+  });
+
+  it('routes issueOpenStackContainerExecToken through same-origin /api proxy when accessed via alias host', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ token: 'cexec.1', expiresAt: '2026-12-28T00:00:00Z', wsPath: '/ws/openstack/containers/c1/exec' })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await issueOpenStackContainerExecToken('https://127.0.0.1:8443/api', 'token', 'c1');
+    expect(fetchMock.mock.calls[0]![0]).toBe(`${window.location.origin}/api/admin/openstack/containers/c1/exec-token`);
   });
 });

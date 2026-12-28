@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { AdminRouteLink } from './shared/admin-route-link';
 import { teachingLearnerHref } from '@/lib/platform-management-navigation';
@@ -107,7 +108,7 @@ export function TeachingPasswordResetDialog({ learners = [], initialBatchId, act
   async function submit() {
     if (busy || revoked || !confirmed || learners.length < 1 || learners.length > 500) return;
     if (!input.current) input.current = {
-      operationId: crypto.randomUUID(), confirmPasswordReplacement: true,
+      operationId: createClientUuid(), confirmPasswordReplacement: true,
       items: learners.map(learner => ({ userId: learner.id,
         expectedIdentityVersion: learner.accountActions!.identityVersion,
         expectedCredentialVersion: learner.accountActions!.credentialVersion! })),

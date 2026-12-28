@@ -154,10 +154,6 @@ export function navigationForModule(moduleName: WorkbenchModule, profile: Module
     .map(({ href, label, shortLabel }) => ({ href, label, shortLabel }));
 }
 
-export function visibleModules(profile: ModuleProfile | null | undefined, context: NavigationContext = {}): WorkbenchModule[] {
-  return MODULE_LINKS.filter(link => navigationForModule(link.module, profile, context).length > 0).map(link => link.module);
-}
-
 export function moduleLinks(profile: ModuleProfile | null | undefined, context: NavigationContext = {}, moduleName?: WorkbenchModule) {
   const links = moduleName ? MODULE_LINKS.filter(link => link.module === moduleName) : MODULE_LINKS;
   return links.flatMap(link => {

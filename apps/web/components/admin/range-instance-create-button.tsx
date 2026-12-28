@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { RangeActionHint } from './range-action-hint';
@@ -82,7 +83,7 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
       if (!date) { setError('请选择有效的到期时间。'); return; }
       const expiryError = cloudExpiryError(draft.expiresAt, workspace?.provider ?? 'alibaba_cloud');
       if (expiryError) { setError(expiryError); return; }
-      request.current = { fingerprint, key: crypto.randomUUID(), payload: { templateId: draft.templateId, name, expiresAt: date.toISOString() }, quantity, expiresAtInput: draft.expiresAt, accepted: [] };
+      request.current = { fingerprint, key: createClientUuid(), payload: { templateId: draft.templateId, name, expiresAt: date.toISOString() }, quantity, expiresAtInput: draft.expiresAt, accepted: [] };
     }
     const original = request.current!;
     inFlight.current = true; setPending(true); setError(null);

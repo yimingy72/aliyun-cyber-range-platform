@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { instanceHistoryJobs } from '@/lib/instance-history';
 
@@ -588,7 +589,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     if (!session.token || submittingRef.current || !canDestroyInstance(instance)) return;
     if (readRangeRecoveryIntent(recoveryScopeFor(instance.id))) { handleViewDetail(instance); return; }
     const context = actionContextRef.current;
-    const marker = crypto.randomUUID(); submittingRef.current = marker;
+    const marker = createClientUuid(); submittingRef.current = marker;
     setActionErrorMessage(null); setActionNotice(null); setIsSubmittingAction('destroy');
     try {
       const result = await submitDestroy(instance, () => isCurrentAction(context));
@@ -614,7 +615,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   async function performBatchDestroy() {
     if (!session.token || !batchDestroyTarget || submittingRef.current || !batchDestroyTarget.instances.every(canDestroyInstance)) return;
     const target = batchDestroyTarget, context = actionContextRef.current;
-    const marker = crypto.randomUUID(); submittingRef.current = marker;
+    const marker = createClientUuid(); submittingRef.current = marker;
     setIsSubmittingAction('destroy'); setActionErrorMessage(null); setActionNotice(null);
     let accepted = 0, unknown = 0, processed = 0, skipped = target.skipped, storageFailed = false;
     try {
@@ -654,7 +655,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   async function exportInstances() {
     if (!session.token || !canReadInstances || !exportTarget || !exportTarget.instances.every(canUseFullInstance) || exportPendingRef.current || includeCredentials && !exportTarget.instances.every(canExportCredentials)) return;
     const context = actionContextRef.current, target = exportTarget;
-    const marker = crypto.randomUUID(); exportPendingRef.current = marker;
+    const marker = createClientUuid(); exportPendingRef.current = marker;
     setExportPending(true); setExportError(null);
     try {
       const token = session.token;

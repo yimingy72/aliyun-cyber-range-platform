@@ -2,17 +2,13 @@ import { buildAdminApiUrl, formatAdminApiUrl } from './admin-api-base-url';
 import { isKeycloakAuthMode, resolveRuntimePublicOrigin } from './runtime-config';
 import type {
   AdminUser,
-  AdminBootstrapData,
-  BillingAnomaly,
   BillingLaunchGroup,
-  BillingLineItem,
   BillingSummary,
   BillingUserSummary,
   PaginatedResult,
   CollectImageCatalogItemInput,
   CloudConfigSnapshot,
   CreateAdminUserInput,
-  ImageCatalogItem,
   ImageCatalogScopePayload,
   InstanceTypeAvailabilitySnapshot,
   InstanceOwnerFilter,
@@ -31,7 +27,6 @@ import type {
   RangeNodeResetPreview,
   ProvisionJob,
   ProvisionJobStep,
-  RangeInstanceCreateInput,
   RangeInstanceLaunchInput,
   RangeTemplateView,
   RangeInstance,
@@ -48,7 +43,6 @@ import type {
   UpdateAdminUserRoleInput,
   UpdateAdminUserStatusInput,
 } from './admin-types';
-import type { SaveTencentCloudAccountInput, TencentCloudImagesInput, TencentCloudImagesPayload, TencentCloudRegionsInput, TencentCloudRegionsPayload } from './admin-types';
 import type {
   CloudWorkspaceView,
   ContainerExecTokenResponse,
@@ -293,34 +287,6 @@ async function readText(response: Response): Promise<string> {
   return response.text();
 }
 
-export async function fetchAdminBootstrap(
-  apiBaseUrl: string,
-  token: string,
-  options?: { templateView?: RangeTemplateView },
-): Promise<AdminBootstrapData> {
-  const headers = createAdminHeaders(token);
-  const scenarioUrl = buildAdminApiUrl(apiBaseUrl, '/admin/scenarios');
-
-  if (options?.templateView) {
-    scenarioUrl.searchParams.set('view', options.templateView);
-  }
-
-  const [templatesResponse, instancesResponse, jobsResponse] = await Promise.all([
-    fetch(formatAdminApiUrl(apiBaseUrl, scenarioUrl), { headers }),
-    fetch(`${apiBaseUrl}/admin/ranges`, { headers }),
-    fetch(`${apiBaseUrl}/admin/provision-jobs`, { headers }),
-  ]);
-
-  const scenarios = await readJson<Scenario[]>(templatesResponse);
-
-  return {
-    scenarios,
-    rangeTemplates: scenarios,
-    rangeInstances: await readJson<RangeInstance[]>(instancesResponse),
-    provisionJobs: await readJson<ProvisionJob[]>(jobsResponse),
-  };
-}
-
 export async function fetchRangeTemplates(
   apiBaseUrl: string,
   token: string,
@@ -466,15 +432,6 @@ export async function saveRangeInstanceDraft(
   return readJson<RangeInstanceDetail>(response);
 }
 
-export async function discardRangeInstanceDraft(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${id}/draft`, {
-    method: 'DELETE',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<RangeInstanceDetail>(response);
-}
-
 export async function applyRangeInstanceDraft(
   apiBaseUrl: string,
   token: string,
@@ -502,22 +459,6 @@ export async function saveRangeInstanceAsTemplate(apiBaseUrl: string, token: str
   return readJson<RangeInstanceTemplateCopy>(await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(id)}/templates`, {
     method: 'POST', headers: { ...createAdminHeaders(token), 'x-idempotency-key': idempotencyKey }, body: JSON.stringify(input),
   }));
-}
-
-export async function syncRangeInstanceTemplate(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  expectedDraftRevision: number,
-  expectedTemplateRevision: number,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${id}/sync-template`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify({ expectedDraftRevision, expectedTemplateRevision }),
-  });
-
-  return readJson<Scenario>(response);
 }
 
 export async function runRangeInstanceNodeAction(
@@ -569,20 +510,6 @@ export async function resetRangeInstanceNode(apiBaseUrl:string,token:string,prev
     operation.confirmationId=challenge.confirmationId;
     return send();
   }
-}
-
-export async function createRangeInstance(
-  apiBaseUrl: string,
-  token: string,
-  payload: RangeInstanceCreateInput,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<RangeInstance>(response);
 }
 
 export async function launchRangeInstance(
@@ -640,17 +567,6 @@ export async function fetchRangeRecoveryStatus(apiBaseUrl: string, token: string
   return readJson<RangeRecoveryStatus>(await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(id)}/recovery/${trigger}`, {
     headers: { ...createAdminHeaders(token), 'x-idempotency-key': key },
   }));
-}
-
-export async function fetchCloudConfig(
-  apiBaseUrl: string,
-  token: string,
-): Promise<CloudConfigSnapshot> {
-  const response = await fetch(`${apiBaseUrl}/admin/system-config`, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<CloudConfigSnapshot>(response);
 }
 
 export async function fetchBillingSummary(
@@ -767,73 +683,6 @@ export async function fetchPlatformBillingGroups(
   });
 
   return readJson<PaginatedResult<BillingLaunchGroup>>(response);
-}
-
-export async function fetchBillingUserItems(
-  apiBaseUrl: string,
-  token: string,
-  userId: string,
-  options?: { startAt?: string; endAt?: string },
-): Promise<BillingLineItem[]> {
-  const url = buildAdminApiUrl(apiBaseUrl, `/admin/billing/users/${userId}/items`);
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<BillingLineItem[]>(response);
-}
-
-export async function fetchPlatformBillingItems(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string },
-): Promise<BillingLineItem[]> {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/platform/items');
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<BillingLineItem[]>(response);
-}
-
-export async function fetchBillingAnomalies(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string },
-): Promise<BillingAnomaly[]> {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/anomalies');
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<BillingAnomaly[]>(response);
 }
 
 export async function triggerBillingSync(
@@ -1178,20 +1027,6 @@ export async function syncCustomImages(apiBaseUrl: string, token: string) {
   return readJson<ImageCatalogScopePayload>(response);
 }
 
-export async function collectImageCatalogItem(
-  apiBaseUrl: string,
-  token: string,
-  payload: CollectImageCatalogItemInput,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-catalog/collect`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<ImageCatalogItem>(response);
-}
-
 export async function fetchPlatformImages(apiBaseUrl: string, token: string, view: PlatformImageView | 'selectable' = 'platform', options?: { creator?: 'me'; assetId?: string }) {
   const url = buildAdminApiUrl(apiBaseUrl, '/admin/platform-images');
   url.searchParams.set('view', view);
@@ -1246,25 +1081,6 @@ export async function fetchCloudAccountContexts(apiBaseUrl: string, token: strin
   });
 
   return readJson<CloudAccountContext[]>(response);
-}
-
-export async function saveTencentCloudAccount(apiBaseUrl: string, token: string, input: SaveTencentCloudAccountInput) {
-  return readJson<CloudAccountContext>(await fetch(`${apiBaseUrl}/admin/cloud-contexts`, {
-    method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify(input),
-  }));
-}
-
-export async function discoverTencentCloudRegions(apiBaseUrl: string, token: string, input: TencentCloudRegionsInput) {
-  return readJson<TencentCloudRegionsPayload>(await fetch(`${apiBaseUrl}/admin/tencent-cloud/regions/query`, {
-    method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify(input),
-  }));
-}
-
-export async function fetchTencentCloudImages(apiBaseUrl: string, token: string, input: TencentCloudImagesInput) {
-  const params = new URLSearchParams({ scope: input.scope });
-  if (input.offset !== undefined) params.set('offset', String(input.offset));
-  if (input.limit !== undefined) params.set('limit', String(input.limit));
-  return readJson<TencentCloudImagesPayload>(await fetch(`${apiBaseUrl}/admin/tencent-cloud/contexts/${encodeURIComponent(input.cloudAccountContextId)}/images?${params}`, { headers: createAdminHeaders(token) }));
 }
 
 export async function fetchImageImportJobs(apiBaseUrl: string, token: string) {
@@ -1430,13 +1246,6 @@ export async function testOpenStackConnection(apiBaseUrl: string, token: string,
   }));
 }
 
-export async function testSavedOpenStackConnection(apiBaseUrl: string, token: string, contextId: string) {
-  return readJson<OpenStackConnectionTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/test-connection`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  }));
-}
-
 export async function testOpenStackRegistryConnection(apiBaseUrl: string, token: string, payload: OpenStackRegistryTestInput) {
   return readJson<OpenStackRegistryTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/test-registry`, {
     method: 'POST',
@@ -1453,23 +1262,46 @@ export async function discoverOpenStackResources(apiBaseUrl: string, token: stri
   }));
 }
 
+type OpenStackFlavorsResponsePayload =
+  | OpenStackDiscoveryPayload['flavors']
+  | {
+      provider?: string;
+      cloudAccountContextId?: string;
+      regionId?: string;
+      flavors?: OpenStackDiscoveryPayload['flavors'];
+      items?: OpenStackDiscoveryPayload['flavors'];
+    };
+
+function unwrapOpenStackFlavorsPayload(payload: OpenStackFlavorsResponsePayload): OpenStackDiscoveryPayload['flavors'] {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.flavors)) return payload.flavors;
+  if (Array.isArray(payload?.items)) return payload.items;
+  return [];
+}
+
 export async function fetchOpenStackFlavors(apiBaseUrl: string, token: string, contextId: string, regionId?: string) {
   const query = regionId ? `?regionId=${encodeURIComponent(regionId)}` : '';
-  const payload = await readJson<
-    | OpenStackDiscoveryPayload['flavors']
-    | {
-        provider?: string;
-        cloudAccountContextId?: string;
-        regionId?: string;
-        flavors?: OpenStackDiscoveryPayload['flavors'];
-      }
-  >(
+  const payload = await readJson<OpenStackFlavorsResponsePayload>(
     await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/flavors${query}`, {
       headers: createAdminHeaders(token),
     }),
   );
-  if (Array.isArray(payload)) return payload;
-  return Array.isArray(payload?.flavors) ? payload.flavors : [];
+  return unwrapOpenStackFlavorsPayload(payload);
+}
+
+export async function fetchWorkspaceOpenStackFlavors(
+  apiBaseUrl: string,
+  token: string,
+  regionId?: string,
+  workspaceId: string | null = readCloudWorkspaceSelection(),
+) {
+  const query = regionId ? `?regionId=${encodeURIComponent(regionId)}` : '';
+  const payload = await readJson<OpenStackFlavorsResponsePayload>(
+    await fetch(`${apiBaseUrl}/admin/openstack/flavors${query}`, {
+      headers: createAdminHeaders(token, workspaceId),
+    }),
+  );
+  return unwrapOpenStackFlavorsPayload(payload);
 }
 
 export async function fetchPlatformImageOpenStackProperties(apiBaseUrl: string, token: string, assetId: string) {
@@ -1545,10 +1377,16 @@ export async function downloadImageExportStream(apiBaseUrl: string, token: strin
   return response.blob();
 }
 
-export async function fetchOpenStackContainerImages(apiBaseUrl: string, token: string, search?: string) {
+export async function fetchOpenStackContainerImages(
+  apiBaseUrl: string,
+  token: string,
+  search?: string,
+  signal?: AbortSignal,
+) {
   const query = search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
   return readJson<OpenStackContainerImageListResponse>(await fetch(`${apiBaseUrl}/admin/openstack/container-images${query}`, {
     headers: createAdminHeaders(token),
+    ...(signal ? { signal } : {}),
   }));
 }
 
@@ -1597,15 +1435,6 @@ export async function createOpenStackPricingVersion(
     headers: createAdminHeaders(token, workspaceId),
     body: JSON.stringify(payload),
   }));
-}
-
-export async function fetchOpenStackContainerHosts(apiBaseUrl: string, token: string, poolId?: string) {
-  const query = poolId ? `?poolId=${encodeURIComponent(poolId)}` : '';
-  return readJson<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>(
-    await fetch(`${apiBaseUrl}/admin/openstack/containers/hosts${query}`, {
-      headers: createAdminHeaders(token),
-    }),
-  );
 }
 
 export async function fetchOpenStackContainerLeases(apiBaseUrl: string, token: string, includeReleased = false) {
@@ -1711,8 +1540,9 @@ export async function issueOpenStackContainerExecToken(
 ) {
   const targetPath = execTokenPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/exec-token`;
   const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+  const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
   return readJson<ContainerExecTokenResponse>(
-    await fetch(`${apiBaseUrl}${normalizedPath}`, {
+    await fetch(`${effectiveApiBaseUrl}${normalizedPath}`, {
       method: 'POST',
       headers: createAdminHeaders(token),
       body: JSON.stringify(payload),

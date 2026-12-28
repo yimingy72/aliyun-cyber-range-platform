@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { useEffect, useRef, useState } from 'react';
@@ -89,7 +90,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
     const scopeAtRequest = scope;
     const result = await previewInstancePower(apiBaseUrl, token, target, action, at);
     if (!mounted.current || request !== generation.current || scopeRef.current !== scopeAtRequest) return;
-    setPreview(result); operation.current = { idempotencyKey: crypto.randomUUID() };
+    setPreview(result); operation.current = { idempotencyKey: createClientUuid() };
   }
   async function submit() {
     if (!preview || !operation.current || uncertain) return;
@@ -105,7 +106,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
   async function cancel() {
     const request = generation.current;
     if (!cancelSelection) return;
-    await cancelInstancePowerSchedule(apiBaseUrl, token, target, cancelSelection.map(instance => ({ instanceId: instance.id, scheduleId: instance.powerControl!.schedule!.id, revision: instance.powerControl!.schedule!.revision })), { idempotencyKey: crypto.randomUUID() });
+    await cancelInstancePowerSchedule(apiBaseUrl, token, target, cancelSelection.map(instance => ({ instanceId: instance.id, scheduleId: instance.powerControl!.schedule!.id, revision: instance.powerControl!.schedule!.revision })), { idempotencyKey: createClientUuid() });
     if (!mounted.current || request !== generation.current || scopeRef.current !== scope) return;
     lastStatus.current = ''; setCancelSelection(null); setNotice('已取消所选启停预约。'); setAttempt(value => value + 1); changedRef.current?.();
   }

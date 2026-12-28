@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
@@ -136,11 +137,7 @@ function readTemplateView(value: string | null): RangeTemplateView {
 }
 
 function createNewTemplateDraftId() {
-  if (typeof window !== 'undefined' && typeof window.crypto?.randomUUID === 'function') {
-    return window.crypto.randomUUID();
-  }
-
-  return `draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return createClientUuid();
 }
 
 function readNodeCount(scenario: Scenario) {
@@ -870,7 +867,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
       if (original) { setActionErrorMessage('当前拓扑有创建请求待核验，请关闭并重新打开此拓扑的创建窗口，继续查询原请求。'); return; }
       const payload = { templateId: launchDraft.templateId, name, expiresAt: new Date(expiresAt).toISOString(),
         ...(launchDraft.usePublishedVersion ? { usePublishedVersion: true } : {}) };
-      request = { fingerprint: launchFingerprint, key: crypto.randomUUID(), payload, templateName: launchDraft.templateName,
+      request = { fingerprint: launchFingerprint, key: createClientUuid(), payload, templateName: launchDraft.templateName,
         quantity, expiresAtInput: launchDraft.expiresAt, accepted: [] };
     }
     if (!request) return;

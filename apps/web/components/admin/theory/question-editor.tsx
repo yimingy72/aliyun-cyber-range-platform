@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { ContentActivity } from '@/components/admin/shared/content-activity';
@@ -282,7 +283,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
                 variant="outline"
                 className="justify-self-start"
                 disabled={draft.options.length >= 20}
-                onClick={() => update({ options: [...draft.options, { id: crypto.randomUUID(), text: '' }] })}
+                onClick={() => update({ options: [...draft.options, { id: createClientUuid(), text: '' }] })}
               >
                 添加选项
               </Button>

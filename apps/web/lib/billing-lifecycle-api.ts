@@ -168,9 +168,3 @@ export async function fetchBillingEntryDetail(context: BillingRequestContext, en
     return value;
   } finally { if (generations.get(key) === generation) generations.delete(key); }
 }
-
-export async function reconcileBillingEntries(context: BillingRequestContext, input: BillingRange & { entryId?: string }) {
-  return readJson<{ accepted: true; scheduledTasks: number; mode: string; note: string }>(await fetch(`${context.apiBaseUrl}/admin/billing/reconcile`, {
-    method: 'POST', headers: createAdminHeaders(context.token, context.workspaceId), body: JSON.stringify(input),
-  }));
-}

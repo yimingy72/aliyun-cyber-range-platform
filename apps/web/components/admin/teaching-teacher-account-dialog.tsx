@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -125,7 +126,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (request.current || !writable || invalid || action.kind === 'receipt') return;
-    const id = frozen?.operationId ?? crypto.randomUUID();
+    const id = frozen?.operationId ?? createClientUuid();
     const command = frozen ?? (action.kind === 'create' ? { action: 'create', operationId: id, username: username.trim(), displayName: displayName.trim() }
       : action.kind === 'edit' ? { action: 'edit', id: action.teacher.id, operationId: id, displayName: displayName.trim(), expectedVersion: action.teacher.version }
       : action.kind === 'status' ? { action: 'status', id: action.teacher.id, operationId: id, status }
