@@ -29,6 +29,7 @@ import {
   type DockerMtlsClientLike,
 } from './docker-mtls-client';
 import {
+  extractImageRegistryHost,
   extractRegistryHostPort,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
@@ -625,16 +626,32 @@ export class ContainerHostPoolService {
       }
 
       const pulledImages = new Set<string>();
-      const effectiveRegistryAuth = this.alignRegistryAuth(
-        request.registryAuth ?? workspaceRuntime.registryAuth,
-        effectivePullHost ?? host.registryPullHost,
-      );
+      const baseRegistryAuth = request.registryAuth ?? workspaceRuntime.registryAuth;
+      const targetPullHost = effectivePullHost ?? host.registryPullHost;
       for (const binding of plan.containerBindings) {
         const endPull = this.beginHostPull(host);
         let created: { id: string; warnings: string[] };
+        let allocatedProxyPort: number | undefined;
+        let platformAllocatedPorts: OpenStackContainerPortExposure[] | undefined;
+        if (binding.spec.publicAccess?.mode === 'http_proxy') {
+          const targetPort =
+            binding.spec.publicAccess.containerPort ?? binding.spec.ports?.[0]?.containerPort ?? 80;
+          allocatedProxyPort = this.allocateProxyHighPort(host, `${request.rangeInstanceId}:${binding.nodeKey}`);
+          platformAllocatedPorts = [
+            {
+              containerPort: targetPort,
+              protocol: binding.spec.publicAccess.protocol ?? 'tcp',
+              hostIp: host.managementIp,
+              hostPort: allocatedProxyPort,
+            },
+          ];
+        }
         try {
           if (request.pullImages !== false && !pulledImages.has(binding.spec.image)) {
-            await client.pullImage(binding.spec.image, effectiveRegistryAuth);
+            await client.pullImage(
+              binding.spec.image,
+              this.alignRegistryAuth(baseRegistryAuth, targetPullHost, binding.spec.image),
+            );
             pulledImages.add(binding.spec.image);
           }
 
@@ -648,6 +665,7 @@ export class ContainerHostPoolService {
             networkName: binding.dockerNetworkName,
             fixedIp: binding.fixedIp,
             ports: binding.spec.ports,
+            ...(platformAllocatedPorts ? { platformAllocatedPorts } : {}),
             env: binding.spec.env,
             command: binding.spec.command,
             entrypoint: binding.spec.entrypoint,
@@ -688,6 +706,7 @@ export class ContainerHostPoolService {
           dockerNetworkName: binding.dockerNetworkName,
           dockerNetworkId: networkIdByName.get(binding.dockerNetworkName) ?? '',
           fixedIp: binding.fixedIp,
+          ...(allocatedProxyPort !== undefined ? { allocatedProxyPort } : {}),
           spec: binding.spec,
           status: 'running',
         };
@@ -971,6 +990,7 @@ export class ContainerHostPoolService {
       const effectiveRegistryAuth = this.alignRegistryAuth(
         request.registryAuth ?? workspaceRuntime.registryAuth,
         effectivePullHost ?? host.registryPullHost,
+        plan.spec.image,
       );
       const endPull = this.beginHostPull(host);
       let created: { id: string; warnings: string[] };
@@ -1223,7 +1243,10 @@ export class ContainerHostPoolService {
     let recreated: { id: string; warnings: string[] };
     try {
       if (options?.pullImage) {
-        await client.pullImage(resolvedImage, this.alignRegistryAuth(options.registryAuth, host.registryPullHost));
+        await client.pullImage(
+          resolvedImage,
+          this.alignRegistryAuth(options.registryAuth, host.registryPullHost, resolvedImage),
+        );
       }
 
       recreated = await client.createContainer({
@@ -1310,18 +1333,47 @@ export class ContainerHostPoolService {
     options: SnapshotContainerOptions,
   ): Promise<ContainerSnapshotResult> {
     const { deployment, host, client } = this.resolveDeployment(ref);
+    const rawTargetRepo = options.targetRepo?.trim() ?? '';
+    const rawTargetTag = options.targetTag?.trim() ?? '';
+    if (
+      !rawTargetRepo ||
+      rawTargetRepo.length > 255 ||
+      rawTargetRepo.includes('..') ||
+      /[\s@#?]/.test(rawTargetRepo)
+    ) {
+      throw new Error('Snapshot targetRepo is invalid.');
+    }
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(rawTargetTag)) {
+      throw new Error('Snapshot targetTag must match OCI tag grammar.');
+    }
+    if (
+      options.push === false &&
+      (host.state === 'shared_single' || deployment.deploymentMode === 'single_isolated')
+    ) {
+      throw new Error('shared_single hosts forbid push=false local tag snapshots to prevent cross-tenant image poisoning.');
+    }
+
     const workspaceRuntime =
       !options.registryAuth || !host.registryPullHost || !host.registryProject
         ? await this.resolveWorkspaceRuntime(host.cloudWorkspaceId)
         : undefined;
     const effectivePullHost = host.registryPullHost ?? workspaceRuntime?.privateRegistryPullHost;
     const effectiveProject = host.registryProject ?? workspaceRuntime?.registryProject;
-    const qualifiedRepo = this.qualifyRegistryRepo(options.targetRepo, effectivePullHost, effectiveProject);
+    const qualifiedRepo = this.qualifyRegistryRepo(rawTargetRepo, effectivePullHost, effectiveProject);
+
+    const helperImage = this.resolvePullImageRef(
+      process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20',
+      effectivePullHost,
+    ).toLowerCase();
+    const candidateImageRef = `${qualifiedRepo}:${rawTargetTag}`.toLowerCase();
+    if (candidateImageRef === helperImage || candidateImageRef === 'alpine:3.20') {
+      throw new Error('Snapshot target cannot overwrite the host maintenance helper image.');
+    }
 
     const commit = await client.commitContainer({
       containerId: deployment.containerId,
       repo: qualifiedRepo,
-      tag: options.targetTag,
+      tag: rawTargetTag,
       comment: options.comment ?? `Snapshot for ${deployment.instanceId}/${deployment.nodeKey}`,
       author: options.author ?? 'cyber-range-platform',
       pause: true,
@@ -1331,10 +1383,11 @@ export class ContainerHostPoolService {
     if (options.push !== false) {
       const pushed = await client.pushImage({
         repo: qualifiedRepo,
-        tag: options.targetTag,
+        tag: rawTargetTag,
         registryAuth: this.alignRegistryAuth(
           options.registryAuth ?? workspaceRuntime?.registryAuth,
           effectivePullHost,
+          qualifiedRepo,
         ),
       });
       digest = pushed.digest;
@@ -2372,9 +2425,18 @@ export class ContainerHostPoolService {
   private alignRegistryAuth(
     auth: DockerRegistryAuth | undefined,
     pullHost: string | null | undefined,
+    imageOrRepo?: string,
   ): DockerRegistryAuth | undefined {
     if (!auth) return undefined;
-    const normalized = extractRegistryHostPort(pullHost);
+    const normalized = extractRegistryHostPort(pullHost)?.toLowerCase();
+    if (imageOrRepo !== undefined) {
+      const imageHost = extractImageRegistryHost(imageOrRepo);
+      const authHost = normalized ?? extractRegistryHostPort(auth.serveraddress)?.toLowerCase() ?? null;
+      if (!imageHost || !authHost || imageHost !== authHost) {
+        return undefined;
+      }
+      return { ...auth, serveraddress: authHost };
+    }
     if (!normalized) return auth;
     return { ...auth, serveraddress: normalized };
   }

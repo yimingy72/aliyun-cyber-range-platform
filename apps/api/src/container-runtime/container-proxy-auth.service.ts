@@ -14,6 +14,7 @@ export interface ContainerProxyCookiePayload {
   userId: string;
   workspaceId: string;
   instanceId: string;
+  nodeKey?: string;
   iat: number;
   exp: number;
 }
@@ -91,19 +92,22 @@ export class ContainerProxyAuthService {
     userId: string;
     workspaceId: string;
     instanceId: string;
+    nodeKey?: string;
     ttlSeconds?: number;
     now?: Date;
   }): { token: string; expiresAt: string; ttlSeconds: number } {
     const ttlSeconds = Math.min(
       MAX_PROXY_COOKIE_TTL_SECONDS,
-      Math.max(60, Math.trunc(input.ttlSeconds ?? DEFAULT_PROXY_COOKIE_TTL_SECONDS)),
+      Math.max(1, Math.trunc(input.ttlSeconds ?? DEFAULT_PROXY_COOKIE_TTL_SECONDS)),
     );
     const nowSec = Math.floor((input.now ?? new Date()).getTime() / 1000);
+    const nodeKey = input.nodeKey?.trim() || undefined;
     const payload: ContainerProxyCookiePayload = {
       v: 1,
       userId: input.userId.trim(),
       workspaceId: input.workspaceId.trim(),
       instanceId: input.instanceId.trim(),
+      ...(nodeKey ? { nodeKey } : {}),
       iat: nowSec,
       exp: nowSec + ttlSeconds,
     };
@@ -146,6 +150,7 @@ export class ContainerProxyAuthService {
         typeof payload.workspaceId !== 'string' ||
         !payload.workspaceId ||
         payload.instanceId !== expectedInstanceId ||
+        (payload.nodeKey !== undefined && (typeof payload.nodeKey !== 'string' || !payload.nodeKey.trim())) ||
         typeof payload.exp !== 'number' ||
         payload.exp < nowSec
       ) {

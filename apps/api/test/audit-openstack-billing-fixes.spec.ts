@@ -322,4 +322,64 @@ describe('Audit Track 1: OpenStack Billing Finalization, Lifecycle & Container L
     expect(ledgers[2].releasedAt).toBeNull();
     expect(ledgers[2].billingStartAt).toEqual(reusedStart);
   });
+
+  it('Wave2 #9 (D2-P1-6): syncContainerBillingLedger populates rangeInstanceId, singleInstanceBatchId, sourceProvisionJobId, and actual regionId', async () => {
+    const createdLedgers: any[] = [];
+    const prismaMock = {
+      cloudWorkspace: {
+        findUnique: jest.fn(async () => ({
+          accountUid: OS_SCOPE.accountUid,
+          activeCloudAccountContextId: 'ctx-region-2',
+        })),
+      },
+      cloudAccountContext: {
+        findUnique: jest.fn(async () => ({ regionId: 'RegionTwo' })),
+      },
+      rangeInstance: {
+        findUnique: jest.fn(async () => ({
+          id: 'inst-teach-ctr-1',
+          singleInstanceBatchId: 'batch-teach-1',
+          singleInstanceConfig: { regionId: 'RegionEast' },
+          resourceSummary: null,
+        })),
+      },
+      provisionJob: {
+        findFirst: jest.fn(async () => ({ id: 'job-create-99' })),
+      },
+      containerHostPoolNode: { findFirst: jest.fn(async () => ({ id: 'node-1' })) },
+      containerHostLease: {
+        create: jest.fn(async ({ data }: any) => ({
+          id: 'lease-teach-1',
+          ...data,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })),
+      },
+      billingLedgerResource: {
+        findFirst: jest.fn(async () => null),
+        create: jest.fn(async ({ data }: any) => {
+          createdLedgers.push(data);
+          return { id: 'ledger-teach-1', ...data };
+        }),
+      },
+    };
+    const persistence = new ContainerHostPoolPersistenceService(prismaMock as any);
+    await persistence.recordLease({
+      cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+      hostKey: 'single-1',
+      leaseKind: 'single_isolated',
+      instanceId: 'inst-teach-ctr-1',
+      ownerUserId: 'learner-1',
+      deploymentDetails: { cpuLimit: 2, memoryLimitMb: 1024 },
+    });
+
+    expect(createdLedgers).toHaveLength(1);
+    expect(createdLedgers[0]).toMatchObject({
+      cloudResourceId: 'container:lease-teach-1',
+      regionId: 'RegionEast',
+      rangeInstanceId: 'inst-teach-ctr-1',
+      singleInstanceBatchId: 'batch-teach-1',
+      sourceProvisionJobId: 'job-create-99',
+    });
+  });
 });

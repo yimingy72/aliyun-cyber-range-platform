@@ -842,6 +842,88 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
             })
           : null;
       const cloudAccountUid = workspace?.accountUid ?? null;
+
+      const rangeInstance =
+        typeof this.prisma.rangeInstance?.findUnique === 'function'
+          ? await this.prisma.rangeInstance
+              .findUnique({
+                where: { id: lease.instanceId },
+                select: {
+                  id: true,
+                  singleInstanceBatchId: true,
+                  singleInstanceConfig: true,
+                  resourceSummary: true,
+                },
+              })
+              .catch(() => null)
+          : null;
+
+      const createJob =
+        rangeInstance && typeof this.prisma.provisionJob?.findFirst === 'function'
+          ? await this.prisma.provisionJob
+              .findFirst({
+                where: {
+                  rangeInstanceId: rangeInstance.id,
+                  jobType: { in: ['create', 'retry'] },
+                },
+                orderBy: { createdAt: 'desc' },
+                select: { id: true },
+              })
+              .catch(() => null)
+          : null;
+
+      const singleCfg =
+        rangeInstance?.singleInstanceConfig &&
+        typeof rangeInstance.singleInstanceConfig === 'object' &&
+        !Array.isArray(rangeInstance.singleInstanceConfig)
+          ? (rangeInstance.singleInstanceConfig as Record<string, unknown>)
+          : null;
+      const summary =
+        rangeInstance?.resourceSummary &&
+        typeof rangeInstance.resourceSummary === 'object' &&
+        !Array.isArray(rangeInstance.resourceSummary)
+          ? (rangeInstance.resourceSummary as Record<string, unknown>)
+          : null;
+      const execCtx =
+        summary?.executionContext &&
+        typeof summary.executionContext === 'object' &&
+        !Array.isArray(summary.executionContext)
+          ? (summary.executionContext as Record<string, unknown>)
+          : null;
+
+      let resolvedRegionId =
+        (typeof singleCfg?.regionId === 'string' && singleCfg.regionId.trim()) ||
+        (typeof execCtx?.regionId === 'string' && execCtx.regionId.trim()) ||
+        '';
+      if (!resolvedRegionId && workspace?.activeCloudAccountContextId && typeof this.prisma.cloudAccountContext?.findUnique === 'function') {
+        const activeCtx = await this.prisma.cloudAccountContext
+          .findUnique({
+            where: { id: workspace.activeCloudAccountContextId },
+            select: { regionId: true },
+          })
+          .catch(() => null);
+        if (activeCtx?.regionId?.trim()) {
+          resolvedRegionId = activeCtx.regionId.trim();
+        }
+      }
+      if (!resolvedRegionId && typeof this.prisma.cloudAccountContext?.findFirst === 'function') {
+        const fallbackCtx = await this.prisma.cloudAccountContext
+          .findFirst({
+            where: { cloudWorkspaceId, provider: 'openstack', status: 'ready' },
+            orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
+            select: { regionId: true },
+          })
+          .catch(() => null);
+        if (fallbackCtx?.regionId?.trim()) {
+          resolvedRegionId = fallbackCtx.regionId.trim();
+        }
+      }
+      const regionId = resolvedRegionId || 'RegionOne';
+      const resolvedRangeInstanceId =
+        rangeInstance?.id ?? (lease.leaseKind === 'range_hybrid' ? lease.instanceId : null);
+      const resolvedSingleInstanceBatchId = rangeInstance?.singleInstanceBatchId ?? null;
+      const resolvedSourceProvisionJobId = createJob?.id ?? null;
+
       const ledgerResourceId = `container:${lease.leaseId}`;
       const legacyResourceId = `container:${lease.instanceId}`;
       const quota = resolveContainerLeaseQuota(lease.deploymentDetails);
@@ -883,6 +965,10 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         await this.prisma.billingLedgerResource.update({
           where: { id: existing.id },
           data: {
+            regionId,
+            ...(resolvedRangeInstanceId ? { rangeInstanceId: resolvedRangeInstanceId } : {}),
+            ...(resolvedSingleInstanceBatchId ? { singleInstanceBatchId: resolvedSingleInstanceBatchId } : {}),
+            ...(resolvedSourceProvisionJobId ? { sourceProvisionJobId: resolvedSourceProvisionJobId } : {}),
             ...(lease.isNewLease
               ? { billingStartAt: lease.billingStartAt, releasedAt: null }
               : lease.billingEndAt
@@ -897,12 +983,14 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
             cloudWorkspaceId,
             cloudProvider: 'openstack',
             cloudAccountUid,
-            regionId: 'RegionOne',
+            regionId,
             cloudResourceId: ledgerResourceId,
             cloudResourceType: 'container_instance',
             billingScope: lease.ownerUserId ? 'user' : 'platform',
             ownerUserId: lease.ownerUserId,
-            rangeInstanceId: lease.leaseKind === 'range_hybrid' ? lease.instanceId : null,
+            rangeInstanceId: resolvedRangeInstanceId,
+            singleInstanceBatchId: resolvedSingleInstanceBatchId,
+            sourceProvisionJobId: resolvedSourceProvisionJobId,
             billingStartAt: lease.billingStartAt,
             releasedAt: lease.billingEndAt,
             tagsSnapshot,

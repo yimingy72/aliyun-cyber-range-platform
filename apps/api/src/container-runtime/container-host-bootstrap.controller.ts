@@ -15,11 +15,16 @@ import {
   Res,
   UnauthorizedException,
 } from '@nestjs/common';
+import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import type { Request, Response } from 'express';
 
 import { OidcJwtVerifier } from '../admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../admin/oidc-principal-resolver';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { usesKeycloakRoles } from '../auth/keycloak-identity.service';
+import { platformRbacMode } from '../authorization/permission-catalog';
+import { isPlatformAdmin } from '../authorization/platform-access';
+import { PlatformAccessService } from '../authorization/platform-access.service';
 import { PrismaService } from '../database/prisma.service';
 import { createBootstrapIpMatcher, normalizeBootstrapIp } from './bootstrap-ip-matcher';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
@@ -53,13 +58,173 @@ function isPlatformUserActiveRecord(
     status?: string | null;
     accountDeletedAt?: Date | string | null;
     accessBlockReasons?: string[] | null;
+    lifecycleType?: string | null;
+    cloudWorkspaceId?: string | null;
+    classEnrollments?: unknown;
   } | null,
 ): boolean {
   if (!user) return false;
   if (user.accountDeletedAt) return false;
   if (user.status !== undefined && user.status !== 'active') return false;
   if (Array.isArray(user.accessBlockReasons) && user.accessBlockReasons.length > 0) return false;
+  if (user.lifecycleType !== undefined && user.lifecycleType !== null) {
+    const issue = accountAccessIssue(user as Parameters<typeof accountAccessIssue>[0]);
+    if (issue) return false;
+  }
   return true;
+}
+
+async function resolveEffectivePlatformAdmin(
+  user: { id: string; role?: 'admin' | 'user' | string; isPlatformManager?: boolean },
+  platformAccess?: PlatformAccessService,
+  prisma?: PrismaService,
+): Promise<boolean> {
+  const mode = platformRbacMode();
+  const legacyAdmin = user.role === 'admin' || user.isPlatformManager === true;
+  if (mode === 'off') {
+    return legacyAdmin;
+  }
+  if (platformAccess) {
+    return platformAccess.platformAdmin({
+      id: user.id,
+      role: user.role === 'admin' ? 'admin' : 'user',
+      isPlatformManager: user.isPlatformManager === true,
+    });
+  }
+  if (mode === 'enforce') {
+    if (typeof prisma?.userRoleAssignment?.findMany === 'function') {
+      const [rows, overrides] = await Promise.all([
+        prisma.userRoleAssignment.findMany({
+          where: { userId: user.id },
+          include: { role: { include: { permissions: true } }, user: { select: { status: true } } },
+        }),
+        typeof prisma.userPermissionOverride?.findMany === 'function'
+          ? prisma.userPermissionOverride.findMany({
+              where: { userId: user.id },
+              include: { user: { select: { status: true } } },
+            })
+          : Promise.resolve([]),
+      ]);
+      const grants = [
+        ...rows.map((row) => ({
+          id: row.id,
+          userId: row.userId,
+          roleKey: row.role.key,
+          permissions: row.role.permissions.map((p) => p.permission),
+          scopeType: row.scopeType,
+          scopeId: row.scopeId,
+          status: row.status,
+          userStatus: row.user.status,
+        })),
+        ...overrides.map((row) => ({
+          id: `override:${row.id}`,
+          userId: row.userId,
+          roleKey: row.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
+          permissions: [row.permission],
+          scopeType: row.scopeType,
+          scopeId: row.scopeId,
+          status: 'active' as const,
+          userStatus: row.user.status,
+          overrideEffect: row.effect,
+        })),
+      ];
+      return isPlatformAdmin(grants, user.id, false, 'enforce');
+    }
+    return false;
+  }
+  return legacyAdmin;
+}
+
+async function assertLiveInstanceAndAttemptAccess(
+  prisma: PrismaService | undefined,
+  instanceId: string | undefined,
+  isAdmin: boolean,
+): Promise<void> {
+  if (!instanceId?.trim() || typeof prisma?.rangeInstance?.findUnique !== 'function') {
+    return;
+  }
+  const row = await prisma.rangeInstance
+    .findUnique({
+      where: { id: instanceId.trim() },
+      select: {
+        id: true,
+        status: true,
+        expiresAt: true,
+        teachingAttemptId: true,
+        teachingAttempt: {
+          select: {
+            state: true,
+            deadline: true,
+            environmentCloseRequestedAt: true,
+            participant: {
+              select: {
+                revokedAt: true,
+                task: {
+                  select: {
+                    closesAt: true,
+                    class: { select: { expiresAt: true, deletedAt: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    })
+    .catch(() => null);
+  if (!row) return;
+  const now = Date.now();
+  if (row.status && ['destroyed', 'pending_destroy', 'destroying', 'create_failed'].includes(row.status)) {
+    throw new ForbiddenException('环境已回收或不可用。');
+  }
+  if (row.expiresAt && row.expiresAt.getTime() <= now) {
+    throw new ForbiddenException('环境已超过使用期限。');
+  }
+  if (row.teachingAttemptId && !isAdmin) {
+    const attempt = row.teachingAttempt;
+    if (
+      !attempt ||
+      attempt.state !== 'in_progress' ||
+      attempt.environmentCloseRequestedAt !== null ||
+      attempt.participant?.revokedAt !== null ||
+      attempt.participant?.task?.class?.deletedAt
+    ) {
+      throw new ForbiddenException('当前作答已结束或无有效访问资格。');
+    }
+    const deadline = Math.min(
+      attempt.deadline?.getTime() ?? Infinity,
+      attempt.participant?.task?.closesAt?.getTime() ?? Infinity,
+      attempt.participant?.task?.class?.expiresAt?.getTime() ?? Infinity,
+    );
+    if (deadline <= now) {
+      throw new ForbiddenException('当前作答已超过截止时间。');
+    }
+  }
+}
+
+function resolveLeaseExternalHttpProxy(
+  lease: { externalAccess?: Record<string, unknown>; deploymentDetails?: Record<string, unknown> },
+  requestedNodeKey?: string,
+): { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined {
+  const details = lease.deploymentDetails ?? {};
+  const trimmedNodeKey = requestedNodeKey?.trim();
+  if (trimmedNodeKey) {
+    const nodeMap =
+      details.nodeExternalAccess && typeof details.nodeExternalAccess === 'object' && !Array.isArray(details.nodeExternalAccess)
+        ? (details.nodeExternalAccess as Record<string, { mode?: string; upstreamUrl?: string; nodeKey?: string }>)
+        : undefined;
+    if (nodeMap?.[trimmedNodeKey]?.mode === 'http_proxy' && nodeMap[trimmedNodeKey]?.upstreamUrl) {
+      return nodeMap[trimmedNodeKey];
+    }
+    const deployments = Array.isArray(details.deployments)
+      ? (details.deployments as Array<{ nodeKey?: string; externalAccess?: { mode?: string; upstreamUrl?: string; nodeKey?: string } }>)
+      : [];
+    const depMatch = deployments.find((d) => d?.nodeKey === trimmedNodeKey)?.externalAccess;
+    if (depMatch?.mode === 'http_proxy' && depMatch.upstreamUrl) {
+      return depMatch;
+    }
+  }
+  return lease.externalAccess as { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined;
 }
 
 /**
@@ -101,6 +266,7 @@ export class ContainerHostBootstrapController {
     @Optional() private readonly oidcJwtVerifier?: OidcJwtVerifier,
     @Optional() private readonly oidcPrincipalResolver?: OidcPrincipalResolver,
     @Optional() private readonly vncProxyAuth?: VncProxyAuthService,
+    @Optional() private readonly platformAccess?: PlatformAccessService,
   ) {}
 
   private checkRateLimit(sourceIp: string): void {
@@ -176,6 +342,7 @@ export class ContainerHostBootstrapController {
     @Headers('authorization') authorizationHeader: string | undefined,
     @Query('instanceId') queryInstanceId: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Query('nodeKey') queryNodeKey?: string,
   ) {
     const match = forwardedUri?.match(/^\/container-proxy\/([A-Za-z0-9_.-]+)(?:\/|$)/);
     const instanceId = (queryInstanceId?.trim() || match?.[1] || '').trim();
@@ -189,6 +356,7 @@ export class ContainerHostBootstrapController {
     return runInSystemCloudWorkspaceScope(async () => {
       let userId: string | null = null;
       let workspaceId: string | null = null;
+      let cookieNodeKey: string | undefined;
       let isAdmin = false;
 
       const cookies = parseCookieHeader(cookieHeader);
@@ -198,6 +366,7 @@ export class ContainerHostBootstrapController {
         if (verified) {
           userId = verified.userId;
           workspaceId = verified.workspaceId;
+          cookieNodeKey = verified.nodeKey;
         }
       }
 
@@ -205,13 +374,23 @@ export class ContainerHostBootstrapController {
         const bearer = /^Bearer\s+([^\s,]+)$/i.exec(authorizationHeader)?.[1];
         if (bearer && this.oidcJwtVerifier && this.oidcPrincipalResolver) {
           const claims = await this.oidcJwtVerifier.verifyAccessToken(bearer);
-          const principal = await this.oidcPrincipalResolver.resolve({
-            issuer: claims.issuer,
-            subject: claims.subject,
-          });
+          if (
+            usesKeycloakRoles() &&
+            (claims.authorizedParty !== (process.env.OIDC_UNIFIED_CLIENT_ID?.trim() || 'cyber-range') ||
+              (claims as { scopes?: string[] }).scopes?.includes('mcp-access'))
+          ) {
+            throw new UnauthorizedException('Invalid web client');
+          }
+          const principal = await this.oidcPrincipalResolver.resolve(
+            {
+              issuer: claims.issuer,
+              subject: claims.subject,
+            },
+            bearer,
+          );
           userId = principal.id;
           workspaceId = principal.selectedCloudWorkspaceId ?? principal.cloudWorkspaceId ?? null;
-          isAdmin = principal.role === 'admin' || principal.isPlatformManager === true;
+          isAdmin = await resolveEffectivePlatformAdmin(principal, this.platformAccess, this.prisma);
         }
       }
 
@@ -223,22 +402,20 @@ export class ContainerHostBootstrapController {
         const user = await this.prisma.platformUser
           .findUnique({
             where: { id: userId },
-            select: {
-              id: true,
-              role: true,
-              isPlatformManager: true,
-              status: true,
-              accountDeletedAt: true,
-              accessBlockReasons: true,
-            },
+            include: accountAccessInclude,
           })
           .catch(() => null);
         if (!isPlatformUserActiveRecord(user)) {
           throw new ForbiddenException('当前账号已被禁用或不可用。');
         }
-        if (user && (user.role === 'admin' || user.isPlatformManager === true)) {
-          isAdmin = true;
+        isAdmin = await resolveEffectivePlatformAdmin(user!, this.platformAccess, this.prisma);
+        if (!workspaceId && !isAdmin && user?.cloudWorkspaceId) {
+          workspaceId = user.cloudWorkspaceId;
         }
+      }
+
+      if (!workspaceId && !isAdmin) {
+        throw new ForbiddenException('Container lease workspace is required.');
       }
 
       const lease = workspaceId
@@ -254,7 +431,9 @@ export class ContainerHostBootstrapController {
         throw new ForbiddenException('无权访问其他用户的容器代理。');
       }
 
-      const external = lease.externalAccess as { mode?: string; upstreamUrl?: string } | undefined;
+      await assertLiveInstanceAndAttemptAccess(this.prisma, lease.instanceId, isAdmin);
+
+      const external = resolveLeaseExternalHttpProxy(lease, cookieNodeKey ?? queryNodeKey);
       if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
         throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
       }
@@ -301,8 +480,10 @@ export class ContainerHostBootstrapController {
 
     if (!token) {
       const staticFallback = process.env.OPENSTACK_NOVNC_UPSTREAM?.trim();
-      const requireAuth = process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH === 'true';
-      if (staticFallback && !requireAuth) {
+      const allowUnauthenticatedFallback =
+        process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK === 'true' ||
+        process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH === 'false';
+      if (staticFallback && allowUnauthenticatedFallback) {
         return { authorized: true, mode: 'static_fallback' };
       }
       throw new UnauthorizedException('noVNC 代理会话凭证缺失，请从平台重新打开控制台。');
@@ -314,21 +495,24 @@ export class ContainerHostBootstrapController {
       throw new UnauthorizedException('noVNC 代理会话凭证无效或已过期。');
     }
 
+    let isAdmin = false;
     if (this.prisma?.platformUser?.findUnique) {
       const user = await runInSystemCloudWorkspaceScope(() =>
         this.prisma!.platformUser.findUnique({
           where: { id: verified.userId },
-          select: {
-            id: true,
-            status: true,
-            accountDeletedAt: true,
-            accessBlockReasons: true,
-          },
+          include: accountAccessInclude,
         }),
       ).catch(() => null);
       if (!isPlatformUserActiveRecord(user)) {
         throw new ForbiddenException('当前账号已被禁用或不可用。');
       }
+      isAdmin = await resolveEffectivePlatformAdmin(user!, this.platformAccess, this.prisma);
+    }
+
+    if (verified.instanceId) {
+      await runInSystemCloudWorkspaceScope(() =>
+        assertLiveInstanceAndAttemptAccess(this.prisma, verified.instanceId, isAdmin),
+      );
     }
 
     const allowed = await authSvc.resolveWorkspaceNoVncUpstream(

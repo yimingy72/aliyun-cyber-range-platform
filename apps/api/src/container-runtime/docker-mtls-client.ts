@@ -20,7 +20,11 @@ import type {
   OpenStackContainerNodeSpec,
   OpenStackContainerPortExposure,
 } from './container-runtime.types';
-import { rewritePrivateRegistryImageRef } from './registry-endpoint';
+import {
+  extractImageRegistryHost,
+  extractRegistryHostPort,
+  rewritePrivateRegistryImageRef,
+} from './registry-endpoint';
 
 const DEFAULT_DOCKER_API_VERSION = 'v1.45';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -435,6 +439,23 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     });
   }
 
+  private resolveMatchingRegistryAuth(
+    resolvedImageOrRepo: string,
+    registryAuth?: DockerRegistryAuth,
+  ): DockerRegistryAuth | undefined {
+    if (!registryAuth) return undefined;
+    const imageHost = extractImageRegistryHost(resolvedImageOrRepo);
+    const authHost = extractRegistryHostPort(registryAuth.serveraddress)?.toLowerCase() ?? null;
+    if (!imageHost || !authHost || imageHost !== authHost) {
+      return undefined;
+    }
+    const configuredHost = extractRegistryHostPort(this.privateRegistryPullHost)?.toLowerCase() ?? null;
+    if (configuredHost && imageHost !== configuredHost) {
+      return undefined;
+    }
+    return { ...registryAuth, serveraddress: authHost };
+  }
+
   async pullImage(
     image: string,
     registryAuth?: DockerRegistryAuth,
@@ -444,8 +465,9 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     const query = new URLSearchParams({ fromImage, tag }).toString();
     const requestPath = `/images/create?${query}`;
     const headers: Record<string, string> = {};
-    if (registryAuth) {
-      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(registryAuth);
+    const matchedAuth = this.resolveMatchingRegistryAuth(resolvedImage, registryAuth);
+    if (matchedAuth) {
+      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(matchedAuth);
     }
 
     const res = await this.requestRaw('POST', requestPath, {
@@ -697,8 +719,9 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     const params = new URLSearchParams({ tag: options.tag }).toString();
     const requestPath = `/images/${encodeURIComponent(resolvedRepo)}/push?${params}`;
     const headers: Record<string, string> = {};
-    if (options.registryAuth) {
-      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(options.registryAuth);
+    const matchedAuth = this.resolveMatchingRegistryAuth(resolvedRepo, options.registryAuth);
+    if (matchedAuth) {
+      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(matchedAuth);
     } else {
       headers['X-Registry-Auth'] = Buffer.from('{}', 'utf8').toString('base64');
     }

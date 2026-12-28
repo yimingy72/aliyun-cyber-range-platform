@@ -5,10 +5,12 @@ import type { Duplex } from 'node:stream';
 
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 
+import { CloudAccountContextsController } from '../src/admin/cloud-account-contexts.controller';
 import { CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
 import { OpenStackCatalogController } from '../src/admin/openstack-catalog.controller';
 import { OpenStackContainerImagesService } from '../src/admin/openstack-container-images.service';
+import { RangeTemplatesService } from '../src/admin/range-templates.service';
 import { apiPermissionRule } from '../src/authorization/api-permissions';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { ContainerExecTerminalService } from '../src/container-runtime/container-exec-terminal.service';
@@ -17,7 +19,10 @@ import { ContainerHostBootstrapController } from '../src/container-runtime/conta
 import { ContainerHostPoolPersistenceService } from '../src/container-runtime/container-host-pool-persistence.service';
 import { ContainerHostPoolService } from '../src/container-runtime/container-host-pool.service';
 import { ContainerProxyAuthService } from '../src/container-runtime/container-proxy-auth.service';
-import { ContainerRuntimeController } from '../src/container-runtime/container-runtime.controller';
+import {
+  ContainerRuntimeController,
+  LaunchSingleContainerDto,
+} from '../src/container-runtime/container-runtime.controller';
 import type { ContainerHostRecord } from '../src/container-runtime/container-runtime.types';
 import { DockerMtlsClient, type DockerMtlsClientLike } from '../src/container-runtime/docker-mtls-client';
 import { HostBootstrapTokenService } from '../src/container-runtime/host-bootstrap-token.service';
@@ -25,6 +30,8 @@ import { RealOpenStackContainerHostDriver } from '../src/container-runtime/opens
 import { VNC_PROXY_COOKIE_NAME, VncProxyAuthService } from '../src/container-runtime/vnc-proxy-auth.service';
 import { LearnerInstanceAccessController } from '../src/teaching/learner-instances.controller';
 import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 const OS_SCOPE = {
   cloudWorkspaceId: 'ws-audit-os',
@@ -640,7 +647,10 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
       expect((await controller.stopContainer(req, 'inst-single-1')).status).toBe('stopped');
       expect((await controller.startContainer(req, 'inst-single-1')).status).toBe('running');
       expect((await controller.resetContainer(req, 'inst-single-1')).container.containerId).toBe('ctr-new');
-      expect((await controller.snapshotContainer(req, 'inst-single-1', { targetRepo: 'app', targetTag: 'v2' })).imageRef).toBe('harbor.local/app:v2');
+      expect(
+        (await controller.snapshotContainer(req, 'inst-single-1', { targetRepo: 'users/user-1/app', targetTag: 'v2' }))
+          .imageRef,
+      ).toBe('harbor.local/app:v2');
       expect((await controller.destroyContainer(req, 'inst-range-1')).status).toBe('released');
       expect(driver.detachPortFromHost).toHaveBeenCalledWith('srv-range-1', 'port-dmz-1', OS_SCOPE.cloudWorkspaceId);
       expect(driver.destroyHost).toHaveBeenCalled();
@@ -836,5 +846,536 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
     expect(requests[0]!.path).toBe(`/images/${encodeURIComponent('10.37.129.10:5000/cyber-range/alpine:3.20')}/json`);
     const createReq = requests.find((r) => r.path.startsWith('/containers/create'));
     expect(createReq?.body?.Image).toBe('10.37.129.10:5000/cyber-range/alpine:3.20');
+  });
+
+  // --- Wave 2 Deep-Audit Regression Tests ---
+
+  it('Wave2 #1 (D1-P0-3): never leaks X-Registry-Auth to foreign registries, enforces snapshot permissions/namespaces, and blocks shared_single push=false', async () => {
+    expect(apiPermissionRule('POST', '/admin/openstack/containers/inst-1/snapshot')).toMatchObject({
+      all: ['range.instance.control', 'range.image.write'],
+    });
+
+    const client = new DockerMtlsClient({
+      endpoint: 'https://10.90.0.10:2376',
+      caCertPem: '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----',
+      clientCertPem: '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----',
+      clientKeyPem: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
+      privateRegistryPullHost: '10.37.129.10:5000',
+    });
+    const seenHeaders: Array<Record<string, string> | undefined> = [];
+    jest.spyOn(client as any, 'requestRaw').mockImplementation(async (_method: any, _path: any, options: any) => {
+      seenHeaders.push(options?.headers);
+      return { statusCode: 200, body: '{"status":"ok"}', headers: {} };
+    });
+
+    const auth = { username: 'robot', password: 'secret', serveraddress: '10.37.129.10:5000' };
+    // Foreign attacker registry -> X-Registry-Auth MUST NOT be sent!
+    await client.pullImage('evil.attacker.tld/exfil:latest', auth);
+    expect(seenHeaders[0]?.['X-Registry-Auth']).toBeUndefined();
+
+    // Matching workspace Harbor pullHost -> X-Registry-Auth IS sent
+    await client.pullImage('10.37.129.10:5000/cyber-range/dvwa:v1', auth);
+    expect(seenHeaders[1]?.['X-Registry-Auth']).toBeDefined();
+
+    // Snapshot hardening in controller: non-admin outside own namespace, platform overwrite, helper image, shared_single push=false
+    const lease = {
+      id: 'lease-snap-1',
+      cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+      hostKey: 'single-1',
+      leaseKind: 'single_isolated',
+      instanceId: 'inst-snap-1',
+      ownerUserId: 'user-1',
+      status: 'active',
+      deploymentDetails: { containerId: 'ctr-1' },
+      externalAccess: {},
+    };
+    const prismaMock = {
+      openStackContainerImage: {
+        findFirst: jest.fn(async () => ({ id: 'img-plat', ownerUserId: 'admin-1', visibility: 'platform' })),
+      },
+    };
+    const ctrl = new ContainerRuntimeController(
+      { getSingleDeployment: () => undefined, listRangeDeployments: () => [], snapshotContainerNode: jest.fn() } as any,
+      { listLeases: async () => [lease], hydrateLeaseIntoPool: async () => true } as any,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      prismaMock as any,
+    );
+    const userReq = { adminUser: { id: 'user-1', username: 'u1', role: 'user', isPlatformManager: false } } as any;
+    await runInCloudWorkspace(OS_SCOPE, async () => {
+      await expect(
+        ctrl.snapshotContainer(userReq, 'inst-snap-1', { targetRepo: 'users/user-1/app', targetTag: 'v1', push: false }),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        ctrl.snapshotContainer(userReq, 'inst-snap-1', { targetRepo: 'lab/dvwa', targetTag: 'v1' }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        ctrl.snapshotContainer(userReq, 'inst-snap-1', { targetRepo: 'alpine', targetTag: '3.20' }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        ctrl.snapshotContainer(userReq, 'inst-snap-1', { targetRepo: 'users/user-1/shared', targetTag: 'v1' }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  it('Wave2 #2 (D1-P0-4): validates LaunchSingleContainerDto class, forbids host-breakout options, and restricts privileged/caps to platform admins in API and templates', async () => {
+    const dto = plainToInstance(LaunchSingleContainerDto, {
+      instanceId: 'inst-1',
+      node: { image: 'nginx:alpine', cpuLimit: 100 },
+    });
+    const errors = await validate(dto);
+    expect(errors.length).toBeGreaterThan(0);
+
+    const ctrl = new ContainerRuntimeController({} as any, {} as any, {} as any);
+    const userReq = { adminUser: { id: 'user-1', username: 'u1', role: 'user', isPlatformManager: false } } as any;
+    const adminReq = { adminUser: { id: 'admin-1', username: 'admin', role: 'admin', isPlatformManager: true } } as any;
+
+    await runInCloudWorkspace(OS_SCOPE, async () => {
+      await expect(
+        ctrl.launchSingleContainer(userReq, {
+          instanceId: 'i1',
+          node: { image: 'nginx:alpine', bindMounts: [{ source: '/', target: '/host' }] },
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        ctrl.launchSingleContainer(adminReq, {
+          instanceId: 'i2',
+          node: { image: 'nginx:alpine', hostNetwork: true },
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        ctrl.launchSingleContainer(userReq, {
+          instanceId: 'i3',
+          node: { image: 'nginx:alpine', ports: [{ containerPort: 80, hostPort: 8080 }] },
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        ctrl.launchSingleContainer(userReq, {
+          instanceId: 'i4',
+          node: { image: 'nginx:alpine', privileged: true },
+        } as any),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    // RangeTemplatesService also rejects breakout fields and non-admin privileged/capabilitiesAdd
+    const tmplSvc = new RangeTemplatesService({} as any);
+    expect(() =>
+      (tmplSvc as any).assertTemplateContainerSecurityPolicy(
+        { compiledProvisionSpec: { containers: [{ key: 'c1', bindMounts: [{ source: '/etc', target: '/etc' }] }] } },
+        { id: 'admin-1', isPlatformManager: true },
+      ),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      (tmplSvc as any).assertTemplateContainerSecurityPolicy(
+        { compiledProvisionSpec: { containers: [{ key: 'c1', privileged: true }] } },
+        { id: 'user-1', isPlatformManager: false },
+      ),
+    ).toThrow(ForbiddenException);
+    expect(() =>
+      (tmplSvc as any).assertTemplateContainerSecurityPolicy(
+        { compiledProvisionSpec: { containers: [{ key: 'c1', privileged: true }] } },
+        { id: 'admin-1', isPlatformManager: true },
+      ),
+    ).not.toThrow();
+  });
+
+  it('Wave2 #3 & #6 (D1-P0-5 & D1-P2-2): RBAC enforce uses PlatformAccessService, blocks cross-workspace fallback & revoked Bearer sessions, and fails closed on VNC static fallback', async () => {
+    const prevRbac = process.env.PLATFORM_RBAC_MODE;
+    const prevUpstream = process.env.OPENSTACK_NOVNC_UPSTREAM;
+    const prevRequire = process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+    const prevAllow = process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK;
+    process.env.PLATFORM_RBAC_MODE = 'enforce';
+    process.env.OPENSTACK_NOVNC_UPSTREAM = 'host.docker.internal:6080';
+    delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+    delete process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK;
+
+    try {
+      const resolveSpy = jest.fn(async () => ({
+        id: 'demoted-admin',
+        role: 'admin' as const,
+        isPlatformManager: true,
+        cloudWorkspaceId: null,
+        selectedCloudWorkspaceId: null,
+      }));
+      const platformAccessMock = {
+        // Legacy DB says isPlatformManager: true, but RBAC enforce demoted them!
+        platformAdmin: jest.fn(async (actor: { id: string }) => actor.id === 'new-rbac-admin'),
+      };
+      const persistence = {
+        findActiveLeaseByInstanceId: jest.fn(async () => ({
+          id: 'lease-1',
+          cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+          hostKey: 'host-1',
+          instanceId: 'inst-1',
+          ownerUserId: 'other-user',
+          status: 'active',
+          deploymentDetails: { containerId: 'ctr-1' },
+          externalAccess: { mode: 'http_proxy', upstreamUrl: 'http://10.90.0.10:30001' },
+        })),
+        findActiveLeaseByInstanceIdAnyWorkspace: jest.fn(async () => ({
+          id: 'lease-1',
+          cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+          hostKey: 'host-1',
+          instanceId: 'inst-1',
+          ownerUserId: 'other-user',
+          status: 'active',
+          deploymentDetails: { containerId: 'ctr-1' },
+          externalAccess: { mode: 'http_proxy', upstreamUrl: 'http://10.90.0.10:30001' },
+        })),
+      };
+      const prismaMock = {
+        platformUser: {
+          findUnique: jest.fn(async ({ where }: any) => ({
+            id: where.id,
+            role: where.id === 'demoted-admin' ? 'admin' : 'user',
+            isPlatformManager: where.id === 'demoted-admin',
+            status: 'active',
+            accountDeletedAt: null,
+            accessBlockReasons: [],
+          })),
+        },
+      };
+      const bootstrapCtrl = new ContainerHostBootstrapController(
+        new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }),
+        new ContainerProxyAuthService('p'.repeat(64)),
+        persistence as any,
+        prismaMock as any,
+        { verifyAccessToken: jest.fn(async () => ({ issuer: 'https://id.test', subject: 'sub-1' })) } as any,
+        { resolve: resolveSpy } as any,
+        undefined,
+        platformAccessMock as any,
+      );
+
+      // Demoted legacy admin without workspaceId MUST NOT fall back to AnyWorkspace and MUST pass bearer token to resolve()!
+      await expect(
+        bootstrapCtrl.verifyContainerProxyAuth(
+          '/container-proxy/inst-1/',
+          undefined,
+          'Bearer test-jwt-bearer',
+          undefined,
+          { setHeader: jest.fn() } as any,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(resolveSpy).toHaveBeenCalledWith({ issuer: 'https://id.test', subject: 'sub-1' }, 'test-jwt-bearer');
+      expect(persistence.findActiveLeaseByInstanceIdAnyWorkspace).not.toHaveBeenCalled();
+
+      // Newly created RBAC platform_admin (legacy role='user') IS authorized in ContainerExecWsGateway!
+      const execTerminal = new ContainerExecTerminalService(
+        { tokenSecret: 'e'.repeat(40) },
+        { resolveDockerClient: async () => ({ createExec: async () => ({ id: 'e1' }), startExecStream: async () => ({ stream: new EventEmitter(), write: () => true, close: () => {} }) }) as any },
+      );
+      const gateway = new ContainerExecWsGateway(
+        execTerminal,
+        { getDockerClientForHost: jest.fn(), getSingleDeployment: jest.fn(), listRangeDeployments: jest.fn(() => []) } as any,
+        undefined,
+        persistence as any,
+        prismaMock as any,
+        platformAccessMock as any,
+      );
+      const tok = execTerminal.issueExecToken({
+        userId: 'new-rbac-admin',
+        workspaceId: OS_SCOPE.cloudWorkspaceId,
+        instanceId: 'inst-1',
+        hostKey: 'host-1',
+        containerId: 'ctr-1',
+      });
+      const wsSock = new FakeSocket();
+      await gateway.handleUpgrade(
+        {
+          url: '/ws/openstack/containers/inst-1/exec',
+          headers: {
+            host: 'range.example.com',
+            origin: 'https://range.example.com',
+            'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            'sec-websocket-protocol': `cexec-token.${tok.token}`,
+          },
+        } as any,
+        wsSock as unknown as Duplex,
+      );
+      expect(wsSock.text()).toContain('101 Switching Protocols');
+
+      // D1-P2-2: VNC proxy fails closed by default even when OPENSTACK_NOVNC_UPSTREAM is set
+      await expect(
+        bootstrapCtrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', undefined, undefined, { setHeader: jest.fn() } as any),
+      ).rejects.toThrow(/缺失/);
+    } finally {
+      if (prevRbac === undefined) delete process.env.PLATFORM_RBAC_MODE;
+      else process.env.PLATFORM_RBAC_MODE = prevRbac;
+      if (prevUpstream === undefined) delete process.env.OPENSTACK_NOVNC_UPSTREAM;
+      else process.env.OPENSTACK_NOVNC_UPSTREAM = prevUpstream;
+      if (prevRequire === undefined) delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+      else process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH = prevRequire;
+      if (prevAllow === undefined) delete process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK;
+      else process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK = prevAllow;
+    }
+  });
+
+  it('Wave2 #4 & #5 (D1-P1-4 & D1-P2-1): requires credentials.read on exec-token, blocks teaching instances on admin container endpoints, and redacts cloud-contexts for non-admins', async () => {
+    expect(apiPermissionRule('POST', '/admin/openstack/containers/inst-1/exec-token')).toMatchObject({
+      all: ['range.instance.control', 'range.credentials.read'],
+    });
+
+    // Teaching instance blocked for non-admin on ContainerRuntimeController, and creating lease rejected on exec-token
+    const creatingLease = {
+      id: 'lease-c',
+      cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+      hostKey: 'pending',
+      leaseKind: 'single_isolated',
+      instanceId: 'inst-creating',
+      ownerUserId: 'user-1',
+      status: 'creating',
+      deploymentDetails: { containerId: 'ctr-1' },
+      externalAccess: {},
+    };
+    const teachingLease = {
+      ...creatingLease,
+      id: 'lease-t',
+      instanceId: 'inst-teaching',
+      status: 'active',
+    };
+    const prismaMock = {
+      rangeInstance: {
+        findUnique: jest.fn(async ({ where }: any) =>
+          where.id === 'inst-teaching'
+            ? { teachingAttemptId: 'att-1', teachingPaperItemId: 'item-1' }
+            : { teachingAttemptId: null, teachingPaperItemId: null },
+        ),
+      },
+    };
+    const ctrl = new ContainerRuntimeController(
+      { getSingleDeployment: () => undefined, listRangeDeployments: () => [] } as any,
+      { listLeases: async () => [creatingLease, teachingLease] } as any,
+      { issueExecToken: jest.fn() } as any,
+      undefined,
+      undefined,
+      undefined,
+      prismaMock as any,
+    );
+    const userReq = { adminUser: { id: 'user-1', username: 'u1', role: 'user', isPlatformManager: false } } as any;
+    await runInCloudWorkspace(OS_SCOPE, async () => {
+      await expect(ctrl.issueExecToken(userReq, 'inst-creating', {})).rejects.toThrow(BadRequestException);
+      await expect(ctrl.issueExecToken(userReq, 'inst-teaching', {})).rejects.toThrow(ForbiddenException);
+    });
+
+    // D1-P2-1: CloudAccountContextsController.list redacts accountUid/providerConfig/imageImportBucket/lastError for non-admins
+    const contextsCtrl = new CloudAccountContextsController(
+      {
+        list: async () => [
+          {
+            id: 'ctx-1',
+            provider: 'openstack',
+            displayName: 'OS',
+            accountUid: 'secret-uid',
+            regionId: 'RegionOne',
+            zoneId: 'nova',
+            imageImportBucket: 'secret-bucket',
+            providerConfig: { authUrl: 'https://keystone.internal:5000/v3' },
+            lastError: 'internal error',
+            status: 'ready',
+            isActive: true,
+          },
+        ],
+      } as any,
+      {} as any,
+      {} as any,
+    );
+    const nonAdminList = await contextsCtrl.list(userReq);
+    expect(nonAdminList[0]).toMatchObject({
+      id: 'ctx-1',
+      accountUid: '',
+      imageImportBucket: '',
+      providerConfig: null,
+      lastError: null,
+    });
+  });
+
+  it('Wave2 #7, #8 & #10: enforces learner TTL cap/deadlines, closes exec WS sessions, supports hybrid per-node http_proxy, and rejects expired attempts in forward_auth', async () => {
+    // 1) Learner exec token TTL capped to remaining attempt deadline & maxSessionEndAt set
+    const issueExecToken = jest.fn((args: any) => ({
+      token: 'cexec-v1.mock.sig',
+      payload: args,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    }));
+    const soonDeadline = Date.now() + 25_000;
+    const teachingSvc = new TeachingInstancesService(
+      {} as any,
+      {} as any,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      { issueExecToken } as any,
+      new ContainerProxyAuthService('p'.repeat(64)),
+    );
+    jest.spyOn(teachingSvc as any, 'resolveOwnedRunningOpenStackContainerLease').mockResolvedValue({
+      workspaceId: OS_SCOPE.cloudWorkspaceId,
+      effectiveDeadline: soonDeadline,
+      lease: {
+        id: 'lease-hybrid-1',
+        cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+        hostKey: 'host-1',
+        leaseKind: 'range_hybrid',
+        instanceId: 'range-1',
+        ownerUserId: 'learner-1',
+        status: 'active',
+        deploymentDetails: {
+          deployments: [
+            {
+              nodeKey: 'web',
+              containerId: 'ctr-web',
+              externalAccess: { mode: 'http_proxy', nodeKey: 'web', upstreamUrl: 'http://10.90.0.10:30011' },
+            },
+            {
+              nodeKey: 'hidden-flag',
+              containerId: 'ctr-flag',
+              externalAccess: { mode: 'http_proxy', nodeKey: 'hidden-flag', upstreamUrl: 'http://10.90.0.10:30012' },
+            },
+          ],
+          nodeExternalAccess: {
+            web: { mode: 'http_proxy', nodeKey: 'web', upstreamUrl: 'http://10.90.0.10:30011' },
+            'hidden-flag': { mode: 'http_proxy', nodeKey: 'hidden-flag', upstreamUrl: 'http://10.90.0.10:30012' },
+          },
+        },
+        externalAccess: {},
+      },
+      row: { id: 'range-1', instanceMode: 'range', teachingAttemptId: 'att-1', teachingPaperItemId: 'item-1' },
+    });
+    jest.spyOn(teachingSvc as any, 'resolveVisibleTeachingRangeNodeKeys').mockResolvedValue(new Set(['web']));
+
+    const learnerReq = { adminUser: { id: 'learner-1', role: 'user', isPlatformManager: false } } as any;
+    await teachingSvc.learnerIssueContainerExecToken(learnerReq, 'range-1', { nodeKey: 'web', ttlSeconds: 300 });
+    expect(issueExecToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxSessionEndAt: Math.floor(soonDeadline / 1000),
+      }),
+    );
+    expect(issueExecToken.mock.calls[0]![0].ttlSeconds).toBeLessThanOrEqual(25);
+
+    // 2) Hybrid per-node http_proxy works for visible node 'web' and blocks hidden node 'hidden-flag'
+    const proxyHeaders: Record<string, string> = {};
+    const learnerCtrl = new LearnerInstanceAccessController(teachingSvc);
+    const proxyRes = await learnerCtrl.issueContainerProxySession(
+      learnerReq,
+      'range-1',
+      'https',
+      { setHeader: (k: string, v: string) => { proxyHeaders[k] = v; } } as any,
+      'web',
+    );
+    expect(proxyRes.ok).toBe(true);
+    expect(proxyRes.nodeKey).toBe('web');
+    expect(proxyHeaders['Set-Cookie']).toContain('cr_cproxy=');
+
+    await expect(
+      learnerCtrl.issueContainerProxySession(
+        learnerReq,
+        'range-1',
+        'https',
+        { setHeader: jest.fn() } as any,
+        'hidden-flag',
+      ),
+    ).rejects.toThrow(/无权/);
+
+    // 3) verifyVncProxyAuth rejects expired/submitted teaching attempt bound to instanceId
+    const vncPrisma = {
+      platformUser: {
+        findUnique: jest.fn(async () => ({ id: 'learner-1', status: 'active', accountDeletedAt: null, accessBlockReasons: [] })),
+      },
+      rangeInstance: {
+        findUnique: jest.fn(async () => ({
+          id: 'range-1',
+          status: 'running',
+          expiresAt: new Date(Date.now() + 60_000),
+          teachingAttemptId: 'att-1',
+          teachingAttempt: {
+            state: 'submitted',
+            deadline: new Date(Date.now() + 60_000),
+            environmentCloseRequestedAt: new Date(),
+            participant: { revokedAt: null, task: { closesAt: new Date(Date.now() + 60_000), class: { expiresAt: new Date(Date.now() + 60_000), deletedAt: null } } },
+          },
+        })),
+      },
+    };
+    const vncAuth = new VncProxyAuthService(vncPrisma as any, 'v'.repeat(64));
+    const vToken = vncAuth.issueVncProxyToken({
+      userId: 'learner-1',
+      workspaceId: OS_SCOPE.cloudWorkspaceId,
+      instanceId: 'range-1',
+      upstreamUrl: 'http://10.211.55.50:6080',
+      ttlSeconds: 30,
+    });
+    const bootstrapCtrl = new ContainerHostBootstrapController(
+      new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }),
+      undefined,
+      undefined,
+      vncPrisma as any,
+      undefined,
+      undefined,
+      vncAuth,
+    );
+    await expect(
+      bootstrapCtrl.verifyVncProxyAuth(
+        '/vnc-proxy/vnc_auto.html',
+        `${VNC_PROXY_COOKIE_NAME}=${vToken.token}`,
+        undefined,
+        { setHeader: jest.fn() } as any,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 4) D2-P1-4 & D2-P2-7: projectLearnerRangeNodes matches dnat-<nodeKey>-* and filters out hidden nodes & disallowed ports
+    const portMappingsStub = {
+      resolveWorkspaceAccessConfig: jest.fn(async () => ({ targetAccessMode: 'platform_port_mapping' })),
+      listActiveMappingsForResources: jest.fn(async () => new Map([
+        ['range-filter-1', [
+          { nodeKey: 'dnat-web-80', protocol: 'tcp', targetPort: 80, publicPort: 30080, publicHost: 'ingress.local' },
+          { nodeKey: 'dnat-web-22', protocol: 'tcp', targetPort: 22, publicPort: 30022, publicHost: 'ingress.local' },
+          { nodeKey: 'dnat-flag-80', protocol: 'tcp', targetPort: 80, publicPort: 30081, publicHost: 'ingress.local' },
+        ]],
+      ])),
+    };
+    const filteringSvc = new TeachingInstancesService(
+      { rangeInstance: { findUnique: jest.fn(async () => ({ runtimeTopologyGraph: null })) } } as any,
+      {} as any,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      portMappingsStub as any,
+    );
+    const projected = await (filteringSvc as any).projectLearnerRangeNodes(
+      learnerReq,
+      { type: 'attempt', attemptId: 'att-1' },
+      {
+        eligibility: { workspaceId: OS_SCOPE.cloudWorkspaceId, userId: 'learner-1' },
+        configuration: {
+          source: { cloudAccountContextId: 'ctx-1', cloudAccountUid: 'uid-1', regionId: 'r1', zoneId: 'z1', provider: 'openstack' },
+          nodes: [
+            { key: 'web', name: 'Web Node', kind: 'vm', ports: [80] },
+          ],
+        },
+        rows: [{
+          id: 'range-filter-1',
+          cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+          cloudProvider: 'openstack',
+          status: 'running',
+          name: 'Range Filter Test',
+          updatedAt: new Date(),
+          expiresAt: new Date(Date.now() + 60_000),
+          resourceSummary: { executionContext: {} },
+          provisionJobs: [],
+          singleInstanceConfig: null,
+        }],
+        busy: new Set(),
+        pendingNodeActions: [],
+      },
+    );
+    expect(projected).toHaveLength(1);
+    expect(projected[0].platformPortMappings.map((m: any) => m.nodeKey)).toEqual(['dnat-web-80']);
+    expect(projected[0].nodes).toHaveLength(1);
+    expect(projected[0].nodes[0].platformPortMappings.map((m: any) => m.nodeKey)).toEqual(['dnat-web-80']);
   });
 });

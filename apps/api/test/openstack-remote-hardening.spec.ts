@@ -738,9 +738,16 @@ describe('Item #68: Remote & Multi-OpenStack separated deployment hardening', ()
         controller.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tok1.token}`, undefined, rMismatch.res),
       ).rejects.toThrow(/白名单不一致/);
 
-      // Static fallback when no cookie & OPENSTACK_NOVNC_UPSTREAM is set
+      // Fail-closed by default even when OPENSTACK_NOVNC_UPSTREAM is set without explicit opt-out
       process.env.OPENSTACK_NOVNC_UPSTREAM = 'host.docker.internal:6080';
       delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+      delete process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK;
+      await expect(
+        controller.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', undefined, undefined, createMockExpressResponse().res),
+      ).rejects.toThrow(/缺失/);
+
+      // Static fallback ONLY when explicitly opted out (OPENSTACK_VNC_PROXY_REQUIRE_AUTH=false)
+      process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH = 'false';
       const rFallback = createMockExpressResponse();
       const fallbackOut = await controller.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', undefined, undefined, rFallback.res);
       expect(fallbackOut).toEqual({ authorized: true, mode: 'static_fallback' });

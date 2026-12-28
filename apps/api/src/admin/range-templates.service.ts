@@ -30,7 +30,7 @@ import {
 } from '../provisioning/alibaba-cloud-vpc-cidrs';
 
 type ExistingRangeTemplate = NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>;
-type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'permissions'>;
+type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'isPlatformManager' | 'rbacMode' | 'permissions'>;
 type RangeTemplateView = 'platform' | 'mine';
 type EcsImageSelection = {
   regionId: string;
@@ -376,6 +376,17 @@ export class RangeTemplatesService {
       { requirePlatformVisibility: true },
     );
     this.assertTemplateReadyForPublish(existingTemplate);
+    this.assertTemplateContainerSecurityPolicy(
+      {
+        topologyGraph: existingTemplate.currentDraftVersion?.topologyGraph ?? existingTemplate.topologyGraph ?? undefined,
+        topologySpec: existingTemplate.currentDraftVersion?.topologySpec ?? existingTemplate.topologySpec,
+        scenarioTemplateSpec:
+          existingTemplate.currentDraftVersion?.scenarioTemplateSpec ?? existingTemplate.scenarioTemplateSpec ?? undefined,
+        compiledProvisionSpec:
+          existingTemplate.currentDraftVersion?.compiledProvisionSpec ?? existingTemplate.compiledProvisionSpec ?? undefined,
+      },
+      currentUser,
+    );
 
     try {
       const template = await this.adminRepository.publishRangeTemplateToPlatform(id, expectedRevision);
@@ -740,6 +751,66 @@ export class RangeTemplatesService {
       compiledSpec: input.compiledSpec as RangeTemplateCompiledSpec,
       cloudProvider,
     });
+    this.assertTemplateContainerSecurityPolicy(input, currentUser);
+  }
+
+  private assertTemplateContainerSecurityPolicy(
+    input: {
+      topologyGraph?: Record<string, unknown> | null;
+      topologySpec?: RangeTemplateTopologySpec | null;
+      scenarioTemplateSpec?: Record<string, unknown> | null;
+      compiledProvisionSpec?: Record<string, unknown> | null;
+    },
+    currentUser?: AuthenticatedUser,
+  ) {
+    const isPlatformManager = currentUser?.isPlatformManager === true;
+    const containerRecords: Array<Record<string, unknown>> = [];
+
+    const collectArray = (value: unknown, onlyContainerKind = false) => {
+      if (!Array.isArray(value)) return;
+      for (const item of value) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        if (onlyContainerKind && rec.kind !== 'container' && rec.runtimeKind !== 'container') continue;
+        containerRecords.push(rec);
+      }
+    };
+
+    collectArray((input.topologyGraph as { nodes?: unknown } | null | undefined)?.nodes, true);
+    collectArray((input.topologySpec as { containers?: unknown } | null | undefined)?.containers);
+    collectArray((input.scenarioTemplateSpec as { containers?: unknown } | null | undefined)?.containers);
+    collectArray((input.compiledProvisionSpec as { containers?: unknown } | null | undefined)?.containers);
+
+    for (const container of containerRecords) {
+      if (Array.isArray(container.bindMounts) && container.bindMounts.length > 0) {
+        throw new BadRequestException('模板容器节点禁止配置宿主机目录挂载（bindMounts）。');
+      }
+      if (Array.isArray(container.devices) && container.devices.length > 0) {
+        throw new BadRequestException('模板容器节点禁止配置宿主机设备透传（devices）。');
+      }
+      if (container.hostNetwork === true || container.hostPid === true || container.hostIpc === true) {
+        throw new BadRequestException('模板容器节点禁止启用宿主机命名空间共享（hostNetwork / hostPid / hostIpc）。');
+      }
+      if (Array.isArray(container.capabilitiesDrop) && container.capabilitiesDrop.length > 0) {
+        throw new BadRequestException('模板容器节点禁止覆写默认能力裁剪策略（capabilitiesDrop）。');
+      }
+      if (
+        Array.isArray(container.ports) &&
+        container.ports.some(
+          (p) =>
+            p &&
+            typeof p === 'object' &&
+            ((p as Record<string, unknown>).hostIp !== undefined ||
+              (p as Record<string, unknown>).hostPort !== undefined),
+        )
+      ) {
+        throw new BadRequestException('模板容器节点禁止指定宿主机端口映射（ports.hostIp / ports.hostPort）。');
+      }
+      const hasElevatedCaps = Array.isArray(container.capabilitiesAdd) && container.capabilitiesAdd.length > 0;
+      if ((container.privileged === true || hasElevatedCaps) && !isPlatformManager) {
+        throw new ForbiddenException('仅平台管理员可在模板中配置特权容器（privileged）或附加 Linux 能力（capabilitiesAdd）。');
+      }
+    }
   }
 
   private rethrowRevisionConflict(error: unknown): never {

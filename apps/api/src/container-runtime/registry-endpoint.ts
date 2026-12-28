@@ -43,6 +43,23 @@ export function extractRegistryHostPort(raw?: string | null): string | null {
   return validateBareHostPort(hostPortPart);
 }
 
+/**
+ * Extracts the explicit registry `host[:port]` prefix from a Docker/OCI image or repository reference
+ * (e.g. `10.37.129.10:5000/lab/app:v1` -> `10.37.129.10:5000`, `nginx:alpine` -> `null`).
+ */
+export function extractImageRegistryHost(imageOrRepo?: string | null): string | null {
+  const trimmed = imageOrRepo?.trim();
+  if (!trimmed || /[\s@#?]/.test(trimmed)) return null;
+  const slashIdx = trimmed.indexOf('/');
+  if (slashIdx <= 0) return null;
+  const firstSegment = trimmed.slice(0, slashIdx);
+  if (!firstSegment.includes('.') && !firstSegment.includes(':') && firstSegment.toLowerCase() !== 'localhost') {
+    return null;
+  }
+  const validated = validateBareHostPort(firstSegment);
+  return validated ? validated.toLowerCase() : null;
+}
+
 export function resolveRegistryApiUrl(env: NodeJS.ProcessEnv = process.env): string {
   const configured =
     env.OPENSTACK_PRIVATE_REGISTRY_URL?.trim() ||

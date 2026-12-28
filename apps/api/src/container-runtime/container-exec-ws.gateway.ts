@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 
+import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { platformRbacMode } from '../authorization/permission-catalog';
+import { isPlatformAdmin } from '../authorization/platform-access';
+import { PlatformAccessService } from '../authorization/platform-access.service';
 import {
   ensureSelectiveHttpUpgradePolicy,
   isWebSocketUpgradeRequest,
@@ -300,6 +304,7 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
     @Optional() private readonly httpAdapterHost?: HttpAdapterHost,
     @Optional() private readonly persistence?: ContainerHostPoolPersistenceService,
     @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly platformAccess?: PlatformAccessService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -441,33 +446,81 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         }
 
         let authorizedUserId: string | null = null;
+        let isEffectiveAdmin = false;
         if (this.prisma?.platformUser?.findUnique) {
           const actor = await this.prisma.platformUser
             .findUnique({
               where: { id: decoded.userId },
-              select: {
-                id: true,
-                role: true,
-                isPlatformManager: true,
-                status: true,
-                accountDeletedAt: true,
-                accessBlockReasons: true,
-              },
+              include: accountAccessInclude,
             })
             .catch(() => null);
+          const lifecycleIssue =
+            actor && (actor as { lifecycleType?: string | null }).lifecycleType
+              ? accountAccessIssue(actor as Parameters<typeof accountAccessIssue>[0])
+              : null;
           const isActive =
             Boolean(actor) &&
             !actor!.accountDeletedAt &&
             (actor!.status === undefined || actor!.status === 'active') &&
-            !(Array.isArray(actor!.accessBlockReasons) && actor!.accessBlockReasons.length > 0);
+            !(Array.isArray(actor!.accessBlockReasons) && actor!.accessBlockReasons.length > 0) &&
+            !lifecycleIssue;
           if (!isActive) {
             return { ok: false as const, status: 403, text: 'Forbidden' };
           }
-          if (
-            (lease.ownerUserId && lease.ownerUserId === decoded.userId) ||
-            actor!.role === 'admin' ||
-            actor!.isPlatformManager === true
-          ) {
+          const mode = platformRbacMode();
+          if (mode === 'off') {
+            isEffectiveAdmin = actor!.role === 'admin' || actor!.isPlatformManager === true;
+          } else if (this.platformAccess) {
+            isEffectiveAdmin = await this.platformAccess.platformAdmin({
+              id: actor!.id,
+              role: actor!.role === 'admin' ? 'admin' : 'user',
+              isPlatformManager: actor!.isPlatformManager === true,
+            });
+          } else if (mode === 'enforce') {
+            if (typeof this.prisma.userRoleAssignment?.findMany === 'function') {
+              const [rows, overrides] = await Promise.all([
+                this.prisma.userRoleAssignment.findMany({
+                  where: { userId: actor!.id },
+                  include: { role: { include: { permissions: true } }, user: { select: { status: true } } },
+                }),
+                typeof this.prisma.userPermissionOverride?.findMany === 'function'
+                  ? this.prisma.userPermissionOverride.findMany({
+                      where: { userId: actor!.id },
+                      include: { user: { select: { status: true } } },
+                    })
+                  : Promise.resolve([]),
+              ]);
+              const grants = [
+                ...rows.map((row) => ({
+                  id: row.id,
+                  userId: row.userId,
+                  roleKey: row.role.key,
+                  permissions: row.role.permissions.map((p) => p.permission),
+                  scopeType: row.scopeType,
+                  scopeId: row.scopeId,
+                  status: row.status,
+                  userStatus: row.user.status,
+                })),
+                ...overrides.map((row) => ({
+                  id: `override:${row.id}`,
+                  userId: row.userId,
+                  roleKey: row.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
+                  permissions: [row.permission],
+                  scopeType: row.scopeType,
+                  scopeId: row.scopeId,
+                  status: 'active' as const,
+                  userStatus: row.user.status,
+                  overrideEffect: row.effect,
+                })),
+              ];
+              isEffectiveAdmin = isPlatformAdmin(grants, actor!.id, false, 'enforce');
+            } else {
+              isEffectiveAdmin = false;
+            }
+          } else {
+            isEffectiveAdmin = actor!.role === 'admin' || actor!.isPlatformManager === true;
+          }
+          if ((lease.ownerUserId && lease.ownerUserId === decoded.userId) || isEffectiveAdmin) {
             authorizedUserId = actor!.id;
           }
         } else if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
@@ -475,6 +528,66 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         }
         if (!authorizedUserId) {
           return { ok: false as const, status: 403, text: 'Forbidden' };
+        }
+
+        // Verify live instance expiry and teaching attempt state before accepting WS upgrade.
+        if (typeof this.prisma?.rangeInstance?.findUnique === 'function') {
+          const instanceRow = await this.prisma.rangeInstance
+            .findUnique({
+              where: { id: lease.instanceId },
+              select: {
+                id: true,
+                status: true,
+                expiresAt: true,
+                teachingAttemptId: true,
+                teachingAttempt: {
+                  select: {
+                    state: true,
+                    deadline: true,
+                    environmentCloseRequestedAt: true,
+                    participant: {
+                      select: {
+                        revokedAt: true,
+                        task: {
+                          select: {
+                            closesAt: true,
+                            class: { select: { expiresAt: true, deletedAt: true } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            })
+            .catch(() => null);
+          if (instanceRow) {
+            const now = Date.now();
+            if (
+              (instanceRow.status && ['destroyed', 'pending_destroy', 'destroying', 'create_failed'].includes(instanceRow.status)) ||
+              (instanceRow.expiresAt && instanceRow.expiresAt.getTime() <= now)
+            ) {
+              return { ok: false as const, status: 403, text: 'Forbidden' };
+            }
+            if (instanceRow.teachingAttemptId && !isEffectiveAdmin) {
+              const attempt = instanceRow.teachingAttempt;
+              const deadline = Math.min(
+                attempt?.deadline?.getTime() ?? Infinity,
+                attempt?.participant?.task?.closesAt?.getTime() ?? Infinity,
+                attempt?.participant?.task?.class?.expiresAt?.getTime() ?? Infinity,
+              );
+              if (
+                !attempt ||
+                attempt.state !== 'in_progress' ||
+                attempt.environmentCloseRequestedAt !== null ||
+                attempt.participant?.revokedAt !== null ||
+                attempt.participant?.task?.class?.deletedAt ||
+                deadline <= now
+              ) {
+                return { ok: false as const, status: 403, text: 'Forbidden' };
+              }
+            }
+          }
         }
 
         // 5. Verify Docker host client exists (hydrating from DB for cross-process worker deployments) and atomically consume single-use JTI BEFORE 101.
