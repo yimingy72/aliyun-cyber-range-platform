@@ -68,7 +68,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   private readonly logger = new Logger(ContainerHostPoolPersistenceService.name);
 
   onApplicationBootstrap(): void {
-    if (!this.poolService || typeof this.prisma?.containerHostPoolNode?.findMany !== 'function') {
+    if (process.env.NODE_ENV === 'test' || !this.poolService || typeof this.prisma?.containerHostPoolNode?.findMany !== 'function') {
       return;
     }
     void runInSystemCloudWorkspaceScope(async () => {

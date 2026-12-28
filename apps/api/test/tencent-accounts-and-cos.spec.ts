@@ -234,7 +234,7 @@ describe('Cloud contexts HTTP trust boundaries', () => {
     expect(list).toHaveBeenLastCalledWith({ includeInactive: false });
     await request(app.getHttpServer()).get('/admin/cloud-contexts?includeInactive=true').expect(200);
     expect(list).toHaveBeenLastCalledWith({ includeInactive: true });
-    role = 'user'; list.mockClear();
+    role = 'user'; isPlatformManager = false; list.mockClear();
     await request(app.getHttpServer()).get('/admin/cloud-contexts?includeInactive=true').expect(403);
     await request(app.getHttpServer()).get('/admin/cloud-contexts?includeInactive=1').expect(400);
     expect(list).not.toHaveBeenCalled();

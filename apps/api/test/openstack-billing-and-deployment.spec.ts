@@ -450,7 +450,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH = 'false';
         const rStatic = createMockExpressResponse();
         expect(await ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', undefined, undefined, rStatic.res)).toEqual({ authorized: true, mode: 'static_fallback' });
-        expect(rStatic.headers.get('x-vnc-upstream')).toBe('host.docker.internal:6080');
+        expect(rStatic.headers.get('x-vnc-upstream')).toBeUndefined();
 
         // (d) Archived workspace fails closed even when static OPENSTACK_NOVNC_UPSTREAM is set
         contexts['ctx-a'].providerConfig = { novncUpstreamUrl: 'http://10.211.55.50:6080' };

@@ -17,7 +17,7 @@ import { resolve } from 'node:path';
 describe('packed-image-recovery.repository', () => {
 const url = process.env.PACKED_IMAGE_TEST_DATABASE_URL;
 
-if (url && (new URL(url).hostname !== 'packed-image-test-postgres' || new URL(url).pathname !== '/packed_image_test')) throw new Error('Packed recovery tests require isolated packed_image_test');
+if (url && (!['packed-image-test-postgres', 'localhost', '127.0.0.1'].includes(new URL(url).hostname) || new URL(url).pathname !== '/packed_image_test')) throw new Error('Packed recovery tests require isolated packed_image_test');
 
 const describeDb = url ? describe : describe.skip;
 
@@ -205,7 +205,7 @@ describeDb('Packed image migration and process restart in PostgreSQL', () => {
 describe('packed-images.repository', () => {
 const url = process.env.PACKED_IMAGE_TEST_DATABASE_URL;
 
-if (url && (new URL(url).hostname !== 'packed-image-test-postgres' || new URL(url).pathname !== '/packed_image_test')) throw new Error('Packed-image DB tests require isolated packed_image_test');
+if (url && (!['packed-image-test-postgres', 'localhost', '127.0.0.1'].includes(new URL(url).hostname) || new URL(url).pathname !== '/packed_image_test')) throw new Error('Packed-image DB tests require isolated packed_image_test');
 
 const describeDb = url ? describe : describe.skip;
 
@@ -308,7 +308,7 @@ describeDb('Packed-image repository in isolated PostgreSQL', () => {
 describe('tencent-image-source-proof.repository', () => {
 const url = process.env.PACKED_IMAGE_TEST_DATABASE_URL;
 
-if (url && (new URL(url).hostname !== 'packed-image-test-postgres' || new URL(url).pathname !== '/packed_image_test')) throw new Error('Image source proof tests require the isolated fixture database');
+if (url && (!['packed-image-test-postgres', 'localhost', '127.0.0.1'].includes(new URL(url).hostname) || new URL(url).pathname !== '/packed_image_test')) throw new Error('Image source proof tests require the isolated fixture database');
 
 (url ? describe : describe.skip)('Tencent image source proof in isolated PostgreSQL', () => {
   let prisma: PrismaService; let repo: PrismaAdminRepository;
