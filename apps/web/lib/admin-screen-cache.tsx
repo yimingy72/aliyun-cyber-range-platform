@@ -131,10 +131,11 @@ const AdminScreenCacheContext = createContext<AdminScreenCacheContextValue | nul
 
 function resolveCacheSessionScope(token: string) {
   const stored = readAdminSession();
-  if (stored && stored.token === token) {
+  const tokenScope = billingSessionScope(token);
+  if (stored && (stored.token === token || (tokenScope !== token && tokenScope === billingSessionScope(stored.token)))) {
     return `session:${stored.profile.id}:${stored.sessionGeneration ?? 0}`;
   }
-  return billingSessionScope(token);
+  return tokenScope;
 }
 
 function buildCacheKey(apiBaseUrl: string, token: string, resource: string) {

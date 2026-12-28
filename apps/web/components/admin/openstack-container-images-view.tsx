@@ -62,6 +62,7 @@ function toSafeHarborExternalUrl(raw?: string | null): string | null {
 export function OpenStackContainerImagesView({
   apiBaseUrl,
   token,
+  isPageActive = true,
   search,
   actionHost,
   readOnly,
@@ -75,6 +76,7 @@ export function OpenStackContainerImagesView({
 }: {
   apiBaseUrl: string;
   token: string;
+  isPageActive?: boolean;
   search: string;
   actionHost: HTMLDivElement | null;
   readOnly: boolean;
@@ -115,8 +117,13 @@ export function OpenStackContainerImagesView({
   const loadRequestIdRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const hasToken = Boolean(token);
 
   async function loadImages() {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return;
     const requestId = ++loadRequestIdRef.current;
     loadAbortRef.current?.abort();
     const controller = new AbortController();
@@ -124,7 +131,7 @@ export function OpenStackContainerImagesView({
     setLoading(true);
     setError('');
     try {
-      const response = await fetchOpenStackContainerImages(apiBaseUrl, token, undefined, controller.signal);
+      const response = await fetchOpenStackContainerImages(apiBaseUrl, activeToken, undefined, controller.signal);
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       setItems(response.items);
       setRegistryUrl(response.registryUrl);
@@ -151,14 +158,16 @@ export function OpenStackContainerImagesView({
 
   useEffect(() => {
     mountedRef.current = true;
-    void loadImages();
+    if (hasToken) {
+      void loadImages();
+    }
     return () => {
       mountedRef.current = false;
       loadRequestIdRef.current += 1;
       loadAbortRef.current?.abort();
       loadAbortRef.current = null;
     };
-  }, [apiBaseUrl, token]);
+  }, [apiBaseUrl, hasToken]);
 
   async function handleSync() {
     if (syncing || readOnly || !canSync) return;
@@ -416,7 +425,7 @@ export function OpenStackContainerImagesView({
       </AdminPaginatedList>
 
       <AdminDialog
-        open={registerOpen}
+        open={isPageActive && registerOpen}
         size="compact"
         title="登记容器镜像"
         pending={registerSaving}
@@ -501,7 +510,7 @@ export function OpenStackContainerImagesView({
       </AdminDialog>
 
       <AdminDialog
-        open={Boolean(deleting)}
+        open={isPageActive && Boolean(deleting)}
         size="compact"
         title="确认删除容器镜像"
         description={

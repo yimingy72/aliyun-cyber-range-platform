@@ -277,12 +277,14 @@ export function OpenStackGlancePropertiesDialog({
   const [form, setForm] = useState<GlancePropertyFormValues>(() =>
     glancePropertiesToForm(null, asset.osType === 'windows' ? 'windows' : 'linux'),
   );
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
-    void fetchPlatformImageOpenStackProperties(apiBaseUrl, token, asset.id)
+    void fetchPlatformImageOpenStackProperties(apiBaseUrl, tokenRef.current, asset.id)
       .then(result => {
         if (!active) return;
         setForm(glancePropertiesToForm(result.glanceProperties, asset.osType === 'windows' ? 'windows' : 'linux'));
@@ -297,14 +299,14 @@ export function OpenStackGlancePropertiesDialog({
     return () => {
       active = false;
     };
-  }, [apiBaseUrl, token, asset.id, asset.osType]);
+  }, [apiBaseUrl, asset.id, asset.osType]);
 
   async function handleSave() {
     if (saving || loading) return;
     setSaving(true);
     setError('');
     try {
-      const updated = await updatePlatformImageOpenStackProperties(apiBaseUrl, token, asset.id, {
+      const updated = await updatePlatformImageOpenStackProperties(apiBaseUrl, tokenRef.current, asset.id, {
         compatibilityPreset: form.compatibilityPreset,
         hwDiskBus: form.hwDiskBus || null,
         hwVifModel: form.hwVifModel || null,

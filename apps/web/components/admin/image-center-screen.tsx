@@ -2398,6 +2398,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
               <OpenStackContainerImagesView
                 apiBaseUrl={apiBaseUrl}
                 token={session.token}
+                isPageActive={isPageActive}
                 search={searchName}
                 actionHost={openStackContainerActionHost}
                 readOnly={Boolean(workspace?.isReadOnly)}

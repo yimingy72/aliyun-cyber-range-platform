@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
+import { billingSessionScope } from '@/lib/billing-lifecycle-api';
 import { claimIdentityCredential, readPlatformAccountPassword, type AccountPasswordRecord as PasswordRecord } from '@/lib/platform-accounts-api';
 import { claimTeachingLearnerCredential, readTeachingImportPasswords, readTeachingLearnerPassword, readTeachingPasswordResetPasswords, downloadTeachingPasswordResetPasswords, readTeachingTeacherAccountPassword, readTeachingTeacherPassword } from '@/lib/teaching-api';
 import { AdminActionNotice } from './shared/admin-action-notice';
@@ -36,7 +37,11 @@ type PasswordReadIssue = {
 
 export function AccountPasswordRecord(props: Props) {
   const session = useAdminSession();
-  const sessionIdentity = session.profile?.id ? `${session.profile.id}:${session.sessionGeneration ?? 0}` : (props.token ? 'token' : '');
+  const sessionIdentity = session.profile?.id
+    ? `${session.profile.id}:${session.sessionGeneration ?? 0}`
+    : props.token
+      ? billingSessionScope(props.token)
+      : '';
   const identity = JSON.stringify([props.kind, props.id, sessionIdentity, props.workspaceId, props.operationIds]);
   return <PasswordRecordContent key={identity} {...props} />;
 }

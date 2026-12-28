@@ -69,7 +69,8 @@ export function useTheoryRequest(learner = false) {
         if (response.status === 204) return undefined as T;
         return await readJson<T>(response);
       } finally {
-        if (method !== 'GET' && path !== selectionScoresPath) cache?.invalidate(baseUrl, activeToken, directoryCachePrefix[learner ? 'learning' : 'teaching']);
+        const latestToken = readAdminSession()?.token ?? tokenRef.current ?? activeToken;
+        if (method !== 'GET' && path !== selectionScoresPath) cache?.invalidate(baseUrl, latestToken, directoryCachePrefix[learner ? 'learning' : 'teaching']);
       }
     },
     [sessionKey, workspaceId, source, learner, cache],

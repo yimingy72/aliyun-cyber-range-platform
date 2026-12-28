@@ -191,7 +191,7 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
             {!action && (!scope || status === '启用' || status === '有效') ? (
               <div className="grid gap-2 rounded-[var(--radius)] border border-border bg-muted/20 p-3.5">
                 <AccountPasswordRecord
-                  key={`${id}:${token}:${canWrite}:${data.updatedAt}:${data.version}`}
+                  key={`${id}:${canWrite}:${data.updatedAt}:${data.version}`}
                   kind={!scope && data.accountLifecycle === 'class_managed' ? 'learner' : 'account'}
                   id={id}
                   token={token}
@@ -545,7 +545,7 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
             <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (passwordOperation.passwordSetAt ?? passwordOperation.updatedAt ?? passwordOperation.createdAt)} />
             {canReadCredential ? (
               <AccountPasswordRecord
-                key={`${passwordOperation.id}:${token}`}
+                key={`${passwordOperation.id}`}
                 kind="identity-operation"
                 id={passwordOperation.id}
                 token={token}

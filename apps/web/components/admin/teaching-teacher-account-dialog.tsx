@@ -176,7 +176,7 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
           <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt)} />
           {canReadCredential ? (
             <AccountPasswordRecord
-              key={`${operation.id}:${token}:${writable}:${workspaceId}`}
+              key={`${operation.id}:${writable}:${workspaceId}`}
               kind="teacher-operation"
               workspaceId={workspaceId}
               id={operation.id}

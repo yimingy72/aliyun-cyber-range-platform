@@ -585,7 +585,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
             请将本页操作编号交给管理员核验。处理后点击“刷新操作状态”查看结果。
           </AdminNotice> : null}
         </> : null}
-        {operation?.state === 'completed' && (operation.allowedActions.viewPassword ?? operation.allowedActions.claimCredential) && !revoked ? <AccountPasswordRecord key={`${operation.id}:${token}:${workspaceId}`} kind="learner-operation" id={operation.id} token={token} workspaceId={workspaceId} automatic hideHeaderClose onDenied={failure => { revoke(failure); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }} /> : null}
+        {operation?.state === 'completed' && (operation.allowedActions.viewPassword ?? operation.allowedActions.claimCredential) && !revoked ? <AccountPasswordRecord key={`${operation.id}:${workspaceId}`} kind="learner-operation" id={operation.id} token={token} workspaceId={workspaceId} automatic hideHeaderClose onDenied={failure => { revoke(failure); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); }} /> : null}
       </div>
     </AdminDialog>
     {draft.confirmation}

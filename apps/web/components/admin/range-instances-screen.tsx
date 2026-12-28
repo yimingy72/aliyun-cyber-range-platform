@@ -577,7 +577,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
       if (!activeToken) return 'unauthorized';
       const job = (await triggerRangeAction(apiBaseUrl, activeToken, instance.id, intent.trigger, intent.key)) as ExtendedProvisionJob | null;
       if (!isCurrent()) return 'stale';
-      screenCache?.invalidate(apiBaseUrl, activeToken, 'range-instances:');
+      screenCache?.invalidate(apiBaseUrl, readAdminSession()?.token ?? tokenRef.current ?? activeToken, 'range-instances:');
       if (!job?.id || job.rangeInstanceId && job.rangeInstanceId !== instance.id) return 'unknown';
       upsertInstanceInSnapshot({ ...instance, status: 'pending_destroy', lastJobId: job.id });
       upsertJobInSnapshot(job);
@@ -1068,7 +1068,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
         </div>
       </section>
 
-      {confirmDestroyTarget ? (
+      {isPageActive && confirmDestroyTarget ? (
         <ConfirmActionDialog
           confirmLabel={confirmDestroyTarget.status === 'destroy_failed' ? '确认重试' : '确认销毁'}
           description={confirmDestroyTarget.status === 'destroy_failed'
