@@ -993,7 +993,7 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
   beforeAll(async () => {
     const url = new URL(databaseUrl!);
     if (url.pathname !== '/ui01_password_test' || !['localhost', '127.0.0.1', '::1', 'r12-postgres', 'teaching-ci-postgres'].includes(url.hostname)) {
-      throw new Error('Bulk integration requires its dedicated local ui01_bulk_password_test database');
+      throw new Error('Bulk integration requires its dedicated local ui01_password_test database');
     }
     server = createServer(async (req, res) => {
       const path = req.url!;

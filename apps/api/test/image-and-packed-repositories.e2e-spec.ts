@@ -47,7 +47,12 @@ describeDb('Packed image migration and process restart in PostgreSQL', () => {
     await prisma.platformUser.deleteMany({ where: { id: source.ownerUserId } });
   });
   afterAll(async () => {
-    await prisma?.$disconnect();
+    if (prisma) {
+      await prisma.packedImageArtifact.deleteMany(); await prisma.billingLedgerResource.deleteMany(); await prisma.platformImageAsset.deleteMany();
+      await prisma.cloudImageSnapshot.deleteMany(); await prisma.rangeInstance.deleteMany();
+      await prisma.platformUser.deleteMany({ where: { id: source.ownerUserId } });
+      await prisma.$disconnect();
+    }
     if (originalCloudKey === undefined) delete process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY; else process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY = originalCloudKey;
     if (originalImageKey === undefined) delete process.env.PLATFORM_IMAGE_SECRET_KEY; else process.env.PLATFORM_IMAGE_SECRET_KEY = originalImageKey;
   });
@@ -212,7 +217,14 @@ describeDb('Packed-image repository in isolated PostgreSQL', () => {
     repository = new PrismaAdminRepository(prisma);
     await prisma.$connect();
   });
-  afterAll(async () => { await prisma?.$disconnect(); });
+  afterAll(async () => {
+    if (prisma) {
+      await prisma.imageImportJob.deleteMany(); await prisma.cloudAccountContext.deleteMany();
+      await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.packedImageArtifact.deleteMany();
+      await prisma.platformUser.deleteMany({ where: { id: 'owner' } });
+      await prisma.$disconnect();
+    }
+  });
   beforeEach(async () => {
     await prisma.imageImportJob.deleteMany(); await prisma.cloudAccountContext.deleteMany();
     await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.packedImageArtifact.deleteMany();
@@ -358,7 +370,13 @@ describeDb('Image tag existing capabilities in isolated PostgreSQL', () => {
     prisma = new PrismaService({ datasources: { db: { url } } }); await prisma.$connect(); repository = new PrismaAdminRepository(prisma);
     service = new ImageCatalogService(repository, { getAccountContext: async () => ({ provider: 'alibaba_cloud', accountUid: '100001', defaultRegion: 'cn-hangzhou' }) } as unknown as SystemConfigService);
   });
-  afterAll(async () => { await prisma?.$disconnect(); });
+  afterAll(async () => {
+    if (prisma) {
+      await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.platformImageTag.deleteMany();
+      await prisma.platformUser.deleteMany({ where: { id: { in: [admin.id, owner.id] } } });
+      await prisma.$disconnect();
+    }
+  });
   beforeEach(async () => {
     await prisma.platformImageAsset.deleteMany(); await prisma.cloudImageSnapshot.deleteMany(); await prisma.platformImageTag.deleteMany();
     await prisma.platformUser.deleteMany({ where: { id: { in: [admin.id, owner.id] } } });

@@ -401,21 +401,57 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         expect(() => sanitizeOpenStackProviderConfig({ ...baseCfg, containerHostPool: { platformSourceCidrs: [badCidr] } })).toThrow(/通配网段|0\.0\.0\.0\/0/);
       }
 
-      // Dynamic /vnc-proxy/* forward_auth (multi-region + fail-closed when whitelist removed or archived)
-      const workspaces: Record<string, { activeCloudAccountContextId: string; provider: string; archivedAt: Date | null }> = { 'ws-m': { activeCloudAccountContextId: 'ctx-a', provider: 'openstack', archivedAt: null } };
-      const contexts: Record<string, { provider: string; cloudWorkspaceId: string; providerConfig: Record<string, unknown> }> = {
-        'ctx-a': { provider: 'openstack', cloudWorkspaceId: 'ws-m', providerConfig: { novncUpstreamUrl: 'http://10.211.55.50:6080' } },
-        'ctx-b': { provider: 'openstack', cloudWorkspaceId: 'ws-m', providerConfig: { novncUpstreamUrl: 'https://novnc-b.example.com:6080' } },
-      };
-      const prisma = { cloudWorkspace: { findUnique: jest.fn(async ({ where }: any) => workspaces[where.id] ?? null) }, cloudAccountContext: { findUnique: jest.fn(async ({ where }: any) => contexts[where.id] ?? null), findFirst: jest.fn(async () => null) } };
-      const vncAuth = new VncProxyAuthService(prisma as never, 'test-vnc-secret-0123456789012345');
-      const ctrl = new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), undefined, undefined, prisma as never, undefined, undefined, vncAuth);
-      const tokB = vncAuth.issueVncProxyToken({ userId: 'u1', workspaceId: 'ws-m', cloudAccountContextId: 'ctx-b', upstreamUrl: 'https://novnc-b.example.com:6080' });
-      const rB = createMockExpressResponse();
-      expect((await ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tokB.token}`, undefined, rB.res)).scheme).toBe('https');
-      expect(rB.headers.get('x-vnc-upstream')).toBe('novnc-b.example.com:6080');
-      contexts['ctx-b'].providerConfig = {};
-      await expect(ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tokB.token}`, undefined, createMockExpressResponse().res)).rejects.toThrow(/白名单|不可用/);
+      // Dynamic /vnc-proxy/* forward_auth (multi-region + forged/mismatch/requireAuth/archived fail-closed)
+      const prevVncUpstream = process.env.OPENSTACK_NOVNC_UPSTREAM;
+      const prevVncRequireAuth = process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+      delete process.env.OPENSTACK_NOVNC_UPSTREAM;
+      delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+      try {
+        const workspaces: Record<string, { activeCloudAccountContextId: string; provider: string; archivedAt: Date | null }> = { 'ws-m': { activeCloudAccountContextId: 'ctx-a', provider: 'openstack', archivedAt: null } };
+        const contexts: Record<string, { provider: string; cloudWorkspaceId: string; providerConfig: Record<string, unknown> }> = {
+          'ctx-a': { provider: 'openstack', cloudWorkspaceId: 'ws-m', providerConfig: { novncUpstreamUrl: 'http://10.211.55.50:6080' } },
+          'ctx-b': { provider: 'openstack', cloudWorkspaceId: 'ws-m', providerConfig: { novncUpstreamUrl: 'https://novnc-b.example.com:6080' } },
+        };
+        const prisma = { cloudWorkspace: { findUnique: jest.fn(async ({ where }: any) => workspaces[where.id] ?? null) }, cloudAccountContext: { findUnique: jest.fn(async ({ where }: any) => contexts[where.id] ?? null), findFirst: jest.fn(async () => null) } };
+        const vncAuth = new VncProxyAuthService(prisma as never, 'test-vnc-secret-0123456789012345');
+        const ctrl = new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), undefined, undefined, prisma as never, undefined, undefined, vncAuth);
+        const tokB = vncAuth.issueVncProxyToken({ userId: 'u1', workspaceId: 'ws-m', cloudAccountContextId: 'ctx-b', upstreamUrl: 'https://novnc-b.example.com:6080' });
+        const rB = createMockExpressResponse();
+        expect((await ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tokB.token}`, undefined, rB.res)).scheme).toBe('https');
+        expect(rB.headers.get('x-vnc-upstream')).toBe('novnc-b.example.com:6080');
+
+        // Whitelist removed -> fail-closed
+        contexts['ctx-b'].providerConfig = {};
+        await expect(ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tokB.token}`, undefined, createMockExpressResponse().res)).rejects.toThrow(/未配置有效的 noVNC 上游白名单|不可用/);
+
+        // (a) Forged cookie signature rejected and must not set X-Vnc-Upstream
+        const rForged = createMockExpressResponse();
+        await expect(ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=vproxy-v1.forged.sig`, undefined, rForged.res)).rejects.toThrow(/无效|已过期/);
+        expect(rForged.headers.get('x-vnc-upstream')).toBeUndefined();
+
+        // (b) Workspace upstream changed/revoked mismatch rejected
+        const tokA = vncAuth.issueVncProxyToken({ userId: 'u1', workspaceId: 'ws-m', cloudAccountContextId: 'ctx-a', upstreamUrl: 'http://10.211.55.50:6080' });
+        contexts['ctx-a'].providerConfig = { novncUpstreamUrl: 'https://other-cluster.example.com:6080' };
+        const rMismatch = createMockExpressResponse();
+        await expect(ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tokA.token}`, undefined, rMismatch.res)).rejects.toThrow(/白名单不一致/);
+        expect(rMismatch.headers.get('x-vnc-upstream')).toBeUndefined();
+
+        // (c) OPENSTACK_VNC_PROXY_REQUIRE_AUTH=true rejects missing cookie
+        process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH = 'true';
+        await expect(ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', undefined, undefined, createMockExpressResponse().res)).rejects.toThrow(/缺失/);
+
+        // (d) Archived workspace fails closed even when static OPENSTACK_NOVNC_UPSTREAM is set
+        contexts['ctx-a'].providerConfig = { novncUpstreamUrl: 'http://10.211.55.50:6080' };
+        delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+        process.env.OPENSTACK_NOVNC_UPSTREAM = 'host.docker.internal:6080';
+        workspaces['ws-m'].archivedAt = new Date();
+        await expect(ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tokA.token}`, undefined, createMockExpressResponse().res)).rejects.toThrow(/未配置有效的 noVNC 上游白名单|不可用/);
+      } finally {
+        if (prevVncUpstream === undefined) delete process.env.OPENSTACK_NOVNC_UPSTREAM;
+        else process.env.OPENSTACK_NOVNC_UPSTREAM = prevVncUpstream;
+        if (prevVncRequireAuth === undefined) delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
+        else process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH = prevVncRequireAuth;
+      }
 
       // WAN timeouts & idempotent Docker mTLS retry (GET /_ping & /images/create retry; POST /containers/create NEVER retries)
       expect(resolveDockerApiTimeoutMs()).toBeGreaterThan(0);

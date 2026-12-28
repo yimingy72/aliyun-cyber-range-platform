@@ -72,6 +72,11 @@ isolated('Tencent account persistence (isolated PostgreSQL)', () => {
   });
   afterEach(() => { jest.restoreAllMocks(); });
   afterAll(async () => {
+    await prisma.cloudWorkspace.upsert({
+      where: { id: 'legacy-unbound' },
+      update: {},
+      create: { id: 'legacy-unbound', provider: 'alibaba_cloud', accountUid: null, displayName: '历史未绑定来源', isReadOnly: true },
+    });
     await prisma.$disconnect();
     if (priorKey === undefined) delete process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY;
     else process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY = priorKey;
@@ -113,7 +118,7 @@ const describeDb = url ? describe : describe.skip;
 
 describeDb('OSS binding terminal CAS in isolated PostgreSQL', () => {
   // describe.skip still executes this factory, so the client must stay lazy: a
-  // missing OSS_BINDING_TEST_DATABASE_URL has to skip the suite, not crash it.
+  // missing BILLING_TEST_DATABASE_URL has to skip the suite, not crash it.
   let prisma: PrismaService;
   let repository: PrismaAdminRepository;
   const scope = { cloudWorkspaceId: 'oss-binding-cas-space', provider: 'alibaba_cloud' as const, accountUid: '100001' };

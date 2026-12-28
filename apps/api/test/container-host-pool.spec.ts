@@ -755,7 +755,6 @@ describe('ContainerHostPoolService', () => {
         driver,
         (h) => {
           const c = createFakeDockerClient(h.hostKey).client;
-          c.ping = jest.fn(async () => h.hostKey !== 'stale-01');
           c.pullImage = jest.fn(async (img) => { events.push(`pull:${img}`); if (failPull) { failPull = false; throw new Error('manifest unknown'); } return { image: img, statusLines: [] }; });
           return c;
         },
@@ -765,7 +764,7 @@ describe('ContainerHostPoolService', () => {
       await runInCloudWorkspace(OS_SCOPE, async () => {
         await expect(pool.scheduleSingleContainer({ singleInstanceId: 'c-fail', ownerId: 'u1', node: baseSingleNode })).rejects.toThrow('manifest unknown');
         expect(events.indexOf('db:pool-r-single-001:ready')).toBeLessThan(events.findIndex((e) => e.startsWith('pull:')));
-        // Concurrent launches reuse persisted host & single-flight
+        // Reuse already-persisted ready host without cold-booting a second VM
         const [d1, d2] = await Promise.all([
           pool.scheduleSingleContainer({ singleInstanceId: 'c-ok1', ownerId: 'u1', node: baseSingleNode }),
           pool.scheduleSingleContainer({ singleInstanceId: 'c-ok2', ownerId: 'u2', node: baseSingleNode }),
@@ -773,6 +772,97 @@ describe('ContainerHostPoolService', () => {
         expect(provisions).toBe(1);
         expect(d1.hostKey).toBe(d2.hostKey);
       });
+
+      // P1-4: fresh pool with stale-01 (async ping() -> false) strictly single-flights concurrent cold boots
+      let sfProvisions = 0;
+      const sfDriver: OpenStackContainerHostDriver = {
+        provisionWarmHost: jest.fn(async (req: ProvisionWarmHostRequest) => {
+          sfProvisions += 1;
+          await new Promise((r) => setTimeout(r, 25));
+          return mkHost(req.hostKey, 'shared_single', { instanceId: `srv-sf-${sfProvisions}`, poolId: 'pool-sf', role: req.role });
+        }),
+        destroyHost: jest.fn(async () => undefined),
+        attachPortToHost: jest.fn(), detachPortFromHost: jest.fn(),
+      };
+      const sfPool = new ContainerHostPoolService(
+        { poolId: 'pool-sf', minWarmHosts: 0, maxPoolHosts: 5, idleTtlMs: 600_000, maxSingleContainersPerHost: 8 },
+        sfDriver,
+        (h) => {
+          const c = createFakeDockerClient(h.hostKey).client;
+          c.ping = jest.fn(async () => { await new Promise((r) => setTimeout(r, 10)); return h.hostKey !== 'stale-01'; });
+          return c;
+        },
+      );
+      sfPool.registerHost(mkHost('stale-01', 'shared_single', { poolId: 'pool-sf' }));
+      const [sf1, sf2] = await Promise.all([
+        sfPool.scheduleSingleContainer({ singleInstanceId: 'sf-1', ownerId: 'u1', node: baseSingleNode }),
+        sfPool.scheduleSingleContainer({ singleInstanceId: 'sf-2', ownerId: 'u2', node: baseSingleNode }),
+      ]);
+      expect(sfProvisions).toBe(1);
+      expect(sf1.hostKey).toBe(sf2.hostKey);
+      expect(sf1.hostKey).not.toBe('stale-01');
+
+      // P1-2: observer notifications across destroyRangeContainers, rollbackRangeLease (ok + failed destroy) & plain/tiered reconcileIdlePool
+      const destroyedKeys: string[] = [];
+      const failedCalls: Array<{ hostKey: string; cleanedUp: boolean }> = [];
+      const baseTime = new Date('2026-12-15T00:00:00Z');
+      let failNextDestroy = false;
+      let failCreateCtr = false;
+      const obsDriver: OpenStackContainerHostDriver = {
+        provisionWarmHost: jest.fn(),
+        destroyHost: jest.fn(async () => { if (failNextDestroy) { failNextDestroy = false; throw new Error('Nova 503'); } }),
+        attachPortToHost: jest.fn(async (_id, portId) => ({ portId, macAddress: 'fa:16:3e:00:00:01', linuxInterfaceName: 'eth1' })),
+        detachPortFromHost: jest.fn(async () => undefined),
+      };
+      const makeObsDocker = (hostKey: string) => {
+        const c = createFakeDockerClient(hostKey).client;
+        const origCreate = c.createContainer;
+        c.createContainer = jest.fn(async (opts) => { if (failCreateCtr) throw new Error('container create boom'); return origCreate(opts); });
+        return c;
+      };
+      const obsPool = new ContainerHostPoolService(
+        { poolId: 'pool-p12', minWarmHosts: 0, maxPoolHosts: 10, idleTtlMs: 60_000, maxSingleContainersPerHost: 8 },
+        obsDriver,
+        (h) => makeObsDocker(h.hostKey),
+        () => baseTime,
+      );
+      obsPool.setHostLifecycleObserver({
+        onHostDestroyed: async (hostKey) => { destroyedKeys.push(hostKey); },
+        onHostProvisionFailed: async (host, info) => { failedCalls.push({ hostKey: host.hostKey, cleanedUp: info.cleanedUp }); },
+      });
+      const zones = [{ zoneKey: 'dmz', cidr: '192.168.10.0/24', gatewayIp: '192.168.10.1' }];
+      const rangeNodes: OpenStackContainerNodeSpec[] = [{ nodeKey: 'web', name: 'web', image: 'nginx:alpine', zoneKey: 'dmz', fixedIp: '192.168.10.20', subnetCidr: '192.168.10.0/24' }];
+      const precreated = { dmz: { zoneKey: 'dmz', portId: 'p-1', macAddress: 'fa:16:3e:00:00:01', networkId: 'n-1', subnetId: 's-1', noFixedIp: true as const } };
+
+      obsPool.registerHost(mkHost('warm-range-ok', 'warm', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId }));
+      await obsPool.leaseHostForRange({ rangeInstanceId: 'range-ok', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, networkZones: zones, containerNodes: rangeNodes, precreatedHostZonePorts: precreated });
+      await obsPool.destroyRangeContainers('range-ok');
+      expect(destroyedKeys).toContain('warm-range-ok');
+
+      failCreateCtr = true;
+      obsPool.registerHost(mkHost('warm-rb-ok', 'warm', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId }));
+      await expect(obsPool.leaseHostForRange({ rangeInstanceId: 'range-rb-ok', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, networkZones: zones, containerNodes: rangeNodes, precreatedHostZonePorts: precreated })).rejects.toThrow('container create boom');
+      expect(destroyedKeys).toContain('warm-rb-ok');
+
+      obsPool.registerHost(mkHost('warm-rb-fail', 'warm', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId }));
+      failNextDestroy = true;
+      await expect(obsPool.leaseHostForRange({ rangeInstanceId: 'range-rb-fail', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, networkZones: zones, containerNodes: rangeNodes, precreatedHostZonePorts: precreated })).rejects.toThrow('container create boom');
+      expect(failedCalls).toContainEqual({ hostKey: 'warm-rb-fail', cleanedUp: false });
+
+      obsPool.registerHost(mkHost('warm-idle-plain', 'warm', { createdAt: baseTime.toISOString(), lastUsedAt: baseTime.toISOString() }));
+      await obsPool.reconcileIdlePool(new Date(baseTime.getTime() + 120_000));
+      expect(destroyedKeys).toContain('warm-idle-plain');
+
+      const tieredPool = new ContainerHostPoolService(
+        { poolId: 'pool-tiered', minWarmHosts: 0, maxPoolHosts: 5, idleTtlMs: 60_000, maxSingleContainersPerHost: 8, warmTiers: [{ tierKey: 'small', flavorName: 'cr.2c2g', vcpus: 2, memoryMb: 2048, diskGb: 20, minWarmCount: 0 }] },
+        obsDriver,
+        (h) => createFakeDockerClient(h.hostKey).client,
+        () => baseTime,
+      );
+      tieredPool.setHostLifecycleObserver({ onHostDestroyed: async (hostKey) => { destroyedKeys.push(hostKey); } });
+      tieredPool.registerHost(mkHost('warm-idle-tiered', 'warm', { flavorTierKey: 'small', createdAt: baseTime.toISOString(), lastUsedAt: baseTime.toISOString() }));
+      await tieredPool.reconcileIdlePool(new Date(baseTime.getTime() + 120_000));
+      expect(destroyedKeys).toContain('warm-idle-tiered');
 
       // Failed DB hostKey is reserved rather than registered on hydration
       const reserved: string[] = [];
@@ -839,15 +929,48 @@ describe('ContainerHostPoolService', () => {
       // /0 wildcard CIDR rejected
       await expect(driver.provisionWarmHost({ poolId: 'p1', hostKey: 'h-bad', role: 'shared_single', usernsRemapRequired: true, dockerMtu: 1450, metadata: {}, infrastructure: { ...baseInfra, externalPlatformMode: true, externalNetworkId: 'ext-1', controlPlaneCidrs: ['10.0.0.0/0'], platformSourceCidrs: ['10.0.0.0/0'] } })).rejects.toThrow(/\/0|wildcard/i);
 
-      // Concurrent auto-init single-flight + SG rollback
+      // Concurrent auto-init single-flight, SG rule failure rollback, SG reconciliation & router interface attachment
       const merged = mergeWorkspaceContainerHostInfrastructure(undefined, { defaultZoneId: 'nova', providerConfig: { authUrl: 'https://k.example.com:5000/v3', authType: 'application_credential', containerHostPool: { externalPlatformMode: true, platformSourceCidrs: ['203.0.113.10/32'], bootstrapEndpointUrl: 'https://p.example.com/api/internal/openstack/container-hosts/bootstrap-tls' } } });
-      const autoInfra: PoolInfrastructureContract = { ...merged.infrastructure, managementNetworkId: '', managementSubnetId: '', managementSecurityGroupId: '', dockerTlsCaCertPem: DUMMY_CA, goldenImageId: 'img-1', externalNetworkId: 'ext-1' };
+      const autoInfra: PoolInfrastructureContract = { ...merged.infrastructure, managementNetworkId: '', managementSubnetId: '', managementSecurityGroupId: '', dockerTlsCaCertPem: DUMMY_CA, goldenImageId: 'img-1', externalNetworkId: 'ext-1', singleContainerProxyPortMin: 30000, singleContainerProxyPortMax: 44999, controlPlaneCidrs: ['203.0.113.10/32'] };
       const createNet = jest.fn(async () => { await new Promise((r) => setTimeout(r, 15)); return { id: 'net-a', name: 'cr-chost-mgmt-net' }; });
       const concClient = { listNetworks: jest.fn(async () => []), createNetwork: createNet, listSubnets: jest.fn(async () => []), createSubnet: jest.fn(async () => ({ id: 'sub-a', name: 'cr-chost-mgmt-subnet', cidr: '10.240.0.0/24' })), listRouters: jest.fn(async () => [{ id: 'rtr-1', name: 'cr-chost-mgmt-router', externalGatewayInfo: { networkId: 'ext-1' } }]), createRouter: jest.fn(), listPorts: jest.fn(async () => []), addRouterInterface: jest.fn(async () => undefined), listSecurityGroups: jest.fn(async () => []), createSecurityGroup: jest.fn(async () => ({ id: 'sg-a', name: 'cr-chost-mgmt-sg', securityGroupRules: [] })), createSecurityGroupRule: jest.fn(async () => ({})), deleteSecurityGroup: jest.fn(async () => undefined) } as unknown as OpenStackClient;
       const autoDriver = new RealOpenStackContainerHostDriver(undefined, async () => concClient);
       const ensureFn = (autoDriver as any).ensureContainerHostInfrastructure.bind(autoDriver);
       const [r1, r2] = await Promise.all([ensureFn(concClient, autoInfra, undefined, 'RegionOne', 'ws-lk'), ensureFn(concClient, autoInfra, undefined, 'RegionOne', 'ws-lk')]);
       expect(r1.managementNetworkId).toBe('net-a'); expect(r2.managementNetworkId).toBe('net-a'); expect(createNet).toHaveBeenCalledTimes(1);
+
+      // SG rule quota failure rolls back newly created empty SG
+      const deleteSecurityGroup = jest.fn(async () => undefined);
+      const rollbackClient = {
+        ...concClient,
+        listNetworks: jest.fn(async () => [{ id: 'net-existing', name: 'cr-chost-mgmt-net' }]),
+        listSubnets: jest.fn(async () => [{ id: 'sub-existing', name: 'cr-chost-mgmt-subnet', cidr: '10.240.0.0/24', ipVersion: 4 }]),
+        listSecurityGroups: jest.fn(async () => []),
+        createSecurityGroup: jest.fn(async () => ({ id: 'sg-orphan', name: 'cr-chost-mgmt-sg', securityGroupRules: [] })),
+        createSecurityGroupRule: jest.fn(async () => { throw new Error('Neutron quota exceeded'); }),
+        deleteSecurityGroup,
+      } as unknown as OpenStackClient;
+      await expect(ensureFn(rollbackClient, autoInfra, undefined, 'RegionOne', 'ws-rb')).rejects.toThrow(/quota/i);
+      expect(deleteSecurityGroup).toHaveBeenCalledWith('sg-orphan', { ignoreNotFound: true, regionId: 'RegionOne' });
+
+      // Existing SG missing 30000-44999 gets reconciled without duplicating 2376, and unattached subnet gets router attached
+      const reconcileRuleCalls: Array<Record<string, unknown>> = [];
+      const attachPreRouter = jest.fn(async () => undefined);
+      const reuseClient = {
+        listNetworks: jest.fn(async () => [{ id: 'net-pre', name: 'cr-chost-mgmt-net' }]),
+        listSubnets: jest.fn(async () => [{ id: 'sub-pre', name: 'cr-chost-mgmt-subnet', cidr: '10.240.0.0/24', ipVersion: 4 }]),
+        listRouters: jest.fn(async () => [{ id: 'rtr-pre', name: 'cr-chost-mgmt-router', externalGatewayInfo: { networkId: 'ext-1' } }]),
+        createRouter: jest.fn(),
+        listPorts: jest.fn(async () => []),
+        addRouterInterface: attachPreRouter,
+        listSecurityGroups: jest.fn(async () => [{ id: 'sg-pre', name: 'cr-chost-mgmt-sg', securityGroupRules: [{ direction: 'ingress', protocol: 'tcp', port_range_min: 2376, port_range_max: 2376, remote_ip_prefix: '203.0.113.10/32' }] }]),
+        createSecurityGroupRule: jest.fn(async (input: Record<string, unknown>) => { reconcileRuleCalls.push(input); return {}; }),
+      } as unknown as OpenStackClient;
+      const resReuse = await ensureFn(reuseClient, autoInfra, undefined, 'RegionOne', 'ws-reuse');
+      expect(resReuse.managementSecurityGroupId).toBe('sg-pre');
+      expect(attachPreRouter).toHaveBeenCalledWith('rtr-pre', { subnetId: 'sub-pre' }, 'RegionOne');
+      expect(reconcileRuleCalls).toHaveLength(1);
+      expect(reconcileRuleCalls[0]).toMatchObject({ securityGroupId: 'sg-pre', portRangeMin: 30000, portRangeMax: 44999, remoteIpPrefix: '203.0.113.10/32' });
     });
   });
 });
