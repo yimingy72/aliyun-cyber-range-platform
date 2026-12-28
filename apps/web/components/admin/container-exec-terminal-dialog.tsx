@@ -94,9 +94,12 @@ export function ContainerExecTerminalDialog({
   const wsRef = useRef<WebSocket | null>(null);
   const terminalFocusRef = useRef<(() => void) | null>(null);
   const connectionStateRef = useRef<ConnectionState>('connecting');
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const hasToken = Boolean(token);
 
   useEffect(() => {
-    if (!open || !mountNode || !token || !instanceId) return;
+    if (!open || !mountNode || !hasToken || !instanceId) return;
 
     let cancelled = false;
     let state: ConnectionState = 'connecting';
@@ -271,9 +274,13 @@ export function ContainerExecTerminalDialog({
         };
 
         try {
+          const activeToken = tokenRef.current;
+          if (!activeToken) {
+            throw new Error('登录状态已失效，请重新登录。');
+          }
           const issued = await issueOpenStackContainerExecToken(
             apiBaseUrl,
-            token,
+            activeToken,
             instanceId,
             {
               ...(nodeKey ? { nodeKey } : {}),
@@ -427,7 +434,7 @@ export function ContainerExecTerminalDialog({
         cleanupTerminal = null;
       }
     };
-  }, [open, mountNode, apiBaseUrl, token, instanceId, nodeKey, execTokenPath]);
+  }, [open, mountNode, apiBaseUrl, hasToken, instanceId, nodeKey, execTokenPath]);
 
   return (
     <AdminDialog

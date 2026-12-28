@@ -18,35 +18,47 @@ export function WorkspaceRangeReleaseDialog({ apiBaseUrl, token, workspaceId, ra
   const [key] = useState(() => createClientUuid());
   const url = `${apiBaseUrl}/admin/ranges/${encodeURIComponent(rangeId)}/delegated-release`;
   const flight = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const tokenRef = useRef(token); tokenRef.current = token;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      flight.current?.abort();
+    };
+  }, []);
   useEffect(() => {
     const controller = new AbortController(); setError(''); setChallenge(null);
     async function preview() {
-      const headers = new Headers(createAdminHeaders(token, workspaceId)); headers.set('x-idempotency-key', key);
+      const headers = new Headers(createAdminHeaders(tokenRef.current, workspaceId)); headers.set('x-idempotency-key', key);
       try {
         await readJson(await fetch(url, { method: 'POST', headers, body: '{}', signal: controller.signal }));
-        if (!controller.signal.aborted) setError('上次请求已有回执，请返回实例核对。');
+        if (!controller.signal.aborted && mountedRef.current) setError('上次请求已有回执，请返回实例核对。');
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !mountedRef.current) return;
         const data = failure instanceof AdminApiError && failure.status === 409 ? failure.details as Challenge : null;
         if (data?.code === 'CONFIRMATION_REQUIRED' && data.idempotencyKey === key && data.confirmationId && data.summary?.rangeInstanceId === rangeId
           && data.summary.hostCount > 0 && data.summary.resourceCount >= data.summary.hostCount) setChallenge(data);
         else setError(failure instanceof Error ? failure.message : '暂时无法核对原编排。');
       }
     }
-    void preview(); return () => { controller.abort(); flight.current?.abort(); };
-  }, [url, token, workspaceId, rangeId, key, revision]);
+    void preview(); return () => { controller.abort(); };
+  }, [url, workspaceId, rangeId, key, revision]);
   async function confirm() {
     if (!challenge || flight.current) return;
     const controller = new AbortController(); flight.current = controller; setPending(true); setError('');
-    const headers = new Headers(createAdminHeaders(token, workspaceId)); headers.set('x-idempotency-key', key); headers.set('x-confirmation-id', challenge.confirmationId);
+    const headers = new Headers(createAdminHeaders(tokenRef.current, workspaceId)); headers.set('x-idempotency-key', key); headers.set('x-confirmation-id', challenge.confirmationId);
     try {
       const reply = await readJson<{ jobId?: string; result?: { jobId?: string } }>(await fetch(url, { method: 'POST', headers, body: '{}', signal: controller.signal }));
       const jobId = reply.jobId ?? reply.result?.jobId;
       if (!jobId) throw new Error('原请求结果待核对，请查看实例作业。');
-      if (!controller.signal.aborted) onAccepted(jobId);
+      if (!controller.signal.aborted && mountedRef.current) onAccepted(jobId);
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '原请求结果待核对。');
-    } finally { if (!controller.signal.aborted) { flight.current = null; setPending(false); } }
+      if (!controller.signal.aborted && mountedRef.current) setError(failure instanceof Error ? failure.message : '原请求结果待核对。');
+    } finally {
+      if (flight.current === controller) flight.current = null;
+      if (mountedRef.current) setPending(false);
+    }
   }
   return <AdminDialog open size="compact" title="回收整套编排" returnFocusId="workspace-range-release" pending={pending} onOpenChange={open => { if (!open) onClose(); }} footer={<>
     <Button variant="outline" disabled={pending} onClick={onClose}>取消</Button>

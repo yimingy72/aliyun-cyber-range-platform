@@ -69,29 +69,40 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
   const operationId = useRef(initialOperation?.id ?? null);
   const originalSubmission = useRef<{ userId: string; action: TeachingLearnerAccountAction;
     input: { operationId: string; expectedVersion: number; password?: string } } | null>(null);
-  const request = useRef<AbortController | null>(null);
+  const readRequest = useRef<AbortController | null>(null);
+  const mutationRequest = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const tokenRef = useRef(token); tokenRef.current = token;
   const notified = useRef<string | null>(null);
   const isPasswordResetFlow = !initialOperation && action === 'resetPassword';
   const passwordError = validateCustomPassword(password);
   const draft = useAccountDraft(Boolean(password) && (!operationId.current || Boolean(operation?.credentialRecoveryRequired)), onClose);
-  useEffect(() => () => { request.current?.abort(); originalSubmission.current = null; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readRequest.current?.abort();
+      mutationRequest.current?.abort();
+      originalSubmission.current = null;
+    };
+  }, []);
   const loadActions = useCallback(async () => {
     if (!learner || initialOperation) return;
     const controller = new AbortController();
-    request.current?.abort(); request.current = controller;
+    readRequest.current?.abort(); readRequest.current = controller;
     setLoading(true); setCapabilities(null); setError(null);
     try {
-      const result = await fetchTeachingLearnerAccountActions(base, token, learner.id, { workspaceId, signal: controller.signal });
-      if (!controller.signal.aborted) setCapabilities(result);
+      const result = await fetchTeachingLearnerAccountActions(base, tokenRef.current, learner.id, { workspaceId, signal: controller.signal });
+      if (!controller.signal.aborted && mountedRef.current) setCapabilities(result);
     } catch (failure) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && mountedRef.current) {
         if (failure instanceof AdminApiError && [401, 403].includes(failure.status)) {
           setPassword(''); setRevoked(true); onRevoked?.();
         }
         setError(teachingErrorMessage(failure instanceof Error ? failure.message : '账号能力核验失败，请重新核验。', isPlatformAdmin));
       }
-    } finally { if (!controller.signal.aborted) setLoading(false); }
-  }, [base, token, learner?.id, workspaceId, initialOperation, isPlatformAdmin]);
+    } finally { if (readRequest.current === controller) readRequest.current = null; if (mountedRef.current && !controller.signal.aborted) setLoading(false); }
+  }, [base, learner?.id, workspaceId, initialOperation, isPlatformAdmin]);
   useEffect(() => { void loadActions(); }, [loadActions]);
 
   function remember(id: string, keep = true) {
@@ -121,23 +132,23 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
 
   async function run(task: (signal: AbortSignal) => Promise<TeachingLearnerOperation>, submitting = false) {
     if (busy || revoked) return;
-    const controller = new AbortController(); request.current?.abort(); request.current = controller;
+    const controller = new AbortController(); mutationRequest.current?.abort(); mutationRequest.current = controller;
     setBusy(true); setError(null);
     try {
       const result = await task(controller.signal);
-      if (!controller.signal.aborted) await apply(result);
+      if (!controller.signal.aborted && mountedRef.current) await apply(result);
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !mountedRef.current) return;
       revoke(failure);
       if (!submitting && failure instanceof AdminApiError && failure.status === 404 && originalSubmission.current) {
         setUnconfirmed(true); setCanResendOriginal(true);
       }
       if (submitting && operationId.current && !(failure instanceof AdminApiError && [401, 403].includes(failure.status))) {
         try {
-          const result = await fetchTeachingLearnerOperation(base, token, operationId.current, { workspaceId, signal: controller.signal });
-          if (!controller.signal.aborted) { await apply(result); return; }
+          const result = await fetchTeachingLearnerOperation(base, tokenRef.current, operationId.current, { workspaceId, signal: controller.signal });
+          if (!controller.signal.aborted && mountedRef.current) { await apply(result); return; }
         } catch (lookupFailure) {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || !mountedRef.current) return;
           revoke(lookupFailure);
           const details = failure instanceof AdminApiError && failure.details && typeof failure.details === 'object'
             ? failure.details as Record<string, unknown> : null;
@@ -151,8 +162,11 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
           }
         }
       }
-      if (!controller.signal.aborted) setError(teachingErrorMessage(failure instanceof Error ? failure.message : '操作结果尚未确认，请核验原操作。', isPlatformAdmin));
-    } finally { if (!controller.signal.aborted) setBusy(false); }
+      if (!controller.signal.aborted && mountedRef.current) setError(teachingErrorMessage(failure instanceof Error ? failure.message : '操作结果尚未确认，请核验原操作。', isPlatformAdmin));
+    } finally {
+      if (mutationRequest.current === controller) mutationRequest.current = null;
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   async function submit() {
@@ -180,9 +194,9 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
     const submission = originalSubmission.current;
     if (!submission) return Promise.reject(new Error('原请求内容已清除，请核验服务端原操作。'));
     const { userId, action: originalAction, input } = submission;
-    if (originalAction === 'delete') return deleteTeachingLearnerAccount(base, token, userId, input, { workspaceId, signal });
-    if (originalAction === 'resetPassword') return resetTeachingLearnerPassword(base, token, userId, input, { workspaceId, signal });
-    return updateTeachingLearnerAccountStatus(base, token, userId, { ...input, status: originalAction === 'enable' ? 'active' : 'disabled' }, { workspaceId, signal });
+    if (originalAction === 'delete') return deleteTeachingLearnerAccount(base, tokenRef.current, userId, input, { workspaceId, signal });
+    if (originalAction === 'resetPassword') return resetTeachingLearnerPassword(base, tokenRef.current, userId, input, { workspaceId, signal });
+    return updateTeachingLearnerAccountStatus(base, tokenRef.current, userId, { ...input, status: originalAction === 'enable' ? 'active' : 'disabled' }, { workspaceId, signal });
   }
 
   const pollCallbacks = useRef({ apply, revoke });
@@ -198,7 +212,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
     if (!isPollingReset || !operation) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void fetchTeachingLearnerOperation(base, token, operation.id, { workspaceId, signal: controller.signal })
+      void fetchTeachingLearnerOperation(base, tokenRef.current, operation.id, { workspaceId, signal: controller.signal })
         .then(async result => {
           if (controller.signal.aborted) return;
           await pollCallbacks.current.apply(result);
@@ -212,7 +226,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
         });
     }, 1500);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [isPollingReset, operation?.id, operation?.state, operation?.updatedAt, base, token, workspaceId, isPlatformAdmin, poll]);
+  }, [isPollingReset, operation?.id, operation?.state, operation?.updatedAt, base, workspaceId, isPlatformAdmin, poll]);
 
   const createReconciliation = operation?.type === 'learner_create' && Boolean(operation?.requiresReview);
   const currentClass = learner?.classes.find(item => item.current !== false && !item.removedAt);
@@ -317,7 +331,7 @@ export function TeachingLearnerAccountDialog({ learner, action = 'disable', init
                   <PasswordResetSuccessHeader timestamp={canViewResetPassword ? undefined : (operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt)} />
                   {canViewResetPassword ? (
                     <AccountPasswordRecord
-                      key={`${operation.id}:${token}:${workspaceId}`}
+                      key={`${operation.id}:${workspaceId}`}
                       kind="learner-operation"
                       id={operation.id}
                       token={token}

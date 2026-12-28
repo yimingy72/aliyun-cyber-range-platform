@@ -40,7 +40,7 @@ const outcomes = { create: ['可创建', 'success'], already_enrolled: ['已在�
 export function TeachingImportScreen() {
   const context = useTeachingWorkspaceScope();
   const params = useSearchParams();
-  const identity = JSON.stringify([context.session.token, context.source, context.profile?.id, context.profile?.role, context.profile?.permissions, context.workspace?.id, context.workspace?.isReadOnly, context.canLoad]);
+  const identity = JSON.stringify([context.session.sessionGeneration ?? 0, context.source, context.profile?.id, context.profile?.role, context.profile?.permissions, context.workspace?.id, context.workspace?.isReadOnly, context.canLoad]);
   return <TeachingImportContent key={`${identity}:${params.get('classId') ?? ''}`} context={context}
     fixedClassId={params.get('classId') ?? ''} returnTo={teachingReturnPath(params.get('returnTo'), 'learners')} />;
 }

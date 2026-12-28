@@ -1473,6 +1473,17 @@ function formatContainerEnvLines(env?: Record<string, string>) {
     .join('\n');
 }
 
+function parseContainerEnvLines(raw: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq > 0) env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+  }
+  return env;
+}
+
 function ContainerPropertyFields({
   selectedNode,
   allNodes,
@@ -1492,9 +1503,16 @@ function ContainerPropertyFields({
   const currentSwitch = switches.find(sw => sw.id === selectedNode.switchId || sw.zoneKey === selectedNode.zoneKey) ?? null;
   const ports = selectedNode.ports ?? [];
   const [rawEnvText, setRawEnvText] = useState(() => formatContainerEnvLines(selectedNode.env));
+  const prevNodeIdRef = useRef(selectedNode.id);
   useEffect(() => {
-    setRawEnvText(formatContainerEnvLines(selectedNode.env));
-  }, [selectedNode.id]);
+    const nodeChanged = prevNodeIdRef.current !== selectedNode.id;
+    prevNodeIdRef.current = selectedNode.id;
+    setRawEnvText((current) =>
+      !nodeChanged && JSON.stringify(parseContainerEnvLines(current)) === JSON.stringify(selectedNode.env ?? {})
+        ? current
+        : formatContainerEnvLines(selectedNode.env),
+    );
+  }, [selectedNode.id, selectedNode.env]);
   const publicAccess = selectedNode.publicAccess ?? { mode: 'none' as const };
   const containerImageOptions = buildContainerImageSelectOptions(openStackContainerImages, selectedNode.image);
   const hasContainerImages = containerImageOptions.length > 0;
@@ -1740,14 +1758,7 @@ function ContainerPropertyFields({
             onChange={event => {
               const nextRaw = event.target.value;
               setRawEnvText(nextRaw);
-              const env: Record<string, string> = {};
-              for (const line of nextRaw.split('\n')) {
-                const trimmed = line.trim();
-                if (!trimmed) continue;
-                const eq = trimmed.indexOf('=');
-                if (eq > 0) env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-              }
-              onUpdateNode(selectedNode.id, { ...selectedNode, env });
+              onUpdateNode(selectedNode.id, { ...selectedNode, env: parseContainerEnvLines(nextRaw) });
             }}
           />
         </PropertyField>

@@ -565,7 +565,7 @@ export function ImageCenterScreen(props: ImageCenterScreenProps) {
 function ImageCenterScreenRoute({ apiBaseUrl = 'http://localhost:3001', query }: ImageCenterScreenProps & { query: AdminRouteQuery }) {
   const current = useCloudWorkspace();
   const session = useAdminSession();
-  const permissionScope = JSON.stringify([session.token, session.profile]);
+  const permissionScope = JSON.stringify([session.sessionGeneration ?? 0, session.profile]);
   const resourceScope = `${query.get('creator') === 'me' ? 'me' : ''}:${query.get('assetId') ?? ''}`;
   return <CloudImageCenterScreen key={`${current?.workspace?.id ?? 'legacy'}:${permissionScope}:${resourceScope}`} apiBaseUrl={apiBaseUrl} query={query} />;
 }
@@ -2281,7 +2281,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             )
           } />
         <WorkbenchResourceContext />
-        {isPageActive && canReadPrivateImages && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.token}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} canVerifyImages={canWriteImages} /> : null}
+        {isPageActive && canReadPrivateImages && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.sessionGeneration ?? 0}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} canVerifyImages={canWriteImages} /> : null}
         {isPageActive ? <AdminActionNotice message={imageImportSuccessMessage || null} tone="info" onDismiss={() => setImageImportSuccessMessage('')} /> : null}
 
         <AdminListToolbar
@@ -2592,7 +2592,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
           </TabsContent>
         </AdminListToolbar>
 
-          {collectDraft ? (
+          {isPageActive && collectDraft ? (
             <AdminDialog open title="收录到平台" size="compact"
               pending={pendingActionKeys.includes(`collect:${collectDraft.snapshot.id}`)}
               onOpenChange={open => { if (!open && !collectSubmittingRef.current) setCollectDraft(null); }}
@@ -2625,7 +2625,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             </AdminDialog>
           ) : null}
 
-          {tagManagerOpen && canManageCloud ? (
+          {isPageActive && tagManagerOpen && canManageCloud ? (
             <AdminDialog
               open
               title={deletingTag ? '确认删除镜像标签' : '管理镜像标签'}
@@ -2648,7 +2648,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             </AdminDialog>
           ) : null}
 
-          {imageImportDraft ? (
+          {isPageActive && imageImportDraft ? (
             <ImageCenterDialog
               size={isOpenStack ? 'wide' : 'standard'}
               footer={
@@ -2827,12 +2827,12 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             </ImageCenterDialog>
           ) : null}
 
-          {renamingAsset ? <ImageRenameDialog name={renameDraft} onChange={setRenameDraft}
+          {isPageActive && renamingAsset ? <ImageRenameDialog name={renameDraft} onChange={setRenameDraft}
             returnFocusId={`platform-image-actions-${renamingAsset.id}`}
             pending={pendingActionKeys.includes(`rename:platform:${renamingAsset.id}`)} error={actionErrorMessage}
             onClose={closeRenameDialog} onSave={() => void handleRenamePlatformAsset()} /> : null}
 
-          {confirmState?.type === 'unpublish-platform' ? (
+          {isPageActive && confirmState?.type === 'unpublish-platform' ? (
             <AdminConfirmationDialog
               confirmLabel="确认回退为私有"
               description={`从平台列表移除“${confirmState.asset.displayName}”，仍保留在我的镜像。`}
@@ -2844,7 +2844,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             />
           ) : null}
 
-          {confirmState?.type === 'remove-platform' ? (
+          {isPageActive && confirmState?.type === 'remove-platform' ? (
             <AdminConfirmationDialog
               confirmLabel={confirmState.asset.sourceScope === 'public' ? '确认移除' : '确认删除'}
               description={confirmState.asset.sourceScope === 'public'
@@ -2860,7 +2860,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             />
           ) : null}
 
-          {confirmState?.type === 'remove-container' ? (
+          {isPageActive && confirmState?.type === 'remove-container' ? (
             <AdminConfirmationDialog
               confirmLabel="确认删除"
               description={`移出“${confirmState.asset.displayName}”收录，不删除原仓库镜像。`}
@@ -2872,7 +2872,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             />
           ) : null}
 
-          {confirmState?.type === 'delete-custom' ? (
+          {isPageActive && confirmState?.type === 'delete-custom' ? (
             <AdminDialog
               description={`镜像：${confirmState.snapshot.sourceImageName}（${confirmState.snapshot.imageId}）。${confirmState.snapshot.status === 'Deleted' ? '云镜像已删除，快照需单独回收。' : '删除后不可恢复。'}`}
               open
@@ -2903,7 +2903,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
               {actionErrorMessage ? <AdminNotice tone="error" className="mt-3">{actionErrorMessage}</AdminNotice> : null}
             </AdminDialog>
           ) : null}
-          {editingGlanceAsset && isOpenStack && session.token ? (
+          {isPageActive && editingGlanceAsset && isOpenStack && session.token ? (
             <OpenStackGlancePropertiesDialog
               apiBaseUrl={apiBaseUrl}
               token={session.token}
@@ -2916,7 +2916,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
             />
           ) : null}
 
-          {imageExportsDialogOpen && isOpenStack && session.token ? (
+          {isPageActive && imageExportsDialogOpen && isOpenStack && session.token ? (
             <OpenStackImageExportsDialog
               apiBaseUrl={apiBaseUrl}
               token={session.token}

@@ -48,13 +48,14 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
   const [cancelSelection, setCancelSelection] = useState<InstancePowerView['instances'] | null>(null), [attempt, setAttempt] = useState(0), [uncertain, setUncertain] = useState(false);
   const operation = useRef<PowerOperation | null>(null), busy = useRef(false), generation = useRef(0), changedRef = useRef(onChanged);
   changedRef.current = onChanged;
-  const scope = JSON.stringify([apiBaseUrl, token, scopeKey, target.kind, target.id]), scopeRef = useRef(scope); scopeRef.current = scope;
+  const scope = JSON.stringify([apiBaseUrl, scopeKey, target.kind, target.id]), scopeRef = useRef(scope); scopeRef.current = scope;
+  const tokenRef = useRef(token); tokenRef.current = token;
   const lastStatus = useRef('');
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++generation.current; }; }, []);
   useEffect(() => { ++generation.current; busy.current = false; setPending(false); setPreview(null); operation.current = null; setView(null); setError(null); setNotice(null); setUncertain(false); lastStatus.current = ''; }, [scope]);
   const readError = useInstanceDialogPolling(scope, attempt, busy, {
-    read: signal => fetchInstancePower(apiBaseUrl, token, target, signal),
+    read: signal => fetchInstancePower(apiBaseUrl, tokenRef.current, target, signal),
     failureMessage: '启停任务读取失败。',
     receive(result) {
       setView(result);
@@ -88,7 +89,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
       at = instant.toISOString();
     }
     const scopeAtRequest = scope;
-    const result = await previewInstancePower(apiBaseUrl, token, target, action, at);
+    const result = await previewInstancePower(apiBaseUrl, tokenRef.current, target, action, at);
     if (!mounted.current || request !== generation.current || scopeRef.current !== scopeAtRequest) return;
     setPreview(result); operation.current = { idempotencyKey: createClientUuid() };
   }
@@ -96,7 +97,7 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
     if (!preview || !operation.current || uncertain) return;
     const request = generation.current;
     try {
-      await submitInstancePower(apiBaseUrl, token, preview, operation.current);
+      await submitInstancePower(apiBaseUrl, tokenRef.current, preview, operation.current);
       if (!mounted.current || request !== generation.current || scopeRef.current !== scope) return;
       setNotice(preview.scheduledAt ? '预约已保存。' : '启停任务已受理。');
       lastStatus.current = ''; setPreview(null); setMode('manage'); setAttempt(value => value + 1); changedRef.current?.();
@@ -106,13 +107,13 @@ export function InstancePowerDialog({ apiBaseUrl, token, scopeKey, target, name,
   async function cancel() {
     const request = generation.current;
     if (!cancelSelection) return;
-    await cancelInstancePowerSchedule(apiBaseUrl, token, target, cancelSelection.map(instance => ({ instanceId: instance.id, scheduleId: instance.powerControl!.schedule!.id, revision: instance.powerControl!.schedule!.revision })), { idempotencyKey: createClientUuid() });
+    await cancelInstancePowerSchedule(apiBaseUrl, tokenRef.current, target, cancelSelection.map(instance => ({ instanceId: instance.id, scheduleId: instance.powerControl!.schedule!.id, revision: instance.powerControl!.schedule!.revision })), { idempotencyKey: createClientUuid() });
     if (!mounted.current || request !== generation.current || scopeRef.current !== scope) return;
     lastStatus.current = ''; setCancelSelection(null); setNotice('已取消所选启停预约。'); setAttempt(value => value + 1); changedRef.current?.();
   }
   async function verify(jobId: string) {
     const request = generation.current;
-    await verifyInstancePowerJob(apiBaseUrl, token, target, jobId);
+    await verifyInstancePowerJob(apiBaseUrl, tokenRef.current, target, jobId);
     if (!mounted.current || request !== generation.current || scopeRef.current !== scope) return;
     setNotice('已重新核验任务状态。'); setAttempt(value => value + 1);
   }

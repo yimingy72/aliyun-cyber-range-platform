@@ -25,9 +25,11 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   applyRangeInstanceDraft,
   fetchInstanceTypeAvailability,
+  fetchOpenStackContainerImages,
   fetchPlatformImages,
   fetchProvisionJobDetail,
   fetchRangeInstanceDetail,
+  fetchWorkspaceOpenStackFlavors,
   issueOpenStackContainerProxySession,
   resolveSameOriginContainerProxyUrl,
   runRangeInstanceNodeAction,
@@ -50,7 +52,10 @@ import { beginRangeRecoveryIntent, clearRangeRecoveryIntent, readRangeRecoveryIn
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { formatAdminDateTime, isUnauthorizedAdminError } from '../../lib/admin-screen';
 import type {
+  CloudProvider,
   InstanceTypeAvailabilitySnapshot,
+  OpenStackContainerImage,
+  OpenStackDiscoveryPayload,
   PlatformAccessEntry,
   PlatformImageAsset,
   RangeInstanceDetail,
@@ -653,9 +658,12 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const resourceKey = `range-instance-detail:${rangeId}:${session.profile?.id ?? 'current-session'}:${session.profile?.role ?? ''}`;
   const identityKey = `${apiBaseUrl}\u0000${session.profile?.id ?? 'current-session'}\u0000${session.profile?.role ?? ''}\u0000${rangeId}\u0000${workspace?.id ?? readCloudWorkspaceSelection() ?? ''}\u0000${accessKey}`;
   const scopeSession = readAdminSession();
-  const scopeKey = `${identityKey}\u0000${session.token}\u0000${scopeSession?.sessionGeneration ?? ''}`;
+  const scopeKey = `${identityKey}\u0000${session.token ? 1 : 0}\u0000${session.sessionGeneration ?? scopeSession?.sessionGeneration ?? ''}`;
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
+  const tokenRef = useRef(session.token);
+  tokenRef.current = session.token;
+  const readActiveToken = () => readAdminSession()?.token ?? tokenRef.current;
   const packIdentityRef = useRef(identityKey);
   packIdentityRef.current = identityKey;
   const packPendingRef = useRef<string | null>(null);
@@ -719,6 +727,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const [changePreview, setChangePreview] = useState<RangeInstanceChangePreview | null>(null);
   const copyRequestRef = useRef<{ scope: string; graph: string; name: string; description: string; revision: number; key: string } | null>(null);
   const [platformImageAssets, setPlatformImageAssets] = useState<PlatformImageAsset[]>([]);
+  const [openStackFlavors, setOpenStackFlavors] = useState<OpenStackDiscoveryPayload['flavors']>([]);
+  const [openStackContainerImages, setOpenStackContainerImages] = useState<OpenStackContainerImage[]>([]);
   const [instanceTypeAvailability, setInstanceTypeAvailability] = useState<InstanceTypeAvailabilitySnapshot | null>(null);
   const [pendingNodeAction, setPendingNodeAction] = useState<{
     nodeId: string;
@@ -821,21 +831,22 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   async function reloadDetailSnapshot() {
-    if (!canReadDetail || !session.token || scopeRef.current !== scopeKey) {
+    const activeToken = readActiveToken();
+    if (!canReadDetail || !activeToken || scopeRef.current !== scopeKey) {
       return null;
     }
 
     const request = ++detailRequestRef.current;
-    sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
-    const payload = await (screenCache?.load(apiBaseUrl, session.token, resourceKey,
-      () => fetchRangeInstanceDetail(apiBaseUrl, session.token!, rangeId)) ?? fetchRangeInstanceDetail(apiBaseUrl, session.token, rangeId));
+    sharedScreenCache?.invalidate(apiBaseUrl, activeToken, resourceKey);
+    const payload = await (screenCache?.load(apiBaseUrl, activeToken, resourceKey,
+      () => fetchRangeInstanceDetail(apiBaseUrl, activeToken, rangeId)) ?? fetchRangeInstanceDetail(apiBaseUrl, activeToken, rangeId));
     if (request !== detailRequestRef.current || scopeRef.current !== scopeKey) return null;
     receiveDetailSnapshot(payload);
     return payload;
   }
 
   useEffect(() => {
-    if (!isPageActive || !canReadDetail || !session.token || (!detail?.powerControl?.phase &&
+    if (!isPageActive || !canReadDetail || !tokenRef.current || (!detail?.powerControl?.phase &&
       (canReadJobs || !detail || !['pending_create', 'creating', 'pending_destroy', 'destroying'].includes(detail.status) && !trackedUpdateJobId))) return;
     return startVisibilityPolling({
       intervalMs: 5000,
@@ -843,17 +854,18 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
         try { await reloadDetailSnapshot(); } catch { /* Keep the last verified snapshot. */ }
       },
     });
-  }, [isPageActive, scopeKey, session.token, detail?.powerControl?.phase, detail?.status, canReadDetail, canReadJobs, trackedUpdateJobId]);
+  }, [isPageActive, scopeKey, detail?.powerControl?.phase, detail?.status, canReadDetail, canReadJobs, trackedUpdateJobId]);
 
   useEffect(() => {
     if (!canReadDetail) { setErrorMessage('当前没有读取该编排实例的权限。'); return; }
-    if (!isPageActive || !session.isReady || !session.token) {
+    const token = readActiveToken();
+    if (!isPageActive || !session.isReady || !token) {
       return;
     }
 
     let isActive = true;
     const request = ++detailRequestRef.current;
-    const cached = screenCache?.read<RangeInstanceDetail>(apiBaseUrl, session.token, resourceKey);
+    const cached = screenCache?.read<RangeInstanceDetail>(apiBaseUrl, token, resourceKey);
     setErrorMessage(null);
     if (detailState.scope !== identityKey) {
       replaceTopologyDraft(null);
@@ -876,7 +888,6 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       setTrackedUpdateJobId(canReadJobs ? acceptedRecoveryRef.current?.jobId ?? cached.data.lastJobId ?? null : null);
     }
     setIsRefreshingDetail(Boolean(cached && !cached.isFresh));
-    const token = session.token;
     queueMicrotask(async () => {
       if (!isActive) return;
       const load = () => fetchRangeInstanceDetail(apiBaseUrl, token, rangeId);
@@ -908,7 +919,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, isPageActive, loadAttempt, rangeId, router, screenCache, session.isReady, session.token, session.profile?.id, session.profile?.role, identityKey, canReadDetail, canReadJobs]);
+  }, [apiBaseUrl, isPageActive, loadAttempt, rangeId, router, screenCache, session.isReady, scopeKey, session.profile?.id, session.profile?.role, identityKey, canReadDetail, canReadJobs]);
 
   function acceptRecoveryIntent(intent: RangeRecoveryIntent, jobId: string, message = '原请求已受理，正在跟踪任务。') {
     acceptedRecoveryRef.current = { intent, jobId };
@@ -933,7 +944,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   useEffect(() => {
-    if (!canReadDetail || !isPageActive || !session.token || !pendingRecoveryLookup) return;
+    const token = readActiveToken();
+    if (!canReadDetail || !isPageActive || !token || !pendingRecoveryLookup) return;
     let isActive = true;
     let timer: number | undefined;
     const intent = pendingRecoveryLookup;
@@ -942,8 +954,10 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       readRangeRecoveryIntent(recoveryScope)?.key === intent.key;
 
     async function refreshRecoveryResult() {
+      const currentToken = readActiveToken();
+      if (!currentToken) return;
       try {
-        const receipt = await fetchRangeRecoveryStatus(apiBaseUrl, session.token!, rangeId, intent.trigger, intent.key);
+        const receipt = await fetchRangeRecoveryStatus(apiBaseUrl, currentToken, rangeId, intent.trigger, intent.key);
         if (!isCurrent()) return;
         if (receipt.state === 'accepted' && receipt.jobId) {
           acceptRecoveryIntent(intent, receipt.jobId);
@@ -970,21 +984,23 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
 
     void refreshRecoveryResult();
     return () => { isActive = false; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, session.token, pendingRecoveryLookup, scopeKey]);
+  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, pendingRecoveryLookup, scopeKey]);
 
   useEffect(() => {
-    if (!canReadJobs || !isPageActive || !session.token || detailState.scope !== identityKey || !trackedUpdateJobId || pendingRecoveryLookup ||
+    const initialToken = readActiveToken();
+    if (!canReadJobs || !isPageActive || !initialToken || detailState.scope !== identityKey || !trackedUpdateJobId || pendingRecoveryLookup ||
       (readRangeRecoveryIntent(recoveryScope) && !acceptedRecoveryRef.current)) {
       return;
     }
 
     let isActive = true;
     let timer: number | undefined;
-    const token = session.token;
     const jobId = trackedUpdateJobId;
     const detailStatus = detail?.status ?? '';
 
     async function refreshUpdateJob() {
+      const token = readActiveToken();
+      if (!token) return;
       try {
         const { job } = await fetchProvisionJobDetail(apiBaseUrl, token, jobId);
         if (!isActive || !isCurrentScope()) return;
@@ -1050,7 +1066,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       isActive = false;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, session.token, trackedUpdateJobId, pendingRecoveryLookup, scopeKey, canReadJobs]);
+  }, [apiBaseUrl, isPageActive, rangeId, router, screenCache, trackedUpdateJobId, pendingRecoveryLookup, scopeKey, canReadJobs]);
 
   const runtimeGraph = detail?.runtimeTopologyGraph;
   const deployedTopology = useMemo(() => readTopologyGraphDraft(runtimeGraph), [runtimeGraph]);
@@ -1106,7 +1122,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const leave = useUnsavedChanges({
     when: () => {
       const current = historyRef.current?.present;
-      if (!returnTo || !isPageActive || !canEditTopology || !current || !persistedSnapshotRef.current) return false;
+      if (!isPageActive || !canEditTopology || !current || !persistedSnapshotRef.current) return false;
       return readTopologyGraphSignature(current.nodes, current.edges, current.regions) !== persistedSnapshotRef.current;
     },
     onClose: () => { if (returnTo) router.push(returnTo); },
@@ -1149,14 +1165,33 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     }
   }, [selection, topologyNodes]);
 
+  const effectiveCloudProvider: CloudProvider | undefined = detail?.cloudProvider ?? workspace?.provider;
+  const activeCloudContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
+  const activeCloudContextRegion = workspace?.contexts?.find((item) => item.id === activeCloudContextId)?.regionId;
+
   useEffect(() => {
-    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !session.token || !canEditTopology || !canReadImage) {
+    const token = readActiveToken();
+    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !token || !canEditTopology || effectiveCloudProvider !== 'openstack') {
+      return;
+    }
+    let live = true;
+    void fetchWorkspaceOpenStackFlavors(apiBaseUrl, token, activeCloudContextRegion, workspace?.id ?? undefined)
+      .then((items) => { if (live) setOpenStackFlavors(items); })
+      .catch(() => undefined);
+    void fetchOpenStackContainerImages(apiBaseUrl, token)
+      .then((res) => { if (live) setOpenStackContainerImages(res.items ?? []); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [activeTab, activeCloudContextRegion, apiBaseUrl, canEditTopology, effectiveCloudProvider, isPageActive, scopeKey, session.isReady, workspace?.id]);
+
+  useEffect(() => {
+    const token = readActiveToken();
+    if (!isPageActive || activeTab !== 'topology' || !session.isReady || !token || !canEditTopology || !canReadImage) {
       return;
     }
 
     let isActive = true;
 
-    const token = session.token;
     const loadImages = (view: 'platform' | 'mine') => {
       const load = () => fetchPlatformImages(apiBaseUrl, token, view);
       return screenCache ? screenCache.load(apiBaseUrl, token, `platform-images:${view}`, load) : load();
@@ -1190,7 +1225,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     return () => {
       isActive = false;
     };
-  }, [activeTab, apiBaseUrl, canEditTopology, canReadImage, canReadPrivateImage, identityKey, isPageActive, router, screenCache, session.isReady, session.token]);
+  }, [activeTab, apiBaseUrl, canEditTopology, canReadImage, canReadPrivateImage, identityKey, isPageActive, router, screenCache, session.isReady, scopeKey]);
 
   useEffect(() => {
     if (!canEditTopology || !isPageActive || !selectedTopologyNode || selectedTopologyNode.kind !== 'ecs') {
@@ -1198,7 +1233,8 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       return;
     }
 
-    if (!session.isReady || !session.token) {
+    const token = readActiveToken();
+    if (!session.isReady || !token) {
       return;
     }
 
@@ -1214,7 +1250,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     const requestId = instanceTypeAvailabilityRequestRef.current + 1;
     instanceTypeAvailabilityRequestRef.current = requestId;
 
-    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory, selectedTopologyNode.platformImageAssetId)
+    fetchInstanceTypeAvailability(apiBaseUrl, token, cpu, memory, selectedTopologyNode.platformImageAssetId)
       .then((payload) => {
         if (isActive && requestId === instanceTypeAvailabilityRequestRef.current) {
           setInstanceTypeAvailability(payload);
@@ -1245,7 +1281,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, isPageActive, router, selectedTopologyNode, session.isReady, session.token, canEditTopology, identityKey]);
+  }, [apiBaseUrl, isPageActive, router, selectedTopologyNode, session.isReady, scopeKey, canEditTopology, identityKey]);
 
   async function persistDraftChanges() {
     if (!canWriteOrchestration || !canOperateInstance || !session.token || !detail || !topologyDraft) {
@@ -1974,7 +2010,20 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       }
 
       const privateIp = nextNode.nics?.[0]?.privateIp.trim() || nextNode.privateIp.trim();
-      const preferredInstanceTypes = (detail?.cloudProvider ?? workspace?.provider) === 'tencent_cloud' || (detail?.cloudProvider ?? workspace?.provider) === 'openstack' ? [] : resolvePreferredInstanceTypes(nextNode.cpu, nextNode.memory);
+      const provider = detail?.cloudProvider ?? workspace?.provider;
+      if (provider === 'openstack') {
+        const explicitFixedFlavor =
+          nextNode.instanceTypeStrategy?.mode === 'fixed' && Boolean(nextNode.instanceType?.trim());
+        return {
+          ...nextNode,
+          privateIp,
+          instanceType: explicitFixedFlavor ? nextNode.instanceType?.trim() : undefined,
+          instanceTypeStrategy: explicitFixedFlavor
+            ? { mode: 'fixed' as const, instanceType: nextNode.instanceType!.trim() }
+            : { mode: 'auto' as const, preferredInstanceTypes: [] },
+        };
+      }
+      const preferredInstanceTypes = provider === 'tencent_cloud' ? [] : resolvePreferredInstanceTypes(nextNode.cpu, nextNode.memory);
       return {
         ...nextNode,
         privateIp,
@@ -2256,10 +2305,17 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                     nodes={displayedDirectoryNodes}
                     onNodeAction={handleNodeAction}
                     onOpenContainerTerminal={(nodeId, label) => setContainerTerminalTarget({ nodeKey: nodeId, label })}
-                    onOpenContainerProxy={async () => {
-                      if (!session.token || !detail) return;
+                    onOpenContainerProxy={async (nodeId) => {
+                      const activeToken = readActiveToken();
+                      if (!activeToken || !detail) return;
                       try {
-                        const proxySession = await issueOpenStackContainerProxySession(apiBaseUrl, session.token, detail.id);
+                        const proxySession = await issueOpenStackContainerProxySession(
+                          apiBaseUrl,
+                          activeToken,
+                          detail.id,
+                          undefined,
+                          { nodeId, nodeKey: nodeId },
+                        );
                         const targetUrl = resolveSameOriginContainerProxyUrl(proxySession.proxyPath);
                         if (!targetUrl) {
                           setErrorMessage('返回的容器访问路径无效，请刷新页面后重试。');
@@ -2290,6 +2346,9 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
                   regions={topologyDraft?.regions}
                   onRegionsChange={canEditTopology ? handleRegionsChange : undefined}
                   linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
+                  cloudProvider={effectiveCloudProvider}
+                  openStackFlavors={openStackFlavors}
+                  openStackContainerImages={openStackContainerImages}
                   instanceTypeAvailability={instanceTypeAvailability}
                   platformImageAssets={platformImageAssets}
                   runtimeNodeStatus={selectedTopologyNode ? detail?.powerControl?.hosts?.[selectedTopologyNode.id]?.status ?? detail?.nodeStatuses?.[selectedTopologyNode.id] ?? null : null}

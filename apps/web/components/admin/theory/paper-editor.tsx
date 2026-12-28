@@ -144,13 +144,26 @@ function PaperForm({ paper, back, initialTitle, writable }: {
   const [error, setError] = useState('');
   const addButton = useRef<HTMLButtonElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
-  const dirty = useRef(!paper);
-  const leave = useUnsavedChanges({ when: () => writable && dirty.current, onClose: () => router.push(back), pending: mutation.busy });
+  const snapshotPaperDraft = (nextTitle: string, nextDescription: string, nextPicked: Picked[]) => JSON.stringify({
+    title: nextTitle,
+    description: nextDescription,
+    items: nextPicked.map(item => ({
+      questionId: item.questionId,
+      versionId: item.versionId,
+      points: item.points,
+      subquestions: item.subquestions?.map(sub => [sub.id, sub.points]) ?? null,
+    })),
+  });
+  const initialSnapshotRef = useRef<string | null>(null);
+  const currentSnapshot = snapshotPaperDraft(title, description, picked);
+  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
+  const savedRef = useRef(false);
+  const isDirty = writable && !savedRef.current && (!paper || currentSnapshot !== initialSnapshotRef.current);
+  const leave = useUnsavedChanges({ when: () => isDirty, onClose: () => router.push(back), pending: mutation.busy });
   const pointsValid = picked.every(item => item.question.type === 'practical' ? !!item.subquestions?.length && item.subquestions.every(sub => validPoints(sub.points)) : validPoints(item.points));
   const total = pointsValid ? picked.reduce((sum, item) => sum + Math.round(Number(item.points) * 100), 0) / 100 : null;
 
   function change(next: Picked[]) {
-    dirty.current = true;
     setPicked(next);
   }
   const visible = picked.filter(item => questionCategory(item.question.type) === category);
@@ -174,7 +187,6 @@ function PaperForm({ paper, back, initialTitle, writable }: {
   }
   function applySettings(value: PaperSettings) {
     if (value.title !== title || value.description !== description) {
-      dirty.current = true;
       setTitle(value.title);
       setDescription(value.description);
     }
@@ -210,7 +222,8 @@ function PaperForm({ paper, back, initialTitle, writable }: {
           } : { questionVersionId: item.versionId, points: Number(item.points) }),
         }),
       saved => {
-        dirty.current = false;
+        savedRef.current = true;
+        initialSnapshotRef.current = snapshotPaperDraft(title, description, picked);
         const view = new URL(back, 'https://platform.invalid').searchParams.get('view');
         const fromMine = view === 'mine' || view === 'mine-papers';
         router.push(!paper || (saved.visibility === 'private' && !fromMine) ? `${papersPath}?view=mine-papers` : back);
@@ -235,7 +248,7 @@ function PaperForm({ paper, back, initialTitle, writable }: {
       </>}
     </>}
     footer={<>
-      {writable && dirty.current && <span className={styles.selectionCount} role="status">有未保存的修改</span>}
+      {isDirty && <span className={styles.selectionCount} role="status">有未保存的修改</span>}
       <Button type="button" variant="outline" onClick={leave.close}>返回试卷</Button>
       {writable && <Button type="submit" form="paper-editor" disabled={mutation.busy}>{mutation.busy ? '正在保存…' : '保存试卷'}</Button>}
     </>}>
@@ -314,7 +327,11 @@ function PaperItemDialog({ item, onClose, onApply }: {
     </>}
     footer={<>
       <Button type="button" variant="outline" onClick={onClose}>{onApply ? '取消' : '返回卷面'}</Button>
-      {onApply && <Button type="button" disabled={scores.some(sub => !validPoints(sub.points))} onClick={() => onApply(scores)}>应用分值</Button>}
+      {onApply && <Button type="button" disabled={scores.some(sub => !validPoints(sub.points))} onClick={() => {
+        const unchanged = JSON.stringify(scores.map(sub => [sub.id, sub.points])) === JSON.stringify((item.subquestions ?? []).map(sub => [sub.id, sub.points]));
+        if (unchanged) onClose();
+        else onApply(scores);
+      }}>应用分值</Button>}
     </>}>
     {scores.length > 0 && <section className={styles.scoreEditor} aria-label="实操小题分值">
       {scores.map((sub, index) => <div key={sub.id}>

@@ -12,6 +12,7 @@ import {
   fetchWorkspaceOpenStackFlavors,
   isPackedImageSubmissionUnconfirmed,
   issueOpenStackContainerExecToken,
+  issueOpenStackContainerProxySession,
   launchRangeInstance,
   launchSingleInstances,
   packedImageTaskIdFromError,
@@ -170,5 +171,14 @@ describe('workspace-scoped Web API, idempotency, and confirmation transport', ()
     vi.stubGlobal('fetch', fetchMock);
     await issueOpenStackContainerExecToken('https://127.0.0.1:8443/api', 'token', 'c1');
     expect(fetchMock.mock.calls[0]![0]).toBe(`${window.location.origin}/api/admin/openstack/containers/c1/exec-token`);
+  });
+
+  it('forwards nodeId and nodeKey in issueOpenStackContainerProxySession for hybrid range nodes', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ proxyPath: '/container-proxy/r1/web/', expiresAt: '2026-12-28T00:00:00Z' })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await issueOpenStackContainerProxySession('https://api.test', 'token', 'r1', undefined, { nodeId: 'ctr-web', nodeKey: 'ctr-web' });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({ nodeId: 'ctr-web', nodeKey: 'ctr-web' });
   });
 });

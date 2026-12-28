@@ -1,6 +1,8 @@
 'use client';
 
 import { createContext, type ReactNode, type Ref, type RefObject, useContext, useImperativeHandle, useMemo, useRef } from 'react';
+import { readAdminSession } from './admin-auth-storage';
+import { billingSessionScope } from './billing-lifecycle-api';
 import { readCloudWorkspaceSelection } from './cloud-workspace-selection';
 
 const DEFAULT_STALE_TIME_MS = 20_000;
@@ -127,8 +129,16 @@ export type AdminScreenCacheContextValue = {
 
 const AdminScreenCacheContext = createContext<AdminScreenCacheContextValue | null>(null);
 
+function resolveCacheSessionScope(token: string) {
+  const stored = readAdminSession();
+  if (stored && stored.token === token) {
+    return `session:${stored.profile.id}:${stored.sessionGeneration ?? 0}`;
+  }
+  return billingSessionScope(token);
+}
+
 function buildCacheKey(apiBaseUrl: string, token: string, resource: string) {
-  return `${apiBaseUrl}\u0000${token}\u0000${readCloudWorkspaceSelection() ?? ''}\u0000${resource}`;
+  return `${apiBaseUrl}\u0000${resolveCacheSessionScope(token)}\u0000${readCloudWorkspaceSelection() ?? ''}\u0000${resource}`;
 }
 
 export function AdminScreenCacheProvider({ children, navigationCache }: { children: ReactNode; navigationCache?: Ref<AdminScreenCacheContextValue> }) {

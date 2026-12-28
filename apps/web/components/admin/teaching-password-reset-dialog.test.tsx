@@ -113,4 +113,19 @@ describe('TeachingPasswordResetDialog core invariants', () => {
     await act(async () => resolve(batch));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('does not abort an in-flight reset submission or deadlock the dialog on silent token renewal', async () => {
+    let finish!: (value: TeachingPasswordResetBatch) => void;
+    mocks.create.mockImplementationOnce(() => new Promise<TeachingPasswordResetBatch>(resolve => { finish = resolve; }));
+    const onClose = vi.fn();
+    const view = show({ onClose });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: '确认重置 1 人密码' }));
+    const signal = mocks.create.mock.calls[0]![3].signal as AbortSignal;
+    view.rerender(<TeachingPasswordResetDialog learners={[learner]} token="renewed-token" workspaceId="space-a" isPlatformAdmin={false} onClose={onClose} />);
+    expect(signal.aborted).toBe(false);
+    await act(async () => finish(batch));
+    await screen.findByRole('dialog', { name: '批量重置密码结果' });
+    expect((screen.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

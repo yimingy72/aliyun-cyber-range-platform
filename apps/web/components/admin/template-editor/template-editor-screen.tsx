@@ -1055,17 +1055,21 @@ function TemplateEditorScreenContent({
   );
   const activeCloudContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
   const activeCloudContextRegion = workspace?.contexts?.find(item => item.id === activeCloudContextId)?.regionId;
+  const sessionTokenRef = useRef(session.token);
+  sessionTokenRef.current = session.token;
+  const sessionKey = session.token ? `${session.profile?.id ?? ''}:${session.sessionGeneration ?? 0}` : '';
   useEffect(() => {
-    if (!session.token || workspace?.provider !== 'openstack') return;
+    const activeToken = sessionTokenRef.current;
+    if (!activeToken || workspace?.provider !== 'openstack') return;
     let live = true;
-    void fetchWorkspaceOpenStackFlavors(apiBaseUrl, session.token, activeCloudContextRegion, workspace?.id ?? undefined)
+    void fetchWorkspaceOpenStackFlavors(apiBaseUrl, activeToken, activeCloudContextRegion, workspace?.id ?? undefined)
       .then(items => { if (live) setOpenStackFlavors(items); })
       .catch(() => undefined);
-    void fetchOpenStackContainerImages(apiBaseUrl, session.token)
+    void fetchOpenStackContainerImages(apiBaseUrl, activeToken)
       .then(res => { if (live) setOpenStackContainerImages(res.items ?? []); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [apiBaseUrl, session.token, workspace?.provider, activeCloudContextRegion, workspace?.id]);
+  }, [apiBaseUrl, sessionKey, workspace?.provider, activeCloudContextRegion, workspace?.id]);
   const topologyCacheKey = useMemo(() => readTopologyCacheKey(template, templateId), [template, templateId]);
   const graphSignature = useMemo(() => readGraphSignature(nodes, edges, regions), [edges, nodes, regions]);
   const savedGraphSignature = useMemo(() => {
@@ -1340,7 +1344,8 @@ function TemplateEditorScreenContent({
   }, [providedTemplate, templateId]);
 
   useEffect(() => {
-    if (providedTemplate || !templateId || templateId === 'new' || !session.isReady || !session.token) {
+    const token = sessionTokenRef.current;
+    if (providedTemplate || !templateId || templateId === 'new' || !session.isReady || !token) {
       return;
     }
 
@@ -1348,7 +1353,6 @@ function TemplateEditorScreenContent({
     applyTemplateState(null);
     setLoadError(null);
 
-    const token = session.token;
     queueMicrotask(async () => {
       if (!isActive) return;
       try {
@@ -1369,13 +1373,13 @@ function TemplateEditorScreenContent({
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, providedTemplate, session.isReady, session.token, templateId, loadAttempt]);
+  }, [apiBaseUrl, providedTemplate, session.isReady, sessionKey, templateId, loadAttempt]);
 
   useEffect(() => {
     setPlatformImageAssets([]);
-    if (!session.isReady || !session.token || !canReadImages) return;
+    const token = sessionTokenRef.current;
+    if (!session.isReady || !token || !canReadImages) return;
     let isActive = true;
-    const token = session.token;
     queueMicrotask(async () => {
       if (!isActive) return;
       try {
@@ -1396,7 +1400,7 @@ function TemplateEditorScreenContent({
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, session.isReady, session.token, workspace?.id, canReadImages, canReadMineImages]);
+  }, [apiBaseUrl, session.isReady, sessionKey, workspace?.id, canReadImages, canReadMineImages]);
 
   const selectedNode = useMemo(
     () =>
@@ -1415,7 +1419,8 @@ function TemplateEditorScreenContent({
       return;
     }
 
-    if (!session.isReady || !session.token) {
+    const activeToken = sessionTokenRef.current;
+    if (!session.isReady || !activeToken) {
       return;
     }
 
@@ -1431,7 +1436,7 @@ function TemplateEditorScreenContent({
     const requestId = instanceTypeAvailabilityRequestRef.current + 1;
     instanceTypeAvailabilityRequestRef.current = requestId;
 
-    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory, selectedEcsNode.platformImageAssetId)
+    fetchInstanceTypeAvailability(apiBaseUrl, activeToken, cpu, memory, selectedEcsNode.platformImageAssetId)
       .then((payload) => {
         if (!isActive || requestId !== instanceTypeAvailabilityRequestRef.current) {
           return;
@@ -1467,7 +1472,7 @@ function TemplateEditorScreenContent({
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, selectedEcsNode, session.isReady, session.token, workspace?.id, canEdit]);
+  }, [apiBaseUrl, selectedEcsNode, session.isReady, sessionKey, workspace?.id, canEdit]);
 
   useEffect(() => {
     if (!canEdit || !topologyCacheKey || !template || discardingRef.current) {

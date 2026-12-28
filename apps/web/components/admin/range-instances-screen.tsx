@@ -262,7 +262,9 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   const isPageActive = useAdminRouteIsActive('/admin/ranges');
   const actionSession = readAdminSession();
   const actionWorkspaceId = workspace?.id ?? readCloudWorkspaceSelection() ?? '';
-  const actionScopeKey = JSON.stringify([apiBaseUrl, session.profile?.id, session.profile?.role, actionWorkspaceId, workspace?.isReadOnly, authorizationSuffix, session.token, actionSession?.sessionGeneration, isPageActive]);
+  const actionScopeKey = JSON.stringify([apiBaseUrl, session.profile?.id, session.profile?.role, actionWorkspaceId, workspace?.isReadOnly, authorizationSuffix, session.token ? 1 : 0, session.sessionGeneration ?? actionSession?.sessionGeneration, isPageActive]);
+  const tokenRef = useRef(session.token);
+  tokenRef.current = session.token;
   const actionContextRef = useRef({ scope: actionScopeKey });
   if (actionContextRef.current.scope !== actionScopeKey) actionContextRef.current = { scope: actionScopeKey };
   const mountedRef = useRef(true);
@@ -571,9 +573,11 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     try {
       const intent = beginRangeRecoveryIntent(recoveryScope, getActionTrigger(instance));
       persisted = true;
-      const job = (await triggerRangeAction(apiBaseUrl, session.token!, instance.id, intent.trigger, intent.key)) as ExtendedProvisionJob | null;
+      const activeToken = readAdminSession()?.token ?? tokenRef.current;
+      if (!activeToken) return 'unauthorized';
+      const job = (await triggerRangeAction(apiBaseUrl, activeToken, instance.id, intent.trigger, intent.key)) as ExtendedProvisionJob | null;
       if (!isCurrent()) return 'stale';
-      screenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
+      screenCache?.invalidate(apiBaseUrl, activeToken, 'range-instances:');
       if (!job?.id || job.rangeInstanceId && job.rangeInstanceId !== instance.id) return 'unknown';
       upsertInstanceInSnapshot({ ...instance, status: 'pending_destroy', lastJobId: job.id });
       upsertJobInSnapshot(job);
@@ -658,8 +662,9 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     const marker = createClientUuid(); exportPendingRef.current = marker;
     setExportPending(true); setExportError(null);
     try {
-      const token = session.token;
       const loadExportItem = async (instance: RangeInstance): Promise<RangeExportItem> => {
+        const token = readAdminSession()?.token ?? tokenRef.current;
+        if (!token) throw new Error('会话已失效，请重新登录。');
         const detail = await fetchRangeInstanceDetail(apiBaseUrl, token, instance.id);
         if (!isCurrentAction(context)) return { detail };
         if (detail.readOnly) throw new Error('当前仅可查看实例摘要。');

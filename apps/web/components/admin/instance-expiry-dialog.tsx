@@ -23,21 +23,22 @@ type Props = { apiBaseUrl: string; token: string; scopeKey: string; target: Inst
   returnFocusId?: string; onClose: () => void; onChanged?: () => void };
 
 export function InstanceExpiryDialog(props: Props) {
-  return <ExpiryDialogContent key={JSON.stringify([props.apiBaseUrl, props.token, props.scopeKey, props.target])} {...props} />;
+  return <ExpiryDialogContent key={JSON.stringify([props.apiBaseUrl, props.scopeKey, props.target])} {...props} />;
 }
 
-function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, disabled, onClose, onChanged }: Props) {
+function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, scopeKey, target, name, disabled, onClose, onChanged }: Props) {
   const [view, setView] = useState<ExpiryView | null>(null), [date, setDate] = useState('');
   const [preview, setPreview] = useState<ExpiryPreview | null>(null);
   const [pending, setPending] = useState(false), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
   const [uncertain, setUncertain] = useState(false), [revision, setRevision] = useState(0);
   const mounted = useRef(true), busy = useRef(false), operation = useRef<ExpiryOperation | null>(null);
   const submission = useRef(new AbortController());
+  const tokenRef = useRef(token); tokenRef.current = token;
   const initialized = useRef(false), onChangedRef = useRef(onChanged), signature = useRef('');
   onChangedRef.current = onChanged;
   useEffect(() => { mounted.current = true; submission.current = new AbortController(); return () => { mounted.current = false; submission.current.abort(); }; }, []);
-  const readError = useInstanceDialogPolling(JSON.stringify([apiBaseUrl, token, target.kind, target.id]), revision, busy, {
-    read: signal => fetchInstanceExpiry(apiBaseUrl, token, target, signal),
+  const readError = useInstanceDialogPolling(JSON.stringify([apiBaseUrl, scopeKey, target.kind, target.id]), revision, busy, {
+    read: signal => fetchInstanceExpiry(apiBaseUrl, tokenRef.current, target, signal),
     failureMessage: '读取回收时间失败。',
     receive(result) {
       setView(result);
@@ -63,14 +64,14 @@ function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, d
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(date)) throw new Error('请选择完整的新回收时间。');
     const at = new Date(date + ':00+08:00');
     if (!Number.isFinite(at.getTime()) || at.getTime() < Date.now() + 30 * 60_000) throw new Error('新回收时间需至少在 30 分钟后（北京时间）。');
-    const result = await previewInstanceExpiry(apiBaseUrl, token, target, at.toISOString());
+    const result = await previewInstanceExpiry(apiBaseUrl, tokenRef.current, target, at.toISOString());
     if (!mounted.current) return;
     setPreview(result); setNotice(null); operation.current = { idempotencyKey: createClientUuid() };
   }
   async function submit() {
     if (!preview || !operation.current) return;
     try {
-      await submitInstanceExpiry(apiBaseUrl, token, preview, operation.current, submission.current.signal);
+      await submitInstanceExpiry(apiBaseUrl, tokenRef.current, preview, operation.current, submission.current.signal);
       if (!mounted.current) return;
       setUncertain(false); setPreview(null);
       setNotice('已提交修改，生效后将更新回收时间。');
@@ -78,7 +79,7 @@ function ExpiryDialogContent({ returnFocusId, apiBaseUrl, token, target, name, d
     } catch (failure) { if (mounted.current) setUncertain(true); throw failure; }
   }
   async function verify(jobId: string) {
-    await verifyInstanceExpiry(apiBaseUrl, token, target, jobId);
+    await verifyInstanceExpiry(apiBaseUrl, tokenRef.current, target, jobId);
     if (!mounted.current) return;
     setNotice('已重新核验任务状态。'); setRevision(value => value + 1);
   }

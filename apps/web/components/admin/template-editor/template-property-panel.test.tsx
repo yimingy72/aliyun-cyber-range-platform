@@ -96,4 +96,21 @@ describe('TemplatePropertyPanel core invariants', () => {
     render(<TemplatePropertyPanel selectedNode={host} allNodes={[sw, host]} readOnly onUpdateNode={vi.fn()} />);
     expect((screen.getByRole('combobox', { name: '安全协议 1-1' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('syncs container env textarea when selectedNode.env changes via undo/redo on the same node', () => {
+    const sw = runtimeSwitch();
+    const container: TemplateNode = {
+      id: 'ctr-1', kind: 'container', label: 'Web', image: 'nginx:alpine', zoneKey: 'core', switchId: 'switch-1',
+      fixedIp: '10.0.0.20', ports: [{ containerPort: 80, protocol: 'tcp' }], env: { A: '1' },
+      cpuLimit: 1, memoryLimitMb: 512, diskQuotaGb: 10, privileged: false, capabilitiesAdd: [], publicAccess: { mode: 'none' },
+    };
+    const { rerender } = render(
+      <TemplatePropertyPanel selectedNode={container} allNodes={[sw, container]} cloudProvider="openstack" onUpdateNode={vi.fn()} />,
+    );
+    expect((screen.getByLabelText('容器环境变量') as HTMLTextAreaElement).value).toBe('A=1');
+    rerender(
+      <TemplatePropertyPanel selectedNode={{ ...container, env: { A: '1', B: '2' } }} allNodes={[sw, container]} cloudProvider="openstack" onUpdateNode={vi.fn()} />,
+    );
+    expect((screen.getByLabelText('容器环境变量') as HTMLTextAreaElement).value).toBe('A=1\nB=2');
+  });
 });

@@ -1173,7 +1173,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
           </>
         }
         initialFocusRef={createNameRef}
-        open={isCreateDialogOpen}
+        open={isPageActive && isCreateDialogOpen}
         pending={isSubmitting}
         title="新建拓扑"
         onOpenChange={(open) => {
@@ -1204,7 +1204,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
           </div>
       </AdminDialog>
 
-      {editingTemplate ? <TemplateMetadataDialog draft={editDraft} onChange={setEditDraft} error={actionErrorMessage}
+      {isPageActive && editingTemplate ? <TemplateMetadataDialog draft={editDraft} onChange={setEditDraft} error={actionErrorMessage}
         returnFocusId={`range-edit-template-menu-${editingTemplateId}`} pending={isSubmitting}
         onClose={closeEditDialog} onSave={() => void handleUpdateTemplate(editingTemplate.id)} /> : null}
 
@@ -1221,7 +1221,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
         title="创建实例"
         confirmLabel="确认创建"
         initialFocusRef={launchNameRef}
-        open={Boolean(launchDraft.templateId)}
+        open={isPageActive && Boolean(launchDraft.templateId)}
         pending={isSubmitting}
         canCreate={canLaunchRange}
         canReplay={canReplayLaunch}
@@ -1245,7 +1245,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
             ? `删除“${getScenarioDisplayName(confirmState.template)}”后不可恢复，需先销毁关联实例。`
             : ''
         }
-        open={confirmState?.type === 'delete'}
+        open={isPageActive && confirmState?.type === 'delete'}
         pending={isSubmitting}
         title="删除拓扑"
         onConfirm={() => confirmState && void handleDeleteTemplate(confirmState.template.id)}

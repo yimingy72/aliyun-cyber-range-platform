@@ -1733,6 +1733,7 @@ export async function issueOpenStackContainerProxySession(
   token: string,
   instanceId: string,
   proxySessionPath?: string,
+  payload?: { nodeId?: string; nodeKey?: string },
 ) {
   const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
   const targetPath = proxySessionPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/proxy-session`;
@@ -1742,7 +1743,7 @@ export async function issueOpenStackContainerProxySession(
       method: 'POST',
       headers: createAdminHeaders(token),
       credentials: 'include',
-      body: '{}',
+      body: JSON.stringify(payload ?? {}),
     }),
   );
 }

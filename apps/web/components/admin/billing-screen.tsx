@@ -111,7 +111,7 @@ export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:
   </>;
   return <>
     <div style={{display:showAlerts?'none':'contents'}} hidden={showAlerts}>
-      {workspaceContext?.workspace?.provider==='tencent_cloud'?<LegacyBillingScreen apiBaseUrl={apiBaseUrl} visible={active&&!showAlerts} resourceAction={resourceAction}/>
+      {workspaceContext?.workspace?.provider==='tencent_cloud'?<LegacyBillingScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} apiBaseUrl={apiBaseUrl} visible={active&&!showAlerts} resourceAction={resourceAction}/>
         :<BillingLifecycleScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} context={context} active={active&&!showAlerts} readOnly={workspaceContext?.workspace?.isReadOnly===true} isOpenStack={isOpenStack} canManageOpenStackPricing={canManageOpenStackPricing} pricingRevision={pricingRevision} onOpenPricing={()=>setPricingOpen(true)} onUnauthorized={onUnauthorized} resourceAction={resourceAction}/>}
     </div>
     {showAlerts?<div className="admin-screen"><section className="admin-workbench-surface">
@@ -251,7 +251,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
     return <TableRow key={entry.id} className={`cursor-pointer ${batch?'bg-muted/35':child?'bg-background':''}`}
       onClick={event=>{if(canActivateBillingRow(event))activate();}}>{columns.map(column=><AdminDataTableCell key={column.id} column={column}>{values[column.id]}</AdminDataTableCell>)}</TableRow>;
   };
-  if(legacy)return <LegacyBillingScreen apiBaseUrl={context.apiBaseUrl} visible={active} resourceAction={resourceAction}/>;
+  if(legacy)return <LegacyBillingScreen key={JSON.stringify([context.apiBaseUrl,context.principalKey,context.workspaceId])} apiBaseUrl={context.apiBaseUrl} visible={active} resourceAction={resourceAction}/>;
   const effectivePricingStatus = result?.pricingStatus ?? openStackPricingStatus;
   const showInternalEstimateBadge = isOpenStack || result?.billingSource === 'internal_estimate';
   const isPricingUnconfigured = showInternalEstimateBadge && effectivePricingStatus === 'unconfigured';

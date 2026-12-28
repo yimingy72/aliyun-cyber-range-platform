@@ -183,6 +183,7 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
   const leave = useUnsavedChanges({
     when: () => hasDraft && !readOnly,
     onClose: () => { submission.discardDrafts(); router.push(returnTo); },
+    onDiscard: () => submission.discardDrafts(),
     pending: mutation.busy || !!pending,
   });
   useEffect(() => {

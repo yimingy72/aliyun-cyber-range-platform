@@ -2376,7 +2376,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             { label: '创建失败', tone: 'red', value: countOverview(instance => instance.status === 'create_failed', lease => lease.status === 'failed') },
           ] }} />
         <WorkbenchResourceContext />
-        {isPageActive && canReadPackTasks && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.token}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={packTasksSourceId} initialTaskId={packTaskId} /> : null}
+        {isPageActive && canReadPackTasks && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.sessionGeneration ?? 0}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={packTasksSourceId} initialTaskId={packTaskId} /> : null}
 
         <div className="admin-workbench-list mt-4 flex min-h-0 flex-1 flex-col gap-4">
             <AdminListToolbar
@@ -3469,10 +3469,10 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         </SingleInstanceDialog>
       ) : null}
 
-      {hostTarget && hostInstance && (classHostRights.credentials || classHostRights.vnc) && <ClassHostDialog key={`${launchScope}:${hostInstance.id}`} {...classHostRights}
+      {isPageActive && hostTarget && hostInstance && (classHostRights.credentials || classHostRights.vnc) && <ClassHostDialog key={`${launchScope}:${hostInstance.id}`} {...classHostRights}
         request={requestManagedInstance} endpoint={`/admin/instances/${encodeURIComponent(hostInstance.id)}`} name={hostInstance.name || hostInstance.id}
         deadline={hostInstance.expiresAt} returnFocusId={hostTarget.triggerId} onClose={() => setHostTarget(null)} />}
-      {rebootTarget?.workspaceReboot && canManageReboot && <AdminDialog open title={`重启 ${rebootTarget.name || rebootTarget.id}`}
+      {isPageActive && rebootTarget?.workspaceReboot && canManageReboot && <AdminDialog open title={`重启 ${rebootTarget.name || rebootTarget.id}`}
         returnFocusId={`single-actions-${rebootTarget.id}`} onOpenChange={open => { if (!open) setRebootTarget(null); }}>
         <div className="grid gap-3">
           <p className="text-sm">重启将短暂中断服务。</p>
@@ -3486,7 +3486,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         </div>
       </AdminDialog>}
 
-      {powerTarget && powerSnapshot && canManagePower && <AdminDialog open
+      {isPageActive && powerTarget && powerSnapshot && canManagePower && <AdminDialog open
         title={`${powerTarget.showReceipt ? '启停回执' : chosenPowerLabel} · ${powerTarget.instance.name || powerTarget.instance.id}`}
         size="compact" returnFocusId={`single-actions-${powerTarget.instance.id}`}
         onOpenChange={open => { if (!open) setPowerTarget(null); }}>
@@ -3497,7 +3497,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           onCancel={() => setPowerTarget(null)} onRefresh={refreshManagedInstance} />
       </AdminDialog>}
 
-      {releaseTarget && releaseSnapshot && canManageRelease && <AdminDialog open
+      {isPageActive && releaseTarget && releaseSnapshot && canManageRelease && <AdminDialog open
         title={`${releaseTarget.showReceipt ? '回收回执' : '回收实例'} · ${releaseTarget.instance.name || releaseTarget.instance.id}`}
         size="compact" returnFocusId={releaseTarget.triggerId} onOpenChange={open => { if (!open) setReleaseTarget(null); }}>
         <ManagedInstancePower request={requestManagedInstance} instanceId={releaseTarget.instance.id}
@@ -3653,7 +3653,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         />
       ) : null}
 
-      {confirmAction ? (
+      {isPageActive && confirmAction ? (
         <ConfirmActionDialog
           confirmLabel={confirmAction.kind === 'batch-destroy' ? '确认销毁整批' : confirmAction.kind === 'retry' ? '确认重试' : '确认销毁'}
           description={

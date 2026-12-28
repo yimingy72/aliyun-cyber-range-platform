@@ -894,12 +894,12 @@ export type PlatformImageOpenStackPropertiesPayload = {
 export type UpdatePlatformImageOpenStackPropertiesInput = {
   displayName?: string;
   compatibilityPreset?: import('@aliyun-cyber-range/platform-api-client').OpenStackCompatibilityPreset;
-  hwDiskBus?: 'virtio' | 'sata' | 'ide' | 'scsi';
-  hwVifModel?: 'virtio' | 'e1000' | 'rtl8139';
-  hwMachineType?: 'pc' | 'q35';
-  hwVideoModel?: 'cirrus' | 'vga' | 'qxl' | 'virtio';
-  osType?: 'linux' | 'windows';
-  hwQemuGuestAgent?: 'yes' | 'no';
+  hwDiskBus?: 'virtio' | 'sata' | 'ide' | 'scsi' | null;
+  hwVifModel?: 'virtio' | 'e1000' | 'rtl8139' | null;
+  hwMachineType?: 'pc' | 'q35' | null;
+  hwVideoModel?: 'cirrus' | 'vga' | 'qxl' | 'virtio' | null;
+  osType?: 'linux' | 'windows' | null;
+  hwQemuGuestAgent?: 'yes' | 'no' | null;
 };
 
 export type OpenStackBackupEntry = {

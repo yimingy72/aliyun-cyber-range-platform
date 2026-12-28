@@ -11,6 +11,7 @@ import { claimTeachingLearnerCredential, readTeachingImportPasswords, readTeachi
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminNotice } from './shared/admin-notice';
 import { localDateTime } from './teaching-display';
+import { useAdminSession } from './use-admin-session';
 
 type Props = {
   kind: 'identity-operation' | 'teacher-operation' | 'teacher-account' | 'learner-operation' | 'account' | 'learner' | 'import' | 'password-reset-batch';
@@ -34,7 +35,9 @@ type PasswordReadIssue = {
 };
 
 export function AccountPasswordRecord(props: Props) {
-  const identity = JSON.stringify([props.kind, props.id, props.token, props.workspaceId, props.operationIds]);
+  const session = useAdminSession();
+  const sessionIdentity = session.profile?.id ? `${session.profile.id}:${session.sessionGeneration ?? 0}` : (props.token ? 'token' : '');
+  const identity = JSON.stringify([props.kind, props.id, sessionIdentity, props.workspaceId, props.operationIds]);
   return <PasswordRecordContent key={identity} {...props} />;
 }
 
@@ -47,6 +50,7 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
   const [opened, setOpened] = useState(automatic);
   const [attempt, setAttempt] = useState(0);
   const request = useRef<AbortController | null>(null);
+  const tokenRef = useRef(token); tokenRef.current = token;
   const denied = useRef(onDenied); denied.current = onDenied;
   useEffect(() => () => request.current?.abort(), []);
   function showReadFailure(failure: unknown) {
@@ -59,15 +63,16 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
   }
   async function read(signal: AbortSignal): Promise<PasswordRecord[]> {
     const base = resolveAdminApiBaseUrl();
+    const activeToken = tokenRef.current;
     const options = { workspaceId, signal };
-    if (kind === 'password-reset-batch') return (await readTeachingPasswordResetPasswords(base, token, id, operationIds ?? [], options)).items;
-    if (kind === 'import') return (await readTeachingImportPasswords(base, token, id, operationIds ?? [], options)).items;
-    if (kind === 'learner') return [await readTeachingLearnerPassword(base, token, id, options)];
-    if (kind === 'learner-operation') return [await claimTeachingLearnerCredential(base, token, id, options)];
-    if (kind === 'teacher-operation') return [await readTeachingTeacherPassword(base, token, id, options)];
-    if (kind === 'teacher-account') return [await readTeachingTeacherAccountPassword(base, token, id, options)];
-    if (kind === 'account') return [await readPlatformAccountPassword(base, token, id, signal)];
-    return [await claimIdentityCredential(base, token, id, signal)];
+    if (kind === 'password-reset-batch') return (await readTeachingPasswordResetPasswords(base, activeToken, id, operationIds ?? [], options)).items;
+    if (kind === 'import') return (await readTeachingImportPasswords(base, activeToken, id, operationIds ?? [], options)).items;
+    if (kind === 'learner') return [await readTeachingLearnerPassword(base, activeToken, id, options)];
+    if (kind === 'learner-operation') return [await claimTeachingLearnerCredential(base, activeToken, id, options)];
+    if (kind === 'teacher-operation') return [await readTeachingTeacherPassword(base, activeToken, id, options)];
+    if (kind === 'teacher-account') return [await readTeachingTeacherAccountPassword(base, activeToken, id, options)];
+    if (kind === 'account') return [await readPlatformAccountPassword(base, activeToken, id, signal)];
+    return [await claimIdentityCredential(base, activeToken, id, signal)];
   }
   useEffect(() => {
     if (!opened) return;
@@ -79,7 +84,7 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
       if (!controller.signal.aborted) { showReadFailure(failure); }
     }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [opened, attempt, kind, id, token, workspaceId]);
+  }, [opened, attempt, kind, id, workspaceId]);
 
   function close() { request.current?.abort(); setRecords(null); setOpened(false); setIssue(null); setNotice(null); setRevealed(null); setBusy(false); onClose?.(); }
   function triggerRead() {
@@ -119,7 +124,7 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
     setRecords(null); setIssue(null); setNotice(null); setBusy(true);
     const controller = new AbortController(); request.current?.abort(); request.current = controller;
     try {
-      const blob = await downloadTeachingPasswordResetPasswords(resolveAdminApiBaseUrl(), token, id, operationIds ?? [], { workspaceId, signal: controller.signal });
+      const blob = await downloadTeachingPasswordResetPasswords(resolveAdminApiBaseUrl(), tokenRef.current, id, operationIds ?? [], { workspaceId, signal: controller.signal });
       if (controller.signal.aborted) return;
       const values = await read(controller.signal);
       if (!controller.signal.aborted) { setRecords(values); saveFile(blob, '账号密码.xlsx'); setNotice('账号密码文件已下载。'); }

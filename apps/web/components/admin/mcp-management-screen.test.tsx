@@ -90,4 +90,18 @@ describe('McpManagementScreen', () => {
     expect(screen.queryAllByRole('switch')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
   });
+
+  it('locks other tool switches while a toggle mutation is in flight to prevent concurrent races', async () => {
+    let resolveToggle!: (value: McpManagementConfigView) => void;
+    apiMocks.fetchConfig.mockResolvedValue(buildConfig());
+    apiMocks.updateConfig.mockImplementationOnce(() => new Promise<McpManagementConfigView>(resolve => { resolveToggle = resolve; }));
+    render(<McpManagementScreen />);
+    await screen.findByText('MCP 服务运行中');
+
+    fireEvent.click(screen.getByRole('switch', { name: '禁用 同步账单数据' }));
+    const otherSwitch = screen.getByRole('switch', { name: '禁用 查询教学班级' }) as HTMLButtonElement;
+    expect(otherSwitch.disabled).toBe(true);
+    resolveToggle(buildConfig());
+    await waitFor(() => expect(otherSwitch.disabled).toBe(false));
+  });
 });
