@@ -16,23 +16,6 @@
 (cyber_range_routes) {
 	encode zstd gzip
 
-	# Streaming image import uploads (large qcow2/raw/vmdk bodies and extended timeouts).
-	handle /api/admin/image-imports/* {
-		request_body {
-			max_size {$CADDY_IMAGE_IMPORT_MAX_BODY:50GB}
-		}
-		uri strip_prefix /api
-		reverse_proxy api:3001 {
-			flush_interval -1
-			transport http {
-				dial_timeout 30s
-				read_timeout 2h
-				write_timeout 2h
-				response_header_timeout 2h
-			}
-		}
-	}
-
 	# Allow container-host one-time TLS bootstrap callback strictly from allowed source IPs
 	# (case-insensitive match for path /api/internal/openstack/container-hosts/bootstrap-tls).
 	# All other /api/internal/* and /internal/* routes remain strictly blocked with 403.
@@ -40,44 +23,65 @@
 		path_regexp (?i)^/api/internal/openstack/container-hosts/bootstrap-tls$
 		remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}
 	}
-	handle @bootstrap_tls {
-		rewrite * /internal/openstack/container-hosts/bootstrap-tls
-		reverse_proxy api:3001 {
-			header_up X-Real-IP {remote_host}
-			header_up X-Forwarded-Proto {http.request.scheme}
-		}
-	}
 
 	# Block external access to internal-only API routes (bootstrap-tls, proxy-auth, etc.).
 	# Case-insensitive regex blocks mixed-case variants as well as handle /api/internal/* and /internal/*.
 	@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)
-	handle @internal_block {
-		respond "Forbidden" 403
-	}
 
-	handle_path /api/* {
-		reverse_proxy api:3001
-	}
+	@container_proxy path_regexp container_proxy ^/container-proxy/([A-Za-z0-9_.-]+)(/.*)?$
 
-	# OpenStack container interactive WebSocket exec terminal (single-use HMAC exec token).
-	handle /ws/openstack/containers/* {
-		reverse_proxy api:3001 {
-			flush_interval -1
-			transport http {
-				dial_timeout 15s
-				read_timeout 0
-				write_timeout 0
+	route {
+		# Streaming image import uploads (large qcow2/raw/vmdk bodies and extended timeouts).
+		handle /api/admin/image-imports/* {
+			request_body {
+				max_size {$CADDY_IMAGE_IMPORT_MAX_BODY:50GB}
+			}
+			uri strip_prefix /api
+			reverse_proxy api:3001 {
+				flush_interval -1
+				transport http {
+					dial_timeout 30s
+					read_timeout 2h
+					write_timeout 2h
+					response_header_timeout 2h
+				}
 			}
 		}
-	}
 
-	# Authenticated single-container HTTP/WebSocket reverse proxy.
-	# 1. Strip any client-supplied internal routing headers before forward_auth.
-	# 2. Verify short-lived HttpOnly proxy cookie or Bearer JWT via internal proxy-auth endpoint.
-	# 3. Rewrite /container-proxy/<instanceId><rest> -> <rest> (or /).
-	# 4. Forward to bare host:port returned in X-Container-Upstream, scrubbing internal headers.
-	@container_proxy path_regexp container_proxy ^/container-proxy/([A-Za-z0-9_.-]+)(/.*)?$
-	handle @container_proxy {
+		handle @bootstrap_tls {
+			rewrite * /internal/openstack/container-hosts/bootstrap-tls
+			reverse_proxy api:3001 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Proto {http.request.scheme}
+			}
+		}
+
+		handle @internal_block {
+			respond "Forbidden" 403
+		}
+
+		handle_path /api/* {
+			reverse_proxy api:3001
+		}
+
+		# OpenStack container interactive WebSocket exec terminal (single-use HMAC exec token).
+		handle /ws/openstack/containers/* {
+			reverse_proxy api:3001 {
+				flush_interval -1
+				transport http {
+					dial_timeout 15s
+					read_timeout 0
+					write_timeout 0
+				}
+			}
+		}
+
+		# Authenticated single-container HTTP/WebSocket reverse proxy.
+		# 1. Strip any client-supplied internal routing headers before forward_auth.
+		# 2. Verify short-lived HttpOnly proxy cookie or Bearer JWT via internal proxy-auth endpoint.
+		# 3. Rewrite /container-proxy/<instanceId><rest> -> <rest> (or /).
+		# 4. Forward to bare host:port returned in X-Container-Upstream, scrubbing internal headers.
+		handle @container_proxy {
 		route {
 			request_header -X-Container-Upstream
 			request_header -X-Container-Owner-Id
@@ -235,6 +239,7 @@
 
 	handle {
 		reverse_proxy web:3000
+	}
 	}
 }
 

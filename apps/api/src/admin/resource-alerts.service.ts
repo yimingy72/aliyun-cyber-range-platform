@@ -93,13 +93,21 @@ export class ResourceAlertsService {
         return [this.view({ ...row, rangeName: owner.instance.name,
           remainingResources: row.remainingResources.filter(resource => this.ownedAlertInventory(row, inventories, resource) === owner) })];
       }
-      if (row.provider === 'openstack' && row.status === 'unverified' && row.accountUid === scope.accountUid) {
-        const rawEvidenceRangeName = (row.evidenceSummary as Record<string, unknown> | undefined)?.rangeName;
+      const isOpenStackUnverifiedOrResolvedOrphan =
+        row.provider === 'openstack' &&
+        row.accountUid === scope.accountUid &&
+        (row.status === 'unverified' ||
+          (row.status === 'resolved' && !row.evidenceSummary.recordedInventory && row.type !== 'openstack_health'));
+      if (isOpenStackUnverifiedOrResolvedOrphan) {
+        const topLevelRangeName =
+          typeof row.rangeName === 'string' && row.rangeName.trim() ? row.rangeName.trim() : null;
+        const rawEvidenceRangeName = (row.evidence as Record<string, unknown> | undefined)?.rangeName;
         const evidenceRangeName =
           typeof rawEvidenceRangeName === 'string' && rawEvidenceRangeName.trim()
             ? rawEvidenceRangeName.trim()
             : null;
         const rangeName =
+          topLevelRangeName ??
           evidenceRangeName ??
           (row.rangeInstanceId ? instanceNameById.get(row.rangeInstanceId) ?? null : null);
         return [this.view({ ...row, rangeName })];

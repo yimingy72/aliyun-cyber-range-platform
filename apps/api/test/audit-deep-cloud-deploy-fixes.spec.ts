@@ -511,43 +511,70 @@ describe('Deep-Audit Security, Cloud Pagination, Patrol, Migration & Escaping Fi
   // Bug 12: OpenStack 'unverified' orphan alerts visible in list() & auto-resolved
   // =========================================================================
   describe('Bug 12: OpenStack unverified orphan alerts listed and auto-resolved cleanly', () => {
-    it('returns OpenStack unverified orphan alerts in list() with rangeName from evidenceSummary or workspace instance', async () => {
+    it('returns OpenStack unverified and auto-resolved orphan alerts in list() using top-level rangeName, evidence.rangeName, or workspace instance fallback', async () => {
       const store = {
         list: jest.fn().mockResolvedValue([
           {
-            id: 'alert-unv-1',
+            id: 'alert-unv-top',
             cloudWorkspaceId: 'ws-os',
             provider: 'openstack',
             accountUid: 'os:proj-1',
             regionId: 'RegionOne',
             rangeInstanceId: 'inst-gone',
+            rangeName: 'Orphan Lab Top',
             type: 'ecs',
             resourceId: 'srv-orphan-1',
             status: 'unverified',
             reason: 'unverified orphan',
-            evidenceSummary: { recordedInventory: false, rangeName: 'Orphan Lab A' },
+            evidenceSummary: { recordedInventory: false, sourceJobIds: [], accountVerified: true },
+            evidence: { recordedInventory: false, rangeName: 'Orphan Lab Top' },
             remainingResources: [{ type: 'ecs', id: 'srv-orphan-1' }],
             firstSeenAt: new Date(),
             lastSeenAt: new Date(),
-            resolvedAt: null,
+            updatedAt: new Date(),
+            errorSummary: null,
             jobId: null,
           },
           {
-            id: 'alert-unv-2',
+            id: 'alert-unv-evidence',
+            cloudWorkspaceId: 'ws-os',
+            provider: 'openstack',
+            accountUid: 'os:proj-1',
+            regionId: 'RegionOne',
+            rangeInstanceId: 'inst-gone-2',
+            rangeName: null,
+            type: 'disk',
+            resourceId: 'vol-orphan-2',
+            status: 'resolved',
+            reason: 'unverified orphan resolved',
+            evidenceSummary: { recordedInventory: false, sourceJobIds: [], accountVerified: true },
+            evidence: { recordedInventory: false, rangeName: 'Orphan Lab Evidence' },
+            remainingResources: [{ type: 'disk', id: 'vol-orphan-2' }],
+            firstSeenAt: new Date(),
+            lastSeenAt: new Date(),
+            updatedAt: new Date(),
+            errorSummary: null,
+            jobId: null,
+          },
+          {
+            id: 'alert-unv-lookup',
             cloudWorkspaceId: 'ws-os',
             provider: 'openstack',
             accountUid: 'os:proj-1',
             regionId: 'RegionOne',
             rangeInstanceId: 'inst-lookup',
+            rangeName: null,
             type: 'eip',
-            resourceId: 'fip-orphan-2',
+            resourceId: 'fip-orphan-3',
             status: 'unverified',
             reason: 'unverified orphan',
-            evidenceSummary: { recordedInventory: false },
-            remainingResources: [{ type: 'eip', id: 'fip-orphan-2' }],
+            evidenceSummary: { recordedInventory: false, sourceJobIds: [], accountVerified: true },
+            evidence: { recordedInventory: false },
+            remainingResources: [{ type: 'eip', id: 'fip-orphan-3' }],
             firstSeenAt: new Date(),
             lastSeenAt: new Date(),
-            resolvedAt: null,
+            updatedAt: new Date(),
+            errorSummary: null,
             jobId: null,
           },
         ]),
@@ -569,8 +596,9 @@ describe('Deep-Audit Security, Cloud Pagination, Patrol, Migration & Escaping Fi
       );
 
       expect(list.map((a) => ({ id: a.id, status: a.status, rangeName: a.rangeName }))).toEqual([
-        { id: 'alert-unv-1', status: 'unverified', rangeName: 'Orphan Lab A' },
-        { id: 'alert-unv-2', status: 'unverified', rangeName: 'Lookup Lab B' },
+        { id: 'alert-unv-top', status: 'unverified', rangeName: 'Orphan Lab Top' },
+        { id: 'alert-unv-evidence', status: 'resolved', rangeName: 'Orphan Lab Evidence' },
+        { id: 'alert-unv-lookup', status: 'unverified', rangeName: 'Lookup Lab B' },
       ]);
     });
 

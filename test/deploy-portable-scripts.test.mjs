@@ -870,9 +870,13 @@ test('all 4 Caddyfiles block /api/internal/* and /internal/* case-insensitively 
   for (const rel of allCaddy) {
     const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     const internalBlockIdx = content.indexOf('@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)');
+    const routeIdx = content.indexOf('route {');
+    const handleInternalIdx = content.indexOf('handle @internal_block');
     const handleApiIdx = content.indexOf('handle_path /api/*');
     assert.ok(internalBlockIdx > -1, `${rel} must define case-insensitive @internal_block`);
-    assert.ok(handleApiIdx > internalBlockIdx, `${rel} must evaluate @internal_block before handle_path /api/*`);
+    assert.ok(routeIdx > internalBlockIdx, `${rel} must wrap top-level dispatch blocks in route { ... }`);
+    assert.ok(handleInternalIdx > routeIdx, `${rel} must place handle @internal_block inside route { ... }`);
+    assert.ok(handleApiIdx > handleInternalIdx, `${rel} must evaluate handle @internal_block before handle_path /api/*`);
   }
 
   for (const rel of ['deploy/current-system/Caddyfile.openstack', 'deploy/current-system/Caddyfile.openstack.http']) {
@@ -954,6 +958,42 @@ test('rebind-public-url.sh maps custom HTTP port to CADDY_HTTP_PORT and resets C
     const httpsEnv = fs.readFileSync(envFile, 'utf8');
     assert.match(httpsEnv, /^CADDY_HTTP_PORT=80$/m);
     assert.match(httpsEnv, /^CADDY_HTTPS_PORT=9443$/m);
+  });
+});
+
+test('rebind-public-url.sh preserves opposite custom port on same-scheme IP rebind', () => {
+  withTempDir((tmp) => {
+    const envFile = path.join(tmp, '.env');
+    fs.writeFileSync(
+      envFile,
+      [
+        'PLATFORM_PUBLIC_URL=https://10.10.10.1:8443',
+        'CADDY_PUBLIC_HOST=10.10.10.1',
+        'CADDY_HTTP_PORT=8080',
+        'CADDY_HTTPS_PORT=8443',
+      ].join('\n') + '\n',
+      { mode: 0o600 },
+    );
+
+    const sameScheme = spawnSync(
+      'bash',
+      [
+        REBIND_SCRIPT,
+        '--public-url', 'https://10.10.10.2:8443',
+        '--env-file', envFile,
+        '--skip-tls',
+        '--skip-restart',
+        '--skip-keycloak-sync',
+        '--skip-db-sync',
+        '--skip-verify',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(sameScheme.status, 0, sameScheme.stderr);
+    const updatedEnv = fs.readFileSync(envFile, 'utf8');
+    assert.match(updatedEnv, /^CADDY_PUBLIC_HOST=10\.10\.10\.2$/m);
+    assert.match(updatedEnv, /^CADDY_HTTP_PORT=8080$/m, 'same-scheme HTTPS rebind must preserve custom CADDY_HTTP_PORT=8080');
+    assert.match(updatedEnv, /^CADDY_HTTPS_PORT=8443$/m);
   });
 });
 

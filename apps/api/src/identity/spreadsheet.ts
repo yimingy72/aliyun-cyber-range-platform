@@ -102,8 +102,14 @@ function unzipStored(bytes: Buffer) {
         }
         inflated = data;
       } else if (method === 8) {
+        const remainingBudget = MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes;
+        if (remainingBudget <= 0) {
+          throw new BadRequestException('xlsx_total_size_too_large');
+        }
         try {
-          inflated = inflateRawSync(data, { maxOutputLength: MAX_ENTRY_UNCOMPRESSED_BYTES });
+          inflated = inflateRawSync(data, {
+            maxOutputLength: Math.min(MAX_ENTRY_UNCOMPRESSED_BYTES, remainingBudget + 1),
+          });
         } catch (error) {
           if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
             throw new BadRequestException('xlsx_entry_too_large');
