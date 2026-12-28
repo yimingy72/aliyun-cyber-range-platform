@@ -52,7 +52,6 @@ export function billingDates(start: string, end: string) {
     return dates;
 }
 export const independentBillResource = (row: BillingLedgerResourceRecord) => !['image', 'snat_entry', 'dnat_entry', 'unknown', 'snapshot_region'].includes(row.cloudResourceType);
-export const RECONCILIATION_RULE_VERSION = 1;
 export const BILLING_REASONS: Record<string, string> = {
     NO_BILL_RETURNED: '本次完整查询暂未返回对应明细，金额仍待核实。',
     EIP_BILL_NOT_RETURNED: '普通账单及按 EIP ID 查询的分账均未返回明细，金额仍待核实。',

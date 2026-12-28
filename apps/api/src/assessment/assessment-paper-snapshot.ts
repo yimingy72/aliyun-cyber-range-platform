@@ -27,13 +27,6 @@ export async function storeAttemptPapers(tx: Prisma.TransactionClient, taskIds: 
     ON CONFLICT ("taskId", "revision") DO NOTHING`;
 }
 
-export async function pinLegacyAttemptPapers(tx: Prisma.TransactionClient, taskId: string, revision: number) {
-  const where = { taskId, paperRevision: null };
-  if (!await tx.theoryAssessmentAttempt.findFirst({ where, select: { id: true } })) return;
-  await storeAttemptPaper(tx, taskId, revision);
-  await tx.theoryAssessmentAttempt.updateMany({ where, data: { paperRevision: revision } });
-}
-
 export async function pinLegacyAttemptPapersBatch(tx: Prisma.TransactionClient, tasks: ReadonlyArray<{ id: string; revision: number }>) {
   if (!tasks.length) return;
   const revisionByTask = new Map(tasks.map(task => [task.id, task.revision]));

@@ -1,7 +1,10 @@
 import { ResourceAlertsService } from '../src/admin/resource-alerts.service';
-import { ResourceAlertReclaimer } from '../src/admin/resource-alert-reclaimer';
+import { ResourceAlertReclaimer, type OpenStackContainerCleanupHook } from '../src/admin/resource-alert-reclaimer';
 import { ResourcePatrolCloudClient } from '../src/admin/resource-patrol-cloud-client';
+import { ResourcePatrolRepository } from '../src/admin/resource-patrol.repository';
 import { patrolResourceIdentities, patrolResourceKey } from '../src/admin/resource-patrol-inventory';
+import { isProtectedOpenStackContainerHost } from '../src/admin/openstack-account-client';
+import { probeOpenStackWorkspaceHealth, resolveOpenStackQuotaThreshold } from '../src/admin/openstack-health-patrol';
 import { clearOpenStackTokenCache } from '../src/admin/openstack-client';
 import { buildOpenStackAccountUid } from '../src/admin/openstack-types';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
@@ -486,6 +489,183 @@ describe('OpenStack orphan patrol (#17 container resources + #18 shelved protect
       // Verify container cleanup hook step logged
       const stepLogs = await repo.listProvisionJobStepLogs(reclaimJob.id);
       expect(stepLogs.some((s) => s.stepName === 'confirmed_inventory_container_cleanup')).toBe(true);
+    });
+  });
+
+  describe('OpenStack patrol & reclaimer hardening (P0-1, P1-5..8, P2-3..4, P2-7 & #20 health patrol)', () => {
+    const OTHER_PROJECT_ID = '99999999-bbbb-4999-8999-999999999999';
+    const H_SRV = '22222222-2222-4222-8222-222222222222';
+    const H_NET_A = '44444444-4444-4444-8444-444444444441';
+    const H_NET_B = '44444444-4444-4444-8444-444444444442';
+    const H_SUB_A = '55555555-5555-4555-8555-555555555551';
+    const H_AUTO_PORT = '66666666-6666-4666-8666-666666666660';
+    const H_HOTPLUG = '66666666-6666-4666-8666-666666666663';
+    const H_SG = '77777777-7777-4777-8777-777777777777';
+    const H_FIP = '99999999-9999-4999-8999-999999999999';
+    const H_SCOPE = { cloudWorkspaceId: 'ws-os-harden', provider: 'openstack' as const, accountUid: ACCOUNT_UID };
+    const hAccount = (): SystemCloudAccountContext => ({
+      provider: 'openstack', cloudAccountContextId: 'ctx-os-harden', accountUid: ACCOUNT_UID, accountUidResolved: true,
+      defaultRegion: 'RegionOne', defaultZoneId: 'nova', accessKeyId: 'h-ak', accessKeySecret: 'h-sk', imageImportBucket: '',
+      providerConfig: { authUrl: AUTH_URL, authType: 'application_credential', projectId: PROJECT_ID },
+    });
+    const hAuth = (includeSwift = false) => new Response(JSON.stringify({
+      token: {
+        expires_at: new Date(Date.now() + 3600_000).toISOString(), project: { id: PROJECT_ID, name: 'h-proj' },
+        catalog: [
+          { type: 'compute', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: 'https://nova.harden.local:8774/v2.1' }] },
+          { type: 'network', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: 'https://neutron.harden.local:9696' }] },
+          { type: 'image', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: 'https://glance.harden.local:9292' }] },
+          { type: 'volumev3', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: `https://cinder.harden.local:8776/v3/${PROJECT_ID}` }] },
+          ...(includeSwift ? [{ type: 'object-store', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: `https://swift.harden.local:8080/v1/AUTH_${PROJECT_ID}` }] }] : []),
+        ],
+      },
+    }), { status: 201, headers: { 'x-subject-token': 'h-tok', 'content-type': 'application/json' } });
+    const hJson = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+    it('P0-1: isProtectedOpenStackContainerHost is fail-closed by default', () => {
+      expect(isProtectedOpenStackContainerHost({ ContainerHostPoolId: 'pool-1' })).toBe(true);
+      expect(isProtectedOpenStackContainerHost({ ContainerHostPoolId: 'pool-1', RangeInstanceId: 'range-1' })).toBe(true);
+      expect(isProtectedOpenStackContainerHost({ ContainerHostPoolId: 'pool-1', RangeInstanceId: 'range-1', ContainerHostDecommissioned: 'false' })).toBe(true);
+      expect(isProtectedOpenStackContainerHost({ ContainerHostPoolId: 'pool-1', RangeInstanceId: 'range-1', ContainerHostDecommissioned: 'true', ContainerHostPoolState: 'idle' })).toBe(true);
+      expect(isProtectedOpenStackContainerHost({ ContainerHostPoolId: 'pool-1', RangeInstanceId: 'range-1', ContainerHostDecommissioned: 'true', ContainerHostActiveLease: 'true' })).toBe(true);
+      expect(isProtectedOpenStackContainerHost({ ContainerHostPoolId: 'pool-1', ContainerHostDecommissioned: 'true' })).toBe(true);
+      expect(isProtectedOpenStackContainerHost({ ContainerHostPoolId: 'pool-1', RangeInstanceId: 'range-1', ContainerHostDecommissioned: 'true' })).toBe(false);
+      expect(isProtectedOpenStackContainerHost({ RangeInstanceId: 'range-1' })).toBe(false);
+    });
+
+    it('P1-5/6/8 & P2-7: reclaims FIP on auto-primary NIC, enforces project_id & cross-project rejection, runs Step 0 hook & handles 404 attachedDisks', async () => {
+      await runInCloudWorkspace(H_SCOPE, async () => {
+        const repo = createMemoryAdminRepository();
+        const account = hAccount();
+        const ctx = { provider: 'openstack' as const, cloudAccountUid: ACCOUNT_UID, cloudAccountContextId: account.cloudAccountContextId!, regionId: 'RegionOne', zoneId: 'nova' };
+        const row = await repo.createRangeInstance({ name: 'os-fip-auto-nic', status: 'destroyed', cloudProvider: 'openstack' });
+        const sourceJob = await repo.createProvisionJob({ rangeInstanceId: row.id, jobType: 'create', triggeredBy: 'u1' });
+        await repo.updateProvisionJob(sourceJob.id, { status: 'succeeded', startedAt: new Date() });
+        const summary = { mode: 'opentofu' as const, executionContext: ctx, vpcId: H_NET_A, hostIds: { web: H_SRV }, eipAllocationIds: { fip: H_FIP }, secondaryNetworkInterfaceIds: { hotplug: H_HOTPLUG } };
+        await repo.createProvisionJobStepLog({ jobId: sourceJob.id, stepName: 'range_resource_inventory', status: 'succeeded', message: JSON.stringify({ version: 1, rangeInstanceId: row.id, executionContext: ctx, resources: { vpcId: H_NET_A, hostIds: { web: H_SRV }, eipAllocationIds: { fip: H_FIP }, secondaryNetworkInterfaceIds: { hotplug: H_HOTPLUG } } }) });
+        await repo.updateRangeInstance(row.id, { lastJobId: sourceJob.id, resourceSummary: summary });
+
+        const alive = new Set([H_FIP, H_SRV, H_AUTO_PORT, H_HOTPLUG, H_NET_A]);
+        let hotplugAttached = true;
+        const neutronUrls: string[] = [];
+        const events: string[] = [];
+        globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = init?.method ?? 'GET';
+          if (url.endsWith('/auth/tokens')) return hAuth();
+          if (url.includes('neutron.harden.local') && method === 'GET') neutronUrls.push(url);
+          if (url.includes('/servers/detail')) return hJson({ servers: alive.has(H_SRV) ? [{ id: H_SRV, name: 'web', status: 'ACTIVE', addresses: {}, metadata: { CreatedBy: 'cyber-range-platform', RangeInstanceId: row.id } }] : [] });
+          if (url.endsWith(`/servers/${H_SRV}`) && method === 'GET') return alive.has(H_SRV) ? hJson({ server: { id: H_SRV, name: 'web', status: 'ACTIVE', addresses: {}, metadata: { CreatedBy: 'cyber-range-platform', RangeInstanceId: row.id } } }) : new Response('Not Found', { status: 404 });
+          if (url.endsWith(`/servers/${H_SRV}`) && method === 'DELETE') { events.push('deleteServer'); alive.delete(H_SRV); alive.delete(H_AUTO_PORT); return new Response(null, { status: 204 }); }
+          if (url.includes('/os-volume_attachments')) return alive.has(H_SRV) ? hJson({ volumeAttachments: [] }) : new Response('Not Found', { status: 404 });
+          if (url.includes('/volumes/detail')) return hJson({ volumes: [] });
+          if (url.includes('/v2.0/networks') && method === 'GET') return hJson({ networks: alive.has(H_NET_A) ? [{ id: H_NET_A, name: 'net-a', project_id: PROJECT_ID, tags: [`RangeInstanceId=${row.id}`] }, { id: H_NET_B, name: 'foreign', project_id: OTHER_PROJECT_ID, tags: [`RangeInstanceId=${row.id}`] }] : [] });
+          if (url.endsWith(`/v2.0/networks/${H_NET_A}`) && method === 'DELETE') { events.push('deleteNetwork'); alive.delete(H_NET_A); return new Response(null, { status: 204 }); }
+          if (url.includes('/v2.0/subnets') || url.includes('/v2.0/security-groups') || url.includes('/v2.0/routers') || url.includes('/port_forwardings')) return hJson({ subnets: [], security_groups: [], routers: [], port_forwardings: [] });
+          if (url.includes('/v2.0/ports') && method === 'GET') {
+            const ports = [];
+            if (alive.has(H_AUTO_PORT)) ports.push({ id: H_AUTO_PORT, name: 'auto', network_id: H_NET_A, project_id: PROJECT_ID, device_id: H_SRV, device_owner: 'compute:nova', fixed_ips: [{ subnet_id: H_SUB_A, ip_address: '10.0.0.5' }], security_groups: [H_SG], tags: [] });
+            if (alive.has(H_HOTPLUG)) ports.push({ id: H_HOTPLUG, name: 'hp', network_id: H_NET_A, project_id: PROJECT_ID, device_id: hotplugAttached ? 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' : '', device_owner: hotplugAttached ? 'compute:nova' : '', fixed_ips: [{ subnet_id: H_SUB_A, ip_address: '10.0.0.6' }], security_groups: [H_SG], tags: [`RangeInstanceId=${row.id}`, 'ContainerHotplugPort=true'] });
+            return hJson({ ports });
+          }
+          if (url.includes(`/os-interface/${H_HOTPLUG}`) && method === 'DELETE') { events.push('detachHotplugPort'); hotplugAttached = false; return new Response(null, { status: 202 }); }
+          if (url.endsWith(`/v2.0/ports/${H_HOTPLUG}`) && method === 'DELETE') { events.push('deleteHotplugPort'); alive.delete(H_HOTPLUG); return new Response(null, { status: 204 }); }
+          if (url.includes('/v2.0/floatingips') && method === 'GET') return hJson({ floatingips: alive.has(H_FIP) ? [{ id: H_FIP, floating_ip_address: '203.0.113.88', port_id: H_AUTO_PORT, project_id: PROJECT_ID, status: 'ACTIVE', tags: [`RangeInstanceId=${row.id}`] }] : [] });
+          if (url.endsWith(`/v2.0/floatingips/${H_FIP}`) && method === 'DELETE') { events.push('deleteFloatingIp'); alive.delete(H_FIP); return new Response(null, { status: 204 }); }
+          throw new Error(`Unexpected fetch: ${method} ${url}`);
+        }) as typeof fetch;
+
+        const cloud = new ResourcePatrolCloudClient();
+        const store = createMemoryResourcePatrolRepository(repo, { ...H_SCOPE, managerUserId: 'mgr-1', cloudAccountContextId: account.cloudAccountContextId! });
+        await store.setManager('mgr-1');
+        const sysCfg = { runInWorkspace: async (_id: string, work: () => Promise<unknown>) => runInCloudWorkspace(H_SCOPE, work), getExecutionAccountContext: jest.fn(async () => account) };
+        const alertsSvc = new ResourceAlertsService(repo, sysCfg as any, store, cloud);
+        await store.observe({ provider: 'openstack', accountUid: ACCOUNT_UID, regionId: 'RegionOne', resource: { type: 'eip', id: H_FIP }, rangeInstanceId: row.id, status: 'pending', now: new Date(), reason: 'residual fip', evidence: { recordedInventory: true, sourceJobIds: [sourceJob.id], accountVerified: true } });
+        const adminUser: any = { id: 'mgr-1', role: 'admin', username: 'mgr', isPlatformManager: true };
+        const preview = await alertsSvc.preview(adminUser, store.alerts[0].id);
+        expect(preview.reclaimable).toBe(true);
+        expect(preview.resources.map((r) => r.id)).not.toContain(H_NET_B);
+        expect(neutronUrls.filter((u) => !u.includes('/port_forwardings')).every((u) => u.includes(`project_id=${PROJECT_ID}`))).toBe(true);
+
+        const queued = await alertsSvc.reclaim(adminUser, store.alerts[0].id, { planDigest: preview.planDigest, idempotencyKey: 'idem-h-1' });
+        const reclaimJob = await repo.updateProvisionJob(queued.jobId, { status: 'running', startedAt: new Date() });
+        (reclaimJob as any).topologySnapshot = { resourceAlertPlan: { version: 1, mode: 'confirmed_inventory', cloudWorkspaceId: H_SCOPE.cloudWorkspaceId, alertId: store.alerts[0].id, provider: 'openstack', accountUid: ACCOUNT_UID, regionId: 'RegionOne', ownerUserId: row.ownerUserId, executionContext: ctx, resources: preview.resources, creationProofs: Object.fromEntries(preview.resources.map((r) => [`${r.type}:${r.id}`, sourceJob.id])), planDigest: preview.planDigest } };
+        const hook: OpenStackContainerCleanupHook = { cleanupRangeContainers: jest.fn(async () => { events.push('step0:containerCleanupHook'); return { removedContainers: 2 }; }) };
+        const reclaimer = new ResourceAlertReclaimer(repo, sysCfg as any, cloud, store, hook);
+        jest.spyOn(reclaimer as any, 'pause').mockResolvedValue(undefined);
+        await reclaimer.execute(reclaimJob, (await repo.getRangeInstanceById(row.id))!, async () => undefined);
+        expect(events).toEqual(['step0:containerCleanupHook', 'deleteFloatingIp', 'detachHotplugPort', 'deleteServer', 'deleteHotplugPort', 'deleteNetwork']);
+        await expect(cloud.attachedDisks(account, H_SRV)).resolves.toEqual([]);
+
+        globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => String(input).endsWith('/auth/tokens') ? hAuth() : hJson({ networks: [{ id: H_NET_B, name: 'cross', project_id: OTHER_PROJECT_ID, tags: [] }] })) as typeof fetch;
+        await expect(cloud.exact(account, [{ type: 'vpc', id: H_NET_B }])).rejects.toThrow('CLOUD_ACCOUNT_IDENTITY_MISMATCH');
+      });
+    });
+
+    it('P1-7, P2-3/4 & #20: health patrol probes concurrently without retries, raises/dedups/resolves quota & endpoint alerts, and caps alert history at 20', async () => {
+      expect(resolveOpenStackQuotaThreshold(undefined)).toBe(0.85);
+      expect(resolveOpenStackQuotaThreshold(90)).toBe(0.9);
+      expect(resolveOpenStackQuotaThreshold(0.75)).toBe(0.75);
+      expect(resolveOpenStackQuotaThreshold(-1)).toBe(0.85);
+
+      await runInCloudWorkspace(H_SCOPE, async () => {
+        const repo = createMemoryAdminRepository();
+        const account = hAccount();
+        const store = createMemoryResourcePatrolRepository(repo, { ...H_SCOPE, managerUserId: 'mgr-1', cloudAccountContextId: account.cloudAccountContextId! });
+        await store.setManager('mgr-1');
+
+        let phase: 'degraded' | 'no_swift' | 'healthy' | 'keystone_down' = 'degraded';
+        let inFlight = 0; let maxConc = 0; let glanceCalls = 0;
+        globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input); const method = init?.method ?? 'GET';
+          if (url.endsWith('/auth/tokens')) return phase === 'keystone_down' ? new Response('Unauthorized', { status: 401 }) : hAuth(phase !== 'no_swift');
+          inFlight += 1; maxConc = Math.max(maxConc, inFlight); await new Promise((r) => setTimeout(r, 10)); inFlight -= 1;
+          if (url.includes('/v2.1/limits')) return hJson({ limits: { absolute: phase === 'degraded' ? { maxTotalCores: 100, totalCoresUsed: 90, maxTotalRAMSize: 100000, totalRAMUsed: 88000, maxTotalInstances: 50, totalInstancesUsed: 10 } : { maxTotalCores: 100, totalCoresUsed: 20, maxTotalRAMSize: 100000, totalRAMUsed: 20000, maxTotalInstances: 50, totalInstancesUsed: 10 } } });
+          if (url.includes('/v2/images')) { glanceCalls += 1; return phase === 'degraded' || phase === 'no_swift' ? new Response('Glance 503', { status: 503 }) : hJson({ images: [] }); }
+          if (url.includes('cinder.harden.local') && url.endsWith('/limits')) return hJson({ limits: { absolute: phase === 'degraded' ? { maxTotalVolumeGigabytes: 1000, totalGigabytesUsed: 920, maxTotalVolumes: 40, totalVolumesUsed: 36 } : { maxTotalVolumeGigabytes: 1000, totalGigabytesUsed: 100, maxTotalVolumes: 40, totalVolumesUsed: 5 } } });
+          if (url.includes('swift.harden.local') && method === 'HEAD') return phase === 'degraded' ? new Response(null, { status: 502 }) : new Response(null, { status: 204 });
+          return hJson({ servers: [], volumes: [], networks: [], subnets: [], security_groups: [], routers: [], floatingips: [], ports: [] });
+        }) as typeof fetch;
+
+        const sysCfg = { runInWorkspace: async (_id: string, work: () => Promise<unknown>) => runInCloudWorkspace(H_SCOPE, work), getExecutionAccountContext: jest.fn(async () => account) };
+        const alertsSvc = new ResourceAlertsService(repo, sysCfg as any, store, new ResourcePatrolCloudClient());
+        const scan1 = await alertsSvc.scanCurrent();
+        expect(maxConc).toBeGreaterThanOrEqual(2);
+        expect(glanceCalls).toBe(1);
+        expect(scan1.drifts).toBe(6);
+
+        const adminUser: any = { id: 'mgr-1', role: 'admin', username: 'mgr', isPlatformManager: true };
+        const listed = await alertsSvc.list(adminUser, { status: 'pending' });
+        expect(listed).toHaveLength(6);
+        expect((await alertsSvc.preview(adminUser, listed[0].id)).reclaimable).toBe(false);
+
+        // Dedup + Swift removal auto-resolution
+        await alertsSvc.scanCurrent();
+        expect(store.alerts.filter((a) => a.status === 'pending')).toHaveLength(6);
+        clearOpenStackTokenCache();
+        phase = 'no_swift';
+        await alertsSvc.patrolOpenStackHealth(account);
+        expect(store.alerts.find((a) => a.resourceId === 'openstack-health:endpoint:swift')?.status).toBe('resolved');
+
+        // Full recovery + Keystone outage
+        clearOpenStackTokenCache();
+        phase = 'healthy';
+        await alertsSvc.scanCurrent();
+        expect(await alertsSvc.list(adminUser, { status: 'pending' })).toHaveLength(0);
+        clearOpenStackTokenCache();
+        phase = 'keystone_down';
+        expect((await probeOpenStackWorkspaceHealth(account)).keystoneAvailable).toBe(false);
+        await alertsSvc.scanCurrent();
+        expect((await alertsSvc.list(adminUser, { status: 'pending' })).map((a) => a.resourceId)).toEqual(['openstack-health:endpoint:keystone']);
+
+        // P2-3: history cap <= 20
+        let stored: any = null;
+        const patrolRepo = new ResourcePatrolRepository({ cloudResourceDrift: { findUnique: jest.fn(async () => stored), create: jest.fn(async ({ data }: any) => (stored = { id: 'd1', ...data })), update: jest.fn(async ({ data }: any) => (stored = { ...stored, ...data })) } } as any);
+        for (let i = 0; i < 25; i++) {
+          await patrolRepo.observe({ provider: 'openstack', accountUid: ACCOUNT_UID, regionId: 'RegionOne', resource: { type: 'openstack_health', id: 'openstack-health:quota:vcpu' }, rangeInstanceId: null, status: 'pending', reason: `usage ${85 + (i % 10)}%`, evidence: { usagePercent: 85 + i }, now: new Date(Date.now() + i * 1000) });
+        }
+        expect(stored.sourceEvidence.history).toHaveLength(20);
+      });
     });
   });
 });

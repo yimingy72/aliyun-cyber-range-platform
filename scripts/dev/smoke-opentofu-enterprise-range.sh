@@ -300,7 +300,7 @@ run_tofu_docker() {
 
   if [ -n "$HOST_CERT_BUNDLE_PATH" ]; then
     docker run --rm \
-      "${docker_env_args[@]}" \
+      ${docker_env_args[@]+"${docker_env_args[@]}"} \
       -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
       -v "$HOST_CERT_BUNDLE_PATH:/etc/ssl/certs/ca-certificates.crt:ro" \
       -v "$DOCKER_TMP_DIR:/tmp" \
@@ -312,7 +312,7 @@ run_tofu_docker() {
   fi
 
   docker run --rm \
-    "${docker_env_args[@]}" \
+    ${docker_env_args[@]+"${docker_env_args[@]}"} \
     -v "$DOCKER_TMP_DIR:/tmp" \
     -v "$ROOT_DIR:/workspace" \
     -w "$workdir" \

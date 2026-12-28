@@ -1,10 +1,14 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { RangeInstanceNodeActionsService } from '../src/admin/range-instance-node-actions.service';
 import { InstancePowerService } from '../src/admin/instance-power.service';
 import { InstancePowerCloudClient } from '../src/admin/instance-power-cloud';
 import { RangeNodeResetService } from '../src/admin/range-node-reset.service';
-import { RangeNodeResetCloudClient } from '../src/admin/range-node-reset-cloud.client';
+import { NodeResetCloudError, RangeNodeResetCloudClient } from '../src/admin/range-node-reset-cloud.client';
+import { InstanceExpiryController } from '../src/admin/instance-expiry.controller';
 import { InstanceExpiryService } from '../src/admin/instance-expiry.service';
+import { RangeDnsVerificationService } from '../src/admin/range-dns-verification.service';
+import { encodeNovaUserDataBase64, OpenStackClient, OpenStackRequestError } from '../src/admin/openstack-client';
+import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
 import {
   DnsGuestCommandClient,
   OPENSTACK_DNS_UNSUPPORTED_CODE,
@@ -803,5 +807,210 @@ describe('OpenStack runtime controls, noVNC, power (#18), reset, expiry, DNS, an
     const serviceResult = await svc.get(instance, { id: 'user-1', role: 'user' });
     expect(serviceResult.status).toBe('succeeded');
     expect((serviceResult as any).provider).toBe('openstack');
+  });
+
+  describe('OpenStack runtime controls hardening (P1-1..4, P2-1/2/6, #3 dispatchPower & #6 DNS auto-schedule)', () => {
+    const OTHER_PROJECT_ID = '99999999-bbbb-4999-8999-999999999999';
+    const NET_A_ID = '44444444-4444-4444-8444-444444444441';
+    const NET_B_ID = '44444444-4444-4444-8444-444444444442';
+    const SUBNET_A_ID = '55555555-5555-4555-8555-555555555551';
+    const SUBNET_B_ID = '55555555-5555-4555-8555-555555555552';
+    const PORT_A_ID = '66666666-6666-4666-8666-666666666660';
+    const PORT_B_ID = '66666666-6666-4666-8666-666666666662';
+    const H_SG_ID = '77777777-7777-4777-8777-777777777777';
+    const makeAccount = makeOpenStackAccount;
+    const makeKeystoneResponse = makeKeystoneAuthResponse;
+    const rJson = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+    it('P1-1 & P2-6: delegates pack-image before creating, checks ownership on fallback, returns structured DNS 409 & verifies Keystone project on node actions', async () => {
+      await runInCloudWorkspace(SCOPE, async () => {
+        const repo = createMemoryAdminRepository();
+        const account = makeAccount();
+        const instance = await repo.createRangeInstance({
+          name: 'os-pack-h', status: 'running', ownerUserId: 'user-1', cloudProvider: 'openstack',
+          resourceSummary: { mode: 'opentofu', hostIds: { web: SERVER_ID }, executionContext: { provider: 'openstack', cloudAccountContextId: account.cloudAccountContextId!, cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne', zoneId: 'nova' } },
+        });
+        const callOrder: string[] = [];
+        const packedImages = {
+          begin: jest.fn(async () => ({ id: 'art-1', createdAt: new Date(), submissionToken: 'tok-1', status: 'pending' })),
+          updateClaimed: jest.fn(async (_id: string, _tok: string, patch: any) => { callOrder.push(`updateClaimed:${patch.imageId ? 'withImageId' : (patch.status ?? 'patch')}`); return { id: 'art-1' }; }),
+          submitOpenStackImage: jest.fn(async () => { callOrder.push('submitOpenStackImage'); return { ImageId: IMAGE_ID }; }),
+          persistAsset: jest.fn(async () => ({ platformImageAsset: { id: 'asset-1' } })),
+          upsertLedger: jest.fn(async () => undefined),
+          endSubmission: jest.fn(async () => undefined),
+        };
+        jest.spyOn(repo, 'withPackedImageArtifactClaim').mockImplementation(async (_id, _tok, work) => work(repo));
+        jest.spyOn(repo, 'getPackedImageArtifact').mockResolvedValue({ id: 'art-1' } as any);
+        jest.spyOn(repo, 'updatePackedImageArtifact').mockResolvedValue({ id: 'art-1' } as any);
+        const svc = new RangeInstanceNodeActionsService(repo, { getAccountContextById: jest.fn(async () => account) } as any, packedImages as any);
+        await svc.run(instance.id, 'web', 'pack-image', { displayName: 'web-snap' }, { id: 'user-1', role: 'user' });
+        expect(callOrder).toEqual(['submitOpenStackImage', 'updateClaimed:withImageId']);
+
+        // Fallback ownership failure never marks 'creating'
+        globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => String(input).endsWith('/auth/tokens') ? makeKeystoneResponse() : rJson({ server: { id: SERVER_ID, name: 'foreign', status: 'ACTIVE', addresses: {}, metadata: { RangeInstanceId: 'other-range' } } })) as typeof fetch;
+        const fbPacked = { begin: jest.fn(async () => ({ id: 'art-2', createdAt: new Date(), submissionToken: 'tok-2' })), updateClaimed: jest.fn(async () => ({})), endSubmission: jest.fn(async () => undefined) };
+        const fbSvc = new RangeInstanceNodeActionsService(repo, { getAccountContextById: jest.fn(async () => account) } as any, fbPacked as any);
+        await expect(fbSvc.run(instance.id, 'web', 'pack-image', { displayName: 'bad' }, { id: 'user-1', role: 'user' })).rejects.toThrow(BadGatewayException);
+        expect(fbPacked.updateClaimed.mock.calls.some((c: any[]) => c[2]?.status === 'creating')).toBe(false);
+
+        // Structured DNS 409 & project identity check on stop
+        try { await fbSvc.run(instance.id, 'web', 'verify-dns', {}, { id: 'user-1', role: 'user' }); throw new Error('expected'); }
+        catch (err) { expect(err).toBeInstanceOf(ConflictException); expect((err as ConflictException).getResponse()).toMatchObject({ code: OPENSTACK_DNS_UNSUPPORTED_CODE }); }
+
+        clearOpenStackTokenCache();
+        globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+          if (String(input).endsWith('/auth/tokens')) return new Response(JSON.stringify({ token: { expires_at: new Date(Date.now() + 3600_000).toISOString(), project: { id: OTHER_PROJECT_ID, name: 'other' }, catalog: [] } }), { status: 201, headers: { 'x-subject-token': 'tok-other', 'content-type': 'application/json' } });
+          throw new Error('should not call Nova');
+        }) as typeof fetch;
+        await expect(fbSvc.run(instance.id, 'web', 'stop', {}, { id: 'user-1', role: 'user' })).rejects.toThrow('项目身份与冻结记录不符');
+      });
+    });
+
+    it('P1-2/3 & P2-1: Nova rebuild compute 2.93 + base64 + secret redaction + anti-false-convergence + listPorts error propagation', async () => {
+      const plain = '#cloud-config\npassword: SuperSecretUserData999!\n';
+      const b64 = Buffer.from('#cloud-config\nhostname: web\n', 'utf8').toString('base64');
+      expect(encodeNovaUserDataBase64(plain)).toBe(Buffer.from(plain, 'utf8').toString('base64'));
+      expect(encodeNovaUserDataBase64(b64)).toBe(b64);
+
+      const headers: Array<Record<string, string>> = [];
+      let failNext = false;
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/auth/tokens')) return makeKeystoneResponse();
+        if (url.endsWith(`/servers/${SERVER_ID}/action`)) {
+          headers.push(Object.fromEntries(new Headers(init?.headers).entries()));
+          return failNext ? rJson({ badRequest: { message: `Invalid user_data=${plain} adminPass=TopSecretPass!` } }, 400) : new Response(null, { status: 202 });
+        }
+        throw new Error(`Unexpected: ${url}`);
+      }) as typeof fetch;
+
+      const client = new OpenStackClient({ ...makeAccount().providerConfig!, accessKeyId: 'ak', accessKeySecret: 'sk', regionId: 'RegionOne' });
+      await client.serverAction(SERVER_ID, 'rebuild', { rebuild: { imageRef: IMAGE_ID, adminPass: 'TopSecretPass!', userData: plain } });
+      expect(headers[0]['openstack-api-version']).toBe('compute 2.93');
+      failNext = true;
+      try {
+        await client.serverAction(SERVER_ID, 'rebuild', { rebuild: { imageRef: IMAGE_ID, adminPass: 'TopSecretPass!', userData: plain } });
+        throw new Error('expected');
+      } catch (err) {
+        expect(err).toBeInstanceOf(OpenStackRequestError);
+        expect((err as Error).message).not.toContain('SuperSecretUserData999!');
+        expect((err as Error).message).not.toContain('TopSecretPass!');
+      }
+
+      // Anti-poll-0 false convergence + listPorts error propagation
+      await runInCloudWorkspace(SCOPE, async () => {
+        const repo = createMemoryAdminRepository();
+        const account = makeAccount();
+        const inst = await repo.createRangeInstance({
+          name: 'os-race', status: 'running', ownerUserId: 'user-1', cloudProvider: 'openstack', expiresAt: new Date(Date.now() + 3 * 3600_000).toISOString(),
+          runtimeTopologyGraph: { nodes: [{ id: 'web', kind: 'ecs', label: 'Web', imageId: IMAGE_ID }] } as any,
+          runtimeCredentials: { web: { username: 'root', password: 'StrongPassword123!' } },
+          resourceSummary: { mode: 'opentofu', hostIds: { web: SERVER_ID }, resolvedImageIds: { web: IMAGE_ID }, executionContext: { provider: 'openstack', cloudAccountContextId: account.cloudAccountContextId!, cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne', zoneId: 'nova' } },
+        });
+        const cj = await repo.createProvisionJob({ rangeInstanceId: inst.id, jobType: 'create', triggeredBy: 'user-1' });
+        await repo.updateProvisionJob(cj.id, { status: 'succeeded', startedAt: new Date() });
+        await repo.createProvisionJobStepLog({ jobId: cj.id, stepName: 'range_resource_inventory', status: 'succeeded', message: JSON.stringify({ version: 1, rangeInstanceId: inst.id, executionContext: inst.resourceSummary!.executionContext, resources: { hostIds: { web: SERVER_ID } } }) });
+
+        let polls = 0; let sent = false; let failPorts = false;
+        globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input); const method = init?.method ?? 'GET';
+          if (url.endsWith('/auth/tokens')) return makeKeystoneResponse();
+          if (url.endsWith(`/servers/${SERVER_ID}`) && method === 'GET') {
+            if (sent) polls += 1;
+            return rJson({ server: { id: SERVER_ID, name: 'web', status: 'ACTIVE', updated: sent && polls >= 3 ? '2026-12-14T10:01:30Z' : '2026-12-14T10:00:00Z', 'OS-EXT-STS:task_state': null, image: { id: IMAGE_ID }, addresses: { net1: [{ addr: '10.30.0.5', version: 4, 'OS-EXT-IPS:type': 'fixed' }] }, metadata: { CreatedBy: 'cyber-range-platform', RangeInstanceId: inst.id, CloudAccountUid: ACCOUNT_UID, CloudAccountContextId: account.cloudAccountContextId!, PlatformHostKey: 'web', PlatformUserId: 'user-1', PlatformCreateJobId: cj.id } } });
+          }
+          if (url.includes('/ports?') && method === 'GET') return failPorts ? new Response('Down', { status: 503 }) : rJson({ ports: [{ id: PORT_A_ID, name: 'p1', network_id: NET_A_ID, status: 'ACTIVE', device_id: SERVER_ID, fixed_ips: [{ subnet_id: SUBNET_A_ID, ip_address: '10.30.0.5' }], security_groups: [SG_ID] }] });
+          if (url.includes('/os-volume_attachments')) return rJson({ volumeAttachments: [] });
+          if (url.endsWith(`/v2/images/${IMAGE_ID}`)) return rJson({ id: IMAGE_ID, name: 'ubuntu', status: 'active' });
+          if (url.endsWith(`/servers/${SERVER_ID}/action`) && method === 'POST') { sent = true; return new Response(null, { status: 202 }); }
+          throw new Error(`Unexpected: ${method} ${url}`);
+        }) as typeof fetch;
+
+        const cloud = new RangeNodeResetCloudClient();
+        const resetSvc = new RangeNodeResetService(repo, { getExecutionAccountContext: jest.fn(async () => account) } as any, cloud, {} as any);
+        const preview = await resetSvc.preview(inst.id, 'web', { id: 'user-1', role: 'user' });
+        const enq = await resetSvc.enqueue(inst.id, 'web', { planDigest: preview.planDigest, confirmedNodeName: preview.nodeName }, { id: 'user-1', role: 'user' });
+        await resetSvc.execute(await repo.updateProvisionJob(enq.jobId, { status: 'running', startedAt: new Date() }), async () => undefined);
+        expect(polls).toBeGreaterThanOrEqual(3);
+        failPorts = true;
+        await expect(cloud.host(account, SERVER_ID)).rejects.toThrow(NodeResetCloudError);
+      });
+    });
+
+    it('P1-4 & P2-2: expiry controller +10m bypass/5m lock/isReadOnly guard, and multi-network diagnostics + error sanitization', async () => {
+      const repo = createMemoryAdminRepository();
+      const user = await repo.createPlatformUser({ id: 'exp-u1', username: 'exp-u1', passwordHash: 'x', role: 'user', status: 'active' });
+      const powerSvc = new InstancePowerService(repo, {} as any, { modifyReleaseTime: jest.fn() } as any);
+      const expirySvc = new InstanceExpiryService(repo, powerSvc, {} as any, { modifyReleaseTime: jest.fn() } as any);
+      const ctrl = new InstanceExpiryController(expirySvc, powerSvc, {} as any);
+      await runInCloudWorkspace(SCOPE, async () => {
+        const inst = await repo.createRangeInstance({
+          name: 'os-exp', instanceMode: 'single', status: 'running', ownerUserId: user.id, cloudProvider: 'openstack', expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+          singleInstanceConfig: { executionBackend: 'opentofu', cloudAccountContextId: 'ctx-os-ctrl', cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne', zoneId: 'nova', hostKey: 'host' } as any,
+          resourceSummary: { mode: 'opentofu', hostIds: { host: SERVER_ID }, executionContext: { provider: 'openstack', cloudAccountContextId: 'ctx-os-ctrl', cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne', zoneId: 'nova' } },
+        });
+        const plus10 = new Date(Date.now() + 10 * 60_000).toISOString();
+        expect((await ctrl.preview({ adminUser: { id: user.id, role: 'user' } } as any, 'single', inst.id, plus10)).expiresAt).toBe(plus10);
+        await repo.updateRangeInstance(inst.id, { expiresAt: new Date(Date.now() + 3 * 60_000) });
+        await expect(expirySvc.preview({ kind: 'single', id: inst.id }, { id: user.id, role: 'user' }, plus10)).rejects.toThrow('不足 5 分钟');
+      });
+      await runInCloudWorkspace({ ...SCOPE, isReadOnly: true }, async () => {
+        const plus1h = new Date(Date.now() + 3600_000).toISOString();
+        await expect(expirySvc.preview({ kind: 'single', id: 'any' }, { id: user.id, role: 'user' }, plus1h)).rejects.toThrow(ForbiddenException);
+        await expect(expirySvc.submit({ kind: 'single', id: 'any' }, { id: user.id, role: 'user' }, plus1h, 'a'.repeat(64))).rejects.toThrow(ForbiddenException);
+        await expect(expirySvc.execute({ id: 'j1', jobType: 'change_expiry' } as any, async () => undefined)).rejects.toThrow(ForbiddenException);
+      });
+
+      // Multi-network diagnostics + sanitized error
+      const account = makeAccount();
+      const multiInst = { id: 'range-multi', name: 'multi', instanceMode: 'range', cloudProvider: 'openstack', ownerUserId: 'u1', resourceSummary: { mode: 'opentofu', vpcId: NET_A_ID, hostIds: { web: SERVER_ID }, subnetIds: { netA: SUBNET_A_ID, netB: SUBNET_B_ID }, securityGroupIds: { sg: SG_ID }, executionContext: { provider: 'openstack', cloudAccountContextId: account.cloudAccountContextId!, cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne', zoneId: 'nova' } } } as any;
+      const queriedNets: string[] = [];
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/auth/tokens')) return makeKeystoneResponse();
+        if (url.includes('/servers/detail')) return rJson({ servers: [{ id: SERVER_ID, name: 'web', status: 'ACTIVE', addresses: { netA: [{ addr: '10.1.0.10', version: 4, 'OS-EXT-IPS:type': 'fixed' }], netB: [{ addr: '10.2.0.10', version: 4, 'OS-EXT-IPS:type': 'fixed' }] }, metadata: { RangeInstanceId: multiInst.id, CloudAccountUid: ACCOUNT_UID, PlatformUserId: 'u1' } }] });
+        if (url.includes('/v2.0/subnets')) return rJson({ subnets: [{ id: SUBNET_A_ID, name: 'sA', network_id: NET_A_ID, cidr: '10.1.0.0/24' }, { id: SUBNET_B_ID, name: 'sB', network_id: NET_B_ID, cidr: '10.2.0.0/24' }] });
+        if (url.includes('/v2.0/ports')) { const n = new URL(url).searchParams.get('network_id') ?? ''; queriedNets.push(n); return rJson({ ports: [n === NET_A_ID ? { id: PORT_A_ID, network_id: NET_A_ID, status: 'ACTIVE', device_id: SERVER_ID, fixed_ips: [{ subnet_id: SUBNET_A_ID, ip_address: '10.1.0.10' }], security_groups: [SG_ID] } : { id: PORT_B_ID, network_id: NET_B_ID, status: 'ACTIVE', device_id: SERVER_ID, fixed_ips: [{ subnet_id: SUBNET_B_ID, ip_address: '10.2.0.10' }], security_groups: [SG_ID] }] }); }
+        if (url.includes('/v2.0/security-groups')) return rJson({ security_groups: [{ id: SG_ID, name: 'sg', security_group_rules: [{ direction: 'ingress', protocol: 'tcp', port_range_min: 22, port_range_max: 22 }] }] });
+        return rJson({ routers: [], floatingips: [] });
+      }) as typeof fetch;
+      const diag = await readOpenStackRangeNetworkDiagnostics(multiInst, account);
+      expect(queriedNets).toEqual(expect.arrayContaining([NET_A_ID, NET_B_ID]));
+      expect(diag.networkInterfaces).toHaveLength(2);
+
+      clearOpenStackTokenCache();
+      globalThis.fetch = jest.fn(async () => { throw new TypeError('internal-secret-token-xyz-leak'); }) as typeof fetch;
+      try { await readOpenStackRangeNetworkDiagnostics(multiInst, account); throw new Error('expected'); }
+      catch (err) { expect(err).toBeInstanceOf(BadGatewayException); expect((err as Error).message).not.toContain('internal-secret-token-xyz-leak'); }
+    });
+
+    it('#6 & #3: RangeDnsVerificationService skips OpenStack cleanly and TeachingInstancesService.dispatchPower routes OpenStack', async () => {
+      const range: any = { id: 'range-os-1', instanceMode: 'range', status: 'running', cloudProvider: 'openstack', ownerUserId: 'u1', lastJobId: 'job-1', runtimeTopologyGraph: { nodes: [{ id: 'win', kind: 'ecs', dns: { servers: ['10.10.0.5'], nicIds: ['nic-1'] }, nics: [{ id: 'nic-1', privateIp: '10.10.0.20', switchId: 'sw-1' }] }] }, resourceSummary: { mode: 'opentofu', hostIds: { win: SERVER_ID }, executionContext: { provider: 'openstack', cloudAccountContextId: 'ctx-os-ctrl', cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne' } } };
+      const dnsClient = { assertOwned: jest.fn(), submit: jest.fn(), read: jest.fn() };
+      const dnsRepo = { getRangeInstanceById: jest.fn(async () => range), listProvisionJobs: jest.fn(async () => []), getProvisionJobById: jest.fn(async () => ({ status: 'succeeded', rangeInstanceId: range.id })), updateRangeInstanceDnsState: jest.fn(async () => true) };
+      const dnsSvc = new RangeDnsVerificationService(dnsRepo as any, { getAccountContextById: jest.fn(async () => makeAccount()), runInWorkspace: jest.fn() } as any, dnsClient as any, { check: jest.fn(async () => ({ source: { provider: 'openstack', cloudAccountUid: ACCOUNT_UID, cloudAccountContextId: 'ctx-os-ctrl' }, scope: { workspaceId: SCOPE.cloudWorkspaceId, attemptId: 'a1', paperItemId: 'p1', learnerId: 'u1' } })) } as any);
+      expect(dnsSvc.scheduleAll('range-os-1', 'job-1', SCOPE.cloudWorkspaceId, { provider: 'openstack' })).toEqual({ skipped: true, reason: OPENSTACK_DNS_UNSUPPORTED_CODE });
+      expect(await dnsSvc.verifyAll('range-os-1', 'job-1')).toEqual({ skipped: true, reason: OPENSTACK_DNS_UNSUPPORTED_CODE });
+      await expect(dnsSvc.verify('range-os-1', 'win', { id: 'u1', role: 'user' })).rejects.toThrow(ConflictException);
+      await expect(dnsSvc.teachingDns('range-os-1', 'win', 'u1', SCOPE.cloudWorkspaceId, false, 'hash')).rejects.toThrow(ConflictException);
+      expect(dnsClient.submit).not.toHaveBeenCalled();
+
+      // TeachingInstancesService.dispatchPower OpenStack routing & tencent rejection
+      const mkPower = (provider: 'openstack' | 'tencent_cloud', planProvider?: 'openstack' | 'tencent_cloud') => {
+        const startedAt = new Date('2026-12-14T10:00:00.000Z');
+        const future = new Date(Date.now() + 3600_000);
+        const job: any = { id: 'j-p', rangeInstanceId: 's-1', cloudWorkspaceId: SCOPE.cloudWorkspaceId, jobType: 'economical_stop', status: 'running', triggeredBy: 'admin-1', startedAt };
+        const tx: any = { platformUser: { findUnique: jest.fn(async () => ({ id: 'admin-1', username: 'admin', role: 'admin' })) }, cloudWorkspace: { findUnique: jest.fn(async () => ({ provider })) } };
+        const svc = new TeachingInstancesService({ $transaction: jest.fn(async (w: any) => w(tx)) } as any, {} as any, {} as any, {} as any);
+        jest.spyOn(svc as any, 'lockSingleTarget').mockResolvedValue({ id: 's-1', name: 's', instanceMode: 'single', status: 'running', cloudProvider: provider, cloudWorkspaceId: SCOPE.cloudWorkspaceId, ownerUserId: 'l1', expiresAt: future, updatedAt: startedAt, lastJobId: job.id, lastJob: job, singleInstanceConfig: { hostKey: 'ecs', cloudAccountContextId: 'ctx-1', cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne' }, resourceSummary: { mode: 'opentofu', hostIds: { ecs: SERVER_ID } }, powerControl: { jobId: job.id, phase: 'stopping', state: 'running' } });
+        jest.spyOn(svc as any, 'readyPower').mockResolvedValue({ deadline: future.valueOf(), account: { id: 'ctx-1', accountUid: ACCOUNT_UID, cloudWorkspaceId: SCOPE.cloudWorkspaceId, provider, regionId: 'RegionOne', updatedAt: startedAt } });
+        const plan: any = { target: { kind: 'single', id: 's-1' }, instanceId: 's-1', cloudWorkspaceId: SCOPE.cloudWorkspaceId, instanceMode: 'single', ownerUserId: 'l1', provider: planProvider, cloudAccountContextId: 'ctx-1', accountUid: ACCOUNT_UID, regionId: 'RegionOne', workspaceDelegated: true, expiresAt: future.toISOString(), hosts: [{ nodeId: 'ecs', instanceId: SERVER_ID }] };
+        return { svc, job, plan };
+      };
+      const os1 = mkPower('openstack', undefined);
+      expect(await os1.svc.dispatchPower(os1.job, os1.plan, async () => 'ok-os')).toBe('ok-os');
+      const tc = mkPower('tencent_cloud', 'tencent_cloud');
+      await expect(tc.svc.dispatchPower(tc.job, tc.plan, async () => 'nope')).rejects.toThrow('POWER_ACTOR_NO_LONGER_AUTHORIZED');
+    });
   });
 });

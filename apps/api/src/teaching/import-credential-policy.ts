@@ -12,8 +12,3 @@ export function importCredentialAvailable(op: IdentityAccountOperation, user: Im
   return Boolean(user && hasReadablePassword(op, user, now) && !accountAccessIssue(user) && !ordinaryLearnerIssue(user)
     && user.classEnrollments[0]?.classId === classId);
 }
-export async function currentImportDeliveryRow(tx: Prisma.TransactionClient, op: IdentityAccountOperation) {
-  const row = await tx.importRow.findFirst({ where: { OR: [{ identityOperationId: op.id }, { credentialRecoveries: { some: { operationId: op.id } } }] },
-    include: { identityOperation: true, ...importCredentialRelations } });
-  return { rowId: row?.id ?? null, current: !row || latestImportCredentialOperation(row)?.id === op.id };
-}

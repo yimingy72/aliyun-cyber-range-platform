@@ -11,6 +11,7 @@ import type { CloudAccountContextCredentials, CloudAccountContextsService } from
 import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
 import { ImageExportsController } from '../src/admin/image-exports.controller';
 import { ImageExportsService, parseSwiftExportExpiryFromKey } from '../src/admin/image-exports.service';
+import { ImageImportsService } from '../src/admin/image-imports.service';
 import { OpenStackClient, clearOpenStackTokenCache } from '../src/admin/openstack-client';
 import {
   OpenStackSwiftClient,
@@ -1018,5 +1019,70 @@ describe('OpenStack Swift TempURL signing, objectStorage capability probe, and V
       if (prevSeg === undefined) delete process.env.OPENSTACK_SWIFT_SLO_SEGMENT_BYTES;
       else process.env.OPENSTACK_SWIFT_SLO_SEGMENT_BYTES = prevSeg;
     }
+  });
+
+  describe('P1-7 & Remote Swift hardening (HTTPS downgrade block, cache key isolation & swiftBrowserDirect=false)', () => {
+    it('blocks HTTP downgrade in checkObjectStoreEndpoint when authUrl is HTTPS (override & catalog)', async () => {
+      const overrideClient = new OpenStackClient({
+        authUrl: 'https://keystone.secure.local:5000/v3',
+        authType: 'application_credential',
+        accessKeyId: 'ak',
+        accessKeySecret: 'sk',
+        endpointOverrides: { objectStore: 'http://swift.insecure.local:8080/v1/AUTH_proj' },
+      });
+      await expect(overrideClient.checkObjectStoreEndpoint('RegionOne')).rejects.toMatchObject({ code: 'ENDPOINT_HTTPS_DOWNGRADE' });
+
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({
+        token: {
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          project: { id: 'proj-1', name: 'demo' },
+          catalog: [{ type: 'object-store', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: 'http://swift.downgrade.local:8080/v1/AUTH_proj' }] }],
+        },
+      }), { status: 201, headers: { 'x-subject-token': 'tok-1', 'content-type': 'application/json' } })) as typeof fetch;
+      try {
+        const catalogClient = new OpenStackClient({ authUrl: 'https://keystone.secure.local:5000/v3', authType: 'application_credential', accessKeyId: 'ak', accessKeySecret: 'sk', regionId: 'RegionOne' });
+        await expect(catalogClient.checkObjectStoreEndpoint('RegionOne')).rejects.toMatchObject({ code: 'ENDPOINT_HTTPS_DOWNGRADE' });
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    it('separates Swift probe cache by endpointOverrides.objectStore and enforces stream fallback when swiftBrowserDirect=false', async () => {
+      clearOpenStackObjectStorageCache();
+      const tokenFetch = jest.fn(async () => new Response(JSON.stringify({
+        token: { expires_at: new Date(Date.now() + 3600_000).toISOString(), project: { id: 'a1b2c3d4e5f64789a0123456789abcde' }, catalog: [] },
+      }), { status: 201, headers: { 'Content-Type': 'application/json', 'X-Subject-Token': 'tok-1' } }));
+      const baseCfg = { authUrl: 'https://keystone.remote.example.com:5000/v3', authType: 'application_credential' as const, accessKeyId: 'app-id', accessKeySecret: 'app-secret', regionId: 'RegionOne', fetchImpl: tokenFetch as unknown as typeof fetch };
+      expect(await new OpenStackSwiftClient(baseCfg).hasObjectStorage('RegionOne')).toBe(false);
+      expect(await new OpenStackSwiftClient({ ...baseCfg, endpointOverrides: { objectStore: 'https://swift.remote.example.com:8080/v1/AUTH_proj' } }).hasObjectStorage('RegionOne')).toBe(true);
+
+      const snapshot = { id: 'snap-1', provider: 'openstack', cloudWorkspaceId: 'ws-swift', accountUid: '11223344:a1b2c3d4e5f64789a0123456789abcde', regionId: 'RegionOne', imageId: '660e8400-e29b-41d4-a716-446655440001', sourceImageName: 'kali-lab', status: 'available', isAvailable: true, scope: 'custom' };
+      const creds = {
+        id: 'ctx-1', provider: 'openstack', accountUid: snapshot.accountUid, regionId: 'RegionOne', cloudWorkspaceId: 'ws-swift', accessKeyId: 'cred-id', accessKeySecret: 'cred-secret',
+        providerConfig: { authUrl: 'https://keystone.remote.example.com:5000/v3', authType: 'application_credential', swiftBrowserDirect: false, swiftPublicBaseUrl: 'https://swift-public.remote.example.com:8080', endpointOverrides: { image: 'https://glance.remote.example.com:9292', objectStore: 'https://swift.remote.example.com:8080/v1/AUTH_proj' } },
+      };
+      const accountContexts = { list: jest.fn(async () => [{ id: 'ctx-1', provider: 'openstack', regionId: 'RegionOne', accountUid: snapshot.accountUid }]), getCredentials: jest.fn(async () => creds) };
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => String(input).includes('/auth/tokens')
+        ? new Response(JSON.stringify({ token: { expires_at: new Date(Date.now() + 3600_000).toISOString(), project: { id: 'a1b2c3d4e5f64789a0123456789abcde' }, catalog: [] } }), { status: 201, headers: { 'Content-Type': 'application/json', 'X-Subject-Token': 'tok-swift' } })
+        : new Response(JSON.stringify({ id: snapshot.imageId, name: 'kali-lab', status: 'active', disk_format: 'qcow2', size: 1024 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      const prevSecret = process.env.PLATFORM_IMAGE_SECRET_KEY;
+      process.env.PLATFORM_IMAGE_SECRET_KEY = 'test-platform-image-secret-key-0123456789';
+      try {
+        const exportSvc = new ImageExportsService({ getImageSnapshotById: jest.fn(async () => snapshot), listPlatformImageAssets: jest.fn(async () => []) } as never, accountContexts as never);
+        const created = await exportSvc.createExport({ snapshotId: 'snap-1' }, { id: 'u1', username: 'admin', role: 'admin' } as never);
+        expect(created.mode).toBe('stream_proxy');
+        expect(created.downloadUrl).toContain('/download-stream');
+
+        const importSvc = new ImageImportsService({} as never, { imageImportJob: { create: jest.fn(async ({ data }: any) => ({ id: 'imp-1', ...data, status: 'awaiting_upload', createdAt: new Date(), updatedAt: new Date() })) } } as never, accountContexts as never, { getSelectedAccountContext: jest.fn(async () => ({ provider: 'openstack', cloudAccountContextId: 'ctx-1', defaultRegion: 'RegionOne' })) } as never);
+        const baseInput = { cloudContextId: 'ctx-1', displayName: 'Remote Linux', osType: 'linux' as const, architecture: 'x86_64' as const, bootMode: 'BIOS' as const, imageFormat: 'qcow2' as const, systemDiskSize: 40, sourceFileName: 'remote.qcow2', sourceSizeBytes: 512 * 1024 * 1024, defaultPassword: 'Password123!' };
+        const autoRes = await importSvc.createUpload({ ...baseInput, uploadStrategy: 'auto' }, { id: 'u1', username: 'admin', role: 'admin' } as never);
+        expect((autoRes.upload as { strategy?: string }).strategy).toBe('stream');
+        await expect(importSvc.createUpload({ ...baseInput, uploadStrategy: 'swift_slo' }, { id: 'u1', username: 'admin', role: 'admin' } as never)).rejects.toThrow(/swiftBrowserDirect=false/);
+      } finally {
+        fetchSpy.mockRestore();
+        if (prevSecret === undefined) delete process.env.PLATFORM_IMAGE_SECRET_KEY; else process.env.PLATFORM_IMAGE_SECRET_KEY = prevSecret;
+      }
+    });
   });
 });

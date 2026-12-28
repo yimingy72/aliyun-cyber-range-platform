@@ -10,7 +10,7 @@ import { OidcJwtVerifier } from './oidc-jwt-verifier';
 
 const identityScopes = new Set(['openid', 'profile', 'email', 'address', 'phone', 'offline_access', 'roles', 'web-origins', 'acr', 'basic', 'mcp-access']);
 
-export function hasExplicitPermissionScopes(scopes?: readonly string[]) {
+function hasExplicitPermissionScopes(scopes?: readonly string[]) {
   return scopes?.some(scope => !identityScopes.has(scope)) === true;
 }
 

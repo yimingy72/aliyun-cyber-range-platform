@@ -2,7 +2,6 @@ import {
   effectivePermissions,
   isPermission,
   isPresetRole,
-  PRESET_ROLE_IDS,
   roleHasPermission,
   type PermissionKey,
   type PresetRoleKey,
@@ -217,19 +216,11 @@ export function planLegacyMigration(account: LegacyAccount): MigrationPlan {
   return plan;
 }
 
-export function presetRoleId(roleKey: PresetRoleKey) {
-  return PRESET_ROLE_IDS[roleKey];
-}
-
 export function assignablePreset(roleKey: string, scopeType: string, scopeId: string): roleKey is PresetRoleKey {
   if (!isPresetRole(roleKey)) return false;
   if (roleKey === 'range_author' || roleKey === 'range_admin' || roleKey === 'teaching_admin') return scopeType === 'workspace' && scopeId.length > 0;
   if (roleKey === 'teacher') return scopeType === 'platform' && scopeId === '' || scopeType === 'workspace' && scopeId.length > 0 || scopeType === 'class' && scopeId.length > 0;
   return scopeType === 'platform' && scopeId === '';
-}
-
-export function permissionsFromStored(roleKey: string, stored: readonly string[]) {
-  return effectivePermissions(roleKey, stored).filter(isPermission);
 }
 
 export function compatibleRoleScope(roleKey: string, preset: boolean, permissions: readonly string[], scopeType: string, scopeId: string) {

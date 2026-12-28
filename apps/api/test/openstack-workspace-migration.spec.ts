@@ -2,22 +2,17 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { rewriteAttachmentObjectKey, syncLocalAttachmentBlob } from '../src/migration/attachment-migrator';
+import { parseMigrationCliArgs, runMigrationCli } from '../src/migration/cli';
+import { computeTemplateVersionFingerprint, sha256Hex, workspaceKeySegment } from '../src/migration/deterministic-id';
+import { parseContainerImageReference } from '../src/migration/template-rewriter';
 import {
-  computeTemplateVersionFingerprint,
   normalizeImageMappingFile,
   OPENSTACK_TEMPLATE_MODULE_PATH,
-  parseContainerImageReference,
-  parseMigrationCliArgs,
-  rewriteAttachmentObjectKey,
-  runMigrationCli,
-  sha256Hex,
-  syncLocalAttachmentBlob,
-  workspaceKeySegment,
-  WorkspaceMigrationService,
   WorkspaceMigrationValidationError,
   type ImageMappingFile,
-  type MigrationPrismaClient,
-} from '../src/migration';
+} from '../src/migration/types';
+import { WorkspaceMigrationService, type MigrationPrismaClient } from '../src/migration/workspace-migration.service';
 
 type TableName =
   | 'cloudWorkspace'

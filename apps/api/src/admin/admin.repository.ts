@@ -1334,7 +1334,6 @@ export interface AdminRepository {
   getPlatformUserByUsername(username: string): Promise<PlatformUserRecord | null>;
   getPlatformUserByOidcIdentity(issuer: string, subject: string): Promise<PlatformUserRecord | null>;
   updatePlatformUser(id: string, input: UpdatePlatformUserInput): Promise<PlatformUserRecord>;
-  countActiveAdmins(): Promise<number>;
   createOperationConfirmation(input: CreateOperationConfirmationInput): Promise<OperationConfirmationRecord>;
   getOperationConfirmationById(id: string): Promise<OperationConfirmationRecord | null>;
   consumeOperationConfirmation(id: string, consumedAt: Date): Promise<OperationConfirmationRecord | null>;
@@ -1362,7 +1361,6 @@ export interface AdminRepository {
     members: CreateRangeInstanceInput[];
     triggeredBy: string;
   }): Promise<RangeInstanceRecord[]>;
-  getSingleInstanceBatchById(id: string): Promise<SingleInstanceBatchRecord | null>;
   getSingleInstanceBatchWithInstancesById(id: string): Promise<SingleInstanceBatchWithInstancesRecord | null>;
   listSingleInstanceBatchNames(ids: string[]): Promise<Pick<SingleInstanceBatchRecord, 'id' | 'name'>[]>;
   listSingleInstanceBatchesWithInstances(): Promise<SingleInstanceBatchWithInstancesRecord[]>;
@@ -1494,7 +1492,6 @@ export interface AdminRepository {
   endOssBillingBinding(expected: BillingLedgerResourceRecord, endedAt: Date): Promise<boolean>;
   repairBillingLedgerOrigin(input: RepairBillingLedgerOriginInput): Promise<boolean>;
   listBillingLedgerResources(filter?: { rangeInstanceId?: string }): Promise<BillingLedgerResourceRecord[]>;
-  getLatestBillingLineItemDate(cloudAccountUid?: string): Promise<Date | null>;
   replaceBillingDay(input: {
     replacementSyncBatchId?: string;
     cloudProvider?: CloudProvider;
@@ -1503,10 +1500,8 @@ export interface AdminRepository {
     lineItems: CreateBillingLineItemInput[];
     anomalies: CreateBillingAnomalyInput[];
   }): Promise<void>;
-  deleteBillingLineItemsBySyncBatchId(syncBatchId: string): Promise<void>;
   upsertBillingLineItems(input: CreateBillingLineItemInput[]): Promise<BillingLineItemRecord[]>;
   listBillingLineItems(filter?: ListBillingLineItemsFilter): Promise<BillingLineItemRecord[]>;
-  deleteBillingAnomaliesBySyncBatchId(syncBatchId: string): Promise<void>;
   createBillingAnomaly(input: CreateBillingAnomalyInput): Promise<BillingAnomalyRecord>;
   listBillingAnomalies(filter?: ListBillingAnomaliesFilter): Promise<BillingAnomalyRecord[]>;
 }

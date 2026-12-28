@@ -345,16 +345,6 @@ export function pendingPlatformBillingEvidence(input: {
   return imports.length || buckets.length ? { kind: 'aggregate_pending', ledgerIds: buckets.map(ledger => ledger.id), imageImportJobIds: imports.map(job => job.id) } : null;
 }
 
-export function readPlatformBillingEvidence(rawPayload: Record<string, unknown>): PlatformBillingEvidence | null {
-  const evidence = rawPayload.__platformBillingScope;
-  if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) return null;
-  const value = evidence as Partial<PlatformBillingEvidence>;
-  if (!['resource_pending', 'aggregate_pending', 'source_pending'].includes(value.kind ?? '')
-    || !Array.isArray(value.ledgerIds) || !value.ledgerIds.every(id => typeof id === 'string')
-    || !Array.isArray(value.imageImportJobIds) || !value.imageImportJobIds.every(id => typeof id === 'string')) return null;
-  return value as PlatformBillingEvidence;
-}
-
 // Numeric billing region IDs are documented in Tencent's TopicIdAndRegion schema; unknown IDs remain unverified.
 // https://cloud.tencent.com/document/api/614/56471
 const TENCENT_BILLING_REGIONS: Record<string, string> = {

@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import net from 'node:net';
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Duplex } from 'node:stream';
 
-import type { INestApplication } from '@nestjs/common';
+import { ForbiddenException, type INestApplication } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 
+import { getCurrentCloudWorkspaceScope, runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import { assertDelegatedApiScopes } from '../src/auth/delegated-api-scopes';
+import { apiPermissionRule } from '../src/authorization/api-permissions';
 import { configureApp } from '../src/bootstrap/configure-app';
 import {
   ensureSelectiveHttpUpgradePolicy,
@@ -15,11 +19,18 @@ import {
 import {
   ContainerExecTerminalService,
   ContainerExecWsGateway,
+  ContainerHostBootstrapController,
   ContainerHostPoolPersistenceService,
   ContainerHostPoolService,
+  ContainerProxyAuthService,
+  ContainerRuntimeController,
+  HostBootstrapTokenService,
+  createRfc6455Transport,
   isContainerExecWebSocketUpgradeRequest,
+  normalizeBareContainerUpstream,
 } from '../src/container-runtime';
 import { PrismaService } from '../src/database/prisma.service';
+import { scopePrismaQuery } from '../src/database/prisma-workspace-scope';
 import { LearnerAuthController } from '../src/identity/learner-auth.controller';
 import { LearnerAuthService } from '../src/identity/learner-auth.service';
 
@@ -593,6 +604,161 @@ describe('Selective HTTP upgrade policy & ContainerExecWsGateway h2c regression'
         echoedBearer: 'standalone-secret',
         echoedUsername: 'admin',
       });
+    });
+  });
+
+  describe('P0-4, P0-7, P0-R2 & P0-R3: CSWSH Origin, live lease, subprotocol/RFC6455, HttpOnly proxy cookie & system workspace scope', () => {
+    class FakeDuplexSocket extends EventEmitter {
+      writes: Buffer[] = [];
+      destroyed = false;
+      write(data: string | Buffer): boolean { this.writes.push(Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')); return true; }
+      end(data?: string | Buffer): this { if (data) this.write(data); this.destroyed = true; this.emit('close'); return this; }
+      destroy(): this { this.destroyed = true; this.emit('close'); return this; }
+      outputText(): string { return Buffer.concat(this.writes).toString('utf8'); }
+    }
+    const buildMaskedFrame = (opcode: number, payload: Buffer, fin = true) => {
+      const mask = Buffer.from([0x12, 0x34, 0x56, 0x78]);
+      const masked = Buffer.alloc(payload.length);
+      for (let i = 0; i < payload.length; i += 1) masked[i] = payload[i]! ^ mask[i % 4]!;
+      return Buffer.concat([Buffer.from([(fin ? 0x80 : 0x00) | (opcode & 0x0f), 0x80 | payload.length]), mask, masked]);
+    };
+    const OS_SCOPE = { cloudWorkspaceId: 'ws-os-sec4b', provider: 'openstack' as const, accountUid: 'sec4b:proj-1' };
+    const USER_A = { id: 'user-a', username: 'alice', role: 'user' as const, isPlatformManager: false };
+    const USER_B = { id: 'user-b', username: 'bob', role: 'user' as const, isPlatformManager: false };
+
+    function makeExecFixture(leaseOverride?: Partial<any>, failAttach = false) {
+      const claimed = new Set<string>();
+      const dockerClient = {
+        createExec: jest.fn(async () => { if (failAttach) throw new Error('docker daemon unavailable'); return { id: 'exec-1' }; }),
+        startExecStream: jest.fn(async () => ({ write: jest.fn(), resize: jest.fn(), close: jest.fn(), onData: jest.fn(), onClose: jest.fn() })),
+      };
+      const execTerminal = new ContainerExecTerminalService(
+        { tokenSecret: 'e'.repeat(40) },
+        { resolveDockerClient: async () => dockerClient as any },
+        () => new Date(),
+        { consumeJtiOnceAsync: jest.fn(async (h: string) => { if (claimed.has(h)) return false; claimed.add(h); return true; }) },
+      );
+      const poolService = { getDockerClientForHost: jest.fn(() => dockerClient), getSingleDeployment: jest.fn(() => undefined), listRangeDeployments: jest.fn(() => []) };
+      const persistence = {
+        findActiveLeaseByInstanceId: jest.fn(async () => leaseOverride === null ? null : {
+          id: 'lease-1', cloudWorkspaceId: 'ws-1', hostKey: 'host-1', instanceId: 'inst-1',
+          ownerUserId: 'user-a', status: 'active', deploymentDetails: { containerId: 'ctr-123' }, externalAccess: {}, ...leaseOverride,
+        }),
+      };
+      const prisma = { platformUser: { findUnique: jest.fn(async ({ where }: any) => ({ id: where.id, role: 'user', isPlatformManager: false })) } };
+      const gateway = new ContainerExecWsGateway(execTerminal, poolService as any, undefined, persistence as any, prisma as any);
+      return { execTerminal, gateway };
+    }
+
+    it('rejects disallowed Origin and mismatched lease before 101, echoes subprotocol, blocks replay, and validates RFC6455 masking/fragmentation', async () => {
+      const f1 = makeExecFixture();
+      const t1 = f1.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' });
+      const sBadOrigin = new FakeDuplexSocket();
+      await f1.gateway.handleUpgrade({ url: `/ws/openstack/containers/inst-1/exec?token=${t1.token}`, headers: { host: 'range.example.com', origin: 'https://evil.attacker.tld', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } } as any, sBadOrigin as unknown as Duplex);
+      expect(sBadOrigin.outputText()).toContain('HTTP/1.1 403 Forbidden');
+      expect(sBadOrigin.outputText()).not.toContain('101 Switching Protocols');
+
+      const f2 = makeExecFixture({ ownerUserId: 'user-b' });
+      const t2 = f2.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' });
+      const sWrongOwner = new FakeDuplexSocket();
+      await f2.gateway.handleUpgrade({ url: `/ws/openstack/containers/inst-1/exec?token=${t2.token}`, headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } } as any, sWrongOwner as unknown as Duplex);
+      expect(sWrongOwner.outputText()).toContain('HTTP/1.1 403 Forbidden');
+
+      const f3 = makeExecFixture({}, true);
+      const t3 = f3.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' });
+      const proto = `cexec-token.${t3.token}`;
+      const sProto = new FakeDuplexSocket();
+      await f3.gateway.handleUpgrade({ url: '/ws/openstack/containers/inst-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-protocol': proto } } as any, sProto as unknown as Duplex);
+      expect(sProto.outputText()).toContain('HTTP/1.1 101 Switching Protocols');
+      expect(sProto.outputText()).toContain(`Sec-WebSocket-Protocol: ${proto}`);
+      expect(sProto.outputText()).not.toContain('HTTP/1.1 401');
+
+      const sReplay = new FakeDuplexSocket();
+      await f3.gateway.handleUpgrade({ url: '/ws/openstack/containers/inst-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-protocol': proto } } as any, sReplay as unknown as Duplex);
+      expect(sReplay.outputText()).toContain('HTTP/1.1 401 Unauthorized');
+
+      const sUnmasked = new FakeDuplexSocket();
+      createRfc6455Transport(sUnmasked as unknown as Duplex);
+      sUnmasked.emit('data', Buffer.from([0x81, 0x02, 0x68, 0x69]));
+      expect(sUnmasked.destroyed).toBe(true);
+      expect(Buffer.concat(sUnmasked.writes).readUInt16BE(2)).toBe(1002);
+
+      const sFrag = new FakeDuplexSocket();
+      const tFrag = createRfc6455Transport(sFrag as unknown as Duplex);
+      const received: string[] = [];
+      tFrag.onMessage((msg) => received.push(String(msg)));
+      sFrag.emit('data', buildMaskedFrame(0x1, Buffer.from('hel'), false));
+      expect(received).toHaveLength(0);
+      sFrag.emit('data', buildMaskedFrame(0x0, Buffer.from('lo'), true));
+      expect(received).toEqual(['hello']);
+    });
+
+    it('normalizes bare upstream, issues HttpOnly proxy cookie, verifies under system workspace scope & enforces proxy-session RBAC', async () => {
+      expect(normalizeBareContainerUpstream('http://10.10.2.15:30080')).toBe('10.10.2.15:30080');
+      expect(normalizeBareContainerUpstream('10.10.2.15:30080')).toBe('10.10.2.15:30080');
+      expect(() => normalizeBareContainerUpstream('http://169.254.169.254:80')).toThrow();
+      expect(() => normalizeBareContainerUpstream('http://127.0.0.1:8080')).toThrow();
+      expect(() => normalizeBareContainerUpstream('http://10.10.2.15:30080/evil')).toThrow();
+
+      expect(apiPermissionRule('POST', '/admin/openstack/containers/ctr-web-1/proxy-session')).toMatchObject({ all: ['range.instance.read'] });
+      expect(() => assertDelegatedApiScopes('POST', '/admin/openstack/containers/ctr-web-1/proxy-session', new Set(['instances:read']))).not.toThrow();
+      expect(() => assertDelegatedApiScopes('POST', '/admin/openstack/containers/ctr-web-1/proxy-session', new Set(['templates:read']))).toThrow(ForbiddenException);
+
+      const proxyAuthSvc = new ContainerProxyAuthService('p'.repeat(64));
+      const observedScopes: unknown[] = [];
+      const lease = {
+        id: 'lease-p1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'host-2', instanceId: 'ctr-web-1',
+        ownerUserId: USER_A.id, status: 'active', deploymentDetails: { containerId: 'cid-host2' },
+        externalAccess: { mode: 'http_proxy', upstreamUrl: 'http://10.88.0.12:31001' },
+      };
+      const persistence = {
+        findActiveLeaseByInstanceId: jest.fn(async (wsId: string, instId: string, hostKey?: string) => {
+          const scope = getCurrentCloudWorkspaceScope();
+          observedScopes.push(scope);
+          scopePrismaQuery('ContainerHostLease', 'findFirst', { where: { cloudWorkspaceId: wsId, instanceId: instId, ...(hostKey ? { hostKey } : {}) } }, scope);
+          return lease;
+        }),
+        findActiveLeaseByInstanceIdAnyWorkspace: jest.fn(async () => lease),
+      };
+      const prisma = {
+        platformUser: {
+          findUnique: jest.fn(async (args: any) => {
+            const scope = getCurrentCloudWorkspaceScope();
+            observedScopes.push(scope);
+            scopePrismaQuery('PlatformUser', 'findUnique', args, scope);
+            return { id: USER_A.id, role: 'user', isPlatformManager: false };
+          }),
+        },
+      };
+
+      let setCookie = '';
+      await runInCloudWorkspace(OS_SCOPE, async () => {
+        const ctrl = new ContainerRuntimeController({} as any, persistence as any, {} as any, proxyAuthSvc);
+        const issued = await ctrl.issueContainerProxySession({ adminUser: USER_A } as any, 'ctr-web-1', 'https', { setHeader: (k: string, v: string) => { if (k === 'Set-Cookie') setCookie = v; } } as any);
+        expect(issued.proxyPath).toBe('/container-proxy/ctr-web-1/');
+        expect(setCookie).toContain('HttpOnly');
+        expect(setCookie).toContain('Secure');
+        expect(setCookie).toContain('Path=/container-proxy/ctr-web-1');
+        await expect(ctrl.issueContainerProxySession({ adminUser: USER_B } as any, 'ctr-web-1', 'https', { setHeader: jest.fn() } as any)).rejects.toThrow(ForbiddenException);
+      });
+
+      observedScopes.length = 0;
+      expect(getCurrentCloudWorkspaceScope()).toBeNull();
+      const bootstrapCtrl = new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), proxyAuthSvc, persistence as any, prisma as any);
+      const authHeaders: Record<string, string> = {};
+      const verified = await bootstrapCtrl.verifyContainerProxyAuth('/container-proxy/ctr-web-1/static/app.js', setCookie.split(';')[0]!, undefined, undefined, { setHeader: (k: string, v: string) => { authHeaders[k] = v; } } as any);
+      expect(verified.authorized).toBe(true);
+      expect(authHeaders['X-Container-Upstream']).toBe('10.88.0.12:31001');
+      expect(observedScopes.every((s) => s && typeof s === 'object' && 'system' in s && (s as any).system === true)).toBe(true);
+
+      const dockerClient = { createExec: jest.fn(async () => ({ id: 'exec-h2' })), startExecStream: jest.fn(async () => ({ write: jest.fn(), resize: jest.fn(), close: jest.fn(), onData: jest.fn(), onClose: jest.fn() })) };
+      const execTerminal = new ContainerExecTerminalService({ tokenSecret: 'e'.repeat(40) }, { resolveDockerClient: async () => dockerClient as any });
+      const gateway = new ContainerExecWsGateway(execTerminal, { getDockerClientForHost: jest.fn(() => dockerClient), getSingleDeployment: jest.fn(), listRangeDeployments: jest.fn(() => []) } as any, undefined, persistence as any, prisma as any);
+      const tok = execTerminal.issueExecToken({ userId: USER_A.id, workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'ctr-web-1', hostKey: 'host-2', containerId: 'cid-host2' });
+      const sock = new FakeDuplexSocket();
+      await gateway.handleUpgrade({ url: '/ws/openstack/containers/ctr-web-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-protocol': `cexec-token.${tok.token}` } } as any, sock as unknown as Duplex);
+      expect(sock.outputText()).toContain('HTTP/1.1 101 Switching Protocols');
+      expect(persistence.findActiveLeaseByInstanceId).toHaveBeenCalledWith(OS_SCOPE.cloudWorkspaceId, 'ctr-web-1', 'host-2');
     });
   });
 });
