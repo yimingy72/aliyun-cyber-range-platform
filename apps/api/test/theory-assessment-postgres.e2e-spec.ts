@@ -97,7 +97,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     } }).compile();
     worker = module.get(TheoryAssessmentWorkerService);
     app = module.createNestApplication();
-    await app.init();
+    await app.listen(0, '127.0.0.1');
   });
 
   beforeEach(async () => scoped(async () => {

@@ -263,8 +263,7 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
           : undefined;
       const latestPassword = await latestPasswordOperation(this.prisma, account);
       const pendingPassword = Boolean(await this.prisma.identityAccountOperation.count({ where: { targetUserId: id, state: { notIn: [...terminal] } } }));
-      const learnerReadAllowed = Boolean(account.lifecycleType === 'class_managed' && account.classEnrollments[0]
-        && (await this.access.teaching(request.adminUser, 'teaching.learner.password.read', account.cloudWorkspaceId!, account.classEnrollments[0].classId)).ok);
+      const learnerReadAllowed = await this.learnerPasswordReadAllowed(request, account);
       return { ...this.accountDto(account, operations[0], view ? workspaceId ?? null : workspaceId, undefined, scopedClassIds), oidcIssuer: account.oidcIssuer, oidcSubject: account.oidcSubject,
         accessBlockReasons: account.accessBlockReasons, lifecycleReviewReason: account.lifecycleReviewReason,
         operations: operations.map(op => this.operationDto(op, account, request.adminUser.id, latestPassword?.id, pendingPassword, learnerReadAllowed)), lastAudit, availableClasses: classes };
@@ -294,12 +293,30 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
       const account = await this.prisma.platformUser.findUnique({ where: { id: operation.targetUserId }, include: accountInclude });
       const latestPassword = account ? await latestPasswordOperation(this.prisma, account) : null;
       const pending = Boolean(await this.prisma.identityAccountOperation.count({ where: { targetUserId: operation.targetUserId, state: { notIn: [...terminal] } } }));
-      const learnerReadAllowed = Boolean(account?.lifecycleType === 'class_managed' && account.classEnrollments[0]
-        && (await this.access.teaching(request.adminUser, 'teaching.learner.password.read', account.cloudWorkspaceId!, account.classEnrollments[0].classId)).ok);
+      const learnerReadAllowed = await this.learnerPasswordReadAllowed(request, account);
       const result = this.operationDto(operation, account, request.adminUser.id, latestPassword?.id, pending, learnerReadAllowed);
       if (!teacherWorkspaceId) return result;
       return await this.isAdminActor(request, this.prisma) ? result : this.teacherOperationDto(operation, result);
     });
+  }
+
+  private async learnerPasswordReadAllowed(
+    request: AuthenticatedPlatformRequest,
+    account: {
+      lifecycleType: string;
+      cloudWorkspaceId: string | null;
+      classEnrollments: { classId: string; removedAt: Date | null; legacyReviewRequired: boolean; class?: { deletedAt: Date | null } }[];
+    } | null,
+  ): Promise<boolean> {
+    if (!account || account.lifecycleType !== 'class_managed' || !account.cloudWorkspaceId) return false;
+    const active = account.classEnrollments.filter(
+      e => !e.removedAt && !e.legacyReviewRequired && !e.class?.deletedAt,
+    );
+    if (!active.length) return false;
+    const decisions = await Promise.all(
+      active.map(e => this.access.teaching(request.adminUser, 'teaching.learner.password.read', account.cloudWorkspaceId!, e.classId)),
+    );
+    return decisions.some(decision => decision.ok);
   }
 
   async audit(request: AuthenticatedPlatformRequest, query: Record<string, string> = {}) {

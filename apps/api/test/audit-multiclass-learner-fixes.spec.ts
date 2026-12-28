@@ -3,6 +3,7 @@ import path from 'node:path';
 import { NotFoundException } from '@nestjs/common';
 import { accountAccessInclude } from '@aliyun-cyber-range/database/account-lifecycle';
 import { importCredentialAvailable } from '../src/teaching/import-credential-policy';
+import { learnerAccountActions, teacherDisableReason } from '../src/teaching/learner-account-policy';
 import { resolveLearnerInstanceTarget } from '../src/teaching/learner-instance-scope';
 import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
 
@@ -37,7 +38,90 @@ describe('D2-P1-3: Multi-class learner enrollment isolation and deterministic or
     expect(sql).toContain('CREATE OR REPLACE FUNCTION "theory_assessment_cap_membership_deadline"()');
     expect(sql).toContain('task."classId" = NEW."classId"');
     expect(sql).toContain('CREATE OR REPLACE FUNCTION "theory_assessment_cap_class_deadline"()');
+    expect(sql).toContain('IF NEW."deletedAt" IS NOT NULL');
     expect(sql).toContain('task."classId" = NEW."id"');
+    expect(sql).toContain('GREATEST(');
+  });
+
+  it('learnerAccountActions requires all active classes for delete and matches exact disabling class for enable/disable (P1-1 & P1-2)', () => {
+    const future = new Date(Date.now() + 86_400_000);
+    const past = new Date(Date.now() - 60_000);
+    const baseUser = {
+      id: 'learner-1',
+      lifecycleType: 'class_managed',
+      cloudWorkspaceId: 'ws-1',
+      role: 'user',
+      isPlatformManager: false,
+      oidcIssuer: process.env.OIDC_ISSUER!,
+      oidcSubject: 'sub-1',
+      status: 'active',
+      accountDeletedAt: null,
+      identitySyncVersion: 1,
+      credentialVersion: 1,
+      identityActiveOperationId: null,
+      identityDisabledByOperationId: null,
+      accessBlockReasons: [] as string[],
+      roleAssignments: [
+        { status: 'active', scopeType: 'platform', role: { key: 'learner', permissions: [{ permission: 'account.self.read' }] } },
+      ],
+      classTeacherSeats: [],
+      classEnrollments: [
+        { id: 'enr-a', classId: 'class-a', removedAt: null, legacyReviewRequired: false, class: { deletedAt: null, expiresAt: future, cloudWorkspaceId: 'ws-1' } },
+        { id: 'enr-b', classId: 'class-b', removedAt: null, legacyReviewRequired: false, class: { deletedAt: null, expiresAt: future, cloudWorkspaceId: 'ws-1' } },
+      ],
+    };
+    const grants = [
+      {
+        id: 'g-1',
+        userId: 'teacher-b',
+        roleKey: 'teacher',
+        permissions: ['teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.reset_password', 'teaching.learner.delete'],
+        scopeType: 'class' as const,
+        scopeId: 'class-b',
+        status: 'active' as const,
+        userStatus: 'active' as const,
+      },
+      {
+        id: 'g-2',
+        userId: 'teacher-both',
+        roleKey: 'teacher',
+        permissions: ['teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.reset_password', 'teaching.learner.delete'],
+        scopeType: 'workspace' as const,
+        scopeId: 'ws-1',
+        status: 'active' as const,
+        userStatus: 'active' as const,
+      },
+    ];
+
+    // Single-class teacher cannot delete a multi-class learner; dual-class teacher can
+    expect(learnerAccountActions(baseUser, 'teacher-b', grants, new Set(['class-b'])).allowedActions.delete).toBe(false);
+    expect(learnerAccountActions(baseUser, 'teacher-both', grants, new Set(['class-a', 'class-b'])).allowedActions.delete).toBe(true);
+
+    // When disabled by class-b, no teacher can stack another disable, and only class-b's teacher (when class-b is unexpired) can enable
+    const disabledByB = {
+      ...baseUser,
+      status: 'disabled',
+      identityDisabledByOperationId: 'op-dis-b',
+      accessBlockReasons: [teacherDisableReason('class-b')],
+    };
+    expect(learnerAccountActions(disabledByB, 'teacher-both', grants, new Set(['class-a'])).allowedActions).toMatchObject({
+      disable: false,
+      enable: false,
+    });
+    expect(learnerAccountActions(disabledByB, 'teacher-b', grants, new Set(['class-b'])).allowedActions).toMatchObject({
+      disable: false,
+      enable: true,
+    });
+
+    // If disabling class-b is expired while class-a is unexpired, enable must be false!
+    const disabledByExpiredB = {
+      ...disabledByB,
+      classEnrollments: [
+        baseUser.classEnrollments[0],
+        { ...baseUser.classEnrollments[1], class: { deletedAt: null, expiresAt: past, cloudWorkspaceId: 'ws-1' } },
+      ],
+    };
+    expect(learnerAccountActions(disabledByExpiredB, 'teacher-b', grants, new Set(['class-b'])).allowedActions.enable).toBe(false);
   });
 
   it('importCredentialAvailable matches a learner enrolled in the target class as their second class', () => {

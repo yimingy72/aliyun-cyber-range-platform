@@ -692,7 +692,7 @@ const databaseUrl = process.env.R04_TEST_DATABASE_URL;
     expect((await read()).accountDeletedAt).not.toBeNull();
   });
 
-  it('D2-P1-3: allows second-class teacher lifecycle operations and deleteAccount closes all active enrollments across classes', async () => {
+  it('D2-P1-3 / P1-1 / P1-2: blocks cross-class deletion and double-disable deadlock while allowing authorized multi-class deletion', async () => {
     await scoped(() => db.classEnrollment.create({
       data: {
         id: id('enrollment-other'),
@@ -703,25 +703,46 @@ const databaseUrl = process.env.R04_TEST_DATABASE_URL;
       },
     }));
 
-    // Second-class teacher (`outsider`, managing `other-class`) can inspect actions, disable, and re-enable the multi-class learner
+    // Single-class teacher (`outsider`, managing ONLY `other-class`) can inspect actions, disable, and re-enable,
+    // but MUST NOT be allowed to delete an account still enrolled in non-managed `class`.
     const actionsForSecondTeacher = await lifecycle.actions(request('outsider'), id('learner'));
-    expect(actionsForSecondTeacher.allowedActions).toMatchObject({ disable: true, resetPassword: true, delete: true });
+    expect(actionsForSecondTeacher.allowedActions).toMatchObject({ disable: true, resetPassword: true, delete: false });
+    await expect(
+      lifecycle.deleteAccount(request('outsider'), id('learner'), await input('single-teacher-delete-blocked')),
+    ).rejects.toMatchObject({ status: 403 });
+    expect((await read()).accountDeletedAt).toBeNull();
+    expect(await scoped(() => db.classEnrollment.count({ where: { userId: id('learner'), removedAt: null } }))).toBe(2);
 
+    // Disable from `other-class`
     const disabled = await lifecycle.status(request('outsider'), id('learner'), { ...await input('multi-disable'), status: 'disabled' });
     expect(disabled.state).toBe('completed');
     expect(disabled.classId).toBe(id('other-class'));
 
+    // P1-2: Another class teacher (`teacher`) MUST NOT stack a second teacher_manual_disabled reason (prevents permanent deadlock),
+    // nor see enable=true for a disable owned by `other-class`.
+    const actionsForFirstTeacherWhileDisabled = await lifecycle.actions(request('teacher'), id('learner'));
+    expect(actionsForFirstTeacherWhileDisabled.allowedActions).toMatchObject({ disable: false, enable: false, delete: false });
+    await expect(
+      lifecycle.status(request('teacher'), id('learner'), { ...await input('double-disable-blocked'), status: 'disabled' }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Original disabling class teacher (`outsider`) sees enable=true and can re-enable cleanly
+    const actionsForDisabler = await lifecycle.actions(request('outsider'), id('learner'));
+    expect(actionsForDisabler.allowedActions).toMatchObject({ disable: false, enable: true, delete: false });
     const enabled = await lifecycle.status(request('outsider'), id('learner'), { ...await input('multi-enable'), status: 'active' });
     expect(enabled.state).toBe('completed');
     expect(enabled.classId).toBe(id('other-class'));
+
+    // Platform admin (or dual-class teacher managing ALL active classes) sees delete=true and closes ALL active enrollments
+    const actionsForAdmin = await lifecycle.actions(request('admin'), id('learner'), id('space-a'));
+    expect(actionsForAdmin.allowedActions.delete).toBe(true);
 
     const [classABefore, classBBefore] = await scoped(() => Promise.all([
       db.teachingClass.findUniqueOrThrow({ where: { id: id('class') }, select: { lifecycleVersion: true } }),
       db.teachingClass.findUniqueOrThrow({ where: { id: id('other-class') }, select: { lifecycleVersion: true } }),
     ]));
 
-    // Deleting the learner closes ALL active ClassEnrollment rows and increments lifecycleVersion on every affected class
-    const deleted = await lifecycle.deleteAccount(request('outsider'), id('learner'), await input('multi-delete'));
+    const deleted = await lifecycle.deleteAccount(request('admin'), id('learner'), await input('multi-delete'), id('space-a'));
     expect(deleted.state).toBe('completed');
 
     const [remainingActive, allEnrollments, classAAfter, classBAfter] = await scoped(() => Promise.all([

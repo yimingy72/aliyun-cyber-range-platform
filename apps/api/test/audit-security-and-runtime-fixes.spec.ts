@@ -533,6 +533,61 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
     expect(nodeUpdates.some((u) => u.data.state === 'warm')).toBe(false);
   });
 
+  it('Bug #4 (success path): cleanupRangeContainers marks leased host destroyed (never warm) when releasedViaPool succeeds', async () => {
+    const nodeUpdates: any[] = [];
+    const leaseUpdates: any[] = [];
+    const prismaMock = {
+      containerHostPoolNode: {
+        findMany: jest.fn(async () => [
+          {
+            hostKey: 'range-host-ok',
+            novaServerId: 'srv-range-ok',
+            managementPortId: 'mgmt-ok',
+            attachedPortIds: ['port-zone-ok'],
+          },
+        ]),
+        findFirst: jest.fn(async () => null),
+        updateMany: jest.fn(async (args: any) => {
+          nodeUpdates.push(args);
+          return { count: 1 };
+        }),
+      },
+      containerHostLease: {
+        findMany: jest.fn(async () => []),
+        findFirst: jest.fn(async () => null),
+        updateMany: jest.fn(async (args: any) => {
+          leaseUpdates.push(args);
+          return { count: 1 };
+        }),
+      },
+    };
+    const poolMock = {
+      listRangeDeployments: jest.fn(() => [{ rangeInstanceId: 'range-100' }]),
+      destroyRangeContainers: jest.fn(async () => undefined),
+    };
+    const persistence = new ContainerHostPoolPersistenceService(prismaMock as any, poolMock as any);
+
+    const result = await persistence.cleanupRangeContainers({
+      rangeInstanceId: 'range-100',
+      cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+      account: {
+        provider: 'openstack',
+        accountUidResolved: true,
+        accessKeyId: 'ak',
+        accessKeySecret: 'sk',
+        defaultRegion: 'RegionOne',
+        providerConfig: { authUrl: 'https://keystone.internal:5000/v3', authType: 'application_credential' },
+      } as any,
+      resources: [],
+    });
+
+    expect((result as any).releasedViaPool).toEqual({ attempted: true, released: true, error: null });
+    expect(poolMock.destroyRangeContainers).toHaveBeenCalledWith('range-100');
+    expect(leaseUpdates.some((u) => u.data.status === 'released')).toBe(true);
+    expect(nodeUpdates.some((u) => u.data.state === 'destroyed')).toBe(true);
+    expect(nodeUpdates.some((u) => u.data.state === 'warm')).toBe(false);
+  });
+
   it('Bug #5: hydrates single and range_hybrid leases on-demand after restart so start/stop/reset/snapshot/destroy succeed', async () => {
     const docker: Partial<DockerMtlsClientLike> = {
       startContainer: jest.fn(async () => undefined),

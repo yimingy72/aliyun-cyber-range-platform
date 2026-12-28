@@ -31,7 +31,17 @@ export class TeachingLearnerLifecycleService {
     return this.transaction(async tx => {
       const user = await this.target(tx, id);
       await this.resolveTargetEnrollment(tx, request, user, 'teaching.class.read', workspaceId, false);
-      return learnerAccountActions(user, request.adminUser.id, await this.access.grants(request.adminUser.id, tx));
+      const active = user.classEnrollments.filter(e => !e.removedAt && !e.legacyReviewRequired && !e.class.deletedAt);
+      const manageableClassIds = new Set<string>();
+      for (const enrollment of active) {
+        try {
+          await this.classes.manageable(request.adminUser, enrollment.classId, workspaceId, 'teaching.class.read', tx);
+          manageableClassIds.add(enrollment.classId);
+        } catch (error) {
+          if (!(error instanceof ForbiddenException) && !(error instanceof NotFoundException)) throw error;
+        }
+      }
+      return learnerAccountActions(user, request.adminUser.id, await this.access.grants(request.adminUser.id, tx), manageableClassIds);
     });
   }
   status(request: AuthenticatedPlatformRequest, id: string, input: Input, workspaceId?: string) {
@@ -79,6 +89,7 @@ export class TeachingLearnerLifecycleService {
         ? { classId: frozen.classId }
         : { classId: input.classId, preferEnableReason: action === 'enable' },
     );
+    if (action === 'delete') await this.assertCanDeleteAllActiveClasses(tx, request, user, workspaceId);
     if (reserved && !reserved.passwordResetBatchId) await this.classes.manageable(request.adminUser, current.classId, workspaceId, 'teaching.class.manage', tx, true);
     if (user.id === request.adminUser.id) throw new ForbiddenException('不能从学员入口操作本人账号。');
     if (user.identitySyncVersion !== input.expectedVersion) throw new ConflictException('账号或身份版本已变化，请刷新后操作。');
@@ -95,6 +106,9 @@ export class TeachingLearnerLifecycleService {
     catch (error) { if (action === 'delete' && error instanceof NotFoundException) identity = null; else throw error; }
     if (reserved && !reserved.passwordResetBatchId && !identity?.enabled) throw new ConflictException('目录账号已停用，不能批量替换密码。');
     if (identity && (identity.id !== user.oidcSubject || identity.username !== user.loginUsername || identity.protectedIdentity)) throw new ConflictException('外部身份受保护或关联不一致，请交管理员核验。');
+    if (action === 'disable' && user.accessBlockReasons.some(reason => reason.startsWith('teacher_manual_disabled:'))) {
+      throw new ConflictException('账号已处于教师停用状态，不能重复叠加其它班级停用原因。');
+    }
     if (action === 'enable') this.enableable(user, current.classId);
     const type = action === 'reset_password' ? 'learner_password' : action === 'delete' ? 'learner_delete' : 'learner_status';
     const data: Data = { ...(reserved?.requestData as unknown as Data | undefined), classId: current.classId, classVersion: current.class.lifecycleVersion, enrollmentId: current.id,
@@ -581,6 +595,25 @@ export class TeachingLearnerLifecycleService {
     }
     throw forbiddenError ?? firstError ?? new NotFoundException('学员不在当前可管理班级。');
   }
+  private async assertCanDeleteAllActiveClasses(
+    tx: Prisma.TransactionClient,
+    request: AuthenticatedPlatformRequest,
+    user: Awaited<ReturnType<TeachingLearnerLifecycleService['target']>>,
+    workspaceId: string | undefined,
+  ) {
+    const active = user.classEnrollments.filter(e => !e.removedAt && !e.legacyReviewRequired && !e.class.deletedAt);
+    if (!active.length) throw new NotFoundException('学员不在当前可管理班级。');
+    for (const enrollment of active) {
+      try {
+        await this.classes.manageable(request.adminUser, enrollment.classId, workspaceId, 'teaching.learner.delete', tx, true);
+      } catch (error) {
+        if ((error instanceof ForbiddenException || error instanceof NotFoundException) && active.length > 1) {
+          throw new ForbiddenException('学员仍在其它非当前管辖班级中，请先将其移出本班或联系管理员删除账号。');
+        }
+        throw error;
+      }
+    }
+  }
   private async assertCurrent(tx: Prisma.TransactionClient, request: AuthenticatedPlatformRequest, op: IdentityAccountOperation, workspaceId?: string, checkEnableState = true) {
     await this.load(request, op.id, workspaceId, tx);
     const data = op.requestData as unknown as Data, user = await this.target(tx, op.targetUserId);
@@ -590,6 +623,7 @@ export class TeachingLearnerLifecycleService {
     const current = user.classEnrollments.find(e => e.classId === data.classId && e.id === data.enrollmentId);
     if (!current) throw new NotFoundException('学员已离开原班级，原教师不能继续操作。');
     await this.classes.manageable(request.adminUser, data.classId, workspaceId, learnerActionPermissions[data.action], tx, true);
+    if (data.action === 'delete') await this.assertCanDeleteAllActiveClasses(tx, request, user, workspaceId);
     if (user.identitySyncVersion !== op.accountVersion || user.identityActiveOperationId !== op.id || current.aliasVersion !== data.aliasVersion) throw new ConflictException('账号、班级或身份版本已变化，请核验原操作。');
     if (data.action === 'enable' && checkEnableState) this.enableable(user, data.classId, true);
     return user;
